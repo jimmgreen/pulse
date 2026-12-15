@@ -1,3 +1,4 @@
+#include "local_menu_glass_link.h"
 #include "file_operation_progress_state.h"
 #include "../common/windows_compat.h"
 #include "file_operation_dialog.h"
@@ -78,12 +79,13 @@ constexpr wchar_t kDeleteClass[] = L"PulsePermanentDeleteWindow";
 constexpr wchar_t kLockedClass[] = L"PulseLockedItemWindow";
 constexpr UINT_PTR kRenderTimer = 1;
 constexpr UINT_PTR kZoomTimer = 7;
+constexpr UINT kProgressPaint = WM_APP + 0x264;
 // Progress window (DIPs). The footer
 // stays anchored to the bottom edge; everything above it is laid out from the
 // top: title 8, route 34, percent 58, graph 110–174, rows 182–218.
 constexpr float kDlgW = 440.0f;
-constexpr float kTitleH = 40.0f;      // drag strip
-constexpr float kCaptionH = 36.0f;    // minimize / close buttons
+constexpr float kTitleH = kDialogTitleBarHeight;    // drag strip
+constexpr float kCaptionH = kDialogTitleBarHeight;  // minimize / close buttons fill it
 constexpr float kPadX = 16.0f;
 constexpr float kFooterH = 56.0f;
 constexpr float kContentH = 230.0f;   // above the footer, collapsed
@@ -114,7 +116,6 @@ constexpr float kTaskRowH = 44.0f;
 constexpr float kTaskStripPadY = 6.0f;
 constexpr size_t kTaskMaxRows = 4;  // the 3 others that can run beside the shown one, + 1 queued
 constexpr float kTaskMoreH = 20.0f;
-constexpr size_t kTaskExpandedRows = 8;  // "show all": the rest past this stay counted
 constexpr int kHitTaskMore = 58;         // the "+N" / "show less" line
 constexpr size_t kTimeGraphPoints = ops::OpSpeedGraph::kMaxTimePoints;
 constexpr float kPi = 3.14159265f;
@@ -262,7 +263,9 @@ bool StripShowsPaused(const ops::OpStatus& status) {
 }
 
 bool SupportsItemSkip(const ops::OpStatus& status) {
+    // Nothing is being copied or deleted yet while the list is still being built.
     return status.active && status.authorization == ops::AuthorizationState::None &&
+        status.phase != ops::OpPhase::Scanning && !TransferIsFinishingCopy(status) &&
         (status.type == ops::OpType::Copy || status.type == ops::OpType::Move ||
          status.type == ops::OpType::RealDelete || status.type == ops::OpType::RecycleDelete);
 }
@@ -303,6 +306,10 @@ TransferLabels MakeTransferLabels(const ops::OpStatus& status, bool detailed,
         labels.show_open = true;
         labels.open = l10n::Get(l10n::StringId::OpOpenDestination);
     }
+    if (partial.can_retry_copy_remainder) {
+        labels.show_retry = true;
+        labels.retry = labels.retry_reserve = l10n::Get(l10n::StringId::OpRetryCopyRemainder);
+    }
     if (partial.native_handoff) {
         labels.show_open = true;
         labels.open = l10n::Get(status.active ? l10n::StringId::SettingsSecExplorer
@@ -330,7 +337,7 @@ TransferChrome MakeTransferChrome(float scale, float width, float height,
                                   const fluent::Painter& painter, const TransferLabels& labels) {
     TransferChrome chrome;
     const float title = ScaleDip(scale, kCaptionH);
-    const float caption = ScaleDip(scale, 46.0f);
+    const float caption = ScaleDip(scale, kCaptionButtonWidth);
     chrome.close = D2D1::RectF(width - caption, 0, width, title);
     chrome.minimize = D2D1::RectF(width - caption * 2.0f, 0, width - caption, title);
     const float footer_h = ScaleDip(scale, kFooterH);
@@ -1048,7 +1055,7 @@ private:
         return leaf + L" (2)";
     }
 
-    D2D1_RECT_F CloseRect() const { return Rect(scale_, kConflictW - 46.0f, 0.0f, 46.0f, 36.0f); }
+    D2D1_RECT_F CloseRect() const { return Rect(scale_, kConflictW - kCaptionButtonWidth, 0.0f, kCaptionButtonWidth, kDialogTitleBarHeight); }
     D2D1_RECT_F CompareCardRect() const {
         return Rect(scale_, kPad, kCompareTop, kConflictW - kPad * 2.0f, kCompareH);
     }
@@ -1488,17 +1495,18 @@ private:
         auto* dc = compositor_.Dc();
         const float s = scale_;
         const bool high_contrast = IsHighContrast();
-        const Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
+        Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
         pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, high_contrast, backdrop_enabled_, s);
-        const D2D1_COLOR_F accent = high_contrast || !dark_ ? theme.accent
+        const bool eff_dark = high_contrast ? dark_ : (0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f);
+        const D2D1_COLOR_F accent = high_contrast || !eff_dark ? theme.accent
             : D2D1::ColorF(theme.accent.r + (1.0f - theme.accent.r) * 0.28f,
                            theme.accent.g + (1.0f - theme.accent.g) * 0.28f,
                            theme.accent.b + (1.0f - theme.accent.b) * 0.28f, 1.0f);
         const D2D1_COLOR_F rec_ink = high_contrast ? theme.accent
-            : dark_ ? HexColor(0x86BFA5) : HexColor(0x1B7F56);
+            : ThemePackColorOr("success", eff_dark, eff_dark ? HexColor(0x86BFA5) : HexColor(0x1B7F56));
         const D2D1_COLOR_F verdict_ok = high_contrast ? theme.accent
-            : dark_ ? HexColor(0x6CCB5F) : HexColor(0x16823D);
-        const D2D1_COLOR_F text3 = WithAlpha(theme.text, dark_ ? 0.544f : 0.48f);
+            : ThemePackColorOr("success", eff_dark, eff_dark ? HexColor(0x6CCB5F) : HexColor(0x16823D));
+        const D2D1_COLOR_F text3 = WithAlpha(theme.text, eff_dark ? 0.544f : 0.48f);
         const bool moving = conflict_.type == ops::OpType::Move;
 
         fluent::ControlState close_state{};
@@ -1640,7 +1648,7 @@ private:
         case WM_NCCALCSIZE:
             return 0;
         case WM_NCHITTEST: {
-            const LRESULT hit = pulse::ui::BorderlessHitTest(hwnd_, lparam, 36 * scale_, CloseRect());
+            const LRESULT hit = pulse::ui::BorderlessHitTest(hwnd_, lparam, kDialogTitleBarHeight * scale_, CloseRect());
             return hit >= HTLEFT && hit <= HTBOTTOMRIGHT ? HTCLIENT : hit;
         }
         case WM_SIZE:
@@ -1904,25 +1912,24 @@ private:
     void Measure() {
         files_ = folders_ = 0;
         total_ = 0;
-        const bool stat_all = info_.paths.size() <= 256;
+        const bool stat_all = info_.metadata.size() == info_.paths.size();
+        totals_known_ = stat_all;
         for (size_t i = 0; i < info_.paths.size(); ++i) {
             if (!stat_all && i >= kMaxRows) break;
             Item item;
             item.name = LeafName(info_.paths[i]);
             if (item.name.empty()) item.name = info_.paths[i];
-            WIN32_FILE_ATTRIBUTE_DATA data{};
-            if (GetFileAttributesExW(info_.paths[i].c_str(), GetFileExInfoStandard, &data)) {
-                item.directory = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            if (i < info_.metadata.size() && info_.metadata[i].Valid()) {
+                item.directory = info_.metadata[i].Directory();
                 if (!item.directory) {
-                    item.bytes = (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+                    item.bytes = info_.metadata[i].bytes;
                     item.sized = true;
                 }
-            }
+            } else totals_known_ = false;
             item.directory ? ++folders_ : ++files_;
             total_ += item.bytes;
             if (items_.size() < kMaxRows) items_.push_back(std::move(item));
         }
-        totals_known_ = stat_all;
     }
 
     std::wstring Headline() const {
@@ -1960,7 +1967,7 @@ private:
         (Counts().empty() ? 20.0f : 42.0f); }
     float HeightDip() const { return FooterTop() + kFooterH; }
 
-    D2D1_RECT_F CloseRect() const { return Rect(scale_, kW - 46, 0, 46, 36); }
+    D2D1_RECT_F CloseRect() const { return Rect(scale_, kW - kCaptionButtonWidth, 0, kCaptionButtonWidth, kDialogTitleBarHeight); }
     // 0 改为移到回收站 (left, flush with the text after its padding), 1 cancel, 2 delete.
     D2D1_RECT_F ButtonRect(int which) const {
         const float h = painter_.MeasureButtonHeight();
@@ -2047,11 +2054,12 @@ private:
         if (!head_format_.get()) CreateFormats();
         const float s = scale_;
         const bool high_contrast = IsHighContrast();
-        const Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
+        Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
         pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, high_contrast, backdrop_enabled_, s);
-        const D2D1_COLOR_F warn = high_contrast ? theme.danger : dark_ ? HexColor(0xFF99A4) : HexColor(0xC42B1C);
+        const bool eff_dark = high_contrast ? dark_ : (0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f);
+        const D2D1_COLOR_F warn = high_contrast ? theme.danger : ThemePackColorOr("danger", eff_dark, eff_dark ? HexColor(0xFF99A4) : HexColor(0xC42B1C));
         const D2D1_COLOR_F stroke = high_contrast ? theme.text
-            : dark_ ? HexColor(0xFFFFFF, 0.0698f) : HexColor(0x000000, 0.0578f);
+            : eff_dark ? HexColor(0xFFFFFF, 0.0698f) : HexColor(0x000000, 0.0578f);
 
         fluent::ControlState close_state{};
         close_state.hovered = hover_ == 4;
@@ -2148,12 +2156,13 @@ private:
             painter_.SetScale(scale_);
             CreateFormats();
             ImmAssociateContextEx(hwnd_, nullptr, 0);
-            focus_ = FocusCount() - 1; // the delete button, so Enter deletes
+            focus_ = FocusCount() - 2; // Cancel, with or without the Recycle alternative
+            keyboard_focus_ = true;
             return 0;
         case WM_NCCALCSIZE:
             return 0;
         case WM_NCHITTEST: {
-            const LRESULT hit = pulse::ui::BorderlessHitTest(hwnd_, lparam, 36 * scale_, CloseRect());
+            const LRESULT hit = pulse::ui::BorderlessHitTest(hwnd_, lparam, kDialogTitleBarHeight * scale_, CloseRect());
             return hit >= HTLEFT && hit <= HTBOTTOMRIGHT ? HTCLIENT : hit;
         }
         case WM_SIZE:
@@ -2216,7 +2225,10 @@ private:
                 if (vk && vk != VK_PROCESSKEY) wparam = vk;
             }
             if (wparam == VK_ESCAPE) { Complete(PermanentDeleteChoice::Cancel); return 0; }
-            if (wparam == VK_RETURN || wparam == VK_SPACE) { Activate(FocusTarget(focus_)); return 0; }
+            if (wparam == VK_RETURN || wparam == VK_SPACE) {
+                if (!(lparam & (1LL << 30))) Activate(FocusTarget(focus_));
+                return 0;
+            }
             if (wparam == VK_TAB || wparam == VK_LEFT || wparam == VK_RIGHT) {
                 const bool back = wparam == VK_LEFT || (wparam == VK_TAB && GetKeyState(VK_SHIFT) < 0);
                 focus_ = (focus_ + (back ? FocusCount() - 1 : 1)) % FocusCount();
@@ -2340,7 +2352,6 @@ private:
     static constexpr float kMoreH = 34.0f;
     static constexpr size_t kMaxRows = 4;
     static constexpr UINT_PTR kPingTimer = 4;
-    static constexpr UINT_PTR kContinueTimer = 5;
     static constexpr UINT kWatchMessage = WM_APP + 41;
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -2364,7 +2375,7 @@ private:
     float WaitTop() const { return kListTop + ListH() + 12.0f; }
     float FooterTop() const { return WaitTop() + 20.0f + 20.0f; }
     float HeightDip() const { return FooterTop() + 64.0f; }
-    D2D1_RECT_F CloseRect() const { return Rect(scale_, kW - 46, 0, 46, 36); }
+    D2D1_RECT_F CloseRect() const { return Rect(scale_, kW - kCaptionButtonWidth, 0, kCaptionButtonWidth, kDialogTitleBarHeight); }
     float ButtonTop() const { return (FooterTop() + 32.0f) * scale_ - painter_.MeasureButtonHeight() * 0.5f; }
     float ButtonW(l10n::StringId id) const {
         return (std::max)(painter_.MeasureButtonWidth(l10n::Get(id)), ScaleDip(scale_, 80.0f));
@@ -2520,9 +2531,8 @@ private:
     }
 
     // ---- watching ---------------------------------------------------------
-    // A worker polls every 500 ms: has each owner exited (same instance), and
-    // can the item be opened with no sharing at all (nobody holds it)? Two
-    // free reads in a row count as released; folders rely on the owners.
+    // Owner badges reflect process lifetime. Automatic retry also needs
+    // consecutive successful probes for this operation on the worker.
     static bool OwnerGone(const ops::LockOwner& owner) {
         HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, owner.pid);
         if (!process) return GetLastError() == ERROR_INVALID_PARAMETER;
@@ -2536,15 +2546,12 @@ private:
         return gone;
     }
 
-    static bool ItemFree(const std::wstring& path) {
-        const DWORD attributes = GetFileAttributesW(path.c_str());
-        if (attributes == INVALID_FILE_ATTRIBUTES) {
-            const DWORD error = GetLastError();
-            return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
-        }
-        if (attributes & FILE_ATTRIBUTE_DIRECTORY) return false;
-        HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
-                                  FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    static bool ItemFree(const std::wstring& path, ops::OpType type) {
+        // An executable image may allow exclusive reads while Windows still
+        // rejects disposition. This probe alone never proves an owner exited.
+        const DWORD access = type == ops::OpType::Copy ? GENERIC_READ : DELETE;
+        HANDLE file = CreateFileW(path.c_str(), access, 0, nullptr, OPEN_EXISTING,
+                                  FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
         if (file == INVALID_HANDLE_VALUE) return false;
         CloseHandle(file);
         return true;
@@ -2555,8 +2562,8 @@ private:
         const HWND target = hwnd_;
         const std::vector<ops::LockOwner> owners = info_.owners;
         const std::wstring path = info_.path;
-        watcher_ = std::thread([this, target, owners, path] {
-            int free_reads = 0;
+        watcher_ = std::thread([this, target, owners, path, type = info_.type] {
+            unsigned ready_samples = 0;
             while (!stop_.load()) {
                 uint64_t mask = 0;
                 bool all_gone = !owners.empty();
@@ -2565,10 +2572,11 @@ private:
                     if (gone && i < 64) mask |= 1ull << i;
                     all_gone = all_gone && gone;
                 }
-                free_reads = !path.empty() && ItemFree(path) ? free_reads + 1 : 0;
-                const bool released = all_gone || free_reads >= 2;
+                const bool ready = all_gone && !path.empty() && ItemFree(path, type);
+                ready_samples = ready ? ready_samples + 1 : 0;
                 watch_mask_.store(mask);
-                PostMessageW(target, kWatchMessage, released ? 1 : 0, 0);
+                ready_samples_.store(ready_samples);
+                PostMessageW(target, kWatchMessage, 0, 0);
                 for (int slice = 0; slice < 10 && !stop_.load(); ++slice) Sleep(50);
             }
         });
@@ -2579,22 +2587,26 @@ private:
         if (watcher_.joinable()) watcher_.join();
     }
 
-    void OnWatch(bool released) {
+    void OnWatch() {
         const uint64_t mask = watch_mask_.load();
+        const unsigned samples = ready_samples_.load();
         bool changed = false;
         for (size_t i = 0; i < gone_.size() && i < 64; ++i) {
             const bool gone = (mask >> i) & 1u;
             if (gone && !gone_[i]) { gone_[i] = true; changed = true; }
         }
         if (changed) FindOwnerWindows();
-        if (released && !released_) {
-            released_ = true;
+        if (released_ != (samples >= 2)) {
+            released_ = samples >= 2;
             released_at_ = GetTickCount64();
-            // Every row reads as closed once the file is free.
-            for (size_t i = 0; i < gone_.size(); ++i) gone_[i] = true;
-            if (focus_ == 1) focus_ = FocusOrder().front();
-            SetTimer(hwnd_, kContinueTimer, 900, nullptr);
+            if (released_ && focus_ == 1) focus_ = FocusOrder().front();
             changed = true;
+        }
+        // Only a fresh worker observation may complete the countdown. A new
+        // lock or a missing item resets the wait, even if the UI was busy.
+        if (samples >= 4 && GetTickCount64() - released_at_ >= 900) {
+            Complete(LockedItemChoice::Retry);
+            return;
         }
         if (changed) InvalidateRect(hwnd_, nullptr, FALSE);
     }
@@ -2663,18 +2675,19 @@ private:
         auto* dc = compositor_.Dc();
         const float s = scale_;
         const bool high_contrast = IsHighContrast();
-        const Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
+        Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
         pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, high_contrast, backdrop_enabled_, s);
+        const bool eff_dark = high_contrast ? dark_ : (0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f);
         auto mix = [](D2D1_COLOR_F a, D2D1_COLOR_F b, float t) {
             return D2D1::ColorF(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a);
         };
         const D2D1_COLOR_F accent = high_contrast ? theme.accent
-            : dark_ ? mix(theme.accent, HexColor(0xFFFFFF), 0.28f) : theme.accent;
+            : eff_dark ? mix(theme.accent, HexColor(0xFFFFFF), 0.28f) : theme.accent;
         const D2D1_COLOR_F link = high_contrast ? theme.accent
-            : dark_ ? mix(theme.accent, HexColor(0xFFFFFF), 0.45f) : mix(theme.accent, HexColor(0x000000), 0.2f);
-        const D2D1_COLOR_F ok = high_contrast ? theme.accent : dark_ ? HexColor(0x6CCB5F) : HexColor(0x0F7B0F);
+            : eff_dark ? mix(theme.accent, HexColor(0xFFFFFF), 0.45f) : mix(theme.accent, HexColor(0x000000), 0.2f);
+        const D2D1_COLOR_F ok = high_contrast ? theme.accent : ThemePackColorOr("success", eff_dark, eff_dark ? HexColor(0x6CCB5F) : HexColor(0x0F7B0F));
         const D2D1_COLOR_F track = high_contrast ? WithAlpha(theme.text, 0.12f)
-            : dark_ ? HexColor(0xFFFFFF, 0.06f) : HexColor(0x000000, 0.045f);
+            : eff_dark ? HexColor(0xFFFFFF, 0.06f) : HexColor(0x000000, 0.045f);
         const bool keyboard = keyboard_focus_;
 
         fluent::ControlState close_state{};
@@ -2799,7 +2812,7 @@ private:
         case WM_NCCALCSIZE:
             return 0;
         case WM_NCHITTEST: {
-            const LRESULT hit = pulse::ui::BorderlessHitTest(hwnd_, lparam, 36 * scale_, CloseRect());
+            const LRESULT hit = pulse::ui::BorderlessHitTest(hwnd_, lparam, kDialogTitleBarHeight * scale_, CloseRect());
             return hit >= HTLEFT && hit <= HTBOTTOMRIGHT ? HTCLIENT : hit;
         }
         case WM_SIZE:
@@ -2822,7 +2835,7 @@ private:
             return 0;
         }
         case kWatchMessage:
-            OnWatch(wparam != 0);
+            OnWatch();
             return 0;
         case WM_TIMER:
             if (wparam == kPingTimer) {
@@ -2831,11 +2844,6 @@ private:
                 RECT strip{ static_cast<LONG>((kPad - 2) * scale_), static_cast<LONG>((WaitTop() + 1) * scale_),
                             static_cast<LONG>((kPad + 17) * scale_), static_cast<LONG>((WaitTop() + 19) * scale_) };
                 InvalidateRect(hwnd_, &strip, FALSE);
-                return 0;
-            }
-            if (wparam == kContinueTimer) {
-                KillTimer(hwnd_, kContinueTimer);
-                Complete(LockedItemChoice::Retry);
                 return 0;
             }
             break;
@@ -2907,7 +2915,6 @@ private:
             return 1;
         case WM_DESTROY:
             KillTimer(hwnd_, kPingTimer);
-            KillTimer(hwnd_, kContinueTimer);
             compositor_.Shutdown();
             done_ = true;
             return 0;
@@ -2928,6 +2935,7 @@ private:
     std::thread watcher_;
     std::atomic<bool> stop_{ false };
     std::atomic<uint64_t> watch_mask_{ 0 };
+    std::atomic<unsigned> ready_samples_{ 0 };
     LockedItemChoice choice_ = LockedItemChoice::Cancel;
     D2D1_COLOR_F accent_ = HexColor(0x0078D4);
     float scale_ = 1.0f;
@@ -3047,7 +3055,7 @@ void FileOperationWindow::CreateCardFormats() {
 
 namespace {
 bool IsPartialFailure(const ops::OpStatus& status) {
-    return !status.active && status.phase == ops::OpPhase::Failed &&
+    return !status.active && status.phase == ops::OpPhase::Failed && !TransferStoppedWithError(status) &&
            (status.type == ops::OpType::Copy || status.type == ops::OpType::Move ||
             status.type == ops::OpType::RecycleDelete || status.type == ops::OpType::RealDelete) &&
            status.failed_items > 0 && !status.failures.empty();
@@ -3071,11 +3079,14 @@ TransferFailureView FileOperationWindow::FailureView() const {
          (status_.active && status_.authorization == ops::AuthorizationState::ActionRequired &&
           !status_.authorization_retrying && status_.phase != ops::OpPhase::Cancelling));
     view.can_open = !status_.destination_dir.empty() && callbacks_.open_folder != nullptr;
+    view.can_retry_copy_remainder = status_.type == ops::OpType::Copy && TransferStoppedWithError(status_) &&
+        callbacks_.can_retry_copy_remainder && callbacks_.retry_copy_remainder &&
+        callbacks_.can_retry_copy_remainder(status_.task_id);
     if (!board_) return view;
     view.on = true;
     if (callbacks_.retry_failed)
         view.can_retry = std::any_of(board_->rows.begin(), board_->rows.end(), [](const FailureRow& row) {
-            return row.state == FailureRow::State::Failed;
+            return row.state == FailureRow::State::Failed && row.failure.retryable;
         });
     return view;
 }
@@ -3109,7 +3120,7 @@ ops::OpStatus FileOperationWindow::BoardStatus() const {
     // A delete's title counts what is gone, the retried items included.
     if (status.type == ops::OpType::RecycleDelete || status.type == ops::OpType::RealDelete)
         status.completed_items += retried;
-    if (failed == 0) {
+    if (failed == 0 && !TransferStoppedWithError(status)) {
         status.phase = ops::OpPhase::Completed;
         status.last_error.clear();
     }
@@ -3122,7 +3133,7 @@ void FileOperationWindow::RetryFailureRows(const std::vector<size_t>& rows) {
     for (size_t r : rows) {
         if (r >= board_->rows.size()) continue;
         const FailureRow& row = board_->rows[r];
-        if (row.state == FailureRow::State::Failed) by_task[row.origin_task].push_back(row.origin_index);
+        if (row.state == FailureRow::State::Failed && row.failure.retryable) by_task[row.origin_task].push_back(row.origin_index);
     }
     for (const auto& [task, indices] : by_task) {
         const auto spawns = callbacks_.retry_failed(task, indices);
@@ -3333,8 +3344,7 @@ void FileOperationWindow::Update(const ops::OpStatus& incoming) {
         FinishShowFromStatus();
     }
     const bool armed_dismiss = previous_dismiss_at == 0 && success_dismiss_at_ != 0;
-    if (visual_changed || armed_dismiss)
-        InvalidateRect(hwnd_, nullptr, FALSE);
+    if (visual_changed || armed_dismiss) InvalidateProgress();
     SyncRenderTimer();
 }
 
@@ -3618,6 +3628,7 @@ void FileOperationWindow::ShowMoreMenu() {
         static_cast<LONG>(chrome.more.top - model.HeightPx() - ScaleDip(scale_, 6.0f))};
     ClientToScreen(hwnd_, &point);
     const auto task = status_.task_id;
+    local_menu_glass::Configure(menu, compositor_, !backdrop_enabled_);
     const int command = menu.TrackPopup(point, std::move(items));
     if (status_.task_id == task) RunMoreAction(command);
 }
@@ -3655,13 +3666,14 @@ void FileOperationWindow::ApplyWindowTheme() {
     backdrop_enabled_ = pulse::ui::ApplyBackdrop(hwnd_, dark_);
 }
 
-void FileOperationWindow::SetOtherTasks(std::vector<ops::OpStatus> tasks) {
+void FileOperationWindow::SetOtherTasks(std::vector<ops::OpStatus> tasks, size_t omitted_queued) {
     std::erase_if(tasks, [&](const ops::OpStatus& task) { return !task.active || task.task_id == status_.task_id; });
     std::stable_sort(tasks.begin(), tasks.end(), [](const ops::OpStatus& a, const ops::OpStatus& b) {
         return TaskStripRank(a) < TaskStripRank(b);
     });
     const float before = TaskStripDip();
     other_tasks_ = std::move(tasks);
+    other_task_count_ = other_tasks_.size() + omitted_queued;
     if (other_tasks_.size() <= kTaskMaxRows) strip_expanded_ = false;  // nothing left to show all of
     // The strip grows the card downwards: the body is laid out from the top
     // and the footer from the bottom, so neither moves.
@@ -3673,7 +3685,7 @@ void FileOperationWindow::SetOtherTasks(std::vector<ops::OpStatus> tasks) {
     }
     SyncSuccessDismiss(GetTickCount64());
     SyncRenderTimer();
-    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+    if (hwnd_ && (before > 0 || !other_tasks_.empty())) InvalidateProgress();
 }
 
 size_t FileOperationWindow::TaskStripRows() const {
@@ -3820,6 +3832,11 @@ bool FileOperationWindow::SampleGraph(ULONGLONG now) {
 
 bool FileOperationWindow::NeedsContinuousAnimation() const {
     if (success_dismiss_at_ != 0 && auto_close_) return true;
+    // A running task in the strip below without a percentage animates its bar.
+    for (const auto& task : other_tasks_)
+        if (task.active && task.phase != ops::OpPhase::Queued && !ShowsPaused(task) &&
+            OperationDisplayPercent(task) < 0.0f)
+            return true;
     if (!status_.active || ShowsPaused(status_)) return false;
     if (status_.phase == ops::OpPhase::WaitingForConflict ||
         status_.phase == ops::OpPhase::Cancelling ||
@@ -3828,6 +3845,17 @@ bool FileOperationWindow::NeedsContinuousAnimation() const {
     return status_.phase == ops::OpPhase::Scanning ||
         status_.percent < 0.0f ||
         !status_.enumeration_complete;
+}
+
+void FileOperationWindow::InvalidateProgress() {
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    // A continuous stream of posted messages can keep both WM_PAINT and
+    // WM_TIMER waiting. Give dirty progress one coalesced turn in that stream,
+    // outside the status callback. Normal paints still run at their own pace.
+    if (progress_paint_pending_ || closing_ || !IsWindowVisible(hwnd_) || IsIconic(hwnd_)) return;
+    const auto last_paint = presentation_tick_[2];
+    if (last_paint && GetTickCount64() - last_paint < 40) return;
+    progress_paint_pending_ = PostMessageW(hwnd_, kProgressPaint, 0, 0) != FALSE;
 }
 
 void FileOperationWindow::SyncRenderTimer() {
@@ -3843,9 +3871,12 @@ void FileOperationWindow::SyncRenderTimer() {
     }
     const UINT desired = (NeedsContinuousAnimation() || has_held_status_) ? 33u : 125u;
     if (render_timer_ms_ != desired) {
-        SetTimer(hwnd_, kRenderTimer, desired, nullptr);
-        render_timer_ms_ = desired;
+        render_timer_ms_ = SetTimer(hwnd_, kRenderTimer, desired, nullptr) ? desired : 0;
     }
+    // A resumed task can stall before the first tick. Measure from the time
+    // its visible timer is armed, never across the previous hidden interval.
+    if (render_timer_ms_ && status_.active && !presentation_tick_[1])
+        presentation_tick_[1] = GetTickCount64();
 }
 
 void FileOperationWindow::FlushPaintStats() {
@@ -3899,6 +3930,8 @@ void FileOperationWindow::ObservePresentation(unsigned kind, ULONGLONG now, ULON
 }
 
 void FileOperationWindow::Render() {
+    if (rendering_) return;
+    struct RenderGuard { bool& f; explicit RenderGuard(bool& r) : f(r) { f = true; } ~RenderGuard() { f = false; } } guard(rendering_);
     const auto render_started = GetTickCount64();
     if (compositor_.NeedsRecovery()) {
         if (!compositor_.Recover()) return;
@@ -3911,9 +3944,9 @@ void FileOperationWindow::Render() {
     if (!dc) return;
     if (!pct_format_.get()) CreateCardFormats();
     const bool high_contrast = IsHighContrast();
-    const Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
+    Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
     pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, high_contrast, backdrop_enabled_,
-                 scale_);
+                 scale_, DialogOpticalPlate::Stable);
     const float s = scale_;
     const float width = static_cast<float>(compositor_.Width());
     const float height = static_cast<float>(compositor_.Height());
@@ -3941,6 +3974,7 @@ void FileOperationWindow::Render() {
         (status_.phase == ops::OpPhase::Scanning || !status_.enumeration_complete);
     const bool completed = status_.phase == ops::OpPhase::Completed && !failed;
     const bool cancelling = status_.phase == ops::OpPhase::Cancelling;
+    const bool finishing_copy = TransferIsFinishingCopy(status_);
     // Partial failure: the rest went through, the failed items are listed.
     const bool partial = failed && board_.has_value();
     const bool moving = status_.type == ops::OpType::Move;
@@ -3973,9 +4007,9 @@ void FileOperationWindow::Render() {
     const D2D1_COLOR_F link = high_contrast ? theme.accent
         : dark_ ? mix(theme.accent, HexColor(0xFFFFFF), 0.45f) : mix(theme.accent, HexColor(0x000000), 0.2f);
     const D2D1_COLOR_F text3 = WithAlpha(theme.text, dark_ ? 0.544f : 0.446f);
-    const D2D1_COLOR_F ok_color = high_contrast ? theme.accent : dark_ ? HexColor(0x6CCB5F) : HexColor(0x0F7B0F);
-    const D2D1_COLOR_F warn_color = high_contrast ? theme.accent : dark_ ? HexColor(0xFCE100) : HexColor(0x9D5D00);
-    const D2D1_COLOR_F bad_color = high_contrast ? theme.danger : dark_ ? HexColor(0xFF99A4) : HexColor(0xC42B1C);
+    const D2D1_COLOR_F ok_color = high_contrast ? theme.accent : ThemePackColorOr("success", dark_, dark_ ? HexColor(0x6CCB5F) : HexColor(0x0F7B0F));
+    const D2D1_COLOR_F warn_color = high_contrast ? theme.accent : ThemePackColorOr("warning", dark_, dark_ ? HexColor(0xFCE100) : HexColor(0x9D5D00));
+    const D2D1_COLOR_F bad_color = high_contrast ? theme.danger : ThemePackColorOr("danger", dark_, dark_ ? HexColor(0xFF99A4) : HexColor(0xC42B1C));
     const D2D1_COLOR_F track = high_contrast ? WithAlpha(theme.text, 0.12f)
         : dark_ ? HexColor(0xFFFFFF, 0.06f) : HexColor(0x000000, 0.045f);
     const D2D1_COLOR_F stroke = high_contrast ? theme.text
@@ -4063,7 +4097,7 @@ void FileOperationWindow::Render() {
                                    l10n::Get(l10n::StringId::OpEmptyingSub), theme.text_secondary);
         } else if (status_.external) {
             // Plugin task route (HTML 解压进度): drawn chips, an archive end shows the archive tile.
-            const D2D1_COLOR_F folder = high_contrast ? theme.accent : dark_ ? HexColor(0xFFCD70) : HexColor(0xD8A43E);
+            const D2D1_COLOR_F folder = high_contrast ? theme.accent : ThemePackColorOr("iconFolder", dark_, dark_ ? HexColor(0xFFCD70) : HexColor(0xD8A43E));
             const D2D1_COLOR_F chip = WithAlpha(theme.text, high_contrast ? 0.0f : dark_ ? 0.07f : 0.045f);
             const bool has_destination = !status_.destination_label.empty();
             constexpr float icon_w = 14.0f, chip_pad = 7.0f, arrow_w = 20.0f;
@@ -4114,7 +4148,7 @@ void FileOperationWindow::Render() {
                 else { a = half; b = half; }
             }
             const D2D1_COLOR_F folder = high_contrast ? theme.accent
-                : dark_ ? HexColor(0xFFCD70) : HexColor(0xBCA270);
+                : ThemePackColorOr("iconFolder", dark_, dark_ ? HexColor(0xFFCD70) : HexColor(0xBCA270));
             const D2D1_COLOR_F destination_icon = deleting
                 ? (high_contrast ? theme.accent : bad_color) : folder;
             float x = kPadX;
@@ -4130,7 +4164,7 @@ void FileOperationWindow::Render() {
             DrawEllipsizedText(compositor_, label_format_.get(), Rect(s, x, y, b, h), destination, theme.text);
         } else {
             const D2D1_COLOR_F folder = high_contrast ? theme.accent
-                : dark_ ? HexColor(0xFFCD70) : HexColor(0xBCA270);
+                : ThemePackColorOr("iconFolder", dark_, dark_ ? HexColor(0xFFCD70) : HexColor(0xBCA270));
             painter_.DrawGlyphWithFormat(L"\xE8B7", Rect(s, kPadX, y, 14, h), folder, glyph_format_.get());
             DrawEllipsizedText(compositor_, label_format_.get(), Rect(s, kPadX + 19, y, content_w - 19, h),
                                src, theme.text);
@@ -4156,6 +4190,13 @@ void FileOperationWindow::Render() {
         ? end_tick - task_start_tick_ : 0;
     const double elapsed_s = static_cast<double>(elapsed_ms) / 1000.0;
     const bool child_work = TransferHasChildWork(status_);
+    // A folder delete's percentage counts selected top-level items, so it can sit at
+    // 0% while thousands of children go. Until there is an estimate of the whole
+    // tree, the large number is the child count and the line below says what is left.
+    const bool count_hero = child_work && !completed && !failed && [&] {
+        const auto stage = TransferEtaStage(status_, now);
+        return stage == ops::EtaStage::Learning || stage == ops::EtaStage::Unknown;
+    }();
     const double done_amount = byte_basis ? static_cast<double>(status_.transferred_bytes)
         : static_cast<double>(child_work ? status_.eta_detail.processed_items : status_.completed_items);
     const double average = elapsed_s >= 0.25 ? done_amount / elapsed_s : 0.0;
@@ -4195,7 +4236,10 @@ void FileOperationWindow::Render() {
                 + pulse::format::ByteSize(left_bytes) + L")";
         else remain_text = pulse::format::GroupedInt(remain_items) + l10n::Get(l10n::StringId::OpCountSuffix);
     }
-    const std::wstring remain_line = child_work
+    const std::wstring remain_line = finishing_copy ? std::wstring()
+        : count_hero ? (remain_text.empty() ? std::wstring()
+            : l10n::Get(l10n::StringId::OpRemainingShort) + L" " + remain_text)
+        : child_work
         ? l10n::Get(l10n::StringId::OpProcessedItems) + L" " + pulse::format::GroupedInt(status_.eta_detail.processed_items) +
             l10n::Get(l10n::StringId::OpCountSuffix)
         : remain_text.empty() || (failed && remain_items == 0) ? std::wstring()
@@ -4340,7 +4384,7 @@ void FileOperationWindow::Render() {
                                    ? (paused ? l10n::StringId::OpPaused : l10n::StringId::OpDeleting)
                                    : !status_.enumeration_complete ? l10n::StringId::OpScanningAndCopying :
                                    (scanning ? l10n::StringId::OpScanning : l10n::StringId::OpPreparing)),
-                               theme.text_secondary);
+                               theme.text);
             if (status_.scanned_items > 0) {
                 std::wstring found = pulse::format::GroupedInt(status_.scanned_items);
                 found += status_.scanned_bytes > 0
@@ -4358,6 +4402,16 @@ void FileOperationWindow::Render() {
             }
         } else {
             const bool muted = failed || paused || cancelling;
+            if (count_hero) {
+                const std::wstring count = pulse::format::GroupedInt(status_.eta_detail.processed_items);
+                std::wstring unit = l10n::Get(l10n::StringId::OpCountSuffix);
+                while (!unit.empty() && unit.front() == L' ') unit.erase(unit.begin());
+                const float count_w = TextWidth(factory, pct_format_.get(), count) / s;
+                painter_.DrawText(count, Rect(s, kPadX - 1, hero_y, count_w + 4, 44), pct_format_.get(),
+                                  muted ? theme.text_secondary : theme.text);
+                painter_.DrawText(unit, Rect(s, kPadX + count_w + 3, hero_y + 17, 80, 24), unit_format_.get(),
+                                  theme.text_secondary);
+            } else {
             const int whole = static_cast<int>(std::floor(fraction * 100.0f + (completed ? 0.5f : 0.0f)));
             const std::wstring pct = std::to_wstring(whole);
             const float pct_w = TextWidth(factory, pct_format_.get(), pct) / s;
@@ -4365,6 +4419,7 @@ void FileOperationWindow::Render() {
                               muted ? theme.text_secondary : theme.text);
             painter_.DrawText(L"%", Rect(s, kPadX + pct_w + 1, hero_y + 17, 20, 24), unit_format_.get(),
                               theme.text_secondary);
+            }
         }
         if (!indeterminate) {
             std::wstring state;
@@ -4383,19 +4438,26 @@ void FileOperationWindow::Render() {
             else if (pausing) state = l10n::Get(l10n::StringId::OpPausing);
             else if (paused) state = l10n::Get(l10n::StringId::OpPaused);
             else if (waiting) state = l10n::Get(l10n::StringId::OpWaiting);
+            else if (finishing_copy) state = time_text;
             else if (status_.external && status_.external_linked != 0)
                 painter_.DrawText(l10n::Get(l10n::StringId::OpTaskWritingPrefix) + pulse::format::GroupedInt(item_count) +
                                   items_suffix, right_box, speed_format_.get(), theme.text, fluent::HorizontalAlignment::Right);
             else if (status_.speed_basis == ops::OpSpeedBasis::None) state.clear();
-            else if (live_speed <= 0.0) state = l10n::Get(l10n::StringId::OpEstimating);
-            else painter_.DrawText(FormatSpeedText(shown_basis, live_speed), right_box, speed_format_.get(),
+            // A folder delete counts top-level folders in items_per_second; while the
+            // children are what is being counted, show their rate (as the details do).
+            else if ((child_work ? average : live_speed) <= 0.0) state = l10n::Get(l10n::StringId::OpEstimating);
+            else painter_.DrawText(FormatSpeedText(shown_basis, child_work ? average : live_speed), right_box, speed_format_.get(),
                                    theme.text, fluent::HorizontalAlignment::Right);
             if (!state.empty())
                 painter_.DrawText(state, right_box, value_format_.get(), paused ? warn_color : theme.text_secondary,
                                   fluent::HorizontalAlignment::Right);
             if (!completed && !failed && !cancelling && status_.speed_basis != ops::OpSpeedBasis::None) {
                 const std::wstring sub = status_.external && status_.external_linked != 0
-                    ? l10n::Get(l10n::StringId::OpTaskThroughPulse) : paused || waiting ? remain_line : time_text;
+                    ? l10n::Get(l10n::StringId::OpTaskThroughPulse) : paused || waiting ? std::wstring()
+                    // "Total unknown" under a large percentage reads as a contradiction; the
+                    // details panel still explains why there is no time.
+                    : child_work && TransferEtaStage(status_, now) == ops::EtaStage::Unknown ? std::wstring() : time_text;
+                // Paused or waiting: the remaining count is already the line under the graph.
                 if (!sub.empty() && sub != state) {
                     painter_.DrawText(sub, Rect(s, dip_w - kPadX - 220.0f, hero_y + 26.0f, 220.0f, 18.0f),
                                       label_format_.get(), theme.text_secondary, fluent::HorizontalAlignment::Right);
@@ -4406,20 +4468,25 @@ void FileOperationWindow::Render() {
         // --- Speed graph: a flat track, the area up to the progress ---------
         const auto plot = Rect(s, kPadX, graph_top, content_w, graph_h);
         const float radius = ScaleDip(s, compact_progress ? 2.0f : 4.0f);
-        painter_.FillRoundedRect(plot, radius, track);
+        // Without a speed graph the plate holds the same thin capsule bar as every
+        // progress bar, centred, so the change to a determinate bar does not jump.
+        const auto capsule = compact_progress
+            ? plot
+            : Rect(s, kPadX + 16.0f, graph_top + graph_h * 0.5f - 2.0f, (std::max)(content_w - 32.0f, 0.0f), 4.0f);
+        if (!compact_progress) painter_.FillRoundedRect(plot, radius, track);
         const bool clipped = PushRoundedClip(dc, plot, radius);
         if (indeterminate) {
-            // A short bar slides along the bottom edge.
-            const float t = static_cast<float>(now % 1600) / 1600.0f;
-            const float eased = t * t * (3.0f - 2.0f * t);
-            const float bar_w = content_w * 0.3f;
-            const float x = -bar_w + (content_w + bar_w) * eased;
-            painter_.FillRoundedRect(Rect(s, kPadX + x, graph_top + graph_h - 3.0f, bar_w, 3.0f),
-                                     ScaleDip(s, 1.5f), accent);
+            fluent::ProgressSpec bar{};
+            bar.bounds = capsule;
+            bar.indeterminate = true;
+            bar.animation_progress = static_cast<float>(now % 1700) / 1700.0f;
+            painter_.DrawProgressBar(bar);
         } else if (compact_progress) {
-            if (!unknown_terminal_progress && fraction > 0.0f)
-                painter_.FillRoundedRect(Rect(s, kPadX, graph_top, content_w * fraction, graph_h), radius,
-                    failed || cancelling ? text3 : accent);
+            fluent::ProgressSpec bar{};
+            bar.bounds = capsule;
+            bar.value = unknown_terminal_progress ? 0.0f : fraction;
+            bar.muted = failed || cancelling;
+            painter_.DrawProgressBar(bar);
         } else {
             double max_value = 0.0;
             for (const auto& point : graph_.points) max_value = (std::max)(max_value, point.v);
@@ -4446,10 +4513,12 @@ void FileOperationWindow::Render() {
                 if (SUCCEEDED(dc->CreateSolidColorBrush(completed ? ok_color : failed ? bad_color : line, &dot_brush)))
                     dc->FillEllipse(D2D1::Ellipse(points.back(), ScaleDip(s, 3.0f), ScaleDip(s, 3.0f)),
                                     dot_brush.get());
-            } else if (fraction > 0.0f && !unknown_terminal_progress) {
-                const bool grey = paused || waiting || failed || cancelling;
-                painter_.FillRoundedRect(Rect(s, kPadX, graph_top + graph_h - 3.0f, content_w * fraction, 3.0f),
-                                         ScaleDip(s, 1.5f), grey ? text3 : accent);
+            } else {
+                fluent::ProgressSpec bar{};
+                bar.bounds = capsule;
+                bar.value = unknown_terminal_progress ? 0.0f : fraction;
+                bar.muted = paused || waiting || failed || cancelling;
+                painter_.DrawProgressBar(bar);
             }
         }
         if (clipped) dc->PopLayer();
@@ -4462,9 +4531,15 @@ void FileOperationWindow::Render() {
                                                                   : l10n::ServiceErrorText(status_.last_error);
             DrawEllipsizedText(compositor_, chip_format_.get(), Rect(s, kPadX, rows_top + 2, content_w, row_h),
                                error, theme.text);
-            if (!remain_line.empty())
+            std::wstring failure_detail = remain_line;
+            if (status_.type == ops::OpType::Copy && TransferStoppedWithError(status_) && status_.total_items > 0) {
+                failure_detail = l10n::Get(l10n::StringId::OpCopiedPrefix) +
+                    pulse::format::GroupedInt(status_.completed_items) + items_suffix;
+                if (status_.total_bytes > 0) failure_detail += dot + pulse::format::ByteSize(status_.transferred_bytes);
+            }
+            if (!failure_detail.empty())
                 DrawEllipsizedText(compositor_, label_format_.get(),
-                                   Rect(s, kPadX, rows_top + 2 + row_h, content_w, row_h), remain_line,
+                                   Rect(s, kPadX, rows_top + 2 + row_h, content_w, row_h), failure_detail,
                                    theme.text_secondary);
         } else if (completed) {
             const std::wstring result = !status_.destination_label.empty()
@@ -4478,11 +4553,17 @@ void FileOperationWindow::Render() {
                                line, theme.text_secondary);
         } else {
             std::wstring item_line;
-            if (TransferShowsEmptyingSubtitle(status_) && status_.current_item.empty())
+            if (finishing_copy)
+                item_line = status_.destination_label.empty() ? std::wstring() :
+                    l10n::Get(l10n::StringId::OpDestination) + L": " + status_.destination_label;
+            else if (TransferShowsEmptyingSubtitle(status_) && status_.current_item.empty())
                 item_line = l10n::Get(l10n::StringId::OpEmptyingSub);
             else if (!status_.external || !status_.current_item.empty() || !status_.source_label.empty())
+                // Just the name: the route above already says where. Some backends
+                // (permanent delete, authorization) report the full path, which the
+                // authorization prompt keeps.
                 item_line = l10n::Get(l10n::StringId::OpItemPrefix) +
-                (status_.current_item.empty() ? src : status_.current_item);
+                (status_.current_item.empty() ? src : status_.external ? status_.current_item : LeafName(status_.current_item));
             std::wstring counter;
             if (status_.total_items > 0 && !scanning && !child_work)
                 counter = pulse::format::GroupedInt(status_.completed_items) + L" / " +
@@ -4546,7 +4627,7 @@ void FileOperationWindow::Render() {
                                          glyph_format_.get());
             const std::wstring name = LeafName(row.failure.source);
             float action_left = kPadX + content_w - 6.0f;
-            if (row.state == FailureRow::State::Failed && callbacks_.retry_failed) {
+            if (row.state == FailureRow::State::Failed && row.failure.retryable && callbacks_.retry_failed) {
                 const auto button = Rect(s, action_left - retry_w, y + (kFailRowH - 24.0f) * 0.5f, retry_w, 24.0f);
                 failure_buttons_.push_back({ v, button });
                 const bool hot = hover_ == kHitFailRow + static_cast<int>(v);
@@ -4705,6 +4786,8 @@ void FileOperationWindow::Render() {
                 bar.bounds = Rect(s, name_x, y + 28.0f, (std::max)(right - name_x, 0.0f), 4.0f);
                 bar.value = pct < 0.0f ? 0.0f : std::clamp(pct / 100.0f, 0.0f, 1.0f);
                 bar.paused = task_paused || task_choice;
+                bar.indeterminate = pct < 0.0f && !bar.paused;
+                bar.animation_progress = static_cast<float>(GetTickCount64() % 1700) / 1700.0f;
                 painter_.DrawProgressBar(bar);
             }
         }
@@ -4712,16 +4795,16 @@ void FileOperationWindow::Render() {
             // Collapsed: "+N more", which shows them all. Expanded: "show less"
             // (with what still does not fit counted in front of it).
             std::wstring more;
-            if (other_tasks_.size() > rows)
+            if (other_task_count_ > rows)
                 more = l10n::Get(l10n::StringId::OpMoreTasksPrefix) +
-                    pulse::format::GroupedInt(other_tasks_.size() - rows) + l10n::Get(l10n::StringId::OpMoreTasksSuffix);
+                    pulse::format::GroupedInt(other_task_count_ - rows) + l10n::Get(l10n::StringId::OpMoreTasksSuffix);
             if (strip_expanded_) more += (more.empty() ? L"" : L" · ") + l10n::Get(l10n::StringId::OpStripShowLess);
-            const auto line = TaskMoreLine();
+            const auto more_line = TaskMoreLine();
             const bool hot = hover_ == kHitTaskMore || pressed_ == kHitTaskMore;
-            if (hot) painter_.FillRoundedRect(Rect(s, line.left, line.top, line.right - line.left, line.bottom - line.top),
+            if (hot) painter_.FillRoundedRect(Rect(s, more_line.left, more_line.top, more_line.right - more_line.left, more_line.bottom - more_line.top),
                                               ScaleDip(s, 4.0f), WithAlpha(theme.text, dark_ ? 0.06f : 0.037f));
             DrawEllipsizedText(compositor_, label_format_.get(),
-                               Rect(s, kPadX + 26.0f, line.top + 1.0f, content_w - 26.0f, 16.0f), more, link);
+                               Rect(s, kPadX + 26.0f, more_line.top + 1.0f, content_w - 26.0f, 16.0f), more, link);
         }
     }
 
@@ -4894,8 +4977,13 @@ LRESULT FileOperationWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM l
         const auto chrome = MakeTransferChrome(scale_,
             static_cast<float>(compositor_.Width()), static_cast<float>(compositor_.Height()),
             painter_, labels);
-        return pulse::ui::BorderlessHitTest(hwnd_, lparam, ScaleDip(scale_, kTitleH),
-            D2D1::RectF(chrome.minimize.left, 0, chrome.close.right, chrome.close.bottom));
+        // The painted caption buttons extend into the sizing frame. Keep
+        // their whole visible area clickable, including the top-right edge.
+        POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        ScreenToClient(hwnd_, &point);
+        const auto buttons = D2D1::RectF(chrome.minimize.left, 0, chrome.close.right, chrome.close.bottom);
+        if (ContainsRect(buttons, static_cast<float>(point.x), static_cast<float>(point.y))) return HTCLIENT;
+        return pulse::ui::BorderlessHitTest(hwnd_, lparam, ScaleDip(scale_, kTitleH), buttons);
     }
     case WM_GETMINMAXINFO: {
         if (status_.authorization == ops::AuthorizationState::None) break;
@@ -4911,7 +4999,11 @@ LRESULT FileOperationWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM l
         SyncRenderTimer();
         if (compositor_.Dc() && wparam != SIZE_MINIMIZED)
             compositor_.Resize(LOWORD(lparam), HIWORD(lparam));
-        InvalidateRect(hwnd_, nullptr, FALSE);
+        if (wparam != SIZE_MINIMIZED && IsWindowVisible(hwnd_) && !IsIconic(hwnd_) && !rendering_) {
+            RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
+        } else {
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
         return 0;
     case WM_ENTERSIZEMOVE:
         break;
@@ -4934,6 +5026,14 @@ LRESULT FileOperationWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM l
         ResizeForDetails(false);
         return 0;
     }
+    case kProgressPaint:
+        progress_paint_pending_ = false;
+        if (!closing_ && !rendering_ && IsWindowVisible(hwnd_) && !IsIconic(hwnd_) &&
+            GetUpdateRect(hwnd_, nullptr, FALSE)) {
+            if (status_.active) SampleGraph(GetTickCount64());
+            UpdateWindow(hwnd_);
+        }
+        return 0;
     case WM_TIMER:
         if (wparam == kZoomTimer) {
             ObservePresentation(4, GetTickCount64());
@@ -5088,6 +5188,8 @@ LRESULT FileOperationWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM l
                     if (callbacks_.pause_task) callbacks_.pause_task(status_.task_id);
                     else if (callbacks_.pause) callbacks_.pause();
                 }
+            } else if (hit == 6 && FailureView().can_retry_copy_remainder) {
+                callbacks_.retry_copy_remainder(status_.task_id);
             } else if ((hit == 6 || hit == 7) && status_.active &&
                        status_.authorization == ops::AuthorizationState::ActionRequired &&
                        status_.phase != ops::OpPhase::Cancelling) {
@@ -5130,6 +5232,7 @@ LRESULT FileOperationWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM l
         return 1;
     case WM_DESTROY:
         FlushPaintStats();
+        progress_paint_pending_ = false;
         flight_.Stop();
         KillTimer(hwnd_, kZoomTimer);
         KillTimer(hwnd_, kRenderTimer);

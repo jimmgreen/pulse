@@ -7,7 +7,7 @@ inline constexpr size_t kMaximumPayload = 8 * 1024 * 1024;
 enum Message : uint32_t {
     REQ_SEARCH = 1, REQ_CONFIG = 2, REQ_CANCEL = 3, REQ_STATUS = 4,
     REQ_PAUSE = 5, REQ_RESUME = 6, REQ_REBUILD = 7, REQ_SHUTDOWN = 8,
-    REQ_SUBSCRIBE = 9,
+    REQ_SUBSCRIBE = 9, REQ_FOLDERS = 10, REQ_FOLDER_STATUS = 11,
     RSP_BATCH = 101, RSP_STATUS = 102,
 };
 inline std::wstring PipeName(std::wstring_view token) { return L"\\\\.\\pipe\\PulseContentSearch." + std::wstring(token); }
@@ -17,6 +17,8 @@ inline ipc::MsgHeader Header(uint32_t type, uint32_t size) {
 inline void PutSubscriptionStatus(ipc::PayloadWriter& writer, const ContentSearchProgress& progress) {
     writer.PutU32(progress.subscription_error);
     writer.PutU32(static_cast<uint32_t>(progress.subscription_failure));
+    // Optional batch trailer; a previous host's short reply still parses.
+    if (progress.skipped_oversize_files) writer.PutU64(progress.skipped_oversize_files);
 }
 inline bool GetSubscriptionStatus(ipc::PayloadReader& reader, ContentSearchProgress& progress) {
     if (!reader.remaining()) return true;
@@ -26,6 +28,7 @@ inline bool GetSubscriptionStatus(ipc::PayloadReader& reader, ContentSearchProgr
         ((error == 0) != (failure == 0))) return false;
     progress.subscription_error = error;
     progress.subscription_failure = static_cast<ContentSubscriptionFailure>(failure);
+    if (reader.remaining() && !reader.GetU64(progress.skipped_oversize_files)) return false;
     return reader.remaining() == 0;
 }
 inline void PutConfig(ipc::PayloadWriter& w, const ContentIndexConfig& c) {

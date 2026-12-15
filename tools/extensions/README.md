@@ -1,6 +1,6 @@
 # Pulse Extension Development CLI & Author Toolchain
 
-Executable extensions in Pulse use the [C++20 Native SDK](../../sdk/native/README.md) (`PULSE_SDK_PREVIEW = 3`, `windows-x64`). Start with the [Native Author Quickstart](../../docs/extensions-sdk-quickstart.md) and [Native DLL Packages](../../docs/native-packages.md).
+Executable extensions in Pulse use the [C++20 Native SDK](../../sdk/native/README.md) (`PULSE_SDK_PREVIEW = 3`, `windows-x64`, 32 queryable host service interfaces: 12 `frozen` + 20 `experimental`). Start with the [Native Author Quickstart](../../docs/extensions-sdk-quickstart.md), [Native DLL Packages](../../docs/native-packages.md), and [Lifecycle & Support Policy](../../docs/extensions-sdk-lifecycle-and-support.md).
 
 `pulse_ext.py` and `package_signing.py` require Python 3.8+ (standard library only, plus Windows CNG via `ctypes` for RSA signing). Historical pre-native declarative workflow notes have been archived in the repository under `docs/archive/declarative-cli-legacy.md`.
 
@@ -8,7 +8,7 @@ Executable extensions in Pulse use the [C++20 Native SDK](../../sdk/native/READM
 
 ## Primary Native Authoring Workflow (Host-Free Offline & Optional Live Host)
 
-Global options (`--pulse EXE`, `--offline`, `--json`) precede the subcommand. `new`, `build`, `native-manifest`, `pack`, `verify`, `test`, `install`, `enable`, `disable`, `rollback`, `gc`, and `doctor` work **100% offline without `--pulse EXE`**, and `build` / `doctor --toolchain` automatically discover `vcvars64.bat`, `cmake`, and `ninja` via `vswhere.exe` when `cl.exe` is not already on `PATH`:
+Global options (`--pulse EXE`, `--offline`, `--json`) precede the subcommand. `new`, `init`, `build`, `strings`, `validate`, `native-manifest`, `pack`, `verify`, `test`, `install`, `list`, `enable`, `disable`, `rollback`, `uninstall`, `gc`, and `doctor` work **100% offline without `--pulse EXE`**, and `build` / `doctor --toolchain` automatically discover `vcvars64.bat`, `cmake`, and `ninja` via `vswhere.exe` when `cl.exe` is not already on `PATH`. Live-host subcommands (`inspect-sdk`, `compare-sdk`, `dev` [`--watch`, `--data-dir`, `--fresh`, `--no-open`, `--file`, `--config`], `run`, and `stop-host`) require a matching `--pulse EXE`:
 
 ```powershell
 # 1. Scaffold a full C++20 plugin project with a unique package ID (offline)
@@ -37,11 +37,14 @@ python tools/extensions/pulse_ext.py --pulse C:/Pulse/pulse.exe --json stop-host
 
 ## Project Templates & Samples
 
-`project_creator.py` (`pulse_ext.py new` and MCP `native_project_create`) enumerates packable full-project templates exclusively from `examples/native/catalog.json`:
+`project_creator.py` (`pulse_ext.py new` and MCP `native_project_create`) enumerates all **11 packable full-project templates** exclusively from `examples/native/catalog.json` (default: `quickstart`):
 
+- `quickstart` *(default)*: `pulse/app.hpp` + `pulse/kit.hpp` starter with context commands, Pulse-styled dialogs, background tasks, auto-saving settings page, and `zh-CN`/`zh-TW`/`en` localization.
+- `archive-dialog`: 7-Zip-style host-drawn modal dialog (`pulse.dialogs` V2: heading, icon, subject card, footnote), derived form states, and `pulse.pickers` folder picker.
 - `directory-browser`: read-only `pulse.directories` + `pulse.ui.data` paged directory browser.
 - `directory-transfer`: controlled file transfers to an explicitly opened destination directory (`pulse.fileops`).
 - `directory-workbench`: dockable/windowed workbench using `pulse.ui.mount`, `pulse.directories`, and `pulse.fileops`.
+- `file-columns`: custom Details view columns and file icon badges (`pulse.columns`, experimental) with worker-thread callbacks, tones, caching/invalidation, and dynamic retitle on language change.
 - `file-operations`: selection copy/move/recycle-bin submission and task tracking.
 - `inspector`: directory aggregation, `pulse.resources` CAS settings, and audit inspection.
 - `live-data`: streaming, paged, and delta `pulse.ui.data` provider for `virtualList`/`dataTable`/`tree`.
@@ -56,7 +59,7 @@ Additional SDK samples (not `new` templates):
 
 `new` validates `package_id` (`1..64` ASCII `[A-Za-z0-9._-]`, rejecting Windows reserved device names and reserved `sample.*` IDs), rejects symlinks and existing destinations, renders `manifest.json` (including `"contributes": {"commands": []}`), rewrites CMake project/library target names in `CMakeLists.txt`, and writes a customized `README.md`. Legacy `init` remains available for manifest-only scaffolding compatibility.
 
- Static zero-load command metadata can be declared in `manifest.json` under `contributes.commands` (`id`, `title`, optional `icon` and `shortcut`) so Pulse surfaces commands in menus/palette before loading the DLL and activates the plugin on first invocation. Dynamic selection-conditioned commands continue to register through `pulse.commands` (`commands.h`) and modal forms through `pulse.dialogs` (`dialogs.h`).
+Static zero-load command metadata can be declared in `manifest.json` under `contributes.commands` (`id`, `title`, `kinds`, `minSelection`, `maxSelection`, optional `icon`, `toolbar`, and `shortcut` object `{"key", "ctrl?", "shift?", "alt?"}`) so Pulse surfaces commands in menus/palette before loading the DLL and activates the plugin on first invocation. Dynamic selection-conditioned commands continue to register through `pulse.commands` (`commands.h`) and modal forms through `pulse.dialogs` (`dialogs.h`).
 
 ---
 
@@ -111,6 +114,6 @@ python tools/extensions/pulse_ext.py --json gc --store C:/PulseAuthor/signed-sto
 
 ## MCP Author Server, Agent Assets & SDK Verification Scripts
 
-- `native_author_mcp.py`: stdio JSON-RPC MCP server (configured via `sdk/native/mcp.example.json`, with agent playbook in `sdk/native/AGENTS.md` and skill in `sdk/native/skills/pulse-plugin-author/SKILL.md`) exposing `native_sdk_describe`, `native_project_create`, `native_project_build` (`Debug` / `RelWithDebInfo` / `Release` with auto-discovered MSVC x64, `.pdb` symbols, and VS / VS Code attach hints), `native_package_stage`, `native_package_install`, `native_host_diagnose`, `native_host_run`, `native_host_stop`, `native_plugin_test` (offline manifest/PE64 + headless `pulse_plugin_harness.exe` lifecycle/command smoke checks), and `native_host_logs` (path- and environment-redacted `extension-startup-status.json`, `extension-audit`, and crash guard attribution).
-- `check_docs_and_contracts.py`: verifies zero drift across `abi.h` (`PULSE_SDK_PREVIEW == 3`), `sdk/native/api-catalog.json`, `examples/native/catalog.json`, `schemas/extensions/manifest.schema.json` (15 `resources` + `contributes.commands`), agent assets (`AGENTS.md`, `SKILL.md`, `mcp.example.json`, `samples/sandboxed-worker`), and core documentation.
-- `bundle_native_sdk.py` & `verify_sdk_bundle.py`: packages the standalone `Pulse-NativeSDK-<version>-windows-x64.zip` with `compatibility` metadata and verifies extraction, contract checks, offline CLI verification, and 8-template project generation outside the repository tree.
+- `native_author_mcp.py`: stdio JSON-RPC MCP server (configured via `sdk/native/mcp.example.json`, with agent playbook in `sdk/native/AGENTS.md` and skill in `sdk/native/skills/pulse-plugin-author/SKILL.md`) exposing 10 tools: `native_sdk_describe`, `native_project_create`, `native_project_build` (`Debug` / `RelWithDebInfo` / `Release` with auto-discovered MSVC x64, `.pdb` symbols, and VS / VS Code attach hints), `native_package_stage`, `native_package_install`, `native_host_diagnose`, `native_host_run`, `native_host_stop`, `native_plugin_test` (offline manifest/PE64 + headless `pulse_plugin_harness.exe` lifecycle/command smoke checks), and `native_host_logs` (path- and environment-redacted `extension-startup-status.json`, `extension-audit`, and crash guard attribution).
+- `check_docs_and_contracts.py`: verifies zero drift across `abi.h` (`PULSE_SDK_PREVIEW == 3`), `sdk/native/api-catalog.json` (32 interfaces: 12 `frozen` + 20 `experimental`), `examples/native/catalog.json` (11 packable templates), `schemas/extensions/manifest.schema.json` (15 `resources` + `contributes.commands`/`iconThemes`/`themes`), agent assets (`AGENTS.md`, `SKILL.md`, `mcp.example.json`, `samples/sandboxed-worker`), and core documentation.
+- `bundle_native_sdk.py` & `verify_sdk_bundle.py`: packages the standalone `Pulse-NativeSDK-<version>-windows-x64.zip` with `compatibility` metadata and verifies extraction, contract checks, offline CLI verification, and 11-template project generation outside the repository tree.

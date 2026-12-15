@@ -3,6 +3,8 @@
 #include "../app/folder_size_store.h"
 #include <winioctl.h>
 #include <windows.h>
+#include <algorithm>
+#include <string_view>
 #include <condition_variable>
 #include <chrono>
 #include <cstdio>
@@ -356,6 +358,40 @@ void StoreArmReconcile() {
     store.Invalidate(root, 2000, 0);
     Check(pending->revision != pending_revision, "real change notifications still invalidate pending rows");
 }
+
+static void StorePathLifetime() {
+    using namespace pulse::app::folder_size;
+    Store store;
+    const auto root = Key(L"C:\\pulse-store-fixture") + L"\\" + std::wstring(180, L'x') + L"\\";
+    const auto path = [&](size_t i) { return root + std::to_wstring(i); };
+    std::set<std::wstring> keep;
+    for (size_t i = 0; i < kCacheLimit; ++i) {
+        auto* entry = store.Ensure(path(i), keep);
+        if (!entry) { Check(false, "populate the folder size cache"); return; }
+        entry->value.has_value = true;
+        entry->value.bytes = i;
+    }
+    const auto snapshot = store.Snapshot();
+    keep.insert(path(1));
+    store.Ensure(path(0), keep);
+    Check(store.Ensure(path(kCacheLimit), keep) && !store.entries.contains(path(2)) &&
+          store.entries.contains(path(0)) && store.entries.contains(path(1)),
+          "eviction respects touches and protected rows after temporary input paths expire");
+    for (const auto& [key, entry] : store.entries) keep.insert(key);
+    Check(!store.Ensure(path(kCacheLimit + 1), keep) && store.entries.size() == kCacheLimit,
+          "a fully protected cache refuses insertion without disturbing its order");
+    keep.clear();
+    for (size_t i = 0; i < kCacheLimit; ++i) {
+        if (!store.Ensure(path(kCacheLimit + 1 + i), keep)) {
+            Check(false, "replace every cached folder"); return;
+        }
+    }
+    Check(store.entries.size() == kCacheLimit && store.Snapshot().empty() &&
+          snapshot.size() == kCacheLimit && std::all_of(snapshot.begin(), snapshot.end(),
+              [&](const auto& item) { return item.first == path(item.second.bytes); }),
+          "a pending cache save still owns its paths after all entries are evicted");
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc == 3 && std::wstring(argv[1]) == L"--serve-index")
         return pulse::app::RunFolderSizeFakeIndexServer(argv[2]);
@@ -382,6 +418,11 @@ int wmain(int argc, wchar_t** argv) {
             return failures ? 1 : 0;
         }
         StoreArmReconcile();
+        StorePathLifetime();
+        if (argc == 2 && std::wstring_view(argv[1]) == L"--store-only") {
+            std::printf("[SUMMARY] %u assertions, %u failure(s)\n", checks, failures);
+            return failures ? 1 : 0;
+        }
         fs::create_directories(root / L"nested" / L"child");
         fs::create_directories(root / L"empty");
         File(root / L"nested" / L"a.bin", 1234);

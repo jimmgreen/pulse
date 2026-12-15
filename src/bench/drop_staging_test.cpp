@@ -1,4 +1,5 @@
 #include "../app/drop_staging.h"
+#include "../common/archiver_temp.h"
 
 #include <windows.h>
 #include <cstdio>
@@ -147,6 +148,153 @@ int wmain() {
     SweepDropStages(stage_root.wstring(), true);
     Check(!fsys::exists(staged_dll.parent_path().parent_path()),
           L"this process's stage, read-only copy included, is removed at exit");
+
+    // Bandizip Mode A: Shift+move stages temp sources before async Move so
+    // closing Bandizip mid-transfer cannot lose the extracted file.
+    const fsys::path bnz_extract = temp / L"BNZ.7a3f1c2b";
+    const fsys::path bnz_dest = root / L"bnz_dest";
+    fsys::create_directories(bnz_extract);
+    fsys::create_directories(bnz_dest);
+    const fsys::path bnz_file = bnz_extract / L"archive.bin";
+    Write(bnz_file, "bandizip payload");
+    std::vector<std::wstring> bnz_staged;
+    const auto bnz_stage_res = SubmitStagedDrop({bnz_file.wstring()}, temp.wstring(), stage_root.wstring(),
+                                                [&](const std::vector<std::wstring>& paths) { bnz_staged = paths; });
+    ForceRemove(bnz_extract);
+    const fsys::path bnz_moved = bnz_dest / L"archive.bin";
+    const bool bnz_move_ok = bnz_stage_res && !bnz_stage_res.error && bnz_staged.size() == 1 &&
+        MoveFileExW(bnz_staged[0].c_str(), bnz_moved.c_str(), MOVEFILE_COPY_ALLOWED) != 0;
+    Check(bnz_move_ok && Read(bnz_moved) == "bandizip payload",
+          L"staged Bandizip Mode A source survives cleanup and completes Shift+Move");
+    SweepDropStages(stage_root.wstring(), true);
+
+    // Bandizip Mode A with a custom same-volume userTempPath (outside %TEMP%):
+    // staging against the BNZ.<hex> root protects the file identically.
+    const fsys::path custom_bnz = other / L"BNZ.5a3c9e12";
+    fsys::create_directories(custom_bnz);
+    const fsys::path custom_file = custom_bnz / L"doc.txt";
+    Write(custom_file, "custom temp");
+    std::vector<std::wstring> custom_staged;
+    const auto custom_res = SubmitStagedDrop({custom_file.wstring()}, custom_bnz.wstring(), stage_root.wstring(),
+                                             [&](const std::vector<std::wstring>& paths) { custom_staged = paths; });
+    ForceRemove(custom_bnz);
+    Check(custom_res && !custom_res.error && custom_staged.size() == 1 &&
+          fsys::path(custom_staged[0]).parent_path().filename() == L"BNZ.5a3c9e12" &&
+          Read(custom_staged[0]) == "custom temp",
+          L"custom same-volume BNZ.<hex> root stages and survives cleanup");
+    SweepDropStages(stage_root.wstring(), true);
+
+    // Bandizip Mode A cancelled/wrong-password extraction: BNZ.<hex> never
+    // recreated (ERROR_PATH_NOT_FOUND) or empty (ERROR_FILE_NOT_FOUND).
+    const fsys::path missing_dir_file = temp / L"BNZ.deadbeef" / L"secret.txt";
+    const DWORD missing_dir_attrs = GetFileAttributesW(missing_dir_file.c_str());
+    const DWORD missing_dir_err = GetLastError();
+    bool missing_dir_submitted = false;
+    const auto missing_dir_res = SubmitStagedDrop({missing_dir_file.wstring()}, temp.wstring(), stage_root.wstring(),
+                                                  [&](const std::vector<std::wstring>&) { missing_dir_submitted = true; });
+    Check(missing_dir_attrs == INVALID_FILE_ATTRIBUTES && missing_dir_err == ERROR_PATH_NOT_FOUND &&
+          missing_dir_res.error == ERROR_PATH_NOT_FOUND && !missing_dir_submitted,
+          L"cancelled Mode A missing BNZ.<hex> folder surfaces ERROR_PATH_NOT_FOUND");
+
+    const fsys::path empty_bnz = temp / L"BNZ.cafebabe";
+    fsys::create_directories(empty_bnz);
+    const fsys::path missing_leaf_file = empty_bnz / L"secret.txt";
+    const DWORD missing_leaf_attrs = GetFileAttributesW(missing_leaf_file.c_str());
+    const DWORD missing_leaf_err = GetLastError();
+    bool missing_leaf_submitted = false;
+    const auto missing_leaf_res = SubmitStagedDrop({missing_leaf_file.wstring()}, temp.wstring(), stage_root.wstring(),
+                                                   [&](const std::vector<std::wstring>&) { missing_leaf_submitted = true; });
+    Check(missing_leaf_attrs == INVALID_FILE_ATTRIBUTES && missing_leaf_err == ERROR_FILE_NOT_FOUND &&
+          missing_leaf_res.error == ERROR_FILE_NOT_FOUND && !missing_leaf_submitted,
+          L"cancelled Mode A empty BNZ.<hex> folder surfaces ERROR_FILE_NOT_FOUND");
+
+    // Universal archiver_temp.h classification: ordinary Explorer %TEMP% files
+    // are external temp (copy hint + silent missing abort) but NOT archiver temp
+    // (so Shift+Move moves directly without leaving a hardlink copy behind).
+    const fsys::path explorer_temp_file = temp / L"explorer_note.txt";
+    Write(explorer_temp_file, "from explorer temp");
+    Check(pulse::common::AreAllExternalTempPaths({explorer_temp_file.wstring()}, temp.wstring(), {}, stage_root.wstring()) &&
+          !pulse::common::AreAllArchiverTempPaths({explorer_temp_file.wstring()}, {}, stage_root.wstring()),
+          L"ordinary Explorer %TEMP% file is external temp but excluded from archiver Shift+Move staging");
+
+    // All four archivers (Bandizip, 7-Zip/NanaZip, WinRAR, PeaZip) in custom
+    // directories outside %TEMP%: recognized by AreAllArchiverTempPaths and
+    // staged via EffectiveTempRootForStage so files survive archiver cleanup.
+    struct ArchiverCase {
+        fsys::path folder;
+        fsys::path file;
+        std::string bytes;
+        const wchar_t* label;
+    };
+    const std::vector<ArchiverCase> archiver_cases = {
+        {other / L"7zE1A2B3C4D", other / L"7zE1A2B3C4D" / L"from_7z.txt", "7z payload",
+         L"7-Zip/NanaZip custom temp stages via EffectiveTempRootForStage and survives cleanup"},
+        {other / L"Rar$DRa54096.31578.rartemp", other / L"Rar$DRa54096.31578.rartemp" / L"from_rar.txt", "rar payload",
+         L"WinRAR custom temp stages via EffectiveTempRootForStage and survives cleanup"},
+        {other / L"peazip-tmp" / L".pztmp" / L".pdtmpAb12_-",
+         other / L"peazip-tmp" / L".pztmp" / L".pdtmpAb12_-" / L"source" / L"from_pea.txt", "pea payload",
+         L"PeaZip custom temp stages via EffectiveTempRootForStage and survives cleanup"},
+    };
+    for (const auto& tc : archiver_cases) {
+        fsys::create_directories(tc.file.parent_path());
+        Write(tc.file, tc.bytes);
+        const std::vector<std::wstring> batch{tc.file.wstring()};
+        const bool classified =
+            pulse::common::AreAllExternalTempPaths(batch, temp.wstring(), {}, stage_root.wstring()) &&
+            pulse::common::AreAllArchiverTempPaths(batch, {}, stage_root.wstring());
+        const std::wstring eff_root =
+            pulse::common::EffectiveTempRootForStage(batch, temp.wstring(), stage_root.wstring(), true);
+        std::vector<std::wstring> arc_staged;
+        const auto arc_res = SubmitStagedDrop(batch, eff_root, stage_root.wstring(),
+                                              [&](const std::vector<std::wstring>& paths) { arc_staged = paths; });
+        ForceRemove(tc.folder);
+        Check(classified && arc_res && !arc_res.error && arc_staged.size() == 1 &&
+              Read(arc_staged[0]) == tc.bytes,
+              tc.label);
+        SweepDropStages(stage_root.wstring(), true);
+    }
+
+    const auto guest = other / L"AppData" / L"Local" / L"Temp" /
+        L"vmware-Administrator-994294241" / L"VMwareDnD" / L"2225246c";
+    const auto clip = guest / L"视频.mp4";
+    fsys::create_directories(guest);
+    Write(clip, "original media");
+    std::vector<std::wstring> vm_staged;
+    std::wstring owned;
+    const auto vm = StageDropSources({clip.wstring(), (other / L"keep.txt").wstring()},
+        temp.wstring(), stage_root.wstring(), vm_staged, owned);
+    fsys::remove(clip);
+    Write(clip, "replacement");
+    Check(vm.any && !vm.error && !owned.empty() && vm_staged.size() == 2 &&
+          Read(vm_staged[0]) == "original media" && vm_staged[1] == (other / L"keep.txt").wstring(),
+          L"VMware redirected temporary file is preserved before path replacement; ordinary file passes through");
+    DiscardDropStageDirectory(stage_root.wstring(), (other / L"keep.txt").wstring());
+    DiscardDropStageDirectory(stage_root.wstring(), owned);
+    Check(!owned.empty() && !fsys::exists(owned) && Read(clip) == "replacement" &&
+          Read(other / L"keep.txt") == "elsewhere", L"discard removes only the private staged copy");
+    using pulse::common::IsVmwareTransferPath;
+    Check(IsVmwareTransferPath(LR"(\\?\C:\Users\ADMINI~1\AppData\Local\Temp\vmware-A-B-12\VMwareDnD\A1bc2345\视频.mp4)") &&
+          !IsVmwareTransferPath(LR"(\\server\Temp\vmware-A-12\VMwareDnD\a1bc2345\x)") &&
+          !IsVmwareTransferPath(LR"(C:\Temp\vmware-A-12\VMwareDnD\a1bc2345\..\x)") &&
+          !IsVmwareTransferPath(LR"(C:\Temp\vmware-A-12\VMwareDnD\a1bc2345\x:ads)") &&
+          !IsVmwareTransferPath(LR"(C:\Temp\vmware-A-12\VMwareDnD\notes\x)") &&
+          !IsVmwareTransferPath(LR"(C:\Docs\VMwareDnD\a1bc2345\x.mp4)"),
+          L"VMware path matcher accepts the local transfer layout, not shares, traversal, streams or lookalikes");
+
+    // 7-Zip pre-placeholder directory & WinRAR bare hover filename detection
+    // (rejected for Quick Access / Favorites pinning).
+    Check(pulse::common::Is7ZipPrePlaceholderDir((temp / L"7zE1A2B3C4D").wstring(), temp.wstring()) &&
+          !pulse::common::Is7ZipPrePlaceholderDir((temp / L"7zO1A2B3C4D").wstring(), temp.wstring()) &&
+          !pulse::common::Is7ZipPrePlaceholderDir((other / L"7zE1A2B3C4D").wstring(), temp.wstring()) &&
+          pulse::common::IsBarePlaceholderFilename(L"readme.txt") &&
+          !pulse::common::IsBarePlaceholderFilename((other / L"keep.txt").wstring()),
+          L"7-Zip pre-placeholder dir and WinRAR bare hover filename detected accurately");
+
+    // Staged files inside PulseDrop must never be re-classified as external/archiver temp.
+    const fsys::path recheck_stage = stage_root / L"1234-1-1" / L"BNZ.7a3f1c2b" / L"x.txt";
+    Check(!pulse::common::IsExternalTempPath(recheck_stage.wstring(), temp.wstring(), stage_root.wstring()) &&
+          !pulse::common::AreAllArchiverTempPaths({recheck_stage.wstring()}, {}, stage_root.wstring()),
+          L"PulseDrop staged copy is never re-classified as external archiver temp");
 
     ForceRemove(root);
     wprintf(L"%d passed, %d failed\n", passed, failed);

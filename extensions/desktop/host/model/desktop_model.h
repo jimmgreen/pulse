@@ -137,6 +137,13 @@ constexpr PointI IconCellMetrics(DesktopIconSize sz) noexcept {
     }
 }
 
+// Loose cells must match hit testing and contain the complete painted label.
+constexpr PointI LooseCellMetrics(DesktopIconSize size) noexcept {
+    const auto m = IconCellMetrics(size);
+    return {m.x + 6 < kLooseCellW ? kLooseCellW : m.x + 6,
+            m.y + 6 < kLooseCellH ? kLooseCellH : m.y + 6};
+}
+
 struct BeautifySettings {
     bool dark_mode = true;
     CardMaterial default_material = CardMaterial::Acrylic;
@@ -174,7 +181,7 @@ struct BeautifySettings {
     bool glass_blur_edge = true;
     uint8_t glass_live_rate = 1;      // 0=Static/15fps (PowerSave), 1=30fps (Standard), 2=60fps (Smooth)
     // macOS 26 Tahoe Liquid Glass Dock (replaces legacy Apps tile on desktop).
-    bool dock_enabled = false;        // enabled by default on live host; false in bare unit-test fixtures
+    bool dock_enabled = false;        // new desktops start with organization only
     uint8_t dock_icon_size = 48;      // 42 (Small), 48 (Medium), 56 (Large)
     bool dock_magnification = true;
     uint16_t dock_max_scale_x100 = 152; // 132 (Subtle), 152 (Classic), 178 (Bold)
@@ -182,13 +189,32 @@ struct BeautifySettings {
     uint8_t dock_minimize_effect = 1; // 0=Off, 1=Genie (curved funnel), 2=Scale (spring scale & slide)
     uint8_t dock_position = 0;        // 0=Bottom, 1=Left, 2=Right
     bool dock_system_area = true;     // Show unified .dk-sys tray & system status capsule on Dock
+    bool dock_hide_taskbar = true;    // While the Dock is on, the Windows taskbar is hidden (no edge reveal)
+    uint8_t dock_display_mode = 0;    // 程序坞显示在: 0=跟随, 1=仅主屏, 2=固定 (dock_display_id), 3=所有屏幕
+    std::wstring dock_display_id;     // 固定: the screen's monitor device-interface ID, kept while it is unplugged
+    bool dock_win_numbers = true;     // Win+1…9 opens or switches to the Dock's n-th app (live/win_key.h)
     // Dock stacks (叠放): how a Dock folder opens when clicked, and its order.
     uint8_t dock_stack_view = 0;      // 0=Automatic, 1=Fan, 2=Grid, 3=List (overlays::DockStackView)
     uint8_t dock_stack_sort = 0;      // 0=Date created, 1=Name, 2=Date modified, 3=Kind
     bool dock_apps_stack = true;      // 应用程序 stack (Start menu apps in a grid) beside 下载
     bool dock_window_preview = true;  // 窗口预览: live thumbnails of a running app's windows on hover
+    // 程序坞样式: 0 = macOS 程序坞 (centred capsule, fisheye), 1 = 流转栏 (bottom bar with inline window pills).
+    // Both follow the desktop effect. Fresh layouts start with 流转栏; existing layouts keep their Dock style.
+    uint8_t dock_style = 0;
+    // 台前调度 (Stage Manager): the apps in use stay on the desktop, the rest wait as cards on the left.
+    bool stage_manager = true;             // 台前调度 (on unless turned off; see stage_schema in undo_history.cpp)
+    bool stage_auto_hide = false;          // 最近使用的应用: only at the edge, never just sitting there
+    uint8_t stage_fullscreen_reveal = 0;   // over a fullscreen app: 0 rest + push past the edge, 1 shortcut only, 2 never
+    uint8_t stage_seats = 3;               // apps on the stage at once, 1-4 (1: a click swaps the stage, as on the Mac)
+    uint8_t stage_strip_apps = 12;         // the strip lists this many waiting apps: 6, 12 or 20
+    // Apps left out of 台前调度 (their card's menu): app keys, and the names the Dock menu shows to bring them back.
+    std::vector<std::wstring> stage_excluded_apps;
+    std::vector<std::wstring> stage_excluded_names;
     std::vector<std::wstring> dock_pinned_paths;     // empty => auto-discover default Windows apps
     std::vector<std::wstring> dock_tray_pinned_keys; // tray icons pinned directly inside Dock .dk-sys
+    // The user's slot order inside .dk-sys ("tray:<key>", "ime", "network", "volume", "clock", ...);
+    // empty => the built-in order. Keys of slots that are hidden right now keep their place.
+    std::vector<std::wstring> dock_sys_order;
     // 天气: the city picked in settings (no location API); coordinates come from Open-Meteo's geocoder.
     std::wstring weather_city;
     WidgetPrefs widgets{};             // 小组件 (plugin settings › 小组件), ipc/widget_prefs.h
@@ -205,6 +231,11 @@ inline DockPrefs ExtractDockPrefs(const BeautifySettings& s) noexcept {
     d.magnification = s.dock_magnification;
     d.max_scale_x100 = std::clamp<uint16_t>(s.dock_max_scale_x100, 100, 195);
     d.system_area = s.dock_system_area;
+    d.hide_taskbar = s.dock_hide_taskbar;
+    d.display_mode = std::min<uint8_t>(s.dock_display_mode, 3);
+    d.win_numbers = s.dock_win_numbers;
+    d.style = std::min<uint8_t>(s.dock_style, 1);
+    d.stage_manager = s.stage_manager ? 1 : 0;
     return d;
 }
 
@@ -217,6 +248,12 @@ inline void ApplyDockPrefs(const DockPrefs& d, BeautifySettings& s) noexcept {
     s.dock_magnification = d.magnification;
     s.dock_max_scale_x100 = std::clamp<uint16_t>(d.max_scale_x100, 100, 195);
     s.dock_system_area = d.system_area;
+    s.dock_hide_taskbar = d.hide_taskbar;
+    s.dock_display_mode = std::min<uint8_t>(d.display_mode, 3);
+    s.dock_win_numbers = d.win_numbers;
+    if (d.style <= 1) s.dock_style = d.style;
+    if (d.stage_manager <= 1) s.stage_manager = d.stage_manager == 1;
+    if (s.dock_style == 1) s.dock_position = 0;   // 流转栏 runs along the bottom
 }
 
 inline uint8_t GlassPresetToModeIndex(uint8_t preset) noexcept {
@@ -323,9 +360,12 @@ struct DesktopItem {
     bool in_apps_tile = false;     // transient (UpdateAppsTileMembership): shown in the 应用 tile, not on the desktop
     std::string mapped_owner_group_id; // transient: enumerated directly from group.mapped_folder_path
     bool hidden_by_mapped_group = false; // transient: top-level folder currently displayed as a mapped group card
+    bool manual_loose_pos = false; // a user drop, including a valid (0,0), overrides Explorer's snapshot
 };
 // pinned_group_id of a shortcut dragged into the 应用 tile.
 inline constexpr char kAppsTileGroupId[] = "@apps";
+
+inline constexpr int32_t kMaxGroupRulePriority = 99;
 
 struct GroupRule {
     std::vector<std::wstring> extensions;      // lowercase dotted, e.g. {L".exe", L".msi"}
@@ -336,6 +376,10 @@ struct GroupRule {
     bool match_folders = false;
     bool match_files = true;
     bool fallback_catch_all = false;           // "未归类" fallback group
+    std::vector<std::wstring> name_suffixes;   // matches either the full name or the stem
+    std::vector<std::wstring> name_excludes;   // any matching substring vetoes the rule
+    int32_t priority = 0;                      // higher wins within a tier, then original group order
+    bool operator==(const GroupRule&) const = default;
 };
 
 enum class GroupViewMode : uint8_t { Icons, LargeIcons, Tiles, Details };
@@ -345,7 +389,10 @@ struct DesktopGroup {
     std::wstring title;
     wchar_t icon_glyph = L'\xE8B7';            // Segoe Fluent Icons glyph
     std::wstring rule_summary;                 // e.g. L"最近 7 天改过的文档"
-    std::wstring mapped_folder_path;           // optional synced directory ("对应到真实文件夹")
+    std::wstring mapped_folder_path;           // optional synced directory (映射文件夹)
+    bool mapped_folder_missing = false;        // transient: the mapped folder is gone (deleted / moved / offline)
+    bool mapped_folder_loading = false;
+    bool mapped_folder_read_failed = false;
     uint32_t accent_argb = 0;                  // 0 = inherit desktop accent
     CardMaterial material = CardMaterial::FollowHost;
     GroupSortBy sort_by = GroupSortBy::ModifiedTime;
@@ -483,6 +530,15 @@ struct DesktopTile {
     int w = 0;                                 // custom pixel width (0 = derive from size.cols)
     int h = 0;                                 // custom pixel height (0 = derive from size.rows)
     std::optional<PointI> rest_origin;         // non-destructive push-away memory
+
+    // The working rectangle is used by rendering, hit testing and drag. A display-only fit
+    // is reversible and is not a user edit; save the preferred geometry until the user moves it.
+    struct WorkAreaFit { RectI saved, applied; };
+    std::optional<WorkAreaFit> work_area_fit;
+    RectI StoredGeometry() const noexcept {
+        const RectI current{x, y, w, h};
+        return free_placed && work_area_fit && current == work_area_fit->applied ? work_area_fit->saved : current;
+    }
 };
 struct TodoItem {
     std::wstring text;
@@ -539,6 +595,18 @@ struct MonitorWorkArea {
     bool primary = true;
 };
 
+struct DesktopProject {
+    std::wstring name;
+    std::vector<std::wstring> paths;
+    bool operator==(const DesktopProject&) const = default;
+};
+
+struct LayoutProfile {
+    std::wstring name;
+    std::string snapshot_json;
+    std::wstring monitor_key;
+};
+
 struct DesktopModelState {
     BeautifySettings settings;
     std::vector<MonitorWorkArea> monitors;
@@ -546,6 +614,10 @@ struct DesktopModelState {
     std::vector<DesktopGroup> groups;
     std::vector<DesktopTile> tiles;
     std::vector<TodoItem> todos;
+    std::vector<DesktopProject> projects;
+    bool quick_access_hotkey = true;
+    std::vector<LayoutProfile> layout_profiles;
+    std::wstring active_layout_profile;
     bool widget_defaults_applied = false;      // the one-time 最近使用/日历/天气 stack on boards saved before widgets
     video::VideoWallpaperPersistedState video_wallpaper;
 };
@@ -634,6 +706,8 @@ RectI ResolveTileRect(const DesktopTile& tile, const RectI& default_board_rect) 
 std::vector<RectI> CollectTileObstacleRects(std::span<const DesktopTile> tiles,
                                             const RectI& default_board_rect,
                                             bool tiles_visible) noexcept;
+void FitFreeTilesToWorkArea(std::vector<DesktopTile>& tiles, const RectI& area,
+                            const RectI& board, std::span<const RectI> obstacles);
 void MaterializeFreeTiles(std::vector<DesktopTile>& tiles, const RectI& default_board_rect) noexcept;
 void MoveTileFreeInteractive(std::vector<DesktopTile>& tiles, size_t tile_index,
                              int proposed_x, int proposed_y,
@@ -689,6 +763,20 @@ bool ItemMatchesRule(const DesktopItem& item, const GroupRule& rule, int64_t now
 std::optional<size_t> ClassifyItemToGroup(const DesktopItem& item,
                                           std::span<const DesktopGroup> groups,
                                           int64_t now_unix_ms);
+struct GroupRulePreviewItem {
+    size_t item_index = 0;
+    std::optional<size_t> destination;         // nullopt = loose on the desktop
+    std::optional<size_t> conflict;            // best competing rule within the same tier
+    bool manual_override = false;
+};
+struct GroupRulePreview {
+    size_t assigned = 0;
+    size_t conflicts = 0;
+    size_t manual = 0;
+    std::vector<GroupRulePreviewItem> items;
+};
+GroupRulePreview PreviewGroupRule(const DesktopModelState& state, size_t group_index,
+                                  const GroupRule& proposed, int64_t now_unix_ms);
 int CompareVersionStrings(std::wstring_view a, std::wstring_view b) noexcept;
 HealthReport AnalyzeDesktopHealth(std::span<const DesktopItem> items,
                                   std::span<const InstalledAppRecord> installed_apps,
@@ -738,7 +826,7 @@ bool DailyLayoutSnapshotDue(const std::vector<std::wstring>& file_names, const L
 // does not know keeps its place (or leaves a group that no longer exists). Returns how many files it placed.
 size_t ApplyLayoutSnapshot(const DesktopModelState& snapshot, DesktopModelState& state);
 
-std::string SerializeModelStateJson(const DesktopModelState& state);
-bool DeserializeModelStateJson(std::string_view utf8, DesktopModelState& out_state);
+std::string SerializeModelStateJson(const DesktopModelState& state, bool layout_only = false);
+bool DeserializeModelStateJson(std::string_view utf8, DesktopModelState& out_state, bool layout_only = false);
 
 } // namespace pulse::desktop::model

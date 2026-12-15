@@ -70,6 +70,7 @@ enum MenuCmd : int {
     CmdTagBase = 70,        // + favorite slot - 1 (Alt+1..9)
     CmdViewBase = 80,       // + ViewModeIndex (8 stable view choices)
     CmdViewWall = 88,       // view menu: photo wall (the icon view arranged as a wall)
+    CmdViewAutoWall = 89,  // default for picture folders without an explicit view
     CmdTabColorBase = 90,   // +0..7  tab-group color swatches
     CmdTabGroupNewTab = 98,
     CmdTabGroupUngroup,
@@ -184,6 +185,8 @@ enum MenuCmd : int {
     CmdDupKeepThis = 5202,               // 重复文件 tab row: 只保留这份
     CmdDupReapplyRules = 5203,           // 重复文件 tab row: 按规则重新标
     CmdFolderLookBase = 5210,            // 文件夹外观 ▸ (folder cards): + FolderLookStore value (0..16); +19 colour strip
+    CmdFolderCoverPick = 5230,           // 文件夹外观 ▸ 选择封面图片…
+    CmdFolderCoverFromPicture = 5231,    // a picture's 设为文件夹封面 (the folder it is in)
     CmdShellStaticBase = 6000,
     CmdShellComBase = 8000,
     CmdShellComLast = CmdShellComBase + 0x7FFF, // live and predicted Shell menu IDs
@@ -234,7 +237,8 @@ inline wchar_t BuiltinMenuMnemonic(int command) {
 // rename) + built-in verbs + undo. Explorer rows are appended afterwards via
 // AppendShellSection (they grow the menu downward so open rows never move).
 std::vector<ui::FluentMenuItem> BuildItemMenu(bool can_undo, const std::wstring& undo_label,
-                                              bool folder = false, bool native_explorer = false);
+                                              bool folder = false, bool native_explorer = false,
+                                              ui::SwatchButtonStyle button_style = ui::SwatchButtonStyle::None);
 
 // Pure request selection shared by menu visibility and dispatch. Multiple selected
 // items are intentionally unsupported; background ignores the selection entirely.
@@ -244,6 +248,9 @@ std::optional<native_explorer::Request> NativeExplorerMenuRequest(int command,
 // Which settings switch owns a built-in row (BuiltinMenuItem::Count: none,
 // the row always stays).
 BuiltinMenuItem BuiltinItemForCommand(int command);
+// The Pulse item a menu row belongs to (command-less flyout headers by their
+// glyph or first child), Count for none.
+BuiltinMenuItem BuiltinItemForMenuRow(const ui::FluentMenuItem& item);
 // Drops the built-in rows the user hid on the 右键菜单 page from an item or
 // background menu, before the Explorer section is appended. A dropped row's
 // separator moves to the row above it, so groups stay apart without doubling.
@@ -298,6 +305,7 @@ struct BackgroundViewOptions {
     ui::SortDirection sort_direction = ui::SortDirection::Asc;
     int folder_sort = 0; // 0 folders first, 1 folders last, 2 mixed
     bool wall = false;   // the icon view is a photo wall
+    bool auto_wall = false;
     bool details_panel = false;
     bool can_sort = true;
     bool indexed_search = false;
@@ -342,7 +350,7 @@ std::vector<ui::FluentMenuItem> BuildSplitMenu(int current_preset);
 std::vector<ui::FluentMenuItem> BuildViewMenu(ui::ViewMode current_mode,
                                               bool details_panel = false,
                                               bool can_apply_all = false,
-                                              bool wall = false);
+                                              bool wall = false, bool auto_wall = false);
 
 // Ctrl+K / address omnibar: verbs + index hits + recent folders at the end.
 struct OmnibarQuery {

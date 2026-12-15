@@ -1,8 +1,16 @@
 #include "content_sort_sql.h"
+#ifdef PULSE_SEARCH_ENHANCED
+#include "search_pack/semantic.h"
+#include "search_pack/assets.h"
+#endif
 #include "../fs/drive_kind.h"
 #include "../fs/cloud_state.h"
 #include "content_config_storage.h"
+#include "content_folders.h"
+#include "content_directory_listing.h"
+#include "content_change_tracker.h"
 #include "content_task_search.h"
+#include "content_task_cache_coverage.h"
 #include "content_index.h"
 #include "search_trace.h"
 #include "index_feed.h"
@@ -25,6 +33,7 @@
 #include <map>
 #include <future>
 #include <optional>
+#include <utility>
 #include <winioctl.h>
 
 namespace pulse::index {
@@ -104,9 +113,12 @@ std::wstring Wide(const char* value, int n) {
     if (count) MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value, n, out.data(), count);
     return out;
 }
-std::wstring Column(sqlite3_stmt* s, int col) {
+std::wstring_view ColumnView(sqlite3_stmt* s, int col) {
     const auto* p = static_cast<const wchar_t*>(sqlite3_column_text16(s, col));
-    return p ? std::wstring(p, static_cast<size_t>(sqlite3_column_bytes16(s, col)) / 2) : std::wstring{};
+    return p ? std::wstring_view(p, static_cast<size_t>(sqlite3_column_bytes16(s, col)) / 2) : std::wstring_view{};
+}
+std::wstring Column(sqlite3_stmt* s, int col) {
+    return std::wstring(ColumnView(s, col));
 }
 struct Statement {
     sqlite3_stmt* p = nullptr;
@@ -188,7 +200,7 @@ bool Open(const std::wstring& path, sqlite3** db, bool readonly) {
     return RegisterTokenizer(*db) && Exec(*db, readonly ? "PRAGMA cache_size=-8192; PRAGMA temp_store=FILE;" : "PRAGMA cache_size=-32768; PRAGMA temp_store=FILE;");
 }
 std::wstring LongPath(const std::wstring& p) {
-    return p.starts_with(L"\\\\?\\") ? p : L"\\\\?\\" + p;
+    return content_remote::Native(p);
 }
 std::wstring Canonical(std::wstring p) {
     if (p.starts_with(L"\\\\?\\")) p.erase(0, 4);
@@ -199,17 +211,17 @@ std::wstring Canonical(std::wstring p) {
     p.assign(full, n);
     std::replace(p.begin(), p.end(), L'/', L'\\');
     while (p.size() > 3 && p.back() == L'\\') p.pop_back();
+    const auto drive = p.substr(0, 3);
+    if (::pulse::fs::IsRemoteLikeDrive(drive)) return {};
     for (size_t end = 3; end <= p.size(); ++end) {
         if (end != p.size() && p[end] != L'\\') continue;
         const DWORD attr = GetFileAttributesW(LongPath(p.substr(0, end)).c_str());
         if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_REPARSE_POINT)) return {};
     }
-    const auto drive = p.substr(0, 3);
-    if (::pulse::fs::IsRemoteLikeDrive(drive)) return {};  // mapped drive or cloud mount
     return p;
 }
 bool Same(std::wstring_view a, std::wstring_view b) {
-    return CompareStringOrdinal(a.data(), static_cast<int>(a.size()), b.data(), static_cast<int>(b.size()), TRUE) == CSTR_EQUAL;
+    return mounted::PathEqual(a, b);
 }
 bool Under(std::wstring_view path, std::wstring_view root, bool recursive = true) {
     if (root.empty()) return true;
@@ -221,6 +233,7 @@ bool Under(std::wstring_view path, std::wstring_view root, bool recursive = true
     return recursive || path.find(L'\\', next) == std::wstring_view::npos;
 }
 bool Accessible(const std::wstring& path) {
+    if (content_remote::Unc(path) || mounted::IsExplicit(path)) return content_remote::Accessible(path);
     const DWORD attr = GetFileAttributesW(LongPath(path).c_str());
     if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY) ||
         (attr & FILE_ATTRIBUTE_REPARSE_POINT) || text::IsOfflinePlaceholder(attr)) return false;
@@ -229,24 +242,58 @@ bool Accessible(const std::wstring& path) {
     if (h == INVALID_HANDLE_VALUE) return false;
     CloseHandle(h); return true;
 }
-std::wstring FileVersion(const std::wstring& path) {
-    HANDLE h = CreateFileW(LongPath(path).c_str(), FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+bool ExtractedPath(std::wstring_view path) {
+    const auto dot = path.find_last_of(L'.');
+    return dot != path.npos && IsExtractedDocumentExtension(path.substr(dot));
+}
+std::wstring ProbeFileVersion(const std::wstring& path, bool extracted, uint64_t* size, uint64_t* modified,
+                              bool require_body = false, bool live_read = false) {
+    // Reading attributes alone can succeed on a document whose body is no
+    // longer readable. Check data access without reading or hydrating it.
+    const bool remote = content_remote::Unc(path);
+    HANDLE h = CreateFileW(LongPath(path).c_str(), FILE_READ_ATTRIBUTES | (extracted || require_body || remote ? FILE_READ_DATA : 0),
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return {};
     BY_HANDLE_FILE_INFORMATION id{}; FILE_BASIC_INFO basic{};
-    const bool ok = GetFileInformationByHandle(h, &id) && GetFileInformationByHandleEx(h, FileBasicInfo, &basic, sizeof(basic));
+    const bool ok = GetFileInformationByHandle(h, &id) != FALSE;
+    const bool has_basic = ok && GetFileInformationByHandleEx(h, FileBasicInfo, &basic, sizeof(basic));
     CloseHandle(h);
-    if (!ok) return {};
-    auto version = std::to_wstring(id.dwVolumeSerialNumber) + L":" + std::to_wstring(id.nFileIndexHigh) + L":" +
-        std::to_wstring(id.nFileIndexLow) + L":" + std::to_wstring(basic.ChangeTime.QuadPart);
-    const auto dot = path.find_last_of(L'.');
+    if (!ok || (id.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE |
+        FILE_ATTRIBUTE_REPARSE_POINT | ::pulse::fs::kCloudPlaceholderAttrs))) return {};
+    // A redirector without stable file IDs or a change stamp is readable,
+    // but cannot prove that a cached body is still current.
+    if (!has_basic || (remote && ((!id.nFileIndexHigh && !id.nFileIndexLow) || !basic.ChangeTime.QuadPart))) {
+        if (!remote || !live_read) return {};
+        // Check readability and detect common mid-read changes. Never put
+        // this weak comparison token in the persistent index.
+        return content_remote::LiveStamp(id);
+    }
+    if (size) *size = (uint64_t(id.nFileSizeHigh) << 32) | id.nFileSizeLow;
+    if (modified) *modified = static_cast<uint64_t>(basic.LastWriteTime.QuadPart);
     // Re-extract documents cached by older parsers, including empty Office
     // bodies, without rebuilding unrelated text or user settings.
-    if (dot != std::wstring::npos && IsExtractedDocumentExtension(std::wstring_view(path).substr(dot)))
-        version += L":extract2";
-    return version;
+    const wchar_t* suffix = extracted ? L":extract2" : L"";
+#ifdef PULSE_SEARCH_ENHANCED
+    if (extracted && enhanced::HasOcr()) {
+        const auto dot = path.find_last_of(L'.');
+        if (dot != path.npos && (!_wcsicmp(path.c_str() + dot, L".pdf") ||
+            enhanced::ImageExtension(std::wstring_view(path).substr(dot)))) suffix = L":extract4";
+    }
+#endif
+    wchar_t version[64];
+    const int n = swprintf_s(version, L"%lu:%lu:%lu:%lld%ls", id.dwVolumeSerialNumber, id.nFileIndexHigh,
+        id.nFileIndexLow, basic.ChangeTime.QuadPart, suffix);
+    return n > 0 ? std::wstring(version, static_cast<size_t>(n)) : std::wstring{};
+}
+std::wstring FileVersion(const std::wstring& path) {
+    return ProbeFileVersion(path, ExtractedPath(path), nullptr, nullptr);
+}
+std::wstring LiveFileVersion(const std::wstring& path) {
+    return ProbeFileVersion(path, ExtractedPath(path), nullptr, nullptr, false, true);
 }
 unsigned DiskReaders(const std::wstring& path) {
+    if (content_remote::Unc(path)) return 1;
     const auto volume = L"\\\\.\\" + path.substr(0, 2);
     HANDLE h = CreateFileW(volume.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE) return 1;
@@ -290,9 +337,9 @@ std::string CandidateQuery(const ContentSearchRequest& r) {
 }
 ContentIndexConfig ReadConfig(sqlite3* db) {
     ContentIndexConfig c;
-    Statement roots(db, "SELECT path,encoding FROM roots ORDER BY path");
+    Statement roots(db, "SELECT path,encoding,s.value FROM roots LEFT JOIN settings s ON s.name='mount:'||path ORDER BY path");
     while (roots.p && sqlite3_step(roots.p) == SQLITE_ROW)
-        c.roots.push_back({Column(roots.p, 0), static_cast<text::Encoding>(sqlite3_column_int(roots.p, 1))});
+        c.roots.push_back({Column(roots.p, 0), static_cast<text::Encoding>(sqlite3_column_int(roots.p, 1)), Column(roots.p, 2)});
     Statement settings(db, "SELECT value FROM settings WHERE name='maximum_file_bytes'");
     const bool configured = settings.p && sqlite3_step(settings.p) == SQLITE_ROW;
     if (configured) c.maximum_file_bytes = static_cast<uint64_t>(sqlite3_column_int64(settings.p, 0));
@@ -321,14 +368,17 @@ struct ReadSlot {
     std::array<HANDLE, 4> slots{};
     HANDLE acquired = nullptr;
     ReadSlot(const std::wstring& path, const std::atomic<bool>* cancel = nullptr) {
-        for (size_t i = 0; i < slots.size(); ++i) slots[i] = NamedMutex(path, (L"reader" + std::to_wstring(i)).c_str());
+        bool opening = true;
         const auto deadline = GetTickCount64() + 5000;
         while ((!cancel || !cancel->load()) && GetTickCount64() < deadline) {
-            for (HANDLE slot : slots) {
+            for (size_t i = 0; i < slots.size(); ++i) {
+                auto& slot = slots[i];
+                if (opening) slot = NamedMutex(path, (L"reader" + std::to_wstring(i)).c_str());
                 if (!slot) continue;
                 const DWORD wait = WaitForSingleObject(slot, 0);
                 if (wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED) { acquired = slot; return; }
             }
+            opening = false;
             Sleep(5);
         }
     }
@@ -356,6 +406,8 @@ struct ContentIndex::Impl {
     std::wstring recoverable_error_path;
     bool stopping = false;
     bool dirty = false;
+    std::set<std::wstring> pending_roots; // protected by mu, full refresh wins
+    std::set<std::wstring> watched_roots; // writer thread
     bool reset = false;
     bool config_changed = false;
     std::atomic<unsigned> queries{0};
@@ -390,7 +442,7 @@ struct ContentIndex::Impl {
     ULONGLONG last_count_refresh = 0;
     static constexpr uint64_t kQueueBytes = 128ull * 1024 * 1024;
     std::vector<std::unique_ptr<fs::DirWatch>> watches;
-    HANDLE feed_stop = CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    HANDLE feed_stop = nullptr;
     std::thread feed_thread;
     bool feed_ready = false;
     uint64_t feed_epoch = 0;
@@ -398,29 +450,43 @@ struct ContentIndex::Impl {
     std::map<std::wstring, Change> changes;
     struct Retry { Change change; ULONGLONG due = 0; unsigned attempts = 0; };
     std::map<std::wstring, Retry> retries;
+    std::shared_ptr<ContentSessionOfficeCache> session_office;
+    std::shared_ptr<enhanced::Session> semantic;
+    std::shared_ptr<ContentChangeTracker> tracker;
+    std::wstring folder_cache;
+    FolderRefresh refresh_folders;
     const ContentAgentMode mode;
     const bool read_only;
-    explicit Impl(std::wstring value, ContentAgentMode selected) : path(value.empty() ? DatabasePath() : std::move(value)), mode(selected), read_only(selected != ContentAgentMode::LegacyWriter) {
-        writer_mutex = NamedMutex(path, L"writer");
-        pause_event = NamedEvent(path, L"paused", true);
-        rebuild_event = NamedEvent(path, L"rebuild", false);
-        for (size_t i = 0; i < query_slots.size(); ++i) query_slots[i] = NamedMutex(path, (L"reader" + std::to_wstring(i)).c_str());
+    Impl(std::wstring value, ContentAgentMode selected, const std::vector<std::wstring>& requested)
+        : path(value.empty() ? DatabasePath() : std::move(value)), pending_roots(requested.begin(), requested.end()),
+          mode(selected), read_only(selected != ContentAgentMode::LegacyWriter) {
         if (mode == ContentAgentMode::Instant) {
             if (!ReadConfigFile(path, config)) {
                 sqlite3* db = nullptr;
                 if (Open(path, &db, true)) config = ReadConfig(db);
                 if (db) sqlite3_close(db);
             }
+            // The cached local inventory can outlive the drive mapping.
+            // Drop reassigned letters before deriving either feed or walk roots.
+            std::erase_if(config.roots, [](const auto& root) {
+                return root.mount_device.empty() && !MountMatches(root);
+            });
         } else {
+            // Instant queries take a ReadSlot only when they access a database.
+            feed_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            writer_mutex = NamedMutex(path, L"writer");
+            pause_event = NamedEvent(path, L"paused", true);
+            rebuild_event = NamedEvent(path, L"rebuild", false);
+            for (size_t i = 0; i < query_slots.size(); ++i) query_slots[i] = NamedMutex(path, (L"reader" + std::to_wstring(i)).c_str());
             status.pending_files = 1; worker = std::thread([this] { Run(); });
         }
     }
     ~Impl() {
         { std::lock_guard lock(mu); stopping = true; } cv.notify_all();
-        SetEvent(feed_stop);
+        if (feed_stop) SetEvent(feed_stop);
         if (worker.joinable()) worker.join();
         if (feed_thread.joinable()) feed_thread.join();
-        CloseHandle(feed_stop);
+        if (feed_stop) CloseHandle(feed_stop);
         watches.clear();
         for (HANDLE h : query_slots) if (h) CloseHandle(h);
         if (writer_mutex) CloseHandle(writer_mutex);
@@ -478,10 +544,14 @@ struct ContentIndex::Impl {
         }
     }    bool Save(sqlite3* db, const ContentIndexConfig& c) {
         const auto previous = ReadConfig(db);
-        if (!Exec(db, "BEGIN IMMEDIATE; DELETE FROM roots; DELETE FROM exclusions; DELETE FROM scan_queue;")) return false;
+        if (!Exec(db, "BEGIN IMMEDIATE; DELETE FROM roots; DELETE FROM exclusions; DELETE FROM scan_queue; DELETE FROM settings WHERE name GLOB 'mount:*';")) return false;
         bool ok = true;
         for (const auto& r : c.roots) {
             Statement s(db, "INSERT INTO roots(path,encoding,available) VALUES(?1,?2,0)"); s.Text(1, r.path); s.Int(2, static_cast<uint32_t>(r.encoding)); ok = s.Done() && ok;
+            if (!r.mount_device.empty()) {
+                Statement binding(db, "INSERT INTO settings(name,value) VALUES('mount:'||?1,?2)");
+                binding.Text(1, r.path); binding.Text(2, r.mount_device); ok = binding.Done() && ok;
+            }
         }
         for (const auto& ex : c.excluded_directories) {
             Statement s(db, "INSERT INTO exclusions(value) VALUES(?1)"); s.Text(1, ex); ok = s.Done() && ok;
@@ -504,7 +574,8 @@ struct ContentIndex::Impl {
             const auto old_root = std::find_if(previous.roots.begin(), previous.roots.end(), [&](const auto& value) { return Same(value.path, old_root_path); });
             const auto id = static_cast<uint64_t>(sqlite3_column_int64(rows.p, 0));
             if (root == c.roots.end() || ExcludedContentPath(c, path_value) ||
-                (old_root != previous.roots.end() && old_root->encoding != root->encoding)) {
+                (old_root != previous.roots.end() && (old_root->encoding != root->encoding ||
+                    old_root->mount_device != root->mount_device))) {
                 Statement remove(db, "DELETE FROM documents WHERE id=?1"); remove.Int(1, id); ok = remove.Done();
             } else {
                 Statement move(db, "UPDATE documents SET root=?2 WHERE id=?1"); move.Int(1, id); move.Text(2, root->path); ok = move.Done();
@@ -546,6 +617,10 @@ struct ContentIndex::Impl {
         ReadResult result; result.job = std::move(job);
         const auto native = LongPath(result.job.path);
         for (int attempt = 0; attempt < 3 && ContinueIndexing(); ++attempt) {
+            if (!result.job.root.mount_device.empty() && !MountMatches(result.job.root)) {
+                result.error = ERROR_NOT_READY;
+                return result;
+            }
             WIN32_FILE_ATTRIBUTE_DATA before{}, after{};
             if (!GetFileAttributesExW(native.c_str(), GetFileExInfoStandard, &before)) { result.error = GetLastError(); return result; }
             constexpr DWORD cloud = ::pulse::fs::kCloudPlaceholderAttrs;
@@ -580,7 +655,20 @@ struct ContentIndex::Impl {
     void Store(sqlite3* db, ReadResult result) {
         if (!ContinueIndexing()) return;
         if (result.error) {
-            if (result.error == ERROR_SHARING_VIOLATION || result.error == ERROR_LOCK_VIOLATION || result.error == ERROR_RETRY) {
+            // A broken connection during extraction proves neither deletion
+            // nor an empty document. Keep the old row until a successful pass.
+            // Search still verifies the live file and permission before use.
+            if (content_remote::Unc(result.job.path) &&
+                (result.error == ERROR_NETNAME_DELETED || result.error == ERROR_BAD_NETPATH ||
+                 result.error == ERROR_NETWORK_UNREACHABLE || result.error == ERROR_CONNECTION_ABORTED ||
+                 result.error == ERROR_UNEXP_NET_ERR || result.error == ERROR_SEM_TIMEOUT)) {
+                Statement keep(db, "UPDATE documents SET epoch=?2 WHERE path=?1");
+                keep.Text(1, result.job.path); keep.Int(2, result.job.epoch);
+                Error(keep.Done() ? result.error : ERROR_WRITE_FAULT);
+                return;
+            }
+            if (!OnDemandRoot(result.job.root) &&
+                (result.error == ERROR_SHARING_VIOLATION || result.error == ERROR_LOCK_VIOLATION || result.error == ERROR_RETRY)) {
                 std::lock_guard lock(mu);
                 auto& retry = retries[result.job.path];
                 retry.change.root = result.job.root;
@@ -604,11 +692,13 @@ struct ContentIndex::Impl {
         // The file may have changed again while waiting for the writer. Never
         // publish an old body with new metadata; the notification requeues it.
         WIN32_FILE_ATTRIBUTE_DATA current{};
+        if (!result.job.root.mount_device.empty() && !MountMatches(result.job.root)) { Error(ERROR_NOT_READY); return; }
         if (!GetFileAttributesExW(LongPath(result.job.path).c_str(), GetFileExInfoStandard, &current) ||
             Stamp(current.ftLastWriteTime) != result.modified || FileVersion(result.job.path) != result.version ||
             ((static_cast<uint64_t>(current.nFileSizeHigh) << 32) | current.nFileSizeLow) != result.bytes) {
             if (GetFileAttributesW(LongPath(result.job.path).c_str()) == INVALID_FILE_ATTRIBUTES &&
                 (GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND)) Remove(db, result.job.path);
+            if (OnDemandRoot(result.job.root)) { Error(ERROR_RETRY); return; }
             std::lock_guard lock(mu);
             changes[result.job.path] = {result.job.root}; return;
         }
@@ -652,6 +742,11 @@ struct ContentIndex::Impl {
         }
         const uint64_t modified = Stamp(data.ftLastWriteTime);
         const auto version = FileVersion(p);
+        if (version.empty() && content_remote::Unc(p) && content_remote::WeakStamp(LiveFileVersion(p))) {
+            // This provider is searchable live. Retrying extraction cannot
+            // produce a stable identity, and a previous cached row is unsafe.
+            Remove(db, p); std::lock_guard lock(mu); ++status.skipped_files; return;
+        }
         {
             Statement existing(db, "SELECT size,modified,version FROM documents WHERE path=?1"); existing.Text(1, p);
             if (existing.p && sqlite3_step(existing.p) == SQLITE_ROW &&
@@ -732,11 +827,21 @@ struct ContentIndex::Impl {
                 else Error(error);
                 continue;
             }
-            if (Canonical(file).empty() || text::IsOfflinePlaceholder(attributes.dwFileAttributes)) {
+            if (content_remote::Unc(file)) {
+                if (!Under(file, change.root.path) || !content_remote::ValidShare(file) ||
+                    !content_remote::Accessible(file.substr(0, file.find_last_of(L'\\')))) {
+                    Error(ERROR_ACCESS_DENIED);
+                    continue;
+                }
+            } else if (Canonical(file).empty()) {
+                RemoveTree(db, file); continue;
+            }
+            if (text::IsOfflinePlaceholder(attributes.dwFileAttributes) ||
+                (attributes.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
                 RemoveTree(db, file); continue;
             }
             if (attributes.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-                if (change.added) { std::lock_guard lock(mu); dirty = true; }
+                if (change.added) { std::lock_guard lock(mu); pending_roots.insert(change.root.path); }
                 continue;
             }
             WIN32_FIND_DATAW data{};
@@ -779,7 +884,7 @@ struct ContentIndex::Impl {
         }
         PersistStatus();
     }
-    void Reconcile(sqlite3* db, const ContentIndexConfig& c) {
+    void Reconcile(sqlite3* db, const ContentIndexConfig& c, const std::set<std::wstring>& requested, bool full) {
         struct Cursor {
             std::deque<std::wstring> directories;
             std::wstring directory;
@@ -795,9 +900,18 @@ struct ContentIndex::Impl {
               epoch = static_cast<uint64_t>(sqlite3_column_int64(saved.p,0)); resumed = true;
           } }
         if (!resumed) ++epoch;
+        // Neither a periodic pass nor an interrupted queue grants permission
+        // to wake a provider. Only a new selection or a scoped query does.
+        full |= resumed;
+        const auto include = [&](const ContentIndexRoot& root) {
+            return requested.contains(root.path) || (full && !OnDemandRoot(root));
+        };
+        if (full) WatchRoots(c, {});
+        else WatchRoots(c, requested);
         std::vector<std::unique_ptr<Cursor>> cursors;
+        std::vector<ContentIndexRootStatus> previous;
         { std::lock_guard lock(mu); status.indexing = true; status.pending_files = 1;
-          status.skipped_files = 0; status.errors = 0; status.error = 0; status.root_status.clear(); recoverable_error_path.clear(); }
+          status.skipped_files = 0; status.errors = 0; status.error = 0; previous.swap(status.root_status); recoverable_error_path.clear(); }
         auto enqueue = [&](const ContentIndexRoot& root, Cursor& cursor, const std::wstring& directory) {
             Statement put(db, "INSERT OR IGNORE INTO scan_queue(root,path,epoch) VALUES(?1,?2,?3)");
             put.Text(1,root.path); put.Text(2,directory); put.Int(3,epoch);
@@ -806,7 +920,22 @@ struct ContentIndex::Impl {
         };
         for (const auto& root : c.roots) {
             auto cursor = std::make_unique<Cursor>();
-            cursor->available = Accessible(root.path);
+            if (!include(root)) {
+                // Keep the full configuration and row ownership. An untouched
+                // cursor must neither enumerate nor prune this root's old epoch.
+                cursor->finished = true;
+                cursors.push_back(std::move(cursor));
+                auto saved = std::find_if(previous.begin(), previous.end(),
+                    [&](const auto& item) { return item.path == root.path; });
+                ContentIndexRootStatus state;
+                if (saved != previous.end()) state = *saved;
+                state.path = root.path;
+                state.indexing = false;
+                std::lock_guard lock(mu);
+                status.root_status.push_back(std::move(state));
+                continue;
+            }
+            cursor->available = MountMatches(root) && Accessible(root.path);
             const DWORD root_error = cursor->available ? 0 : GetLastError();
             ContentIndexRootStatus state;
             state.path = root.path; state.available = cursor->available;
@@ -833,7 +962,7 @@ struct ContentIndex::Impl {
                 if (cursor.finished) continue;
                 unfinished = true;
                 { std::lock_guard lock(mu); status.current_root = root.path; }
-                reader_limit = DiskReaders(root.path);
+                reader_limit = root.mount_device.empty() ? DiskReaders(root.path) : 1;
                 if (GetTickCount64() >= service_due) {
                     ProcessChanges(db,c); while (Drain(db,false)) {}
                     PersistStatus(); service_due = GetTickCount64() + 50;
@@ -841,12 +970,28 @@ struct ContentIndex::Impl {
                 for (unsigned quantum = 0; quantum < 32 && ContinueIndexing(); ++quantum) {
                     if (cursor.find == INVALID_HANDLE_VALUE) {
                         if (cursor.directories.empty()) { cursor.finished = true; break; }
+                        if (!root.mount_device.empty() && !MountMatches(root)) {
+                            cursor.finished = true; cursor.complete = false; Error(ERROR_NOT_READY); break;
+                        }
                         cursor.directory = std::move(cursor.directories.front()); cursor.directories.pop_front();
-                        cursor.find = FindFirstFileExW((LongPath(cursor.directory) + L"\\*").c_str(), FindExInfoBasic,
-                            &cursor.data, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+                        cursor.find = content_listing::First(LongPath(cursor.directory) + L"\\*", cursor.data,
+                            FIND_FIRST_EX_LARGE_FETCH);
                         if (cursor.find == INVALID_HANDLE_VALUE) {
                             const auto error = GetLastError();
-                            if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) { cursor.complete = false; Error(error); }
+                            if (content_remote::Unc(root.path) || !root.mount_device.empty()) {
+                                if (!content_listing::EmptyDirectoryResult(LongPath(cursor.directory), error)) {
+                                    cursor.complete = false;
+                                    Error(error);
+                                    // A denied or moved child must not starve
+                                    // all sibling folders on the same share.
+                                    if (error != ERROR_ACCESS_DENIED && error != ERROR_PATH_NOT_FOUND) {
+                                        cursor.finished = true;
+                                        break;
+                                    }
+                                }
+                            } else if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) {
+                                cursor.complete = false; Error(error);
+                            }
                         }
                     }
                     if (cursor.find != INVALID_HANDLE_VALUE) {
@@ -859,8 +1004,13 @@ struct ContentIndex::Impl {
                             } else IndexFile(db,root,file,cursor.data,c);
                         }
                         if (FindNextFileW(cursor.find,&cursor.data)) continue;
-                        if (GetLastError() != ERROR_NO_MORE_FILES) { cursor.complete = false; Error(GetLastError()); }
+                        const auto error = GetLastError();
+                        if (error != ERROR_NO_MORE_FILES) { cursor.complete = false; Error(error); }
                         FindClose(cursor.find); cursor.find = INVALID_HANDLE_VALUE;
+                        if (error != ERROR_NO_MORE_FILES && (content_remote::Unc(root.path) || !root.mount_device.empty())) {
+                            cursor.finished = true;
+                            break;
+                        }
                     }
                     // Persist the frontier only after this directory's reads have
                     // committed. A restart can replay an unfinished directory safely.
@@ -876,13 +1026,15 @@ struct ContentIndex::Impl {
         while (outstanding) { if (ContinueIndexing()) ProcessChanges(db,c); Drain(db,true); }
         for (size_t i = 0; i < c.roots.size(); ++i) {
             auto& cursor = *cursors[i]; const auto& root = c.roots[i];
+            if (!include(root)) continue;
             if (cursor.available && cursor.finished && cursor.complete && ContinueIndexing()) {
                 Statement prune(db,"DELETE FROM documents WHERE root=?1 AND epoch<>?2"); prune.Text(1,root.path); prune.Int(2,epoch);
                 if (!prune.Done()) Error(ERROR_WRITE_FAULT); else if (sqlite3_changes(db)) Changed();
             }
             std::lock_guard lock(mu); auto& state = status.root_status[i];
             state.indexing = false;
-            if (state.available) state.state = cursor.finished ? ContentIndexRootStatus::State::Ready : ContentIndexRootStatus::State::Waiting;
+            if (state.available) state.state = cursor.finished && cursor.complete
+                ? ContentIndexRootStatus::State::Ready : ContentIndexRootStatus::State::Waiting;
         }
         UpdateCounts(db);
         {
@@ -1031,17 +1183,24 @@ struct ContentIndex::Impl {
         if(feed_thread.joinable()) feed_thread.join();
         ResetEvent(feed_stop);
         watches.clear();
+        watched_roots.clear();
         { std::lock_guard lock(mu); changes.clear(); retries.clear(); }
         if(c.shared_scope) {
             {std::lock_guard lock(mu);feed_ready=false;}
             feed_thread=std::thread([this,c]{WatchFeed(c);});return;
         }
+    }
+    void WatchRoots(const ContentIndexConfig& c, const std::set<std::wstring>& requested) {
         for (const auto& root : c.roots) {
+            // SMB change notifications can be lost across disconnects. Verify
+            // the inventory on demand instead of keeping a remote handle open.
+            if (content_remote::Unc(root.path) || !root.mount_device.empty() || !MountMatches(root)) continue;
+            if ((!requested.empty() && !requested.contains(root.path)) || watched_roots.contains(root.path)) continue;
             auto watch = std::make_unique<fs::DirWatch>();
-            watch->Start(root.path, [this, root, c](bool overflow, std::vector<fs::DirNotifyEvent> events) {
+            if (!watch->Start(root.path, [this, root, c](bool overflow, std::vector<fs::DirNotifyEvent> events) {
                 std::lock_guard lock(mu);
                 if (stopping) return;
-                if (overflow) dirty = true;
+                if (overflow) pending_roots.insert(root.path);
                 auto enqueue = [&](const std::wstring& relative, bool added, bool immediate, const std::wstring& old_name = {}) {
                     if (!IncludedChange(relative, c)) return;
                     if (changes.size() >= 4096) { changes.clear(); dirty = true; return; }
@@ -1060,7 +1219,8 @@ struct ContentIndex::Impl {
                         event.action == FILE_ACTION_REMOVED || renamed, renamed ? event.old_name : std::wstring{});
                 }
                 cv.notify_all();
-            }, true);
+            }, true)) continue;
+            watched_roots.insert(root.path);
             watches.push_back(std::move(watch));
         }
     }
@@ -1108,31 +1268,40 @@ struct ContentIndex::Impl {
         ContentIndexStatus previous_status;
         if (ReadStatusFile(path, previous_status)) {
             std::lock_guard lock(mu); status.revision = previous_status.revision;
+            if (!pending_roots.empty()) status.root_status = std::move(previous_status.root_status);
         }
         Changed();
         const auto database_config = ReadConfig(db);
         if (!LoadOrCreateConfig(path, database_config, durable)) Error(ERROR_WRITE_FAULT);
-        { std::lock_guard lock(mu); if (!config_changed) config = durable; c = config; config_changed = !SameConfig(database_config, config); dirty = true; }
+        { std::lock_guard lock(mu); if (!config_changed) config = durable; c = config; config_changed = !SameConfig(database_config, config);
+          dirty = pending_roots.empty() || c.shared_scope; }
         for (unsigned i = 0; i < 4; ++i) readers.emplace_back([this] { Reader(); });
         { Statement previous(db, "SELECT coalesce(max(epoch),0) FROM documents"); if (previous.p && sqlite3_step(previous.p) == SQLITE_ROW) epoch = static_cast<uint64_t>(sqlite3_column_int64(previous.p, 0)); }
         // Register before enumeration so changes during a crawl trigger another pass.
         Watch(c);
         auto last_reconcile = std::chrono::steady_clock::now();
         for (;;) {
-            bool run = false, save = false, rebuild = false;
+            bool run = false, save = false, rebuild = false, full = false;
+            std::set<std::wstring> requested;
             ContentIndexConfig external;
             if (ReadConfigFile(path, external)) { std::lock_guard lock(mu); if (!SameConfig(config, external)) { config = std::move(external); config_changed = true; status.pending_files = 1; } }
             {
                 std::unique_lock lock(mu);
-                cv.wait_for(lock, std::chrono::milliseconds(100), [&] { return stopping || ((!status.paused) && (dirty || config_changed || reset)); });
+                cv.wait_for(lock, std::chrono::milliseconds(100), [&] { return stopping || ((!status.paused) && (dirty || !pending_roots.empty() || config_changed || reset)); });
                 if (stopping) break;
                 status.paused = WaitForSingleObject(pause_event, 0) == WAIT_OBJECT_0;
                 if (WaitForSingleObject(rebuild_event, 0) == WAIT_OBJECT_0) reset = true;
                 if (status.paused) { lock.unlock(); PersistStatus(); continue; }
                 // Periodic reconciliation also recovers unavailable roots and watcher failures/overflow.
                 if (std::chrono::steady_clock::now() - last_reconcile > std::chrono::minutes(5)) dirty = true;
-                save = config_changed; rebuild = reset; run = dirty || save || rebuild;
-                if (run) { c = config; dirty = false; config_changed = false; reset = false; }
+                save = config_changed; rebuild = reset; run = dirty || save || rebuild || !pending_roots.empty();
+                full = dirty || save || rebuild;
+                requested.swap(pending_roots);
+                if (run) {
+                    // Keep WaitUntilIdle from observing a gap while watches are being armed.
+                    status.pending_files = 1;
+                    c = config; dirty = false; config_changed = false; reset = false;
+                }
             }
             if (!run) {
                 bool changed = ProcessChanges(db, c);
@@ -1153,7 +1322,7 @@ struct ContentIndex::Impl {
                 if (!Exec(db, "DELETE FROM documents")) Error(ERROR_WRITE_FAULT);
                 else if (sqlite3_changes(db)) Changed();
             }
-            if(c.shared_scope) ReconcileShared(db,c);else Reconcile(db,c);
+            if(c.shared_scope) ReconcileShared(db,c);else Reconcile(db,c,requested,full);
             PersistStatus();
             last_reconcile = std::chrono::steady_clock::now();
         }
@@ -1164,7 +1333,14 @@ struct ContentIndex::Impl {
     }
 };
 ContentIndex::ContentIndex(std::wstring path, bool read_only) : ContentIndex(std::move(path), read_only ? ContentAgentMode::Observer : ContentAgentMode::LegacyWriter) {}
-ContentIndex::ContentIndex(std::wstring path, ContentAgentMode mode) : impl_(std::make_unique<Impl>(std::move(path), mode)) {}
+ContentIndex::ContentIndex(std::wstring path, ContentAgentMode mode, const std::vector<std::wstring>& roots)
+    : impl_(std::make_unique<Impl>(std::move(path), mode, roots)) {}
+void ContentIndex::RefreshRoots(const std::vector<std::wstring>& roots) {
+    if (impl_->read_only || roots.empty()) return;
+    std::lock_guard lock(impl_->mu);
+    impl_->pending_roots.insert(roots.begin(), roots.end());
+    impl_->cv.notify_one();
+}
 ContentIndex::~ContentIndex() = default;
 bool ContentIndex::Configure(const ContentIndexConfig& input) {
     if (impl_->mode == ContentAgentMode::Observer) return false;
@@ -1173,7 +1349,18 @@ bool ContentIndex::Configure(const ContentIndexConfig& input) {
     if (input.roots.size() > 32 || input.excluded_directories.size() > 256 || input.excluded_paths.size() > 256 || !input.maximum_file_bytes || input.maximum_file_bytes > 64ull * 1024 * 1024) return false;
     auto config = input;
     for (auto& root : config.roots) {
-        root.path = Canonical(root.path);
+        if (!root.mount_device.empty()) {
+            if (config.shared_scope || !Same(impl_->path, FolderDatabasePath()) ||
+                root.path.size() <= 3 || !network_share::AbsoluteDrive(root.path)) return false;
+            if (!MountMatches(root)) {
+                const auto old = Configuration();
+                if (std::none_of(old.roots.begin(), old.roots.end(), [&](const auto& entry) {
+                    return Same(root.path, entry.path) && entry.mount_device == root.mount_device;
+                })) return false;
+            }
+        } else if (content_remote::ValidShare(root.path)) {
+            if (config.shared_scope || !Same(impl_->path, FolderDatabasePath())) return false;
+        } else root.path = Canonical(root.path);
         if (root.path.empty() || static_cast<uint32_t>(root.encoding) > 3) return false;
     }
     for (size_t i = 0; i < config.roots.size(); ++i) {
@@ -1211,7 +1398,7 @@ void ContentIndex::Rebuild() {
 }
 bool ContentIndex::WaitUntilIdle(DWORD timeout_ms) {
     std::unique_lock lock(impl_->mu);
-    return impl_->cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&] { return !impl_->config_changed && !impl_->reset && !impl_->dirty && impl_->changes.empty() && impl_->retries.empty() && !impl_->status.indexing && !impl_->status.pending_files; });
+    return impl_->cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&] { return !impl_->config_changed && !impl_->reset && !impl_->dirty && impl_->pending_roots.empty() && impl_->changes.empty() && impl_->retries.empty() && !impl_->status.indexing && !impl_->status.pending_files; });
 }
 bool ContentIndex::WaitForRevision(uint64_t revision, const std::atomic<bool>& cancel, DWORD timeout_ms) {
     const auto until = GetTickCount64() + timeout_ms;
@@ -1256,10 +1443,12 @@ bool ContentIndex::SearchCached(const ContentSearchRequest& r, const std::atomic
     bool ok = true;
     try {
         std::vector<std::wstring> live_roots;
-        Statement roots(db, "SELECT path,available FROM roots");
+        Statement roots(db, "SELECT path,available,s.value FROM roots LEFT JOIN settings s ON s.name='mount:'||path");
         int root_rc = SQLITE_DONE;
         while (roots.p && (root_rc = sqlite3_step(roots.p)) == SQLITE_ROW) {
             auto path = Column(roots.p, 0);
+            const ContentIndexRoot root{path, text::Encoding::Auto, Column(roots.p, 2)};
+            if (!SelectedForQuery(root, r.root) || !MountMatches(root)) continue;
             const auto overlaps = [&](const std::wstring& scope) {
                 return scope.empty() || Under(path, scope) || Under(scope, path);
             };
@@ -1320,21 +1509,58 @@ bool ContentIndex::SearchCached(const ContentSearchRequest& r, const std::atomic
         struct PendingMatch { std::future<QueryMatch> result; size_t bytes = 0; uint64_t file_bytes = 0; };
         std::deque<PendingMatch> pending;
         size_t pending_bytes = 0, checked_bodies = 0;
+        constexpr size_t kQueuedBodyBytes = 8 * 1024 * 1024;
+        Statement hit_version(db, "SELECT version FROM documents WHERE id=?1");
+        size_t pending_hits = 0;
         auto publish = [&] {
+            // The database snapshot is consistent, but its original Office
+            // files may have been removed, replaced or made unreadable. Check
+            // only actual hits, at batch delivery (after parallel matching).
+            // SearchTask validates its own snapshot against live files.
+            const auto discard = [&](ContentHit& hit) {
+                if (hit.removed) return false;
+                if (!snapshot && ExtractedPath(hit.path)) {
+                    uint64_t size = 0, modified = 0;
+                    const auto version = ProbeFileVersion(hit.path, true, &size, &modified);
+                    bool fresh = false;
+                    if (!version.empty() && size == hit.size && modified == hit.modified && hit_version.p) {
+                        sqlite3_reset(hit_version.p);
+                        hit_version.Int(1, hit.file_id);
+                        fresh = sqlite3_step(hit_version.p) == SQLITE_ROW && version == Column(hit_version.p, 0);
+                    }
+                    if (!fresh) {
+                        if (!progress.delta) return true;
+                        ContentHit removed; removed.path = std::move(hit.path); removed.removed = true;
+                        hit = std::move(removed);
+                        return false;
+                    }
+                }
+                if (r.maximum_hits && total >= r.maximum_hits) { progress.truncated = true; return true; }
+                ++total;
+                return false;
+            };
+            size_t kept = 0;
+            for (size_t i = 0; i < batch.size(); ++i) {
+                if (discard(batch[i])) continue;
+                if (kept != i) batch[kept] = std::move(batch[i]);
+                ++kept;
+            }
+            batch.resize(kept);
+            pending_hits = 0;
             const bool accepted = callback(progress, std::move(batch));
-            batch.clear(); last_update = GetTickCount64(); return accepted;
+            batch.clear(); last_update = GetTickCount64(); return accepted && !progress.truncated;
         };
         auto complete = [&](QueryMatch result, uint64_t file_bytes) {
             ++progress.scanned_files; progress.scanned_bytes += file_bytes;
             match_ticks += result.ticks;
             if (cancel.load()) return false;
             if (result.hit) {
-                if (r.maximum_hits && total >= r.maximum_hits) { progress.truncated = true; return false; }
-                ++total;
+                ++pending_hits;
                 if (progress.delta) batch.back() = std::move(*result.hit);
                 else batch.push_back(std::move(*result.hit));
             }
-            return !((result.hit && total == 1) || batch.size() >= 64 || GetTickCount64() - last_update >= 100) || publish();
+            return !((result.hit && !total) || (r.maximum_hits && total + pending_hits > r.maximum_hits) ||
+                batch.size() >= 64 || GetTickCount64() - last_update >= 100) || publish();
         };
         auto consume = [&] {
             while (pending.front().result.wait_for(std::chrono::milliseconds(25)) != std::future_status::ready) {
@@ -1351,8 +1577,7 @@ bool ContentIndex::SearchCached(const ContentSearchRequest& r, const std::atomic
             // Flush partial results even when later candidates do not match.
             const auto now = GetTickCount64();
             if (now - last_update >= 100) {
-                if (!callback(progress, std::move(batch))) { ok = false; break; }
-                batch.clear(); last_update = now;
+                if (!publish()) { ok = false; break; }
             }
             const auto path = Column(candidates.p, 0);
             bool body_pending = false;
@@ -1388,17 +1613,17 @@ bool ContentIndex::SearchCached(const ContentSearchRequest& r, const std::atomic
             const auto* text = reinterpret_cast<const char*>(sqlite3_column_text(cached.p, 0));
             const auto text_bytes = static_cast<size_t>(sqlite3_column_bytes(cached.p, 0));
             fetch_ticks += clock() - fetch_start;
-            while (!pending.empty() && (pending.size() >= 8 || pending_bytes + text_bytes > 8 * 1024 * 1024)) {
+            while (!pending.empty() && (pending.size() >= 8 || pending_bytes + text_bytes > kQueuedBodyBytes)) {
                 if (!consume()) { ok = false; break; }
             }
             if (!ok) break;
-            std::string body(text ? text : "", text_bytes);
+            const std::string_view row(text ? text : "", text_bytes);
             body_pending = true;
             const bool parallel = !progress.delta && checked_bodies != 0 && text_bytes >= 32768;
             if (parallel && !workers) workers = std::make_unique<QueryMatchWorkers>();
             const auto* cancellation = parallel ? &workers->cancelled : &cancel;
             const auto id = static_cast<uint64_t>(sqlite3_column_int64(candidates.p, 4));
-            auto match = [&, path, size, modified, id, body = std::move(body), cancellation] {
+            auto match = [&, path, size, modified, id, cancellation](std::string_view body) {
                 QueryMatch result; const auto start = clock();
                 if (!cancellation->load()) {
                     const auto decoded = Wide(body.data(), static_cast<int>(body.size()));
@@ -1412,13 +1637,26 @@ bool ContentIndex::SearchCached(const ContentSearchRequest& r, const std::atomic
             };
             ++checked_bodies;
             if (parallel) {
+                // A body that fills the budget cannot overlap another queued body.
+                // Keep this SQLite row alive until its worker is done. On cancellation
+                // or an exception, workers join before the cached statement is destroyed.
+                const bool borrow = text_bytes >= kQueuedBodyBytes;
+                std::packaged_task<QueryMatch()> job;
+                if (borrow) {
+                    job = std::packaged_task<QueryMatch()>([match = std::move(match), row] { return match(row); });
+                } else {
+                    job = std::packaged_task<QueryMatch()>([match = std::move(match), owned = std::string(row)] {
+                        return match(owned);
+                    });
+                }
                 pending_bytes += text_bytes;
-                pending.push_back({workers->Submit(std::packaged_task<QueryMatch()>(std::move(match))), text_bytes, size});
+                pending.push_back({workers->Submit(std::move(job)), text_bytes, size});
+                if (borrow && !consume()) { ok = false; break; }
             } else {
                 // Drain preceding jobs before synchronous rows to retain the
                 // database's global sort order, including mixed-size files.
                 while (!pending.empty()) { if (!consume()) { ok = false; break; } }
-                if (!ok || !complete(match(), size)) { ok = false; break; }
+                if (!ok || !complete(match(row), size)) { ok = false; break; }
             }
         }
         while (ok && !cancel.load() && !pending.empty()) { if (!consume()) ok = false; }
@@ -1427,7 +1665,7 @@ bool ContentIndex::SearchCached(const ContentSearchRequest& r, const std::atomic
         workers.reset();
         if (progress.truncated) ok = true;
         if (!candidates.p || (rc != SQLITE_ROW && rc != SQLITE_DONE && !cancel.load())) { progress.error = ERROR_DATABASE_FAILURE; ok = false; }
-        if (ok && !batch.empty()) ok = callback(progress, std::move(batch));
+        if (ok && !batch.empty()) ok = publish() || progress.truncated;
         LARGE_INTEGER frequency{}; QueryPerformanceFrequency(&frequency);
         TraceSearch("content_candidate_us", static_cast<uint64_t>(candidate_ticks * 1000000 / frequency.QuadPart));
         TraceSearch("content_fetch_us", static_cast<uint64_t>(fetch_ticks * 1000000 / frequency.QuadPart));
@@ -1442,19 +1680,123 @@ bool ContentIndex::SearchCached(const ContentSearchRequest& r, const std::atomic
     if (cancel.load()) { progress.error = ERROR_CANCELLED; ok = false; }
     callback(progress, {}); return ok;
 }
+void ContentIndex::BindSessionOfficeCache(std::shared_ptr<ContentSessionOfficeCache> cache) {
+    if (impl_->mode == ContentAgentMode::Instant) impl_->session_office = std::move(cache);
+}
+void ContentIndex::BindSemanticSession(std::shared_ptr<enhanced::Session> session) {
+    if (impl_->mode == ContentAgentMode::Instant) impl_->semantic = std::move(session);
+}
+void ContentIndex::BindChangeTracker(std::shared_ptr<ContentChangeTracker> tracker) {
+    if (impl_->mode == ContentAgentMode::Instant) impl_->tracker = std::move(tracker);
+}
+void ContentIndex::UseFolderCache(const std::wstring& database, FolderRefresh refresh, const ContentIndexConfig& selected) {
+    if (impl_->mode != ContentAgentMode::Instant) return;
+    IncludeNetworkFolders(impl_->config, selected);
+    impl_->folder_cache = database;
+    impl_->refresh_folders = std::move(refresh);
+}
 bool ContentIndex::SearchTask(const ContentSearchRequest& request, const std::atomic<bool>& cancel, ContentBatchCallback callback) {
     if (request.after_revision || request.mode != ContentSearchMode::Content) return Search(request, cancel, std::move(callback));
+#ifdef PULSE_SEARCH_ENHANCED
+    if (auto question = enhanced::SemanticText(request); !question.empty()) {
+        const auto config = Configuration();
+        ContentTaskCache cache{LiveFileVersion,
+            [&](const auto& path) { return ExcludedContentPath(config, path); },
+            [](const auto&, uint64_t, uint64_t, const auto&) { return false; }, true};
+        // A semantic miss needs whole passages. Reuse indexed OCR and Office
+        // text only for a live, readable file with the same identity and scope.
+        const auto& database = impl_->folder_cache.empty() ? impl_->path : impl_->folder_cache;
+        sqlite3* db = nullptr;
+        std::unique_ptr<ReadSlot> slot;
+        struct Close { sqlite3*& db; ~Close() { if (db) sqlite3_close(db); } } close{db};
+        std::unique_ptr<Statement> row;
+        std::mutex mutex;
+        ContentTaskCacheCoverage coverage(config, request);
+        if (Open(database, &db, true)) slot = std::make_unique<ReadSlot>(database, &cancel);
+        if (slot && slot->acquired) {
+            coverage.Load(ReadConfig(db));
+            row = std::make_unique<Statement>(db, "SELECT d.body FROM documents d JOIN roots r ON r.path=d.root "
+                "WHERE d.path=?1 AND d.size=?2 AND d.modified=?3 AND d.version=?4 AND r.path=?5 AND r.encoding=?6");
+            if (row->p) cache.read_cached = [&](const std::wstring& path, uint64_t size, uint64_t modified,
+                                                const std::wstring& version, std::wstring& body) {
+                const auto key = ContentScopeKey(path);
+                for (const auto& root : coverage.Indexed()) {
+                    if (path.size() <= root.stored.size() || !coverage.Allows(key, root)) continue;
+                    // Enumeration folds the root, but the indexed path keeps its spelling.
+                    auto stored = root.stored;
+                    stored.append(path, stored.size());
+                    std::lock_guard lock(mutex);
+                    row->Text(1, stored); row->Int(2, size); row->Int(3, modified); row->Text(4, version);
+                    row->Text(5, root.stored); row->Int(6, static_cast<uint64_t>(root.encoding));
+                    const bool valid = sqlite3_step(row->p) == SQLITE_ROW;
+                    if (valid) body = Column(row->p, 0);
+                    sqlite3_reset(row->p);
+                    if (valid) return true;
+                }
+                return false;
+            };
+        }
+        return enhanced::Search(config, request, question, cancel, std::move(cache), std::move(callback),
+                                impl_->session_office.get(), impl_->semantic.get());
+    }
+#endif
     ContentTiming timing(request.generation);
     const auto cache_started = ContentTiming::NowMicros();
     const auto config = Configuration();
+    ContentTaskCacheCoverage coverage(config, request);
+    const auto& database_path = impl_->folder_cache.empty() ? impl_->path : impl_->folder_cache;
+    std::unique_lock<std::timed_mutex> tracking;
+    ContentChangeTracker* tracker = nullptr;
+    bool reuse = false, complete_scan = false, stale = false;
+    size_t verified = 0;
     struct Version { uint64_t size = 0, modified = 0; std::wstring value; };
-    std::map<std::wstring, Version> versions;
+    std::map<std::wstring, Version> versions, unconfirmed;
     std::mutex versions_mutex;
     std::set<std::wstring> cached_positive_paths;
     std::unique_ptr<ReadSlot> read_slot;
+    // Fully covered folders use the existing unique path index. Keep the
+    // original snapshot and serialize its NOMUTEX connection with versions_mutex.
+    struct Lookup {
+        sqlite3* db = nullptr;
+        std::unique_ptr<Statement> row;
+        std::wstring stored_path;
+        const std::wstring* bound_root = nullptr;
+        struct Scope {
+            const ContentTaskCacheCoverage::IndexedRoot* root;
+            size_t count = 0, verified = 0;
+            bool changed = false;
+        };
+        std::vector<Scope> scopes;
+        ~Lookup() {
+            row.reset();
+            if (db) { Exec(db, "ROLLBACK"); sqlite3_close(db); }
+        }
+        bool Matches(const std::wstring& root, const std::wstring& path, uint64_t size, uint64_t modified, const std::wstring& version) {
+            if (version.empty() || path.size() <= root.size()) return false;
+            sqlite3_reset(row->p);
+            // Enumeration uses a folded root. The database path preserves its spelling.
+            // sqlite3_reset retains bindings. The indexed roots are stable
+            // throughout the scan, including switches between nested roots.
+            if (bound_root != &root) {
+                bound_root = nullptr;
+                if (sqlite3_bind_text16(row->p, 2, root.data(), static_cast<int>(root.size() * sizeof(wchar_t)),
+                        SQLITE_TRANSIENT) != SQLITE_OK) return false;
+                stored_path = root;
+                bound_root = &root;
+            }
+            stored_path.resize(root.size());
+            stored_path.append(path, root.size());
+            row->Text(1, stored_path);
+            return sqlite3_step(row->p) == SQLITE_ROW &&
+                size == static_cast<uint64_t>(sqlite3_column_int64(row->p, 0)) &&
+                modified == static_cast<uint64_t>(sqlite3_column_int64(row->p, 1)) &&
+                version == ColumnView(row->p, 2);
+        }
+    } lookup;
     struct Prefetch {
         std::thread worker;
         std::atomic<bool> stop{false}, done{false};
+        bool complete = false; // inspected only after the worker joins
         const std::atomic<bool>& cancel;
         std::mutex database_mutex;
         sqlite3* database = nullptr;
@@ -1473,6 +1815,7 @@ bool ContentIndex::SearchTask(const ContentSearchRequest& request, const std::at
     size_t hits = 0;
     bool accepted = true;
     auto deliver = [&](const ContentSearchProgress& state, std::vector<ContentHit> batch) {
+        if (state.done) complete_scan = !state.error && !state.truncated && !state.skipped_oversize_files;
         if (prefetch.done || state.done || cancel) { prefetch.Stop(); read_slot.reset(); }
         try {
             if (accepted) accepted = callback(state, std::move(batch));
@@ -1489,8 +1832,26 @@ bool ContentIndex::SearchTask(const ContentSearchRequest& request, const std::at
         const auto key = ContentScopeKey(path);
         std::lock_guard lock(versions_mutex);
         const auto found = versions.find(key);
-        return found != versions.end() && found->second.size == size && found->second.modified == modified &&
+        bool valid = found != versions.end() && found->second.size == size && found->second.modified == modified &&
             !version.empty() && found->second.value == version;
+        if (lookup.db) {
+            for (auto& scope : lookup.scopes) {
+                if (!coverage.Allows(key, *scope.root)) continue;
+                if (!cached_positive_paths.contains(key))
+                    valid = lookup.Matches(scope.root->stored, path, size, modified, version);
+                if (valid) ++scope.verified;
+                else scope.changed = true;
+                break;
+            }
+        }
+        if (valid) ++verified;
+        if (!valid && tracker && !reuse) {
+            // The metadata reader may be a few rows behind the live workers.
+            // Recheck those versions after it joins, without delaying first hit.
+            if (!lookup.db && unconfirmed.size() < 512) unconfirmed.emplace(path, Version{size, modified, version});
+            else tracker->Include(path);
+        }
+        return valid;
     };
     if (!deliver(progress, {})) {
         timing.Finish(0, 0, 0, true, ERROR_CANCELLED);
@@ -1499,36 +1860,66 @@ bool ContentIndex::SearchTask(const ContentSearchRequest& request, const std::at
     // Changed-file tasks already have a bounded candidate list. Reading the
     // full old cache before filtering those paths made every delta pay the
     // startup cost of a whole search. Read those live files directly instead.
-    bool compatible_cache = false;
-    {
-        sqlite3* cache_db = nullptr;
-        if (Open(impl_->path, &cache_db, true)) {
-            const auto cached_config = ReadConfig(cache_db);
-            compatible_cache = cached_config.default_encoding == config.default_encoding &&
-                std::all_of(config.roots.begin(), config.roots.end(), [&](const auto& root) {
-                    return std::any_of(cached_config.roots.begin(), cached_config.roots.end(), [&](const auto& cached) {
-                        return Same(root.path, cached.path) && root.encoding == cached.encoding;
-                    });
-                });
-            sqlite3_close(cache_db);
-        }
-    }
-    if (request.candidate_paths.empty() && compatible_cache) try {
-        read_slot = std::make_unique<ReadSlot>(impl_->path, &cancel);
-        sqlite3* db = nullptr;
+    if (request.candidate_paths.empty()) try {
+        sqlite3* db = impl_->tracker ? impl_->tracker->TakeReader(database_path) : nullptr;
         struct Close { sqlite3*& db; ~Close() { if (db) { Exec(db,"ROLLBACK"); sqlite3_close(db); } } } close{db};
         bool prefetch_negatives = false;
-        if (!read_slot->acquired || !Open(impl_->path, &db, true) || !Exec(db,"BEGIN")) {
+        const bool opened = db || Open(database_path, &db, true);
+        if (opened) read_slot = std::make_unique<ReadSlot>(database_path, &cancel);
+        if (!opened || !read_slot->acquired || !Exec(db,"BEGIN")) {
             // A first-run instant search does not need a persistent body cache.
-            progress.error = cancel ? ERROR_CANCELLED : impl_->mode == ContentAgentMode::Instant ? ERROR_SUCCESS : ERROR_DATABASE_FAILURE;
+            progress.error = cancel ? ERROR_CANCELLED : !opened || impl_->mode == ContentAgentMode::Instant ? ERROR_SUCCESS : ERROR_DATABASE_FAILURE;
         } else {
+            // Root encodings, row ownership, hits and negatives must describe
+            // the same read transaction even if the writer changes coverage.
+            const auto snapshot = ReadConfig(db);
+            coverage.Load(snapshot);
+            // A watcher only proves continuity for a single, fully covered
+            // folder. Filtered, partial and concurrent scans always stand alone.
+            if (impl_->tracker && request.recursive && request.root.size() > 3 &&
+                (request.roots.empty() || (request.roots.size() == 1 && request.roots.front() == request.root)) &&
+                request.filename_query.empty() && !request.minimum_file_bytes) {
+                const auto root = ContentScopeKey(request.root);
+                const bool covered = std::any_of(coverage.Indexed().begin(), coverage.Indexed().end(),
+                    [&](const auto& r) { return ContentPathUnder(root, r.key) && coverage.Allows(root, r); });
+                const auto directory = covered ? Canonical(request.root) : std::wstring{};
+                if (!directory.empty() && ContentScopeKey(directory) == root) {
+                    // A pipe client can submit the next word as soon as it sees
+                    // the terminal message, just before the previous commit.
+                    tracking = std::unique_lock(impl_->tracker->mutex, std::chrono::milliseconds(3));
+                    Statement sequence(db, "SELECT max(seq) FROM content_changes");
+                    if (tracking && sequence.p && sqlite3_step(sequence.p) == SQLITE_ROW) {
+                        tracker = impl_->tracker.get();
+                        auto cursor = tracker->Sequence();
+                        const auto current = static_cast<uint64_t>(sqlite3_column_int64(sequence.p, 0));
+                        reuse = tracker->Prepare(config, snapshot, request, database_path, directory, LongPath(directory), current);
+                        // A writer can commit a change between words. Replay its
+                        // bounded log inside this same read transaction. Gaps
+                        // cannot authorize skipping a directory walk.
+                        if (reuse && cursor < current) {
+                            Statement rows(db, "SELECT seq,path FROM content_changes WHERE seq>?1 ORDER BY seq");
+                            if (rows.p) rows.Int(1, cursor);
+                            while (rows.p && sqlite3_step(rows.p) == SQLITE_ROW) {
+                                const auto seq = static_cast<uint64_t>(sqlite3_column_int64(rows.p, 0));
+                                const auto path = Column(rows.p, 1);
+                                if (seq != cursor + 1 || path.empty()) break;
+                                if (ContentPathUnder(ContentScopeKey(path), root)) tracker->Include(path);
+                                cursor = seq;
+                            }
+                            reuse = cursor == current;
+                        }
+                    }
+                }
+            }
+        }
+        if (!coverage.Indexed().empty()) {
             // Only this snapshot opts into a bounded read-only mapping.
             MEMORYSTATUSEX memory{sizeof(memory)};
+            const auto mapping_limit = impl_->refresh_folders ? 16ull * 1024 * 1024 : 16ull * 1024 * 1024 * 1024;
             const uint64_t mapping_budget = GlobalMemoryStatusEx(&memory)
-                ? (std::min)(16ull * 1024 * 1024 * 1024, memory.ullAvailPhys / 2) : 0;
+                ? (std::min)(mapping_limit, memory.ullAvailPhys / 2) : 0;
             const auto mapping_sql = "PRAGMA mmap_size=" + std::to_string(mapping_budget);
-            Exec(db, mapping_sql.c_str());
-            Statement mapping(db, "PRAGMA mmap_size");
+            Statement mapping(db, mapping_sql.c_str());
             const uint64_t effective_mapping = mapping.p && sqlite3_step(mapping.p) == SQLITE_ROW
                 ? static_cast<uint64_t>(sqlite3_column_int64(mapping.p, 0)) : 0;
             sqlite3_reset(mapping.p);
@@ -1536,12 +1927,15 @@ bool ContentIndex::SearchTask(const ContentSearchRequest& request, const std::at
             sqlite3_progress_handler(db, 512, [](void* value) { return static_cast<const std::atomic<bool>*>(value)->load() ? 1 : 0; }, const_cast<std::atomic<bool>*>(&cancel));
             // Positive results are validated and delivered before optional
             // negative-version metadata traverses body overflow pages.
-            Statement hit_version(db, "SELECT size,modified,version FROM documents WHERE path=?1");
+            Statement hit_version(db, "SELECT size,modified,version,root FROM documents WHERE path=?1");
             bool metadata_ok = hit_version.p != nullptr;
             if (metadata_ok) {
                 auto cached_request = request;
                 // Stale hits discarded below must not consume the caller's cap.
                 cached_request.maximum_hits = 0;
+                if (request.recursive) cached_request.roots = coverage.QueryRoots();
+                cached_request.maximum_file_bytes = (std::min)(config.maximum_file_bytes, request.maximum_file_bytes);
+                cached_request.maximum_document_bytes = (std::min)(config.maximum_document_bytes, request.maximum_document_bytes);
                 const bool queried = SearchCached(cached_request, cancel, [&](const auto& state, auto batch) {
                     if (!accepted) return false;
                     progress = state; progress.done = false; progress.total_files = 0;
@@ -1549,22 +1943,24 @@ bool ContentIndex::SearchTask(const ContentSearchRequest& request, const std::at
                     for (auto& hit : batch) {
                         // A positive that failed live validation must still be
                         // scanned if a transient file-access failure recovers.
-                        cached_positive_paths.insert(ContentScopeKey(hit.path));
+                        const auto& key = *cached_positive_paths.insert(ContentScopeKey(hit.path)).first;
                         if (excluded(hit.path) || std::none_of(config.roots.begin(), config.roots.end(),
                             [&](const auto& root) { return Under(hit.path, root.path); })) continue;
-                        WIN32_FILE_ATTRIBUTE_DATA data{};
-                        if (!GetFileAttributesExW(LongPath(hit.path).c_str(),GetFileExInfoStandard,&data) ||
-                            (data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DEVICE|::pulse::fs::kCloudPlaceholderAttrs))) continue;
-                        const uint64_t size=(uint64_t(data.nFileSizeHigh)<<32)|data.nFileSizeLow;
                         sqlite3_reset(hit_version.p);
                         hit_version.Text(1, hit.path);
-                        if (sqlite3_step(hit_version.p) != SQLITE_ROW) continue;
-                        const auto version = FileVersion(hit.path);
+                        if (sqlite3_step(hit_version.p) != SQLITE_ROW ||
+                            !coverage.Allows(key, Column(hit_version.p, 3))) continue;
+                        uint64_t size = 0, modified = 0;
+                        const auto version = ProbeFileVersion(hit.path, ExtractedPath(hit.path), &size, &modified, true);
                         if (version.empty() || size != static_cast<uint64_t>(sqlite3_column_int64(hit_version.p, 0)) ||
-                            Stamp(data.ftLastWriteTime) != static_cast<uint64_t>(sqlite3_column_int64(hit_version.p, 1)) ||
-                            version != Column(hit_version.p, 2)) continue;
+                            modified != static_cast<uint64_t>(sqlite3_column_int64(hit_version.p, 1)) ||
+                            version != Column(hit_version.p, 2)) {
+                            stale = true;
+                            if (reuse) tracker->Include(hit.path);
+                            continue;
+                        }
                         if (request.maximum_hits && hits >= request.maximum_hits) { progress.truncated=true; break; }
-                        versions.emplace(ContentScopeKey(hit.path), Version{size, Stamp(data.ftLastWriteTime), version});
+                        versions.emplace(key, Version{size, modified, version});
                         hit.file_id = 0;
                         ++hits;
                         if (request.maximum_hits && hits >= request.maximum_hits) progress.truncated = true;
@@ -1583,12 +1979,71 @@ bool ContentIndex::SearchTask(const ContentSearchRequest& request, const std::at
             }
             TraceSearch("content_task_cache_ready", request.generation);
             timing.RecordStage(ContentTimingStage::CacheWait, cache_started);
-            timing.FlushProgress(0, 0, hits, true);
+            // An unchanged session finishes immediately. Keep the interval
+            // throttle for that case, and force a checkpoint before live scans.
+            timing.FlushProgress(0, 0, hits, !reuse || !prefetch_negatives || tracker->HasChanges());
             if (!metadata_ok) { versions.clear(); if (!cancel) progress.error = ERROR_DATABASE_FAILURE; }
+            if (reuse && metadata_ok) {
+                // Deleted files will be removed from the live supplement below,
+                // but their old bodies still need to be removed from SQLite.
+                stale |= tracker->HasChanges();
+                for (const auto& path : tracker->Candidates()) {
+                    const auto attr = GetFileAttributesW(LongPath(path).c_str());
+                    if (attr == INVALID_FILE_ATTRIBUTES) {
+                        const auto error = GetLastError();
+                        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) tracker->Confirm(path);
+                        continue;
+                    }
+                    sqlite3_reset(hit_version.p);
+                    hit_version.Text(1, path);
+                    if (sqlite3_step(hit_version.p) != SQLITE_ROW ||
+                        !coverage.Allows(ContentScopeKey(path), Column(hit_version.p, 3))) continue;
+                    uint64_t size = 0, modified = 0;
+                    const auto version = ProbeFileVersion(path, ExtractedPath(path), &size, &modified, true);
+                    if (!version.empty() && version == Column(hit_version.p, 2) &&
+                        size == static_cast<uint64_t>(sqlite3_column_int64(hit_version.p, 0)) &&
+                        modified == static_cast<uint64_t>(sqlite3_column_int64(hit_version.p, 1)))
+                        tracker->Confirm(path);
+                }
+            }
         }
         // All caller-owned statements have been finalized. Transfer this exact
         // transaction, rather than opening a newer snapshot after the hit query.
-        if (prefetch_negatives) {
+        if (reuse && (!prefetch_negatives || tracker->Overflowed())) reuse = false;
+        if (reuse) {
+            TraceSearch("content_task_delta", request.generation);
+            // Only an explicitly indexed folder may keep a reader. Never carry
+            // a cancellation pointer, read transaction or mapped pages across words.
+            if (!impl_->folder_cache.empty() && !tracker->HasChanges() && !cancel) {
+                sqlite3_progress_handler(db, 0, nullptr, nullptr);
+                if (Exec(db, "ROLLBACK; PRAGMA mmap_size=0") && sqlite3_get_autocommit(db) &&
+                    sqlite3_db_release_memory(db) == SQLITE_OK) tracker->KeepReader(database_path, db);
+            }
+        }
+        if (prefetch_negatives && !reuse && request.recursive && request.filename_query.empty() &&
+            !request.minimum_file_bytes && (tracker || impl_->refresh_folders)) {
+            const auto requested = ContentTaskRoots(config, request);
+            Statement total(db, "SELECT count(*) FROM documents WHERE root=?1");
+            for (const auto& root : coverage.Indexed()) {
+                if (!total.p || std::none_of(requested.begin(), requested.end(),
+                    [&](const auto& path) { return ContentPathUnder(root.key, path); })) break;
+                sqlite3_reset(total.p);
+                total.Text(1, root.stored);
+                if (sqlite3_step(total.p) != SQLITE_ROW) break;
+                lookup.scopes.push_back({&root, static_cast<size_t>(sqlite3_column_int64(total.p, 0))});
+            }
+            // Look up even small folders directly. A worker that outruns the
+            // optional prefetch would otherwise re-extract unchanged documents.
+            // Per-root counts also catch deletions outside the hits.
+            if (!lookup.scopes.empty() && lookup.scopes.size() == coverage.Indexed().size()) {
+                auto row = std::make_unique<Statement>(db, "SELECT size,modified,version FROM documents WHERE path=?1 AND root=?2");
+                if (row->p) {
+                    lookup.row = std::move(row);
+                    lookup.db = std::exchange(db, nullptr);
+                }
+            }
+        }
+        if (prefetch_negatives && !reuse && !lookup.db) {
             sqlite3_progress_handler(db, 512, [](void* value) {
                 const auto& state = *static_cast<Prefetch*>(value);
                 return state.stop || state.cancel ? 1 : 0;
@@ -1598,16 +2053,25 @@ bool ContentIndex::SearchTask(const ContentSearchRequest& request, const std::at
                 prefetch.worker = std::thread([&, database = db] {
                     const auto started = ContentTiming::NowMicros();
                     try {
-                        Statement rows(database, "SELECT path,size,modified,version FROM documents");
-                        while (!prefetch.stop && !cancel && rows.p && sqlite3_step(rows.p) == SQLITE_ROW) {
-                            const auto key = ContentScopeKey(Column(rows.p, 0));
-                            if (cached_positive_paths.contains(key)) continue;
-                            Version value{static_cast<uint64_t>(sqlite3_column_int64(rows.p, 1)),
-                                static_cast<uint64_t>(sqlite3_column_int64(rows.p, 2)), Column(rows.p, 3)};
-                            if (value.value.empty()) continue;
-                            std::lock_guard lock(versions_mutex);
-                            versions.emplace(key, std::move(value));
+                        Statement rows(database, "SELECT path,size,modified,version FROM documents WHERE root=?1");
+                        bool complete = rows.p != nullptr;
+                        for (const auto& root : coverage.Indexed()) {
+                            if (prefetch.stop || cancel || !rows.p) { complete = false; break; }
+                            sqlite3_reset(rows.p);
+                            rows.Text(1, root.stored);
+                            int step = SQLITE_OK;
+                            while (!prefetch.stop && !cancel && (step = sqlite3_step(rows.p)) == SQLITE_ROW) {
+                                const auto key = ContentScopeKey(Column(rows.p, 0));
+                                if (cached_positive_paths.contains(key) || !coverage.Allows(key, root)) continue;
+                                Version value{static_cast<uint64_t>(sqlite3_column_int64(rows.p, 1)),
+                                    static_cast<uint64_t>(sqlite3_column_int64(rows.p, 2)), Column(rows.p, 3)};
+                                if (value.value.empty()) { complete = false; continue; }
+                                std::lock_guard lock(versions_mutex);
+                                versions.emplace(key, std::move(value));
+                            }
+                            if (step != SQLITE_DONE) complete = false;
                         }
+                        prefetch.complete = complete;
                     } catch (...) { /* Optional metadata: unprepared paths are scanned. */ }
                     {
                         std::lock_guard lock(prefetch.database_mutex);
@@ -1627,15 +2091,57 @@ bool ContentIndex::SearchTask(const ContentSearchRequest& request, const std::at
         }
     } catch (const std::bad_alloc&) { progress.error = ERROR_NOT_ENOUGH_MEMORY; }
       catch (...) { progress.error = ERROR_GEN_FAILURE; }
-    if (!prefetch.worker.joinable()) read_slot.reset();
+    if (!prefetch.worker.joinable() && !lookup.db) read_slot.reset();
     if (!accepted) { timing.Finish(0, 0, hits, true, ERROR_CANCELLED); return false; }
     if (cancel || (request.maximum_hits && hits >= request.maximum_hits)) {
         progress.done=true; progress.truncated=!cancel; if(cancel) progress.error=ERROR_CANCELLED;
         timing.Finish(0, 0, hits, cancel, progress.error);
         deliver(progress,{}); return !cancel;
     }
-    ContentTaskCache cache{FileVersion, excluded, fresh, true};
-    const bool completed = RunContentTaskSupplement(config,request,cancel,cache,progress,hits,deliver, {}, &timing);
+    // Only pay for the writer, its parser threads and full reconciliation
+    // when the foreground check cannot account for both files and cache rows.
+    auto maintain = [&](bool needed) {
+        if (needed && impl_->refresh_folders && accepted && !cancel) impl_->refresh_folders(request.candidate_paths);
+    };
+    ContentTaskCache cache{LiveFileVersion, excluded, fresh, true};
+    if ((tracker || lookup.db) && !reuse) cache.probe = [](const std::wstring& path, uint64_t* size, uint64_t* modified) {
+        return ProbeFileVersion(path, ExtractedPath(path), size, modified, true);
+    };
+    std::optional<ContentSearchRequest> delta;
+    if (reuse) {
+        delta = request;
+        delta->candidate_paths = tracker->Candidates();
+        if (delta->candidate_paths.empty()) {
+            progress.done = true;
+            progress.scanned_files = progress.total_files = progress.scanned_bytes = 0;
+            if (deliver(progress, {}) && !cancel && complete_scan) tracker->Commit();
+            tracking.unlock();
+            maintain(stale);
+            timing.Finish(0, 0, hits, cancel || !accepted, progress.error);
+            return accepted && !cancel;
+        }
+    }
+    const bool completed = RunContentTaskSupplement(config, delta ? *delta : request, cancel, cache, progress,
+        hits, deliver, {}, &timing, impl_->session_office.get());
+    if (tracker && completed && accepted && !cancel && complete_scan) {
+        for (const auto& [path, observed] : unconfirmed) {
+            const auto found = versions.find(ContentScopeKey(path));
+            if (found == versions.end() || observed.value.empty() || found->second.value != observed.value ||
+                found->second.size != observed.size || found->second.modified != observed.modified) tracker->Include(path);
+            else ++verified;
+        }
+        stale |= tracker->HasChanges() || !prefetch.complete || verified != versions.size();
+        tracker->Commit();
+    } else stale = true;
+    // Closing a large mapping or freeing tens of thousands of version strings
+    // must not make a follow-up query lose its directory observation.
+    if (tracking) tracking.unlock();
+    if (lookup.db && completed && complete_scan && accepted && !cancel && impl_->refresh_folders) {
+        std::vector<std::wstring> changed;
+        for (const auto& scope : lookup.scopes)
+            if (scope.changed || scope.verified != scope.count) changed.push_back(scope.root->stored);
+        if (!changed.empty()) impl_->refresh_folders(changed);
+    } else maintain(stale);
     return completed && accepted;
 }
 } // namespace pulse::index

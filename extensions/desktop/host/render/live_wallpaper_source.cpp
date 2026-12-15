@@ -40,6 +40,18 @@ namespace wgd = winrt::Windows::Graphics::DirectX;
 namespace wgdd = winrt::Windows::Graphics::DirectX::Direct3D11;
 using ::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess;
 
+float SampleBgraLuminance(const uint8_t* pixels, uint32_t w, uint32_t h, uint32_t pitch) noexcept {
+    double sum = 0.0;
+    for (uint32_t y = 0; y < 4; ++y) {
+        const auto* row = pixels + static_cast<size_t>((2 * y + 1) * h / 8) * pitch;
+        for (uint32_t x = 0; x < 4; ++x) {
+            const auto* p = row + ((2 * x + 1) * w / 8) * 4u;
+            sum += text_contrast::RelativeLuminance({p[2] / 255.0f, p[1] / 255.0f, p[0] / 255.0f});
+        }
+    }
+    return static_cast<float>(sum / 16.0);
+}
+
 uint32_t IntervalMsForRate(uint8_t rate_mode, bool win10_fallback) noexcept {
     if (win10_fallback) {
         // Cap GDI PrintWindow path to <= 20 fps so CPU stays < 2% of one core.
@@ -185,9 +197,10 @@ struct LiveWallpaperSource::Impl {
     ComPtr<ID3D11Texture2D> gpu_sharp_tex;
     ComPtr<ID2D1Bitmap1> sharp_bitmap;
     ComPtr<ID2D1Bitmap1> frost_bitmap;
-    ComPtr<ID3D11Texture2D> lum_probe_gpu;
     ComPtr<ID3D11Texture2D> lum_probe_staging;
     ComPtr<ID3D11Texture2D> black_probe_staging;
+    HANDLE lum_source = nullptr; // Identity only, owned by the video player.
+    bool lum_pending = false;
     float avg_luminance = -1.0f;
     uint64_t last_lum_sample_ms = 0;
     bool frost_valid = false;
@@ -283,6 +296,13 @@ struct LiveWallpaperSource::Impl {
         wake_posted.store(false, std::memory_order_release);
     }
 
+    void ResetLuminance() noexcept {
+        lum_source = nullptr;
+        lum_pending = false;
+        last_lum_sample_ms = 0;
+        avg_luminance = -1.0f;
+    }
+
     void ReleaseGpu() noexcept {
         opened_shared_handle = nullptr;
         opened_shared_dev.Reset();
@@ -294,7 +314,6 @@ struct LiveWallpaperSource::Impl {
         frost_bitmap.Reset();
         sharp_bitmap.Reset();
         gpu_sharp_tex.Reset();
-        lum_probe_gpu.Reset();
         lum_probe_staging.Reset();
         black_probe_staging.Reset();
         owner_dc.Reset();
@@ -304,7 +323,7 @@ struct LiveWallpaperSource::Impl {
         // WGC frame as out of bounds until the next SyncState.
         sharp_w = sharp_h = frost_w = frost_h = 0;
         frost_valid = false;
-        avg_luminance = -1.0f;
+        ResetLuminance();
     }
 
     void PostCoalescedFrameWake() noexcept {
@@ -628,6 +647,7 @@ struct LiveWallpaperSource::Impl {
             return true;
         }
 
+        ResetLuminance();
         frost_bitmap.Reset();
         sharp_bitmap.Reset();
         gpu_sharp_tex.Reset();
@@ -720,11 +740,41 @@ struct LiveWallpaperSource::Impl {
         bake_dc->SetTarget(nullptr);
     }
 
-    void MaybeUpdateAverageLuminance(ID3D11Device* d3d) noexcept {
+    void BlendLuminance(float sample) noexcept {
+        avg_luminance = avg_luminance < 0.0f ? sample : avg_luminance * 0.65f + sample * 0.35f;
+    }
+
+    void UpdateCpuLuminance(const uint8_t* pixels, uint32_t pitch, bool snapshot) noexcept {
+        if (snapshot || lum_source) ResetLuminance();
+        lum_pending = false;
         const uint64_t now = GetTickCount64();
-        if (now - last_lum_sample_ms < 500u || !d3d || !gpu_sharp_tex || sharp_w < 8 || sharp_h < 8) {
-            return;
+        if (last_lum_sample_ms && now - last_lum_sample_ms < 500u) return;
+        last_lum_sample_ms = now;
+        BlendLuminance(SampleBgraLuminance(pixels, sharp_w, sharp_h, pitch));
+    }
+
+    void MaybeUpdateAverageLuminance(ID3D11DeviceContext* ctx, HANDLE source = nullptr) noexcept {
+        if (lum_source != source) {
+            ResetLuminance();
+            lum_source = source;
         }
+        // Consume the previous frame's probe before scheduling another one. Mapping
+        // directly after the copies usually returns WAS_STILL_DRAWING on hardware.
+        if (lum_pending) {
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            const HRESULT hr = ctx->Map(lum_probe_staging.Get(), 0, D3D11_MAP_READ,
+                                        D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
+            if (hr == DXGI_ERROR_WAS_STILL_DRAWING) return;
+            lum_pending = false;
+            if (SUCCEEDED(hr)) {
+                const float sample = SampleBgraLuminance(static_cast<const uint8_t*>(mapped.pData),
+                                                        4, 4, mapped.RowPitch);
+                ctx->Unmap(lum_probe_staging.Get(), 0);
+                BlendLuminance(sample);
+            }
+        }
+        const uint64_t now = GetTickCount64();
+        if (last_lum_sample_ms && now - last_lum_sample_ms < 500u) return;
         last_lum_sample_ms = now;
 
         if (!lum_probe_staging) {
@@ -737,12 +787,8 @@ struct LiveWallpaperSource::Impl {
             sd.SampleDesc.Count = 1;
             sd.Usage = D3D11_USAGE_STAGING;
             sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-            if (FAILED(d3d->CreateTexture2D(&sd, nullptr, &lum_probe_staging))) return;
+            if (FAILED(owner_d3d->CreateTexture2D(&sd, nullptr, &lum_probe_staging))) return;
         }
-
-        ComPtr<ID3D11DeviceContext> ctx;
-        d3d->GetImmediateContext(&ctx);
-        if (!ctx) return;
 
         // Copy 4x4 distributed single-pixel probes across the scene into staging[y, x].
         for (uint32_t y = 0; y < 4; ++y) {
@@ -754,21 +800,7 @@ struct LiveWallpaperSource::Impl {
             }
         }
 
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        if (SUCCEEDED(ctx->Map(lum_probe_staging.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped)) &&
-            mapped.pData) {
-            double sum = 0.0;
-            for (uint32_t y = 0; y < 4; ++y) {
-                const auto* row = static_cast<const uint8_t*>(mapped.pData) + y * mapped.RowPitch;
-                for (uint32_t x = 0; x < 4; ++x) {
-                    const uint8_t* p = row + x * 4u;
-                    sum += text_contrast::RelativeLuminance({p[2] / 255.0f, p[1] / 255.0f, p[0] / 255.0f});
-                }
-            }
-            ctx->Unmap(lum_probe_staging.Get(), 0);
-            const float inst = static_cast<float>(sum / 16.0);
-            avg_luminance = (avg_luminance < 0.0f) ? inst : (avg_luminance * 0.65f + inst * 0.35f);
-        }
+        lum_pending = true;
     }
 };
 
@@ -1021,7 +1053,7 @@ bool LiveWallpaperSource::ConsumePendingFrame(ID3D11Device* d3d_device,
             if (need_frost) {
                 impl_->BakeQuarterFrost(d2d_dc);
             }
-            impl_->MaybeUpdateAverageLuminance(d3d_device);
+            impl_->MaybeUpdateAverageLuminance(d3d_ctx.Get());
             ++impl_->frames_imported;
             return true;
         } catch (...) {
@@ -1056,7 +1088,7 @@ bool LiveWallpaperSource::ConsumePendingFrame(ID3D11Device* d3d_device,
         if (need_frost) {
             impl_->BakeQuarterFrost(d2d_dc);
         }
-        impl_->MaybeUpdateAverageLuminance(d3d_device);
+        impl_->UpdateCpuLuminance(pixels.data(), cw * 4u, false);
         ++impl_->frames_imported;
         return true;
     }
@@ -1157,7 +1189,7 @@ bool LiveWallpaperSource::ImportSharedVideoTexture(ID3D11Device* d3d_device,
     if (need_frost) {
         impl_->BakeQuarterFrost(d2d_dc);
     }
-    impl_->MaybeUpdateAverageLuminance(d3d_device);
+    impl_->MaybeUpdateAverageLuminance(ctx.Get(), shared_nt_handle);
     ++impl_->frames_imported;
     return true;
 }
@@ -1172,6 +1204,7 @@ bool LiveWallpaperSource::ImportBgraSnapshot(ID3D11Device* d3d_device,
                                              uint32_t logical_h,
                                              bool need_frost) noexcept {
     if (!impl_ || !d3d_device || !d2d_dc || !bgra || w == 0 || h == 0) return false;
+    if (w > UINT32_MAX / 4u || (stride && stride < w * 4u)) return false;
     if (!impl_->internal_video_mode) {
         SetInternalVideoMode(true);
     }
@@ -1224,7 +1257,7 @@ bool LiveWallpaperSource::ImportBgraSnapshot(ID3D11Device* d3d_device,
     if (need_frost) {
         impl_->BakeQuarterFrost(d2d_dc);
     }
-    impl_->MaybeUpdateAverageLuminance(d3d_device);
+    impl_->UpdateCpuLuminance(upload_ptr, upload_pitch, true);
     ++impl_->frames_imported;
     return true;
 }

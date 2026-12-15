@@ -13,6 +13,7 @@
 #include "../common/text_format.h"
 #include "../ops/clipboard.h"
 #include "../ui/picker_saved_toast.h"
+#include "../ui/window_effect_support.h"
 #include "../ui/ui_renderer.h"
 #include <algorithm>
 #include <unordered_map>
@@ -102,10 +103,13 @@ void Notify(AppState& s, Watch& watch, const picker_save::Completion& completion
     const WPARAM token = watch.next_action++;
     if (watch.actions.size() >= 64) watch.actions.clear();
     watch.actions.emplace(token, request.path);
+    ui::StandalonePopupPolicy glass;
+    if (ui::WindowEffectFromId(s.appPrefs.window_effect) == ui::WindowEffect::LiquidGlass)
+        glass = {s.appPrefs.window_glass, ui::standalone_popup_factory};
     ui::ShowPickerSavedToast(s.core.host.Hwnd(), s.darkMode, s.accentColor,
         std::move(title), std::move(detail), {
             {l10n::Get(I::AiAsstShowInPulse), ShowMessage(), token},
-            {l10n::Get(I::CopyPath), CopyMessage(), token}});
+            {l10n::Get(I::CopyPath), CopyMessage(), token}}, glass);
 }
 }
 

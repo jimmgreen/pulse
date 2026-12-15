@@ -16,9 +16,15 @@ for %%A in (%*) do (
 if not defined PULSE_DIALOG_BUILD_X86 set "PULSE_DIALOG_BUILD_X86=build-x86"
 
 if defined PULSE_SKIP_BUILD goto after_release_build
+rem The on-demand dialog pack catalog is compiled into pulse.exe and setup, so the
+rem x86 takeover binaries it pins must exist before the x64 build runs.
+if defined PULSE_X64_ONLY (
+    set "PULSE_DIALOG_X86_CLEAR=1"
+) else (
+    call "%~dp0scripts\build_dialog_x86.bat" "%PULSE_DIALOG_BUILD_X86%" || exit /b 1
+    for %%I in ("%PULSE_DIALOG_BUILD_X86%") do set "PULSE_DIALOG_X86_DIR=%%~fI"
+)
 call "%~dp0build_release.bat" || exit /b 1
-if defined PULSE_X64_ONLY goto after_release_build
-call "%~dp0scripts\build_dialog_x86.bat" "%PULSE_DIALOG_BUILD_X86%" || exit /b 1
 :after_release_build
 
 if defined PULSE_X64_ONLY (

@@ -13,5 +13,6 @@ bool IsSidebarTagPath(const std::wstring& path);
 bool UpdateSidebarTagDrag(AppState& s, int my);
 // insert_at is the gap in display order (0 = before the first tag row).
 void CommitSidebarTagDrag(AppState& s, const std::wstring& path, size_t insert_at);
+bool MoveSidebarTagRelative(AppState& s, const app::TagId& id, const std::wstring& anchor, bool after);
 
 }  // namespace pulse

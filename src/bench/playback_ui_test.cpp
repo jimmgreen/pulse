@@ -1,4 +1,5 @@
 #include "../ui/quick_preview_window.h"
+#include "../ui/ffmpeg_playback.h"
 #include "../common/localization.h"
 #include <windowsx.h>
 #include <commctrl.h>
@@ -415,6 +416,91 @@ struct QuickPreviewPlaybackProbe {
         q.Close(); DestroyWindow(owner); Pump(800);
         return failures ? 1 : 0;
     }
+    static int RunLoopGeometry(const std::wstring& path, bool embedded) {
+        HWND owner = CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"Video loop test owner",
+            WS_OVERLAPPEDWINDOW, 20, 20, 1130, 780, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        QuickPreviewWindow q;
+        if (!owner) return 1;
+        if (embedded) {
+            if (!q.InitializeEmbedded(owner, WM_APP + 1, WM_APP + 2, WM_APP + 3)) {
+                DestroyWindow(owner); return 1;
+            }
+            ShowWindow(owner, SW_SHOWNOACTIVATE);
+            q.ShowEmbedded(Item(path), RECT{0, 0, 1100, 730}, false, false);
+            q.video_.Play(true);
+        } else {
+            if (!q.Initialize(owner, WM_APP + 1, WM_APP + 2)) { DestroyWindow(owner); return 1; }
+            q.Show(Item(path), false, WindowEffect::None, false);
+        }
+        const auto resize = [&](int w, int h) {
+            if (embedded) { q.SetEmbeddedBounds({0, 0, w, h}); return; }
+            SendMessageW(q.hwnd_, WM_ENTERSIZEMOVE, 0, 0);
+            SetWindowPos(q.hwnd_, nullptr, 0, 0, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
+            SendMessageW(q.hwnd_, WM_EXITSIZEMOVE, 0, 0);
+        };
+        resize(1100, 730);
+        const bool ready = Until([&] {
+            const auto s = q.video_.Snapshot();
+            uint64_t serial = 0;
+            const auto f = q.video_.Frame(serial);
+            return s.ready && s.playing && s.position > 4'000'000 && (!s.ffmpeg || (f && f->width >= 800));
+        });
+        Check(ready, "real preview reaches a playing frame at the initial large size");
+        if (!ready) { q.Close(); DestroyWindow(owner); return 1; }
+        q.options_.loop = 1;
+        const auto backend = q.video_.Snapshot().ffmpeg;
+        resize(540, 400);
+        RECT frame{};
+        GetWindowRect(q.hwnd_, &frame);
+        const auto picture = q.VideoFrameRect(q.video_.Snapshot());
+        uint64_t serial = 0;
+        const auto first = q.video_.Frame(serial);
+        const auto last = GetTickCount64() + 20'000;
+        int wraps = 0;
+        bool window_stable = true, picture_stable = true, decode_stable = true;
+        int64_t prior_pos = q.video_.Snapshot().position;
+        SIZE changed{};
+        while (GetTickCount64() < last && wraps < 2) {
+            Pump(20);
+            const auto s = q.video_.Snapshot();
+            const auto f = q.video_.Frame(serial);
+            RECT current{};
+            GetWindowRect(q.hwnd_, &current);
+            window_stable &= EqualRect(&frame, &current) != FALSE;
+            const auto area = q.VideoFrameRect(s);
+            picture_stable &= area.left == picture.left && area.top == picture.top &&
+                area.right == picture.right && area.bottom == picture.bottom;
+            if (f && first && (f->width != first->width || f->height != first->height)) {
+                decode_stable = false;
+                changed = {static_cast<LONG>(f->width), static_cast<LONG>(f->height)};
+            }
+            if (s.playing && !s.ended && prior_pos - s.position > s.duration / 2) ++wraps;
+            if (s.playing || s.ended) prior_pos = s.position;
+        }
+        Pump(200);
+        const auto s = q.video_.Snapshot();
+        uint64_t last_serial = 0;
+        const auto post = q.video_.Frame(last_serial);
+        if (post && first && (post->width != first->width || post->height != first->height)) {
+            decode_stable = false;
+            changed = {static_cast<LONG>(post->width), static_cast<LONG>(post->height)};
+        }
+        std::printf("[LOOP] backend=%s wraps=%d window=%ldx%ld picture=%.0fx%.0f decoder=%ux%u changed=%ldx%ld stable=%d/%d/%d embedded=%d\n",
+            backend ? "FFmpeg" : "MediaFoundation", wraps, frame.right - frame.left, frame.bottom - frame.top,
+            picture.right - picture.left, picture.bottom - picture.top,
+            first ? first->width : 0, first ? first->height : 0, changed.cx, changed.cy,
+            window_stable, picture_stable, decode_stable, embedded);
+        Check(wraps == 2 && s.playing && !s.ended && SUCCEEDED(s.error) && SUCCEEDED(s.control_error),
+            "two natural EOF wraps continue playback with healthy controls");
+        Check(window_stable && picture_stable && decode_stable,
+            "manual window, video viewport and established decoder size survive both wraps");
+        q.options_.loop = 0;
+        Check(Until([&] { return q.video_.Snapshot().ended; }), "loop off stops on the next natural EOF");
+        Pump(650);
+        Check(q.video_.Snapshot().ended && !q.video_.Snapshot().playing, "loop off does not restart");
+        q.Close(); DestroyWindow(owner);
+        return failures ? 1 : 0;
+    }
     static int RunVideo(const std::wstring& path) {
         HWND owner = CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"Video preview test owner",
             WS_OVERLAPPEDWINDOW, 40, 40, 680, 500, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -441,9 +527,30 @@ struct QuickPreviewPlaybackProbe {
                 return TRUE;
             }, reinterpret_cast<LPARAM>(&visible_child));
             Check(q.visible() && visible_child, "video render child is visible with nonempty bounds");
+            auto options = q.options_;
+            options.space_closes = false;
+            q.SetOptions(options);
             SendMessageW(q.hwnd_, WM_KEYDOWN, VK_SPACE, 0); Pump(300);
             Check(q.visible() && !q.video_.Snapshot().playing, "space pauses video without closing preview");
             Capture(q, L"build\\playback-check\\target-video-controls.bmp");
+            // A user-selected window size is authoritative even if a late
+            // backend notification supplies the movie's intrinsic dimensions.
+            SetWindowPos(q.hwnd_, nullptr, 0, 0, static_cast<int>(700 * q.scale_),
+                         static_cast<int>(500 * q.scale_), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            RECT kept{};
+            GetWindowRect(q.hwnd_, &kept);
+            options.remember_size = true;
+            options.remembered = kept;
+            options.size_mode = static_cast<int>(PreviewSizeMode::Fit);
+            q.SetOptions(options);
+            q.FitToContent(48, 48);
+            RECT after{};
+            GetWindowRect(q.hwnd_, &after);
+            Check(q.visible() && EqualRect(&after, &kept), "late fit preserves remembered preview size");
+            options.space_closes = true;
+            q.SetOptions(options);
+            SendMessageW(q.hwnd_, WM_KEYDOWN, VK_SPACE, 0);
+            Check(!q.visible(), "space-to-close preference closes video preview");
         }
         q.Close(); DestroyWindow(owner); Pump(800);
         return failures ? 1 : 0;
@@ -536,12 +643,15 @@ int wmain(int argc, wchar_t** argv) {
     const bool tracks_only = argc == 3 && wcscmp(argv[1], L"--tracks-only") == 0;
     const bool video_only = argc == 3 && wcscmp(argv[1], L"--video-only") == 0;
     const bool end_seek_only = argc == 3 && wcscmp(argv[1], L"--end-seek-only") == 0;
-    if (argc != 2 && !video_only && !end_seek_only && !tracks_only) return 2;
+    const bool loop_embedded = argc == 3 && wcscmp(argv[1], L"--loop-size-embedded") == 0;
+    const bool loop_size = loop_embedded || (argc == 3 && wcscmp(argv[1], L"--loop-size") == 0);
+    if (argc != 2 && !video_only && !end_seek_only && !tracks_only && !loop_size) return 2;
     OleInitialize(nullptr);
     INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_STANDARD_CLASSES}; InitCommonControlsEx(&controls);
     pulse::l10n::Initialize(GetModuleHandleW(nullptr), L"zh-CN");
     const int result = tracks_only ? pulse::ui::QuickPreviewPlaybackProbe::RunTracks(argv[2])
         : end_seek_only ? pulse::ui::QuickPreviewPlaybackProbe::RunEndSeek(argv[2])
+        : loop_size ? pulse::ui::QuickPreviewPlaybackProbe::RunLoopGeometry(argv[2], loop_embedded)
         : video_only ? pulse::ui::QuickPreviewPlaybackProbe::RunVideo(argv[2])
         : pulse::ui::QuickPreviewPlaybackProbe::Run(argv[1]);
     OleUninitialize(); return result;

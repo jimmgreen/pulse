@@ -1,4 +1,5 @@
 #pragma once
+#include "flyout_plate_painter.h"
 #include "fluent_components.h"
 
 #include <cstdint>
@@ -40,7 +41,8 @@ public:
     // instead of stacking over it: the outcome of the work it reported.
     void ReplaceNextSnack() noexcept { replace_next_ = true; }
     bool HandleMessage(HWND owner, UINT message, WPARAM wparam, LPARAM lparam);
-    void Draw(Compositor& compositor, const Theme& theme, float scale, bool high_contrast);
+    void Draw(Compositor& compositor, const Theme& theme, float scale, bool high_contrast,
+              const FlyoutPlatePainter& glass = {});
     // Whether the toast takes input. A dismissed toast still draws its exit
     // for ~150 ms; Bounds is always the settled layout (hit-testing never
     // follows the motion).
@@ -56,7 +58,8 @@ public:
     }
 private:
     void Dismiss(HWND owner);
-    void DrawSnack(Compositor& compositor, const Theme& theme, float scale, bool high_contrast);
+    void DrawSnack(Compositor& compositor, const Theme& theme, float scale, bool high_contrast,
+                   const FlyoutPlatePainter& glass);
     // Where the coming / replacing / leaving motion stands this frame.
     struct Pose {
         float dy = 0.0f;             // drop below the settled place, px
@@ -106,6 +109,6 @@ private:
     bool StackMoving() const noexcept;
     void AccountTime(ULONGLONG now) noexcept;  // spend time on the expiry unless paused
     void DrawGhosts(Compositor& compositor, const SnackPalette& pal, float scale, float height,
-                    const Pose& pose, bool high_contrast);
+                    const Pose& pose, bool high_contrast, const Theme& theme, const FlyoutPlatePainter& glass);
 };
 }

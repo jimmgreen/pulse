@@ -7,11 +7,22 @@
 
 namespace pulse::preview {
 
-enum class WordFileFormat { Unknown, OpenXml, Binary, Rtf };
+enum class WordFileFormat { Unknown, OpenXml, Binary, Rtf, WordXml, Html };
 
 // Decided by content, not extension: ".doc" files are often really .docx
-// (ZIP) or RTF saved under the old name, and the reverse happens too.
+// (ZIP), RTF, Word 2003 XML, or HTML/MHTML saved under the old name, and the
+// reverse happens too.
 WordFileFormat SniffWordFile(const std::wstring& path);
+
+// True if the file is an [MS-CFB] container encrypted either as an Office
+// binary doc (WordDocument FIB flags) or encrypted OOXML (EncryptedPackage).
+bool IsEncryptedOfficeCompoundFile(const std::wstring& path);
+
+// Word 2003 WordprocessingML XML (<w:wordDocument> / <?mso-application Word.Document?>).
+bool ReadWordXmlModel(const std::wstring& path, DocModel& model, std::wstring* error, bool* truncated = nullptr);
+
+// HTML / MHTML saved with a .doc or .docx extension (common OA/enterprise exports).
+bool ReadHtmlDocModel(const std::wstring& path, DocModel& model, std::wstring* error, bool* truncated = nullptr);
 
 // Word 97-2003 binary document ([MS-DOC] inside an [MS-CFB] compound file;
 // the reading order follows Apache POI HWPF): the body text through the piece

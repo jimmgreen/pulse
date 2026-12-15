@@ -1,5 +1,6 @@
 // context_menu.cpp — See context_menu.h.
 #include "context_menu.h"
+#include "context_menu_fold.h"
 #include "folder_alias.h"
 #include "app_model.h"
 #include "../common/localization.h"
@@ -83,7 +84,8 @@ ui::FluentMenuItem UndoItem(bool can_undo, const std::wstring& undo_label) {
 } // namespace
 
 std::vector<ui::FluentMenuItem> BuildItemMenu(bool can_undo, const std::wstring& undo_label,
-                                              bool folder, bool native_explorer) {
+                                              bool folder, bool native_explorer,
+                                              ui::SwatchButtonStyle button_style) {
     std::vector<ui::FluentMenuItem> items;
     items.push_back(Item(CmdOpen, l10n::Get(l10n::StringId::Open).c_str(), kGlyphOpen));
 
@@ -99,6 +101,17 @@ std::vector<ui::FluentMenuItem> BuildItemMenu(bool can_undo, const std::wstring&
         { CmdDelete, {}, false, false, kGlyphDelete, BuiltinMenuMnemonic(CmdDelete) },
         { CmdRename, {}, false, false, kGlyphRename, BuiltinMenuMnemonic(CmdRename) },
     };
+    if (button_style != ui::SwatchButtonStyle::None) {
+        // Explorer command-bar style: name each button under its glyph.
+        static constexpr l10n::StringId kLabels[] = {
+            l10n::StringId::Cut, l10n::StringId::Copy,
+            l10n::StringId::Delete, l10n::StringId::Rename,
+        };
+        for (size_t i = 0; i < strip.quick_swatches.size() && i < std::size(kLabels); ++i) {
+            strip.quick_swatches[i].label = l10n::Get(kLabels[i]);
+            strip.quick_swatches[i].button_style = button_style;
+        }
+    }
     strip.separator_after = true;
     items.push_back(std::move(strip));
 
@@ -204,6 +217,14 @@ BuiltinMenuItem BuiltinItemForRow(const ui::FluentMenuItem& item) {
     if (item.glyph == kGlyphGroupMenu) return BuiltinMenuItem::Group;
     return BuiltinMenuItem::Count;
 }
+} // namespace
+
+BuiltinMenuItem BuiltinItemForMenuRow(const ui::FluentMenuItem& item) {
+    return BuiltinItemForRow(item);
+}
+
+namespace {
+const bool kFoldClassifierSet = (g_fold_builtin_of = &BuiltinItemForMenuRow, true);
 } // namespace
 
 namespace {
@@ -553,7 +574,7 @@ ui::FluentMenuItem BuildGroupMenu(const BackgroundViewOptions& options) {
 void AppendBackgroundViewCommands(std::vector<ui::FluentMenuItem>& items,
                                   const BackgroundViewOptions& options) {
     auto view = Item(CmdNone, l10n::Get(l10n::StringId::View).c_str(), kGlyphViewMenu);
-    view.children = BuildViewMenu(options.view_mode, options.details_panel, options.filesystem, options.wall);
+    view.children = BuildViewMenu(options.view_mode, options.details_panel, options.filesystem, options.wall, options.auto_wall);
     auto sort = Item(CmdNone, l10n::Get(l10n::StringId::SortBy).c_str(), kGlyphSortMenu, nullptr, options.can_sort);
     sort.children = BuildSortMenu(options);
     auto refresh = Item(CmdRefresh, l10n::Get(l10n::StringId::Refresh).c_str(), L"\xE72C", L"F5");
@@ -566,7 +587,7 @@ void AppendBackgroundViewCommands(std::vector<ui::FluentMenuItem>& items,
     if (options.filesystem) {
         if (!items.empty()) items.back().separator_after = true;
         items.push_back(Item(CmdFolderProperties,
-            l10n::Get(l10n::StringId::Properties).c_str(), kGlyphProperties));
+            l10n::Get(l10n::StringId::CtxMenuFolderProperties).c_str(), kGlyphProperties));
     }
 }
 
@@ -606,7 +627,7 @@ std::vector<ui::FluentMenuItem> BuildSplitMenu(int current_preset) {
 }
 
 std::vector<ui::FluentMenuItem> BuildViewMenu(ui::ViewMode current_mode, bool details_panel,
-                                              bool can_apply_all, bool wall) {
+                                              bool can_apply_all, bool wall, bool auto_wall) {
     static constexpr l10n::StringId labels[] = {
         l10n::StringId::ViewExtraLarge, l10n::StringId::ViewLarge,
         l10n::StringId::MediumIcons, l10n::StringId::ViewSmall,
@@ -647,6 +668,9 @@ std::vector<ui::FluentMenuItem> BuildViewMenu(ui::ViewMode current_mode, bool de
     items.push_back(std::move(panel));
     if (can_apply_all) {
         items.back().separator_after = true;
+        auto automatic = Item(CmdViewAutoWall, l10n::Get(l10n::StringId::PhotoWallAuto).c_str(), L"");
+        automatic.checked = auto_wall;
+        items.push_back(std::move(automatic));
         items.push_back(Item(CmdApplyViewToAllFolders,
             l10n::Get(l10n::StringId::ApplyViewAllFolders).c_str(), L"\xE8B3"));
     }

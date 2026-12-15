@@ -34,11 +34,12 @@ constexpr float kFooterHeight = 30.0f;
 constexpr float kHeaderPadLeft = 14.0f;
 constexpr float kBadgeSize = 26.0f;
 constexpr float kIconButton = 30.0f;
-constexpr float kCloseWidth = 46.0f;
+constexpr float kCloseWidth = kCaptionButtonWidth;
 constexpr float kTitleMin = 96.0f;    // narrower title areas fold the next level
 constexpr float kMetaMin = 200.0f;    // the meta line needs this much
 constexpr float kOpenTextMax = 190.0f;
 constexpr float kGlyphSize = 16.0f * 0.66f;
+constexpr float kCaptionIcon = 18.0f;  // the main title bar's caption icon box
 constexpr wchar_t kPrevGlyph[] = L"\xE72B";
 constexpr wchar_t kNextGlyph[] = L"\xE72A";
 constexpr wchar_t kMoreGlyph[] = L"\xE712";
@@ -172,12 +173,13 @@ QuickPreviewWindow::ChromePalette QuickPreviewWindow::Palette() const {
     }
     // The photo viewer is dark whatever the theme.
     const bool dark = dark_ || Immersive();
-    p.bg = dark ? HexColor(0x151515) : HexColor(0xF7F7F7);
-    p.ink = dark ? HexColor(0xF4F4F4) : HexColor(0x202020);
-    p.ink2 = dark ? HexColor(0xA8A8A8) : HexColor(0x5F5F5F);
-    p.ink3 = dark ? HexColor(0x767676) : HexColor(0x9A9A9A);
-    p.line = dark ? HexColor(0xFFFFFF, 0.09f) : HexColor(0x000000, 0.09f);
-    p.hover = dark ? HexColor(0xFFFFFF, 0.08f) : HexColor(0x000000, 0.06f);
+    // A theme pack's tokens recolor the chrome; Pulse's own neutral greys otherwise.
+    p.bg = ThemePackColorOr("background", dark, dark ? HexColor(0x151515) : HexColor(0xF7F7F7));
+    p.ink = ThemePackColorOr("text", dark, dark ? HexColor(0xF4F4F4) : HexColor(0x202020));
+    p.ink2 = ThemePackColorOr("textSecondary", dark, dark ? HexColor(0xA8A8A8) : HexColor(0x5F5F5F));
+    p.ink3 = ThemePackColorOr("textDisabled", dark, dark ? HexColor(0x767676) : HexColor(0x9A9A9A));
+    p.line = ThemePackColorOr("strokeDivider", dark, dark ? HexColor(0xFFFFFF, 0.09f) : HexColor(0x000000, 0.09f));
+    p.hover = ThemePackColorOr("fillHover", dark, dark ? HexColor(0xFFFFFF, 0.08f) : HexColor(0x000000, 0.06f));
     p.on_hover = p.ink;
     p.accent = accent_;
     p.on_accent = AutoAccentText(accent_);
@@ -201,6 +203,14 @@ void QuickPreviewWindow::RefreshItemFacts() {
     }
     media_kind_ = folder ? 0 : QuickPreviewMediaKind(item_.path);
     OnGalleryItem();
+    if (!folder && !ext.empty()) {
+        const auto it = association_cache_.find(ext);
+        if (it != association_cache_.end()) {
+            type_name_ = it->second.type;
+            open_app_ = it->second.app;
+            return;
+        }
+    }
     // A bare probe name: the registry answers, the disk is never touched.
     const std::wstring probe = folder ? std::wstring(L"folder") : L"file." + ext;
     SHFILEINFOW info{};
@@ -215,10 +225,6 @@ void QuickPreviewWindow::RefreshItemFacts() {
                             : upper + pulse::l10n::Get(pulse::l10n::StringId::File);
     }
     if (folder || ext.empty()) return;
-    if (const auto it = open_app_cache_.find(ext); it != open_app_cache_.end()) {
-        open_app_ = it->second;
-        return;
-    }
     const std::wstring dotted = L"." + ext;
     wchar_t exe[MAX_PATH * 2]{};
     DWORD length = ARRAYSIZE(exe);
@@ -231,7 +237,7 @@ void QuickPreviewWindow::RefreshItemFacts() {
                                         dotted.c_str(), nullptr, name, &length)))
             open_app_ = ShortAppName(name);
     }
-    open_app_cache_.emplace(ext, open_app_);
+    association_cache_.emplace(ext, FileAssociation{type_name_, open_app_});
 }
 
 std::wstring QuickPreviewWindow::OpenLabel() const {
@@ -394,13 +400,13 @@ void QuickPreviewWindow::ToggleLabels(const wchar_t* (&labels)[2]) const {
     else if (toggle_kind_ == ToggleKind::NotebookSource)
         labels[0] = pulse::l10n::Get(StringId::Notebook).c_str();
     else if (toggle_kind_ == ToggleKind::DocHandler)
-        labels[0] = pulse::l10n::Get(StringId::Document).c_str();
+        labels[0] = pulse::l10n::Get(StringId::PreviewOfficeReading).c_str();
     else if (toggle_kind_ == ToggleKind::TextReading) {
         labels[0] = pulse::l10n::Get(StringId::PreviewReadingMode).c_str();
         labels[1] = pulse::l10n::Get(StringId::PreviewMonospaceMode).c_str();
     }
     if (toggle_kind_ == ToggleKind::TableHandler || toggle_kind_ == ToggleKind::DocHandler)
-        labels[1] = pulse::l10n::Get(StringId::System).c_str();
+        labels[1] = pulse::l10n::Get(StringId::PreviewOfficeSystemLayout).c_str();
 }
 
 float QuickPreviewWindow::ToggleSegmentWidth(int segment) const {
@@ -417,7 +423,9 @@ void QuickPreviewWindow::LayoutHeader() {
     const float header = HeaderHeight();
     const float cy = header * 0.5f;
     HeaderLayout h;
-    h.close = D2D1::RectF(width - kCloseWidth * s, 0, width, header);
+    // The dialogs' caption button, at the top of the taller header (the
+    // whole column under it still closes, NcHitTest).
+    h.close = D2D1::RectF(width - kCloseWidth * s, 0, width, (std::min)(header, kDialogTitleBarHeight * s));
     const bool has_nav = HasNavigation();
     h.nav_visible = has_nav;
     h.counter_text.clear();
@@ -697,13 +705,19 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
     // Close.
     if (close_hover_) {
         ComPtr<ID2D1SolidColorBrush> red;
-        CreateUiBrush(dc, p.high_contrast ? p.hover : HexColor(0xC42B1C), &red);
+        // As the main title bar's close: the theme pack's danger when white reads on it.
+        CreateUiBrush(dc, p.high_contrast ? p.hover
+                          : CaptionCloseFill(ThemePackColorOr("danger", dark_, HexColor(0xC42B1C))), &red);
         if (red.get()) dc->FillRectangle(header_.close, red.get());
     }
     ComPtr<ID2D1SolidColorBrush> close_ink;
     CreateUiBrush(dc, close_hover_ ? (p.high_contrast ? p.on_hover : HexColor(0xFFFFFF)) : p.ink,
                               &close_ink);
-    if (close_ink.get() && !command_icons::DrawGlyph(dc, close_ink.get(), kCloseGlyph, header_.close, glyph_size))
+    // The main title bar's close shape, in its 18 DIP caption icon box.
+    ComPtr<ID2D1StrokeStyle> close_stroke;
+    command_icons::CreateStrokeStyle(dc, &close_stroke);
+    if (close_ink.get() && !command_icons::Draw(dc, close_ink.get(), close_stroke.get(), command_icons::Icon::CapClose,
+                                                command_icons::CenteredBounds(header_.close, kCaptionIcon * s)))
         DrawLegacyIcon(dc, compositor_.DwriteFactory(), kCloseGlyph, header_.close, close_ink.get());
 }
 
@@ -786,6 +800,13 @@ void QuickPreviewWindow::ActivateFooterControl(int id) {
     } else if (id == kFooterReadWidth) {
         reading_width_ = (reading_width_ + 1) % 3;
         text_layout_.reset();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    } else if (id == kFooterSystemMode) {
+        options_.prefer_system = !options_.prefer_system;
+        handler_immediate_ = options_.prefer_system;
+        PostAction(QuickPreviewAction::SaveSystemPreview, &item_);
+        selecting_ = false;
+        sel_anchor_ = sel_focus_ = 0;
         InvalidateRect(hwnd_, nullptr, FALSE);
     }
 }

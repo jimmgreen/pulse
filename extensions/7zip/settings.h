@@ -18,7 +18,8 @@ public:
     ~Settings();
     // `changed` runs on the UI thread after values load or change. `dispatch` brings the
     // association work (接管压缩包, a worker thread) back to the UI thread.
-    PulseStatus Initialize(const pulse::sdk::Host&, PulseStagingV1, pulse::sdk::DispatchQueue& dispatch, std::function<void()> changed);
+    PulseStatus Initialize(const pulse::sdk::Host&, PulseStagingV1, pulse::sdk::DispatchQueue& dispatch,
+                           std::function<void()> changed, std::function<void()> manage_passwords);
     void RefreshLanguage();
     bool Ready() const;
     void EnsureLoaded();
@@ -34,6 +35,8 @@ public:
     bool CommandShown(int index) const;
     // 接管压缩包: archives open with Pulse from File Explorer (association.h).
     bool TakeOver() const;
+    // 双击压缩包时: 0 智能解压, 1 在 Pulse 里打开 (preview), 2 打开浏览 (default).
+    int OpenBehavior() const;
 private:
     struct State;
     std::unique_ptr<State> state_;

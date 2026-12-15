@@ -307,6 +307,19 @@ struct State {
     bool large_combo = false;
     bool initial_empty = false, labels = false, labels_empty = false, multi = false, multi_close = false, open_missing = false, combo = false;
     bool list_ten = false;
+    bool save_accept = false;
+    // selection-echo: the caller echoes the selected file through SetFileName
+    // (Excel Insert Picture sends the stem on selection, then the leaf in FileOk).
+    enum class TypedCase { None, OpenEcho, OpenChange, OpenRetry, SavePath, SaveEcho, SaveChange };
+    TypedCase typed_case = TypedCase::None;
+    std::atomic<bool> typed_vetoed{false};
+    unsigned overwrite_events = 0;
+    bool selection_echo = false;
+    bool office_echo = false;
+    PulsePickerUiV2UpdateText update = nullptr;
+    std::wstring echo_file;
+    std::atomic<unsigned> echo_selection{0};
+    std::atomic<bool> echo_file_ok{false};
     std::wstring title, screenshot;
     std::thread driver;
     unsigned item_events=0,file_ok_events=0;
@@ -503,6 +516,79 @@ HRESULT WINAPI Callback(void* opaque, const PulsePickerUiV2Event* event) {
                 Check(PostMessageW(event->window, WM_CLOSE, 0, 0) != FALSE, "queue cancellation while real picker is still initializing");
             if (event->kind == PULSE_PICKER_UI_V2_EVENT_READY) { state.ready = true; return S_OK; }
         }
+        if (state.selection_echo && event->kind == PULSE_PICKER_UI_V2_EVENT_SELECTION_CHANGED) {
+            std::vector<wchar_t> folder(32768), name(32768), selection(32768), candidate(32768);
+            PulsePickerUiV2Snapshot snapshot{}; snapshot.size = sizeof(snapshot);
+            snapshot.folder = {folder.data(), 32768, 0}; snapshot.filename = {name.data(), 32768, 0};
+            snapshot.selection = {selection.data(), 32768, 0}; snapshot.candidate = {candidate.data(), 32768, 0};
+            const HRESULT queried = state.api->Query(state.session, event->show_id, 0, &snapshot);
+            std::printf("SELECTION_ECHO selection_changed query=%08lX selection=%ls filename=%ls candidate=%ls\n",
+                static_cast<unsigned long>(queried), selection.data(), name.data(), candidate.data());
+            std::fflush(stdout);
+            if (queried == S_OK && state.echo_file == selection.data()) {
+                if (state.office_echo) {
+                    ++state.echo_selection;
+                    return S_OK;
+                }
+                const std::wstring stem = std::filesystem::path(state.echo_file).stem().wstring();
+                Check(state.update(state.session, event->show_id, PULSE_PICKER_UI_V2_TEXT_FILENAME, Text(stem)) == S_OK,
+                    "caller stem echo through SetFileName accepted on selection");
+                ++state.echo_selection;
+            }
+            return S_OK;
+        }
+        if (state.typed_case != State::TypedCase::None && event->kind == PULSE_PICKER_UI_V2_EVENT_FILE_OK) {
+            ++state.file_ok_events;
+            std::vector<wchar_t> folder(32768), name(32768), selection(32768), candidate(32768);
+            bool invalidated = false;
+            const auto check_candidate = [&](bool valid) {
+                PulsePickerUiV2Snapshot snapshot{};
+                snapshot.size = sizeof(snapshot);
+                snapshot.folder = {folder.data(), 32768, 0};
+                snapshot.filename = {name.data(), 32768, 0};
+                snapshot.selection = {selection.data(), 32768, 0};
+                snapshot.candidate = {candidate.data(), 32768, 0};
+                const HRESULT hr = state.api->Query(state.session, event->show_id, 0, &snapshot);
+                const bool ready = (snapshot.flags & PULSE_PICKER_UI_V2_STATE_CANDIDATE_READY) != 0;
+                invalidated = hr == S_OK && snapshot.generation != event->generation;
+                if (valid) {
+                    Check(hr == S_OK && snapshot.generation == event->generation && ready &&
+                        state.echo_file == candidate.data(), "typed path remains the exact FileOk candidate");
+                } else {
+                    Check(hr == S_OK && snapshot.generation > event->generation && !ready &&
+                        snapshot.candidate.units == 0, "different caller filename invalidates the prior FileOk candidate");
+                }
+            };
+            using Case = State::TypedCase;
+            check_candidate(true);
+            const bool change = state.typed_case == Case::OpenChange || state.typed_case == Case::SaveChange;
+            if (state.typed_case == Case::SavePath) {
+                check_candidate(true);
+            } else {
+                const std::wstring echo = state.typed_case == Case::OpenChange ? L"other file" :
+                    std::filesystem::path(state.echo_file).stem().wstring();
+                Check(state.update(state.session, event->show_id, PULSE_PICKER_UI_V2_TEXT_FILENAME, Text(echo)) == S_OK,
+                    "caller filename update accepted while confirming a typed path");
+                check_candidate(!change);
+                Check(echo == name.data(), "caller reads back its filename inside FileOk");
+            }
+            if (state.typed_case == Case::OpenRetry && state.file_ok_events == 1) {
+                state.typed_vetoed = true;
+                return S_FALSE;
+            }
+            state.echo_file_ok = true;
+            // Mirror CompleteFileOk, which vetoes a changed generation.
+            return invalidated ? S_FALSE : S_OK;
+        }
+        if (state.selection_echo && event->kind == PULSE_PICKER_UI_V2_EVENT_FILE_OK) {
+            ++state.file_ok_events;
+            const auto file = std::filesystem::path(state.echo_file);
+            const std::wstring echo = (state.office_echo ? file.stem() : file.filename()).wstring();
+            Check(state.update(state.session, event->show_id, PULSE_PICKER_UI_V2_TEXT_FILENAME, Text(echo)) == S_OK,
+                "caller filename echo through SetFileName accepted inside FileOk");
+            state.echo_file_ok = true;
+            return S_OK;
+        }
         if (state.mask_sequence && (event->kind == PULSE_PICKER_UI_V2_EVENT_TYPE_CHANGED || event->kind == PULSE_PICKER_UI_V2_EVENT_FILE_OK)) {
             PulsePickerUiV2Snapshot snapshot{}; snapshot.size=sizeof(snapshot);
             std::vector<wchar_t> folder(32768),name(32768),selection(32768),candidate(32768);
@@ -583,6 +669,10 @@ HRESULT WINAPI Callback(void* opaque, const PulsePickerUiV2Event* event) {
                 std::fflush(stdout);
             }
             state.api->Close(state.session, event->show_id, state.requested);
+            return S_OK;
+        }
+        if (state.save_accept && event->kind == PULSE_PICKER_UI_V2_EVENT_FILE_OK) {
+            ++state.file_ok_events;
             return S_OK;
         }
         if(state.multi && event->kind==PULSE_PICKER_UI_V2_EVENT_FILE_OK) {
@@ -701,6 +791,50 @@ HRESULT WINAPI Callback(void* opaque, const PulsePickerUiV2Event* event) {
         HWND actual = nullptr;
         const HRESULT got = state.api->GetWindow(state.session, event->show_id, &actual);
         Check(got == S_OK && actual == event->window, "callback GetWindow returns actual HWND");
+        if (state.save_accept || state.typed_case != State::TypedCase::None) {
+            state.driver = std::thread([&state, window = event->window, pid] {
+                if (!SetThreadDesktop(GetThreadDesktop(state.thread))) return;
+                wchar_t window_class[64]{};
+                if (!GetClassNameW(window, window_class, ARRAYSIZE(window_class)) ||
+                    wcscmp(window_class, L"PulseFolderPickerWindow") != 0) return;
+                const HWND edit = GetDlgItem(window, 102);
+                DWORD edit_pid = 0; GetWindowThreadProcessId(edit, &edit_pid);
+                if (!edit || edit_pid != pid || !IsChild(window, edit)) return;
+                const auto until = GetTickCount64() + 4000;
+                while (IsWindow(window) && !IsWindowEnabled(edit) && GetTickCount64() < until) Sleep(20);
+                DWORD_PTR ignored = 0;
+                const auto send = [&](UINT message, WPARAM wp, LPARAM lp) {
+                    return SendMessageTimeoutW(edit, message, wp, lp, SMTO_ABORTIFHUNG, 800, &ignored) != 0;
+                };
+                const bool typed_path = state.typed_case != State::TypedCase::None;
+                const std::wstring expected = typed_path ? state.echo_file : L"owned-save";
+                std::vector<wchar_t> observed(expected.size() + 2);
+                bool typed = IsWindowEnabled(edit) && send(EM_SETSEL, 0, -1);
+                if (typed_path) {
+                    typed = typed && send(EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(expected.c_str()));
+                } else {
+                    for (const auto ch : expected) if (typed) typed = send(WM_CHAR, ch, 1);
+                }
+                state.driver_ok = typed && send(WM_GETTEXT, observed.size(), reinterpret_cast<LPARAM>(observed.data())) &&
+                    expected == observed.data() && PostMessageW(edit, WM_KEYDOWN, VK_RETURN, 0);
+                if (typed_path && state.driver_ok) {
+                    using Case = State::TypedCase;
+                    if (state.typed_case == Case::OpenRetry) {
+                        for (unsigned i = 0; i < 500 && IsWindow(window) &&
+                             (!state.typed_vetoed.load() || !IsWindowEnabled(edit)); ++i) Sleep(10);
+                        state.driver_ok = state.typed_vetoed.load() && IsWindowEnabled(edit) &&
+                            send(WM_GETTEXT, observed.size(), reinterpret_cast<LPARAM>(observed.data())) &&
+                            expected == observed.data() && PostMessageW(edit, WM_KEYDOWN, VK_RETURN, 0);
+                    }
+                    for (unsigned i = 0; i < 500 && IsWindow(window) && !state.echo_file_ok.load(); ++i) Sleep(10);
+                    const bool cancel = state.typed_case == Case::OpenChange || state.typed_case == Case::SaveChange;
+                    for (unsigned i = 0; i < (cancel ? 30u : 250u) && IsWindow(window); ++i) Sleep(10);
+                    if (IsWindow(window)) PostMessageW(window, WM_CLOSE, 0, 0);
+                }
+                if (!state.driver_ok && IsWindow(window)) PostMessageW(window, WM_CLOSE, 0, 0);
+            });
+            return S_OK;
+        }
         if (state.startup) {
             auto& probe = *state.startup;
             if (probe.folder_trigger && !probe.requested) return S_OK;
@@ -1005,6 +1139,35 @@ HRESULT WINAPI Callback(void* opaque, const PulsePickerUiV2Event* event) {
             });
             return S_OK;
         }
+        if (state.selection_echo) {
+            state.driver = std::thread([&state, window = event->window] {
+                if (!SetThreadDesktop(GetThreadDesktop(state.thread))) return;
+                DWORD_PTR ignored = 0;
+                // READY only guarantees the first frame. Wait for the initial
+                // listing to enable the filename edit before selecting row zero.
+                const HWND edit = GetDlgItem(window, 102);
+                const auto until = GetTickCount64() + 4000;
+                while (IsWindow(window) && !IsWindowEnabled(edit) && GetTickCount64() < until) Sleep(20);
+                const bool selected = IsWindowEnabled(edit) && IsChild(window, edit) &&
+                    SendMessageTimeoutW(window, WM_KEYDOWN, VK_HOME, 0, SMTO_ABORTIFHUNG, 2000, &ignored) != 0;
+                for (unsigned i = 0; i < 200 && !state.echo_selection.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                const bool echoed = state.echo_selection.load() != 0;
+                const bool submitted = selected && echoed && PostMessageW(window, WM_KEYDOWN, VK_RETURN, 0) != FALSE;
+                for (unsigned i = 0; i < 500 && submitted && !state.echo_file_ok.load() && IsWindow(window); ++i)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                std::printf("SELECTION_ECHO_DRIVER home=%u echoed=%u enter=%u file_ok=%u\n", selected ? 1u : 0u, echoed ? 1u : 0u,
+                    submitted ? 1u : 0u, state.echo_file_ok.load() ? 1u : 0u);
+                std::fflush(stdout);
+                state.driver_ok = submitted;
+                wchar_t typed[512]{};
+                if (IsChild(window, edit)) SendMessageTimeoutW(edit, WM_GETTEXT, 512, reinterpret_cast<LPARAM>(typed), SMTO_ABORTIFHUNG, 2000, &ignored);
+                std::printf("SELECTION_ECHO_DRIVER filename_edit=%ls\n", typed);
+                std::fflush(stdout);
+                // A lost selection shows "not found" and stays open: end the case as a failure.
+                if (!state.echo_file_ok.load() && IsWindow(window)) PostMessageW(window, WM_CLOSE, 0, 0);
+            });
+            return S_OK;
+        }
         if(state.multi || state.combo) {
             state.driver=std::thread([&state,window=event->window] {
                 if(!SetThreadDesktop(GetThreadDesktop(state.thread))) return;
@@ -1109,7 +1272,7 @@ HRESULT WINAPI Callback(void* opaque, const PulsePickerUiV2Event* event) {
         return S_OK;
     } catch (...) { state.api->Close(state.session, event ? event->show_id : 0, E_UNEXPECTED); return E_UNEXPECTED; }
 }
-int Run(const wchar_t* dll, const wchar_t* selected_case, bool interactive) {
+int Run(const wchar_t* dll, const wchar_t* selected_case, bool interactive, bool private_only) {
     const int escape_case = wcscmp(selected_case, L"escape-filename") == 0 ? 1 :
         wcscmp(selected_case, L"escape-address") == 0 ? 2 : wcscmp(selected_case, L"escape-search") == 0 ? 3 :
         wcscmp(selected_case, L"escape-list") == 0 ? 4 : 0;
@@ -1143,6 +1306,8 @@ int Run(const wchar_t* dll, const wchar_t* selected_case, bool interactive) {
         wcscmp(selected_case, L"startup-hidden-minimize-sync") == 0 ? 4 : 0;
     const bool startup_folder = wcscmp(selected_case, L"startup-folder-visibility") == 0;
     const bool startup_visibility = startup_folder || wcscmp(selected_case, L"startup-visibility") == 0;
+    const bool save_accept = wcscmp(selected_case, L"save-accept") == 0;
+    const bool save_cancel = wcscmp(selected_case, L"save-cancel") == 0;
     const bool initial_empty = wcscmp(selected_case, L"initial-empty") == 0;
     const bool prominent_nested = wcsncmp(selected_case, L"prominent-nested-", 17) == 0;
     const wchar_t* prominent_case = prominent_nested ? selected_case + 17 : selected_case + (wcsncmp(selected_case, L"prominent-", 10) == 0 ? 10 : 0);
@@ -1160,12 +1325,26 @@ int Run(const wchar_t* dll, const wchar_t* selected_case, bool interactive) {
     // desktop that is never switched to always reports DXGI occlusion.
     interactive = true;
 #endif
+    if (private_only) interactive = false;
     const bool query = wcscmp(selected_case, L"query") == 0;
+    using Typed = State::TypedCase;
+    const Typed typed_case = wcscmp(selected_case, L"typed-save-path") == 0 ? Typed::SavePath :
+        wcscmp(selected_case, L"typed-save-echo") == 0 ? Typed::SaveEcho :
+        wcscmp(selected_case, L"typed-save-change") == 0 ? Typed::SaveChange :
+        wcscmp(selected_case, L"typed-open-echo") == 0 ? Typed::OpenEcho :
+        wcscmp(selected_case, L"typed-open-change") == 0 ? Typed::OpenChange :
+        wcscmp(selected_case, L"typed-open-retry") == 0 ? Typed::OpenRetry : Typed::None;
+    const bool typed_path = typed_case != Typed::None;
+    const bool typed_save = typed_case == Typed::SavePath || typed_case == Typed::SaveEcho || typed_case == Typed::SaveChange;
+    const bool typed_change = typed_case == Typed::OpenChange || typed_case == Typed::SaveChange;
+    const bool selected_save = wcscmp(selected_case, L"selected-save-echo") == 0;
+    const bool office_echo = selected_save || typed_path || wcscmp(selected_case, L"office-open-echo") == 0;
+    const bool selection_echo = office_echo || wcscmp(selected_case, L"selection-echo") == 0;
     const bool reentrant = wcscmp(selected_case, L"reentrant-owner") == 0;
     const bool cross_cancel = wcscmp(selected_case, L"cross-thread-cancel") == 0;
     const bool cross_owner = cross_cancel || cross_accept || wcscmp(selected_case, L"cross-thread-owner") == 0;
     const bool close_ok = wcscmp(selected_case, L"close-ok") == 0;
-    if (!escape_case && !external_navigation && !mask_sequence && !startup_terminal && !startup_hidden && !startup_visibility && !values && !property_edit && !menus && !places && !extension_channel && !labels && !multi && !combo && !initial_empty && !prominent && !custom && !query && !close_ok && !reentrant && !cross_owner && wcscmp(selected_case, L"ready-close") != 0) return 2;
+    if (!escape_case && !external_navigation && !mask_sequence && !startup_terminal && !startup_hidden && !startup_visibility && !save_accept && !save_cancel && !values && !property_edit && !menus && !places && !extension_channel && !labels && !multi && !combo && !initial_empty && !prominent && !custom && !query && !close_ok && !reentrant && !cross_owner && !selection_echo && wcscmp(selected_case, L"ready-close") != 0) return 2;
     if (!std::filesystem::path(dll).is_absolute()) return 2;
     Check(dpi.Available(), "required caller DPI APIs dynamically available");
     if (!dpi.Available()) return 1;
@@ -1174,7 +1353,7 @@ int Run(const wchar_t* dll, const wchar_t* selected_case, bool interactive) {
     std::filesystem::create_directories(directory.parent_path());
     if (!CreateDirectoryW(directory.c_str(), nullptr)) return 2;
     const bool list_ten=GetEnvironmentVariableW(L"PULSE_TEST_PICKER_TEN_JPG",nullptr,0)!=0;
-    const auto file = directory / (list_ten ? L"00.jpg" : L"owned.txt");
+    const auto file = directory / (list_ten ? L"00.jpg" : selected_save ? L"existing workbook.xlsx" : office_echo ? L"\u5BFC\u51FA\u62A5\u88682026.9.26.xls" : L"owned.txt");
     HANDLE created = folder_links ? INVALID_HANDLE_VALUE : CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (folder_links) { if (!CreateDirectoryW(file.c_str(),nullptr)) return 2; }
     else { if (created == INVALID_HANDLE_VALUE) { RemoveDirectoryW(directory.c_str()); return 2; } CloseHandle(created); }
@@ -1215,6 +1394,7 @@ int Run(const wchar_t* dll, const wchar_t* selected_case, bool interactive) {
         if (large_combo && remote_provider)
             std::printf("REMOTE_CONTROL_ITEM_LIMIT=%u\n", remote_provider->max_control_items);
         Check(api_hr == S_OK && !GetModuleHandleW(L"PulsePickerUiProof.dll"), "remote provider without caller UI DLL");
+        const PulsePickerUiV2UpdateText update_text = remote_provider ? remote_provider->update_text : nullptr;
 #else
         module = LoadLibraryExW(dll, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
         Check(module != nullptr, "load explicit absolute UI DLL");
@@ -1222,6 +1402,8 @@ int Run(const wchar_t* dll, const wchar_t* selected_case, bool interactive) {
         const auto get = module ? reinterpret_cast<GetApi>(GetProcAddress(module, "PulsePickerUiGetApiV2")) : nullptr;
         PulsePickerUiV2Api api{};
         const HRESULT api_hr = get ? get(PULSE_PICKER_UI_V2_VERSION, sizeof(api), &api) : E_NOINTERFACE;
+        const PulsePickerUiV2UpdateText update_text = module ?
+            reinterpret_cast<PulsePickerUiV2UpdateText>(GetProcAddress(module, "PulsePickerUiUpdateTextV2")) : nullptr;
 #endif
         std::printf("API result=%08lX capabilities=%u; internal proof required_capabilities=0, NOT production certification\n",
             static_cast<unsigned long>(api_hr), api.capabilities);
@@ -1299,6 +1481,11 @@ int Run(const wchar_t* dll, const wchar_t* selected_case, bool interactive) {
                     if (startup_visibility || startup_terminal) {
                         config.access_policy = PULSE_PICKER_UI_V2_ACCESS_LOCAL_SAVE_V1;
                         config.save_options = PULSE_PICKER_UI_V2_SAVE_OVERWRITE_PROMPT;
+                    }
+                    if (save_accept || save_cancel) {
+                        config.access_policy = PULSE_PICKER_UI_V2_ACCESS_LOCAL_SAVE_V1;
+                        config.save_options = PULSE_PICKER_UI_V2_SAVE_OVERWRITE_PROMPT;
+                        config.default_extension = {L"txt", 3};
                     }
                     if (property_edit) {
                         config.access_policy = PULSE_PICKER_UI_V2_ACCESS_LOCAL_SAVE_V1;
@@ -1416,6 +1603,19 @@ int Run(const wchar_t* dll, const wchar_t* selected_case, bool interactive) {
                         config.access_policy=PULSE_PICKER_UI_V2_ACCESS_LOCAL_OPEN_V1;
                         config.open_options=PULSE_PICKER_UI_V2_OPEN_USE_DEFAULT_EXTENSION;config.default_extension=Text(open_extension);
                     }
+                    // Office can echo the stem of a selected file even when it contains dots.
+                    const std::wstring echo_label = office_echo ? L"Excel files" : L"All pictures", echo_pattern = office_echo ? L"*.xlsx;*.xls" : L"*.emf;*.txt";
+                    PulsePickerUiV2Filter echo_filter{}; echo_filter.size = sizeof(echo_filter);
+                    echo_filter.label = Text(echo_label); echo_filter.pattern = Text(echo_pattern);
+                    if (selection_echo) {
+                        Check(update_text && (api.implemented_features & PULSE_PICKER_UI_V2_FEATURE_DYNAMIC_TEXT), "dynamic filename text negotiated");
+                        config.filters = &echo_filter; config.filter_count = 1;
+                        if (typed_save || selected_save) {
+                            config.access_policy = PULSE_PICKER_UI_V2_ACCESS_LOCAL_SAVE_V1;
+                            config.save_options = PULSE_PICKER_UI_V2_SAVE_OVERWRITE_PROMPT;
+                            config.default_extension = {L"xlsx", 4};
+                        }
+                    }
                     if(extension_channel) {
                         Check((api.implemented_features&PULSE_PICKER_UI_V2_FEATURE_OPEN_DEFAULT_EXTENSION)!=0,"Open extension feature negotiated");
                         config.default_extension=Text(open_extension);
@@ -1500,7 +1700,7 @@ int Run(const wchar_t* dll, const wchar_t* selected_case, bool interactive) {
                         state.mask_sequence=mask_sequence;state.mask_folder=folder;
                         state.startup_terminal = startup_terminal;
                         state.startup_hidden = startup_hidden;
-                        state.window_cancel = cross_cancel;
+                        state.window_cancel = cross_cancel || save_cancel;
                         state.escape_case = escape_case;
                         state.values=values;state.value_controls=value_controls;
                         state.menus=menus;
@@ -1513,6 +1713,12 @@ int Run(const wchar_t* dll, const wchar_t* selected_case, bool interactive) {
                         if (computer) state.screenshot = (directory.parent_path() / (L"picker-computer-" + std::to_wstring(GetCurrentProcessId()) + L".png")).wstring();
                         state.list_ten=list_ten;state.folder_single=folder_single;state.labels=labels;state.labels_empty=labels_empty;state.multi=multi;state.multi_close=multi_close;state.open_missing=open_missing;state.combo=combo;state.large_combo=large_combo;state.title=labels_empty ? L"" : title;
                         if(labels) state.screenshot=(directory.parent_path()/(L"picker-labels-"+std::to_wstring(GetCurrentProcessId())+(labels_empty ? L"-empty.png" : L"-long.png"))).wstring();
+                        state.selection_echo = selection_echo; state.office_echo = office_echo; state.update = update_text;
+                        state.typed_case = typed_case;
+                        // With the xlsx default, echoing the stem of an explicit .xls changes the target.
+                        const auto save_name = typed_case == Typed::SaveChange ? L"typed excel 42.xls" : L"typed excel 42.xlsx";
+                        state.echo_file = typed_save ? (directory / save_name).wstring() : file.wstring();
+                        state.save_accept = save_accept;
                         state.separators = separators;
                         state.caller_dpi = dpi.get_thread(); state.prominent = prominent; state.prominent_control = &prominent_controls[prominent_index]; state.prominent_parent = prominent_nested ? &prominent_controls[1] : nullptr;
                         if (separators) {
@@ -1521,6 +1727,16 @@ int Run(const wchar_t* dll, const wchar_t* selected_case, bool interactive) {
                         }
                         state.query = query; state.custom = custom; state.inspect = inspect; state.initial_empty = initial_empty; state.requested = close_ok ? S_OK : kClose;
                         PulsePickerUiV2Callbacks callbacks{}; callbacks.size = sizeof(callbacks); callbacks.callback = Callback; callbacks.context = &state;
+                        if (selected_save) {
+                            callbacks.overwrite = [](void* context, const PulsePickerUiV2OverwriteEvent* event, uint32_t* response) -> HRESULT {
+                                auto& test = *static_cast<State*>(context);
+                                if (!event || !response || !event->target.data || test.file_ok_events ||
+                                    test.echo_file != std::wstring_view(event->target.data, event->target.units) ||
+                                    ++test.overwrite_events != 1) return E_UNEXPECTED;
+                                *response = PULSE_PICKER_UI_V2_OVERWRITE_ACCEPT;
+                                return S_OK;
+                            };
+                        }
                         std::vector<wchar_t> path(PULSE_PICKER_UI_V2_MAX_UNITS + 1, L'X');
                         PulsePickerUiV2Result result{}; result.size = sizeof(result); result.path = {path.data(), static_cast<uint32_t>(path.size()), 0};
                         std::vector<wchar_t> packed(multi ? PULSE_PICKER_UI_V2_MAX_PACKED_UNITS+1 : 0);
@@ -1563,7 +1779,34 @@ int Run(const wchar_t* dll, const wchar_t* selected_case, bool interactive) {
                         }
                         std::printf("SHOW=%08lX terminal=%08lX status=%u flags=%u path_units=%u\n", static_cast<unsigned long>(shown),
                             static_cast<unsigned long>(result.terminal_hr), result.status, result.flags, result.path.units);
-                        if (mask_sequence) {
+                        if (save_cancel) {
+                            Check(state.ready && shown == HRESULT_FROM_WIN32(ERROR_CANCELLED) &&
+                                  result.status == PULSE_PICKER_UI_V2_CANCELLED && result.path.units == 0 && path[0] == 0 &&
+                                  !std::filesystem::exists(directory / L"owned-save.txt"),
+                                  "real Save cancellation leaves no accepted path or output file");
+                        } else if (save_accept) {
+                            const auto expected = directory / L"owned-save.txt";
+                            const bool accepted = state.driver_ok && state.file_ok_events == 1 && shown == S_OK &&
+                                  result.status == PULSE_PICKER_UI_V2_ACCEPTED && std::wstring(path.data()) == expected.wstring() &&
+                                  !std::filesystem::exists(expected);
+                            Check(accepted, "real typed Save accepts exact extension without creating file");
+                            if (accepted) {
+                                // Only this caller writes to the exact checked fixture path.
+                                HANDLE output = CreateFileW(path.data(), GENERIC_READ | GENERIC_WRITE, 0,
+                                    nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+                                static constexpr char content[] = "owned-save-payload";
+                                DWORD written = 0, read = 0;
+                                char observed[sizeof(content)]{};
+                                const bool write_verified = output != INVALID_HANDLE_VALUE &&
+                                    WriteFile(output, content, sizeof(content), &written, nullptr) && written == sizeof(content) &&
+                                    SetFilePointer(output, 0, nullptr, FILE_BEGIN) == 0 &&
+                                    ReadFile(output, observed, sizeof(observed), &read, nullptr) && read == sizeof(observed) &&
+                                    std::memcmp(content, observed, sizeof(content)) == 0;
+                                if (output != INVALID_HANDLE_VALUE) CloseHandle(output);
+                                Check(write_verified, "caller can create and verify its own bytes after accepted Save");
+                                if (output != INVALID_HANDLE_VALUE) Check(DeleteFileW(expected.c_str()) != FALSE, "remove owned saved output");
+                            }
+                        } else if (mask_sequence) {
                             Check(state.driver_ok && state.file_ok_events==3 && state.mask_results==3 && shown==S_OK &&
                                 result.status==PULSE_PICKER_UI_V2_ACCEPTED && std::wstring(path.data())==(directory/L"all.txt").wstring(),
                                 "real Pulse filter sequence accepts original-default all.txt after three observed FileOk candidates");
@@ -1613,6 +1856,26 @@ int Run(const wchar_t* dll, const wchar_t* selected_case, bool interactive) {
                                 Check(state.startup_changing == 2 && state.startup_changed == 0 && FAILED(shown) &&
                                     result.status != PULSE_PICKER_UI_V2_ACCEPTED, "real directory admission failure and rejected fallback produce explicit error");
                             Check(result.path.units == 0 && path[0] == 0, "failed initialization exposes no selected result");
+                        } else if (typed_path) {
+                            const bool retry = typed_case == Typed::OpenRetry;
+                            Check(state.driver_ok && state.echo_file_ok.load() && state.file_ok_events == (retry ? 2u : 1u),
+                                retry ? "a veto keeps the full path for the second submission" :
+                                    "one submission of the full path invokes FileOk once");
+                            if (typed_change) {
+                                Check(shown == HRESULT_FROM_WIN32(ERROR_CANCELLED) &&
+                                    result.status == PULSE_PICKER_UI_V2_CANCELLED && !result.path.units && !path[0],
+                                    "changed filename leaves the picker open for cancellation without a stale result");
+                            } else {
+                                Check(shown == S_OK && result.status == PULSE_PICKER_UI_V2_ACCEPTED &&
+                                    state.echo_file == path.data() && (!typed_save || !std::filesystem::exists(state.echo_file)),
+                                    "confirmed full path returned intact without writing a save target");
+                            }
+                        } else if (selection_echo) {
+                            if (selected_save) Check(state.overwrite_events == 1 && std::filesystem::file_size(file) == 0,
+                                "selected save asks for consent once and leaves the existing workbook untouched");
+                            Check(state.driver_ok && state.echo_selection.load() >= 1 && state.file_ok_events == 1 && shown == S_OK &&
+                                result.status == PULSE_PICKER_UI_V2_ACCEPTED && std::wstring(path.data()) == file.wstring(),
+                                "SetFileName echo of the selected file keeps the selection and accepts it through FileOk");
                         } else if(list_ten) {
                             Check(state.driver_ok && state.file_ok_events==1 && shown==S_OK && result.status==PULSE_PICKER_UI_V2_ACCEPTED && result.path_count==10,"ten JPG list selections accepted after real worker FileOk");
                             size_t at=0;bool exact=true;
@@ -1976,7 +2239,9 @@ int wmain(int argc, wchar_t** argv) {
         return failures ? 1 : 0;
     }
 
-    if (argc != 3 && !(argc == 4 && wcscmp(argv[3], L"--interactive") == 0)) { std::printf("Usage: picker_inprocess_v2_test ABSOLUTE_UI_DLL property-edit|property-mutate|property-scroll|menu-open|computer-navigate|places-navigate|startup-visibility|startup-folder-visibility|startup-folder-close|startup-folder-cancel|startup-folder-error|startup-hidden-wait|startup-hidden-restore|startup-hidden-hide|startup-hidden-minimize-sync|ready-close|cross-thread-owner|cross-thread-accept|cross-thread-cancel|close-ok|query|reentrant-owner|custom-update|custom-inspect|initial-empty|open-extension|open-mask-sequence|labels|labels-empty|combo-select|multi-accept|multi-close|open-missing [--interactive]\n"); return 2; }
+    const bool interactive = argc == 4 && wcscmp(argv[3], L"--interactive") == 0;
+    const bool private_only = argc == 4 && wcscmp(argv[3], L"--private-only") == 0;
+    if (argc != 3 && !interactive && !private_only) { std::printf("Usage: picker_inprocess_v2_test ABSOLUTE_UI_DLL CASE [--interactive|--private-only] (CASE includes save-accept and save-cancel)\n"); return 2; }
     HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!done) return 2;
     const DWORD watchdog_ms = wcscmp(argv[2], L"custom-inspect") == 0 ? 180000 : 30000;
@@ -1987,7 +2252,7 @@ int wmain(int argc, wchar_t** argv) {
         }
     });
     int result = 2;
-    try { result = Run(argv[1], argv[2], argc == 4); }
+    try { result = Run(argv[1], argv[2], interactive, private_only); }
     catch (...) { Check(false, "exception; owned fixture retained for diagnosis"); }
     SetEvent(done); watchdog.join(); CloseHandle(done);
     std::printf("Checks=%u failures=%u result=%d\n", checks, failures, result); std::fflush(stdout);

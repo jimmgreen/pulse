@@ -9,6 +9,7 @@
 #include "typography.h"
 #include "ui_compositor.h"
 #include "ui_motion.h"
+#include "window_glass_theme.h"
 
 #include <algorithm>
 #include <cmath>
@@ -257,6 +258,13 @@ void ApplyGlass(AiPanelView::Palette& p, const Theme& theme, bool dark, float a,
 
 } // namespace
 
+bool AiPanelView::PaintFlyout(const D2D1_RECT_F& bounds, float radius, Palette& palette) {
+    auto surface = flyout_theme_;
+    if (!flyout_paint_ || !flyout_paint_(bounds, radius, surface, 1.0f)) return false;
+    palette = MakePalette(surface, ThemeIsDark(surface));
+    return true;
+}
+
 void AiPanelView::Draw(Compositor* compositor, const AiPanelViewModel& vm, const Theme& theme,
                        const D2D1_RECT_F& column, float column_content_width, const D2D1_RECT_F& floating_area,
                        float scale, uint64_t now_ms) {
@@ -271,7 +279,8 @@ void AiPanelView::Draw(Compositor* compositor, const AiPanelViewModel& vm, const
     EnsureFormats(compositor, scale);
     if (!formats_.body) return;
     if (!EnsureBrush(dc)) return;
-    const Palette pal = MakePalette(theme, vm.dark);
+    flyout_theme_ = theme;
+    Palette pal = MakePalette(theme, vm.dark);
     card_color_ = pal.card;
     bg_color_ = pal.bg;
     text_color_ = pal.text;
@@ -359,7 +368,12 @@ void AiPanelView::Draw(Compositor* compositor, const AiPanelViewModel& vm, const
             factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(card, radius, radius), &clip);
             factory->Release();
         }
-        c.Fill(card, radius, pal.pane);
+        if (PaintFlyout(card, radius, pal)) {
+            card_color_ = pal.card;
+            bg_color_ = pal.bg;
+            text_color_ = pal.text;
+            text3_color_ = pal.text3;
+        } else c.Fill(card, radius, pal.pane);
         if (clip) {
             dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE),
                           nullptr);
@@ -437,8 +451,42 @@ void AiPanelView::DrawContent(Compositor* compositor, const AiPanelViewModel& vm
     c.dc->PopAxisAlignedClip();
     DrawComposer(compositor, vm, pal, box, s, now_ms);
     DrawSelectionBar(compositor, vm, pal, s);
+    workflow_rows_.clear();
+    if (!hist_shown && !vm.menu_open) DrawWorkflowChoices(compositor, vm, pal, box, s);
     if (hist_shown) c.dc->PopAxisAlignedClip();
     DrawHistory(compositor, vm, pal, panel, s, now_ms);
+}
+
+void AiPanelView::DrawWorkflowChoices(Compositor* compositor, const AiPanelViewModel& vm, const Palette& pal,
+                                      const D2D1_RECT_F& box, float s) {
+    const int count = static_cast<int>(vm.workflow_names.size());
+    if (!count && vm.workflow_hint.empty()) return;
+    const float row_h = 30.0f * s;
+    const float bottom = box.top - 4.0f * s;
+    const int capacity = std::clamp(static_cast<int>((bottom - conversation_rect_.top - 8.0f * s) / row_h), 0, 5);
+    const int rows = (std::min)(capacity, count ? count : 1);
+    if (!rows) return;
+    const int first = std::clamp(vm.workflow_selected - rows + 1, 0, (std::max)(0, count - rows));
+    const auto popup = D2D1::RectF(box.left, bottom - rows * row_h - 8.0f * s, box.right, bottom);
+    Ctx c{compositor, compositor->Dc(), brush_, s};
+    c.Shadow(popup, 8.0f * s, 8.0f * s, 2.0f * s, pal.shadow);
+    c.Fill(popup, 8.0f * s, pal.card);
+    c.Stroke(popup, 8.0f * s, pal.line);
+    // Absorb presses on the popup padding as well as on its rows.
+    workflow_rows_.push_back({popup, -1});
+    for (int n = 0; n < rows; ++n) {
+        const int i = first + n;
+        const float y = popup.top + 4.0f * s + row_h * n;
+        auto rect = D2D1::RectF(popup.left + 4.0f * s, y, popup.right - 4.0f * s, y + row_h);
+        if (count) {
+            workflow_rows_.push_back({rect, i});
+            if (i == vm.workflow_selected) c.Fill(rect, 5.0f * s, pal.accent_soft);
+            else if (vm.hover == AiPanelHit{AiPanelPart::WorkflowChoice, i}) c.Fill(rect, 5.0f * s, pal.hover);
+        }
+        rect.left += 8.0f * s;
+        rect.right -= 8.0f * s;
+        c.Text(count ? L"/" + vm.workflow_names[i] : vm.workflow_hint, formats_.body, rect, count ? pal.text : pal.text2);
+    }
 }
 
 void AiPanelView::DrawHeader(Compositor* compositor, const AiPanelViewModel& vm, const Palette& pal,
@@ -870,8 +918,9 @@ void AiPanelView::DrawComposer(Compositor* compositor, const AiPanelViewModel& v
 // the default, the stepped slider (as many stops as the model has), and the
 // level's line under it. A model that is only on or off shows a switch row
 // instead; one that always thinks shows 始终思考 and why, with no control.
-void AiPanelView::DrawEffortMenu(Compositor* compositor, const AiPanelViewModel& vm, const Palette& pal, float s,
+void AiPanelView::DrawEffortMenu(Compositor* compositor, const AiPanelViewModel& vm, const Palette& base, float s,
                                  uint64_t now_ms) {
+    auto pal = base;
     const bool levels = vm.effort_mode == AiEffortMode::Levels;
     const bool toggle = vm.effort_mode == AiEffortMode::Toggle;
     const bool fixed = vm.effort_mode == AiEffortMode::Fixed;
@@ -984,7 +1033,7 @@ void AiPanelView::DrawEffortMenu(Compositor* compositor, const AiPanelViewModel&
     // The flyout surface of Pulse's menus (radius_flyout 12).
     const float radius = 12.0f * s;
     c.Shadow(box, radius, 40.0f * s, 16.0f * s, pal.shadow);
-    c.Fill(box, radius, pal.card);
+    if (!PaintFlyout(box, radius, pal)) c.Fill(box, radius, pal.card);
     c.Stroke(box, radius, pal.line);
 
     const float x0 = box.left + pad_x, x1 = box.right - pad_x;
@@ -1229,6 +1278,8 @@ AiPanelHit AiPanelView::HitTest(float x, float y) const {
     if (hist_k_ > 0.001f && In(hist_rect_, x, y)) return HistoryHitTest(x, y);
     if (In(mode_button_, x, y)) return {AiPanelPart::Mode, -1};
     if (In(close_button_, x, y)) return {AiPanelPart::Close, -1};
+    for (auto it = workflow_rows_.rbegin(); it != workflow_rows_.rend(); ++it)
+        if (In(it->first, x, y)) return {AiPanelPart::WorkflowChoice, it->second};
     if (jump_shown_ && In(jump_rect_, x, y)) return {AiPanelPart::JumpLatest, -1};
     if (In(conversation_rect_, x, y)) {
         if (In(go_settings_, x, y)) return {AiPanelPart::GoSettings, -1};
@@ -1300,17 +1351,21 @@ int AiPanelView::BarAt(float x, float y) const {
 
 bool AiPanelView::BeginScrollDrag(float x, float y) {
     const int which = BarAt(x, y);
-    if (which == 0) return false;
+    if (which == 0) {
+        const auto hit = HitTest(x, y);
+        return hit.part == AiPanelPart::BoxScrollbar && BeginBoxScroll(hit.index, x);
+    }
     const Bar& b = bars_[static_cast<size_t>(which - 1)];
     const D2D1_RECT_F thumb = fluent::ScrollbarThumbRect(b.spec, bar_scale_);
     drag_grab_ = fluent::ScrollbarGrabOffset(thumb.top, thumb.bottom - thumb.top, y);
     scroll_drag_ = which;
     scroll_hot_ = which;
-    DragScroll(y);
+    DragScroll(x, y);
     return true;
 }
 
-bool AiPanelView::DragScroll(float y) {
+bool AiPanelView::DragScroll(float x, float y) {
+    if (scroll_drag_ == 2) return DragBoxScroll(x);
     if (scroll_drag_ == 0) return false;
     const Bar& b = bars_[static_cast<size_t>(scroll_drag_ - 1)];
     if (!b.drawn) {

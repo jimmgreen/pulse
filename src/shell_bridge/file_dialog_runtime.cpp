@@ -25,6 +25,7 @@
 #include "legacy_com_provider.h"
 #include "browse_folder_adapter.h"
 #include "legacy_dialog_error.h"
+#include "../common/takeover_exclusions.h"
 #include "file_dialog_ui_provider.h"
 #include "file_dialog_companion_provider.h"
 #include <mutex>
@@ -447,6 +448,7 @@ shell::FileDialogBridgeServices Services(Configuration* state, const char* entry
             shell::RemoteProviderTimings timings{};
             const HRESULT loaded = shell::LoadFileDialogRemoteProvider(host_path, provider, true, &timings);
             Log(*state, state->user_auto ? "user-auto-remote-provider" : "thin-companion-remote-provider", static_cast<unsigned>(loaded), 0, entry);
+#if defined(PULSE_DIALOG_HISTORY_GLOBAL)
             pulse::diagnostics::runtime::Event("remote_provider", {
                 {"hr", static_cast<unsigned>(loaded)},
                 {"features", provider ? provider->api.implemented_features : 0},
@@ -455,6 +457,7 @@ shell::FileDialogBridgeServices Services(Configuration* state, const char* entry
                 {"accept_ms", timings.accept_ms},
                 {"hello_ms", timings.hello_ms},
                 {"total_ms", timings.total_ms}});
+#endif
             if (FAILED(loaded)) return std::shared_ptr<const shell::FileDialogInprocessProvider>{};
             auto retained = state->bundle ? shell::RetainCompanionProvider(std::move(provider), state->bundle) : std::move(provider);
             cached.host_path = host_path;
@@ -603,6 +606,13 @@ BOOL RouteLegacy(Ofn* input, Original original, bool save, const char* entry) {
 #if defined(PULSE_RUNTIME_ENTRY_TEST)
     if (state && legacy_test_services) enabled = true;
 #endif
+    // AutoCAD (#955): hook/template dialogs belong to plug-in flows and stay on
+    // comdlg32; plain GetOpenFileName/GetSaveFileName dialogs are taken over.
+    if (enabled && input && (input->Flags & (OFN_ENABLEHOOK | OFN_ENABLETEMPLATE | OFN_ENABLETEMPLATEHANDLE)) != 0 &&
+        ::pulse::takeover_exclusions::CurrentProcessKeepsCustomizedDialogsNative()) {
+        Log(*state, "host-customized-legacy-native", static_cast<unsigned>(input->Flags), save ? 1u : 0u, entry);
+        enabled = false;
+    }
     if (enabled) {
         BOOL result = FALSE;
         try {
@@ -642,6 +652,7 @@ BOOL RouteLegacy(Ofn* input, Original original, bool save, const char* entry) {
                 HRESULT hr = shell::CreateSystemLegacyDialog(saving, &native);
                 if (FAILED(hr)) return hr;
                 try { auto services = wants_hook ? hook_services : Services(state, entry);
+                    services.legacy_adapter = true;
 #if defined(PULSE_RUNTIME_ENTRY_TEST)
                     if (legacy_test_services) legacy_test_services(services);
 #endif
@@ -655,8 +666,7 @@ BOOL RouteLegacy(Ofn* input, Original original, bool save, const char* entry) {
                     auto prev_observe = std::move(services.observe_show);
                     services.observe_show = [prev_observe = std::move(prev_observe), &use_original, wants_hook](bool begin, const shell::FileDialogShowObservation& obs) {
                         if (prev_observe) prev_observe(begin, obs);
-                        if (!begin && !wants_hook && FAILED(obs.result) &&
-                            obs.result != HRESULT_FROM_WIN32(ERROR_CANCELLED) && !obs.ui_shown.value_or(false)) {
+                        if (!begin && !wants_hook && obs.FailedBeforeDispatch()) {
                             use_original = true;
                         }
                     };
@@ -715,22 +725,24 @@ PIDLIST_ABSOLUTE RouteBrowse(Input* input, Original original, const char* entry)
                         services.prefer_bridge = false;
                         services.legacy_browse_policy = PULSE_PICKER_UI_V2_FOLDER_LEGACY_BROWSE |
                             (policy.hide_new_folder ? PULSE_PICKER_UI_V2_FOLDER_HIDE_NEW_FOLDER : 0u);
-                        // Modern native fallback loses the old BROWSEINFO/BFFM contract.
-                        // Return to RouteBrowse so the actual legacy API keeps it.
+                        if (policy.callback) services.legacy_browse_callback = [policy](HWND hwnd, UINT event, LPARAM value) {
+                            policy.callback(hwnd, event, value, policy.callback_data);
+                        };
+                    }
+                    if (policy.use_original && (policy.restricted || policy.hide_new_folder ||
+                        policy.callback || policy.cross_thread_owner)) {
+                        // Return to the legacy API if no Pulse UI was shown, instead
+                        // of letting the modern native dialog take over this contract.
                         services.show_native = [fallback = policy.use_original](IFileDialog*, HWND) {
                             *fallback = true;
                             return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
-                        };
-                        if (policy.callback) services.legacy_browse_callback = [policy](HWND hwnd, UINT event, LPARAM value) {
-                            policy.callback(hwnd, event, value, policy.callback_data);
                         };
                     }
                     if (policy.use_original) {
                         auto prev_observe = std::move(services.observe_show);
                         services.observe_show = [prev_observe = std::move(prev_observe), fallback = policy.use_original, has_callback = policy.callback != nullptr](bool begin, const shell::FileDialogShowObservation& obs) {
                             if (prev_observe) prev_observe(begin, obs);
-                            if (!begin && !has_callback && FAILED(obs.result) &&
-                                obs.result != HRESULT_FROM_WIN32(ERROR_CANCELLED) && !obs.ui_shown.value_or(false)) {
+                            if (!begin && !has_callback && obs.FailedBeforeDispatch()) {
                                 *fallback = true;
                             }
                         };

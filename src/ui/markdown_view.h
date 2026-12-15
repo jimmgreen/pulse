@@ -11,7 +11,8 @@
 #include <cstdint>
 #include <memory>
 #include <string>
-#include <memory>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "FluentTokens.h"
@@ -21,6 +22,7 @@ namespace pulse::ui {
 
 class ThumbnailCache;
 struct DocumentImageSession;
+namespace word { struct Properties; }
 
 class MarkdownView {
     friend struct PreviewBufferLifetimeTest;
@@ -62,6 +64,22 @@ public:
     bool CurrentSectionHasContent() const noexcept;
     // Shows a section scrolled to one of its blocks, or to its end.
     bool ShowSection(int index, int block = 0, bool at_end = false);
+    // On-demand PPTX visual slide canvas loading & next-slide prefetching.
+    bool NeedsSectionCanvas(int& section_index) const noexcept;
+    uint32_t VisibleSlideRefinement() const noexcept;
+    void ReceiveSlideRefinement(uint32_t edge, const std::wstring& path);
+    bool ApplySectionCanvas(int section_index, const std::wstring& image_path);
+    void FailSectionCanvas(int section_index) noexcept;
+    // Progressive streaming continuation for long Markdown/DOCX documents.
+    void SetStreamTruncated(bool on) noexcept {
+        if (!stream_chunks_applied_) stream_truncated_ = on;
+    }
+    bool IsStreamTruncated() const noexcept { return stream_truncated_; }
+    bool NeedsStreamChunk(uint32_t& chunk_index) const noexcept;
+    bool AppendChunkPayload(const std::wstring& payload, uint32_t* inserted_chars = nullptr,
+                            uint32_t* insertion_offset = nullptr);
+    bool HasAppendedChunks() const noexcept { return stream_chunks_applied_; }
+    void FailStreamChunk() noexcept { stream_exhausted_ = true; }
     // The contents sidebar and the next-chapter link. Click returns true when
     // the point belonged to either (the click is spent; repaint).
     bool Click(float x, float y);
@@ -96,13 +114,21 @@ public:
     std::wstring LinkAt(float x, float y) const;
 
 private:
-    struct Run { uint32_t start = 0, length = 0, flags = 0; std::wstring target; };
+    struct Run {
+        uint32_t start = 0, length = 0, flags = 0;
+        std::wstring target;
+        uint32_t ink = UINT32_MAX, highlight = UINT32_MAX, half_points = 0;
+        std::wstring family;
+    };
     struct Block {
         wchar_t kind = L'p';
         std::wstring arg, marker, text;
         std::vector<Run> runs;
         int quote = 0, indent = 0;
-        int table = -1, row = -1, col = -1;
+        uint32_t alignment = 0, fill = UINT32_MAX;
+        int table = -1, row = -1, col = -1, span = 1;
+        int row_span = 1;  // Zero for a slot covered by an earlier row.
+        unsigned vertical_merge = 0;
         bool header = false;
         uint32_t plain_start = 0;
         // Image paragraph: resolved local path, or empty for a placeholder.
@@ -114,19 +140,60 @@ private:
         float image_aspect = 0.0f;  // height / width once known
         // Layout (device pixels, relative to the document top).
         Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+        std::shared_ptr<word::Properties> word;
         float x = 0, y = 0, w = 0, h = 0;      // text box
+        float flow_bottom = 0;  // end of the float beside this paragraph
         float box_top = 0, box_bottom = 0;     // decoration extent (code, quote)
     };
+    struct MathBudget {
+        size_t count = 0, chars = 0;
+    };
+    static Block DecodeBlock(const std::vector<std::wstring_view>& fields, MathBudget& math);
     struct Table {
         int columns = 0, quote = 0, indent = 0;
         std::vector<int> cells;  // block indices, row-major
         int rows = 0;
+        int header_rows = 0;
+        std::vector<int> page_breaks, page_starts;
+        float header_height = 0;
+        float available = 0;
+        void BeginRow(const std::vector<std::wstring_view>& fields, bool docx, int& row, int& col);
+        void PositionRows(const std::vector<Block>& blocks, float scale,
+                          float first_room = 0, float next_room = 0);
+        bool merged = false;
+        bool vertical = false;
+        std::vector<int> merge_roots;  // Column -> local index in cells.
+        std::vector<float> grid;  // DOCX twips
         std::vector<float> col_x, col_w, row_y, row_h;
         float x = 0, y = 0, w = 0, h = 0;
+        float CellWidth(const Block& b) const {
+            if (b.span == 1) return col_w[b.col];
+            const int end = b.col + b.span;
+            return (end == columns ? w : col_x[end]) - col_x[b.col];
+        }
     };
-    struct Section { std::wstring name; size_t begin = 0, end = 0; };  // all_blocks_ range
+    void BeginTable(const std::vector<std::wstring_view>& fields, int& table, int& row);
+    bool AddTableCell(Block& b, int table, int row, int& col);
+    float RowBottom(const Block& b) const {
+        if (b.row_span <= 1) return (std::max)(b.box_bottom, b.flow_bottom);
+        const auto& t = tables_[b.table];
+        return t.y + t.row_y[b.row] + t.row_h[b.row];
+    }
+    struct Section {
+        std::wstring name;
+        size_t begin = 0, end = 0;
+        bool deferred_canvas = false;
+        bool canvas_loaded = false;
+        uint32_t refinement_edge = 0;
+        uint32_t loaded_edge = 0;  // cache key of the currently drawable bitmap
+        std::wstring pending_canvas;
+    };  // all_blocks_ range
     struct TocEntry { int level = 0, section = 0, block = 0; std::wstring title; };
 
+    bool Presentation() const noexcept { return format_ == L"ppt" || format_ == L"pptx"; }
+    bool PaintBlocks(ID2D1DeviceContext* dc, const Theme& theme, bool dark, ThumbnailCache* images,
+                     uint64_t generation, uint32_t sel_start, uint32_t sel_end, SearchHighlights matches,
+                     size_t first, size_t end, float oy, float top_doc, float bottom_doc);
     bool DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory, const D2D1_RECT_F& rect,
                       const Theme& theme, bool dark, float scale, ThumbnailCache* images,
                       uint64_t generation, uint32_t sel_start, uint32_t sel_end,
@@ -140,6 +207,20 @@ private:
     void ClampTocScroll();
 
     void Layout(IDWriteFactory2* factory, float width, float scale);
+    struct PageBand {
+        float top, bottom;
+        size_t first = SIZE_MAX, end = 0;
+    };
+    std::vector<PageBand> page_bands_;
+    struct ColumnRule { float x, top, bottom; };
+    struct WordBound { float top, bottom; };
+    std::vector<ColumnRule> column_rules_;
+    // Reading order can return to the top of a page in the next column.
+    std::vector<WordBound> word_bounds_;
+    void PaginateWord(float& bottom, float scale, float width);
+    float WordSourceY(float y) const;
+    bool WindowWordLayout() const noexcept;
+    void PrepareWordViewport(size_t target = SIZE_MAX);
     float ContentWidth(float view_width) const noexcept;
     bool EnsureFormats(IDWriteFactory2* factory, float scale);
     Microsoft::WRL::ComPtr<IDWriteTextLayout> MakeLayout(IDWriteFactory2* factory, const Block& block,
@@ -148,7 +229,7 @@ private:
     std::shared_ptr<DocumentImageSession> image_session_;
     void DrawRanges(ID2D1DeviceContext* dc, const Block& block, float ox, float oy,
                     uint32_t start, uint32_t end, const D2D1_COLOR_F& color);
-    int BlockAt(float x, float doc_y) const;
+    int BlockAt(float x, float& doc_y) const;
     void ClampScroll();
     struct ScrollbarGeometry {
         D2D1_RECT_F hit{}, thumb{};
@@ -158,6 +239,14 @@ private:
     int scrollbar_drag_ = 0;  // 1 vertical, 2 horizontal
     int scrollbar_hover_ = 0; // 1 vertical, 2 horizontal
     float scrollbar_press_ = 0.0f, scrollbar_start_ = 0.0f;
+    bool stream_truncated_ = false;
+    bool stream_exhausted_ = false;
+    bool stream_chunks_applied_ = false;
+    bool received_header_ = false;
+    std::vector<std::pair<uint32_t, size_t>> section_starts_;
+    size_t pending_body_anchor_ = 0;
+    float previous_body_top_ = 0.f;
+    uint32_t next_stream_chunk_ = 1;
 
     MarkdownImageMetadata image_metadata_;
     HWND notify_ = nullptr;
@@ -223,6 +312,7 @@ private:
     ID2D1DeviceContext* brush_owner_ = nullptr;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_, link_brush_, dim_brush_;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> syntax_brushes_[16];
+    std::unordered_map<uint32_t, Microsoft::WRL::ComPtr<ID2D1SolidColorBrush>> document_inks_;
     bool brushes_dark_ = false;
 };
 

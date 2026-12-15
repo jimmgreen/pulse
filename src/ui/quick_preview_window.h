@@ -21,6 +21,7 @@
 #include "shell_icons.h"
 #include "drag_drop.h"
 
+#include <atomic>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -32,15 +33,27 @@ namespace pulse::ui {
 
 // What an archive preview asks of the app (app_vfs_ops.cpp). owner is the
 // window's message owner. stage extracts archive members ("dir\\file") to a
-// staging folder while the button is held and returns the staged paths (empty:
-// cancelled or refused, the app says why); add puts files into the archive
+// staging folder on a worker while the button is held. Its ticket owns unpublished
+// files until OLE accepts the drag. add puts files into the archive
 // folder dir ("" = root) and is true when the change started.
+struct ArchiveDragStage {
+    std::atomic<bool> cancelled{false}, ready{false};
+    std::vector<std::wstring> paths; // worker writes before publishing ready
+    std::function<void()> discard;
+    ~ArchiveDragStage() { if (discard) discard(); }
+};
 struct QuickPreviewArchiveBridge {
-    std::vector<std::wstring> (*stage)(HWND owner, const std::wstring& archive,
+    std::shared_ptr<ArchiveDragStage> (*stage)(HWND owner, const std::wstring& archive,
                                        const std::vector<std::wstring>& members, uint64_t bytes) = nullptr;
+    void (*export_members)(HWND owner, const std::wstring& archive, const std::vector<std::wstring>& members,
+                           uint64_t bytes, bool extract_to) = nullptr;
     bool (*add)(HWND owner, const std::wstring& archive, const std::wstring& dir,
                 const std::vector<std::wstring>& files) = nullptr;
 };
+enum class ArchiveSelectionAction { Copy, CopyPath, ExtractTo };
+void RunArchiveSelectionAction(HWND owner, const std::wstring& archive, const ArchivePreview& view,
+                               ArchiveSelectionAction action);
+std::shared_ptr<ArchiveDragStage> StageArchiveSelection(HWND owner, const std::wstring& archive, const ArchivePreview& view);
 void SetQuickPreviewArchiveBridge(const QuickPreviewArchiveBridge& bridge);
 
 class QuickPreviewWindow {
@@ -50,6 +63,9 @@ public:
     // An app popup over the pane hides a shell preview handler's topmost
     // overlay (kept loaded); false shows it again.
     void SetHandlerCovered(bool covered);
+    // A details child does not receive its top-level owner's WM_ACTIVATE.
+    // Remember the state even before a preview provider or child exists.
+    void NotifyEmbeddedOwnerActive(bool active) { handler_.NotifyAppActivate(active); }
 
     QuickPreviewWindow() = default;
     ~QuickPreviewWindow();
@@ -68,6 +84,10 @@ public:
     bool InitializeEmbedded(HWND owner, UINT navigate_message, UINT open_message, UINT command_message);
     void ShowEmbedded(const QuickPreviewItem& item, RECT bounds, bool dark, bool safe_mode);
     void SetEmbeddedBounds(RECT bounds);
+    // The transient hover host delegates Escape/Space back to its card once the
+    // archive has finished handling its own search, selection and drag shortcuts.
+    void SetEmbeddedOwnerKeyMessage(UINT message) { embedded_owner_key_ = message; }
+    bool ArchiveInteractionActive() const { return archive_dragging_ || text_menu_.IsOpen(); }
     // Subtract a parent-rendered flyout from the child without closing or
     // reloading its preview. Empty bounds restore the complete child.
     void SetEmbeddedOcclusion(const D2D1_RECT_F& parent_bounds);
@@ -118,6 +138,7 @@ private:
     friend void ClipEmbeddedPreview(QuickPreviewWindow&, const D2D1_RECT_F&, const D2D1_RECT_F&);
     bool embedded_ = false;
     bool embedded_open_ = false;
+    UINT embedded_owner_key_ = 0;
     bool embedded_occluded_ = false;
     bool handler_covered_ = false;
     RECT embedded_occlusion_{}, embedded_region_bounds_{};
@@ -154,10 +175,12 @@ private:
     bool OfflinePlaceholder() const noexcept;
     void ResetAnimation();
     void PostNavigate(int dir);
-    void BeginVideo();
+    void BeginVideo(bool confirmed_transport = false);
+    uint64_t transport_posted_generation_ = 0;
     void ResetPlayback();
     bool HasPlayback() const noexcept;
     float PlaybackHeight() const noexcept;
+    float PlaybackHeightForWidth(float width_px) const noexcept;
     D2D1_RECT_F PlaybackRect() const;
     D2D1_RECT_F PlaybackButtonRect(int button) const;
     D2D1_RECT_F PlaybackTrackRect() const;
@@ -328,6 +351,8 @@ private:
     void ShowArchiveSortMenu(const D2D1_RECT_F& anchor);
     void AfterArchiveClick();
     void StartArchiveDragOut();
+    void PollArchiveDrag();
+    void CancelArchiveDrag();
     void UpdateArchiveDropTarget();
     DWORD ArchiveDragOver(const std::vector<std::wstring>& sources, POINT pt, DWORD allowed);
     void ChooseSizeMode(int mode);           // menu / Ctrl+1..3: also the new default
@@ -342,7 +367,7 @@ private:
     void BeginContentSizeProbe();
     QuickPreviewSizeProbe size_probe_;
     uint32_t probe_w_ = 0, probe_h_ = 0;
-    int SizingChromeHeight() const;
+    RECT SizeRect(PreviewSizeInput in) const;
     void FitToContent(uint32_t width, uint32_t height);              // 适应内容, keeps the centre
     void ReportOptions();
     void ToggleLoop();
@@ -354,7 +379,6 @@ private:
     bool user_sized_ = false;     // resized by hand since Show: presets leave the size alone
     bool fit_pending_ = false;    // 适应内容 waits for the decoded picture / video size
     RECT size_move_start_{};
-    ULONGLONG video_loop_at_ = 0;
     uint32_t fit_w_ = 0, fit_h_ = 0;   // 适应内容 from the first frame (kFitTimer)
     // "Space closes · K pauses · L loops" in a video's footer, for the first
     // few videos after Space started closing them.
@@ -395,6 +419,7 @@ private:
     static constexpr int kFooterImageBg = 8;    // images: backdrop auto / light / dark / checkerboard
     static constexpr int kFooterInfo = 9;       // images: the info drawer
     static constexpr int kFooterRotate = 10;    // images: a quarter turn clockwise
+    static constexpr int kFooterSystemMode = 11;// embedded Office: native vs system preview toggle
     ChromePalette Palette() const;
     float HeaderHeight() const noexcept;
     float FooterHeight() const noexcept;
@@ -453,7 +478,8 @@ private:
     std::wstring title_;       // PreviewTitle(item_)
     std::wstring type_name_;   // shell type name for the meta line
     std::wstring open_app_;    // default program's name; empty = none
-    std::unordered_map<std::wstring, std::wstring> open_app_cache_;  // extension -> name, per Show
+    struct FileAssociation { std::wstring type, app; };
+    std::unordered_map<std::wstring, FileAssociation> association_cache_;  // per Show
     std::vector<std::wstring> footer_parts_;   // this frame's facts (left)
     struct FooterControl { int id = 0; std::wstring text; D2D1_RECT_F rect{}; bool on = false; };
     std::vector<FooterControl> footer_controls_;   // this frame's controls (right)
@@ -536,6 +562,8 @@ private:
     std::wstring preview_notice_;
     float preview_notice_height_ = 0;
     uint64_t generation_ = 1;
+    uint64_t native_office_failed_gen_ = 0;
+    bool rendering_ = false;
     bool dark_ = false;
     WindowEffect effect_ = WindowEffect::MicaAlt;
     bool safe_mode_ = false;
@@ -544,6 +572,9 @@ private:
     bool zoom_enabled_ = false;
     bool zoom_pending_ = false;
     bool closing_ = false;
+    static constexpr UINT_PTR kClosedTrimTimer = 79;
+    static constexpr UINT kClosedTrimDelayMs = 15000;
+    uint64_t closed_trim_at_ = 0;
     POINT zoom_origin_{};
     void FinishClose(bool restore_focus);
     float scale_ = 1.0f;
@@ -558,8 +589,15 @@ private:
     bool image_item_ = false;            // the item's extension is a picture (RefreshItemFacts)
     int image_turns_ = 0;                // quarter turns clockwise (R); reset per item
     // The decoded picture's size as shown, i.e. after image_turns_.
-    float TurnedW() const noexcept { return static_cast<float>((image_turns_ & 1) ? decoded_h_ : decoded_w_); }
-    float TurnedH() const noexcept { return static_cast<float>((image_turns_ & 1) ? decoded_w_ : decoded_h_); }
+    // A static image's coordinate system must not change when a sharper bitmap arrives.
+    uint32_t image_space_w_ = 0, image_space_h_ = 0;
+    bool scalable_page_ = false, source_extent_known_ = false;
+    uint32_t issued_pixels_ = 0, pending_pixels_ = 0;
+    uint64_t refine_due_ = 0;
+    uint32_t displayed_page_ = UINT32_MAX, displayed_page_w_ = 0, displayed_page_h_ = 0;
+    float TurnedW() const noexcept;
+    float TurnedH() const noexcept;
+    uint32_t SettleRasterRequest(uint32_t pixels);
     // Video: the transport bar fades out after the pointer rests for 2 s.
     uint64_t pointer_tick_ = 0;
     POINT pointer_last_{};
@@ -573,6 +611,9 @@ private:
     bool GalleryStripWanted() const noexcept;
     bool GalleryMatches(int row) const noexcept;
     int GalleryTarget(int dir) const noexcept;
+    void QueueGalleryLookahead(uint32_t pixels);
+    int picture_lookahead_direction_ = 1;
+    bool picture_lookahead_checked_ = false;
     int GalleryRank(int row) const noexcept;
     bool GalleryNavEnd(int dir, bool fallback) const noexcept;
     float GalleryPanelHeight() const noexcept;
@@ -648,6 +689,7 @@ private:
     std::unique_ptr<ShellIconCache> archive_icons_;  // the main list's type icons, for archive tiles
     bool archive_press_ = false;     // left button went down on an archive entry
     POINT archive_press_at_{};
+    std::shared_ptr<ArchiveDragStage> archive_stage_;
     bool archive_dragging_ = false;  // our own drag-out is running
     WindowDropTarget* archive_drop_ = nullptr;  // registered while an archive is shown
     bool archive_drop_tried_ = false;
@@ -659,8 +701,15 @@ private:
                             TextReading };
     ToggleKind toggle_kind_ = ToggleKind::Markdown;
     TableView table_;
+    std::shared_ptr<DocumentImageSession> table_images_;
     uint32_t sheet_request_ = 0;
     bool table_source_ = false;   // session-wide: CSV shown as source
+    // Progressive unbounded text continuation state for large logs/text files.
+    std::wstring text_stream_buffer_;
+    uint32_t text_stream_next_chunk_ = 1;
+    uint32_t text_stream_bytes_read_ = 0;
+    bool text_stream_eof_ = true;
+    bool text_stream_active_ = false;
     TreeView tree_;
     bool tree_source_ = false;      // session-wide: JSON/XML shown as source
     bool notebook_source_ = false;  // session-wide: notebooks shown as source
@@ -692,9 +741,44 @@ private:
     uint64_t nav_start_ = 0;        // motion::NowMs
     bool waiting_for_frame_ = false;
     bool animation_started_ = false;
-    // Paged document state; pages_count_ > 1 switches Render to DrawPages.
+    // Paged document state; includes single-page PDFs for consistent find/copy.
+    struct PdfOutlineEntry {
+        uint32_t depth = 0;
+        uint32_t page = 0;
+        std::wstring title;
+    };
+    struct PdfTextMatch {
+        uint32_t page = 0;
+        uint32_t offset = 0;
+    };
+    void EnsurePdfTextIndex();
+    void AdvancePdfFindScan();
+    bool CanContinuePdfFind() const;
+    void AppendPdfPageMatches(uint32_t page, std::wstring_view text);
+    void RevealPdfFindMatch(uint32_t index);
+    bool DrawPdfFindHighlights(ID2D1DeviceContext*, const D2D1_RECT_F&, uint32_t, ID2D1SolidColorBrush*);
+    struct PdfCharBox { uint32_t offset; D2D1_RECT_F rect; };
+    uint32_t pdf_geometry_page_ = UINT32_MAX;
+    std::vector<PdfCharBox> pdf_geometry_;
+    bool CopyCurrentPdfPageText() const;
     uint32_t pages_count_ = 0;
     std::vector<float> page_aspect_;   // height / width per page, 0 = not yet known
+    std::vector<PdfOutlineEntry> pdf_outline_;
+    std::vector<std::wstring> pdf_page_text_;
+    std::vector<PdfTextMatch> pdf_find_matches_;
+    uint32_t pdf_find_index_ = 0;
+    uint32_t pdf_text_prefix_end_ = 0;
+    uint32_t pdf_find_scan_end_ = 0;
+    bool pdf_prefix_incomplete_ = false;
+    bool pdf_find_incomplete_ = false;
+    bool pdf_find_scan_active_ = false;
+    bool pdf_find_scan_failed_ = false;
+    bool pdf_find_any_text_ = false;
+    bool pdf_text_loaded_ = false;
+    bool pdf_has_text_ = false;
+    bool pdf_text_partial_ = false;
+    bool pdf_text_failed_ = false;
+    bool pdf_outline_mode_ = false;
     float pages_scroll_ = 0.0f;        // pixels from the top of the document
     float pages_pan_x_ = 0.0f;         // horizontal offset when zoomed wider than the view
     float pages_zoom_ = 1.0f;          // 1 = fit width
@@ -723,7 +807,7 @@ private:
     int hex_hover_ = -1;            // byte under the pointer in the hex view
     int hex_selected_ = -1;         // byte last clicked in the hex view
     int HexFocus() const noexcept { return hex_hover_ >= 0 ? hex_hover_ : hex_selected_; }
-    float HexRulerHeight() const noexcept { return text_layout_hex_ ? 22.0f * scale_ : 0.0f; }
+    float HexRulerHeight() const noexcept { return text_layout_hex_ ? 44.0f * scale_ : 0.0f; }
     int HexByteAt(uint32_t index) const noexcept;
     void DrawHexRuler(ID2D1DeviceContext* dc, const D2D1_RECT_F& content, float origin_x);
     bool toc_hidden_ = false;       // session-wide: contents sidebar hidden

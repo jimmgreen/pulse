@@ -1,6 +1,7 @@
 // model_layout_test.cpp - Deterministic unit tests for pulse::desktop::model & ai
 #include "../host/ai/desktop_ai_organizer.h"
 #include "../host/model/desktop_model.h"
+#include "../host/wallpaper_follow.h"
 
 #include <wincrypt.h>
 
@@ -1814,6 +1815,68 @@ void TestLiquidGlassMaterialPersistenceAndDowngrade() {
     CHECK(clamped.settings.glass_dispersion == 50);
 }
 
+// 台前调度 is on by default. Files from before stage_schema 2 wrote the old default (off) on every save, so
+// their `false` is not a choice; a file that has the schema keeps the user's off.
+void TestStageManagerDefaultAndMigration() {
+    DesktopModelState fresh{};
+    CHECK(fresh.settings.stage_manager);
+
+    DesktopModelState legacy{};
+    CHECK(DeserializeModelStateJson("{\"schema_version\":3,\"settings\":{\"stage_manager\":false,\"stage_auto_hide\":true}}", legacy));
+    CHECK(legacy.settings.stage_manager);     // the old default, not a choice
+    CHECK(legacy.settings.stage_auto_hide);   // the other stage settings were always choices
+
+    DesktopModelState off{};
+    off.settings.stage_manager = false;
+    const std::string json = SerializeModelStateJson(off);
+    CHECK(json.find("\"stage_schema\": 2") != std::string::npos);   // the writer puts a space after the colon
+    DesktopModelState restored{};
+    CHECK(DeserializeModelStateJson(json, restored));
+    CHECK(!restored.settings.stage_manager);   // turned off in this version: stays off
+
+    DesktopModelState on{};
+    CHECK(DeserializeModelStateJson(SerializeModelStateJson(fresh), on));
+    CHECK(on.settings.stage_manager);
+
+    // Seats and the strip's length: three and twelve by default, kept across a save, and out-of-range values
+    // read back as the nearest the menu offers.
+    CHECK(fresh.settings.stage_seats == 3 && fresh.settings.stage_strip_apps == 12);
+    CHECK(legacy.settings.stage_seats == 3 && legacy.settings.stage_strip_apps == 12);   // files from before them
+    DesktopModelState chosen{};
+    chosen.settings.stage_seats = 2;
+    chosen.settings.stage_strip_apps = 20;
+    DesktopModelState back{};
+    CHECK(DeserializeModelStateJson(SerializeModelStateJson(chosen), back));
+    CHECK(back.settings.stage_seats == 2 && back.settings.stage_strip_apps == 20);
+    DesktopModelState odd{};
+    CHECK(DeserializeModelStateJson("{\"schema_version\":3,\"settings\":{\"stage_seats\":9,\"stage_strip_apps\":7}}", odd));
+    CHECK(odd.settings.stage_seats == 4 && odd.settings.stage_strip_apps == 12);
+    DesktopModelState none{};
+    CHECK(DeserializeModelStateJson("{\"schema_version\":3,\"settings\":{\"stage_seats\":0,\"stage_strip_apps\":1}}", none));
+    CHECK(none.settings.stage_seats == 1 && none.settings.stage_strip_apps == 6);
+}
+
+// A Windows wallpaper the user picked while a Pulse preset was the desktop's: followed only on a real change to
+// a picture that is not Pulse's own preset picture.
+void TestFollowWallpaperPickedInWindows() {
+    namespace host = pulse::desktop::host;
+    const std::wstring preset = L"C:\\Users\\u\\AppData\\Local\\Pulse\\pulse_preset_wallpaper.png";
+    const std::wstring before = L"C:\\Users\\u\\Pictures\\old.png";
+    const std::wstring picked = L"C:\\Users\\u\\Pictures\\new.jpg";
+    // The case from the field: Photo preset applied (Windows shows our picture), then the user picks new.jpg.
+    CHECK(host::UserChoseSystemWallpaper(true, picked, preset, preset));
+    // Our own preset going on is not a choice, in any letter case.
+    CHECK(!host::UserChoseSystemWallpaper(true, preset, preset, before));
+    CHECK(!host::UserChoseSystemWallpaper(true, L"c:\\users\\U\\appdata\\local\\pulse\\PULSE_PRESET_WALLPAPER.PNG", preset, before));
+    // A preset that never got applied leaves the old wallpaper: unchanged, so not followed.
+    CHECK(!host::UserChoseSystemWallpaper(true, before, preset, before));
+    CHECK(!host::UserChoseSystemWallpaper(true, L"C:\\USERS\\u\\Pictures\\OLD.png", preset, before));
+    // 系统壁纸 already: nothing to follow. Nothing seen yet / no wallpaper: nothing to compare.
+    CHECK(!host::UserChoseSystemWallpaper(false, picked, preset, preset));
+    CHECK(!host::UserChoseSystemWallpaper(true, picked, preset, L""));
+    CHECK(!host::UserChoseSystemWallpaper(true, L"", preset, preset));
+}
+
 } // namespace
 
 int main() {
@@ -1830,6 +1893,8 @@ int main() {
     RunCase("multi_page_groups_and_mapped_folders", TestMultiPageGroupsAndMappedFolders);
     RunCase("free_desktop_tile_placement_and_resize", TestFreeDesktopTilePlacementAndResize);
     RunCase("liquid_glass_material_persistence_and_downgrade", TestLiquidGlassMaterialPersistenceAndDowngrade);
+    RunCase("stage_manager_default_on_and_migration", TestStageManagerDefaultAndMigration);
+    RunCase("follow_wallpaper_picked_in_windows", TestFollowWallpaperPickedInWindows);
 
     std::printf("\nSummary: %d passed, %d failed\n", g_pass_count, g_fail_count);
     return (g_fail_count == 0) ? 0 : 1;

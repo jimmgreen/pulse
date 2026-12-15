@@ -9,6 +9,7 @@
 #include <objbase.h>
 #include <shellapi.h>
 
+#include <filesystem>
 #include <string>
 
 #include "setup_common.h"
@@ -21,7 +22,12 @@
 #include "setup_ui.h"
 #include "setup_uninstall.h"
 #include "setup_desktop_launch.h"
+#include "setup_dialog_bridge.h"
+#include "setup_dialog_pack_pins.h"
 #include "setup_dialog_versions.h"
+#include "../common/dialog_admin_auto_task.h"
+#include "../common/dialog_admin_trust.h"
+#include "../common/dialog_bridge_paths.h"
 #include "../common/os_version.h"
 
 using namespace pulse::setup;
@@ -77,7 +83,7 @@ int RunVersionCleanup(const Options& o, const std::wstring& self) {
 
 void ShowError(const Options& o, const std::wstring& text) {
     if (o.very_silent || o.suppress_msgboxes) return;
-    MessageBoxW(nullptr, text.c_str(), L"Pulse Setup", MB_OK | MB_ICONERROR);
+    MessageBoxW(nullptr, text.c_str(), Text(DetectLanguage(o.lang.c_str()), Str::WindowTitle), MB_OK | MB_ICONERROR);
 }
 
 void LaunchPulse(const std::wstring& app, const wchar_t* args) {
@@ -236,22 +242,133 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (!EqualsNoCase(self_name, L"uninstall.exe")) return kExitPrepareFailed;
         return RunVersionCleanup(o, self);
     }
+    if (o.provision_dialog_bridge || o.disable_dialog_bridge) {
+        if (!o.test && !IsProcessElevated()) {
+            if (o.elevated_child) return kExitCancelledBefore;
+            std::wstring unused_dir;
+            bool unused_launch = false;
+            return RunElevated(o, self, unused_dir, unused_launch);
+        }
+        const std::wstring app = !o.dir.empty() ? NormalizeDir(ExpandEnv(o.dir)) : ParentDir(self);
+        const bool valid_app = IsPulseInstallDir(app) || FileExists(app + L"\\pulse.exe");
+        if (!valid_app) {
+            Log(L"Dialog bridge maintenance rejected invalid app dir: " + app);
+            return kExitPrepareFailed;
+        }
+        // Pulse waits two minutes for this run; give up on the lock well before that.
+        const DialogBridgeMaintenanceLock maintenance_lock(60000);
+        if (maintenance_lock.error != ERROR_SUCCESS) {
+            Log(L"Dialog bridge maintenance is busy in another run: err=" + std::to_wstring(maintenance_lock.error));
+            return kExitPrepareFailed;
+        }
+        if (o.disable_dialog_bridge) {
+            if (SUCCEEDED(pulse::dialog_admin_auto::ValidateInstalledRoot(app, false))) {
+                pulse::dialog_admin_auto::Remove(app);
+            }
+            // The broker and Common Files binaries are shared by every user of this
+            // machine. The caller has already turned their own takeover off; keep the
+            // bridge while another signed-in user still has it on.
+            if (AnyUserDialogTakeoverEnabled()) {
+                Log(L"DisableAndRemoveDialogBridge skipped: another signed-in user still uses Pulse dialogs");
+                return kExitOk;
+            }
+            const DWORD err = DisableAndRemoveDialogBridge(app);
+            Log(L"DisableAndRemoveDialogBridge: err=" + std::to_wstring(err));
+            return err == ERROR_SUCCESS ? kExitOk : kExitFailed;
+        }
+        // Everything the LocalSystem broker will load must come from places only
+        // administrators can write. The install tree supplies the host, the explorer
+        // bridge and the FindSourceFile fallbacks, so it has to be protected itself;
+        // a folder that merely contains a pulse.exe is not enough.
+        if (!o.test) {
+            const DWORD protected_app = pulse::dialog_admin::VerifyProtectedPath(app, true);
+            if (protected_app != ERROR_SUCCESS) {
+                Log(L"ProvisionDialogBridge refused an app dir users can modify: " + app +
+                    L" err=" + std::to_wstring(protected_app));
+                return kExitPrepareFailed;
+            }
+        }
+        // The hashes come from this binary, never from the command line: whoever can
+        // rewrite the stage directory under %LOCALAPPDATA% can also start this program
+        // with arguments of their choosing.
+        const std::wstring pins = CompiledDialogPackPins();
+        if (pins.empty() || o.stage_dir.empty()) {
+            Log(L"ProvisionDialogBridge has no compiled dialog pack catalog or stage dir");
+            return kExitPrepareFailed;
+        }
+        // Copy the pinned files out of the user-writable stage first and verify the
+        // copies: hashing the source would leave a window to swap a file before it
+        // is staged. Only the copy is read from here on.
+        const std::wstring bridge_root = pulse::dialog_bridge_paths::CommonDialogBridgeRoot();
+        if (bridge_root.empty()) return kExitPrepareFailed;
+        const std::wstring incoming = std::filesystem::path(bridge_root).parent_path().wstring() +
+            L"\\DialogBridgeIncoming\\" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+            std::to_wstring(GetTickCount64());
+        const DWORD copied = CopyPinnedDialogPack(o.stage_dir, incoming, pins, !o.test);
+        if (copied != ERROR_SUCCESS) {
+            Log(L"ProvisionDialogBridge staged pack failed verification: err=" + std::to_wstring(copied));
+            return kExitPrepareFailed;
+        }
+        struct IncomingCleanup {
+            std::wstring dir;
+            ~IncomingCleanup() {
+                std::error_code ec;
+                std::filesystem::remove_all(dir, ec);
+                // Drop the shared parent once no other sweep is using it.
+                RemoveDirectoryW(std::filesystem::path(dir).parent_path().c_str());
+            }
+        } cleanup{incoming};
+        const auto pack_file = [&](const wchar_t* name) {
+            const std::wstring path = incoming + L"\\" + name;
+            return FileExists(path) ? path : std::wstring{};
+        };
+
+        BridgeStageRequest req{};
+        req.app_dir = app;
+        req.stage_source_dir = incoming;
+        const std::wstring runtime_pulse = InstalledRuntimeFile(app, L"pulse.exe");
+        req.host_exe = !runtime_pulse.empty() ? runtime_pulse : (app + L"\\pulse.exe");
+        req.core_source_x64 = pack_file(pulse::dialog_bridge_paths::kCoreDllName64);
+        const std::wstring runtime_helper = InstalledRuntimeFile(app, L"pulse_explorer_bridge.exe");
+        if (!runtime_helper.empty() && FileExists(runtime_helper)) {
+            req.explorer_bridge_source_x64 = runtime_helper;
+        }
+        // 32-bit processes: present when the pack was built with the x86 companion.
+        req.core_source_x86 = pack_file(pulse::dialog_bridge_paths::kCoreDllName32);
+        if (!req.core_source_x86.empty()) req.explorer_bridge_source_x86 = pack_file(L"pulse_explorer_bridge32.exe");
+        req.harden_dacl = !o.test;
+        req.configure_service = !o.test;
+        req.start_service = !o.test;
+        req.register_hklm_com = false;
+        const BridgeStageResult res = ProvisionDialogBridge(req);
+        // Lets a later upgrade tell this opt-in apart from bridges that older
+        // installers staged for everyone, even when this user is not signed in then.
+        if (res.error == ERROR_SUCCESS && !o.test) {
+            const DWORD marker = WriteDialogBridgeOptInMarker();
+            if (marker != ERROR_SUCCESS) Log(L"Dialog bridge opt-in marker: err=" + std::to_wstring(marker));
+        }
+        Log(L"On-demand ProvisionDialogBridge: err=" + std::to_wstring(res.error) +
+            L" gen=" + std::to_wstring(res.generation) +
+            L" x86=" + std::to_wstring(res.core32_staged ? 1 : 0) +
+            L" running=" + std::to_wstring(res.service_running ? 1 : 0) + DescribeBridgeProvisionSteps(res));
+        return res.error == ERROR_SUCCESS ? kExitOk : kExitFatalInstall;
+    }
     if (o.uninstall || EqualsNoCase(self_name, L"uninstall.exe")) return RunUninstaller(o, self);
 
     Payload payload;
     std::wstring error;
+    const Lang lang = DetectLanguage(o.lang.c_str());
     if (!payload.Open(self, error)) {
         Log(L"Payload: " + error);
-        ShowError(o, L"The setup file is damaged or incomplete. Please download it again.\n\n" + error);
+        ShowError(o, DescribeInstallError(lang, o.pulse_update, kExitPrepareFailed, InstallIssue::Package, error)
+            .Message(lang, LogPath()));
         return kExitPrepareFailed;
     }
     // Same gate as [Setup] MinVersion in PulseSetup.iss (10.0 / 6.3).
     const DWORD build = WindowsBuild();
     if (payload.Info().min_windows_build && build < payload.Info().min_windows_build) {
         Log(L"Windows build " + std::to_wstring(build) + L" < required " + std::to_wstring(payload.Info().min_windows_build));
-        ShowError(o, payload.Info().min_windows_build >= 10240
-                         ? L"This version of Pulse requires Windows 10 or later.\n\nOn Windows 8.1, please download the Windows 8.1 x64 edition."
-                         : L"This version of Pulse requires Windows 8.1 x64 or later.");
+        ShowError(o, Text(lang, payload.Info().min_windows_build >= 10240 ? Str::ErrorWindows10 : Str::ErrorWindows81));
         return kExitPrepareFailed;
     }
 
@@ -272,14 +389,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     bool launch = false;
     if (!o.silent) {
         // The wizard reports its own errors.
-        const WizardOutcome w = RunWizard(payload, self, request, DetectLanguage(o.lang.c_str()));
+        const WizardOutcome w = RunWizard(payload, self, request, lang);
         result.exit_code = w.exit_code;
         result.app_dir = w.app_dir;
         launch = w.launch;
         if (launch && o.test) { Log(L"Test install: not starting Pulse"); launch = false; }
     } else {
         result = RunInstall(payload, self, request, {});
-        if (result.exit_code != kExitOk && result.exit_code != kExitCancelledBefore) ShowError(o, result.error);
+        if (result.exit_code != kExitOk && result.exit_code != kExitCancelledBefore && result.exit_code != kExitCancelledDuring)
+            ShowError(o, DescribeInstallError(lang, request.upgrade || o.pulse_update, result.exit_code, result.issue,
+                result.error).Message(lang, LogPath()));
     }
     if (!o.result_file.empty() && result.exit_code == kExitOk) {
         const std::string data = WideToUtf8(result.app_dir) + (launch ? "\nlaunch" : "\n");

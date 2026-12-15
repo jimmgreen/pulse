@@ -56,11 +56,11 @@ inline bool CardVideo(const std::wstring& path) {
 // Takes the preview host or a player a noticeable moment: these show the
 // dwell line on the row and a loading sweep in the card.
 inline bool SlowToDecode(const std::wstring& name, uint64_t size, const std::wstring& path) {
-    if (size >= 48ull * 1024 * 1024) return true;
     const std::wstring ext = LowerExtension(name);
+    if (preview::IsFamilyExtension(preview::PreviewFamily::Raw, ext)) return false;
+    if (size >= 48ull * 1024 * 1024) return true;
     if (preview::IsVideoExtension(ext) || CardVideo(path) || preview::IsPdfRasterExtension(ext) ||
-        preview::IsArchiveExtension(ext) || preview::IsPsdExtension(ext) ||
-        preview::IsFamilyExtension(preview::PreviewFamily::Raw, ext))
+        preview::IsArchiveExtension(ext) || preview::IsPsdExtension(ext))
         return true;
     return preview::IsOneOf(ext, {L".docx", L".pptx", L".xlsx", L".xlsm", L".epub", L".ipynb", L".dwg",
                                   L".heic", L".heif", L".hif", L".avif"});
@@ -74,8 +74,7 @@ inline int FolderKind(const std::wstring& name) {
             for (const wchar_t* ext : list) map.emplace(ext, kind);
         };
         add(kHoverKindImage, {L".jpg", L".jpeg", L".jpe", L".jfif", L".png", L".apng", L".gif", L".bmp", L".webp", L".heic",
-                                  L".heif", L".hif", L".avif", L".tif", L".tiff", L".svg", L".ico", L".psd",
-                                  L".raw", L".dng", L".cr2", L".cr3", L".nef", L".arw", L".orf", L".rw2"});
+                                  L".heif", L".hif", L".avif", L".tif", L".tiff", L".svg", L".ico", L".psd"});
         add(kHoverKindVideo, {L".mp4", L".mkv", L".mov", L".avi", L".wmv", L".flv", L".webm", L".m4v",
                                   L".ts", L".mts", L".m2ts", L".mpg", L".mpeg", L".3gp"});
         add(kHoverKindAudio, {L".mp3", L".flac", L".wav", L".aac", L".m4a", L".m4b", L".ogg", L".opus", L".wma",
@@ -91,7 +90,10 @@ inline int FolderKind(const std::wstring& name) {
                                     L".zst", L".cab", L".iso"});
         return map;
     }();
-    const auto it = kinds.find(LowerExtension(name));
+    const std::wstring ext = LowerExtension(name);
+    if (preview::IsFamilyExtension(preview::PreviewFamily::Raw, ext) || ext == L".raw")
+        return kHoverKindImage;
+    const auto it = kinds.find(ext);
     return it == kinds.end() ? kHoverKindOther : it->second;
 }
 

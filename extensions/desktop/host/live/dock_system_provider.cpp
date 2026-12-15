@@ -1893,6 +1893,7 @@ struct DockSystemMonitor::Impl {
     std::atomic<bool> clock_24h{true};
     std::atomic<bool> want_fast{true};
     std::atomic<bool> want_slow{true};
+    std::atomic<bool> audio_apps_wanted{false};
     std::atomic<HWND> fg_hint{nullptr};
 
     mutable std::mutex mu;
@@ -1925,6 +1926,11 @@ struct DockSystemMonitor::Impl {
             QueryImeState(fg_hint.load(std::memory_order_acquire), next);
             QueryCoreAudio(do_slow, next.audio_available, next.volume_pct, next.muted,
                            next.default_audio_name, next.audio_devices);
+            if (audio_apps_wanted.load(std::memory_order_acquire)) {
+                next.audio_apps = ListAudioApps(kDockAudioAppRows);
+            } else {
+                next.audio_apps.clear();
+            }
 
             if (do_slow) {
                 last_slow_ms = now_ms;
@@ -2027,6 +2033,14 @@ void DockSystemMonitor::RequestRefresh(bool include_slow) noexcept {
     impl_->want_fast.store(true, std::memory_order_release);
     if (include_slow) impl_->want_slow.store(true, std::memory_order_release);
     impl_->cv.notify_all();
+}
+
+void DockSystemMonitor::SetAudioAppsWanted(bool wanted) noexcept {
+    if (!impl_) return;
+    if (impl_->audio_apps_wanted.exchange(wanted, std::memory_order_acq_rel) != wanted) {
+        impl_->want_fast.store(true, std::memory_order_release);
+        impl_->cv.notify_all();
+    }
 }
 
 DockSystemSnapshot DockSystemMonitor::Snapshot() const {

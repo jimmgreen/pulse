@@ -23,6 +23,7 @@
 #include "../common/dialog_auto_registration.h"
 #include "../common/json_value.h"
 #include "../common/runtime_log.h"
+#include "../common/takeover_exclusions.h"
 #include "../common/dialog_admin_trust.h"
 #include <atomic>
 #include <shellapi.h>
@@ -241,7 +242,17 @@ void LogCallContext() noexcept {
 }
 std::wstring DiagnosticText(const char* text) {
     std::wstring result;
-    if (text) for (size_t i = 0; text[i] && i < 2048; ++i) result.push_back(static_cast<unsigned char>(text[i]));
+    if (!text || !*text) return result;
+    size_t bytes = 0;
+    while (bytes < 8192 && text[bytes]) ++bytes;
+    const int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, static_cast<int>(bytes), nullptr, 0);
+    if (needed > 0) {
+        result.resize(static_cast<size_t>(needed));
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, static_cast<int>(bytes), result.data(), needed);
+        if (result.size() > 2048) result.resize(2048);
+        return result;
+    }
+    for (size_t i = 0; i < bytes && result.size() < 2048; ++i) result.push_back(static_cast<unsigned char>(text[i]));
     return result;
 }
 const wchar_t* ContractReason(shell::NativeReason reason) noexcept {
@@ -450,6 +461,8 @@ HRESULT RemoteProvider(const std::wstring& host, std::shared_ptr<const shell::Fi
     log::Event("remote_provider", {
         {"hr", static_cast<unsigned>(hr)},
         {"features", loaded ? loaded->api.implemented_features : 0},
+        {"max_control_items", loaded ? loaded->max_control_items : 0},
+        {"warm_connected", timings.warm_connected ? 1u : 0u},
         {"host_pid", timings.host_pid},
         {"spawn_ms", timings.spawn_ms},
         {"accept_ms", timings.accept_ms},
@@ -735,19 +748,26 @@ void UseOriginalOnNativeFallback(shell::FileDialogBridgeServices& services, bool
         return ready;
     };
 }
-// A failure before any UI is shown (and not a cancel) retries the original API.
+// Failures before dispatch may not have reached the explicit fallback handler.
 void UseOriginalOnFailureBeforeUi(shell::FileDialogBridgeServices& services, bool* use_original) {
     services.observe_show = [previous = std::move(services.observe_show), use_original](bool begin, const shell::FileDialogShowObservation& value) {
         if (previous) previous(begin, value);
-        if (!begin && FAILED(value.result) && value.result != HRESULT_FROM_WIN32(ERROR_CANCELLED) &&
-            !value.ui_shown.value_or(false)) *use_original = true;
+        if (!begin && value.FailedBeforeDispatch()) *use_original = true;
     };
 }
 template<class Ofn, class Original>
 BOOL RouteLegacy(Ofn* input, Original original, bool save, const wchar_t* entry) {
     shell::legacy_dialog_error::UseNative();
     try {
-        if (LegacyEntryEligible(entry)) {
+        // AutoCAD (#955): hook/template dialogs belong to plug-in flows and stay
+        // on comdlg32; plain GetOpenFileName/GetSaveFileName dialogs are taken over.
+        const bool host_customized_native = input &&
+            (input->Flags & (OFN_ENABLEHOOK | OFN_ENABLETEMPLATE | OFN_ENABLETEMPLATEHANDLE)) != 0 &&
+            pulse::takeover_exclusions::CurrentProcessKeepsCustomizedDialogsNative();
+        if (host_customized_native)
+            log::TextEvent("legacy_route", {{"entry", entry}, {"reason", L"host-customized-legacy-native"}},
+                {{"flags", static_cast<unsigned>(input->Flags)}});
+        if (!host_customized_native && LegacyEntryEligible(entry)) {
             BOOL result = FALSE;
             bool use_original = false;
             const shell::LegacyDialogFactory create = [&use_original, entry](bool saving, IFileDialog** output) {
@@ -756,6 +776,7 @@ BOOL RouteLegacy(Ofn* input, Original original, bool save, const wchar_t* entry)
                 if (FAILED(hr)) return hr;
                 try {
                     auto services = Services(entry);
+                    services.legacy_adapter = true;
                     UseOriginalOnNativeFallback(services, &use_original);
                     UseOriginalOnFailureBeforeUi(services, &use_original);
                     hr = shell::WrapNativeFileDialog(saving ? shell::DialogFactory::Save : shell::DialogFactory::Open,
@@ -882,10 +903,28 @@ public:
     }
 };
 }
+namespace {
+// Programs on the 不接管 list (Settings) and security software keep the Windows
+// dialog: hand back comdlg32's own class object before Pulse initializes anything.
+bool ProcessExcludedFromTakeover() noexcept {
+    try {
+        std::wstring image(32768, L'\0');
+        const DWORD n = GetModuleFileNameW(nullptr, image.data(), static_cast<DWORD>(image.size()));
+        if (!n || n >= image.size()) return false;
+        image.resize(n);
+        if (pulse::takeover_exclusions::RequiresNativeDialogs(image) ||
+            pulse::takeover_exclusions::IsBuiltInSecuritySoftware(image)) return true;
+        std::vector<pulse::takeover_exclusions::Entry> list;
+        (void)pulse::takeover_exclusions::Load(pulse::takeover_exclusions::ListPath(), list);
+        return pulse::takeover_exclusions::Contains(list, image);
+    } catch (...) { return false; }
+}
+}
 extern "C" HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID iid, void** output) {
     if (!output) return E_POINTER;
     *output = nullptr;
     if (clsid != CLSID_FileOpenDialog && clsid != CLSID_FileSaveDialog) return CLASS_E_CLASSNOTAVAILABLE;
+    if (ProcessExcludedFromTakeover()) return Native(clsid, CLSCTX_INPROC_SERVER, nullptr, iid, output);
     try {
         Initialize();
         if (iid != IID_IUnknown && iid != IID_IClassFactory) return Native(clsid, CLSCTX_INPROC_SERVER, nullptr, iid, output);
@@ -944,10 +983,95 @@ extern "C" BOOL WINAPI PulseIsExplorerProcessInstalled() noexcept {
 }
 
 namespace {
+bool IsPackagedProcess() noexcept {
+    static const bool packaged = []() noexcept -> bool {
+        using GetCurrentPackageFullNameFn = LONG (WINAPI*)(UINT32*, PWSTR);
+        const HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+        if (!kernel) return false;
+        const auto fn = reinterpret_cast<GetCurrentPackageFullNameFn>(
+            GetProcAddress(kernel, "GetCurrentPackageFullName"));
+        if (!fn) return false;
+        UINT32 len = 0;
+        const LONG rc = fn(&len, nullptr);
+        return rc == ERROR_INSUFFICIENT_BUFFER || rc == ERROR_SUCCESS;
+    }();
+    return packaged;
+}
+
+bool IsInprocFileDialogContext(DWORD context) noexcept {
+    constexpr DWORD allowed = CLSCTX_ALL | CLSCTX_NO_CODE_DOWNLOAD | CLSCTX_NO_FAILURE_LOG | CLSCTX_DISABLE_AAA;
+    return (context & CLSCTX_INPROC_SERVER) != 0 && (context & ~allowed) == 0;
+}
+
+bool IsStaApartment() noexcept {
+    APTTYPE apartment{};
+    APTTYPEQUALIFIER qualifier{};
+    return SUCCEEDED(CoGetApartmentType(&apartment, &qualifier)) &&
+        (apartment == APTTYPE_STA || apartment == APTTYPE_MAINSTA);
+}
+
+bool IsMissingInprocServerHresult(HRESULT hr) noexcept {
+    return hr == HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND) ||
+        hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) ||
+        hr == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND) ||
+        hr == HRESULT_FROM_WIN32(ERROR_BAD_EXE_FORMAT) ||
+        hr == CO_E_DLLNOTFOUND;
+}
+
+bool CanBypassRegistryActivation(IUnknown* outer, void* server, DWORD context) noexcept {
+    return !outer && !server && IsInprocFileDialogContext(context) && IsStaApartment();
+}
+
+bool CanBypassRegistryActivationEx(IUnknown* outer, COSERVERINFO* server, DWORD context,
+                                   DWORD count, const MULTI_QI* results) noexcept {
+    if (!CanBypassRegistryActivation(outer, server, context) || !count || !results) return false;
+    for (DWORD i = 0; i < count; ++i) {
+        if (!results[i].pIID) return false;
+    }
+    return true;
+}
+
+HRESULT DirectCreateFileDialog(REFCLSID clsid, REFIID iid, void** out) noexcept {
+    if (!out) return E_POINTER;
+    *out = nullptr;
+    ComPtr<IClassFactory> factory;
+    const HRESULT hr = ::DllGetClassObject(clsid, IID_PPV_ARGS(&factory));
+    if (FAILED(hr)) return hr;
+    return factory->CreateInstance(nullptr, iid, out);
+}
+
+HRESULT DirectCreateFileDialogEx(REFCLSID clsid, DWORD count, MULTI_QI* results) noexcept {
+    if (!count || !results) return E_INVALIDARG;
+    for (DWORD i = 0; i < count; ++i) {
+        if (!results[i].pIID) return E_INVALIDARG;
+    }
+    for (DWORD i = 0; i < count; ++i) {
+        results[i].pItf = nullptr;
+        results[i].hr = E_NOINTERFACE;
+    }
+    ComPtr<IClassFactory> factory;
+    HRESULT hr = ::DllGetClassObject(clsid, IID_PPV_ARGS(&factory));
+    if (FAILED(hr)) return hr;
+    ComPtr<IUnknown> object;
+    hr = factory->CreateInstance(nullptr, IID_PPV_ARGS(&object));
+    if (FAILED(hr)) return hr;
+    DWORD succeeded = 0;
+    for (DWORD i = 0; i < count; ++i) {
+        void* iface = nullptr;
+        results[i].hr = object->QueryInterface(*results[i].pIID, &iface);
+        if (SUCCEEDED(results[i].hr) && iface) {
+            results[i].pItf = static_cast<IUnknown*>(iface);
+            ++succeeded;
+        }
+    }
+    if (succeeded == count) return S_OK;
+    return succeeded ? CO_S_NOTALLINTERFACES : E_NOINTERFACE;
+}
+
 DWORD InstallCoreSinkHooks(uint32_t flags) noexcept {
     using namespace shell::sink_hooks;
     uint32_t mask = kSinkComDlgClassObject | kSinkComDlgOpenSaveW | kSinkComDlgOpenSaveA |
-        kSinkComDlgExtendedError | kSinkShell32Browse;
+        kSinkComDlgExtendedError | kSinkShell32Browse | kSinkCombaseCoCreate;
     if (flags & PULSE_STUB_FLAG_DIRECT_REVEAL) {
         mask |= kSinkShell32DirectReveal;
         {
@@ -966,12 +1090,69 @@ DWORD InstallCoreSinkHooks(uint32_t flags) noexcept {
         shell::explorer_process::Disable();
     }
 #if defined(PULSE_EXPERIMENTAL_WINRT_PICKER)
-    if (flags & PULSE_STUB_FLAG_WINRT_ENABLED) mask |= kSinkGroupCombaseAll;
+    if (flags & PULSE_STUB_FLAG_WINRT_ENABLED) mask |= kSinkGroupCombaseWinRt;
 #endif
 
     SinkCallbacks cb;
     cb.on_comdlg_class_object = [](REFCLSID clsid, REFIID iid, void** out, ComDlgGetClassObjectFn) -> HRESULT {
         return ::DllGetClassObject(clsid, iid, out);
+    };
+    cb.on_co_create_instance = [](REFCLSID clsid, LPUNKNOWN outer, DWORD context, REFIID iid, LPVOID* out,
+                                  CoCreateInstanceFn original) -> HRESULT {
+        // MSIX packages can retain stale virtualized HKCU CLSID shadows (Helium
+        // UserClasses.dat) pointing to deleted older Pulse DLLs, causing COM
+        // activation to fail with 0x8007007E before ever reaching comdlg32.dll.
+        if (IsPackagedProcess() && CanBypassRegistryActivation(outer, nullptr, context) && out) {
+            const HRESULT direct_hr = DirectCreateFileDialog(clsid, iid, out);
+            log::TextEvent("com_activation_bypass", {{"entry", L"CoCreateInstance"}, {"reason", L"msix_packaged"}},
+                {{"save", clsid == CLSID_FileSaveDialog ? 1u : 0u}, {"orig_hr", 0u},
+                 {"result_hr", static_cast<unsigned>(direct_hr)}, {"packaged", 1u}});
+            return direct_hr;
+        }
+        const HRESULT hr = original(clsid, outer, context, iid, out);
+        if (SUCCEEDED(hr) || !IsMissingInprocServerHresult(hr)) return hr;
+        if (!CanBypassRegistryActivation(outer, nullptr, context) || !out) return hr;
+        const HRESULT direct_hr = DirectCreateFileDialog(clsid, iid, out);
+        log::TextEvent("com_activation_bypass", {{"entry", L"CoCreateInstance"}, {"reason", L"missing_inproc_server"}},
+            {{"save", clsid == CLSID_FileSaveDialog ? 1u : 0u}, {"orig_hr", static_cast<unsigned>(hr)},
+             {"result_hr", static_cast<unsigned>(direct_hr)}, {"packaged", IsPackagedProcess() ? 1u : 0u}});
+        return direct_hr;
+    };
+    cb.on_co_create_instance_ex = [](REFCLSID clsid, IUnknown* outer, DWORD context, COSERVERINFO* server,
+                                     DWORD count, MULTI_QI* results, CoCreateInstanceExFn original) -> HRESULT {
+        if (IsPackagedProcess() && CanBypassRegistryActivationEx(outer, server, context, count, results)) {
+            const HRESULT direct_hr = DirectCreateFileDialogEx(clsid, count, results);
+            log::TextEvent("com_activation_bypass", {{"entry", L"CoCreateInstanceEx"}, {"reason", L"msix_packaged"}},
+                {{"save", clsid == CLSID_FileSaveDialog ? 1u : 0u}, {"orig_hr", 0u},
+                 {"result_hr", static_cast<unsigned>(direct_hr)}, {"packaged", 1u}});
+            return direct_hr;
+        }
+        const HRESULT hr = original(clsid, outer, context, server, count, results);
+        if (SUCCEEDED(hr) || !IsMissingInprocServerHresult(hr)) return hr;
+        if (!CanBypassRegistryActivationEx(outer, server, context, count, results)) return hr;
+        const HRESULT direct_hr = DirectCreateFileDialogEx(clsid, count, results);
+        log::TextEvent("com_activation_bypass", {{"entry", L"CoCreateInstanceEx"}, {"reason", L"missing_inproc_server"}},
+            {{"save", clsid == CLSID_FileSaveDialog ? 1u : 0u}, {"orig_hr", static_cast<unsigned>(hr)},
+             {"result_hr", static_cast<unsigned>(direct_hr)}, {"packaged", IsPackagedProcess() ? 1u : 0u}});
+        return direct_hr;
+    };
+    cb.on_co_get_class_object = [](REFCLSID clsid, DWORD context, LPVOID server, REFIID iid, LPVOID* out,
+                                   CoGetClassObjectFn original) -> HRESULT {
+        if (IsPackagedProcess() && CanBypassRegistryActivation(nullptr, server, context) && out) {
+            const HRESULT direct_hr = ::DllGetClassObject(clsid, iid, out);
+            log::TextEvent("com_activation_bypass", {{"entry", L"CoGetClassObject"}, {"reason", L"msix_packaged"}},
+                {{"save", clsid == CLSID_FileSaveDialog ? 1u : 0u}, {"orig_hr", 0u},
+                 {"result_hr", static_cast<unsigned>(direct_hr)}, {"packaged", 1u}});
+            return direct_hr;
+        }
+        const HRESULT hr = original(clsid, context, server, iid, out);
+        if (SUCCEEDED(hr) || !IsMissingInprocServerHresult(hr)) return hr;
+        if (!CanBypassRegistryActivation(nullptr, server, context) || !out) return hr;
+        const HRESULT direct_hr = ::DllGetClassObject(clsid, iid, out);
+        log::TextEvent("com_activation_bypass", {{"entry", L"CoGetClassObject"}, {"reason", L"missing_inproc_server"}},
+            {{"save", clsid == CLSID_FileSaveDialog ? 1u : 0u}, {"orig_hr", static_cast<unsigned>(hr)},
+             {"result_hr", static_cast<unsigned>(direct_hr)}, {"packaged", IsPackagedProcess() ? 1u : 0u}});
+        return direct_hr;
     };
     cb.on_get_open_w = [](LPOPENFILENAMEW input, GetOpenFileNameWFn original) {
         return RouteLegacy(input, original, false, L"GetOpenFileNameW");

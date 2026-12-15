@@ -1,9 +1,11 @@
 #pragma once
 
 #include "app_prefs.h"
+#include "../ui/settings_page_ids.h"
 #include "pack_installer.h"
 #include "context_menu_prefs.h"
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -42,6 +44,7 @@ enum class SettingsEffect : uint32_t {
     MenuMaterial = 1u << 14,
     SearchSwitch = 1u << 15,
     ShelfWatcher = 1u << 16,
+    LayoutMetrics = 1u << 17,  // 界面布局 › 尺寸: sidebar and search box widths
 };
 
 constexpr SettingsEffect operator|(SettingsEffect left, SettingsEffect right) noexcept {
@@ -152,6 +155,12 @@ public:
     float scroll() const noexcept { return scroll_; }
     void SetScroll(float value, float maximum) noexcept;
     void ScrollBy(float delta, float scale, float maximum) noexcept;
+    // A wheel step eases to its place as the file list's does (AppState's
+    // kScrollResponseMs curve); with animations off it lands at once.
+    void ScrollTowardBy(float delta, float scale, float maximum, bool animate) noexcept;
+    // One displayed frame of that easing; false once the page has arrived.
+    bool StepScroll() noexcept;
+    bool scroll_animating() const noexcept { return scroll_animating_; }
 
     // Settings > 预览增强包 (page 5). The disk is read at most every 2 s while
     // the page is shown; actions write packs.json and re-read at once.
@@ -250,6 +259,7 @@ public:
                 index::NetworkAgentClient& network, UiCallbacks callbacks);
     void ResetUi() noexcept;
     bool ui_bound() const noexcept { return prefs_ != nullptr; }
+    void GlassChoice(int hit);
     void WindowEffect(std::wstring_view effect_id);
     void AccentChoice(bool system_choice, uint32_t rgb);
     void RowHeight(int index);
@@ -261,6 +271,7 @@ public:
     void DoubleClickInterval(int milliseconds);
     void ClickMode(int index);      // 鼠标与选择: 0/1 double/single click, 2/3 name band on hover/always
     // Optional Details columns (ui/details_column_set.h bits), every folder.
+    void MediaColumns(bool enabled, const MediaViews& views);
     void DetailsColumns(uint32_t mask);
     void DetailsColumnOrder(const ui::DetailsColumnOrder& order);
     // Extension columns and badges (pulse.columns): hidden keys and widths.
@@ -294,7 +305,8 @@ public:
     void ShelfSummonPosition(int index);
     void DoubleCtrlGap(int index);   // 连按间隔: 200 / 300 / 400 ms
     // Settings sliders: 0 interface transparency (0..90), 1 wallpaper blur (0..40),
-    // 2..4 custom accent hue (0..360), saturation and lightness (0..100).
+    // 2..4 custom accent hue (0..360), saturation and lightness (0..100),
+    // 5 frame transparency, 6..8 界面布局 › 尺寸 (ui::SnapUiMetric).
     // Values apply live while dragging; EndSlider saves once.
     void BeginSlider(int which) noexcept { slider_drag_ = which; }
     int slider_drag() const noexcept { return slider_drag_; }
@@ -378,8 +390,11 @@ private:
     bool menu_drag_live_ = false;
     float menu_drag_start_ = 0.0f, menu_drag_pos_ = 0.0f, menu_drag_grab_ = 0.0f;
     std::wstring global_search_error_;
-    int page_ = 0;
+    int page_ = ui::kSettingsHome;
     float scroll_ = 0.0f;
+    float scroll_target_ = 0.0f;      // where an easing wheel scroll is heading
+    bool scroll_animating_ = false;
+    std::chrono::steady_clock::time_point scroll_step_at_{};
     float page_scroll_[32]{};   // where each page was left (this session)
     PackState packs_;
     uint64_t packs_checked_ = 0;

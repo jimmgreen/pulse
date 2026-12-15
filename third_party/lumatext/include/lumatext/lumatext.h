@@ -73,19 +73,17 @@ typedef struct lt_render_config {
   float stem_strength;
   uint32_t flags;
   uint8_t raster_filter;
-  // CoreGraphics-style outline dilation, grown evenly on both sides of every
-  // stem and on both axes. Total growth in physical pixels is
-  // min(dilation_max / 64, em_px * dilation_per_em / 4096); zero disables it.
-  uint8_t dilation_per_em;
-  uint8_t dilation_max;
-  uint8_t reserved;
+  uint8_t reserved[3];
 } lt_render_config;
 
 enum {
   LT_RASTER_FILTER_DEFAULT = 0,
   LT_RASTER_FILTER_DIRECT = 1,
   LT_RASTER_FILTER_BOX = 2,
-  LT_RASTER_FILTER_MITCHELL = 3
+  LT_RASTER_FILTER_MITCHELL = 3,
+  // Integrate polygon coverage directly from unhinted outlines.
+  // Hinted or unsupported outlines use the 4x box path.
+  LT_RASTER_FILTER_AREA = 4
 };
 
 enum {
@@ -93,15 +91,20 @@ enum {
   LT_RENDER_CONFIG_DISABLE_STEM_COMPENSATION = 1u << 1,
   LT_RENDER_CONFIG_HINTED_OUTLINES = 1u << 2,
   // Transparent text over a caller-declared uniform, opaque background color.
-  // Precomposes in linear light; invalid when background.a != 1.
+  // Precomposes against background. Invalid when background.a != 1.
   LT_RENDER_CONFIG_KNOWN_BACKGROUND = 1u << 3,
-  // FreeType light auto-hinting: snaps horizontal edges to the pixel grid,
-  // leaves advances and horizontal shapes alone. Overrides HINTED_OUTLINES.
-  // Intended for LT_RASTER_FILTER_DIRECT.
-  LT_RENDER_CONFIG_AUTOHINT_LIGHT = 1u << 4,
-  // Skips the built-in size-dependent coverage gamma so coverage_gamma is
-  // applied exactly as given.
-  LT_RENDER_CONFIG_DISABLE_OPTICAL_GAMMA = 1u << 5
+  // Experimental CoreText-style grayscale for the two frame drawing APIs.
+  // Uses size-dependent phase selection, foreground-dependent outline growth
+  // and sRGB compositing. Zero gamma/contrast mean 1, DEFAULT selects AREA.
+  // Select BOX explicitly for the earlier post-rasterization growth model.
+  // LINEAR_BLEND explicitly requests linear light for a known background in
+  // lt_frame_draw_text_layout. DirectWrite layouts retain their own advances.
+  LT_RENDER_CONFIG_CORETEXT = 1u << 6,
+  // Optional half-precision sRGB compositing for opaque, unhinted CoreText
+  // Area lines on a known opaque background in lt_frame_draw_text_layout.
+  // For the sampled AppKit window enable this on the dark profile only.
+  // LINEAR_BLEND takes precedence. The default remains the offscreen blend.
+  LT_RENDER_CONFIG_HALF_FLOAT_BLEND = 1u << 7
 };
 
 typedef enum lt_font_source_type {
@@ -141,13 +144,45 @@ typedef struct lt_font_cascade_desc {
   const wchar_t* system_fallback_family;
 } lt_font_cascade_desc;
 
+typedef enum lt_auto_font_source {
+  LT_AUTO_FONT_NONE = 0,
+  LT_AUTO_FONT_DIRECTORY = 1,
+  LT_AUTO_FONT_SHARED = 2,
+  LT_AUTO_FONT_INSTALLED = 3,
+  LT_AUTO_FONT_FALLBACK = 4
+} lt_auto_font_source;
+
+enum {
+  // Still use installed Windows fallback families.
+  LT_AUTO_FONT_SKIP_INSTALLED_APPLE = 1u << 0
+};
+
+typedef struct lt_auto_font_desc {
+  LT_STRUCT_HEADER;
+  // Optional override for both <exe>\Fonts and %LOCALAPPDATA%\LumaText\Fonts.
+  const wchar_t* font_directory;
+  uint32_t flags;
+} lt_auto_font_desc;
+
+typedef struct lt_auto_font_info {
+  LT_STRUCT_HEADER;
+  // Borrowed names of the primary families. NULL if unavailable.
+  const wchar_t* cjk_family;
+  const wchar_t* latin_family;
+  lt_auto_font_source cjk_source;
+  lt_auto_font_source latin_source;
+} lt_auto_font_info;
+
 typedef struct lt_open_type_feature {
   uint32_t tag;
   uint32_t value;
 } lt_open_type_feature;
 
 enum {
-  LT_TEXT_STYLE_ALLOW_SYNTHETIC_BOLD = 1u << 0
+  LT_TEXT_STYLE_ALLOW_SYNTHETIC_BOLD = 1u << 0,
+  // Shape in font design units before scaling to DIP. Opt in at layout creation
+  // to avoid accumulating 1/64 DIP rounding on long lines.
+  LT_TEXT_STYLE_DESIGN_METRICS = 1u << 1
 };
 
 typedef struct lt_text_style {
@@ -371,6 +406,10 @@ LT_API const char* __cdecl lt_result_string(lt_result result);
 LT_API lt_result __cdecl lt_context_create(const lt_context_desc* desc, lt_context** out_context);
 LT_API lt_result __cdecl lt_font_face_create(lt_context* context, const lt_font_source_desc* desc, lt_font_face** out_face);
 LT_API lt_result __cdecl lt_font_cascade_create(lt_context* context, const lt_font_cascade_desc* desc, lt_font_cascade** out_cascade);
+// Pass NULL for desc to use automatic discovery. Reuse the cascade across layouts.
+// Defaults to design metrics and CoreText-style rendering for an omitted draw config.
+LT_API lt_result __cdecl lt_font_cascade_create_auto(lt_context* context, const lt_auto_font_desc* desc, lt_font_cascade** out_cascade);
+LT_API lt_result __cdecl lt_font_cascade_get_auto_info(const lt_font_cascade* cascade, lt_auto_font_info* info);
 LT_API lt_result __cdecl lt_render_profile_create(const lt_render_profile_desc* desc, lt_render_profile** out_profile);
 LT_API lt_result __cdecl lt_glyph_provider_get(lt_context* context, const lt_glyph_request* request, lt_glyph_image** out_image);
 LT_API lt_result __cdecl lt_glyph_image_describe(const lt_glyph_image* image, lt_glyph_bitmap* out_bitmap);

@@ -26,6 +26,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -138,6 +139,100 @@ engine::AskPassword PasswordAnswers(std::vector<std::wstring> answers, int* prom
         shared->erase(shared->begin());
         return true;
     };
+}
+
+int RunCreateBudget() {
+    using namespace create_budget;
+    constexpr uint64_t gib = 1024 * kMiB;
+    constexpr uint64_t input = 848 * kMiB;
+    const auto large = JobBytes(64 * gib, 30 * gib, 48 * gib, 0);
+    const auto sibling = JobBytes(64 * gib, 30 * gib, 48 * gib, large);
+    Check(large == 10 * gib && sibling == 5 * gib,
+          "overlapping creates cannot both take the same free-memory share");
+    Check(JobBytes(64 * gib, 30 * gib, 3 * gib, 0) == kDefaultBytes &&
+          JobBytes(64 * gib, 3 * gib, 30 * gib, 0) == kDefaultBytes,
+          "physical and commit pressure each prevent extra grants");
+    Check(JobBytes(64 * gib, 30 * gib, 30 * gib, 20 * gib) == kDefaultBytes &&
+          JobBytes(0, 0, 0, 0) == kDefaultBytes,
+          "unknown capacity and exhausted grants fall back without unsigned wraparound");
+    Check(JobBytes(16 * gib, 15 * gib, 80 * gib, 0) == 4 * gib,
+          "one grant stays within a quarter of physical RAM on a roomy system");
+    const auto normal = Plan(5, 20, input, kDefaultBytes);
+    Check(normal.threads == 4 && Plan(5, 20, input, large).threads > normal.threads &&
+          Plan(5, 20, input, 1024 * kMiB).threads < normal.threads,
+          "normal encoder scales up and down with available memory");
+    Check(Plan(5, 0, input, large).threads == 1 && Plan(5, 3, input, large).threads == 3,
+          "encoder respects low and unknown logical processor counts");
+    Check(Plan(9, 20, input, kDefaultBytes).limit_dictionary && !Plan(9, 20, input, large).limit_dictionary &&
+          !Plan(9, 20, 2 * kMiB, kDefaultBytes).limit_dictionary,
+          "only large ultra jobs under pressure need a reduced dictionary");
+    {
+        worker_client::ScopedWorkerExecutable unavailable(L"");
+        const auto failed = engine::Create({L"unread"}, L"unused", L"unused.7z", {}, {}, {});
+        Check(failed.status == engine::Status::WorkerCrashed && worker_client::GrantedCreateBytesForTests() == 0,
+              "failed worker start releases the compression grant");
+    }
+    return g_failures ? 1 : 0;
+}
+
+// Opt-in regression for large solid 7z archives. Always cover the low-memory
+// fallback too, even when the test runs on a high-memory development machine.
+int RunLargeCreate() {
+    const auto root = fs::temp_directory_path() /
+        (L"pulse-large-create-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+    if (!fs::create_directory(root)) return 2;
+    struct Cleanup {
+        fs::path root;
+        ~Cleanup() {
+            engine::ShutdownWorkers();
+            std::error_code ec;
+            fs::remove_all(root, ec);
+        }
+    } cleanup{root};
+
+    const auto input = root / L"资料";
+    const auto output = root / L"out";
+    fs::create_directory(output);
+    // Several blocks are needed before unrestricted LZMA2 starts enough
+    // encoders to hit the memory ceiling. Keep the test data compressible.
+    constexpr uint64_t bytes = 848ull << 20;
+    for (unsigned i = 0; i < 4; ++i) {
+        const auto path = input / (std::to_wstring(i) + L".bin");
+        WriteBytes(path, "archive test " + std::to_string(i));
+        fs::resize_file(path, bytes / 4);
+    }
+    engine::CreateOptions options;
+    options.format = engine::Format::SevenZip;
+    for (const auto& [level, adaptive] : {std::pair{5u, false}, {9u, false}, {5u, true}, {9u, true}}) {
+        worker_client::WorkerLimits limits;
+        limits.adaptive_create_memory = adaptive;
+        worker_client::ConfigureForTests(limits);
+        const auto name = std::wstring(adaptive ? L"自动-" : L"资料-") + std::to_wstring(level) + L".7z";
+        options.level = level;
+        std::printf("Creating 848 MiB 7z at level %u (%s)\n", level, adaptive ? "adaptive" : "2 GiB");
+        uint64_t grant = 0;
+        const auto created = engine::Create({input.wstring()}, output.wstring(), name, options, {},
+            [&](const engine::Progress&) { grant = worker_client::GrantedCreateBytesForTests(); });
+        std::printf("Adaptive grant: %llu MiB\n", grant / create_budget::kMiB);
+        Check((adaptive ? grant >= create_budget::kDefaultBytes : grant == 0) &&
+              worker_client::GrantedCreateBytesForTests() == 0, "successful creation releases its grant");
+        Check(created.status == engine::Status::Ok && created.files == 4 && created.bytes == bytes &&
+              created.outputs.size() == 1, "848 MiB solid archive fits the production worker budget", created.error);
+        if (created.status != engine::Status::Ok) continue;
+        const auto test = engine::Extract((output / name).wstring(), {}, true, {}, {}, {});
+        Check(test.status == engine::Status::Ok && test.files == 4 && test.bytes == bytes,
+              "worker verifies all four files and the uncompressed size", test.error);
+    }
+    worker_client::ResetForTests();
+    options.level = 5;
+    bool cancel = false;
+    const auto stopped = engine::Create({input.wstring()}, output.wstring(), L"cancel.7z", options,
+        [&] { return cancel; }, [&](const engine::Progress&) {
+            cancel = worker_client::GrantedCreateBytesForTests() > 0;
+        });
+    Check(cancel && stopped.status == engine::Status::Cancelled && worker_client::GrantedCreateBytesForTests() == 0,
+          "cancellation during actual compression releases its grant", stopped.error);
+    return g_failures ? 1 : 0;
 }
 
 int RunSuite(bool preview_only) {
@@ -412,6 +507,8 @@ int RunSuite(bool preview_only) {
 int wmain(int argc, wchar_t** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     try {
+        if (argc == 2 && std::wstring(argv[1]) == L"--create-budget") return RunCreateBudget();
+        if (argc == 2 && std::wstring(argv[1]) == L"--large-create") return RunLargeCreate();
         const int rc = RunSuite(argc == 2 && std::wstring(argv[1]) == L"--preview-only");
         std::printf("worker_isolation_test: %d failed\n", g_failures);
         return rc;

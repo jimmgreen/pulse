@@ -110,6 +110,17 @@ Art Make(ProductArt art) {
         add(Circle(35, 12.5f, 2), false, .6f);
         add(Circle(21, 20, 2.4f), true, .35f);
         break;
+    case ProductArt::Themes:
+        // 主题合集: two window cards; the front one shows a look that is half light, half dark.
+        a.light = 0xE58A9B; a.dark = 0xA9475E;
+        add(Rect(15, 8, 25, 20, 4), false, .55f);
+        add(Rect(8, 15, 28, 24, 4.5f), false, 1);
+        for (int k = 0; k < 3; ++k) add(Circle(12.5f + k * 3.6f, 19.2f, 1.15f), true, .45f);
+        add(Circle(22, 30, 6.6f), true, .9f);
+        add("M22 23.4a6.6 6.6 0 0 1 0 13.2z", false, 1);
+        add(Circle(22, 30, 6.6f), true, .9f, 1.4f);
+        add("M40 31l1 2.4 2.4 1-2.4 1-1 2.4-1-2.4-2.4-1 2.4-1z", false, .9f);
+        break;
     default:
         break;
     }
@@ -134,7 +145,7 @@ struct Built { std::vector<ComPtr<ID2D1PathGeometry>> geometry; bool done = fals
 struct Cache {
     ComPtr<ID2D1Factory> factory;
     ComPtr<ID2D1StrokeStyle> round;
-    std::array<Built, 8> arts;
+    std::array<Built, 9> arts;
 };
 }
 
@@ -147,6 +158,7 @@ ProductArt ProductArtFor(StoreIcon icon) {
     case StoreIcon::TextSearch: return ProductArt::Content;
     case StoreIcon::Sparkle: return ProductArt::Ai;
     case StoreIcon::Pc: return ProductArt::Desktop;
+    case StoreIcon::Palette: return ProductArt::Themes;
     default: return ProductArt::Generic;
     }
 }

@@ -1,5 +1,6 @@
 #include "app_internal.h"
 #include "../ops/clipboard.h"
+#include "../ops/portable_transfer_policy.h"
 #include "../ui/quick_preview_command.h"
 #include "../fs/cloud_state.h"
 #include "cloud_download.h"
@@ -370,6 +371,13 @@ void HandleQuickPreviewCommand(AppState& s, ui::QuickPreviewWindow& preview,
         case ui::QuickPreviewAction::Open: OpenPath(s, target.path); break;
         case ui::QuickPreviewAction::Copy:
         case ui::QuickPreviewAction::Cut:
+            if (ops::PortableTransferEndpoint(target.path)) {
+                // A child preview has no selection-backed PIDL. Never publish
+                // its virtual name as a local path or cut an unrelated row.
+                s.notification_toast.Show(s.hwnd, l10n::Get(l10n::StringId::Copy),
+                    l10n::Get(l10n::StringId::ThisFileOperationIsNotSupported), false);
+                break;
+            }
             CollectPathsToTray(s, {target.path}, action == ui::QuickPreviewAction::Cut);
             break;
         case ui::QuickPreviewAction::CopyPath:
@@ -430,7 +438,7 @@ void HandleQuickPreviewCommand(AppState& s, ui::QuickPreviewWindow& preview,
         if (!preview.embedded() && !(target.attrs & FILE_ATTRIBUTE_DIRECTORY)) preview.Close();
         OpenSelected(s);
         break;
-    case ui::QuickPreviewAction::Cut: CollectToTray(s, true); break;
+    case ui::QuickPreviewAction::Cut: DispatchMenuCommand(s, app::CmdCut); break;
     case ui::QuickPreviewAction::Copy: CollectToTray(s, false); break;
     case ui::QuickPreviewAction::CopyPath: CopySelectedPath(s); break;
     case ui::QuickPreviewAction::ToggleStar:

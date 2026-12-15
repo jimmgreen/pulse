@@ -1,6 +1,9 @@
 #include "delete_departure.h"
 #include "tree_transfer_destination.h"
+#include "clipboard_copy_stage.h"
 #include "delete_preflight.h"
+#include "../ops/operation_receipt.h"
+#include "taskbar_progress.h"
 // app_ops_ui.cpp — extracted from app_main.cpp.
 #include "app_internal.h"
 #include "app_messages.h"
@@ -42,6 +45,7 @@
 #include "resource.h"
 #include "../index/document_reader.h"
 #include "../ops/clipboard.h"
+#include "../ops/ops_error.h"
 #include "../ops/elevated_delete.h"
 #include "../ipc/ctx_menu_util.h"
 #include "device_registry.h"
@@ -379,6 +383,7 @@ struct FileClipboardPaste {
     std::wstring folder;
     app::TreeTransferDestinations targets;
     ops::ClipboardData files;
+    app::ClipboardCopyStage stage;
     ops::ClipboardFileRead result = ops::ClipboardFileRead::Busy;
 };
 
@@ -389,12 +394,13 @@ void CALLBACK ReadFileClipboardPaste(PTP_CALLBACK_INSTANCE, void* context) noexc
     auto& request = **owned;
     try {
         while (!request.cancelled.load() && GetTickCount64() < request.deadline) {
-            request.result = ops::TryReadClipboardFiles(request.files, request.sequence);
+            request.result = app::ReadAndPrepareClipboardCopy(request.sequence, request.cancelled, request.files, request.stage);
             if (request.result != ops::ClipboardFileRead::Busy) break;
             Sleep(20);
         }
     } catch (...) {
-        request.result = ops::ClipboardFileRead::Missing;
+        request.result = ops::ClipboardFileRead::Ready;
+        request.stage.error = ERROR_NOT_ENOUGH_MEMORY;
     }
     request.done.store(true, std::memory_order_release);
     // WM_TIMER is only generated when no paint is pending, and a running file
@@ -492,13 +498,29 @@ void PollFileClipboardPaste(AppState& s) {
         return;
     }
     if (GetClipboardSequenceNumber() != request->files.sequence) return;
+    if (const DWORD code = request->stage.error) {
+        if (code == ERROR_CANCELLED) return;
+        wchar_t error[128]{};
+        swprintf_s(error, l10n::Get(l10n::StringId::ErrorCodeFormat).c_str(), code);
+        s.notification_toast.Show(s.hwnd, l10n::Get(l10n::StringId::OpCopyFailed),
+                                  request->stage.failed_source + L"\n" + error, false);
+        s.notification_toast.SetKind(ui::fluent::InfoBarKind::Error);
+        return;
+    }
     std::vector<std::wstring> sources;
     for (const auto& path : request->files.paths) sources.push_back(fs::NormalizePath(path));
     bool moved = false;
     const HWND hwnd = s.hwnd;
     const auto paste_targets = app::ResolveClipboardTransferDestinations(request->folder, sources, targets);
-    if (SubmitTreeTransfer(s, sources, paste_targets, request->files.cut, nullptr, &moved) && moved) {
-        if (auto* live = GetAppState(hwnd); live == &s) TrackCutClipboard(*live, request->files);
+    // A private stage must not change destination/descendant safety semantics.
+    if (!request->stage.paths.empty() &&
+        app::PlanTreeTransfer(sources, paste_targets, false, true, 0).invalid_target.empty()) {
+        sources.clear();
+        for (const auto& path : request->stage.paths) sources.push_back(fs::NormalizePath(path));
+    }
+    if (SubmitTreeTransfer(s, sources, paste_targets, request->files.cut, nullptr, &moved)) {
+        request->stage.Submitted(); // The queue may not open these paths until much later.
+        if (auto* live = GetAppState(hwnd); moved && live == &s) TrackCutClipboard(*live, request->files);
     }
 }
 
@@ -653,7 +675,7 @@ void DeleteSelected(AppState& s, bool permanent) {
         DeleteDeviceSelection(s, *tab);
         return;
     }
-    std::vector<std::wstring> paths = SelectedFullPaths(*tab);
+    std::vector<std::wstring> paths = SelectedFullPaths(*tab, true);
     DeletePaths(s, std::move(paths), permanent);
 }
 
@@ -665,10 +687,17 @@ namespace {
 ui::PermanentDeleteChoice ConfirmPermanentDelete(AppState& s, const std::vector<std::wstring>& paths,
                                                  bool no_recycle_bin, bool offer_recycle = false,
                                                  ui::PermanentDeleteInfo::NoBinReason reason =
-                                                     ui::PermanentDeleteInfo::NoBinReason::Location) {
+                                                     ui::PermanentDeleteInfo::NoBinReason::Location,
+                                                 const ops::receipt::Snapshot& versions = {}) {
     ui::PermanentDeleteInfo info;
     info.paths.reserve(paths.size());
-    for (const std::wstring& path : paths) info.paths.push_back(ClipboardPath(path));
+    for (const std::wstring& path : paths) {
+        info.paths.push_back(ClipboardPath(path));
+        if (versions && info.metadata.size() < 256) {
+            const auto found = versions->find(path);
+            info.metadata.push_back(found == versions->end() ? ops::receipt::Version{} : found->second);
+        }
+    }
     info.no_recycle_bin = no_recycle_bin;
     info.no_bin_reason = reason;
     info.offer_recycle = offer_recycle;
@@ -721,16 +750,22 @@ void NoteDeleteFinished(AppState& s, const ops::FinishedTask& done) {
         if (done.success) s.leavingDoneAt = ui::motion::NowMs();
         else s.leavingPaths.clear();
     }
-    if (done.type == ops::OpType::RecycleDelete && !done.recycle_refused.empty() && s.hwnd) {
+    if (done.type == ops::OpType::RecycleDelete && done.refused_versions && !done.recycle_refused.empty() && s.hwnd) {
         // Asked from a posted message: this runs inside the ops notification.
         const bool first = s.recycleRefused.empty();
-        s.recycleRefused.insert(s.recycleRefused.end(), done.recycle_refused.begin(), done.recycle_refused.end());
+        for (const auto& path : done.recycle_refused) {
+            const auto found = done.refused_versions->find(path);
+            if (found == done.refused_versions->end() || !found->second.Valid()) continue;
+            const auto [it, added] = s.recycleRefusedVersions.try_emplace(path, found->second);
+            if (added) s.recycleRefused.push_back(path);
+            else if (!it->second.Same(found->second)) it->second = {}; // conflicting batches cannot authorize either
+        }
         using Refusal = ops::RecycleRefusal;
         const Refusal why = done.recycle_refusal;
         if (why == Refusal::Location || s.recycleRefusal == Refusal::None ||
             (why == Refusal::Disabled && s.recycleRefusal == Refusal::TooLarge))
             s.recycleRefusal = why;
-        if (first) PostMessageW(s.hwnd, WM_RECYCLE_REFUSED, 0, 0);
+        if (first && !s.recycleRefused.empty()) PostMessageW(s.hwnd, WM_RECYCLE_REFUSED, 0, 0);
     }
     // A finished recycle no longer raises an Undo capsule: the status bar's
     // undo chip names the step and takes it back (Ctrl+Z still works).
@@ -749,6 +784,12 @@ void CancelDeletePreflight(AppState& s) {
     s.delete_preflight_window.Destroy();
 }
 
+// The worker captures the selection before confirmation, including files that
+// the recycle preflight later separates out for a permanent-delete prompt.
+struct BoundDeletePreflight final : DeletePreflight {
+    ops::receipt::Snapshot versions;
+};
+
 std::shared_ptr<DeletePreflight> DeletePaths(AppState& s, std::vector<std::wstring> paths, bool permanent,
     bool recycle_only, bool force_confirmation) {
     if (paths.empty() || (recycle_only && s.delete_preflight)) return {};
@@ -757,7 +798,7 @@ std::shared_ptr<DeletePreflight> DeletePaths(AppState& s, std::vector<std::wstri
         s.notification_toast.ShowSnack(s.hwnd, ui::SnackIcon::Suggest,
             l10n::Get(l10n::StringId::Delete), l10n::Get(l10n::StringId::OperationFailedMessage), {}, {}, 5000);
     };
-    auto request = std::make_shared<DeletePreflight>();
+    auto request = std::make_shared<BoundDeletePreflight>();
     request->notify_window = s.hwnd;
     request->paths = std::move(paths);
     request->permanent = permanent;
@@ -776,6 +817,11 @@ std::shared_ptr<DeletePreflight> DeletePaths(AppState& s, std::vector<std::wstri
             };
         }
     }
+    request->before_probe = [weak = std::weak_ptr(request), delay = std::move(request->before_probe)] {
+        if (delay) delay();
+        if (const auto pending = weak.lock(); pending && !pending->cancel.load())
+            pending->versions = ops::receipt::Capture(pending->paths, &pending->cancel);
+    };
     s.delete_preflight = request;
     StartDeletePreflight(request);
     if (!SetTimer(s.hwnd, 0xD311, 30, nullptr)) {
@@ -788,7 +834,7 @@ std::shared_ptr<DeletePreflight> DeletePaths(AppState& s, std::vector<std::wstri
 }
 
 void PollDeletePreflight(AppState& s) {
-    const auto request = s.delete_preflight;
+    const auto request = std::static_pointer_cast<BoundDeletePreflight>(s.delete_preflight);
     if (!request) return;
     if (request->cancel.load()) { CancelDeletePreflight(s); return; }
     if (!request->done.load()) {
@@ -818,6 +864,9 @@ void PollDeletePreflight(AppState& s) {
         s.delete_preflight_window.Show(false);
         return;
     }
+    diagnostics::runtime::Event("delete_preflight_ready", {
+        {"elapsed_ms", GetTickCount64() - request->started_at}, {"items", request->input_count},
+        {"direct", request->direct.size()}, {"permanent", request->permanent}, {"failed", request->failed}});
     struct CompletionCleanup {
         HWND owner;
         std::shared_ptr<DeletePreflight> request;
@@ -852,16 +901,18 @@ void PollDeletePreflight(AppState& s) {
     const auto reason = request->reason;
     if (!permanent) {
         if (!direct.empty()) {
-            if (ConfirmPermanentDelete(s, direct, true, false, reason) != ui::PermanentDeleteChoice::Delete || !still_current()) return;
+            if (ConfirmPermanentDelete(s, direct, true, false, reason, request->versions) != ui::PermanentDeleteChoice::Delete || !still_current()) return;
             ops::OpRequest req;
             req.type = ops::OpType::RealDelete;
             req.sources = std::move(direct);
+            req.source_versions = request->versions;
             s.ops.Submit(std::move(req));
             if (paths.empty()) return;
         }
     }
     if (permanent) {
-        const auto choice = ConfirmPermanentDelete(s, paths, false, request->offer_recycle);
+        const auto choice = ConfirmPermanentDelete(s, paths, false, request->offer_recycle,
+                                                  ui::PermanentDeleteInfo::NoBinReason::Location, request->versions);
         if (choice == ui::PermanentDeleteChoice::Cancel || !still_current()) return;
         // 移到回收站 from the dialog: the user already confirmed, don't ask again.
         if (choice == ui::PermanentDeleteChoice::Recycle) permanent = false;
@@ -890,6 +941,8 @@ void PollDeletePreflight(AppState& s) {
     ops::OpRequest req;
     req.type = permanent ? ops::OpType::RealDelete : ops::OpType::RecycleDelete;
     req.sources = std::move(paths);
+    req.source_versions = request->versions;
+    req.offer_permanent_on_refusal = !permanent && !request->permanent && !request->recycle_only;
     request->task_id = s.ops.Submit(std::move(req));
     if (request->task_id && request->recycle_only && !s.ops.RetainTask(request->task_id)) {
         s.ops.CancelTask(request->task_id);
@@ -906,20 +959,21 @@ void OfferPermanentDeleteForRefused(AppState& s) {
     const ops::RecycleRefusal refusal = s.recycleRefusal;
     s.recycleRefused.clear();
     s.recycleRefusal = ops::RecycleRefusal::None;
-    // What is still there (another task may have dealt with some meanwhile);
-    // a huge list is left to the delete to report.
-    if (paths.size() <= 256)
-        std::erase_if(paths, [](const std::wstring& path) {
-            return GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES;
-        });
+    auto versions = std::make_shared<ops::receipt::Sources>();
+    versions->swap(s.recycleRefusedVersions);
+    std::erase_if(paths, [&](const std::wstring& path) {
+        const auto found = versions->find(path);
+        return found == versions->end() || !found->second.Valid();
+    });
     if (paths.empty()) return;
     using Reason = ui::PermanentDeleteInfo::NoBinReason;
     const Reason reason = refusal == ops::RecycleRefusal::Location ? Reason::Location
         : refusal == ops::RecycleRefusal::Disabled ? Reason::Disabled : Reason::TooLarge;
-    if (ConfirmPermanentDelete(s, paths, true, false, reason) != ui::PermanentDeleteChoice::Delete) return;
+    if (ConfirmPermanentDelete(s, paths, true, false, reason, versions) != ui::PermanentDeleteChoice::Delete) return;
     ops::OpRequest req;
     req.type = ops::OpType::RealDelete;
     req.sources = std::move(paths);
+    req.source_versions = std::move(versions);
     s.ops.Submit(std::move(req));
 }
 
@@ -1019,7 +1073,7 @@ void CollectToTray(AppState& s, bool move_intent) {
         if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
         return;
     }
-    std::vector<std::wstring> paths = SelectedFullPaths(*tab);
+    std::vector<std::wstring> paths = SelectedFullPaths(*tab, true);
     CollectPathsToTray(s, paths, move_intent);
 }
 
@@ -1097,7 +1151,7 @@ void StageSelection(AppState& s) {
     // Same reach as Ctrl+C: drives and shares are not staged as a whole.
     // Phone items are not staged: the tray releases through Pulse's own copy.
     if (tab && tab->snapshot && !IsRecycleTab(tab) && !IsDeviceTab(tab) && SelectionCapsOf(s).copy)
-        paths = SelectedFullPaths(*tab);
+        paths = SelectedFullPaths(*tab, true);
     if (paths.empty()) {
         if (s.hwnd)
             s.notification_toast.ShowSnack(s.hwnd, ui::SnackIcon::Suggest, l10n::Get(l10n::StringId::TraySelectFirst),
@@ -1190,6 +1244,21 @@ bool EnsureOperationWindow(AppState& s) {
         if (AppState* state = GetAppState(hwnd)) spawns = state->ops.RetryFailedItems(task_id, items);
         return spawns;
     };
+    operation_callbacks.can_retry_copy_remainder = [hwnd](uint64_t task_id) {
+        const AppState* state = GetAppState(hwnd);
+        return state && state->ops.CanRetryCopyRemainder(task_id);
+    };
+    operation_callbacks.retry_copy_remainder = [hwnd](uint64_t task_id) {
+        AppState* state = GetAppState(hwnd);
+        if (!state) return;
+        const uint64_t retry = state->ops.RetryCopyRemainder(task_id);
+        if (!retry) return;
+        state->operationSelectedTaskId = retry;
+        state->operationUiTaskId = retry;
+        state->operationPinnedByUser = true;
+        state->operationDismissedTaskId = 0;
+        UpdateOperationWindow(*state, false);
+    };
     operation_callbacks.task_outcome = [hwnd](uint64_t task_id) -> std::optional<ops::OpStatus> {
         if (AppState* state = GetAppState(hwnd)) return state->ops.FinalStatus(task_id);
         return std::nullopt;
@@ -1235,8 +1304,10 @@ bool EnsureOperationWindow(AppState& s) {
     };
     operation_callbacks.dismiss_task = [hwnd](uint64_t task) {
         if (AppState* state = GetAppState(hwnd)) {
-            state->operationHistoryTaskId = 0;
-            state->operationDismissedTaskId = task;
+            const auto history_task = std::exchange(state->operationHistoryTaskId, 0);
+            // Closing an older history card must not un-dismiss the latest failure.
+            if (!history_task || task == state->operationUiTaskId || task == state->ops.Status().task_id)
+                state->operationDismissedTaskId = task;
             state->operationPinnedByUser = false;
             // Closing a picked task's card: the card belongs to the presented
             // task again, which was already shown, so it does not pop up anew.
@@ -1728,6 +1799,41 @@ size_t ShowBatchRenameWith(AppState& s, const std::vector<std::wstring>& paths, 
     return SubmitBatchRename(s, paths, select_in, &preset);
 }
 
+std::wstring FormatSimpleOpFailureMessage(const ops::OpStatus& status) {
+    const bool folder = status.type == ops::OpType::CreateFolder;
+    const bool file = status.type == ops::OpType::CreateTextFile;
+    const std::wstring& err = status.last_error;
+    const ops::NormalizedError norm = ops::NormalizeHResult(status.last_error_hr);
+    const bool no_access = norm.kind == ops::OpsErrorKind::AccessDenied
+        || ErrorHas(err, L"没有权限")
+        || ErrorHas(err, L"拒绝访问")
+        || err.find(L"存取被拒") != std::wstring::npos  // zh-TW system message
+        || err.find(L"Access is denied") != std::wstring::npos
+        || err == L"create failed";
+    if (no_access) {
+        return l10n::Get(folder || file
+            ? l10n::StringId::FolderNoWritePermission
+            : l10n::StringId::RenameNoPermission);
+    }
+    if (ErrorIs(err, L"目标名称已存在", L"The target name already exists") ||
+        (!folder && !file && err.empty() && norm.kind == ops::OpsErrorKind::AlreadyExists)) {
+        return l10n::Get(l10n::StringId::RenameTargetExists);
+    }
+    if (ErrorIs(err, L"名称无效", L"Invalid name")) {
+        return l10n::Get(l10n::StringId::InvalidName);
+    }
+    if (!err.empty()) {
+        // pulse_shell reports Simplified text; known messages are localized,
+        // file names and unknown messages are shown as reported.
+        return l10n::ServiceErrorText(err);
+    }
+    if (FAILED(status.last_error_hr)) {
+        return ops::FormatOpFailureText(
+            folder || file ? ops::OpFailureContext::Create : ops::OpFailureContext::Rename, norm);
+    }
+    return l10n::Get(l10n::StringId::OperationFailedMessage);
+}
+
 void NoteOperationFinishedFailure(AppState& s, const ops::FinishedTask& finished) {
     if (finished.success || !finished.task_id) return;
     if (AppState* ui = GetAppState(s.ops.UiWindow()); ui && ui != &s) {
@@ -1748,8 +1854,8 @@ void NoteOperationFinishedFailure(AppState& s, const ops::FinishedTask& finished
     else if (status->type == ops::OpType::Rename || status->type == ops::OpType::BatchRename)
         title = l10n::StringId::CannotRename;
     RememberOperationFailure(s, finished.task_id);
-    s.notification_toast.ShowError(s.hwnd, l10n::Get(title), status->last_error.empty()
-        ? l10n::Get(l10n::StringId::OperationFailedMessage) : l10n::ServiceErrorText(status->last_error));
+    std::wstring message = FormatSimpleOpFailureMessage(*status);
+    s.notification_toast.ShowError(s.hwnd, l10n::Get(title), std::move(message));
 }
 
 void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
@@ -1761,6 +1867,7 @@ void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
     }
 
     const auto snap = s.ops.CaptureUiSnapshot(false);
+    SyncTaskbarProgress(s, false);  // the taskbar button follows the same tasks
     if (allow_conflict_dialog) {
         const auto conflict = s.ops.PendingConflict();
         if (!conflict) {
@@ -1885,9 +1992,13 @@ void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
     }
     if (s.operationWindow) {
         s.operationWindow->Update(status);
-        // Everything else running or queued, listed under the shown task.
-        s.operationWindow->SetOtherTasks(status.active || s.operationWindow->CanFollowNextTask()
-            ? s.ops.ActiveStatuses(true) : std::vector<ops::OpStatus>{});
+        // Allow one extra row in case the card itself is in the snapshot.
+        if (status.active || s.operationWindow->CanFollowNextTask()) {
+            auto list = s.ops.TaskList(s.operationWindow->kTaskExpandedRows + 1);
+            s.operationWindow->SetOtherTasks(std::move(list.tasks), list.omitted_queued);
+        } else {
+            s.operationWindow->SetOtherTasks({});
+        }
     }
 
 
@@ -1897,6 +2008,14 @@ void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
         s.lockPromptTaskId = status.task_id;
         s.operationDismissedTaskId = status.task_id;
         s.operationPinnedByUser = false;
+        HideOperationWindow(s);
+        return;
+    }
+
+    // A retry has its own worker task ID, but the X closes the original
+    // failed-items board. Its retry updates must not reopen that same board.
+    const uint64_t card_task = tracked_retry ? s.operationWindow->FailureBoardTaskId() : status.task_id;
+    if (card_task != 0 && card_task == s.operationDismissedTaskId && !s.operationPinnedByUser) {
         HideOperationWindow(s);
         return;
     }
@@ -1915,12 +2034,6 @@ void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
         return;
     }
 
-    if (status.task_id != 0 && status.task_id == s.operationDismissedTaskId &&
-        !s.operationPinnedByUser) {
-        HideOperationWindow(s);
-        return;
-    }
-
     if (status.active && status.authorization != ops::AuthorizationState::None) {
         // Keep the existing operation window visible without stealing focus from UAC.
         if (!OperationWindowVisible(s)) ShowOperationWindow(s, status, false);
@@ -1928,26 +2041,33 @@ void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
     }
 
     if (status.active) {
-        // Progress starts in the status-bar pill; a task still running after
-        // kOperationAutoShowDelay opens the details window once (without
-        // taking focus), unless it is nearly done. Closing that window keeps
-        // it closed for this task (operationDismissedTaskId above).
-        // Emptying the Recycle Bin starts from a menu with no row to watch, so
-        // its window opens sooner.
-        constexpr auto kOperationAutoShowDelay = std::chrono::milliseconds(2000);
+        // Progress starts in the status-bar pill. The details window opens once
+        // (without taking focus) only for work that still takes a while: after
+        // 1 s when the estimate left is at least 3 s (a delete range counts its
+        // lower bound), or after 3 s while there is no estimate yet and the task
+        // is not nearly done. Work that would end moments after the window
+        // appears stays in the pill, so short tasks never flash a window.
+        // Closing that window keeps it closed for this task
+        // (operationDismissedTaskId above). Emptying the Recycle Bin starts from
+        // a menu with no row to watch, so its window opens after 0.4 s.
+        constexpr auto kAutoShowEarliest = std::chrono::milliseconds(1000);
+        constexpr auto kAutoShowWithoutEstimate = std::chrono::milliseconds(3000);
+        constexpr double kAutoShowMinRemainingSeconds = 3.0;
         const bool quick_type = status.type == ops::OpType::Rename ||
                                 status.type == ops::OpType::CreateFolder ||
                                 status.type == ops::OpType::CreateTextFile;
         const bool emptying = status.type == ops::OpType::EmptyRecycle;
-        const auto delay = emptying ? std::chrono::milliseconds(400) : kOperationAutoShowDelay;
-        const bool nearly_done = ui::TransferNearDoneSuppressesAutoShow(status);
         // A modal prompt (for example an archive password or the write confirmation) must stay
         // above progress, and the delay restarts after it so the window does not pop up in the
         // short gap between two prompts.
         if (!IsWindowEnabled(s.hwnd)) s.operationAutoShowFrom = now;
-        if (!quick_type && !s.operationAutoShown && !nearly_done &&
-            status.phase != ops::OpPhase::WaitingForConflict &&
-            now - s.operationAutoShowFrom >= delay) {
+        const auto waited = now - s.operationAutoShowFrom;
+        const double remaining = ui::TransferAutoShowRemainingSeconds(status, GetTickCount64());
+        const bool due = emptying ? waited >= std::chrono::milliseconds(400)
+            : remaining >= 0.0 ? waited >= kAutoShowEarliest && remaining >= kAutoShowMinRemainingSeconds
+            : waited >= kAutoShowWithoutEstimate && !ui::TransferNearDoneSuppressesAutoShow(status);
+        if (!quick_type && !s.operationAutoShown && due &&
+            status.phase != ops::OpPhase::WaitingForConflict) {
             s.operationAutoShown = true;
             if (!OperationWindowVisible(s)) ShowOperationWindow(s, status, false);
         }
@@ -1982,30 +2102,8 @@ void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
             const bool file = status.type == ops::OpType::CreateTextFile;
             const std::wstring title = l10n::Get(folder ? l10n::StringId::CannotCreateFolder
                 : file ? l10n::StringId::CannotCreateFile : l10n::StringId::CannotRename);
-            std::wstring message;
-            const std::wstring& err = status.last_error;
-            const bool no_access = ErrorHas(err, L"没有权限")
-                || ErrorHas(err, L"拒绝访问")
-                || err.find(L"存取被拒") != std::wstring::npos  // zh-TW system message
-                || err.find(L"Access is denied") != std::wstring::npos
-                || err == L"create failed";
-            if (no_access) {
-                message = l10n::Get(folder || file
-                    ? l10n::StringId::FolderNoWritePermission
-                    : l10n::StringId::RenameNoPermission);
-            } else if (ErrorIs(err, L"目标名称已存在", L"The target name already exists")) {
-                message = l10n::Get(l10n::StringId::RenameTargetExists);
-            } else if (ErrorIs(err, L"名称无效", L"Invalid name")) {
-                message = l10n::Get(l10n::StringId::InvalidName);
-            } else if (!err.empty()) {
-                // pulse_shell reports Simplified text; known messages are localized,
-                // file names and unknown messages are shown as reported.
-                message = l10n::ServiceErrorText(err);
-            } else {
-                message = l10n::Get(l10n::StringId::OperationFailedMessage);
-            }
             RememberOperationFailure(s, status.task_id);
-            s.notification_toast.ShowError(s.hwnd, title, std::move(message));
+            s.notification_toast.ShowError(s.hwnd, title, FormatSimpleOpFailureMessage(status));
             return;
         }
         if (!OperationWindowVisible(s)) ShowOperationWindow(s, status, true);

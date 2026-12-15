@@ -1,9 +1,32 @@
 #include "../index/network_agent_client.h"
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <future>
 
 namespace pulse::index {
 struct NetworkAgentClientTestAccess {
+    static bool CheckRootDemand() {
+        namespace fs = std::filesystem;
+        const auto dir = fs::path(L"bench_data") / (L"net-interest-" +
+            std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+        if (!fs::create_directories(dir)) return false;
+        const auto path = dir / L"network-index.json";
+        auto needed = [&] { return NetworkAgentClient::ConfigMayHaveRoots(path.wstring()); };
+        auto check = [&](const char* json, bool expected) {
+            std::ofstream file(path, std::ios::binary);
+            file << json;
+            file.close();
+            return file.good() && needed() == expected;
+        };
+        const bool ok = !needed() && check(R"({"version":1,"roots":[]})", false) &&
+            check(R"({"version":1,"roots":["\\\\nas\\work"]})", true) &&
+            check(R"({"version":1,"roots":["\\\\wsl$\\Ubuntu"]})", false) &&
+            check(R"({"version":1,"roots":[)", true);
+        fs::remove(path);
+        fs::remove(dir);
+        return ok;
+    }
     static void Start(NetworkAgentClient& client, const std::wstring& pipe, std::promise<void>& done) {
         client.pipe_name_ = pipe;
         client.running_ = true;
@@ -83,6 +106,8 @@ bool MissingAgentFailsBounded(unsigned long long& elapsed) {
 }
 
 int main() {
+    const bool roots = pulse::index::NetworkAgentClientTestAccess::CheckRootDemand();
+    printf("[%s] empty, configured, legacy WSL and broken root configurations\n", roots ? "PASS" : "FAIL");
     using namespace pulse;
     const auto name = LR"(\\.\pipe\PulseNetworkFixture-)" + std::to_wstring(GetCurrentProcessId()) +
         L"-" + std::to_wstring(GetTickCount64());
@@ -125,5 +150,5 @@ int main() {
     const bool bounded = missing && missing_ms >= 2500 && missing_ms < 6000;
     printf("[%s] a pipe that never appears still ends the search within the wait bound (%llu ms)\n",
         bounded ? "PASS" : "FAIL", missing_ms);
-    return timely && terminal && elapsed >= 4500 && released && joined && late && bounded ? 0 : 1;
+    return roots && timely && terminal && elapsed >= 4500 && released && joined && late && bounded ? 0 : 1;
 }

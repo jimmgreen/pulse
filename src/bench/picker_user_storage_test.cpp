@@ -63,17 +63,71 @@ int wmain(int argc, wchar_t** argv) {
                 config.initial_folder = {folder.data(), static_cast<uint32_t>(folder.size())};
                 config.access_policy = PULSE_PICKER_UI_V2_ACCESS_LOCAL_OPEN_V1;
                 check(api.ValidateConfig(session, &config) == S_OK, "Open UNC syntax admitted without network I/O");
+                {
+                    // AutoCAD regression: Open with path-shaped SetFileName (absolute, relative, UNC, extended).
+                    const std::wstring open_dir = L"C:\\fixture";
+                    const std::wstring drive_root = L"C:\\";
+                    const std::wstring computer = L"pulse:computer";
+                    PulsePickerUiV2Config open_cfg{};
+                    open_cfg.size = sizeof(open_cfg);
+                    open_cfg.version = 2;
+                    open_cfg.access_policy = PULSE_PICKER_UI_V2_ACCESS_LOCAL_OPEN_V1;
+                    open_cfg.open_options = PULSE_PICKER_UI_V2_OPEN_ALLOW_MULTI_SELECT | PULSE_PICKER_UI_V2_OPEN_USE_DEFAULT_EXTENSION;
+                    open_cfg.native_options = 0x20001A40u;
+                    open_cfg.initial_folder = {open_dir.data(), static_cast<uint32_t>(open_dir.size())};
+                    for (const std::wstring& valid_name : {
+                             std::wstring(L"D:\\work\\projects\\2026\\floor-plan-v2.dwg"),
+                             std::wstring(L"sub\\drawing.dwg"),
+                             std::wstring(L"\\\\server\\share\\drawing.dwg"),
+                             std::wstring(L"\\\\?\\D:\\work\\drawing.dwg"),
+                             std::wstring(L"D:\\\u56fe\u7eb8\\\u65b9\u6848.dwg")}) {
+                        open_cfg.filename = {valid_name.data(), static_cast<uint32_t>(valid_name.size())};
+                        check(api.ValidateConfig(session, &open_cfg) == S_OK, "Open path-shaped SetFileName validates cleanly");
+                    }
+                    open_cfg.initial_folder = {drive_root.data(), static_cast<uint32_t>(drive_root.size())};
+                    const std::wstring rel = L"sub\\drawing.dwg";
+                    open_cfg.filename = {rel.data(), static_cast<uint32_t>(rel.size())};
+                    check(api.ValidateConfig(session, &open_cfg) == S_OK, "Open drive-root initial folder + relative filename validates");
+                    open_cfg.initial_folder = {computer.data(), static_cast<uint32_t>(computer.size())};
+                    const std::wstring abs = L"D:\\work\\drawing.dwg";
+                    open_cfg.filename = {abs.data(), static_cast<uint32_t>(abs.size())};
+                    check(api.ValidateConfig(session, &open_cfg) == S_OK, "Open This PC initial folder + absolute filename validates");
+                    open_cfg.filename = {rel.data(), static_cast<uint32_t>(rel.size())};
+                    check(api.ValidateConfig(session, &open_cfg) == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
+                          "Open This PC initial folder + relative filename rejected");
+                    open_cfg.initial_folder = {open_dir.data(), static_cast<uint32_t>(open_dir.size())};
+                    for (const std::wstring& invalid_name : {
+                             std::wstring(L"*.dwg"),
+                             std::wstring(L"D:\\work\\"),
+                             std::wstring(L"sub\\..\\drawing.dwg"),
+                             std::wstring(L"C:relative.dwg"),
+                             std::wstring(L"\\rooted.dwg"),
+                             std::wstring(L"D:\\work\\a.dwg:stream"),
+                             std::wstring(L"D:/work/a.dwg")}) {
+                        open_cfg.filename = {invalid_name.data(), static_cast<uint32_t>(invalid_name.size())};
+                        check(api.ValidateConfig(session, &open_cfg) == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
+                              "Open invalid path-shaped filename rejected");
+                    }
+                    PulsePickerUiV2Config folder_cfg{};
+                    folder_cfg.size = sizeof(folder_cfg);
+                    folder_cfg.version = 2;
+                    folder_cfg.access_policy = PULSE_PICKER_UI_V2_ACCESS_FOLDER_V1;
+                    folder_cfg.initial_folder = {open_dir.data(), static_cast<uint32_t>(open_dir.size())};
+                    folder_cfg.filename = {abs.data(), static_cast<uint32_t>(abs.size())};
+                    check(api.ValidateConfig(session, &folder_cfg) == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
+                          "PickFolders still rejects path-shaped filename");
+                }
                 config.access_policy = PULSE_PICKER_UI_V2_ACCESS_FOLDER_V1;
                 check(api.ValidateConfig(session, &config) == S_OK, "Folder UNC syntax admitted without network I/O");
                 config.access_policy = PULSE_PICKER_UI_V2_ACCESS_LOCAL_SAVE_V1;
                 config.save_options = PULSE_PICKER_UI_V2_SAVE_OVERWRITE_PROMPT;
-                check(api.ValidateConfig(session, &config) == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED), "Save UNC remains rejected before Show");
+                check(api.ValidateConfig(session, &config) == S_OK, "Save UNC folder admitted without network I/O");
                 const std::wstring local = L"C:\\", label = L"Share";
                 config.initial_folder = {local.data(), static_cast<uint32_t>(local.size())};
                 PulsePickerUiV2Place place{}; place.size = sizeof(place);
                 place.label = {label.data(), static_cast<uint32_t>(label.size())}; place.path = {folder.data(), static_cast<uint32_t>(folder.size())};
                 config.places = &place; config.place_count = 1;
-                check(api.ValidateConfig(session, &config) == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED), "Save UNC places remain rejected before Show");
+                check(api.ValidateConfig(session, &config) == S_OK, "Save UNC places admitted");
                 check(api.Shutdown(session) == S_OK, "shutdown real config validator");
             }
         }

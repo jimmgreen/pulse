@@ -2,6 +2,7 @@
 // 媒体文件夹专用列 on top of the plain pane model: which folders get them,
 // asking media_props for the values, the cell texts, sorting by them.
 #include <cstdint>
+#include "media_column_prefs.h"
 
 namespace pulse { struct AppState; }
 
@@ -13,7 +14,9 @@ struct Tab;
 // source (once per process).
 void InstallMediaColumns();
 // 设置 › 文件列表 › 媒体文件夹使用专用列.
-void SetMediaColumnsEnabled(bool on) noexcept;
+void SetMediaColumnsEnabled(bool on, const MediaViews& views);
+bool SupportsMediaColumns(const Tab& tab);
+int MediaOverride(const Tab& tab);
 // The media::Kind value of the tab's folder (0: not a media folder, or the
 // setting is off): the group wheel offers that kind's media groups.
 int MediaFolderKindFor(const Tab& tab);

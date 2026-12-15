@@ -2,6 +2,8 @@
 #include "../common/picker_places_snapshot.h"
 #include "../common/dialog_auto_registration.h"
 #include "global_search_controller.h"
+#include "shell_integration_policy.h"
+#include "browser_sidebar.h"
 #include "picker_selection_source.h"
 #include "picker_archive_runtime.h"
 #include "picker_tag_catalog.h"
@@ -24,6 +26,7 @@
 #include "../ui/ui_renderer.h"
 #include <algorithm>
 #include <thread>
+#include <unordered_set>
 
 namespace pulse {
 namespace {
@@ -48,7 +51,7 @@ bool HotkeyAllowed(const AppState& s) {
 // 跳转 candidates: this window's folders first, then other windows, Quick
 // access and recently opened folders; each folder once. `open` marks folders
 // shown in a tab.
-std::vector<app::DialogJumpFolder> KnownFolders(const AppState& s) {
+std::vector<app::DialogJumpFolder> KnownFolders(const AppState& s, const ui::SidebarGroup* access = nullptr) {
     std::vector<app::DialogJumpFolder> folders;
     auto add = [&](const std::wstring& path, const std::wstring& label, bool open, bool pinned = false) {
         if (path.empty() || fs::IsVirtualPath(path) || folders.size() >= 96) return;
@@ -68,8 +71,12 @@ std::vector<app::DialogJumpFolder> KnownFolders(const AppState& s) {
     add_window(const_cast<AppState&>(s));
     s.core.windows.ForEach([&](HWND, AppState& window) { if (&window != &s) add_window(window); });
     // Quick access rows carry the shown names ("下载" for Downloads).
-    for (const auto& entry : s.sidebar.quick_access) add(entry.path, entry.label, false, true);
-    for (const auto& path : s.places.quick_access_paths) add(path, {}, false, true);
+    if (access) {
+        for (const auto& entry : access->items) add(entry.path, entry.label, false, true);
+    } else {
+        const auto locations = app::BuildBrowserSidebar(s.sidebar, &s.places, s.sidebarQuickAccessHiddenMask);
+        for (const auto& entry : locations.access.items) add(entry.path, entry.label, false, true);
+    }
     for (const auto& item : s.places.RecentItems())
         if (item.kind == app::PlaceItemKind::Folder) add(item.path, {}, false);
     return folders;
@@ -160,7 +167,7 @@ GlobalSearchEvents MakeGlobalSearchEvents(AppState& s) {
         AppState* window = core->windows.MostRecent();
         if (!window || (!directory && !location)) return false;
         const auto& prefs = window->appPrefs;
-        if (!prefs.open_folders_in_pulse && !(prefs.integration_enabled && prefs.integration_folders)) return false;
+        if (!app::ShellPolicyFor(prefs).folders) return false;
         // Use the normal external-open queue so busy windows defer the request
         // and files are selected in their containing folder without Explorer.
         using Coordinator = app::SingleInstanceCoordinator;
@@ -248,6 +255,12 @@ void ApplyGlobalSearchSettings(AppState& s) {
         s.core.jumpHistory->Open(s.appPrefs.persist ? app::GetPulseDataDir() + L"\\jump_history.tsv" : std::wstring{});
     s.core.jumpHistory->SetEnabled(s.appPrefs.jump_history);
     s.core.dialogJump.SetHistory(s.core.jumpHistory);
+    {
+        const bool space_allowed = !s.isolatedTest ||
+            GetEnvironmentVariableW(L"PULSE_TEST_GLOBAL_SPACE_PREVIEW", nullptr, 0) > 0;
+        s.core.globalSpacePreview.Update(ServiceWindow(s), WM_GLOBAL_SPACE_PREVIEW,
+            space_allowed && s.appPrefs.global_quick_look_space && !s.safeMode);
+    }
     if (!HotkeyAllowed(s)) return;
     s.core.dialogJump.Update(ServiceWindow(s), WM_DIALOG_JUMP_CONTEXT, s.appPrefs.dialog_jump_bar);
     SendDialogJumpContext(s);
@@ -350,16 +363,26 @@ void PublishPickerPlaces(AppState& s, bool force) {
     app::CapturePickerSelection(ActiveTab(*window), snapshot, EntryFullPath);
     for (const auto& w : window->places.workspaces)
         snapshot.workspaces.push_back({w.root, w.name, w.color_rgb});
-    for (const auto& entry : window->places.networks)
-        snapshot.networks.push_back({entry.unc, entry.name});
-    for (const auto& entry : window->sidebar.system_networks)
-        snapshot.networks.push_back({entry.path, entry.label});
+    const auto locations = app::BuildBrowserSidebar(window->sidebar, &window->places, window->sidebarQuickAccessHiddenMask);
+    // Jump history is ordered by open tabs. Keep the pin order independent,
+    // even if a pin is also open or every built-in has been hidden.
+    snapshot.quick_access_available = !window->sidebar.quick_access.empty();
+    for (const auto& item : locations.access.items)
+        if (!item.path.empty() && !fs::IsVirtualPath(item.path))
+            snapshot.quick_access.push_back({item.path, item.label, false, true});
+    for (const auto& item : locations.cloud.items) snapshot.cloud.push_back({item.path, item.label});
+    // BuildBrowserSidebar uses the catalog UNC verbatim for Pulse pins.
+    // Imported Windows locations are navigation targets only.
+    std::unordered_set<std::wstring_view> network_pins;
+    for (const auto& entry : window->places.networks) network_pins.insert(entry.unc);
+    for (const auto& item : locations.networks.items)
+        snapshot.networks.push_back({item.path, item.label, false, network_pins.contains(item.path)});
     for (const auto& item : window->places.starred_items)
         snapshot.starred_items.push_back({item.path, static_cast<uint32_t>(item.kind), item.group});
     for (const auto& group : window->places.starred_groups)
         snapshot.starred_groups.push_back({group.id, group.name});
     if (const auto* tab = ActiveTab(*window); tab && !fs::IsVirtualPath(tab->current_path)) snapshot.current = tab->current_path;
-    for (const auto& folder : KnownFolders(*window)) snapshot.folders.push_back({folder.path, folder.label, folder.open, folder.pinned});
+    for (const auto& folder : KnownFolders(*window, &locations.access)) snapshot.folders.push_back({folder.path, folder.label, folder.open, folder.pinned});
     picker_places::Publish(snapshot);
     app::PublishPickerTagCatalog();
 }
@@ -372,6 +395,8 @@ void SendDialogJumpContext(AppState& s) {
     if (const auto* tab = ActiveTab(*window); tab && !fs::IsVirtualPath(tab->current_path))
         context.current = tab->current_path;
     context.dark = window->darkMode;
+    if (ui::WindowEffectFromId(window->appPrefs.window_effect) == ui::WindowEffect::LiquidGlass)
+        context.glass = {window->appPrefs.window_glass, ui::standalone_popup_factory};
     context.accent = window->accentColor;
     context.pinyin = window->appPrefs.search_pinyin;
     context.index = window->appPrefs.search_enabled;
@@ -403,10 +428,18 @@ void ToggleGlobalSearch(AppState& s, bool double_ctrl, WPARAM trigger_token) {
     // Queued input may arrive after the setting was disabled.
     if (double_ctrl && (!s.appPrefs.global_search_double_ctrl || !s.core.doubleCtrl.IsCurrentTrigger(trigger_token))) return;
     if (double_ctrl ? !s.core.doubleCtrl.Running() : !s.globalSearchHotkey.Registered()) return;
-    if (double_ctrl && DoubleCtrlWatcher::QuietMoment()) return;
+    if (double_ctrl && DoubleCtrlWatcher::PresentationActive()) {
+        diagnostics::runtime::Event("search_summon_presentation");
+        return;
+    }
     // Two Ctrl taps over an Open / Save dialog go to its jump bar.
-    if (double_ctrl && s.core.dialogJump.FocusSearch()) return;
-    if (s.globalSearchWindow.Visibility() != app::SearchVisibility::Hidden) {
+    if (double_ctrl && s.core.dialogJump.FocusSearch()) {
+        diagnostics::runtime::Event("search_summon_dialog_jump");
+        return;
+    }
+    const auto visibility = s.globalSearchWindow.Visibility();
+    if (visibility != app::SearchVisibility::Hidden &&
+        !(double_ctrl && visibility == app::SearchVisibility::VisibleUnfocused)) {
         s.globalSearchWindow.Hide();
         return;
     }
@@ -431,6 +464,8 @@ bool ShowGlobalSearchWithQuery(AppState& s, const std::wstring& query) {
 void ShutdownGlobalSearch(AppState& s) {
     s.globalSearchHotkey.Reset();
     s.core.doubleCtrl.Stop();
+    s.core.globalSpacePreview.Stop();
+    s.core.externalDesktopPreview.reset();
     s.core.dialogJump.Stop();
     s.core.userDialogAuto.Stop();
     s.globalSearchWindow.Shutdown();

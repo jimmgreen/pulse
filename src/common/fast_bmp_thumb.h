@@ -212,23 +212,47 @@ inline bool ApplyExifOrientationPbgra(std::vector<uint8_t>& pixels,
     const uint32_t dh = quarter_turn ? sw : sh;
     const uint32_t dstride = dw * 4u;
     std::vector<uint8_t> rotated(static_cast<size_t>(dstride) * dh);
-    for (uint32_t sy = 0; sy < sh; ++sy) {
-        const uint32_t* srow = reinterpret_cast<const uint32_t*>(pixels.data() + static_cast<size_t>(sy) * stride);
-        for (uint32_t sx = 0; sx < sw; ++sx) {
-            uint32_t dx = sx;
-            uint32_t dy = sy;
-            switch (orientation) {
-            case 2: dx = sw - 1u - sx; dy = sy; break;
-            case 3: dx = sw - 1u - sx; dy = sh - 1u - sy; break;
-            case 4: dx = sx; dy = sh - 1u - sy; break;
-            case 5: dx = sy; dy = sx; break;
-            case 6: dx = sh - 1u - sy; dy = sx; break;
-            case 7: dx = sh - 1u - sy; dy = sw - 1u - sx; break;
-            case 8: dx = sy; dy = sw - 1u - sx; break;
-            default: break;
+    const uint8_t* src_base = pixels.data();
+    uint8_t* dst_base = rotated.data();
+    if (orientation == 4u) {
+        for (uint32_t sy = 0; sy < sh; ++sy) {
+            const uint8_t* srow = src_base + static_cast<size_t>(sy) * stride;
+            uint8_t* drow = dst_base + static_cast<size_t>(sh - 1u - sy) * dstride;
+            std::memcpy(drow, srow, dstride);
+        }
+    } else if (!quarter_turn) {
+        for (uint32_t sy = 0; sy < sh; ++sy) {
+            const uint32_t* srow = reinterpret_cast<const uint32_t*>(src_base + static_cast<size_t>(sy) * stride);
+            const uint32_t dy = (orientation == 3u) ? (sh - 1u - sy) : sy;
+            uint32_t* drow = reinterpret_cast<uint32_t*>(dst_base + static_cast<size_t>(dy) * dstride);
+            for (uint32_t sx = 0; sx < sw; ++sx) {
+                drow[sw - 1u - sx] = srow[sx];
             }
-            uint32_t* drow = reinterpret_cast<uint32_t*>(rotated.data() + static_cast<size_t>(dy) * dstride);
-            drow[dx] = srow[sx];
+        }
+    } else {
+        // Process 32x32 tiles so scattered column writes stay within L1 cache & TLB.
+        constexpr uint32_t kTile = 32u;
+        for (uint32_t by = 0; by < sh; by += kTile) {
+            const uint32_t y_end = (std::min)(sh, by + kTile);
+            for (uint32_t bx = 0; bx < sw; bx += kTile) {
+                const uint32_t x_end = (std::min)(sw, bx + kTile);
+                for (uint32_t sy = by; sy < y_end; ++sy) {
+                    const uint32_t* srow = reinterpret_cast<const uint32_t*>(src_base + static_cast<size_t>(sy) * stride);
+                    for (uint32_t sx = bx; sx < x_end; ++sx) {
+                        uint32_t dx = sy;
+                        uint32_t dy = sx;
+                        switch (orientation) {
+                        case 5: dx = sy; dy = sx; break;
+                        case 6: dx = sh - 1u - sy; dy = sx; break;
+                        case 7: dx = sh - 1u - sy; dy = sw - 1u - sx; break;
+                        case 8: dx = sy; dy = sw - 1u - sx; break;
+                        default: break;
+                        }
+                        *reinterpret_cast<uint32_t*>(dst_base + static_cast<size_t>(dy) * dstride +
+                                                     static_cast<size_t>(dx) * 4u) = srow[sx];
+                    }
+                }
+            }
         }
     }
     pixels = std::move(rotated);

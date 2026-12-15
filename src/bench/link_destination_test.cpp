@@ -285,7 +285,44 @@ static int TestBoundedLinks() {
     return failures ? 1 : 0;
 }
 
+static int TestProgramDirectory() {
+    namespace files = std::filesystem;
+    using pulse::ops::ShellOpenWorkingDirectory;
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(com)) return 1;
+    const auto root = files::temp_directory_path() / (L"pulse-program-links-" + std::to_wstring(GetCurrentProcessId()));
+    const auto desktop = root / L"Desktop";
+    const auto bin = root / L"Program Files" / L"示例";
+    files::create_directories(desktop);
+    files::create_directories(bin);
+    const auto program = bin / L"Example.exe";
+    std::ofstream(program) << "fixture";
+    std::ofstream(bin / L"doc.txt") << "fixture";
+    const auto link = desktop / L"program.LNK";
+    Check(MakeShortcut(link, program) && ShellOpenWorkingDirectory(link.wstring()) == bin.wstring(),
+          "local program shortcut uses its executable folder as the shell fallback");
+    Check(ShellOpenWorkingDirectory(program.wstring()) == bin.wstring(), "plain executable still opens in its parent");
+    for (const auto* file : {L"doc.txt", L"gone.exe"}) {
+        const auto item = desktop / (std::wstring(file) + L".lnk");
+        Check(MakeShortcut(item, bin / file) && ShellOpenWorkingDirectory(item.wstring()) == desktop.wstring(),
+              "documents and missing programs keep the normal shell fallback");
+    }
+    const auto advertised = desktop / L"advertised.lnk";
+    Check(MakeAdvertisedShortcut(advertised, program) &&
+          ShellOpenWorkingDirectory(advertised.wstring()) == desktop.wstring(),
+          "Windows Installer shortcut never uses its icon folder as the program folder");
+    const auto corrupt = desktop / L"bad.lnk";
+    std::ofstream(corrupt) << "not a shortcut";
+    Check(ShellOpenWorkingDirectory(corrupt.wstring()) == desktop.wstring(),
+          "unreadable shortcut still goes through the shell");
+    Check(ShellOpenWorkingDirectory(L"\\\\nas\\Desktop\\program.lnk") == L"\\\\nas\\Desktop",
+          "network shortcuts keep the share folder without resolving the shortcut");
+    CoUninitialize();
+    return failures ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc == 2 && strcmp(argv[1], "--program-start-in") == 0) return TestProgramDirectory();
     if (argc == 2 && strcmp(argv[1], "--bounded-links") == 0) return TestBoundedLinks();
     if (argc == 3 && strcmp(argv[1], "--shortcut-latency") == 0) {
         const auto root = std::filesystem::absolute(std::filesystem::path(argv[2]));

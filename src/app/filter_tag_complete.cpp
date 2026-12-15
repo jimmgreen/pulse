@@ -169,8 +169,8 @@ bool FilterTagSuggestionsSwallowChar(WPARAM ch) {
 bool ClickFilterTagSuggestion(AppState& s, int x, int y) {
     if (g_list.owner != &s || g_list.ids.empty()) return false;
     const int row = s.renderer.FilterTagSuggestionAt(Anchor(s), static_cast<float>(s.compositor.Width()),
-                                                     g_list.ids.size(), static_cast<float>(x),
-                                                     static_cast<float>(y));
+                                                     static_cast<float>(s.compositor.Height()), g_list.ids.size(),
+                                                     g_list.selected, static_cast<float>(x), static_cast<float>(y));
     if (row == -1) {
         CloseFilterTagSuggestions(s);   // elsewhere: the click goes on
         return false;

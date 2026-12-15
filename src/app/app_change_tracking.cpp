@@ -88,12 +88,18 @@ void StartChangeTracking(AppState& s) {
     s.changes.enabled = s.appPrefs.change_tracking_enabled;
     s.changes.days = s.appPrefs.change_tracking_days;
     if (s.isolatedTest || s.shot.active) return;
-    s.changes.client.Start(ServiceWindow(s), WM_CHANGE_TRACKING);
+    s.changes.client.Start(ServiceWindow(s), WM_CHANGE_TRACKING, [&index = s.index] {
+        index.RefreshVolumesAsync();
+    });
     s.changes.client.SetEnabled(s.changes.enabled);
 }
 
 bool TickChangeTracking(AppState& s) {
     auto& state = s.changes;
+    const bool visible = app::ShouldPollChangeTracking(s.hwnd);
+    // Change tracking owns its own lease. Only settings needs live volume status.
+    if (!s.isolatedTest && !s.shot.active)
+        s.index.SetLiveUpdates(visible && s.settings.page() == 1 && IsSettingsTab(ActiveTab(s)));
     bool changed = false;
     const bool hovering = s.hoverRegion == static_cast<int>(ui::HitTestResult::ChangeBadge) ||
         s.hoverRegion == static_cast<int>(ui::HitTestResult::ChangeOpen);
@@ -143,7 +149,7 @@ bool TickChangeTracking(AppState& s) {
     if (!state.enabled || s.isolatedTest || s.shot.active) return changed;
     // Closing to the tray keeps the UI timer alive. Keep event collection and
     // its lease active, but do not aggregate history for an invisible view.
-    if (!app::ShouldPollChangeTracking(s.hwnd)) {
+    if (!visible) {
         if (state.popover.visible) {
             state.popover.visible = false;
             changed = true;
@@ -151,7 +157,8 @@ bool TickChangeTracking(AppState& s) {
         return changed;
     }
     const uint64_t now = GetTickCount64();
-    if (now - state.last_detail_refresh >= 5000) {
+    const bool foreground = GetForegroundWindow() == s.hwnd;
+    if ((!state.last_detail_refresh || foreground) && now - state.last_detail_refresh >= 5000) {
         state.last_detail_refresh = now;
         for (auto& pane : Panes(s)) {
             auto* tab = pane->ActiveTab();
@@ -161,11 +168,16 @@ bool TickChangeTracking(AppState& s) {
         }
     }
     if (now - state.last_query < 500) return changed;
+    LASTINPUTINFO input{sizeof(input)};
+    const auto idle = foreground && GetLastInputInfo(&input) ? GetTickCount() - input.dwTime : 0u;
+    const bool refresh = app::RefreshChangeBadges(foreground, hovering || state.popover.visible,
+        s.last_input_tick, now, idle);
     auto paths = state.visible_paths;
     std::sort(paths.begin(), paths.end());
     paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
     if (paths.size() > 256) paths.resize(256);
-    if (paths != state.requested_paths || (!state.summary_pending && now - state.last_query >= 2000)) {
+    if (paths != state.requested_paths ||
+        (!state.summary_pending && (!state.last_query || (refresh && now - state.last_query >= 2000)))) {
         state.last_query = now;
         state.requested_paths = paths;
         if (!paths.empty()) {

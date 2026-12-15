@@ -1,12 +1,21 @@
 #pragma once
 
 #include "dialog_classifier.h"
+#include "../ui/window_glass_settings.h"
+#include "../ui/window_live_glass.h"
 #include <windows.h>
 #include <functional>
 #include <string>
 #include <vector>
 
 namespace pulse::dialog_overlay {
+
+struct CompanionAppearance {
+    ui::WindowGlassSettings glass;
+    bool liquid = false;
+    int theme = -1;
+    bool operator==(const CompanionAppearance&) const = default;
+};
 
 struct QuickJumpEntry {
     std::wstring label;
@@ -33,6 +42,8 @@ public:
                   PickViaPulseFn on_pick_via_pulse = {});
     void UpdatePosition() noexcept;
     void Detach() noexcept;
+    void SetAppearance(const CompanionAppearance& appearance) noexcept;
+    bool MaterialActive() const noexcept { return backdrop_ && live_.Refracting() && live_.CenterSamplesBackdrop(); }
 
     HWND Hwnd() const noexcept { return hwnd_; }
     HWND TargetHwnd() const noexcept { return target_.dialog_hwnd; }
@@ -41,12 +52,19 @@ public:
 private:
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
+    void UpdateMaterial(bool force = false) noexcept;
+    void ResetMaterial() noexcept;
     void RebuildButtons();
     void OnButtonClick(int command_id);
 
     HINSTANCE instance_ = nullptr;
     HWND hwnd_ = nullptr;
     HFONT font_ = nullptr;
+    HWND backdrop_ = nullptr;
+    ui::WindowLiveGlass live_;
+    CompanionAppearance appearance_;
+    RECT material_rect_{};
+    UINT material_dpi_ = 0;
     NativeDialogInfo target_{};
     std::vector<QuickJumpEntry> entries_;
     std::vector<HWND> buttons_;

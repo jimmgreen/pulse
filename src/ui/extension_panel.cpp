@@ -49,6 +49,7 @@ struct ExtensionPanel::Impl {
     ComPtr<IDWriteTextFormat> field_label_format;
     bool dark = false;
     bool docked = false;
+    bool dock_tab_hosted = false;
     D2D1_COLOR_F accent{};
     float scale = 1.0f;
     float scroll = 0.0f;
@@ -75,8 +76,24 @@ struct ExtensionPanel::Impl {
     float DescriptionHeight() const { return description_height; }
     // A content-only page docked in Settings: no panel plate or border, the page shows through.
     bool Embedded() const { return docked && spec.content_only; }
+    bool IsParked() const {
+        if (!docked || !hwnd || !(GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_VISIBLE)) return false;
+        RECT current{};
+        GetWindowRect(hwnd, &current);
+        MapWindowPoints(nullptr, owner, reinterpret_cast<POINT*>(&current), 2);
+        return current.right <= 0;
+    }
+    bool HideHeaderChrome() const { return spec.content_only || (docked && dock_tab_hosted); }
     D2D1_COLOR_F embedded_wash{0, 0, 0, 0};
-    float BodyTop() const { return (spec.content_only ? 12.0f : Compact() ? 76.0f : 88.0f) * scale; }
+    std::optional<Theme> embedded_theme;  // the host page's, on glass
+    std::shared_ptr<const EmbeddedBackdrop> embedded_backdrop;
+    ComPtr<ID2D1Bitmap> backdrop_bitmap;
+    uint64_t backdrop_bitmap_generation = 0;
+    RECT dock_target{};  // its place in the owner when in place (also while parked)
+    // Parked (MountDocked): whether DWM has a frame at the parked size, and since when it waits.
+    bool on_screen = false;
+    ULONGLONG mounted_at = 0;
+    float BodyTop() const { return (HideHeaderChrome() ? 12.0f : Compact() ? 76.0f : 88.0f) * scale; }
     float FieldsTop() const { return BodyTop() + DescriptionHeight() + (spec.description.empty() ? 0.0f : BodyGap()); }
     float FieldsHeight() const { return static_cast<float>(spec.fields.size()) * FieldPitch(); }
     float ButtonsTop() const { return FieldsTop() + FieldsHeight(); }
@@ -95,7 +112,7 @@ struct ExtensionPanel::Impl {
         // The tree owns its viewports; a second panel scrollbar has no content to move.
         return spec.tree ? 0.0f : (std::max)(0.0f, ContentBottom() - Height());
     }
-    D2D1_RECT_F CloseRect() const { return spec.content_only ? D2D1_RECT_F{} : D2D1_RECT_F{Width() - 46.0f * scale, 0, Width(), 36.0f * scale}; }
+    D2D1_RECT_F CloseRect() const { return HideHeaderChrome() ? D2D1_RECT_F{} : D2D1_RECT_F{Width() - kCaptionButtonWidth * scale, 0, Width(), kDialogTitleBarHeight * scale}; }
     D2D1_RECT_F ButtonRect(size_t index) const {
         if (index >= button_bounds.size()) return {};
         auto rect = button_bounds[index];
@@ -265,9 +282,52 @@ struct ExtensionPanel::Impl {
         if (SUCCEEDED(compositor.Dc()->CreateSolidColorBrush(color, &brush)))
             compositor.DrawTextLayout({bounds.left, bounds.top}, layout.get(), brush.get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
+    // The host's glass under this panel's place (EmbeddedBackdrop), over the wash.
+    void DrawEmbeddedBackdrop() {
+        if (!embedded_backdrop || !embedded_backdrop->HasContent()) return;
+        const auto& b = *embedded_backdrop;
+        if (b.area.right <= b.area.left || b.area.bottom <= b.area.top) return;
+        auto* dc = compositor.Dc();
+        const UINT bw = static_cast<UINT>(b.area.right - b.area.left), bh = static_cast<UINT>(b.area.bottom - b.area.top);
+        ID2D1Bitmap* src = nullptr;
+        if (b.CanDrawOn(compositor.D2DDevice())) {
+            src = b.bitmap.Get();
+            if (backdrop_bitmap.get()) { backdrop_bitmap.reset(); backdrop_bitmap_generation = 0; }
+        } else if (!b.pixels.empty()) {
+            if (!backdrop_bitmap.get() || backdrop_bitmap_generation != b.generation) {
+                backdrop_bitmap.reset();
+                const auto props = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+                if (FAILED(dc->CreateBitmap(D2D1::SizeU(bw, bh), b.pixels.data(), bw * 4, props, &backdrop_bitmap))) return;
+                backdrop_bitmap_generation = b.generation;
+            }
+            src = backdrop_bitmap.get();
+        }
+        if (!src) return;
+        const auto ssz = src->GetPixelSize();
+        const UINT dw = (std::min)(bw, ssz.width), dh = (std::min)(bh, ssz.height);
+        if (!dw || !dh) return;
+        const float x = static_cast<float>(b.area.left - dock_target.left), y = static_cast<float>(b.area.top - dock_target.top);
+        const D2D1_RECT_F src_rc = D2D1::RectF(0.0f, 0.0f, static_cast<float>(dw), static_cast<float>(dh));
+        dc->DrawBitmap(src, D2D1::RectF(x, y, x + static_cast<float>(dw), y + static_cast<float>(dh)), 1.0f,
+                       D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &src_rc);
+    }
+    void SetDockTarget(const RECT& bounds) {
+        if (EqualRect(&dock_target, &bounds)) return;
+        dock_target = bounds;
+        if (spec.tree && tree.Hwnd())
+            tree.SetEmbeddedBackdrop(Embedded() ? embedded_backdrop : nullptr, POINT{bounds.left, bounds.top}, !IsParked());
+    }
+    bool RenderVisible() {
+        bool ok = Render() && compositor.LastPresent() == S_OK;
+        if (ok && hwnd) ValidateRect(hwnd, nullptr);
+        if (spec.tree && tree.Hwnd()) ok = tree.RenderVisible() && ok;
+        return ok;
+    }
     bool Render() {
         if (compositor.NeedsRecovery()) {
             // A rebuilt D2D context may reuse the old address; retire its resources first.
+            backdrop_bitmap.reset();
+            backdrop_bitmap_generation = 0;
             painter.SetCompositor(nullptr);
             if (!compositor.Recover()) return false;
             painter.SetCompositor(&compositor);
@@ -275,15 +335,17 @@ struct ExtensionPanel::Impl {
         }
         if (!compositor.Dc()) return false;
         const bool high_contrast = IsHighContrast();
-        const Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark, accent);
+        Theme theme = high_contrast ? MakeHighContrastTheme()
+            : Embedded() && embedded_theme ? *embedded_theme : MakeTheme(dark, accent);
         if (Embedded() && !high_contrast) {
             compositor.Dc()->BeginDraw();
             compositor.Dc()->Clear(embedded_wash);
+            DrawEmbeddedBackdrop();
             painter.BeginFrame(theme, high_contrast);
         } else {
             BeginSurface(compositor, painter, theme, dark, high_contrast, false, scale);
         }
-        if (!spec.content_only) DrawWrapped(spec.title, title_format.get(), {24.0f * scale, 24.0f * scale,
+        if (!HideHeaderChrome()) DrawWrapped(spec.title, title_format.get(), {24.0f * scale, 24.0f * scale,
             Width() - 52.0f * scale, 76.0f * scale},
             ExtensionPanelTitleColor(spec.title_tone, high_contrast, theme.accent, theme.bg, theme.text));
         fluent::ControlState close_state;
@@ -291,8 +353,8 @@ struct ExtensionPanel::Impl {
         close_state.pressed = pressed == kClose;
         close_state.focused = focus == static_cast<int>(spec.buttons.size()) && GetFocus() == hwnd;
         close_state.keyboard_focus = close_state.focused && keyboard_focus;
-        if (!spec.content_only) painter.DrawTitleBarButton(CloseRect(), fluent::TitleBarButtonRole::Close, {}, close_state);
-        if (!spec.content_only && close_state.focused && keyboard_focus) painter.DrawFocusRing(CloseRect(), 4.0f * scale);
+        if (!HideHeaderChrome()) painter.DrawTitleBarButton(CloseRect(), fluent::TitleBarButtonRole::Close, {}, close_state);
+        if (!HideHeaderChrome() && close_state.focused && keyboard_focus) painter.DrawFocusRing(CloseRect(), 4.0f * scale);
         compositor.Dc()->PushAxisAlignedClip({0, BodyTop(), Width(), Height()}, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         DrawWrapped(spec.description, body_format.get(), {24.0f * scale, BodyTop() - scroll,
             Width() - 24.0f * scale, BodyTop() + DescriptionHeight() - scroll}, theme.text_secondary);
@@ -341,14 +403,23 @@ struct ExtensionPanel::Impl {
     bool SaveCapturedFrame(const wchar_t* path) {
         auto* frame_bitmap = compositor.HeldFrame();
         if (!frame_bitmap) return false;
-        const auto size = frame_bitmap->GetPixelSize();
+        const auto full_size = frame_bitmap->GetPixelSize();
+        const D2D1_SIZE_U size{
+            compositor.Width() > 0
+                ? (std::min)(full_size.width, static_cast<UINT32>(compositor.Width()))
+                : full_size.width,
+            compositor.Height() > 0
+                ? (std::min)(full_size.height, static_cast<UINT32>(compositor.Height()))
+                : full_size.height};
         if (!size.width || !size.height) return false;
         ComPtr<ID2D1Bitmap1> readable;
         const auto properties = D2D1::BitmapProperties1(
             D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
             frame_bitmap->GetPixelFormat(), 96.0f, 96.0f);
+        const D2D1_POINT_2U origin{0u, 0u};
+        const D2D1_RECT_U src{0u, 0u, size.width, size.height};
         if (FAILED(compositor.Dc()->CreateBitmap(size, nullptr, 0, &properties, &readable)) ||
-            FAILED(readable->CopyFromBitmap(nullptr, frame_bitmap, nullptr))) return false;
+            FAILED(readable->CopyFromBitmap(&origin, frame_bitmap, &src))) return false;
         D2D1_MAPPED_RECT mapped{};
         if (FAILED(readable->Map(D2D1_MAP_OPTIONS_READ, &mapped))) return false;
         struct Unmap {
@@ -456,12 +527,16 @@ struct ExtensionPanel::Impl {
         switch (message) {
         case WM_NCCALCSIZE: return 0;
         case WM_NCHITTEST: {
-            if (docked) return HTCLIENT;
+            if (docked) return InRootResizeBorder(window, lparam) ? HTTRANSPARENT : HTCLIENT;
             const auto hit = BorderlessHitTest(window, lparam, 22.0f * scale, CloseRect());
             return hit >= HTLEFT && hit <= HTBOTTOMRIGHT ? HTCLIENT : hit;
         }
         case WM_CREATE:
             UpdateWindowTheme(window, dark);
+            if (docked) {
+                compositor.SetSyncInterval(0);
+                compositor.SetGrowOnlyHeight(true);
+            }
             if (!compositor.Init(window) || !Formats()) return -1;
             return 0;
         case WM_SIZE:
@@ -509,6 +584,9 @@ struct ExtensionPanel::Impl {
             InvalidateRect(window, nullptr, FALSE);
             return 0;
         case WM_MOUSEWHEEL:
+            // The inset around docked settings belongs to the same scroll surface.
+            if (Embedded() && spec.tree && tree.Hwnd())
+                return SendMessageW(tree.Hwnd(), message, wparam, lparam);
             scroll = std::clamp(scroll - static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA * 48.0f * scale,
                 0.0f, MaxScroll());
             InvalidateRect(window, nullptr, FALSE);
@@ -567,6 +645,8 @@ struct ExtensionPanel::Impl {
             title_format.reset();
             body_format.reset();
             field_label_format.reset();
+            backdrop_bitmap.reset();
+            backdrop_bitmap_generation = 0;
             painter.SetCompositor(nullptr);
             compositor.Shutdown();
             if (closed) closed();
@@ -596,6 +676,7 @@ struct ExtensionPanel::Impl {
         instance = ++next_panel_instance;
         spec = std::move(value);
         docked = dock_bounds != nullptr;
+        dock_tab_hosted = false;
         owner = parent;
         dark = is_dark;
         accent = color;
@@ -623,7 +704,13 @@ struct ExtensionPanel::Impl {
             Close();
             return false;
         }
-        if (spec.tree) { tree.SetBackgroundWash(embedded_wash); tree.SetTransparentBackground(Embedded()); }
+        if (spec.tree) {
+            tree.SetBackgroundWash(embedded_wash);
+            tree.SetTransparentBackground(Embedded());
+            tree.SetThemeOverride(Embedded() ? embedded_theme : std::nullopt);
+            tree.SetEmbeddedBackdrop(Embedded() ? embedded_backdrop : nullptr, POINT{dock_target.left, dock_target.top});
+        }
+        if (docked) SetDockTarget(*dock_bounds);
         if (docked) SetWindowPos(hwnd, nullptr, dock_bounds->left, dock_bounds->top,
             dock_bounds->right - dock_bounds->left, dock_bounds->bottom - dock_bounds->top, SWP_NOZORDER | SWP_NOACTIVATE);
         else SizeToContent(true);
@@ -653,21 +740,86 @@ bool ExtensionPanel::ShowDocked(HWND parent, const RECT& bounds, ExtensionPanelS
     return bounds.right > bounds.left && bounds.bottom > bounds.top &&
         impl_->Create(parent, std::move(spec), dark, accent, scale, visible, &bounds);
 }
+bool ExtensionPanel::ForwardDockedWheel(HWND owner, POINT point, WPARAM wheel) {
+    // Resolve inside the owner even when another window covers the sampled point.
+    // Never send WM_MOUSEWHEEL to arbitrary children: DefWindowProc bubbles it back up.
+    const HWND target = ChildWindowFromPointEx(owner, point, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED | CWP_SKIPTRANSPARENT);
+    wchar_t name[64]{};
+    if (!target || target == owner || !GetClassNameW(target, name, ARRAYSIZE(name)) ||
+        wcscmp(name, kWindowClass) != 0 || !ClientToScreen(owner, &point)) return false;
+    SendMessageW(target, WM_MOUSEWHEEL, wheel, MAKELPARAM(point.x, point.y));
+    return true;
+}
 bool ExtensionPanel::IsDocked() const { return IsOpen() && impl_->docked; }
 void ExtensionPanel::UpdateDocked(const RECT& bounds, bool dark, D2D1_COLOR_F accent, float scale) {
     if (!IsDocked()) return;
     UpdateAppearance(dark, accent, scale);
+    impl_->SetDockTarget(bounds);
     RECT current{}; GetWindowRect(impl_->hwnd, &current);
     MapWindowPoints(nullptr, impl_->owner, reinterpret_cast<POINT*>(&current), 2);
-    if (!EqualRect(&current, &bounds)) SetWindowPos(impl_->hwnd, nullptr, bounds.left, bounds.top,
-        bounds.right - bounds.left, bounds.bottom - bounds.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    if (EqualRect(&current, &bounds)) return;
+    const bool moving_in = current.right <= 0 && (GetWindowLongPtrW(impl_->hwnd, GWL_STYLE) & WS_VISIBLE);
+    const bool origin_shifted = !moving_in && (GetWindowLongPtrW(impl_->hwnd, GWL_STYLE) & WS_VISIBLE) &&
+        (current.left != bounds.left || current.top != bounds.top);
+    SetWindowPos(impl_->hwnd, nullptr, bounds.left, bounds.top,
+        bounds.right - bounds.left, bounds.bottom - bounds.top,
+        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+    // From parked: DWM shows the spot it moved into black until it presents in place.
+    // On an embedded glass origin shift (header_scroll), present synchronously on the same frame
+    // so the glass backdrop matches the new HWND origin without a 1-frame jump.
+    if (moving_in || (origin_shifted && impl_->Embedded() && impl_->embedded_backdrop)) impl_->RenderVisible();
 }
-void ExtensionPanel::SetEmbeddedWash(D2D1_COLOR_F wash) {
-    auto& w = impl_->embedded_wash;
-    if (w.r == wash.r && w.g == wash.g && w.b == wash.b && w.a == wash.a) return;
-    w = wash;
-    if (impl_->spec.tree) impl_->tree.SetBackgroundWash(wash);
-    if (impl_->hwnd) InvalidateRect(impl_->hwnd, nullptr, FALSE);
+bool ExtensionPanel::MountDocked(const RECT& bounds, bool dark, D2D1_COLOR_F accent, float scale) {
+    if (!IsDocked() || bounds.right <= bounds.left || bounds.bottom <= bounds.top) return false;
+    auto& self = *impl_;
+    UpdateAppearance(dark, accent, scale);
+    self.SetDockTarget(bounds);
+    const LONG w = bounds.right - bounds.left, h = bounds.bottom - bounds.top;
+    RECT current{};
+    GetWindowRect(self.hwnd, &current);
+    MapWindowPoints(nullptr, self.owner, reinterpret_cast<POINT*>(&current), 2);
+    const bool shown = (GetWindowLongPtrW(self.hwnd, GWL_STYLE) & WS_VISIBLE) != 0;
+    if (shown && current.right > 0) return true;  // in place: on screen already
+    if (!shown || current.right - current.left != w || current.bottom - current.top != h) {
+        SetWindowPos(self.hwnd, nullptr, -w - 64, bounds.top, w, h,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | (shown ? 0 : SWP_SHOWWINDOW));
+        self.on_screen = false;
+        self.mounted_at = GetTickCount64();
+    }
+    if (!self.on_screen) self.on_screen = self.RenderVisible();
+    // A frame DWM never reports taken must not hold a switch forever.
+    if (!self.on_screen && GetTickCount64() - self.mounted_at >= 150) self.on_screen = true;
+    return self.on_screen;
+}
+void ExtensionPanel::ParkDocked() {
+    if (!IsDocked()) return;
+    auto& self = *impl_;
+    if (!(GetWindowLongPtrW(self.hwnd, GWL_STYLE) & WS_VISIBLE)) return;
+    RECT current{};
+    GetWindowRect(self.hwnd, &current);
+    MapWindowPoints(nullptr, self.owner, reinterpret_cast<POINT*>(&current), 2);
+    if (current.right <= 0) return;
+    const HWND focus = GetFocus();
+    if (focus == self.hwnd || IsChild(self.hwnd, focus)) SetFocus(self.owner);
+    SetWindowPos(self.hwnd, nullptr, -(current.right - current.left) - 64, current.top, 0, 0,
+                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+void ExtensionPanel::SetEmbeddedSurface(const EmbeddedSurface& surface) {
+    auto& self = *impl_;
+    if (SameSurface({self.embedded_wash, self.embedded_theme, self.embedded_backdrop}, surface)) return;
+    self.embedded_wash = surface.wash;
+    self.embedded_theme = surface.theme;
+    self.embedded_backdrop = surface.backdrop;
+    const bool parked = self.IsParked();
+    if (self.spec.tree) {
+        self.tree.SetBackgroundWash(surface.wash, !parked);
+        self.tree.SetThemeOverride(self.Embedded() ? surface.theme : std::nullopt, !parked);
+        self.tree.SetEmbeddedBackdrop(self.Embedded() ? surface.backdrop : nullptr,
+                                      POINT{self.dock_target.left, self.dock_target.top}, !parked);
+    }
+    // Parked offscreen panels keep their existing DWM frame (never reset on_screen=false or trigger
+    // synchronous RenderVisible() during live backdrop updates); UpdateDocked refreshes on move-in.
+    if (!parked && self.hwnd && IsWindowVisible(self.hwnd)) InvalidateRect(self.hwnd, nullptr, FALSE);
 }
 void ExtensionPanel::UpdateAppearance(bool dark, D2D1_COLOR_F accent, float scale) {
     if (!IsOpen() || !std::isfinite(scale) || scale <= 0) return;
@@ -709,6 +861,8 @@ bool ExtensionPanel::Remount(HWND owner, const RECT* dock_bounds, bool dark, D2D
     if (GetLastError()) return false;
     SetWindowLongPtrW(window, GWL_EXSTYLE, docked ? 0 : WS_EX_TOOLWINDOW);
     impl_->docked = docked;
+    impl_->compositor.SetSyncInterval(docked ? 0u : 1u);
+    impl_->compositor.SetGrowOnlyHeight(docked);
     if (impl_->spec.tree) impl_->tree.SetTransparentBackground(impl_->Embedded());
     impl_->owner = owner;
     SetLastError(0);
@@ -721,7 +875,10 @@ bool ExtensionPanel::Remount(HWND owner, const RECT* dock_bounds, bool dark, D2D
         SetWindowLongPtrW(window, GWL_EXSTYLE, old_ex_style);
         return false;
     }
-    if (!docked) SetWindowLongPtrW(window, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(owner));
+    if (!docked) {
+        impl_->dock_tab_hosted = false;
+        SetWindowLongPtrW(window, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(owner));
+    }
     UpdateAppearance(dark, accent, scale);
     if (docked) {
         SetWindowPos(window, HWND_TOP, dock_bounds->left, dock_bounds->top,
@@ -730,6 +887,8 @@ bool ExtensionPanel::Remount(HWND owner, const RECT* dock_bounds, bool dark, D2D
     } else {
         SetWindowPos(window, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         impl_->SizeToContent(true);
+        // A panel migrating out of a hidden background dock tab must become visible again.
+        if (old_docked && !(old_style & WS_VISIBLE)) ShowWindow(window, SW_SHOWNOACTIVATE);
     }
     impl_->LayoutTree();
     if (keep_focus && IsWindow(focus)) SetFocus(focus);
@@ -749,6 +908,40 @@ bool ExtensionPanel::SaveCurrentFrame(const wchar_t* path) {
 }
 bool ExtensionPanel::IsOpen() const { return impl_->hwnd && IsWindow(impl_->hwnd); }
 HWND ExtensionPanel::Hwnd() const { return impl_->hwnd; }
+const std::wstring& ExtensionPanel::Title() const { return impl_->spec.title; }
+bool ExtensionPanel::IsVisible() const { return IsOpen() && IsWindowVisible(impl_->hwnd) != FALSE; }
+bool ExtensionPanel::IsTreeScrolling() const noexcept { return IsOpen() && impl_->spec.tree && impl_->tree.IsScrolling(); }
+void ExtensionPanel::SetDockedVisible(bool visible) {
+    if (!IsDocked()) return;
+    const HWND window = impl_->hwnd;
+    const bool currently_visible = IsWindowVisible(window) != FALSE;
+    if (visible == currently_visible) return;
+    if (!visible) {
+        const HWND focus = GetFocus();
+        if (focus && (focus == window || IsChild(window, focus)) && IsWindow(impl_->owner)) {
+            SetFocus(impl_->owner);
+        }
+        ShowWindow(window, SW_HIDE);
+    } else {
+        SetWindowPos(window, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        ShowWindow(window, SW_SHOWNOACTIVATE);
+        impl_->LayoutTree();
+        if (impl_->spec.tree || (!impl_->spec.fields.empty() && impl_->spec.read_fields)) {
+            impl_->RefreshFields();
+        }
+        if (impl_->spec.read_enabled) impl_->RefreshEnabled();
+        InvalidateRect(window, nullptr, FALSE);
+    }
+}
+void ExtensionPanel::SetDockTabHosted(bool hosted) {
+    if (impl_->dock_tab_hosted == hosted) return;
+    impl_->dock_tab_hosted = hosted;
+    if (!IsOpen()) return;
+    impl_->MeasureDescription(impl_->Width());
+    impl_->scroll = std::clamp(impl_->scroll, 0.0f, impl_->MaxScroll());
+    InvalidateRect(impl_->hwnd, nullptr, FALSE);
+}
+bool ExtensionPanel::IsDockTabHosted() const { return impl_->dock_tab_hosted; }
 HWND ExtensionPanel::TreeNodeWindow(const std::string& id) const { return impl_->tree.NodeWindow(id); }
 std::optional<std::string> ExtensionPanel::TreeStateValue(const std::string& key) const { return impl_->tree.StateValue(key); }
 uint64_t ExtensionPanel::Instance() const { return IsOpen() ? impl_->instance : 0; }

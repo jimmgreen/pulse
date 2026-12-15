@@ -1,4 +1,7 @@
 #include "../common/windows_compat.h"
+#ifdef PULSE_GIT_PACK_UI
+#include "../common/git_pack_ui_abi.h"
+#endif
 #include "confirm_dialog.h"
 
 #include "confirm_dialog_view.h"
@@ -59,7 +62,16 @@ public:
                / 96.0f;
 
         WNDCLASSEXW wc{ sizeof(wc) };
+#ifdef PULSE_GIT_PACK_UI
+        // The host has a class with the same name but a different window
+        // procedure and CRT. Never use it with this DLL's ConfirmWindow.
+        wc.hInstance = git_pack::UiInstance();
+        struct ReleaseClass {
+            ~ReleaseClass() { UnregisterClassW(kConfirmClass, git_pack::UiInstance()); }
+        } release_class;
+#else
         wc.hInstance = GetModuleHandleW(nullptr);
+#endif
         wc.lpfnWndProc = WndProc;
         wc.lpszClassName = kConfirmClass;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
@@ -249,9 +261,10 @@ private:
         if (!high_contrast && backdrop && IsAcrylicBackdrop(hwnd_)) ApplyGlass(theme, dark_);
         const bool moving = StepMotion();
         BeginSurface(compositor_, painter_, theme, dark_, high_contrast, backdrop,
-                     scale_);
+                     scale_, DialogOpticalPlate::Stable);
+        const bool eff_dark = high_contrast ? dark_ : (0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f);
         DrawConfirmDialog(compositor_, painter_, theme, spec_, layout_, formats_, visual_,
-                          dark_, high_contrast);
+                          eff_dark, high_contrast);
         EndSurface(compositor_);
         if (moving) SetTimer(hwnd_, kConfirmFrameTimer, 15, nullptr);
     }

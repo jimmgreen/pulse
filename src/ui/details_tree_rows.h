@@ -30,6 +30,14 @@ struct DetailsTreeRows {
     std::vector<DetailsTreeRow> rows;  // view row -> facts
     std::vector<int> view_of_source;   // source index -> view row, -1 when not listed
     uint64_t revision = 0;
+    std::vector<int> ordinary_parent;  // visible view row; -1 at root or a reparse boundary
+    template<class IsSelected> bool InheritsCheck(int view, IsSelected selected) const {
+        for (int p = view; p >= 0 && static_cast<size_t>(p) < ordinary_parent.size();) {
+            p = ordinary_parent[static_cast<size_t>(p)];
+            if (p >= 0 && selected(p)) return true;
+        }
+        return false;
+    }
 
     const DetailsTreeRow* At(int view_row) const {
         return view_row >= 0 && static_cast<size_t>(view_row) < rows.size()
@@ -81,6 +89,7 @@ struct TreeGuideRow {
 struct TreeGuides {
     std::vector<TreeGuideRow> rows;  // view rows first..last
     int first = 0;
+    bool has_child_rows = false;
     // The focus row's folder: its line is highlighted on hi_first..hi_last.
     int hi_level = -1;
     int hi_first = -1, hi_last = -1;
@@ -115,6 +124,7 @@ inline TreeGuides BuildTreeGuides(const DetailsTreeRows& tree, int first, int la
     g.rows.resize(static_cast<size_t>(last - first + 1));
     for (int r = last; r >= first; --r) {
         const int d = tree.rows[static_cast<size_t>(r)].depth;
+        g.has_child_rows |= d > 0;
         TreeGuideRow& out = g.rows[static_cast<size_t>(r - first)];
         if (d >= 1 && d - 1 < kTreeGuideMaxLevels) {
             out.through = more & below(d - 1);

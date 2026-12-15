@@ -46,6 +46,7 @@ public:
 private:
     ThumbnailDiskCache() = default;
     ~ThumbnailDiskCache();
+    bool StartWriterLocked();
     void WriterLoop();
     void EnqueueSave(const ThumbnailStoreKey& key, uint32_t decode_ms, StoredThumbnail thumb);
     void SaveNow(const ThumbnailStoreKey& key, uint32_t decode_ms, const StoredThumbnail& thumb);
@@ -59,6 +60,7 @@ private:
     std::thread writer_;
     size_t writer_bytes_ = 0;
     size_t micro_bytes_ = 0;
+    bool compact_pending_ = false;
     bool writer_busy_ = false;
     bool stopping_ = false;
     std::wstring EntryPath(const ThumbnailStoreKey& key) const;

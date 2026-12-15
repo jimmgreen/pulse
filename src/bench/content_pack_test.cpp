@@ -211,6 +211,43 @@ int main() {
     Check(InstallPack(release, packs_root, again, error, reader) == PackInstallOutcome::Installed &&
           CheckContentPack(release, packs_root).state == ContentPackState::Ready, "reinstall repairs the pack");
 
+    // A version change stages the entire new release before selecting it. Force a
+    // failure on member two, after member one has been accepted, and verify the
+    // previously selected release remains usable and no partial tree survives.
+    const auto old_ready = [&] {
+        return CheckContentPack(release, packs_root).state == ContentPackState::Ready &&
+               CheckContentPack(newer, packs_root).state == ContentPackState::Outdated &&
+               GetFileAttributesW((packs_root + L"\\content\\9.8.8.partial").c_str()) == INVALID_FILE_ATTRIBUTES;
+    };
+    for (int scenario = 0; scenario < 3; ++scenario) {
+        PackInstallProgress attempt;
+        bool reached_second = false;
+        const UpdateResponseReader faulty = [&](std::wstring_view url, uint64_t max, const std::atomic<bool>& cancel,
+                const std::function<bool(const void*, DWORD)>& consume, UpdateError& category, DWORD& code) {
+            if (!url.ends_with(assets[1])) return reader(url, max, cancel, consume, category, code);
+            reached_second = true;
+            if (scenario == 0) {
+                auto wrong = packed[1];
+                wrong.back() ^= 1;
+                return consume(wrong.data(), static_cast<DWORD>(wrong.size()));
+            }
+            if (!consume(packed[1].data(), static_cast<DWORD>(packed[1].size() / 2))) return false;
+            if (scenario == 2) attempt.cancelled.store(true);
+            category = UpdateError::Network;
+            code = scenario == 2 ? ERROR_CANCELLED : ERROR_CONNECTION_ABORTED;
+            return false;
+        };
+        const auto result = InstallPack(newer, packs_root, attempt, error, faulty);
+        Check(reached_second && result == (scenario == 2 ? PackInstallOutcome::Cancelled : PackInstallOutcome::Failed) &&
+              old_ready(), scenario == 0 ? "bad upgrade digest retains selected old release" :
+              scenario == 1 ? "interrupted upgrade retains selected old release" : "cancelled upgrade retains selected old release");
+    }
+    PackInstallProgress upgrade;
+    Check(InstallPack(newer, packs_root, upgrade, error, reader) == PackInstallOutcome::Installed &&
+          CheckContentPack(newer, packs_root).state == ContentPackState::Ready &&
+          CheckContentPack(release, packs_root).state == ContentPackState::Outdated,
+          "retry after interrupted upgrade selects the complete new release");
+
     RemovePackTree(root);
     std::printf("content_pack_test: %d passed, %d failed\n", g_passed, g_failed);
     return g_failed ? 1 : 0;

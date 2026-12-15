@@ -1,6 +1,7 @@
 #include "content_search_client.h"
 #include "content_search_protocol.h"
 #include "content_config_storage.h"
+#include "content_folders.h"
 
 #include <objbase.h>
 #include <algorithm>
@@ -79,6 +80,8 @@ std::vector<uint8_t> RequestPayload(const ContentSearchRequest& request) {
     // it back as a scope and drop the other folders.
     if (request.mode == ContentSearchMode::Content && request.root.empty() && !request.roots.empty()) flags |= 16u;
     if (request.allow_uncovered_root) flags |= 32u;
+    // Task result stores and opted-in windows understand removal rows.
+    if (request.task_scan && (request.paged_results || request.progressive_hits)) flags |= 64u | 128u;
     writer.PutU32(flags);
     writer.PutU64(request.maximum_file_bytes);
     writer.PutU32(static_cast<uint32_t>(request.maximum_hits));
@@ -176,6 +179,7 @@ void ContentSearchClient::Start(HWND notify, UINT update_message, bool persisten
     mode_ = read_only ? ContentAgentMode::Observer : ContentAgentMode::LegacyWriter;
     suspended_ = false;
     config_ready_ = false;
+    building_folders_ = false;
     cancel_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     job_ = CreateJobObjectW(nullptr, nullptr);
     if (job_) { JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{}; limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -218,28 +222,59 @@ void ContentSearchClient::Stop() {
     if (job_) { CloseHandle(job_); job_ = nullptr; }
     std::lock_guard lock(updates_mu_); updates_.clear();
 }
-void ContentSearchClient::Cancel(uint64_t session_id) {
-    {
-        std::lock_guard lock(state_mu_);
-        if (!session_id) { generation_ = 0; pending_.reset(); }
-        if (!session_id) current_sessions_.clear(); else current_sessions_.erase(session_id);
-        std::erase_if(pending_requests_, [&](const auto& r) { return !session_id || r.session_id == session_id; });
-        for (auto& [id, active] : active_queries_) {
-            if (session_id && active->session_id != session_id) continue;
-            SetEvent(active->cancel);
-            ipc::PayloadWriter writer; writer.PutU64(id);
+void ContentSearchClient::CancelLocked(uint64_t session_id, bool closing) {
+    if (closing && mode_ == ContentAgentMode::Instant) {
+        for (const auto& [session, gen] : current_sessions_) {
+            if (!session || (session_id && session != session_id)) continue;
+            ipc::PayloadWriter writer; writer.PutU64(gen); writer.PutU64(session);
             commands_.push_back({content::REQ_CANCEL, writer.data()});
         }
     }
+    if (!session_id) { generation_ = 0; pending_.reset(); }
+    std::erase_if(pending_requests_, [&](const auto& r) { return !session_id || r.session_id == session_id; });
+    for (auto& [id, active] : active_queries_) {
+        if (session_id && active->session_id != session_id) continue;
+        SetEvent(active->cancel);
+        auto current = current_sessions_.find(active->session_id);
+        if (closing && mode_ == ContentAgentMode::Instant && active->session_id &&
+            current != current_sessions_.end() && current->second == id) continue;
+        ipc::PayloadWriter writer; writer.PutU64(id);
+        commands_.push_back({content::REQ_CANCEL, writer.data()});
+    }
+    if (!session_id) current_sessions_.clear();
+    else if (closing) current_sessions_.erase(session_id);
+    else if (auto it = current_sessions_.find(session_id); it != current_sessions_.end()) {
+        // Keep the session alive across the input debounce, without accepting
+        // any late results from the cancelled generation.
+        it->second = 0;
+    }
+}
+void ContentSearchClient::Cancel(uint64_t session_id) {
+    { std::lock_guard lock(state_mu_); CancelLocked(session_id); }
     { std::lock_guard lock(process_mu_); if (process_) TerminateProcess(process_, ERROR_CANCELLED); }
+    wake_.notify_all();
+}
+void ContentSearchClient::CancelForReplacement(uint64_t session_id) {
+    { std::lock_guard lock(state_mu_); CancelLocked(session_id, false); }
+    wake_.notify_all();
+}
+void ContentSearchClient::CancelIfCurrent(uint64_t session_id, uint64_t generation) {
+    {
+        std::lock_guard lock(state_mu_);
+        const auto it = current_sessions_.find(session_id);
+        if (it == current_sessions_.end() || it->second != generation) return;
+        CancelLocked(session_id);
+    }
     wake_.notify_all();
 }
 void ContentSearchClient::SearchAsync(ContentSearchRequest request) {
     if (!running_) return;
     Resume();
-    Cancel(request.session_id);
     {
         std::lock_guard lock(state_mu_);
+        // Replace generations atomically: the worker must never observe an
+        // empty session between two nonempty queries in the same tab.
+        CancelLocked(request.session_id, false);
         // Instant agents always produce an unordered task stream, including
         // saved searches whose caller did not explicitly request task_scan.
         if (persistent_enabled_ && mode_ == ContentAgentMode::Instant &&
@@ -268,6 +303,22 @@ void ContentSearchClient::Configure(const ContentIndexConfig& config) {
     Enqueue({content::REQ_CONFIG, writer.data()});
 }
 ContentIndexConfig ContentSearchClient::GetConfig() const { std::lock_guard lock(state_mu_); return config_; }
+ContentIndexConfig ContentSearchClient::GetContentFolders() const { std::lock_guard lock(state_mu_); return folders_; }
+bool ContentSearchClient::HasContentFolder(const std::wstring& path) const {
+    if (path.empty()) return false;
+    const auto key = ContentScopeKey(path);
+    std::lock_guard lock(state_mu_);
+    return std::any_of(folders_.roots.begin(), folders_.roots.end(), [&](const auto& root) {
+        return ContentPathUnder(key, ContentScopeKey(root.path));
+    });
+}
+void ContentSearchClient::SetContentFolders(const ContentIndexConfig& folders) {
+    if (!running_ || mode_ != ContentAgentMode::Instant) return;
+    Resume();
+    ipc::PayloadWriter writer;
+    content::PutConfig(writer, folders);
+    Enqueue({content::REQ_FOLDERS, writer.data()});
+}
 ContentIndexStatus ContentSearchClient::GetStatus() const { std::lock_guard lock(state_mu_); return status_; }
 void ContentSearchClient::Pause(bool paused) { Enqueue({paused ? content::REQ_PAUSE : content::REQ_RESUME, {}}); }
 void ContentSearchClient::Rebuild() { Enqueue({content::REQ_REBUILD, {}}); }
@@ -297,7 +348,8 @@ bool ContentSearchClient::IsCurrent(uint64_t generation) {
     std::lock_guard lock(state_mu_);
     const auto found = active_queries_.find(generation);
     return found != active_queries_.end() ? WaitForSingleObject(found->second->cancel, 0) != WAIT_OBJECT_0
-        : generation != 0 && generation == generation_.load();
+        : generation != 0 && std::any_of(current_sessions_.begin(), current_sessions_.end(),
+            [generation](const auto& session) { return session.second == generation; });
 }
 bool ContentSearchClient::EnsurePersistent() {
     if (suspended_ || !running_) return false;
@@ -325,7 +377,8 @@ bool ContentSearchClient::EnsurePersistent() {
 void ContentSearchClient::Control(const Command& command) {
     if (!persistent_enabled_) return;
     if (mode_ == ContentAgentMode::Instant && (command.type == content::REQ_STATUS || command.type == content::REQ_CONFIG)) {
-        // Configuration is independent of the optional body cache and never starts an agent.
+        // Reading configuration never starts an agent. A change to an
+        // elected scope may also require pruning its body cache.
         auto config = LoadContentIndexConfig();
         if (command.type == content::REQ_CONFIG) {
             ipc::PayloadReader reader(command.payload.data(), command.payload.size());
@@ -341,15 +394,41 @@ void ContentSearchClient::Control(const Command& command) {
                 std::lock_guard lock(state_mu_); status_.error = ERROR_WRITE_FAULT; return;
             }
         }
-        { std::lock_guard lock(state_mu_); config_ = std::move(config); status_ = {}; config_ready_ = true; }
+        auto folders = ReadContentFolders();
+        std::optional<Command> prune;
+        if (command.type == content::REQ_CONFIG && !folders.roots.empty()) {
+            auto effective = SelectedContentFolders(config, folders);
+            if (!config_storage::SameConfig(effective, folders)) {
+                ipc::PayloadWriter writer;
+                content::PutConfig(writer, effective);
+                prune = Command{content::REQ_FOLDERS, writer.data()};
+            }
+        }
+        { std::lock_guard lock(state_mu_); config_ = std::move(config); folders_ = std::move(folders);
+          if (!building_folders_) status_ = {};
+          config_ready_ = true; }
+        // Already on the worker. Apply before later edits without re-entering
+        // EnsureWorker while Stop may be joining us.
+        if (prune) { Control(*prune); return; }
         if (notify_ && update_message_) PostMessageW(notify_, update_message_, 0, 0);
         return;
     }
     std::lock_guard persistent_lock(persistent_mu_);
     if (command.type == content::REQ_CANCEL && !persistent_process_) return;
-    if (!EnsurePersistent()) return;
+    const bool managing = command.type == content::REQ_FOLDERS || command.type == content::REQ_FOLDER_STATUS;
+    if (managing) building_folders_ = false;
+    const auto fail = [&](DWORD error) {
+        { std::lock_guard lock(state_mu_);
+          if (managing) status_.indexing = false;
+          status_.error = error ? error : ERROR_GEN_FAILURE; }
+        if (managing && notify_ && update_message_) PostMessageW(notify_, update_message_, 0, 0);
+    };
+    if (!EnsurePersistent()) {
+        if (managing && running_ && !suspended_) fail(GetLastError());
+        return;
+    }
     HANDLE pipe = Connect(persistent_token_, persistent_process_, cancel_event_);
-    if (pipe == INVALID_HANDLE_VALUE) { std::lock_guard lock(state_mu_); status_.error = ERROR_TIMEOUT; return; }
+    if (pipe == INVALID_HANDLE_VALUE) { fail(ERROR_TIMEOUT); return; }
     const auto header = content::Header(command.type, static_cast<uint32_t>(command.payload.size()));
     bool ok = WriteAll(pipe, &header, sizeof(header), cancel_event_) && WriteAll(pipe, command.payload.data(), static_cast<DWORD>(command.payload.size()), cancel_event_);
     ipc::MsgHeader response{};
@@ -358,15 +437,29 @@ void ContentSearchClient::Control(const Command& command) {
     ok = ok && ReadAll(pipe, bytes.data(), static_cast<DWORD>(bytes.size()), cancel_event_);
     if (ok) {
         ipc::PayloadReader reader(bytes.data(), bytes.size()); ContentIndexStatus status; ContentIndexConfig config;
-        if (content::GetStatus(reader, status) && content::GetConfig(reader, config)) {
-            { std::lock_guard lock(state_mu_); status_ = std::move(status); config_ = std::move(config); }
+        ok = content::GetStatus(reader, status) && content::GetConfig(reader, config);
+        if (ok) {
+            // Device bindings live in the private configuration file, not
+            // in the versioned agent protocol. Read them on this worker.
+            if (managing) config = ReadContentFolders();
+            { std::lock_guard lock(state_mu_);
+              if (managing) {
+                  // A per-document error need not stop the rest of the build.
+                  building_folders_ = status.indexing;
+                  folders_ = std::move(config);
+                  status_ = std::move(status);
+              } else if (mode_ != ContentAgentMode::Instant) {
+                  status_ = std::move(status); config_ = std::move(config);
+              } }
             config_ready_ = true;
             if (notify_ && update_message_) PostMessageW(notify_, update_message_, 0, 0);
         }
     }
     CloseHandle(pipe);
+    if (managing && !ok && running_ && !suspended_) fail(ERROR_INVALID_DATA);
 }
 void ContentSearchClient::Worker() {
+    bool idle_timer = false;
     while (running_) {
         std::deque<ContentSearchRequest> requests;
         std::deque<Command> commands;
@@ -374,19 +467,29 @@ void ContentSearchClient::Worker() {
         {
             std::unique_lock lock(state_mu_);
             const auto ready = [&] { return !running_ || suspended_ || !pending_requests_.empty() || !commands_.empty(); };
-            if (persistent_enabled_ && mode_ != ContentAgentMode::Instant) wake_.wait_for(lock, std::chrono::milliseconds(750), ready);
-            else wake_.wait(lock, ready);
+            if (building_folders_ || (persistent_enabled_ && mode_ != ContentAgentMode::Instant)) wake_.wait_for(lock, std::chrono::milliseconds(750), ready);
+            else if (idle_timer) {
+                if (!wake_.wait_for(lock, std::chrono::seconds(15), ready) &&
+                    std::all_of(active_queries_.begin(), active_queries_.end(), [](const auto& entry) {
+                        return entry.second->done.load();
+                    })) stop_idle_agent = true;
+            } else wake_.wait(lock, ready);
             if (!running_) break;
             if (suspended_) {
+                if (building_folders_) status_.indexing = false;
+                building_folders_ = false;
+                idle_timer = false;
                 lock.unlock(); ShutdownAgent(); lock.lock();
                 wake_.wait(lock, [&] { return !running_ || !suspended_; });
                 continue;
             }
             commands.swap(commands_);
             requests.swap(pending_requests_);
-            stop_idle_agent = mode_ == ContentAgentMode::Instant && current_sessions_.empty();
+            if (!requests.empty() && mode_ == ContentAgentMode::Instant) idle_timer = true;
+            if (mode_ == ContentAgentMode::Instant && current_sessions_.empty() && !building_folders_) stop_idle_agent = true;
         }
-        if (stop_idle_agent) ShutdownAgent();
+        if (stop_idle_agent) { ShutdownAgent(); idle_timer = false; }
+        if (building_folders_ && commands.empty() && requests.empty()) Control({content::REQ_FOLDER_STATUS, {}});
         for (const auto& command : commands) { if (!running_) break; Control(command); }
         std::vector<std::shared_ptr<ActiveQuery>> replaced;
         for (auto& request : requests) {
@@ -406,6 +509,13 @@ void ContentSearchClient::Worker() {
             }
         }
         if (running_ && mode_ != ContentAgentMode::Instant) Control({content::REQ_STATUS, {}});
+        if (mode_ == ContentAgentMode::Instant && !building_folders_ && (!stop_idle_agent || !commands.empty())) {
+            bool idle;
+            // A completed result page can outlive its agent. Folder maintenance
+            // alone must not renew that page's expired search lease.
+            { std::lock_guard lock(state_mu_); idle = !idle_timer || current_sessions_.empty(); }
+            if (idle) { ShutdownAgent(); idle_timer = false; }
+        }
         std::vector<std::shared_ptr<ActiveQuery>> retired;
         {
             std::lock_guard lock(state_mu_);

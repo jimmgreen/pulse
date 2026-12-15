@@ -1,5 +1,6 @@
 #pragma once
 #include "FluentTokens.h"
+#include "theme_look.h"
 #include <d2d1_1.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -13,7 +14,7 @@ public:
                              bool split_mode = false)
         : dc_(dc), theme_(theme), scale_(scale), active_(active),
           outline_(split_mode ? (active || high_contrast) : outline),
-          split_mode_(split_mode) {
+          split_mode_(split_mode), style_(high_contrast ? LookSelection::Bar : CurrentLookSelection()) {
         const bool dark = 0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f;
         const D2D1_COLOR_F accent_ink = (!high_contrast && dark)
             ? MixColor(theme.accent, HexColor(0xFFFFFF), 0.28f) : theme.accent;
@@ -29,7 +30,14 @@ public:
         dc_->CreateSolidColorBrush(split_mode ? accent_ink : theme.accent, &accent_);
         dc_->CreateSolidColorBrush(stroke_color, &outline_brush_);
         dc_->CreateSolidColorBrush(theme.fill_hover, &hover_);
-        if (active && !high_contrast && !split_mode) {
+        // 选中样式 描边: an accent ring instead of the fill (dimmed while inactive).
+        if (style_ == LookSelection::Outline) {
+            dc_->CreateSolidColorBrush(active ? WithAlpha(accent_ink, 0.85f) : WithAlpha(theme.text, 0.30f), &ring_);
+            // The ring stands on a faint accent ground, as the 效果图 draws 描边.
+            dc_->CreateSolidColorBrush(active ? WithAlpha(accent_ink, dark ? 0.12f : 0.08f)
+                                              : WithAlpha(theme.text, dark ? 0.06f : 0.04f), &ring_fill_);
+        }
+        if (active && !high_contrast && !split_mode && style_ == LookSelection::Bar) {
             const D2D1_GRADIENT_STOP stops[] = {{0, theme.list_selected_start}, {1, theme.list_selected_end}};
             Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> collection;
             if (SUCCEEDED(dc_->CreateGradientStopCollection(stops, 2, &collection)))
@@ -41,6 +49,15 @@ public:
                 (std::max)(cell.left + 4 * scale, cell.right - 4 * scale),
                 (std::max)(cell.top + scale, cell.bottom - scale)};
     }
+    // Match the interior of Selected(), including the horizontal gradient.
+    D2D1_COLOR_F SelectionFillAt(D2D1_RECT_F cell, float x) const noexcept {
+        if (ring_ && ring_fill_) return ring_fill_->GetColor();
+        if (!gradient_) return fill_ ? fill_->GetColor() : D2D1_COLOR_F{};
+        const auto sel = Bounds(cell, scale_);
+        const float t = std::clamp((x - sel.left) / (std::max)(1.f, sel.right - sel.left), 0.f, 1.f);
+        const auto a = theme_.list_selected_start, b = theme_.list_selected_end;
+        return WithAlpha(MixColor(a, b, t), a.a + (b.a - a.a) * t);
+    }
     void Hover(D2D1_RECT_F cell) const {
         const float radius = (split_mode_ ? 6.0f : theme_.radius_control) * scale_;
         if (hover_) dc_->FillRoundedRectangle(D2D1::RoundedRect(Bounds(cell, scale_),
@@ -51,6 +68,15 @@ public:
         const auto sel = Bounds(cell, scale_);
         const float radius = (split_mode_ ? 6.0f : theme_.radius_control) * scale_;
         const auto rr = D2D1::RoundedRect(sel, radius, radius);
+        if (style_ == LookSelection::Outline && ring_) {
+            if (ring_fill_) dc_->FillRoundedRectangle(rr, ring_fill_.Get());
+            const float half = 0.75f * scale_;
+            const float in_r = (std::max)(0.0f, radius - half);
+            dc_->DrawRoundedRectangle(D2D1::RoundedRect({sel.left + half, sel.top + half,
+                sel.right - half, sel.bottom - half}, in_r, in_r), ring_.Get(), 1.5f * scale_);
+            return;
+        }
+        if (style_ == LookSelection::Fill) bar = false;
         if (gradient_) {
             gradient_->SetStartPoint({sel.left, 0}); gradient_->SetEndPoint({sel.right, 0});
             dc_->FillRoundedRectangle(rr, gradient_.Get());
@@ -80,7 +106,8 @@ private:
     const Theme& theme_;
     float scale_;
     bool active_, outline_, split_mode_ = false;
-    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> fill_, accent_, outline_brush_, hover_;
+    LookSelection style_ = LookSelection::Bar;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> fill_, accent_, outline_brush_, hover_, ring_, ring_fill_;
     Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> gradient_;
 };
 }

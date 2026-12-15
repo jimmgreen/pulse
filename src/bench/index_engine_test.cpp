@@ -13,6 +13,9 @@
 #include <iterator>
 #include <string_view>
 #include <chrono>
+#include <psapi.h>
+#include <random>
+#include <unordered_set>
 
 namespace pulse::index {
 struct UsnStreamTestAccess {
@@ -1087,6 +1090,8 @@ struct EngineTestAccess {
         if (ec) std::cout << "cleanup_error=" << ec.value() << "\n";
         return ok;
     }
+    static bool OverlayProperties();
+    static bool OverlayLoad(bool with_meta = false);
     static bool OverlayContainersFixture() {
         bool ok = true;
         auto check = [&](bool value, const char* label) {
@@ -1119,6 +1124,7 @@ struct EngineTestAccess {
         check(set.erase(42) == 1 && !set.contains(42) && set.size() == 1, "overlay set erase is exact");
         set.clear();
         check(set.empty() && !set.contains(-7), "overlay set clear drops all keys");
+        check(OverlayProperties(), "40000 overlay operations match reference containers including signed boundaries");
         return ok;
     }
     static bool ReopenCache(const std::wstring& directory) {
@@ -1730,7 +1736,18 @@ struct EngineTestAccess {
             engine.changes_.Open(dir.wstring());
             engine.changes_.Lease(L"feed-fixture", true);
             engine.changes_.Record(event);
+            const auto sample_feed = [&](const char* phase) {
+                PROCESS_MEMORY_COUNTERS_EX mem{};
+                if (!K32GetProcessMemoryInfo(GetCurrentProcess(),
+                        reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&mem), sizeof(mem))) return false;
+                std::cout << "feed=" << phase << " records=" << engine.feed_changes_.Size()
+                          << " capacity=" << engine.feed_changes_.PageCapacityBytes()
+                          << " private=" << mem.PrivateUsage << " ws=" << mem.WorkingSetSize << '\n';
+                return true;
+            };
+            check(sample_feed("empty"), "sample process before retaining changes");
             for (unsigned i = 0; i < 100020; ++i) engine.RecordFeed(event);
+            check(sample_feed("filled"), "sample process after retaining changes");
             check(engine.ReadFeed(true, L"", arm.epoch, 0).gap, "slow consumer detects count-retention gap");
             const auto page = engine.ReadFeed(true, L"", arm.epoch, 20);
             check(!page.gap && !page.done && page.records.size() == 512 && page.next == 532 &&
@@ -1745,7 +1762,9 @@ struct EngineTestAccess {
                 check(Load(engine, path), "replace mapped snapshot under engine lock");
             }
             check(engine.ReadFeed(true, L"", arm.epoch, 100020).gap, "old generation still requires resynchronization");
-            check(engine.feed_changes_.Size() == 0, "snapshot replacement releases unreachable old-generation feed");
+            check(engine.feed_changes_.Size() == 0 && engine.feed_changes_.PageCapacityBytes() == 0,
+                "snapshot replacement releases unreachable old-generation feed");
+            check(sample_feed("replaced"), "sample process after retiring changes");
             arm = engine.ReadFeed(true, L"", 0, 0);
             check(arm.ready && arm.done && arm.records.empty() && arm.next == 100020,
                 "new subscription keeps monotonic sequence after generation change");
@@ -2724,6 +2743,8 @@ struct EngineTestAccess {
 
 } // namespace pulse::index
 
+#include "index_overlay_properties.inl"
+
 using namespace pulse::index;
 namespace {
 int failures = 0;
@@ -2813,6 +2834,8 @@ int wmain(int argc, wchar_t** argv) {
             argc == 6 ? static_cast<uint32_t>(wcstoul(argv[5], nullptr, 10)) : 0) ? 0 : 1;
     if (argc == 2 && std::wstring_view(argv[1]) == L"--hierarchy-only") return EngineTestAccess::HierarchyFixture() ? 0 : 1;
     if (argc == 2 && std::wstring_view(argv[1]) == L"--overlay-only") return EngineTestAccess::OverlayContainersFixture() ? 0 : 1;
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--overlay-load") return EngineTestAccess::OverlayLoad() ? 0 : 1;
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--overlay-meta") return EngineTestAccess::OverlayLoad(true) ? 0 : 1;
     if (argc == 2 && std::wstring_view(argv[1]) == L"--usn-coalesce-only") return EngineTestAccess::UsnCoalesceFixture() ? 0 : 1;
     const bool quiet = argc > 1 && std::wstring_view(argv[1]) == L"--quiet-maintenance-only";
     if (!SetEnvironmentVariableW(L"PULSE_INDEX_DIAGNOSTICS", quiet ? nullptr : L"1")) return 2;

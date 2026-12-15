@@ -2,6 +2,7 @@
 #pragma once
 
 #include <windows.h>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -17,6 +18,10 @@ bool RasterizeMetaFile(const std::wstring& path, UINT max_edge,
                        std::vector<unsigned char>& pixels,
                        UINT& width, UINT& height, UINT& stride,
                        UINT& source_width, UINT& source_height,
-                       std::wstring* error);
+                       std::wstring* error, bool render_at_target = false);
+
+// Preserve transparent margins when overlaying a slide, including EMF+.
+bool RasterizeSlideMetafile(std::span<const unsigned char> bytes, UINT edge,
+                            std::vector<unsigned char>& pixels, UINT& width, UINT& height, UINT& stride);
 
 } // namespace pulse::preview

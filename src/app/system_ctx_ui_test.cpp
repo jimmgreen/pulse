@@ -1,6 +1,7 @@
 #if defined(PULSE_WITH_TEST_HOOKS)
 #include "app_internal.h"
 #include "../ui/ui_renderer_internal.h"
+#include "../ui/settings_page_ids.h"
 #include "settings_context_tree.h"
 #include "settings_context_extension.h"
 #include "system_ctx_model.h"

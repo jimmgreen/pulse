@@ -1,5 +1,7 @@
+#include "local_menu_glass_link.h"
 #include "../common/office_preview_policy.h"
 #include "../common/preview_diagnostics.h"
+#include "../common/preview_extensions.h"
 #include "../common/runtime_log.h"
 #include "../common/volume_path.h"
 #include "edit_host.h"
@@ -8,8 +10,13 @@
 #include "command_icons.h"
 #include "../common/windows_compat.h"
 #include "quick_preview_window.h"
+#include "table_image_drawer.h"
 #include "text_contrast_scope.h"
+#include "../app/drop_staging.h"
 #include "../app/folder_alias.h"
+#include "../common/archiver_temp.h"
+#include "../common/presentation_canvas.h"
+#include "../common/pdf_find_geometry.h"
 #include "preview_notice.h"
 #include "../common/file_placeholder.h"
 #include "../common/localization.h"
@@ -17,6 +24,7 @@
 #include "../ipc/preview_protocol.h"
 #include "../ops/clipboard.h"
 #include "quick_preview_sizing.h"
+#include "../common/transport_preview.h"
 #include "fluent_components.h"
 #include "lumatext_renderer.h"
 #include "syntax_highlight.h"
@@ -89,6 +97,8 @@ constexpr UINT_PTR kFindEditCaretTimer = 71;
 constexpr UINT_PTR kZoomCloseTimer = 72;
 constexpr UINT_PTR kNavSlideTimer = 74;  // short tonal transition between items
 constexpr UINT_PTR kSizeProbeTimer = 76;
+constexpr UINT_PTR kArchiveStageTimer = 78;
+constexpr UINT kOpenConfirmedTransport = WM_APP + 0x39a;
 constexpr UINT_PTR kFitTimer = 75;       // 适应内容 once the first frame tells the size
 constexpr double kZoomOpenSeconds = 0.22;
 constexpr double kZoomCloseSeconds = 0.15;
@@ -117,6 +127,8 @@ enum {
     kTextCmdFind,
     kTextCmdLineNumbers,
     kArchiveCmdCopyPath,
+    kArchiveCmdCopy,
+    kArchiveCmdExtract,
     kViewCmdFirst,       // + 0 / 1: the header's view toggle, folded into the menu
     kViewCmdSecond,
     kWindowCmdAlwaysOnTop = 50,
@@ -139,11 +151,14 @@ std::wstring ExtensionLabel(const std::wstring& path) {
     return ext;
 }
 
-// 1: CSV family drawn as a grid; 2: workbook (grid or system preview handler).
+// 1: CSV family drawn as a grid; 2: Office workbook (grid or system preview handler);
+// 3: SQLite database (multi-table grid, native only).
 int TableFileKind(const std::wstring& path) {
-    const std::wstring ext = ExtensionLabel(path);
-    if (ext == L"CSV" || ext == L"TSV" || ext == L"TAB" || ext == L"PSV") return 1;
-    if (ext == L"XLS" || ext == L"XLSX" || ext == L"XLSM") return 2;
+    std::wstring dot_ext = L"." + ExtensionLabel(path);
+    for (auto& ch : dot_ext) ch = static_cast<wchar_t>(std::towlower(ch));
+    if (dot_ext == L".csv" || dot_ext == L".tsv" || dot_ext == L".tab" || dot_ext == L".psv") return 1;
+    if (dot_ext == L".xls" || dot_ext == L".xlsx" || dot_ext == L".xlsm" || dot_ext == L".ods" || dot_ext == L".et") return 2;
+    if (preview::IsSqlitePreviewExtension(dot_ext)) return 3;
     return 0;
 }
 
@@ -195,10 +210,7 @@ bool IsArchivePictureName(const std::wstring& name) {
     if (dot == std::wstring::npos || name[dot] != L'.') return false;
     std::wstring ext = name.substr(dot);
     for (auto& ch : ext) ch = static_cast<wchar_t>(std::towlower(ch));
-    static constexpr const wchar_t* kPictures[] = {
-        L".jpg", L".jpeg", L".jpe", L".jfif", L".png", L".gif", L".bmp", L".dib", L".webp",
-        L".tif", L".tiff", L".ico", L".heic", L".heif", L".avif", L".jxr", L".wdp"};
-    return std::any_of(std::begin(kPictures), std::end(kPictures), [&](const wchar_t* known) { return ext == known; });
+    return preview::IsArchiveDecodablePictureExtension(ext);
 }
 
 QuickPreviewArchiveBridge g_archive_bridge;  // UI thread
@@ -207,6 +219,43 @@ std::vector<QuickPreviewWindow*> g_live_previews;  // UI thread: created, not ye
 } // namespace
 
 void SetQuickPreviewArchiveBridge(const QuickPreviewArchiveBridge& bridge) { g_archive_bridge = bridge; }
+
+namespace {
+std::vector<std::wstring> ArchiveMembers(const ArchivePreview& view, uint64_t& bytes) {
+    std::vector<std::wstring> paths;
+    for (auto& entry : view.SelectedEntries()) {
+        bytes += (std::min)(UINT64_MAX - bytes, entry.unpacked);
+        paths.push_back(std::move(entry.path));
+    }
+    return paths;
+}
+} // namespace
+
+std::shared_ptr<ArchiveDragStage> StageArchiveSelection(HWND owner, const std::wstring& archive, const ArchivePreview& view) {
+    if (!owner || !g_archive_bridge.stage || archive.empty() || view.IsFolderListing()) return {};
+    uint64_t bytes = 0;
+    const auto paths = ArchiveMembers(view, bytes);
+    return paths.empty() ? nullptr : g_archive_bridge.stage(owner, archive, paths, bytes);
+}
+
+void RunArchiveSelectionAction(HWND owner, const std::wstring& archive, const ArchivePreview& view,
+                               ArchiveSelectionAction action) {
+    if (!view.HasSelection() || view.IsFolderListing()) return;
+    if (action == ArchiveSelectionAction::CopyPath) {
+        std::wstring text;
+        for (const auto& entry : view.SelectedEntries(false)) {
+            if (!text.empty()) text += L"\r\n";
+            text += entry.path;
+        }
+        if (!text.empty()) ops::WriteClipboardText(text);
+        return;
+    }
+    if (!owner || !g_archive_bridge.export_members || archive.empty()) return;
+    uint64_t bytes = 0;
+    const auto paths = ArchiveMembers(view, bytes);
+    const auto archive_path = archive; // the destination picker runs a nested message loop
+    if (!paths.empty()) g_archive_bridge.export_members(owner, archive_path, paths, bytes, action == ArchiveSelectionAction::ExtractTo);
+}
 
 void QuickPreviewWindow::ReloadEverywhere(const std::wstring& path) {
     const std::vector<QuickPreviewWindow*> live = g_live_previews;  // Update may create / destroy windows
@@ -230,6 +279,7 @@ void QuickPreviewWindow::ReloadIfShowing(const std::wstring& path) {
 
 void QuickPreviewWindow::ShowArchiveSortMenu(const D2D1_RECT_F& anchor) {
     if (!text_menu_.Create(hwnd_, &compositor_, scale_)) return;
+    local_menu_glass::Configure(text_menu_, compositor_, !video_.active() && native_kind_ != NativeKind::None, owner_);
     text_menu_.SetTheme(dark_, accent_);
     text_menu_.SetTopmost(always_on_top_ || native_kind_ == NativeKind::None);
     using pulse::l10n::StringId;
@@ -276,24 +326,53 @@ void QuickPreviewWindow::AfterArchiveClick() {
         ShowArchiveSortMenu(anchor);
         return;
     }
-    archive_press_ = g_archive_bridge.stage && !archive_.IsFolderListing() && archive_.DragItem(nullptr, nullptr);
-    if (archive_press_) GetCursorPos(&archive_press_at_);
+    archive_press_ = command_message_ && g_archive_bridge.stage && archive_.CanDragSelection();
+    if (archive_press_) {
+        GetCursorPos(&archive_press_at_);
+        SetCapture(hwnd_); // receive the threshold move even when it crosses the preview edge
+    }
 }
 
 // Dragging an entry out of the archive extracts it (the app stages it first,
 // as dragging out of an archive folder tab does) and drags the result.
 void QuickPreviewWindow::StartArchiveDragOut() {
     archive_press_ = false;
-    std::wstring member;
-    uint64_t bytes = 0;
-    if (!g_archive_bridge.stage || item_.path.empty() || !archive_.DragItem(&member, &bytes)) return;
+    if (!command_message_ || !archive_.CanDragSelection()) return;
     archive_.CancelPress();
+    CancelArchiveDrag();
     const uint64_t generation = generation_;
-    const std::wstring archive = item_.path;
-    std::vector<std::wstring> paths = g_archive_bridge.stage(message_owner_, archive, {member}, bytes);
-    if (paths.empty() || generation != generation_ || !hwnd_ || (GetKeyState(VK_LBUTTON) & 0x8000) == 0) return;
+    const auto archive = item_.path;
+    auto stage = StageArchiveSelection(message_owner_, archive, archive_);
+    if (!stage) return;
+    if (!hwnd_ || !visible() || generation != generation_) { stage->cancelled.store(true); return; }
+    archive_stage_ = std::move(stage);
+    SetCapture(hwnd_);
+    if (!SetTimer(hwnd_, kArchiveStageTimer, 20, nullptr)) CancelArchiveDrag();
+}
+
+void QuickPreviewWindow::CancelArchiveDrag() {
+    if (!archive_stage_) return;
+    archive_stage_->cancelled.store(true);
+    archive_stage_.reset();
+    KillTimer(hwnd_, kArchiveStageTimer);
+    if (GetCapture() == hwnd_) ReleaseCapture();
+}
+
+void QuickPreviewWindow::PollArchiveDrag() {
+    if (!archive_stage_) return;
+    if (!(GetAsyncKeyState(VK_LBUTTON) & 0x8000) || (GetAsyncKeyState(VK_ESCAPE) & 0x8000)) {
+        CancelArchiveDrag();
+        return;
+    }
+    if (!archive_stage_->ready.load()) return;
+    auto stage = std::move(archive_stage_);
+    auto paths = std::move(stage->paths);
+    KillTimer(hwnd_, kArchiveStageTimer);
+    if (GetCapture() == hwnd_) ReleaseCapture();
+    if (paths.empty()) return;
     archive_dragging_ = true;
-    DoFileDragDrop(paths, DROPEFFECT_COPY, {}, std::wstring{}, dark_);
+    if (DoFileDragDrop(paths, DROPEFFECT_COPY, {}, std::wstring{}, dark_) != DROPEFFECT_NONE)
+        stage->discard = {}; // the target may consume its CF_HDROP paths asynchronously
     archive_dragging_ = false;
     if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -302,17 +381,22 @@ DWORD QuickPreviewWindow::ArchiveDragOver(const std::vector<std::wstring>& sourc
     if (archive_dragging_ || native_kind_ != NativeKind::Archive || archive_.IsFolderListing() ||
         !g_archive_bridge.add || sources.empty() || (allowed & DROPEFFECT_COPY) == 0)
         return DROPEFFECT_NONE;
-    for (const std::wstring& source : sources)
-        if (IsShellItemId(source) || _wcsicmp(source.c_str(), item_.path.c_str()) == 0) return DROPEFFECT_NONE;
+    const std::wstring self_plain = common::PlainPathForTempCheck(item_.path);
+    for (const std::wstring& source : sources) {
+        if (IsShellItemId(source)) return DROPEFFECT_NONE;
+        if (!self_plain.empty() && path::EqualInsensitive(common::PlainPathForTempCheck(source), self_plain))
+            return DROPEFFECT_NONE;
+    }
     archive_.DropFolderAt(static_cast<float>(pt.x), static_cast<float>(pt.y));
     InvalidateRect(hwnd_, nullptr, FALSE);
+    // Dropping into an archive is always an additive copy (never MOVE, even on the same volume).
     return DROPEFFECT_COPY;
 }
 
 // Files dropped on an archive preview are added to it: registered only while
 // an archive is shown, so other previews keep the owner's drop behaviour.
 void QuickPreviewWindow::UpdateArchiveDropTarget() {
-    const bool want = hwnd_ && g_archive_bridge.add && native_kind_ == NativeKind::Archive &&
+    const bool want = hwnd_ && command_message_ && g_archive_bridge.add && native_kind_ == NativeKind::Archive &&
                       !archive_.IsFolderListing() && !item_.path.empty() && !item_.path.starts_with(L"pulse:");
     if (!want) {
         archive_drop_tried_ = false;
@@ -338,7 +422,31 @@ void QuickPreviewWindow::UpdateArchiveDropTarget() {
         const std::wstring dir = archive_.DropFolderAt(static_cast<float>(pt.x), static_cast<float>(pt.y));
         archive_.ClearDropHighlight();
         InvalidateRect(hwnd_, nullptr, FALSE);
-        return g_archive_bridge.add(message_owner_, item_.path, dir, sources) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+        if (std::all_of(sources.begin(), sources.end(),
+                        [](const std::wstring& p) { return common::IsBarePlaceholderFilename(p); })) {
+            return DROPEFFECT_NONE;
+        }
+        const std::wstring temp_dir = app::TempDirectory();
+        const std::wstring raw_temp_dir = common::RawTempDirectory();
+        const std::wstring stage_root = app::DropStageRoot();
+        const bool all_external_temp =
+            common::AreAllExternalTempPaths(sources, temp_dir, raw_temp_dir, stage_root);
+        // Cancelled / wrong-password archiver drags point at missing temp entries: cancel quietly.
+        if (all_external_temp && common::AllPathsMissingOnDisk(sources)) {
+            return DROPEFFECT_NONE;
+        }
+        // Stage %TEMP% and archiver temp extractions synchronously before Drop returns so the
+        // source archiver cannot delete its temp folder while the async archive-add worker runs.
+        const std::wstring effective_temp =
+            common::EffectiveTempRootForStage(sources, temp_dir, stage_root);
+        std::vector<std::wstring> staged;
+        const auto stage_res = app::StageDropSources(sources, effective_temp, stage_root, staged);
+        if (stage_res.error) {
+            return DROPEFFECT_NONE;
+        }
+        const auto& drop_sources = !staged.empty() ? staged : sources;
+        return g_archive_bridge.add(message_owner_, item_.path, dir, drop_sources)
+            ? DROPEFFECT_COPY : DROPEFFECT_NONE;
     };
     auto* target = new WindowDropTarget(hwnd_, std::move(callbacks));
     if (SUCCEEDED(RegisterDragDrop(hwnd_, target))) archive_drop_ = target;
@@ -351,6 +459,7 @@ void QuickPreviewWindow::SetHandlerCovered(bool covered) {
 }
 
 QuickPreviewWindow::~QuickPreviewWindow() {
+    if (table_images_) table_images_->active = false;
     if (hwnd_) DestroyWindow(hwnd_);
 }
 
@@ -403,6 +512,11 @@ void QuickPreviewWindow::ShowEmbedded(const QuickPreviewItem& item, RECT bounds,
 
 void QuickPreviewWindow::ResetTextState() {
     std::wstring{}.swap(preview_text_);
+    std::wstring{}.swap(text_stream_buffer_);
+    text_stream_next_chunk_ = 1;
+    text_stream_bytes_read_ = 0;
+    text_stream_eof_ = true;
+    text_stream_active_ = false;
     preview_text_identity_.Reset();
     plain_highlight_lines_.Reset();
     ResetTextDrawingCache();
@@ -422,11 +536,17 @@ void QuickPreviewWindow::ResetTextState() {
 void QuickPreviewWindow::ResetView() {
     native_preview_.Reset();
     if (hwnd_) KillTimer(hwnd_, kPreviewDeadlineTimer);
-    preview_deadline_ = 0;
+    preview_deadline_ = refine_due_ = 0;
+    preview_pixels_ = issued_pixels_ = pending_pixels_ = 0;
+    image_space_w_ = image_space_h_ = 0;
+    source_extent_known_ = scalable_page_ = false;
+    displayed_page_ = UINT32_MAX;
+    displayed_page_w_ = displayed_page_h_ = 0;
     thumbnails_.TakeRetryDeadline();
     sheet_request_ = 0;
     preview_notice_.clear();
     preview_notice_height_ = 0;
+    native_office_failed_gen_ = 0;
     ResetPlayback();
     text_scroll_ = 0.0f;
     pan_x_ = 0.0f;
@@ -439,6 +559,8 @@ void QuickPreviewWindow::ResetView() {
     native_kind_ = NativeKind::None;
     archive_.Clear();
     markdown_.Clear();
+    if (table_images_) table_images_->active = false;
+    table_images_.reset();
     table_.Clear();
     tree_.Clear();
     panning_ = false;
@@ -523,6 +645,10 @@ void QuickPreviewWindow::Show(const QuickPreviewItem& item, bool dark, WindowEff
                               const std::vector<RECT>* avoid_rects) {
     if (path::OnAnyVolume(item.path, suspended_volumes_)) return;
     if (!hwnd_ || item.path.empty()) return;
+    if (closed_trim_at_) {
+        KillTimer(hwnd_, kClosedTrimTimer);
+        closed_trim_at_ = 0;
+    }
     if (closing_) {
         // Re-opened while the close zoom is still running.
         KillTimer(hwnd_, kZoomCloseTimer);
@@ -530,9 +656,12 @@ void QuickPreviewWindow::Show(const QuickPreviewItem& item, bool dark, WindowEff
         compositor_.ClearZoom();
     }
     if (embedded_) embedded_open_ = true;
+    thumbnails_.ClearPictureLookahead();
+    picture_lookahead_direction_ = 1;
+    picture_lookahead_checked_ = false;
     item_ = item;
     title_ = PreviewTitle(item_);
-    open_app_cache_.clear();   // associations may have changed since the last preview
+    association_cache_.clear();   // associations may have changed since the last preview
     gallery_scroll_init_ = false;
     gallery_target_ = -1;
     gallery_alpha_ = 1.0f;
@@ -549,6 +678,7 @@ void QuickPreviewWindow::Show(const QuickPreviewItem& item, bool dark, WindowEff
         DeleteObject(find_edit_brush_);
         find_edit_brush_ = nullptr;
     }
+    CancelArchiveDrag();
     ++generation_;
     size_probe_.Cancel();
     probe_w_ = probe_h_ = 0;
@@ -569,12 +699,14 @@ void QuickPreviewWindow::Show(const QuickPreviewItem& item, bool dark, WindowEff
     RECT owner_rect{};
     GetWindowRect(owner_, &owner_rect);
     // Size: Settings > 快速预览 > 预览窗口 (a remembered drag wins), centred
-    // on Pulse's window.
+    // on Pulse's window (or caller origin when detached & triggered externally).
     LeaveFullScreen(false);
     user_sized_ = false;
     fit_pending_ = false;
     KillTimer(hwnd_, kFitTimer);
-    const POINT owner_centre{(owner_rect.left + owner_rect.right) / 2, (owner_rect.top + owner_rect.bottom) / 2};
+    const POINT owner_centre = (detached_popup_ && zoom_from)
+        ? *zoom_from
+        : POINT{(owner_rect.left + owner_rect.right) / 2, (owner_rect.top + owner_rect.bottom) / 2};
     const bool full_screen = options_.size_mode == static_cast<int>(PreviewSizeMode::FullScreen);
     RECT placed = PlanRect(full_screen ? static_cast<int>(PreviewSizeMode::Fit) : options_.size_mode,
                            owner_centre, true);
@@ -612,7 +744,19 @@ void QuickPreviewWindow::Show(const QuickPreviewItem& item, bool dark, WindowEff
     if (full_screen) EnterFullScreen();
     if (!was_visible) Render();
     ShowWindow(hwnd_, activate ? SW_SHOW : SW_SHOWNOACTIVATE);
-    if (activate) SetForegroundWindow(hwnd_);
+    if (activate) {
+        SetForegroundWindow(hwnd_);
+        if (detached_popup_ && GetForegroundWindow() != hwnd_) {
+            HWND fg = GetForegroundWindow();
+            const DWORD fg_tid = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+            const DWORD my_tid = GetCurrentThreadId();
+            if (fg_tid && fg_tid != my_tid && AttachThreadInput(my_tid, fg_tid, TRUE)) {
+                BringWindowToTop(hwnd_);
+                SetForegroundWindow(hwnd_);
+                AttachThreadInput(my_tid, fg_tid, FALSE);
+            }
+        }
+    }
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -693,6 +837,14 @@ void QuickPreviewWindow::PostNavigate(int dir) {
 void QuickPreviewWindow::Update(const QuickPreviewItem& item) {
     if (path::OnAnyVolume(item.path, suspended_volumes_)) return;
     if (!visible() || item.path.empty()) return;
+    thumbnails_.ClearPictureLookahead();
+    picture_lookahead_checked_ = false;
+    if (item.path != item_.path) {
+        if (pending_nav_dir_) picture_lookahead_direction_ = pending_nav_dir_ > 0 ? 1 : -1;
+        else if (item_.gallery_row >= 0 && item.gallery_row >= 0 && item.gallery && item_.gallery &&
+                 item.gallery->media == item_.gallery->media && item.gallery_row != item_.gallery_row)
+            picture_lookahead_direction_ = item.gallery_row > item_.gallery_row ? 1 : -1;
+    }
     const uint64_t nav_now = motion::NowMs();
     nav_dir_ = 0;
     if (pending_nav_dir_ != 0 && item.path != item_.path && nav_now - pending_nav_at_ < 600 &&
@@ -706,15 +858,20 @@ void QuickPreviewWindow::Update(const QuickPreviewItem& item) {
     const bool same = item.path == item_.path;
     const int position = item_.position, count = item_.count;
     auto gallery = item_.gallery;
+    const int gallery_row = item_.gallery_row;
     const bool was_immersive = Immersive();
     item_ = item;
     if (same && item_.count == 0) {   // a refresh of the shown item keeps its place
         item_.position = position;
         item_.count = count;
     }
-    if (same && !item_.gallery) item_.gallery = std::move(gallery);
+    if (same && !item_.gallery) {
+        item_.gallery = std::move(gallery);
+        item_.gallery_row = gallery_row;
+    }
     title_ = PreviewTitle(item_);
     RefreshItemFacts();
+    CancelArchiveDrag();
     ++generation_;
     size_probe_.Cancel();
     probe_w_ = probe_h_ = 0;
@@ -752,9 +909,11 @@ void QuickPreviewWindow::SetStarred(bool starred) {
 }
 
 void QuickPreviewWindow::Close() {
+    CancelArchiveDrag();
     if (embedded_ && !embedded_open_) return;
     embedded_open_ = false;
     if (!hwnd_ || closing_) return;
+    thumbnails_.ClearPictureLookahead();
     commands_.Clear();
     size_probe_.Cancel();
     KillTimer(hwnd_, kSizeProbeTimer);
@@ -800,6 +959,11 @@ void QuickPreviewWindow::FinishClose(bool restore_focus) {
     compositor_.ClearZoom();
     if (restore_focus && had_focus && !detached_popup_ && owner_) SetForegroundWindow(owner_);
     if (was_pinned && !embedded_) PostAction(QuickPreviewAction::DetachedClosed, &item_);
+    // Only Close starts the grace period. Search overlays hide a live pane with SW_HIDE.
+    if (hwnd_ && !closed_trim_at_ && !embedded_open_ && !IsWindowVisible(hwnd_) &&
+        SetTimer(hwnd_, kClosedTrimTimer, kClosedTrimDelayMs, nullptr)) {
+        closed_trim_at_ = GetTickCount64() + kClosedTrimDelayMs;
+    }
 }
 
 bool QuickPreviewWindow::visible() const noexcept {
@@ -811,7 +975,7 @@ bool QuickPreviewWindow::OfflinePlaceholder() const noexcept {
 }
 
 void QuickPreviewWindow::Resize() {
-    if (!hwnd_ || !compositor_.Dc()) return;
+    if (!hwnd_ || closed_trim_at_ || compositor_.NeedsRecovery()) return;
     RECT rect{};
     GetClientRect(hwnd_, &rect);
     const int width = (std::max)(1L, rect.right);
@@ -827,7 +991,8 @@ void QuickPreviewWindow::Resize() {
 float QuickPreviewWindow::FindBarHeight() const noexcept {
     return find_open_ && (native_kind_ == NativeKind::Text || native_kind_ == NativeKind::Hex ||
                           native_kind_ == NativeKind::Archive || native_kind_ == NativeKind::Markdown ||
-                          native_kind_ == NativeKind::Table || native_kind_ == NativeKind::Tree)
+                          native_kind_ == NativeKind::Table || native_kind_ == NativeKind::Tree ||
+                          native_kind_ == NativeKind::Pages)
         ? kFindBarHeight * scale_ : 0.0f;
 }
 
@@ -849,7 +1014,8 @@ D2D1_RECT_F QuickPreviewWindow::FindEditCell() const {
     const float inset = 10.0f * scale_;
     const float icon = 18.0f * scale_;
     const float gap = 6.0f * scale_;
-    const float trail = find_query_.empty() ? inset : 72.0f * scale_;
+    const float fixed_trail = native_kind_ == NativeKind::Pages ? 128.0f : 72.0f;
+    const float trail = find_query_.empty() ? inset : (std::min)(fixed_trail * scale_, (field.right - field.left) * 0.45f);
     return D2D1::RectF(field.left + inset + icon + gap, field.top,
                        field.right - trail, field.bottom);
 }
@@ -1017,11 +1183,12 @@ POINT QuickPreviewWindow::WindowCentre() const {
     return POINT{(now.left + now.right) / 2, (now.top + now.bottom) / 2};
 }
 
-int QuickPreviewWindow::SizingChromeHeight() const {
-    // Videos and animated pictures both carry the transport bar under the picture.
+RECT QuickPreviewWindow::SizeRect(PreviewSizeInput in) const {
     const bool bar = (video_.active() && !VideoPreview::IsAudio(item_.path)) || frame_count_ > 1;
-    const float playback = bar ? PlaybackHeight() : 0.0f;
-    return static_cast<int>(std::lround(HeaderHeight() + FooterHeight() + playback));
+    return PreviewWindowRectWithChrome(in, [&](int width) {
+        const float playback = bar ? PlaybackHeightForWidth(static_cast<float>(width)) : 0.0f;
+        return static_cast<int>(std::lround(HeaderHeight() + FooterHeight() + playback));
+    });
 }
 
 void QuickPreviewWindow::BeginContentSizeProbe() {
@@ -1059,13 +1226,19 @@ RECT QuickPreviewWindow::PlanRect(int mode, POINT centre, bool use_remembered) {
     GetMonitorInfoW(MonitorFromPoint(centre, MONITOR_DEFAULTTONEAREST), &info);
     in.work = info.rcWork;
     in.centre = centre;
-    in.chrome_h = SizingChromeHeight();
     in.scale = scale_;
     const RECT& kept = options_.remembered;
     if (use_remembered && options_.remember_size && kept.right > kept.left && kept.bottom > kept.top) {
         in.remembered_w = kept.right - kept.left;
         in.remembered_h = kept.bottom - kept.top;
     } else if (in.mode == PreviewSizeMode::Fit && !(item_.attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+        // A local header may already be ready. Never hold up Show or Update
+        // waiting for it; the existing timer handles later completions.
+        if (auto result = size_probe_.Take(generation_, item_.path)) {
+            KillTimer(hwnd_, kSizeProbeTimer);
+            probe_w_ = result->width;
+            probe_h_ = result->height;
+        }
         uint32_t w = 0, h = 0;
         if (ContentPixelSize(w, h)) {
             in.content_w = static_cast<int>(w);
@@ -1078,7 +1251,7 @@ RECT QuickPreviewWindow::PlanRect(int mode, POINT centre, bool use_remembered) {
             fit_pending_ = true;   // 标准 until the first frame
         }
     }
-    return PreviewWindowRect(in);
+    return SizeRect(in);
 }
 
 void QuickPreviewWindow::ApplyRect(const RECT& rect) {
@@ -1095,17 +1268,18 @@ void QuickPreviewWindow::FitToContent(uint32_t width, uint32_t height) {
     if (embedded_) return;
     if (!visible() || !width || !height || fullscreen_ || user_sized_ || IsZoomed(hwnd_) ||
         options_.size_mode != static_cast<int>(PreviewSizeMode::Fit)) return;
+    const RECT& kept = options_.remembered;
+    if (options_.remember_size && kept.right > kept.left && kept.bottom > kept.top) return;
     PreviewSizeInput in;
     in.mode = PreviewSizeMode::Fit;
     in.centre = WindowCentre();
     MONITORINFO info{sizeof(info)};
     GetMonitorInfoW(MonitorFromPoint(in.centre, MONITOR_DEFAULTTONEAREST), &info);
     in.work = info.rcWork;
-    in.chrome_h = SizingChromeHeight();
     in.scale = scale_;
     in.content_w = static_cast<int>(width);
     in.content_h = static_cast<int>(height);
-    ApplyRect(PreviewWindowRect(in));
+    ApplyRect(SizeRect(in));
 }
 
 void QuickPreviewWindow::ChooseSizeMode(int mode) {
@@ -1186,6 +1360,7 @@ void QuickPreviewWindow::ToggleLoop() {
 
 void QuickPreviewWindow::ShowSizeMenu(POINT screen) {
     if (!text_menu_.Create(hwnd_, &compositor_, scale_)) return;
+    local_menu_glass::Configure(text_menu_, compositor_, !video_.active() && native_kind_ != NativeKind::None, owner_);
     text_menu_.SetTheme(dark_, accent_);
     text_menu_.SetTopmost(always_on_top_ || native_kind_ == NativeKind::None);
     using pulse::l10n::StringId;
@@ -1235,7 +1410,8 @@ void QuickPreviewWindow::PostAction(QuickPreviewAction action, const QuickPrevie
     if (!target && native_kind_ == NativeKind::Archive &&
         !CanApplyPreviewFileAction(archive_.IsFolderListing(), archive_.HasSelection())) {
         if (action == QuickPreviewAction::CopyPath || action == QuickPreviewAction::Copy)
-            pulse::ops::WriteClipboardText(archive_.SelectedPath());
+            RunArchiveSelectionAction(message_owner_, item_.path, archive_, action == QuickPreviewAction::Copy ?
+                ArchiveSelectionAction::Copy : ArchiveSelectionAction::CopyPath);
         return;
     }
     QuickPreviewCommand command;
@@ -1317,7 +1493,10 @@ void QuickPreviewWindow::ZoomAt(float cursor_x, float cursor_y, float factor) {
     const float view_h = content.bottom - content.top;
     const float fit = FitScale(view_w, view_h);
     const float old_zoom = image_fit_ ? fit : image_zoom_;
-    const float max_zoom = (std::max)(fit, kMaxDecodedZoom);
+    // Vector documents may start with a tiny logical canvas (e.g. a 24-unit
+    // SVG icon). Fitting it on screen is not its maximum readable zoom.
+    const float max_zoom = scalable_page_ ? (std::max)(kMaxDecodedZoom, fit * 8.f)
+                                          : (std::max)(fit, kMaxDecodedZoom);
     float next = std::clamp(old_zoom * factor, fit, max_zoom);
     if (next <= fit * 1.02f) {
         SetFitMode();
@@ -1349,9 +1528,50 @@ D2D1_RECT_F QuickPreviewWindow::ImageDest(const D2D1_RECT_F& content) const {
     return D2D1::RectF(left, top, left + draw_w, top + draw_h);
 }
 
+float QuickPreviewWindow::TurnedW() const noexcept {
+    return static_cast<float>((image_turns_ & 1) ? (image_space_h_ ? image_space_h_ : decoded_h_)
+                                                 : (image_space_w_ ? image_space_w_ : decoded_w_));
+}
+
+float QuickPreviewWindow::TurnedH() const noexcept {
+    return static_cast<float>((image_turns_ & 1) ? (image_space_w_ ? image_space_w_ : decoded_w_)
+                                                 : (image_space_h_ ? image_space_h_ : decoded_h_));
+}
+
 uint32_t QuickPreviewWindow::RequestedPixelSize(const D2D1_RECT_F& content) const {
-    const float longest = (std::max)(content.right - content.left, content.bottom - content.top);
-    return ipc::BucketPreviewPixelSize(static_cast<uint32_t>((std::max)(1.0f, longest)));
+    // ContentRect is already in compositor pixels, not DIPs.
+    const float w = content.right - content.left, h = content.bottom - content.top;
+    float edge = (std::max)(w, h);
+    if (image_space_w_ && image_space_h_) {
+        const float source_edge = (std::max)(TurnedW(), TurnedH());
+        const float zoom = image_fit_ ? (std::min)(w / TurnedW(), h / TurnedH()) : image_zoom_;
+        edge = source_edge * zoom;
+        // PDF page dimensions describe geometry at 96 dpi, not a raster ceiling.
+        if (!scalable_page_ && source_extent_known_) edge = (std::min)(edge, source_edge);
+    }
+    return ipc::BucketPreviewPixelSize(static_cast<uint32_t>(std::ceil(
+        std::clamp(edge, 1.0f, static_cast<float>(ipc::kPreviewMaxPixelSize)))));
+}
+
+uint32_t QuickPreviewWindow::SettleRasterRequest(uint32_t pixels) {
+    if (!image_space_w_ || !issued_pixels_) return pixels;
+    // Keep an already issued, sufficient rendition for this selection. The first
+    // frame never waits; only an upgrade coalesces bursty wheel/resize events.
+    if (pixels <= issued_pixels_) {
+        pending_pixels_ = 0;
+        refine_due_ = 0;
+    } else {
+        const auto now = GetTickCount64();
+        if (pending_pixels_ != pixels) {
+            pending_pixels_ = pixels;
+            refine_due_ = now + 48;
+        } else if (now >= refine_due_) {
+            issued_pixels_ = pixels;
+            pending_pixels_ = 0;
+            refine_due_ = 0;
+        }
+    }
+    return issued_pixels_;
 }
 
 // PULSEICO payload from the host (preview_host/image_frames.h).
@@ -1414,9 +1634,14 @@ void QuickPreviewWindow::DrawIconSizes(ID2D1DeviceContext* dc, const D2D1_RECT_F
     float x = std::round((content.left + content.right - total) * 0.5f);
     const float y = std::round(bottom - h);
     ComPtr<ID2D1SolidColorBrush> pill, accent, on_accent;
-    dc->CreateSolidColorBrush(dark_ ? D2D1::ColorF(0x2B2B2B, 0.92f) : D2D1::ColorF(0xF3F3F3, 0.95f), &pill);
-    dc->CreateSolidColorBrush(dark_ ? D2D1::ColorF(0x60CDFF) : D2D1::ColorF(0x005FB8), &accent);
-    dc->CreateSolidColorBrush(dark_ ? D2D1::ColorF(0x062030) : D2D1::ColorF(0xFFFFFF), &on_accent);
+    D2D1_COLOR_F pill_color = ThemePackColorOr("surfaceFlyout", dark_, dark_ ? D2D1::ColorF(0x2B2B2B) : D2D1::ColorF(0xF3F3F3));
+    pill_color.a = dark_ ? 0.92f : 0.95f;
+    const bool pack_accent = ActiveThemePalette() && ActiveThemePalette()->has_accent;
+    const D2D1_COLOR_F accent_color = ThemePackAccentOr(dark_, dark_ ? D2D1::ColorF(0x60CDFF) : D2D1::ColorF(0x005FB8));
+    dc->CreateSolidColorBrush(pill_color, &pill);
+    dc->CreateSolidColorBrush(accent_color, &accent);
+    dc->CreateSolidColorBrush(pack_accent ? AutoAccentText(accent_color)
+                              : dark_ ? D2D1::ColorF(0x062030) : D2D1::ColorF(0xFFFFFF), &on_accent);
     const auto text_alignment = format->GetTextAlignment();
     const auto paragraph_alignment = format->GetParagraphAlignment();
     format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -1628,7 +1853,7 @@ void QuickPreviewWindow::EnsureTextLayout(const std::wstring& text, bool hex, fl
         text_reading_x_ = 20.0f * scale_ + (std::max)(0.0f, (width - column) * 0.5f);
         compositor_.DwriteFactory()->CreateTextLayout(
             text.data(), static_cast<UINT32>(text.size()), reading_text_format_.get(),
-            column, 100000.0f, &text_layout_);
+            column, 1.0e8f, &text_layout_);
         // A short first line followed by a blank line is treated as the title.
         const size_t first = text.find(L'\n');
         if (text_layout_.get() && first != std::wstring::npos && first > 0) {
@@ -1651,7 +1876,7 @@ void QuickPreviewWindow::EnsureTextLayout(const std::wstring& text, bool hex, fl
     } else {
         compositor_.DwriteFactory()->CreateTextLayout(
             text.data(), static_cast<UINT32>(text.size()), preview_text_format_.get(),
-            (std::max)(1.0f, width - text_gutter_), 100000.0f, &text_layout_);
+            (std::max)(1.0f, width - text_gutter_), 1.0e8f, &text_layout_);
     }
     syntax_language_ = hex ? std::wstring() : std::wstring(SyntaxLanguageName(extension));
     if (!hex && !reading && text_layout_.get() && compositor_.Dc()) {
@@ -1747,6 +1972,7 @@ void QuickPreviewWindow::SetSearchQuery(const std::wstring& query) {
 
 void QuickPreviewWindow::OpenFind() {
     find_open_ = true;
+    if (native_kind_ == NativeKind::Pages) EnsurePdfTextIndex();
     if (HasTextSelection() && find_query_.empty()) {
         uint32_t a = (std::min)(sel_anchor_, sel_focus_);
         uint32_t b = (std::max)(sel_anchor_, sel_focus_);
@@ -1840,6 +2066,10 @@ void QuickPreviewWindow::SyncFindFromEdit() {
         return;
     }
     UpdateFindMatches();
+    if (native_kind_ == NativeKind::Pages) {
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
     if (!find_matches_.empty()) {
         find_index_ = 0;
         ScrollMatchIntoView(find_matches_[0]);
@@ -1920,6 +2150,10 @@ LRESULT CALLBACK QuickPreviewWindow::FindEditProc(HWND hwnd, UINT message, WPARA
             self->CloseFind();
             return 0;
         }
+        if (wparam == 'A' && (GetKeyState(VK_CONTROL) & 0x8000)) {
+            SendMessageW(hwnd, EM_SETSEL, 0, -1);
+            return 0;
+        }
         if (wparam == VK_RETURN || wparam == VK_F3) {
             const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
             self->FindNext(shift ? -1 : 1);
@@ -1928,7 +2162,7 @@ LRESULT CALLBACK QuickPreviewWindow::FindEditProc(HWND hwnd, UINT message, WPARA
         if (luma) return self->ForwardFindEditKeepLuma(hwnd, message, wparam, lparam);
         break;
     case WM_CHAR:
-        if (wparam == VK_RETURN || wparam == VK_ESCAPE) return 0;
+        if (wparam == VK_RETURN || wparam == VK_ESCAPE || (wparam == 1 && (GetKeyState(VK_CONTROL) & 0x8000))) return 0;
         if (luma) {
             const LRESULT result = self->ForwardFindEditKeepLuma(hwnd, message, wparam, lparam);
             self->SyncFindFromEdit();
@@ -2006,6 +2240,7 @@ LRESULT CALLBACK QuickPreviewWindow::FindEditProc(HWND hwnd, UINT message, WPARA
 
 void QuickPreviewWindow::ShowContextMenu(POINT screen) {
     if (!text_menu_.Create(hwnd_, &compositor_, scale_)) return;
+    local_menu_glass::Configure(text_menu_, compositor_, !video_.active() && native_kind_ != NativeKind::None, owner_);
     text_menu_.SetTheme(dark_, accent_);
     // System preview handlers (video, PDF, Office) sit in a topmost overlay
     // over the content area; a plain popup would open underneath it.
@@ -2018,7 +2253,6 @@ void QuickPreviewWindow::ShowContextMenu(POINT screen) {
     const bool child = target.path != item_.path;
     const bool archive_entry = native_kind_ == NativeKind::Archive &&
         !CanApplyPreviewFileAction(archive_.IsFolderListing(), archive_.HasSelection());
-    const auto archive_path = archive_entry ? archive_.SelectedPath() : std::wstring{};
     const bool file_verbs = !archive_entry && message_owner_ && command_message_ != 0 && !target.path.empty();
     std::vector<FluentMenuItem> items;
     const auto add = [&](int command, StringId label, const wchar_t* glyph,
@@ -2052,6 +2286,10 @@ void QuickPreviewWindow::ShowContextMenu(POINT screen) {
         }
     }
     if (archive_entry) {
+        if (command_message_ && g_archive_bridge.export_members) {
+            add(kArchiveCmdCopy, StringId::Copy, kCopyGlyph, L"Ctrl+C");
+            add(kArchiveCmdExtract, StringId::VfsExtractSelectedTo, kOpenGlyph, L"");
+        }
         add(kArchiveCmdCopyPath, StringId::CopyPath, kLinkGlyph, L"Ctrl+Shift+C");
         items.back().text = pulse::l10n::Get(pulse::l10n::StringId::CopyPathInsideArchive).c_str();
     }
@@ -2128,7 +2366,11 @@ void QuickPreviewWindow::ShowContextMenu(POINT screen) {
     else if (cmd == kWindowCmdImmersive) ToggleImmersive();
     else if (cmd == kWindowCmdFilmstrip) ToggleFilmstrip();
     else if (cmd == kTextCmdCopy) CopyTextSelection(true);
-    else if (cmd == kArchiveCmdCopyPath) pulse::ops::WriteClipboardText(archive_path);
+    else if ((cmd == kArchiveCmdCopyPath || cmd == kArchiveCmdCopy || cmd == kArchiveCmdExtract) &&
+             menu_generation == generation_ && visible() && archive_entry) {
+        RunArchiveSelectionAction(message_owner_, item_.path, archive_, cmd == kArchiveCmdCopyPath ?
+            ArchiveSelectionAction::CopyPath : cmd == kArchiveCmdCopy ? ArchiveSelectionAction::Copy : ArchiveSelectionAction::ExtractTo);
+    }
     else if (cmd == kTextCmdSelectAll) SelectAllText();
     else if (cmd == kTextCmdFind) OpenFind();
     else if (cmd == kTextCmdLineNumbers) {
@@ -2146,6 +2388,22 @@ void QuickPreviewWindow::UpdateFindMatches() {
     find_matches_.clear();
     find_index_ = 0;
     pending_search_reveal_ = false;
+    if (native_kind_ == NativeKind::Pages) {
+        pdf_find_matches_.clear();
+        pdf_find_index_ = 0;
+        pdf_find_scan_active_ = pdf_find_scan_failed_ = false;
+        pdf_find_scan_end_ = pdf_text_prefix_end_;
+        pdf_find_any_text_ = pdf_has_text_;
+        pdf_find_incomplete_ = pdf_prefix_incomplete_;
+        if (!find_query_.empty()) {
+            for (uint32_t p = 0; p < pdf_page_text_.size() && pdf_find_matches_.size() < kPdfFindMaxMatches; ++p)
+                AppendPdfPageMatches(p, pdf_page_text_[p]);
+        }
+        pdf_text_partial_ = pdf_find_incomplete_ || pdf_find_scan_end_ < pages_count_ ||
+            pdf_find_matches_.size() >= kPdfFindMaxMatches;
+        if (find_open_ && !pdf_find_matches_.empty()) RevealPdfFindMatch(0);
+        return;
+    }
     if (find_query_.empty() || preview_text_.empty()) {
         plain_highlight_lines_.Reset();
         return;
@@ -2164,6 +2422,36 @@ void QuickPreviewWindow::UpdateFindMatches() {
         if (match) find_matches_.push_back(static_cast<uint32_t>(i));
     }
     pending_search_reveal_ = !find_open_ && !search_query_.empty() && !find_matches_.empty();
+}
+
+void QuickPreviewWindow::AppendPdfPageMatches(uint32_t page, std::wstring_view text) {
+    if (find_query_.empty() || find_query_.size() > text.size()) return;
+    // A long repeated prefix must not turn a bounded PDF batch into a quadratic UI scan.
+    std::wstring needle = find_query_;
+    for (auto& c : needle) c = static_cast<wchar_t>(std::towlower(c));
+    std::vector<size_t> fallback(needle.size());
+    for (size_t i = 1, matched = 0; i < needle.size(); ++i) {
+        while (matched && needle[i] != needle[matched]) matched = fallback[matched - 1];
+        if (needle[i] == needle[matched]) ++matched;
+        fallback[i] = matched;
+    }
+    for (size_t i = 0, matched = 0; i < text.size(); ++i) {
+        const auto c = static_cast<wchar_t>(std::towlower(text[i]));
+        while (matched && c != needle[matched]) matched = fallback[matched - 1];
+        if (c != needle[matched]) continue;
+        if (++matched == needle.size()) {
+            pdf_find_matches_.push_back({page, static_cast<uint32_t>(i + 1 - matched)});
+            if (pdf_find_matches_.size() >= kPdfFindMaxMatches) return;
+            matched = 0;  // Match the viewer's existing non-overlapping navigation.
+        }
+    }
+}
+
+void QuickPreviewWindow::RevealPdfFindMatch(uint32_t index) {
+    pdf_find_index_ = index;
+    ScrollToPage(pdf_find_matches_[index].page);
+    pending_search_reveal_ = true;
+    InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 void QuickPreviewWindow::ScrollMatchIntoView(uint32_t start) {
@@ -2192,6 +2480,18 @@ void QuickPreviewWindow::ScrollMatchIntoView(uint32_t start) {
 }
 
 void QuickPreviewWindow::FindNext(int direction) {
+    if (native_kind_ == NativeKind::Pages) {
+        if (pdf_find_scan_active_) return;
+        const auto count = static_cast<uint32_t>(pdf_find_matches_.size());
+        if (direction >= 0 && (!count || pdf_find_index_ + 1 == count) && CanContinuePdfFind()) {
+            pdf_find_scan_active_ = true;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
+        }
+        if (!count) return;
+        RevealPdfFindMatch((pdf_find_index_ + (direction >= 0 ? 1 : count - 1)) % count);
+        return;
+    }
     if (find_matches_.empty()) return;
     if (direction >= 0) {
         find_index_ = (find_index_ + 1) % static_cast<uint32_t>(find_matches_.size());
@@ -2223,7 +2523,7 @@ void QuickPreviewWindow::DrawFindBar(ID2D1DeviceContext* dc, const D2D1_RECT_F& 
     find_painter_.SetScale(scale_);
     if (!find_painter_.BeginFrame(theme, high_contrast)) return;
     ComPtr<ID2D1SolidColorBrush> fill;
-    dc->CreateSolidColorBrush(dark_ ? D2D1::ColorF(0x1F1F1F) : D2D1::ColorF(0xEDEDED), &fill);
+    dc->CreateSolidColorBrush(ThemePackColorOr("surfaceSheet", dark_, dark_ ? D2D1::ColorF(0x1F1F1F) : D2D1::ColorF(0xEDEDED)), &fill);
     dc->FillRectangle(bar, fill.get());
     fluent::TextFieldSpec field{};
     field.bounds = FindFieldRect();
@@ -2235,12 +2535,27 @@ void QuickPreviewWindow::DrawFindBar(ID2D1DeviceContext* dc, const D2D1_RECT_F& 
     field.state.enabled = true;
     std::wstring count_text;
     if (!find_query_.empty()) {
-        wchar_t count[32]{};
+        wchar_t count[48]{};
         if (native_kind_ == NativeKind::Archive) swprintf_s(count, L"%u", archive_.FilterHits());
+        else if (native_kind_ == NativeKind::Pages) {
+            using I = pulse::l10n::StringId;
+            if (pdf_find_scan_active_) count_text = pulse::l10n::Get(I::Searching);
+            else if (!pdf_find_matches_.empty()) {
+                swprintf_s(count, pdf_text_partial_ ? L"%u/%u+ (p.%u)" : L"%u/%u (p.%u)", pdf_find_index_ + 1,
+                           static_cast<uint32_t>(pdf_find_matches_.size()), pdf_find_matches_[pdf_find_index_].page + 1);
+            } else {
+                count_text = pdf_text_failed_ || pdf_find_scan_failed_ ? pulse::l10n::Get(I::PreviewPdfFindFailed)
+                    : !pdf_text_loaded_ ? pulse::l10n::Get(I::Searching)
+                    : CanContinuePdfFind() ? pulse::l10n::Get(I::PreviewPdfFindContinueHint)
+                    : pdf_text_partial_ ? pulse::l10n::Get(I::PreviewPdfFindPartial)
+                    : !pdf_find_any_text_ ? pulse::l10n::Get(I::PreviewPdfFindNoText)
+                    : pulse::l10n::Get(I::NoMatches);
+            }
+        }
         else if (find_matches_.empty()) swprintf_s(count, L"0/0");
         else swprintf_s(count, L"%u/%u", find_index_ + 1,
                         static_cast<uint32_t>(find_matches_.size()));
-        count_text = count;
+        if (count_text.empty()) count_text = count;
         field.trailing_badge = count_text;
     }
     find_painter_.DrawTextField(field);
@@ -2454,6 +2769,26 @@ void QuickPreviewWindow::DrawHexRuler(ID2D1DeviceContext* dc, const D2D1_RECT_F&
     if (line.get())
         dc->FillRectangle(D2D1::RectF(content.left, band - (std::max)(1.0f, std::round(s)), content.right, band),
                           line.get());
+    if (IDWriteTextFormat* small_format = compositor_.SmallFormat()) {
+        const std::wstring ext = ExtensionLabel(item_.path);
+        const std::wstring prefix = pulse::l10n::IsChinese()
+            ? std::wstring(pulse::l10n::Cn(L"\x4E8C\x8FDB\x5236\x9884\x89C8"))
+            : L"Binary Preview";
+        const uint64_t hex_lines = preview_text_.size() / 76u;
+        const std::wstring size_str = item_.size
+            ? pulse::format::ByteSize(item_.size, true)
+            : pulse::format::ByteSize(hex_lines * 16u, true);
+        std::wstring summary = prefix;
+        if (!ext.empty()) summary += L" \x00B7 " + ext;
+        if (!size_str.empty()) summary += L" \x00B7 " + size_str;
+        summary += L" \x00B7 " + std::to_wstring(hex_lines * 16u) + L" B hex";
+        small_format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        small_format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        dc->DrawTextW(summary.data(), static_cast<UINT32>(summary.size()), small_format,
+                      D2D1::RectF(origin_x, content.top + 2.0f * s, content.right - 16.0f * s, content.top + 24.0f * s),
+                      ink.get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        small_format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+    }
     // Column ruler: 00..0F over the cells and 0..F over the characters, with
     // the hovered column drawn in full ink.
     std::wstring ruler(10, L' ');
@@ -2671,6 +3006,7 @@ HCURSOR QuickPreviewWindow::ContentCursor(POINT client) const {
 
 void QuickPreviewWindow::SchedulePreviewDeadline() {
     uint64_t deadline = thumbnails_.TakeRetryDeadline();
+    if (refine_due_ && (!deadline || refine_due_ < deadline)) deadline = refine_due_;
     if (compositor_.NeedsRecovery()) {
         const auto retry = GetTickCount64() + 250;
         if (!deadline || retry < deadline) deadline = retry;
@@ -2705,6 +3041,12 @@ void QuickPreviewWindow::RecordFrameEvidence(FrameEvidence evidence, uint64_t te
 }
 
 void QuickPreviewWindow::Render() {
+    if (rendering_ || closed_trim_at_) return;
+    struct RenderGuard {
+        bool& flag;
+        explicit RenderGuard(bool& f) noexcept : flag(f) { flag = true; }
+        ~RenderGuard() noexcept { flag = false; }
+    } render_guard(rendering_);
     UpdateArchiveDropTarget();
     // Phase: 0=frame attempted, 1=recovery pending, 2=no drawing context.
     // Route: 1=offline, 2=media, 3=system handler, 4=pages, 5=local renderer.
@@ -2735,13 +3077,14 @@ void QuickPreviewWindow::Render() {
         tile_thumbs_.SetDeviceContext(compositor_.Dc());
         open_icons_.SetDeviceContext(compositor_.Dc());
     }
-    if (!compositor_.Dc()) {
+    // Dc() wakes a sleeping swap chain. Resize first to avoid allocating its old size too.
+    Resize();
+    auto* dc = compositor_.Dc();
+    if (!dc) {
         evidence.phase = 2;
         RecordFrameEvidence(evidence, 0);
         return;
     }
-    Resize();
-    auto* dc = compositor_.Dc();
     dc->BeginDraw();
     const ChromePalette palette = Palette();
     const bool high_contrast = palette.high_contrast;
@@ -2750,7 +3093,7 @@ void QuickPreviewWindow::Render() {
     const D2D1_COLOR_F background = palette.bg;
     const D2D1_COLOR_F foreground = palette.ink;
     const D2D1_COLOR_F secondary = high_contrast ? foreground
-        : dark_ ? D2D1::ColorF(0xB8B8B8) : D2D1::ColorF(0x606060);
+        : ThemePackColorOr("textSecondary", dark_, dark_ ? D2D1::ColorF(0xB8B8B8) : D2D1::ColorF(0x606060));
     // Full screen: pictures and videos sit on black.
     dc->Clear(fullscreen_ && !high_contrast && (image_item_ || video_.active())
         ? D2D1::ColorF(0x000000) : background);
@@ -2775,7 +3118,10 @@ void QuickPreviewWindow::Render() {
     const bool system_allowed = !plugin_preview && !offline && !safe_mode_ && !video_.active() &&
         !(kMarkdownRender && SyntaxLanguageName(L"." + ExtensionLabel(item_.path)) == L"Markdown") &&
         !(kDocView && ExtensionLabel(item_.path) == L"EPUB");
-    const bool use_handler = system_allowed && can_host && (options_.prefer_system || !office_content);
+    const bool auto_system_fallback = office_content && !options_.prefer_system &&
+        native_office_failed_gen_ == generation_;
+    const bool use_handler = system_allowed && can_host &&
+        (options_.prefer_system || !office_content || auto_system_fallback);
     // The separate system preview HWND must leave the popup's resize edge exposed.
     const float outer = !embedded_ && !fullscreen_ && !IsZoomed(hwnd_)
         ? std::floor(kOuterResizeDips * scale_) : 0.0f;
@@ -2788,7 +3134,12 @@ void QuickPreviewWindow::Render() {
     const auto handler_content = use_handler
         ? ResolvePreviewHandlerContent(handler_.state(), handler_.Presented(), office_content)
         : PreviewHandlerContent::Concealed;
-    // Loading and temporary occlusion must not flash Office's alternate layout.
+    // Progressive Office preview: while the out-of-process COM handler is cold-starting
+    // (often 500-2000ms), show Pulse's instant native view immediately instead of a blank
+    // "Loading..." placeholder, then seamlessly swap in the system overlay once ready.
+    const bool progressive_native = use_handler && office_content &&
+                                    handler_content == PreviewHandlerContent::Loading;
+    // Temporary occlusion must not flash Office's alternate layout.
     const bool native_document_fallback = handler_content == PreviewHandlerContent::NativeFallback;
     const bool explain_fallback = system_allowed && office_content && options_.prefer_system &&
                                   (!can_host || native_document_fallback);
@@ -2803,9 +3154,25 @@ void QuickPreviewWindow::Render() {
             if (!preview_notice_.empty()) fallback_notice += L'\n' + preview_notice_;
             notice = &fallback_notice;
         }
-        const D2D1_RECT_F notice_rect = D2D1::RectF(0, header + FindBarHeight(), width, height);
-        preview_notice_height_ = DrawPreviewNotice(dc, compositor_.DwriteFactory(), compositor_.SmallFormat(),
-            *notice, notice_rect, scale_, CurrentTheme().text, CurrentTheme().fill_hover);
+        // The same note as the main window's panels (InfoBar tones, status disc),
+        // inset from the edges; its height plus margins pushes the content down.
+        find_painter_.SetCompositor(&compositor_);
+        find_painter_.SetScale(scale_);
+        if (!notice->empty() && find_painter_.BeginFrame(CurrentTheme(), high_contrast)) {
+            const float margin = 8.0f * scale_;
+            const float top = header + FindBarHeight();
+            const float right = (std::max)(margin * 2.0f, width - InfoDrawerWidth()) - margin;
+            const float avail = (std::max)(0.0f, height - top - margin * 2.0f);
+            const float note_h = (std::min)(find_painter_.InfoNoteHeight(*notice, right - margin), avail);
+            if (note_h >= 24.0f * scale_) {
+                fluent::InfoNoteSpec spec{};
+                spec.bounds = D2D1::RectF(margin, top + margin, right, top + margin + note_h);
+                spec.kind = fluent::InfoBarKind::Informational;
+                spec.text = *notice;
+                find_painter_.DrawInfoNote(spec);
+                preview_notice_height_ = note_h + margin * 2.0f;
+            }
+        }
     }
     // A short tonal transition keeps navigation continuous without moving
     // content or concealing newly available text. Handler windows stay put.
@@ -2847,7 +3214,11 @@ void QuickPreviewWindow::Render() {
         const auto video = video_.Snapshot();
         const bool audio = VideoPreview::IsAudio(item_.path);
         const bool codec_card = CodecCardVisible(video);
-        const bool picture = !audio && !codec_card && !video.opening && video.ready && SUCCEEDED(video.error);
+        // The FFmpeg worker can know the stream dimensions before it publishes
+        // any pixels. Keep showing feedback for the *current* item in that gap.
+        uint64_t frame_serial = 0;
+        const bool picture = !audio && !codec_card && !video.opening && video.ready && SUCCEEDED(video.error) &&
+                             (!video.ffmpeg || video_.Frame(frame_serial));
         if (picture && !high_contrast && !Immersive()) {
             // Video sits on black, transport bar included (the photo viewer keeps its backdrop).
             ComPtr<ID2D1SolidColorBrush> black;
@@ -2855,7 +3226,9 @@ void QuickPreviewWindow::Render() {
             if (black.get())
                 dc->FillRectangle(D2D1::RectF(0, ContentRect().top, width, PlaybackRect().bottom), black.get());
         }
-        LayoutVideo(dc, video, picture && visible());
+        // GPU-rendered video can populate the first hidden paint; only the
+        // separate native child needs to wait for the parent to be visible.
+        LayoutVideo(dc, video, picture && (video.ffmpeg || visible()));
         if (codec_card) DrawCodecCard(dc, ContentRect(), video, text_brush.get());
         if (audio && SUCCEEDED(video.error))
             DrawAudio(dc, video, text_brush.get(), secondary_brush.get());
@@ -2886,9 +3259,9 @@ void QuickPreviewWindow::Render() {
             status = video.unsupported_audio
                 ? l10n::HantText(l10n::Get(l10n::StringId::WindowsCannotDecodeThisAudioOpenItInTheDefaultApp).c_str())
                 : pulse::l10n::Get(pulse::l10n::StringId::PreviewCannotRender);
-        else if (!video.ready && !audio)
+        else if (!picture && !audio)
             status = pulse::l10n::Get(pulse::l10n::StringId::PreviewLoading);
-    } else if (use_handler && !native_document_fallback) {
+    } else if (use_handler && !native_document_fallback && !progressive_native) {
         evidence.route = 3;
         native_kind_ = NativeKind::None;
         if (handler_content == PreviewHandlerContent::Overlay) evidence.flags |= 32u;
@@ -2896,12 +3269,13 @@ void QuickPreviewWindow::Render() {
             status = pulse::l10n::Get(pulse::l10n::StringId::PreviewLoading);
         else if (handler_content == PreviewHandlerContent::Unavailable)
             status = pulse::l10n::Get(pulse::l10n::StringId::PreviewHostUnavailable);
-    } else if (pages_count_ > 1) {
+    } else if (pages_count_) {
         evidence.route = 4;
         native_kind_ = NativeKind::Pages;
         DrawPages(dc, secondary_brush.get());
     } else {
         evidence.route = 5;
+        bool confirmed_transport = false, scalable_raster = false, provider_bitmap = false;
         std::shared_ptr<const std::wstring> shared_payload;
         std::wstring error;
         preview::Integrity integrity;
@@ -2912,7 +3286,12 @@ void QuickPreviewWindow::Render() {
         const D2D1_RECT_F content = ContentRect();
         const bool folder = (item_.attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
         // A folder listing does not depend on the window size.
-        const uint32_t want = folder ? ipc::kPreviewDefaultPixelSize : RequestedPixelSize(content);
+        const bool paused_detail = animation_started_ && !animation_active_ && !playback_drag_ &&
+            !playback_scrub_pending_ && !waiting_for_frame_;
+        const bool playback_budget = animation_started_ && !paused_detail;
+        const uint32_t want = folder ? ipc::kPreviewDefaultPixelSize :
+            playback_budget ? (std::min)(RequestedPixelSize(content), ipc::kPreviewGifMaxPixelSize) :
+            SettleRasterRequest(RequestedPixelSize(content));
         const bool icon = kImageExtras && IsIconFile(item_.path);
         D2D1_RECT_F draw = ImageDest(content);
         if (icon && image_fit_ && decoded_w_ && decoded_h_) {
@@ -2935,7 +3314,7 @@ void QuickPreviewWindow::Render() {
             find_matches_.clear();
             preview_notice_.clear();
         }
-        const uint32_t requested = TableFileKind(item_.path) == 2 ? sheet_request_ :
+        const uint32_t requested = TableFileKind(item_.path) >= 2 ? sheet_request_ :
             icon ? icon_request_ : waiting_for_frame_ ? requested_frame_ : frame_index_;
         if (icon && !icon_sizes_.empty() && draw.right - draw.left < 8192.0f && draw.bottom - draw.top < 8192.0f) {
             // Transparent icon pixels sit on a checkerboard (mockup ⑥).
@@ -2967,7 +3346,13 @@ void QuickPreviewWindow::Render() {
                 item_.path, item_.modified, item_.size, pixels, shared_payload, truncated, integrity,
                 decoded_w_, decoded_h_, dark_, accent_, scale_) : std::optional<PreviewDrawResult>{};
             if (contributed) {
+                provider_bitmap = *contributed == PreviewDrawResult::Bitmap;
                 source_w_ = decoded_w_; source_h_ = decoded_h_;
+                bytes_read = native_preview_.LastSourceBytes();
+                if (*contributed == PreviewDrawResult::Text || *contributed == PreviewDrawResult::Markdown ||
+                    *contributed == PreviewDrawResult::Table || *contributed == PreviewDrawResult::Tree) {
+                    text_encoding = static_cast<uint32_t>(ipc::PreviewTextEncoding::Utf8);
+                }
                 if (turned) dc->SetTransform(saved);
                 return *contributed;
             }
@@ -2976,16 +3361,38 @@ void QuickPreviewWindow::Render() {
                 &bytes_read, true, &error, nullptr, nullptr, nullptr, nullptr,
                 frame, &reported_frame_count, &reported_delay_ms, &reported_loop_count,
                 &decoded_w_, &decoded_h_, &source_w_, &source_h_, nullptr, &text_encoding,
-                false, nullptr, nullptr, &integrity, {}, &shared_payload);
+                false, nullptr, nullptr, &integrity, {}, &shared_payload, &confirmed_transport, paused_detail, &scalable_raster);
             if (turned) dc->SetTransform(saved);
             return drawn;
         };
+        const bool first_ambient_frame = Immersive() && media_kind_ == 1 && !decoded_w_;
         PreviewDrawResult result = draw_at(want, requested);
+        bool used_playback_frame = false;
+        // Optional paused detail must never replace a timed frame with a static
+        // poster, nor enqueue a full-sized ordinary playback decode on failure.
+        if (paused_detail && want > ipc::kPreviewGifMaxPixelSize &&
+            (result == PreviewDrawResult::Pending || result == PreviewDrawResult::Failed ||
+             (result == PreviewDrawResult::Bitmap && reported_frame_count <= 1))) {
+            result = draw_at(ipc::kPreviewGifMaxPixelSize, requested);
+            used_playback_frame = true;
+        }
+        // TS/MTS can also contain source code. Only the preview host's
+        // byte-confirmed transport result, never a Shell thumbnail, may start
+        // a player. Opening from the message avoids resetting a live D2D draw.
+        if (confirmed_transport && !plugin_preview && !safe_mode_ &&
+            transport_posted_generation_ != generation_ && preview::IsAmbiguousTransportPath(item_.path) &&
+            PostMessageW(hwnd_, kOpenConfirmedTransport, static_cast<WPARAM>(static_cast<uint32_t>(generation_)),
+                         static_cast<LPARAM>(generation_ >> 32))) {
+            transport_posted_generation_ = generation_;
+        }
+        if (result == PreviewDrawResult::Bitmap && !plugin_preview && !icon && image_item_ && !requested &&
+            reported_frame_count <= 1 && !embedded_ && !safe_mode_)
+            QueueGalleryLookahead(want);
         if (!plugin_preview && result == PreviewDrawResult::Pending && preview_pixels_ != 0 &&
-            preview_pixels_ != want) {
+            preview_pixels_ != want && !playback_budget && !used_playback_frame) {
             result = draw_at(preview_pixels_, requested);
         } else if (result != PreviewDrawResult::Pending) {
-            preview_pixels_ = want;
+            preview_pixels_ = used_playback_frame ? ipc::kPreviewGifMaxPixelSize : want;
         }
         if (folder && result == PreviewDrawResult::Archive &&
             shared_payload && shared_payload->rfind(L"PULSEARC\t1\tDIR\t-\t2", 0) == 0) {
@@ -3007,7 +3414,7 @@ void QuickPreviewWindow::Render() {
         EndImmersivePicture(dc);
         const std::wstring empty_text;
         const std::wstring& text = shared_payload ? *shared_payload : empty_text;
-        if (result != PreviewDrawResult::Pending) {
+        if (result != PreviewDrawResult::Pending && !progressive_native) {
             // The picture cards explain these failures themselves.
             const bool codec_card = kImageExtras && result == PreviewDrawResult::Failed &&
                 (error.rfind(L"image-codec-missing:", 0) == 0 || error == L"image-pack-missing");
@@ -3018,8 +3425,8 @@ void QuickPreviewWindow::Render() {
             }
         }
         bool committed_frame = false;
-        if (result == PreviewDrawResult::Bitmap && reported_frame_count > 1 &&
-            reported_delay_ms == 0) {
+        if (result == PreviewDrawResult::Bitmap && reported_frame_count && reported_delay_ms == 0 &&
+            (reported_frame_count > 1 || (!embedded_ && scalable_raster && ExtensionLabel(item_.path) == L"PDF"))) {
             // Paged document (PDF): switch to the page reader from the next frame.
             pages_count_ = reported_frame_count;
             page_aspect_.assign(pages_count_, 0.0f);
@@ -3057,7 +3464,8 @@ void QuickPreviewWindow::Render() {
             uint32_t ignored_bytes = 0;
             uint32_t ignored_count = 1, ignored_delay = 0, ignored_loop = 0;
             const auto fallback = thumbnails_.Draw(dc, draw, item_.path, item_.attrs,
-                preview_pixels_ ? preview_pixels_ : want, generation_,
+                used_playback_frame ? ipc::kPreviewGifMaxPixelSize :
+                    playback_budget ? want : (preview_pixels_ ? preview_pixels_ : want), generation_,
                 item_.modified, item_.size, 1.0f, &ignored_text, &ignored_truncated,
                 &ignored_bytes, true, &ignored_error, nullptr, nullptr, nullptr, nullptr,
                 frame_index_, &ignored_count, &ignored_delay, &ignored_loop,
@@ -3074,6 +3482,22 @@ void QuickPreviewWindow::Render() {
             native_kind_ = NativeKind::Model;
         } else if (result == PreviewDrawResult::Bitmap) {
             native_kind_ = NativeKind::Bitmap;
+            if (!image_space_w_ && decoded_w_ && decoded_h_ && !icon && !folder &&
+                !(reported_frame_count > 1 && reported_delay_ms == 0)) {
+                // Establish geometry from the delivered payload, not a filename whitelist.
+                // Bitmap-only providers do not report a source extent. Ask them for a
+                // larger rendition only when their first bitmap filled the requested bucket.
+                const bool provider_filled_request = provider_bitmap &&
+                    (std::max)(decoded_w_, decoded_h_) >= want;
+                source_extent_known_ = source_w_ && source_h_;
+                image_space_w_ = source_extent_known_ ? source_w_ : decoded_w_;
+                image_space_h_ = source_extent_known_ ? source_h_ : decoded_h_;
+                // Unknown Shell/embedded covers cannot promise a larger representation.
+                if (!source_extent_known_) source_extent_known_ = !image_item_;
+                scalable_page_ = scalable_raster || provider_filled_request;
+                issued_pixels_ = animation_started_ ? (std::min)(want, ipc::kPreviewGifMaxPixelSize) : want;
+            }
+            if (first_ambient_frame && decoded_w_) InvalidateRect(hwnd_, nullptr, FALSE);
             if (fit_pending_ && image_item_ && !icon) {
                 // 适应内容 for a picture whose header could not be read.
                 fit_pending_ = false;
@@ -3111,7 +3535,8 @@ void QuickPreviewWindow::Render() {
                 plain_highlight_lines_.Reset();
                 ResetTextDrawingCache();
                 text_layout_.reset();
-                sel_anchor_ = sel_focus_ = 0;
+                if (!markdown_.HasAppendedChunks() || markdown_.DocFormat() != L"docx")
+                    sel_anchor_ = sel_focus_ = 0;
                 if (find_open_ || !search_query_.empty()) UpdateFindMatches();
             }
             const SearchHighlights marks(find_matches_, static_cast<uint32_t>(find_query_.size()), find_index_);
@@ -3124,6 +3549,55 @@ void QuickPreviewWindow::Render() {
                                (std::min)(sel_anchor_, sel_focus_),
                                (std::max)(sel_anchor_, sel_focus_), marks))
                 InvalidateRect(hwnd_, nullptr, FALSE);
+            // Progressive PPTX on-demand slide canvas & next-slide background prefetch.
+            int need_canvas_section = -1;
+            const uint32_t slide_edge = plugin_preview ? 0 : markdown_.VisibleSlideRefinement();
+            if (slide_edge) {
+                const uint32_t token = preview::SlideCanvasToken(static_cast<uint32_t>(markdown_.SectionIndex()), slide_edge);
+                const auto chunk = thumbnails_.FetchStreamChunk(
+                    item_.path, item_.attrs, generation_, item_.modified, item_.size, token);
+                if (chunk.status == ThumbnailCache::StreamChunkStatus::Ready && chunk.text) {
+                    markdown_.ReceiveSlideRefinement(slide_edge, *chunk.text);
+                    InvalidateRect(hwnd_, nullptr, FALSE);
+                } else if (chunk.status == ThumbnailCache::StreamChunkStatus::Failed) {
+                    markdown_.ReceiveSlideRefinement(slide_edge, {});
+                }
+            } else if (markdown_.NeedsSectionCanvas(need_canvas_section)) {
+                const auto chunk = thumbnails_.FetchStreamChunk(
+                    item_.path, item_.attrs, generation_, item_.modified, item_.size,
+                    static_cast<uint32_t>(need_canvas_section));
+                if (chunk.status == ThumbnailCache::StreamChunkStatus::Ready && chunk.text && !chunk.text->empty()) {
+                    if (markdown_.ApplySectionCanvas(need_canvas_section, *chunk.text))
+                        InvalidateRect(hwnd_, nullptr, FALSE);
+                } else if (chunk.status == ThumbnailCache::StreamChunkStatus::Failed) {
+                    markdown_.FailSectionCanvas(need_canvas_section);
+                }
+            }
+            // Progressive scroll-driven continuation for long Markdown / DOCX documents.
+            if (!plugin_preview && (markdown_.DocFormat().empty() || markdown_.DocFormat() == L"docx")) {
+                markdown_.SetStreamTruncated(truncated);
+                uint32_t need_md_chunk = 0;
+                if (markdown_.NeedsStreamChunk(need_md_chunk)) {
+                    const auto chunk = thumbnails_.FetchStreamChunk(
+                        item_.path, item_.attrs, generation_, item_.modified, item_.size, need_md_chunk);
+                    if (chunk.status == ThumbnailCache::StreamChunkStatus::Ready && chunk.text) {
+                        uint32_t inserted = 0, offset = 0;
+                        if (markdown_.AppendChunkPayload(*chunk.text, &inserted, &offset)) {
+                            if (inserted && sel_anchor_ != sel_focus_) {
+                                const bool forward = sel_anchor_ < sel_focus_;
+                                if (sel_anchor_ > offset || (forward && sel_anchor_ == offset)) sel_anchor_ += inserted;
+                                if (sel_focus_ > offset || (!forward && sel_focus_ == offset)) sel_focus_ += inserted;
+                            }
+                            InvalidateRect(hwnd_, nullptr, FALSE);
+                        } else
+                            markdown_.FailStreamChunk();
+                    } else if (chunk.status == ThumbnailCache::StreamChunkStatus::Failed) {
+                        markdown_.FailStreamChunk();
+                    }
+                }
+            }
+            const bool doc_truncated = (markdown_.DocFormat().empty() || markdown_.DocFormat() == L"docx")
+                                           ? markdown_.IsStreamTruncated() : truncated;
             if (markdown_.IsNotebook()) {
                 // Jupyter · Python 3  |  12 个单元格  |  86 KB
                 std::vector<std::wstring> parts;
@@ -3137,17 +3611,25 @@ void QuickPreviewWindow::Render() {
                 parts.push_back(std::move(size));
                 SetFooterParts(std::move(parts));
             } else if (markdown_.DocFormat() == L"docx" || markdown_.DocFormat() == L"doc" ||
-                       markdown_.DocFormat() == L"rtf") {
-                // Word 文档  |  约 1,240 字  |  38 KB
-                const bool zh = pulse::l10n::IsChinese();
+                       markdown_.DocFormat() == L"rtf" || markdown_.DocFormat() == L"odt" ||
+                       markdown_.DocFormat() == L"eml") {
+                // Word / ODT / EML  |  约 1,240 字  |  38 KB
                 std::vector<std::wstring> parts;
-                parts.push_back(pulse::l10n::Get(pulse::l10n::StringId::WordDocument).c_str());
-                if (markdown_.DocFormat() != L"docx")
-                    parts.push_back(pulse::l10n::Get(pulse::l10n::StringId::PreviewNativeContentMode));
-                const std::wstring words = GroupedNumber(markdown_.WordCount());
-                parts.push_back(zh ? pulse::l10n::Cn(L"\x7EA6 ") + words + pulse::l10n::Cn(L" \x5B57") : L"about " + words + L" words");
+                if (markdown_.DocFormat() == L"odt" || markdown_.DocFormat() == L"eml") {
+                    parts.push_back(ExtensionLabel(item_.path));
+                } else {
+                    parts.push_back(pulse::l10n::Get(pulse::l10n::StringId::WordDocument).c_str());
+                    if (markdown_.DocFormat() != L"docx")
+                        parts.push_back(pulse::l10n::Get(pulse::l10n::StringId::PreviewNativeContentMode));
+                }
+                if (markdown_.WordCount() || markdown_.DocFormat() != L"docx" || !doc_truncated) {
+                    wchar_t words[96]{};
+                    swprintf_s(words, pulse::l10n::Get(pulse::l10n::StringId::PreviewAboutWords).c_str(),
+                               GroupedNumber(markdown_.WordCount()).c_str());
+                    parts.push_back(words);
+                }
                 std::wstring size = pulse::format::ByteSize(item_.size ? item_.size : bytes_read, true);
-                if (truncated) size += pulse::l10n::Get(pulse::l10n::StringId::Truncated).c_str();
+                if (doc_truncated) size += pulse::l10n::Get(pulse::l10n::StringId::Truncated).c_str();
                 parts.push_back(std::move(size));
                 SetFooterParts(std::move(parts));
             } else if (markdown_.DocFormat() == L"ppt" || markdown_.DocFormat() == L"pptx") {
@@ -3172,10 +3654,24 @@ void QuickPreviewWindow::Render() {
                 if (!who.empty()) parts.push_back(std::move(who));
                 if (truncated) parts.push_back(pulse::l10n::Get(pulse::l10n::StringId::Truncated_2).c_str());
                 SetFooterParts(std::move(parts));
-            } else if (markdown_.DocFormat().empty()) {
-                // Markdown  |  12 个标题  |  约 3,400 字  |  14 KB
+            } else if (markdown_.DocFormat() == L"app") {
                 std::vector<std::wstring> parts;
-                parts.push_back(L"Markdown");
+                const std::wstring ext = ExtensionLabel(item_.path);
+                if (!ext.empty()) parts.push_back(ext);
+                parts.push_back(pulse::l10n::IsChinese()
+                    ? std::wstring(pulse::l10n::Cn(L"\x5E94\x7528 / \x5B89\x88C5\x5305\x68C0\x67E5\x5668"))
+                    : L"App / Package Inspector");
+                std::wstring size = pulse::format::ByteSize(item_.size ? item_.size : bytes_read, true);
+                if (doc_truncated) size += pulse::l10n::Get(pulse::l10n::StringId::Truncated).c_str();
+                parts.push_back(std::move(size));
+                SetFooterParts(std::move(parts));
+            } else if (markdown_.DocFormat().empty()) {
+                // HTML/MHTML or Markdown  |  headings  |  words  |  size
+                std::vector<std::wstring> parts;
+                std::wstring ext = ExtensionLabel(item_.path);
+                std::wstring lower_ext = L".";
+                for (wchar_t c : ext) lower_ext.push_back(static_cast<wchar_t>(std::towlower(c)));
+                parts.push_back(preview::IsHtmlDocumentExtension(lower_ext) && !ext.empty() ? ext : L"Markdown");
                 wchar_t buffer[96];
                 if (markdown_.HeadingCount()) {
                     swprintf_s(buffer, pulse::l10n::Get(pulse::l10n::StringId::PreviewHeadings).c_str(),
@@ -3188,7 +3684,7 @@ void QuickPreviewWindow::Render() {
                     parts.push_back(buffer);
                 }
                 std::wstring size = pulse::format::ByteSize(item_.size ? item_.size : bytes_read, true);
-                if (truncated) size += pulse::l10n::Get(pulse::l10n::StringId::Truncated).c_str();
+                if (doc_truncated) size += pulse::l10n::Get(pulse::l10n::StringId::Truncated).c_str();
                 parts.push_back(std::move(size));
                 SetFooterParts(std::move(parts));
             }
@@ -3237,8 +3733,29 @@ void QuickPreviewWindow::Render() {
                 const SearchHighlights marks(find_matches_, static_cast<uint32_t>(find_query_.size()), find_index_);
                 table_.SetFooterTabs(true);
                 table_.Draw(dc, compositor_.DwriteFactory(), content, CurrentTheme(), dark_, scale_,
-                            background, marks);
+                            background, marks, !plugin_preview && table_.IsSpreadsheet() ?
+                                SheetImageDrawer(thumbnails_, dc, generation_, table_images_) : TableView::ImageDrawer{});
+                // Seamless scroll-triggered continuation for large XLSX / CSV / SQLite tables.
+                uint32_t stream_sheet = 0, stream_chunk = 0;
+                if (!plugin_preview && table_.NeedsStreamChunk(stream_sheet, stream_chunk)) {
+                    const uint32_t token = ipc::PackStreamSheetChunk(stream_sheet, stream_chunk);
+                    const auto chunk = thumbnails_.FetchStreamChunk(
+                        item_.path, item_.attrs, generation_, item_.modified, item_.size, token);
+                    if (chunk.status == ThumbnailCache::StreamChunkStatus::Ready && chunk.text) {
+                        if (table_.AppendChunkPayload(*chunk.text))
+                            InvalidateRect(hwnd_, nullptr, FALSE);
+                        else
+                            table_.FailStreamChunk(stream_sheet);
+                    } else if (chunk.status == ThumbnailCache::StreamChunkStatus::Failed) {
+                        table_.FailStreamChunk(stream_sheet);
+                    }
+                }
                 SetTableFooter(text_encoding);
+                if (plugin_preview && native_preview_.HasResult()) {
+                    const auto extension = ExtensionLabel(item_.path);
+                    if (!extension.empty() && !footer_parts_.empty()) footer_parts_.front() = extension;
+                    if (truncated) footer_parts_.push_back(pulse::l10n::Get(pulse::l10n::StringId::Truncated_2));
+                }
             }
         } else if (result == PreviewDrawResult::Tree && tree_.SetPayload(shared_payload)) {
             // The Tree | Source pill only when there is a tree to go back to.
@@ -3296,10 +3813,50 @@ void QuickPreviewWindow::Render() {
                 reading = !ToggleSecond();
             }
             preview_text_identity_.Reset();
-            EnsureTextLayout(text, result == PreviewDrawResult::Hex,
+            const bool is_stream_text = !plugin_preview && result == PreviewDrawResult::Text;
+            if (is_stream_text && !text_stream_active_ && !text.empty()) {
+                text_stream_buffer_ = text;
+                text_stream_bytes_read_ = bytes_read;
+                text_stream_eof_ = !truncated;
+                text_stream_next_chunk_ = 1;
+                text_stream_active_ = true;
+            }
+            const std::wstring& shown_text = (is_stream_text && text_stream_active_) ? text_stream_buffer_ : text;
+            const uint32_t shown_bytes = (is_stream_text && text_stream_active_) ? text_stream_bytes_read_ : bytes_read;
+            const bool shown_truncated = (is_stream_text && text_stream_active_) ? !text_stream_eof_ : truncated;
+            EnsureTextLayout(shown_text, result == PreviewDrawResult::Hex,
                              (std::max)(1.0f, width - pad * 2.0f), reading);
             DrawTextPreview(dc, content, text_brush.get());
-            SetTextFooter(result == PreviewDrawResult::Hex, bytes_read, truncated, text_encoding, true);
+            // Seamless background/scroll continuation for large text & log files (up to 2M live chars).
+            if (is_stream_text && text_stream_active_ && !text_stream_eof_ &&
+                text_stream_buffer_.size() < 2u * 1024u * 1024u) {
+                float view_h = (std::max)(1.0f, content.bottom - content.top);
+                float max_scroll = 0.0f;
+                if (text_layout_.get()) {
+                    DWRITE_TEXT_METRICS m{};
+                    if (SUCCEEDED(text_layout_->GetMetrics(&m))) {
+                        max_scroll = (std::max)(0.0f, m.height + pad * 2.0f - view_h);
+                    }
+                }
+                const bool want_more = text_stream_next_chunk_ == 1 ||
+                                       max_scroll <= 1.0f ||
+                                       text_scroll_ >= max_scroll - view_h * 2.0f;
+                if (want_more) {
+                    const auto chunk = thumbnails_.FetchStreamChunk(
+                        item_.path, item_.attrs, generation_, item_.modified, item_.size,
+                        text_stream_next_chunk_);
+                    if (chunk.status == ThumbnailCache::StreamChunkStatus::Ready && chunk.text) {
+                        if (!chunk.text->empty()) text_stream_buffer_.append(*chunk.text);
+                        if (chunk.bytes_read > text_stream_bytes_read_) text_stream_bytes_read_ = chunk.bytes_read;
+                        text_stream_eof_ = !chunk.truncated || chunk.text->empty();
+                        ++text_stream_next_chunk_;
+                        InvalidateRect(hwnd_, nullptr, FALSE);
+                    } else if (chunk.status == ThumbnailCache::StreamChunkStatus::Failed) {
+                        text_stream_eof_ = true;
+                    }
+                }
+            }
+            SetTextFooter(result == PreviewDrawResult::Hex, shown_bytes, shown_truncated, text_encoding, true);
             if (text_layout_reading_) {
                 static constexpr pulse::l10n::StringId kWidths[] = {
                     pulse::l10n::StringId::PreviewWidthNarrow, pulse::l10n::StringId::PreviewWidthMedium,
@@ -3307,7 +3864,7 @@ void QuickPreviewWindow::Render() {
                 AddFooterControl(kFooterReadWidth,
                                  pulse::l10n::Get(kWidths[std::clamp(reading_width_, 0, 2)]).c_str());
             }
-        } else if (TableFileKind(item_.path) == 2 && table_.HasData() &&
+        } else if (TableFileKind(item_.path) >= 2 && table_.HasData() &&
                    (result == PreviewDrawResult::Pending || result == PreviewDrawResult::Failed)) {
             native_kind_ = NativeKind::Table;
             if (result == PreviewDrawResult::Failed) table_.FailPendingSheetRequest(sheet_request_);
@@ -3325,15 +3882,21 @@ void QuickPreviewWindow::Render() {
             native_kind_ = NativeKind::None;
             DrawImageCodecCard(dc, content, L"pack", text_brush.get());
         } else if (result == PreviewDrawResult::Failed) {
+            if (office_content && !options_.prefer_system && system_allowed && can_host &&
+                error != L"doc-encrypted" && native_office_failed_gen_ != generation_) {
+                native_office_failed_gen_ = generation_;
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
             native_kind_ = NativeKind::None;
-            status = pulse::l10n::Get(error == L"archive-plugin-required" ? pulse::l10n::StringId::ArchivePluginRequired : error == L"path-unavailable"
-                ? pulse::l10n::StringId::PreviewFileUnavailable
+            status = pulse::l10n::Get(error == L"archive-plugin-required" ? pulse::l10n::StringId::ArchivePluginRequired
+                : error == L"path-unavailable" ? pulse::l10n::StringId::PreviewFileUnavailable
+                : error == L"doc-encrypted" ? pulse::l10n::StringId::PreviewDocEncrypted
                 : pulse::l10n::StringId::PreviewCannotRender);
         }
         dc->PopAxisAlignedClip();
-        if (FindBarHeight() > 0.0f) {
-            DrawFindBar(dc, FindBarRect());
-        }
+    }
+    if (FindBarHeight() > 0.0f) {
+        DrawFindBar(dc, FindBarRect());
     }
     if (native_document_fallback && native_kind_ != NativeKind::None && footer_hint_.empty())
         footer_hint_ = pulse::l10n::Get(pulse::l10n::StringId::PreviewNativeContentMode);
@@ -3359,6 +3922,13 @@ void QuickPreviewWindow::Render() {
     DrawInfoDrawer(dc, palette);
     if (!fullscreen_) {
         DrawHeader(dc, palette);
+        if (progressive_native) {
+            footer_parts_.push_back(pulse::l10n::Get(pulse::l10n::StringId::PreviewLoading));
+        }
+        if (embedded_ && system_allowed && can_host && office_content) {
+            AddFooterControl(kFooterSystemMode, pulse::l10n::Get(pulse::l10n::StringId::PreviewOfficeSystemLayout));
+            footer_controls_.back().on = options_.prefer_system;
+        }
         if (FooterHeight() > 0.0f) DrawFooter(dc, palette);
     }
     DrawImmersiveChrome(dc);
@@ -3398,9 +3968,7 @@ void QuickPreviewWindow::Render() {
         }
     }
     RecordFrameEvidence(evidence, diagnostic_text_units);
-    if (find_open_ && (native_kind_ == NativeKind::Text || native_kind_ == NativeKind::Hex ||
-                       native_kind_ == NativeKind::Archive || native_kind_ == NativeKind::Markdown ||
-                       native_kind_ == NativeKind::Table || native_kind_ == NativeKind::Tree))
+    if (FindBarHeight() > 0.0f)
         LayoutFindEdit();
     else if (find_edit_)
         ShowWindow(find_edit_, SW_HIDE);
@@ -3421,6 +3989,21 @@ LRESULT CALLBACK QuickPreviewWindow::WndProc(HWND hwnd, UINT message,
 
 LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
     switch (message) {
+    case kOpenConfirmedTransport: {
+        const uint64_t generation = (uint64_t{static_cast<uint32_t>(lparam)} << 32) | static_cast<uint32_t>(wparam);
+        if (generation != generation_ || generation != transport_posted_generation_ || !visible() ||
+            video_.active() || !preview::IsAmbiguousTransportPath(item_.path)) return 0;
+        BeginVideo(true);
+        if (video_.active()) {
+            media_kind_ = 2;
+            const RECT& kept = options_.remembered;
+            fit_pending_ = !embedded_ && !user_sized_ && !fullscreen_ && !IsZoomed(hwnd_) &&
+                options_.size_mode == static_cast<int>(PreviewSizeMode::Fit) &&
+                !(options_.remember_size && kept.right > kept.left && kept.bottom > kept.top);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+        return 0;
+    }
     case WM_NCCALCSIZE:
         if (wparam) return 0;
         break;
@@ -3483,6 +4066,7 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         compositor_.RecreateTextFormats(scale_);
         RecreateFormats();
         thumbnails_.SetDeviceContext(compositor_.Dc());
+        if (!embedded_) thumbnails_.EnablePictureLookahead();
         thumbnails_.SetNotifyWindow(hwnd_);
         tile_thumbs_.SetDeviceContext(compositor_.Dc());
         tile_thumbs_.SetNotifyWindow(hwnd_);
@@ -3501,7 +4085,7 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
                 path = item_.path + ipc::kPreviewArchiveMemberSeparator + relative;
             }
             const float edge = (std::max)(rect.right - rect.left, rect.bottom - rect.top);
-            const uint32_t pixels = edge <= 96.0f ? 96u : edge <= 128.0f ? 128u : 256u;
+            const uint32_t pixels = ArchiveTilePixelSize(edge);
             return tile_thumbs_.DrawGridThumbnail(dc, rect, path, FILE_ATTRIBUTE_NORMAL, pixels, generation_,
                 archive_.IsFolderListing() ? 0 : item_.modified, size, 1.0f, false, nullptr) == PreviewDrawResult::Bitmap;
         });
@@ -3522,8 +4106,14 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         handler_.SetNotifyWindow(hwnd_);
         return 0;
     case WM_SIZE:
-        Resize();
-        if (find_open_) LayoutFindEdit();
+        if (wparam != SIZE_MINIMIZED && LOWORD(lparam) > 0 && HIWORD(lparam) > 0) {
+            if (find_open_) LayoutFindEdit();
+            if (IsWindowVisible(hwnd_) && !rendering_) {
+                RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
+                return 0;
+            }
+            Resize();
+        }
         InvalidateRect(hwnd_, nullptr, FALSE);
         return 0;
     case WM_MOVE:
@@ -3629,6 +4219,12 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
             const D2D1_RECT_F bar = FindBarRect();
             if (point.x >= bar.left && point.x < bar.right &&
                 point.y >= bar.top && point.y < bar.bottom) {
+                if (CanContinuePdfFind()) {
+                    const auto cell = FindEditCell();
+                    const auto field = FindFieldRect();
+                    if (point.x >= cell.right && point.x < field.right &&
+                        point.y >= field.top && point.y < field.bottom) FindNext(1);
+                }
                 if (find_edit_) SetFocus(find_edit_);
                 return 0;
             }
@@ -3652,7 +4248,10 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
                 InvalidateRect(hwnd_, nullptr, FALSE);
                 return 0;
             }
-            if (archive_.Click(x, y)) {
+            if (GetFocus() != hwnd_) SetFocus(hwnd_);
+            footer_focus_ = 0;
+            if (archive_.Click(x, y, (wparam & MK_CONTROL) != 0, (wparam & MK_SHIFT) != 0)) {
+                if (archive_.BoxSelecting()) SetCapture(hwnd_);
                 InvalidateRect(hwnd_, nullptr, FALSE);
                 AfterArchiveClick();
             }
@@ -3779,6 +4378,11 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
                 InvalidateRect(hwnd_, nullptr, FALSE);
                 return 0;
             }
+            if (!archive_.IsFolderListing()) {
+                if (in_content && archive_.DoubleClick(static_cast<float>(point.x), static_cast<float>(point.y)))
+                    InvalidateRect(hwnd_, nullptr, FALSE);
+                return 0;
+            }
             // Folder listing: double-click opens the item in the main window.
             if (archive_.IsFolderListing() && archive_.HasSelection() &&
                 archive_.Contains(static_cast<float>(point.x), static_cast<float>(point.y)) &&
@@ -3828,7 +4432,7 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
     case WM_MOUSEMOVE: {
         POINT point{};
         ClientPoint(lparam, point);
-        GalleryMouseMove(point);
+        if (!playback_drag_ && !playback_volume_drag_) GalleryMouseMove(point);
         if (markdown_.DraggingScrollbar()) {
             if (!(wparam & MK_LBUTTON)) {
                 markdown_.EndScrollbarDrag();
@@ -3892,6 +4496,15 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         if (!mouse_tracking_) {
             TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, hwnd_, 0};
             mouse_tracking_ = TrackMouseEvent(&tracking) != FALSE;
+        }
+        if (native_kind_ == NativeKind::Archive && archive_.BoxSelecting()) {
+            if (wparam & MK_LBUTTON) archive_.MoveBox(static_cast<float>(point.x), static_cast<float>(point.y));
+            else {
+                archive_.CancelPress();
+                if (GetCapture() == hwnd_) ReleaseCapture();
+            }
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return 0;
         }
         if (archive_press_ && native_kind_ == NativeKind::Archive && (wparam & MK_LBUTTON) != 0) {
             POINT now{};
@@ -4014,6 +4627,7 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         panning_ = false;
         selecting_ = false;
         if (native_kind_ == NativeKind::Archive) {
+            CancelArchiveDrag();
             // A pressed folder opens / toggles now that no drag started.
             archive_press_ = false;
             POINT up{};
@@ -4022,6 +4636,7 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
                     InvalidateRect(hwnd_, nullptr, FALSE);
             } else if (message != WM_LBUTTONUP) {
                 archive_.CancelPress();
+                InvalidateRect(hwnd_, nullptr, FALSE);
             }
         }
         if (markdown_.DraggingScrollbar()) {
@@ -4121,6 +4736,31 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         return 0;
     }
     case WM_TIMER:
+        if (wparam == kClosedTrimTimer) {
+            if (!closed_trim_at_) return 0;
+            // KillTimer does not discard a message queued before a rapid reopen and close.
+            const auto now = GetTickCount64();
+            if (now < closed_trim_at_) {
+                SetTimer(hwnd_, kClosedTrimTimer, static_cast<UINT>(closed_trim_at_ - now), nullptr);
+                return 0;
+            }
+            KillTimer(hwnd_, kClosedTrimTimer);
+            if (embedded_open_ || IsWindowVisible(hwnd_)) return 0;
+            // Keep the deadline set until Show so late paints and resizes cannot wake the surface.
+            compositor_.HibernateHiddenSurface();
+            item_.gallery.reset();
+            item_.gallery_row = -1;
+            // ResetPages clears these vectors for reuse while browsing.
+            const auto release = []<class T>(std::vector<T>& v) { std::vector<T>{}.swap(v); };
+            release(line_starts_);
+            release(page_aspect_);
+            release(pdf_outline_);
+            release(pdf_page_text_);
+            release(pdf_find_matches_);
+            release(pdf_geometry_);
+            return 0;
+        }
+        if (wparam == kArchiveStageTimer) { PollArchiveDrag(); return 0; }
         if (wparam == kGalleryTimer) {
             TickGallery();
             return 0;
@@ -4171,21 +4811,14 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
             return 0;
         }
         if (wparam == 8 && video_.active()) {
-            if (fit_pending_ || VideoLoops()) {
+            if (fit_pending_) {
                 const auto state = video_.Snapshot();
-                if (fit_pending_ && state.ready && state.width && state.height) {
+                if (state.ready && state.width && state.height) {
                     fit_pending_ = false;
                     FitToContent(state.width, state.height);
                 }
-                // 循环播放: start again from the beginning once it ends.
-                const ULONGLONG now = GetTickCount64();
-                if (VideoLoops() && state.ready && state.ended && SUCCEEDED(state.error) &&
-                    now - video_loop_at_ > 500) {
-                    video_loop_at_ = now;
-                    video_.Seek(0.0);
-                    video_.Play(true);
-                }
             }
+            if (VideoLoops()) video_.RestartAtEnd();
             if (visible() && !IsIconic(hwnd_)) InvalidateRect(hwnd_, nullptr, FALSE);
             return 0;
         }
@@ -4284,15 +4917,41 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         break;
     }
     case WM_CHAR:
+        if (native_kind_ == NativeKind::Archive && !archive_.IsFolderListing() && find_open_ &&
+            GetFocus() == hwnd_ && wparam == L' ' && archive_.HasSelection()) return 0;
         if (find_open_ && find_edit_ && wparam >= 32 && wparam != 127) {
             if (GetFocus() != find_edit_) SetFocus(find_edit_);
             SendMessageW(find_edit_, WM_CHAR, wparam, lparam);
         }
         return 0;
     case WM_KEYDOWN: {
+        if (archive_stage_ && wparam == VK_ESCAPE) { CancelArchiveDrag(); return 0; }
+        if (native_kind_ == NativeKind::Archive && !archive_.IsFolderListing() &&
+            (!find_open_ || GetFocus() == hwnd_) && !footer_focus_ && !(GetKeyState(VK_MENU) & 0x8000)) {
+            const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            if (ctrl && wparam == 'C' && archive_.HasSelection()) {
+                if (shift || command_message_)
+                    RunArchiveSelectionAction(message_owner_, item_.path, archive_, shift ?
+                        ArchiveSelectionAction::CopyPath : ArchiveSelectionAction::Copy);
+                return 0;
+            }
+            if ((ctrl && wparam == 'A') || wparam == VK_HOME || wparam == VK_END ||
+                wparam == VK_UP || wparam == VK_DOWN || wparam == VK_PRIOR || wparam == VK_NEXT ||
+                ((wparam == VK_LEFT || wparam == VK_RIGHT || wparam == VK_SPACE || wparam == VK_RETURN) &&
+                 (archive_.HasSelection() || ctrl || shift)) ||
+                (wparam == VK_BACK && archive_.GridMode()) || (wparam == VK_ESCAPE && archive_.BoxSelecting())) {
+                archive_.Key(static_cast<UINT>(wparam), ctrl, shift);
+                if (wparam == VK_ESCAPE && GetCapture() == hwnd_) ReleaseCapture();
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return 0;
+            }
+        }
         if (embedded_ && !find_open_ && (wparam == VK_ESCAPE || wparam == VK_SPACE)) {
             if (wparam == VK_SPACE && HasPlayback()) {
                 if (!(lparam & (1LL << 30))) TogglePlayback();
+            } else if (owner_ && embedded_owner_key_) {
+                if (!(lparam & (1LL << 30))) SendMessageW(owner_, embedded_owner_key_, wparam, 0);
             } else if (owner_) SetFocus(owner_);
             return 0;
         }
@@ -4316,10 +4975,17 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
                 return 0;
             }
         }
-        if (wparam == VK_ESCAPE) {
+        if (wparam == VK_ESCAPE || (!embedded_ && ctrl && !shift && wparam == 'W' && !find_open_)) {
             if (find_open_) CloseFind();
             else if (fullscreen_) LeaveFullScreen(true);   // Esc leaves full screen first
             else Close();
+            return 0;
+        }
+        if (!find_open_ && !ctrl && !shift && wparam == VK_F11) {
+            if (!(lparam & (1LL << 30))) {
+                if (fullscreen_) LeaveFullScreen(true);
+                else EnterFullScreen();
+            }
             return 0;
         }
         const bool repeat = (lparam & (1LL << 30)) != 0;
@@ -4389,6 +5055,19 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
             pulse::ops::WriteClipboardText(tree_.CurrentPath());
             return 0;
         }
+        if (!find_open_ && ctrl && !shift && wparam == 'C') {
+            if (native_kind_ == NativeKind::Pages) {
+                if (CopyCurrentPdfPageText() ||
+                    thumbnails_.CopyCachedBitmapToClipboard(item_.path, item_.modified, item_.size,
+                                                            CurrentPage(ComputePagesLayout()))) {
+                    return 0;
+                }
+            } else if (native_kind_ == NativeKind::Bitmap) {
+                if (thumbnails_.CopyCachedBitmapToClipboard(item_.path, item_.modified, item_.size, frame_index_)) {
+                    return 0;
+                }
+            }
+        }
         if (!find_open_ && command_message_) {
             // File verbs on the previewed entry (same keys as the main list).
             QuickPreviewAction action = QuickPreviewAction::None;
@@ -4450,7 +5129,8 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         if (ctrl && wparam == 'F' &&
             (native_kind_ == NativeKind::Text || native_kind_ == NativeKind::Hex ||
              native_kind_ == NativeKind::Archive || native_kind_ == NativeKind::Markdown ||
-             native_kind_ == NativeKind::Table || native_kind_ == NativeKind::Tree)) {
+             native_kind_ == NativeKind::Table || native_kind_ == NativeKind::Tree ||
+             native_kind_ == NativeKind::Pages)) {
             OpenFind();
             return 0;
         }
@@ -4462,7 +5142,8 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
             SelectAllText();
             return 0;
         }
-        if ((wparam == VK_F3 || (find_open_ && wparam == VK_RETURN)) && text_kind) {
+        if ((wparam == VK_F3 || (find_open_ && wparam == VK_RETURN)) &&
+            (text_kind || native_kind_ == NativeKind::Pages)) {
             if (!find_open_) OpenFind();
             FindNext(shift ? -1 : 1);
             return 0;
@@ -4518,9 +5199,15 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         return 0;
     }
     case WM_SYSKEYDOWN:
-        if (wparam == VK_RETURN && (lparam & (1 << 29)) && !find_open_) {
-            PostAction(QuickPreviewAction::Properties);  // Alt+Enter → properties
-            return 0;
+        if ((lparam & (1 << 29)) && !find_open_) {
+            if (wparam == VK_RETURN) {
+                PostAction(QuickPreviewAction::Properties);  // Alt+Enter → properties
+                return 0;
+            }
+            if (!embedded_ && (wparam == VK_LEFT || wparam == VK_RIGHT)) {
+                PostNavigate(wparam == VK_LEFT ? -1 : 1);
+                return 0;
+            }
         }
         break;
     case WM_ACTIVATE: {
@@ -4553,6 +5240,9 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         Close();
         return 0;
     case WM_DESTROY:
+        KillTimer(hwnd_, kClosedTrimTimer);
+        closed_trim_at_ = 0;
+        CancelArchiveDrag();
         std::erase(g_live_previews, this);
         if (archive_drop_) {
             RevokeDragDrop(hwnd_);

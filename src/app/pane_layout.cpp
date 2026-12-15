@@ -7,7 +7,9 @@ float ClampSplitRatio(float ratio, const D2D1_RECT_F& bounds, SplitOrientation o
     const float span = (orientation == SplitOrientation::Vertical)
         ? std::max(0.0f, bounds.right - bounds.left - g)
         : std::max(0.0f, bounds.bottom - bounds.top - g);
-    const float minPx = std::min(std::max(80.0f, g * 20.0f), span * 0.35f);
+    // The smallest pane stays 160 DIP whatever 间距 makes the gap (g is
+    // g_split_gap_dip * scale; the default 8 DIP gap gives the old g * 20).
+    const float minPx = std::min(std::max(80.0f, g * 160.0f / g_split_gap_dip), span * 0.35f);
     float lo = span > 1.0f ? std::clamp(minPx / span, 0.08f, 0.45f) : 0.12f;
     float hi = 1.0f - lo;
     if (lo >= hi) {

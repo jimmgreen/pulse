@@ -40,8 +40,9 @@ void StartDeletePreflight(const std::shared_ptr<DeletePreflight>& request) {
                     for (const auto& path : paths) {
                         if (no_cancel.load()) break;
                         // Items of one folder share a volume, except a mount point.
-                        const DWORD attributes = GetFileAttributesW(LongPath(path).c_str());
-                        const bool mount = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT);
+                        WIN32_FILE_ATTRIBUTE_DATA attributes{};
+                        const bool probed = GetFileAttributesExW(LongPath(path).c_str(), GetFileExInfoStandard, &attributes) != FALSE;
+                        const bool mount = probed && (attributes.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT);
                         const std::wstring parent = mount ? std::wstring{} : path.substr(0, path.find_last_of(L'\\') + 1);
                         if (parent.empty() || !pulse::path::EqualInsensitive(parent, cached_parent)) {
                             const auto policy = ops::QueryRecyclePolicy(path);
@@ -52,7 +53,8 @@ void StartDeletePreflight(const std::shared_ptr<DeletePreflight>& request) {
                         }
                         Reason why;
                         if (!cached_available) why = cached_limits.disabled ? Reason::Disabled : Reason::Location;
-                        else if (ops::CheckRecycleFits(path, cached_limits, no_cancel, false) == ops::kRecycleBinTooSmall)
+                        else if (ops::CheckRecycleFits(path, cached_limits, no_cancel, false,
+                                                       probed ? &attributes : nullptr) == ops::kRecycleBinTooSmall)
                             why = Reason::TooLarge;
                         else { recyclable.push_back(path); continue; }
                         if (why == Reason::Location || (why == Reason::Disabled && reason == Reason::TooLarge)) reason = why;

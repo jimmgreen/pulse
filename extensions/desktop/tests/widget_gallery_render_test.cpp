@@ -3,6 +3,8 @@
 // Usage: pulse_desktop_widget_gallery_render_test.exe <output-dir> [photo.png]
 #include "host/render/desktop_renderer.h"
 #include "host/overlays/widget_icons.h"
+#include "host/render/widget_painters.h"
+#include "host/render/widget_symbols.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -250,6 +252,91 @@ int wmain(int argc, wchar_t** argv) {
                 std::printf("[%s] %ls\n", ok ? "PASS" : "FAIL", file.filename().c_str());
                 failures += !ok;
             }
+        }
+    }
+    {
+        // Every weather condition (day and night) at the sizes the widgets use, white ink on a night-sky
+        // card and dark ink on a light card: weather-icons.png.
+        struct Wx { int code; bool day; };
+        const Wx conds[] = {{0, true}, {0, false}, {2, true}, {2, false}, {3, true}, {45, true},
+                            {53, true}, {63, true}, {73, true}, {95, true}};
+        const float sizes[] = {18.0f, 22.0f, 32.0f, 64.0f};
+        const float col_w = 96.0f, row_h = 220.0f;
+        render::DesktopRenderer renderer;
+        const uint32_t W = static_cast<uint32_t>(24 + col_w * std::size(conds)), H = static_cast<uint32_t>(24 + row_h * 2);
+        if (renderer.InitializeOffscreen(W, H)) {
+            model::DesktopModelState state;
+            state.settings.tiles_enabled = false;
+            state.settings.icons_hidden = true;
+            state.settings.wallpaper_preset = model::WallpaperPreset::Forest;
+            const auto file = output / L"weather-icons.png";
+            const bool ok = renderer.RenderCompositePng(file.wstring(), state, {}, {}, {}, {}, [&](ID2D1DeviceContext* dc) {
+                Microsoft::WRL::ComPtr<ID2D1Factory> fac;
+                dc->GetFactory(&fac);
+                Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> br;
+                dc->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &br);
+                Microsoft::WRL::ComPtr<ID2D1StrokeStyle> round;
+                fac->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND),
+                                       nullptr, 0, &round);
+                for (int band = 0; band < 2; ++band) {
+                    const bool light_ink = band == 0;
+                    const float top = 12.0f + row_h * static_cast<float>(band);
+                    br->SetColor(light_ink ? D2D1::ColorF(0.13f, 0.19f, 0.33f, 1.0f) : D2D1::ColorF(0.97f, 0.97f, 0.96f, 1.0f));
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(12.0f, top, static_cast<float>(W) - 12.0f, top + row_h - 12.0f),
+                                                               18.0f, 18.0f), br.Get());
+                    for (size_t i = 0; i < std::size(conds); ++i) {
+                        const float cx = 24.0f + col_w * (static_cast<float>(i) + 0.5f);
+                        float y = top + 14.0f;
+                        for (const float s : sizes) {
+                            render::DrawTahoeWeatherIcon(fac.Get(), dc, br.Get(), round.Get(),
+                                                         D2D1::RectF(cx - s * 0.5f, y, cx + s * 0.5f, y + s),
+                                                         conds[i].code, conds[i].day, light_ink);
+                            y += s + 14.0f;
+                        }
+                    }
+                }
+            });
+            std::printf("[%s] %ls\n", ok ? "PASS" : "FAIL", file.filename().c_str());
+            failures += !ok;
+        }
+    }
+    {
+        // The widgets' filled symbols (widget_symbols.h) at 16, 25 and 48 DIP, dark ink on a light card and
+        // white ink on a dark one: widget-symbols.png. Each must draw (DrawWidgetSymbol returns true).
+        const wchar_t glyphs[] = {L'\xE896', L'\xE81C', L'\xE74D', L'\xE7B8', L'\xE7F8', L'\xE8B7', L'\xE8A5', L'\xE8D6'};
+        const float sizes[] = {16.0f, 25.0f, 48.0f};
+        const float col_w = 80.0f, row_h = 140.0f;
+        render::DesktopRenderer renderer;
+        const uint32_t W = static_cast<uint32_t>(24 + col_w * std::size(glyphs)), H = static_cast<uint32_t>(24 + row_h * 2);
+        int missing = 0;
+        if (renderer.InitializeOffscreen(W, H)) {
+            model::DesktopModelState state;
+            state.settings.tiles_enabled = false;
+            state.settings.icons_hidden = true;
+            state.settings.wallpaper_preset = model::WallpaperPreset::Forest;
+            const auto file = output / L"widget-symbols.png";
+            const bool ok = renderer.RenderCompositePng(file.wstring(), state, {}, {}, {}, {}, [&](ID2D1DeviceContext* dc) {
+                Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> br;
+                dc->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &br);
+                for (int band = 0; band < 2; ++band) {
+                    const bool dark = band == 1;
+                    const float top = 12.0f + row_h * static_cast<float>(band);
+                    br->SetColor(dark ? D2D1::ColorF(0.13f, 0.14f, 0.17f, 1.0f) : D2D1::ColorF(0.97f, 0.97f, 0.96f, 1.0f));
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(12.0f, top, static_cast<float>(W) - 12.0f, top + row_h - 12.0f),
+                                                               18.0f, 18.0f), br.Get());
+                    br->SetColor(dark ? D2D1::ColorF(1, 1, 1, 0.96f) : D2D1::ColorF(0.11f, 0.11f, 0.12f, 1.0f));
+                    for (size_t i = 0; i < std::size(glyphs); ++i) {
+                        const float cx = 24.0f + col_w * (static_cast<float>(i) + 0.5f);
+                        float y = top + 12.0f;
+                        for (const float s : sizes) {
+                            if (!render::DrawWidgetSymbol(dc, glyphs[i], D2D1::RectF(cx - s * 0.5f, y, cx + s * 0.5f, y + s), s, br.Get())) ++missing;
+                            y += s + 10.0f;
+                        }
+                    }
+                }
+            });
+            std::printf("[%s] %ls\n", ok && missing == 0 ? "PASS" : "FAIL", file.filename().c_str());
+            failures += !ok || missing != 0;
         }
     }
     CoUninitialize();

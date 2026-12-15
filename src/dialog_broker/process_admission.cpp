@@ -1,4 +1,5 @@
 #include "process_admission.h"
+#include "../common/takeover_exclusions.h"
 
 #include <psapi.h>
 #include <tlhelp32.h>
@@ -15,7 +16,7 @@ struct HandleGuard {
     ~HandleGuard() { if (h && h != INVALID_HANDLE_VALUE) CloseHandle(h); }
 };
 
-constexpr std::array<std::wstring_view, 71> kBuiltInExcluded = {
+constexpr std::array<std::wstring_view, 72> kBuiltInExcluded = {
     // Windows critical / core session processes
     L"system", L"registry", L"smss.exe", L"csrss.exe", L"wininit.exe",
     L"winlogon.exe", L"services.exe", L"lsass.exe", L"lsaiso.exe",
@@ -23,7 +24,7 @@ constexpr std::array<std::wstring_view, 71> kBuiltInExcluded = {
     L"taskhostw.exe", L"runtimebroker.exe", L"ctfmon.exe", L"conhost.exe",
     L"dllhost.exe", L"audiodg.exe", L"spoolsv.exe", L"searchindexer.exe",
     L"wmiprvse.exe", L"werfault.exe", L"werfaultsecure.exe", L"tiworker.exe",
-    L"trustedinstaller.exe", L"msiexec.exe", L"consent.exe", L"logonui.exe",
+    L"trustedinstaller.exe", L"msiexec.exe", L"consent.exe", L"logonui.exe", L"taskmgr.exe",
     L"backgroundtaskhost.exe", L"searchprotocolhost.exe", L"searchfilterhost.exe",
     L"wermgr.exe", L"compattelrunner.exe", L"musnotification.exe",
     // Security / AV / EDR
@@ -339,6 +340,9 @@ AdmissionDecision EvaluateProcessPolicy(const ProcessCharacteristics& info,
     }
     if (info.has_acg_no_dyn_code) {
         return {AdmissionVerdict::SkipAcgNoDynamicCode, 0, "acg_prohibit_dynamic_code"};
+    }
+    if (takeover_exclusions::RequiresNativeDialogs(info.basename)) {
+        return {AdmissionVerdict::SkipBuiltInExcluded, 0, "builtin_native_dialog_only"};
     }
     if (IsBuiltInExcludedProcess(info.basename)) {
         return {AdmissionVerdict::SkipBuiltInExcluded, 0, "builtin_system_av_anticheat"};

@@ -93,8 +93,11 @@ target_link_libraries(pulse_dialog_phase2_test PRIVATE
 option(PULSE_OVERLAY_UIACCESS "Embed uiAccess=true manifest in PulseDialogOverlay.exe (requires Authenticode signing + secure install location)" OFF)
 add_library(pulse_dialog_overlay_lib STATIC
     src/dialog_overlay/dialog_classifier.cpp
-    src/dialog_overlay/companion_bar.cpp)
-target_link_libraries(pulse_dialog_overlay_lib PUBLIC pulse_dialog_bridge_state user32 gdi32 shell32 ole32)
+    src/dialog_overlay/companion_bar.cpp
+    src/ui/window_live_glass.cpp src/ui/window_material.cpp)
+target_compile_definitions(pulse_dialog_overlay_lib PRIVATE PULSE_WINDOW_MATERIAL_ENVIRONMENT_ONLY=1)
+target_link_libraries(pulse_dialog_overlay_lib PUBLIC pulse_dialog_bridge_state user32 gdi32 shell32 ole32
+    dwmapi d2d1 dxgi dxguid d3d11 windowscodecs advapi32 uuid windowsapp runtimeobject)
 
 add_executable(pulse_dialog_overlay WIN32 EXCLUDE_FROM_ALL
     src/dialog_overlay/overlay_main.cpp)
@@ -142,6 +145,7 @@ add_executable(pulse_dialog_management_controller_test EXCLUDE_FROM_ALL
     src/bench/dialog_management_controller_test.cpp
     src/app/dialog_management_controller.cpp
     src/dialog_launcher/managed_launch_profile.cpp)
+target_compile_definitions(pulse_dialog_management_controller_test PRIVATE PULSE_DIALOG_CONTROLLER_LEGACY_ADMIN_TASK=1)
 target_link_libraries(pulse_dialog_management_controller_test PRIVATE
     pulse_dialog_bundle pulse_dialog_bridge_paths pulse_dialog_session pulse_dialog_process_diagnostics pulse_dialog_log_excerpt
     pulse_dialog_admin_auto_task pulse_crash_reporter pulse_dialog_user_auto user32 ole32 advapi32)
@@ -149,6 +153,7 @@ add_executable(pulse_dialog_controller_dual_test EXCLUDE_FROM_ALL
     src/bench/dialog_controller_dual_test.cpp src/app/dialog_management_controller.cpp
     src/common/dialog_auto_arch_status.cpp src/dialog_launcher/managed_launch_profile.cpp
     src/bench/dialog_controller_registry_views.cpp)
+target_compile_definitions(pulse_dialog_controller_dual_test PRIVATE PULSE_DIALOG_CONTROLLER_LEGACY_ADMIN_TASK=1)
 target_compile_options(pulse_dialog_controller_dual_test PRIVATE
     /FI${CMAKE_CURRENT_SOURCE_DIR}/src/bench/dialog_controller_registry_views.h)
 target_link_libraries(pulse_dialog_controller_dual_test PRIVATE pulse_dialog_process_diagnostics pulse_dialog_log_excerpt
@@ -156,7 +161,7 @@ target_link_libraries(pulse_dialog_controller_dual_test PRIVATE pulse_dialog_pro
 target_link_libraries(pulse_dialog_controller_dual_test PRIVATE
     pulse_dialog_bundle pulse_dialog_bridge_paths pulse_dialog_session pulse_dialog_auto_registration user32 ole32 advapi32)
 if(TARGET pulse)
-    target_link_libraries(pulse PRIVATE pulse_dialog_process_diagnostics pulse_dialog_log_excerpt pulse_dialog_admin_auto_task)
+    target_link_libraries(pulse PRIVATE pulse_dialog_process_diagnostics pulse_dialog_log_excerpt)
     target_sources(pulse PRIVATE src/dialog_launcher/managed_launch_profile.cpp)
     target_link_libraries(pulse PRIVATE pulse_dialog_bundle pulse_dialog_bridge_paths pulse_dialog_session)
 endif()
@@ -282,9 +287,12 @@ add_executable(pulse_dialog_admin_auto WIN32
 target_link_libraries(pulse_dialog_admin_auto PRIVATE pulse_dialog_user_auto pulse_dialog_bundle pulse_dialog_admin_trust pulse_dialog_auto_registration
     pulse_runtime_log advapi32 ole32 shell32 bcrypt user32)
 set_target_properties(pulse_dialog_admin_auto PROPERTIES OUTPUT_NAME "PulseDialogAdminAuto")
+add_library(pulse_dialog_adaptive_store STATIC src/common/dialog_adaptive_attach.cpp)
+target_compile_definitions(pulse_dialog_adaptive_store PRIVATE PULSE_DIALOG_ADAPTIVE_STORE_ONLY=1)
+target_link_libraries(pulse_dialog_adaptive_store PUBLIC pulse_dialog_bundle)
 if(TARGET pulse)
     target_sources(pulse PRIVATE src/app/user_dialog_auto_controller.cpp)
-    target_link_libraries(pulse PRIVATE pulse_dialog_user_auto)
+    target_link_libraries(pulse PRIVATE pulse_dialog_adaptive_store pulse_dialog_auto_registration)
 endif()
 add_executable(pulse_dialog_admin_auto_attach_test EXCLUDE_FROM_ALL
     src/bench/dialog_admin_auto_attach_test.cpp src/dialog_launcher/admin_auto_attach.cpp src/dialog_launcher/window_show_watch.cpp
@@ -339,7 +347,7 @@ add_executable(pulse_process_launch_path_test EXCLUDE_FROM_ALL src/bench/process
 
 add_executable(pulse_legacy_call_observer_test EXCLUDE_FROM_ALL src/bench/legacy_call_observer_test.cpp)
 target_link_libraries(pulse_file_dialog_ui_proof_runtime PRIVATE comdlg32)
-target_link_libraries(pulse_file_dialog_runtime_entry_test PRIVATE comdlg32)
+target_link_libraries(pulse_file_dialog_runtime_entry_test PRIVATE comdlg32 comctl32)
 
 add_executable(pulse_file_dialog_client_state_test EXCLUDE_FROM_ALL src/bench/file_dialog_client_state_test.cpp src/shell_bridge/file_dialog_client_state.cpp)
 target_link_libraries(pulse_file_dialog_client_state_test PRIVATE advapi32)
@@ -458,6 +466,7 @@ add_executable(pulse_dialog_takeover_history_test EXCLUDE_FROM_ALL src/bench/dia
 target_link_libraries(pulse_dialog_takeover_history_test PRIVATE pulse_dialog_takeover_history)
 add_executable(pulse_dialog_auto_global_history_test EXCLUDE_FROM_ALL
     src/bench/dialog_auto_global_history_test.cpp src/shell_bridge/runtime_auto_imports.cpp
+    src/shell_bridge/direct_reveal_hook.cpp src/app/open_request_pipe.cpp
     src/shell_bridge/file_dialog_client_state.cpp src/shell_bridge/file_dialog_properties.cpp src/shell_bridge/save_as_item_model.cpp
     src/shell_bridge/runtime_auto_lease.cpp src/common/dialog_auto_binding.cpp ${_runtime_entry_sources})
 target_compile_definitions(pulse_dialog_auto_global_history_test PRIVATE PULSE_RUNTIME_AUTO_ENTRY=1 PULSE_DIALOG_HISTORY_GLOBAL=1)
@@ -496,10 +505,7 @@ add_executable(pulse_legacy_hook_provider_test EXCLUDE_FROM_ALL
     src/shell_bridge/legacy_dialog_error.cpp src/shell_bridge/file_dialog_ui_provider.cpp)
 target_compile_definitions(pulse_legacy_hook_provider_test PRIVATE PULSE_LEGACY_HOOK_LOCAL_UI_TEST=1)
 target_link_libraries(pulse_legacy_hook_provider_test PRIVATE comdlg32 shell32 ole32 uuid advapi32 bcrypt user32 propsys)
-# Legacy child hook routing uses the standard common-controls subclass chain.
-target_link_libraries(pulse_file_dialog_runtime PRIVATE comctl32)
-target_link_libraries(pulse_file_dialog_ui_proof_runtime PRIVATE comctl32)
-target_link_libraries(pulse_file_dialog_auto_entry_runtime PRIVATE comctl32)
+# Injected legacy hook routing only uses Common Controls already loaded by the caller.
 target_link_libraries(pulse_legacy_com_provider_test PRIVATE comctl32)
 target_link_libraries(pulse_legacy_hook_provider_test PRIVATE comctl32)
 add_executable(pulse_legacy_template_contract_test EXCLUDE_FROM_ALL

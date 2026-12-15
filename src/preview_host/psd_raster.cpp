@@ -6,6 +6,7 @@
 
 #include <wincodec.h>
 #include <wrl/client.h>
+#include "preview_codec_utils.h"
 
 #include <algorithm>
 #include <cmath>
@@ -341,10 +342,9 @@ bool ManageColour(const Header& h, std::vector<unsigned char>& device, UINT widt
             return true;
         }
     }
-    ComPtr<IWICImagingFactory> factory;
+    IWICImagingFactory* const factory = codec_utils::SharedWicFactory();
     ComPtr<IWICColorContext> source, target;
-    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                                IID_PPV_ARGS(&factory))) ||
+    if (!factory ||
         FAILED(factory->CreateColorContext(&source)) || FAILED(factory->CreateColorContext(&target)) ||
         FAILED(target->InitializeFromExifColorSpace(1)))   // sRGB
         return false;
@@ -567,10 +567,8 @@ bool DecodeComposite(Reader& r, const Header& h, UINT max_edge, std::vector<unsi
 bool DecodeThumbnail(const std::vector<unsigned char>& jpeg, UINT max_edge,
                      std::vector<unsigned char>& pixels, UINT& out_w, UINT& out_h, UINT& stride) {
     if (jpeg.empty()) return false;
-    ComPtr<IWICImagingFactory> factory;
-    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                                IID_PPV_ARGS(&factory))))
-        return false;
+    IWICImagingFactory* const factory = codec_utils::SharedWicFactory();
+    if (!factory) return false;
     ComPtr<IWICStream> stream;
     ComPtr<IWICBitmapDecoder> decoder;
     ComPtr<IWICBitmapFrameDecode> frame;

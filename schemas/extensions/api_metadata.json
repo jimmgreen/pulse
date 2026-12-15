@@ -97,7 +97,7 @@
         "PulseStatus"
       ]
     },
-    "prefixTableRule": "Append-only struct-prefix evolution (V1 <= V2 <= V3 <= V4): existing fields preserve identical index, name, type, size, and byte offset; new fields append strictly at the tail with monotonically increasing struct size and version.",
+    "prefixTableRule": "Append-only struct-prefix evolution (V1 <= V2 <= V3 <= V4 <= V5): existing fields preserve identical index, name, type, size, and byte offset; new fields append strictly at the tail with monotonically increasing struct size and version.",
     "experimentalSurfaceRule": "Opt-in UI surface not yet covered by binary freeze; plugins must handle query_interface returning PULSE_ERROR_UNAVAILABLE or PULSE_ERROR_ABI (C++ std::nullopt fallback) gracefully.",
     "tiers": {
       "frozen": {
@@ -119,7 +119,7 @@
         "binaryFreezeCandidate": true
       },
       "experimental": {
-        "count": 16,
+        "count": 21,
         "interfaces": [
           "pulse.ui.model",
           "pulse.ui.events",
@@ -136,7 +136,12 @@
           "pulse.vfs",
           "pulse.columns",
           "pulse.statusbar",
-          "pulse.fileevents"
+          "pulse.fileevents",
+          "pulse.messaging",
+          "pulse.actions",
+          "pulse.decorators",
+          "pulse.sidebar",
+          "pulse.ai.tools"
         ],
         "binaryFreezeCandidate": false
       }

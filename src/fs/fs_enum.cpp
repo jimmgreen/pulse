@@ -1,5 +1,6 @@
 #include "nt_directory_record.h"
 #include "drive_kind.h"
+#include "drive_presence.h"
 #include <mutex>
 #include <atomic>
 #include <condition_variable>
@@ -382,6 +383,7 @@ constexpr auto kDriveMediaBudget = std::chrono::milliseconds(2000);
 
 struct DriveMedia {
     std::wstring label;
+    DWORD volume_error = ERROR_SUCCESS;
     uint64_t total = 0;
     uint64_t free = 0;
     bool locked = false;
@@ -397,20 +399,53 @@ struct DriveMediaProbe {
 
 std::array<std::atomic<bool>, 26> drive_media_busy{};
 
+std::wstring MappedDriveLabel(wchar_t letter, bool& disconnected) {
+    const wchar_t local[] = { letter, L':', L'\0' };
+    wchar_t remote[MAX_PATH * 2] = {};
+    DWORD size = ARRAYSIZE(remote);
+    // A remembered but disconnected drive still names its share.
+    const DWORD result = WNetGetConnectionW(local, remote, &size);
+    disconnected = result == ERROR_CONNECTION_UNAVAIL;
+    std::wstring unc = (result == NO_ERROR || result == ERROR_CONNECTION_UNAVAIL) ? remote : L"";
+    while (unc.size() > 2 && unc.back() == L'\\') unc.pop_back();
+    const size_t slash = unc.find_last_of(L'\\');
+    if (unc.starts_with(L"\\\\") && slash != std::wstring::npos && slash > 2 && slash + 1 < unc.size()) {
+        std::wstring key = unc;
+        std::replace(key.begin(), key.end(), L'\\', L'#');
+        key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MountPoints2\\" + key;
+        wchar_t label[MAX_PATH] = {};
+        DWORD bytes = sizeof(label);
+        if (RegGetValueW(HKEY_CURRENT_USER, key.c_str(), L"_LabelFromReg", RRF_RT_REG_SZ, nullptr,
+                         label, &bytes) == ERROR_SUCCESS && label[0])
+            return label;
+        return unc.substr(slash + 1) + L" (" + unc.substr(0, slash) + L")";
+    }
+    return {};
+}
+
 DriveMedia QueryDriveMedia(const wchar_t* root) {
+    DriveMedia media;
+    if (GetDriveTypeW(root) == DRIVE_REMOTE) {
+        bool disconnected = false;
+        media.label = MappedDriveLabel(root[0], disconnected);
+        // Asking a remembered offline mapping for its media can reconnect it.
+        // Its drive letter and share label are already available locally.
+        if (disconnected) return media;
+    }
     DWORD previous_mode = 0;
     const bool mode_set = SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX,
                                              &previous_mode) != FALSE;
-    DriveMedia media;
     wchar_t label[MAX_PATH + 1] = {};
     wchar_t fs_name[MAX_PATH + 1] = {};
     if (GetVolumeInformationW(root, label, MAX_PATH, nullptr, nullptr, nullptr, fs_name, MAX_PATH)) {
-        media.label = label;
+        if (media.label.empty()) media.label = label;
         media.remote_fs = IsRemoteLikeFileSystemName(fs_name);
         media.fs_name = fs_name;
     }
-    else
-        media.locked = IsBitLockerLockedError(GetLastError());
+    else {
+        media.volume_error = GetLastError();
+        media.locked = IsBitLockerLockedError(media.volume_error);
+    }
     ULARGE_INTEGER free_bytes{}, total_bytes{};
     if (GetDiskFreeSpaceExW(root, &free_bytes, &total_bytes, nullptr)) {
         media.total = total_bytes.QuadPart;
@@ -422,27 +457,11 @@ DriveMedia QueryDriveMedia(const wchar_t* root) {
 } // namespace
 
 std::wstring DriveLabel(wchar_t letter, const std::wstring& volume_label, const std::wstring& fallback) {
-    const wchar_t root[] = { letter, L':', L'\\', L'\0' };
+    const wchar_t root[] = {letter, L':', L'\\', L'\0'};
     if (GetDriveTypeW(root) == DRIVE_REMOTE) {
-        const wchar_t local[] = { letter, L':', L'\0' };
-        wchar_t remote[MAX_PATH * 2] = {};
-        DWORD size = ARRAYSIZE(remote);
-        // A remembered but disconnected drive still names its share.
-        const DWORD result = WNetGetConnectionW(local, remote, &size);
-        std::wstring unc = (result == NO_ERROR || result == ERROR_CONNECTION_UNAVAIL) ? remote : L"";
-        while (unc.size() > 2 && unc.back() == L'\\') unc.pop_back();
-        const size_t slash = unc.find_last_of(L'\\');
-        if (unc.starts_with(L"\\\\") && slash != std::wstring::npos && slash > 2 && slash + 1 < unc.size()) {
-            std::wstring key = unc;
-            std::replace(key.begin(), key.end(), L'\\', L'#');
-            key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MountPoints2\\" + key;
-            wchar_t label[MAX_PATH] = {};
-            DWORD bytes = sizeof(label);
-            if (RegGetValueW(HKEY_CURRENT_USER, key.c_str(), L"_LabelFromReg", RRF_RT_REG_SZ, nullptr,
-                             label, &bytes) == ERROR_SUCCESS && label[0])
-                return label;
-            return unc.substr(slash + 1) + L" (" + unc.substr(0, slash) + L")";
-        }
+        bool disconnected = false;
+        auto label = MappedDriveLabel(letter, disconnected);
+        if (!label.empty()) return label;
     }
     return volume_label.empty() ? fallback : volume_label;
 }
@@ -451,7 +470,7 @@ std::wstring DriveLabel(wchar_t letter, const std::wstring& volume_label, const 
 // the sidebar ("Label (C:)" or a localized fallback). full_path is set so
 // the app layer can navigate/open without joining parent+name.
 static void EnumerateThisPc(std::vector<DirEntry>& out, const std::atomic<bool>* cancelled) {
-    const DWORD drives = GetLogicalDrives();
+    const DWORD drives = GetLogicalDrives() & ~RemovedDriveLetters();
     auto probe = std::make_shared<DriveMediaProbe>();
     std::array<bool, 26> started{};
     int pending = 0;
@@ -492,14 +511,17 @@ static void EnumerateThisPc(std::vector<DirEntry>& out, const std::atomic<bool>*
         if (!(drives & (1u << i))) continue;
         wchar_t root[4] = { wchar_t(L'A' + i), L':', L'\\', L'\0' };
         const DriveMedia* media = answers[i] ? &*answers[i] : nullptr;
+        const UINT type = GetDriveTypeW(root);
+        if (type == DRIVE_NO_ROOT_DIR || (RemovedDriveLetters() & (1ul << i)) ||
+            (media && EmptyOpticalDrive(type, media->volume_error))) continue;
         DirEntry e;
-        e.name = DriveLabel(root[0], media ? media->label : std::wstring(),
-                            l10n::Pick(L"本地磁盘", L"Local Disk")) + L" (" + root[0] + L":)";
+        e.name = (media && !media->label.empty() ? media->label : l10n::Get(l10n::StringId::LocalDisk)) +
+                 L" (" + root[0] + L":)";
         e.full_path = NormalizePath(root);
         e.is_dir = true;
         e.attrs = FILE_ATTRIBUTE_DIRECTORY;
         // Local metadata only (no media access): the UI shows it as the type.
-        e.drive_type = static_cast<uint8_t>(GetDriveTypeW(root));
+        e.drive_type = static_cast<uint8_t>(type);
         e.drive_remote_like = IsRemoteLikeDrive(root) || (media && media->remote_fs);
         // Same figures as the sidebar drive rows; the tile view draws them.
         if (media) {

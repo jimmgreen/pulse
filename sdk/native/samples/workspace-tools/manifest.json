@@ -1,0 +1,7 @@
+{
+  "apiVersion": 1,
+  "id": "example.workspace-tools",
+  "name": "Workspace Tools",
+  "activation": "startup",
+  "resources": ["context.read", "context.events", "files.readCurrentDirectory", "files.readDirectory"]
+}

@@ -22,6 +22,8 @@ FILETIME FileTime(uint64_t ticks) {
     return {static_cast<DWORD>(ticks), static_cast<DWORD>(ticks >> 32)};
 }
 
+std::vector<fs::DirEntry> EnumerateRows(const std::filesystem::path& root);
+
 std::vector<fs::DirEntry> RealRows(const std::filesystem::path& root) {
     struct Sample { const wchar_t* name; bool folder; DWORD size; int day; };
     const Sample samples[] = {
@@ -53,6 +55,10 @@ std::vector<fs::DirEntry> RealRows(const std::filesystem::path& root) {
         CloseHandle(file);
         if (!okay) return {};
     }
+    return EnumerateRows(root);
+}
+
+std::vector<fs::DirEntry> EnumerateRows(const std::filesystem::path& root) {
     std::vector<fs::DirEntry> rows;
     WIN32_FIND_DATAW data{};
     HANDLE find = FindFirstFileW((root / L"*").c_str(), &data);
@@ -100,6 +106,50 @@ bool GroupsMatch(const std::vector<fs::DirEntry>& sorted, const ui::PickerListOr
         if (bytes != group.bytes) return false;
     }
     return next == sorted.size();
+}
+
+void DottedFolders(const std::filesystem::path& root) {
+    const std::vector<std::wstring> names{
+        L"001新建文件夹", L"002新建文件夹 (2)", L"003新建文件夹 (3)", L"004新建文件夹 (4).b",
+        L"005新建文件夹 (5).a", L"006新建文件夹 (6)", L"007新建文件夹 (7)", L"008新建文件夹 (8)"};
+    std::filesystem::create_directory(root);
+    for (const auto& name : names) std::filesystem::create_directory(root / name);
+    auto rows = EnumerateRows(root);
+    Check(rows.size() == names.size(), "enumerated eight real folders");
+    if (rows.size() != names.size()) return;
+    for (const auto* name : {L"z.pdf", L"a.txt", L"005-notes"}) {
+        fs::DirEntry file;
+        file.name = name;
+        rows.push_back(file);
+    }
+    const auto folder = root.wstring();
+    for (int mode = 0; mode < 3; ++mode) {
+        for (const auto group : {app::GroupBy::None, app::GroupBy::Type}) {
+            for (const bool desc : {false, true}) {
+                ui::PickerListOrder order{static_cast<int>(ui::SortColumn::Type), desc, static_cast<int>(group), mode};
+                auto sorted = rows;
+                app::ScopedFolderSortMode folders(app::FolderSortModeFromInt(mode));
+                app::ScopedEntryGrouping grouping(order.group_by, folder);
+                app::SortEntries(sorted, ui::SortColumn::Type, desc ? ui::SortDirection::Desc : ui::SortDirection::Asc);
+                std::vector<ui::PickerEntry> picked(rows.size());
+                for (size_t i = 0; i < rows.size(); ++i) picked[i].source = i;
+                app::OrderPickerEntries(picked, rows, folder, order);
+                std::vector<std::wstring> actual, files;
+                bool aligned = true;
+                for (size_t i = 0; i < rows.size(); ++i) {
+                    aligned &= sorted[i].name == rows[picked[i].source].name;
+                    (sorted[i].is_dir ? actual : files).push_back(sorted[i].name);
+                }
+                if (desc) {
+                    std::reverse(actual.begin(), actual.end());
+                    std::reverse(files.begin(), files.end());
+                }
+                Check(aligned && actual == names && files == std::vector<std::wstring>{L"005-notes", L"z.pdf", L"a.txt"},
+                    "Type uses whole folder names and file extensions, mode=" + std::to_string(mode) +
+                    " group=" + std::to_string(order.group_by) + " desc=" + std::to_string(desc));
+            }
+        }
+    }
 }
 
 void CompareOrders(const std::vector<fs::DirEntry>& rows, const std::wstring& folder, const char* kind) {
@@ -239,8 +289,46 @@ int wmain(int argc, wchar_t** argv) {
     if (argc != 2) { std::cerr << "usage: pulse_picker_sort_alignment_test UNIQUE_FIXTURE_DIRECTORY\n"; return 2; }
     const std::filesystem::path root = std::filesystem::absolute(argv[1]);
     if (std::filesystem::exists(root)) { std::cerr << "fixture directory must not exist\n"; return 2; }
+    {
+        auto prefs = app::ParsePickerListOrderPrefs(
+            LR"({"media_columns":false,"media_fields_1":0,"details_column_order":"4,3,2,5,6,7"})");
+        Check(!prefs->columns.media_columns && prefs->columns.media_views.Get({}, 1).fields == 0,
+              "media opt-out and empty photo field selection survive dialog preference parsing");
+        app::AppPrefs source;
+        source.details_column_order = {4, 3, 2, 5, 6, 7};
+        source.media_views.Select(L"folder", 3);
+        const auto snapshot = app::PickerListOrderPrefsFromPrefs(source);
+        source.media_views.Select(L"folder", -1);
+        Check(snapshot->columns.media_views.Override(L"folder") == 3 &&
+              snapshot->columns.details_column_order == source.details_column_order,
+              "dialog column order and folder profile are independent of later main-window edits");
+
+        std::vector<fs::DirEntry> files(3);
+        files[0].name = L"alpha.mp3";
+        files[1].name = L"beta.mp3";
+        files[2].name = L"gamma.mp3";
+        std::vector<ui::PickerEntry> projection(3);
+        for (size_t i = 0; i < projection.size(); ++i) projection[i].source = i;
+        const auto keys = [](const std::wstring&, const std::vector<fs::DirEntry>& rows, ui::SortColumn,
+                             std::vector<app::MediaSortKey>& values) {
+            values.resize(rows.size());
+            values[0].known = values[2].known = true;
+            values[0].number = 12;
+            values[2].number = 3;
+        };
+        for (bool descending : {false, true}) {
+            ui::PickerListOrder order{};
+            order.column = static_cast<int>(ui::SortColumn::MediaTrack);
+            order.descending = descending;
+            app::OrderPickerEntries(projection, files, L"", order, keys);
+            Check(projection[0].source == (descending ? 0u : 2u) && projection[1].source == (descending ? 2u : 0u) &&
+                  projection[2].source == 1, descending ? "numeric media sort descending, unknown last" :
+                                                          "numeric media sort ascending, unknown last");
+        }
+    }
     Preferences();
     const auto rows = RealRows(root);
+    DottedFolders(root / L"dotted");
     Check(rows.size() == 12, "12 real entries created, timestamps set and filesystem enumeration read");
     if (rows.size() == 12) {
         TagContext(rows, root.wstring());

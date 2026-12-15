@@ -1,5 +1,7 @@
 #include "../common/dialog_bridge_state.h"
 #include "../dialog_overlay/companion_bar.h"
+#include "../dialog_overlay/companion_appearance.h"
+#include "../ui/window_material.h"
 #include "../dialog_overlay/dialog_classifier.h"
 
 #include <windows.h>
@@ -318,6 +320,10 @@ int wmain(int argc, wchar_t** argv) {
 
     // 4. Mode A CompanionBar non-activating window semantics (WS_EX_NOACTIVATE + MA_NOACTIVATE).
     {
+        struct UiApartment {
+            HRESULT status = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            ~UiApartment() { if (SUCCEEDED(status)) CoUninitialize(); }
+        } apartment;
         overlay::CompanionBar bar;
         check(bar.Create(GetModuleHandleW(nullptr)) && bar.Hwnd() != nullptr,
               "CompanionBar creates non-activating popup window");
@@ -325,6 +331,98 @@ int wmain(int argc, wchar_t** argv) {
         const LRESULT ma = SendMessageW(bar.Hwnd(), WM_MOUSEACTIVATE, 0, 0);
         check((ex & WS_EX_NOACTIVATE) != 0 && (ex & WS_EX_TOOLWINDOW) != 0 && ma == MA_NOACTIVATE,
               "CompanionBar enforces WS_EX_NOACTIVATE + WS_EX_TOOLWINDOW + MA_NOACTIVATE (never steals focus)");
+        ChildDialog child;
+        check(SpawnFixtureDialog(self_exe, L"pure", base + L"-companion.txt", child),
+              "spawn original native fixture for companion interaction");
+        const auto info = overlay::ClassifyNativeDialog(child.hwnd, &ledger);
+        const auto config = base + L"-companion-app.json";
+        const std::string input = R"({"window_effect":"liquid-glass","theme_mode":2,"window_glass_battery":false})";
+        { std::ofstream f{std::filesystem::path(config), std::ios::binary}; f << input; }
+        overlay::CompanionAppearance appearance;
+        check(overlay::ReadCompanionAppearance(config, appearance) && appearance.liquid &&
+            appearance.theme == 2 && appearance.glass.rate == -1 && !appearance.glass.battery,
+            "read existing appearance and optical fields, including follow-display");
+        bar.AttachTo(info, {{L"Fixture", L"C:\\TestTarget\\companion.txt"}});
+        HWND button = GetDlgItem(bar.Hwnd(), 1100);
+        wchar_t cls[64]{}, caption[64]{};
+        GetClassNameW(button, cls, ARRAYSIZE(cls));
+        GetWindowTextW(button, caption, ARRAYSIZE(caption));
+        check(button && bar.Visible() && wcscmp(cls, L"Button") == 0 && wcscmp(caption,L"Fixture") == 0 &&
+              !bar.MaterialActive(), "original accessible BUTTON exists with native text and fallback background");
+        const HWND initial_focus = GetFocus();
+        bar.SetAppearance(appearance);
+        HWND plate = GetWindow(bar.Hwnd(), GW_OWNER);
+        auto count_backplanes = [] {
+            int count = 0;
+            EnumThreadWindows(GetCurrentThreadId(), [](HWND w, LPARAM value) -> BOOL {
+                wchar_t name[64]{};
+                if (GetClassNameW(w, name, ARRAYSIZE(name)) && wcscmp(name, L"PulseDialogCompanionGlassWnd") == 0)
+                    ++*reinterpret_cast<int*>(value);
+                return TRUE;
+            }, reinterpret_cast<LPARAM>(&count));
+            return count;
+        };
+        auto behind_controls = [&] {
+            for (HWND next = GetWindow(bar.Hwnd(), GW_HWNDNEXT); next; next = GetWindow(next, GW_HWNDNEXT))
+                if (next == plate) return true;
+            return false;
+        };
+        RECT b{}, box{}, g{};
+        GetWindowRect(button, &b); GetWindowRect(bar.Hwnd(), &box); GetWindowRect(plate, &g);
+        HRGN mask = CreateRectRgn(0,0,0,0);
+        const int masked = GetWindowRgn(bar.Hwnd(), mask);
+        POINT mid{(b.left+b.right)/2,(b.top+b.bottom)/2};
+        const bool button_in = PtInRegion(mask, mid.x-box.left, mid.y-box.top) != FALSE;
+        const bool clear_gap = PtInRegion(mask, box.right-box.left-5, (box.bottom-box.top)/2) == FALSE;
+        ScreenToClient(bar.Hwnd(), &mid);
+        const bool has_live = pulse::os::TrueWindowsBuild() >= 22000 && pulse::ui::SystemAllowsPopupAcrylic();
+        if (has_live) {
+            check(bar.MaterialActive() && plate && count_backplanes()==1 && IsWindowVisible(plate) && EqualRect(&box,&g) &&
+                behind_controls() && masked > NULLREGION && button_in && clear_gap &&
+                SendMessageW(plate, WM_MOUSEACTIVATE, 0, 0) == MA_NOACTIVATE,
+                "real HostBackdrop center, backplane behind clipped button HWND, same bounds and gap exposed");
+        } else {
+            check(!bar.MaterialActive() && plate == nullptr && masked == ERROR,
+                "OS accessibility/composition policy preserves unmasked native fallback");
+        }
+        check(ChildWindowFromPointEx(bar.Hwnd(), mid, CWP_SKIPINVISIBLE) == button &&
+            GetFocus() == initial_focus, "native button hit survives material change without focus transfer");
+        if (has_live) {
+            RECT dialog{}, before{}, after{}, plane{};
+            GetWindowRect(child.hwnd, &dialog);
+            GetWindowRect(bar.Hwnd(), &before);
+            SetWindowPos(child.hwnd, nullptr, dialog.left+32,dialog.top+20,
+                dialog.right-dialog.left+88,dialog.bottom-dialog.top,SWP_NOACTIVATE|SWP_NOZORDER);
+            bar.UpdatePosition();
+            GetWindowRect(bar.Hwnd(), &after);
+            GetWindowRect(plate, &plane);
+            check(!EqualRect(&before,&after) && EqualRect(&after,&plane) && behind_controls() &&
+                bar.MaterialActive() && count_backplanes()==1 && GetWindow(bar.Hwnd(),GW_OWNER)==plate && GetDlgItem(bar.Hwnd(),1100)==button,
+                "moving/resizing original dialog keeps one aligned backplane and same native button");
+        }
+        auto plain = appearance;
+        plain.glass.rate = 0;
+        bar.SetAppearance(plain);
+        check(!bar.MaterialActive() && !IsWindow(plate) && GetWindowRgn(bar.Hwnd(), mask) == ERROR &&
+              GetDlgItem(bar.Hwnd(),1100)==button, "static/no-owner restores full native plate and releases backdrop");
+        bar.SetAppearance(appearance);
+        plain = appearance; plain.glass.menus = false;
+        bar.SetAppearance(plain);
+        check(!bar.MaterialActive() && GetWindow(bar.Hwnd(),GW_OWNER)==nullptr &&
+              GetDlgItem(bar.Hwnd(),1100)==button, "menus off retains same native control");
+        bar.SetAppearance(appearance);
+        plate = GetWindow(bar.Hwnd(), GW_OWNER);
+        SendMessageW(button, BM_CLICK, 0, 0);
+        DWORD code = 0;
+        check(WaitForSingleObject(child.pi.hProcess,3000)==WAIT_OBJECT_0 &&
+              GetExitCodeProcess(child.pi.hProcess,&code) && code==100 &&
+              ReadFileAll(child.result_file)=="OK:C:\\TestTarget\\companion.txt",
+              "real BUTTON command navigates and accepts original native dialog");
+        bar.Detach();
+        check(!bar.Visible() && !bar.MaterialActive() && !IsWindow(plate) && count_backplanes()==0 && !IsWindow(button) &&
+              ReadFileAll(config)==input, "detach destroys both glass and controls without changing app.json");
+        DeleteObject(mask);
+        DeleteFileW(config.c_str());
         bar.Destroy();
     }
 

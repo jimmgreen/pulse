@@ -163,6 +163,14 @@ bool TestShellItemLaunch() {
     result = LaunchShellItem(L"mspaint.exe", L"open", arguments, L"C:\\测试 图片", owner, stub);
     check(!result.error && actual_file == L"mspaint.exe" && actual_verb == L"open" && actual_args == arguments,
         "explicit open-with application preserves executable and original argument quoting");
+    result = LaunchShellItem(L"C:\\Tools\\App.exe", L"", L"", L"C:\\Tools", owner, stub);
+    check(!result.error && actual_null_verb && (actual_mask & SEE_MASK_NOASYNC) &&
+        (actual_mask & SEE_MASK_INVOKEIDLIST) == 0,
+        "a program starts directly without the context-menu default-verb lookup");
+    check(IsProgramFile(L"C:\\a\\App.EXE") && IsProgramFile(L"C:\\a\\Tool.lnk") && IsProgramFile(L"x.appref-ms") &&
+        !IsProgramFile(L"C:\\a\\doc.docx") && !IsProgramFile(L"C:\\a.exe\\readme") &&
+        IsDirectExecutable(L"run.com") && !IsDirectExecutable(L"Tool.lnk"),
+        "programs and shortcuts are recognized by their extension");
     shell_error = ERROR_NO_ASSOCIATION;
     auto before = shell_calls;
     result = LaunchShellItem(L"C:\\photo.png", L"", L"", L"", owner, stub);

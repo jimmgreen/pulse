@@ -124,6 +124,8 @@ public:
                U32(budget.max_duration_ms) &&
                Bool(budget.expand_wrappers);
     }
+    // No additional bytes for default requests from Pulse or older clients.
+    bool ZipNames(uint32_t cp) { return !cp || U32(cp); }
     bool Progress(const engine::Progress& progress) {
         return WStr(progress.current) &&
                U64(progress.completed_bytes) &&
@@ -211,6 +213,12 @@ public:
         out.max_entries = static_cast<size_t>(max_entries);
         out.max_path_bytes = static_cast<size_t>(max_path_bytes);
         return true;
+    }
+    bool ZipNames(uint32_t& cp) noexcept {
+        cp = 0;
+        if (Empty()) return true;
+        return U32(cp) && Empty() &&
+               (cp == 936 || cp == 950 || cp == 932 || cp == 65001 || cp == 437 || cp == 1252);
     }
     bool Progress(engine::Progress& out) {
         return WStr(out.current) &&

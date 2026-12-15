@@ -336,6 +336,46 @@ std::wstring DiagnoseBundleDirectory(const fs::path& directory, std::string_view
     }
     return {};
 }
+struct PlainPathPins {
+    std::vector<HANDLE> values;
+    PlainPathPins() = default;
+    PlainPathPins(const PlainPathPins&) = delete;
+    PlainPathPins& operator=(const PlainPathPins&) = delete;
+    ~PlainPathPins() { for (const auto handle : values) CloseHandle(handle); }
+    enum class Kind { Directory, File, Pointer };
+    bool Add(const fs::path& path, Kind kind = Kind::Directory, DWORD* open_error = nullptr) {
+        const bool directory = kind == Kind::Directory;
+        const DWORD share = directory ? FILE_SHARE_READ | FILE_SHARE_WRITE :
+            kind == Kind::Pointer ? FILE_SHARE_READ | FILE_SHARE_DELETE : FILE_SHARE_READ;
+        const HANDLE handle = CreateFileW(path.c_str(), directory ? FILE_READ_ATTRIBUTES : GENERIC_READ,
+            share, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | (directory ? FILE_FLAG_BACKUP_SEMANTICS : 0), nullptr);
+        if (handle == INVALID_HANDLE_VALUE) {
+            if (open_error) *open_error = GetLastError();
+            return false;
+        }
+        BY_HANDLE_FILE_INFORMATION info{};
+        DWORD failure = ERROR_SUCCESS;
+        if (!GetFileInformationByHandle(handle, &info)) failure = GetLastError();
+        else if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) failure = ERROR_NOT_SUPPORTED;
+        else if (!!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != directory) failure = ERROR_DIRECTORY;
+        if (failure) {
+            if (open_error) *open_error = failure;
+            CloseHandle(handle);
+            return false;
+        }
+        values.push_back(handle);
+        return true;
+    }
+    bool AddAncestors(const fs::path& root) {
+        auto ancestor = root.root_path();
+        if (!Add(ancestor)) return false;
+        for (const auto& part : root.relative_path()) {
+            ancestor /= part;
+            if (!Add(ancestor)) return false;
+        }
+        return true;
+    }
+};
 bool InspectRepairablePointer(const std::wstring& app, const wchar_t* name, bool companion,
     std::wstring& detail, std::wstring& reject_reason) {
     detail.clear();
@@ -349,47 +389,16 @@ bool InspectRepairablePointer(const std::wstring& app, const wchar_t* name, bool
         reject_reason = L"non-canonical installation root";
         return false;
     }
-    struct Handles {
-        std::vector<HANDLE> values;
-        ~Handles() { for (const auto handle : values) CloseHandle(handle); }
-        bool Add(const fs::path& path, bool directory, DWORD* open_error = nullptr) {
-            const HANDLE handle = CreateFileW(path.c_str(), directory ? FILE_READ_ATTRIBUTES : GENERIC_READ,
-                directory ? (FILE_SHARE_READ | FILE_SHARE_WRITE) : (FILE_SHARE_READ | FILE_SHARE_DELETE), nullptr, OPEN_EXISTING,
-                FILE_FLAG_OPEN_REPARSE_POINT | (directory ? FILE_FLAG_BACKUP_SEMANTICS : 0), nullptr);
-            if (handle == INVALID_HANDLE_VALUE) {
-                if (open_error) *open_error = GetLastError();
-                return false;
-            }
-            BY_HANDLE_FILE_INFORMATION info{};
-            if (!GetFileInformationByHandle(handle, &info)) {
-                if (open_error) *open_error = GetLastError();
-                CloseHandle(handle);
-                return false;
-            }
-            if ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
-                ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) != directory) {
-                if (open_error) *open_error = (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ? ERROR_NOT_SUPPORTED : ERROR_DIRECTORY;
-                CloseHandle(handle);
-                return false;
-            }
-            values.push_back(handle);
-            return true;
-        }
-    } handles;
-    auto ancestor = root.root_path();
-    if (!handles.Add(ancestor, true)) { reject_reason = L"inaccessible or reparse ancestor"; return false; }
-    for (const auto& part : root.relative_path()) {
-        ancestor /= part;
-        if (!handles.Add(ancestor, true)) { reject_reason = L"inaccessible or reparse ancestor"; return false; }
-    }
+    PlainPathPins handles;
+    if (!handles.AddAncestors(root)) { reject_reason = L"inaccessible or reparse ancestor"; return false; }
     bool has_bridge = false;
     if (Presence(root / L"DialogBridge", has_bridge) != ERROR_SUCCESS ||
-        (has_bridge && !handles.Add(root / L"DialogBridge", true))) {
+        (has_bridge && !handles.Add(root / L"DialogBridge"))) {
         reject_reason = L"DialogBridge is inaccessible or not a plain directory";
         return false;
     }
     DWORD ptr_error = ERROR_SUCCESS;
-    if (!handles.Add(root / name, false, &ptr_error)) {
+    if (!handles.Add(root / name, PlainPathPins::Kind::Pointer, &ptr_error)) {
         reject_reason = L"pointer inaccessible or not a plain file (" + Win32Error(ptr_error) + L")";
         return false;
     }
@@ -549,6 +558,12 @@ bool PreviousDialogMirrorsApp(const fs::path& app, const dialog_bundle::BundleLe
         });
 }
 
+bool MissingRuntimeMember(DWORD result, dialog_bundle::ResolveStage stage) {
+    using Stage = dialog_bundle::ResolveStage;
+    return (result == ERROR_FILE_NOT_FOUND || result == ERROR_PATH_NOT_FOUND) &&
+        (stage == Stage::Manifest || stage == Stage::VerificationMarker || stage == Stage::Member);
+}
+
 bool PrepareAppRuntime(const fs::path& app, const fs::path& staging, std::vector<std::wstring>& files,
                        DialogVersionPlan& plan, std::wstring& error) {
     const auto listed = [&](const auto* name) {
@@ -589,10 +604,20 @@ bool PrepareAppRuntime(const fs::path& app, const fs::path& staging, std::vector
     const bool staged_shared = plan.versioned && fs::equivalent(staged.Host(), staging / plan.relative_directory / L"pulse.exe", link_error);
     staged = {};
     const auto target = app / core.relative_directory;
+    bool incomplete = false;
     if (Exists(target)) {
         dialog_bundle::BundleLease existing;
-        result = dialog_bundle::VerifyAppRuntime(target.wstring(), core.digest, existing);
-        if (result) {
+        dialog_bundle::ResolveStage stage{};
+        result = dialog_bundle::VerifyAppRuntime(target.wstring(), core.digest, existing, &stage);
+        incomplete = MissingRuntimeMember(result, stage);
+        if (incomplete) {
+            // Do not modify anything until the whole payload has been flushed
+            // and reverified by PublishDialogVersion.
+            Log(L"Incomplete application runtime " + core.relative_directory + L" (stage " +
+                std::to_wstring(static_cast<unsigned>(stage)) + L"); checking for repair at publication.");
+        } else if (result) {
+            Log(L"Cannot reuse " + core.relative_directory + L" (stage " +
+                std::to_wstring(static_cast<unsigned>(stage)) + L"): " + Win32Error(result));
             error = L"Existing application runtime failed verification: " + Win32Error(result);
             return false;
         }
@@ -600,23 +625,21 @@ bool PrepareAppRuntime(const fs::path& app, const fs::path& staging, std::vector
     std::string previous;
     if (installed_pointer) {
         dialog_bundle::BundleLease current;
-        if (!dialog_bundle::ResolveInstalledAppRuntime(app.wstring(), current)) {
-            if (current.ManifestDigest() != core.digest) {
-                if (staged_shared && !link_error && PreviousDialogMirrorsApp(app, current)) {
-                    // The old duplicate is still available until transaction
-                    // commit. Afterwards normal cleanup may remove it if idle.
-                    Log(L"Retiring copied previous application runtime; the verified previous dialog still has identical files.");
-                } else previous = current.ManifestDigest();
+        const DWORD current_error = dialog_bundle::ResolveInstalledAppRuntime(app.wstring(), current);
+        if (current_error) Log(L"Replacing an unverified app pointer with the verified staged runtime.");
+        if (!current_error && current.ManifestDigest() != core.digest) {
+            if (staged_shared && !link_error && PreviousDialogMirrorsApp(app, current)) {
+                // The old duplicate is still available until transaction
+                // commit. Afterwards normal cleanup may remove it if idle.
+                Log(L"Retiring copied previous application runtime; the verified previous dialog still has identical files.");
+            } else previous = current.ManifestDigest();
+        } else if (!current_error || incomplete) {
+            // A same-digest repair must not retire the last known good fallback.
+            bool present = false;
+            if (Presence(app / kAppPrevious, present) || (present && !ReadDigest(app / kAppPrevious, previous))) {
+                error = L"Invalid previous application runtime marker.";
+                return false;
             }
-            else {
-                bool present = false;
-                if (Presence(app / kAppPrevious, present) || (present && !ReadDigest(app / kAppPrevious, previous))) {
-                    error = L"Invalid previous application runtime marker.";
-                    return false;
-                }
-            }
-        } else {
-            Log(L"Replacing an unverified app pointer with the verified staged runtime.");
         }
     }
     // Keep the local marker tracked by the new file list even when a damaged
@@ -736,6 +759,103 @@ bool PrepareDialogVersion(const std::wstring& app, const std::wstring& staging,
     }
     return true;
 }
+// A retired version may have lost its files before cleanup could remove
+// the directories. Only complete a subset of the verified incoming version.
+// No existing file may be replaced, even between inspection and publication.
+static bool RepairAppRuntime(const fs::path& source, const fs::path& target,
+                             const std::string& digest, std::wstring& error) {
+    const auto fail = [&](const wchar_t* reason, const fs::path& path, DWORD code) {
+        Log(L"Application runtime repair stopped at " + target.wstring() + L": " + reason +
+            L" (" + path.wstring() + L"): " + Win32Error(code));
+        error = (fs::path(dialog_bundle::kAppRuntimeDirectory) / path).wstring() + L": " + Win32Error(code);
+        return false;
+    };
+    dialog_bundle::BundleLease staged;
+    if (const DWORD result = dialog_bundle::VerifyAppRuntime(source.wstring(), digest, staged))
+        return fail(L"staged runtime changed", {}, result);
+
+    // Use only paths from the leased, verified manifest, never a file list
+    // supplied by the incomplete destination.
+    std::string raw, marker;
+    json::Value manifest;
+    if (!ReadWholeFile((source / L"manifest.json").wstring(), raw) ||
+        !ReadWholeFile((source / L"VERIFIED.json").wstring(), marker) ||
+        !json::Parse(raw, manifest, nullptr, {1u << 20, 16}) || !manifest.find("files"))
+        return fail(L"cannot read verified manifest", {}, ERROR_INVALID_DATA);
+    using Kind = PlainPathPins::Kind;
+    struct Member {
+        fs::path relative;
+        Kind kind;
+        uint64_t size;
+        std::string sha256;
+    };
+    std::map<std::string, Member> missing;
+    missing.emplace("manifest.json", Member{L"manifest.json", Kind::File, raw.size(), digest});
+    missing.emplace("verified.json", Member{L"VERIFIED.json", Kind::File, marker.size(), {}});
+    for (const auto& file : manifest.find("files")->items()) {
+        const auto name = file.get_string("path");
+        fs::path relative(Utf8ToWide(name));
+        relative.make_preferred();
+        int64_t size = 0;
+        if (!file.find("size") || !file.find("size")->get_int(size, 0))
+            return fail(L"invalid member size", relative, ERROR_INVALID_DATA);
+        missing.emplace(LowerAscii(name), Member{relative, Kind::File, static_cast<uint64_t>(size), file.get_string("sha256")});
+        for (auto dir = relative.parent_path(); !dir.empty(); dir = dir.parent_path())
+            missing.try_emplace(LowerAscii(dir.generic_string()), Member{dir, Kind::Directory, 0, {}});
+    }
+
+    PlainPathPins pins;
+    if (!pins.AddAncestors(target)) return fail(L"inaccessible or reparse directory", {}, ERROR_ACCESS_DENIED);
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(target, ec), end; !ec && it != end; it.increment(ec)) {
+        const auto relative = it->path().lexically_relative(target);
+        const auto key = LowerAscii(WideToUtf8(relative.generic_wstring()));
+        const auto entry = missing.find(key);
+        if (entry == missing.end()) return fail(L"unexpected entry", relative, ERROR_INVALID_DATA);
+        const auto& member = entry->second;
+        DWORD failure = ERROR_SUCCESS;
+        if (!pins.Add(it->path(), member.kind, &failure)) return fail(L"cannot pin entry", relative, failure);
+        if (member.kind == Kind::File) {
+            const HANDLE existing = pins.values.back();
+            LARGE_INTEGER size{};
+            if (!GetFileSizeEx(existing, &size)) return fail(L"cannot read size", relative, GetLastError());
+            if (static_cast<uint64_t>(size.QuadPart) != member.size)
+                return fail(L"size mismatch", relative, ERROR_INVALID_DATA);
+            std::string actual;
+            const bool matches = key == "verified.json" ?
+                ReadWholeFile(it->path().wstring(), actual) && actual == marker :
+                StreamSha256Hex(existing, member.size, actual) && actual == member.sha256;
+            if (!matches) return fail(L"existing file differs from the package", relative, ERROR_CRC);
+        }
+        missing.erase(entry);
+    }
+    if (ec) return fail(L"directory scan failed", {}, static_cast<DWORD>(ec.value()));
+
+    // Sorted relative paths put every parent before its children.
+    for (const auto& [key, member] : missing) {
+        const auto& relative = member.relative;
+        const auto to = target / relative;
+        if (member.kind == Kind::Directory) {
+            DWORD failure = ERROR_SUCCESS;
+            if (!CreateDirectoryW(to.c_str(), nullptr)) return fail(L"cannot create directory", relative, GetLastError());
+            if (!pins.Add(to, Kind::Directory, &failure)) return fail(L"cannot pin directory", relative, failure);
+            continue;
+        }
+        const auto from = source / relative;
+        // Both operations publish a complete file or nothing. A crash leaves
+        // only verified additions and the next run can resume the same repair.
+        if (!CreateHardLinkW(to.c_str(), from.c_str(), nullptr)) {
+            const auto temp = source.parent_path().parent_path() / L".pulse-app-repair";
+            if (!CopyFileW(from.c_str(), temp.c_str(), TRUE) ||
+                !MoveFileExW(temp.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH)) {
+                return fail(L"cannot publish missing file", relative, GetLastError());
+            }
+        }
+        Log(L"Restored missing application runtime file: " + relative.wstring());
+    }
+    return true; // PublishDialogVersion verifies the complete destination before root commit.
+}
+
 static bool PublishSingleVersion(const std::wstring& app, const std::wstring& staging,
     const std::wstring& relative, const std::string& digest, bool app_runtime, std::wstring& error) {
     const fs::path source = fs::path(staging) / relative;
@@ -747,8 +867,11 @@ static bool PublishSingleVersion(const std::wstring& app, const std::wstring& st
     if (!PlainDirectory(bridge)) { error = L"Version root is not a plain directory."; return false; }
     if (Exists(target)) {
         dialog_bundle::BundleLease existing;
-        const DWORD result = app_runtime ? dialog_bundle::VerifyAppRuntime(target.wstring(), digest, existing) :
+        dialog_bundle::ResolveStage stage{};
+        const DWORD result = app_runtime ? dialog_bundle::VerifyAppRuntime(target.wstring(), digest, existing, &stage) :
             dialog_bundle::VerifyBundle(target.wstring(), digest, existing);
+        if (app_runtime && MissingRuntimeMember(result, stage))
+            return RepairAppRuntime(source, target, digest, error);
         if (result) { error = L"Cannot reuse version: " + Win32Error(result); return false; }
         return true;
     }

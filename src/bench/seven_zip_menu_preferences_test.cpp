@@ -26,7 +26,7 @@ int wmain(int argc, wchar_t** argv) {
         std::filesystem::create_directories(profile);
         Check(menu::PreviewOnOpen(), "cold startup never extracts before preferences load");
         menu::Publish(ReadOwnSettings(profile.wstring(), "pulse.7zip"), true);
-        Check(!menu::PreviewOnOpen(), "a loaded fresh profile keeps smart extract as default");
+        Check(!menu::PreviewOnOpen(), "a loaded fresh profile does not preview (Open archive is the default)");
         const auto save = [&](char choice, uint64_t version) {
             const auto encoded = std::string("5\n2\n1\n1\n5\n1\n1\n1b\n1\n") +
                 choice + "\nfff\nC:\\Test Output";
@@ -41,6 +41,14 @@ int wmain(int argc, wchar_t** argv) {
         save('0', 1);
         menu::Publish(ReadOwnSettings(profile.wstring(), "pulse.7zip"));
         Check(!menu::PreviewOnOpen(), "saved Smart extract option still selects extraction");
+        save('2', 2);
+        menu::Publish(ReadOwnSettings(profile.wstring(), "pulse.7zip"));
+        Check(!menu::PreviewOnOpen(), "saved Open archive option goes to the extension's open action, not preview");
+        const auto browse = prefs::ParseCommandPreferences("6\n0\n0\n0\n3\n1\n0\n3f\n1\n2\nfff\n0\n");
+        Check(browse && browse->open_behavior == 2 && !browse->preview_on_open, "v6 Open archive choice parses");
+        const auto old = prefs::ParseCommandPreferences("4\n0\n0\n0\n3\n1\n0\n3f\n");
+        Check(old && old->open_behavior == 2 && !old->preview_on_open, "profiles without a choice default to Open archive");
+        Check(!prefs::ParseCommandPreferences("6\n0\n0\n0\n3\n1\n0\n3f\n1\n3\nfff\n0\n"), "unknown double-click choice is rejected");
         menu::SetPreviewOnOpen(true);
         menu::Publish(preview, true);
         Check(menu::PreviewOnOpen(), "a new selection applies before its write and beats a late read");

@@ -27,6 +27,7 @@ struct RuntimePackage {
     std::string revision;
     bool trust_revoked = false;
     std::wstring native_path;
+    std::wstring package_dir;
     std::string publisher_id;
     bool developer_folder = false;
 };
@@ -83,9 +84,10 @@ StartupResult Fail(const std::string& error) {
     OutputDebugStringA(diagnostic.c_str());
     return {true, 2};
 }
-void RecordDefaultStoreStatus(const std::filesystem::path& store, const std::string& error) {
+void RecordDefaultStoreStatus(const std::filesystem::path& store, const std::string& error,
+                              const std::vector<PackageStoreIssue>& skipped = {}) {
     const std::string diagnostic = "Pulse extension default store: " +
-        (error.empty() ? std::string("loaded") : std::string("disabled: ") + error) + "\n";
+        (error.empty() ? (skipped.empty() ? "loaded" : "loaded with unavailable packages") : "disabled: " + error) + "\n";
     OutputDebugStringA(diagnostic.c_str());
     try {
         auto status = json::Value::Object();
@@ -93,6 +95,16 @@ void RecordDefaultStoreStatus(const std::filesystem::path& store, const std::str
         status.set("status", error.empty() ? "loaded" : "disabled");
         status.set("error", error);
         status.set("packageCount", static_cast<int>(packages.size()));
+        if (!skipped.empty()) {
+            auto unavailable = json::Value::Array();
+            for (const auto& issue : skipped) {
+                auto item = json::Value::Object();
+                item.set("id", issue.id);
+                item.set("error", issue.error);
+                unavailable.push(std::move(item));
+            }
+            status.set("skippedPackages", std::move(unavailable));
+        }
         FILETIME timestamp{};
         GetSystemTimeAsFileTime(&timestamp);
         const uint64_t ticks = (static_cast<uint64_t>(timestamp.dwHighDateTime) << 32) | timestamp.dwLowDateTime;
@@ -190,6 +202,9 @@ std::wstring PackagePublishTrustKey(size_t package) {
 std::wstring PackageNativePath(size_t package) {
     return package < packages.size() ? packages[package].native_path : std::wstring{};
 }
+std::wstring PackageDirectory(size_t package) {
+    return package < packages.size() ? packages[package].package_dir : std::wstring{};
+}
 bool PackageEnabled(size_t package) { return package < packages.size() && packages[package].enabled; }
 void SetPackageEnabled(size_t package, bool enabled) {
     if (package >= packages.size()) return;
@@ -271,7 +286,7 @@ StartupResult PrepareStartup(int argc, wchar_t** argv) {
     }
     const auto startup_failure = [&](const std::string& error) -> StartupResult {
         if (discovered_store.empty()) return Fail(error);
-        // Automatic discovery is optional. A failed transaction exposes no packages.
+        // An invalid shared registry or trust configuration exposes no packages.
         packages.clear();
         SyncCallers();
         package_store_mode = false;
@@ -288,7 +303,8 @@ StartupResult PrepareStartup(int argc, wchar_t** argv) {
             const bool developer = devmode::Enabled(path);
             std::error_code missing_error;
             const bool has_registry = std::filesystem::exists(path / L"registry.json", missing_error);
-            auto loaded = (has_registry || !developer) ? LoadPackageStore(path.wstring(), PackageStoreOptions{developer}) : PackageStoreResult{};
+            const PackageStoreOptions options{developer, !discovered_store.empty()};
+            auto loaded = (has_registry || !developer) ? LoadPackageStore(path.wstring(), options) : PackageStoreResult{};
             if (!loaded) return startup_failure(loaded.error);
             developer_mode_startup = developer;
             skipped_unsigned_packages = loaded.skipped_unsigned;
@@ -297,29 +313,20 @@ StartupResult PrepareStartup(int argc, wchar_t** argv) {
             for (size_t i = 0; i < loaded.packages.size(); ++i) {
                 RuntimePackage entry{std::move(loaded.packages[i]), true, ++manifest_generation, loaded.revisions[i]};
                 if (i < loaded.native_paths.size()) entry.native_path = std::move(loaded.native_paths[i]);
+                if (i < loaded.package_dirs.size()) entry.package_dir = std::move(loaded.package_dirs[i]);
                 if (i < loaded.publisher_ids.size()) entry.publisher_id = std::move(loaded.publisher_ids[i]);
                 next.push_back(std::move(entry));
             }
             if (developer) {
                 // Store ids (enabled or not) win; a developer folder never shadows an installed package.
-                std::vector<std::string> taken;
-                if (has_registry) {
-                    for (const auto& manifest : loaded.packages) taken.push_back(manifest.id);
-                    std::string registry_bytes;
-                    json::Value registry;
-                    if (devmode::ReadSmallFile(path / L"registry.json", registry_bytes) &&
-                        json::Parse(registry_bytes, registry, nullptr, {kMaxStoreRegistryBytes, 4}))
-                        if (const auto* items = registry.find("packages"); items && items->is_array())
-                            for (const auto& item : items->items()) taken.push_back(item.get_string("id"));
-                    for (const auto& id : loaded.skipped_unsigned) taken.push_back(id);
-                }
-                for (auto& dev : LoadDevelopmentPackages(path.wstring(), taken)) {
+                for (auto& dev : LoadDevelopmentPackages(path.wstring(), loaded.registered_ids)) {
                     if (!dev.manifest || next.size() >= kMaxStorePackages) {
                         developer_folder_errors.push_back({dev.id, dev.error.empty() ? "store_full" : dev.error});
                         continue;
                     }
                     RuntimePackage entry{std::move(*dev.manifest), true, ++manifest_generation, dev.revision};
                     entry.native_path = std::move(dev.native_path);
+                    entry.package_dir = std::move(dev.package_dir);
                     entry.developer_folder = true;
                     next.push_back(std::move(entry));
                 }
@@ -331,7 +338,7 @@ StartupResult PrepareStartup(int argc, wchar_t** argv) {
             for (size_t i = 0; i < loaded.manifest_bytes.size(); ++i)
                 trust_snapshots.push_back({std::move(loaded.manifest_bytes[i]), std::move(loaded.signatures[i]), developer});
             if (!packages.empty()) StartAudit(isolated);
-            if (!discovered_store.empty()) RecordDefaultStoreStatus(path, {});
+            if (!discovered_store.empty()) RecordDefaultStoreStatus(path, {}, loaded.skipped_invalid);
             return {};
         }
         std::wstring diagnostic;
@@ -364,6 +371,7 @@ StartupResult PrepareStartup(int argc, wchar_t** argv) {
         const auto revision = PackageRevision(bytes);
         if (revision.empty()) return Fail("Cannot hash validated manifest.");
         packages.push_back({std::move(*result.manifest), true, ++manifest_generation, revision});
+        packages[0].package_dir = path.parent_path().lexically_normal().wstring();
         if (packages[0].manifest.native)
             packages[0].native_path = (path.parent_path() /
                 std::filesystem::path(packages[0].manifest.native->library)).lexically_normal().wstring();

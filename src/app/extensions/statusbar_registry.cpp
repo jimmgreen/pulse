@@ -65,13 +65,23 @@ void Registry::RemoveOwner(uint64_t owner) {
 }
 
 size_t Registry::CountForPackage(const std::string& package_id) const {
+    return CountForPackage(0, package_id);
+}
+
+size_t Registry::CountForPackage(uintptr_t window_key, const std::string& package_id) const {
     return static_cast<size_t>(std::count_if(items_.begin(), items_.end(),
-        [&](const Item& item) { return item.package_id == package_id; }));
+        [&](const Item& item) { return item.window_key == window_key && item.package_id == package_id; }));
 }
 
 bool Registry::HasId(const std::string& package_id, const std::string& id) const {
+    return HasId(0, package_id, id);
+}
+
+bool Registry::HasId(uintptr_t window_key, const std::string& package_id, const std::string& id) const {
     return std::any_of(items_.begin(), items_.end(),
-        [&](const Item& item) { return item.package_id == package_id && item.id == id; });
+        [&](const Item& item) {
+            return item.window_key == window_key && item.package_id == package_id && item.id == id;
+        });
 }
 
 const Item* Registry::Find(uint64_t handle) const {
@@ -80,17 +90,23 @@ const Item* Registry::Find(uint64_t handle) const {
     return nullptr;
 }
 
-std::vector<View> Registry::Visible() const {
+std::vector<View> Registry::Visible(uintptr_t window_key) const {
     std::vector<View> out;
     for (const auto& item : items_) {
         if (!item.visible) continue;
-        out.push_back({item.text, item.tooltip, item.icon, item.tone, static_cast<bool>(item.click), item.handle});
+        if (window_key != 0 && item.window_key != window_key && item.window_key != 0) continue;
+        out.push_back({item.text, item.tooltip, item.icon, item.tone, static_cast<bool>(item.click), item.handle,
+                       item.package_id, item.id});
     }
     return out;
 }
 
 bool Registry::VisibleClickable(int index) const {
-    const auto views = Visible();
+    return VisibleClickable(0, index);
+}
+
+bool Registry::VisibleClickable(uintptr_t window_key, int index) const {
+    const auto views = Visible(window_key);
     return index >= 0 && static_cast<size_t>(index) < views.size() && views[static_cast<size_t>(index)].clickable;
 }
 

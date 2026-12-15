@@ -64,6 +64,15 @@ int wmain(int argc, wchar_t** argv) {
         MsgHeader reply; reply.request_id = header.request_id;
         PayloadWriter response;
         if (header.type == REQ_PING) reply.type = RSP_PONG;
+        else if (header.type == REQ_CTX_INVOKE && std::filesystem::exists(root / L"archive-mode")) {
+            HANDLE receipt = CreateFileW((root / (first_generation ? L"invoked" : L"replayed")).c_str(),
+                GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (receipt == INVALID_HANDLE_VALUE) break;
+            CloseHandle(receipt);
+            if (first_generation) break; // command was accepted, but the host died before its reply
+            reply.type = RSP_DONE;
+            response.PutU32(S_OK); response.PutU32(0); response.PutString(L"unexpected replay");
+        }
         else if (header.type == REQ_NEW_FILE) {
             if (generation && first_generation) {
                 if (partial) {

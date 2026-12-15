@@ -13,6 +13,7 @@
 #include <windows.h>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace pulse::app {
 
@@ -78,10 +79,55 @@ inline RecycleSelection RecycleSelectionOf(const Tab& tab) {
                    : RecycleSelection::None;
 }
 
+enum class DeviceSelectionAccess { Unavailable, CopyOnly, Writable };
+
+// Commands and their execution must refer to the same complete selection.
+// Use only snapshot metadata: never ask a phone for a PIDL on the UI thread.
+inline DeviceSelectionAccess ReadDeviceSelectionRows(const Tab& tab, const std::vector<int>& indices,
+                                                      std::vector<std::wstring>* ids = nullptr) {
+    if (ids) ids->clear();
+    if (indices.empty() || !tab.snapshot || tab.search_retaining_results || tab.content_results)
+        return DeviceSelectionAccess::Unavailable;
+    // EntryAt() returns a whole DirEntry by value. Use the current rows in
+    // place: checking a large selection must not copy every PIDL on repaint.
+    const auto* rows = tab.TreeEntries();
+    if (!rows) rows = tab.snapshot.get();
+    bool read_only = false;
+    for (int index : indices) {
+        if (index < 0 || static_cast<size_t>(index) >= rows->size() || !tab.EntryVisible(index))
+            return DeviceSelectionAccess::Unavailable;
+        const auto& entry = (*rows)[static_cast<size_t>(index)];
+        if (entry.shell_id.empty() || !entry.recycle_path.empty()) return DeviceSelectionAccess::Unavailable;
+        if (entry.attrs & FILE_ATTRIBUTE_READONLY) read_only = true;
+    }
+    if (ids) {
+        ids->reserve(indices.size());
+        for (int index : indices) ids->push_back((*rows)[static_cast<size_t>(index)].shell_id);
+    }
+    return read_only ? DeviceSelectionAccess::CopyOnly : DeviceSelectionAccess::Writable;
+}
+
+inline DeviceSelectionAccess ReadDeviceSelection(const Tab& tab, std::vector<std::wstring>* ids = nullptr) {
+    return ReadDeviceSelectionRows(tab, tab.SelectedIndices(), ids);
+}
+
 inline SelectionCaps ComputeSelectionCaps(const Tab& tab, const PlacesCatalog* places) {
     SelectionCaps caps;
     const int count = tab.SelectedCount();
     if (count <= 0) return caps;
+    std::wstring kind;
+    std::wstring rest;
+    if (ParsePulsePath(tab.current_path, &kind, &rest) && kind == L"device") {
+        caps.kind = SelectionKind::Device;
+        const auto access = ReadDeviceSelection(tab);
+        if (access == DeviceSelectionAccess::Unavailable) return caps;
+        caps.copy = true;
+        // A phone root lists storages: copy only.
+        if (rest.find(L'\\') == std::wstring::npos || access == DeviceSelectionAccess::CopyOnly) return caps;
+        caps.cut = caps.del = true;
+        caps.rename = count == 1;
+        return caps;
+    }
     const auto recycle = RecycleSelectionOf(tab);
     if (recycle != RecycleSelection::None) {
         caps.kind = SelectionKind::Recycle;
@@ -101,28 +147,6 @@ inline SelectionCaps ComputeSelectionCaps(const Tab& tab, const PlacesCatalog* p
                 break;
             }
         }
-        caps.del = !read_only;
-        caps.rename = count == 1 && !read_only;
-        return caps;
-    }
-    std::wstring kind;
-    std::wstring rest;
-    if (ParsePulsePath(tab.current_path, &kind, &rest) && kind == L"device") {
-        // Phone files: what Explorer offers for them, run by the shell host
-        // on their shell ids. A device root lists its storages: copy only.
-        caps.kind = SelectionKind::Device;
-        caps.copy = true;
-        if (rest.find(L'\\') == std::wstring::npos) return caps;
-        caps.cut = true;
-        bool read_only = false;
-        for (int index : tab.SelectedIndices()) {
-            if (index < 0 || static_cast<size_t>(index) >= tab.EntryCount()) continue;
-            if (tab.EntryAt(static_cast<size_t>(index)).attrs & FILE_ATTRIBUTE_READONLY) {
-                read_only = true;
-                break;
-            }
-        }
-        caps.cut = !read_only;  // a cut deletes the source afterwards
         caps.del = !read_only;
         caps.rename = count == 1 && !read_only;
         return caps;

@@ -154,10 +154,19 @@ bool OwnedBy(HWND window, HWND owner) {
 }
 void AbiAndSubscriptionChecks(Attachment &a) {
     PulseUiMountV1 table{};
-    Check(a.adapter.QueryMount(2, &table, sizeof(table)) == PULSE_ERROR_ABI &&
+    PulseUiMountV2 table2{};
+    uint32_t mask = 0;
+    Check(a.adapter.QueryMount(3, &table2, sizeof(table2)) == PULSE_ERROR_ABI &&
+        a.adapter.QueryMount(2, &table, sizeof(table)) == PULSE_ERROR_ABI &&
         a.adapter.QueryMount(1, nullptr, sizeof(table)) == PULSE_ERROR_ABI &&
-        a.adapter.QueryMount(1, &table, sizeof(table) - 1) == PULSE_ERROR_ABI,
-        "mount query rejects unknown version null table and wrong table size");
+        a.adapter.QueryMount(1, &table, sizeof(table) - 1) == PULSE_ERROR_ABI &&
+        a.adapter.QueryMount(2, &table2, sizeof(table2)) == PULSE_OK &&
+        table2.supported_placements && table2.supported_placements(table2.context, &mask) == PULSE_OK &&
+        mask == ((1u << PULSE_UI_MOUNT_WINDOW) | (1u << PULSE_UI_MOUNT_SIDEBAR) |
+                 (1u << PULSE_UI_MOUNT_WORKSPACE) | (1u << PULSE_UI_MOUNT_SIDEBAR_RIGHT) |
+                 (1u << PULSE_UI_MOUNT_BOTTOM)) &&
+        table2.set(table2.context, a.panel, 5u) == PULSE_ERROR_ARGUMENT,
+        "mount query validates V1/V2 ABI, supported_placements, null table and wrong table size");
     PulseUiMountInfo invalid{};
     uint64_t invalid_token = 42;
     Check(a.mount.get(a.mount.context, a.panel, &invalid) == PULSE_ERROR_ARGUMENT &&
@@ -282,11 +291,22 @@ void ContentionAndStopChecks(Attachment &a, Attachment &b) {
         a.mount.set(a.mount.context, b.panel, PULSE_UI_MOUNT_SIDEBAR) == PULSE_ERROR_STATE &&
         a.mount.subscribe(a.mount.context, b.panel, Events::Receive, &foreign, &token) == PULSE_ERROR_STATE && !token,
         "foreign panel handles reject get set and subscribe without affecting their owner");
-    Check(a.Set(PULSE_UI_MOUNT_SIDEBAR) == PULSE_OK && b.Set(PULSE_UI_MOUNT_SIDEBAR) == PULSE_ERROR_STATE &&
-        a.adapter.IsSidebar() && OwnedBy(b.adapter.Window(), b.host.hwnd),
-        "second attachment cannot steal occupied sidebar and remains in its owned window");
+    Check(a.Set(PULSE_UI_MOUNT_SIDEBAR) == PULSE_OK && b.Set(PULSE_UI_MOUNT_SIDEBAR) == PULSE_OK &&
+        a.adapter.IsSidebar() && b.adapter.IsSidebar() &&
+        b.adapter.IsActiveDockTab() && !a.adapter.IsActiveDockTab() &&
+        UiAdapter::DockView(a.host.hwnd).tabs.size() == 2 &&
+        UiAdapter::DockView(a.host.hwnd).ShowTabStrip() &&
+        IsWindowVisible(b.adapter.Window()) && !IsWindowVisible(a.adapter.Window()),
+        "multiple sidebar attachments coexist in dock container with active tab switching and background hiding");
+    Check(UiAdapter::ActivateDockTab(a.host.hwnd, 0) &&
+        a.adapter.IsActiveDockTab() && !b.adapter.IsActiveDockTab() &&
+        IsWindowVisible(a.adapter.Window()) && !IsWindowVisible(b.adapter.Window()),
+        "activating a dock tab brings it to front and hides the previously active docked panel");
     Check(b.Set(PULSE_UI_MOUNT_WORKSPACE) == PULSE_OK && a.Set(PULSE_UI_MOUNT_WORKSPACE) == PULSE_ERROR_STATE &&
-        a.adapter.IsSidebar() && b.adapter.IsWorkspace(), "workspace slot is independently exclusive per owner");
+        a.adapter.IsSidebar() && b.adapter.IsWorkspace() &&
+        UiAdapter::DockView(a.host.hwnd).tabs.size() == 1 &&
+        !UiAdapter::DockView(a.host.hwnd).ShowTabStrip(),
+        "workspace slot remains independently exclusive per owner and moving out shrinks dock back to single tab");
     {
         FakeHost independent;
         Check(independent.hwnd != nullptr, "create independent owner while both first-owner host slots are occupied");
@@ -301,6 +321,13 @@ void ContentionAndStopChecks(Attachment &a, Attachment &b) {
         a.Set(PULSE_UI_MOUNT_WORKSPACE) == PULSE_OK, "moving out releases slots for the other attachment");
     Check(b.ui.close(b.ui.context, b.panel) == PULSE_OK && a.Set(PULSE_UI_MOUNT_SIDEBAR) == PULSE_OK,
         "closing one attachment releases its slot without reconstructing another attachment");
+    Check(b.Create() && b.Set(PULSE_UI_MOUNT_SIDEBAR) == PULSE_OK &&
+        UiAdapter::DockView(a.host.hwnd).tabs.size() == 2 &&
+        UiAdapter::CloseDockTab(a.host.hwnd, 1) &&
+        UiAdapter::DockView(a.host.hwnd).tabs.size() == 1 &&
+        !UiAdapter::DockView(a.host.hwnd).ShowTabStrip() &&
+        a.adapter.IsActiveDockTab() && IsWindowVisible(a.adapter.Window()),
+        "closing active dock tab removes it and activates the remaining docked tab");
     Check(a.Set(PULSE_UI_MOUNT_WINDOW) == PULSE_OK, "release native sidebar before legacy claim");
     UiAdapter::SetLegacySidebar(a.host.hwnd, true);
     Check(a.Set(PULSE_UI_MOUNT_SIDEBAR) == PULSE_ERROR_STATE, "legacy declared sidebar blocks native acquisition");
@@ -356,11 +383,33 @@ void ReentrantAndFallbackChecks(Attachment &b) {
     b.Sync();
     Check(b.Info().dpi == 144 && b.Set(PULSE_UI_MOUNT_WINDOW) == PULSE_OK && b.Info().dpi == 144,
         "injected WINDOW DPI change survives host sync and idempotent window mount");
+    Check(b.Set(PULSE_UI_MOUNT_SIDEBAR) == PULSE_OK, "request dock again after explicit WINDOW DPI check");
     b.host.Resize(1200, 800);
-    Check(b.Set(PULSE_UI_MOUNT_SIDEBAR) == PULSE_OK, "return from window fallback to available host sidebar");
     b.Sync();
-    Check(b.Info().dpi == 96 && b.adapter.Window() == window && b.adapter.NodeWindow("input") == input,
-        "docked DPI follows host again without replacing panel or input");
+    Check(b.Info().placement == PULSE_UI_MOUNT_SIDEBAR && ChildOf(window, b.host.hwnd) &&
+        b.host.renderer.sidebar && b.Info().dpi == 96 &&
+        b.adapter.Window() == window && b.adapter.NodeWindow("input") == input,
+        "temporary floating fallback automatically redocks the existing panel once space returns");
+
+    b.host.Resize(650, 700);
+    b.Sync();
+    Check(b.Info().placement == PULSE_UI_MOUNT_WINDOW &&
+        b.Set(PULSE_UI_MOUNT_WINDOW) == PULSE_OK, "explicit WINDOW takes precedence over a pending dock restore");
+    b.host.Resize(1200, 800);
+    b.Sync();
+    Check(b.Info().placement == PULSE_UI_MOUNT_WINDOW && OwnedBy(window, b.host.hwnd) &&
+        !b.host.renderer.sidebar, "explicit floating panel is not automatically docked on resize");
+    Check(b.Set(PULSE_UI_MOUNT_SIDEBAR) == PULSE_OK, "explicit dock remains available after cancelling a restore");
+    b.Sync();
+    // V2 explicit dock-side overrides (SIDEBAR_RIGHT / BOTTOM) share the sidebar slot.
+    PulseUiMountV2 b_v2{};
+    Check(b.adapter.QueryMount(PULSE_UI_MOUNT_VERSION_2, &b_v2, sizeof(b_v2)) == PULSE_OK &&
+        b_v2.set(b_v2.context, b.panel, PULSE_UI_MOUNT_SIDEBAR_RIGHT) == PULSE_OK &&
+        b.Info().placement == PULSE_UI_MOUNT_SIDEBAR_RIGHT &&
+        b_v2.set(b_v2.context, b.panel, PULSE_UI_MOUNT_BOTTOM) == PULSE_OK &&
+        b.Info().placement == PULSE_UI_MOUNT_BOTTOM &&
+        UiAdapter::SidebarOccupied(b.host.hwnd),
+        "V2 SIDEBAR_RIGHT and BOTTOM dock overrides succeed and share the host sidebar slot");
     Check(b.mount.unsubscribe(b.mount.context, mover_token) == PULSE_OK &&
         b.mount.unsubscribe(b.mount.context, later_token) == PULSE_OK, "reentrant and fallback listeners stay cancellable");
     Events closer, after_close;

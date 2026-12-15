@@ -1,6 +1,7 @@
 #include "session.h"
 #include "search_tab_handoff.h"
 #include "split_tree_shape.h"
+#include "../common/path_utils.h"
 
 #include <algorithm>
 #include <memory>
@@ -44,6 +45,7 @@ LayoutTabSnapshot CaptureLayoutTab(const LayoutTab& tab) {
     snapshot.title = tab.title;
     snapshot.marker_rgb = tab.marker_rgb;
     snapshot.pinned = tab.pinned;
+    snapshot.marker_from_pin = tab.marker_from_pin;
     snapshot.group = tab.tab_group;
     snapshot.layout = static_cast<int>(tab.layout);
     std::vector<Pane*> vis;
@@ -85,6 +87,7 @@ void RestoreLayoutTab(LayoutTab& tab, const LayoutTabSnapshot& snapshot,
     tab.title = snapshot.title;
     tab.marker_rgb = snapshot.marker_rgb;
     tab.pinned = snapshot.pinned;
+    tab.marker_from_pin = snapshot.pinned && snapshot.marker_from_pin;
     tab.tab_group = snapshot.pinned ? 0 : snapshot.group;
     tab.layout = static_cast<LayoutPreset>(std::clamp(snapshot.layout, 0, 4));
     tab.focused_index = snapshot.focused;
@@ -140,6 +143,31 @@ void RestoreLayoutTab(LayoutTab& tab, const LayoutTabSnapshot& snapshot,
         tab.panes[i]->focused = static_cast<int>(i) == tab.focused_index;
         tab.panes[i]->target = static_cast<int>(i) == tab.target_index;
     }
+}
+
+void RetainPinnedTabs(std::vector<LayoutTabSnapshot>& tabs,
+                      const std::vector<WindowSessionSnapshot>& other_windows) {
+    std::erase_if(tabs, [](const auto& tab) { return !tab.pinned; });
+    // A single-window launch keeps pins from the other open windows too.
+    for (const auto& window : other_windows)
+        for (const auto& tab : window.layout_tabs)
+            if (tab.pinned) tabs.push_back(tab);
+}
+
+int EnsureStartupLocation(std::vector<LayoutTabSnapshot>& tabs, const std::wstring& location) {
+    for (size_t i = 0; i < tabs.size(); ++i) {
+        auto& tab = tabs[i];
+        for (size_t p = 0; p < tab.panes.size(); ++p) {
+            const auto& path = tab.panes[p].path;
+            if (path.empty() != location.empty()) continue;
+            if (!path.empty() && !pulse::path::EqualInsensitive(fs::NormalizePath(path), fs::NormalizePath(location)))
+                continue;
+            tab.focused = static_cast<int>(p);
+            return static_cast<int>(i);
+        }
+    }
+    tabs.emplace_back().panes.emplace_back().path = location;
+    return static_cast<int>(tabs.size()) - 1;
 }
 
 void RestoreWindowTabs(WindowTabs& tabs,

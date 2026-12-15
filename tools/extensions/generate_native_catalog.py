@@ -41,6 +41,11 @@ EXPERIMENTAL_INTERFACES = (
     "pulse.columns",
     "pulse.statusbar",
     "pulse.fileevents",
+    "pulse.messaging",
+    "pulse.actions",
+    "pulse.decorators",
+    "pulse.sidebar",
+    "pulse.ai.tools",
 )
 
 STABILITY_TIERS = {
@@ -201,6 +206,10 @@ def outputs():
                                   "PULSE_FILEOPS_INTERFACE_NAME", "PULSE_FILEOPS_VERSION_4",
                                   ["submit", "get", "cancel", "submit_to_directory", "submit_entries",
                                    "submit_directory_tree", "get_item"], version=4)
+    fileops_v5 = header_interface("fileops.h", "pulse.fileops", "PulseFileOpsV5",
+                                  "PULSE_FILEOPS_INTERFACE_NAME", "PULSE_FILEOPS_VERSION_5",
+                                  fileops_v4["operations"] + ["list", "peek", "release", "subscribe", "unsubscribe"],
+                                  version=5)
     fileops.update({
         "thread": "All calls use the owner UI thread",
         "resourceDeclarations": {"submit.transfer": ["files.transferCurrentSelection", "operations.own"],
@@ -209,6 +218,8 @@ def outputs():
                         "submit_entries": ["files.transferFromDirectory", "files.transferToDirectory", "files.readDirectory", "operations.own"],
                         "submit_directory_tree": ["files.transferDirectoryTree", "files.transferToDirectory", "files.readDirectory", "operations.own"],
                         "get_item": ["operations.own"],
+                        "list": ["operations.own"], "peek": ["operations.own"], "release": ["operations.own"],
+                        "subscribe": ["operations.own"],
                         "get": ["operations.own"], "cancel": ["operations.own"]},
         "operationContract": {"copy": "Current selection to the other visible pane",
                               "move": "Current selection to the other visible pane",
@@ -221,29 +232,44 @@ def outputs():
         "supportedVersions": [{"version": 1, "table": "PulseFileOpsV1", "operations": fileops_v1["operations"]},
                               {"version": 2, "table": "PulseFileOpsV2", "operations": fileops["operations"]},
                               {"version": 3, "table": "PulseFileOpsV3", "operations": fileops_v3["operations"]},
-                              {"version": 4, "table": "PulseFileOpsV4", "operations": fileops_v4["operations"]}],
+                              {"version": 4, "table": "PulseFileOpsV4", "operations": fileops_v4["operations"]},
+                              {"version": 5, "table": "PulseFileOpsV5", "operations": fileops_v5["operations"]}],
+        "queue": "V5 lists only this attachment's unconsumed requests in submission order. Peek and notifications preserve terminal results. Release discards a terminal request, including unread tree items. Subscribe yields a deferred initial snapshot and coalesced changes on the owner UI thread.",
         "destinationLifetime": "Closing a directory handle cancels preparation/confirmation before task submission; afterward cancellation uses the request ID. Refresh preserves the handle. Paths resolve at worker preparation; controlled object identity applies after preparation.",
         "confirmation": "Always uses Pulse native confirmation before mutation; plugin cannot bypass or supply confirmation",
         "progress": "get returns a synchronous task-owned snapshot; request and task IDs are attachment-owned",
-        "limits": {"sources": 64, "activeRequestsPerAttachment": 32},
+        "limits": {"sources": 64, "activeRequestsPerAttachment": 32, "queueSubscriptions": 8},
         "cancellation": "Cancel signals preparation/confirmation/task cancellation; completed filesystem effects are not rolled back",
         "documentation": "sdk/native/README.md",
         "validationStatus": "Author contract only; real host operation acceptance requires separate behavior evidence"
     })
-    fileops["version"] = 4
-    fileops["operations"] = fileops_v4["operations"]
-    fileops["headerContract"] = fileops_v4["headerContract"]
+    fileops["version"] = 5
+    fileops["operations"] = fileops_v5["operations"]
+    fileops["headerContract"] = fileops_v5["headerContract"]
     fileops["sourceSnapshot"] = "submit_entries accepts only unique ordinary non-reparse file entry IDs from the exact current snapshot; size and modified time are revalidated during worker preparation. Refresh or either handle closing before task submission cancels preparation/confirmation."
     fileops["resultLifetime"] = "Native accepted requests retain their exact task result until terminal get consumes it or the attachment closes; owner/package-bound retention is bounded by the 32-request attachment limit."
     fileops["treeTransfer"] = "submit_directory_tree accepts one ordinary folder from the exact current snapshot and copies it to a new root named after its source leaf. Limits: 128 directories, 512 files, 1 MiB of plan paths. get_item returns each file's relative path and terminal result. Directories remain visible even if a later file fails; no rollback is implied."
-    mount = header_interface("ui_mount.h", "pulse.ui.mount", "PulseUiMountV1",
-                             "PULSE_UI_MOUNT_INTERFACE", "PULSE_UI_MOUNT_VERSION_1",
-                             ["set", "get", "subscribe", "unsubscribe"])
+    mount_v1 = header_interface("ui_mount.h", "pulse.ui.mount", "PulseUiMountV1",
+                                "PULSE_UI_MOUNT_INTERFACE", "PULSE_UI_MOUNT_VERSION_1",
+                                ["set", "get", "subscribe", "unsubscribe"])
+    mount_v2 = header_interface("ui_mount.h", "pulse.ui.mount", "PulseUiMountV2",
+                             "PULSE_UI_MOUNT_INTERFACE", "PULSE_UI_MOUNT_VERSION_2",
+                             ["set", "get", "subscribe", "unsubscribe", "supported_placements"],
+                             version=2)
+    mount = header_interface("ui_mount.h", "pulse.ui.mount", "PulseUiMountV3",
+                             "PULSE_UI_MOUNT_INTERFACE", "PULSE_UI_MOUNT_VERSION_3",
+                             mount_v2["operations"] + ["get_bounds", "set_window_bounds", "activate",
+                                                       "register_drop_target", "unregister_drop_target"], version=3)
     mount.update({
+        "window": "V3 reads bounds and activates a panel. Only independent windows can be repositioned. Screen positions are pixels, dimensions and client drop rectangles are DIPs.",
+        "drop": "Panel-local enter, over, leave and drop. Only DROP carries borrowed file paths. A target can accept COPY or decline. The host does not perform a file operation.",
         "thread": "All calls and callbacks run on owner UI thread",
-        "placements": {"window": 0, "sidebar": 1, "workspace": 2},
+        "supportedVersions": [{"version": 1, "table": "PulseUiMountV1", "operations": mount_v1["operations"]},
+                              {"version": 2, "table": "PulseUiMountV2", "operations": mount_v2["operations"]},
+                              {"version": 3, "table": "PulseUiMountV3", "operations": mount["operations"]}],
+        "placements": {"window": 0, "sidebar": 1, "workspace": 2, "sidebar_right": 3, "bottom": 4},
         "panel": "Uses the existing pulse.ui.model panel; moving preserves the HWND, tree, state, subscriptions and data bindings.",
-        "ownership": "One native occupant per owner sidebar/workspace slot, multiple independent owned windows. Busy slots fail without replacing the occupant. Closing, stopping or destroying owner releases the slot.",
+        "ownership": "Up to 8 native panels may coexist in the owner's extension dock container (SIDEBAR, SIDEBAR_RIGHT and BOTTOM; Tab Strip appears at >=2 panels, 0 pixels at <=1 panel) while WORKSPACE and legacy declared sidebars remain single-slot exclusive per owner. Multiple independent owned windows are allowed. Closing, stopping or destroying owner releases dock tabs and slots.",
         "events": "Deferred initial snapshot; size, DPI, theme, focus and placement changes coalesce per host turn. Callbacks can move, close or unsubscribe without nesting.",
         "limits": {"subscriptionsPerAttachment": 16},
         "narrowLayout": "Unavailable dock geometry falls back to an owned window; get and callbacks report actual placement.",
@@ -253,44 +279,59 @@ def outputs():
     commands_v1 = header_interface("commands.h", "pulse.commands", "PulseCommandsV1",
                                    "PULSE_COMMANDS_INTERFACE_NAME", "PULSE_COMMANDS_VERSION_1",
                                    ["register_command", "unregister_command"])
-    commands = header_interface("commands.h", "pulse.commands", "PulseCommandsV2",
-                                "PULSE_COMMANDS_INTERFACE_NAME", "PULSE_COMMANDS_VERSION_2",
-                                ["register_command", "unregister_command", "update_command", "set_command_flags"],
-                                version=2)
+    commands_v2 = header_interface("commands.h", "pulse.commands", "PulseCommandsV2",
+                                   "PULSE_COMMANDS_INTERFACE_NAME", "PULSE_COMMANDS_VERSION_2",
+                                   ["register_command", "unregister_command", "update_command", "set_command_flags"],
+                                   version=2)
+    commands = header_interface("commands.h", "pulse.commands", "PulseCommandsV3",
+                                "PULSE_COMMANDS_INTERFACE_NAME", "PULSE_COMMANDS_VERSION_3",
+                                ["register_command", "unregister_command", "update_command", "set_command_flags",
+                                 "register_menu_provider", "unregister_menu_provider"],
+                                version=3)
     commands.update({
-        "thread": "Owner UI thread; register during plugin entry, before panel activation",
-        "limits": {"commandsPerAttachment": 32, "selectionEntries": 4096, "extensions": 32, "extensionBytes": 32},
+        "commandFlags": "NO_CONTEXT_MENU omits a command from context menus without disabling a toolbar pin. DISABLED blocks invocation until cleared. Older hosts reject unknown bits.",
+        "thread": "Owner UI thread for command/provider registration and command invoke callbacks; V3 menu provider query callbacks run on a dedicated per-provider worker thread under a shared 30 ms pre-popup deadline",
+        "limits": {"commandsPerAttachment": 32, "menuProvidersPerPackage": 1, "menuProviderTimeoutMs": 30, "menuProviderSelectionPaths": 64, "menuProviderDynamicItems": 16, "menuProviderOverrides": 32, "selectionEntries": 4096, "extensions": 32, "extensionBytes": 32},
         "supportedVersions": [{"version": 1, "table": "PulseCommandsV1", "operations": commands_v1["operations"]},
-                              {"version": 2, "table": "PulseCommandsV2", "operations": commands["operations"]}],
+                              {"version": 2, "table": "PulseCommandsV2", "operations": commands_v2["operations"]},
+                              {"version": 3, "table": "PulseCommandsV3", "operations": commands["operations"]}],
         "icons": "All 68 built-in StoreIcon IDs (0..67), custom PulseIconsV1 / contributes.icons IDs (>= 0x10000), or icon_name resolution",
-        "conditions": "Selection count range, allowed file/directory/background kinds, lowercase dotted extension include/exclude list, and runtime show/hide/checked/separator/primary flags",
+        "conditions": "Selection count range, allowed file/directory/background kinds, lowercase dotted extension include/exclude list, runtime show/hide/checked/separator/primary flags, and V3 pre-popup dynamic command overrides/items (3 consecutive timeouts trip a 30-second circuit breaker)",
         "invocation": "Host rechecks conditions and captures current loaded selection before invoking; snapshot strings/arrays borrowed only through callback return",
         "shortcuts": "Owner main UI only, not global hotkeys; built-in shortcuts take precedence; editors do not dispatch plugin shortcuts; duplicate owner shortcuts rejected",
-        "toolbar": "Stable native:package:command identity persists in existing toolbar_tools; menu tokens are transient; update_command and set_command_flags preserve command IDs",
-        "lifecycle": "Unregister/stop invalidates tokens; IDs never reused; host waits for active callbacks before unloading",
+        "toolbar": "Stable native:package:command identity persists in existing toolbar_tools; menu tokens are transient (dynamic V3 tokens use 0x30000000..0x3000FFFF); update_command and set_command_flags preserve command IDs",
+        "lifecycle": "Unregister/stop invalidates tokens and drains active menu provider workers; IDs never reused; host waits for active callbacks before unloading",
         "documentation": "sdk/native/README.md"
     })
     abi = (ROOT / "sdk/native/include/pulse/abi.h").read_text(encoding="utf-8")
     catalog["sdkPreview"] = int(re.search(r"#define PULSE_SDK_PREVIEW (\d+)u?", abi).group(1))
-    preview = header_interface("preview.h", "pulse.preview", "PulsePreviewV1",
-                               "PULSE_PREVIEW_INTERFACE_NAME", "PULSE_PREVIEW_VERSION_1",
-                               ["register_provider", "unregister_provider"])
+    preview_v1 = header_interface("preview.h", "pulse.preview", "PulsePreviewV1",
+                                  "PULSE_PREVIEW_INTERFACE_NAME", "PULSE_PREVIEW_VERSION_1",
+                                  ["register_provider", "unregister_provider"])
+    preview = header_interface("preview.h", "pulse.preview", "PulsePreviewV2",
+                               "PULSE_PREVIEW_INTERFACE_NAME", "PULSE_PREVIEW_VERSION_2",
+                               ["register_provider", "unregister_provider", "register_provider_v2",
+                                "set_states", "update_model"],
+                               version=2)
     preview.update({
-        "thread": "Register/unregister on owner UI thread during entry. Provider callback runs on a host worker, at most two concurrent calls per instance; synchronize shared userdata. Never call UI APIs from provider callbacks.",
-        "limits": {"providersPerInstance": 16, "concurrentCallsPerInstance": 2, "extensionMinBytes": 2, "extensionMaxBytes": 32, "archiveEntries": 4096, "archivePathUtf8Bytes": 4194304, "entryPathBytes": 32768, "formatBytes": 128, "bitmapDimension": 4096, "bitmapBytes": 16777216, "modelNodes": 128, "modelDepth": 8, "modelBytes": 65536},
-        "results": ["archive", "bitmap", "ui_model"],
-        "resultKinds": {name: int(value) for name, value in re.findall(r"(PULSE_PREVIEW_(?:ARCHIVE|BITMAP|UI_MODEL))\s*=\s*(\d+)u?", preview["headerContract"]["text"])},
-        "model": "PULSE_PREVIEW_UI_MODEL uses borrowed PulseUiModelTree* model. Host converts and copies on the provider worker; Quick Preview and Details use existing docked controls. Local state/actions are supported; command_count > 0 returns UNAVAILABLE. Limits: 128 nodes, depth 8, 64 KiB. Non-null data_source, context.* bindings and action.data_operation remain unsupported.",
+        "thread": "Register/unregister, on_command, set_states, and update_model run on owner UI thread. Provider callback runs on a host worker, at most two concurrent calls per instance; synchronize shared userdata. Never call UI APIs from provider callbacks.",
+        "supportedVersions": [{"version": 1, "table": "PulsePreviewV1", "operations": preview_v1["operations"]},
+                              {"version": 2, "table": "PulsePreviewV2", "operations": preview["operations"]}],
+        "limits": {"providersPerInstance": 16, "concurrentCallsPerInstance": 2, "extensionMinBytes": 2, "extensionMaxBytes": 32, "archiveEntries": 4096, "archivePathUtf8Bytes": 4194304, "entryPathBytes": 32768, "formatBytes": 128, "bitmapDimension": 4096, "bitmapBytes": 16777216, "modelNodes": 384, "modelDepth": 12, "modelBytes": 262144, "textBytes": 524288, "hexBytes": 262144},
+        "results": ["archive", "bitmap", "ui_model", "text", "markdown", "table", "tree", "hex"],
+        "resultKinds": {name: int(value) for name, value in re.findall(r"(PULSE_PREVIEW_(?:ARCHIVE|BITMAP|UI_MODEL|TEXT|MARKDOWN|TABLE|TREE|HEX))\s*=\s*(\d+)u?", preview["headerContract"]["text"])},
+        "model": "PULSE_PREVIEW_UI_MODEL uses borrowed PulseUiModelTree* model. Host converts and copies on the provider worker; Quick Preview and Details use existing docked controls. V1 providers (or V2 providers without on_command) support local state/actions only and return UNAVAILABLE for command_count > 0. V2 providers registered via register_provider_v2 with on_command receive declared UI_MODEL commands on the owner UI thread with surface_id and path, and may call set_states/update_model while the preview surface is open. Shares pulse.ui.model limits: 384 nodes, depth 12, 256 KiB UTF-8.",
+        "richFormats": "V2 PulsePreviewResult appends text_content and text_flags (must be 0; V1 callers using PULSE_PREVIEW_RESULT_SIZE_V1 remain compatible): TEXT (<=512 KiB UTF-8), MARKDOWN (<=512 KiB UTF-8 parsed on worker), TABLE (<=512 KiB UTF-8 CSV/TSV/PSV/semicolon), TREE (<=512 KiB UTF-8 JSON/XML/indented outline), and HEX (<=256 KiB raw bytes in text_content or pixels/byte_count). Valid pulse:vfs:... paths are eligible for previews and thumbnails.",
         "publish": "Call request.publish on the callback worker. It synchronously copies borrowed result strings, entries, pixels and UI model. At most one successful publish per callback; returning OK without a result fails. Request and contexts expire when callback returns.",
         "bitmap": "Premultiplied BGRA, positive dimensions, stride >= width*4 and byte_count == stride*height within limits.",
-        "thumbnails": "Appended PulsePreviewProvider.flags PULSE_PREVIEW_PROVIDER_THUMBNAIL (1) also routes grid thumbnails of local files for that extension to the same callback, on host thumbnail threads within the same two-call budget, with appended request.purpose PULSE_PREVIEW_PURPOSE_THUMBNAIL (1) and pixels = wanted longest edge. Only a BITMAP result is used; errors, other kinds, cancellation or no worker slot within ~2 s fall back to the system thumbnail. The host scales larger bitmaps down and caches results in memory and on disk by path, size and modified time. Descriptors sized without flags register as preview-only; unknown flag bits return ARGUMENT. C++: pulse::sdk::PreviewClient / PreviewContext, App::AddPreview(ext, fn, flags).",
+        "thumbnails": "Appended PulsePreviewProvider.flags PULSE_PREVIEW_PROVIDER_THUMBNAIL (1) also routes grid thumbnails of local and VFS files for that extension to the same callback, on host thumbnail threads within the same two-call budget, with appended request.purpose PULSE_PREVIEW_PURPOSE_THUMBNAIL (1) and pixels = wanted longest edge. Only a BITMAP result is used; errors, other kinds, cancellation or no worker slot within ~2 s fall back to the system thumbnail. The host scales larger bitmaps down and caches results in memory and on disk by path, size and modified time. Descriptors sized without flags register as preview-only; unknown flag bits return ARGUMENT. C++: pulse::sdk::PreviewClient / PreviewContext, App::AddPreview(ext, fn, flags), App::AddInteractivePreview(...).",
         "providerFlags": {name: int(value) for name, value in re.findall(r"(PULSE_PREVIEW_PROVIDER_THUMBNAIL)\s*=\s*(\d+)u?", preview["headerContract"]["text"])},
         "purposes": {name: int(value) for name, value in re.findall(r"(PULSE_PREVIEW_PURPOSE_(?:PREVIEW|THUMBNAIL))\s*=\s*(\d+)u?", preview["headerContract"]["text"])},
         "cancellation": "Poll request.cancelled during work and return promptly. Cancellation discards results; stale selection results are not displayed. Unregister retires immediately and returns STATE while callbacks drain; retain userdata and retry on UI thread until OK or retain through destroy. Stop retains the DLL until all provider callbacks return.",
         "errors": "No exceptions cross ABI. Check publish status. Do not retain request/publish/cancel contexts, call UI APIs from workers, or free memory owned by the other side.",
-        "unavailable": ["preview native command callbacks (command_count > 0)", "non-null data_source", "context.* bindings", "non-null action.data_operation"],
+        "unavailable": ["V1 preview native command callbacks (command_count > 0 without V2 on_command)", "non-null data_source", "context.* bindings", "non-null action.data_operation"],
         "documentation": "sdk/native/README.md",
-        "validationStatus": "P1.3 archive/bitmap/UI-model host acceptance recorded in implementation roadmap; extraction tasks remain separate"
+        "validationStatus": "V1 archive/bitmap/UI-model + V2 rich formats and interactive UI_MODEL previews"
     })
     tasks = header_interface("tasks.h", "pulse.tasks", "PulseTasksV1",
                              "PULSE_TASKS_INTERFACE_NAME", "PULSE_TASKS_VERSION_1",
@@ -350,7 +391,7 @@ def outputs():
     dialogs.update({
         "thread": "Owner UI thread for all calls and callbacks; show returns at once and the dialog answers later",
         "limits": {"dialogsPerSession": 1, "buttons": 3, "titleUtf8Bytes": 128, "messageUtf8Bytes": 2048,
-                   "widthDip": [360, 720], "formHeightDip": 640, "commandSubscriptions": 32},
+                   "widthDip": [360, 720], "formHeightDip": 640, "commandSubscriptions": 128, "setStatesBatch": 256},
         "supportedVersions": [{"version": 1, "table": "PulseDialogsV1", "operations": dialogs_v1["operations"]},
                               {"version": 2, "table": "PulseDialogsV2", "operations": dialogs["operations"]}],
         "presentation": "Host-drawn Fluent modal over the owner window guarded by PickerOwnerGuard: title, optional message, optional UI-model form, 1-3 footer buttons (standard/primary/danger). Text inputs with kind password are masked. V1 rejects declared model commands with UNAVAILABLE; V2 supports non-closing in-dialog command callbacks (subscribe_command/unsubscribe_command), dynamic model updates (update_model), synchronous state queries (get_state), and automatic nested picker parenting.",
@@ -374,12 +415,19 @@ def outputs():
         "lifetime": "Descriptor strings and layer arrays copied synchronously; dynamic icons unregistered automatically when session closes",
         "documentation": "sdk/native/include/pulse/icons.h"
     })
-    diagnostics = header_interface("diagnostics.h", "pulse.diagnostics", "PulseDiagnosticsV1",
-                                   "PULSE_DIAGNOSTICS_INTERFACE_NAME", "PULSE_DIAGNOSTICS_VERSION_1",
-                                   ["get_last_error", "clear_last_error"])
+    diagnostics_v1 = header_interface("diagnostics.h", "pulse.diagnostics", "PulseDiagnosticsV1",
+                                      "PULSE_DIAGNOSTICS_INTERFACE_NAME", "PULSE_DIAGNOSTICS_VERSION_1",
+                                      ["get_last_error", "clear_last_error"])
+    diagnostics = header_interface("diagnostics.h", "pulse.diagnostics", "PulseDiagnosticsV2",
+                                   "PULSE_DIAGNOSTICS_INTERFACE_NAME", "PULSE_DIAGNOSTICS_VERSION_2",
+                                   ["get_last_error", "clear_last_error", "log"],
+                                   version=2)
     diagnostics.update({
-        "thread": "Owner UI thread for all calls and synchronous callbacks",
-        "presentation": "Per-session structured failure record (status, monotonic sequence, interface_name, operation, subject, field, message) populated by pulse.ui.model, pulse.dialogs, pulse.settings.pages, pulse.pickers, pulse.workbench, pulse.tray, pulse.search, pulse.shell, pulse.associations, pulse.vfs, and pulse.columns.",
+        "thread": "get_last_error and clear_last_error run on owner UI thread; V2 log() is thread-safe and may be called from any thread",
+        "supportedVersions": [{"version": 1, "table": "PulseDiagnosticsV1", "operations": diagnostics_v1["operations"]},
+                              {"version": 2, "table": "PulseDiagnosticsV2", "operations": diagnostics["operations"]}],
+        "limits": {"logCategoryBytes": 64, "logMessageUtf8Bytes": 1024, "logRatePerSecond": 60, "logBurstCapacity": 60},
+        "presentation": "Per-session structured failure record (status, monotonic sequence, interface_name, operation, subject, field, message) populated by host adapters, plus V2 rate-limited structured runtime logging (extension_log) supporting INFO/WARN/ERROR from any thread without overwriting last_error.",
         "lifetime": "get_last_error invokes callback synchronously; borrowed PulseStringView slices expire when callback returns. Successful host calls preserve the prior failure until clear_last_error.",
         "documentation": "sdk/native/include/pulse/diagnostics.h"
     })
@@ -466,7 +514,7 @@ def outputs():
     vfs.update({
         "thread": "Owner UI thread for register_mount, unregister_mount, invalidate_path, and open_path; provider list_dir, extract_file, and stat callbacks execute asynchronously on host worker threads",
         "limits": {"maxMountsPerSession": 32, "maxEntriesPerListing": 50000, "mountIdBytes": 64, "displayNameUtf8Bytes": 128, "iconGlyphUtf8Bytes": 16, "entryNameUtf8Bytes": 255, "relPathUtf8Bytes": 4096, "maxPathSegments": 64},
-        "presentation": "Read/extract Virtual File System provider registration under pulse:vfs:<package_id>/<mount_id>[/<rel_path>], integrating asynchronous directory listing, breadcrumb display names, temp extraction on file open, and session drain safety before DLL unload.",
+        "presentation": "Read/extract Virtual File System provider registration under pulse:vfs:<package_id>/<mount_id>[/<rel_path>], integrating asynchronous directory listing, breadcrumb display names, optional sidebar visibility via PULSE_VFS_CAP_SIDEBAR (1u << 6), VFS-eligible previews/thumbnails/columns/context/commands, temp extraction on file open, and session drain safety before DLL unload.",
         "lifetime": "Mount descriptors copied synchronously; provider callbacks receive cooperative cancellation token that asserts automatically when host cancels or unregisters mount; Session::Drain waits for active provider calls via CallbackActive() before closing the module.",
         "documentation": "sdk/native/include/pulse/vfs.h"
     })
@@ -476,7 +524,7 @@ def outputs():
     columns.update({
         "thread": "Owner UI thread for register_column, register_badge, set_title, invalidate, and unregister; provider query callbacks execute asynchronously on a host worker thread in batches and must never wait for the UI thread",
         "limits": {"columnsPerPackage": 4, "badgesPerPackage": 4, "batchItems": 64, "cellTextUtf8Bytes": 256, "idBytes": 64, "titleUtf8Bytes": 64, "extensionsBytes": 512, "cachedValuesPerProvider": 20000, "widthDipMin": 48, "widthDipMax": 480},
-        "presentation": "Display-only Details columns appended after the built-in columns and small icon badges at the top-right of item icons (one per item: the first provider in registration order wins), for local folders; the user hides or shows each provider from the column header menu and resizes its column; values are asked lazily for visible rows and cached until invalidate.",
+        "presentation": "Sortable and groupable Details columns appended after the built-in columns and small icon badges at the top-right of item icons (one per item: the first provider in registration order wins), for local and VFS folders; V2 PulseColumnValue optionally supplies numeric sort_number and custom group_label while preserving V1 binary compatibility (PULSE_COLUMN_VALUE_V1_SIZE); values are asked lazily for visible rows, prefetched asynchronously, and re-sorted with pacing until invalidate.",
         "lifetime": "Descriptors copied synchronously; unregister returns once a running query for the provider has returned (is_cancelled reads nonzero meanwhile); session close unregisters every provider and waits for running queries before DLL unload.",
         "documentation": "sdk/native/include/pulse/columns.h"
     })
@@ -486,7 +534,7 @@ def outputs():
     statusbar.update({
         "thread": "Owner UI thread for add_item, update_item, set_visible, and remove_item; on_click callbacks run on the owner UI thread",
         "limits": {"itemsPerPackage": 2, "idBytes": 64, "textUtf8Bytes": 64, "tooltipUtf8Bytes": 256, "iconBytes": 96},
-        "presentation": "Small text and/or icon items in the main window status bar after the folder text and the Git chip, in registration order, tinted by tone; a click runs the plugin callback and hovering shows the tooltip; items that no longer fit a narrow window are dropped whole.",
+        "presentation": "Window-scoped small text and/or icon items in the owner window status bar after the folder text and the Git chip, in registration order, tinted by tone; a click runs the plugin callback and hovering shows the tooltip; items that no longer fit a narrow window are dropped whole.",
         "lifetime": "Descriptors copied synchronously; remove_item returns after a click callback already running for the item has returned; session close removes every item of the package.",
         "documentation": "sdk/native/include/pulse/statusbar.h"
     })
@@ -500,8 +548,169 @@ def outputs():
         "lifetime": "Event strings are borrowed for the callback; unsubscribe returns after a running callback for the subscription returned; session close removes every subscription.",
         "documentation": "sdk/native/include/pulse/fileevents.h"
     })
-    refreshed_names = ("pulse.ui", "pulse.ui.model", "pulse.ui.data", "pulse.directories", "pulse.context", "pulse.fileops", "pulse.ui.mount", "pulse.commands", "pulse.preview", "pulse.tasks", "pulse.staging", "pulse.settings.pages", "pulse.dialogs", "pulse.icons", "pulse.diagnostics", "pulse.pickers", "pulse.workbench", "pulse.tray", "pulse.search", "pulse.shell", "pulse.associations", "pulse.vfs", "pulse.columns", "pulse.statusbar", "pulse.fileevents")
-    catalog["interfaces"] = [item for item in catalog["interfaces"] if item["name"] not in refreshed_names] + [model, data, directories, context, fileops, mount, commands, preview, tasks, staging, settings_pages, dialogs, icons, diagnostics, pickers, workbench, tray, search, shell, associations, vfs, columns, statusbar, fileevents]
+    messaging_v1 = header_interface("messaging.h", "pulse.messaging", "PulseMessagingV1",
+                                 "PULSE_MESSAGING_INTERFACE_NAME", "PULSE_MESSAGING_VERSION_1",
+                                 ["register_service", "unregister_service", "call", "subscribe", "unsubscribe", "publish"])
+    messaging = header_interface("messaging.h", "pulse.messaging", "PulseMessagingV2",
+                                 "PULSE_MESSAGING_INTERFACE_NAME", "PULSE_MESSAGING_VERSION_2",
+                                 messaging_v1["operations"] + ["discover", "call_async", "cancel"], version=2)
+    messaging.update({
+        "supportedVersions": [{"version": 1, "table": "PulseMessagingV1", "operations": messaging_v1["operations"]},
+                              {"version": 2, "table": "PulseMessagingV2", "operations": messaging["operations"]}],
+        "thread": "Owner UI thread. Register during activation, send after activation. V2 call_async defers a synchronous provider to a later host turn. Keep callbacks short.",
+        "discovery": "V2 lists services of active peers, optionally filtered by package and service name. No package is started.",
+        "cancellation": "Cancellation or requester stop suppresses pending replies. Provider replacement fails a queued call with UNAVAILABLE.",
+        "scope": "Different active packages in one owner window. Explicit service and topic registration only. Sender identity is supplied by Pulse.",
+        "limits": {"services": 16, "subscriptions": 32, "nameBytes": 64, "payloadBytes": 65536, "pendingCalls": 16},
+        "documentation": "sdk/native/include/pulse/messaging.h"
+    })
+    actions_v1 = header_interface("actions.h", "pulse.actions", "PulseActionsV1",
+                               "PULSE_ACTIONS_INTERFACE", "PULSE_ACTIONS_VERSION_1",
+                               ["nav_back", "nav_forward", "nav_up", "nav_refresh",
+                                "tab_new", "tab_close_active", "tab_duplicate", "tab_activate",
+                                "tab_set_pinned", "tab_set_color", "tab_query_state",
+                                "set_layout", "pane_focus", "pane_query_state",
+                                "view_set_mode", "view_set_sort",
+                                "selection_select_all", "selection_invert", "selection_clear"])
+    actions_v2 = header_interface("actions.h", "pulse.actions", "PulseActionsV2",
+                               "PULSE_ACTIONS_INTERFACE", "PULSE_ACTIONS_VERSION_2",
+                               actions_v1["operations"] + ["view_read", "view_reveal", "selection_apply"], version=2)
+    actions_v3 = header_interface("actions.h", "pulse.actions", "PulseActionsV3",
+                               "PULSE_ACTIONS_INTERFACE", "PULSE_ACTIONS_VERSION_3", actions_v2["operations"] +
+                               ["workspace_read", "pane_read", "view_set_filter", "view_set_group"], version=3)
+    actions = header_interface("actions.h", "pulse.actions", "PulseActionsV4",
+                               "PULSE_ACTIONS_INTERFACE", "PULSE_ACTIONS_VERSION_4",
+                               actions_v3["operations"] + ["workspace_subscribe", "workspace_unsubscribe"], version=4)
+    actions.update({
+        "workspaceEvents": "V4 coalesces changes to tabs, layouts, focus, navigation, selection and view across the owner window. Initial event is deferred. Reread the affected tab or all tabs for UINT32_MAX. Sequence numbers are not page revisions.",
+        "workspace": "V3 reads one tab in screen order or a paged listing without changing focus. Each attachment has a separate read-only pane revision. Filter and group changes consume a focused view_read revision. Custom groups use a visible column owned by the caller.",
+        "supportedVersions": [{"version": 1, "table": "PulseActionsV1", "operations": actions_v1["operations"]},
+                              {"version": 2, "table": "PulseActionsV2", "operations": actions_v2["operations"]},
+                              {"version": 3, "table": "PulseActionsV3", "operations": actions_v3["operations"]},
+                              {"version": 4, "table": "PulseActionsV4", "operations": actions["operations"]}],
+        "view": "V2 pages the focused ordinary listing after filtering and group collapse. Start at revision=0/offset=0. Reuse the returned revision for further pages, reveal without selecting, or one atomic selection (replace/add/remove/toggle). Re-read on ERROR_STATE. Borrowed callback data expires on return.",
+        "resourceDeclarations": {op: ["context.read", "files.readCurrentDirectory"]
+                                 for op in ("view_read", "view_reveal", "selection_apply", "view_set_filter", "view_set_group")}
+                                | {op: ["context.read", "files.readDirectory"] for op in ("workspace_read", "pane_read")}
+                                | {"workspace_subscribe": ["context.read", "files.readDirectory", "context.events"]},
+        "resourceDeclarationPolicy": "V1 operations are unchanged. V2 through V4 check all resources listed per operation and return PULSE_ERROR_PERMISSION when missing. Unsubscribe needs only the original attachment and its subscription ID.",
+        "limits": {"viewPageRows": 256, "selectionRows": 4096, "activeViewRevisionsPerAttachment": 1, "workspaceSubscriptions": 16},
+        "thread": "Owner UI thread for all calls",
+        "presentation": "Strictly typed workspace action bridge bound to the calling plugin's owner window and CallerBinding generation: navigation (back/forward/up/refresh), tab management (new/close/duplicate/activate/pin/color/query, protecting last and pinned tabs), pane layout & focus (presets 0..4, focus, query), view mode/sort, and selection manipulation on loaded ordinary directories.",
+        "lifetime": "All calls execute synchronously on the owner UI thread and reject stale CallerBinding generations or closed sessions with PULSE_ERROR_STATE.",
+        "documentation": "sdk/native/include/pulse/actions.h"
+    })
+    decorators = header_interface("decorators.h", "pulse.decorators", "PulseDecoratorsV1",
+                                  "PULSE_DECORATORS_INTERFACE", "PULSE_DECORATORS_VERSION_1",
+                                  ["register_item_decorator", "register_details_provider", "invalidate", "unregister"])
+    decorators.update({
+        "thread": "Owner UI thread for register/invalidate/unregister; item decorator batch queries and details metadata queries run asynchronously on dedicated host worker threads and must never wait on the UI thread",
+        "limits": {"itemDecoratorsPerPackage": 2, "detailsProvidersPerPackage": 2, "batchItems": 64, "pillsPerItem": 2, "badgesPerItem": 3, "detailsCardsPerItem": 4, "detailsRowsPerCard": 12, "idBytes": 64, "titleUtf8Bytes": 64, "extensionsBytes": 512, "rowAlphaRange": [0.04, 0.14]},
+        "presentation": "Deep file-list row tint/left accent bar, filename color override (precedence: HighContrast > Git > Decorator > Tag > Default), inline pill badges (up to 2), multi-corner icon badges (up to 3 merged with pulse.columns badges, converging to <=2 on 16 DIP Details icons while avoiding built-in link/protected/cloud/mtime corners), and collapsible details-panel metadata cards with tone and monospace value formatting for local and mounted VFS paths.",
+        "lifetime": "Descriptors copied synchronously; results cached per (path, size, mtime) until file change or invalidate; unregister blocks until any running query callback returns (observing is_cancelled != 0); session close drains all workers before DLL unload.",
+        "documentation": "sdk/native/include/pulse/decorators.h"
+    })
+    sidebar = header_interface("sidebar.h", "pulse.sidebar", "PulseSidebarV1",
+                               "PULSE_SIDEBAR_INTERFACE", "PULSE_SIDEBAR_VERSION_1",
+                               ["register_section", "unregister_section", "upsert_item", "remove_item", "set_item_badge"])
+    sidebar.update({
+        "thread": "Owner UI thread for register_section, unregister_section, upsert_item, remove_item, and callbacks; set_item_badge is safe from any thread and atomically bumps the host sidebar revision",
+        "limits": {"sectionsPerPackage": 2, "itemsPerSection": 32, "globalPluginSectionsPerWindow": 8, "treeDepth": 2, "idBytes": 64, "titleUtf8Bytes": 64, "railTitleUtf8Bytes": 32, "labelUtf8Bytes": 96, "detailUtf8Bytes": 256, "badgeUtf8Bytes": 32, "targetPathUtf8Bytes": 4096},
+        "presentation": "Window-scoped custom sidebar sections and 2-level collapsible trees with custom icons, tones, right-aligned badges, command callbacks, and allowlisted navigation targets (local drive paths, valid pulse:vfs:... URIs, and exact pulse:this-pc).",
+        "lifetime": "Descriptors copied synchronously; callbacks run on the owner UI thread and never fire after remove_item, unregister_section, or session close returns.",
+        "documentation": "sdk/native/include/pulse/sidebar.h"
+    })
+    ai_tools = header_interface("ai_tools.h", "pulse.ai.tools", "PulseAiToolsV1",
+                                "PULSE_AI_TOOLS_INTERFACE", "PULSE_AI_TOOLS_VERSION_1",
+                                ["register_tool", "unregister_tool", "register_context_provider", "unregister_context_provider"])
+    ai_tools.update({
+        "thread": "Owner UI thread for registration/unregistration; tool invocations and context providers always execute on host background worker threads and must never wait on the UI thread",
+        "limits": {"toolsPerPackage": 8, "contextProvidersPerPackage": 2, "schemaUtf8Bytes": 8192, "timeoutMsRange": [1000, 30000], "defaultTimeoutMs": 15000, "resultJsonUtf8Bytes": 49152, "contextTimeoutMs": 150, "contextPerProviderUtf8Bytes": 2048, "contextTotalUtf8Bytes": 6144, "contextSelectedPaths": 64},
+        "presentation": "Controlled AI assistant tool and prompt-context bridge: tools are exposed under ext__<sanitized_pkg>__<id> with mandatory per-call interactive user confirmation (Gate::Confirm + McpGroup::External, no always-allow) and host-stamped untrusted_extension_tool:true; context providers run concurrently under a 150 ms deadline and inject bounded text inside <untrusted_extension_context>.",
+        "lifetime": "Descriptors copied synchronously; unregister_tool and unregister_context_provider block until any in-flight worker callback returns (observing is_cancelled != 0); session close drains all callbacks before DLL unload.",
+        "documentation": "sdk/native/include/pulse/ai_tools.h"
+    })
+    files_v1 = header_interface("files.h", "pulse.files", "PulseFilesV1",
+                             "PULSE_FILES_INTERFACE_NAME", "PULSE_FILES_VERSION_1",
+                             ["current_directory", "list", "prepare_rename", "commit_rename", "task_get", "task_cancel", "cancel_request"])
+    files = header_interface("files.h", "pulse.files", "PulseFilesV2",
+                             "PULSE_FILES_INTERFACE_NAME", "PULSE_FILES_VERSION_2",
+                             files_v1["operations"] + ["prepare_undo_rename", "discard_rename_plan"], version=2)
+    files.update({
+        "supportedVersions": [{"version": 1, "table": "PulseFilesV1", "operations": files_v1["operations"]},
+                              {"version": 2, "table": "PulseFilesV2", "operations": files["operations"]}],
+        "undo": "Prepare an inverse plan for a completed rename by this attachment in its original directory. Host revalidates identities and conflicts. Use commit_rename for a separate native confirmation. No arbitrary mapping or paths are accepted.",
+        "operations": [
+            {"name": "current_directory", "resourceDeclaration": "context.read"},
+            {"name": "list", "limit": 256, "resourceDeclaration": "files.readCurrentDirectory"},
+            {"name": "prepare_rename", "mappings": 64, "planExpiryMs": 60000, "livePlans": 4, "resourceDeclaration": "files.renameCurrentDirectory"},
+            {"name": "commit_rename", "confirmation": "host native confirmation required; accepted task is not completion", "resourceDeclaration": "files.renameCurrentDirectory"},
+            {"name": "task_get", "resourceDeclaration": "operations.own"},
+            {"name": "task_cancel", "resourceDeclaration": "operations.own"},
+            {"name": "cancel_request"},
+            {"name": "prepare_undo_rename", "recentTasks": 32, "planExpiryMs": 60000,
+             "resourceDeclarations": ["files.readCurrentDirectory", "files.renameCurrentDirectory", "operations.own"]},
+            {"name": "discard_rename_plan", "scope": "synchronous release of an uncommitted plan from this attachment"},
+        ],
+        "housekeeping": ["cancel_request", "discard_rename_plan"],
+        "limits": {"pendingRequests": 64, "trackedTasks": 256},
+        "scope": "current loaded ordinary directory; opaque snapshot/owner/package handles; only own tasks",
+        "callbacks": "Asynchronous operations use deferred owner UI callbacks with borrowed replies. Cancellation and preview release are synchronous.",
+        "cancellation": "cancel_request suppresses pending callback; does not cancel an already submitted task; use task_cancel",
+        "documentation": "sdk/native/include/pulse/files.h",
+    })
+    resources = header_interface("resources.h", "pulse.resources", "PulseResourcesV1",
+                                 "PULSE_RESOURCES_INTERFACE_NAME", "PULSE_RESOURCES_VERSION_1",
+                                 ["stat", "settings_get", "settings_set", "audit_list", "cancel_request"])
+    resources.update({
+        "operations": [
+            {"name": "stat", "input": "opaque entry from pulse.files list; never a path", "resourceDeclaration": "files.readCurrentDirectory"},
+            {"name": "settings_get", "resourceDeclaration": "settings.own"},
+            {"name": "settings_set", "input": "key, UTF-8 value, delete_value 0/1, expected_version", "conflict": "version_conflict; never overwrites a different version", "resourceDeclaration": "settings.own"},
+            {"name": "audit_list", "limit": "1..128; current owner/principal only", "resourceDeclaration": "audit.own"},
+            {"name": "cancel_request"},
+        ],
+        "housekeeping": ["cancel_request"],
+        "limits": {"pendingRequests": 64, "settingKeyBytes": 64, "settingValueUtf8Bytes": 1024, "expectedVersionMax": 9007199254740991},
+        "callbacks": "owner UI thread; deferred until initiating call returns; borrowed typed replies expire on callback return",
+        "cancellation": "cancel_request suppresses pending callback but does not roll back a committed settings write",
+        "validationEvidence": {
+            "nativeModel": "build-extensions/native-resources-test-01.log: 36 PASS",
+            "hostInspector": "build-extensions/native-inspector-ui-01/report.json: 18 PASS, three captures, unchanged files, CAS conflict verified",
+        },
+        "documentation": "sdk/native/include/pulse/resources.h",
+    })
+    ui_events = header_interface("ui_events.h", "pulse.ui.events", "PulseUiEventsV1",
+                                 "PULSE_UI_EVENTS_INTERFACE_NAME", "PULSE_UI_EVENTS_VERSION_1",
+                                 ["subscribe_state", "unsubscribe"])
+    ui_events.update({
+        "thread": "owner UI thread",
+        "limits": {"totalSubscriptions": 128},
+        "delivery": "deferred, per-key final-value coalescing; sources ORed; no initial snapshot; borrowed batch/key/value with revision",
+        "sources": {
+            "1": "USER: editable-control committed state, including accessibility",
+            "2": "PROGRAMMATIC: set_states, local actions, provider output",
+            "3": "ALL",
+        },
+        "ime": "preedit omitted",
+        "updateSemantics": "Successful tree update discards old pending batches, retains surviving key and all-key subscriptions, retires deleted-key tokens; update inside callback stops remaining old-batch listeners",
+        "reentrancy": "callback state writes queue a later batch, never recursive",
+        "cancellation": "unsubscribe/close invalidate queued delivery; pulse.ui.model unsubscribe shares token domain",
+        "documentation": "sdk/native/include/pulse/ui_events.h",
+    })
+    dispatch = header_interface("dispatch.h", "pulse.dispatch", "PulseDispatchV1",
+                                "PULSE_DISPATCH_INTERFACE", "PULSE_DISPATCH_VERSION",
+                                ["post", "cancel"])
+    dispatch.update({
+        "thread": "post/cancel may run on any thread; Query and callbacks run on owner UI thread",
+        "limits": {"pendingCallbacks": 128},
+        "ordering": "callback may begin before post returns; callbacks are not nested",
+        "cancellation": "OK guarantees callback cannot subsequently begin; STATE is not permission to free running userdata",
+        "shutdown": "host stop suppresses pending work; plugin must join producers before destroy returns; context lives through destroy",
+        "documentation": "sdk/native/include/pulse/dispatch.h",
+    })
+    refreshed_names = ("pulse.files", "pulse.resources", "pulse.ui.events", "pulse.dispatch", "pulse.ui", "pulse.ui.model", "pulse.ui.data", "pulse.directories", "pulse.context", "pulse.fileops", "pulse.ui.mount", "pulse.commands", "pulse.preview", "pulse.tasks", "pulse.staging", "pulse.settings.pages", "pulse.dialogs", "pulse.icons", "pulse.diagnostics", "pulse.pickers", "pulse.workbench", "pulse.tray", "pulse.search", "pulse.shell", "pulse.associations", "pulse.vfs", "pulse.columns", "pulse.statusbar", "pulse.fileevents", "pulse.messaging", "pulse.actions", "pulse.decorators", "pulse.sidebar", "pulse.ai.tools")
+    catalog["interfaces"] = [item for item in catalog["interfaces"] if item["name"] not in refreshed_names] + [files, resources, ui_events, dispatch, model, data, directories, context, fileops, mount, commands, preview, tasks, staging, settings_pages, dialogs, icons, diagnostics, pickers, workbench, tray, search, shell, associations, vfs, columns, statusbar, fileevents, messaging, actions, decorators, sidebar, ai_tools]
     from native_author_mcp import TOOLS
     catalog["authoring"] = {
         "mcpServer": "tools/extensions/native_author_mcp.py",
@@ -516,7 +725,9 @@ def outputs():
     schema = json.loads((ROOT / "schemas/extensions/manifest.schema.json").read_text(encoding="utf-8"))
     catalog.pop("resourcePermissions", None)
     catalog["resourceDeclarations"] = copy.deepcopy(schema["properties"]["resources"])
-    catalog["resourceDeclarationPolicy"] = "Installation disclosure only; native code runs in process without per-call permission gates."
+    catalog["resourceDeclarationPolicy"] = ("Installation disclosure only for legacy operations. The pulse.files undo preview, pulse.fileops V5 queue and pulse.actions V2-V4 "
+                                            "view, workspace and selection operations check the resources listed for each call. "
+                                            "Native DLLs run in process with the user's privileges.")
     for interface in catalog["interfaces"]:
         iface_name = interface.get("name")
         if iface_name not in STABILITY_TIERS:
@@ -525,8 +736,10 @@ def outputs():
         for operation in interface.get("operations", []):
             if isinstance(operation, dict) and "permission" in operation:
                 operation["resourceDeclaration"] = operation.pop("permission")
-        if interface["name"] in ("pulse.files", "pulse.resources"):
-            interface["resourceDeclarationPolicy"] = catalog["resourceDeclarationPolicy"]
+        if interface["name"] == "pulse.files":
+            interface["resourceDeclarationPolicy"] = "V2 prepare_undo_rename checks its three required declarations. Legacy V1 declarations are installation disclosures."
+        if interface["name"] == "pulse.resources":
+            interface["resourceDeclarationPolicy"] = "Installation disclosure only; native code runs in process without per-call permission gates."
     if {item["name"] for item in catalog["interfaces"]} != set(STABILITY_TIERS):
         raise ValueError(f"Native interface catalog does not match expected {len(STABILITY_TIERS)}-interface tier partition")
     catalog["stability"] = {
@@ -549,7 +762,7 @@ def outputs():
                 "PulseStatus",
             ],
         },
-        "prefixTableRule": "Append-only struct-prefix evolution (V1 <= V2 <= V3 <= V4): existing fields preserve identical index, name, type, size, and byte offset; new fields append strictly at the tail with monotonically increasing struct size and version.",
+        "prefixTableRule": "Append-only struct-prefix evolution (V1 <= V2 <= V3 <= V4 <= V5): existing fields preserve identical index, name, type, size, and byte offset; new fields append strictly at the tail with monotonically increasing struct size and version.",
         "experimentalSurfaceRule": "Opt-in UI surface not yet covered by binary freeze; plugins must handle query_interface returning PULSE_ERROR_UNAVAILABLE or PULSE_ERROR_ABI (C++ std::nullopt fallback) gracefully.",
         "tiers": {
             "frozen": {
@@ -577,7 +790,7 @@ def outputs():
         },
         "policyDocument": "docs/extensions-sdk-lifecycle-and-support.md",
     }
-    catalog["lifecycle"]["thread"] = "owner UI thread, except pulse.dispatch post/cancel and pulse.ui.data publish are any-thread"
+    catalog["lifecycle"]["thread"] = "owner UI thread, except pulse.dispatch post/cancel, pulse.ui.data publish, pulse.diagnostics V2 log, and pulse.sidebar set_item_badge are any-thread"
     catalog["packageStore"] = {
         "version": 1, "architecture": "windows-x64", "manifestField": "native",
         "manifestSchema": schema["$defs"]["nativePackage"],

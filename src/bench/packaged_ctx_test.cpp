@@ -1,7 +1,8 @@
 // Packaged File Explorer context-menu verbs (#48): manifest parsing, item-type
 // matching and the IExplorerCommand -> IContextMenu adapter. `--live` also
 // lists the verbs installed on this machine and their titles; `--pipe` queries
-// real menus through pulse_shell.exe. Both are read-only: nothing is invoked.
+// real menus through pulse_shell.exe. --pipe-selection queries only the supplied
+// selection and skips the other tests. These probes never invoke a menu action.
 #include "../shell_host/packaged_ctx_handlers.h"
 #include "../ipc/shell_client.h"
 
@@ -822,24 +823,24 @@ void MenuRows(HMENU menu, std::vector<std::wstring>& rows) {
     }
 }
 
-void PipeQuery(PipeResult& result, const std::wstring& path, bool background,
-               const std::vector<VisibleVerb>& expected) {
+void PipeQuery(PipeResult& result, const std::vector<std::wstring>& paths, bool background,
+               const char* where, const std::vector<VisibleVerb>& expected) {
     auto& client = pulse::ipc::ShellClient::Instance();
     {
         std::lock_guard<std::mutex> lock(result.mutex);
         result.done = false;
         result.items.clear();
-        result.id = client.QueryContextMenu({ path }, 0, background, false);
+        result.id = client.QueryContextMenu(paths, 0, background, false);
     }
     std::unique_lock<std::mutex> lock(result.mutex);
     const bool arrived = result.cv.wait_for(lock, std::chrono::seconds(30), [&] { return result.done; });
-    const char* where = background ? "background" : "win.ini";
-    std::printf("[INFO] pipe %s: %zu row(s)\n", where, result.items.size());
+    std::printf("[INFO] pipe %s: %zu file(s), %zu row(s)\n", where, paths.size(), result.items.size());
     for (const auto& item : result.items)
         std::printf("[INFO]   %s%s%s  %s\n", item.child ? "  " : "", Utf8(item.text).c_str(),
                     item.has_children ? " >" : "", Utf8(item.clsid).c_str());
     std::string name = std::string("pipe: ") + where + " query completes";
     Check(arrived, name.c_str());
+    if (paths.size() > 1) Check(!result.items.empty(), "multi-selection returns menu rows");
     for (const auto& visible : expected) {
         bool found = false;
         std::vector<std::wstring> classic_rows;
@@ -891,7 +892,7 @@ std::vector<VisibleVerb> VisibleVerbs(const std::wstring& path, bool background)
     return out;
 }
 
-void Pipe() {
+void Pipe(const std::vector<std::wstring>& selection = {}) {
     static PipeResult result;
     pulse::ipc::ShellClient::Callbacks callbacks;
     callbacks.ctx_items = [](uint32_t id, std::vector<pulse::ipc::CtxMenuItem> items, bool partial,
@@ -911,8 +912,12 @@ void Pipe() {
     GetWindowsDirectoryW(windows, MAX_PATH);
     const std::wstring folder = windows;
     const std::wstring file = folder + L"\\win.ini";
-    PipeQuery(result, file, false, VisibleVerbs(file, false));
-    PipeQuery(result, folder, true, VisibleVerbs(folder, true));
+    if (selection.empty()) {
+        PipeQuery(result, {file}, false, "win.ini", VisibleVerbs(file, false));
+        PipeQuery(result, {folder}, true, "background", VisibleVerbs(folder, true));
+    } else {
+        PipeQuery(result, selection, false, "selection", {});
+    }
     client.Stop();
 }
 
@@ -921,6 +926,14 @@ void Pipe() {
 int wmain(int argc, wchar_t** argv) {
     SetConsoleOutputCP(CP_UTF8);
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 2;
+    if (argc >= 4 && wcscmp(argv[1], L"--pipe-selection") == 0) {
+        const std::vector<std::wstring> selection(argv + 2, argv + argc);
+        for (const auto& path : selection)
+            Check(GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES, "selection entry exists");
+        if (g_ok) Pipe(selection);
+        CoUninitialize();
+        return g_ok ? 0 : 1;
+    }
 
     wchar_t temp[MAX_PATH]{};
     GetTempPathW(MAX_PATH, temp);

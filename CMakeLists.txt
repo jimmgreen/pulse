@@ -262,8 +262,9 @@ add_executable(pulse_archive_plugin_migration_test
 target_link_libraries(pulse_archive_plugin_migration_test PRIVATE user32)
 add_executable(pulse_index_security_test src/bench/index_security_test.cpp src/index/index_migration.cpp src/index/index_config.cpp)
 target_link_libraries(pulse_index_security_test PRIVATE advapi32)
-# Search master switch: machine config and toolbar without the search field.
-add_executable(pulse_search_switch_test src/bench/search_switch_test.cpp src/index/index_migration.cpp src/index/index_config.cpp)
+# Search master switch: config, toolbar visibility and safe index cleanup.
+add_executable(pulse_search_switch_test src/bench/search_switch_test.cpp src/index/index_migration.cpp
+    src/index/index_config.cpp src/index/index_purge.cpp)
 target_link_libraries(pulse_search_switch_test PRIVATE advapi32)
 add_executable(pulse_ffmpeg_process_audit_test src/bench/ffmpeg_process_audit_test.cpp)
 target_link_libraries(pulse_ffmpeg_process_audit_test PRIVATE shell32)
@@ -299,12 +300,19 @@ add_dependencies(pulse_content_search_test pulse_index pulse_content)
 add_executable(pulse_duplicate_scan_test
     src/bench/duplicate_scan_test.cpp
     src/ops/duplicate_cleanup_guard.cpp
-    src/app/duplicate_scan.cpp)
-target_link_libraries(pulse_duplicate_scan_test PRIVATE ole32)
+    src/app/duplicate_scan.cpp src/app/ai_dup_scan.cpp)
+target_link_libraries(pulse_duplicate_scan_test PRIVATE ole32 shell32)
 
-add_executable(pulse_drag_drop_test src/bench/drag_drop_test_main.cpp)
+add_executable(pulse_drag_drop_test src/bench/drag_drop_test_main.cpp src/ui/bandizip_fast_drop.cpp src/ui/seven_zip_target_drop.cpp)
 target_link_libraries(pulse_drag_drop_test PRIVATE ole32 shell32 uuid user32)
-add_executable(pulse_picker_places_policy_test src/bench/picker_places_policy_test.cpp src/ui/drag_drop.cpp src/ui/folder_picker_model.cpp)
+add_executable(pulse_virtual_file_drop_test
+    src/bench/virtual_file_drop_test.cpp
+    src/ops/virtual_file_drop.cpp
+    src/ui/drag_drop.cpp
+    src/ui/bandizip_fast_drop.cpp
+    src/ui/seven_zip_target_drop.cpp)
+target_link_libraries(pulse_virtual_file_drop_test PRIVATE ole32 shell32 uuid user32)
+add_executable(pulse_picker_places_policy_test src/bench/picker_places_policy_test.cpp src/ui/drag_drop.cpp src/ui/bandizip_fast_drop.cpp src/ui/seven_zip_target_drop.cpp src/ui/folder_picker_model.cpp)
 target_link_libraries(pulse_picker_places_policy_test PRIVATE pulse_localization ole32 shell32 uuid user32)
 
 add_executable(pulse_drop_staging_test src/bench/drop_staging_test.cpp src/app/drop_staging.cpp)
@@ -456,6 +464,17 @@ add_executable(pulse_file_picker_view_test src/bench/file_picker_view_test.cpp
     src/ui/window_helpers.cpp)
 target_link_libraries(pulse_file_picker_view_test PRIVATE d3d11 d2d1 dwrite dxgi dcomp
     dwmapi shcore ole32 windowscodecs comctl32 uxtheme shell32 shlwapi uuid pulse_localization)
+target_include_directories(pulse_file_picker_view_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/extensions/desktop")
+set_property(SOURCE
+    src/ui/window_helpers.cpp
+    src/ui/folder_picker_view.cpp
+    src/ui/folder_picker_dialog.cpp
+    src/ui/picker_window_glass.cpp
+    src/ui/ui_sidebar.cpp
+    src/ui/ui_pane_list.cpp
+    src/ui/ui_address_search.cpp
+    src/bench/file_picker_view_test.cpp
+    APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/extensions/desktop")
 target_link_options(pulse_file_picker_view_test PRIVATE /MANIFEST:NO)
 pulse_enable_lumatext(pulse_file_picker_view_test)
 # Picker archive selection reuses the isolated 7-Zip worker protocol, never the decoder in process.
@@ -633,7 +652,7 @@ if(PULSE_RUST AND MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8)
         # Link line from `cargo rustc -- --print native-static-libs`.
         set_target_properties(pulse_native PROPERTIES
             IMPORTED_LOCATION "${_pulse_native_lib}"
-            INTERFACE_LINK_LIBRARIES "kernel32;ntdll;userenv;ws2_32;dbghelp")
+            INTERFACE_LINK_LIBRARIES "kernel32;ntdll;userenv;ws2_32;dbghelp;synchronization")
         # Per crate: its header and PULSE_HAS_RUST_<NAME>=1. A target that links
         # one also needs add_dependencies(<target> pulse_native_cargo).
         foreach(_crate hash archive)
@@ -652,6 +671,7 @@ endif()
 
 file(GLOB_RECURSE PULSE_APP_SOURCES CONFIGURE_DEPENDS
     src/app/*.cpp src/ui/*.cpp src/fs/*.cpp src/ops/*.cpp src/ipc/*.cpp src/index/*.cpp)
+list(FILTER PULSE_APP_SOURCES EXCLUDE REGEX "/index/search_pack/")
 list(FILTER PULSE_APP_SOURCES EXCLUDE REGEX "index_host\\.cpp$")
 list(FILTER PULSE_APP_SOURCES EXCLUDE REGEX "network_agent_main\\.cpp$")
 list(FILTER PULSE_APP_SOURCES EXCLUDE REGEX "content_host_main\\.cpp$")
@@ -685,7 +705,7 @@ if(NOT PULSE_TEST_HOOKS_EFFECTIVE)
     # dispatches them under PULSE_WITH_TEST_HOOKS). cloud_sync_probe and
     # download_source_probe are product features and stay.
     list(FILTER PULSE_APP_SOURCES EXCLUDE REGEX "/app/(apply_all_sort|file_click|background_drag|ai_authorization|view_switch|details_preview)_probe\\.cpp$")
-    list(FILTER PULSE_APP_SOURCES EXCLUDE REGEX "/app/(window_management|settings_flow|column_resize|workspace_ui|recycle_search_live|hover_motion|settings_interaction|quicklook_settings)_test\\.cpp$")
+    list(FILTER PULSE_APP_SOURCES EXCLUDE REGEX "/app/(window_management|settings_flow|column_resize|workspace_ui|recycle_search_live|hover_motion|settings_interaction|quicklook_settings|extension_store_flow|extension_store_operations)_test\\.cpp$")
     # Extension UI/package probes (PULSE_TEST_EXTENSION_*_CAPTURE) are test
     # drivers; the shipped exe carries none of them.
     list(FILTER PULSE_APP_SOURCES EXCLUDE REGEX "/extensions/(native/)?[a-z_]+_probe\\.cpp$")
@@ -699,6 +719,35 @@ endif()
 list(APPEND PULSE_APP_SOURCES src/index/network_agent_client.cpp)
 if(PULSE_APP_SOURCES)
     add_executable(pulse WIN32 ${PULSE_APP_SOURCES})
+    include(cmake/PulseLiquidGlass.cmake)
+    add_executable(pulse_glass_display_rate_test EXCLUDE_FROM_ALL src/bench/glass_display_rate_test.cpp)
+    target_compile_features(pulse_glass_display_rate_test PRIVATE cxx_std_20)
+    add_executable(pulse_window_glass_pacing_test EXCLUDE_FROM_ALL src/bench/window_glass_pacing_test.cpp)
+    target_compile_features(pulse_window_glass_pacing_test PRIVATE cxx_std_20)
+    target_compile_definitions(pulse_window_glass_pacing_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    add_executable(pulse_window_refracted_underlay_test EXCLUDE_FROM_ALL
+        src/bench/window_refracted_underlay_test.cpp)
+    target_compile_features(pulse_window_refracted_underlay_test PRIVATE cxx_std_20)
+    target_compile_options(pulse_window_refracted_underlay_test PRIVATE /W4 /permissive- /utf-8)
+    target_compile_definitions(pulse_window_refracted_underlay_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_include_directories(pulse_window_refracted_underlay_test PRIVATE "${PULSE_GLASS_DIR}")
+    target_link_libraries(pulse_window_refracted_underlay_test PRIVATE pulse_liquid_glass d3d11 user32)
+    add_executable(pulse_window_glass_property_test EXCLUDE_FROM_ALL
+        src/bench/window_glass_property_test.cpp
+        src/ui/window_live_glass.cpp
+        src/ui/window_underlay_source.cpp
+        src/ui/window_glass_thread.cpp)
+    target_compile_features(pulse_window_glass_property_test PRIVATE cxx_std_20)
+    target_compile_options(pulse_window_glass_property_test PRIVATE /W4 /permissive- /utf-8)
+    target_compile_definitions(pulse_window_glass_property_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE PULSE_WINDOW_GLASS=1)
+    target_include_directories(pulse_window_glass_property_test PRIVATE "${PULSE_GLASS_DIR}")
+    target_link_libraries(pulse_window_glass_property_test PRIVATE pulse_liquid_glass d3d11 dxgi dxguid dcomp dwmapi user32 gdi32 ole32 windowscodecs runtimeobject windowsapp)
+    # The whole pulse target, not a list of its sources: AppState (app_state.h) carries the window
+    # glass thread under this define, so every translation unit that includes it must agree on its
+    # layout, and app_main.cpp drives that thread. Other targets compiling these sources stay without.
+    target_compile_definitions(pulse PRIVATE PULSE_WINDOW_GLASS=1)
+    target_link_libraries(pulse PRIVATE pulse_liquid_glass dxguid runtimeobject dwmapi)
+    set_property(SOURCE src/ui/ui_renderer.cpp src/ui/window_glass_thread.cpp src/app/app_commands.cpp src/app/dialog_glass_owner.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${PULSE_GLASS_DIR}")
     target_sources(pulse PRIVATE extensions/7zip/text.cpp)
     target_link_libraries(pulse PRIVATE pulse_picker_archive_client)
     # The assistant's answers are Markdown, parsed by the same md4c as Quick Look.
@@ -723,8 +772,12 @@ if(PULSE_APP_SOURCES)
     target_sources(pulse PRIVATE src/app/pulse.rc src/app/pulse_manifest.rc src/common/ffmpeg_tool.cpp
         src/common/picker_owner_guard.cpp src/common/picker_layout_settings.cpp src/common/menu_icon.cpp)
     if(PULSE_TEST_HOOKS_EFFECTIVE)
+        target_sources(pulse PRIVATE src/bench/volume_removal_live_test.cpp)
+        set_property(SOURCE src/app/drive_eject_ui.cpp APPEND PROPERTY COMPILE_DEFINITIONS PULSE_WITH_TEST_HOOKS=1)
+        set_property(SOURCE src/ui/ui_settings_store.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+            "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,pulse>:PULSE_WITH_TEST_HOOKS=1>")
         target_sources(pulse PRIVATE src/bench/operation_pill_probe.cpp)
-        target_sources(pulse PRIVATE src/bench/quick_preview_audit_test.cpp src/bench/quick_preview_gallery_probe.cpp src/bench/playback_ui_test.cpp)
+        target_sources(pulse PRIVATE src/bench/quick_preview_audit_test.cpp src/bench/quick_preview_gallery_probe.cpp src/bench/playback_ui_test.cpp src/bench/theme_dialogs_probe.cpp)
         set_source_files_properties(src/bench/playback_ui_test.cpp PROPERTIES COMPILE_DEFINITIONS PULSE_WITH_TEST_HOOKS=1)
         # Scope the probe define to dispatch and its settings fixture helpers.
         set_source_files_properties(src/app/app_main.cpp src/app/settings_flow_test.cpp src/app/shortcut_flow_test.cpp src/app/settings_ui.cpp src/app/operation_intent_ui_test.cpp
@@ -806,7 +859,9 @@ if(PULSE_APP_SOURCES)
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/folder-cards/empty.jpg"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/app/pulse.ico"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/common/strings.rcinc"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/common/strings_zh_tw.rcinc"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/common/strings_zh_tw.rcinc")
+    # Both resource scripts embed the same icons. Ninja does not track RCDATA inputs.
+    set_property(SOURCE src/app/pulse.rc src/picker_inprocess/picker_ui.rc APPEND PROPERTY OBJECT_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/cut_24_color.svg"
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/copy_24_color.svg"
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/clipboard_paste_24_color.svg"
@@ -818,10 +873,15 @@ if(PULSE_APP_SOURCES)
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/arrow_square_down_24_color.svg"
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/recycle_24_color.svg"
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/drive_24_color.svg"
-        "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/document_folder_24_color.svg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/folder_24_color.svg"
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/globe_24_color.svg"
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/search_visual_24_color.svg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/image_24_color.svg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/video_24_color.svg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/headphones_24_color.svg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/document_text_24_color.svg"
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/apps_24_color.svg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/workspace_24_color.svg"
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/panel_right_24_color.svg"
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/panel_right_contract_24_color.svg"
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fluent/add_circle_24_color.svg"
@@ -858,6 +918,7 @@ endif()
 # ---- Pulse.Index.exe: index + query host (session helper or Windows service) ----
 add_executable(pulse_index WIN32
     src/index/index_host.cpp
+    src/index/index_purge.cpp
     src/index/index_path_service.cpp
     src/index/index_migration.cpp
     src/index/network_agent_main.cpp
@@ -909,6 +970,22 @@ pulse_add_version_resource(pulse_ai "Pulse AI and MCP host" "Pulse.AI" "Pulse.AI
 
 # ---- Stage 1B-1 ops self test (console; drives pulse_shell.exe over the pipe) ----
 add_executable(pulse_operation_presentation_test src/bench/operation_presentation_test.cpp)
+add_executable(pulse_group_wheel_placement_test src/bench/group_wheel_placement_test.cpp)
+add_executable(pulse_group_wheel_footer_test
+    src/bench/group_wheel_footer_test.cpp
+    src/ui/group_wheel.cpp
+    src/ui/snack_style.cpp
+    src/ui/window_material.cpp
+    src/ui/fluent_components.cpp
+    src/ui/tab_shape.cpp
+    src/ui/typography.cpp
+    src/ui/ui_compositor.cpp)
+target_compile_options(pulse_group_wheel_footer_test PRIVATE /W4 /permissive- /utf-8)
+target_link_libraries(pulse_group_wheel_footer_test PRIVATE
+    d3d11 d2d1 dwrite dxgi dcomp dwmapi shcore ole32 windowscodecs comctl32
+    uxtheme shell32 shlwapi uuid pulse_localization)
+pulse_enable_lumatext(pulse_group_wheel_footer_test)
+
 add_executable(pulse_column_strip_test src/bench/column_strip_test.cpp src/ui/column_strip_layout.cpp)
 add_executable(pulse_playback_controls_test src/bench/playback_controls_test.cpp src/ui/video_preview.cpp
     src/ui/ffmpeg_playback.cpp src/common/ffmpeg_tool.cpp)
@@ -925,6 +1002,10 @@ add_executable(pulse_cover_palette_test src/bench/cover_palette_test.cpp)
 # Deterministic ETA replay and uniquely owned native-delete counter fixtures.
 add_executable(pulse_transfer_eta_test src/bench/transfer_eta_estimator_test.cpp)
 add_executable(pulse_recursive_eta_test src/bench/recursive_eta_test.cpp)
+add_executable(pulse_multi_root_eta_test src/bench/multi_root_eta_test.cpp)
+# Taskbar button progress: the model's rules and the badge / thumbnail icons.
+add_executable(pulse_taskbar_progress_test src/bench/taskbar_progress_test.cpp src/app/taskbar_badge_icon.cpp)
+target_link_libraries(pulse_taskbar_progress_test PRIVATE user32 gdi32 advapi32)
 add_executable(pulse_eta_reference_compare src/bench/eta_reference_compare.cpp)
 
 add_executable(pulse_ops_test
@@ -955,6 +1036,12 @@ add_executable(pulse_rename_ops_test src/bench/rename_ops_test.cpp
     src/ops/duplicate_cleanup_guard.cpp
     src/ops/ops_manager.cpp src/ops/external_tasks.cpp src/ops/file_lock_owner.cpp src/ipc/shell_client.cpp)
 target_link_libraries(pulse_rename_ops_test PRIVATE ole32 shell32 uuid bcrypt advapi32 pulse_localization pulse_fs_watch)
+
+add_executable(pulse_rename_error_property_test src/bench/rename_error_property_test.cpp
+    src/bench/localization_test.rc
+    src/ops/duplicate_cleanup_guard.cpp
+    src/ops/ops_manager.cpp src/ops/external_tasks.cpp src/ops/file_lock_owner.cpp src/ipc/shell_client.cpp)
+target_link_libraries(pulse_rename_error_property_test PRIVATE ole32 shell32 uuid bcrypt advapi32 rstrtmgr pulse_localization pulse_fs_watch)
 
 add_executable(pulse_create_rename_intent_test src/bench/create_rename_intent_test.cpp
     src/app/create_rename_intent.cpp src/ops/duplicate_cleanup_guard.cpp
@@ -1031,12 +1118,13 @@ add_dependencies(pulse_start_pin_bridge_test pulse_shell)
 
 add_executable(pulse_preview WIN32 src/preview_host/main.cpp src/preview_host/video_codec.cpp
     src/preview_host/media_pack.cpp src/preview_host/image_pack.cpp
-    src/preview_host/raw_pack.cpp src/common/ffmpeg_tool.cpp
+    src/preview_host/raw_pack.cpp src/preview_host/raw_preview.cpp src/common/ffmpeg_tool.cpp
     src/preview_host/folder_thumbnail.cpp
     src/preview_host/svg_raster.cpp src/preview_host/metafile_raster.cpp
     src/preview_host/pdf_raster.cpp src/preview_host/dwg_thumb.cpp
     src/preview_host/archive_listing.cpp src/preview_host/udf_listing.cpp src/preview_host/psd_raster.cpp
-    src/preview_host/font_raster.cpp src/preview_host/preview_decoders.cpp
+    src/preview_host/font_raster.cpp src/preview_host/portable_raster.cpp src/preview_host/wuffs_raster.cpp
+    src/preview_host/preview_decoders.cpp
     src/preview_host/jpeg_dc_preview.cpp src/preview_host/jpeg_embedded_preview.cpp src/preview_host/tiff_reduce.cpp
     src/preview_host/preview_properties.cpp src/preview_host/preview_file_utils.cpp
     src/preview_host/zip_entry.cpp src/preview_host/office_model.cpp src/preview_host/office_sketch.cpp
@@ -1046,7 +1134,10 @@ add_executable(pulse_preview WIN32 src/preview_host/main.cpp src/preview_host/vi
     src/preview_host/content_sniff.cpp src/preview_host/table_document.cpp
     src/preview_host/tree_document.cpp src/preview_host/notebook_document.cpp
     src/preview_host/doc_payload.cpp src/preview_host/docx_document.cpp src/preview_host/epub_document.cpp
-    src/preview_host/image_frames.cpp src/preview_host/archive_member.cpp)
+    src/preview_host/sqlite_document.cpp src/preview_host/email_document.cpp
+    src/preview_host/image_frames.cpp src/preview_host/archive_member.cpp
+    src/preview_host/gif_decoder.cpp src/preview_host/legacy_word_document.cpp
+    src/preview_host/presentation_document.cpp)
 set_target_properties(pulse_preview PROPERTIES OUTPUT_NAME "Pulse.Preview")
 # md4c (MIT, third_party/md4c) parses Markdown for Quick Look, on UTF-16 text.
 target_compile_definitions(pulse_preview PRIVATE MD4C_USE_UTF16)
@@ -1056,7 +1147,7 @@ set_source_files_properties(third_party/md4c/md4c.c PROPERTIES COMPILE_OPTIONS "
 add_custom_command(TARGET pulse_preview POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PULSE_PDFIUM_ROOT}/bin/pdfium.dll" "$<TARGET_FILE_DIR:pulse_preview>/pdfium.dll")
 # gdiplus renders WMF/EMF, including the EMF+ records Office clip art uses.
-target_link_libraries(pulse_preview PRIVATE ole32 shell32 gdi32 uuid windowscodecs propsys advapi32 gdiplus shlwapi delayimp)
+target_link_libraries(pulse_preview PRIVATE ole32 shell32 gdi32 uuid windowscodecs propsys advapi32 gdiplus shlwapi delayimp pulse_sqlite_core)
 # Keep system renderers out of host startup: SVG loads Direct2D on
 # demand; Office sketches likewise resolve d2d1/dwrite/xmllite dynamically.
 target_link_libraries(pulse_preview PRIVATE pulse_crash_reporter)
@@ -1102,9 +1193,17 @@ add_executable(pulse_raw_pack_host_test src/bench/raw_pack_host_test.cpp)
 target_link_libraries(pulse_raw_pack_host_test PRIVATE user32)
 add_dependencies(pulse_raw_pack_host_test pulse_preview)
 
+add_executable(pulse_raw_preview_property_test src/bench/raw_preview_property_test.cpp
+    src/preview_host/raw_preview.cpp src/preview_host/raw_pack.cpp src/preview_host/image_pack.cpp
+    src/preview_host/jpeg_embedded_preview.cpp src/preview_host/preview_properties.cpp
+    src/preview_host/preview_file_utils.cpp src/preview_host/media_pack.cpp
+    src/preview_host/video_codec.cpp src/common/ffmpeg_tool.cpp)
+target_link_libraries(pulse_raw_preview_property_test PRIVATE pulse_runtime_log ole32 propsys shell32 shlwapi advapi32 uuid windowscodecs user32)
+add_dependencies(pulse_raw_preview_property_test pulse_preview)
+
 add_executable(pulse_preview_regression_test src/bench/preview_regression_test.cpp
     src/preview_host/doc_payload.cpp src/preview_host/archive_listing.cpp src/preview_host/udf_listing.cpp)
-target_link_libraries(pulse_preview_regression_test PRIVATE ole32 shell32 shlwapi)
+target_link_libraries(pulse_preview_regression_test PRIVATE ole32 shell32 shlwapi pulse_sqlite_core)
 add_dependencies(pulse_preview_regression_test pulse_preview)
 
 add_executable(pulse_archive_plugin_required_test src/bench/archive_plugin_required_test.cpp)
@@ -1187,7 +1286,7 @@ add_dependencies(pulse_start_pin_menu_test pulse_shell)
 add_executable(pulse_ctx_parity_probe src/bench/ctx_parity_probe.cpp
     src/shell_host/isolated_start_pin.cpp
     src/shell_host/ctx_handlers.cpp src/shell_host/packaged_ctx_handlers.cpp src/app/shell_verbs.cpp src/common/menu_icon.cpp
-    src/app/context_menu_controller.cpp src/app/ctx_layout_cache.cpp src/app/context_menu_prefs.cpp
+    src/app/context_menu_controller.cpp src/app/context_menu_fold.cpp src/app/menu_usage.cpp src/app/ctx_layout_cache.cpp src/app/context_menu_prefs.cpp
     src/app/builtin_menu_items.cpp src/bench/localization_test.rc)
 # The localized string table: registry verbs without a label (print, runas,
 # 打开方式) take Pulse's text, as in the app.
@@ -1337,7 +1436,7 @@ add_executable(pulse_app_controllers_test
     src/app/pack_installer.cpp
     src/app/update_installer.cpp
     src/app/update_transport.cpp
-    src/app/context_menu_controller.cpp
+    src/app/context_menu_controller.cpp src/app/context_menu_fold.cpp src/app/menu_usage.cpp
     src/app/ctx_layout_cache.cpp
     src/app/session_tab_model.cpp
     src/app/tab_group_model.cpp
@@ -1359,6 +1458,7 @@ add_executable(pulse_app_controllers_test
     src/app/startup_launch.cpp
     src/ui/view_layout.cpp
     src/index/index_client.cpp
+    src/index/index_purge.cpp
     src/index/network_agent_client.cpp)
 target_compile_definitions(pulse_app_controllers_test PRIVATE PULSE_INTEGRATION_TEST=1)
 target_include_directories(pulse_app_controllers_test PRIVATE "${CMAKE_BINARY_DIR}/generated")
@@ -1398,6 +1498,18 @@ target_compile_definitions(pulse_dialog_close_test PRIVATE UNICODE _UNICODE NOMI
 target_link_libraries(pulse_dialog_close_test PRIVATE dwmapi user32)
 
 add_executable(pulse_dialog_jump_popup_test EXCLUDE_FROM_ALL src/bench/dialog_jump_popup_test.cpp)
+if(MSVC)
+    # Compile the real hook/dispatch code with a controlled foreground reading.
+    # Run via PickerMatrixDesktop; the test refuses the interactive desktop.
+    add_executable(pulse_dialog_jump_activation_order_test EXCLUDE_FROM_ALL
+        src/bench/dialog_jump_activation_order_test.cpp
+        $<FILTER:$<TARGET_OBJECTS:pulse>,EXCLUDE,dialog_jump\\.cpp\\.obj$>)
+    target_link_libraries(pulse_dialog_jump_activation_order_test PRIVATE "$<TARGET_PROPERTY:pulse,LINK_LIBRARIES>")
+    target_include_directories(pulse_dialog_jump_activation_order_test PRIVATE "$<TARGET_PROPERTY:pulse,INCLUDE_DIRECTORIES>")
+    target_compile_definitions(pulse_dialog_jump_activation_order_test PRIVATE "$<TARGET_PROPERTY:pulse,COMPILE_DEFINITIONS>")
+    target_link_options(pulse_dialog_jump_activation_order_test PRIVATE "$<TARGET_PROPERTY:pulse,LINK_OPTIONS>")
+    target_compile_options(pulse_dialog_jump_activation_order_test PRIVATE /W4 /permissive- /utf-8)
+endif()
 target_compile_options(pulse_dialog_jump_popup_test PRIVATE /W4 /permissive- /utf-8)
 add_executable(pulse_drag_layout_test EXCLUDE_FROM_ALL src/bench/drag_layout_test.cpp)
 target_compile_options(pulse_drag_layout_test PRIVATE /W4 /permissive- /utf-8)
@@ -1420,6 +1532,7 @@ add_executable(pulse_change_tracking_memory_test src/bench/change_tracking_memor
 add_executable(pulse_change_feed_memory_test src/bench/change_feed_memory_test.cpp)
 add_executable(pulse_usn_packet_queue_test src/bench/usn_packet_queue_test.cpp)
 add_executable(pulse_change_tracking_client_test src/bench/change_tracking_client_test.cpp)
+target_link_libraries(pulse_change_tracking_client_test PRIVATE pulse_fs_watch)
 add_executable(pulse_global_search_hotkey_test src/bench/global_search_hotkey_test.cpp src/app/global_search_hotkey.cpp)
 target_link_libraries(pulse_global_search_hotkey_test PRIVATE user32)
 add_executable(pulse_quick_jump_test src/bench/quick_jump_test.cpp src/app/double_ctrl.cpp src/app/jump_match.cpp src/app/jump_history.cpp src/app/app_catalog.cpp
@@ -1522,6 +1635,9 @@ foreach(content_client_target pulse pulse_content_search_test pulse_content_inde
 endforeach()
 
 # Document parsers never load into the UI or the persistent index writer.
+add_executable(pulse_content_session_office_cache_test src/bench/content_session_office_cache_test.cpp)
+target_link_libraries(pulse_content_session_office_cache_test PRIVATE advapi32)
+
 add_library(pulse_document_reader STATIC src/index/document_reader.cpp)
 target_link_libraries(pulse_document_reader PUBLIC pulse_text shell32 ole32 pulse_runtime_log)
 add_executable(pulse_document src/index/document_host_main.cpp
@@ -1547,10 +1663,8 @@ foreach(document_target pulse pulse_content pulse_content_search_test pulse_cont
 endforeach()
 target_include_directories(pulse_document PRIVATE "${CMAKE_BINARY_DIR}/generated")
 
-# The content enhancement pack: LZMS release assets of Pulse.Content.exe and
-# Pulse.Document.exe in build/content-pack, and the catalog pulse.exe checks
-# them against (size + SHA-256, downloaded from this version's GitHub release).
-# Re-generated whenever either file changes, including after release signing.
+# A single signed catalog for keyword, semantic and OCR search.
+include(cmake/SearchPack.cmake)
 add_executable(pulse_pack_catalog src/build_tools/pack_catalog_tool.cpp)
 target_link_libraries(pulse_pack_catalog PRIVATE cabinet bcrypt)
 set(PULSE_CONTENT_PACK_DIR "${CMAKE_BINARY_DIR}/content-pack")
@@ -1560,19 +1674,22 @@ add_custom_command(OUTPUT "${PULSE_CONTENT_PACK_CATALOG}"
         --channel "${PULSE_CONTENT_PACK_CHANNEL}"
         --base-url "https://github.com/jimmgreen/pulse/releases/download/v${PULSE_VERSION}/"
         --out-dir "${PULSE_CONTENT_PACK_DIR}" --header "${PULSE_CONTENT_PACK_CATALOG}"
-        "$<TARGET_FILE:pulse_content>" "$<TARGET_FILE:pulse_document>"
-    DEPENDS pulse_pack_catalog pulse_content pulse_document
+        "$<TARGET_FILE:pulse_content>" "$<TARGET_FILE:pulse_document>" ${PULSE_SEARCH_ASSETS}
+    DEPENDS pulse_pack_catalog pulse_content pulse_document pulse_search_assets ${PULSE_SEARCH_ASSETS}
         "$<TARGET_FILE:pulse_content>" "$<TARGET_FILE:pulse_document>"
     COMMENT "Content enhancement pack catalog"
     VERBATIM)
 add_custom_target(pulse_content_pack DEPENDS "${PULSE_CONTENT_PACK_CATALOG}")
-add_executable(pulse_content_pack_test src/bench/content_pack_test.cpp src/app/content_pack.cpp
-    src/app/pack_installer.cpp src/app/update_installer.cpp src/app/update_transport.cpp
-    src/app/update_download_cleanup.cpp)
+foreach(pack_test content_pack_test search_pack_test)
+    add_executable(pulse_${pack_test} src/bench/${pack_test}.cpp src/app/content_pack.cpp
+        src/app/pack_installer.cpp src/app/update_installer.cpp src/app/update_transport.cpp
+        src/app/update_download_cleanup.cpp)
+    target_include_directories(pulse_${pack_test} PRIVATE "${CMAKE_BINARY_DIR}/generated")
+    target_link_libraries(pulse_${pack_test} PRIVATE pulse_runtime_log bcrypt cabinet shell32 user32 winhttp crypt32 advapi32)
+endforeach()
 target_compile_definitions(pulse_content_pack_test PRIVATE PULSE_CONTENT_PACK_NO_CATALOG=1)
-target_include_directories(pulse_content_pack_test PRIVATE "${CMAKE_BINARY_DIR}/generated")
-target_link_libraries(pulse_content_pack_test PRIVATE pulse_runtime_log bcrypt cabinet shell32 user32 winhttp crypt32 advapi32)
 add_dependencies(pulse_content_pack_test pulse_pack_catalog)
+add_dependencies(pulse_search_pack_test pulse_content_pack)
 if(TARGET pulse)
     add_dependencies(pulse pulse_content_pack)
     target_sources(pulse PRIVATE "${PULSE_CONTENT_PACK_CATALOG}")
@@ -1775,6 +1892,9 @@ add_executable(pulse_preview_resource_probe src/bench/preview_resource_probe.cpp
 target_link_libraries(pulse_preview_resource_probe PRIVATE psapi)
 add_executable(pulse_pdf_budget_test src/bench/pdf_budget_test.cpp src/preview_host/pdf_raster.cpp)
 target_link_libraries(pulse_pdf_budget_test PRIVATE psapi)
+add_executable(pulse_preview_perf_property_test src/bench/preview_perf_property_test.cpp src/preview_host/pdf_raster.cpp)
+target_link_libraries(pulse_preview_perf_property_test PRIVATE psapi ole32 gdi32 shlwapi advapi32)
+add_dependencies(pulse_preview_perf_property_test pulse_preview)
 target_link_libraries(pulse_runtime_log_test PRIVATE pulse_crash_reporter)
 add_executable(pulse_diagnostics_export_test src/bench/diagnostics_export_test.cpp)
 target_link_libraries(pulse_diagnostics_export_test PRIVATE pulse_crash_reporter)
@@ -1864,7 +1984,8 @@ add_executable(pulse_device_source_test src/bench/device_source_test.cpp src/fs/
     src/fs/device_fake.cpp src/fs/device_shell.cpp src/fs/device_worker.cpp)
 target_link_libraries(pulse_device_source_test PRIVATE shell32 ole32 uuid propsys cfgmgr32 shlwapi advapi32)
 add_executable(pulse_cloud_roots_test src/bench/cloud_roots_test.cpp src/app/cloud_roots.cpp
-    src/app/cloud_sync_probe.cpp src/fs/cloud_pin.cpp src/fs/cloud_hydrate.cpp src/app/cloud_download.cpp)
+    src/app/cloud_folder_watch.cpp src/app/cloud_sync_probe.cpp src/fs/cloud_pin.cpp
+    src/fs/cloud_hydrate.cpp src/app/cloud_download.cpp)
 target_link_libraries(pulse_cloud_roots_test PRIVATE advapi32 shell32 shlwapi ole32 uuid)
 # The preview host leaves cloud placeholders unread (thumbnail cache only).
 add_executable(pulse_cloud_preview_test src/bench/cloud_preview_test.cpp)
@@ -1876,11 +1997,16 @@ add_executable(pulse_archive_integrity_test src/bench/archive_integrity_test.cpp
 add_dependencies(pulse_archive_integrity_test pulse_preview)
 add_executable(pulse_document_completeness_test src/bench/document_completeness_test.cpp
     src/preview_host/table_document.cpp src/preview_host/epub_document.cpp
-    src/preview_host/docx_document.cpp src/preview_host/doc_payload.cpp src/preview_host/zip_entry.cpp)
+    src/preview_host/docx_document.cpp src/preview_host/legacy_word_document.cpp
+    src/preview_host/office_doc_model.cpp src/preview_host/office_model.cpp
+    src/preview_host/doc_payload.cpp src/preview_host/zip_entry.cpp)
+target_link_libraries(pulse_document_completeness_test PRIVATE ole32 shell32 shlwapi uuid)
 add_dependencies(pulse_document_completeness_test pulse_preview)
 add_executable(pulse_preview_command_test src/bench/preview_command_test.cpp src/bench/preview_integrity_strings.rc)
 add_executable(pulse_selection_input_test src/bench/selection_input_test.cpp)
 add_executable(pulse_sidebar_refresh_test src/bench/sidebar_refresh_test.cpp)
+add_executable(pulse_volume_listing_test src/bench/volume_listing_test.cpp)
+target_link_libraries(pulse_volume_listing_test PRIVATE pulse_localization user32 shell32 shlwapi netapi32 advapi32)
 add_executable(pulse_folder_thumbnail_test src/bench/folder_thumbnail_test.cpp src/preview_host/folder_thumbnail.cpp)
 add_executable(pulse_index_writer_idle_test src/bench/index_writer_idle_test.cpp)
 target_link_libraries(pulse_index_writer_idle_test PRIVATE user32 shell32 advapi32)
@@ -1927,16 +2053,28 @@ add_executable(pulse_thumbnail_cache_unit_test src/bench/thumbnail_cache_unit_ma
     src/bench/thumbnail_cache_test.cpp src/ui/thumbnail_cache.cpp)
 target_link_libraries(pulse_thumbnail_cache_unit_test PRIVATE d2d1 d3d11 dxgi dwrite windowscodecs ole32 shell32 shlwapi uuid)
 target_link_libraries(pulse_preview_command_test PRIVATE pulse_localization)
+add_executable(pulse_portable_raster_ipc_test src/bench/portable_raster_ipc_test.cpp)
+add_dependencies(pulse_portable_raster_ipc_test pulse_preview)
+
 add_executable(pulse_image_preview_integrity_test src/bench/image_preview_integrity_test.cpp
     src/preview_host/image_frames.cpp src/preview_host/svg_raster.cpp)
 target_link_libraries(pulse_image_preview_integrity_test PRIVATE ole32 windowscodecs uuid)
 add_dependencies(pulse_image_preview_integrity_test pulse_preview)
 add_executable(pulse_preview_integrity_ui_test src/bench/preview_integrity_ui_test.cpp
     src/bench/preview_integrity_strings.rc
-    src/ui/archive_preview.cpp src/ui/view_layout.cpp src/ui/table_view.cpp src/ui/typography.cpp src/ui/ui_compositor.cpp)
+    src/ui/archive_preview.cpp src/ui/view_layout.cpp src/ui/table_view.cpp src/ui/typography.cpp src/ui/ui_compositor.cpp
+    src/ui/fluent_components.cpp src/ui/tab_shape.cpp src/ui/window_helpers.cpp)
 target_link_libraries(pulse_preview_integrity_ui_test PRIVATE dwrite d2d1 d3d11 dxgi dcomp dwmapi shcore
     windowscodecs ole32 shell32 shlwapi user32 gdi32 comctl32 pulse_localization)
 pulse_enable_lumatext(pulse_preview_integrity_ui_test)
+
+add_executable(pulse_archive_multiselect_test EXCLUDE_FROM_ALL src/bench/archive_multiselect_test.cpp
+    src/bench/preview_integrity_strings.rc src/preview_host/archive_listing.cpp src/preview_host/udf_listing.cpp
+    src/ui/archive_preview.cpp src/ui/view_layout.cpp src/ui/typography.cpp src/ui/ui_compositor.cpp)
+target_include_directories(pulse_archive_multiselect_test PRIVATE src/ui sdk/native/include)
+target_link_libraries(pulse_archive_multiselect_test PRIVATE dwrite d2d1 d3d11 dxgi dcomp dwmapi shcore
+    windowscodecs ole32 shell32 shlwapi user32 gdi32 comctl32 pulse_localization pulse_picker_archive_client)
+pulse_enable_lumatext(pulse_archive_multiselect_test)
 
 add_executable(pulse_open_with_icons_test src/bench/open_with_icons_test.cpp src/ui/open_with_icons.cpp)
 target_link_libraries(pulse_open_with_icons_test PRIVATE ole32 shell32 shlwapi uuid)
@@ -1963,13 +2101,21 @@ add_executable(pulse_preview_format_audit_test src/bench/preview_format_audit_te
     src/preview_host/archive_listing.cpp src/preview_host/udf_listing.cpp
     src/preview_host/zip_entry.cpp src/preview_host/markdown_document.cpp
     src/preview_host/doc_payload.cpp src/preview_host/office_model.cpp
-    src/preview_host/gif_frames.cpp src/preview_host/preview_file_utils.cpp third_party/md4c/md4c.c)
+    src/preview_host/preview_file_utils.cpp third_party/md4c/md4c.c)
 target_compile_definitions(pulse_preview_format_audit_test PRIVATE MD4C_USE_UTF16)
 target_link_libraries(pulse_preview_format_audit_test PRIVATE ole32 windowscodecs uuid shell32 shlwapi advapi32)
-target_sources(pulse_preview PRIVATE src/preview_host/gif_frames.cpp)
+# Keep every target that compiles the built-in ZIP listing on the same backend.
+# The ack-audit target below inherits pulse_preview's sources and link interface.
+if(TARGET pulse_archive)
+    foreach(_zip_preview_target pulse_preview pulse_preview_regression_test pulse_archive_integrity_test
+                                pulse_udf_listing_test pulse_preview_format_audit_test pulse_archive_multiselect_test)
+        target_link_libraries(${_zip_preview_target} PRIVATE pulse_archive)
+        add_dependencies(${_zip_preview_target} pulse_native_cargo)
+    endforeach()
+endif()
 
 add_executable(pulse_preview_pipeline_audit_test src/bench/preview_pipeline_audit_test.cpp
-    src/preview_host/gif_frames.cpp src/preview_host/folder_listing.cpp src/preview_host/preview_file_utils.cpp)
+    src/preview_host/gif_decoder.cpp src/preview_host/folder_listing.cpp src/preview_host/preview_file_utils.cpp)
 target_link_libraries(pulse_preview_pipeline_audit_test PRIVATE ole32 windowscodecs uuid shlwapi)
 add_executable(pulse_tray_metadata_audit_test src/bench/tray_metadata_audit_test.cpp src/app/tray_compare_metadata.cpp)
 add_executable(pulse_paste_source_test src/bench/paste_source_test.cpp src/app/paste_source.cpp)
@@ -2029,7 +2175,8 @@ add_executable(pulse_audit_preview_test src/bench/audit_preview_test.cpp
     src/bench/thumbnail_cache_test.cpp src/ui/thumbnail_cache.cpp
     src/preview_host/preview_properties.cpp src/preview_host/preview_file_utils.cpp
     src/preview_host/video_codec.cpp src/preview_host/media_pack.cpp
-    src/preview_host/image_pack.cpp src/preview_host/raw_pack.cpp src/common/ffmpeg_tool.cpp)
+    src/preview_host/image_pack.cpp src/preview_host/raw_pack.cpp src/preview_host/raw_preview.cpp
+    src/preview_host/jpeg_embedded_preview.cpp src/common/ffmpeg_tool.cpp)
 target_link_libraries(pulse_audit_preview_test PRIVATE pulse_runtime_log ole32 propsys shell32 shlwapi advapi32 uuid
     gdi32 d3d11 d2d1 dxgi)
 
@@ -2286,7 +2433,7 @@ add_executable(pulse_context_menu_identity_test src/bench/context_menu_identity_
 target_link_libraries(pulse_context_menu_identity_test PRIVATE pulse_localization shell32 advapi32)
 
 add_executable(pulse_ctx_menu_controller_test src/bench/ctx_menu_controller_test.cpp
-    src/app/context_menu_controller.cpp src/app/ctx_layout_cache.cpp
+    src/app/context_menu_controller.cpp src/app/context_menu_fold.cpp src/app/menu_usage.cpp src/app/ctx_layout_cache.cpp
     src/app/context_menu_prefs.cpp src/app/builtin_menu_items.cpp)
 target_link_libraries(pulse_ctx_menu_controller_test PRIVATE pulse_localization shell32 shlwapi advapi32 ole32)
 
@@ -2320,6 +2467,9 @@ target_link_libraries(pulse_app_controllers_test PRIVATE crypt32)
 add_executable(pulse_single_instance_endpoint_test src/bench/single_instance_endpoint_test.cpp
     src/app/single_instance_coordinator.cpp src/app/open_request_pipe.cpp src/app/shell_tag_command.cpp src/app/this_pc_argument.cpp)
 target_link_libraries(pulse_single_instance_endpoint_test PRIVATE user32 advapi32 ole32)
+add_executable(pulse_location_foreground_test EXCLUDE_FROM_ALL src/bench/location_foreground_test.cpp)
+target_link_libraries(pulse_location_foreground_test PRIVATE user32 comctl32 dwmapi)
+
 add_executable(pulse_host_window_test src/bench/host_window_test.cpp src/app/host_window.cpp
     src/app/single_instance_coordinator.cpp src/app/open_request_pipe.cpp src/app/shell_tag_command.cpp src/app/this_pc_argument.cpp)
 target_link_libraries(pulse_host_window_test PRIVATE user32 advapi32 ole32)
@@ -2400,7 +2550,6 @@ add_executable(pulse_zip_eocd_test src/bench/zip_eocd_test.cpp src/preview_host/
 target_link_libraries(pulse_zip_eocd_test PRIVATE ole32 shell32 shlwapi)
 
 # M15: bounded GIF composition and same-connection preview mapping ACK regression.
-target_sources(pulse_preview PRIVATE src/preview_host/gif_decoder.cpp)
 add_executable(pulse_gif_decode_test src/bench/gif_decode_test.cpp src/preview_host/gif_decoder.cpp)
 target_link_libraries(pulse_gif_decode_test PRIVATE ole32 windowscodecs uuid)
 add_executable(pulse_gif_switch_memory_test src/bench/gif_switch_memory_test.cpp)
@@ -2530,9 +2679,6 @@ foreach(unified_target IN LISTS unified_targets)
     if("${unified_sources}" MATCHES "markdown_view[.]cpp" AND NOT "${unified_sources}" MATCHES "markdown_image_metadata[.]cpp")
         target_sources(${unified_target} PRIVATE src/ui/markdown_image_metadata.cpp)
     endif()
-    if("${unified_sources}" MATCHES "preview_decoders[.]cpp" AND NOT "${unified_sources}" MATCHES "gif_decoder[.]cpp")
-        target_sources(${unified_target} PRIVATE src/preview_host/gif_decoder.cpp)
-    endif()
 endforeach()
 
 foreach(address_test address_completion address_features create_progress details_tree_refresh)
@@ -2598,6 +2744,86 @@ target_link_libraries(pulse_hot_entry_app_test PRIVATE user32 advapi32 ole32)
 
 include(cmake/PulseDialogAuto.cmake)
 include(cmake/PulseDirectRevealBootstrap.cmake)
+
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set(PULSE_DIALOG_PACK_DIR "${CMAKE_BINARY_DIR}/dialog-pack")
+    set(PULSE_DIALOG_PACK_CATALOG "${CMAKE_BINARY_DIR}/generated/dialog_pack_catalog.h")
+    # 32-bit processes need Stub32/Core32/Inject32 (and the x86 explorer bridge,
+    # paired with Core32). They come from a separate x86 build
+    # (scripts\build_dialog_x86.bat), which must be built before this catalog.
+    set(PULSE_DIALOG_X86_DIR "" CACHE PATH
+        "x86 build folder whose takeover binaries join the dialog pack (empty: x64-only pack)")
+    set(PULSE_DIALOG_PACK_X86_FILES)
+    if(PULSE_DIALOG_X86_DIR)
+        foreach(dialog_x86_name PulseDialogStub32.dll PulseDialogCore32.dll PulseDialogInject32.exe
+                pulse_explorer_bridge.exe)
+            if(NOT EXISTS "${PULSE_DIALOG_X86_DIR}/${dialog_x86_name}")
+                message(FATAL_ERROR "PULSE_DIALOG_X86_DIR lacks ${dialog_x86_name}: ${PULSE_DIALOG_X86_DIR} "
+                    "(run scripts\\build_dialog_x86.bat first, or clear PULSE_DIALOG_X86_DIR)")
+            endif()
+        endforeach()
+        # The pack names files by base name; the x86 explorer bridge ships as
+        # pulse_explorer_bridge32.exe, as DialogBridgeStage did.
+        set(PULSE_DIALOG_X86_BRIDGE "${CMAKE_BINARY_DIR}/dialog-pack-x86/pulse_explorer_bridge32.exe")
+        add_custom_command(OUTPUT "${PULSE_DIALOG_X86_BRIDGE}"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${PULSE_DIALOG_X86_DIR}/pulse_explorer_bridge.exe" "${PULSE_DIALOG_X86_BRIDGE}"
+            DEPENDS "${PULSE_DIALOG_X86_DIR}/pulse_explorer_bridge.exe"
+            VERBATIM)
+        list(APPEND PULSE_DIALOG_PACK_X86_FILES
+            "${PULSE_DIALOG_X86_DIR}/PulseDialogStub32.dll"
+            "${PULSE_DIALOG_X86_DIR}/PulseDialogCore32.dll"
+            "${PULSE_DIALOG_X86_DIR}/PulseDialogInject32.exe"
+            "${PULSE_DIALOG_X86_BRIDGE}")
+    endif()
+    add_custom_command(OUTPUT "${PULSE_DIALOG_PACK_CATALOG}"
+        COMMAND pulse_pack_catalog --key dialog --symbol Dialog --version "${PULSE_VERSION}"
+            --channel "${PULSE_CONTENT_PACK_CHANNEL}"
+            --base-url "https://github.com/jimmgreen/pulse/releases/download/v${PULSE_VERSION}/"
+            --out-dir "${PULSE_DIALOG_PACK_DIR}" --header "${PULSE_DIALOG_PACK_CATALOG}"
+            "$<TARGET_FILE:pulse_dialog_stub>"
+            "$<TARGET_FILE:pulse_dialog_core>"
+            "$<TARGET_FILE:pulse_dialog_broker>"
+            "$<TARGET_FILE:pulse_dialog_overlay>"
+            "$<TARGET_FILE:pulse_dialog_admin_auto>"
+            ${PULSE_DIALOG_PACK_X86_FILES}
+        DEPENDS pulse_pack_catalog
+            pulse_dialog_stub "$<TARGET_FILE:pulse_dialog_stub>"
+            pulse_dialog_core "$<TARGET_FILE:pulse_dialog_core>"
+            pulse_dialog_broker "$<TARGET_FILE:pulse_dialog_broker>"
+            pulse_dialog_overlay "$<TARGET_FILE:pulse_dialog_overlay>"
+            pulse_dialog_admin_auto "$<TARGET_FILE:pulse_dialog_admin_auto>"
+            ${PULSE_DIALOG_PACK_X86_FILES}
+        COMMENT "Dialog takeover on-demand pack catalog"
+        VERBATIM)
+    add_custom_target(pulse_dialog_pack DEPENDS "${PULSE_DIALOG_PACK_CATALOG}")
+    add_executable(pulse_dialog_pack_test EXCLUDE_FROM_ALL
+        src/bench/dialog_pack_test.cpp src/app/dialog_pack.cpp src/app/content_pack.cpp
+        src/app/pack_installer.cpp src/app/update_installer.cpp src/app/update_stage.cpp
+        src/app/update_transport.cpp src/app/update_download_cleanup.cpp)
+    target_compile_definitions(pulse_dialog_pack_test PRIVATE PULSE_DIALOG_PACK_NO_CATALOG=1 PULSE_CONTENT_PACK_NO_CATALOG=1)
+    target_include_directories(pulse_dialog_pack_test PRIVATE "${CMAKE_BINARY_DIR}/generated")
+    target_link_libraries(pulse_dialog_pack_test PRIVATE
+        pulse_dialog_bridge_paths pulse_runtime_log bcrypt cabinet shell32 user32 winhttp crypt32 advapi32)
+    add_dependencies(pulse_dialog_pack_test pulse_dialog_pack)
+    if(TARGET pulse)
+        add_dependencies(pulse pulse_dialog_pack)
+        target_sources(pulse PRIVATE "${PULSE_DIALOG_PACK_CATALOG}")
+    endif()
+    # The elevated provisioning step verifies the pack against this same catalog,
+    # compiled into setup (installed as uninstall.exe under Program Files).
+    if(TARGET pulse_setup)
+        add_dependencies(pulse_setup pulse_dialog_pack)
+        target_include_directories(pulse_setup PRIVATE "${CMAKE_BINARY_DIR}/generated")
+    endif()
+else()
+    if(TARGET pulse)
+        target_compile_definitions(pulse PRIVATE PULSE_DIALOG_PACK_NO_CATALOG=1)
+    endif()
+    if(TARGET pulse_setup)
+        target_compile_definitions(pulse_setup PRIVATE PULSE_DIALOG_PACK_NO_CATALOG=1)
+    endif()
+endif()
 
 # Bounded, same-user dialog location snapshot (isolated namespace regression).
 add_executable(pulse_picker_places_snapshot_test EXCLUDE_FROM_ALL src/bench/picker_places_snapshot_test.cpp)
@@ -2789,6 +3015,9 @@ get_target_property(copy_delivery_libraries pulse_ops_bench LINK_LIBRARIES)
 list(REMOVE_ITEM copy_delivery_sources src/bench/ops_bench_main.cpp)
 add_executable(pulse_copy_delivery_bench src/bench/copy_delivery_bench_main.cpp ${copy_delivery_sources})
 target_link_libraries(pulse_copy_delivery_bench PRIVATE ${copy_delivery_libraries})
+add_executable(pulse_copy_recovery_test EXCLUDE_FROM_ALL src/bench/copy_delivery_bench_main.cpp ${copy_delivery_sources})
+target_compile_definitions(pulse_copy_recovery_test PRIVATE PULSE_COPY_RECOVERY_TEST=1)
+target_link_libraries(pulse_copy_recovery_test PRIVATE ${copy_delivery_libraries})
 if(EXISTS "${CMAKE_BINARY_DIR}/copy_delivery_before/src/ops/ops_manager.cpp")
     set(copy_delivery_baseline_sources ${copy_delivery_sources})
     list(FILTER copy_delivery_baseline_sources EXCLUDE REGEX "(ops_manager|transfer_engine)\\.cpp$")
@@ -2807,6 +3036,7 @@ target_link_libraries(pulse_copy_security_compatibility_test PRIVATE ole32 advap
 
 add_executable(pulse_copy_pool_control_test EXCLUDE_FROM_ALL
     src/bench/copy_pool_control_test.cpp src/ops/transfer_engine.cpp)
+target_link_libraries(pulse_copy_pool_control_test PRIVATE pulse_runtime_log)
 
 add_executable(pulse_overwrite_authorization_contract_test EXCLUDE_FROM_ALL
     src/bench/overwrite_authorization_contract_test.cpp src/ops/undo_file_version.cpp)
@@ -2816,7 +3046,7 @@ add_executable(pulse_replacement_backup_test EXCLUDE_FROM_ALL src/bench/replacem
 target_link_libraries(pulse_replacement_backup_test PRIVATE ole32 bcrypt)
 
 add_executable(pulse_copy_fault_test EXCLUDE_FROM_ALL src/bench/copy_fault_test.cpp src/ops/transfer_engine.cpp)
-target_link_libraries(pulse_copy_fault_test PRIVATE ole32)
+target_link_libraries(pulse_copy_fault_test PRIVATE ole32 pulse_runtime_log)
 add_executable(pulse_resource_thread_test EXCLUDE_FROM_ALL src/bench/resource_thread_test.cpp src/ops/transfer_engine.cpp)
 target_compile_definitions(pulse_resource_thread_test PRIVATE PULSE_RESOURCE_REUSE_TEST=1)
 target_link_libraries(pulse_resource_thread_test PRIVATE ole32 shell32 advapi32 uuid)
@@ -2865,7 +3095,11 @@ add_executable(pulse_decode_memory_budget_test src/bench/decode_memory_budget_te
 add_executable(pulse_thumb_scale_bench src/bench/thumb_scale_bench.cpp)
 
 add_executable(pulse_builtin_menu_coverage_test src/bench/builtin_menu_coverage_test.cpp
+    src/bench/localization_test.rc
     src/app/context_menu.cpp src/app/context_menu_prefs.cpp src/app/builtin_menu_items.cpp src/ui/view_layout.cpp)
+set_property(SOURCE src/bench/localization_test.rc APPEND PROPERTY OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/common/strings.rcinc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/common/strings_zh_tw.rcinc")
 target_link_libraries(pulse_builtin_menu_coverage_test PRIVATE pulse_localization shell32 shlwapi advapi32 ole32)
 # Keep this focused executable independent of unused palette/navigation builders.
 target_compile_options(pulse_builtin_menu_coverage_test PRIVATE /Gy)
@@ -2894,6 +3128,14 @@ get_target_property(delete_delivery_libraries pulse_ops_bench LINK_LIBRARIES)
 list(REMOVE_ITEM delete_delivery_sources src/bench/ops_bench_main.cpp)
 add_executable(pulse_delete_delivery_test src/bench/delete_delivery_test.cpp ${delete_delivery_sources})
 target_link_libraries(pulse_delete_delivery_test PRIVATE ${delete_delivery_libraries})
+add_executable(pulse_delete_policy_test EXCLUDE_FROM_ALL src/bench/delete_policy_test.cpp ${delete_delivery_sources})
+target_compile_definitions(pulse_delete_policy_test PRIVATE PULSE_NATIVE_DELETE_TEST)
+target_link_libraries(pulse_delete_policy_test PRIVATE ${delete_delivery_libraries})
+# Uses only its own unique files, but exercises the real per-user Recycle Bin.
+add_executable(pulse_recycle_version_undo_test EXCLUDE_FROM_ALL
+    src/bench/recycle_version_undo_test.cpp ${delete_delivery_sources})
+target_link_libraries(pulse_recycle_version_undo_test PRIVATE ${delete_delivery_libraries})
+
 
 target_compile_definitions(pulse_copy_delivery_bench PRIVATE PULSE_COPY_STREAM_TESTING=1)
 if(EXISTS "${CMAKE_BINARY_DIR}/delete_policy_baseline.cpp")
@@ -2907,7 +3149,8 @@ endif()
 
 target_compile_definitions(pulse_delete_delivery_test PRIVATE PULSE_NATIVE_DELETE_TEST)
 
-add_executable(pulse_batch_rename_reuse_test src/bench/batch_rename_reuse_test.cpp src/app/batch_rename_plan.cpp)
+add_executable(pulse_batch_rename_reuse_test src/bench/batch_rename_reuse_test.cpp src/app/batch_rename_plan.cpp
+    src/app/batch_rename_presets.cpp src/common/json_value.cpp)
 target_compile_definitions(pulse_batch_rename_reuse_test PRIVATE PULSE_TEST_RENAME_REUSE=1)
 target_link_libraries(pulse_batch_rename_reuse_test PRIVATE user32)
 
@@ -2981,7 +3224,8 @@ foreach(_target IN LISTS _runtime_path_targets)
     endif()
 endforeach()
 
-add_executable(pulse_listing_selection_identity_test EXCLUDE_FROM_ALL src/bench/listing_selection_identity_test.cpp ${PULSE_LISTING_TEST_SOURCES} src/app/git_status.cpp src/app/tag_query.cpp)
+add_executable(pulse_listing_selection_identity_test EXCLUDE_FROM_ALL src/bench/listing_selection_identity_test.cpp
+    ${PULSE_LISTING_TEST_SOURCES} src/app/git_status.cpp src/app/tag_query.cpp src/app/entry_sort.cpp)
 target_link_libraries(pulse_listing_selection_identity_test PRIVATE ${PULSE_LISTING_TEST_LIBS})
 target_include_directories(pulse_listing_selection_identity_test PRIVATE "${CMAKE_BINARY_DIR}/generated")
 
@@ -3179,6 +3423,22 @@ target_link_options(pulse_extension_tree_test PRIVATE /MANIFEST:NO)
 pulse_enable_lumatext(pulse_extension_tree_test)
 target_compile_options(pulse_extension_tree_test PRIVATE /W4 /permissive- /utf-8)
 
+add_executable(pulse_ext_settings_glass_test EXCLUDE_FROM_ALL
+    src/bench/ext_settings_glass_test.cpp src/bench/child_edit_test.rc
+    ${PULSE_EXTENSION_PANEL_RENDER_SOURCES}
+    src/ui/ui_settings_layout.cpp src/ui/preview_format_catalog.cpp src/app/builtin_menu_items.cpp
+    src/app/extensions/ui_tree.cpp src/common/json_value.cpp)
+target_compile_features(pulse_ext_settings_glass_test PRIVATE cxx_std_20)
+target_compile_definitions(pulse_ext_settings_glass_test PRIVATE
+    NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE PULSE_WINDOW_GLASS=1)
+target_include_directories(pulse_ext_settings_glass_test PRIVATE "${PULSE_GLASS_DIR}")
+target_link_libraries(pulse_ext_settings_glass_test PRIVATE
+    d3d11 d2d1 dwrite dxgi dcomp dwmapi shcore ole32 windowscodecs comctl32
+    uxtheme oleacc oleaut32 imm32 shell32 advapi32 pulse_localization)
+target_link_options(pulse_ext_settings_glass_test PRIVATE /MANIFEST:NO /OPT:REF)
+pulse_enable_lumatext(pulse_ext_settings_glass_test)
+target_compile_options(pulse_ext_settings_glass_test PRIVATE /W4 /permissive- /utf-8 /Gy)
+
 add_executable(pulse_extension_control_identity_test
     src/bench/extension_control_identity_test.cpp src/bench/child_edit_test.rc
     ${PULSE_EXTENSION_PANEL_RENDER_SOURCES} src/app/extensions/ui_tree.cpp src/common/json_value.cpp)
@@ -3257,6 +3517,15 @@ add_executable(pulse_extension_package_archive_test
 target_compile_options(pulse_extension_package_archive_test PRIVATE /W4 /WX /permissive- /utf-8)
 target_link_libraries(pulse_extension_package_archive_test PRIVATE bcrypt)
 
+add_executable(pulse_extension_visual_store_probe
+    src/bench/extension_visual_store_probe.cpp src/app/extensions/store/catalog.cpp src/app/extensions/store/catalog_client.cpp
+    src/app/extensions/store/package_download.cpp src/app/extensions/store/install_transaction.cpp
+    src/app/extensions/package_store.cpp src/app/update_transport.cpp
+    ${PULSE_EXTENSION_PACKAGE_ARCHIVE_TEST_SOURCES})
+target_include_directories(pulse_extension_visual_store_probe PRIVATE "${CMAKE_BINARY_DIR}/generated")
+target_compile_options(pulse_extension_visual_store_probe PRIVATE /W4 /WX /permissive- /utf-8)
+target_link_libraries(pulse_extension_visual_store_probe PRIVATE bcrypt winhttp)
+
 add_executable(pulse_extension_install_transaction_test
     src/bench/extension_install_transaction_test.cpp src/app/extensions/store/install_transaction.cpp
     src/app/extensions/package_store.cpp ${PULSE_EXTENSION_PACKAGE_ARCHIVE_TEST_SOURCES})
@@ -3319,7 +3588,7 @@ add_executable(pulse_extension_store_layout_test
     src/ui/preview_format_catalog.cpp src/common/localization.cpp src/common/zh_hant.cpp
     src/bench/localization_test.rc)
 target_compile_options(pulse_extension_store_layout_test PRIVATE /W4 /WX /permissive- /utf-8 /Gy /wd4505)
-target_link_options(pulse_extension_store_layout_test PRIVATE /OPT:REF)
+target_link_options(pulse_extension_store_layout_test PRIVATE /OPT:REF /STACK:8388608)
 target_link_libraries(pulse_extension_store_layout_test PRIVATE d3d11 d2d1 dwrite dxgi dcomp dwmapi shcore ole32 windowscodecs user32 gdi32 shell32 advapi32 comctl32)
 pulse_enable_lumatext(pulse_extension_store_layout_test)
 
@@ -3486,7 +3755,48 @@ target_sources(pulse_plugin_harness PRIVATE
     src/app/extensions/native/statusbar_adapter.cpp
     src/app/extensions/statusbar_registry.cpp
     src/app/extensions/native/fileevents_adapter.cpp
-    src/app/extensions/file_event_hub.cpp)
+    src/app/extensions/file_event_hub.cpp
+    src/app/extensions/native/decorators_adapter.cpp
+    src/app/extensions/decorator_registry.cpp
+    src/app/extensions/native/sidebar_adapter.cpp
+    src/app/extensions/sidebar_registry.cpp
+    src/app/extensions/native/ai_tools_adapter.cpp
+    src/app/extensions/ai_tool_registry.cpp)
+
+add_executable(pulse_icon_themes_test EXCLUDE_FROM_ALL
+    src/bench/native_sdk/icon_themes_test.cpp
+    src/common/json_value.cpp
+    src/app/extensions/manifest.cpp
+    src/app/extensions/package_store.cpp
+    src/app/extensions/package_signature.cpp
+    src/app/extensions/native_image_verify.cpp
+    src/ui/icon_theme_cache.cpp
+    src/ui/store_icons.cpp)
+target_include_directories(pulse_icon_themes_test PRIVATE "${CMAKE_BINARY_DIR}/generated")
+target_compile_features(pulse_icon_themes_test PRIVATE cxx_std_20)
+target_compile_definitions(pulse_icon_themes_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(pulse_icon_themes_test PRIVATE /W4 /permissive- /utf-8 /EHsc)
+target_link_libraries(pulse_icon_themes_test PRIVATE bcrypt d2d1 shlwapi user32 dwmapi crypt32 wintrust)
+
+add_executable(pulse_ai_tools_menu_hook_test EXCLUDE_FROM_ALL
+    src/bench/native_sdk/ai_tools_menu_hook_test.cpp
+    src/app/extensions/ai_tool_registry.cpp
+    src/app/extensions/native/ai_tools_adapter.cpp
+    src/app/extensions/native/context_menu_hook.cpp
+    src/app/extensions/native/commands_adapter.cpp
+    src/app/extensions/native/diagnostics_adapter.cpp
+    src/app/ai_broker.cpp
+    src/app/ai_settings.cpp
+    src/app/ai_activity_log.cpp
+    src/ai_host/mcp_tools.cpp
+    src/common/json_value.cpp)
+target_include_directories(pulse_ai_tools_menu_hook_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/sdk/native/include"
+    "${CMAKE_BINARY_DIR}/generated")
+target_compile_features(pulse_ai_tools_menu_hook_test PRIVATE cxx_std_20)
+target_compile_definitions(pulse_ai_tools_menu_hook_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(pulse_ai_tools_menu_hook_test PRIVATE /W4 /permissive- /utf-8 /EHsc)
+target_link_libraries(pulse_ai_tools_menu_hook_test PRIVATE pulse_runtime_log kernel32 advapi32 psapi user32 shell32 bcrypt)
 
 # Bounded short-frame sampling regression, independent of the legacy selftest suite.
 add_executable(pulse_frame_watch_test EXCLUDE_FROM_ALL src/bench/frame_watch_test.cpp src/app/hang_watch.cpp)
@@ -3550,6 +3860,12 @@ add_executable(pulse_dir_notify_async_test src/bench/dir_notify_async_test.cpp
 target_link_libraries(pulse_dir_notify_async_test PRIVATE pulse_localization shell32 shlwapi netapi32 ole32 uuid)
 
 # Exercise deferred COM provider history without depending on HKCU permissions.
+get_target_property(_family_host_sources pulse_file_dialog_inprocess_wrapper_test SOURCES)
+list(REMOVE_ITEM _family_host_sources src/bench/file_dialog_inprocess_wrapper_test.cpp)
+add_executable(pulse_file_dialog_family_host_test EXCLUDE_FROM_ALL src/bench/file_dialog_family_host_test.cpp ${_family_host_sources})
+get_target_property(_family_host_libs pulse_file_dialog_inprocess_wrapper_test LINK_LIBRARIES)
+target_link_libraries(pulse_file_dialog_family_host_test PRIVATE ${_family_host_libs})
+
 get_target_property(_deferred_history_sources pulse_file_dialog_inprocess_wrapper_test SOURCES)
 list(REMOVE_ITEM _deferred_history_sources src/shell_bridge/file_dialog_client_state.cpp)
 add_executable(pulse_file_dialog_deferred_history_test EXCLUDE_FROM_ALL
@@ -3589,14 +3905,19 @@ target_link_libraries(pulse_xls_native_view_test PRIVATE dwrite d2d1 d3d11 dxgi 
 pulse_enable_lumatext(pulse_xls_native_view_test)
 
 # Native Office content reading in the isolated preview worker.
-target_sources(pulse_preview PRIVATE src/preview_host/legacy_word_document.cpp
-    src/preview_host/presentation_document.cpp)
 
 add_executable(pulse_legacy_word_document_test EXCLUDE_FROM_ALL src/bench/legacy_word_document_test.cpp
     src/preview_host/legacy_word_document.cpp src/preview_host/office_doc_model.cpp
     src/preview_host/office_model.cpp src/preview_host/docx_document.cpp
     src/preview_host/doc_payload.cpp src/preview_host/zip_entry.cpp)
 target_link_libraries(pulse_legacy_word_document_test PRIVATE ole32 shell32 shlwapi uuid)
+
+add_executable(pulse_word_preview_property_test EXCLUDE_FROM_ALL src/bench/word_preview_property_test.cpp
+    src/preview_host/legacy_word_document.cpp
+    src/preview_host/office_doc_model.cpp src/preview_host/office_model.cpp
+    src/preview_host/docx_document.cpp src/preview_host/doc_payload.cpp
+    src/preview_host/zip_entry.cpp)
+target_link_libraries(pulse_word_preview_property_test PRIVATE ole32 shell32 shlwapi uuid)
 
 get_target_property(office_native_view_sources pulse_preview_interaction_test SOURCES)
 list(REMOVE_ITEM office_native_view_sources src/bench/preview_interaction_test.cpp)
@@ -3673,7 +3994,7 @@ foreach(pulse_package_target IN ITEMS
         pulse_dialog_launcher pulse_file_dialog_ui_proof_runtime pulse_picker_ui_proof
         pulse_file_dialog_auto_entry_runtime pulse_dialog_auto pulse_dialog_auto_control
         pulse_dialog_admin_auto pulse_dialog_stub pulse_dialog_core pulse_dialog_broker
-        pulse_dialog_inject32 pulse_dialog_overlay pulse_setup pulse_launcher)
+        pulse_dialog_inject32 pulse_dialog_overlay pulse_dialog_pack pulse_setup pulse_launcher pulse_user_maintenance)
     if(TARGET ${pulse_package_target})
         add_dependencies(pulse_package ${pulse_package_target})
     endif()
@@ -3750,6 +4071,18 @@ endif()
 
 include(cmake/CtrlSearchTests.cmake)
 
+if(TARGET pulse)
+    add_executable(pulse_partial_copy_dismiss_test EXCLUDE_FROM_ALL
+        src/bench/partial_copy_dismiss_test.cpp $<TARGET_OBJECTS:pulse>)
+    target_link_libraries(pulse_partial_copy_dismiss_test PRIVATE "$<TARGET_PROPERTY:pulse,LINK_LIBRARIES>")
+    foreach(prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_OPTIONS)
+        get_target_property(value pulse ${prop})
+        if(value)
+            set_property(TARGET pulse_partial_copy_dismiss_test PROPERTY ${prop} "${value}")
+        endif()
+    endforeach()
+endif()
+
 include(cmake/AnimationIntegrationTests.cmake OPTIONAL)
 include(cmake/ExtensionPartialRedrawTests.cmake OPTIONAL)
 include(cmake/AnimationThemeTests.cmake OPTIONAL)
@@ -3791,8 +4124,6 @@ get_target_property(_picker_archive_loader_libraries pulse_file_picker_model_tes
 add_executable(pulse_picker_archive_loader_test EXCLUDE_FROM_ALL src/bench/picker_archive_loader_test.cpp ${_picker_archive_loader_sources})
 target_link_libraries(pulse_picker_archive_loader_test PRIVATE ${_picker_archive_loader_libraries})
 
-include(cmake/RenameOverlayTests.cmake OPTIONAL)
-
 # Save follow-up observes real writes after picker result delivery.
 add_library(pulse_picker_save_watch STATIC EXCLUDE_FROM_ALL src/common/picker_save_watch.cpp)
 target_include_directories(pulse_picker_save_watch PUBLIC src)
@@ -3805,6 +4136,10 @@ foreach(_save_watch_target IN LISTS _save_watch_targets)
         target_link_libraries(${_save_watch_target} PRIVATE pulse_picker_save_watch)
     endif()
 endforeach()
+
+# After pulse's last link library: the rename overlay test copies pulse's list.
+include(cmake/RenameOverlayTests.cmake OPTIONAL)
+
 add_executable(pulse_picker_save_watch_test EXCLUDE_FROM_ALL src/bench/picker_save_watch_test.cpp)
 target_link_libraries(pulse_picker_save_watch_test PRIVATE pulse_picker_save_watch)
 get_target_property(_picker_saved_toast_sources pulse_file_picker_view_test SOURCES)
@@ -3838,6 +4173,19 @@ add_executable(pulse_picker_details_tree_test EXCLUDE_FROM_ALL
     src/bench/picker_details_tree_test.cpp src/ui/folder_picker_model.cpp)
 
 include(cmake/CalcSearchTests.cmake)
+
+# Any target compiling zip_entry.cpp links pulse_archive so OOXML/ODF/EPUB/ZIP
+# member reading works on every Windows version without archiveint.dll.
+if(TARGET pulse_archive)
+    get_property(_all_zip_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(_zip_target IN LISTS _all_zip_targets)
+        get_target_property(_zip_srcs ${_zip_target} SOURCES)
+        if("${_zip_srcs}" MATCHES "zip_entry\\.cpp")
+            target_link_libraries(${_zip_target} PRIVATE pulse_archive)
+            add_dependencies(${_zip_target} pulse_native_cargo)
+        endif()
+    endforeach()
+endif()
 
 # pulse_dup_scan_bench <folder>: the duplicate finder's compare with the
 # byte-by-byte C++ engine and the Rust BLAKE3 one; checks both find the same.

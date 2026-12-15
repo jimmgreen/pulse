@@ -36,6 +36,10 @@ enum class PreviewRequestKind : uint32_t {
 };
 constexpr uint32_t kPreviewFlagEmbeddedPsd = 1u << 1;
 constexpr uint32_t kPreviewFlagInlineBitmap = 1u << 2;
+constexpr uint32_t kPreviewFlagTransportStream = 1u << 3; // Confirmed MPEG-TS/M2TS packet headers.
+// This bitmap was rasterized from drawing data, not an embedded or shell cover.
+constexpr uint32_t kPreviewFlagScalableRaster = 1u << 4;
+constexpr uint32_t kPreviewFlagSharedSlot = 1u << 5;
 constexpr uint32_t kPreviewFlagTruncated = 1u << 0;
 // Source encoding of a Text preview, stored in response flag bits 8..11.
 constexpr uint32_t kPreviewFlagEncodingShift = 8;
@@ -71,6 +75,21 @@ constexpr uint32_t kPreviewRequestFlagArchiveMember = 1u << 11;
 // a tabbed card behind a frosted leaf. A folder without a picture fails, and
 // the UI draws its tinted card instead.
 constexpr uint32_t kPreviewRequestFlagFolderCard = 1u << 12;
+// Incremental continuation chunk for progressive streaming previews (PPTX on-demand
+// slide canvas, CSV/XLSX/SQLite row chunks, Text/Markdown/DOCX continuation blocks).
+// `frame_index` carries the format-specific chunk cursor (e.g. slide index or
+// PackStreamSheetChunk(sheet_index, chunk_index)).
+constexpr uint32_t kPreviewRequestFlagStreamChunk = 1u << 13;
+// One stationary animation frame, not playback, scrubbing, a hover card or a grid tile.
+constexpr uint32_t kPreviewRequestFlagPausedAnimation = 1u << 14;
+constexpr uint32_t kPreviewRequestFlagSharedSlot = 1u << 15;
+// Client understands the shorter portrait folder-card atlas; otherwise send the legacy square atlas.
+constexpr uint32_t kPreviewRequestFlagFolderPortraitAtlas = 1u << 16;
+inline constexpr uint32_t PackStreamSheetChunk(uint32_t sheet_index, uint32_t chunk_index) noexcept {
+    return ((sheet_index & 0xFFFFu) << 16) | (chunk_index & 0xFFFFu);
+}
+inline constexpr uint32_t UnpackStreamSheet(uint32_t token) noexcept { return (token >> 16) & 0xFFFFu; }
+inline constexpr uint32_t UnpackStreamChunk(uint32_t token) noexcept { return token & 0xFFFFu; }
 constexpr wchar_t kPreviewArchiveMemberSeparator = L'|';
 inline bool IsArchiveMemberPath(const std::wstring& path) noexcept {
     const size_t bar = path.find(kPreviewArchiveMemberSeparator);
@@ -87,7 +106,7 @@ constexpr uint32_t kPreviewDefaultPixelSize = 512;
 // full-screen 4K window, so large pictures stay sharp instead of being
 // stretched from a 1024 px decode. Cards and grids ask for far less.
 constexpr uint32_t kPreviewMaxPixelSize = 4096;
-constexpr uint32_t kPreviewGifMaxPixelSize = 512;
+constexpr uint32_t kPreviewGifMaxPixelSize = 1024;
 constexpr uint32_t kPreviewPixelBucket = 128;
 
 inline uint32_t ClampPreviewPixelSize(uint32_t requested, bool gif) noexcept {
@@ -142,6 +161,9 @@ inline std::wstring PreviewPipeName(DWORD pid, DWORD host_pid = 0) {
     auto name = L"\\\\.\\pipe\\PulsePreview-" + std::to_wstring(pid);
     if (host_pid) name += L"-" + std::to_wstring(host_pid);
     return name;
+}
+inline std::wstring PreviewSharedSlotName(DWORD pid, DWORD host_pid) {
+    return L"Local\\PulsePreviewSlot-" + std::to_wstring(pid) + L"-" + std::to_wstring(host_pid);
 }
 inline bool ReadAll(HANDLE h, void* data, DWORD bytes) {
     auto* p = static_cast<unsigned char*>(data);

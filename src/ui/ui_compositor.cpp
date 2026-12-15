@@ -11,6 +11,7 @@
 #include "../app/startup_trace.h"
 #endif
 #include <commctrl.h>
+#include <dxgi1_3.h>
 #include <prsht.h>
 #include <shellscalingapi.h>
 #include <shlobj.h>
@@ -51,6 +52,7 @@ struct SharedGraphics {
     ComPtr<ID2D1Device> d2d;
     ComPtr<IDCompositionDevice> dcomp;
     unsigned users = 0;
+    bool allow_lumatext = false;
 };
 thread_local SharedGraphics* t_shared_graphics = nullptr;
 
@@ -168,11 +170,25 @@ void Compositor::Shutdown() {
     held_.reset();
     targetBitmap_.reset();
     if (dc_.get()) dc_->SetTarget(nullptr);
+    if (backdropVisual_.get()) {
+        if (rootVisual_.get()) rootVisual_->RemoveVisual(backdropVisual_.get());
+        backdropVisual_->SetContent(nullptr);
+    }
+    if (compositionVisual_.get()) {
+        if (rootVisual_.get()) rootVisual_->RemoveVisual(compositionVisual_.get());
+        compositionVisual_->SetContent(nullptr);
+    }
     if (compositionTarget_.get()) compositionTarget_->SetRoot(nullptr);
     if (compositionDevice_.get()) compositionDevice_->Commit();
+    dcomp_dirty_ = false;
+    backdropVisual_.reset();
     compositionVisual_.reset();
+    rootVisual_.reset();
     compositionTarget_.reset();
     compositionDevice_.reset();
+    backdrop_clip_w_ = 0;
+    backdrop_clip_h_ = 0;
+    CloseLatencyWaitable();
     swapChain_.reset();
     dc_.reset();
     d2dDevice_.reset();
@@ -195,6 +211,8 @@ void Compositor::Shutdown() {
     hwnd_ = nullptr;
     device_lost_ = false;
     hibernated_ = false;
+    backing_width_ = 0;
+    backing_height_ = 0;
 }
 
 void Compositor::PrefetchSharedDevice() {
@@ -319,6 +337,15 @@ bool Compositor::InitD3D() {
         hr = created->d3d->QueryInterface(&created->dxgi);
         if (!CheckGraphics(hr, L"IDXGIDevice1")) return false;
 
+        // The bundled LumaText SDK does not yet pad A8 glyph-mask uploads.
+        // Use the existing DirectWrite route on the actual AMD render adapter
+        // (and when the adapter can't be identified), without disabling D2D.
+        ComPtr<IDXGIAdapter> adapter;
+        DXGI_ADAPTER_DESC desc{};
+        created->allow_lumatext = SUCCEEDED(created->dxgi->GetAdapter(&adapter)) && adapter.get() &&
+            SUCCEEDED(adapter->GetDesc(&desc)) && desc.VendorId != 0x1002u && desc.VendorId != 0;
+        if (!created->allow_lumatext) TraceGraphics("graphics_lumatext_adapter_fallback");
+
         D2D1_FACTORY_OPTIONS opts{};
 #ifdef _DEBUG
         opts.debugLevel = D2D1_DEBUG_LEVEL_INFORMATION;
@@ -357,8 +384,12 @@ bool Compositor::InitD3D() {
     TraceGraphics("graphics_dwrite_ready");
 
     UpdateTextRenderingParams(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST));
-    if (!lumaText_) lumaText_ = std::make_unique<LumaTextRenderer>();
-    lumaText_->Init(dwriteFactory_.get(), dc_.get());
+    if (shared->allow_lumatext) {
+        if (!lumaText_) lumaText_ = std::make_unique<LumaTextRenderer>();
+        lumaText_->Init(dwriteFactory_.get(), dc_.get());
+    } else if (lumaText_) {
+        lumaText_->Shutdown(); // Also cover device recovery onto a different adapter.
+    }
     TraceGraphics("graphics_lumatext_ready");
 
     return true;
@@ -474,24 +505,63 @@ const LumaTextStats* Compositor::GetLumaTextStats() const noexcept {
     return lumaText_ ? &lumaText_->Stats() : nullptr;
 }
 
+void Compositor::CloseLatencyWaitable() noexcept {
+    if (frame_latency_waitable_) {
+        CloseHandle(frame_latency_waitable_);
+        frame_latency_waitable_ = nullptr;
+    }
+    latency_token_held_ = false;
+    swapchain_flags_ = 0;
+}
+
+bool Compositor::TryAcquireFrameSlot(DWORD timeout_ms) noexcept {
+    if (!frame_latency_waitable_) return true;
+    if (latency_token_held_) return true;
+    const DWORD wr = WaitForSingleObject(frame_latency_waitable_, timeout_ms);
+    if (wr == WAIT_OBJECT_0) {
+        latency_token_held_ = true;
+        return true;
+    }
+    return false;
+}
+
+HRESULT Compositor::CommitCompositionHr() noexcept {
+    if (!compositionDevice_.get()) return S_OK;
+    const HRESULT hr = compositionDevice_->Commit();
+    if (SUCCEEDED(hr)) {
+        dcomp_dirty_ = false;
+        ++dcomp_commit_count_;
+    } else {
+        dcomp_dirty_ = true;
+    }
+    return hr;
+}
+
 bool Compositor::CreateSwapChain() {
+    CloseLatencyWaitable();
+    dcomp_dirty_ = false;
     ComPtr<IDXGIAdapter> adapter;
     if (!CheckGraphics(dxgiDevice_->GetAdapter(&adapter), L"DXGI GetAdapter")) return false;
     ComPtr<IDXGIFactory2> factory;
     if (!CheckGraphics(adapter->GetParent(IID_PPV_ARGS(&factory)), L"IDXGIFactory2")) return false;
 
+    const int init_h = grow_only_height_ ? (height_ + height_headroom_) : height_;
     DXGI_SWAP_CHAIN_DESC1 desc{};
     desc.Width = static_cast<UINT>(std::max(1, width_));
-    desc.Height = static_cast<UINT>(std::max(1, height_));
+    desc.Height = static_cast<UINT>(std::max(1, init_h));
     desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     desc.SampleDesc.Count = 1;
     desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    desc.BufferCount = 2;
+    // Triple-buffered waitable flip chain prevents 2-buffer MaxLatency(1) stalls
+    // (~80-95 ms) during rapid hover, scroll, and DWM move/composition transactions
+    // while keeping FLIP_SEQUENTIAL when partial redraw is enabled.
+    desc.BufferCount = compat::ModernWindows() ? 3u : 2u;
     // Partial redraw needs buffers that keep their pixels between presents.
     desc.SwapEffect = compat::ModernWindows() && !PartialRedrawEnabled()
         ? DXGI_SWAP_EFFECT_FLIP_DISCARD : DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
     desc.Scaling = DXGI_SCALING_STRETCH;
     desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+    desc.Flags = compat::ModernWindows() ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0u;
 
     HRESULT hr = DCompositionCreateDevice(dxgiDevice_.get(), __uuidof(IDCompositionDevice),
         reinterpret_cast<void**>(&compositionDevice_));
@@ -513,29 +583,66 @@ bool Compositor::CreateSwapChain() {
             desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
             hr = factory->CreateSwapChainForComposition(d3dDevice_.get(), &desc, nullptr, &swapChain_);
         }
+        if (FAILED(hr) && desc.Flags != 0u) {
+            swapChain_.reset();
+            desc.Flags = 0u;
+            desc.BufferCount = 2u;
+            hr = factory->CreateSwapChainForComposition(d3dDevice_.get(), &desc, nullptr, &swapChain_);
+        }
     }
     if (SUCCEEDED(hr)) hr = compositionDevice_->CreateTargetForHwnd(hwnd_, composition_above_children_ ? TRUE : FALSE, &compositionTarget_);
+    if (SUCCEEDED(hr)) hr = compositionDevice_->CreateVisual(&rootVisual_);
     if (SUCCEEDED(hr)) hr = compositionDevice_->CreateVisual(&compositionVisual_);
     if (SUCCEEDED(hr)) hr = compositionVisual_->SetContent(swapChain_.get());
-    if (SUCCEEDED(hr)) hr = compositionTarget_->SetRoot(compositionVisual_.get());
-    if (SUCCEEDED(hr)) hr = compositionDevice_->Commit();
+    if (SUCCEEDED(hr)) hr = rootVisual_->AddVisual(compositionVisual_.get(), FALSE, nullptr);
+    if (SUCCEEDED(hr)) hr = compositionTarget_->SetRoot(rootVisual_.get());
+    if (SUCCEEDED(hr)) {
+        backing_width_ = static_cast<int>(desc.Width);
+        backing_height_ = static_cast<int>(desc.Height);
+        swapchain_flags_ = desc.Flags;
+        ApplyVisualClip();
+        hr = CommitCompositionHr();
+    }
 
     if (SUCCEEDED(hr)) {
         transparentComposition_ = true;
     } else {
+        backdropVisual_.reset();
         compositionVisual_.reset();
+        rootVisual_.reset();
         compositionTarget_.reset();
         compositionDevice_.reset();
+        CloseLatencyWaitable();
         swapChain_.reset();
-        desc.Scaling = DXGI_SCALING_STRETCH;
+        dcomp_dirty_ = false;
+        desc.Height = static_cast<UINT>(std::max(1, height_));
+        desc.BufferCount = 2u;
+        desc.Flags = 0u;
+        desc.Scaling = DXGI_SCALING_NONE;
         desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
         desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
         hr = factory->CreateSwapChainForHwnd(d3dDevice_.get(), hwnd_, &desc,
             nullptr, nullptr, &swapChain_);
+        if (FAILED(hr)) {
+            desc.Scaling = DXGI_SCALING_STRETCH;
+            hr = factory->CreateSwapChainForHwnd(d3dDevice_.get(), hwnd_, &desc,
+                nullptr, nullptr, &swapChain_);
+        }
         if (!CheckGraphics(hr, L"CreateSwapChainForHwnd")) return false;
+        backing_width_ = static_cast<int>(desc.Width);
+        backing_height_ = static_cast<int>(desc.Height);
+        swapchain_flags_ = 0u;
     }
 
-    dxgiDevice_->SetMaximumFrameLatency(1);
+    if (swapchain_flags_ & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) {
+        ComPtr<IDXGISwapChain2> sc2;
+        if (SUCCEEDED(swapChain_->QueryInterface(IID_PPV_ARGS(&sc2))) && sc2.get()) {
+            sc2->SetMaximumFrameLatency(3);
+            frame_latency_waitable_ = sc2->GetFrameLatencyWaitableObject();
+            latency_token_held_ = false;
+        }
+    }
+    dxgiDevice_->SetMaximumFrameLatency(3);
     partial_swap_ = PartialRedrawEnabled() && desc.SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
     full_next_ = true;
     return true;
@@ -550,7 +657,86 @@ bool Compositor::PartialRedrawEnabled() {
     return enabled;
 }
 
+void Compositor::SetGrowOnlyHeight(bool enabled, int headroom_px) {
+    grow_only_height_ = enabled;
+    height_headroom_ = (std::max)(0, (std::min)(headroom_px, 1024));
+    if (!enabled && swapChain_.get() && width_ > 0 && height_ > 0 &&
+        (backing_width_ != width_ || backing_height_ != height_)) {
+        ResizeSwapChainTo(width_, height_);
+    }
+    ApplyVisualClip();
+}
+
+void Compositor::ApplyVisualClip() noexcept {
+    if (!compositionVisual_.get()) return;
+    if (width_ > 0 && height_ > 0 && (backing_width_ != width_ || backing_height_ != height_)) {
+        compositionVisual_->SetClip(D2D1::RectF(
+            0.0f, 0.0f, static_cast<float>(width_), static_cast<float>(height_)));
+    } else {
+        compositionVisual_->SetClip(static_cast<IDCompositionClip*>(nullptr));
+    }
+    dcomp_dirty_ = true;
+}
+
+void Compositor::ApplyBackdropClip() noexcept {
+    if (!backdropVisual_.get()) return;
+    const int cw = backdrop_clip_w_ > 0 ? backdrop_clip_w_ : width_;
+    const int ch = backdrop_clip_h_ > 0 ? backdrop_clip_h_ : height_;
+    if (cw > 0 && ch > 0) {
+        backdropVisual_->SetClip(D2D1::RectF(
+            0.0f, 0.0f, static_cast<float>(cw), static_cast<float>(ch)));
+    } else {
+        backdropVisual_->SetClip(static_cast<IDCompositionClip*>(nullptr));
+    }
+    dcomp_dirty_ = true;
+}
+
+bool Compositor::SetBackdropSwapChain(IDXGISwapChain1* sc, bool defer_commit) {
+    if (!transparentComposition_ || !compositionDevice_.get() ||
+        !rootVisual_.get() || !compositionVisual_.get()) {
+        return false;
+    }
+    if (!sc) {
+        if (backdropVisual_.get()) {
+            rootVisual_->RemoveVisual(backdropVisual_.get());
+            backdropVisual_->SetContent(nullptr);
+            backdropVisual_.reset();
+            backdrop_clip_w_ = 0;
+            backdrop_clip_h_ = 0;
+            dcomp_dirty_ = true;
+            if (!defer_commit) CommitCompositionHr();
+        }
+        return true;
+    }
+    if (!backdropVisual_.get()) {
+        if (FAILED(compositionDevice_->CreateVisual(&backdropVisual_)) || !backdropVisual_.get()) {
+            return false;
+        }
+        if (FAILED(rootVisual_->AddVisual(backdropVisual_.get(), FALSE, compositionVisual_.get()))) {
+            backdropVisual_.reset();
+            return false;
+        }
+    }
+    if (FAILED(backdropVisual_->SetContent(sc))) return false;
+    ApplyBackdropClip();
+    return defer_commit ? true : SUCCEEDED(CommitCompositionHr());
+}
+
+void Compositor::SetBackdropClip(int w, int h, bool defer_commit) {
+    backdrop_clip_w_ = (std::max)(0, w);
+    backdrop_clip_h_ = (std::max)(0, h);
+    if (backdropVisual_.get() && compositionDevice_.get()) {
+        ApplyBackdropClip();
+        if (!defer_commit) CommitCompositionHr();
+    }
+}
+
 void Compositor::ResizeSwapChain() {
+    if (grow_only_height_ && transparentComposition_ && compositionVisual_.get() &&
+        width_ > 0 && height_ > 0) {
+        ResizeSwapChainTo(width_, height_ + height_headroom_);
+        return;
+    }
     ResizeSwapChainTo(width_, height_);
 }
 
@@ -575,7 +761,7 @@ bool Compositor::ResizeSwapChainTo(int width, int height) {
     // frame would draw into no target (a white window after the monitor it
     // was on went away).
     HRESULT hr = swapChain_->ResizeBuffers(0, static_cast<UINT>(width), static_cast<UINT>(height),
-        DXGI_FORMAT_UNKNOWN, 0);
+        DXGI_FORMAT_UNKNOWN, swapchain_flags_);
     if (FAILED(hr)) {
         CheckGraphics(hr, L"ResizeBuffers");
         NotifyDeviceLost(hr);
@@ -605,22 +791,50 @@ bool Compositor::ResizeSwapChainTo(int width, int height) {
         return false;
     }
     dc_->SetTarget(targetBitmap_.get());
+    backing_width_ = width;
+    backing_height_ = height;
+    ApplyVisualClip();
     return true;
 }
 
 void Compositor::Resize(int width, int height) {
+    const int prev_w = width_;
+    const int prev_h = height_;
     width_ = width;
     height_ = height;
-    if (width > 0 && height > 0) hibernated_ = false;
-    if (swapChain_.get()) ResizeSwapChain();
+    if (width <= 0 || height <= 0) return;
+    const bool was_hibernated = hibernated_;
+    hibernated_ = false;
+    if (backdropVisual_.get() && (width != prev_w || height != prev_h)) {
+        backdrop_clip_w_ = width;
+        backdrop_clip_h_ = height;
+        ApplyBackdropClip();
+    }
+    if (!swapChain_.get()) return;
+    if (grow_only_height_ && transparentComposition_ && compositionVisual_.get() && !was_hibernated) {
+        const int max_slack = (std::max)(512, height_headroom_ + 256);
+        if (backing_width_ == width && height <= backing_height_ &&
+            backing_height_ - height <= max_slack && targetBitmap_.get()) {
+            if (width != prev_w || height != prev_h) {
+                full_next_ = true;
+                ApplyVisualClip();
+            }
+            return;
+        }
+    }
+    ResizeSwapChain();
+}
+
+void Compositor::TrimIdleTextCaches() noexcept {
+    if (lumaText_) lumaText_->TrimCaches();
 }
 
 void Compositor::HibernateHiddenSurface() noexcept {
-    if (lumaText_) lumaText_->TrimCaches();
+    TrimIdleTextCaches();
     frameCopy_.reset();
     held_.reset();
     if (!hwnd_ || IsWindowVisible(hwnd_) || !swapChain_.get() || !dc_.get()) return;
-    if (!hibernated_ && (width_ > 1 || height_ > 1)) {
+    if (!hibernated_ && (backing_width_ > 1 || backing_height_ > 1 || width_ > 1 || height_ > 1)) {
         if (ResizeSwapChainTo(1, 1)) {
             hibernated_ = true;
         }
@@ -632,14 +846,15 @@ void Compositor::EnsureAwake() noexcept {
     if (!hibernated_) return;
     hibernated_ = false;
     if (swapChain_.get() && width_ > 0 && height_ > 0) {
-        ResizeSwapChainTo(width_, height_);
+        ResizeSwapChain();
     }
     full_next_ = true;
 }
 
 void Compositor::TrimThreadGraphicsForBackground() noexcept {
     for (Compositor* comp : t_compositors) {
-        if (comp) comp->HibernateHiddenSurface();
+        if (comp && (!comp->hwnd_ || !IsWindowVisible(comp->hwnd_) || IsIconic(comp->hwnd_)))
+            comp->HibernateHiddenSurface();
     }
     if (t_shared_graphics) {
         if (t_shared_graphics->d2d.get()) {
@@ -692,17 +907,20 @@ bool BuildZoomCurve(IDCompositionDevice* device, float from, float to, double du
 } // namespace
 
 bool Compositor::HideContent() {
-    if (!compositionDevice_.get() || !compositionVisual_.get()) return false;
+    IDCompositionVisual* target = rootVisual_.get() ? rootVisual_.get() : compositionVisual_.get();
+    if (!compositionDevice_.get() || !target) return false;
     ComPtr<IDCompositionEffectGroup> effect;
     if (FAILED(compositionDevice_->CreateEffectGroup(&effect)) || !effect.get()) return false;
     effect->SetOpacity(0.0f);
-    compositionVisual_->SetTransform(static_cast<IDCompositionTransform*>(nullptr));
-    compositionVisual_->SetEffect(effect.get());
-    return SUCCEEDED(compositionDevice_->Commit());
+    target->SetTransform(static_cast<IDCompositionTransform*>(nullptr));
+    target->SetEffect(effect.get());
+    dcomp_dirty_ = true;
+    return SUCCEEDED(CommitCompositionHr());
 }
 
 bool Compositor::PlayZoom(float origin_x, float origin_y, bool opening, double duration_s) {
-    if (!compositionDevice_.get() || !compositionVisual_.get() || duration_s <= 0.0) return false;
+    IDCompositionVisual* target = rootVisual_.get() ? rootVisual_.get() : compositionVisual_.get();
+    if (!compositionDevice_.get() || !target || duration_s <= 0.0) return false;
     constexpr float kSmall = 0.6f;
     const float ox = std::clamp(origin_x, 0.0f, static_cast<float>(std::max(1, width_)));
     const float oy = std::clamp(origin_y, 0.0f, static_cast<float>(std::max(1, height_)));
@@ -725,16 +943,19 @@ bool Compositor::PlayZoom(float origin_x, float origin_y, bool opening, double d
     scale->SetScaleX(scale_curve.get());
     scale->SetScaleY(scale_curve.get());
     effect->SetOpacity(opacity_curve.get());
-    compositionVisual_->SetTransform(scale.get());
-    compositionVisual_->SetEffect(effect.get());
-    return SUCCEEDED(compositionDevice_->Commit());
+    target->SetTransform(scale.get());
+    target->SetEffect(effect.get());
+    dcomp_dirty_ = true;
+    return SUCCEEDED(CommitCompositionHr());
 }
 
 void Compositor::ClearZoom() {
-    if (!compositionDevice_.get() || !compositionVisual_.get()) return;
-    compositionVisual_->SetTransform(static_cast<IDCompositionTransform*>(nullptr));
-    compositionVisual_->SetEffect(nullptr);
-    compositionDevice_->Commit();
+    IDCompositionVisual* target = rootVisual_.get() ? rootVisual_.get() : compositionVisual_.get();
+    if (!compositionDevice_.get() || !target) return;
+    target->SetTransform(static_cast<IDCompositionTransform*>(nullptr));
+    target->SetEffect(nullptr);
+    dcomp_dirty_ = true;
+    CommitCompositionHr();
 }
 
 namespace {
@@ -749,8 +970,14 @@ bool Compositor::FrameCopyEnabled() noexcept {
     return g_frame_copy_enabled.load(std::memory_order_relaxed);
 }
 
+void Compositor::SetFrameCopySuppressed(bool suppressed) noexcept {
+    if (frame_copy_suppressed_ == suppressed) return;
+    frame_copy_suppressed_ = suppressed;
+    if (!WantsFrameCopy()) frameCopy_.reset();
+}
+
 void Compositor::CopyFrame(const RECT* dirty) {
-    if (!FrameCopyEnabled() || !dc_.get() || !targetBitmap_.get()) {
+    if (!WantsFrameCopy() || !dc_.get() || !targetBitmap_.get()) {
         frameCopy_.reset();
         return;
     }
@@ -791,12 +1018,15 @@ Compositor::AcrylicPlateBuilder Compositor::GetAcrylicPlateBuilder() noexcept {
     return g_acrylic_plate_builder.load(std::memory_order_relaxed);
 }
 
-Compositor* Compositor::FrameSourceUnder(HWND dialog, const RECT& area) {
+Compositor* Compositor::FrameSourceUnder(HWND dialog, const RECT& area, HWND menu_root) {
     if (!dialog || t_compositors.empty()) return nullptr;
     // Down the z-order from the dialog: the first window that overlaps it
     // decides. Ours lends its frame; anything else means no acrylic.
     int guard = 0;
     for (HWND w = GetWindow(dialog, GW_HWNDNEXT); w && guard < 1024; w = GetWindow(w, GW_HWNDNEXT), ++guard) {
+        // Layered popup bounds include a shadow and may overlap their child.
+        // They are not a foreign window: sample the frame behind this cascade.
+        if (menu_root && (w == menu_root || GetWindow(w, GW_OWNER) == menu_root)) continue;
         if (!IsWindowVisible(w) || IsIconic(w)) continue;
         const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
         if ((ex & WS_EX_LAYERED) && (ex & WS_EX_TRANSPARENT)) continue;  // click-through, e.g. dialog shadows
@@ -827,7 +1057,61 @@ Compositor* Compositor::FrameSourceUnder(HWND dialog, const RECT& area) {
     return nullptr;
 }
 
-HRESULT Compositor::Present(const RECT* dirty) {
+namespace {
+std::mutex& FrameDumpLock() { static std::mutex lock; return lock; }
+std::wstring& FrameDumpTagStore() { static std::wstring tag; return tag; }
+const std::wstring& FrameDumpDir() {
+    static const std::wstring dir = [] {
+        wchar_t buffer[MAX_PATH]{};
+        const DWORD n = GetEnvironmentVariableW(L"PULSE_TEST_FRAME_DUMP", buffer, MAX_PATH);
+        return n > 0 && n < MAX_PATH ? std::wstring(buffer, n) : std::wstring();
+    }();
+    return dir;
+}
+}  // namespace
+
+void Compositor::SetFrameDumpTag(const std::wstring& tag) {
+    std::lock_guard<std::mutex> guard(FrameDumpLock());
+    FrameDumpTagStore() = tag;
+}
+
+IDXGISwapChain1* Compositor::DetachForeground() {
+    if (!transparentComposition_ || !compositionDevice_.get() || !rootVisual_.get() ||
+        !compositionVisual_.get() || !compositionTarget_.get() || !swapChain_.get()) return nullptr;
+    if (backdropVisual_.get()) {
+        rootVisual_->RemoveVisual(backdropVisual_.get());
+        backdropVisual_->SetContent(nullptr);
+        backdropVisual_.reset();
+    }
+    if (FAILED(compositionTarget_->SetRoot(nullptr))) return nullptr;
+    compositionTarget_.reset();
+    compositionVisual_->SetContent(nullptr);
+    dcomp_dirty_ = true;
+    if (FAILED(CommitCompositionHr()) || FAILED(compositionDevice_->WaitForCommitCompletion())) {
+        RestoreForeground();
+        return nullptr;
+    }
+    full_next_ = true;
+    return swapChain_.get();
+}
+
+bool Compositor::RestoreForeground() {
+    if (!compositionDevice_.get() || !rootVisual_.get() || !compositionVisual_.get() || !swapChain_.get()) return false;
+    if (!compositionTarget_.get() && FAILED(compositionDevice_->CreateTargetForHwnd(hwnd_,
+        composition_above_children_ ? TRUE : FALSE, &compositionTarget_))) return false;
+    full_next_ = true;
+    ApplyVisualClip();
+    dcomp_dirty_ = true;
+    return SUCCEEDED(compositionVisual_->SetContent(swapChain_.get())) &&
+           SUCCEEDED(compositionTarget_->SetRoot(rootVisual_.get())) &&
+           SUCCEEDED(CommitCompositionHr());
+}
+
+HRESULT Compositor::Present(const RECT* dirty, bool skip_frame_copy) {
+    return PresentDirtyRects(dirty, dirty ? 1u : 0u, skip_frame_copy);
+}
+
+HRESULT Compositor::PresentDirtyRects(const RECT* dirty_rects, UINT count, bool skip_frame_copy) {
 #if defined(PULSE_PICKER_INPROCESS_PROOF)
     // Controlled proof only: the caller arms this after its second FileOk callback.
     const DWORD previous_error = GetLastError();
@@ -837,13 +1121,36 @@ HRESULT Compositor::Present(const RECT* dirty) {
     SetLastError(previous_error);
     if (inject_failure) return E_FAIL;
 #endif
-    if (device_lost_) return DXGI_ERROR_DEVICE_REMOVED;
+    if (device_lost_) return last_present_ = DXGI_ERROR_DEVICE_REMOVED;
     EnsureAwake();
-    const bool partial = dirty && CanPresentPartial();
+    constexpr UINT kMaxStackDirty = 16;
+    RECT clamped_buf[kMaxStackDirty]{};
+    UINT valid_count = 0;
+    if (dirty_rects && count > 0 && CanPresentPartial() && width_ > 0 && height_ > 0) {
+        const RECT full{0, 0, width_, height_};
+        const UINT capped = (std::min)(count, kMaxStackDirty);
+        for (UINT i = 0; i < capped; ++i) {
+            RECT r{};
+            if (IntersectRect(&r, &dirty_rects[i], &full) && !IsRectEmpty(&r)) {
+                clamped_buf[valid_count++] = r;
+            }
+        }
+    }
+    const bool partial = valid_count > 0 && count <= kMaxStackDirty;
     if (hwnd_) UpdateTextRenderingParams(
         MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST));
     PULSE_PICKER_TRACE_POINT("copy-frame-before");
-    CopyFrame(partial ? dirty : nullptr);
+    const bool keep_existing_copy = skip_frame_copy && FrameCopyEnabled() && !frame_copy_suppressed_ &&
+        frameCopy_.get() && targetBitmap_.get() &&
+        frameCopy_->GetPixelSize().width == targetBitmap_->GetPixelSize().width &&
+        frameCopy_->GetPixelSize().height == targetBitmap_->GetPixelSize().height;
+    if (!keep_existing_copy) {
+        if (partial) {
+            for (UINT i = 0; i < valid_count; ++i) CopyFrame(&clamped_buf[i]);
+        } else {
+            CopyFrame(nullptr);
+        }
+    }
     PULSE_PICKER_TRACE_POINT("copy-frame-after");
     if (captureNext_) {
         captureNext_ = false;
@@ -856,34 +1163,68 @@ HRESULT Compositor::Present(const RECT* dirty) {
                 held_.reset();
         }
     }
+    if (!FrameDumpDir().empty() && hwnd_) {
+        std::wstring tag;
+        {
+            std::lock_guard<std::mutex> guard(FrameDumpLock());
+            tag = FrameDumpTagStore();
+        }
+        if (!tag.empty()) {
+            wchar_t window_class[64]{};
+            GetClassNameW(hwnd_, window_class, ARRAYSIZE(window_class));
+            SaveSnapshot((FrameDumpDir() + L"\\" + tag + L"-" + window_class + L".png").c_str());
+        }
+    }
     HRESULT hr = E_UNEXPECTED;
     if (swapChain_.get()) {
+        // Keep waitable semaphore synchronized with presented frames even for callers
+        // that did not pre-call TryAcquireFrameSlot() before BeginDraw().
+        if (frame_latency_waitable_ && !latency_token_held_ &&
+            WaitForSingleObject(frame_latency_waitable_, 0) == WAIT_OBJECT_0) {
+            latency_token_held_ = true;
+        }
+        // When sync_interval_ == 0 (active drag/resize), use DXGI_PRESENT_DO_NOT_WAIT on flip
+        // composition chains so a temporarily full DWM queue never blocks the UI thread ~95 ms.
+        const UINT present_flags = (sync_interval_ == 0u && transparentComposition_)
+            ? DXGI_PRESENT_DO_NOT_WAIT : 0u;
         if (partial) {
             DXGI_PRESENT_PARAMETERS params{};
-            RECT rect = *dirty;
-            params.DirtyRectsCount = 1;
-            params.pDirtyRects = &rect;
+            params.DirtyRectsCount = valid_count;
+            params.pDirtyRects = clamped_buf;
             PULSE_PICKER_TRACE_POINT("swapchain-present-partial-before");
-            hr = swapChain_->Present1(sync_interval_, 0, &params);
+            hr = swapChain_->Present1(sync_interval_, present_flags, &params);
             PULSE_PICKER_TRACE_POINT("swapchain-present-partial-after");
         } else {
             PULSE_PICKER_TRACE_POINT("swapchain-present-before");
-            hr = swapChain_->Present(sync_interval_, 0);
+            hr = swapChain_->Present(sync_interval_, present_flags);
             PULSE_PICKER_TRACE_POINT("swapchain-present-after");
+        }
+        if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+            full_next_ = true;
+            last_present_ = hr;
+            return DXGI_STATUS_OCCLUDED;
+        }
+        // Only S_OK submits a flip that DWM will retire and re-signal on frame_latency_waitable_;
+        // DXGI_STATUS_OCCLUDED does not queue a flip, so retain latency_token_held_ to avoid
+        // permanently draining the kernel semaphore across lock-screen / virtual-desktop occlusion.
+        if (hr == S_OK) {
+            latency_token_held_ = false;
         }
     }
     // Only a frame that reached the screen whole lets the next one be partial.
     full_next_ = FAILED(hr) || hr == DXGI_STATUS_OCCLUDED;
+    last_present_ = hr;
     if (FAILED(hr)) {
         if (IsDeviceLost(hr)) NotifyDeviceLost(hr);
         return hr;
     }
     const HRESULT present_status = hr;
-    if (compositionDevice_.get()) {
+    if (compositionDevice_.get() && dcomp_dirty_) {
         PULSE_PICKER_TRACE_POINT("composition-commit-before");
-        hr = compositionDevice_->Commit();
+        hr = CommitCompositionHr();
         PULSE_PICKER_TRACE_POINT("composition-commit-after");
         if (hr != S_OK) {
+            last_present_ = hr;
             if (IsDeviceLost(hr)) NotifyDeviceLost(hr);
             return hr;
         }
@@ -909,20 +1250,104 @@ bool Compositor::Recover() {
     return true;
 }
 
+bool Compositor::ReadPixels(RECT& region, std::vector<uint32_t>& out) {
+    EnsureAwake();
+    if (!dc_.get() || !targetBitmap_.get()) return false;
+    const auto size = targetBitmap_->GetPixelSize();
+    const LONG max_w = width_ > 0 ? (std::min)(static_cast<LONG>(size.width), static_cast<LONG>(width_))
+                                  : static_cast<LONG>(size.width);
+    const LONG max_h = height_ > 0 ? (std::min)(static_cast<LONG>(size.height), static_cast<LONG>(height_))
+                                   : static_cast<LONG>(size.height);
+    region.left = (std::max)(0L, region.left);
+    region.top = (std::max)(0L, region.top);
+    region.right = (std::min)(max_w, region.right);
+    region.bottom = (std::min)(max_h, region.bottom);
+    if (region.right <= region.left || region.bottom <= region.top) return false;
+    const UINT w = static_cast<UINT>(region.right - region.left), h = static_cast<UINT>(region.bottom - region.top);
+    ComPtr<ID2D1Bitmap1> readable;
+    const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                                                    targetBitmap_->GetPixelFormat(), 96.0f, 96.0f);
+    const D2D1_POINT_2U at{0, 0};
+    const D2D1_RECT_U source{static_cast<UINT32>(region.left), static_cast<UINT32>(region.top),
+                             static_cast<UINT32>(region.right), static_cast<UINT32>(region.bottom)};
+    if (FAILED(dc_->CreateBitmap(D2D1::SizeU(w, h), nullptr, 0, &properties, &readable)) ||
+        FAILED(readable->CopyFromBitmap(&at, targetBitmap_.get(), &source))) return false;
+    D2D1_MAPPED_RECT mapped{};
+    if (FAILED(readable->Map(D2D1_MAP_OPTIONS_READ, &mapped))) return false;
+    out.resize(static_cast<size_t>(w) * h);
+    for (UINT y = 0; y < h; ++y)
+        std::memcpy(out.data() + static_cast<size_t>(y) * w, mapped.bits + static_cast<size_t>(y) * mapped.pitch, static_cast<size_t>(w) * 4);
+    readable->Unmap();
+    return true;
+}
+
+bool Compositor::CopyTargetRegionToBitmap(RECT& region,
+                                          Microsoft::WRL::ComPtr<ID2D1Bitmap1>& in_out,
+                                          bool flush_dc) {
+    EnsureAwake();
+    if (!dc_.get() || !targetBitmap_.get() || !d2dDevice_.get()) return false;
+    const auto size = targetBitmap_->GetPixelSize();
+    const LONG max_w = width_ > 0 ? (std::min)(static_cast<LONG>(size.width), static_cast<LONG>(width_))
+                                  : static_cast<LONG>(size.width);
+    const LONG max_h = height_ > 0 ? (std::min)(static_cast<LONG>(size.height), static_cast<LONG>(height_))
+                                   : static_cast<LONG>(size.height);
+    region.left = (std::max)(0L, region.left);
+    region.top = (std::max)(0L, region.top);
+    region.right = (std::min)(max_w, region.right);
+    region.bottom = (std::min)(max_h, region.bottom);
+    if (region.right <= region.left || region.bottom <= region.top) return false;
+    const UINT32 w = static_cast<UINT32>(region.right - region.left);
+    const UINT32 h = static_cast<UINT32>(region.bottom - region.top);
+    const auto format = targetBitmap_->GetPixelFormat();
+    if (flush_dc) {
+        // Flush pending D2D commands into targetBitmap_ on the GPU (no CPU/GPU sync stall).
+        if (FAILED(dc_->Flush())) return false;
+    }
+    bool reuse = false;
+    if (in_out) {
+        const auto have = in_out->GetPixelSize();
+        const auto have_fmt = in_out->GetPixelFormat();
+        reuse = (have.width == w && have.height == h &&
+                 have_fmt.format == format.format && have_fmt.alphaMode == format.alphaMode);
+    }
+    if (!reuse) {
+        in_out.Reset();
+        const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, format, 96.0f, 96.0f);
+        if (FAILED(dc_->CreateBitmap(D2D1::SizeU(w, h), nullptr, 0, &props, in_out.GetAddressOf()))) {
+            in_out.Reset();
+            return false;
+        }
+    }
+    const D2D1_POINT_2U dest{0u, 0u};
+    const D2D1_RECT_U source{
+        static_cast<UINT32>(region.left), static_cast<UINT32>(region.top),
+        static_cast<UINT32>(region.right), static_cast<UINT32>(region.bottom)};
+    if (FAILED(in_out->CopyFromBitmap(&dest, targetBitmap_.get(), &source))) {
+        in_out.Reset();
+        return false;
+    }
+    return true;
+}
+
 bool Compositor::SaveSnapshot(const wchar_t* path) {
     EnsureAwake();
     if (!dc_.get() || !targetBitmap_.get()) return false;
     // Present rotates flip-model buffers. A pre-Present frame copy identifies
     // the frame actually drawn, rather than the next writable back buffer.
     auto* source_bitmap = FrameCopyEnabled() && frameCopy_.get() ? frameCopy_.get() : targetBitmap_.get();
-    const auto size = source_bitmap->GetPixelSize();
+    const auto full_size = source_bitmap->GetPixelSize();
+    const D2D1_SIZE_U size{
+        width_ > 0 ? (std::min)(full_size.width, static_cast<UINT32>(width_)) : full_size.width,
+        height_ > 0 ? (std::min)(full_size.height, static_cast<UINT32>(height_)) : full_size.height};
     const auto pixel_format = source_bitmap->GetPixelFormat();
     ComPtr<ID2D1Bitmap1> readable;
     const auto properties = D2D1::BitmapProperties1(
         D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
         pixel_format, 96.0f, 96.0f);
+    const D2D1_POINT_2U origin{0u, 0u};
+    const D2D1_RECT_U src{0u, 0u, size.width, size.height};
     if (FAILED(dc_->CreateBitmap(size, nullptr, 0, &properties, &readable)) ||
-        FAILED(readable->CopyFromBitmap(nullptr, source_bitmap, nullptr))) return false;
+        FAILED(readable->CopyFromBitmap(&origin, source_bitmap, &src))) return false;
     D2D1_MAPPED_RECT mapped{};
     if (FAILED(readable->Map(D2D1_MAP_OPTIONS_READ, &mapped))) return false;
     struct Unmap {

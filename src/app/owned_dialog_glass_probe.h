@@ -1,0 +1,154 @@
+#pragma once
+#include "../ui/confirm_dialog.h"
+#include "../ui/quick_pick_dialog.h"
+#include "../ui/connect_server_dialog.h"
+#include "../ui/advanced_search_dialog.h"
+#include "../ui/batch_rename_dialog.h"
+#include "../ui/dialog_glass_link.h"
+#include "global_search_window.h"
+#include <thread>
+void Render(pulse::AppState&);
+
+static int RunOwnedDialogGlassProbe(pulse::AppState& s, const std::filesystem::path& out) {
+    using namespace pulse;
+    struct Check { AppState* app{}; std::filesystem::path dir; int stage{}, ticks{}; HWND dialog{};
+        bool captured{}, optical{}, overlap{}, field_visible{}, field_typed{}; std::ofstream log; };
+    Check probe; probe.app=&s; probe.dir=out; probe.log.open(out/L"dialogs.txt");
+    static Check* current; current=&probe;
+    ui::Compositor::SetFrameCopyEnabled(true);
+    s.appPrefs.persist=false; s.appPrefs.window_effect=L"liquid-glass"; s.appPrefs.window_glass.rate=0;
+    const auto image=(out.parent_path()/L"dark.png").wstring();
+    s.appPrefs.background_image=image; s.darkMode=false;
+    ui::ConfirmDialogSpec spec;
+    spec.title=L"Pulse optical probe"; spec.message=L"Isolated confirm window";
+    for (probe.stage=0; probe.stage<2; ++probe.stage) {
+        s.appPrefs.window_glass.menus=probe.stage==0;
+        Render(s);
+        probe.captured=probe.optical=probe.overlap=false; probe.ticks=0; probe.dialog=nullptr;
+        ui::dialog_glass::capture_for_test=[](ui::Compositor& c) {
+            auto& x=*current; x.dialog=c.Hwnd();
+            if (x.ticks<12 || x.captured) return;
+            x.optical=ui::dialog_glass::HasOpticalPixels(x.dialog);
+            x.captured=c.SaveSnapshot((x.dir/(x.stage?L"confirm-solid.png":L"confirm-glass.png")).c_str());
+        };
+        const UINT_PTR timer=SetTimer(nullptr,0,40,[](HWND,UINT,UINT_PTR,DWORD) {
+            auto& x=*current; ++x.ticks;
+            if (!IsWindow(x.dialog)) {
+                if (x.ticks>80) EnumThreadWindows(GetCurrentThreadId(), [](HWND w,LPARAM app)->BOOL {
+                    if (GetWindow(w,GW_OWNER)==reinterpret_cast<HWND>(app)) PostMessageW(w,WM_CLOSE,0,0);
+                    return TRUE;
+                },reinterpret_cast<LPARAM>(x.app->hwnd));
+                return;
+            }
+            if (x.ticks==4 && !x.stage) {
+                x.app->compositor.TrackFlyoutFrames(true);
+                x.app->compositor.TrackFlyoutFrames(false);
+                x.overlap=x.app->compositor.TrackingFlyoutFrames();
+            }
+            if (x.captured || x.ticks>80) PostMessageW(x.dialog,WM_CLOSE,0,0);
+            else InvalidateRect(x.dialog,nullptr,FALSE);
+        });
+        if (!timer) return 21;
+        ui::ShowConfirmDialog(s.hwnd,spec,false,s.accentColor);
+        KillTimer(nullptr,timer); ui::dialog_glass::capture_for_test=nullptr;
+        probe.log<<"confirm stage="<<probe.stage<<" captured="<<probe.captured<<" optics="<<probe.optical
+            <<" overlap="<<probe.overlap<<" released="<<!s.compositor.TrackingFlyoutFrames()<<" ticks="<<probe.ticks<<std::endl;
+        if (!probe.captured || probe.optical!=(probe.stage==0) || (!probe.stage && !probe.overlap) || s.compositor.TrackingFlyoutFrames()) return 22;
+    }
+    s.appPrefs.window_glass.menus=true; Render(s);
+    if (GetEnvironmentVariableW(L"PULSE_TEST_DIALOG_FIELD",nullptr,0)) {
+        ui::QuickPickDialogSpec pick; pick.title=L"Dialog field"; pick.placeholder=L"输入查询";
+        pick.items.push_back({"fixture",L"Fixture",L"Isolated entry"});
+        MONITORINFO monitor{sizeof(monitor)};
+        if (GetMonitorInfoW(MonitorFromWindow(s.hwnd,MONITOR_DEFAULTTONEAREST),&monitor)) {
+            const auto r=monitor.rcWork;
+            SetWindowPos(s.hwnd,HWND_TOP,r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_NOACTIVATE);
+        }
+        for (int kind=0;kind<4;++kind) {
+        probe.stage=kind; probe.field_visible=probe.field_typed=false;
+        probe.dialog=nullptr; probe.ticks=0; probe.captured=false; probe.optical=false;
+        ui::dialog_glass::capture_for_test=[](ui::Compositor& c) {
+            auto& x=*current; x.dialog=c.Hwnd(); if (x.ticks<12 || x.captured) return;
+            HWND edit=GetFocus();
+            if (!edit || GetParent(edit)!=c.Hwnd()) edit=nullptr;
+            if (!edit) return;
+            RECT r{};GetClientRect(edit,&r);
+            HDC dc=GetDC(edit); const auto color=GetPixel(dc,r.right-6,r.bottom/2); ReleaseDC(edit,dc);
+            MapWindowPoints(edit,c.Hwnd(),reinterpret_cast<POINT*>(&r),2);
+            const auto layered=!!(GetWindowLongPtrW(edit,GWL_EXSTYLE)&WS_EX_LAYERED);
+            x.optical=ui::dialog_glass::HasOpticalPixels(x.dialog);
+            wchar_t val[80]{}; GetWindowTextW(edit,val,80);
+            x.field_typed=std::wstring_view(val).find(L'中')!=std::wstring_view::npos;
+            x.field_visible=!layered;
+            x.captured=c.SaveSnapshot((x.dir/(std::to_wstring(x.stage)+L"-field.png")).c_str());
+            x.log<<"field "<<x.stage<<" typed="<<x.field_typed<<" optics="<<x.optical<<" focus="<<(GetFocus()==edit)<<" layered="<<layered<<" dc="<<color
+                <<" rect="<<r.left<<' '<<r.top<<' '<<r.right<<' '<<r.bottom<<std::endl;
+        };
+        HWND clock = CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
+        if (!clock || !SetWindowSubclass(clock,[](HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR)->LRESULT {
+            if (msg != WM_APP+255) return DefSubclassProc(w,msg,wp,lp);
+            auto& x=*current; ++x.ticks;
+            if (x.stage==3 && !IsWindow(x.dialog)) x.dialog=FindWindowW(L"PulseBatchRenameWindow",nullptr);
+            if (x.stage==3 && (x.ticks==1 || x.ticks==12 || x.ticks==80))
+                x.log<<"batch tick="<<x.ticks<<" hwnd="<<IsWindow(x.dialog)<<" optics="<<ui::dialog_glass::HasOpticalPixels(x.dialog)<<std::endl;
+            if (x.dialog) {
+                if(x.ticks==6) {
+                    HWND edit=nullptr;
+                    do {edit=FindWindowExW(x.dialog,edit,L"EDIT",nullptr);} while(edit && (!IsWindowVisible(edit) || !IsWindowEnabled(edit)));
+                    if (edit) { SetFocus(edit); SendMessageW(edit,EM_SETSEL,0,-1); }
+                    SendMessageW(edit,WM_CHAR,L'中',0);
+                }
+                if(x.captured || x.ticks>80) PostMessageW(x.dialog,WM_CLOSE,0,0);
+                else InvalidateRect(x.dialog,nullptr,FALSE);
+            }
+            return 0;
+        },1,0)) return 32;
+        std::jthread tick([clock](std::stop_token stop){
+            while(!stop.stop_requested()) { Sleep(40); PostMessageW(clock,WM_APP+255,0,0); }
+        });
+        if (kind==0) ui::ShowQuickPickDialog(s.hwnd,pick,false,s.accentColor);
+        else if (kind==1) {
+            ui::ConnectServerDialogSpec connection; connection.title=L"Connection"; connection.label=L"Server";
+            ui::ShowConnectServerDialog(s.hwnd,connection,false,s.accentColor);
+        } else if (kind==2) ui::ShowAdvancedSearchDialog(s.hwnd,{},false,s.accentColor);
+        else {
+            const auto sample=out/L"rename-fixture.txt";
+            std::ofstream(sample)<<"test fixture";
+            const auto result=ui::ShowBatchRenameDialog(s.hwnd,{sample.wstring()},false,s.accentColor);
+            if(!std::filesystem::exists(sample)) return 28;
+        }
+        tick.request_stop(); tick.join(); DestroyWindow(clock); ui::dialog_glass::capture_for_test=nullptr;
+        probe.log<<"field-end "<<kind<<" ticks="<<probe.ticks<<" captured="<<probe.captured<<std::endl;
+        if (!probe.captured || !probe.optical || !probe.field_visible || !probe.field_typed || s.compositor.TrackingFlyoutFrames()) return 26+kind;
+        }
+    }
+    GlobalSearchWindow search; search.SetAppearance(false,ui::WindowEffect::LiquidGlass,image,s.accentColor);
+    if (!search.Show(s.hwnd,false,s.scale,L"",true,L"probe")) return 23;
+    HWND window=GetAncestor(GetFocus(),GA_ROOT);
+    if (!window || window==s.hwnd) return 24;
+    RECT owner{}; GetWindowRect(s.hwnd,&owner);
+    SetWindowPos(window,HWND_TOP,owner.left+100,owner.top+85,650,440,SWP_NOACTIVATE);
+    for (int i=0;i<24;++i) {
+        Render(s); RedrawWindow(window,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW); Sleep(25);
+    }
+    const HWND edit=GetFocus();
+    const bool focus=edit && GetParent(edit)==window && !(GetWindowLongPtrW(edit,GWL_EXSTYLE)&WS_EX_LAYERED);
+    const bool optical=ui::dialog_glass::HasOpticalPixels(window);
+    const bool saved=search.SavePresentedSnapshot((out/L"global-glass.png").wstring());
+    SendMessageW(edit,EM_SETSEL,0,-1); SendMessageW(edit,EM_REPLACESEL,TRUE,reinterpret_cast<LPARAM>(L"窗口"));
+    wchar_t text[16]{}; GetWindowTextW(edit,text,16);
+    // A popover straddling the edge of its owner must not stretch/repeat the
+    // owner's edge texel. Moving it fully back should reacquire a fresh frame.
+    SetWindowPos(window,HWND_TOP,owner.right-40,owner.top+85,0,0,SWP_NOSIZE|SWP_NOACTIVATE);
+    RedrawWindow(window,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW);
+    bool away=!ui::dialog_glass::HasOpticalPixels(window) && !s.compositor.TrackingFlyoutFrames();
+    SetWindowPos(window,HWND_TOP,owner.left+100,owner.top+85,0,0,SWP_NOSIZE|SWP_NOACTIVATE);
+    for(int i=0;i<8;++i){RedrawWindow(window,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW);Render(s);}
+    bool back=ui::dialog_glass::HasOpticalPixels(window);
+    probe.log<<"outside owner fallback and release="<<away<<" returned optics="<<back<<std::endl;
+    search.Hide();
+    probe.log<<"global focus="<<focus<<" optics="<<optical<<" captured="<<saved<<" text="<<(wcscmp(text,L"窗口")==0)
+        <<" released="<<!s.compositor.TrackingFlyoutFrames()<<std::endl;
+    current=nullptr;
+    return away && back && focus && optical && saved && !wcscmp(text,L"窗口") && !s.compositor.TrackingFlyoutFrames()?0:25;
+}

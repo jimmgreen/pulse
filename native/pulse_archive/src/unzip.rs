@@ -23,12 +23,13 @@ use flate2::{Decompress, FlushDecompress, Status};
 
 use crate::{ERROR_CANCELLED, ERROR_INTERNAL_ERROR};
 
-const FILE_SHARE_READ: u32 = 0x1;
 const FILE_SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
 /// ERROR_INVALID_DATA: not a ZIP, or a damaged one.
 pub const ERROR_INVALID_DATA: u32 = 13;
 /// ERROR_NOT_SUPPORTED: a method or encryption this reader leaves to others.
 pub const ERROR_NOT_SUPPORTED: u32 = 50;
+/// ERROR_INSUFFICIENT_BUFFER: uncompressed payload exceeded max_bytes.
+pub const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 const MAX_CENTRAL_DIRECTORY: u64 = 512 << 20;
 const MAX_ENTRIES: u64 = 4_000_000;
 const IO_CHUNK: usize = 1 << 20;
@@ -57,8 +58,12 @@ pub const KIND_DATA: u32 = 3;
 pub const KIND_CANCELLED: u32 = 4;
 pub const KIND_UNSUPPORTED: u32 = 5;
 
-pub struct Member {
-    pub name: Vec<u8>,
+pub struct Member<N = Vec<u8>> {
+    pub name: N,
+    pub fields: MemberFields,
+}
+
+pub struct MemberFields {
     pub flags: u32,
     pub method: u16,
     pub made_by: u16,
@@ -127,7 +132,7 @@ fn read_exact_at(file: &File, buf: &mut [u8], mut offset: u64) -> io::Result<()>
 }
 
 fn open_archive(path: &[u16]) -> io::Result<File> {
-    OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(std::ffi::OsString::from_wide(path))
+    OpenOptions::new().read(true).share_mode(FILE_SHARE_ALL).open(std::ffi::OsString::from_wide(path))
 }
 
 fn bad() -> u32 {
@@ -135,7 +140,9 @@ fn bad() -> u32 {
 }
 
 /// The extra fields of one central-directory record.
-fn apply_extra(m: &mut Member, extra: &[u8], raw_name: &[u8], need_size: bool, need_comp: bool, need_off: bool) -> Result<(), u32> {
+fn apply_extra<'a>(entry: &mut Member<&'a [u8]>, extra: &'a [u8], need_size: bool, need_comp: bool, need_off: bool) -> Result<(), u32> {
+    let m = &mut entry.fields;
+    let raw_name = entry.name;
     let mut at = 0usize;
     while at + 4 <= extra.len() {
         let id = u16_at(extra, at);
@@ -193,7 +200,7 @@ fn apply_extra(m: &mut Member, extra: &[u8], raw_name: &[u8], need_size: bool, n
             0x7075 if f.len() > 5 && f[0] == 1 => {
                 // Info-ZIP Unicode path: valid while the CRC of the plain name matches.
                 if u32_at(f, 1) == crc32fast::hash(raw_name) && std::str::from_utf8(&f[5..]).is_ok() {
-                    m.name = f[5..].to_vec();
+                    entry.name = &f[5..];
                     m.flags |= FLAG_UTF8;
                 }
             }
@@ -202,6 +209,59 @@ fn apply_extra(m: &mut Member, extra: &[u8], raw_name: &[u8], need_size: bool, n
         at = body + len;
     }
     Ok(())
+}
+
+/// Parse exactly one record, borrowing even a validated Unicode-path extra.
+/// None means a signature prefix, header or variable-length tail needs more
+/// bytes; a malformed complete record is not retried with a larger buffer.
+pub fn central_record(cd: &[u8]) -> Result<Option<(Member<&[u8]>, usize)>, u32> {
+    const SIGNATURE: [u8; 4] = 0x0201_4b50u32.to_le_bytes();
+    let prefix = cd.len().min(SIGNATURE.len());
+    if cd[..prefix] != SIGNATURE[..prefix] {
+        return Err(bad());
+    }
+    if cd.len() < 46 {
+        return Ok(None);
+    }
+    let gp = u16_at(cd, 8);
+    let comp32 = u32_at(cd, 20);
+    let size32 = u32_at(cd, 24);
+    let name_end = 46 + u16_at(cd, 28) as usize;
+    let extra_end = name_end + u16_at(cd, 30) as usize;
+    let end = extra_end + u16_at(cd, 32) as usize;
+    if end > cd.len() {
+        return Ok(None);
+    }
+    let made_by = u16_at(cd, 4);
+    let method = u16_at(cd, 10);
+    let external = u32_at(cd, 38);
+    let off32 = u32_at(cd, 42);
+    let mut entry = Member {
+        name: &cd[46..name_end],
+        fields: MemberFields {
+            flags: if gp & (1 << 11) != 0 { FLAG_UTF8 } else { 0 },
+            method,
+            made_by,
+            dos: u32_at(cd, 12),
+            external,
+            filetime: 0,
+            crc: u32_at(cd, 16),
+            size: size32 as u64,
+            compressed: comp32 as u64,
+            offset: off32 as u64,
+        },
+    };
+    apply_extra(&mut entry, &cd[name_end..extra_end], size32 == u32::MAX, comp32 == u32::MAX, off32 == u32::MAX)?;
+    let unix_mode = if made_by >> 8 == 3 { external >> 16 } else { 0 };
+    if matches!(entry.name.last(), Some(b'/') | Some(b'\\')) || external & 0x10 != 0 || unix_mode & 0o170000 == 0o040000 {
+        entry.fields.flags |= FLAG_DIR;
+    }
+    if gp & 1 != 0 {
+        entry.fields.flags |= FLAG_ENCRYPTED;
+    } else if method == 0 || method == 8 {
+        entry.fields.flags |= FLAG_SUPPORTED;
+    }
+    Ok(Some((entry, end)))
 }
 
 impl Archive {
@@ -252,62 +312,9 @@ impl Archive {
         let mut members = Vec::with_capacity(count as usize);
         let mut at = 0usize;
         for _ in 0..count {
-            if at + 46 > cd.len() || u32_at(&cd, at) != 0x0201_4b50 {
-                return Err(bad());
-            }
-            let made_by = u16_at(&cd, at + 4);
-            let gp = u16_at(&cd, at + 8);
-            let method = u16_at(&cd, at + 10);
-            let dos = (u16_at(&cd, at + 14) as u32) << 16 | u16_at(&cd, at + 12) as u32;
-            let crc = u32_at(&cd, at + 16);
-            let comp32 = u32_at(&cd, at + 20);
-            let size32 = u32_at(&cd, at + 24);
-            let nlen = u16_at(&cd, at + 28) as usize;
-            let xlen = u16_at(&cd, at + 30) as usize;
-            let clen = u16_at(&cd, at + 32) as usize;
-            let external = u32_at(&cd, at + 38);
-            let off32 = u32_at(&cd, at + 42);
-            let next = at + 46 + nlen + xlen + clen;
-            if next > cd.len() {
-                return Err(bad());
-            }
-            let raw_name = &cd[at + 46..at + 46 + nlen];
-            let mut m = Member {
-                name: raw_name.to_vec(),
-                flags: 0,
-                method,
-                made_by,
-                dos,
-                external,
-                filetime: 0,
-                crc,
-                size: size32 as u64,
-                compressed: comp32 as u64,
-                offset: off32 as u64,
-            };
-            if gp & (1 << 11) != 0 {
-                m.flags |= FLAG_UTF8;
-            }
-            apply_extra(
-                &mut m,
-                &cd[at + 46 + nlen..at + 46 + nlen + xlen],
-                raw_name,
-                size32 == u32::MAX,
-                comp32 == u32::MAX,
-                off32 == u32::MAX,
-            )?;
-            let unix_mode = if made_by >> 8 == 3 { external >> 16 } else { 0 };
-            let ends_slash = matches!(m.name.last(), Some(b'/') | Some(b'\\'));
-            if ends_slash || external & 0x10 != 0 || unix_mode & 0o170000 == 0o040000 {
-                m.flags |= FLAG_DIR;
-            }
-            if gp & 1 != 0 {
-                m.flags |= FLAG_ENCRYPTED;
-            } else if method == 0 || method == 8 {
-                m.flags |= FLAG_SUPPORTED;
-            }
-            members.push(m);
-            at = next;
+            let (entry, used) = central_record(&cd[at..])?.ok_or_else(bad)?;
+            members.push(Member { name: entry.name.to_vec(), fields: entry.fields });
+            at += used;
         }
         Ok(Archive { path: path.to_vec(), len, members })
     }
@@ -320,14 +327,14 @@ impl Archive {
         progress: Option<&Progress>,
     ) -> Outcome {
         for (i, j) in jobs.iter().enumerate() {
-            let ok = self.members.get(j.member).is_some_and(|m| m.flags & FLAG_SUPPORTED != 0 && m.flags & FLAG_DIR == 0);
+            let ok = self.members.get(j.member).is_some_and(|m| m.fields.flags & FLAG_SUPPORTED != 0 && m.fields.flags & FLAG_DIR == 0);
             if !ok {
                 return Outcome { status: ERROR_NOT_SUPPORTED, failed_job: i as u32, kind: KIND_UNSUPPORTED, ..Default::default() };
             }
         }
         // Largest first, so one big member does not start last and run alone.
         let mut order: Vec<usize> = (0..jobs.len()).collect();
-        order.sort_by_key(|&i| std::cmp::Reverse(self.members[jobs[i].member].compressed));
+        order.sort_by_key(|&i| std::cmp::Reverse(self.members[jobs[i].member].fields.compressed));
         let next = AtomicUsize::new(0);
         let stop = AtomicBool::new(false);
         let failure: Mutex<Option<(u32, u32, u32)>> = Mutex::new(None);
@@ -405,6 +412,127 @@ impl Archive {
         Outcome { status, failed_job, kind, bytes: bytes.into_inner(), files: files.into_inner() }
     }
 
+    fn locate_member_data(&self, source: &File, index: usize) -> Result<(&MemberFields, u64), (u32, u32)> {
+        let Some(entry) = self.members.get(index) else {
+            return Err((87, KIND_UNSUPPORTED)); // ERROR_INVALID_PARAMETER
+        };
+        let m = &entry.fields;
+        if (m.flags & FLAG_SUPPORTED) == 0 || (m.flags & FLAG_DIR) != 0 {
+            return Err((ERROR_NOT_SUPPORTED, KIND_UNSUPPORTED));
+        }
+        let mut local = [0u8; 30];
+        if m.offset.checked_add(30).map_or(true, |e| e > self.len) {
+            return Err((bad(), KIND_DATA));
+        }
+        read_exact_at(source, &mut local, m.offset).map_err(|e| (os_error(&e), KIND_READ))?;
+        if u32_at(&local, 0) != 0x0403_4b50 {
+            return Err((bad(), KIND_DATA));
+        }
+        let data_at = m.offset + 30 + u16_at(&local, 26) as u64 + u16_at(&local, 28) as u64;
+        if data_at.checked_add(m.compressed).map_or(true, |e| e > self.len) {
+            return Err((bad(), KIND_DATA));
+        }
+        if m.method == 0 && m.compressed != m.size {
+            return Err((bad(), KIND_DATA));
+        }
+        Ok((m, data_at))
+    }
+
+    pub fn read_member<F>(&self, index: usize, max_bytes: usize, allow_prefix: bool, mut write: F) -> Result<bool, u32>
+    where
+        F: FnMut(&[u8]) -> Result<(), u32>,
+    {
+        let source = open_archive(&self.path).map_err(|e| os_error(&e))?;
+        let (m, data_at) = self.locate_member_data(&source, index).map_err(|(s, _)| s)?;
+        if !allow_prefix && m.size > max_bytes as u64 {
+            return Err(ERROR_INSUFFICIENT_BUFFER);
+        }
+        let mut crc = Hasher::new();
+        let mut written: u64 = 0;
+        let mut truncated = false;
+        let mut input = vec![0u8; IO_CHUNK.min(256 * 1024)];
+        let mut output = vec![0u8; IO_CHUNK.min(256 * 1024)];
+        if m.method == 0 {
+            let mut pos = 0u64;
+            while pos < m.size {
+                let n = (m.size - pos).min(output.len() as u64) as usize;
+                read_exact_at(&source, &mut output[..n], data_at + pos).map_err(|e| os_error(&e))?;
+                let remain = max_bytes.saturating_sub(written as usize);
+                if n > remain {
+                    if !allow_prefix {
+                        return Err(ERROR_INSUFFICIENT_BUFFER);
+                    }
+                    if remain > 0 {
+                        write(&output[..remain])?;
+                    }
+                    truncated = true;
+                    break;
+                }
+                crc.update(&output[..n]);
+                write(&output[..n])?;
+                written += n as u64;
+                pos += n as u64;
+            }
+        } else {
+            let mut inflater = Decompress::new(false);
+            let mut fed = 0u64;
+            let mut have = 0usize;
+            let mut start = 0usize;
+            loop {
+                if have == 0 && fed < m.compressed {
+                    let n = (m.compressed - fed).min(input.len() as u64) as usize;
+                    read_exact_at(&source, &mut input[..n], data_at + fed).map_err(|e| os_error(&e))?;
+                    fed += n as u64;
+                    have = n;
+                    start = 0;
+                }
+                let before_in = inflater.total_in();
+                let before_out = inflater.total_out();
+                let flush = if fed == m.compressed { FlushDecompress::Finish } else { FlushDecompress::None };
+                let status = inflater
+                    .decompress(&input[start..start + have], &mut output, flush)
+                    .map_err(|_| bad())?;
+                let used = (inflater.total_in() - before_in) as usize;
+                let made = (inflater.total_out() - before_out) as usize;
+                start += used;
+                have -= used;
+                if written + made as u64 > m.size {
+                    return Err(bad());
+                }
+                let remain = max_bytes.saturating_sub(written as usize);
+                if made > remain {
+                    if !allow_prefix {
+                        return Err(ERROR_INSUFFICIENT_BUFFER);
+                    }
+                    if remain > 0 {
+                        write(&output[..remain])?;
+                    }
+                    truncated = true;
+                    break;
+                }
+                if made > 0 {
+                    crc.update(&output[..made]);
+                    write(&output[..made])?;
+                    written += made as u64;
+                }
+                match status {
+                    Status::StreamEnd => break,
+                    _ if used == 0 && made == 0 && have == 0 && fed == m.compressed => {
+                        return Err(bad());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if truncated {
+            return Ok(true);
+        }
+        if written != m.size || crc.finalize() != m.crc {
+            return Err(bad());
+        }
+        Ok(false)
+    }
+
     /// One member into its target; Ok(bytes written). On failure the target
     /// is deleted.
     #[allow(clippy::too_many_arguments)]
@@ -419,23 +547,8 @@ impl Archive {
         cancel: Option<&AtomicBool>,
         done: Option<&AtomicU64>,
     ) -> Result<u64, (u32, u32)> {
-        let m = &self.members[job.member];
+        let (m, data_at) = self.locate_member_data(source, job.member)?;
         let read_err = |e: io::Error| (os_error(&e), KIND_READ);
-        let mut local = [0u8; 30];
-        if m.offset.checked_add(30).map_or(true, |e| e > self.len) {
-            return Err((bad(), KIND_DATA));
-        }
-        read_exact_at(source, &mut local, m.offset).map_err(read_err)?;
-        if u32_at(&local, 0) != 0x0403_4b50 {
-            return Err((bad(), KIND_DATA));
-        }
-        let data_at = m.offset + 30 + u16_at(&local, 26) as u64 + u16_at(&local, 28) as u64;
-        if data_at.checked_add(m.compressed).map_or(true, |e| e > self.len) {
-            return Err((bad(), KIND_DATA));
-        }
-        if m.method == 0 && m.compressed != m.size {
-            return Err((bad(), KIND_DATA));
-        }
         let target = std::ffi::OsString::from_wide(&job.target);
         let mut out = OpenOptions::new()
             .write(true)
@@ -520,5 +633,140 @@ impl Archive {
             let _ = std::fs::remove_file(&target);
         }
         result
+    }
+}
+
+pub struct MemberStream {
+    source: Option<File>,
+    path: Vec<u16>,
+    data_at: u64,
+    method: u16,
+    expected_size: u64,
+    expected_crc: u32,
+    compressed_size: u64,
+    pos: u64,
+    fed: u64,
+    have: usize,
+    start: usize,
+    written: u64,
+    eof: bool,
+    input: Vec<u8>,
+    inflater: Option<Decompress>,
+    crc: Hasher,
+}
+
+impl MemberStream {
+    pub fn open(archive: &Archive, index: usize) -> Result<Self, u32> {
+        let source = open_archive(&archive.path).map_err(|e| os_error(&e))?;
+        let (m, data_at) = archive.locate_member_data(&source, index).map_err(|(s, _)| s)?;
+        let compressed_size = m.compressed;
+        let expected_size = m.size;
+        let expected_crc = m.crc;
+        let method = m.method;
+        let (input, inflater) = if method == 0 {
+            (Vec::new(), None)
+        } else {
+            (vec![0u8; 64 * 1024], Some(Decompress::new(false)))
+        };
+        Ok(Self {
+            source: Some(source),
+            path: archive.path.clone(),
+            data_at,
+            method,
+            expected_size,
+            expected_crc,
+            compressed_size,
+            pos: 0,
+            fed: 0,
+            have: 0,
+            start: 0,
+            written: 0,
+            eof: false,
+            input,
+            inflater,
+            crc: Hasher::new(),
+        })
+    }
+
+    // A preview cursor can stay idle for minutes while an editor saves a replacement.
+    // Preserve the compressed input and decoder, reopening only on a physical read.
+    pub fn pause(&mut self) {
+        self.source = None;
+    }
+
+    fn source_for_read<'a>(slot: &'a mut Option<File>, path: &[u16]) -> Result<&'a File, u32> {
+        if slot.is_none() {
+            *slot = Some(open_archive(path).map_err(|e| os_error(&e))?);
+        }
+        slot.as_ref().ok_or_else(bad)
+    }
+
+    pub fn read(&mut self, buf: &mut [u8]) -> Result<usize, u32> {
+        if buf.is_empty() || self.eof {
+            return Ok(0);
+        }
+        if self.method == 0 {
+            if self.pos >= self.expected_size {
+                self.eof = true;
+                if self.crc.clone().finalize() != self.expected_crc {
+                    return Err(bad());
+                }
+                return Ok(0);
+            }
+            let n = (self.expected_size - self.pos).min(buf.len() as u64) as usize;
+            let source = Self::source_for_read(&mut self.source, &self.path)?;
+            read_exact_at(source, &mut buf[..n], self.data_at + self.pos).map_err(|e| os_error(&e))?;
+            self.crc.update(&buf[..n]);
+            self.pos += n as u64;
+            self.written += n as u64;
+            if self.pos == self.expected_size {
+                self.eof = true;
+                if self.crc.clone().finalize() != self.expected_crc {
+                    return Err(bad());
+                }
+            }
+            return Ok(n);
+        }
+        let inflater = self.inflater.as_mut().ok_or_else(bad)?;
+        loop {
+            if self.have == 0 && self.fed < self.compressed_size {
+                let n = (self.compressed_size - self.fed).min(self.input.len() as u64) as usize;
+                let source = Self::source_for_read(&mut self.source, &self.path)?;
+                read_exact_at(source, &mut self.input[..n], self.data_at + self.fed).map_err(|e| os_error(&e))?;
+                self.fed += n as u64;
+                self.have = n;
+                self.start = 0;
+            }
+            let before_in = inflater.total_in();
+            let before_out = inflater.total_out();
+            let flush = if self.fed == self.compressed_size { FlushDecompress::Finish } else { FlushDecompress::None };
+            let status = inflater
+                .decompress(&self.input[self.start..self.start + self.have], buf, flush)
+                .map_err(|_| bad())?;
+            let used = (inflater.total_in() - before_in) as usize;
+            let made = (inflater.total_out() - before_out) as usize;
+            self.start += used;
+            self.have -= used;
+            if self.written + made as u64 > self.expected_size {
+                return Err(bad());
+            }
+            if made > 0 {
+                self.crc.update(&buf[..made]);
+                self.written += made as u64;
+            }
+            if status == Status::StreamEnd {
+                self.eof = true;
+                if self.written != self.expected_size || self.crc.clone().finalize() != self.expected_crc {
+                    return Err(bad());
+                }
+                return Ok(made);
+            }
+            if made > 0 {
+                return Ok(made);
+            }
+            if used == 0 && self.have == 0 && self.fed == self.compressed_size {
+                return Err(bad());
+            }
+        }
     }
 }

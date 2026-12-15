@@ -32,6 +32,99 @@ void Check(bool ok, const char* label) {
 double Now() {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+int PauseClock(const std::wstring& clip) {
+    // A 2 fps fixture leaves time for read-ahead without the next presentation.
+    video::VideoWallpaperPlayer player;
+    if (!player.Start({}, {})) return 3;
+    player.OpenVideo(clip, 640, 360);
+    const double deadline = Now() + 10000;
+    while (player.Stats().frames_shown < 2 && Now() < deadline) Sleep(2);
+    Sleep(80);
+    const auto before = player.Stats();
+    player.SetPaused(true);
+    while (!player.Stats().paused && Now() < deadline) Sleep(2);
+    const auto paused = player.Stats();
+    Check(before.open && paused.paused && before.frames_shown >= 2 && before.frames_shown == paused.frames_shown,
+          "pause occurs between two actual presentations");
+    Check(paused.position_100ns == before.position_100ns,
+          "pause records the displayed frame rather than the buffered next sample");
+    player.FreezeAndRelease();
+    while (!player.Stats().frozen_released && Now() < deadline) Sleep(2);
+    const auto frozen = player.Stats();
+    Check(frozen.frozen_released && frozen.position_100ns == before.position_100ns,
+          "frozen position matches the retained pixels");
+    std::printf("PAUSE_CLOCK frames=%llu before=%lld paused=%lld frozen=%lld failed=%d\n",
+                paused.frames_shown, before.position_100ns, paused.position_100ns, frozen.position_100ns, failed);
+    player.Shutdown();
+    return failed ? 1 : 0;
+}
+
+int SeekBurst(const std::wstring& clip, const std::filesystem::path& out, uint32_t width, uint32_t height) {
+    const auto missing = (out / L"unavailable.mp4").wstring();
+    if (std::filesystem::exists(missing)) return 2;
+    video::VideoWallpaperPlayer player;
+    video::VideoPlayerCallbacks callbacks;
+    std::atomic<unsigned> ready{0}, errors{0};
+    std::atomic<uint64_t> last_ready{0}, last_error{0}, wanted{0};
+    std::atomic<unsigned> refreshes{0};
+    video::FrozenFrameSnapshot frozen;
+    double begin = 0, elapsed = -1;
+    callbacks.on_swap_chain_ready = [&](uint64_t gen, ComPtr<IDXGISwapChain1>, uint32_t, uint32_t, uint32_t, uint32_t) {
+        if (!ready.load()) {
+            // Queue the whole burst while the playback thread is still dispatching
+            // the initial frame. No sleeps or assumptions about decoder speed.
+            begin = Now();
+            for (unsigned i = 0; i < 8; ++i) {
+                player.OpenVideo(clip, width, height, true, 1000000 * (i + 1));
+                player.OpenVideo(missing, width, height, true);
+            }
+            player.CloseVideo();
+            wanted = player.OpenVideo(clip, width, height, true, 20000000);
+        } else {
+            elapsed = Now() - begin;
+            for (unsigned i = 0; i < 32; ++i) player.RequestGlassRefresh();
+        }
+        last_ready = gen;
+        ++ready;
+    };
+    callbacks.on_glass_frame_ready = [&](uint64_t gen, uint64_t, HANDLE, uint32_t, uint32_t) {
+        if (ready == 2 && gen == wanted.load()) ++refreshes;
+    };
+    callbacks.on_playback_error = [&](uint64_t gen, const std::wstring&) { last_error = gen; ++errors; };
+    callbacks.on_frozen_frame_ready = [&](uint64_t, video::FrozenFrameSnapshot snapshot) { frozen = std::move(snapshot); };
+    if (!player.Start({}, std::move(callbacks))) return 3;
+    player.SetGlassConsumerActive(true);
+    player.OpenVideo(clip, width, height, true);
+    const auto wait = [&](auto predicate) {
+        const double deadline = Now() + 15000;
+        while (!predicate() && Now() < deadline) Sleep(2);
+    };
+    wait([&] { return ready >= 2 && player.Stats().position_100ns >= 20000000; });
+    const auto seek = player.Stats();
+    const auto stale = errors.load();
+    Check(ready == 2 && wanted != 0 && last_ready == wanted.load() && !stale,
+          "superseded opens publish neither stale frames nor errors");
+    Check(seek.open && seek.paused && !seek.software_decode && std::llabs(seek.position_100ns - 20000000) < 1000000,
+          "burst ends on the requested paused frame using the hardware player");
+    player.FreezeAndRelease();
+    wait([&] { return player.Stats().frozen_released; });
+    const auto bad = player.OpenVideo(missing, width, height, true);
+    wait([&] { return last_error == bad; });
+    player.Shutdown();
+    Check(refreshes == 1, "adjacent requests for the same paused glass frame publish exactly once");
+    Check(last_error == bad && errors == stale + 1, "an active open still reports its own file error");
+    Check(frozen.width == width && frozen.height == height && !frozen.bgra.empty(),
+          "frozen seek retains the full requested resolution");
+    if (!frozen.bgra.empty()) {
+        std::ofstream pixels(out / L"seek-2s.bgra", std::ios::binary);
+        pixels.write(reinterpret_cast<const char*>(frozen.bgra.data()), static_cast<std::streamsize>(frozen.bgra.size()));
+        Check(pixels.good(), "save sought frame for pixel comparison");
+    }
+    std::printf("SEEK_BURST stale_errors=%u ready=%u elapsed_ms=%.3f refreshes=%u position=%lld failed=%d\n",
+                stale, ready.load(), elapsed, refreshes.load(), seek.position_100ns, failed);
+    return failed ? 1 : 0;
+}
+
 void Memory(const char* phase, ID3D11Device* device) {
     PROCESS_MEMORY_COUNTERS_EX mem{};
     mem.cb = sizeof(mem);
@@ -58,6 +151,8 @@ int wmain(int argc, wchar_t** argv) {
           "unknown and higher-bit-depth AVC profiles preserve P010-first negotiation");
     if (argc < 3 || !std::filesystem::is_regular_file(argv[1])) return 2;
     bool four_k = false;
+    bool seek_burst = false;
+    bool pause_clock = false;
     bool native_screen = false;
     bool capture_menu = true;
     bool memory_profile = false;
@@ -66,6 +161,8 @@ int wmain(int argc, wchar_t** argv) {
     int import_load = 0; // 0: original continuous poster stress, 1: legacy import, 2: shared-device import.
     for (int i = 3; i < argc; ++i) {
         if (std::wcscmp(argv[i], L"--4k") == 0) four_k = true;
+        else if (std::wcscmp(argv[i], L"--seek-burst") == 0) seek_burst = true;
+        else if (std::wcscmp(argv[i], L"--pause-clock") == 0) pause_clock = true;
         else if (std::wcscmp(argv[i], L"--native-screen") == 0) native_screen = true;
         else if (std::wcscmp(argv[i], L"--no-menu") == 0) capture_menu = false;
         else if (std::wcscmp(argv[i], L"--memory-profile") == 0) memory_profile = true;
@@ -94,6 +191,8 @@ int wmain(int argc, wchar_t** argv) {
     std::filesystem::create_directories(out);
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 3;
     struct ComLifetime { ~ComLifetime() { CoUninitialize(); } } com_lifetime;
+    if (seek_burst) return SeekBurst(clip, out, width, height);
+    if (pause_clock) return PauseClock(clip);
     WNDCLASSW wc{};
     wc.lpfnWndProc = PlaybackWindowProc;
     wc.hInstance = GetModuleHandleW(nullptr);

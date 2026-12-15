@@ -35,6 +35,8 @@ struct ShardManifest {
     uint64_t active_bytes = 0;
     uint64_t active_crc64 = 0;
     std::wstring source_id;
+    // Optional identity of the immutable file last checked against active_crc64.
+    std::wstring verified_file;
 };
 
 bool LoadShardManifest(const std::wstring& path, ShardManifest& out, std::wstring* error = nullptr);

@@ -5,6 +5,7 @@
 // broadcasts such as TaskbarCreated. The routing table forwards only
 // process-level notifications, and forwarding keeps the posting order.
 #include "../app/host_routing.h"
+#include "../app/volume_change_event.h"
 #include "../app/host_window.h"
 #include "../app/single_instance_coordinator.h"
 
@@ -184,6 +185,8 @@ int wmain(int argc, wchar_t** argv) {
     Check(app::IsHostRoutedMessage(WM_NETWORK_LIVE_SEARCH),
           "a tab's live network search is routed: the tab may move to another window (M6f)");
     Check(app::IsHostRoutedMessage(WM_RECYCLE_SEARCH), "recycle search results reach a Pulse window");
+    Check(app::IsHostRoutedMessage(WM_GLOBAL_SPACE_PREVIEW),
+          "global Spacebar Quick Look trigger is routed through the host");
     Check(!app::IsHostRoutedMessage(WM_DUP_VOLUMES), "per-dialog results stay on their window");
     bool window_local = true;
     for (UINT m : {WM_FRAME_PUMP, WM_QUICK_PREVIEW_NAVIGATE, WM_QUICK_PREVIEW_OPEN, WM_QUICK_PREVIEW_COMMAND,
@@ -245,9 +248,26 @@ int wmain(int argc, wchar_t** argv) {
               device(DBT_DEVICEARRIVAL, reinterpret_cast<const DEV_BROADCAST_HDR*>(&other_interface)) ==
                   SystemBroadcast::None &&
               device(DBT_DEVICEQUERYREMOVE, phone_header) == SystemBroadcast::None &&
-              device(DBT_DEVICEQUERYREMOVE, &volume) == SystemBroadcast::None &&
-              device(DBT_DEVNODES_CHANGED, nullptr) == SystemBroadcast::None,
+              device(DBT_DEVICEQUERYREMOVE, &volume) == SystemBroadcast::None,
           "other device events are ignored");
+    DEV_BROADCAST_VOLUME media{};
+    media.dbcv_size = sizeof(media);
+    media.dbcv_devicetype = DBT_DEVTYP_VOLUME;
+    media.dbcv_flags = DBTF_MEDIA;
+    media.dbcv_unitmask = 0xf0000090u;
+    Check(app::BroadcastVolumeLetters(reinterpret_cast<LPARAM>(&media)) == 0x90 &&
+          app::BroadcastVolumeLetters(reinterpret_cast<LPARAM>(&volume)) == 0 &&
+          app::BroadcastVolumeLetters(reinterpret_cast<LPARAM>(&phone)) == 0 &&
+          app::BroadcastVolumeLetters(0) == 0, "multiple media letters survive routing without guessing from a short header");
+    Check(device(DBT_DEVNODES_CHANGED, nullptr) == SystemBroadcast::VolumeInventory,
+          "generic device change schedules inventory without assigning an ejected letter");
+    Check(app::MountedLetterBit(L"e:\\") == 0x10 && app::MountedLetterBit(L"\\\\?\\H:\\") == 0x80 &&
+          !app::MountedLetterBit(L"C:\\Mounted\\USB\\") && !app::MountedLetterBit(L"\\\\server\\share\\"),
+          "device eject includes mounted letters, never the host of a directory mount");
+    Check(app::UnreportedEjectLetters(L"E:\\", {L"E:\\", L"F:\\", L"C:\\Mount\\Usb\\"}, 0) == 0x30 &&
+          app::UnreportedEjectLetters(L"E:\\", {L"F:\\"}, 0x10) == 0x20 &&
+          app::UnreportedEjectLetters(L"E:\\", {}, 0x10) == 0,
+          "late eject completion skips a reinserted drive letter but clears other ejected partitions");
     Check(ClassifySystemBroadcast(WM_QUERYENDSESSION, 0, 0) == SystemBroadcast::QueryEndSession &&
               ClassifySystemBroadcast(WM_ENDSESSION, TRUE, 0) == SystemBroadcast::EndSession,
           "session end is a host broadcast (saved once)");

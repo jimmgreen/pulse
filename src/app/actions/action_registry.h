@@ -25,9 +25,20 @@ inline constexpr int kPaletteCmdBase = 40000;       // + action * stride + choic
 inline constexpr int kPaletteStride = 32;
 inline constexpr int kPaletteMaxActions = 512;
 inline constexpr int kPaletteCmdEnd = kPaletteCmdBase + kPaletteMaxActions * kPaletteStride;
+// Extension commands live in a disjoint index band so built-in/settings indices
+// stay stable and ListActions() (used by AI tools) remains unaffected.
+inline constexpr int kExtActionBase = 20000;
+inline constexpr int kExtActionMax = 1024;
+inline constexpr int kPaletteExtCmdBase = kPaletteCmdBase + kExtActionBase * kPaletteStride;
+inline constexpr int kPaletteExtCmdEnd = kPaletteCmdBase + (kExtActionBase + kExtActionMax) * kPaletteStride;
 
 constexpr int PaletteCommand(int action, int choice = -1) noexcept {
     return kPaletteCmdBase + action * kPaletteStride + choice + 1;
+}
+
+constexpr bool IsPaletteCommand(int cmd) noexcept {
+    return (cmd >= kPaletteCmdBase && cmd < kPaletteCmdEnd) ||
+           (cmd >= kPaletteExtCmdBase && cmd < kPaletteExtCmdEnd);
 }
 
 struct ActionView {
@@ -52,6 +63,9 @@ struct ActionView {
 
 // Every action the palette offers, as of now.
 std::vector<ActionView> ListActions(AppState& s);
+// Appends enabled native extension commands as ActionViews (index >= kExtActionBase)
+// for the command palette / Omnibar without exposing them to AI ListActions().
+void AppendExtensionActions(AppState& s, std::vector<ActionView>& views);
 // Runs action `index`; choice -1 runs the action itself. False when the
 // action is unknown or cannot run now.
 bool RunAction(AppState& s, int index, int choice = -1);

@@ -6,6 +6,7 @@
 #include "ui_compositor.h"
 #include "ui_view_model.h"
 #include "window_material.h"
+#include "window_glass_settings.h"
 #include <windows.h>
 #include <objidl.h>
 #include <cstdint>
@@ -64,7 +65,7 @@ public:
     // transparency: the panel transparency slider (AppPrefs::wallpaper_look,
     // 0..90), so the shelf's glass matches the main window's.
     void SetAppearance(bool dark, WindowEffect effect, D2D1_COLOR_F accent, bool view_grid,
-                       int transparency = 50);
+                       int transparency = 50, HWND glass_owner = nullptr, WindowGlassSettings glass = {});
 
     // Shows (or moves if already visible) at screen pixel coordinates (x, y),
     // clamped to the target monitor's work area. For a drag summon, coordinates

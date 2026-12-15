@@ -5,17 +5,35 @@
 
 namespace store_view {
 inline bool Has(D2D1_RECT_F r) { return r.right>r.left && r.bottom>r.top; }
+inline D2D1_RECT_F RowIcon(D2D1_RECT_F row, float left, float size) {
+    const float top = (row.top + row.bottom - size) * .5f;
+    return {left, top, left + size, top + size};
+}
+inline float PackTitleHeight(std::wstring_view title, float width, float scale, const fluent::Painter* painter) {
+    return painter ? (std::max)(24*scale, painter->MeasureWrappedBodyHeight(title, (std::max)(1.0f, width))) : 24*scale;
+}
+inline bool StackSpeedResult(const WindowViewModel& vm, int index, float width, float scale, const fluent::Painter* painter) {
+    if (!painter) return width < 300*scale;
+    return painter->MeasureBadgeWidth(pack_text::SpeedRowName(vm, index)) +
+           painter->MeasureBadgeWidth(pack_text::SpeedRowStatus(vm.settings_pack_speed_ms[index])) + 12*scale > width;
+}
 inline bool HasSettings(const ExtensionStoreView& view, const ExtensionStoreItem& item) {
     (void)view;
     return item.settings_package>=0;
 }
-// Chip of a catalog category: 1 archives, 2 preview, 3 search, 4 AI, 0 none of these.
+// Theme packages use the wire category "tools" and a "themes" tag so older clients can still parse the signed catalog.
 inline int CategoryChip(std::wstring_view category) {
     if (category == L"archive" || category == L"compress" || category == L"archives" || category == L"fileops") return 1;
     if (category == L"preview" || category == L"image" || category == L"media" || category == L"images") return 2;
     if (category == L"search" || category == L"find" || category == L"ocr") return 3;
     if (category == L"ai") return 4;
     return 0;
+}
+inline int CategoryChip(const ExtensionStoreItem& item) {
+    if (item.category == L"theme" || (item.category == L"tools" &&
+        std::find(item.tags.begin(), item.tags.end(), L"themes") != item.tags.end()))
+        return ExtensionStoreView::kThemesCategory;
+    return CategoryChip(item.category);
 }
 inline bool Contains(std::wstring_view text, std::wstring_view needle) {
     if (needle.empty()) return true;
@@ -34,8 +52,9 @@ inline bool Shown(const ExtensionStoreView& view, int chip, std::wstring_view na
 }
 inline const std::wstring& Chip(int index) {
     using I = l10n::StringId;
-    static constexpr I ids[] = {I::StoreCatAll, I::StoreCatArchive, I::StoreCatPreview, I::StoreCatSearch, I::StoreCatAi};
-    return l10n::Get(ids[index < 0 || index > 4 ? 0 : index]);
+    static constexpr I ids[ExtensionStoreView::kCategoryCount] = {I::StoreCatAll, I::StoreCatArchive, I::StoreCatPreview,
+        I::StoreCatSearch, I::StoreCatAi, I::SettingsTheme};
+    return l10n::Get(ids[index < 0 || index >= ExtensionStoreView::kCategoryCount ? 0 : index]);
 }
 inline const std::wstring& Tab(int index) {
     using I = l10n::StringId;
@@ -115,7 +134,7 @@ inline PackCard Pack(const WindowViewModel& vm, int pack) {
             c.button = l10n::Get(I::StorePackInstall); c.action = PackAction::ContentInstall; c.action_enabled = true;
         } else c.state = l10n::Get(I::NotPublished);
         break;
-    default:
+    case 4:
         c.name = pack_text::AiTitle(); c.summary = pack_text::AiDesc(); c.meta = pack_text::AiMeta();
         c.color = 0x8D63C2; c.icon = StoreIcon::Sparkle; c.chip = 4;
         c.installed = pack_text::AiUsable(vm);
@@ -131,10 +150,39 @@ inline PackCard Pack(const WindowViewModel& vm, int pack) {
             c.action = PackAction::AiInstall; c.action_enabled = true;
         } else c.state = l10n::Get(I::NotPublished);
         break;
+    case 5: {
+        using State = GitPackView::State;
+        const auto& git = vm.settings_store_view.git_pack;
+        c.name = L"Git " + l10n::Get(I::GitScTitle);
+        c.summary = l10n::Get(I::GitViewChangesGit) + L" · " + l10n::Get(I::GitScCommit) + L" · " +
+                    l10n::Get(I::GitBranchMenuTipGit) + L" · " + l10n::Get(I::AdvSearchExclude) + L" Git for Windows";
+        c.color = 0xCA563B; c.icon = StoreIcon::Cube; c.chip = 0; // All: Git isn't an archive/preview tool.
+        if (git.progress >= 0) {
+            c.state = pack_text::Downloading(git.progress); c.progress = git.progress;
+            c.button = l10n::Get(I::Cancel); c.action = static_cast<PackAction>(GitPackView::kCancel); c.action_enabled = true;
+            break;
+        }
+        if (git.state == State::Ready || git.state == State::Outdated || git.state == State::Damaged) {
+            c.secondary = l10n::Get(I::StoreUninstall);
+            c.secondary_action = static_cast<PackAction>(GitPackView::kRemove);
+        }
+        if (git.state == State::Ready || git.state == State::Bundled) {
+            c.installed = true;
+            c.state = git.state == State::Ready ? installed_text(git.version) : l10n::Get(I::ContentPackBundled);
+        } else if (git.state == State::Unavailable) {
+            c.state = l10n::Get(I::NotPublished);
+        } else {
+            c.meta = git.download_size;
+            c.button = l10n::Get(git.state == State::Outdated ? I::StoreUpdateItem :
+                                 git.state == State::Damaged ? I::StorePackRepair : I::StorePackInstall);
+            c.action = static_cast<PackAction>(GitPackView::kInstall); c.action_enabled = true;
+        }
+        break;
+    }
     }
     return c;
 }
-inline constexpr int kPackCount = 5;
+inline constexpr int kPackCount = 6;
 
 inline std::wstring Fill(std::wstring text, std::wstring_view key, std::wstring_view value) {
     const auto at = text.find(key);
@@ -203,6 +251,24 @@ inline float MenuPreviewGroupHeight(const std::vector<SevenZipMenuRow>& rows, bo
 inline float MenuPreviewHeight(const std::vector<SevenZipMenuRow>& rows, bool submenu, float s) {
     return (8 + 32 + 28 + 9 + MenuPreviewGroupHeight(rows, submenu) + 9 + 28 + 6) * s;
 }
+// The sketch on a plugin's showcase card: what the plugin does, drawn by the store (the catalog
+// carries no pictures). Archive plugins show the right-click menu they add, the desktop plugin
+// an arranged desktop, theme packs their looks, any other its tile and highlights.
+enum class ShowcaseKind { Menu, Desktop, Themes, Features };
+inline ShowcaseKind ShowcaseKindFor(const ExtensionStoreItem& item) {
+    if (item.icon == StoreIcon::Box || item.category == L"archive") return ShowcaseKind::Menu;
+    if (item.icon == StoreIcon::Pc) return ShowcaseKind::Desktop;
+    if (item.icon == StoreIcon::Palette) return ShowcaseKind::Themes;
+    return ShowcaseKind::Features;
+}
+// The rows an archive plugin adds to an archive's right-click menu, as the store shows them.
+inline std::vector<SevenZipMenuRow> ShowcaseMenuRows() {
+    using I = l10n::StringId;
+    return {{l10n::Get(I::SzModeSmart), {}, 0, StoreIcon::Extract},
+            {l10n::Get(I::SzCmdTo), {}, 0, StoreIcon::ExtractTo},
+            {l10n::Get(I::SzCmdAdd), {}, 0, StoreIcon::AddArchive},
+            {l10n::Get(I::SzCmdTest), {}, 0, StoreIcon::Test}};
+}
 inline int GridColumns(float width,float scale) {
     return (std::clamp)(static_cast<int>((width+12*scale)/(272*scale)),1,3);
 }
@@ -222,17 +288,30 @@ inline void LayoutSearch(SettingsLayout& l,float s,float font,float& y) {
 
 inline void LayoutStatusBanner(D2D1_RECT_F& surface, D2D1_RECT_F& text, D2D1_RECT_F* restart,
     std::wstring_view message, float left, float right, float s, float font, float& y,
-    const fluent::Painter* painter) {
+    const fluent::Painter* painter, std::wstring_view action_label = {}) {
     if (message.empty() || right - left < 68*s) return;
     const float text_left = left + 36*s; // space for the standard InfoBar glyph
     const float text_right = right - 12*s;
     const float available = text_right - text_left;
     const float action_height = 32*s*font;
-    const auto& label = l10n::Get(l10n::StringId::StoreRestartNow);
+    const std::wstring_view label = action_label.empty()
+        ? std::wstring_view(l10n::Get(l10n::StringId::StoreRestartNow)) : action_label;
     const float action_width = restart ? (std::min)(available, painter ? painter->MeasureButtonWidth(label) : 144*s*font) : 0.0f;
-    const bool inline_action = restart && available - action_width - 12*s >= 180*s;
+    const float inline_width = available - action_width - 12*s;
+    bool inline_action = restart && inline_width >= 180*s*font;
+    const auto measure = [&](float width) {
+        return painter ? painter->MeasureWrappedCaptionHeight(message, width) : 40*s*font;
+    };
+    float message_height = measure(inline_action ? inline_width : available);
+    // Don't leave a short tail on a second line just to keep the button alongside.
+    if (inline_action && painter && message_height > action_height) {
+        const float full_height = measure(available);
+        if (full_height < message_height && full_height <= action_height) {
+            inline_action = false;
+            message_height = full_height;
+        }
+    }
     const float end = inline_action ? text_right - action_width - 12*s : text_right;
-    const float message_height = painter ? painter->MeasureWrappedCaptionHeight(message, end - text_left) : 40*s*font;
     const float row_height = (std::max)(16*s, inline_action ? (std::max)(message_height, action_height) : message_height);
     const float top = y + 8*s;
     const float text_top = top + (row_height - message_height) * 0.5f;
@@ -250,8 +329,11 @@ inline void LayoutStatusBanner(D2D1_RECT_F& surface, D2D1_RECT_F& text, D2D1_REC
 
 inline void LayoutStatusBanners(SettingsLayout& l, const ExtensionStoreView& view, bool browse, bool installed,
     bool package_needs_restart, float left, float right, float s, float font, float& y, const fluent::Painter* painter) {
-    LayoutStatusBanner(l.store_notice_surface, l.store_notice, nullptr, store_text::Notice(view, browse, installed).text,
-        left, right, s, font, y, painter);
+    // A catalog notice (cache shown, store unreachable) offers 刷新 inside the banner itself.
+    const bool notice_action = view.notice_refresh && !view.notice.empty();
+    LayoutStatusBanner(l.store_notice_surface, l.store_notice, notice_action ? &l.store_notice_button : nullptr,
+        store_text::Notice(view, browse, installed).text, left, right, s, font, y, painter,
+        l10n::Get(l10n::StringId::Refresh));
     if (view.pending_restart || package_needs_restart) {
         LayoutStatusBanner(l.store_restart_surface, l.store_restart, &l.store_restart_button,
             store_text::RestartNotice(view).text, left, right, s, font, y, painter);
@@ -315,6 +397,7 @@ float LayoutSettingsStore(SettingsLayout& l, const WindowViewModel& vm, float s,
         y = l.store_failed.bottom + 24*s;
     }
     l.store_items.assign(view.items.size(), {});
+    // The header of a plugin's quick-settings card (layout_quick below).
     auto layout_hero_header = [&](SettingsLayout::StoreCard& c, const ExtensionStoreItem& item,
                                   bool has_settings, float& out_body) {
         c.feature = true;
@@ -322,7 +405,7 @@ float LayoutSettingsStore(SettingsLayout& l, const WindowViewModel& vm, float s,
         const float top = y;
         c.icon = D2D1::RectF(left + pad, top + pad, left + pad + tile, top + pad + tile);
         const auto& all = l10n::Get(I::StoreAllSettings);
-        const float aw = (std::min)(right - left - 2*pad, width(all) + 14*s);
+        const float aw = (std::min)(right - left - 2*pad, width(all) + 18*s);
         float actions_left = right - pad;
         if (has_settings) {
             c.settings = D2D1::RectF(right - pad - aw, top + pad, right - pad, top + pad + bh);
@@ -374,12 +457,19 @@ float LayoutSettingsStore(SettingsLayout& l, const WindowViewModel& vm, float s,
         out_body = body;
         c.bounds = D2D1::RectF(left, top, right, body);
     };
+    // A plugin's quick-settings card: its header, its common settings and the right-click menu
+    // they shape. It stands where the plugin stands in its section's list, full width, in place
+    // of the plugin's grid card (its store_items entry stays empty): each plugin shows once.
     l.store_generic_quick.clear();
+    std::vector<int> quick_of(view.items.size(), -1);
     for (size_t qidx = 0; qidx < view.quick_cards.size(); ++qidx) {
+        const int item_index = view.quick_cards[qidx].item_index;
+        if (item_index >= 0 && static_cast<size_t>(item_index) < view.items.size())
+            quick_of[static_cast<size_t>(item_index)] = static_cast<int>(qidx);
+    }
+    const auto layout_quick = [&](size_t qidx) {
         const auto& qc = view.quick_cards[qidx];
-        if (qc.item_index < 0 || static_cast<size_t>(qc.item_index) >= view.items.size()) continue;
         const auto& item = view.items[static_cast<size_t>(qc.item_index)];
-        if (!store_view::Shown(view, store_view::CategoryChip(item.category), item.name, item.summary)) continue;
 
         SettingsLayout::GenericQuickCard gq;
         gq.item_index = qc.item_index;
@@ -466,14 +556,129 @@ float LayoutSettingsStore(SettingsLayout& l, const WindowViewModel& vm, float s,
         gq.section.bottom = qbottom;
         body = qbottom;
         gq.card.bounds = D2D1::RectF(left, top, right, body);
-        y = gq.card.bounds.bottom + 18*s;
+        y = gq.card.bounds.bottom;
         l.store_generic_quick.push_back(std::move(gq));
+    };
+    // A plugin with no quick settings to show: the same full-width card, its description and
+    // highlights in the settings' place and a sketch of what it does in the preview's.
+    l.store_showcases.clear();
+    const auto layout_showcase = [&](size_t i) {
+        const auto& item = view.items[i];
+        SettingsLayout::StoreShowcase sc;
+        sc.item_index = static_cast<int>(i);
+        const auto kind = store_view::ShowcaseKindFor(item);
+        sc.kind = static_cast<int>(kind);
+        const float pad = 22*s;
+        const float top = y;
+        float body = y;
+        layout_hero_header(sc.card, item, store_view::HasSettings(view, item), body);
+        sc.section = D2D1::RectF(left, body, right, body);
+        const bool split = right - left >= 680*s;
+        const float stage_w = split ? (std::clamp)((right - left) * 0.36f, 300*s, 360*s) : 0.0f;
+        const float ql = left + pad, qr = split ? right - 16*s - stage_w - 20*s : right - pad;
+        float qy = body + 16*s;
+        // 插件介绍: the catalog's description (its summary when it has none), five lines at most.
+        const std::wstring& intro = item.description.empty() ? item.summary : item.description;
+        sc.intro_title = D2D1::RectF(ql, qy, qr, qy + 22*s*font);
+        qy = sc.intro_title.bottom + 6*s;
+        const float five = painter ? painter->MeasureWrappedCaptionHeight(L"Ag\nAg\nAg\nAg\nAg", (std::max)(1.0f, qr - ql)) : 100*s*font;
+        sc.intro = D2D1::RectF(ql, qy, qr, qy + (std::min)(height(intro, qr - ql), five));
+        qy = sc.intro.bottom + 14*s;
+        // 主要特性: up to four highlights, a line each.
+        const size_t marks = (std::min)(item.highlights.size(), size_t{4});
+        if (marks) {
+            sc.highlights_title = D2D1::RectF(ql, qy, qr, qy + 22*s*font);
+            qy = sc.highlights_title.bottom + 4*s;
+            for (size_t k = 0; k < marks; ++k) {
+                sc.highlights.push_back(D2D1::RectF(ql, qy, qr, qy + 26*s*font));
+                qy += 28*s*font;
+            }
+        }
+        const float text_bottom = qy + 10*s;
+        // The stage: beside the text on a wide card, under it on a narrow one; tall enough for the
+        // menu, a fixed height for the drawn sketches.
+        const float caption_h = 20*s*font;
+        const float art_h = kind == store_view::ShowcaseKind::Menu
+            ? store_view::MenuPreviewHeight(store_view::ShowcaseMenuRows(), false, s) : 190*s;
+        const float stage_h = 12*s + caption_h + 10*s + art_h + 18*s;
+        const float stage_top = split ? body + 14*s : text_bottom;
+        sc.stage = split ? D2D1::RectF(right - 16*s - stage_w, stage_top, right - 16*s, stage_top + stage_h)
+                         : D2D1::RectF(left + pad, stage_top, right - pad, stage_top + stage_h);
+        sc.stage_caption = D2D1::RectF(sc.stage.left + 14*s, sc.stage.top + 12*s, sc.stage.right - 14*s, sc.stage.top + 12*s + caption_h);
+        const float art_w = kind == store_view::ShowcaseKind::Menu
+            ? (std::min)(sc.stage.right - sc.stage.left - 28*s, 340*s) : sc.stage.right - sc.stage.left - 28*s;
+        sc.art = D2D1::RectF(sc.stage.left + 14*s, sc.stage_caption.bottom + 10*s,
+                             sc.stage.left + 14*s + art_w, sc.stage_caption.bottom + 10*s + art_h);
+        const float bottom = split ? (std::max)(text_bottom, sc.stage.bottom + 16*s) : sc.stage.bottom + 16*s;
+        sc.section.bottom = bottom;
+        sc.card.bounds = D2D1::RectF(left, top, right, bottom);
+        y = bottom;
+        l.store_showcases.push_back(std::move(sc));
+    };
+    // 精选: one catalog item at a time, as the very card it has in its list (its quick settings,
+    // or its showcase), with its place and ‹ · · › in a foot under it. The items it cycles stand
+    // only here (their lists skip them), so no plugin shows twice. Every slide is measured and
+    // the banner takes the tallest, so a slide change never moves the page below it. A chip or a
+    // search hides it: what was asked for comes first, every match in its list.
+    l.store_featured = {};
+    std::vector<char> in_banner(view.items.size(), 0);
+    if (!view.featured.empty() && listed && view.category == 0 && view.search.empty()) {
+        const auto valid = [&](int idx) { return idx >= 0 && static_cast<size_t>(idx) < view.items.size(); };
+        const auto lay_slide = [&](size_t i) {
+            if (quick_of[i] >= 0) layout_quick(static_cast<size_t>(quick_of[i]));
+            else layout_showcase(i);
+        };
+        const float top = y;
+        float tallest = 0.0f;
+        for (const int idx : view.featured) {
+            if (!valid(idx)) continue;
+            // Laid out where it would stand to be measured, then taken back.
+            const size_t quick_n = l.store_generic_quick.size(), show_n = l.store_showcases.size();
+            y = top;
+            lay_slide(static_cast<size_t>(idx));
+            tallest = (std::max)(tallest, y - top);
+            l.store_generic_quick.erase(l.store_generic_quick.begin() + static_cast<ptrdiff_t>(quick_n), l.store_generic_quick.end());
+            l.store_showcases.erase(l.store_showcases.begin() + static_cast<ptrdiff_t>(show_n), l.store_showcases.end());
+        }
+        const size_t n = view.featured.size();
+        const int shown = view.featured[static_cast<size_t>((std::clamp)(view.featured_index, 0, static_cast<int>(n) - 1))];
+        y = top;
+        if (valid(shown) && tallest > 0.0f) {
+            auto& f = l.store_featured;
+            f.on = true;
+            f.item_index = shown;
+            for (const int idx : view.featured) if (valid(idx)) in_banner[static_cast<size_t>(idx)] = 1;
+            const bool quick = quick_of[static_cast<size_t>(shown)] >= 0;
+            lay_slide(static_cast<size_t>(shown));
+            const float pad = 22*s, foot_h = 28*s;
+            f.bounds = D2D1::RectF(left, top, right, top + tallest + foot_h + 16*s);
+            // The card is the banner: its surface runs down to the foot.
+            auto& card = quick ? l.store_generic_quick.back().card : l.store_showcases.back().card;
+            if (quick) l.store_generic_quick.back().banner = true;
+            else l.store_showcases.back().banner = true;
+            card.bounds.bottom = f.bounds.bottom;
+            // The foot: its place at the left; ‹, a dot per slide (the shown one a pill), › at the right.
+            const float fy = f.bounds.bottom - 16*s - foot_h;
+            float label_right = right - pad;
+            if (n > 1) {
+                const float arrow = 28*s, slot = 20*s;
+                f.next = D2D1::RectF(right - pad - arrow, fy, right - pad, fy + arrow);
+                float dx = f.next.left - 6*s - static_cast<float>(n) * slot;
+                f.prev = D2D1::RectF(dx - 6*s - arrow, fy, dx - 6*s, fy + arrow);
+                for (size_t i = 0; i < n; ++i, dx += slot) f.dots.push_back(D2D1::RectF(dx, fy, dx + slot, fy + arrow));
+                label_right = f.prev.left - 12*s;
+            }
+            const float label_h = 20*s*font;  // one caption line, centred on the arrows
+            if (label_right > left + pad + 40*s)
+                f.label = D2D1::RectF(left + pad, fy + (foot_h - label_h) / 2, label_right, fy + (foot_h + label_h) / 2);
+            y = f.bounds.bottom + 18*s;
+        }
     }
     // Chips, then the catalog state and 刷新 at the end of the same row.
     {
         float cx = left;
         const float chip_h = 30*s*font;
-        for (int i = 0; i < 5; ++i) {
+        for (int i = 0; i < ExtensionStoreView::kCategoryCount; ++i) {
             const float cw = (painter ? painter->MeasureBadgeWidth(store_view::Chip(i)) : 64*s) + (i == 0 ? 20*s : 34*s);
             if (cx > left && cx + cw > right) { cx = left; y += chip_h + 8*s; }
             l.store_chips[i] = D2D1::RectF(cx, y, cx + cw, y + chip_h);
@@ -529,37 +734,52 @@ float LayoutSettingsStore(SettingsLayout& l, const WindowViewModel& vm, float s,
     const float gap = 12*s, w = (right-left-gap*(columns-1))/columns;
     float row_bottom = y;
     size_t placed = 0;
+    bool after_quick = false;  // the row starts under a quick-settings card
     auto place = [&](float card_h) {
         if (placed && placed%columns==0) y = row_bottom + gap;
-        else if (!placed) y = row_bottom;
+        else if (!placed) y = after_quick ? row_bottom + gap : row_bottom;
+        after_quick = false;
         const float x = left + static_cast<float>(placed%columns)*(w+gap);
         ++placed;
         const auto r = D2D1::RectF(x, y, x + w, y + card_h);
         row_bottom = (std::max)(row_bottom, r.bottom);
         return r;
     };
-    auto card = [&](SettingsLayout::StoreCard& c, std::wstring_view name, std::wstring_view publisher, std::wstring_view summary,
-                    std::wstring_view status, std::wstring_view button, bool settings) {
-        // Measure first (fixed two-line summary), then place in the grid.
+    // A card's own height (fixed two-line summary). Every card of a section then
+    // takes the tallest one's, so a row's cards line up and their actions share
+    // one baseline: content from the top, status and actions from the bottom.
+    struct CardFit { float name_h, sum_h, status_h, head; bool stacked; float h; };
+    auto fit_card = [&](std::wstring_view name, std::wstring_view summary, std::wstring_view status,
+                        std::wstring_view button, std::wstring_view secondary) {
         const float pad = 16*s, tile = 44*s;
         const float tw = w - 2*pad;
-        const float name_h = painter ? painter->MeasureWrappedSectionHeight(name, (std::max)(1.0f, tw - tile - 12*s)) : 24*s;
+        CardFit f{};
+        f.name_h = painter ? painter->MeasureWrappedSectionHeight(name, (std::max)(1.0f, tw - tile - 12*s)) : 24*s;
         const float summary_limit=painter ? painter->MeasureWrappedCaptionHeight(L"Ag\nAg",tw) : 40*s*font;
-        const float sum_h = (std::min)(height(summary, tw), summary_limit);
-        const float status_h = status.empty() ? 0.0f : height(status, tw) + 8*s;
-        const float head = (std::max)(tile, name_h + 2*s + 20*s*font);
-        const bool stacked_actions = settings && !button.empty() && width(button)+width(l10n::Get(I::Settings))+8*s > tw;
-        const float card_h = pad + head + 12*s + sum_h + 10*s + status_h + bh + pad + (stacked_actions ? bh+8*s : 0);
-        const auto r = place(card_h);
+        f.sum_h = (std::min)(height(summary, tw), summary_limit);
+        f.status_h = status.empty() ? 0.0f : height(status, tw) + 8*s;
+        f.head = (std::max)(tile, f.name_h + 2*s + 20*s*font);
+        f.stacked = !secondary.empty() && !button.empty() && width(button)+width(secondary)+8*s > tw;
+        f.h = pad + f.head + 12*s + f.sum_h + 10*s + f.status_h + bh + pad + (f.stacked ? bh+8*s : 0);
+        return f;
+    };
+    auto card = [&](SettingsLayout::StoreCard& c, std::wstring_view name, std::wstring_view publisher, std::wstring_view summary,
+                    std::wstring_view status, std::wstring_view button, std::wstring_view secondary, float section_h) {
+        const float pad = 16*s, tile = 44*s;
+        const float tw = w - 2*pad;
+        const CardFit f = fit_card(name, summary, status, button, secondary);
+        const auto r = place((std::max)(f.h, section_h));
         const float tl = r.left + pad, tr = r.right - pad;
         c.bounds = r;
         c.icon = D2D1::RectF(tl, r.top + pad, tl + tile, r.top + pad + tile);
-        c.name = D2D1::RectF(c.icon.right + 12*s, r.top + pad, tr, r.top + pad + name_h);
+        c.name = D2D1::RectF(c.icon.right + 12*s, r.top + pad, tr, r.top + pad + f.name_h);
         c.publisher = D2D1::RectF(c.name.left, c.name.bottom + 2*s, tr, c.name.bottom + 2*s + 20*s*font);
         (void)publisher;
-        float cy = r.top + pad + head + 12*s;
-        c.summary = D2D1::RectF(tl, cy, tr, cy + sum_h); cy = c.summary.bottom + 10*s;
-        if (!status.empty()) { c.status = D2D1::RectF(tl, cy, tr, cy + status_h - 8*s); cy = c.status.bottom + 8*s; }
+        const float sy = r.top + pad + f.head + 12*s;
+        c.summary = D2D1::RectF(tl, sy, tr, sy + f.sum_h);
+        // The foot: the version line and the buttons, the status line above them.
+        float cy = r.bottom - pad - bh - (f.stacked ? bh + 8*s : 0.0f);
+        if (!status.empty()) c.status = D2D1::RectF(tl, cy - f.status_h, tr, cy - 8*s);
         c.version = D2D1::RectF(tl, cy, tr, cy + bh);
         float actions = tr;
         if (!button.empty()) {
@@ -567,11 +787,12 @@ float LayoutSettingsStore(SettingsLayout& l, const WindowViewModel& vm, float s,
             c.button = D2D1::RectF(actions - bw, cy, actions, cy + bh);
             actions = c.button.left - 8*s;
         }
-        if (settings) {
-            const float sw = (std::min)(tw, width(l10n::Get(I::Settings)));
-            if (stacked_actions) { cy+=bh+8*s; actions=tr; }
-            c.settings = D2D1::RectF(actions - sw, cy, actions, cy + bh);
-            actions = c.settings.left - 8*s;
+        if (!secondary.empty()) {
+            const float sw = (std::min)(tw, width(secondary));
+            const float edge = f.stacked ? tr : actions;
+            if (f.stacked) cy += bh + 8*s;
+            c.settings = D2D1::RectF(edge - sw, cy, edge, cy + bh);
+            if (!f.stacked) actions = c.settings.left - 8*s;
         }
         c.version.right = (std::max)(c.version.left, actions - 4*s);
     };
@@ -581,23 +802,44 @@ float LayoutSettingsStore(SettingsLayout& l, const WindowViewModel& vm, float s,
         y = row_bottom;
         if (official) {
             l.store_section = D2D1::RectF(left, y, right, y + 24*s*font);
-            if(right-left<600*s*font) {
-                l.store_official_hint=D2D1::RectF(left,l.store_section.bottom+4*s,right,l.store_section.bottom+4*s+24*s*font);
-                y=l.store_official_hint.top;
-            } else {
-                l.store_section.right=left+200*s*font;
-                l.store_official_hint=D2D1::RectF(l.store_section.right+12*s,y,right,y+24*s*font);
-            }
-        } else l.store_community_section = D2D1::RectF(left, y, right, y + 24*s*font);
-        y += 24*s*font + 10*s;
-        row_bottom = y; placed = 0;
+            const bool below = right - left < 600*s*font;
+            if (!below) l.store_section.right = left + 200*s*font;
+            const float x = below ? left : l.store_section.right + 12*s;
+            const float hint_h = height(l10n::Get(I::StoreOfficialHint), right - x);
+            const float top = below ? l.store_section.bottom + 4*s
+                                    : y + (std::max)(0.0f, (24*s*font - hint_h) * .5f);
+            l.store_official_hint = D2D1::RectF(x, top, right, top + hint_h);
+            y = (std::max)(l.store_section.bottom, l.store_official_hint.bottom);
+        } else {
+            l.store_community_section = D2D1::RectF(left, y, right, y + 24*s*font);
+            y = l.store_community_section.bottom;
+        }
+        y += 10*s;
+        row_bottom = y; placed = 0; after_quick = false;
     };
+    // A catalog plugin: a full-width card where it stands (its quick settings when it has them to
+    // show, else its showcase); the row before it ends there, the next cards start under it.
+    const auto place_plugin = [&](size_t i) {
+        y = placed || after_quick ? row_bottom + gap : row_bottom;
+        if (quick_of[i] >= 0) layout_quick(static_cast<size_t>(quick_of[i]));
+        else layout_showcase(i);
+        row_bottom = y;
+        placed = 0;
+        after_quick = true;
+    };
+    // The tallest pack card, which all of them take (catalog plugins are wide cards, place_plugin).
+    float official_h = 0.0f;
+    for (int p = 0; p < store_view::kPackCount; ++p) {
+        const auto info = store_view::Pack(vm, p);
+        if (!store_view::Shown(view, info.chip, info.name, info.summary)) continue;
+        official_h = (std::max)(official_h, fit_card(info.name, info.summary, L"", info.button, info.secondary).h);
+    }
     for (size_t i = 0; i < view.items.size(); ++i) {
         const auto& item = view.items[i];
-        if (!item.official) continue;
-        if (!store_view::Shown(view, store_view::CategoryChip(item.category), item.name, item.summary)) continue;
+        if (!item.official || in_banner[i]) continue;  // 精选 shows it
+        if (!store_view::Shown(view, store_view::CategoryChip(item), item.name, item.summary)) continue;
         if (!official_any) { section(true); official_any = true; }
-        card(l.store_items[i], item.name, item.publisher, item.summary, item.status, item.button_label, store_view::HasSettings(view,item));
+        place_plugin(i);
     }
     l.store_packs.clear();
     for (int p = 0; p < store_view::kPackCount; ++p) {
@@ -605,17 +847,11 @@ float LayoutSettingsStore(SettingsLayout& l, const WindowViewModel& vm, float s,
         if (!store_view::Shown(view, info.chip, info.name, info.summary)) continue;
         if (!official_any) { section(true); official_any = true; }
         SettingsLayout::StoreCard c;
-        card(c, info.name, L"", info.summary, info.progress >= 0 ? std::wstring{} : std::wstring{}, info.button, false);
+        card(c, info.name, L"", info.summary, L"", info.button, info.secondary, official_h);
         SettingsLayout::StorePack pack;
         pack.pack = p; pack.bounds = c.bounds; pack.icon = c.icon; pack.name = c.name; pack.publisher = c.publisher;
         pack.summary = c.summary; pack.meta = c.version; pack.button = c.button;
-        if (!info.secondary.empty()) {
-            const float sw = width(info.secondary);
-            const float right_edge = store_view::Has(pack.button) ? pack.button.left - 8*s : c.version.right + 4*s;
-            const float edge = store_view::Has(pack.button) ? right_edge : c.bounds.right - 16*s;
-            pack.secondary = D2D1::RectF(edge - sw, c.version.top, edge, c.version.bottom);
-            pack.meta.right = (std::max)(pack.meta.left, pack.secondary.left - 8*s);
-        }
+        pack.secondary = c.settings;
         if (!info.state.empty()) { pack.state = pack.meta; pack.meta = {}; }
         if (info.progress >= 0 && store_view::Has(pack.state)) {
             pack.progress = D2D1::RectF(pack.state.left,pack.state.bottom-3*s,pack.state.right,pack.state.bottom);
@@ -624,17 +860,18 @@ float LayoutSettingsStore(SettingsLayout& l, const WindowViewModel& vm, float s,
         l.store_packs.push_back(pack);
     }
     if (official_any) row_bottom += 28*s;
-    // 社区增强包: its cards, or the empty card.
-    bool community_any = false;
+    // 社区增强包: its cards, or the empty card (not when 精选 holds every one of them).
+    bool community_any = false, community_featured = false;
     for (size_t i = 0; i < view.items.size(); ++i) {
         const auto& item = view.items[i];
         if (item.official) continue;
-        if (!store_view::Shown(view, store_view::CategoryChip(item.category), item.name, item.summary)) continue;
+        if (in_banner[i]) { community_featured = true; continue; }
+        if (!store_view::Shown(view, store_view::CategoryChip(item), item.name, item.summary)) continue;
         if (!community_any) { section(false); community_any = true; }
-        card(l.store_items[i], item.name, item.publisher, item.summary, item.status, item.button_label, store_view::HasSettings(view,item));
+        place_plugin(i);
     }
     if (community_any) row_bottom += 28*s;
-    else if (listed) {
+    else if (listed && !community_featured && !(view.category == ExtensionStoreView::kThemesCategory && official_any)) {
         section(false);
         const bool filtered = view.category != 0 || !view.search.empty();
         const auto& title = l10n::Get(view.items.empty() ? I::StoreEmpty : filtered ? I::StoreNoMatch : I::StoreCommunityEmpty);

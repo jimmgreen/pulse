@@ -11,6 +11,7 @@
 #include "../common/image_pack_protocol.h"
 #include "../common/preview_packs.h"
 #include "../common/ffmpeg_tool.h"
+#include "../common/child_job.h"
 #include "preview_host_client.h"
 #include <windows.h>
 #include <algorithm>
@@ -199,12 +200,42 @@ static void ResolutionTests(const fs::path& profile) {
     fs::remove_all(profile / L"Pulse");
 }
 
-int wmain() {
+static void JobLifetimeTest() {
+    wchar_t exe[32768]{};
+    GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
+    auto command = Quote(exe) + L" --job-child";
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    PROCESS_INFORMATION child{};
+    const bool started = job &&
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)) &&
+        process::CreateJobChild(job, exe, command.data(), CREATE_NO_WINDOW, nullptr, {}, {}, child);
+    BOOL member = FALSE;
+    Check(started && IsProcessInJob(child.hProcess, job, &member) && member &&
+          WaitForSingleObject(child.hProcess, 0) == WAIT_TIMEOUT, "child starts in its own job");
+    // Simulate parent loss without calling Process::Terminate or sending a shutdown message.
+    if (job) CloseHandle(job);
+    const bool reaped = started && WaitForSingleObject(child.hProcess, 3000) == WAIT_OBJECT_0;
+    Check(reaped, "closing the last job handle reaps a live child");
+    if (started) {
+        if (!reaped) TerminateProcess(child.hProcess, ERROR_TIMEOUT);
+        CloseHandle(child.hThread);
+        CloseHandle(child.hProcess);
+    }
+}
+
+int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && wcscmp(argv[1], L"--job-child") == 0) {
+        Sleep(10000);
+        return 1;
+    }
     SetConsoleOutputCP(CP_UTF8);
     const fs::path root = fs::temp_directory_path() / (L"pulse_image_pack_" + std::to_wstring(GetCurrentProcessId()));
     fs::create_directories(root);
     const std::wstring saved_profile = Env(L"LOCALAPPDATA");
 
+    JobLifetimeTest();
     UnitTests();
     ResolutionTests(root / L"profile_units");
 
@@ -455,9 +486,13 @@ int wmain() {
             Check(r.response.kind != ipc::PreviewContentKind::Bitmap && r.error == L"image-pack-missing",
                   "host: exr without the pack names the pack");
             r = {};
-            host.Request(qoi.wstring(), r, MAXDWORD, 256, ipc::PreviewRequestKind::Content, ipc::kPreviewRequestFlagGrid);
-            Check(r.response.kind != ipc::PreviewContentKind::Bitmap && r.error != L"image-pack-missing",
-                  "host: grid thumbnails without the pack stay quiet");
+            Check(host.Request(exr.wstring(), r, MAXDWORD, 256, ipc::PreviewRequestKind::Content, ipc::kPreviewRequestFlagGrid) &&
+                  r.response.kind != ipc::PreviewContentKind::Bitmap && r.error != L"image-pack-missing",
+                  "host: pack-only EXR grid thumbnail without the pack stays quiet");
+            r = {};
+            Check(host.Request(qoi.wstring(), r, MAXDWORD, 256, ipc::PreviewRequestKind::Content, ipc::kPreviewRequestFlagGrid) &&
+                  r.response.kind == ipc::PreviewContentKind::Bitmap && r.response.width == 256 && !r.pixels.empty(),
+                  "host: native QOI grid thumbnail does not depend on the image pack");
             r = {};
             Check(host.Request(big_png.wstring(), r, MAXDWORD, 256, ipc::PreviewRequestKind::Content,
                                ipc::kPreviewRequestFlagGrid) &&

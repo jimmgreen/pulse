@@ -8,6 +8,7 @@
 #include <tlhelp32.h>
 #include <wrl/client.h>
 #include <atomic>
+#include <cstring>
 #include <mutex>
 #include <vector>
 #include <string_view>
@@ -56,6 +57,18 @@ std::wstring SystemExplorerPath() {
     return std::wstring(windows, length) + L"\\explorer.exe";
 }
 
+bool HasNoAppPathOverride(const wchar_t* key_name) noexcept {
+    for (HKEY root : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
+        for (REGSAM view : {KEY_WOW64_32KEY, KEY_WOW64_64KEY}) {
+            HKEY key = nullptr;
+            const LSTATUS status = RegOpenKeyExW(root, key_name, 0, KEY_READ | view, &key);
+            if (key) RegCloseKey(key);
+            if (status != ERROR_FILE_NOT_FOUND && status != ERROR_PATH_NOT_FOUND) return false;
+        }
+    }
+    return true;
+}
+
 bool IsSystemExplorerFile(const wchar_t* file, const wchar_t* directory) noexcept {
     try {
         if (!file || !*file) return false;
@@ -65,22 +78,28 @@ bool IsSystemExplorerFile(const wchar_t* file, const wchar_t* directory) noexcep
         StripMatchingQuotes(raw);
         if (raw.empty() || raw.find(L'"') != raw.npos) return false;
         std::wstring candidate(raw);
-        if (_wcsicmp(candidate.c_str(), L"explorer.exe") == 0) {
+        const bool extensionless = _wcsicmp(candidate.c_str(), L"explorer") == 0;
+        if (extensionless || _wcsicmp(candidate.c_str(), L"explorer.exe") == 0) {
             if (directory && *directory) return false;
             // ShellExecute additionally consults App Paths, unlike SearchPath.
             // Any override (including unreadable keys) keeps the call native.
-            for (HKEY root : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
-                for (REGSAM view : {KEY_WOW64_32KEY, KEY_WOW64_64KEY}) {
-                    HKEY key = nullptr;
-                    const LSTATUS status = RegOpenKeyExW(root,
-                        L"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\explorer.exe",
-                        0, KEY_READ | view, &key);
-                    if (key) RegCloseKey(key);
-                    if (status != ERROR_FILE_NOT_FOUND && status != ERROR_PATH_NOT_FOUND) return false;
-                }
+            if (!HasNoAppPathOverride(L"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\explorer.exe"))
+                return false;
+            if (extensionless) {
+                // Geek passes "explorer" and a separate directory. Resolve the
+                // literal name and competing Shell extensions before assuming .exe.
+                if (!HasNoAppPathOverride(L"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\explorer"))
+                    return false;
+                wchar_t cwd[MAX_PATH]{};
+                const DWORD n = GetCurrentDirectoryW(ARRAYSIZE(cwd), cwd);
+                if (!n || n >= ARRAYSIZE(cwd) || !IsLocalDrivePath(cwd)) return false;
+                const wchar_t* dirs[] = {cwd, nullptr};
+                wchar_t program[MAX_PATH] = L"explorer";
+                if (!PathResolve(program, dirs, PRF_TRYPROGRAMEXTENSIONS) ||
+                    _wcsicmp(program, executable.c_str()) != 0) return false;
             }
             wchar_t resolved[32768]{};
-            const DWORD found = SearchPathW(nullptr, candidate.c_str(), nullptr, 32768, resolved, nullptr);
+            const DWORD found = SearchPathW(nullptr, L"explorer.exe", nullptr, 32768, resolved, nullptr);
             return found && found < 32768 &&
                 CompareStringOrdinal(resolved, -1, executable.c_str(), -1, TRUE) == CSTR_EQUAL;
         }
@@ -208,28 +227,15 @@ bool ResolveExplorerParameters(const wchar_t* parameters, DirectShellAction& act
     path.clear();
     try {
         if (!parameters) return false;
-        std::wstring_view args = TrimWhitespace(parameters);
-        if (args.empty()) return false;
-        if (StartsWithInsensitive(args, L"/select,")) {
-            args.remove_prefix(8);
-            args = TrimWhitespace(args);
-            const bool quoted = StripMatchingQuotes(args);
-            if (!IsLocalDrivePath(args) || args.find(L'"') != args.npos || (!quoted && args.find(L',') != args.npos))
-                return false;
+        browse::Request request;
+        if (explorer_launch::ClassifyShellParameters(parameters, request) != browse::Match::Supported)
+            return false;
+        if (request.intent == browse::Intent::Reveal) {
             action = DirectShellAction::Reveal;
-            path.assign(args);
+            path = std::move(request.path);
             return true;
         }
-        // Optional single /e, or /n, folder-open switch; other explicit Explorer browse shapes are unsupported.
-        if (StartsWithInsensitive(args, L"/e,") || StartsWithInsensitive(args, L"/n,")) {
-            args.remove_prefix(3);
-            args = TrimWhitespace(args);
-        }
-        if (args.empty() || args.front() == L'/' || args.front() == L'-') return false;
-        const bool quoted = StripMatchingQuotes(args);
-        if (!IsLocalDrivePath(args) || args.find(L'"') != args.npos || (!quoted && args.find(L',') != args.npos))
-            return false;
-        return ResolveLocalDirectoryOrShortcut(std::wstring(args), action, path, depth);
+        return ResolveLocalDirectoryOrShortcut(std::move(request.path), action, path, depth);
     } catch (...) {
         action = DirectShellAction::None;
         path.clear();
@@ -250,9 +256,12 @@ bool ShiftHeld() noexcept {
     return (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
 }
 
-constexpr ULONG kSafeExecuteExMask =
-    SEE_MASK_IDLIST |
+constexpr ULONG kLegacyExecuteExIcon = 0x00000010; // Ignored by Windows Vista and later.
+constexpr ULONG kProcessOpenMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+constexpr ULONG kDirectExecuteExMask =
     SEE_MASK_INVOKEIDLIST |
+    kLegacyExecuteExIcon |
+    SEE_MASK_NOCLOSEPROCESS |
     SEE_MASK_NOASYNC |
     SEE_MASK_DOENVSUBST |
     SEE_MASK_FLAG_NO_UI |
@@ -263,6 +272,47 @@ constexpr ULONG kSafeExecuteExMask =
     SEE_MASK_WAITFORINPUTIDLE |
     SEE_MASK_FLAG_LOG_USAGE |
     SEE_MASK_NOZONECHECKS;
+
+bool SupportedExecuteExMask(ULONG mask) noexcept {
+    // INVOKEIDLIST includes IDLIST. The high bit on its own is not a documented flag.
+    return !(mask & ~kDirectExecuteExMask) &&
+        (mask & SEE_MASK_INVOKEIDLIST) != (SEE_MASK_INVOKEIDLIST & ~SEE_MASK_IDLIST);
+}
+
+bool CanReuseFolderWindow(ULONG mask, INT show, LPCWSTR verb, LPCWSTR parameters) noexcept {
+    return show == SW_SHOWNORMAL && (mask & kProcessOpenMask) == kProcessOpenMask &&
+        (!verb || !*verb || !_wcsicmp(verb, L"open")) && (!parameters || !*parameters);
+}
+
+bool ExpandExecuteExPath(ULONG mask, LPCWSTR& value, std::wstring& expanded) {
+    if (!(mask & SEE_MASK_DOENVSUBST) || !value || !wcschr(value, L'%')) return true;
+    if (!ExpandEnvIfNeeded(value, expanded)) return false;
+    value = expanded.c_str();
+    return true;
+}
+
+struct ExecuteExTarget {
+    LPCWSTR file = nullptr;
+    LPCWSTR directory = nullptr;
+    std::wstring file_storage, directory_storage;
+
+    bool Read(const SHELLEXECUTEINFOW& info) {
+        if (!SupportedExecuteExMask(info.fMask)) return false;
+        directory = info.lpDirectory;
+        if (!ExpandExecuteExPath(info.fMask, directory, directory_storage)) return false;
+        const ULONG idlist = info.fMask & SEE_MASK_INVOKEIDLIST;
+        if (idlist && info.lpIDList) {
+            file_storage.resize(32768);
+            if (!SHGetPathFromIDListEx(reinterpret_cast<PCIDLIST_ABSOLUTE>(info.lpIDList),
+                    file_storage.data(), static_cast<DWORD>(file_storage.size()), GPFIDL_DEFAULT)) return false;
+            file = file_storage.c_str();
+            return true;
+        }
+        if (idlist == SEE_MASK_IDLIST) return false;
+        file = info.lpFile;
+        return ExpandExecuteExPath(info.fMask, file, file_storage);
+    }
+};
 
 thread_local bool g_entering_direct_shell = false;
 struct ReentrancyGuard {
@@ -288,6 +338,7 @@ pulse::DirectRevealResult SendAction(DirectShellAction action, const std::wstrin
     return result == pulse::DirectRevealResult::NotHandled ? pulse::DirectRevealResult::Rejected : result;
 }
 
+decltype(&CreateProcessA) original_create_process_a = &CreateProcessA;
 decltype(&CreateProcessW) original_create_process = &CreateProcessW;
 decltype(&SHOpenFolderAndSelectItems) original = &SHOpenFolderAndSelectItems;
 decltype(&ShellExecuteExW) original_execute_ex = &ShellExecuteExW;
@@ -315,6 +366,82 @@ BOOL WINAPI CreateExplorerProcess(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES
             env, cwd, startup, pi, result)) return result;
     SetLastError(incoming);
     return explorer_process::FallbackCreateProcess(original_create_process, app, cmd, pa, ta, inherit, flags, env, cwd, startup, pi);
+}
+
+// A caller can supply the image as the first command token. Only use the Windows
+// directory copy if none of the earlier CreateProcess search locations shadow it.
+bool UnambiguousBareExplorer(std::wstring_view command, std::wstring& image) {
+    const auto end = command.find_first_of(L" \t");
+    auto token = command.substr(0, end);
+    StripMatchingQuotes(token);
+    if (CompareStringOrdinal(token.data(), static_cast<int>(token.size()), L"explorer.exe", -1, TRUE) != CSTR_EQUAL)
+        return false;
+    image = SystemExplorerPath();
+    if (image.empty() || GetFileAttributesW(image.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+    wchar_t buffer[32768];
+    const auto clear = [&](std::wstring directory) {
+        if (directory.empty()) return false;
+        if (directory.back() != L'\\') directory += L'\\';
+        directory += L"explorer.exe";
+        if (!_wcsicmp(directory.c_str(), image.c_str())) return true;
+        if (GetFileAttributesW(directory.c_str()) != INVALID_FILE_ATTRIBUTES) return false;
+        const DWORD error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+    };
+    auto n = GetModuleFileNameW(nullptr, buffer, ARRAYSIZE(buffer));
+    if (!n || n >= ARRAYSIZE(buffer)) return false;
+    const auto slash = std::wstring_view(buffer, n).rfind(L'\\');
+    if (slash == std::wstring_view::npos || !clear(std::wstring(buffer, slash))) return false;
+    n = GetCurrentDirectoryW(ARRAYSIZE(buffer), buffer);
+    if (!n || n >= ARRAYSIZE(buffer) || !clear(buffer)) return false;
+    n = GetSystemDirectoryW(buffer, ARRAYSIZE(buffer));
+    return n && n < ARRAYSIZE(buffer) && clear(buffer) &&
+        clear(image.substr(0, image.rfind(L'\\')) + L"\\System");
+}
+
+bool HasAnsiSelectOperand(const char* command) noexcept {
+    for (; command && *command; ++command) {
+        if (*command == '/' && !_strnicmp(command, "/select,", 8)) return true;
+    }
+    return false;
+}
+
+BOOL WINAPI CreateExplorerProcessA(LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
+    BOOL inherit, DWORD flags, LPVOID env, LPCSTR cwd, LPSTARTUPINFOA startup, LPPROCESS_INFORMATION pi) {
+    const DWORD incoming = GetLastError();
+    // A and W have different startup string contracts. Leave nonstandard
+    // desktops, titles, reserved data and extended startup structures native.
+    if (!g_entering_direct_shell && ProcessRouteEnabled() && startup && startup->cb == sizeof(*startup) &&
+        !startup->lpReserved && !startup->lpDesktop && !startup->lpTitle && cmd &&
+        !(flags & ~(CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT)) &&
+        HasAnsiSelectOperand(cmd)) {
+        try {
+            std::wstring image, command, directory;
+            const auto convert = [](LPCSTR source, std::wstring& out) {
+                if (!source) return true;
+                const int len = MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, source, -1, nullptr, 0);
+                if (!len) return false;
+                out.resize(len);
+                if (!MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, source, -1, out.data(), len)) return false;
+                out.pop_back();
+                return true;
+            };
+            if (convert(app, image) && convert(cmd, command) && convert(cwd, directory)) {
+                if (!app && !UnambiguousBareExplorer(command, image)) image.clear();
+                STARTUPINFOW wide{};
+                static_assert(sizeof(wide) == sizeof(*startup));
+                std::memcpy(&wide, startup, sizeof(wide)); // All three string pointers are null.
+                BOOL result = FALSE;
+                SetLastError(incoming);
+                if (explorer_process::TryRoute(original_create_process, image.empty() ? nullptr : image.c_str(),
+                    command.data(), pa, ta, inherit, flags, env, cwd ? directory.c_str() : nullptr,
+                    &wide, pi, result)) return result;
+            }
+        } catch (...) { /* Preserve the original ANSI call on allocation failure. */ }
+    }
+    ReentrancyGuard guard;
+    SetLastError(incoming);
+    return original_create_process_a(app, cmd, pa, ta, inherit, flags, env, cwd, startup, pi);
 }
 
 HRESULT WINAPI Reveal(PCIDLIST_ABSOLUTE folder, UINT count, PCUITEMID_CHILD_ARRAY children, DWORD flags) {
@@ -478,25 +605,9 @@ bool ResolveDirectShellExecuteExTarget(const SHELLEXECUTEINFOW& info,
     path.clear();
     try {
         if (info.cbSize != sizeof(info) || info.nShow == SW_HIDE) return false;
-        if ((info.fMask & ~kSafeExecuteExMask) != 0) return false;
-
-        if ((info.fMask & SEE_MASK_IDLIST) && info.lpIDList) {
-            std::wstring pidl_path(32768, L'\0');
-            const BOOL ok = SHGetPathFromIDListEx(reinterpret_cast<PCIDLIST_ABSOLUTE>(info.lpIDList),
-                pidl_path.data(), static_cast<DWORD>(pidl_path.size()), GPFIDL_DEFAULT);
-            if (!ok) return false;
-            pidl_path.resize(wcslen(pidl_path.c_str()));
-            return ResolveDirectShellTarget(info.lpVerb, pidl_path.c_str(), info.lpParameters, info.lpDirectory, action, path);
-        }
-
-        if (!info.lpFile || !*info.lpFile) return false;
-        std::wstring expanded;
-        const wchar_t* file = info.lpFile;
-        if ((info.fMask & SEE_MASK_DOENVSUBST) && wcschr(file, L'%')) {
-            if (!ExpandEnvIfNeeded(file, expanded)) return false;
-            file = expanded.c_str();
-        }
-        return ResolveDirectShellTarget(info.lpVerb, file, info.lpParameters, info.lpDirectory, action, path);
+        ExecuteExTarget target;
+        return target.Read(info) &&
+            ResolveDirectShellTarget(info.lpVerb, target.file, info.lpParameters, target.directory, action, path);
     } catch (...) {
         action = DirectShellAction::None;
         path.clear();
@@ -532,7 +643,7 @@ bool ResolveDirectShellExecuteExATarget(const SHELLEXECUTEINFOA& info,
     path.clear();
     try {
         if (info.cbSize != sizeof(info) || info.nShow == SW_HIDE) return false;
-        if ((info.fMask & ~kSafeExecuteExMask) != 0) return false;
+        if (!SupportedExecuteExMask(info.fMask)) return false;
         std::wstring wverb, wfile, wparams, wdir;
         if (!AnsiToWide(info.lpVerb, wverb) || !AnsiToWide(info.lpFile, wfile) ||
             !AnsiToWide(info.lpParameters, wparams) || !AnsiToWide(info.lpDirectory, wdir)) return false;
@@ -601,20 +712,42 @@ bool NativeBrowseArgumentsA(pulse::DirectRevealResult result, LPCSTR verb, LPCST
             WideToAnsiLossless(image, explorer) && WideToAnsiLossless(command, arguments);
     } catch (...) { return false; }
 }
+// Preserve the real directory association and hProcess. If no running Pulse
+// accepted a normal open, its registered verb can still cold-start Pulse.
+// Never resubmit an indeterminate request to that verb.
+bool KeepDirectoryAssociation(pulse::DirectRevealResult result, ULONG mask,
+                              LPCWSTR verb, LPCWSTR file, LPCWSTR parameters, INT show) noexcept {
+    if (result != pulse::DirectRevealResult::Unsupported &&
+        !(result == pulse::DirectRevealResult::Rejected && CanReuseFolderWindow(mask, show, verb, parameters))) return false;
+    if (!(mask & SEE_MASK_NOCLOSEPROCESS) ||
+        (mask & ~kProcessOpenMask) || (show != SW_SHOWNORMAL && show != SW_SHOWDEFAULT) ||
+        (verb && *verb && _wcsicmp(verb,L"open") != 0) || (parameters && *parameters) ||
+        !file || !IsLocalDrivePath(file)) return false;
+    const wchar_t root[]{file[0],L':',L'\\',L'\0'};
+    const UINT drive = GetDriveTypeW(root);
+    if (drive != DRIVE_FIXED && drive != DRIVE_REMOVABLE && drive != DRIVE_RAMDISK) return false;
+    const DWORD attrs = GetFileAttributesW(file);
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) &&
+        !(attrs & FILE_ATTRIBUTE_REPARSE_POINT);
+}
+bool KeepDirectoryAssociationA(pulse::DirectRevealResult result, const SHELLEXECUTEINFOA& info) noexcept {
+    if (!(info.fMask & SEE_MASK_NOCLOSEPROCESS) || (result != pulse::DirectRevealResult::Unsupported &&
+        result != pulse::DirectRevealResult::Rejected)) return false;
+    try {
+        std::wstring verb,file,params;
+        if (!AnsiToWide(info.lpVerb,verb) || !AnsiToWide(info.lpFile,file) || !AnsiToWide(info.lpParameters,params)) return false;
+        return KeepDirectoryAssociation(result,info.fMask,verb.c_str(),file.c_str(),params.c_str(),info.nShow);
+    } catch (...) { return false; }
+}
 bool NativeBrowseExArguments(pulse::DirectRevealResult result, const SHELLEXECUTEINFOW* info,
     std::wstring& explorer, std::wstring& arguments, browse::Request& request) noexcept {
     if (!info || info->cbSize != sizeof(*info)) return false;
-    // These masks override lpFile or its class. Keeping their native contract is
-    // incompatible with targeting a different image, even for a filesystem PIDL.
-    if (info->fMask & (SEE_MASK_IDLIST | SEE_MASK_CLASSNAME | SEE_MASK_CLASSKEY)) return false;
+    // Keep PIDL, class, site, and other target-specific inputs with the original call.
+    if (info->fMask & SEE_MASK_IDLIST) return false;
     try {
-        std::wstring expanded;
-        LPCWSTR file = info->lpFile;
-        if (file && (info->fMask & SEE_MASK_DOENVSUBST) && wcschr(file, L'%')) {
-            if (!ExpandEnvIfNeeded(file, expanded)) return false;
-            file = expanded.c_str();
-        }
-        return NativeBrowseArguments(result, info->lpVerb, file, info->lpParameters, info->lpDirectory, explorer, arguments, request);
+        ExecuteExTarget target;
+        return target.Read(*info) && NativeBrowseArguments(result, info->lpVerb, target.file,
+            info->lpParameters, target.directory, explorer, arguments, request);
     } catch (...) { return false; }
 }
 bool NativeBrowseExArgumentsA(pulse::DirectRevealResult result, const SHELLEXECUTEINFOA* info,
@@ -667,6 +800,14 @@ HINSTANCE FallbackShellExecuteA(pulse::DirectRevealResult result, decltype(&::Sh
 BOOL FallbackShellExecuteExW(pulse::DirectRevealResult result, decltype(&::ShellExecuteExW) original_call,
     SHELLEXECUTEINFOW* info) noexcept {
     NativeShellError error;
+    if (info && info->cbSize == sizeof(*info) &&
+        KeepDirectoryAssociation(result,info->fMask,info->lpVerb,info->lpFile,info->lpParameters,info->nShow)) {
+        native_browse::Scope bypass;
+        SetLastError(error.value);
+        const BOOL answer = original_call(info);
+        error.value = GetLastError();
+        return answer;
+    }
     native_browse::Launch native_fallback;
     browse::Request request;
     std::wstring image, arguments;
@@ -692,6 +833,13 @@ BOOL FallbackShellExecuteExW(pulse::DirectRevealResult result, decltype(&::Shell
 BOOL FallbackShellExecuteExA(pulse::DirectRevealResult result, decltype(&::ShellExecuteExA) original_call,
     SHELLEXECUTEINFOA* info) noexcept {
     NativeShellError error;
+    if (info && info->cbSize == sizeof(*info) && KeepDirectoryAssociationA(result,*info)) {
+        native_browse::Scope bypass;
+        SetLastError(error.value);
+        const BOOL answer = original_call(info);
+        error.value = GetLastError();
+        return answer;
+    }
     native_browse::Launch native_fallback;
     browse::Request request;
     std::string image, arguments;
@@ -767,7 +915,7 @@ bool ExplicitBrowseIntent(const wchar_t* verb, const wchar_t* file, const wchar_
     return false;
 }
 pulse::DirectRevealResult DispatchWide(LPCWSTR verb, LPCWSTR file, LPCWSTR parameters, LPCWSTR directory,
-    INT show, bool supported_contract, DirectRevealSender reveal_sender, DirectRevealSender open_sender) noexcept {
+    INT show, DirectRevealSender reveal_sender, DirectRevealSender open_sender) noexcept {
     if (!BrowseVerb(verb)) return pulse::DirectRevealResult::NotHandled;
     DirectShellAction action = DirectShellAction::None;
     std::wstring path;
@@ -775,30 +923,33 @@ pulse::DirectRevealResult DispatchWide(LPCWSTR verb, LPCWSTR file, LPCWSTR param
         return action == DirectShellAction::Unsupported || ExplicitBrowseIntent(verb, file, parameters, directory)
             ? pulse::DirectRevealResult::Unsupported : pulse::DirectRevealResult::NotHandled;
     }
-    if (!supported_contract || show == SW_HIDE) return pulse::DirectRevealResult::Unsupported;
+    if (show == SW_HIDE) return pulse::DirectRevealResult::Unsupported;
     return SendAction(action, path, reveal_sender, open_sender);
 }
 pulse::DirectRevealResult DispatchExWide(const SHELLEXECUTEINFOW* info,
     DirectRevealSender reveal_sender, DirectRevealSender open_sender) noexcept {
     if (!info || info->cbSize != sizeof(*info) || !BrowseVerb(info->lpVerb)) return pulse::DirectRevealResult::NotHandled;
     try {
-        const bool supported_contract = (info->fMask & ~kSafeExecuteExMask) == 0;
-        if ((info->fMask & SEE_MASK_IDLIST) && info->lpIDList) {
-            std::wstring path(32768, L'\0');
-            if (!SHGetPathFromIDListEx(reinterpret_cast<PCIDLIST_ABSOLUTE>(info->lpIDList), path.data(),
-                    static_cast<DWORD>(path.size()), GPFIDL_DEFAULT)) return pulse::DirectRevealResult::Unsupported;
-            path.resize(wcslen(path.c_str()));
-            return DispatchWide(info->lpVerb, path.c_str(), info->lpParameters, info->lpDirectory,
-                info->nShow, supported_contract, reveal_sender, open_sender);
+        ExecuteExTarget target;
+        if (!target.Read(*info)) return pulse::DirectRevealResult::Unsupported;
+        // A normal foreground Process.Start-style open requests a handle if a
+        // process is created. Reusing Pulse creates none. Keep bare handle
+        // requests and SW_SHOWDEFAULT on the original association path.
+        const bool needs_handle = (info->fMask & SEE_MASK_NOCLOSEPROCESS) &&
+            !CanReuseFolderWindow(info->fMask, info->nShow, info->lpVerb, info->lpParameters);
+        const DWORD target_attributes = needs_handle && target.file && *target.file
+            ? GetFileAttributesW(target.file) : INVALID_FILE_ATTRIBUTES;
+        if (target_attributes != INVALID_FILE_ATTRIBUTES && (target_attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            DirectShellAction action = DirectShellAction::None;
+            std::wstring path;
+            if (!ResolveDirectShellTarget(info->lpVerb, target.file, info->lpParameters, target.directory, action, path)) {
+                return action == DirectShellAction::Unsupported ||
+                        ExplicitBrowseIntent(info->lpVerb, target.file, info->lpParameters, target.directory)
+                    ? pulse::DirectRevealResult::Unsupported : pulse::DirectRevealResult::NotHandled;
+            }
+            return pulse::DirectRevealResult::Unsupported;
         }
-        std::wstring expanded;
-        const wchar_t* file = info->lpFile;
-        if (file && (info->fMask & SEE_MASK_DOENVSUBST) && wcschr(file, L'%')) {
-            if (!ExpandEnvIfNeeded(file, expanded)) return pulse::DirectRevealResult::Unsupported;
-            file = expanded.c_str();
-        }
-        return DispatchWide(info->lpVerb, file, info->lpParameters, info->lpDirectory,
-            info->nShow, supported_contract, reveal_sender, open_sender);
+        return DispatchWide(info->lpVerb, target.file, info->lpParameters, target.directory, info->nShow, reveal_sender, open_sender);
     } catch (...) { return pulse::DirectRevealResult::Rejected; }
 }
 }
@@ -815,7 +966,7 @@ pulse::DirectRevealResult DispatchDirectShellExecuteW(LPCWSTR verb, LPCWSTR file
     LPCWSTR directory, INT show, DirectRevealSender reveal_sender, DirectRevealSender open_sender) noexcept {
     ReentrancyGuard guard;
     if (explorer_process::NativeFallbackActive() || !guard.entered || ShiftHeld()) return pulse::DirectRevealResult::NotHandled;
-    return DispatchWide(verb, file, parameters, directory, show, true, reveal_sender, open_sender);
+    return DispatchWide(verb, file, parameters, directory, show, reveal_sender, open_sender);
 }
 pulse::DirectRevealResult DispatchDirectShellExecuteExW(const SHELLEXECUTEINFOW* info,
     DirectRevealSender reveal_sender, DirectRevealSender open_sender) noexcept {
@@ -832,7 +983,7 @@ pulse::DirectRevealResult DispatchDirectShellExecuteA(LPCSTR verb, LPCSTR file, 
         if (!AnsiToWide(verb, wverb) || !AnsiToWide(file, wfile) || !AnsiToWide(parameters, wparams) || !AnsiToWide(directory, wdir))
             return pulse::DirectRevealResult::NotHandled;
         return DispatchWide(verb ? wverb.c_str() : nullptr, file ? wfile.c_str() : nullptr,
-            parameters ? wparams.c_str() : nullptr, directory ? wdir.c_str() : nullptr, show, true, reveal_sender, open_sender);
+            parameters ? wparams.c_str() : nullptr, directory ? wdir.c_str() : nullptr, show, reveal_sender, open_sender);
     } catch (...) { return pulse::DirectRevealResult::Rejected; }
 }
 pulse::DirectRevealResult DispatchDirectShellExecuteExA(const SHELLEXECUTEINFOA* info,
@@ -923,6 +1074,7 @@ LONG InstallDirectRevealHook(HMODULE owner, DirectRevealGate gate, DirectRevealO
         if (status == NO_ERROR) { diagnostic->stage = 10; status = DetourAttach(reinterpret_cast<PVOID*>(&original_execute_ex_a), reinterpret_cast<PVOID>(&ExecuteExA)); }
         if (status == NO_ERROR) { diagnostic->stage = 11; status = DetourAttach(reinterpret_cast<PVOID*>(&original_execute_a), reinterpret_cast<PVOID>(&ExecuteA)); }
         if (status == NO_ERROR) { diagnostic->stage = 13; status = DetourAttach(reinterpret_cast<PVOID*>(&original_create_process), reinterpret_cast<PVOID>(&CreateExplorerProcess)); }
+        if (status == NO_ERROR) { diagnostic->stage = 14; status = DetourAttach(reinterpret_cast<PVOID*>(&original_create_process_a), reinterpret_cast<PVOID>(&CreateExplorerProcessA)); }
         if (status == NO_ERROR) { diagnostic->stage = 12; status = DetourTransactionCommit(); }
         else DetourTransactionAbort();
         if (status == NO_ERROR) { installed_flag.store(true, std::memory_order_release); enabled.store(gate, std::memory_order_release); }

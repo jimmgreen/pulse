@@ -1,5 +1,9 @@
 #include "companion_bar.h"
 
+#include "../ui/window_live_glass.h"
+#include "../ui/high_contrast_state.h"
+#include "../ui/window_material.h"
+#include <windowsx.h>
 #include <algorithm>
 #include <utility>
 
@@ -7,6 +11,16 @@ namespace pulse::dialog_overlay {
 namespace {
 
 constexpr wchar_t kBarClassName[] = L"PulseDialogCompanionBarWnd";
+constexpr wchar_t kBackdropClass[] = L"PulseDialogCompanionGlassWnd";
+LRESULT CALLBACK BackdropProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if (msg == WM_ERASEBKGND) return 1;
+    if (msg == WM_MOUSEMOVE) {
+        if (auto* glass = reinterpret_cast<ui::WindowLiveGlass*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA)))
+            glass->SetPointer(static_cast<float>(GET_X_LPARAM(lp)), static_cast<float>(GET_Y_LPARAM(lp)));
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
 constexpr int kCmdPickViaPulse = 1000;
 constexpr int kCmdQuickJumpBase = 1100;
 constexpr int kBarHeightBase = 34;
@@ -39,6 +53,11 @@ bool CompanionBar::Create(HINSTANCE instance) noexcept {
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
     wc.lpszClassName = kBarClassName;
+    RegisterClassExW(&wc);
+
+    wc.hbrBackground = nullptr;
+    wc.lpfnWndProc = BackdropProc;
+    wc.lpszClassName = kBackdropClass;
     RegisterClassExW(&wc);
 
     hwnd_ = CreateWindowExW(
@@ -76,6 +95,7 @@ void CompanionBar::AttachTo(const NativeDialogInfo& target, std::vector<QuickJum
     target_ = target;
     entries_ = std::move(entries);
     on_pick_via_pulse_ = std::move(on_pick_via_pulse);
+    ResetMaterial();
     RebuildButtons();
     UpdatePosition();
     ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
@@ -84,6 +104,7 @@ void CompanionBar::AttachTo(const NativeDialogInfo& target, std::vector<QuickJum
 void CompanionBar::UpdatePosition() noexcept {
     if (!hwnd_ || !target_.dialog_hwnd) return;
     if (!IsWindow(target_.dialog_hwnd) || !IsWindowVisible(target_.dialog_hwnd) || IsIconic(target_.dialog_hwnd)) {
+        ResetMaterial();
         ShowWindow(hwnd_, SW_HIDE);
         return;
     }
@@ -96,9 +117,97 @@ void CompanionBar::UpdatePosition() noexcept {
     if (y < 0) y = rc.bottom + ScaleDpi(2, dpi);
     SetWindowPos(hwnd_, HWND_TOPMOST, rc.left, y, bar_w, bar_h,
                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    UpdateMaterial();
+}
+
+void CompanionBar::SetAppearance(const CompanionAppearance& appearance) noexcept {
+    if (appearance_ == appearance) return;
+    appearance_ = appearance;
+    UpdateMaterial(true);
+}
+
+void CompanionBar::ResetMaterial() noexcept {
+    material_rect_ = {};
+    material_dpi_ = 0;
+    if (!backdrop_) return;
+    live_.Reset();
+    SetWindowLongPtrW(hwnd_, GWLP_HWNDPARENT, 0);
+    SetWindowRgn(hwnd_, nullptr, TRUE);
+    DestroyWindow(backdrop_);
+    backdrop_ = nullptr;
+}
+
+void CompanionBar::UpdateMaterial(bool force) noexcept {
+    if (!hwnd_ || !target_.dialog_hwnd || buttons_.empty() || !IsWindowVisible(hwnd_) ||
+        !appearance_.liquid || !appearance_.glass.menus || appearance_.glass.rate == 0) {
+        ResetMaterial();
+        return;
+    }
+    RECT box{};
+    if (!GetWindowRect(hwnd_, &box)) { ResetMaterial(); return; }
+    const UINT dpi = WindowDpi(target_.dialog_hwnd);
+    const int width = box.right - box.left, height = box.bottom - box.top;
+    // Location-only notifications are frequent while the native dialog is dragged.
+    if (!force && backdrop_ && dpi == material_dpi_ && width == material_rect_.right - material_rect_.left &&
+        height == material_rect_.bottom - material_rect_.top) {
+        if (!EqualRect(&box, &material_rect_)) {
+            SetWindowPos(backdrop_, hwnd_, box.left, box.top, width, height, SWP_NOACTIVATE | SWP_NOSIZE);
+            material_rect_ = box;
+        }
+        return;
+    }
+    SYSTEM_POWER_STATUS power{};
+    if (!ui::SystemAllowsPopupAcrylic() ||
+        (appearance_.glass.battery && GetSystemPowerStatus(&power) && power.ACLineStatus == 0)) {
+        ResetMaterial();
+        return;
+    }
+    if (!backdrop_) {
+        // GDI BUTTONs keep their redirected, accessible HWNDs. Only the independent
+        // unpainted plane hosts a compositor; the owner's Z-order keeps it behind them.
+        backdrop_ = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+            kBackdropClass, L"", WS_POPUP, box.left, box.top, width, height, nullptr, nullptr, instance_, nullptr);
+        if (!backdrop_) return;
+        SetWindowLongPtrW(backdrop_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&live_));
+        SetLastError(0);
+        if (!SetWindowLongPtrW(hwnd_, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(backdrop_)) && GetLastError()) {
+            ResetMaterial(); return;
+        }
+    }
+    if (!SetWindowPos(backdrop_, hwnd_, box.left, box.top, width, height, SWP_NOACTIVATE)) {
+        ResetMaterial(); return;
+    }
+    const float scale = static_cast<float>(dpi) / 96.f;
+    auto options = ui::LiveGlassOptions(ui::FrostedPopupGlassSettings(appearance_.glass), scale);
+    // CompanionBar checks CenterSamplesBackdrop() to confirm its behind-buttons backdrop layer is active.
+    options.frost_px = std::max(options.frost_px, 0.5f * scale);
+    options.corner_radius_px = 6.f * scale;
+    DWORD light = 1, size = sizeof(light);
+    if (appearance_.theme != 1 && appearance_.theme != 2)
+        RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+            L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size);
+    const bool dark = appearance_.theme == 2 || (appearance_.theme != 1 && light == 0);
+    if (!live_.Apply(backdrop_, options, dark) || !MaterialActive()) { ResetMaterial(); return; }
+    HRGN controls = CreateRectRgn(0, 0, 0, 0);
+    bool valid = controls != nullptr;
+    for (HWND button : buttons_) {
+        RECT b{};
+        if (!valid || !GetWindowRect(button, &b)) { valid = false; break; }
+        HRGN region = CreateRectRgn(b.left-box.left, b.top-box.top, b.right-box.left, b.bottom-box.top);
+        valid = region && CombineRgn(controls, controls, region, RGN_OR) != ERROR;
+        if (region) DeleteObject(region);
+    }
+    if (!valid || !SetWindowRgn(hwnd_, controls, TRUE)) {
+        if (controls) DeleteObject(controls);
+        ResetMaterial(); return;
+    }
+    ShowWindow(backdrop_, SW_SHOWNOACTIVATE);
+    material_rect_ = box;
+    material_dpi_ = dpi;
 }
 
 void CompanionBar::Detach() noexcept {
+    ResetMaterial();
     for (HWND btn : buttons_) {
         if (btn && IsWindow(btn)) DestroyWindow(btn);
     }
@@ -181,6 +290,13 @@ LRESULT CALLBACK CompanionBar::WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
 
 LRESULT CompanionBar::HandleMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     switch (msg) {
+    case WM_SETTINGCHANGE:
+        ui::RefreshHighContrast();
+        [[fallthrough]];
+    case WM_THEMECHANGED:
+    case WM_POWERBROADCAST:
+        UpdateMaterial(true);
+        break;
     case WM_MOUSEACTIVATE:
         // Strictly prevent stealing focus from the underlying native dialog.
         return MA_NOACTIVATE;

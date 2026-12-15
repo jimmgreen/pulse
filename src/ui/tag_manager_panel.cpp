@@ -9,6 +9,7 @@
 // height across filters); divider; footer 32 with 合并… 移到分组… 删除 on the
 // left and 完成 on the right.
 // Row: check box, color dot, name, dimmed group, use count, star.
+#include "popup_foreground.h"
 #include "tag_manager_panel.h"
 
 #include "fluent_components.h"
@@ -80,6 +81,7 @@ struct Hit {
 struct State {
     HWND hwnd = nullptr;
     Compositor* compositor = nullptr;
+    PopupForeground foreground;
     float scale = 1.0f;
     Theme theme{};
     fluent::Painter painter;
@@ -189,13 +191,11 @@ void Layout(State& s) {
     // filter never resizes the card under the pointer.
     const size_t shown = (std::max)(size_t{1}, (std::min)(s.rows->size(), kMaxVisibleRows));
     const float list_h = kRowH * static_cast<float>(shown);
-    const float card_h = kPadTop + kTitleH + kHintH + kListGap + list_h + kFooterGap + 1.0f +
-                         kFooterGap + kFooterH + kPadBottom;
     const float m = static_cast<float>(kShadow);
     auto rect = [&](float l, float t, float r, float b) {
         return D2D1::RectF(m + Px(s, l), m + Px(s, t), m + Px(s, r), m + Px(s, b));
     };
-    s.r_card = rect(0.0f, 0.0f, kCardW, card_h);
+    s.r_card = rect(0.0f, 0.0f, kCardW, 0.0f);
     float y = kPadTop;
     const float title_top = m + Px(s, y);
     const float title_bottom = m + Px(s, y + kTitleH);
@@ -215,22 +215,33 @@ void Layout(State& s) {
     y += list_h + kFooterGap;
     s.r_divider = rect(kPadX, y, kCardW - kPadX, y + 1.0f);
     y += 1.0f + kFooterGap;
-    const float footer_top = m + Px(s, y);
-    const float footer_bottom = m + Px(s, y + kFooterH);
-    const float done_w = (std::max)(Px(s, 80.0f), s.painter.MeasureButtonWidth(s.text->done));
-    s.r_done = D2D1::RectF(s.r_card.right - Px(s, kPadX) - done_w, footer_top,
-                           s.r_card.right - Px(s, kPadX), footer_bottom);
-    float left = s.r_card.left + Px(s, kPadX);
-    const auto place = [&](D2D1_RECT_F& r, const std::wstring& label, const wchar_t* glyph) {
-        const float w = s.painter.MeasureButtonWidth(label, glyph);
-        r = D2D1::RectF(left, footer_top, left + w, footer_bottom);
-        left += w + Px(s, 6.0f);
+    const float row_left = s.r_divider.left;
+    const float row_right = s.r_divider.right;
+    const float gap = Px(s, 6.0f);
+    const float button_h = Px(s, kFooterH);
+    float top = m + Px(s, y);
+    float left = row_left;
+    const auto place = [&](D2D1_RECT_F& r, const std::wstring& label, const wchar_t* glyph,
+                           bool align_right = false) {
+        const float min_w = (std::min)(s.painter.MeasureButtonWidth(label, glyph), row_right - row_left);
+        if (left + min_w > row_right) {
+            left = row_left;
+            top += button_h + gap;
+        }
+        if (align_right) {
+            const float preferred_w = (std::max)(min_w, Px(s, 80.0f));
+            left = (std::max)(left, row_right - preferred_w);
+        }
+        r = D2D1::RectF(left, top, align_right ? row_right : left + min_w, top + button_h);
+        left = r.right + gap;
     };
     place(s.r_merge, s.text->merge, L"\xE8B8");
     place(s.r_group, s.text->group, L"\xE8B7");
     place(s.r_delete, s.text->remove, L"\xE74D");
+    place(s.r_done, s.text->done, L"", true);
+    s.r_card.bottom = s.r_done.bottom + Px(s, kPadBottom);
     s.win_w = static_cast<int>(std::lround(Px(s, kCardW))) + kShadow * 2;
-    s.win_h = static_cast<int>(std::lround(Px(s, card_h))) + kShadow * 2;
+    s.win_h = static_cast<int>(std::ceil(s.r_card.bottom)) + kShadow;
     ClampScroll(s);
 }
 
@@ -308,7 +319,7 @@ void DrawRow(State& s, ID2D1DeviceContext* dc, int position, const D2D1_RECT_F& 
     swprintf_s(count, L"%d", item.count);
     // Missing items (找不到的文件): the count in the Fluent danger red.
     const bool dark = s.theme.text.r > 0.5f;
-    const D2D1_COLOR_F count_ink = item.missing > 0 ? D2D1::ColorF(dark ? 0xFF99A4 : 0xC42B1C) : s.theme.text_secondary;
+    const D2D1_COLOR_F count_ink = item.missing > 0 ? DangerInk(dark) : s.theme.text_secondary;
     s.painter.DrawText(count, D2D1::RectF(count_left, row.top, count_right, row.bottom),
                        s.compositor->SmallFormat(), count_ink,
                        fluent::HorizontalAlignment::Right, background);
@@ -356,6 +367,7 @@ void DrawPanelButton(State& s, const D2D1_RECT_F& bounds, std::wstring_view labe
 }
 
 bool Render(State& s) {
+    s.foreground.Recover(s.hwnd, s.scale);
     ID2D1DeviceContext* dc = s.compositor ? s.compositor->Dc() : nullptr;
     if (!dc || !s.text || !s.rows || s.win_w <= 0 || s.win_h <= 0) return false;
     const D2D1_SIZE_U size{ static_cast<UINT32>(s.win_w), static_cast<UINT32>(s.win_h) };
@@ -394,13 +406,19 @@ bool Render(State& s) {
         }
     }
 
+    const bool panel_dark = s.theme.bg.r + s.theme.bg.g + s.theme.bg.b < 1.5f;
+    bool light = panel_dark;
+    const bool optical = s.hwnd && !IsHighContrast() && dialog_glass::Draw(
+        *s.compositor, card, s.scale, panel_dark, light, nullptr, s.hwnd, radius);
+    struct RestoreTheme { Theme& target; Theme saved; ~RestoreTheme() { target = saved; } } restore{s.theme,s.theme};
+    if (optical) s.theme = MakeTheme(light, s.theme.accent);
     if (!s.painter.BeginFrame(s.theme, IsHighContrast())) {
         dc->EndDraw();
         dc->SetTextAntialiasMode(old_text_aa);
         dc->SetTarget(old_target.get());
         return false;
     }
-    s.painter.DrawMenuSurface(card);
+    s.painter.DrawMenuSurface(card, optical);
 
     const D2D1_COLOR_F background = s.theme.surface_flyout;
     s.painter.DrawText(s.text->title, s.r_title, s.compositor->TextFormat(), s.theme.text,
@@ -454,6 +472,10 @@ bool Render(State& s) {
     dc->SetTextAntialiasMode(old_text_aa);
     dc->SetTarget(old_target.get());
     if (FAILED(hr)) return false;
+    if (s.foreground.Get()) {
+        s.foreground.SetFrame(bmp.get(), card, radius);
+        return true;
+    }
 
     const auto cpu_props = D2D1::BitmapProperties1(
         D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
@@ -498,6 +520,11 @@ bool Render(State& s) {
 }
 
 void Present(State& s, BYTE alpha, int dy) {
+    if (s.foreground.Get()) {
+        s.foreground.Present(s.hwnd, s.base_x, s.base_y + dy, s.win_w, s.win_h, alpha);
+        s.present_dy = dy;
+        return;
+    }
     if (!s.dib || !s.bits) return;
     HGDIOBJ old = SelectObject(s.mem_dc, s.dib);
     POINT dst{ s.base_x, s.base_y + dy };
@@ -676,6 +703,13 @@ LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (!s) return DefWindowProcW(hwnd, msg, wp, lp);
     switch (msg) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        BeginPaint(hwnd, &ps);
+        EndPaint(hwnd, &ps);
+        if (s && dialog_glass::Mode(hwnd) == dialog_glass::Policy::Optical) Repaint(*s);
+        return 0;
+    }
     case WM_ERASEBKGND:
         return 1;
     case WM_LBUTTONDOWN:
@@ -841,6 +875,7 @@ void Init(State& s, Compositor* compositor, float scale, const Theme& theme,
     s.max_favorites = max_favorites;
     s.painter.SetCompositor(compositor);
     s.painter.SetScale(s.scale);
+    s.painter.EnsureTextFormats();
     Filter(s);
     Layout(s);
     s.focus = PositionOf(s, view.focus);
@@ -868,9 +903,14 @@ TagManagerAction TagManagerPopup::Edit(HWND owner, Compositor* compositor, float
          IsHighContrast() ? MakeHighContrastTheme() : MakeTheme(dark, accent), text,
          rows, view, max_favorites);
 
-    s.hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW, kClassName, L"", WS_POPUP,
-                             0, 0, s.win_w, s.win_h, owner, nullptr,
-                             GetModuleHandleW(nullptr), &s);
+    s.hwnd = s.foreground.Open(owner, s.scale, [&](DWORD ex) {
+        return CreateWindowExW(ex | WS_EX_TOOLWINDOW, kClassName, L"", WS_POPUP,
+                               0, 0, s.win_w, s.win_h, owner, nullptr, GetModuleHandleW(nullptr), &s);
+    });
+    if (auto* foreground = s.foreground.Get()) {
+        s.compositor = foreground;
+        s.painter.SetCompositor(foreground);
+    }
     if (!s.hwnd) return TagManagerAction::Cancelled;
 
     HMONITOR monitor = MonitorFromPoint(screen_pt, MONITOR_DEFAULTTONEAREST);
@@ -908,6 +948,9 @@ TagManagerAction TagManagerPopup::Edit(HWND owner, Compositor* compositor, float
         ShowWindow(s.hwnd, SW_SHOW);
         SetForegroundWindow(s.hwnd);
     }
+    // The animation presents the pre-show DIB; only a visible window can
+    // legitimately sample its owner. Register the first real source frame now.
+    if (dialog_glass::Mode(s.hwnd) == dialog_glass::Policy::Optical) Repaint(s);
     SetFocus(s.hwnd);
 
     MSG msg{};
@@ -930,6 +973,7 @@ TagManagerAction TagManagerPopup::Edit(HWND owner, Compositor* compositor, float
     view.anchor = s.anchor >= 0 && s.anchor < VisibleCount(s) ? RowAt(s, s.anchor).id
                                                               : std::wstring{};
     view.scroll = s.scroll / s.scale;
+    dialog_glass::Reset(s.hwnd);
     DestroyWindow(s.hwnd);
     DestroySurface(s);
     s.painter.SetCompositor(nullptr);

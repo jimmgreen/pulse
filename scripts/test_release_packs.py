@@ -1,11 +1,37 @@
 import hashlib
 import json
 from pathlib import Path
+import runpy
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from ensure_release_packs import catalog, ensure, main, verify_independent
+
+
+class ContentPackDelivery(unittest.TestCase):
+    def test_setup_keeps_shared_reader_without_bundling_search_agent(self):
+        root = Path(__file__).resolve().parents[1]
+        installer = runpy.run_path(str(root / 'tools/pack_installer/pack_installer.py'))
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp)
+            for pattern, _ in installer['DEFAULT_LAYOUT']:
+                if not pattern.startswith('{build}/'):
+                    continue
+                path = Path(pattern.format(build=build.as_posix()).replace('/*', '/LICENSE.txt'))
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+
+            def payload():
+                return {dest.lower() for _, dest in installer['collect'](root, build)}
+
+            agent = build / 'Pulse.Content.exe'
+            agent.touch()
+            with_pack = payload()
+            self.assertTrue({'pulse.index.exe', 'pdfium.dll', 'pulse.document.exe'} <= with_pack)
+            self.assertNotIn('pulse.content.exe', with_pack)
+            agent.unlink()
+            self.assertEqual(payload(), with_pack)
 
 
 class ReleaseGate(unittest.TestCase):

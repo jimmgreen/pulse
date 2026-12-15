@@ -82,6 +82,8 @@ private:
     void PositionPopup();
     void ApplyTheme();
     Theme CurrentTheme() const;
+    bool SurfaceDark() const { return optical_ ? sampled_dark_ : dark_; }
+    bool optical_ = false, sampled_dark_ = false;
     void RecreateFormats();
     void CreateEdit();
     void LayoutEdit();

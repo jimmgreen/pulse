@@ -143,11 +143,13 @@ int CheckDerivedCaches() {
     source.back().is_dir=true;
     tab.filter_text.clear();
     bool equivalent=true, cached=true, folded=true;
-    for(const auto by : {app::GroupBy::Name,app::GroupBy::Date,app::GroupBy::Type,app::GroupBy::Size,app::GroupBy::Tag,app::GroupBy::Location}) {
+    const auto check_groups = [&](app::GroupBy by, app::FolderSortMode folders) {
+        tab.folder_sort = static_cast<int>(folders);
         for(const auto direction : {ui::SortDirection::Asc,ui::SortDirection::Desc}) {
             for(const auto column : {ui::SortColumn::Name,ui::SortColumn::Mtime,ui::SortColumn::Created,ui::SortColumn::Accessed}) {
                 auto sorted=std::make_shared<std::vector<fs::DirEntry>>(source);
                 auto clock=by==app::GroupBy::Date ? app::MakeGroupClock(column) : app::GroupClock{};
+                clock.folders = folders;
                 if(by==app::GroupBy::Tag) clock.tags=app::TagGroupsForFolder(tab.current_path);
                 std::stable_sort(sorted->begin(),sorted->end(),[&](const auto& a,const auto& b) {
                     return app::GroupCompare(a,b,by,clock,column,direction)<0;
@@ -193,7 +195,13 @@ int CheckDerivedCaches() {
                 }
             }
         }
+    };
+    for (auto folders : {app::FolderSortMode::FoldersFirst, app::FolderSortMode::FoldersLast, app::FolderSortMode::Mixed}) {
+        for (auto by : {app::GroupBy::Name, app::GroupBy::Date, app::GroupBy::Type,
+                        app::GroupBy::Size, app::GroupBy::Tag, app::GroupBy::Location})
+            check_groups(by, folders);
     }
+    tab.folder_sort = -1;
     check(equivalent,"group ranks preserve original comparison across modes, directions, columns and filtered rows");
     check(cached,"unchanged grouped view reuses shared spans");
     check(folded,"collapse revision rebuilds correct group state");
@@ -276,6 +284,51 @@ FilterMemory ReadFilterMemory() {
     result.private_commit = counters.PrivateUsage;
     result.valid = true;
     return result;
+}
+// Run each workload in a fresh process so peak commit belongs to this operation.
+int BenchListingMemory(std::wstring_view mode) {
+    const bool paths = mode == L"--memory-paths";
+    const bool select = mode == L"--memory-select" || mode == L"--memory-invert";
+    const int count = select ? 200000 : 100000;
+    app::Pane pane;
+    auto& tab = pane.view;
+    tab.current_path = paths ? L"pulse:search:report" : L"C:\\isolated";
+    const auto sample = [] {
+        PROCESS_MEMORY_COUNTERS_EX counters{};
+        GetProcessMemoryInfo(GetCurrentProcess(),
+            reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters));
+        return counters;
+    };
+    const auto initial = sample();
+    auto rows = std::make_shared<std::vector<fs::DirEntry>>(count);
+    for (int i = 0; i < count; ++i) {
+        auto& row = (*rows)[i];
+        row.name = L"report-" + std::to_wstring(i) + L".txt";
+        if (paths) row.full_path = L"C:\\isolated\\documents\\project\\" + row.name;
+    }
+    tab.SetSnapshot(rows);
+    ui::PaneViewModel view;
+    app::FillPaneViewModel(view, pane);
+    if (tab.EntryCount() != static_cast<size_t>(count) || view.EntryCount() != tab.EntryCount() ||
+        (paths && !tab.EntryAt(count - 1).full_path.ends_with(L"\\report-99999.txt"))) return 1;
+    if (mode == L"--memory-invert") tab.SelectOnly(count / 2);
+    const auto before = select ? sample() : initial;
+    if (select) {
+        std::vector<int> matches;
+        app::CollectFilterMatches(tab, nullptr, matches);
+        if (mode == L"--memory-select") tab.SelectIndices(matches);
+        else tab.InvertIndices(matches);
+        if (tab.SelectedCount() != count - (mode == L"--memory-invert") ||
+            tab.IsSelected(count / 2) != (mode == L"--memory-select")) return 1;
+    }
+    const auto after = sample();
+    if (!before.PrivateUsage || !after.PrivateUsage) return 1;
+    std::printf("mode=%ls rows=%d row_bytes=%zu private_delta=%lld working_set_delta=%lld peak_above_start=%lld\n",
+        mode.data(), count, sizeof(fs::DirEntry),
+        static_cast<long long>(after.PrivateUsage) - static_cast<long long>(before.PrivateUsage),
+        static_cast<long long>(after.WorkingSetSize) - static_cast<long long>(before.WorkingSetSize),
+        static_cast<long long>(after.PeakPagefileUsage) - static_cast<long long>(before.PrivateUsage));
+    return 0;
 }
 int BenchFilterCapacity() {
     constexpr size_t count = 200000;
@@ -456,7 +509,10 @@ int wmain(int argc, wchar_t** argv) {
     if (argc != 2) return 2;
     if (std::wstring_view(argv[1]) == L"--check-pinyin") return CheckPinyinFilters();
     if (std::wstring_view(argv[1]) == L"--check") return CheckFilters() | CheckSnapshotLifetime() | CheckDerivedCaches() | CheckFilterCapacity();
-    if (std::wstring_view(argv[1]) == L"--filter-capacity") return BenchFilterCapacity();
+    const std::wstring_view mode(argv[1]);
+    if (mode == L"--memory-plain" || mode == L"--memory-paths" ||
+        mode == L"--memory-select" || mode == L"--memory-invert") return BenchListingMemory(mode);
+    if (mode == L"--filter-capacity") return BenchFilterCapacity();
     if (std::wstring_view(argv[1]) == L"--group-bench") return BenchGroups();
     const std::wstring path = fs::NormalizePath(argv[1]);
     app::PlacesCatalog places; places.persist = false;

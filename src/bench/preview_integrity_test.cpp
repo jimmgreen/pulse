@@ -30,6 +30,13 @@ int main() {
         "unrequested sheets are on-demand rather than errors");
     result.text = L"PULSETBL\t1\nW\t100\t1\t0\nS\txlsx\tOne\t1\t100\t1\t\t0\n";
     check(DescribeIntegrity(result, true).reason == IntegrityReason::Limit, "selected-sheet limit takes precedence over on-demand");
+    result.text = L"PULSETBL\t1\nS\txls\tData\t5\t4096\t1\t\t0\nQ\trows\nW\t1\t1\t0\n";
+    status = DescribeIntegrity(result, true);
+    check(status.state == IntegrityState::Partial && status.reason == IntegrityReason::OnDemand &&
+          status.total == 1 && status.loaded == 1, "streaming a single sheet has no hard limit warning");
+    result.truncated = true;
+    check(DescribeIntegrity(result, true).reason == IntegrityReason::Limit, "actual clipping supersedes row continuation");
+    result.truncated = false;
     result.text = L"PULSETBL\t1\nW\t100\t0\t0\nS\txlsx\tOne\t0\t0\t1\tread-failed\t0\n";
     check(DescribeIntegrity(result, true).reason == IntegrityReason::ReadFailure, "selected-sheet failure takes precedence over on-demand");
     result = {};

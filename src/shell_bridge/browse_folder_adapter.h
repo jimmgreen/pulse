@@ -16,6 +16,7 @@ struct BrowseFolderPolicy {
     LPARAM callback_data = 0;
     bool restricted = false, hide_new_folder = false;
     bool* use_original = nullptr;
+    bool cross_thread_owner = false;
 };
 using BrowseFolderFactory = std::function<HRESULT(const BrowseFolderPolicy&, IFileDialog**)>;
 // False permits the original SHBrowseForFolder call before any dialog is shown.

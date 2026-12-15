@@ -103,8 +103,11 @@ uint64_t WorkerPool::Refresh(const std::wstring& path, ui::SortColumn col,
     const bool network_job = fs::NeedsBoundedEnumeration(path);
     std::lock_guard<std::mutex> lock(mutex_);
     uint64_t gen = ++global_gen_;
+    // Two phone tabs can request the same listing independently. The DeviceRegistry
+    // already serializes their Shell work; one tab must not cancel the other by key.
     const std::wstring key = WorkKey(path, col, dir, group_by, folders) +
-        (authorized_listing ? L"|authorized:" + std::to_wstring(gen) : L"");
+        (authorized_listing ? L"|authorized:" + std::to_wstring(gen)
+         : fs::IsDevicePath(path) ? L"|device:" + std::to_wstring(gen) : L"");
     const bool superseding = current_gen_.contains(key);
     current_gen_[key] = gen;
     // Only supersede the same path+sort request. Separate panes may show the
@@ -182,6 +185,15 @@ bool WorkerPool::EnqueueIo(std::function<void()> task) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!running_ || stopped_) return false;
     io_queue_.Push(std::move(task), false);
+    cv_.notify_one();
+    return true;
+}
+
+bool WorkerPool::EnqueuePriorityIo(std::function<void()> task) {
+    if (!task) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!running_ || stopped_) return false;
+    io_queue_.PushPriority(std::move(task));
     cv_.notify_one();
     return true;
 }
@@ -303,7 +315,12 @@ WorkResult WorkerPool::Process(const WorkItem& item) {
         }
     } else if (fs::IsRecycleViewPath(item.path)) {
         try {
-            fs::EnumerateRecycleBin(*entries, &res.recycle_info);
+            // Occupancy fallback uses the shared asynchronous Shell query after display.
+            fs::EnumerateRecycleBin(*entries, &res.recycle_info, cancelled, false);
+            if (cancelled()) {
+                res.cancelled = true;
+                return res;
+            }
         } catch (...) {
             res.error = true;
             res.snapshot = nullptr;
@@ -314,7 +331,9 @@ WorkResult WorkerPool::Process(const WorkItem& item) {
         res.listed_at = fs::WatchClock();
         const auto hr = item.authorized_listing(*entries, cancelled);
         if (FAILED(hr)) {
-            if (cancelled() || hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+            // Dismissing authorization completes a live request. Only an obsolete
+            // generation can be dropped without notifying the waiting tab.
+            if (cancelled()) {
                 res.cancelled = true;
                 return res;
             }
@@ -524,8 +543,9 @@ void WorkerPool::WorkerThread() {
                     std::any_of(queue_.begin(), queue_.end(), eligible);
             });
             if (!running_ || stopped_) return;
-            const auto next = std::find_if(queue_.begin(), queue_.end(), eligible);
-            if (next != queue_.end()) {
+            if (io_queue_.HasPriority()) {
+                io_job = io_queue_.PopPriority();
+            } else if (const auto next = std::find_if(queue_.begin(), queue_.end(), eligible); next != queue_.end()) {
                 item = std::move(*next);
                 queue_.erase(next);
                 network_job = item.network_job;

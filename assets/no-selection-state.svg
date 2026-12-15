@@ -1,38 +1,60 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="320" height="240" viewBox="0 0 320 240" fill="none">
-  <title>No selection</title>
-  <desc>A standing document in the Pulse empty-state style.</desc>
+  <title>Blank document</title>
+  <desc>A white sheet with a curled corner and a blue paper plane.</desc>
   <defs>
-    <radialGradient id="ground" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(160 207) scale(92 10)">
-      <stop stop-color="#000000" stop-opacity="0.2"/><stop offset="1" stop-color="#000000" stop-opacity="0"/>
+    <radialGradient id="shadow">
+      <stop stop-color="#243B65" stop-opacity=".3"/>
+      <stop offset=".56" stop-color="#355682" stop-opacity=".13"/>
+      <stop offset="1" stop-color="#395C91" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="paper" x1="0" y1="44" x2="0" y2="204" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#FFFFFF"/><stop offset="1" stop-color="#EDF1F5"/>
+    <linearGradient id="edge" x1="80" y1="49" x2="149" y2="204" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#C7E6FF"/>
+      <stop offset=".5" stop-color="#98BEF4"/>
+      <stop offset="1" stop-color="#6389D4"/>
     </linearGradient>
-    <linearGradient id="paperRear" x1="0" y1="58" x2="0" y2="186" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#EEF2F6"/><stop offset="1" stop-color="#D5DCE6"/>
+    <linearGradient id="paper" x1="114" y1="38" x2="190" y2="201" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset=".4" stop-color="#F6FBFF"/>
+      <stop offset=".8" stop-color="#DFEDFF"/>
+      <stop offset="1" stop-color="#C8DFFE"/>
     </linearGradient>
-    <linearGradient id="sky" x1="0" y1="86" x2="0" y2="126" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#8CC8EE"/><stop offset="1" stop-color="#D7EEFA"/>
+    <linearGradient id="curlShadow" x1="178" y1="73" x2="188" y2="98" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4E77BC" stop-opacity=".56"/>
+      <stop offset="1" stop-color="#739FDC" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="curl" x1="171" y1="72" x2="191" y2="52" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#A8CDFC"/>
+      <stop offset=".45" stop-color="#E5F3FF"/>
+      <stop offset=".75" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#F0FAFF"/>
+    </linearGradient>
+    <linearGradient id="wing" x1="226" y1="91" x2="254" y2="139" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#93DFFF"/>
+      <stop offset=".42" stop-color="#56ACFF"/>
+      <stop offset="1" stop-color="#3C60E9"/>
     </linearGradient>
   </defs>
-  <circle cx="160" cy="120" r="88" fill="#8A96A8" fill-opacity="0.09"/>
-  <circle cx="160" cy="120" r="76" stroke="#8A96A8" stroke-opacity="0.10" stroke-width="2"/>
-  <path d="M84 57L85.96 62.04L91 64L85.96 65.96L84 71L82.04 65.96L77 64L82.04 62.04Z" fill="#A7B1C2" fill-opacity="0.7"/><path d="M252 50.5L253.54 54.46L257.5 56L253.54 57.54L252 61.5L250.46 57.54L246.5 56L250.46 54.46Z" fill="#A7B1C2" fill-opacity="0.7"/>
-  <circle cx="246" cy="98" r="2.5" fill="#A7B1C2" fill-opacity="0.6"/>
-  <ellipse cx="160" cy="207" rx="92" ry="10" fill="url(#ground)"/>
-  <g transform="rotate(-9 128 186)">
-    <rect x="80" y="60" width="100" height="126" rx="10" fill="#1E2A3C" fill-opacity="0.10" transform="translate(0 3)"/>
-    <rect x="80" y="60" width="100" height="126" rx="10" fill="url(#paperRear)"/>
-    <rect x="80.5" y="60.5" width="99" height="125" rx="9.5" stroke="#30405A" stroke-opacity="0.12"/>
+  <ellipse cx="158" cy="209" rx="93" ry="13" fill="url(#shadow)"/>
+  <ellipse cx="141" cy="209" rx="53" ry="7" fill="url(#shadow)"/>
+  <g transform="rotate(-8 150 123)">
+    <path d="M98 36H163Q169 36 174 41L209 76Q214 81 214 88V192Q214 207 199 207H98Q82 207 82 191V52Q82 36 98 36Z" fill="url(#edge)"/>
+    <path d="M102 32H162Q169 32 175 38L210 73Q216 79 216 86V187Q216 202 201 202H102Q87 202 87 187V47Q87 32 102 32Z" fill="url(#paper)" stroke="#ABC9EC" stroke-width="1.5"/>
+    <path d="M90 181V48Q90 35 103 35H160" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
+    <path d="M91 191Q93 199 103 199H200Q213 199 213 186V85" stroke="#F7FCFF" stroke-width="2" stroke-opacity=".8" stroke-linecap="round"/>
+    <path d="M162 34 214 82V114L172 86Q162 81 162 65Z" fill="url(#curlShadow)"/>
+    <path d="M162 33Q170 33 175 39L209 73Q214 78 215 84Q212 79 204 79H180Q163 79 163 63V43Q163 36 159 33Z" fill="url(#curl)"/>
+    <path d="M163 43V63Q163 79 180 79H204" stroke="#88B4F0" stroke-width="1.5" stroke-opacity=".8"/>
+    <path d="M171 37 211 77" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/>
   </g>
-  <path d="M116 44H182L212 74V192C212 198.6 206.6 204 200 204H116C109.4 204 104 198.6 104 192V56C104 49.4 109.4 44 116 44Z" fill="#1E2A3C" fill-opacity="0.12" transform="translate(0 3)"/>
-  <path d="M116 44H182L212 74V192C212 198.6 206.6 204 200 204H116C109.4 204 104 198.6 104 192V56C104 49.4 109.4 44 116 44Z" fill="url(#paper)"/>
-  <path d="M116 44H182L212 74V192C212 198.6 206.6 204 200 204H116C109.4 204 104 198.6 104 192V56C104 49.4 109.4 44 116 44Z" stroke="#30405A" stroke-opacity="0.14"/>
-  <path d="M182 44V64C182 69.5 186.5 74 192 74H212Z" fill="#DCE2EA"/>
-  <path d="M182 44V64C182 69.5 186.5 74 192 74H212" stroke="#30405A" stroke-opacity="0.14" stroke-linejoin="round"/>
-  <rect x="118" y="86" width="66" height="42" rx="5" fill="url(#sky)"/>
-  <path d="M118 120L134 106L145 115L160 100L184 120V123C184 125.8 181.8 128 179 128H123C120.2 128 118 125.8 118 123Z" fill="#5FA779"/>
-  <circle cx="171" cy="97" r="5" fill="#FFF3C4"/>
-  <path d="M120 145H190M120 161H180M120 177H158" stroke="#5E6E87" stroke-opacity="0.22" stroke-width="7" stroke-linecap="round"/>
+  <path d="M66 162C101 192 170 172 166 139C162 113 133 132 148 147C164 164 193 133 210 113" stroke="#71A3E9" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="4 6"/>
+  <path d="M196 96 276 74 247 136 227 116 213 127 213 106Z" fill="#3156CA"/>
+  <path d="M196 96 276 74 213 106Z" fill="#96D7FF"/>
+  <path d="M213 106 276 74 220 113 213 127Z" fill="#477BEE"/>
+  <path d="M220 113 276 74 247 136Z" fill="url(#wing)"/>
+  <path d="M220 113 274 76" stroke="#D3F2FF" stroke-width="1.8" stroke-linecap="round"/>
+  <path d="M54 64Q56 74 64 76Q56 78 54 88Q52 78 44 76Q52 74 54 64Z" fill="#FFBD39"/>
+  <path d="M240 34Q241 42 248 43Q241 44 240 52Q239 44 232 43Q239 42 240 34Z" fill="#86BEFF"/>
+  <circle cx="61" cy="119" r="3.2" fill="#80BBFF"/>
+  <circle cx="251" cy="166" r="3.5" fill="#FFCB53"/>
 </svg>

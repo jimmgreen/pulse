@@ -6,6 +6,7 @@
 #include <fstream>
 #include <sstream>
 #include <windows.h>
+#include <winioctl.h>
 #include <vector>
 
 namespace pulse::index {
@@ -22,8 +23,9 @@ std::wstring Hex(uint64_t value) {
     return text;
 }
 std::wstring ManifestJson(const ShardManifest& v) {
-    std::wstring id;
+    std::wstring id, verified;
     pulse::json::Escape(v.source_id, id);
+    pulse::json::Escape(v.verified_file, verified);
     return L"{\n  \"version\":" + std::to_wstring(v.version) +
            L",\n  \"generation\":" + std::to_wstring(v.generation) +
            L",\n  \"active_built\":" + std::to_wstring(v.active_built) +
@@ -32,6 +34,7 @@ std::wstring ManifestJson(const ShardManifest& v) {
            L",\n  \"previous_slot\":" + std::to_wstring(v.previous_slot) +
            L",\n  \"active_bytes\":" + std::to_wstring(v.active_bytes) +
            L",\n  \"active_crc64\":" + std::to_wstring(v.active_crc64) +
+           L",\n  \"verified_file\":\"" + verified + L"\"" +
            L",\n  \"source_id\":\"" + id + L"\"\n}\n";
 }
 
@@ -141,6 +144,7 @@ bool LoadShardManifest(const std::wstring& path, ShardManifest& out, std::wstrin
     out.previous_slot = static_cast<uint8_t>(std::clamp<int64_t>(pulse::json::ExtractInt(json, L"previous_slot", 1), 0, 1));
     out.active_bytes = ReadU64(json, L"active_bytes");
     out.active_crc64 = ReadU64(json, L"active_crc64");
+    out.verified_file = pulse::json::ExtractString(json, L"verified_file", L"");
     out.source_id = pulse::json::ExtractString(json, L"source_id", L"");
     return true;
 }
@@ -166,16 +170,61 @@ uint64_t FileCrc64(const std::wstring& path) {
     uint64_t hash = 14695981039346656037ull;
     std::vector<BYTE> buffer(1u << 20);
     DWORD got = 0;
-    while (ReadFile(h, buffer.data(), static_cast<DWORD>(buffer.size()), &got, nullptr) && got) {
+    for (;;) {
+        if (!ReadFile(h, buffer.data(), static_cast<DWORD>(buffer.size()), &got, nullptr)) {
+            hash = 0;
+            break;
+        }
+        if (!got) break;
         for (DWORD i = 0; i < got; ++i) {
             hash ^= buffer[i];
             hash *= 1099511628211ull;
         }
     }
-    const bool eof = GetLastError() == ERROR_HANDLE_EOF || got == 0;
     CloseHandle(h);
-    return eof ? hash : 0;
+    return hash;
 }
+
+namespace {
+// A service wake used to read the entire base even when no byte had changed.
+// Only reuse the checksum on NTFS with a positive per-file USN. Hold a read
+// handle excluding writers and replacement throughout the check. Timestamps
+// and length alone are insufficient, including for a same-size replacement.
+std::wstring VerifiedFile(HANDLE file, const ShardManifest& m) {
+    if (file == INVALID_HANDLE_VALUE || !m.active_bytes || !m.active_crc64) return {};
+    FILE_BASIC_INFO basic{};
+    FILE_ID_INFO id{};
+    wchar_t fs[32]{};
+    alignas(USN_RECORD_V2) BYTE data[1024]{};
+    DWORD got = 0;
+    if (!GetVolumeInformationByHandleW(file, nullptr, 0, nullptr, nullptr, nullptr, fs, 32) ||
+        _wcsicmp(fs, L"NTFS") != 0 ||
+        !GetFileInformationByHandleEx(file, FileIdInfo, &id, sizeof(id)) ||
+        !GetFileInformationByHandleEx(file, FileBasicInfo, &basic, sizeof(basic)) ||
+        !DeviceIoControl(file, FSCTL_READ_FILE_USN_DATA, nullptr, 0, data, sizeof(data), &got, nullptr) ||
+        got < offsetof(USN_RECORD_V2, FileName)) return {};
+    const auto& record = *reinterpret_cast<const USN_RECORD_V2*>(data);
+    if (record.MajorVersion != 2 || record.Usn <= 0 || !record.FileReferenceNumber) return {};
+    return Hex(id.VolumeSerialNumber) + Hex(record.FileReferenceNumber) + Hex(record.Usn) +
+           Hex(basic.ChangeTime.QuadPart) + Hex(basic.LastWriteTime.QuadPart) +
+           Hex(m.active_bytes) + Hex(m.active_crc64) + Hex(m.generation);
+}
+
+bool CheckGeneration(const std::wstring& path, ShardManifest& m, bool publish) {
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const auto before = VerifiedFile(file, m);
+    bool valid = true;
+    if (publish || before.empty() || before != m.verified_file) {
+        const auto crc = FileCrc64(path);
+        if (publish) m.active_crc64 = crc;
+        valid = crc && crc == m.active_crc64;
+        m.verified_file = valid ? VerifiedFile(file, m) : std::wstring{};
+    }
+    if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+    return valid;
+}
+} // namespace
 
 bool ValidateShardBase(const std::wstring& path, uint64_t expected_bytes,
                        uint64_t expected_crc64) {
@@ -206,7 +255,13 @@ bool ResolveActiveShard(const ShardPaths& paths, ShardManifest& manifest,
     const bool manifest_ok = LoadShardManifest(paths.manifest, loaded, error);
     if (manifest_ok && !loaded.source_id.empty()) {
         const std::wstring candidate = SlotPath(paths, loaded.active_slot);
-        if (ValidateShardBase(candidate, loaded.active_bytes, loaded.active_crc64)) {
+        const auto previous = loaded.verified_file;
+        if (ValidateShardBase(candidate, loaded.active_bytes) &&
+            (!loaded.active_crc64 || CheckGeneration(candidate, loaded, false))) {
+            // Upgrade an older manifest only after a successful full read.
+            // Failure to save this hint just means a full read next time.
+            if (!loaded.verified_file.empty() && previous != loaded.verified_file)
+                SaveShardManifest(paths.manifest, loaded, nullptr);
             manifest = loaded;
             active_path = candidate;
             return true;
@@ -226,9 +281,9 @@ bool ResolveActiveShard(const ShardPaths& paths, ShardManifest& manifest,
             loaded.active_bytes = h != INVALID_HANDLE_VALUE && GetFileSizeEx(h, &size)
                 ? static_cast<uint64_t>(size.QuadPart) : 0;
             if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
-            loaded.active_crc64 = FileCrc64(fallback);
             loaded.previous_slot = static_cast<uint8_t>(1 - loaded.active_slot);
             loaded.generation = loaded.generation ? loaded.generation - 1 : 0;
+            if (!CheckGeneration(fallback, loaded, true)) return false;
             SaveShardManifest(paths.manifest, loaded, nullptr);
             manifest = loaded;
             active_path = fallback;
@@ -239,6 +294,7 @@ bool ResolveActiveShard(const ShardPaths& paths, ShardManifest& manifest,
     uint64_t best_built = 0;
     uint8_t best_slot = 0;
     for (uint8_t slot = 0; slot < 2; ++slot) {
+        if (manifest_ok && !loaded.source_id.empty() && slot == loaded.active_slot) continue;
         const std::wstring candidate = SlotPath(paths, slot);
         if (!ValidateShardBase(candidate)) continue;
         char magic[4]{};
@@ -338,7 +394,7 @@ bool PublishShardBase(const ShardPaths& paths, const std::wstring& temp_path,
         if (GetFileSizeEx(h, &size)) next.active_bytes = static_cast<uint64_t>(size.QuadPart);
         CloseHandle(h);
     }
-    next.active_crc64 = FileCrc64(target_path);
+    if (!CheckGeneration(target_path, next, true)) return restore(ERROR_READ_FAULT, 4, true);
     next.source_id = source_id.empty()
         ? (current.source_id.empty() ? L"aggregate" : current.source_id)
         : source_id;

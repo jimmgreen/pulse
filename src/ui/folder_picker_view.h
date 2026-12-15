@@ -17,6 +17,8 @@
 
 namespace pulse::ui {
 
+class AdaptiveGlassInkField;
+
 enum PickerControl : int {
     kPickNone = 0,
     kPickOverwriteBack,
@@ -53,6 +55,7 @@ enum PickerControl : int {
     kPickSaveRepoRoot,
     kPickSaveFilterAll,
     kPickSaveFilterSame,
+    kPickOpenFolderMenu,
 };
 
 inline constexpr int kPickRemoveSelectionBase = 100;
@@ -61,12 +64,14 @@ inline constexpr int kPickerJumpIndexInfoHit = -3;
 inline constexpr int kPickJumpPanel = 299;       // inside the jump panel, not on a row
 inline constexpr int kPickJumpRowBase = 300;     // + jump panel row
 inline constexpr int kPickJumpRowEnd = 400;
+inline constexpr int kPickJumpForgetBase = 400;  // + jump panel row: its remove (×) button
+inline constexpr int kPickJumpForgetEnd = 480;
 inline constexpr int kPickContextFilterBase = 480;
 inline constexpr int kPickFormatBase = 560;      // + save format segment
 inline constexpr int kPickSaveSuggestionBase = 780; // four naming actions
 inline constexpr int kPickPulseFileBase = 700;  // + selected item from the main window (max 64)
 
-inline constexpr float kPickerTitleDip = 40.0f;
+inline constexpr float kPickerTitleDip = kDialogTitleBarHeight;  // the dialogs' title bar
 // The 已打开的文件夹 strip under the address row: folders open elsewhere and this program's last place.
 inline constexpr float kPickerStripDip = 36.0f;
 inline constexpr float kPickerPulseSelectionDip = 42.0f;
@@ -114,6 +119,7 @@ struct PickerOptionChip {
     bool more = false;
     bool gap_before = false;
     bool fold_late = false;  // may vanish on a very short row, after the type chips (no 更多 entry)
+    bool dismiss = false;    // a trailing x: the whole chip lifts its filter (匹配“jg”)
 };
 
 // Everything the chrome draws.
@@ -178,6 +184,7 @@ struct FolderPickerChrome {
     bool summary_warning_error = false;
     bool overwrite_pending = false;
     bool live_conflict = false;
+    bool live_replace = false;
     std::wstring live_conflict_text, live_rename_text, live_save_text;
     std::vector<PickerOptionChip> save_suggestions;
     bool save_actions_enabled = false;
@@ -205,6 +212,10 @@ struct FolderPickerChrome {
     int pressed = kPickNone;
     int focus = kPickNone;
     bool show_focus = false;
+    const AdaptiveGlassInkField* adaptive_ink = nullptr;
+    bool adaptive_hint_light = false;
+    bool optical_glass = false;
+    D2D1_COLOR_F* out_filename_scrim = nullptr;
 };
 
 struct FolderPickerChromeLayout {
@@ -218,6 +229,7 @@ struct FolderPickerChromeLayout {
     bool pulse_caption_show_folder = false;
     std::vector<D2D1_RECT_F> pulse_items;
     std::wstring pulse_more_text;
+    D2D1_RECT_F open_folder_menu{};
     D2D1_RECT_F open_viewport{};           // clipped horizontal viewport for open_chips + last_location
     D2D1_RECT_F open_scroll_left{};        // compact left chevron button when open_scroll_max > 0
     D2D1_RECT_F open_scroll_right{};       // compact right chevron button when open_scroll_max > 0
@@ -273,7 +285,11 @@ struct FolderPickerChromeLayout {
 };
 
 // The jump panel under the address row (HTML 输入跳转): typed names find folders.
-enum PickerJumpGroup : int { kJumpOpen = 0, kJumpRecent, kJumpFavorite, kJumpEverywhere, kJumpCreate, kJumpGroupCount };
+// Rows are drawn in model order; a header starts wherever the group changes (最佳匹配 leads).
+// kJumpName / kJumpPinyin / kJumpPath caption typed-name results by why they matched;
+// kJumpHere is the current folder's own names; kJumpDirect a typed full path / %ENV%.
+enum PickerJumpGroup : int { kJumpOpen = 0, kJumpRecent, kJumpFavorite, kJumpEverywhere, kJumpBest,
+    kJumpName, kJumpPinyin, kJumpPath, kJumpHere, kJumpDirect, kJumpCreate, kJumpTag, kJumpGroupCount };
 struct PickerJumpRow {
     int group = kJumpOpen;
     std::wstring name;     // shown name; the query is marked in it
@@ -282,13 +298,16 @@ struct PickerJumpRow {
     std::wstring key;      // keycap on the right ("Alt+1")
     bool window = false;   // an Explorer window
     bool file = false;     // a file: going there opens its folder with it selected
+    bool forgettable = false; // this program's own history: a remove (×) button on hover, Shift+Delete
 };
 struct PickerJumpPanel {
     bool open = false;
     std::wstring query;
     std::vector<PickerJumpRow> rows;      // grouped: rows of one group are adjacent
-    int selected = 0;
+    int selected = 0;      // -1: none (Enter submits the typed address)
     int hover = -1;
+    int forget_hover = -1; // row whose remove button is under the pointer
+    std::wstring action_folder, action_file; // what Enter does on the selected row ("跳到这里 ↵")
     std::wstring group_details[kJumpGroupCount]; // Known formatted statistics only; empty hides.
     std::wstring index_notice, index_action_text;
     std::wstring titles[kJumpGroupCount]; // group captions
@@ -300,6 +319,7 @@ struct PickerJumpLayout {
     D2D1_RECT_F panel{};
     D2D1_RECT_F index_notice{}, index_action{};
     std::vector<D2D1_RECT_F> rows; // Model indexed; empty rectangles are scrolled out.
+    std::vector<D2D1_RECT_F> forgets; // Model indexed remove buttons; empty for rows without one.
     std::vector<std::pair<int, D2D1_RECT_F>> headers;  // group, caption rect
     D2D1_RECT_F empty{};
     D2D1_RECT_F foot{};
@@ -308,6 +328,7 @@ struct PickerJumpLayout {
 PickerJumpLayout LayoutPickerJump(const PickerJumpPanel& panel, D2D1_RECT_F anchor, float width, float bottom,
                                   float scale);
 int HitTestPickerJump(const PickerJumpLayout& layout, float x, float y);  // row index, -1 inside, -2 outside
+int HitTestPickerJumpForget(const std::vector<PickerJumpRow>& rows, const PickerJumpLayout& layout, float x, float y); // row, or -1
 void DrawPickerJump(Compositor& compositor, fluent::Painter& painter, const Theme& theme,
                     const PickerJumpPanel& panel, const PickerJumpLayout& layout, bool high_contrast);
 

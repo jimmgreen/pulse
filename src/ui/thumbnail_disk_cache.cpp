@@ -1,12 +1,14 @@
 // thumbnail_disk_cache.cpp - see thumbnail_disk_cache.h.
 #include "thumbnail_disk_cache.h"
 #include "thumbnail_decode_policy.h"
+#include "../common/preview_extensions.h"
 #include <algorithm>
 #include <cstring>
 #include <cwchar>
 #include <cwctype>
 #include <objbase.h>
 #include <shlobj.h>
+#include <utility>
 #include <wincodec.h>
 
 namespace pulse::ui {
@@ -82,8 +84,8 @@ bool AlwaysKept(const std::wstring& path) {
     static const wchar_t* const kSlow[] = {
         L"mp4", L"m4v", L"mkv", L"mov", L"avi", L"wmv", L"webm", L"flv", L"mpg", L"mpeg", L"vob",
         L"ts", L"mts", L"m2ts", L"3gp", L"3g2", L"ogv", L"asf", L"rm", L"rmvb",
-        L"heic", L"heif", L"hif", L"avif", L"jxl", L"psd", L"psb", L"pdf", L"tif", L"tiff",
-        L"cr2", L"cr3", L"nef", L"arw", L"dng", L"orf", L"rw2", L"raf", L"pef", L"srw", L"rwl", L"srf", L"sr2"};
+        L"heic", L"heif", L"hif", L"avif", L"jxl", L"psd", L"psb", L"pdf", L"tif", L"tiff"};
+    if (preview::IsFamilyExtension(preview::PreviewFamily::Raw, L"." + ext) || ext == L"srf") return true;
     for (const wchar_t* slow : kSlow)
         if (ext == slow) return true;
     return false;
@@ -319,7 +321,15 @@ bool ThumbnailDiskCache::EnsurePackOpen() {
     if (pack_opened_) return true;
     const auto& root = Root();
     if (root.empty()) return false;
-    pack_opened_ = pack_.Open(root, false);
+    bool compact = false;
+    pack_opened_ = pack_.Open(root, false, &compact);
+    if (compact) {
+        std::lock_guard writer_lock(writer_mutex_);
+        if (StartWriterLocked()) {
+            compact_pending_ = true;
+            writer_cv_.notify_one();
+        }
+    }
     return pack_opened_;
 }
 
@@ -412,6 +422,14 @@ ThumbnailDiskCache::~ThumbnailDiskCache() {
     if (writer_.joinable()) writer_.join();
 }
 
+bool ThumbnailDiskCache::StartWriterLocked() {
+    if (stopping_) return false;
+    try {
+        if (!writer_.joinable()) writer_ = std::thread([this] { WriterLoop(); });
+        return true;
+    } catch (...) { return false; }
+}
+
 void ThumbnailDiskCache::SaveMicro(const ThumbnailStoreKey& key, MicroThumbData&& micro) {
     bool remote = false;
     if (Root().empty() || !Eligible(key.path, key.attrs, remote)) return;
@@ -420,9 +438,8 @@ void ThumbnailDiskCache::SaveMicro(const ThumbnailStoreKey& key, MicroThumbData&
     constexpr size_t kMicroWriterBudget = 8u << 20;
     if (!id_hash || !bytes || bytes > kMicroWriterBudget) return;
     std::lock_guard lock(writer_mutex_);
-    if (stopping_ || micro_writes_.size() >= 4096 || bytes > kMicroWriterBudget - micro_bytes_) return;
+    if (micro_writes_.size() >= 4096 || bytes > kMicroWriterBudget - micro_bytes_ || !StartWriterLocked()) return;
     try {
-        if (!writer_.joinable()) writer_ = std::thread([this] { WriterLoop(); });
         micro_writes_.push_back({id_hash, static_cast<int64_t>(key.modified), key.size, std::move(micro)});
         micro_bytes_ += bytes;
     } catch (...) { return; }
@@ -436,9 +453,8 @@ void ThumbnailDiskCache::EnqueueSave(const ThumbnailStoreKey& key, uint32_t deco
         !thumb.width || !thumb.height || thumb.width > kMaxEdge || thumb.height > kMaxEdge ||
         bytes != static_cast<size_t>(thumb.width) * thumb.height * 4) return;
     std::lock_guard lock(writer_mutex_);
-    if (stopping_ || writes_.size() >= 64 || bytes > kWriterBudget - writer_bytes_) return;
+    if (writes_.size() >= 64 || bytes > kWriterBudget - writer_bytes_ || !StartWriterLocked()) return;
     try {
-        if (!writer_.joinable()) writer_ = std::thread([this] { WriterLoop(); });
         writes_.push_back({key.path, key.attrs, key.pixels, key.modified, key.size, key.keep_always,
             decode_ms, std::move(thumb)});
         writer_bytes_ += bytes;
@@ -457,7 +473,7 @@ void ThumbnailDiskCache::SaveMoved(const ThumbnailStoreKey& key, uint32_t decode
 bool ThumbnailDiskCache::FlushForTesting(uint32_t timeout_ms) {
     std::unique_lock lock(writer_mutex_);
     return writer_cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
-        [this] { return writer_bytes_ == 0 && micro_bytes_ == 0 && !writer_busy_; });
+        [this] { return writer_bytes_ == 0 && micro_bytes_ == 0 && !compact_pending_ && !writer_busy_; });
 }
 
 void ThumbnailDiskCache::WriterLoop() {
@@ -466,46 +482,52 @@ void ThumbnailDiskCache::WriterLoop() {
         std::vector<MicroThumbPack::PendingRecord> micro_batch;
         size_t micro_batch_bytes = 0;
         WriteRequest request;
-        bool has_write = false;
+        bool pack_work = false;
         {
             std::unique_lock lock(writer_mutex_);
-            writer_cv_.wait(lock, [this] { return stopping_ || !writes_.empty() || !micro_writes_.empty(); });
+            writer_cv_.wait(lock, [this] {
+                return stopping_ || compact_pending_ || !writes_.empty() || !micro_writes_.empty();
+            });
             if (stopping_) break;
-            if (!micro_writes_.empty()) {
+            writer_busy_ = true;
+            pack_work = compact_pending_ || !micro_writes_.empty();
+            if (pack_work) {
                 micro_batch.reserve(micro_writes_.size());
                 while (!micro_writes_.empty()) {
                     micro_batch_bytes += micro_writes_.front().thumb.blocks.size();
                     micro_batch.push_back(std::move(micro_writes_.front()));
                     micro_writes_.pop_front();
                 }
-                writer_busy_ = true;
             } else {
                 request = std::move(writes_.front());
                 writes_.pop_front();
-                has_write = true;
-                writer_busy_ = true;
             }
         }
-        if (!micro_batch.empty()) {
-            try {
-                if (EnsurePackOpen()) pack_.AppendBatch(micro_batch);
-            } catch (...) {}
-            {
-                std::lock_guard lock(writer_mutex_);
-                micro_bytes_ -= (std::min)(micro_bytes_, micro_batch_bytes);
-                writer_busy_ = false;
+        try {
+            if (!pack_work) {
+                SaveNow({request.path, request.attrs, request.pixels, request.modified, request.size, request.keep_always},
+                        request.decode_ms, request.thumb);
+            } else if (EnsurePackOpen()) {
+                // Opening for either a read or the first write can request maintenance.
+                bool compact;
+                {
+                    std::lock_guard lock(writer_mutex_);
+                    compact = std::exchange(compact_pending_, false);
+                }
+                if (compact && !pack_.Compact()) {
+                    std::lock_guard lock(pack_open_mutex_);
+                    pack_opened_ = false;
+                }
+                if (!micro_batch.empty()) pack_.AppendBatch(micro_batch);
             }
-            writer_cv_.notify_all();
+        } catch (...) {}
+        {
+            std::lock_guard lock(writer_mutex_);
+            micro_bytes_ -= (std::min)(micro_bytes_, micro_batch_bytes);
+            writer_bytes_ -= (std::min)(writer_bytes_, request.thumb.pixels.size());
+            writer_busy_ = false;
         }
-        if (has_write) {
-            try { SaveNow({request.path, request.attrs, request.pixels, request.modified, request.size, request.keep_always}, request.decode_ms, request.thumb); } catch (...) {}
-            {
-                std::lock_guard lock(writer_mutex_);
-                writer_bytes_ -= (std::min)(writer_bytes_, request.thumb.pixels.size());
-                writer_busy_ = false;
-            }
-            writer_cv_.notify_all();
-        }
+        writer_cv_.notify_all();
     }
     if (SUCCEEDED(com)) CoUninitialize();
 }
@@ -623,6 +645,7 @@ void ThumbnailDiskCache::Clear() {
         writer_bytes_ = 0;
         micro_writes_.clear();
         micro_bytes_ = 0;
+        compact_pending_ = false;
         writer_cv_.wait(wlock, [this] { return !writer_busy_; });
     }
     {

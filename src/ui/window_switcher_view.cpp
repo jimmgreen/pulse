@@ -205,7 +205,8 @@ void WindowSwitcherView::EnsureFormats(IDWriteFactory* dwrite, IDWriteTextFormat
 }
 
 void WindowSwitcherView::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTextFormat* base_format,
-                              const Theme& theme) {
+                              const Theme& base_theme, const FlyoutPlatePainter& plate) {
+    Theme theme = base_theme;
     if (!IsOpen() || !dc || !dwrite || data_.cards.empty()) return;
     const uint64_t now = motion::NowMs();
     const float dt = last_draw_ ? static_cast<float>(std::min<uint64_t>(now - last_draw_, 64)) : 0.0f;
@@ -259,13 +260,15 @@ void WindowSwitcherView::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, ID
     if (panel_scale != 1.0f)
         dc->SetTransform(D2D1::Matrix3x2F::Scale(panel_scale, panel_scale, centre) * base_transform);
     const float radius = 14.0f * s;
-    for (int i = 6; i >= 1; --i) {
-        const float g = static_cast<float>(i) * 2.5f * s;
-        fill(D2D1::RectF(panel_.left - g, panel_.top - g + 8.0f * s, panel_.right + g, panel_.bottom + g + 8.0f * s),
-             radius + g, D2D1::ColorF(0, 0, 0, 0.04f));
+    if (!plate || !plate(panel_, radius, theme, fade)) {
+        for (int i = 6; i >= 1; --i) {
+            const float g = static_cast<float>(i) * 2.5f * s;
+            fill(D2D1::RectF(panel_.left - g, panel_.top - g + 8.0f * s, panel_.right + g, panel_.bottom + g + 8.0f * s),
+                 radius + g, D2D1::ColorF(0, 0, 0, 0.04f));
+        }
+        const D2D1_COLOR_F surface = Opaque(theme.surface_flyout, theme.bg);
+        fill(panel_, radius, surface);
     }
-    const D2D1_COLOR_F surface = Opaque(theme.surface_flyout, theme.bg);
-    fill(panel_, radius, surface);
     stroke(panel_, radius, theme.stroke_card, std::max(1.0f, s));
 
     const float cr = 10.0f * s;

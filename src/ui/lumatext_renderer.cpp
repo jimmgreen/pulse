@@ -2,7 +2,9 @@
 #include "lumatext_renderer.h"
 #include "optional_lumatext.h"
 #include "typography.h"
+#include "tabular_digits.h"
 #include "edit_word_range.h"
+#include "edit_choice_navigation.h"
 #include "file_name_breaks.h"
 
 #include <windows.h>
@@ -143,8 +145,6 @@ struct LumaTextRenderer::Impl {
         // whole rows, so the vertical position is an integer, not a phase.
         std::int32_t baseline_px = 0;
         std::uint32_t foreground = 0;
-        std::uint32_t background = 0;
-        bool dark = false;
 
         bool operator==(const SurfaceKey&) const = default;
     };
@@ -160,10 +160,8 @@ struct LumaTextRenderer::Impl {
             combine(std::hash<std::int32_t>{}(key.height_64));
             combine(std::hash<std::uint32_t>{}(
                 static_cast<std::uint32_t>(key.x_phase_8) << 24 |
-                static_cast<std::uint32_t>(key.baseline_px & 0xFFFF) << 8 |
-                (key.dark ? 1u : 0u)));
+                static_cast<std::uint32_t>(key.baseline_px & 0xFFFF) << 8));
             combine(std::hash<std::uint32_t>{}(key.foreground));
-            combine(std::hash<std::uint32_t>{}(key.background));
             return value;
         }
     };
@@ -355,7 +353,7 @@ struct LumaTextRenderer::Impl {
     // evicts every command-list surface that references it, so a tiny layout
     // limit turns an otherwise warm frame into repeated rasterization.
     static constexpr size_t kLayoutCacheLimit = 512;
-    static constexpr size_t kSurfaceCountLimit = 512;
+    static constexpr size_t kSurfaceCountLimit = 1024;
     static constexpr std::uint64_t kSurfaceCacheLimit = 8ull * 1024ull * 1024ull;
     static constexpr std::uint64_t kGlyphCacheLimit = 512ull * 1024ull;
     static constexpr std::uint64_t kMaxCachedSurfaceBytes = 64ull * 1024ull;
@@ -416,10 +414,9 @@ struct LumaTextRenderer::Impl {
         }
     }
 
-    void TrimSurfaces() {
+    void TrimSurfaces(size_t limit = kSurfaceCountLimit, std::uint64_t bytes = kSurfaceCacheLimit) {
         while (!surfaces.empty() &&
-               (surfaces.size() > kSurfaceCountLimit ||
-                surface_bytes > kSurfaceCacheLimit)) {
+               (surfaces.size() > limit || surface_bytes > bytes)) {
             const SurfaceKey oldest = surface_lru.back();
             if (const auto found = surfaces.find(oldest); found != surfaces.end()) {
                 surface_bytes -= found->second.estimated_bytes;
@@ -453,46 +450,41 @@ struct LumaTextRenderer::Impl {
 
     void EvictOldestLayout() {
         if (layout_lru.empty()) return;
-        const LayoutKey oldest = layout_lru.back();
-        if (const auto found = layouts.find(oldest); found != layouts.end()) {
+        if (const auto found = layouts.find(layout_lru.back()); found != layouts.end()) {
             DropSurfacesFor(found->second.layout.get());
             layouts.erase(found);
         }
         layout_lru.pop_back();
     }
 
-    void ClearLayouts() {
+    void TrimLayouts(bool idle) {
         for (auto& entry : edit_layouts) entry = {};
         next_edit_layout = 0;
-        ClearSurfaces();
-        layouts.clear();
-        layout_lru.clear();
+        if (!idle) {
+            ClearSurfaces();
+            layouts.clear();
+            layout_lru.clear();
+            return;
+        }
+        // Keep recent labels warm for the first repaint. Count both layout
+        // text and recorded drawing area so large labels can't fill the cache.
+        TrimSurfaces(128, 1536 * 1024);
+        size_t keep = 0, chars = 4096;
+        for (const auto& key : layout_lru) {
+            if (keep == 160 || key.text.size() > chars) break;
+            chars -= key.text.size();
+            ++keep;
+        }
+        while (layout_lru.size() > keep) EvictOldestLayout();
     }
 
-    // CoreText-like UI text: exact FreeType coverage with linear (gamma 1.0)
-    // edges, light autohinting in y only (PingFang's CFF carries no useful
-    // hints; x positions and HarfBuzz widths stay unhinted), and symmetric
-    // outline dilation that grows with the text colour's luminance, the way
-    // CoreGraphics font smoothing thickens light-on-dark text more than
-    // dark-on-light. Constants come from fitting macOS 15 CoreText renders
-    // (strength 0.0145 em dark text .. 0.030 em light text, capped) and are
-    // scaled by 0.92 to offset the extra contrast of hinted rows.
-    static void ApplySharpConfig(lt_render_config& config,
-                                 const D2D1_COLOR_F& foreground) noexcept {
-        config.coverage_gamma = 1.00f;
-        config.coverage_contrast = 1.00f;
-        config.raster_filter = LT_RASTER_FILTER_DIRECT;
-        config.flags |= LT_RENDER_CONFIG_DISABLE_STEM_COMPENSATION |
-                        LT_RENDER_CONFIG_AUTOHINT_LIGHT |
-                        LT_RENDER_CONFIG_DISABLE_OPTICAL_GAMMA;
-        const float luminance = std::clamp(0.2126f * foreground.r + 0.7152f * foreground.g +
-                                           0.0722f * foreground.b, 0.0f, 1.0f);
-        const float level = std::round(luminance * 4.0f) / 4.0f;
-        constexpr float kFit = 0.92f;
-        config.dilation_per_em = static_cast<std::uint8_t>(
-            std::lround((0.0145f + 0.0155f * level) * kFit * 4096.0f));
-        config.dilation_max = static_cast<std::uint8_t>(
-            std::lround((0.45f + 0.20f * level) * kFit * 64.0f));
+    // LumaText selects the subpixel phase and outline growth for each run.
+    // Keep transparent coverage so cached text also works over glass.
+    static lt_render_config CoreTextConfig() noexcept {
+        auto config = LumaText::Descriptor<lt_render_config>();
+        config.flags = LT_RENDER_CONFIG_CORETEXT;
+        config.raster_filter = LT_RASTER_FILTER_AREA;
+        return config;
     }
 
     void FillLayoutDesc(lt_text_layout_desc& desc, const LayoutKey& key,
@@ -502,6 +494,12 @@ struct LumaTextRenderer::Impl {
         style.cascade = cascade.get();
         style.font_size = font_size;
         style.weight = key.weight;
+        style.flags = LT_TEXT_STYLE_DESIGN_METRICS;
+        static constexpr lt_open_type_feature digits{Tag('t', 'n', 'u', 'm'), 1};
+        if (typography::HasDecimalDigits(key.text)) {
+            style.features = &digits;
+            style.feature_count = 1;
+        }
         desc = LumaText::Descriptor<lt_text_layout_desc>();
         desc.text = key.text.data();
         desc.text_length = static_cast<std::uint32_t>(key.text.size());
@@ -728,8 +726,8 @@ struct LumaTextRenderer::Impl {
         return ok;
     }
 
-    void TrimCaches() noexcept {
-        ClearLayouts();
+    void TrimCaches(bool idle = true) noexcept {
+        TrimLayouts(idle);
         ReleasePresent();
         edit_renderer.reset();
         blit_target.Reset();
@@ -741,18 +739,10 @@ struct LumaTextRenderer::Impl {
     }
 
     void Shutdown() noexcept {
-        ClearLayouts();
-        ReleasePresent();
+        TrimCaches(false);
         dw_params.Reset();
         dw_factory.Reset();
         dw_params_monitor = nullptr;
-        edit_renderer.reset();
-        blit_target.Reset();
-        blit_staging.Reset();
-        blit_dc.Reset();
-        blit_w = 0;
-        blit_h = 0;
-        busy = false;
         text_cascade.reset();
         pingfang_semibold.reset();
         pingfang_regular.reset();
@@ -865,13 +855,8 @@ struct LumaTextRenderer::Impl {
             (color_byte(foreground.g) << 8) |
             (color_byte(foreground.b) << 16) |
             (color_byte(foreground.a) << 24);
-        const std::uint32_t packed_background =
-            color_byte(background.r) |
-            (color_byte(background.g) << 8) |
-            (color_byte(background.b) << 16) |
-            (color_byte(background.a) << 24);
-        const bool dark = 0.2126f * background.r + 0.7152f * background.g +
-                          0.0722f * background.b < 0.5f;
+        // The recorded text is transparent and independent of the background.
+        (void)background;
         const SurfaceKey surface_key{
             layout->get(),
             std::hash<std::wstring_view>{}(text),
@@ -880,8 +865,6 @@ struct LumaTextRenderer::Impl {
             x_phase_8,
             baseline_px,
             packed_foreground,
-            packed_background,
-            dark,
         };
         if (auto cached = surfaces.find(surface_key); cached != surfaces.end()) {
                 TouchSurface(cached);
@@ -924,12 +907,9 @@ struct LumaTextRenderer::Impl {
                      cached_phase_x + width, std::max(1.0f, std::round(height))};
         draw.clip_enabled = true;
         draw.foreground = {foreground.r, foreground.g, foreground.b, foreground.a};
-        draw.background = {background.r, background.g, background.b, background.a};
+        draw.background = {0.0f, 0.0f, 0.0f, 0.0f};
         draw.background_type = LT_BACKGROUND_TRANSPARENT;
-        draw.render_config = LumaText::Descriptor<lt_render_config>();
-        ApplySharpConfig(draw.render_config, foreground);
-        // No render profile: it would pick a config by background and drop
-        // the foreground-dependent dilation set above.
+        draw.render_config = CoreTextConfig();
 
         const auto draw_start = TraceClock();
         const lt_result result = lt_frame_draw_text_layout(frame.get(), layout->get(), &draw);
@@ -1002,8 +982,7 @@ struct LumaTextRenderer::Impl {
         }
         draw.foreground = {foreground.r, foreground.g, foreground.b, foreground.a};
         draw.background_type = LT_BACKGROUND_TRANSPARENT;
-        draw.render_config = LumaText::Descriptor<lt_render_config>();
-        ApplySharpConfig(draw.render_config, foreground);
+        draw.render_config = CoreTextConfig();
         const auto draw_start = TraceClock();
         const lt_result result = lt_frame_draw_layout(frame.get(), layout, &draw);
         TraceElapsed(draw_start, stats.draw_time_us);
@@ -1861,8 +1840,9 @@ struct LumaTextRenderer::Impl {
             blit_staging->Unmap();
         }
 
-        HIMC imc = ImmGetContext(hwnd);
-        if (imc) {
+        // Sibling edits can share the UI thread's input context. Painting the
+        // inactive save filename must not move the folder editor's IME windows.
+        if (HIMC imc = GetFocus() == hwnd ? ImmGetContext(hwnd) : nullptr) {
             COMPOSITIONFORM form{};
             form.dwStyle = CFS_POINT;
             form.ptCurrentPos = {static_cast<LONG>(pad + caret_x - scroll),
@@ -1920,7 +1900,7 @@ LRESULT CALLBACK LumaTextRenderer::EditSelectionProc(HWND hwnd, UINT message, WP
     }
     if (message == WM_KEYDOWN && (wparam == VK_UP || wparam == VK_DOWN) && self->impl_ &&
         (GetKeyState(VK_CONTROL) & 0x8000) == 0 &&
-        self->impl_->MoveEditLine(hwnd, wparam == VK_DOWN, (GetKeyState(VK_SHIFT) & 0x8000) != 0))
+        !EditChoicesHandleArrow(hwnd) && self->impl_->MoveEditLine(hwnd, wparam == VK_DOWN, (GetKeyState(VK_SHIFT) & 0x8000) != 0))
         return 0;
     if (message == WM_KEYDOWN &&
         (wparam == VK_LEFT || wparam == VK_RIGHT || wparam == VK_HOME || wparam == VK_END) &&

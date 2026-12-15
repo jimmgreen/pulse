@@ -59,5 +59,32 @@ class PreparationTest(unittest.TestCase):
         adapter.rollback(output)
         self.assertEqual((output / 'CMakeLists.txt').read_bytes(), original)
 
+    def test_pinned_snapshot_checks_before_and_after_the_shared_patch(self):
+        (self.source / 'docs').mkdir()
+        (self.source / 'docs/auto-fonts.md').write_bytes(b'fonts\n')
+        unit = self.source / 'src/fixture'
+        unit.write_bytes(b'old\n')
+        patch = self.root / 'text.patch'
+        patch.write_bytes(b'--- a/src/fixture\n+++ b/src/fixture\n@@ -1 +1 @@\n-old\n+new\n')
+        sdk = {'source_snapshot_sha256': adapter.snapshot_digest(self.source),
+               'source_patch_sha256': adapter.digest(patch)}
+        unit.write_bytes(b'new\n')
+        sdk['patched_snapshot_sha256'] = adapter.snapshot_digest(self.source)
+        output = self.root / 'copy'
+        with self.assertRaisesRegex(ValueError, 'build inputs'):
+            adapter.prepare(self.source, output, sdk=sdk, patch=patch)
+        unit.write_bytes(b'old\n')
+        with self.assertRaisesRegex(ValueError, 'patch checksum'):
+            adapter.prepare(self.source, output, sdk=sdk, patch=unit)
+        self.assertFalse(output.exists())
+        patch.write_bytes(patch.read_bytes().replace(b'\n', b'\r\n'))
+        adapter.prepare(self.source, output, sdk=sdk, patch=patch)
+        self.assertEqual(unit.read_bytes(), b'old\n')
+        self.assertEqual((output / 'src/fixture').read_text(), 'new\n')
+        adapter.check_snapshot(output, sdk['patched_snapshot_sha256'], adapted=True)
+        (output / 'src/fixture').write_bytes(b'stale\n')
+        with self.assertRaisesRegex(ValueError, 'build inputs'):
+            adapter.check_snapshot(output, sdk['patched_snapshot_sha256'], adapted=True)
+
 if __name__ == '__main__':
     unittest.main()

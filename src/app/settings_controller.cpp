@@ -1,22 +1,27 @@
+#include "../ui/window_glass_controls.h"
 #include "../ui/window_material.h"
 #include "../common/windows_compat.h"
 #include "../common/localization.h"
 #include "settings_controller.h"
+#include "context_menu_fold.h"
 #include "blank_pane_click.h"
 #include "default_file_manager.h"
 #include "shell_integration_registry.h"
 #include "../index/index_client.h"
 #include "../index/index_config.h"
 #include "../index/network_agent_client.h"
+#include "../index/mounted_scope.h"
 #include "../fs/wsl_path.h"
 #include "../common/preview_packs.h"
 #include "../common/runtime_log.h"
+#include "../common/app_runtime_paths.h"
 #include "system_ctx_model.h"
 #include "shortcut_settings.h"
 #include "pack_catalog.h"
 #include "update_transport.h"
 #include "../ui/quick_preview_command.h"
 #include "../ui/settings_page_ids.h"
+#include "../ui/panel_metrics.h"
 
 #include <shellapi.h>
 #include <algorithm>
@@ -30,6 +35,12 @@
 namespace pulse::app {
 
 namespace {
+
+constexpr int kReapplyThisPc = 12;
+constexpr const wchar_t* kIntegrationActions[] = {
+    L"master", L"folders", L"win-e", L"this-pc", L"explorer-windows", L"retry", L"restore",
+    L"recycle-bin", L"try", nullptr, L"tray", L"startup", L"reapply-this-pc"
+};
 
 template <size_t Size>
 bool SelectValue(int index, const int (&values)[Size], int& target) {
@@ -122,6 +133,9 @@ ShortcutSettings& SettingsController::Shortcuts() {
 }
 
 int SettingsController::PageFromName(std::wstring_view name) noexcept {
+    if (name == L"home") return ui::kSettingsHome;
+    if (name == L"recent") return ui::kSettingsRecent;
+    if (name == L"modified") return ui::kSettingsChanged;
     if (name == L"index") return 1;
     if (name == L"context") return 2;
     if (name == L"about") return 3;
@@ -142,6 +156,9 @@ int SettingsController::PageFromName(std::wstring_view name) noexcept {
 }
 
 const wchar_t* SettingsController::PageName(int page) noexcept {
+    if (page == ui::kSettingsHome) return L"home";
+    if (page == ui::kSettingsRecent) return L"recent";
+    if (page == ui::kSettingsChanged) return L"modified";
     if (page == 1) return L"index";
     if (page == 2) return L"context";
     if (page == 3) return L"about";
@@ -165,10 +182,14 @@ void SettingsController::SelectPage(int page) noexcept {
     CancelGlobalSearchHotkeyCapture();
     // Each page comes back where it was left: closing settings (its button,
     // Ctrl+,) or visiting another page no longer jumps back to the top.
-    const int next = std::clamp(page, 0, ui::kSettingsPageUiLayout);
+    const int next = std::clamp(page, 0, ui::kSettingsChanged);
     constexpr int kPages = static_cast<int>(sizeof(page_scroll_) / sizeof(page_scroll_[0]));
-    if (page_ >= 0 && page_ < kPages) page_scroll_[page_] = scroll_;
-    if (next != page_) scroll_ = next < kPages ? page_scroll_[next] : 0.0f;
+    if (page_ >= 0 && page_ < kPages) page_scroll_[page_] = scroll_animating_ ? scroll_target_ : scroll_;
+    if (next != page_) {
+        scroll_ = next < kPages ? page_scroll_[next] : 0.0f;
+        scroll_target_ = scroll_;
+        scroll_animating_ = false;  // a wheel easing on the old page does not carry over
+    }
     page_ = next;
     packs_checked_ = 0;  // re-read the packs when their page opens
 }
@@ -552,10 +573,44 @@ bool SettingsController::SetDownloadSource(uint32_t source) {
 
 void SettingsController::SetScroll(float value, float maximum) noexcept {
     scroll_ = std::clamp(value, 0.0f, (std::max)(0.0f, maximum));
+    scroll_target_ = scroll_;
+    scroll_animating_ = false;  // a jump (a search hit, a field brought into view) wins over the wheel
 }
 
 void SettingsController::ScrollBy(float delta, float scale, float maximum) noexcept {
     SetScroll(scroll_ - delta / 120.0f * 48.0f * scale, maximum);
+}
+
+void SettingsController::ScrollTowardBy(float delta, float scale, float maximum, bool animate) noexcept {
+    const float top = (std::max)(0.0f, maximum);
+    if (!scroll_animating_) {
+        scroll_target_ = scroll_;
+        scroll_step_at_ = std::chrono::steady_clock::now();
+    }
+    const float step = -delta / 120.0f * 48.0f * scale;
+    // Same-direction notches add up; a reversed wheel drops the travel still
+    // queued the other way, as the file list's smooth scroll does.
+    if ((scroll_target_ - scroll_) * step < 0.0f) scroll_target_ = scroll_;
+    scroll_target_ = std::clamp(scroll_target_ + step, 0.0f, top);
+    scroll_ = std::clamp(scroll_, 0.0f, top);
+    scroll_animating_ = animate && std::abs(scroll_target_ - scroll_) > 0.35f;
+    if (!scroll_animating_) scroll_ = scroll_target_;
+}
+
+bool SettingsController::StepScroll() noexcept {
+    if (!scroll_animating_) return false;
+    constexpr double kResponseMs = 28.0;  // AppState::kScrollResponseMs: the file list's feel
+    const auto now = std::chrono::steady_clock::now();
+    const double elapsed = std::clamp(std::chrono::duration<double, std::milli>(now - scroll_step_at_).count(), 0.0, 50.0);
+    scroll_step_at_ = now;
+    const float remaining = scroll_target_ - scroll_;
+    if (std::abs(remaining) <= 0.35f) {
+        scroll_ = scroll_target_;
+        scroll_animating_ = false;
+        return false;
+    }
+    scroll_ += remaining * static_cast<float>(1.0 - std::exp(-elapsed / kResponseMs));
+    return true;
 }
 
 bool SettingsController::VolumePending(std::wstring_view id) const {
@@ -789,10 +844,22 @@ void SettingsController::SaveAndApply(SettingsEffect effect) const {
     Apply(effect);
 }
 
+void SettingsController::GlassChoice(int hit) {
+    if (!prefs_) return;
+    auto& g=prefs_->window_glass;
+    if(hit>=ui::kGlassPresetHit && hit<ui::kGlassRateHit) g.ApplyPreset(ui::kGlassPresetIds[hit-ui::kGlassPresetHit]);
+    else if(hit>=ui::kGlassRateHit && hit<ui::kGlassToggleHit) g.rate=ui::kGlassRates[hit-ui::kGlassRateHit];
+    else if(hit>=ui::kGlassToggleHit && hit<ui::kGlassToggleHit+3) {
+        bool* flags[]={&g.menus,&g.pointer,&g.battery};
+        auto& flag=*flags[hit-ui::kGlassToggleHit]; flag=!flag;
+    } else return;
+    SaveAndApply(SettingsEffect::WindowMaterial);
+}
+
 void SettingsController::WindowEffect(std::wstring_view effect_id) {
     if (!ui::WindowEffectSupported(ui::WindowEffectFromId(effect_id))) return;
     static constexpr std::wstring_view ids[] = {
-        L"none", L"acrylic-material", L"mica", L"mica-alt"
+        L"none", L"acrylic-material", L"mica", L"mica-alt", L"liquid-glass"
     };
     if (!prefs_ || prefs_->window_effect == effect_id ||
         std::find(std::begin(ids), std::end(ids), effect_id) == std::end(ids)) return;
@@ -907,6 +974,13 @@ void SettingsController::ClickMode(int index) {
     if (changed) SaveAndApply(SettingsEffect::ListStyle);
 }
 
+void SettingsController::MediaColumns(bool enabled, const MediaViews& views) {
+    if (!prefs_ || (prefs_->media_views == views && prefs_->media_columns == enabled)) return;
+    prefs_->media_views = views;
+    prefs_->media_columns = enabled;
+    SaveAndApply(SettingsEffect::ListStyle);
+}
+
 void SettingsController::DetailsColumns(uint32_t mask) {
     mask = ui::NormalizeDetailsColumns(mask);
     if (!prefs_ || prefs_->details_columns == mask) return;
@@ -962,8 +1036,14 @@ void SettingsController::NewWindowShows(int index) {
 
 void SettingsController::OpenThisPc(int index) {
     if (!prefs_ || index < 0 || index > 2) return;
+    diagnostics::runtime::Event("shell_integration_this_pc_choice", {
+        {"choice", static_cast<uint64_t>(index)}, {"previous", prefs_->integration_this_pc},
+        {"integration", prefs_->integration_enabled}, {"active", prefs_->take_over_this_pc}});
     if (index != 0) prefs_->open_this_pc = index - 1;
     if (prefs_->integration_this_pc != (index != 0)) IntegrationAction(3);
+    else if (index && prefs_->integration_enabled && (!prefs_->take_over_this_pc ||
+             (prefs_->persist && !ReadThisPcOpen(app_runtime_paths::StableEntryPath()))))
+        IntegrationAction(kReapplyThisPc);
     else SaveAndApply(SettingsEffect::None);
 }
 
@@ -1108,6 +1188,25 @@ void SettingsController::DoubleCtrlGap(int index) {
 // Both only change how the next frame is painted; the caller invalidates.
 // Values snap to the former preset levels unless Shift is held.
 bool SettingsController::SliderValue(int which, int value) {
+    if (which>=ui::kGlassSliderDrag && which<ui::kGlassSliderDrag+7) {
+        if(!prefs_) return false;
+        auto& g=prefs_->window_glass;
+        const int k=which-ui::kGlassSliderDrag;
+        value=std::clamp(value,ui::kGlassSliderMin[k],ui::kGlassSliderMax[k]);
+        if(k==0) value=(value+2)/5*5;
+        if(value==ui::GlassSliderValue(g,k)) return false;
+        switch(k) {
+        case 0:g.opacity=value;break;
+        case 1:g.thickness=value;break;
+        case 2:g.ior=value/100.0;break;
+        case 3:g.dispersion=value;break;
+        case 4:g.glare=value;break;
+        case 5:g.angle=value;break;
+        case 6:g.frost=value;break;
+        }
+        if(k) g.custom=true;
+        return true; // Model is sampled by the renderer; EndSlider persists the final value.
+    }
     if (prefs_ && which >= 2 && which <= 4) {
         // 主题色 › 自定义: live while dragging; EndSlider saves.
         int& target = custom_hsl_[which - 2];
@@ -1139,6 +1238,17 @@ bool SettingsController::SliderValue(int which, int value) {
         if (prefs_->folder_card_glass == value) return false;
         prefs_->folder_card_glass = value;
         Apply(SettingsEffect::ListStyle);
+        return true;
+    }
+    if (which >= 7 && which <= 9) {
+        // 尺寸: whole steps (4 / 2 / 10 DIP); the search slider's left end is 自动.
+        if (!prefs_) return false;
+        const int k = which - 7;
+        value = ui::SnapUiMetric(k, value);
+        int& target = k == 0 ? prefs_->sidebar_width : k == 1 ? prefs_->row_height : prefs_->ui_search_width;
+        if (target == value) return false;
+        target = value;
+        Apply(k == 1 ? SettingsEffect::RowHeight : SettingsEffect::LayoutMetrics);
         return true;
     }
     if (!prefs_ || which < 0 || which > 1) return false;
@@ -1185,8 +1295,10 @@ void SettingsController::SetMenuOrder(const BuiltinMenuOrder& order) {
 
 void SettingsController::EndSlider() {
     if (slider_drag_ < 0) return;
+    const bool glass=slider_drag_>=ui::kGlassSliderDrag && slider_drag_<ui::kGlassSliderDrag+7;
     slider_drag_ = -1;
-    if (prefs_) prefs_->Save();
+    if (glass) SaveAndApply(SettingsEffect::WindowMaterial);
+    else if (prefs_) prefs_->Save();
 }
 
 void SettingsController::Language(std::wstring_view language_id) {
@@ -1304,7 +1416,7 @@ int SettingsController::IntegrationState() const noexcept {
         p.take_over_win_e != p.integration_win_e || p.take_over_this_pc != p.integration_this_pc ||
         p.take_over_recycle_bin != p.integration_recycle_bin)
         return 2;
-    return active || p.take_over_explorer_windows || p.integration_folders_compat ? 1 : 0;
+    return active || p.take_over_explorer_windows ? 1 : 0;
 }
 
 std::wstring SettingsController::IntegrationSummary() const {
@@ -1339,7 +1451,7 @@ void SettingsController::IntegrationAction(int index) {
         else if(index>=26 && index<=29) OpenWinE(index-26);
         return;
     }
-    if(index>11) return;
+    if (index >= static_cast<int>(std::size(kIntegrationActions)) || !kIntegrationActions[index]) return;
     if(index==10 || index==11) {
         if(index==10 && !prefs_->keep_running_on_close) ToggleUi(2);
         if(index==11 && !prefs_->launch_on_startup) ToggleUi(1);
@@ -1347,11 +1459,16 @@ void SettingsController::IntegrationAction(int index) {
     }
     if (index == 8) {
         // Try it: open This PC the way the desktop icon does, through the shell.
-        ShellExecuteW(nullptr, nullptr, L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", nullptr, nullptr, SW_SHOWNORMAL);
+        const auto result = reinterpret_cast<INT_PTR>(
+            ShellExecuteW(nullptr, nullptr, kThisPcParsingName, nullptr, nullptr, SW_SHOWNORMAL));
+        diagnostics::runtime::Event("shell_integration_this_pc_try", {{"integration", prefs_->integration_enabled},
+            {"this_pc", prefs_->integration_this_pc}, {"active", prefs_->take_over_this_pc},
+            {"success", result > 32}, {"error", result > 32 ? 0u : static_cast<uint64_t>(result)}});
         return;
     }
     if (ui_.integration_changing) ui_.integration_changing();
     auto& p = *prefs_;
+    const bool previous_pc = p.integration_this_pc, previous_bin = p.integration_recycle_bin;
     p.integration_configured = true;
     if (index == 0) {
         p.integration_enabled = !p.integration_enabled;
@@ -1363,35 +1480,49 @@ void SettingsController::IntegrationAction(int index) {
     else if (index == 4) p.take_over_explorer_windows = !p.take_over_explorer_windows;
     else if (index == 6) p.integration_enabled = false;
     else if (index == 7) p.integration_recycle_bin = !p.integration_recycle_bin;
-    else if (index == 9) p.integration_folders_compat = !p.integration_folders_compat;
     // Editing a disabled integration only changes the saved selection.
     if (p.integration_enabled || index == 0 || index == 5 || index == 6) {
         integration_error_.clear();
         auto failed = [&](const wchar_t* label, const wchar_t* item, bool on, bool explained) {
             if (!integration_error_.empty()) integration_error_ += l10n::Get(l10n::StringId::Text2855).c_str();
             integration_error_ += label;
+            const auto failure = explained ? LastShellIntegrationFailure() : ShellIntegrationFailure{};
+            diagnostics::runtime::TextEvent("shell_integration_failure",
+                {{"item", item}, {"reason", !explained ? L"legacy-repair" :
+                    failure.kind == ShellIntegrationFailureKind::None ? L"readback-mismatch" :
+                    ShellIntegrationFailureName(failure.kind)}, {"value", failure.name}},
+                {{"action", static_cast<uint64_t>(index)}, {"requested", on},
+                 {"status", static_cast<uint64_t>(failure.status)}}, diagnostics::runtime::Level::Error);
             if (!explained) return;
-            const auto failure = LastShellIntegrationFailure();
             integration_error_ += l10n::Get(l10n::StringId::Text2856).c_str() + IntegrationFailureText(failure) + l10n::Get(l10n::StringId::Text2857).c_str();
             LogIntegrationFailure(item, on, failure);
         };
         if ((index == 5 || index == 6) && HasLegacyShellIntegrationResidue() &&
             !RepairLegacyShellIntegrationResidue())
             failed(l10n::Get(l10n::StringId::LegacyExplorerAssociations).c_str(), L"legacy", false, false);
+        const bool all = index == 0 || index == 5 || index == 6;
         const bool folders_on = p.integration_enabled && p.integration_folders;
-        if (!p.ApplyFolderOpen(folders_on))
+        if ((all || index == 1) && !p.ApplyFolderOpen(folders_on))
             failed(l10n::Get(l10n::StringId::FoldersAndDrives).c_str(), L"folders", folders_on, true);
         const bool win_e_on = p.integration_enabled && p.integration_win_e;
-        if (!p.ApplyWinE(win_e_on))
+        if ((all || index == 2) && !p.ApplyWinE(win_e_on))
             failed(L"Win + E", L"win-e", win_e_on, true);
         const bool this_pc_on = p.integration_enabled && p.integration_this_pc;
-        if (!ApplyThisPcOpen(p, this_pc_on))
+        if ((all || index == 3 || index == kReapplyThisPc) && !ApplyThisPcOpen(p, this_pc_on))
             failed(l10n::Get(l10n::StringId::SettingsThisPc).c_str(), L"this-pc", this_pc_on, true);
         const bool recycle_bin_on = p.integration_enabled && p.integration_recycle_bin;
-        if (!ApplyRecycleBinOpen(p, recycle_bin_on))
+        if ((all || index == 7) && !ApplyRecycleBinOpen(p, recycle_bin_on))
             failed(l10n::Get(l10n::StringId::SettingsRecycleBin).c_str(), L"recycle-bin", recycle_bin_on, true);
     }
     integration_save_failed_ = !p.Save();
+    diagnostics::runtime::TextEvent("shell_integration_action", {{"source", kIntegrationActions[index]}},
+        {{"action", static_cast<uint64_t>(index)},
+        {"integration", p.integration_enabled}, {"previous_this_pc", previous_pc},
+        {"this_pc", p.integration_this_pc}, {"this_pc_active", p.take_over_this_pc},
+        {"previous_recycle_bin", previous_bin}, {"recycle_bin", p.integration_recycle_bin},
+        {"recycle_bin_active", p.take_over_recycle_bin}, {"failed", !integration_error_.empty()},
+        {"saved", !integration_save_failed_}}, IntegrationCanRetry() ?
+            diagnostics::runtime::Level::Error : diagnostics::runtime::Level::Info);
     if (ui_.integration_changed) ui_.integration_changed();
 }
 
@@ -1524,6 +1655,13 @@ void SettingsController::ToggleUi(int index) {
     } else if (index == 85) {
         prefs_->sidebar_new_tab = !prefs_->sidebar_new_tab;
         SaveAndApply(SettingsEffect::None);
+    } else if (index == 93) {  // 分屏时淡化非活动窗格
+        prefs_->dim_inactive_panes = !prefs_->dim_inactive_panes;
+        SaveAndApply(SettingsEffect::ListStyle);
+    } else if (index == 69) {
+        // 原本 -> 宽版 -> 窄版 -> 原本.
+        prefs_->context_menu_icon_style = (prefs_->context_menu_icon_style + 1) % 3;
+        SaveAndApply(SettingsEffect::None);
     } else if (index == 32) {
         prefs_->confirm_recycle_delete = !prefs_->confirm_recycle_delete;
         SaveAndApply(SettingsEffect::None);
@@ -1561,11 +1699,9 @@ void SettingsController::ToggleUi(int index) {
         global_search_error_.clear();
         Apply(SettingsEffect::GlobalSearch);
     } else if (index >= 60 && index < 63) {
-        // Pulse menu presets (精简 / 标准 / 完整).
-        const auto row_bits = BuiltinMenuBit(BuiltinMenuItem::RowStar) |
-            BuiltinMenuBit(BuiltinMenuItem::RowNewTab) | BuiltinMenuBit(BuiltinMenuItem::RowMore);
-        context_->builtin_hidden = (context_->builtin_hidden & row_bits) |
-            BuiltinMenuPresetHidden(static_cast<BuiltinMenuPreset>(index - 60));
+        // Folded-menu presets (精简 / 标准 / 完整): which rows stay on the
+        // first level, the rest go to 「更多」. Rows the user hid stay hidden.
+        context_->ApplyMenuLayout(static_cast<MenuLayout>(index - 60));
         context_->Save();
         Apply(SettingsEffect::ListStyle);
     } else if (index >= 64 && index < 67) {
@@ -1574,6 +1710,8 @@ void SettingsController::ToggleUi(int index) {
         // The card's 恢复默认 resets Pulse's own rows only: shown and order.
         context_->builtin_hidden = 0;
         context_->ResetBuiltinOrder();
+        context_->menu_layout = MenuLayout::Compact;
+        std::erase_if(context_->row_place, [](const auto& kv) { return kv.first.rfind(L"b:", 0) == 0; });
         context_->Save();
         Apply(SettingsEffect::ListStyle);
     } else if (index == 68) {
@@ -1599,6 +1737,26 @@ void SettingsController::ToggleUi(int index) {
             const size_t builtin = item - legacy_count;
             if (builtin >= static_cast<size_t>(kBuiltinMenuItemCount)) return;
             const auto which = static_cast<BuiltinMenuItem>(builtin);
+            const bool row_button = which == BuiltinMenuItem::RowNewTab || which == BuiltinMenuItem::RowStar ||
+                                    which == BuiltinMenuItem::RowMore;
+            const bool tail = which == BuiltinMenuItem::Properties || which == BuiltinMenuItem::FolderProperties ||
+                              which == BuiltinMenuItem::Undo;
+            if (!row_button && !tail) {
+                // Folded menu: 第一层 → 更多 → 隐藏 → 第一层.
+                const std::wstring key = L"b:" + std::wstring(BuiltinMenuKey(which));
+                const bool default_top = FoldDefaultTop(key, FoldGroup::Pulse, false, context_->menu_layout);
+                if (!context_->BuiltinVisible(which)) {
+                    context_->SetBuiltinVisible(which, true);
+                    context_->SetRowPlacement(key, default_top ? MenuPlacement::Default : MenuPlacement::Top);
+                } else if (FoldEffectivePlacement(*context_, key, FoldGroup::Pulse, false) == MenuPlacement::Top) {
+                    context_->SetRowPlacement(key, default_top ? MenuPlacement::More : MenuPlacement::Default);
+                } else {
+                    context_->SetBuiltinVisible(which, false);
+                    context_->SetRowPlacement(key, MenuPlacement::Default);
+                }
+                context_->Save();
+                return;
+            }
             context_->SetBuiltinVisible(which, !context_->BuiltinVisible(which));
             context_->Save();
             if (which == BuiltinMenuItem::RowNewTab || which == BuiltinMenuItem::RowStar ||
@@ -1704,9 +1862,7 @@ void SettingsController::IndexAction(int action) {
     StartUiTask(std::move(task));
 }
 
-// The network agent indexes server shares only. This check makes no network
-// calls; it names the problem in the user's language before the agent's
-// generic refusal (#279). The agent still has the final say.
+// Reject ordinary local folders before queueing a network task (#279).
 static bool LooksLikeServerFolder(const std::wstring& path) {
     if (path.rfind(L"\\\\", 0) == 0 || path.rfind(L"//", 0) == 0) return true;
     if (path.size() < 2 || path[1] != L':') return false;
@@ -1726,20 +1882,24 @@ void SettingsController::NetworkAction(int action, bool pin_after_add) {
     // after a refused local pick, the picker kept reopening there (#279).
     const auto roots = network_->Roots();
     std::wstring path = roots.empty() ? std::wstring{} : roots.back().path;
+    if (index::mounted::IsExplicit(path)) path.clear();
     if (!ui_.pick_folder(path, l10n::Get(l10n::StringId::SettingsPickServer).c_str()) ||
         path.empty()) return;
-    if (pulse::fs::IsWslPath(path)) {
+    auto mount = index::mounted::Resolve(path);
+    const bool on_demand = !mount.empty();
+    if (on_demand) path = std::move(mount);
+    else if (pulse::fs::IsWslPath(path)) {
         SetError(l10n::Get(l10n::StringId::NetworkIndexNoWsl).c_str());
         return;
     }
-    if (!LooksLikeServerFolder(path)) {
+    if (!on_demand && !LooksLikeServerFolder(path)) {
         SetError(l10n::Get(l10n::StringId::NetworkIndexNeedsShare).c_str());
         return;
     }
     ClearError();
     SettingsTask task{SettingsTaskKind::NetworkAdd};
     task.path = std::move(path);
-    task.pin = pin_after_add;
+    task.pin = pin_after_add && !on_demand;
     StartUiTask(std::move(task));
 }
 

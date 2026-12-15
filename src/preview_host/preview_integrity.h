@@ -78,6 +78,7 @@ inline Integrity DescribeIntegrity(const DecodeResult& result, bool made) {
         if (fields[2] == L"DIR" && !fields[6].empty()) status.total = IntegrityNumber(fields[6]);
     } else if (payload.starts_with(L"PULSETBL\t")) {
         uint64_t selected = 0, sheet = 0;
+        const bool streaming = !result.truncated && payload.find(L"\nQ\trows\n") != payload.npos;
         size_t at = payload.find(L"\nW\t");
         if (at != payload.npos) {
             const auto fields = IntegrityFields(payload.substr(at + 1, payload.find(L'\n', at + 1) - at - 1));
@@ -96,7 +97,8 @@ inline Integrity DescribeIntegrity(const DecodeResult& result, bool made) {
             if (fields[0] == L"S") {
                 if (sheet == selected && fields[5] == L"1") {
                     status.state = IntegrityState::Partial;
-                    status.reason = IntegrityReason::Limit;
+                    const bool more = streaming && fields[6].empty() && (fields[1] == L"xlsx" || fields[1] == L"xls");
+                    status.reason = more ? IntegrityReason::OnDemand : IntegrityReason::Limit;
                 }
                 if (sheet == selected && (fields[6] == L"read-failed" || fields[6] == L"missing-relationship")) {
                     status.state = IntegrityState::Partial;

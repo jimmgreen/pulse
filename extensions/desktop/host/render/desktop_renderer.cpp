@@ -1,5 +1,6 @@
 #include "host/render/desktop_renderer.h"
 #include "host/render/vector_glyphs.h"
+#include "host/render/widget_symbols.h"
 #include "host/render/desktop_appearance.h"
 #include "host/render/widget_painters.h"
 #include "host/render/dock_tile.h"
@@ -25,6 +26,10 @@ namespace {
 using Microsoft::WRL::ComPtr;
 
 constexpr float kPi = 3.14159265358979323846f;
+
+bool IsFlowBar(std::string_view card_id, const model::BeautifySettings& settings) noexcept {
+    return card_id == "dock:bar" && settings.dock_style == 1 && settings.dock_position == 0;
+}
 
 D2D1_COLOR_F ColorFromArgb(uint32_t argb, float opacity_mul = 1.0f) noexcept {
     const float a = (static_cast<float>((argb >> 24) & 0xFFu) / 255.0f) * opacity_mul;
@@ -792,7 +797,7 @@ void DesktopRenderer::Shutdown() noexcept {
     border_grad_key_ = 0;
     media_cover_bmp_.Reset();
     media_cover_hash_ = 0;
-    card_shadow_bitmap_.Reset();
+    card_shadow_bitmaps_.clear();
     solid_brush_.Reset();
 
     fmt_fluent_21_.Reset();
@@ -1116,10 +1121,6 @@ bool DesktopRenderer::CreateSwapChainResources(HWND hwnd, uint32_t width, uint32
 
     if (!swap_chain_) return false;
     has_presented_full_frame_ = false;
-    if (hwnd && using_dcomp_) {
-        d2d_dc_->SetUnitMode(D2D1_UNIT_MODE_DIPS);
-        d2d_dc_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-    }
     return BindSwapChainTargetBitmap();
 }
 
@@ -1131,7 +1132,7 @@ bool DesktopRenderer::BindSwapChainTargetBitmap() {
     ComPtr<IDXGISurface> surface;
     if (FAILED(swap_chain_->GetBuffer(0, IID_PPV_ARGS(&surface))) || !surface) return false;
 
-    const float target_dpi = (hwnd_ && using_dcomp_) ? static_cast<float>(dpi_ ? dpi_ : 96u) : 96.0f;
+    const float target_dpi = static_cast<float>(dpi_ ? dpi_ : 96u);
     const D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
         D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
@@ -1139,10 +1140,10 @@ bool DesktopRenderer::BindSwapChainTargetBitmap() {
     if (FAILED(d2d_dc_->CreateBitmapFromDxgiSurface(surface.Get(), &bp, &target_bitmap_)) || !target_bitmap_) {
         return false;
     }
+    d2d_dc_->SetUnitMode(D2D1_UNIT_MODE_DIPS);
+    d2d_dc_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     d2d_dc_->SetTarget(target_bitmap_.Get());
-    if (hwnd_ && using_dcomp_) {
-        d2d_dc_->SetDpi(target_dpi, target_dpi);
-    }
+    d2d_dc_->SetDpi(target_dpi, target_dpi);
     return true;
 }
 
@@ -1167,6 +1168,7 @@ bool DesktopRenderer::InitializeForHwnd(HWND hwnd, uint32_t width, uint32_t heig
         Shutdown();
         return false;
     }
+    dock_icon_cache_.SetOwner(hwnd);
     if (hwnd && vsurf_) host_backdrop_.Initialize(hwnd);
     if (load_default_wallpaper) {
         backdrop_.LoadForScreen(d2d_dc_.Get(), BackdropWidth(), BackdropHeight());
@@ -1223,7 +1225,7 @@ bool DesktopRenderer::Resize(uint32_t width, uint32_t height) {
     }
     backdrop_.LoadForScreen(d2d_dc_.Get(), BackdropWidth(), BackdropHeight(),
                             backdrop_.ActivePreset(), backdrop_.PresetDarkMode());
-    if (hwnd_ && using_dcomp_) ApplyBackdropMapping();
+    if (hwnd_) ApplyBackdropMapping();
     TrimDxgiMemory();
     InvalidateAll();
     return true;
@@ -1261,8 +1263,15 @@ void DesktopRenderer::InvalidateAll() noexcept {
     dirty_rects_.clear();
 }
 
+void DesktopRenderer::InvalidateDockMotion(const model::RectI& rc) noexcept {
+    const bool exclusively_dock = dirty_rects_.empty() || dock_motion_only_;
+    InvalidateRect(rc);
+    dock_motion_only_ = exclusively_dock && !full_dirty_ && !dirty_rects_.empty();
+}
+
 void DesktopRenderer::InvalidateRect(const model::RectI& rc) noexcept {
     if (full_dirty_ || rc.empty()) return;
+    dock_motion_only_ = false;
     RECT clamped{};
     clamped.left = std::clamp<LONG>(rc.x - 16, 0, static_cast<LONG>(width_));
     clamped.top = std::clamp<LONG>(rc.y - 16, 0, static_cast<LONG>(height_));
@@ -1476,7 +1485,7 @@ GroupHeaderHitZone DesktopRenderer::HitTestGroupCard(const model::DesktopGroup& 
             return GroupHeaderHitZone::MapSingleFolderChip;
         }
     } else if (group_hovered && !group.mapped_folder_path.empty() && frame.w >= 260) {
-        const std::wstring chip_txt = L"目录 · " + MappedFolderLeafName(group.mapped_folder_path);
+        const std::wstring chip_txt = L"映射 · " + MappedFolderLeafName(group.mapped_folder_path);
         const float txt_w = std::min(152.0f, MeasureSingleLineWidth(chip_txt, fmt_pill_.Get(), 152.0f));
         const float chip_w = txt_w + 28.0f;
         if (px >= static_cast<int>(chip_right - chip_w) && px <= static_cast<int>(chip_right) &&
@@ -1617,9 +1626,8 @@ bool DesktopRenderer::Tick(const model::DesktopModelState& state,
         }
     }
 
-    if (hwnd_ && using_dcomp_) {
-        d2d_dc_->SetDpi(static_cast<float>(dpi_), static_cast<float>(dpi_));
-    }
+    const float target_dpi = static_cast<float>(dpi_ ? dpi_ : 96u);
+    d2d_dc_->SetDpi(target_dpi, target_dpi);
     d2d_dc_->BeginDraw();
     if (use_dirty_rects) {
         active_clip_dip_ = D2D1::RectF(
@@ -1646,18 +1654,18 @@ bool DesktopRenderer::Tick(const model::DesktopModelState& state,
         DXGI_PRESENT_PARAMETERS params{};
         std::vector<RECT> present_dirty;
         if (use_dirty_rects) {
-            if (hwnd_ && using_dcomp_ && dip_scale_ != 1.0f) {
-                present_dirty.reserve(dirty_rects_.size());
-                for (const RECT& d : dirty_rects_) {
-                    RECT pr = DipRectToPx(model::RectI{d.left, d.top, d.right - d.left, d.bottom - d.top}, 0);
-                    pr.left = std::clamp<LONG>(pr.left, 0, static_cast<LONG>(width_));
-                    pr.top = std::clamp<LONG>(pr.top, 0, static_cast<LONG>(height_));
-                    pr.right = std::clamp<LONG>(pr.right, 0, static_cast<LONG>(width_));
-                    pr.bottom = std::clamp<LONG>(pr.bottom, 0, static_cast<LONG>(height_));
-                    if (pr.right > pr.left && pr.bottom > pr.top) present_dirty.push_back(pr);
-                }
-            } else {
-                present_dirty = dirty_rects_;
+            // BindSwapChainTargetBitmap configures D2D1_UNIT_MODE_DIPS at `dpi_` across BOTH DComp and
+            // non-DComp HWND/offscreen swapchains, so `dirty_rects_` (in DIPs) must always convert to px.
+            present_dirty.reserve(dirty_rects_.size());
+            for (const RECT& d : dirty_rects_) {
+                RECT pr = (dip_scale_ != 1.0f)
+                    ? DipRectToPx(model::RectI{d.left, d.top, d.right - d.left, d.bottom - d.top}, 0)
+                    : d;
+                pr.left = std::clamp<LONG>(pr.left, 0, static_cast<LONG>(width_));
+                pr.top = std::clamp<LONG>(pr.top, 0, static_cast<LONG>(height_));
+                pr.right = std::clamp<LONG>(pr.right, 0, static_cast<LONG>(width_));
+                pr.bottom = std::clamp<LONG>(pr.bottom, 0, static_cast<LONG>(height_));
+                if (pr.right > pr.left && pr.bottom > pr.top) present_dirty.push_back(pr);
             }
             if (!present_dirty.empty()) {
                 params.DirtyRectsCount = static_cast<UINT>(present_dirty.size());
@@ -1712,7 +1720,7 @@ void DesktopRenderer::SetSurfaceGeometry(uint32_t dpi, const model::RectI& monit
     dip_scale_ = dpi_ / 96.0f;
     monitor_px_ = monitor_px;
     surface_px_ = surface_px;
-    if (!vsurf_ && swap_chain_ && hwnd_ && using_dcomp_) {
+    if (!vsurf_ && swap_chain_) {
         BindSwapChainTargetBitmap();
     }
     ApplyBackdropMapping();
@@ -1936,6 +1944,21 @@ void ApplyVideoVisualTransformForBounds(IDCompositionVisual* bg_visual,
     }
 }
 
+// The interactive layer stays in its normal desktop z band. Show passive
+// slices directly above Explorer, never briefly above the taskbar, and don't
+// send an already correctly placed (possibly hidden) window behind Explorer.
+void PlaceVideoSlice(HWND window, HWND desktop, bool show) noexcept {
+    UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    if (show) flags |= SWP_SHOWWINDOW;
+    HWND after = HWND_BOTTOM;
+    if (desktop && IsWindow(desktop)) {
+        const HWND previous = GetWindow(desktop, GW_HWNDPREV);
+        if (previous == window) flags |= SWP_NOZORDER;
+        else after = previous ? previous : HWND_TOP;
+    }
+    SetWindowPos(window, after, 0, 0, 0, 0, flags);
+}
+
 LRESULT CALLBACK SecondaryVideoWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) noexcept {
     if (msg == WM_NCHITTEST) return HTTRANSPARENT;
     if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
@@ -2084,9 +2107,9 @@ void DesktopRenderer::ApplyVideoVisualTransform() noexcept {
     for (auto& sec : secondary_video_monitors_) {
         ApplyVideoVisualTransformForBounds(
             sec.bg_visual.Get(), sec.video_visual.Get(), video_black_surface_.Get(),
-            video_source_w_, video_source_h_, sec.monitor_px, sec.work_px,
-            static_cast<uint32_t>(std::max(1, sec.work_px.w)),
-            static_cast<uint32_t>(std::max(1, sec.work_px.h)), video_fill_mode_);
+            video_source_w_, video_source_h_, sec.monitor_px, sec.surface_px,
+            static_cast<uint32_t>(std::max(1, sec.surface_px.w)),
+            static_cast<uint32_t>(std::max(1, sec.surface_px.h)), video_fill_mode_);
     }
 }
 
@@ -2263,7 +2286,31 @@ void DesktopRenderer::DestroySecondaryVideoMonitors() noexcept {
 
 void DesktopRenderer::SyncSecondaryVideoMonitors(std::span<const model::MonitorWorkArea> monitors_px,
                                                  HWND explorer_layer_host) noexcept {
-    if (!video_wallpaper_active_ || !dcomp_device_ || monitors_px.size() <= 1) {
+    // Keep the interactive desktop inside rcWork. Its video is already scaled
+    // to rcMonitor, so passive visuals can show the missing slices of that
+    // same frame without a fullscreen input window or a second decoder.
+    struct VideoSlice { model::RectI monitor, surface; };
+    std::vector<VideoSlice> extras;
+    if (video_wallpaper_active_ && dcomp_device_) {
+        for (const auto& m : monitors_px) {
+            const auto& mon = m.bounds;
+            if (mon.empty() || m.work_area.empty()) continue;
+            const int left = std::max(mon.x, m.work_area.x);
+            const int top = std::max(mon.y, m.work_area.y);
+            const int right = std::min(mon.right(), m.work_area.right());
+            const int bottom = std::min(mon.bottom(), m.work_area.bottom());
+            if (left >= right || top >= bottom) continue;
+            const auto add = [&](int x, int y, int w, int h) {
+                if (w > 0 && h > 0) extras.push_back({mon, {x, y, w, h}});
+            };
+            if (!m.primary) add(left, top, right - left, bottom - top);
+            add(mon.x, mon.y, mon.w, top - mon.y);
+            add(mon.x, bottom, mon.w, mon.bottom() - bottom);
+            add(mon.x, top, left - mon.x, bottom - top);
+            add(right, top, mon.right() - right, bottom - top);
+        }
+    }
+    if (extras.empty()) {
         if (!secondary_video_monitors_.empty()) {
             DestroySecondaryVideoMonitors();
             if (dcomp_device_) dcomp_device_->Commit();
@@ -2271,35 +2318,17 @@ void DesktopRenderer::SyncSecondaryVideoMonitors(std::span<const model::MonitorW
         return;
     }
 
-    std::vector<model::MonitorWorkArea> extras;
-    for (const auto& m : monitors_px) {
-        if (!m.primary && !m.work_area.empty()) {
-            extras.push_back(m);
-        }
-    }
-    if (extras.empty()) {
-        DestroySecondaryVideoMonitors();
-        dcomp_device_->Commit();
-        return;
-    }
-
     bool layout_matches = (extras.size() == secondary_video_monitors_.size());
     for (size_t i = 0; layout_matches && i < extras.size(); ++i) {
-        if (!(secondary_video_monitors_[i].monitor_px == extras[i].bounds) ||
-            !(secondary_video_monitors_[i].work_px == extras[i].work_area) ||
+        if (!(secondary_video_monitors_[i].monitor_px == extras[i].monitor) ||
+            !(secondary_video_monitors_[i].surface_px == extras[i].surface) ||
             !secondary_video_monitors_[i].hwnd || !IsWindow(secondary_video_monitors_[i].hwnd)) {
             layout_matches = false;
         }
     }
     if (layout_matches) {
         for (auto& sec : secondary_video_monitors_) {
-            if (explorer_layer_host && IsWindow(explorer_layer_host)) {
-                HWND above = GetWindow(explorer_layer_host, GW_HWNDPREV);
-                if (above != sec.hwnd) {
-                    SetWindowPos(sec.hwnd, above ? above : HWND_BOTTOM, 0, 0, 0, 0,
-                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-                }
-            }
+            PlaceVideoSlice(sec.hwnd, explorer_layer_host, false);
         }
         return;
     }
@@ -2322,7 +2351,7 @@ void DesktopRenderer::SyncSecondaryVideoMonitors(std::span<const model::MonitorW
                             : static_cast<IUnknown*>(video_static_surface_.Get());
 
     for (const auto& m : extras) {
-        const model::RectI wrc = m.work_area;
+        const model::RectI wrc = m.surface;
         HWND hw = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP,
             L"PulseDesktopSecondaryVideoLayer", L"", WS_POPUP,
@@ -2332,8 +2361,8 @@ void DesktopRenderer::SyncSecondaryVideoMonitors(std::span<const model::MonitorW
 
         SecondaryVideoMonitor sec{};
         sec.hwnd = hw;
-        sec.monitor_px = m.bounds;
-        sec.work_px = wrc;
+        sec.monitor_px = m.monitor;
+        sec.surface_px = wrc;
 
         if (SUCCEEDED(dcomp_device_->CreateTargetForHwnd(hw, TRUE, &sec.target)) &&
             SUCCEEDED(dcomp_device_->CreateVisual(&sec.root_visual)) &&
@@ -2342,15 +2371,11 @@ void DesktopRenderer::SyncSecondaryVideoMonitors(std::span<const model::MonitorW
             SUCCEEDED(sec.root_visual->AddVisual(sec.bg_visual.Get(), FALSE, nullptr)) &&
             SUCCEEDED(sec.root_visual->AddVisual(sec.video_visual.Get(), TRUE, sec.bg_visual.Get())) &&
             SUCCEEDED(sec.target->SetRoot(sec.root_visual.Get()))) {
-            if (content) sec.video_visual->SetContent(content);
-            ShowWindow(hw, SW_SHOWNOACTIVATE);
-            HWND insert_after = HWND_BOTTOM;
-            if (explorer_layer_host && IsWindow(explorer_layer_host)) {
-                HWND above = GetWindow(explorer_layer_host, GW_HWNDPREV);
-                if (above && above != hw) insert_after = above;
+            if (content && FAILED(sec.video_visual->SetContent(content))) {
+                DestroyWindow(hw);
+                continue;
             }
-            SetWindowPos(hw, insert_after, wrc.x, wrc.y, wrc.w, wrc.h,
-                         SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            PlaceVideoSlice(hw, explorer_layer_host, true);
             secondary_video_monitors_.push_back(std::move(sec));
         } else {
             DestroyWindow(hw);
@@ -2526,8 +2551,7 @@ std::vector<RECT> DesktopRenderer::CollectOccupiedRects(const model::DesktopMode
     const bool focus_scene = (state.settings.active_scene == model::DesktopScene::Focus);
     const bool present_scene = (state.settings.active_scene == model::DesktopScene::Present);
     if (!state.settings.icons_hidden && !present_scene) {
-        const model::PointI cell_sz = model::IconCellMetrics(state.settings.icon_size);
-        const int cw = std::max(cell_sz.x, model::kLooseCellW), ch = std::max(cell_sz.y, model::kLooseCellH);
+        const auto [cw, ch] = model::LooseCellMetrics(state.settings.icon_size);
         std::vector<uint8_t> grouped(state.items.size(), 0);
         if (state.settings.organize_enabled) {
             for (const auto& gv : group_views) {
@@ -2627,7 +2651,7 @@ std::vector<RECT> DesktopRenderer::CollectOccupiedRects(const model::DesktopMode
     }
     if (interaction.marquee_active && !interaction.marquee_rect.empty()) out.push_back(DipRectToPx(interaction.marquee_rect, 2));
     if (interaction.dragging_items && interaction.drag_item_count > 0) {
-        out.push_back(DipRectToPx(model::RectI{interaction.drag_cursor_pos.x + 12, interaction.drag_cursor_pos.y + 4, 74, 74}, kShadow));
+        out.push_back(DipRectToPx(interaction.drag_item_preview_rect, kShadow));
     }
     if (interaction.drop_hint_visible && !interaction.drop_hint_label.empty()) {
         out.push_back(DipRectToPx(model::RectI{interaction.drop_hint_pos.x + 16, interaction.drop_hint_pos.y + 18, 400, 30}, kShadow));
@@ -2683,7 +2707,7 @@ bool TileGlassConfigsDiffer(const TileGlassConfig& a, const TileGlassConfig& b) 
 }
 } // namespace
 
-bool DesktopRenderer::DrawSingleTileLiquidGlass(ID2D1DeviceContext* dc,
+bool DesktopRenderer::DrawSingleTileLiquidGlass(TileLiquidGlassRenderer& glass, ID2D1DeviceContext* dc, float target_scale,
                                                 const D2D1_RECT_F& rect_dip,
                                                 const TileGlassConfig& cfg,
                                                 float overall_opacity,
@@ -2722,8 +2746,8 @@ bool DesktopRenderer::DrawSingleTileLiquidGlass(ID2D1DeviceContext* dc,
         return false;
     }
 
-    const float unit_scale = (dc->GetUnitMode() == D2D1_UNIT_MODE_PIXELS) ? 1.0f : dip_scale_;
-    return tile_glass_.DrawTile(
+    const float unit_scale = (dc->GetUnitMode() == D2D1_UNIT_MODE_PIXELS) ? 1.0f : target_scale;
+    return glass.DrawTile(
         d2d_factory_.Get(), dc,
         sharp_bmp, sharp_w, sharp_h,
         logical_w, logical_h,
@@ -2914,7 +2938,7 @@ bool DesktopRenderer::SyncGlassVirtualSurface(bool force_all, const std::vector<
                 card.tile_rect_dip.top - 48.0f >= clip_dip.bottom) {
                 continue;
             }
-            if (!DrawSingleTileLiquidGlass(d2d_dc_.Get(), card.tile_rect_dip, card.tile_cfg,
+            if (!DrawSingleTileLiquidGlass(tile_glass_, d2d_dc_.Get(), dip_scale_, card.tile_rect_dip, card.tile_cfg,
                                            card.tile_opacity, card.tile_draw_rim,
                                            card.tile_light_x, card.tile_light_y)) {
                 // Hardware could not run ps_4_0 effect: force foreground fallback pass!
@@ -2994,7 +3018,8 @@ bool DesktopRenderer::TickVirtual(const model::DesktopModelState& state,
                     continue;
                 }
 
-                const D2D1_RECT_F rc = ToRectF(f);
+                const AlignedRoundedRect aligned_grp = AlignRoundedRectToPixels(ToRectF(f), 14.0f, dip_scale_);
+                const D2D1_RECT_F rc = aligned_grp.rect_dip;
                 const float op_scale = (focus_scene && !grp.focus_visible) ? 0.40f : 1.0f;
                 const float fade = std::clamp(static_cast<float>(state.settings.card_opacity_percent) / 30.0f, 0.0f, 1.0f);
                 const bool hov = (interaction.hovered_group_id == grp.id);
@@ -3006,7 +3031,7 @@ bool DesktopRenderer::TickVirtual(const model::DesktopModelState& state,
                 model::BeautifySettings grp_gs = state.settings;
                 grp_gs.dark_mode = ResolveLiquidGlassDark(pc.id, rc, state.settings.card_opacity_percent,
                                                           state.settings.dark_mode);
-                pc.tile_cfg = MakeTileGlassConfig(grp_gs, 14.0f, hov, energy_saver_cached_);
+                pc.tile_cfg = MakeTileGlassConfig(grp_gs, aligned_grp.radius_dip, hov, energy_saver_cached_);
                 pc.tile_opacity = fade * op_scale;
                 pc.tile_draw_rim = !drop;
                 if (tile_hover_id_ == pc.id) {
@@ -3054,15 +3079,17 @@ bool DesktopRenderer::TickVirtual(const model::DesktopModelState& state,
                 const bool drop = (interaction.drop_target_tile_id == tile.id ||
                                    interaction.stack_drop_target_tile_id == tile.id);
 
+                const AlignedRoundedRect aligned_tile =
+                    AlignRoundedRectToPixels(rc, TileCornerRadiusDip(tile, rc), dip_scale_);
                 PendingGlassCard pc{};
                 pc.id = "tile:" + tile.id;
-                pc.tile_rect_dip = rc;
+                pc.tile_rect_dip = aligned_tile.rect_dip;
                 // The same corner the face clips its photo / sky to (DrawTile): a smaller glass corner shows
                 // its rim outside a full-bleed face.
                 model::BeautifySettings tile_gs = state.settings;
-                tile_gs.dark_mode = ResolveLiquidGlassDark(pc.id, rc, state.settings.card_opacity_percent,
+                tile_gs.dark_mode = ResolveLiquidGlassDark(pc.id, aligned_tile.rect_dip, state.settings.card_opacity_percent,
                                                            state.settings.dark_mode);
-                pc.tile_cfg = MakeTileGlassConfig(tile_gs, TileCornerRadiusDip(tile, rc), hov, energy_saver_cached_);
+                pc.tile_cfg = MakeTileGlassConfig(tile_gs, aligned_tile.radius_dip, hov, energy_saver_cached_);
                 pc.tile_opacity = fade * tile_op;
                 pc.tile_draw_rim = !drop;
                 if (tile_hover_id_ == pc.id) {
@@ -3082,7 +3109,8 @@ bool DesktopRenderer::TickVirtual(const model::DesktopModelState& state,
             !present_scene && !interaction.side_drawer_open &&
             live_data.dock.HasItems() &&
             live_data.dock.pill_rect.right > live_data.dock.pill_rect.left &&
-            ResolveMaterial(model::CardMaterial::FollowHost, state.settings, interaction) == model::CardMaterial::LiquidGlass) {
+            ResolveMaterial(model::CardMaterial::FollowHost, state.settings, interaction) ==
+                model::CardMaterial::LiquidGlass) {
             has_any_glass_card_ = true;
             const D2D1_RECT_F pill = live_data.dock.pill_rect;
             const model::RectI wa{0, 0, static_cast<int>(std::lround(width_ / std::max(0.5f, dip_scale_))),
@@ -3114,9 +3142,7 @@ bool DesktopRenderer::TickVirtual(const model::DesktopModelState& state,
                     }
                 }
                 if (!dock_occluded && !(state.settings.organize_enabled && focus_scene)) {
-                    const model::PointI cell_sz = model::IconCellMetrics(state.settings.icon_size);
-                    const int cw = std::max(cell_sz.x, model::kLooseCellW);
-                    const int ch = std::max(cell_sz.y, model::kLooseCellH);
+                    const auto [cw, ch] = model::LooseCellMetrics(state.settings.icon_size);
                     for (const auto& it : state.items) {
                         if (it.hidden_by_mapped_group || !it.mapped_owner_group_id.empty()) continue;
                         if (state.settings.organize_enabled &&
@@ -3146,10 +3172,12 @@ bool DesktopRenderer::TickVirtual(const model::DesktopModelState& state,
                 }
             }
 
+            const AlignedRoundedRect aligned_dock =
+                AlignRoundedRectToPixels(live_data.dock.pill_rect, live_data.dock.pill_radius, dip_scale_);
             model::BeautifySettings dock_gs = state.settings;
-            dock_gs.dark_mode = ResolveLiquidGlassDark("dock:bar", pill, state.settings.card_opacity_percent,
+            dock_gs.dark_mode = ResolveLiquidGlassDark("dock:bar", aligned_dock.rect_dip, state.settings.card_opacity_percent,
                                                        state.settings.dark_mode);
-            const TileGlassConfig dcfg = MakeTileGlassConfig(dock_gs, live_data.dock.pill_radius,
+            const TileGlassConfig dcfg = MakeTileGlassConfig(dock_gs, aligned_dock.radius_dip,
                                                              interaction.dock_bar_hovered, energy_saver_cached_);
             if (!dock_occluded && vsurf_ && !force_inline_glass_) {
                 dock_uses_lower_glass_ = true;
@@ -3157,7 +3185,7 @@ bool DesktopRenderer::TickVirtual(const model::DesktopModelState& state,
                 const float dock_op = std::clamp(interaction.dock_bar_reveal * 2.2f, 0.0f, 1.0f);
                 PendingGlassCard pc{};
                 pc.id = "dock:bar";
-                pc.tile_rect_dip = pill;
+                pc.tile_rect_dip = aligned_dock.rect_dip;
                 pc.tile_cfg = dcfg;
                 pc.tile_opacity = fade * dock_op;
                 pc.tile_draw_rim = true;
@@ -3230,6 +3258,10 @@ bool DesktopRenderer::TickVirtual(const model::DesktopModelState& state,
         return false;
     }
 
+    metrics_.last_update_pixels = 0;
+    metrics_.last_scene_ms = 0.0;
+    metrics_.last_end_draw_ms = 0.0;
+    metrics_.last_commit_ms = 0.0;
     // Fast Glass-Only Path: live wallpaper frame or cursor specular light moved while icons & text are unchanged!
     // Performs ZERO `vsurf_->BeginDraw` and ZERO `DrawScene` text/icon work!
     if (!content_dirty && glass_dirty) {
@@ -3276,11 +3308,29 @@ bool DesktopRenderer::TickVirtual(const model::DesktopModelState& state,
                         }
                     }
                 }
+                const bool scene_focus = (state.settings.active_scene == model::DesktopScene::Focus);
+                const bool scene_present = (state.settings.active_scene == model::DesktopScene::Present);
+                if (!need_acrylic_full &&
+                    (state.settings.dock_enabled || interaction.dock_bar_reveal > 0.01f) &&
+                    interaction.dock_bar_reveal > 0.005f &&
+                    !scene_present && !interaction.side_drawer_open &&
+                    live_data.dock.HasItems() &&
+                    live_data.dock.pill_rect.right > live_data.dock.pill_rect.left &&
+                    ResolveMaterial(model::CardMaterial::FollowHost, state.settings, interaction) == model::CardMaterial::Acrylic) {
+                    need_acrylic_full = true;
+                }
+                if (!need_acrylic_full && !interaction.banner_suppressed &&
+                    (scene_focus || scene_present || state.settings.icons_hidden)) {
+                    need_acrylic_full = true;
+                }
             }
         }
     }
+    bool dock_update = dock_motion_only_ && !dirty_rects_.empty() && !full_dirty_ && !animating_ &&
+                       interaction.dock_bar_hovered == last_dock_hover_ && interaction.dock_bar_reveal == 1.f;
     if (need_acrylic_full) {
-        host_backdrop_.BeginFrame();
+        if (dock_update) dock_update = host_backdrop_.BeginDockFrame();
+        if (!dock_update) host_backdrop_.BeginFrame();
     }
     tile_glass_.BeginFrame();
     LARGE_INTEGER t0{}, t1{};
@@ -3289,12 +3339,23 @@ bool DesktopRenderer::TickVirtual(const model::DesktopModelState& state,
     const LONG w = static_cast<LONG>(width_), h = static_cast<LONG>(height_);
     // Native acrylic EndFrame replaces the complete card visual list. A clipped
     // foreground pass would otherwise remove every undrawn card's backdrop.
-    const bool full = full_dirty_ || animating_ || need_acrylic_full;
+    const bool full = full_dirty_ || animating_ || (need_acrylic_full && !dock_update);
     std::vector<RECT> occupied;
     std::vector<RECT> regions;
     if (full) {
         occupied = CoalesceToGrid(CollectOccupiedRects(state, group_views, tile_board_rect, live_data, interaction), w, h);
         regions = occupied;
+    } else if (dock_update) {
+        // All samples are successive positions of one bar. A single update
+        // avoids both grid expansion and multiple BeginDraw/Commit passes.
+        RECT update{};
+        for (const RECT& d : dirty_rects_) {
+            const auto px = DipRectToPx({d.left, d.top, d.right - d.left, d.bottom - d.top}, 2);
+            UnionRect(&update, &update, &px);
+        }
+        const RECT surface{0, 0, w, h};
+        RECT clipped{};
+        if (IntersectRect(&clipped, &update, &surface)) regions.push_back(clipped);
     } else {
         // Dirty rectangles arrive in scene DIPs.
         std::vector<RECT> px;
@@ -3329,13 +3390,20 @@ bool DesktopRenderer::TickVirtual(const model::DesktopModelState& state,
         active_clip_dip_ = D2D1::RectF(r.left / s, r.top / s, r.right / s, r.bottom / s);
         d2d_dc_->PushAxisAlignedClip(active_clip_dip_, D2D1_ANTIALIAS_MODE_ALIASED);
         d2d_dc_->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+        LARGE_INTEGER scene_start{}, scene_end{}, draw_end{};
+        QueryPerformanceCounter(&scene_start);
         DrawScene(state, group_views, tile_board_rect, live_data, interaction);
+        QueryPerformanceCounter(&scene_end);
         active_clip_dip_ = D2D1::RectF(0.0f, 0.0f, 1e6f, 1e6f);
         d2d_dc_->PopAxisAlignedClip();
         d2d_dc_->SetTransform(D2D1::Matrix3x2F::Identity());
         hr = d2d_dc_->EndDraw();
         d2d_dc_->SetTarget(nullptr);
         vsurf_->EndDraw();
+        QueryPerformanceCounter(&draw_end);
+        metrics_.last_update_pixels += static_cast<uint64_t>(r.right - r.left) * (r.bottom - r.top);
+        metrics_.last_scene_ms += QpcDeltaMs(scene_start, scene_end);
+        metrics_.last_end_draw_ms += QpcDeltaMs(scene_end, draw_end);
         if (FAILED(hr)) break;
     }
     if (SUCCEEDED(hr) && full) {
@@ -3364,6 +3432,8 @@ bool DesktopRenderer::TickVirtual(const model::DesktopModelState& state,
         host_backdrop_.EndFrame();
     }
     const bool acrylic_failed = had_native_acrylic && !host_backdrop_.Active();
+    LARGE_INTEGER submit{};
+    QueryPerformanceCounter(&submit);
     if (SUCCEEDED(hr)) hr = dcomp_device_->Commit();
 
     if (hr == D2DERR_RECREATE_TARGET || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
@@ -3372,12 +3442,281 @@ bool DesktopRenderer::TickVirtual(const model::DesktopModelState& state,
         InitializeForHwnd(saved_hwnd, saved_w, saved_h, true);
         return false;
     }
-    full_dirty_ = acrylic_failed;
+    if (SUCCEEDED(hr)) last_dock_hover_ = interaction.dock_bar_hovered;
+    dock_motion_only_ = false;
+    full_dirty_ = acrylic_failed || FAILED(hr);
     dirty_rects_.clear();
     metrics_.total_presents++;
     QueryPerformanceCounter(&t1);
     metrics_.last_draw_ms = QpcDeltaMs(t0, t1);
+    metrics_.last_commit_ms = QpcDeltaMs(submit, t1);
     return SUCCEEDED(hr);
+}
+
+void DesktopRenderer::DrawDockContents(const LiquidDockBarState& dock, const model::BeautifySettings& settings,
+                                       const DesktopInteractionState& interaction, bool dark_ink) {
+    const DockBarMeasureFn measure_fn = [&](const std::wstring& s, float sz) -> float {
+        IDWriteTextFormat* fmt = FaceFormat(std::clamp(sz, 9.0f, 18.0f), DWRITE_FONT_WEIGHT_SEMI_BOLD, false);
+        return MeasureSingleLineWidth(s, fmt ? fmt : fmt_tile_small_title_.Get(), 240.0f);
+    };
+    const DockBarTextFn text_fn = [&](const std::wstring& s, const D2D1_RECT_F& rc,
+                                      float sz, bool bold, uint32_t argb, float op) {
+        IDWriteTextFormat* fmt = FaceFormat(std::clamp(sz, 9.0f, 22.0f),
+                                            bold ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
+                                            false);
+        if (!fmt) fmt = (sz >= 15.0f) ? fmt_tile_hdr_.Get() : fmt_tile_small_title_.Get();
+        if (!fmt || s.empty() || rc.right <= rc.left || rc.bottom <= rc.top) return;
+        widget_text_.Bind(dwrite_factory_.Get(), d2d_dc_.Get());
+        const float w = rc.right - rc.left;
+        const float h = rc.bottom - rc.top;
+        if (auto* tl = widget_text_.Layout(dwrite_factory_.Get(), s, fmt, w, h, true,
+                                           DWRITE_TEXT_ALIGNMENT_CENTER)) {
+            // DesktopTextRenderer::Layout(..., ellipsized=true) already applies
+            // DWRITE_PARAGRAPH_ALIGNMENT_CENTER inside [0, h]; draw directly at rc.top.
+            widget_text_.DrawLayout(dwrite_factory_.Get(), d2d_dc_.Get(),
+                                    D2D1::Point2F(rc.left, rc.top), tl, Brush(argb, op));
+        }
+    };
+    DrawLiquidDockBarContents(d2d_factory_.Get(), d2d_dc_.Get(), dock_icon_cache_,
+                              dock,
+                              interaction.dock_bar_pressed_index,
+                              interaction.dock_bar_tooltip_index,
+                              interaction.dock_bar_tooltip_alpha,
+                              interaction.drop_target_dock,
+                              dark_ink,
+                              static_cast<float>(width_) / std::max(0.5f, dip_scale_),
+                              measure_fn, text_fn,
+                              interaction.dock_bar_drag.active ? &interaction.dock_bar_drag : nullptr,
+                              interaction.dock_now_ms,
+                              static_cast<float>(height_) / std::max(0.5f, dip_scale_),
+                              interaction.dock_sys_hovered_kind,
+                              interaction.dock_sys_hovered_tray_idx,
+                              interaction.dock_sys_open_kind,
+                              interaction.dock_sys_open_tray_idx,
+                              settings.widgets.battery_low_pct, !interaction.external_dock_name_tip);
+}
+
+void DesktopRenderer::ResetEdgeDock() noexcept {
+    edge_back_bmp_.Reset();
+    edge_frost_bmp_.Reset();
+    edge_target_.Reset();
+    edge_readback_.Reset();
+    edge_back_serial_ = 0;
+    edge_back_luma_ = -1.0f;
+    edge_light_ink_valid_ = false;
+    edge_glass_.Reset();
+}
+
+bool DesktopRenderer::RenderEdgeDock(const LiquidDockBarState& dock, const model::BeautifySettings& settings,
+                                     const DesktopInteractionState& interaction, const EdgeDockBackdrop& backdrop,
+                                     POINT origin_dip, UINT dpi, void* pixels, UINT w, UINT h) {
+    if (!d2d_dc_ || !pixels || !w || !h) return false;
+    const auto format = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
+    auto* dc = d2d_dc_.Get();
+    // The buffers live while the edge Dock is up: it is drawn every frame it moves.
+    if (edge_target_) {
+        const auto sz = edge_target_->GetPixelSize();
+        if (sz.width != w || sz.height != h) { edge_target_.Reset(); edge_readback_.Reset(); }
+    }
+    if (!edge_target_ &&
+        FAILED(dc->CreateBitmap({w, h}, nullptr, 0, D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET, format), &edge_target_)))
+        return false;
+    if (!edge_readback_ &&
+        FAILED(dc->CreateBitmap({w, h}, nullptr, 0,
+                                D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, format),
+                                &edge_readback_))) {
+        edge_target_.Reset();
+        return false;
+    }
+    // What is behind it, uploaded once per picture, with a frosted copy (as the wallpaper's) and its brightness.
+    const bool have_back = backdrop.bgra && backdrop.w >= 8 && backdrop.h >= 8;
+    if (!have_back) {
+        edge_back_bmp_.Reset();
+        edge_frost_bmp_.Reset();
+        edge_back_serial_ = 0;
+        edge_back_luma_ = -1.0f;
+        edge_light_ink_valid_ = false;
+    } else if (backdrop.serial != edge_back_serial_ || !edge_back_bmp_) {
+        edge_back_bmp_.Reset();
+        edge_frost_bmp_.Reset();
+        edge_back_serial_ = backdrop.serial;
+        const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+                                                   D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        if (SUCCEEDED(dc->CreateBitmap({backdrop.w, backdrop.h}, backdrop.bgra, backdrop.w * 4u, props, &edge_back_bmp_))) {
+            const UINT fw = std::max(2u, backdrop.w / 4u), fh = std::max(2u, backdrop.h / 4u);
+            ComPtr<ID2D1Effect> blur;
+            ComPtr<ID2D1Image> prev_target;
+            if (SUCCEEDED(dc->CreateBitmap({fw, fh}, nullptr, 0, D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET, format),
+                                           &edge_frost_bmp_)) &&
+                SUCCEEDED(dc->CreateEffect(CLSID_D2D1GaussianBlur, &blur))) {
+                blur->SetInput(0, edge_back_bmp_.Get());
+                // About the wallpaper's frost (a 3-pass box of ~9 quarter pixels on a 4K screen, ~38 px): ~18 DIP.
+                blur->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, 18.0f * static_cast<float>(dpi) / 96.0f);
+                blur->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD);
+                float pdx = 96, pdy = 96;
+                D2D1_MATRIX_3X2_F pxf{};
+                dc->GetTarget(&prev_target);
+                dc->GetDpi(&pdx, &pdy);
+                dc->GetTransform(&pxf);
+                const auto prev_unit = dc->GetUnitMode();
+                dc->SetTarget(edge_frost_bmp_.Get());
+                dc->SetDpi(96, 96);
+                dc->SetUnitMode(D2D1_UNIT_MODE_PIXELS);
+                dc->SetTransform(D2D1::Matrix3x2F::Scale(static_cast<float>(fw) / backdrop.w, static_cast<float>(fh) / backdrop.h));
+                dc->BeginDraw();
+                dc->Clear(D2D1::ColorF(0, 0.0f));
+                dc->DrawImage(blur.Get());
+                if (FAILED(dc->EndDraw())) edge_frost_bmp_.Reset();
+                dc->SetTarget(prev_target.Get());
+                dc->SetDpi(pdx, pdy);
+                dc->SetUnitMode(prev_unit);
+                dc->SetTransform(pxf);
+            } else {
+                edge_frost_bmp_.Reset();
+            }
+        }
+        // Mean perceived brightness under the pill (where the window is, it is all that is behind the Dock).
+        double sum = 0;
+        size_t n = 0;
+        const float s = static_cast<float>(dpi) / 96.0f;
+        const int x0 = std::clamp(static_cast<int>(backdrop.origin_x + (dock.pill_rect.left - origin_dip.x) * s), 0, static_cast<int>(backdrop.w));
+        const int x1 = std::clamp(static_cast<int>(backdrop.origin_x + (dock.pill_rect.right - origin_dip.x) * s), 0, static_cast<int>(backdrop.w));
+        const int y0 = std::clamp(static_cast<int>(backdrop.origin_y + (dock.pill_rect.top - origin_dip.y) * s), 0, static_cast<int>(backdrop.h));
+        const int y1 = std::clamp(static_cast<int>(backdrop.origin_y + (dock.pill_rect.bottom - origin_dip.y) * s), 0, static_cast<int>(backdrop.h));
+        for (int y = y0; y < y1; y += 4)
+            for (int x = x0; x < x1; x += 4) {
+                const uint32_t p = backdrop.bgra[static_cast<size_t>(y) * backdrop.w + static_cast<size_t>(x)];
+                sum += text_contrast::PerceivedLuma(text_contrast::FromArgb(p));
+                ++n;
+            }
+        edge_back_luma_ = n ? static_cast<float>(sum / static_cast<double>(n)) : -1.0f;
+        edge_light_ink_valid_ = false;
+    }
+
+    const model::CardMaterial mat = ResolveMaterial(model::CardMaterial::FollowHost, settings, interaction);
+    // A resident secondary flow bar has no app snapshot. Sample the desktop instead of
+    // capturing the bar itself or painting an opaque strip on every refresh.
+    const bool desktop_source = dock.flow_style && !edge_back_bmp_;
+    const bool glass = mat == model::CardMaterial::LiquidGlass && !edge_glass_.Unavailable() &&
+                       (edge_back_bmp_ || desktop_source);
+    // Ink as the desktop's glass picks it: from what is behind, with the same hysteresis, else from the theme.
+    bool light_ink = settings.dark_mode;
+    if (desktop_source && (glass || mat == model::CardMaterial::Acrylic)) {
+        light_ink = ResolveLiquidGlassDark({}, dock.pill_rect, settings.card_opacity_percent, settings.dark_mode);
+    } else if (mat != model::CardMaterial::Solid && edge_back_luma_ >= 0.0f) {
+        light_ink = text_contrast::ResolveHysteresisLightInk(edge_back_luma_, edge_light_ink_valid_, edge_light_ink_,
+                                                             settings.dark_mode, 0.40f, 0.60f);
+        edge_light_ink_ = light_ink;
+        edge_light_ink_valid_ = true;
+    }
+
+    ComPtr<ID2D1Image> previous;
+    D2D1_MATRIX_3X2_F transform{};
+    float dx = 96, dy = 96;
+    dc->GetTarget(&previous);
+    dc->GetTransform(&transform);
+    dc->GetDpi(&dx, &dy);
+    const auto unit = dc->GetUnitMode();
+    dc->SetTarget(edge_target_.Get());
+    dc->SetUnitMode(D2D1_UNIT_MODE_DIPS);
+    dc->SetDpi(static_cast<float>(dpi), static_cast<float>(dpi));
+    dc->BeginDraw();
+    dc->Clear(D2D1::ColorF(0, 0.0f));
+    const float scale = static_cast<float>(dpi) / 96.0f;
+    const AlignedRoundedRect aligned = AlignRoundedRectToPixels(dock.pill_rect, dock.pill_radius, scale);
+    const D2D1_RECT_F local = D2D1::RectF(aligned.rect_dip.left - origin_dip.x, aligned.rect_dip.top - origin_dip.y,
+                                          aligned.rect_dip.right - origin_dip.x, aligned.rect_dip.bottom - origin_dip.y);
+    const float reveal_op = std::clamp(interaction.dock_bar_reveal * 2.2f, 0.0f, 1.0f);
+    const auto to_local = D2D1::Matrix3x2F::Translation(-static_cast<float>(origin_dip.x), -static_cast<float>(origin_dip.y));
+    const float fade = std::clamp(static_cast<float>(settings.card_opacity_percent) / 30.0f, 0.0f, 1.0f);
+    bool drew_glass = false;
+    if (glass) {
+        model::BeautifySettings gs = settings;
+        gs.dark_mode = light_ink;
+        const TileGlassConfig cfg = MakeTileGlassConfig(gs, aligned.radius_dip, interaction.dock_bar_hovered, energy_saver_cached_);
+        edge_glass_.BeginFrame();
+        if (desktop_source) {
+            dc->SetTransform(to_local);
+            drew_glass = DrawSingleTileLiquidGlass(edge_glass_, dc, scale, aligned.rect_dip, cfg,
+                                                   fade * reveal_op, true, -1.f, -1.f);
+        } else {
+            dc->SetTransform(D2D1::Matrix3x2F::Identity());
+            const auto bs = edge_back_bmp_->GetPixelSize();
+            const auto fs = edge_frost_bmp_ ? edge_frost_bmp_->GetPixelSize() : D2D1_SIZE_U{0, 0};
+            drew_glass = edge_glass_.DrawTile(d2d_factory_.Get(), dc, edge_back_bmp_.Get(), bs.width, bs.height,
+                                              bs.width, bs.height, backdrop.origin_x, backdrop.origin_y, scale, local, cfg,
+                                              std::max(0.05f, fade) * reveal_op, true, -1.0f, -1.0f,
+                                              edge_frost_bmp_.Get(), fs.width, fs.height);
+        }
+        edge_glass_.EndFrame();
+    }
+    dc->SetTransform(to_local);
+    const auto pill = D2D1::RoundedRect(aligned.rect_dip, aligned.radius_dip, aligned.radius_dip);
+    if (!drew_glass) {
+        // Mica uses the same wallpaper sample as the desktop even over other apps.
+        const bool mica = mat == model::CardMaterial::Mica || mat == model::CardMaterial::MicaAlt;
+        auto* wallpaper = mica ? backdrop_.SampledMicaBrush(dc, mat == model::CardMaterial::MicaAlt,
+                                                          settings.dark_mode, settings.card_opacity_percent) : nullptr;
+        const bool frosted = mat == model::CardMaterial::Acrylic || mat == model::CardMaterial::LiquidGlass;
+        auto* desktop_frost = desktop_source && frosted ? backdrop_.AcrylicBrush() : nullptr;
+        const bool frost = frosted && (desktop_frost || edge_frost_bmp_);
+        const float opacity = (wallpaper || desktop_frost) ? fade * reveal_op : fade;
+        const bool faded = (wallpaper || (frost && dock.flow_style)) && opacity < 1.0f;
+        if (faded) {
+            dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                                 D2D1::IdentityMatrix(), opacity, nullptr, D2D1_LAYER_OPTIONS1_NONE), nullptr);
+        }
+        if (wallpaper) {
+            light_ink = settings.dark_mode;
+            dc->FillRoundedRectangle(pill, wallpaper);
+        } else if (frost) {
+            if (desktop_frost) {
+                dc->FillRoundedRectangle(pill, desktop_frost);
+            } else {
+                ComPtr<ID2D1BitmapBrush1> brush;
+                const auto fs = edge_frost_bmp_->GetPixelSize();
+                const auto bs = edge_back_bmp_->GetPixelSize();
+                if (SUCCEEDED(dc->CreateBitmapBrush(edge_frost_bmp_.Get(), &brush))) {
+                    // Frost pixel -> DIP of this target: scale up to the picture, move its origin to the window's.
+                    const float kx = static_cast<float>(bs.width) / fs.width / scale, ky = static_cast<float>(bs.height) / fs.height / scale;
+                    brush->SetTransform(D2D1::Matrix3x2F::Scale(kx, ky) *
+                                        D2D1::Matrix3x2F::Translation(origin_dip.x - backdrop.origin_x / scale,
+                                                                      origin_dip.y - backdrop.origin_y / scale));
+                    brush->SetInterpolationMode1(D2D1_INTERPOLATION_MODE_LINEAR);
+                    brush->SetOpacity(reveal_op);
+                    dc->FillRoundedRectangle(pill, brush.Get());
+                }
+            }
+            if (dock.flow_style) {
+                const auto profile = CardSurfaceProfile(light_ink, settings.card_opacity_percent, true);
+                dc->FillRoundedRectangle(pill, Brush(ColorToArgb(CardMaterialTint(light_ink, true)),
+                                                     profile.luminosity_opacity * (desktop_frost ? 1.0f : reveal_op)));
+            } else {
+                dc->FillRoundedRectangle(pill, Brush(light_ink ? 0x8C202024u : 0x99F3F4F6u, reveal_op));
+            }
+            if (auto* nb = backdrop_.EnsureNoiseBrush(dc)) dc->FillRoundedRectangle(pill, nb);
+            dc->DrawRoundedRectangle(pill, Brush(light_ink ? 0x2EFFFFFFu : 0x14000000u, reveal_op), 1.0f);
+        } else {
+            dc->FillRoundedRectangle(pill, Brush(settings.dark_mode ? 0xF0303034 : 0xF0EEEFF2, reveal_op));
+            light_ink = settings.dark_mode;
+        }
+        if (faded) dc->PopLayer();
+    }
+    DrawDockContents(dock, settings, interaction, light_ink);
+    const HRESULT hr = dc->EndDraw();
+    dc->SetTarget(previous.Get());
+    dc->SetUnitMode(unit);
+    dc->SetDpi(dx, dy);
+    dc->SetTransform(transform);
+    if (FAILED(hr)) { ResetEdgeDock(); return false; }
+    if (FAILED(edge_readback_->CopyFromBitmap(nullptr, edge_target_.Get(), nullptr))) return false;
+    D2D1_MAPPED_RECT map{};
+    if (FAILED(edge_readback_->Map(D2D1_MAP_OPTIONS_READ, &map))) return false;
+    for (UINT y = 0; y < h; ++y)
+        std::memcpy(static_cast<uint8_t*>(pixels) + static_cast<size_t>(y) * w * 4,
+                    map.bits + static_cast<size_t>(y) * map.pitch, static_cast<size_t>(w) * 4);
+    edge_readback_->Unmap();
+    return true;
 }
 
 bool DesktopRenderer::RenderCompositeMapped(
@@ -3630,14 +3969,13 @@ model::CardMaterial DesktopRenderer::ResolveMaterial(model::CardMaterial request
     return m;
 }
 
-// Widgets are designed as liquid glass (docs/design/desktop_widgets_redesign.html): a tile that follows the
-// desktop's effect wears it unless that effect is 无 (or transparency is off). A tile's own effect still wins.
+// Tiles that follow the desktop's Windows effect inherit it directly (default: Acrylic
+// following Windows Light/Dark theme), staying consistent with groups, the Dock bar, and
+// the settings UI. A tile's own per-tile material override still takes precedence.
 model::CardMaterial DesktopRenderer::ResolveTileMaterial(model::CardMaterial requested,
                                                          const model::BeautifySettings& settings,
                                                          const DesktopInteractionState& interaction) const noexcept {
-    const model::CardMaterial m = ResolveMaterial(requested, settings, interaction);
-    if (requested != model::CardMaterial::FollowHost || m == model::CardMaterial::Solid) return m;
-    return model::CardMaterial::LiquidGlass;
+    return ResolveMaterial(requested, settings, interaction);
 }
 
 uint32_t DesktopRenderer::ResolveAccentArgb(uint32_t item_accent,
@@ -3662,7 +4000,10 @@ void DesktopRenderer::DrawScene(const model::DesktopModelState& state,
     backdrop_.DrainCompletedUploads(d2d_dc_.Get());
     last_banner_action_rect_ = {};
 
-    const D2D1_RECT_F full_rc = D2D1::RectF(0.0f, 0.0f, static_cast<float>(width_), static_cast<float>(height_));
+    const float scene_scale =
+        (d2d_dc_->GetUnitMode() == D2D1_UNIT_MODE_PIXELS) ? 1.0f : std::max(0.5f, dip_scale_);
+    const D2D1_RECT_F full_rc = D2D1::RectF(
+        0.0f, 0.0f, static_cast<float>(width_) / scene_scale, static_cast<float>(height_) / scene_scale);
     const bool custom_preset = (state.settings.wallpaper_preset != model::WallpaperPreset::System);
 
     // A sparse desktop layer leaves Windows' real wallpaper visible. An opaque
@@ -3917,7 +4258,8 @@ void DesktopRenderer::DrawScene(const model::DesktopModelState& state,
         if (dock_dmg.empty() || interaction.dock_bar_drag.active || IntersectsActiveClip(dock_dmg, 24)) {
             const bool theme_dark = state.settings.dark_mode;
             const uint32_t accent = ResolveAccentArgb(0, state.settings, interaction);
-            const model::CardMaterial mat = ResolveMaterial(model::CardMaterial::FollowHost, state.settings, interaction);
+            const model::CardMaterial mat =
+                ResolveMaterial(model::CardMaterial::FollowHost, state.settings, interaction);
             const bool dark_ink = CardInkLight(live_data.dock.pill_rect, mat, state.settings.card_opacity_percent,
                                                theme_dark, "dock:bar");
             const float dock_op = std::clamp(interaction.dock_bar_reveal * 2.2f, 0.0f, 1.0f);
@@ -3927,45 +4269,7 @@ void DesktopRenderer::DrawScene(const model::DesktopModelState& state,
                              /*opacity=*/dock_op, state.settings.glass_dispersion, /*press=*/0.0f,
                              /*allow_lower_glass=*/dock_uses_lower_glass_, /*is_group_card=*/false,
                              "dock:bar", &state.settings);
-            const DockBarMeasureFn measure_fn = [&](const std::wstring& s, float sz) -> float {
-                IDWriteTextFormat* fmt = FaceFormat(std::clamp(sz, 9.0f, 18.0f), DWRITE_FONT_WEIGHT_SEMI_BOLD, false);
-                return MeasureSingleLineWidth(s, fmt ? fmt : fmt_tile_small_title_.Get(), 240.0f);
-            };
-            const DockBarTextFn text_fn = [&](const std::wstring& s, const D2D1_RECT_F& rc,
-                                              float sz, bool bold, uint32_t argb, float op) {
-                IDWriteTextFormat* fmt = FaceFormat(std::clamp(sz, 9.0f, 22.0f),
-                                                    bold ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM,
-                                                    false);
-                if (!fmt) fmt = (sz >= 15.0f) ? fmt_tile_hdr_.Get() : fmt_tile_small_title_.Get();
-                if (!fmt || s.empty() || rc.right <= rc.left || rc.bottom <= rc.top) return;
-                widget_text_.Bind(dwrite_factory_.Get(), d2d_dc_.Get());
-                const float w = rc.right - rc.left;
-                const float h = rc.bottom - rc.top;
-                if (auto* tl = widget_text_.Layout(dwrite_factory_.Get(), s, fmt, w, h, true,
-                                                   DWRITE_TEXT_ALIGNMENT_CENTER)) {
-                    // DesktopTextRenderer::Layout(..., ellipsized=true) already applies
-                    // DWRITE_PARAGRAPH_ALIGNMENT_CENTER inside [0, h]; draw directly at rc.top.
-                    widget_text_.DrawLayout(dwrite_factory_.Get(), d2d_dc_.Get(),
-                                            D2D1::Point2F(rc.left, rc.top), tl, Brush(argb, op));
-                }
-            };
-            DrawLiquidDockBarContents(d2d_factory_.Get(), d2d_dc_.Get(), dock_icon_cache_,
-                                      live_data.dock,
-                                      interaction.dock_bar_pressed_index,
-                                      interaction.dock_bar_tooltip_index,
-                                      interaction.dock_bar_tooltip_alpha,
-                                      interaction.drop_target_dock,
-                                      dark_ink,
-                                      static_cast<float>(width_) / std::max(0.5f, dip_scale_),
-                                      measure_fn, text_fn,
-                                      interaction.dock_bar_drag.active ? &interaction.dock_bar_drag : nullptr,
-                                      interaction.dock_now_ms,
-                                      static_cast<float>(height_) / std::max(0.5f, dip_scale_),
-                                      interaction.dock_sys_hovered_kind,
-                                      interaction.dock_sys_hovered_tray_idx,
-                                      interaction.dock_sys_open_kind,
-                                      interaction.dock_sys_open_tray_idx,
-                                      state.settings.widgets.battery_low_pct);
+            DrawDockContents(live_data.dock, state.settings, interaction, dark_ink);
         }
     }
 
@@ -4001,19 +4305,20 @@ void DesktopRenderer::DrawScene(const model::DesktopModelState& state,
     // 4. Multi-select item drag ghost (.dghost) with top-right count badge
     if (interaction.dragging_items && interaction.drag_item_count > 0) {
         const uint32_t accent = ResolveAccentArgb(0, state.settings, interaction);
-        const float gx = static_cast<float>(interaction.drag_cursor_pos.x + 12);
-        const float gy = static_cast<float>(interaction.drag_cursor_pos.y + 12);
-        const D2D1_RECT_F ghost_rc = D2D1::RectF(gx, gy, gx + 64.0f, gy + 64.0f);
-        DrawCardMaterial(ghost_rc, 12.0f, model::CardMaterial::Acrylic, 86,
-                         state.settings.dark_mode, accent, true, true);
-        DrawVectorFileIcon(d2d_factory_.Get(), d2d_dc_.Get(), dwrite_factory_.Get(),
-                           D2D1::RectF(gx + 13.0f, gy + 13.0f, gx + 51.0f, gy + 51.0f),
-                           interaction.drag_primary_ext, interaction.drag_primary_folder, 0.96f);
+        const auto ghost_rc = ToRectF(interaction.drag_item_preview_rect);
+        const auto index = interaction.drag_source_index;
+        if (index < state.items.size() && state.items[index].path == interaction.focused_path) {
+            DrawIconCell(ghost_rc, state.items[index], false, false, state.settings.icon_size,
+                         state.settings.label_style, state.settings.dark_mode, accent, true, false, false, false);
+        } else {
+            DrawVectorFileIcon(d2d_factory_.Get(), d2d_dc_.Get(), dwrite_factory_.Get(), ghost_rc,
+                               interaction.drag_primary_ext, interaction.drag_primary_folder, 0.96f);
+        }
         if (interaction.drag_item_count > 1) {
             wchar_t cnt_buf[16]{};
             std::swprintf(cnt_buf, ARRAYSIZE(cnt_buf), L"%zu", interaction.drag_item_count);
-            const D2D1_RECT_F brc = D2D1::RectF(ghost_rc.right - 14.0f, ghost_rc.top - 7.0f,
-                                                ghost_rc.right + 9.0f, ghost_rc.top + 15.0f);
+            const D2D1_RECT_F brc = D2D1::RectF(ghost_rc.right - 23.f, ghost_rc.top,
+                                                ghost_rc.right, ghost_rc.top + 22.f);
             d2d_dc_->FillRoundedRectangle(D2D1::RoundedRect(brc, 11.0f, 11.0f), Brush(accent));
             DrawWidgetText(cnt_buf, static_cast<UINT32>(std::wcslen(cnt_buf)), fmt_pill_.Get(),
                               brc, Brush(0xFFFFFFFFu));
@@ -4039,20 +4344,29 @@ void DesktopRenderer::DrawScene(const model::DesktopModelState& state,
     DrawSceneBanner(state, live_data, interaction);
 }
 
-ComPtr<ID2D1Bitmap1> CreateExteriorCardShadowBitmap(ID2D1DeviceContext* dc) {
+namespace {
+constexpr float kExteriorShadowPadDip = 14.0f;
+constexpr float kExteriorShadowBridgeDip = 24.0f;
+constexpr float kExteriorShadowTexScale = 2.0f;
+} // namespace
+
+ComPtr<ID2D1Bitmap1> CreateExteriorCardShadowBitmap(ID2D1DeviceContext* dc, float radius_dip) {
     if (!dc) return nullptr;
 
-    // 160x160 texels at 2x oversampling (80x80 DIPs):
-    //   [0..14) DIP   = exterior shadow margin (28 texels)
-    //   [14..28) DIP  = top-left / bottom-left rounded corner quadrant (r = 14 DIP, 28 texels)
-    //   [28..52) DIP  = translation-invariant straight edge bridge (24 DIP, 48 texels)
-    //   [52..66) DIP  = top-right / bottom-right rounded corner quadrant (r = 14 DIP, 28 texels)
-    //   [66..80) DIP  = exterior shadow margin (28 texels)
-    constexpr int kDim = 160;
-    constexpr float kInvTexScale = 0.5f;
-    constexpr float kCard0 = 14.0f;
-    constexpr float kCard1 = 66.0f;
-    constexpr float kRadius = 14.0f;
+    // 2x-oversampled 9-slice separable-Gaussian exterior shadow atlas with fixed 14 DIP
+    // shadow margin and exact quantized corner radius `r_baked`:
+    //   [0..kPad)                      = exterior shadow margin (28 texels)
+    //   [kPad..kPad+r_baked)           = rounded corner quadrant (2*r_baked texels)
+    //   [kPad+r_baked..span-kPad-r)    = translation-invariant straight edge bridge (48 texels)
+    //   [span-kPad-r..span-kPad)       = opposite rounded corner quadrant
+    //   [span-kPad..span)              = exterior shadow margin (28 texels)
+    // For radius_dip == 14.0f, span == 80 DIP -> 160x160 texels.
+    const float r_baked = std::clamp(std::round(radius_dip * 2.0f) * 0.5f, 1.0f, 48.0f);
+    const float span_dip = 2.0f * kExteriorShadowPadDip + 2.0f * r_baked + kExteriorShadowBridgeDip;
+    const int kDim = static_cast<int>(std::lround(span_dip * kExteriorShadowTexScale));
+    const float kInvTexScale = 1.0f / kExteriorShadowTexScale;
+    const float kCard0 = kExteriorShadowPadDip;
+    const float kCard1 = span_dip - kExteriorShadowPadDip;
 
     auto rounded_sdf = [](float px, float py, float x0, float y0, float x1, float y1, float r) noexcept -> float {
         const float cx = (x0 + x1) * 0.5f;
@@ -4075,9 +4389,9 @@ ComPtr<ID2D1Bitmap1> CreateExteriorCardShadowBitmap(ID2D1DeviceContext* dc) {
         for (int tx = 0; tx < kDim; ++tx) {
             const float x = (static_cast<float>(tx) + 0.5f) * kInvTexScale;
             const size_t idx = static_cast<size_t>(ty * kDim + tx);
-            amb[idx] = std::clamp(0.5f - rounded_sdf(x, y, kCard0, kCard0 + 0.8f, kCard1, kCard1 + 0.8f, kRadius),
+            amb[idx] = std::clamp(0.5f - rounded_sdf(x, y, kCard0, kCard0 + 0.8f, kCard1, kCard1 + 0.8f, r_baked),
                                   0.0f, 1.0f);
-            key[idx] = std::clamp(0.5f - rounded_sdf(x, y, kCard0, kCard0 + 2.8f, kCard1, kCard1 + 2.8f, kRadius),
+            key[idx] = std::clamp(0.5f - rounded_sdf(x, y, kCard0, kCard0 + 2.8f, kCard1, kCard1 + 2.8f, r_baked),
                                   0.0f, 1.0f);
         }
     }
@@ -4123,11 +4437,11 @@ ComPtr<ID2D1Bitmap1> CreateExteriorCardShadowBitmap(ID2D1DeviceContext* dc) {
     std::vector<uint8_t> pixels(static_cast<size_t>(kDim * kDim * 4), 0u);
     for (int ty = 0; ty < kDim; ++ty) {
         const float y = (static_cast<float>(ty) + 0.5f) * kInvTexScale;
-        const float border_fade_y = std::clamp(std::min(y, 80.0f - y) / 2.0f, 0.0f, 1.0f);
+        const float border_fade_y = std::clamp(std::min(y, span_dip - y) / 2.0f, 0.0f, 1.0f);
         for (int tx = 0; tx < kDim; ++tx) {
             const float x = (static_cast<float>(tx) + 0.5f) * kInvTexScale;
-            const float border_fade_x = std::clamp(std::min(x, 80.0f - x) / 2.0f, 0.0f, 1.0f);
-            const float d_card = rounded_sdf(x, y, kCard0, kCard0, kCard1, kCard1, kRadius);
+            const float border_fade_x = std::clamp(std::min(x, span_dip - x) / 2.0f, 0.0f, 1.0f);
+            const float d_card = rounded_sdf(x, y, kCard0, kCard0, kCard1, kCard1, r_baked);
             if (d_card <= 0.0f) continue; // Strictly zero alpha inside the rounded card!
 
             const float ext_mask = std::clamp(d_card / 0.5f, 0.0f, 1.0f);
@@ -4144,7 +4458,8 @@ ComPtr<ID2D1Bitmap1> CreateExteriorCardShadowBitmap(ID2D1DeviceContext* dc) {
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
         96.0f, 96.0f);
     ComPtr<ID2D1Bitmap1> out;
-    dc->CreateBitmap(D2D1::SizeU(kDim, kDim), pixels.data(), kDim * 4u, &props, &out);
+    dc->CreateBitmap(D2D1::SizeU(static_cast<UINT32>(kDim), static_cast<UINT32>(kDim)),
+                     pixels.data(), static_cast<UINT32>(kDim * 4), &props, &out);
     return out;
 }
 
@@ -4155,9 +4470,22 @@ void DrawExteriorCardShadow(ID2D1DeviceContext* dc, ID2D1Bitmap1* shadow_bitmap,
     const float h = rect.bottom - rect.top;
     if (w <= 2.0f || h <= 2.0f) return;
 
-    const float r_c = std::clamp(std::min({radius, w * 0.5f, h * 0.5f}), 1.0f, 16.0f);
-    const float pad = r_c;
+    const D2D1_SIZE_U bmp_sz = shadow_bitmap->GetPixelSize();
+    const float s_dim = static_cast<float>(bmp_sz.width);
+    const float span_dip = s_dim / kExteriorShadowTexScale;
+    const float baked_r = std::max(1.0f, (span_dip - 2.0f * kExteriorShadowPadDip - kExteriorShadowBridgeDip) * 0.5f);
+
+    // Match the card's exact corner radius with zero artificial 16 DIP cap so large-radius
+    // capsules (Dock ~21-22 DIP, tiles 22 DIP, banners 18 DIP) never open a corner gap.
+    const float r_c = std::clamp(std::min({radius, w * 0.5f, h * 0.5f}), 1.0f, 48.0f);
+    const float ratio = r_c / baked_r;
+    const float pad = kExteriorShadowPadDip * ratio;
     const float op = std::clamp(opacity, 0.0f, 1.0f);
+
+    const float s_pad = kExteriorShadowPadDip * kExteriorShadowTexScale;
+    const float s_corner = (kExteriorShadowPadDip + baked_r) * kExteriorShadowTexScale;
+    const float s_right_edge = s_dim - s_pad;
+    const float s_right_corner = s_dim - s_corner;
 
     const float cx0 = rect.left - pad;
     const float cx1 = rect.left + r_c;
@@ -4176,17 +4504,39 @@ void DrawExteriorCardShadow(ID2D1DeviceContext* dc, ID2D1Bitmap1* shadow_bitmap,
                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1::RectF(sl, st, sr, sb));
     };
 
-    quad(cx0, cy0, cx1, cy1, 0.0f, 0.0f, 56.0f, 56.0f);       // Top-Left corner
-    quad(cx2, cy0, cx3, cy1, 104.0f, 0.0f, 160.0f, 56.0f);    // Top-Right corner
-    quad(cx0, cy2, cx1, cy3, 0.0f, 104.0f, 56.0f, 160.0f);    // Bottom-Left corner
-    quad(cx2, cy2, cx3, cy3, 104.0f, 104.0f, 160.0f, 160.0f); // Bottom-Right corner
-    quad(cx1, cy0, cx2, rect.top, 56.0f, 0.0f, 104.0f, 28.0f);       // Top edge
-    quad(cx1, rect.bottom, cx2, cy3, 56.0f, 132.0f, 104.0f, 160.0f); // Bottom edge
-    quad(cx0, cy1, rect.left, cy2, 0.0f, 56.0f, 28.0f, 104.0f);      // Left edge
-    quad(rect.right, cy1, cx3, cy2, 132.0f, 56.0f, 160.0f, 104.0f);  // Right edge
+    quad(cx0, cy0, cx1, cy1, 0.0f, 0.0f, s_corner, s_corner);                             // Top-Left corner
+    quad(cx2, cy0, cx3, cy1, s_right_corner, 0.0f, s_dim, s_corner);                      // Top-Right corner
+    quad(cx0, cy2, cx1, cy3, 0.0f, s_right_corner, s_corner, s_dim);                      // Bottom-Left corner
+    quad(cx2, cy2, cx3, cy3, s_right_corner, s_right_corner, s_dim, s_dim);               // Bottom-Right corner
+    quad(cx1, cy0, cx2, rect.top, s_corner, 0.0f, s_right_corner, s_pad);                 // Top edge
+    quad(cx1, rect.bottom, cx2, cy3, s_corner, s_right_edge, s_right_corner, s_dim);      // Bottom edge
+    quad(cx0, cy1, rect.left, cy2, 0.0f, s_corner, s_pad, s_right_corner);                // Left edge
+    quad(rect.right, cy1, cx3, cy2, s_right_edge, s_corner, s_dim, s_right_corner);       // Right edge
 }
 
-void DesktopRenderer::DrawCardMaterial(const D2D1_RECT_F& rect, float radius,
+ID2D1Bitmap1* DesktopRenderer::EnsureCardShadowBitmap(float radius_dip) {
+    if (!d2d_dc_) return nullptr;
+    const int key = std::clamp(static_cast<int>(std::lround(radius_dip * 2.0f)), 2, 96);
+    if (auto it = card_shadow_bitmaps_.find(key); it != card_shadow_bitmaps_.end() && it->second) {
+        return it->second.Get();
+    }
+    if (card_shadow_bitmaps_.size() >= 16u) {
+        card_shadow_bitmaps_.clear();
+    }
+    ComPtr<ID2D1Bitmap1> bmp = CreateExteriorCardShadowBitmap(d2d_dc_.Get(), static_cast<float>(key) * 0.5f);
+    if (!bmp) return nullptr;
+    ID2D1Bitmap1* raw = bmp.Get();
+    card_shadow_bitmaps_.emplace(key, std::move(bmp));
+    return raw;
+}
+
+bool DesktopRenderer::UsesSampledAcrylic() const noexcept {
+    // Offscreen snapshots also use a composition swap chain, but have no HWND for a live backdrop.
+    return (!hwnd_ && !vsurf_) ||
+           (pulse::os::TrueWindowsBuild() < 22000 && native_acrylic_allowed_ && !host_backdrop_.Active());
+}
+
+void DesktopRenderer::DrawCardMaterial(const D2D1_RECT_F& raw_rect, float raw_radius,
                                        model::CardMaterial material,
                                        uint8_t opacity_percent,
                                        bool dark_mode,
@@ -4199,6 +4549,14 @@ void DesktopRenderer::DrawCardMaterial(const D2D1_RECT_F& rect, float radius,
                                        bool /*is_group_card*/,
                                        std::string_view card_id,
                                        const model::BeautifySettings* glass_settings) {
+    // Snap once to physical pixels so HostBackdropLayer (WUC), exterior shadow, surface fill/noise,
+    // border stroke, and Liquid Glass all share ONE exact rounded-rect boundary at every DPI.
+    const float align_scale = (d2d_dc_ && d2d_dc_->GetUnitMode() == D2D1_UNIT_MODE_PIXELS) ? 1.0f : dip_scale_;
+    const AlignedRoundedRect aligned = AlignRoundedRectToPixels(raw_rect, raw_radius, align_scale);
+    const D2D1_RECT_F& rect = aligned.rect_dip;
+    const float radius = aligned.radius_dip;
+    if (aligned.w_px <= 0.0f || aligned.h_px <= 0.0f) return;
+
     // 30..100 % thickens the material (CardSurfaceProfile); below 30 % the thinnest material fades
     // out, so 0 % leaves only the content and a faint outline over the wallpaper.
     const float fade = std::clamp(static_cast<float>(opacity_percent) / 30.0f, 0.0f, 1.0f);
@@ -4208,8 +4566,8 @@ void DesktopRenderer::DrawCardMaterial(const D2D1_RECT_F& rect, float radius,
         if (allow_lower_glass && vsurf_ && !force_inline_glass_ && !tile_glass_.Unavailable() &&
             EnsureGlassVirtualSurface()) {
             if (emphasized_border) {
-                const D2D1_RECT_F inset = D2D1::RectF(rect.left + 0.5f, rect.top + 0.5f, rect.right - 0.5f, rect.bottom - 0.5f);
-                const float inset_r = std::max(0.5f, radius - 0.5f);
+                const D2D1_RECT_F inset = D2D1::RectF(rect.left + 0.75f, rect.top + 0.75f, rect.right - 0.75f, rect.bottom - 0.75f);
+                const float inset_r = std::max(0.5f, radius - 0.75f);
                 d2d_dc_->DrawRoundedRectangle(D2D1::RoundedRect(inset, inset_r, inset_r),
                                               Brush(accent_argb, 0.88f), 1.5f);
             }
@@ -4224,11 +4582,11 @@ void DesktopRenderer::DrawCardMaterial(const D2D1_RECT_F& rect, float radius,
             lx = tile_hover_spring_.x;
             ly = tile_hover_spring_.y;
         }
-        if (DrawSingleTileLiquidGlass(d2d_dc_.Get(), rect, tcfg, fade * background_opacity,
+        if (DrawSingleTileLiquidGlass(tile_glass_, d2d_dc_.Get(), dip_scale_, rect, tcfg, fade * background_opacity,
                                       !emphasized_border, lx, ly)) {
             if (emphasized_border) {
-                const D2D1_RECT_F inset = D2D1::RectF(rect.left + 0.5f, rect.top + 0.5f, rect.right - 0.5f, rect.bottom - 0.5f);
-                const float inset_r = std::max(0.5f, radius - 0.5f);
+                const D2D1_RECT_F inset = D2D1::RectF(rect.left + 0.75f, rect.top + 0.75f, rect.right - 0.75f, rect.bottom - 0.75f);
+                const float inset_r = std::max(0.5f, radius - 0.75f);
                 d2d_dc_->DrawRoundedRectangle(D2D1::RoundedRect(inset, inset_r, inset_r),
                                               Brush(accent_argb, 0.88f), 1.5f);
             }
@@ -4239,13 +4597,12 @@ void DesktopRenderer::DrawCardMaterial(const D2D1_RECT_F& rect, float radius,
     }
 
     if (fade > 0.0f) {
-        if (!card_shadow_bitmap_) {
-            card_shadow_bitmap_ = CreateExteriorCardShadowBitmap(d2d_dc_.Get());
+        if (auto* shadow_bmp = EnsureCardShadowBitmap(radius)) {
+            const float shadow_strength = (dark_mode ? (elevated_hover ? 1.00f : 0.86f)
+                                                     : (elevated_hover ? 0.72f : 0.50f)) *
+                                          fade * background_opacity;
+            DrawExteriorCardShadow(d2d_dc_.Get(), shadow_bmp, rect, radius, shadow_strength);
         }
-        const float shadow_strength = (dark_mode ? (elevated_hover ? 1.00f : 0.86f)
-                                                 : (elevated_hover ? 0.72f : 0.50f)) *
-                                      fade * background_opacity;
-        DrawExteriorCardShadow(d2d_dc_.Get(), card_shadow_bitmap_.Get(), rect, radius, shadow_strength);
     }
 
     const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(rect, radius, radius);
@@ -4253,6 +4610,9 @@ void DesktopRenderer::DrawCardMaterial(const D2D1_RECT_F& rect, float radius,
     const auto theme = ui::MakeTheme(dark_mode, ui::HexColor(accent_argb));
     const bool mica = material == model::CardMaterial::Mica || material == model::CardMaterial::MicaAlt;
     const bool faded = fade < 0.999f;
+    const bool flow_bar = IsFlowBar(card_id, current_glass_settings_);
+    const auto profile = CardSurfaceProfile(dark_mode, opacity_percent, flow_bar);
+    const auto tint = ColorToArgb(CardMaterialTint(dark_mode, flow_bar));
     const bool live_host_backdrop =
         (material == model::CardMaterial::Acrylic && native_acrylic_allowed_ && host_backdrop_.Active());
     if (faded && fade > 0.0f && !live_host_backdrop) {
@@ -4270,24 +4630,16 @@ void DesktopRenderer::DrawCardMaterial(const D2D1_RECT_F& rect, float radius,
         d2d_dc_->FillRoundedRectangle(rr, material_brush ? static_cast<ID2D1Brush*>(material_brush)
                                                        : Brush(ColorToArgb(theme.bg)));
     } else if (material == model::CardMaterial::Acrylic && native_acrylic_allowed_ &&
-               host_backdrop_.SetMaterial(dark_mode, CardSurfaceProfile(dark_mode, opacity_percent).tint_opacity,
-                   CardSurfaceProfile(dark_mode, opacity_percent).luminosity_opacity,
-                   ColorToArgb(CardMaterialTint(dark_mode))) &&
-               host_backdrop_.AddCard(rect, radius, dip_scale_, background_opacity * fade)) {
+               host_backdrop_.SetMaterial(dark_mode, profile.tint_opacity, profile.luminosity_opacity, tint) &&
+               host_backdrop_.AddCard(rect, radius, align_scale, background_opacity * fade, card_id == "dock:bar")) {
         // The OS supplies live behind-window blur in the lower WUC visual tree.
         // Tint/luminosity are part of the lower blend graph; no opaque foreground
         // wash. Noise, border and text remain in this sparse foreground surface.
-    } else if (material == model::CardMaterial::Acrylic &&
-               ((!using_dcomp_ && !vsurf_ && hwnd_ == nullptr) ||
-                (pulse::os::TrueWindowsBuild() < 22000 && native_acrylic_allowed_ && !host_backdrop_.Active())) &&
-               backdrop_.AcrylicBrush() != nullptr) {
+    } else if (material == model::CardMaterial::Acrylic && UsesSampledAcrylic() && backdrop_.AcrylicBrush()) {
         // Offscreen --render-snapshots path or Windows 10 (without DWMWA_USE_HOSTBACKDROPBRUSH):
         // sample blurred wallpaper + Acrylic tint wash with zero full-screen DWM Gaussian cost.
         d2d_dc_->FillRoundedRectangle(rr, backdrop_.AcrylicBrush());
-        const auto profile = CardSurfaceProfile(dark_mode, opacity_percent);
-        d2d_dc_->FillRoundedRectangle(
-            rr, Brush(ColorToArgb(CardMaterialTint(dark_mode)),
-                      std::clamp(profile.luminosity_opacity, 0.55f, 0.90f)));
+        d2d_dc_->FillRoundedRectangle(rr, Brush(tint, profile.luminosity_opacity));
     } else {
         // Unsupported/composition-disabled paths are explicitly solid,
         // never a static wallpaper approximation labelled as live acrylic.
@@ -4313,12 +4665,14 @@ void DesktopRenderer::DrawCardMaterial(const D2D1_RECT_F& rect, float radius,
     }
 
     // 5. Single crisp 1px Windows 11 Fluent elevation border (WinUI 3 SurfaceStroke gradient, zero double lines)
-    const D2D1_RECT_F inset = D2D1::RectF(rect.left + 0.5f, rect.top + 0.5f, rect.right - 0.5f, rect.bottom - 0.5f);
-    const float inset_r = std::max(0.5f, radius - 0.5f);
+    const float stroke_w = emphasized_border ? 1.5f : 1.0f;
+    const float half_sw = stroke_w * 0.5f;
+    const D2D1_RECT_F inset = D2D1::RectF(rect.left + half_sw, rect.top + half_sw, rect.right - half_sw, rect.bottom - half_sw);
+    const float inset_r = std::max(0.5f, radius - half_sw);
     const float outline = emphasized_border ? 0.88f : (0.35f + 0.65f * fade);
     if (emphasized_border) {
         d2d_dc_->DrawRoundedRectangle(D2D1::RoundedRect(inset, inset_r, inset_r),
-                                      Brush(accent_argb, outline), 1.5f);
+                                      Brush(accent_argb, outline), stroke_w);
     } else {
         const uint64_t key = (dark_mode ? 1ull : 0ull) | (elevated_hover ? 2ull : 0ull) | 0x100ull;
         if (!border_grad_brush_ || border_grad_key_ != key) {
@@ -4482,6 +4836,13 @@ void DesktopRenderer::DrawGroupCard(const model::DesktopGroup& group,
                       Brush(text_sec, 0.85f));
             after_count = count_rc.right + 20.0f;
         }
+        if (!group.mapped_folder_path.empty()) {   // 映射文件夹: a link after the count (a warning when it is gone)
+            const wchar_t link_glyph[2] = {group.mapped_folder_missing ? L'\xE7BA' : L'\xE71B', 0};
+            DrawGlyph(d2d_dc_.Get(), link_glyph, 1, fmt_fluent_12_.Get(),
+                      D2D1::RectF(after_count + 4.0f, rc.top, after_count + 20.0f, hdr_bottom),
+                      group.mapped_folder_missing ? Brush(dark ? 0xFFFFC857u : 0xFFB45309u) : Brush(text_sec, 0.85f));
+            after_count += 20.0f;
+        }
         const float filter_room = rc.right - static_cast<float>(GroupHeaderActionsWidth(actual_frame.w)) - after_count - 24.0f;
         if (filtered && filter_room > 24.0f) {
             const wchar_t funnel[2] = {L'\xE71C', 0};
@@ -4567,7 +4928,7 @@ void DesktopRenderer::DrawGroupCard(const model::DesktopGroup& group,
                               D2D1::RectF(chip_rc.left + 20.0f, chip_rc.top, chip_rc.right - 6.0f, chip_rc.bottom),
                               Brush(accent_fg));
         } else if (group_hovered && !group.mapped_folder_path.empty() && actual_frame.w >= 260) {
-            const std::wstring chip_txt = L"目录 · " + MappedFolderLeafName(group.mapped_folder_path);
+            const std::wstring chip_txt = L"映射 · " + MappedFolderLeafName(group.mapped_folder_path);
             const float txt_w = std::min(152.0f, MeasureSingleLineWidth(chip_txt, fmt_pill_.Get(), 152.0f));
             const float chip_w = txt_w + 28.0f;
             const D2D1_RECT_F chip_rc = D2D1::RectF(chip_right - chip_w, rc.top + 8.0f, chip_right, rc.top + 30.0f);
@@ -4616,13 +4977,16 @@ void DesktopRenderer::DrawGroupCard(const model::DesktopGroup& group,
 
         if (view.total_item_count == 0) {
             const wchar_t* empty_msg = L"把文件拖到这里";
-            if (!group.filter_text.empty()) {
+            if (group.mapped_folder_loading) {
+                empty_msg = l10n::Get(l10n::StringId::PickerLoading).c_str();
+            } else if (group.mapped_folder_read_failed) {
+                empty_msg = l10n::Get(l10n::StringId::DesktopMappedReadFailed).c_str();
+            } else if (group.mapped_folder_missing) {
+                empty_msg = l10n::Get(l10n::StringId::DesktopMappedMoved).c_str();
+            } else if (!group.filter_text.empty()) {
                 empty_msg = l10n::Get(l10n::StringId::DesktopGroupFilterNoMatch).c_str();
             } else if (!group.mapped_folder_path.empty()) {
-                const DWORD attrs = GetFileAttributesW(group.mapped_folder_path.c_str());
-                empty_msg = (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0)
-                                ? L"关联的文件夹不存在或已移动"
-                                : L"文件夹为空 · 拖入文件将存入此目录";
+                empty_msg = L"文件夹为空 · 拖入文件将存入此目录";
             }
             DrawWidgetText(empty_msg, static_cast<UINT32>(std::wcslen(empty_msg)), fmt_empty_hint_.Get(),
                               D2D1::RectF(rc.left + 12.0f, hdr_bottom, rc.right - 12.0f, rc.bottom - 8.0f),
@@ -5000,9 +5364,9 @@ void DesktopRenderer::DrawLooseIcons(const model::DesktopModelState& state,
     std::unordered_set<std::wstring> staged_paths;
     for (const auto& te : live_data.tray_entries) staged_paths.insert(te.path);
 
-    const model::PointI cell_sz = model::IconCellMetrics(state.settings.icon_size);
-    const float cw = static_cast<float>(std::max(cell_sz.x, model::kLooseCellW));
-    const float ch = static_cast<float>(std::max(cell_sz.y, model::kLooseCellH));
+    const model::PointI cell_sz = model::LooseCellMetrics(state.settings.icon_size);
+    const float cw = static_cast<float>(cell_sz.x);
+    const float ch = static_cast<float>(cell_sz.y);
     const uint32_t accent = ResolveAccentArgb(0, state.settings, interaction);
     const bool has_search = !interaction.search_highlight_query.empty();
 
@@ -5460,7 +5824,7 @@ text_contrast::Srgb MaterialBlend(text_contrast::Srgb background, text_contrast:
 }
 
 text_contrast::Samples DesktopRenderer::CardBackgroundSamples(const D2D1_RECT_F& rect,
-    model::CardMaterial material, uint8_t opacity_percent, bool theme_dark) const {
+    model::CardMaterial material, uint8_t opacity_percent, bool theme_dark, bool flow_bar) const {
     const auto theme = ui::MakeTheme(theme_dark, ui::HexColor(0x0078D4u));
     const text_contrast::Srgb solid{theme.bg.r, theme.bg.g, theme.bg.b};
     auto samples = backdrop_.SampleColors(rect);
@@ -5475,9 +5839,7 @@ text_contrast::Samples DesktopRenderer::CardBackgroundSamples(const D2D1_RECT_F&
     const bool liquid_glass = (material == model::CardMaterial::LiquidGlass && !tile_glass_.Unavailable());
     const bool mica = material == model::CardMaterial::Mica || material == model::CardMaterial::MicaAlt;
     const bool live_acrylic = material == model::CardMaterial::Acrylic && native_acrylic_allowed_ && host_backdrop_.Active();
-    const bool sampled_acrylic = material == model::CardMaterial::Acrylic &&
-        ((!using_dcomp_ && !vsurf_ && hwnd_ == nullptr) ||
-         (pulse::os::TrueWindowsBuild() < 22000 && native_acrylic_allowed_ && !host_backdrop_.Active()));
+    const bool sampled_acrylic = material == model::CardMaterial::Acrylic && UsesSampledAcrylic();
     text_contrast::TransformSamples(samples, [&](auto wallpaper) {
         auto surface = solid;
         if (liquid_glass) {
@@ -5491,8 +5853,8 @@ text_contrast::Samples DesktopRenderer::CardBackgroundSamples(const D2D1_RECT_F&
             surface = MaterialBlend(wallpaper, tint,
                                     CardMicaProfile(material == model::CardMaterial::MicaAlt, theme_dark));
         } else if (live_acrylic || sampled_acrylic) {
-            const auto tint = CardMaterialTint(theme_dark);
-            const auto profile = CardSurfaceProfile(theme_dark, opacity_percent);
+            const auto tint = CardMaterialTint(theme_dark, flow_bar);
+            const auto profile = CardSurfaceProfile(theme_dark, opacity_percent, flow_bar);
             if (live_acrylic) {
                 // HostBackdropLayer uses WinUI/WUC BlendEffect where `luminosity_opacity` clamps
                 // luminance and `tint_opacity` blends chroma (inverted relative to raw D2D Mica).
@@ -5504,8 +5866,7 @@ text_contrast::Samples DesktopRenderer::CardBackgroundSamples(const D2D1_RECT_F&
                     std::clamp(lum + (wallpaper.r - lum) * 1.28f, 0.0f, 1.0f),
                     std::clamp(lum + (wallpaper.g - lum) * 1.28f, 0.0f, 1.0f),
                     std::clamp(lum + (wallpaper.b - lum) * 1.28f, 0.0f, 1.0f)};
-                surface = text_contrast::SourceOver(saturated, {tint.r, tint.g, tint.b},
-                    std::clamp(profile.luminosity_opacity, 0.55f, 0.90f));
+                surface = text_contrast::SourceOver(saturated, {tint.r, tint.g, tint.b}, profile.luminosity_opacity);
             }
         }
         return text_contrast::SourceOver(wallpaper, surface, fade);
@@ -5551,8 +5912,9 @@ bool DesktopRenderer::CardInkLight(const D2D1_RECT_F& rect, model::CardMaterial 
     if (material == model::CardMaterial::LiquidGlass) {
         return ResolveLiquidGlassDark(card_id, rect, opacity_percent, theme_dark);
     }
-    return text_contrast::ChooseInk(CardBackgroundSamples(rect, material, opacity_percent, theme_dark),
-        0xFAFFFFFFu, 0xFA1B2028u, theme_dark).light;
+    const auto samples = CardBackgroundSamples(rect, material, opacity_percent, theme_dark,
+                                               IsFlowBar(card_id, current_glass_settings_));
+    return text_contrast::ChooseInk(samples, 0xFAFFFFFFu, 0xFA1B2028u, theme_dark).light;
 }
 
 text_contrast::Samples DesktopRenderer::TileBackgroundSamples(const model::DesktopTile& tile,
@@ -5906,8 +6268,12 @@ void DesktopRenderer::DrawLiveTile(const model::DesktopTile& tile_in,
             d2d_dc_->DrawBitmap(sys_icon, D2D1::RectF(L0 - 2.0f, rect.top + 9.0f, L0 - 2.0f + bs.width * k, rect.top + 9.0f + bs.height * k),
                                 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
         } else {
-            const wchar_t gl[2] = {TileFluentGlyph(tile), 0};
-            DrawVectorGlyph(d2d_dc_.Get(), gl[0], D2D1::RectF(L0, rect.top + 11.0f, L0 + 26.0f, rect.top + 37.0f), 24.0f, Brush(text_pri));
+            // The widgets' filled symbols (widget_symbols.h); the outline glyph for kinds without one.
+            const wchar_t gl = TileFluentGlyph(tile);
+            const D2D1_RECT_F gb = D2D1::RectF(L0, rect.top + 11.0f, L0 + 26.0f, rect.top + 37.0f);
+            if (!DrawWidgetSymbol(d2d_dc_.Get(), gl, gb, 25.0f, Brush(text_pri))) {
+                DrawVectorGlyph(d2d_dc_.Get(), gl, gb, 24.0f, Brush(text_pri));
+            }
         }
         if (!show_title) return;
         draw_text(title, FaceFormat(12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, false),
@@ -6468,23 +6834,25 @@ void DesktopRenderer::DrawLiveTile(const model::DesktopTile& tile_in,
     }
 
     case model::TileKind::DiskRing: {
-        mount::DriveSpaceStats ds{L"C:\\", 0, 0};
-        if (!live_data.drives.empty()) {
-            ds = live_data.drives.front();
-        } else {
-            ds = mount::QueryDriveSpaceStats(tile.target_path.empty() ? L"C:\\" : tile.target_path);
+        if (live_data.drives.empty()) {
+            draw_text(L"—", fmt_caption_.Get(), rect, text_sec);
+            break;
         }
+        const auto pinned = std::find_if(live_data.drives.begin(), live_data.drives.end(), [&](const auto& d) {
+            return !tile.target_path.empty() && _wcsnicmp(d.root_path.c_str(), tile.target_path.c_str(), 2) == 0;
+        });
+        const auto& ds = pinned != live_data.drives.end() ? *pinned : live_data.drives.front();
         const uint64_t used = (ds.total_bytes > ds.free_bytes) ? (ds.total_bytes - ds.free_bytes) : 0;
         const float ratio = ds.total_bytes > 0
                                 ? std::clamp(static_cast<float>(static_cast<double>(used) / static_cast<double>(ds.total_bytes)), 0.0f, 1.0f)
-                                : 0.76f;
+                                : 0.0f;
 
         const wchar_t drive_letter = (!ds.root_path.empty() && std::iswalpha(ds.root_path[0]))
                                          ? static_cast<wchar_t>(std::towupper(ds.root_path[0]))
                                          : (!tile.title.empty() && std::iswalpha(tile.title[0])
                                                 ? static_cast<wchar_t>(std::towupper(tile.title[0]))
                                                 : L'C');
-        const std::wstring free_compact = ds.total_bytes > 0 ? FormatBytesCompact(ds.free_bytes) : L"140 GB";
+        const std::wstring free_compact = ds.total_bytes > 0 ? FormatBytesCompact(ds.free_bytes) : L"—";
 
         const uint32_t disk_col = (ratio >= 0.86f) ? col_red : ((ratio >= 0.72f) ? col_disk : col_mem);
         if (tile.size.cols == 1) {
@@ -6529,8 +6897,9 @@ void DesktopRenderer::DrawLiveTile(const model::DesktopTile& tile_in,
             }
             if (tile.size.rows >= 2 && live_data.drives.size() > 1) {
                 float dy = rect.top + 110.0f;
-                for (size_t di = 1; di < live_data.drives.size() && dy + 24.0f <= rect.bottom - 8.0f; ++di) {
-                    const auto& drv = live_data.drives[di];
+                for (const auto& drv : live_data.drives) {
+                    if (&drv == &ds) continue;
+                    if (dy + 24.0f > rect.bottom - 8.0f) break;
                     const uint64_t du = drv.total_bytes > drv.free_bytes ? (drv.total_bytes - drv.free_bytes) : 0;
                     const float dr = drv.total_bytes > 0
                         ? std::clamp(static_cast<float>(static_cast<double>(du) / static_cast<double>(drv.total_bytes)), 0.0f, 1.0f)

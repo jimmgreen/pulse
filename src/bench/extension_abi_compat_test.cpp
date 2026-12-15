@@ -225,6 +225,8 @@ struct HeadlessHostContext {
             return sizeof(PulseFileOpsV3);
         case PULSE_FILEOPS_VERSION_4:
             return sizeof(PulseFileOpsV4);
+        case 5:
+            return sizeof(PulseFileOpsV5);
         default:
             return 0;
         }
@@ -412,7 +414,7 @@ void TestDimension1HostAndPluginNegotiation(const fs::path& fixture_dll, const f
 }
 
 // ============================================================================
-// Dimension 2: Cross-version PulseFileOps V1..V4 prefix negotiation & canary
+// Dimension 2: Cross-version PulseFileOps V1..V5 prefix negotiation & canary
 // ============================================================================
 void TestDimension2FileOpsCrossVersionCanaries() {
     using namespace pulse::extensions::authorization;
@@ -499,6 +501,7 @@ void TestDimension2FileOpsCrossVersionCanaries() {
         return PULSE_OK;
     };
 
+    backend.can_observe = [](const auto&) { return true; };
     FileOpsAdapter adapter(caller, std::move(backend));
     HeadlessHostContext host_ctx{nullptr, &adapter, nullptr, nullptr};
 
@@ -589,15 +592,28 @@ void TestDimension2FileOpsCrossVersionCanaries() {
     Check(v4_calls_ok && canaries_intact(buf_v4, sizeof(PulseFileOpsV4)) && cancel_count == 3u,
           "D2.4: PulseFileOpsV4 query preserves V3 prefix, executes tree + get_item, and preserves 0xA5 canaries");
 
+    std::array<uint8_t, 128> buf_v5{};
+    buf_v5.fill(0xA5);
+    const auto s_v5 = HeadlessHostContext::QueryInterface(
+        &host_ctx, pulse::sdk::View(PULSE_FILEOPS_INTERFACE_NAME), 5u, buf_v5.data(), sizeof(PulseFileOpsV5));
+    PulseFileOpsV5 v5{};
+    static_assert(sizeof(v5) < sizeof(buf_v5));
+    std::memcpy(&v5, buf_v5.data(), sizeof(v5));
+    uint32_t rows = UINT32_MAX;
+    Check(s_v5 == PULSE_OK && v5.version == 5u && v5.size == sizeof(v5) &&
+          v5.get_item == v4.get_item && v5.list && v5.peek && v5.release && v5.subscribe && v5.unsubscribe &&
+          v5.list(v5.context, nullptr, 0, &rows) == PULSE_OK && rows <= PULSE_FILEOPS_QUEUE_MAX_REQUESTS &&
+          canaries_intact(buf_v5, sizeof(v5)), "D2.5: V5 preserves V4, lists the queue and keeps canaries");
+
     // Negative version & undersized out_size checks
     std::array<uint8_t, 128> neg_buf{};
     neg_buf.fill(kCanary);
     const PulseStatus s_ver0 = HeadlessHostContext::QueryInterface(
         &host_ctx, pulse::sdk::View(PULSE_FILEOPS_INTERFACE_NAME), 0u, neg_buf.data(), sizeof(PulseFileOpsV4));
-    const PulseStatus s_ver5 = HeadlessHostContext::QueryInterface(
-        &host_ctx, pulse::sdk::View(PULSE_FILEOPS_INTERFACE_NAME), 5u, neg_buf.data(), sizeof(PulseFileOpsV4));
+    const PulseStatus s_ver6 = HeadlessHostContext::QueryInterface(
+        &host_ctx, pulse::sdk::View(PULSE_FILEOPS_INTERFACE_NAME), 6u, neg_buf.data(), sizeof(PulseFileOpsV4));
     const PulseStatus s_direct_ver0 = adapter.Query(0u, neg_buf.data(), sizeof(PulseFileOpsV4));
-    const PulseStatus s_direct_ver5 = adapter.Query(5u, neg_buf.data(), sizeof(PulseFileOpsV4));
+    const PulseStatus s_direct_ver6 = adapter.Query(6u, neg_buf.data(), sizeof(PulseFileOpsV4));
 
     bool undersized_rejected = true;
     for (const auto [ver, exact_sz] : {
@@ -605,6 +621,7 @@ void TestDimension2FileOpsCrossVersionCanaries() {
              std::pair{2u, static_cast<uint32_t>(sizeof(PulseFileOpsV2))},
              std::pair{3u, static_cast<uint32_t>(sizeof(PulseFileOpsV3))},
              std::pair{4u, static_cast<uint32_t>(sizeof(PulseFileOpsV4))},
+             std::pair{5u, static_cast<uint32_t>(sizeof(PulseFileOpsV5))},
          }) {
         if (HeadlessHostContext::QueryInterface(
                 &host_ctx, pulse::sdk::View(PULSE_FILEOPS_INTERFACE_NAME), ver, neg_buf.data(), exact_sz - 1u) !=
@@ -615,10 +632,10 @@ void TestDimension2FileOpsCrossVersionCanaries() {
             undersized_rejected = false;
         }
     }
-    Check(s_ver0 == PULSE_ERROR_ABI && s_ver5 == PULSE_ERROR_ABI &&
-              s_direct_ver0 == PULSE_ERROR_ABI && s_direct_ver5 == PULSE_ERROR_ABI &&
+    Check(s_ver0 == PULSE_ERROR_ABI && s_ver6 == PULSE_ERROR_ABI &&
+              s_direct_ver0 == PULSE_ERROR_ABI && s_direct_ver6 == PULSE_ERROR_ABI &&
               undersized_rejected && canaries_intact(neg_buf, 0),
-          "D2.5: Version 0, version 5, and undersized out_size fail with PULSE_ERROR_ABI without touching 0xA5 canaries");
+          "D2.6: Version 0, version 6, and undersized out_size fail with PULSE_ERROR_ABI without touching 0xA5 canaries");
 
     adapter.Close();
 }

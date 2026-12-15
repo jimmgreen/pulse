@@ -22,6 +22,10 @@ namespace {
 constexpr wchar_t kPad = 0xFFFC;   // room for a chip's or code span's padding
 constexpr int kTargetsPerBlock = 256;
 
+uint64_t BoxKey(uint32_t id, int box) {
+    return (static_cast<uint64_t>(id) << 32) | static_cast<uint32_t>(box);
+}
+
 std::wstring L10n(l10n::StringId id) { return l10n::Get(id).c_str(); }
 
 std::wstring Format(l10n::StringId id, int a, int b = 0) {
@@ -240,6 +244,14 @@ const AiRichDoc* AiPanelView::RichFor(Compositor* compositor, const AiBlockView&
     next.used = true;
     next.user = user;
     BuildRich(compositor, block, width, s, next, reuse);
+    // A wider panel or a shorter streamed table can reduce the old overflow.
+    for (size_t i = 0; i < next.boxes.size(); ++i) {
+        auto offset = rc.box_scroll.find(BoxKey(block.id, static_cast<int>(i)));
+        if (offset == rc.box_scroll.end()) continue;
+        const auto& box = next.boxes[i];
+        offset->second = std::clamp(offset->second, 0.0f,
+            (std::max)(0.0f, box.content_w - (box.view_right - box.view_left)));
+    }
     doc = std::move(next);
     return &doc;
 }
@@ -692,7 +704,7 @@ void AiPanelView::BuildRich(Compositor* compositor, const AiBlockView& block, fl
 
 float AiPanelView::BoxScroll(uint32_t id, int box) const {
     if (!rich_) return 0.0f;
-    auto it = rich_->box_scroll.find((static_cast<uint64_t>(id) << 16) | static_cast<uint64_t>(box & 0xFFFF));
+    auto it = rich_->box_scroll.find(BoxKey(id, box));
     return it == rich_->box_scroll.end() ? 0.0f : it->second;
 }
 
@@ -947,13 +959,23 @@ void AiPanelView::DrawRich(Compositor* compositor, const AiRichDoc& doc, const A
                                           index * kTargetsPerBlock + box.target}});
         }
         const float view_w = box.view_right - box.view_left;
-        if (box.content_w > view_w + 0.5f) {
+        if (view_w > 1.0f && box.content_w > view_w + 0.5f) {
             const float sx = BoxScroll(block.id, static_cast<int>(bi));
             const float k = view_w / box.content_w;
-            const float tw2 = (std::max)(24.0f * s, view_w * k);
+            const float tw2 = (std::min)(view_w - 1.0f, (std::max)(24.0f * s, view_w * k));
             const float tx = ox + box.view_left + (view_w - tw2) * (sx / (box.content_w - view_w));
             const float ty = oy + box.body_bottom - (box.table ? 5.0f : 6.0f) * s;
-            c.Fill(D2D1::RectF(tx, ty, tx + tw2, ty + 4.0f * s), 2.0f * s, pal.line);
+            const uint64_t key = BoxKey(block.id, static_cast<int>(bi));
+            const int bar = static_cast<int>(rc.box_bars.size());
+            rc.box_bars.push_back({key, clip_to(r, area), ox + box.view_left, view_w, tw2, box.content_w - view_w});
+            const D2D1_RECT_F track = clip_to(D2D1::RectF(ox + box.view_left, ty - 3.0f * s,
+                ox + box.view_right, ty + 7.0f * s), area);
+            if (track.right > track.left && track.bottom > track.top)
+                conv_hits_.push_back({track, {AiPanelPart::BoxScrollbar, bar}});
+            const bool active = (scroll_drag_ == 2 && rc.dragged_box == key) ||
+                vm.hover == AiPanelHit{AiPanelPart::BoxScrollbar, bar};
+            c.Fill(D2D1::RectF(tx, ty, tx + tw2, ty + 4.0f * s), 2.0f * s,
+                   active ? pal.text2 : Alpha(pal.text3, 0.78f));
         }
     }
     // Link and chip hit rects.
@@ -996,6 +1018,7 @@ void AiPanelView::BeginRichFrame(const AiPanelViewModel& vm) {
     if (!rich_) rich_ = std::make_unique<RichCache>();
     RichCache& rc = *rich_;
     rc.spots.clear();
+    rc.box_bars.clear();
     rc.ids.clear();
     rc.ordinal.clear();
     rc.ids.reserve(vm.blocks.size());
@@ -1021,7 +1044,7 @@ void AiPanelView::EndRichFrame() {
         rc.dragging = false;
     }
     for (auto it = rc.box_scroll.begin(); it != rc.box_scroll.end();) {
-        if (!rc.docs.count(static_cast<uint32_t>(it->first >> 16))) it = rc.box_scroll.erase(it);
+        if (!rc.docs.count(static_cast<uint32_t>(it->first >> 32))) it = rc.box_scroll.erase(it);
         else ++it;
     }
 }
@@ -1309,24 +1332,36 @@ void AiPanelView::MarkCopied(const AiPanelHit& hit, uint64_t now_ms) {
 }
 
 bool AiPanelView::ScrollBoxAt(float x, float y, float dx) {
-    if (!rich_ || !In(conversation_rect_, x, y)) return false;
-    for (const AiRichSpot& spot : rich_->spots) {
-        auto it = rich_->docs.find(spot.id);
-        if (it == rich_->docs.end()) continue;
-        const AiRichDoc& d = it->second;
-        const AiRichPiece& p = d.pieces[static_cast<size_t>(spot.piece)];
-        if (p.box < 0) continue;
-        const AiRichBox& box = d.boxes[static_cast<size_t>(p.box)];
-        // The box's frame on screen: the spot's origin less the piece's offset.
-        const float oy = spot.oy - p.y;
-        const float sx = BoxScroll(spot.id, p.box);
-        const float ox = spot.ox - p.x + sx;
-        if (!In(D2D1::RectF(ox + box.r.left, oy + box.r.top, ox + box.r.right, oy + box.r.bottom), x, y)) continue;
-        const float max_x = (std::max)(0.0f, box.content_w - (box.view_right - box.view_left));
-        if (max_x <= 0.0f) return false;
-        float& v = rich_->box_scroll[(static_cast<uint64_t>(spot.id) << 16) | static_cast<uint64_t>(p.box & 0xFFFF)];
+    if (!rich_ || !drawn_ || !open_ || was_empty_ || !In(conversation_rect_, x, y)) return false;
+    for (const auto& bar : rich_->box_bars) {
+        if (!In(bar.frame, x, y)) continue;
+        float& v = rich_->box_scroll[bar.key];
         // Over a box the wheel is its own, even at an end (the page stays put).
-        v = std::clamp(v + dx, 0.0f, max_x);
+        v = std::clamp(v + dx, 0.0f, bar.max_offset);
+        return true;
+    }
+    return false;
+}
+
+bool AiPanelView::BeginBoxScroll(int index, float x) {
+    if (!rich_ || index < 0 || static_cast<size_t>(index) >= rich_->box_bars.size()) return false;
+    const auto& bar = rich_->box_bars[static_cast<size_t>(index)];
+    const float left = bar.left + (bar.width - bar.thumb) * rich_->box_scroll[bar.key] / bar.max_offset;
+    drag_grab_ = fluent::ScrollbarGrabOffset(left, bar.thumb, x);
+    rich_->dragged_box = bar.key;
+    scroll_drag_ = 2;
+    DragBoxScroll(x);
+    return true;
+}
+
+bool AiPanelView::DragBoxScroll(float x) {
+    if (!rich_ || !drawn_ || !open_ || was_empty_) return false;
+    for (const auto& bar : rich_->box_bars) {
+        if (bar.key != rich_->dragged_box) continue;
+        float& offset = rich_->box_scroll[bar.key];
+        const float next = fluent::ScrollbarDragOffset(bar.left, bar.width, bar.thumb, bar.max_offset, x, drag_grab_);
+        if (offset == next) return false;
+        offset = next;
         return true;
     }
     return false;
@@ -1334,7 +1369,8 @@ bool AiPanelView::ScrollBoxAt(float x, float y, float dx) {
 
 // ------------------------------------------------- the mini toolbar ------
 
-void AiPanelView::DrawSelectionBar(Compositor* compositor, const AiPanelViewModel& vm, const Palette& pal, float s) {
+void AiPanelView::DrawSelectionBar(Compositor* compositor, const AiPanelViewModel& vm, const Palette& base, float s) {
+    auto pal = base;
     if (!rich_) return;
     RichCache& rc = *rich_;
     rc.bar_rect = rc.bar_copy = rc.bar_quote = rc.bar_search = {};
@@ -1375,7 +1411,7 @@ void AiPanelView::DrawSelectionBar(Compositor* compositor, const AiPanelViewMode
     const D2D1_RECT_F box = D2D1::RectF(x, y, x + w, y + h);
     rc.bar_rect = box;
     c.Shadow(box, 9.0f * s, 24.0f * s, 8.0f * s, pal.shadow);
-    c.Fill(box, 9.0f * s, pal.card);
+    if (!PaintFlyout(box, 9.0f * s, pal)) c.Fill(box, 9.0f * s, pal.card);
     c.Stroke(box, 9.0f * s, pal.line);
     float bx = box.left + 3.0f * s;
     const auto button = [&](const std::wstring& t, AiIcon icon, float bwid, AiPanelPart part, D2D1_RECT_F& out) {

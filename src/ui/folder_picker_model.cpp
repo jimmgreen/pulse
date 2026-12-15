@@ -140,7 +140,9 @@ bool PickerAllowsAttributes(DWORD attributes, const PickerOptions& options) {
 bool PickerShowsEntry(DWORD attributes, std::wstring_view name, PickerMode mode, const PickerOptions& options) {
     if (name.empty() || name == L"." || name == L"..") return false;
     if (!PickerAllowsAttributes(attributes, options)) return false;
-    if (!options.search.empty()) {
+    if (!options.search.empty() && options.search_match) {
+        if (!options.search_match(name)) return false;
+    } else if (!options.search.empty()) {
         std::wstring folded(name), needle(options.search);
         for (auto& c : folded) c = static_cast<wchar_t>(std::towlower(c));
         for (auto& c : needle) c = static_cast<wchar_t>(std::towlower(c));
@@ -160,7 +162,7 @@ void SortPickerEntries(std::vector<PickerEntry>& entries, const PickerOptions& o
         int order = 0;
         if (options.sort == PickerSort::Modified) order = CompareFileTime(&a.modified, &b.modified);
         else if (options.sort == PickerSort::Size) order = a.size < b.size ? -1 : a.size > b.size ? 1 : 0;
-        else if (options.sort == PickerSort::Type) {
+        else if (options.sort == PickerSort::Type && !a_folder) {
             auto extension = [](const std::wstring& name) { const auto dot = name.rfind(L'.'); return dot == std::wstring::npos ? std::wstring() : name.substr(dot); };
             order = CompareNames(extension(a.name), extension(b.name));
         }

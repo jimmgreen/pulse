@@ -49,6 +49,19 @@ void WalkNode(const PulseUiModelNode* n, size_t depth, size_t& nodes, size_t& ma
     }
 }
 struct Host {
+    std::set<std::string> controls;
+    pulse::extensions::UiTree rendered;
+    void Capture(const PulseUiModelTree* t) {
+        Validate(t);
+        rendered = g_last_ui_tree;
+        controls.clear();
+        auto visit = [&](auto&& recurse, const PulseUiModelNode& n) -> void {
+            if (n.state.present) controls.insert(Str(n.state.value));
+            if (n.children.present)
+                for (uint32_t i = 0; i < n.children.count; ++i) recurse(recurse, n.children.data[i]);
+        };
+        visit(visit, *t->root);
+    }
     std::map<std::string,std::string> all_states;
     std::map<std::string,std::pair<PulseUiClickFn,void*>> command_callbacks;
     unsigned saves=0;
@@ -103,7 +116,7 @@ struct Host {
             api.create = [](void* p, PulseStringView, const PulseUiModelTree* tree, uint64_t* id) -> PulseStatus {
                 auto& h = *static_cast<Host*>(p);
                 if (tree) {
-                    Validate(tree);
+                    h.Capture(tree);
                     if (model_capture) model_capture(tree);
                     h.tree_nodes = 0;
                     h.tree_max_depth = 0;
@@ -147,7 +160,7 @@ struct Host {
             api.update = [](void* p, uint64_t, const PulseUiModelTree* tree) -> PulseStatus {
                 auto& h = *static_cast<Host*>(p);
                 if (!tree || !tree->root) return PULSE_ERROR_ARGUMENT;
-                Validate(tree);
+                h.Capture(tree);
                 size_t nodes = 0, depth = 0, id = 0, opt = 0, text = 0;
                 WalkNode(tree->root, 0, nodes, depth, id, opt, text);
                 // The SDK rejects it (sdk/native/include/pulse/ui_model.h: nodes 384/depth 12, states 128).
@@ -186,6 +199,18 @@ struct Host {
         PulseResourcesReply reply{}; reply.status = PULSE_OK; reply.settings = {version, &setting, 1, 0};
         cb(user, &reply);
     }
+    void LoadEmpty(uint64_t version) {
+        stored.clear();
+        auto cb = get; auto* user = get_user; get = nullptr;
+        PulseResourcesReply reply{}; reply.status = PULSE_OK; reply.settings = {version, nullptr, 0, 0};
+        cb(user, &reply);
+    }
+    void LoadError(const char* err) {
+        auto cb = get; auto* user = get_user; get = nullptr;
+        const std::string code = err ? err : "io_error";
+        PulseResourcesReply reply{}; reply.status = PULSE_ERROR_STATE; reply.error = Sv(code);
+        cb(user, &reply);
+    }
     void SaveReply(bool conflict, uint64_t version) {
         if (!set) return;
         if(!conflict)stored=inflight_value;
@@ -194,6 +219,44 @@ struct Host {
         PulseResourcesReply reply{}; reply.status = conflict ? PULSE_ERROR_STATE : PULSE_OK;
         if (conflict) reply.error = Sv(error);
         reply.settings.version = version; cb(user, &reply);
+    }
+};
+
+// V2 uses a separate model/events adapter for each panel, but one resource store.
+struct TabHost {
+    Host storage;
+    std::map<uint64_t, Host> panels;
+    std::vector<std::string> ids;
+    size_t reject_at = 0;
+    static PulseStatus PULSE_CALL Query(void* ctx, PulseStringView name, uint32_t version, void* out, uint32_t size) {
+        auto& self = *static_cast<TabHost*>(ctx);
+        if (Str(name) != PULSE_SETTINGS_PAGES_INTERFACE_NAME || version != PULSE_SETTINGS_PAGES_VERSION_2)
+            return Host::Query(&self.storage, name, version, out, size);
+        if (size != sizeof(PulseSettingsPagesV2)) return PULSE_ERROR_ARGUMENT;
+        PulseSettingsPagesV2 api{};
+        api.context = ctx;
+        api.create_tab = [](void* p, const PulseSettingsTabDesc* d, const PulseUiModelTree* t, uint64_t* id) -> PulseStatus {
+            auto& h = *static_cast<TabHost*>(p);
+            if (!d || !t || d->size != sizeof(*d) || d->order != static_cast<int32_t>(h.ids.size()) ||
+                h.reject_at == h.ids.size() + 1) return PULSE_ERROR_ARGUMENT;
+            h.ids.push_back(Str(d->id));
+            *id = h.ids.size();
+            auto& panel = h.panels[*id];
+            PulseSettingsPagesV1 v1{};
+            Host::Query(&panel, Sv(PULSE_SETTINGS_PAGES_INTERFACE_NAME), 1, &v1, sizeof(v1));
+            uint64_t unused = 0;
+            return v1.create(&panel, d->title, t, &unused);
+        };
+        api.query = [](void* p, uint64_t id, PulseStringView n, uint32_t v, void* o, uint32_t bytes) -> PulseStatus {
+            auto& panels = static_cast<TabHost*>(p)->panels;
+            if (!panels.contains(id)) return PULSE_ERROR_ARGUMENT;
+            return Host::Query(&panels.at(id), n, v, o, bytes);
+        };
+        api.remove = [](void* p, uint64_t id) -> PulseStatus {
+            return static_cast<TabHost*>(p)->panels.erase(id) ? PULSE_OK : PULSE_ERROR_ARGUMENT;
+        };
+        std::memcpy(out, &api, size);
+        return PULSE_OK;
     }
 };
 }
@@ -319,10 +382,111 @@ int main(int argc, char** argv) {
     pulse::desktop::plugin::DesktopSettingsPage page;
     int failed = 0;
     auto check = [&](bool ok, const char* name) { std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", name); failed += !ok; };
+    {
+        TabHost tabs;
+        PulseHostV1 api{sizeof(PulseHostV1), 1, &tabs, TabHost::Query};
+        pulse::desktop::plugin::DesktopSettingsPage controller;
+        std::vector<std::string> invoked;
+        if (controller.Open(&api, {}, [&](std::string_view cmd) { invoked.emplace_back(cmd); }) != PULSE_OK ||
+            tabs.panels.size() != 5 || !tabs.storage.get) return 1;
+        check(tabs.ids == std::vector<std::string>{"common", "dock", "appearance", "widgets", "pulse"},
+              "five ordered native settings tabs share the package resource store");
+        tabs.storage.Load("{}", 10);
+        auto& common = tabs.panels.at(1);
+        auto& dock = tabs.panels.at(2);
+        auto& appearance = tabs.panels.at(3);
+        auto& widgets = tabs.panels.at(4);
+        auto& integration = tabs.panels.at(5);
+        // Compare actual controls (not just state definitions) including every conditional branch.
+        Host legacy;
+        PulseHostV1 legacy_api{sizeof(PulseHostV1), 1, &legacy, Host::Query};
+        pulse::desktop::plugin::DesktopSettingsPage single;
+        if (single.Open(&legacy_api, {}, {}) != PULSE_OK) return 1;
+        legacy.Load("{}", 10);
+        bool complete = true;
+        std::set<std::string> coverage;
+        for (int i = 0; i < 8; ++i) {
+            const auto tab = std::to_string(i);
+            widgets.SelectKey("w_tab", tab.c_str());
+            legacy.SelectKey("w_tab", tab.c_str());
+            std::set<std::string> combined;
+            for (const auto& [id, panel] : tabs.panels) {
+                for (const auto& key : panel.controls) {
+                    if (!combined.insert(key).second || !panel.all_states.contains(key)) complete = false;
+                }
+            }
+            if (combined != legacy.controls) complete = false;
+            coverage.insert(combined.begin(), combined.end());
+        }
+        std::printf("[INFO] V2 distinct control keys: %zu\n", coverage.size());
+        check(complete && coverage.size() >= 60 && tabs.storage.saves == 0 && common.updates == 0 && dock.updates == 0,
+              "all eight widget views match single-page controls without writes or rebuilding other tabs");
+        common.SelectKey("desktop_mode_full", "true");
+        check(dock.all_states["dock_enabled"] == "true" && dock.all_states["stage_manager"] == "true" &&
+              dock.all_states["dock_taskbar"] == "true", "full preset synchronizes the Dock panel");
+        dock.SelectKey("dock_display", "2");
+        dock.SelectKey("dock_pos", "1");
+        check(dock.all_states["dock_fixed"] == "true" && dock.all_states["dock_style"] == "1" &&
+              dock.all_states["dock_can_magnify"] == "true", "fixed screen and side docking reveal matching controls");
+        dock.SelectKey("dock_style", "0");
+        dock.SelectKey("stage_manager", "false");
+        check(common.all_states["desktop_mode_custom"] == "true" && dock.all_states["dock_pos"] == "0" &&
+              dock.all_states["dock_can_magnify"] == "false", "Flow forces bottom and reports custom preset to Common");
+        appearance.SelectKey("material", "5");
+        appearance.SelectKey("wp_kind", "1");
+        controller.SetVideoWallpaperStatus("sample.mp4", "ready");
+        controller.SetStatusText("ok");
+        controller.SetAiOrganizerEnabled(false);
+        check(appearance.all_states["is_liquid_glass"] == "true" && appearance.all_states["is_video_wallpaper"] == "true" &&
+              appearance.all_states["video_status"].starts_with("sample.mp4") && common.all_states["status"] == "ok" &&
+              common.all_states["ai_organize_enabled"] == "false" && !common.all_states.contains("video_status"),
+              "async video and AI status stay on their owning panels");
+        widgets.SelectKey("w_tab", "4");
+        widgets.Command("pick-photo-folder");
+        appearance.Command("pick-video-wallpaper");
+        common.Command("run-health");
+        check(invoked == std::vector<std::string>{"pick-photo-folder", "pick-video-wallpaper", "run-health"},
+              "commands on independent adapters route once to the controller");
+        integration.SelectKey("sync_tray", "false");
+        tabs.storage.SaveReply(false, 11);
+        tabs.storage.SaveReply(false, 12);
+        check(pulse::desktop::plugin::DesktopPrefs::FromJson(tabs.storage.stored) == controller.Prefs() &&
+              !controller.Prefs().sync_tray && controller.Prefs().material == 5,
+              "changes across tabs survive coalesced save and reload");
+        controller.Close();
+        check(tabs.panels.empty(), "close removes every V2 panel");
+        TabHost partial;
+        partial.reject_at = 3;
+        api.context = &partial;
+        check(controller.Open(&api, {}, {}) == PULSE_OK && partial.panels.empty() && partial.storage.state &&
+              partial.storage.controls.contains("material") && partial.storage.controls.contains("dock_enabled") &&
+              partial.storage.controls.contains("w_tab"), "partial tab creation rolls back to the full V1 page");
+        controller.Close();
+    }
     check(page.Open(&host, {}, {}) == PULSE_OK && h.state && h.get, "real settings controller starts asynchronous load");
     check(h.initial_ui_material == "1" && h.initial_ui_opacity == "3" &&
-          page.Prefs().material == 1 && page.Prefs().opacity_percent == 60,
-          "default appearance is Acrylic (1) at 60% opacity (slider stop 3)");
+          page.Prefs().material == 1 && page.Prefs().opacity_percent == 60 &&
+          !page.Prefs().dock.enabled && !page.Prefs().dock.hide_taskbar && page.Prefs().dock.stage_manager == 0 &&
+          h.all_states["desktop_mode_only"] == "true" && h.all_states["stage_manager"] == "false",
+          "default appearance is Acrylic (1) at 60% opacity, organizing without Dock, taskbar takeover or Stage");
+    {
+        using pulse::desktop::plugin::DesktopPrefs;
+        const auto fresh_empty = DesktopPrefs::FromJson("{}");
+        check(fresh_empty.material == 1 && !fresh_empty.dock.enabled && fresh_empty.opacity_percent == 60 &&
+              fresh_empty.organize && !fresh_empty.dock.hide_taskbar && fresh_empty.dock.stage_manager == 0,
+              "empty persisted JSON defaults to Acrylic (1) with only organization active");
+        const auto legacy = DesktopPrefs::FromJson(R"({"dock":"d1;1,1,2,0,56,0,178,0"})");
+        check(legacy.dock.enabled && legacy.dock.hide_taskbar && legacy.dock.stage_manager == 2 &&
+              legacy.dock.position == 1 && legacy.dock.icon_size == 56,
+              "an original 8-field d1 keeps its old taskbar choice and leaves Stage unspecified");
+        pulse::desktop::DockPrefs host_dock{};
+        host_dock.stage_manager = 1;
+        check(pulse::desktop::DecodeDockPrefs(pulse::desktop::EncodeDockPrefs(legacy.dock), host_dock) &&
+              host_dock.stage_manager == 1 && host_dock.position == 1 &&
+              pulse::desktop::DecodeDockPrefs(L"d1;1,0,0,1,48,1,152,1,0,0,0,1,0", host_dock) &&
+              host_dock.stage_manager == 1 && !host_dock.hide_taskbar,
+              "legacy 13-field d1 and re-encoded unknown Stage both preserve an existing host choice");
+    }
     h.Select("4"); h.Load("{\"material\":3}", 5);
     check(page.Prefs().material == 4 && h.ui_material == "4" && h.expected_version == 5 && pulse::desktop::plugin::DesktopPrefs::FromJson(h.written).material == 4,
           "None selection survives a delayed initial persisted MicaAlt reply");
@@ -448,6 +612,43 @@ int main(int argc, char** argv) {
               "整理 + 小组件 switches back through desktop-view-organize");
         m.SelectKey("tiles", "false");
         check(!page.Prefs().tiles && sent.back() == "desktop-tiles-off", "显示小组件 is forwarded to the desktop");
+        m.SelectKey("dock_pos", "1");
+        m.SelectKey("dock_size", "2");
+        m.SelectKey("desktop_mode_dock", "true");
+        check(page.Prefs().dock.enabled && !page.Prefs().dock.hide_taskbar && page.Prefs().dock.stage_manager == 0 &&
+              m.all_states["desktop_mode_dock"] == "true" && m.all_states["dock_enabled"] == "true" &&
+              m.all_states["dock_taskbar"] == "false" && m.all_states["stage_manager"] == "false",
+              "With Dock leaves the taskbar visible and keeps Stage off");
+        m.SelectKey("desktop_mode_full", "true");
+        m.SelectKey("desktop_mode_dock", "false");
+        check(page.Prefs().dock.enabled && page.Prefs().dock.hide_taskbar && page.Prefs().dock.stage_manager == 1 &&
+              m.all_states["desktop_mode_full"] == "true" && m.all_states["desktop_mode_dock"] == "false" &&
+              m.all_states["stage_manager"] == "true" && m.all_states["dock_taskbar"] == "true",
+              "Full explicitly enables Dock, hides the taskbar and enables Stage, ignoring a radio deselection echo");
+        const auto full = pulse::desktop::plugin::DesktopPrefs::FromJson(page.Prefs().ToPersistedJson());
+        check(full.dock == page.Prefs().dock && !full.tiles && full.dock.position == 1 && full.dock.icon_size == 56,
+              "preset changes survive compact persistence without replacing Dock placement, size or widget settings");
+        m.SelectKey("stage_manager", "false");
+        check(page.Prefs().dock.enabled && page.Prefs().dock.hide_taskbar && page.Prefs().dock.stage_manager == 0 &&
+              m.all_states["desktop_mode_custom"] == "true" && m.all_states["desktop_mode_full"] == "false",
+              "independent Stage switch leaves a custom Dock and taskbar configuration intact");
+        m.SelectKey("desktop_mode_only", "true");
+        check(!page.Prefs().dock.enabled && !page.Prefs().dock.hide_taskbar && page.Prefs().dock.stage_manager == 0 &&
+              m.all_states["desktop_mode_only"] == "true" && m.all_states["desktop_mode_custom"] == "false" &&
+              !page.Prefs().tiles && page.Prefs().dock.position == 1,
+              "Organize only releases taskbar and Stage without resetting the user's other choices");
+        m.SelectKey("stage_manager", "true");
+        auto custom = page.Prefs();
+        custom.dock.hide_mode = 2;
+        check(page.ApplySyncFromHost(custom.ToJson()) && page.Prefs().dock == custom.dock &&
+              !page.Prefs().dock.enabled && page.Prefs().dock.stage_manager == 1 &&
+              m.all_states["desktop_mode_custom"] == "true" && m.all_states["stage_manager"] == "true",
+              "Stage can run without Dock, and a host sync does not reapply a preset");
+        m.SelectKey("view_mode_1", "true");
+        m.SelectKey("desktop_mode_only", "true");
+        check(page.Prefs().organize && m.all_states["view_mode_0"] == "true" &&
+              sent.back() == "desktop-organize-on" && page.Prefs().dock.stage_manager == 0,
+              "an explicit preset restores organization from the widgets-only view");
         page.Close();
     }
     {
@@ -488,6 +689,7 @@ int main(int argc, char** argv) {
         w.SelectKey("dock_size", "2");  // 大 (56)
         w.SelectKey("dock_mag", "false");
         w.SelectKey("dock_sys", "false");
+        w.SelectKey("dock_taskbar", "false");
         w.SelectKey("wp_kind", "1");
         w.SelectKey("video_fill", "1");
         page.SetVideoWallpaperStatus("海边日落.mp4", "正在播放");
@@ -503,7 +705,7 @@ int main(int argc, char** argv) {
               wp.focus_min == 45 && wp.battery_low_pct == 30,
               "小组件 selections (including 叠放自动轮换 & 照片 tab) land in the prefs");
         check(dp.enabled && dp.position == 1 && dp.hide_mode == 2 && dp.minimize_effect == 2 &&
-              dp.icon_size == 56 && !dp.magnification && !dp.system_area,
+              dp.icon_size == 56 && !dp.magnification && !dp.system_area && !dp.hide_taskbar,
               "程序坞 Dock settings selections land in DesktopPrefs::dock");
         const auto restored = pulse::desktop::plugin::DesktopPrefs::FromJson(page.Prefs().ToPersistedJson());
         check(restored.widgets == wp && restored.dock == dp && w.all_states["w_is_tint"] == "true" &&
@@ -525,6 +727,106 @@ int main(int argc, char** argv) {
         const auto persisted = big.ToPersistedJson();
         std::printf("[INFO] largest persisted prefs: %zu/1024 bytes\n", persisted.size());
         check(persisted.size() <= 1024, "the largest persisted prefs stay within the SDK's 1024-byte value limit");
+        page.Close();
+    }
+    {
+        // Reinstall/restart preservation regressions:
+        // (1) Hello + host status sync arriving before async settings_get must never push defaults
+        //     or poison dirty_while_busy_ and overwrite saved Liquid Glass + video wallpaper.
+        pulse::desktop::plugin::DesktopPrefs saved{};
+        saved.material = 5;
+        saved.glass_preset = 4;
+        saved.glass_live_rate = 2;
+        saved.glass_options.thickness = 32.5;
+        saved.glass_options.ior = 1.62;
+        saved.glass_options.dispersion = 14.0;
+        saved.glass_options.glare_factor = 77.0;
+        saved.wallpaper_kind = 1;
+        saved.video_fill = 1;
+        const std::string saved_persisted = saved.ToPersistedJson();
+
+        Host h_race; PulseHostV1 host_race{sizeof(PulseHostV1), 1, &h_race, Host::Query};
+        std::vector<pulse::desktop::plugin::DesktopPrefs> pushed_to_host;
+        int sync_requests = 0;
+        check(page.Open(&host_race,
+                        [&](const pulse::desktop::plugin::DesktopPrefs& p, bool) { pushed_to_host.push_back(p); },
+                        {}, true,
+                        [&]() { ++sync_requests; }) == PULSE_OK,
+              "reinstall race: open page with pending async settings_get");
+        check(!page.InitialLoadComplete() && !page.HasAuthoritativePrefs(),
+              "reinstall race: page reports initial load incomplete before settings_get completes");
+        check(page.OnHostHello().empty(),
+              "reinstall race: Hello before settings_get defers SettingsSync instead of sending defaults");
+        // Simulate host sending a status/settings echo while settings_get is still in flight.
+        check(!page.ApplySyncFromHost("{\"material\":1,\"wallpaper_kind\":0,\"video_fill\":0}"),
+              "reinstall race: host sync during initial load does not mutate prefs or trigger save");
+        check(h_race.saves == 0 && pushed_to_host.empty(),
+              "reinstall race: zero saves or default pushes while settings_get is pending");
+        h_race.Load(saved_persisted.c_str(), 42);
+        check(page.InitialLoadComplete() && page.HasAuthoritativePrefs() &&
+              page.Prefs().material == 5 && page.Prefs().glass_live_rate == 2 &&
+              page.Prefs().glass_options == saved.glass_options &&
+              page.Prefs().wallpaper_kind == 1 && page.Prefs().video_fill == 1 &&
+              pushed_to_host.size() == 1 && pushed_to_host.back().material == 5 &&
+              pushed_to_host.back().wallpaper_kind == 1 && h_race.saves == 0 && sync_requests == 0,
+              "reinstall race: delayed settings_get restores Liquid Glass + video wallpaper and pushes real prefs");
+        // No-op status echo after load must not spam extension-settings writes.
+        check(!page.ApplySyncFromHost(saved.ToJson()) && h_race.saves == 0,
+              "reinstall race: identical host status echo does not rewrite extension-settings");
+        page.Close();
+
+        // (2) Empty extension-settings on reinstall/upgrade must request host sync instead of
+        //     overwriting desktop_layout_state.json with compile-time defaults.
+        Host h_empty; PulseHostV1 host_empty{sizeof(PulseHostV1), 1, &h_empty, Host::Query};
+        pushed_to_host.clear();
+        sync_requests = 0;
+        check(page.Open(&host_empty,
+                        [&](const pulse::desktop::plugin::DesktopPrefs& p, bool) { pushed_to_host.push_back(p); },
+                        {}, true,
+                        [&]() { ++sync_requests; }) == PULSE_OK,
+              "empty store: open page with pending async settings_get");
+        check(page.OnHostHello().empty(), "empty store: Hello deferred while loading");
+        h_empty.LoadEmpty(0);
+        check(page.InitialLoadComplete() && !page.HasAuthoritativePrefs() &&
+              pushed_to_host.empty() && sync_requests == 1,
+              "empty store: empty settings_get does not push defaults and requests host sync");
+        check(page.ApplySyncFromHost(saved.ToJson()) && page.HasAuthoritativePrefs() &&
+              page.Prefs().material == 5 && page.Prefs().glass_live_rate == 2 &&
+              page.Prefs().glass_options == saved.glass_options &&
+              page.Prefs().wallpaper_kind == 1 && page.Prefs().video_fill == 1 &&
+              h_empty.saves == 1 &&
+              pulse::desktop::plugin::DesktopPrefs::FromJson(h_empty.written).material == 5 &&
+              pulse::desktop::plugin::DesktopPrefs::FromJson(h_empty.written).wallpaper_kind == 1,
+              "empty store: host sync response adopts and persists Liquid Glass + video wallpaper");
+        h_empty.SaveReply(false, 1);
+        check(!page.ApplySyncFromHost(saved.ToJson()) && h_empty.saves == 1,
+              "empty store: subsequent identical host sync does not write again");
+        page.Close();
+
+        // (3) settings_get error before Hello must request host sync (never push defaults).
+        Host h_err; PulseHostV1 host_err{sizeof(PulseHostV1), 1, &h_err, Host::Query};
+        pushed_to_host.clear();
+        check(page.Open(&host_err,
+                        [&](const pulse::desktop::plugin::DesktopPrefs& p, bool) { pushed_to_host.push_back(p); },
+                        {}) == PULSE_OK,
+              "load error: open page");
+        h_err.LoadError("io_error");
+        check(page.InitialLoadComplete() && !page.HasAuthoritativePrefs() &&
+              pushed_to_host.empty() &&
+              page.OnHostHello() == "{\"request_host_sync\":true}",
+              "load error: Hello requests host sync instead of overwriting host with defaults");
+        page.Close();
+
+        // (4) Fast settings_get completing before Hello sends persisted Liquid Glass + video on Hello.
+        Host h_fast; PulseHostV1 host_fast{sizeof(PulseHostV1), 1, &h_fast, Host::Query};
+        check(page.Open(&host_fast, {}, {}) == PULSE_OK, "fast load: open page");
+        h_fast.Load(saved_persisted.c_str(), 99);
+        const std::string hello_sync = page.OnHostHello();
+        const auto hello_prefs = pulse::desktop::plugin::DesktopPrefs::FromJson(hello_sync);
+        check(!hello_sync.empty() && hello_prefs.material == 5 && hello_prefs.glass_live_rate == 2 &&
+              hello_prefs.glass_options == saved.glass_options &&
+              hello_prefs.wallpaper_kind == 1 && hello_prefs.video_fill == 1,
+              "fast load: Hello sends persisted Liquid Glass + video wallpaper");
         page.Close();
     }
     for (const auto& e : g_validator_errors) std::printf("[INFO] validator: %s\n", e.c_str());

@@ -8,7 +8,7 @@
 namespace pulse {
 struct AppState;
 
-enum class FailedPack : uint8_t { Ai, Content };
+enum class FailedPack : uint8_t { Ai, Content, Dialog, Git };
 
 void ShowPackFailure(AppState& s, FailedPack pack, app::PackFailure failure, DWORD error);
 

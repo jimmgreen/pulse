@@ -1,3 +1,4 @@
+#include "popup_foreground.h"
 #include "edit_host.h"
 #include "dialog_recovery_test.h"
 #include "FluentTokens.h"
@@ -153,6 +154,7 @@ struct State {
     HWND hwnd = nullptr;
     HWND owner = nullptr;
     Compositor* compositor = nullptr;
+    PopupForeground foreground;
     FluentMenu* menu = nullptr;
     float scale = 1.0f;
     bool dark = true;
@@ -544,6 +546,7 @@ int HitTest(const State& s, float x, float y) {
 }
 
 bool Render(State& s) {
+    s.foreground.Recover(s.hwnd, s.scale);
     ID2D1DeviceContext* dc = s.compositor ? s.compositor->Dc() : nullptr;
     if (!dc || s.win_w <= 0 || s.win_h <= 0) return false;
     const D2D1_SIZE_U size{ static_cast<UINT32>(s.win_w), static_cast<UINT32>(s.win_h) };
@@ -587,13 +590,19 @@ bool Render(State& s) {
         }
     }
 
+    const bool panel_dark = s.dark;
+    bool light = panel_dark;
+    const bool optical = s.hwnd && !IsHighContrast() && dialog_glass::Draw(
+        *s.compositor, card, s.scale, panel_dark, light, nullptr, s.hwnd, radius);
+    struct RestoreTheme { Theme& target; Theme saved; ~RestoreTheme() { target = saved; } } restore{s.theme,s.theme};
+    if (optical) s.theme = MakeTheme(light, s.theme.accent);
     if (!s.painter.BeginFrame(s.theme, IsHighContrast())) {
         dc->EndDraw();
         dc->SetTextAntialiasMode(old_text_aa);
         dc->SetTarget(old_target.get());
         return false;
     }
-    s.painter.DrawMenuSurface(card);
+    s.painter.DrawMenuSurface(card, optical);
 
     // Hue/saturation square + inner stroke + picker ring.
     if (EnsureHueBitmap(s, dc)) {
@@ -628,6 +637,7 @@ bool Render(State& s) {
 
     IDWriteTextFormat* body = s.compositor->TextFormat();
 
+    // These fields keep their opaque native-edit background, not the sampled glass.
     // Mode combo (ComboBox look: field frame + text + chevron).
     {
         DrawPopupField(s, dc, s.r_combo, false, s.hot == kPartCombo);
@@ -635,13 +645,13 @@ bool Render(State& s) {
         const D2D1_RECT_F text_rc = D2D1::RectF(
             s.r_combo.left + pad, s.r_combo.top, s.r_combo.right - Px(s, 26.0f),
             s.r_combo.bottom);
-        s.painter.DrawText(s.hsv_mode ? L"HSV" : L"RGB", text_rc, body, s.theme.text);
+        s.painter.DrawText(s.hsv_mode ? L"HSV" : L"RGB", text_rc, body, restore.saved.text);
         const float g = Px(s, 8.0f);
         const float cx = s.r_combo.right - Px(s, 14.0f);
         const float cy = (s.r_combo.top + s.r_combo.bottom) * 0.5f;
         s.painter.DrawGlyph(L"\xE70D",
                             D2D1::RectF(cx - g, cy - g, cx + g, cy + g),
-                            s.theme.text_secondary);
+                            restore.saved.text_secondary);
     }
 
     // Hex + channel fields: D2D draws frame and value text; once the native
@@ -651,7 +661,7 @@ bool Render(State& s) {
         const float pad = Px(s, 12.0f);
         const D2D1_RECT_F text_rc =
             D2D1::RectF(rc.left + pad, rc.top, rc.right - pad, rc.bottom);
-        s.painter.DrawText(text, text_rc, body, s.theme.text);
+        s.painter.DrawText(text, text_rc, body, restore.saved.text);
     };
     draw_field(s.r_hex, FormatHexColor(s.argb, true), 4);
     for (int i = 0; i < 4; ++i) {
@@ -718,6 +728,10 @@ bool Render(State& s) {
     dc->SetTextAntialiasMode(old_text_aa);
     dc->SetTarget(old_target.get());
     if (FAILED(hr)) return false;
+    if (s.foreground.Get()) {
+        s.foreground.SetFrame(bmp.get(), card, radius);
+        return true;
+    }
 
     // GPU -> CPU readback, then into the staging DIB for UpdateLayeredWindow.
     const auto cpu_props = D2D1::BitmapProperties1(
@@ -764,6 +778,12 @@ bool Render(State& s) {
 void PlaceEdits(State& s);
 
 void Present(State& s, BYTE alpha, int dx) {
+    if (s.foreground.Get()) {
+        s.foreground.Present(s.hwnd, s.base_x + dx, s.base_y, s.win_w, s.win_h, alpha);
+        s.present_dx = dx;
+        if (s.edits_shown) PlaceEdits(s);
+        return;
+    }
     if (!s.dib || !s.bits) return;
     HGDIOBJ old = SelectObject(s.mem_dc, s.dib);
     POINT dst{ s.base_x + dx, s.base_y };
@@ -965,6 +985,13 @@ LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (!s) return DefWindowProcW(hwnd, msg, wp, lp);
     switch (msg) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        BeginPaint(hwnd, &ps);
+        EndPaint(hwnd, &ps);
+        if (s && dialog_glass::Mode(hwnd) == dialog_glass::Policy::Optical) Repaint(*s);
+        return 0;
+    }
     case WM_ERASEBKGND:
         return 1;
     case WM_CTLCOLOREDIT: {
@@ -1271,9 +1298,14 @@ bool ColorPickerPopup::Pick(HWND owner, Compositor* compositor, FluentMenu* menu
     s.painter.SetScale(s.scale);
     Layout(s);
 
-    s.hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW, kClassName, L"", WS_POPUP,
-                             0, 0, s.win_w, s.win_h, owner, nullptr,
-                             GetModuleHandleW(nullptr), &s);
+    s.hwnd = s.foreground.Open(owner, s.scale, [&](DWORD ex) {
+        return CreateWindowExW(ex | WS_EX_TOOLWINDOW, kClassName, L"", WS_POPUP,
+                               0, 0, s.win_w, s.win_h, owner, nullptr, GetModuleHandleW(nullptr), &s);
+    });
+    if (auto* foreground = s.foreground.Get()) {
+        s.compositor = foreground;
+        s.painter.SetCompositor(foreground);
+    }
     if (!s.hwnd) return false;
 
     // Anchor at the menu point, clamped to the work area (QFluent execAt).
@@ -1331,6 +1363,7 @@ bool ColorPickerPopup::Pick(HWND owner, Compositor* compositor, FluentMenu* menu
     }
     result_rgb = s.accepted ? (s.argb & 0x00FFFFFFu) : initial_rgb;
     const bool accepted = s.accepted;
+    dialog_glass::Reset(s.hwnd);
     DestroyWindow(s.hwnd);
     DestroySurface(s);
     if (s.font) DeleteObject(s.font);

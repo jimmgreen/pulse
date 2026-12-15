@@ -22,6 +22,9 @@ public:
         uint64_t flush_snapshot_records = 0;
         uint64_t aggregate_mapped_file_bytes = 0, shard_mapped_file_bytes = 0;
         uint64_t overlay_nodes = 0, overlay_patches = 0;
+        uint64_t attribute_rows = 0, attribute_capacity_bytes = 0;
+        uint64_t live_store_capacity_bytes = 0, pinyin_heap_bytes = 0;
+        uint64_t query_cache_bytes = 0, query_cache_tick = 0;
         uint64_t usn_streams = 0;
         uint64_t usn_queue_packets = 0;
         uint64_t usn_queue_payload_bytes = 0;
@@ -69,6 +72,12 @@ public:
             ",\"shard_mapped_file_bytes\":" + std::to_string(r.shard_mapped_file_bytes) +
             ",\"overlay_nodes\":" + std::to_string(r.overlay_nodes) +
             ",\"overlay_patches\":" + std::to_string(r.overlay_patches) +
+            ",\"attribute_rows\":" + std::to_string(r.attribute_rows) +
+            ",\"attribute_capacity_bytes\":" + std::to_string(r.attribute_capacity_bytes) +
+            ",\"live_store_capacity_bytes\":" + std::to_string(r.live_store_capacity_bytes) +
+            ",\"pinyin_heap_bytes\":" + std::to_string(r.pinyin_heap_bytes) +
+            ",\"query_cache_bytes\":" + std::to_string(r.query_cache_bytes) +
+            ",\"query_cache_tick\":" + std::to_string(r.query_cache_tick) +
             ",\"usn_streams\":" + std::to_string(r.usn_streams) +
             ",\"usn_queue_packets\":" + std::to_string(r.usn_queue_packets) +
             ",\"usn_queue_payload_bytes\":" + std::to_string(r.usn_queue_payload_bytes) +

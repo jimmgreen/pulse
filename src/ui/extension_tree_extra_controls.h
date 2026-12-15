@@ -14,9 +14,9 @@ inline float ExtensionSettingsRowControlWidth(const extensions::UiNode& child, f
 // A settings row keeps its controls on the label's line while the label keeps 140 DIP (gap
 // included): at their max_width when that fits, else narrowed toward their min_width. Returns the
 // total width (gaps included) and fills widths, or returns 0 when the controls go under the label.
-template <class Visible>
+template <class Visible, class MinContent>
 float ExtensionSettingsRowInlineWidths(const extensions::UiNode& node, float inner_w, float gap, float scale,
-                                       Visible&& visible, std::vector<float>& widths) {
+                                       Visible&& visible, std::vector<float>& widths, MinContent&& min_content) {
     widths.assign(node.children.size(), 0.0f);
     std::vector<float> least(node.children.size(), 0.0f);
     float preferred_sum = 0.0f, least_sum = 0.0f;
@@ -26,6 +26,10 @@ float ExtensionSettingsRowInlineWidths(const extensions::UiNode& node, float inn
         const auto& child = node.children[i];
         widths[i] = (std::min)(inner_w, ExtensionSettingsRowControlWidth(child, scale));
         least[i] = child.min_width > 0 ? (std::min)(widths[i], static_cast<float>(child.min_width) * scale) : widths[i];
+        // A control that needs more for its labels (a segmented control) gets it, max_width or not.
+        const float content = (std::min)(inner_w, static_cast<float>(min_content(child)));
+        widths[i] = (std::max)(widths[i], content);
+        least[i] = (std::max)(least[i], content);
         preferred_sum += widths[i];
         least_sum += least[i];
         ++count;
@@ -44,6 +48,12 @@ float ExtensionSettingsRowInlineWidths(const extensions::UiNode& node, float inn
         }
     }
     return preferred_sum + gaps;
+}
+template <class Visible>
+float ExtensionSettingsRowInlineWidths(const extensions::UiNode& node, float inner_w, float gap, float scale,
+                                       Visible&& visible, std::vector<float>& widths) {
+    return ExtensionSettingsRowInlineWidths(node, inner_w, gap, scale, std::forward<Visible>(visible), widths,
+                                            [](const extensions::UiNode&) { return 0.0f; });
 }
 bool DrawExtensionExtraControl(const extensions::UiNode& node, const ExtensionControlVisual& visual,
     Compositor& compositor, fluent::Painter& painter, const Theme& theme);

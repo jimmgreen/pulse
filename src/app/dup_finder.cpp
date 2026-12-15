@@ -1,6 +1,10 @@
 // dup_finder.cpp - 查找重复文件 in a tab (task 46, scenes ②-⑤). The scan is flow E's (ai_dup_scan.h) on a worker; everything
 // else runs on the UI thread of the window that started it.
 #include "dup_finder.h"
+#include "dup_recycle_preflight.h"
+#include "../common/runtime_log.h"
+#include "../fs/fs_recycle.h"
+#include "../ops/elevated_delete.h"
 
 #include "ai_cleanup_scan.h"
 #include "ai_dup_scan.h"
@@ -9,6 +13,7 @@
 #include "app_model.h"
 #include "../common/json_value.h"
 #include "../common/localization.h"
+#include "../common/path_utils.h"
 #include "../fs/fs_enum.h"
 #include "../ops/ops_manager.h"
 #include "../ui/confirm_dialog.h"
@@ -98,13 +103,15 @@ struct Work {
     uint64_t min_bytes = kDefaultMinBytes;
 };
 
-// The pre-check before a recycle: each acting group's keeper and extras still
-// the same bytes (the ops guard is all or nothing, so changed groups drop out
-// here, as in flow E).
-struct Check {
+struct RecyclePreview {
+    std::shared_ptr<RecycleProbeJob> job = std::make_shared<RecycleProbeJob>();
     std::vector<ai::DupGroup> groups;
-    std::vector<char> ok;
-    std::atomic<bool> cancel{false}, done{false};
+    ui::ConfirmDialogSpec spec;
+    ops::receipt::Snapshot versions;
+    std::shared_ptr<RecyclePreview> permanent_part;
+    uint64_t bytes = 0, started = 0;
+    bool presenting = false;
+    bool wake_queued = false;
 };
 
 struct Session {
@@ -120,12 +127,11 @@ struct Session {
     uint64_t started = 0, elapsed = 0, finished_at = 0, last_paint = 0, orphan_since = 0;
     // Recycle.
     bool busy = false, permanent = false;
-    std::shared_ptr<Check> check;
+    std::shared_ptr<RecyclePreview> next_confirmation;
+    std::shared_ptr<RecyclePreview> recycle_preview;
     uint64_t task = 0;
     std::vector<std::wstring> sent;
     std::vector<uint64_t> sent_bytes;
-    size_t skipped_groups = 0;
-    std::wstring skipped_name;
     // Files gone since the scan (recycled, deleted, moved): back in their
     // group if they come back (撤销).
     std::vector<std::pair<size_t, ai::DupFile>> gone;
@@ -320,20 +326,20 @@ void RefreshList(AppState& s, const Session& x) {
 
 // Files gone since the scan leave their group; ones back (撤销) return. A
 // group that lost its keeper is marked again by the rules.
-void Prune(Session& x) {
+void Prune(Session& x, const std::unordered_set<std::wstring>* confirmed = nullptr) {
     std::vector<ai::DupGroup>& groups = x.work->scan.groups;
     const size_t before = Count(x).groups;
     std::vector<char> touched(groups.size(), 0);
     for (size_t gi = 0; gi < groups.size(); ++gi) {
         auto& files = groups[gi].files;
         for (size_t i = files.size(); i-- > 0;) {
-            if (Exists(files[i].path)) continue;
+            if (confirmed ? !confirmed->contains(files[i].path) : Exists(files[i].path)) continue;
             x.gone.emplace_back(gi, files[i]);
             files.erase(files.begin() + static_cast<std::ptrdiff_t>(i));
             touched[gi] = 1;
         }
     }
-    for (size_t i = x.gone.size(); i-- > 0;) {
+    for (size_t i = confirmed ? 0 : x.gone.size(); i-- > 0;) {
         const size_t gi = x.gone[i].first;
         if (gi >= groups.size() || !Exists(x.gone[i].second.path)) continue;
         ai::DupFile f = std::move(x.gone[i].second);
@@ -412,6 +418,14 @@ void Decorate(const std::wstring& path, ui::PaneViewModel& out) {
         return;
     }
     out.dup_chips = true;
+    if (x.recycle_preview && !x.recycle_preview->presenting) {
+        out.banner_title = Text(x.recycle_preview->job->cancel.load() ? I::DupFRecycleCancelling : I::DupFRecycleChecking);
+        if (!x.recycle_preview->job->cancel.load()) {
+            out.banner_actions[0] = ui::PaneBannerAction::DupRecycle;
+            out.banner_action_labels[0] = Text(I::Cancel);
+        }
+        return;
+    }
     if (x.busy) {
         out.banner_title = Text(x.permanent ? I::DupFBusyPurge : I::DupFBusy);
         out.banner_message = Text(I::DupFBusySub);
@@ -456,86 +470,160 @@ std::wstring RowName(const Session& x, const ai::DupGroup& g, const ai::DupFile&
     return row + L"    " + Size(f.bytes);
 }
 
+void SubmitRecycle(AppState& s, Session& x, const RecyclePreview& preview);
+
+wchar_t DuplicateDrive(const std::wstring& path) {
+    const auto normal = pulse::path::StripExtendedPathPrefix(path);
+    return normal.size() > 2 && normal[1] == L':' ? static_cast<wchar_t>(towupper(normal[0])) : 0;
+}
+
 void AskRecycle(AppState& s, Session& x) {
-    if (!x.finished || x.busy) return;
+    if (x.recycle_preview) {
+        if (!x.recycle_preview->presenting) x.recycle_preview->job->cancel.store(true);
+        InvalidateRect(s.hwnd, nullptr, FALSE);
+        return;
+    }
+    if (!x.finished || x.busy || std::any_of(g_sessions.begin(), g_sessions.end(), [&](const auto& session) {
+            return session->owner == s.hwnd && session->recycle_preview;
+        })) return;
     const Totals t = Count(x);
     if (!t.extra) return;
-    std::vector<ai::DupGroup> act;
-    std::map<wchar_t, uint64_t> need;
-    uint64_t largest = 0;
-    ui::ConfirmDialogSpec spec;
+    auto preview = std::make_shared<RecyclePreview>();
+    preview->started = GetTickCount64();
+    std::map<wchar_t, RecycleDemand> need;
+    std::map<wchar_t, std::unordered_set<size_t>> selected_roots;
     for (const ai::DupGroup& g : x.work->scan.groups) {
         if (g.files.size() < 2 || !g.Extra()) continue;
-        act.push_back(g);
-        bool first = true;
+        preview->groups.push_back(g);
         for (const ai::DupFile& f : g.files) {
             if (f.keep) continue;
-            if (spec.items.size() < 6) spec.items.push_back(RowName(x, g, f, first));
+            const wchar_t drive = DuplicateDrive(f.path);
+            if (drive) selected_roots[drive].insert(f.root);
+            AddRecycleDemand(need[drive], f.bytes);
+        }
+    }
+    x.recycle_preview = preview;
+    x.busy = true;
+    const HWND owner = s.hwnd;
+    const uint32_t id = x.id;
+    std::map<wchar_t, std::vector<std::wstring>> root_paths;
+    for (const auto& [drive, indices] : selected_roots)
+        for (const auto index : indices)
+            if (index < x.work->scan.roots.size()) root_paths[drive].push_back(x.work->scan.roots[index].path);
+    const bool launched = StartRecycleProbe(preview->job, std::move(need),
+        [root_paths = std::move(root_paths)](wchar_t drive, uint64_t, const std::atomic<bool>& cancel) -> RecycleCapacity {
+            const std::wstring root = std::wstring(1, drive) + L":\\";
+            const auto found = root_paths.find(drive);
+            if (found == root_paths.end()) return {};
+            std::vector<wchar_t> buffer(32768);
+            for (const auto& scan_root : found->second) {
+                if (cancel.load() || !GetVolumePathNameW(pulse::path::ExtendForApi(scan_root).c_str(),
+                        buffer.data(), static_cast<DWORD>(buffer.size())) ||
+                    _wcsicmp(pulse::path::StripExtendedPathPrefix(buffer.data()).c_str(), root.c_str()) != 0)
+                    return {}; // mounted or unverified root: this drive snapshot cannot authorize deletion
+            }
+            const auto policy = ops::QueryRecyclePolicy(root);
+            if (cancel.load() || policy.volume_error) return {};
+            if (!policy.available) return {true, false};
+            const auto limit = policy.limits.max_bytes;
+            if (!limit) return {};
+            std::vector<fs::DirEntry> items;
+            if (!fs::EnumerateRecycleBinAtRoot(root + L"$Recycle.Bin", items, [&] { return cancel.load(); })) return {};
+            RecycleDemand usage;
+            for (const auto& item : items) AddRecycleDemand(usage, item.size);
+            return {true, true, limit, usage.total};
+        }, [owner, id] { PostMessageW(owner, WM_DUP_RECYCLE_READY, id, 0); }, [preview] {
+            auto versions = std::make_shared<ops::receipt::Sources>();
+            for (const auto& group : preview->groups) for (const auto& file : group.files) {
+                if (preview->job->cancel.load()) return;
+                versions->try_emplace(file.path, ops::receipt::Read(file.path));
+            }
+            preview->versions = std::move(versions);
+        });
+    if (!launched) {
+        preview->job->ready.store(true, std::memory_order_release);
+        PostMessageW(owner, WM_DUP_RECYCLE_READY, id, 0);
+    }
+    diagnostics::runtime::Event("duplicate_recycle_probe_start", {
+        {"elapsed_ms", GetTickCount64() - preview->started}, {"items", t.extra}, {"launched", launched}});
+    InvalidateRect(owner, nullptr, FALSE);
+}
+
+void PresentRecycle(AppState& s, Session& x, const std::shared_ptr<RecyclePreview>& preview) {
+    // A drive-level refusal never grants permission for other drives or
+    // smaller files on that same drive. Each subset gets its own confirmation.
+    if (preview->job->decision.kind == RecycleDecisionKind::Permanent && !preview->job->capacities.empty()) {
+        auto direct = std::make_shared<RecyclePreview>();
+        direct->versions = preview->versions;
+        direct->job->decision = preview->job->decision;
+        direct->job->ready.store(true);
+        std::map<wchar_t, RecycleDemand> need;
+        for (auto& group : preview->groups) {
+            auto refused = group;
+            const auto needs_direct = [&](const ai::DupFile& file) {
+                const auto drive = DuplicateDrive(file.path);
+                if (!drive) return true;
+                const auto found = preview->job->capacities.find(drive);
+                return found != preview->job->capacities.end() && NeedsPermanentDelete(found->second, file.bytes);
+            };
+            std::erase_if(refused.files, [&](const auto& file) { return !file.keep && !needs_direct(file); });
+            std::erase_if(group.files, [&](const auto& file) { return !file.keep && needs_direct(file); });
+            for (const auto& file : group.files)
+                if (!file.keep) AddRecycleDemand(need[DuplicateDrive(file.path)], file.bytes);
+            if (refused.Extra()) direct->groups.push_back(std::move(refused));
+        }
+        std::erase_if(preview->groups, [](const auto& group) { return !group.Extra(); });
+        if (preview->groups.empty()) preview->groups = std::move(direct->groups);
+        else {
+            preview->job->decision = PlanRecycle(need, [&](wchar_t drive, uint64_t, const auto&) {
+                return preview->job->capacities.at(drive);
+            }, preview->job->cancel);
+            if (!direct->groups.empty()) preview->permanent_part = std::move(direct);
+        }
+    }
+    const auto decision = preview->job->decision;
+    const bool permanent = decision.kind == RecycleDecisionKind::Permanent;
+    const bool tight = decision.kind == RecycleDecisionKind::Tight;
+    const std::wstring drive_text(1, decision.drive);
+    auto& spec = preview->spec;
+    size_t count = 0;
+    for (const auto& group : preview->groups) {
+        bool first = true;
+        for (const auto& file : group.files) {
+            if (file.keep) continue;
+            if (spec.items.size() < 6) spec.items.push_back(RowName(x, group, file, first));
             first = false;
-            const wchar_t drive = f.path.size() > 1 && f.path[1] == L':' ? static_cast<wchar_t>(towupper(f.path[0])) : 0;
-            need[drive] += f.bytes;
-            largest = (std::max)(largest, f.bytes);
+            preview->bytes += file.bytes;
+            ++count;
         }
     }
-    // Truthful about the bin: no bin there, or a copy larger than the bin, is
-    // a permanent delete (red, asked twice); a bin with too little room left
-    // drops its oldest items to take these.
-    bool permanent = false, tight = false;
-    wchar_t shown_drive = L'C';
-    uint64_t shown_free = 0;
-    for (const auto& [drive, bytes] : need) {
-        const ai::BinState bin = drive ? ai::ReadBin(drive) : ai::BinState{};
-        if (!bin.available || (bin.max_bytes && largest > bin.max_bytes)) {
-            permanent = true;
-            shown_drive = drive ? drive : L'?';
-            break;
-        }
-        const uint64_t free = bin.max_bytes > bin.used_bytes ? bin.max_bytes - bin.used_bytes : 0;
-        if (free < bytes) tight = true;
-        if (shown_free == 0 || free < shown_free) {
-            shown_free = free;
-            shown_drive = drive;
-        }
-    }
-    const std::wstring drive_text(1, shown_drive);
-    spec.title = Fill(Text(I::DupFAskTitle), L"{n}", Int(t.extra));
-    spec.message = Fill(Text(permanent ? I::DupFAskMsgPurge : I::DupFAskMsg), L"{size}", Size(t.bytes));
-    spec.items_total = t.extra;
+    spec.title = Fill(Text(I::DupFAskTitle), L"{n}", Int(count));
+    spec.items_total = count;
     spec.item_glyph = L"\xE8A5";
-    spec.note = permanent ? Fill(Text(I::DupFAskFull), L"{size}", Size(t.bytes))
-                : Fill(Fill(Text(tight ? I::DupFAskTight : I::DupFAskRoom), L"{drive}", drive_text), L"{free}", Size(shown_free));
+    spec.message = Fill(Text(permanent ? I::DupFAskMsgPurge : I::DupFAskMsg), L"{size}", Size(preview->bytes));
+    spec.note = permanent ? Fill(Text(I::DupFAskFull), L"{size}", Size(preview->bytes))
+                : Fill(Fill(Text(tight ? I::DupFAskTight : I::DupFAskRoom), L"{drive}", drive_text), L"{free}", Size(decision.free));
     spec.confirm_text = Text(permanent ? I::DupFAskPurge : I::DupFAskOk);
     spec.cancel_text = Text(I::Cancel);
     spec.danger = permanent;
     spec.default_choice = permanent ? ui::ConfirmChoice::Cancel : ui::ConfirmChoice::Confirm;
     if (permanent) spec.confirm_again_text = Text(I::AiFoArm);
     const uint32_t id = x.id;
-    if (ui::ShowConfirmDialogEx(s.hwnd, spec, s.darkMode, s.accentColor) != ui::ConfirmChoice::Confirm) return;
-    Session* again = FindId(id);   // the dialog ran a message loop
-    if (!again || again->busy) return;
-    again->busy = true;
+    const HWND dialog_owner = s.hwnd;
+    preview->presenting = true;
+    const auto choice = ui::ShowConfirmDialogEx(dialog_owner, spec, s.darkMode, s.accentColor);
+    Session* again = FindId(id);  // the modal message loop can retire the session
+    if (!again || again->owner != dialog_owner || again->recycle_preview != preview || !IsWindow(dialog_owner)) return;
+    again->recycle_preview.reset();
+    const auto* tab = ActiveTab(s);
+    if (choice != ui::ConfirmChoice::Confirm || preview->job->cancel.load() || !tab || tab->current_path != again->path) {
+        again->busy = false;
+        InvalidateRect(dialog_owner, nullptr, FALSE);
+        return;
+    }
     again->permanent = permanent;
-    auto check = std::make_shared<Check>();
-    check->groups = std::move(act);
-    check->ok.assign(check->groups.size(), 0);
-    again->check = check;
-    const HWND owner = s.hwnd;
-    std::thread([check, owner] {
-        for (size_t gi = 0; gi < check->groups.size(); ++gi) {
-            if (check->cancel.load()) break;
-            const ai::DupGroup& g = check->groups[gi];
-            const ai::DupFile& keeper = g.files[Keeper(g)];
-            bool same = true;
-            for (const ai::DupFile& f : g.files)
-                if (!f.keep && !ai::DupStillSame(keeper, f, check->cancel)) {
-                    same = false;
-                    break;
-                }
-            check->ok[gi] = same ? 1 : 0;
-        }
-        check->done.store(true);
-        PostMessageW(owner, WM_UI_KICK, 0, 0);
-    }).detach();
+    again->next_confirmation = preview->permanent_part;
+    SubmitRecycle(s, *again, *preview);
     if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
 }
 
@@ -546,28 +634,23 @@ void ShowOutcome(AppState& s, const Session& x, size_t moved, uint64_t bytes, bo
     if (undo) actions.push_back({Text(I::SnackUndo), WM_UNDO_DELETE});
     std::wstring text;
     if (failed && !moved) text = Text(I::DupFFailed);
-    else if (x.skipped_groups == 1) text = Fill(Fill(Text(I::DupFPart), L"{n}", Int(moved)), L"{name}", x.skipped_name);
-    else if (x.skipped_groups > 1) text = Fill(Fill(Text(I::DupFPartN), L"{n}", Int(moved)), L"{k}", Int(x.skipped_groups));
-    else text = Fill(Fill(Text(x.permanent ? I::DupFPurged : I::DupFDone), L"{n}", Int(moved)), L"{size}", Size(bytes));
+    else {
+        text = Fill(Fill(Text(x.permanent ? I::DupFPurged : I::DupFDone), L"{n}", Int(moved)), L"{size}", Size(bytes));
+        if (failed || moved < x.sent.size())
+            text += Fill(Text(I::AiClRecSkip), L"{k}", Int(x.sent.size() - (std::min)(moved, x.sent.size())));
+    }
     s.notification_toast.ShowSnack(s.hwnd, ui::SnackIcon::Undo, std::move(text), {}, std::move(actions),
                                    undo ? L"Ctrl+Z" : L"");
 }
 
-void SubmitRecycle(AppState& s, Session& x) {
-    const std::shared_ptr<Check> check = std::move(x.check);
+void SubmitRecycle(AppState& s, Session& x, const RecyclePreview& preview) {
     x.sent.clear();
     x.sent_bytes.clear();
-    x.skipped_groups = 0;
-    x.skipped_name.clear();
     ops::OpRequest r;
     r.type = x.permanent ? ops::OpType::RealDelete : ops::OpType::RecycleDelete;
-    r.duplicate_cleanup = !x.permanent;   // the guard locks each keeper and checks once more
-    for (size_t gi = 0; gi < check->groups.size(); ++gi) {
-        const ai::DupGroup& g = check->groups[gi];
-        if (!check->ok[gi]) {
-            if (++x.skipped_groups == 1) x.skipped_name = GroupName(g);
-            continue;
-        }
+    r.duplicate_cleanup = true;
+    r.source_versions = preview.versions;
+    for (const auto& g : preview.groups) {
         const ai::DupFile& keeper = g.files[Keeper(g)];
         ops::DuplicateCleanupGroup cg;
         cg.keeper = {keeper.path, keeper.bytes, keeper.mtime};
@@ -578,7 +661,7 @@ void SubmitRecycle(AppState& s, Session& x) {
             x.sent.push_back(f.path);
             x.sent_bytes.push_back(f.bytes);
         }
-        if (!x.permanent) r.duplicate_groups.push_back(std::move(cg));
+        r.duplicate_groups.push_back(std::move(cg));
     }
     if (r.sources.empty()) {
         x.busy = false;
@@ -592,6 +675,7 @@ void SubmitRecycle(AppState& s, Session& x) {
     r.undo_label = Text(I::AiDupUndoLabel);
     x.task = s.ops.Submit(std::move(r));
     if (!x.task) {
+        x.next_confirmation.reset();
         x.busy = false;
         ShowOutcome(s, x, 0, 0, true);
     }
@@ -610,7 +694,7 @@ void Finish(AppState& s, Session& x, uint64_t now) {
 void Drop(Session* x) {
     if (!x) return;
     x->work->cancel.store(true);
-    if (x->check) x->check->cancel.store(true);
+    if (x->recycle_preview) x->recycle_preview->job->cancel.store(true);
     for (size_t i = 0; i < g_sessions.size(); ++i)
         if (g_sessions[i].get() == x) {
             g_sessions.erase(g_sessions.begin() + static_cast<std::ptrdiff_t>(i));
@@ -771,6 +855,37 @@ std::wstring Summary(uint32_t id) {
 
 bool IsDupTab(const std::wstring& path) { return Find(path) != nullptr; }
 
+void CancelRecycleProbes(HWND owner) {
+    for (const auto& x : g_sessions)
+        if (x->owner == owner && x->recycle_preview) {
+            x->recycle_preview->job->cancel.store(true);
+            x->recycle_preview.reset();
+            x->busy = false;
+        }
+}
+
+void RecycleProbeReady(AppState& s, uint32_t id) {
+    Session* x = FindId(id);
+    if (!x || x->owner != s.hwnd || !x->recycle_preview) return;
+    auto preview = x->recycle_preview;
+    preview->wake_queued = false;
+    if (preview->presenting || !preview->job->ready.load(std::memory_order_acquire)) return;
+    const auto decision = preview->job->decision;
+    const bool cancelled = preview->job->cancel.load() || ActiveSession(s) != x || !IsWindowVisible(s.hwnd) || !IsWindowEnabled(s.hwnd);
+    diagnostics::runtime::Event("duplicate_recycle_probe_ready", {
+        {"elapsed_ms", GetTickCount64() - preview->started}, {"kind", static_cast<uint32_t>(decision.kind)},
+        {"cancelled", cancelled}});
+    if (cancelled || decision.kind == RecycleDecisionKind::Unknown) {
+        x->recycle_preview.reset();
+        x->busy = false;
+        if (!cancelled)
+            s.notification_toast.ShowSnack(s.hwnd, ui::SnackIcon::Suggest, Text(I::DupFRecycleUnknown), {}, {});
+        InvalidateRect(s.hwnd, nullptr, FALSE);
+        return;
+    }
+    PresentRecycle(s, *x, preview);
+}
+
 bool Tick(AppState& s) {
     bool dirty = false;
     const uint64_t now = GetTickCount64();
@@ -790,9 +905,11 @@ bool Tick(AppState& s) {
                 dirty = true;
             }
         }
-        if (x.check && x.check->done.load()) {
-            SubmitRecycle(s, x);
-            dirty = true;
+        if (x.recycle_preview && !x.recycle_preview->presenting) {
+            auto& preview = *x.recycle_preview;
+            if (!shown) preview.job->cancel.store(true);
+            if (!preview.wake_queued && preview.job->ready.load(std::memory_order_acquire))
+                preview.wake_queued = PostMessageW(s.hwnd, WM_DUP_RECYCLE_READY, x.id, 0) != FALSE;
         }
         // 取消或关掉标签页就停止，不留任何东西: a tab no pane shows any more.
         if (x.show && !x.busy) {
@@ -897,13 +1014,21 @@ void NoteFinished(AppState& s, const ops::FinishedTask& done) {
             x.busy = false;
             size_t moved = 0;
             uint64_t bytes = 0;
+            const std::unordered_set<std::wstring> confirmed(done.moved_sources.begin(), done.moved_sources.end());
             for (size_t k = 0; k < x.sent.size(); ++k)
-                if (!Exists(x.sent[k])) {
+                if (confirmed.contains(x.sent[k])) {
                     ++moved;
                     bytes += x.sent_bytes[k];
                 }
             ShowOutcome(s, x, moved, bytes, !done.success);
-            Rebuild(s, x, true);
+            Prune(x, &confirmed);
+            Rebuild(s, x, false);
+            auto next = std::move(x.next_confirmation);
+            if (next && done.success && moved == x.sent.size() && ActiveSession(s) == &x) {
+                x.recycle_preview = std::move(next);
+                x.busy = true;
+                x.recycle_preview->wake_queued = PostMessageW(s.hwnd, WM_DUP_RECYCLE_READY, x.id, 0) != FALSE;
+            }
         } else if (changes_files && !x.busy && TabExists(s, x.path)) {
             Rebuild(s, x, true);
         }

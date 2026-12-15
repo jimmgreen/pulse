@@ -12,7 +12,26 @@ inline std::wstring ListingSelectionKey(const fs::DirEntry& entry) {
     return L"name:" + entry.name;
 }
 
+inline bool HasPendingExternalReveal(const Tab& tab) {
+    return !tab.pending_external_reveal_name.empty() &&
+        tab.pending_selected_name == tab.pending_external_reveal_name &&
+        tab.pending_selected_names.size() == 1 &&
+        tab.pending_selected_names.front() == tab.pending_external_reveal_name;
+}
+
 inline void CapturePendingListingSelection(Tab& tab) {
+    if (HasPendingExternalReveal(tab) && tab.pending_selection_revision == tab.selection_revision)
+        return;
+    tab.pending_external_reveal_name.clear();
+    // A direct reveal is an explicit one-shot request, not a copy of the
+    // currently displayed selection. Replacing an in-flight enumeration (e.g.
+    // the first directory-watch refresh after waking a window) must not replace
+    // its target with an empty/stale snapshot. Navigation resets the request;
+    // a newer user selection has a different revision and still wins.
+    if (tab.pending_ensure_selection_visible && !tab.pending_selected_names.empty() &&
+        tab.pending_selection_revision == tab.selection_revision && (!tab.snapshot || tab.snapshot_path != tab.current_path) &&
+        !fs::IsVirtualPath(tab.current_path))
+        return;
     tab.pending_selection_revision = tab.selection_revision;
     tab.pending_selection_key_revision = tab.selection_revision;
     tab.pending_selection_keys.clear();
@@ -55,8 +74,8 @@ struct ListingSelectionRestore {
 // Called after request-generation validation and before replacing the old snapshot.
 inline ListingSelectionRestore TakeListingSelection(Tab& tab, const std::wstring& result_path) {
     const bool changed = tab.pending_selection_revision != UINT64_MAX &&
-        tab.pending_selection_revision != tab.selection_revision && tab.snapshot &&
-        tab.snapshot_path == result_path;
+        tab.pending_selection_revision != tab.selection_revision && (HasPendingExternalReveal(tab) ||
+         (tab.snapshot && tab.snapshot_path == result_path));
     if (changed) CapturePendingListingSelection(tab);
     const bool captured_identity = tab.pending_selection_revision != UINT64_MAX &&
         tab.pending_selection_key_revision == tab.pending_selection_revision &&
@@ -84,6 +103,7 @@ inline ListingSelectionRestore TakeListingSelection(Tab& tab, const std::wstring
     tab.pending_selection_key_focus_name.clear();
     tab.pending_selection_key_revision = UINT64_MAX;
     tab.pending_selection_revision = UINT64_MAX;
+    tab.pending_external_reveal_name.clear();
     return restore;
 }
 

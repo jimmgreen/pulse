@@ -3,8 +3,11 @@
 #include "host/overlays/desktop_overlays.h"
 
 #include "host/overlays/lunar_calendar.h"
+#include "host/render/text_contrast.h"
+#include "../../../../src/common/localization.h"
 
 #include <commoncontrols.h>
+#include <lmcons.h>
 #include <shellapi.h>
 #include <wincodec.h>
 #include <algorithm>
@@ -17,6 +20,128 @@ namespace {
 using Microsoft::WRL::ComPtr;
 
 constexpr UINT_PTR kTimerDockOsd = 8804;
+constexpr UINT_PTR kTimerDockPowerCountdown = 8805;  // desktop_overlays.cpp's WM_TIMER ticks it
+constexpr uint64_t kPowerCountdownMs = 60000;         // macOS's 60 s before it signs out / restarts / shuts down
+
+// 日历 panel: a 7 x 6 grid of two-line days, three lines on the picked day, three 通知 rows.
+constexpr int kClockPanelW = 340;
+constexpr float kClockGridTop = 72.0f;
+constexpr float kClockCellH = 38.0f;
+constexpr float kClockDetailH = 66.0f;
+constexpr size_t kClockNoticeRows = 3;
+constexpr float kClockNoticeRowH = 38.0f;
+
+std::wstring CurrentUserName() {
+    wchar_t name[UNLEN + 1]{};
+    DWORD len = ARRAYSIZE(name);
+    return GetUserNameW(name, &len) ? std::wstring(name) : std::wstring();
+}
+
+// The ⏻ panel's row glyphs, about 14 px across, centred on (cx, cy).
+void DrawPowerActionGlyph(ID2D1Factory* fac, ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br,
+                          ID2D1StrokeStyle* round, float cx, float cy, live::SystemPowerAction action) noexcept {
+    using PA = live::SystemPowerAction;
+    if (!fac) return;
+    ComPtr<ID2D1PathGeometry> geo;
+    ComPtr<ID2D1GeometrySink> sk;
+    if (FAILED(fac->CreatePathGeometry(&geo)) || FAILED(geo->Open(&sk))) return;
+    switch (action) {
+    case PA::Lock:
+        // Shackle; the body is drawn below.
+        sk->BeginFigure(D2D1::Point2F(cx - 3.4f, cy - 0.8f), D2D1_FIGURE_BEGIN_HOLLOW);
+        sk->AddLine(D2D1::Point2F(cx - 3.4f, cy - 3.4f));
+        sk->AddArc(D2D1::ArcSegment(D2D1::Point2F(cx + 3.4f, cy - 3.4f), D2D1::SizeF(3.4f, 3.4f), 0.0f,
+                                    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+        sk->AddLine(D2D1::Point2F(cx + 3.4f, cy - 0.8f));
+        sk->EndFigure(D2D1_FIGURE_END_OPEN);
+        break;
+    case PA::Sleep: {
+        // Crescent moon: the outline of a disc with an offset disc taken out.
+        ComPtr<ID2D1EllipseGeometry> outer, bite;
+        if (FAILED(fac->CreateEllipseGeometry(D2D1::Ellipse(D2D1::Point2F(cx, cy), 6.6f, 6.6f), &outer)) ||
+            FAILED(fac->CreateEllipseGeometry(D2D1::Ellipse(D2D1::Point2F(cx + 4.0f, cy - 3.0f), 5.4f, 5.4f), &bite)) ||
+            FAILED(outer->CombineWithGeometry(bite.Get(), D2D1_COMBINE_MODE_EXCLUDE, nullptr, sk.Get()))) {
+            return;
+        }
+        break;
+    }
+    case PA::SignOut:
+        // A door frame open on the right, with an arrow leaving through it.
+        sk->BeginFigure(D2D1::Point2F(cx + 0.8f, cy - 6.4f), D2D1_FIGURE_BEGIN_HOLLOW);
+        sk->AddLine(D2D1::Point2F(cx - 5.6f, cy - 6.4f));
+        sk->AddLine(D2D1::Point2F(cx - 5.6f, cy + 6.4f));
+        sk->AddLine(D2D1::Point2F(cx + 0.8f, cy + 6.4f));
+        sk->EndFigure(D2D1_FIGURE_END_OPEN);
+        break;
+    case PA::Restart: {
+        // A ring that ends in an arrowhead just short of where it starts.
+        constexpr float r = 6.0f, a0 = 0.62f, a1 = -0.30f;
+        sk->BeginFigure(D2D1::Point2F(cx + r * std::sin(a0), cy - r * std::cos(a0)), D2D1_FIGURE_BEGIN_HOLLOW);
+        sk->AddArc(D2D1::ArcSegment(D2D1::Point2F(cx + r * std::sin(a1), cy - r * std::cos(a1)), D2D1::SizeF(r, r), 0.0f,
+                                    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_LARGE));
+        sk->EndFigure(D2D1_FIGURE_END_OPEN);
+        break;
+    }
+    case PA::Shutdown: {
+        constexpr float r = 6.3f, gap = 0.66f;
+        const float ccy = cy + 0.8f;
+        sk->BeginFigure(D2D1::Point2F(cx + r * std::sin(gap), ccy - r * std::cos(gap)), D2D1_FIGURE_BEGIN_HOLLOW);
+        sk->AddArc(D2D1::ArcSegment(D2D1::Point2F(cx - r * std::sin(gap), ccy - r * std::cos(gap)), D2D1::SizeF(r, r),
+                                    0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_LARGE));
+        sk->EndFigure(D2D1_FIGURE_END_OPEN);
+        break;
+    }
+    }
+    if (FAILED(sk->Close())) return;
+    dc->DrawGeometry(geo.Get(), br, 1.5f, round);
+    switch (action) {
+    case PA::Lock:
+        dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - 5.6f, cy - 0.8f, cx + 5.6f, cy + 6.6f), 1.8f, 1.8f),
+                                 br, 1.5f);
+        dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy + 2.9f), 1.1f, 1.1f), br);
+        break;
+    case PA::SignOut:
+        dc->DrawLine(D2D1::Point2F(cx - 1.6f, cy), D2D1::Point2F(cx + 6.4f, cy), br, 1.5f, round);
+        dc->DrawLine(D2D1::Point2F(cx + 3.4f, cy - 3.0f), D2D1::Point2F(cx + 6.4f, cy), br, 1.5f, round);
+        dc->DrawLine(D2D1::Point2F(cx + 6.4f, cy), D2D1::Point2F(cx + 3.4f, cy + 3.0f), br, 1.5f, round);
+        break;
+    case PA::Restart: {
+        // Arrowhead along the clockwise tangent at the ring's end.
+        constexpr float r = 6.0f, a1 = -0.30f;
+        const D2D1_POINT_2F end{cx + r * std::sin(a1), cy - r * std::cos(a1)};
+        const float tx = std::cos(a1), ty = std::sin(a1);
+        const float nx = -ty, ny = tx;
+        ComPtr<ID2D1PathGeometry> head;
+        ComPtr<ID2D1GeometrySink> hs;
+        if (SUCCEEDED(fac->CreatePathGeometry(&head)) && SUCCEEDED(head->Open(&hs))) {
+            hs->BeginFigure(D2D1::Point2F(end.x + tx * 2.6f, end.y + ty * 2.6f), D2D1_FIGURE_BEGIN_FILLED);
+            hs->AddLine(D2D1::Point2F(end.x - tx * 1.2f + nx * 2.8f, end.y - ty * 1.2f + ny * 2.8f));
+            hs->AddLine(D2D1::Point2F(end.x - tx * 1.2f - nx * 2.8f, end.y - ty * 1.2f - ny * 2.8f));
+            hs->EndFigure(D2D1_FIGURE_END_CLOSED);
+            if (SUCCEEDED(hs->Close())) dc->FillGeometry(head.Get(), br);
+        }
+        break;
+    }
+    case PA::Shutdown:
+        dc->DrawLine(D2D1::Point2F(cx, cy - 6.5f), D2D1::Point2F(cx, cy - 0.8f), br, 1.5f, round);
+        break;
+    default:
+        break;
+    }
+}
+
+const std::wstring& PowerActionLabel(live::SystemPowerAction action) {
+    using PA = live::SystemPowerAction;
+    using Id = l10n::StringId;
+    switch (action) {
+    case PA::Lock: return l10n::Get(Id::DockPowerLock);
+    case PA::Sleep: return l10n::Get(Id::DockPowerSleep);
+    case PA::SignOut: return l10n::Get(Id::DockPowerSignOut);
+    case PA::Restart: return l10n::Get(Id::DockPowerRestart);
+    case PA::Shutdown: break;
+    }
+    return l10n::Get(Id::DockPowerShutdown);
+}
 
 std::wstring ToLowerW(std::wstring s) {
     for (auto& ch : s) ch = static_cast<wchar_t>(std::towlower(ch));
@@ -191,8 +316,34 @@ void DrawSmallCheck(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, ID2D1Strok
     dc->DrawLine(D2D1::Point2F(cx - 1.2f, cy + 3.4f), D2D1::Point2F(cx + 4.6f, cy - 3.2f), br, 1.8f, round);
 }
 
+// Connected Bluetooth devices that report a battery level, at most four (one row of rings).
+std::vector<const live::DockBluetoothDevice*> BatteryReportingDevices(const live::DockSystemSnapshot& snap) {
+    std::vector<const live::DockBluetoothDevice*> out;
+    for (const auto& d : snap.bt_devices) {
+        if (d.connected && d.battery_pct >= 0 && out.size() < 4) out.push_back(&d);
+    }
+    return out;
+}
+
+// The volume panel's 应用 block (its rule and label, then a row per program); nothing without sessions.
+constexpr float kAudioAppRowH = 36.0f;
+int DockAudioAppsBlockH(const live::DockSystemSnapshot& snap) noexcept {
+    const size_t m = std::min(snap.audio_apps.size(), live::kDockAudioAppRows);
+    return m == 0 ? 0 : static_cast<int>(30.0f + static_cast<float>(m) * kAudioAppRowH + 4.0f);
+}
+
+// A program's name cut to about `em` characters' width (CJK counts as one, Latin as about half) with an ellipsis.
+std::wstring FitAudioAppName(const std::wstring& s, float em) {
+    float used = 0.0f;
+    for (size_t i = 0; i < s.size(); ++i) {
+        used += s[i] >= 0x2E80 ? 1.0f : 0.56f;
+        if (used > em) return s.substr(0, i > 0 ? i - 1 : 0) + L"…";
+    }
+    return s;
+}
+
 void ComputeDockPanelDimensions(DockPanelKind kind, const live::DockSystemSnapshot& snap,
-                                int& out_w, int& out_h) noexcept {
+                                int& out_w, int& out_h, bool power_sleep_row = true) noexcept {
     out_w = 312;
     switch (kind) {
     case DockPanelKind::TrayOverflow: {
@@ -224,7 +375,7 @@ void ComputeDockPanelDimensions(DockPanelKind kind, const live::DockSystemSnapsh
     }
     case DockPanelKind::Volume: {
         const int n = std::max(1, static_cast<int>(std::min<size_t>(snap.audio_devices.size(), 5)));
-        out_h = 128 + n * 38 + 46;
+        out_h = 128 + DockAudioAppsBlockH(snap) + n * 38 + 46;
         break;
     }
     case DockPanelKind::Bluetooth: {
@@ -233,17 +384,38 @@ void ComputeDockPanelDimensions(DockPanelKind kind, const live::DockSystemSnapsh
         break;
     }
     case DockPanelKind::Battery:
-        out_h = 224;
+        out_h = 224 + (BatteryReportingDevices(snap).empty() ? 0 : 108);
         break;
     case DockPanelKind::Clock:
-        out_w = 324;
-        out_h = 376;
+        out_w = kClockPanelW;   // the height: DesktopOverlayController::ClockPanelHeight
+        out_h = 566;
+        break;
+    case DockPanelKind::Power:
+        // Header 44, 锁定 (睡眠) | 注销 重启 关机 at 38 each with an 8 px divider, footer 50.
+        out_w = 264;
+        out_h = power_sleep_row ? 298 : 260;
         break;
     default:
         out_w = 280;
         out_h = 180;
         break;
     }
+}
+
+// The short form of a device name that fits under its ring (CJK counts double).
+std::wstring ShortDeviceName(const std::wstring& name, int max_units = 11) {
+    int units = 0;
+    std::wstring out;
+    for (wchar_t ch : name) {
+        const int u = (ch >= 0x2E80) ? 2 : 1;
+        if (units + u > max_units) {
+            if (!out.empty()) out.back() = L'\u2026';
+            return out;
+        }
+        units += u;
+        out.push_back(ch);
+    }
+    return out;
 }
 
 void AnchorDockPopup(const RECT& work_area, const RECT& anchor, uint8_t dock_pos,
@@ -335,9 +507,23 @@ bool DesktopOverlayController::OpenDockSystemPanel(const RECT& work_area,
     dock_panel_month_offset_ = 0;
     dock_vol_dragging_ = false;
     dock_vol_track_ = {};
+    dock_app_tracks_.clear();
+    dock_app_drag_key_.clear();
+    dock_panel_anchor_ = anchor_screen_rc;
+    dock_panel_dock_pos_ = dock_position;
+    dock_power_confirm_.reset();
+    dock_power_drawn_left_ = -1;
+    if (kind == DockPanelKind::Power) {
+        dock_power_sleep_ = live::SystemSleepAvailable();
+        dock_power_user_ = CurrentUserName();
+    }
 
     int w = 312, h = 220;
-    ComputeDockPanelDimensions(kind, snap, w, h);
+    ComputeDockPanelDimensions(kind, snap, w, h, dock_power_sleep_);
+    if (kind == DockPanelKind::Clock) {
+        dock_cal_selected_ = {};
+        h = ClockPanelHeight();
+    }
     int x = 0, y = 0;
     AnchorDockPopup(work_area, anchor_screen_rc, dock_position, w, h, x, y);
     const model::CardMaterial eff_mat = (beautify_settings_.default_material == model::CardMaterial::FollowHost)
@@ -356,8 +542,52 @@ bool DesktopOverlayController::OpenDockSystemPanel(const RECT& work_area,
 
 void DesktopOverlayController::UpdateDockSystemPanel(const live::DockSystemSnapshot& snap) {
     if (active_kind_ != OverlayKind::DockSystemPanel) return;
+    // While an app's slider is held its rows stay as they are, under the pointer.
+    std::vector<live::AudioAppEntry> held;
+    if (!dock_app_drag_key_.empty()) held = dock_panel_snap_.audio_apps;
     dock_panel_snap_ = snap;
+    if (!dock_app_drag_key_.empty()) dock_panel_snap_.audio_apps = std::move(held);
+    if (dock_panel_kind_ == DockPanelKind::Volume && hwnd_) {
+        // Programs that start or stop having sound add or drop a row: the panel grows or shrinks.
+        int w = 312, h = 220;
+        ComputeDockPanelDimensions(DockPanelKind::Volume, dock_panel_snap_, w, h);
+        if (h != card_h_ || w != card_w_) {
+            int x = 0, y = 0;
+            AnchorDockPopup(work_area_, dock_panel_anchor_, dock_panel_dock_pos_, w, h, x, y);
+            RepositionAndShow(x, y, w, h, false);
+            return;
+        }
+    }
     Render();
+}
+
+int DesktopOverlayController::ClockPanelHeight() const {
+    // Grid, the picked day's lines, 通知 header + rows, then 待办 only when some are left, and the footer link.
+    float y = kClockGridTop + kClockCellH * 6.0f + kClockDetailH + 36.0f + kClockNoticeRowH * static_cast<float>(kClockNoticeRows);
+    int pending = 0;
+    for (const auto& td : dock_panel_todos_) pending += (!td.done && !td.text.empty()) ? 1 : 0;
+    if (pending > 0) y += 28.0f + 20.0f * static_cast<float>(std::min(pending, 2));
+    return static_cast<int>(std::ceil(y + 50.0f));
+}
+
+void DesktopOverlayController::SetDockNoticeAccess(bool need_access) {
+    if (dock_panel_notice_access_ == need_access) return;
+    dock_panel_notice_access_ = need_access;
+    if (active_kind_ == OverlayKind::DockSystemPanel && dock_panel_kind_ == DockPanelKind::Clock && hwnd_) Render();
+}
+
+void DesktopOverlayController::SetDockNotices(std::vector<live::DockNotice> notices, bool focus_mode) {
+    dock_panel_notices_ = std::move(notices);
+    dock_panel_focus_ = focus_mode;
+    if (active_kind_ == OverlayKind::DockSystemPanel && dock_panel_kind_ == DockPanelKind::Clock && hwnd_) Render();
+}
+
+void DesktopOverlayController::SetDockPanelAttention(std::vector<std::wstring> tray_keys) {
+    if (tray_keys == dock_panel_attention_keys_) return;
+    dock_panel_attention_keys_ = std::move(tray_keys);
+    if (active_kind_ == OverlayKind::DockSystemPanel && dock_panel_kind_ == DockPanelKind::TrayOverflow && hwnd_) {
+        Render();
+    }
 }
 
 bool DesktopOverlayController::ShowDockVolumeOsd(const RECT& work_area,
@@ -415,11 +645,125 @@ bool DesktopOverlayController::ApplyDockVolumeTrackAtX(int card_x, bool dragging
     return true;
 }
 
+bool DesktopOverlayController::ApplyDockAppTrackAtX(int card_x, bool dragging) noexcept {
+    const RECT tr = dock_app_drag_track_;
+    if (dock_app_drag_key_.empty() || tr.right <= tr.left) return false;
+    const float t = std::clamp(static_cast<float>(card_x - tr.left) / static_cast<float>(std::max<LONG>(1, tr.right - tr.left)),
+                               0.0f, 1.0f);
+    const int pct = std::clamp(static_cast<int>(std::lround(t * 100.0f)), 0, 100);
+    for (auto& a : dock_panel_snap_.audio_apps) {
+        if (a.key == dock_app_drag_key_) {
+            a.pct = pct;
+            a.muted = pct == 0;
+        }
+    }
+    if (pct != dock_app_drag_sent_pct_ && callbacks_.on_dock_panel_action) {
+        dock_app_drag_sent_pct_ = pct;
+        callbacks_.on_dock_panel_action("app-vol:" + std::to_string(pct) + ":" + ipc::WideToUtf8(dock_app_drag_key_));
+    }
+    (void)dragging;
+    Render();
+    return true;
+}
+
+bool DesktopOverlayController::BeginDockAppTrackDrag(int card_x, int card_y) noexcept {
+    if (active_kind_ != OverlayKind::DockSystemPanel || dock_panel_kind_ != DockPanelKind::Volume) return false;
+    for (const auto& t : dock_app_tracks_) {
+        // A little slack either side, so the ends are easy to grab.
+        if (card_x < t.track.left - 8 || card_x > t.track.right + 8 || card_y < t.track.top || card_y >= t.track.bottom) continue;
+        dock_app_drag_key_ = t.key;
+        dock_app_drag_track_ = t.track;
+        dock_app_drag_sent_pct_ = -1;
+        if (hwnd_) SetCapture(hwnd_);
+        ApplyDockAppTrackAtX(card_x, true);
+        return true;
+    }
+    return false;
+}
+
+bool DesktopOverlayController::EndDockAppTrackDrag() noexcept {
+    if (dock_app_drag_key_.empty()) return false;
+    dock_app_drag_key_.clear();
+    Render();
+    return true;
+}
+
 bool DesktopOverlayController::HandleDockPanelAction(const std::string& act) {
     if (!act.starts_with("dk:")) return false;
     const std::string cmd = act.substr(3);
     if (cmd == "cal-prev" || cmd == "cal-next" || cmd == "cal-today") {
         dock_panel_month_offset_ = (cmd == "cal-today") ? 0 : (dock_panel_month_offset_ + (cmd == "cal-next" ? 1 : -1));
+        if (cmd == "cal-today") dock_cal_selected_ = {};
+        Render();
+        return true;
+    }
+    if (cmd.starts_with("cal-day:") && cmd.size() == 16) {
+        // A day of this month or, dimmed, of a neighbour: pick it (and turn to its month).
+        const int v = std::atoi(cmd.c_str() + 8);
+        const model::CivilDate day{v / 10000, (v / 100) % 100, v % 100};
+        if (day.m >= 1 && day.m <= 12 && day.d >= 1) {
+            SYSTEMTIME now{};
+            GetLocalTime(&now);
+            dock_cal_selected_ = day;
+            dock_panel_month_offset_ = (day.y - now.wYear) * 12 + (day.m - now.wMonth);
+            Render();
+        }
+        return true;
+    }
+    if (cmd == "notice-clear" || cmd == "focus-toggle") {
+        if (cmd == "notice-clear") dock_panel_notices_.clear();
+        else dock_panel_focus_ = !dock_panel_focus_;
+        if (callbacks_.on_dock_panel_action) callbacks_.on_dock_panel_action(cmd);
+        Render();
+        return true;
+    }
+    if (cmd.starts_with("notice-remove:")) {
+        // One notification goes; the panel stays open on the rest.
+        const size_t i = static_cast<size_t>(std::atoi(cmd.c_str() + 14));
+        if (i < dock_panel_notices_.size()) dock_panel_notices_.erase(dock_panel_notices_.begin() + static_cast<std::ptrdiff_t>(i));
+        if (callbacks_.on_dock_panel_action) callbacks_.on_dock_panel_action(cmd);
+        hovered_action_id_.clear();
+        Render();
+        return true;
+    }
+    if (cmd.starts_with("notice-open:")) {
+        Dismiss();
+        if (callbacks_.on_dock_panel_action) callbacks_.on_dock_panel_action(cmd);
+        return true;
+    }
+    if (cmd.starts_with("power:")) {
+        const auto action = live::ParseSystemPowerAction(std::string_view(cmd).substr(6));
+        if (!action) return true;
+        if (live::SystemPowerActionNeedsConfirm(*action)) {
+            dock_power_confirm_ = *action;
+            dock_power_deadline_ms_ = GetTickCount64() + kPowerCountdownMs;
+            if (hwnd_) SetTimer(hwnd_, kTimerDockPowerCountdown, 250, nullptr);
+            hovered_action_id_.clear();
+            Render();
+        } else {
+            RunDockPowerAction(*action);
+        }
+        return true;
+    }
+    if (cmd == "power-cancel") {
+        // Back to the list; closing the panel cancels as well.
+        dock_power_confirm_.reset();
+        if (hwnd_) KillTimer(hwnd_, kTimerDockPowerCountdown);
+        hovered_action_id_.clear();
+        Render();
+        return true;
+    }
+    if (cmd == "power-confirm") {
+        if (dock_power_confirm_) RunDockPowerAction(*dock_power_confirm_);
+        return true;
+    }
+    if (cmd.starts_with("app-mute:")) {
+        // An app's icon in the 应用 rows: mute it, or unmute it.
+        const std::wstring key = ipc::Utf8ToWide(cmd.substr(9));
+        for (auto& a : dock_panel_snap_.audio_apps) {
+            if (a.key == key) a.muted = !a.muted;
+        }
+        if (callbacks_.on_dock_panel_action) callbacks_.on_dock_panel_action(cmd);
         Render();
         return true;
     }
@@ -455,6 +799,19 @@ bool DesktopOverlayController::HandleDockPanelAction(const std::string& act) {
     if (callbacks_.on_dock_panel_action) callbacks_.on_dock_panel_action(cmd);
     if (!dismiss_after && active_kind_ == OverlayKind::DockSystemPanel) Render();
     return true;
+}
+
+int DesktopOverlayController::DockPowerSecondsLeft() const noexcept {
+    const uint64_t now = GetTickCount64();
+    if (dock_power_deadline_ms_ <= now) return 0;
+    return static_cast<int>((dock_power_deadline_ms_ - now + 999) / 1000);
+}
+
+// The panel closes first, then the host runs it ("power-run:<key>").
+void DesktopOverlayController::RunDockPowerAction(live::SystemPowerAction action) {
+    const std::string cmd = "power-run:" + std::string(live::SystemPowerActionKey(action));
+    Dismiss();
+    if (callbacks_.on_dock_panel_action) callbacks_.on_dock_panel_action(cmd);
 }
 
 void DesktopOverlayController::DrawDockVolumeOsd(ID2D1DeviceContext* dc, float ox, float oy) {
@@ -561,8 +918,28 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
 
     switch (dock_panel_kind_) {
     case DockPanelKind::TrayOverflow: {
+        // Apps asking for attention come first (their click actions keep the real tray index), and
+        // the header says who they are instead of the pinning hint.
+        auto wants_attention = [&](const live::DockTrayApp& a) {
+            return !a.key.empty() && std::find(dock_panel_attention_keys_.begin(), dock_panel_attention_keys_.end(),
+                                               a.key) != dock_panel_attention_keys_.end();
+        };
+        std::vector<size_t> order(snap.tray_apps.size());
+        for (size_t k = 0; k < order.size(); ++k) order[k] = k;
+        std::stable_partition(order.begin(), order.end(), [&](size_t k) { return wants_attention(snap.tray_apps[k]); });
+        std::wstring callers;
+        int caller_count = 0;
+        for (size_t k : order) {
+            if (!wants_attention(snap.tray_apps[k])) break;
+            if (++caller_count <= 2) callers += (callers.empty() ? L"" : L"、") + snap.tray_apps[k].title;
+        }
         text(L"托盘图标", fmt_body_semi_.Get(), 16.0f, 14.0f, 140.0f, 36.0f, pri);
-        text(L"点右上角圆点固定到程序坞", fmt_small_right_.Get(), 130.0f, 16.0f, w - 16.0f, 34.0f, sec);
+        if (caller_count > 0) {
+            if (caller_count > 2) callers += L" 等";
+            text(callers + L" 有新消息", fmt_small_right_.Get(), 104.0f, 16.0f, w - 16.0f, 34.0f, 0xFFFF453Au);
+        } else {
+            text(L"点右上角圆点固定到程序坞", fmt_small_right_.Get(), 130.0f, 16.0f, w - 16.0f, 34.0f, sec);
+        }
         hline(42.0f);
 
         const size_t n = std::min<size_t>(snap.tray_apps.size(), 12);
@@ -573,10 +950,11 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
             const float gy = 50.0f;
             const float cw = (w - 24.0f) / 4.0f;
             const float ch = 68.0f;
-            for (size_t i = 0; i < n; ++i) {
+            for (size_t pos = 0; pos < n; ++pos) {
+                const size_t i = order[pos];
                 const auto& app = snap.tray_apps[i];
-                const int col = static_cast<int>(i % 4);
-                const int row = static_cast<int>(i / 4);
+                const int col = static_cast<int>(pos % 4);
+                const int row = static_cast<int>(pos / 4);
                 const float cl = gx + cw * static_cast<float>(col) + 2.0f;
                 const float ct = gy + ch * static_cast<float>(row) + 2.0f;
                 const float cr = cl + cw - 4.0f;
@@ -601,9 +979,12 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
                              icx - 13.0f, icy - 9.0f, icx + 13.0f, icy + 11.0f, 0xFFFFFFFFu);
                 }
 
-                if (app.badge_count > 0) {
+                if (app.badge_count > 0 || wants_attention(app)) {
                     const D2D1_RECT_F br_rc{ir.right - 6.0f, ir.top - 4.0f, ir.right + 6.0f, ir.top + 8.0f};
-                    dc->FillRoundedRectangle(D2D1::RoundedRect(br_rc, 6.0f, 6.0f), Brush(dc, 0xFFFF3B30u));
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(br_rc, 6.0f, 6.0f), Brush(dc, 0xFFFFFFFFu));
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(br_rc.left + 1.5f, br_rc.top + 1.5f, br_rc.right - 1.5f,
+                                                                           br_rc.bottom - 1.5f), 4.5f, 4.5f),
+                                             Brush(dc, 0xFFFF3B30u));
                 }
 
                 centered(app.title, fmt_small_.Get(), cl + 2.0f, ct + 42.0f, cr - 2.0f, cb - 2.0f, pri);
@@ -815,10 +1196,71 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
         click_regions_.push_back({"dk:vol-mute", RECT{static_cast<LONG>(bar_l), static_cast<LONG>(bar_t),
                                                       static_cast<LONG>(bar_l + 34.0f), static_cast<LONG>(bar_b)}});
 
-        hline(92.0f);
-        text(L"输出设备", fmt_small_.Get(), 16.0f, 100.0f, w - 16.0f, 118.0f, sec);
+        // 应用: each program with sound, its own level (a slider) and mute (its icon).
+        dock_app_tracks_.clear();
+        float sec_top = 92.0f;
+        const size_t apps_n = std::min(snap.audio_apps.size(), live::kDockAudioAppRows);
+        if (apps_n > 0) {
+            hline(sec_top);
+            text(l10n::Get(l10n::StringId::DockVolumeApps), fmt_small_.Get(), 16.0f, sec_top + 8.0f, w - 16.0f, sec_top + 26.0f, sec);
+            float ay = sec_top + 30.0f;
+            for (size_t i = 0; i < apps_n; ++i) {
+                const auto& app = snap.audio_apps[i];
+                const float cy = ay + kAudioAppRowH * 0.5f;
+                const std::string mute_act = "dk:app-mute:" + ipc::WideToUtf8(app.key);
+                const D2D1_RECT_F icon_hit{ox + 10.0f, oy + cy - 15.0f, ox + 40.0f, oy + cy + 15.0f};
+                if (hovered_action_id_ == mute_act) {
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(icon_hit, 8.0f, 8.0f), Brush(dc, hover_bg));
+                }
+                ID2D1Bitmap* bmp = app.system ? nullptr : GetOrLoadDockTrayIcon(dc, app.exe_path, nullptr);
+                if (bmp) {
+                    const D2D1_RECT_F ir{ox + 15.0f, oy + cy - 10.0f, ox + 35.0f, oy + cy + 10.0f};
+                    dc->DrawBitmap(bmp, &ir, app.muted ? 0.35f : 1.0f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, nullptr);
+                    if (app.muted) {
+                        // Muted: a red stroke across the icon.
+                        dc->DrawLine(D2D1::Point2F(ox + 15.5f, oy + cy + 9.5f), D2D1::Point2F(ox + 34.5f, oy + cy - 9.5f),
+                                     Brush(dc, 0xFFFF453Au), 2.0f, round.Get());
+                    }
+                } else {
+                    DrawSmallSpeaker(fac.Get(), dc, Brush(dc, pri), round.Get(), ox + 25.0f, oy + cy, app.pct, app.muted, pri, dim);
+                }
+                click_regions_.push_back({mute_act, RECT{10, static_cast<LONG>(cy - 15.0f), 40, static_cast<LONG>(cy + 15.0f)}});
 
-        float y = 122.0f;
+                const std::wstring name = app.system ? l10n::Get(l10n::StringId::DockSystemSounds) : app.name;
+                text(FitAudioAppName(name, 6.4f), fmt_body_.Get(), 46.0f, cy - 10.0f, 138.0f, cy + 10.0f, app.muted ? sec : pri);
+
+                // The slider: a thin track, filled up to the level, and a knob.
+                const float tl = 144.0f, tr = w - 58.0f;
+                // Muted keeps the knob at the level it returns to; the fill goes grey.
+                const float frac_a = std::clamp(static_cast<float>(app.pct) / 100.0f, 0.0f, 1.0f);
+                const float kx = tl + (tr - tl) * frac_a;
+                dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + tl, oy + cy - 2.0f, ox + tr, oy + cy + 2.0f), 2.0f, 2.0f),
+                                         Brush(dc, chip_bg));
+                dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + tl, oy + cy - 2.0f, ox + tr, oy + cy + 2.0f), 2.0f, 2.0f),
+                                         Brush(dc, line));
+                if (frac_a > 0.0f) {
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + tl, oy + cy - 2.0f, ox + kx, oy + cy + 2.0f), 2.0f, 2.0f),
+                                             app.muted ? Brush(dc, dim)
+                                                       : Brush(dc, light_ink ? 0xE6FFFFFFu : accent_argb_, light_ink ? 0.90f : 0.88f));
+                }
+                const bool held = dock_app_drag_key_ == app.key;
+                dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ox + kx, oy + cy), held ? 7.0f : 6.0f, held ? 7.0f : 6.0f),
+                                Brush(dc, light_ink ? 0xFFF5F5F7u : 0xFFFFFFFFu));
+                dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(ox + kx, oy + cy), held ? 7.0f : 6.0f, held ? 7.0f : 6.0f),
+                                Brush(dc, light_ink ? 0x33000000u : 0x2A000000u), 1.0f);
+                dock_app_tracks_.push_back({app.key, RECT{static_cast<LONG>(tl), static_cast<LONG>(ay + 2.0f),
+                                                          static_cast<LONG>(tr), static_cast<LONG>(ay + kAudioAppRowH - 2.0f)}});
+
+                right_aligned(app.muted ? std::wstring(L"静音") : (std::to_wstring(app.pct) + L"%"), fmt_small_right_.Get(),
+                              w - 54.0f, cy - 9.0f, w - 16.0f, cy + 9.0f, app.muted ? 0xFFFF453Au : sec);
+                ay += kAudioAppRowH;
+            }
+            sec_top = ay + 4.0f;
+        }
+        hline(sec_top);
+        text(L"输出设备", fmt_small_.Get(), 16.0f, sec_top + 8.0f, w - 16.0f, sec_top + 26.0f, sec);
+
+        float y = sec_top + 30.0f;
         const size_t n = std::min<size_t>(snap.audio_devices.size(), 5);
         for (size_t i = 0; i < n; ++i) {
             const auto& dev = snap.audio_devices[i];
@@ -910,30 +1352,82 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
             centered(kModes[m], fmt_body_semi_.Get(), mx, 133.0f, mx + sw, 155.0f, sel ? 0xFFFFFFFFu : pri);
             click_regions_.push_back({act, RECT{static_cast<LONG>(mx), 126, static_cast<LONG>(mx + sw), 160}});
         }
+        // 设备电量: connected Bluetooth devices that report a level, as rings (low ones in red).
+        if (const auto devices = BatteryReportingDevices(snap); !devices.empty()) {
+            hline(172.0f);
+            text(L"设备电量", fmt_small_.Get(), 16.0f, 180.0f, w - 16.0f, 198.0f, sec);
+            const float cell = (w - 32.0f) / 4.0f;
+            for (size_t i = 0; i < devices.size(); ++i) {
+                const auto& d = *devices[i];
+                const float cx = 16.0f + cell * (static_cast<float>(i) + 0.5f), cy = 226.0f, r = 19.0f;
+                const bool low = d.battery_pct <= static_cast<int>(dock_panel_battery_low_pct_);
+                const uint32_t ring = low ? 0xFFFF453Au : pri;
+                dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(ox + cx, oy + cy), r, r), Brush(dc, dim), 3.4f);
+                const float level = std::clamp(static_cast<float>(d.battery_pct) / 100.0f, 0.0f, 1.0f);
+                if (level >= 0.999f) {
+                    dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(ox + cx, oy + cy), r, r), Brush(dc, ring), 3.4f);
+                } else if (level > 0.0f && fac) {
+                    ComPtr<ID2D1PathGeometry> arc;
+                    ComPtr<ID2D1GeometrySink> sink;
+                    if (SUCCEEDED(fac->CreatePathGeometry(&arc)) && SUCCEEDED(arc->Open(&sink))) {
+                        const float a = level * 6.2831853f;
+                        sink->BeginFigure(D2D1::Point2F(ox + cx, oy + cy - r), D2D1_FIGURE_BEGIN_HOLLOW);
+                        sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(ox + cx + r * std::sin(a), oy + cy - r * std::cos(a)),
+                                                      D2D1::SizeF(r, r), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                                                      level > 0.5f ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
+                        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                        if (SUCCEEDED(sink->Close())) dc->DrawGeometry(arc.Get(), Brush(dc, ring), 3.4f, round.Get());
+                    }
+                }
+                const wchar_t* badge = (d.kind == 1) ? L"耳" : (d.kind == 2) ? L"鼠" : (d.kind == 3) ? L"键" : (d.kind == 4) ? L"柄" : L"蓝";
+                centered(badge, fmt_small_.Get(), cx - 12.0f, cy - 9.0f, cx + 12.0f, cy + 9.0f, sec);
+                centered(std::to_wstring(d.battery_pct) + L"%", fmt_body_semi_.Get(), cx - cell * 0.5f, cy + r + 3.0f,
+                         cx + cell * 0.5f, cy + r + 21.0f, low ? 0xFFFF453Au : pri);
+                centered(ShortDeviceName(d.name), fmt_small_.Get(), cx - cell * 0.5f, cy + r + 21.0f, cx + cell * 0.5f,
+                         cy + r + 37.0f, sec);
+            }
+        }
         footer_link(L"电源和电池设置…", "dk:uri:ms-settings:powersleep");
         break;
     }
 
     case DockPanelKind::Clock: {
+        using Id = l10n::StringId;
+        using model::CivilDate;
+        using model::HolidayKind;
+        auto fmt = [](Id id, auto... args) {
+            wchar_t buf[256]{};
+            std::swprintf(buf, ARRAYSIZE(buf), l10n::Get(id).c_str(), args...);
+            return std::wstring(buf);
+        };
+        // Names from the data (holidays, solar terms, festivals) are Simplified Chinese.
+        auto cn = [](const std::wstring& s) { return l10n::HantText(s); };
         SYSTEMTIME now{};
         GetLocalTime(&now);
+        const CivilDate today{now.wYear, now.wMonth, now.wDay};
         int year = now.wYear;
         int month = now.wMonth + dock_panel_month_offset_;
         while (month < 1) { month += 12; --year; }
         while (month > 12) { month -= 12; ++year; }
-        const bool this_month = (dock_panel_month_offset_ == 0);
+        const CivilDate selected = dock_cal_selected_.y ? dock_cal_selected_ : today;
+        const bool on_today = dock_panel_month_offset_ == 0 && selected == today;
         const uint32_t red = 0xFFFF3B30u;
+        const uint32_t off_ink = light_ink ? 0xFF4CD98Au : 0xFF1F9D57u;      // 休
+        const uint32_t off_bg = light_ink ? 0x2234C759u : 0x1A34C759u;
+        const uint32_t work_ink = light_ink ? 0xFFFFB340u : 0xFFD9770Bu;     // 班
+        const uint32_t named_ink = light_ink ? 0xFFFF7A70u : 0xFFD7372Cu;    // festivals and solar terms
+        auto& holidays = model::SharedCnHolidays();
 
-        wchar_t hdr[32]{};
-        std::swprintf(hdr, ARRAYSIZE(hdr), L"%d年%d月", year, month);
-        text(hdr, fmt_title_.Get(), 16.0f, 12.0f, 160.0f, 38.0f, pri);
-        click_regions_.push_back({"dk:cal-today", RECT{12, 10, 150, 38}});
-
-        const std::wstring lunar = LunarFullText(now.wYear, now.wMonth, now.wDay);
-        if (!lunar.empty()) {
-            text(lunar, fmt_small_.Get(), 16.0f, 38.0f, 220.0f, 54.0f, sec);
-        }
-
+        // Header: the month, this month's lunar year, ‹ 今天 ›.
+        text(fmt(Id::CalMonthTitle, year, month), fmt_title_.Get(), 16.0f, 10.0f, 150.0f, 34.0f, pri);
+        click_regions_.push_back({"dk:cal-today", RECT{12, 8, 140, 34}});
+        // The month's lunar year; both when 春节 falls in this month (乙巳蛇年 · 丙午马年).
+        const CivilDate month_last = model::AddDays(CivilDate{month == 12 ? year + 1 : year, month == 12 ? 1 : month + 1, 1}, -1);
+        std::wstring lunar_year = LunarYearText(year, month, 1);
+        if (const std::wstring end_year = LunarYearText(month_last.y, month_last.m, month_last.d);
+            !end_year.empty() && end_year != lunar_year)
+            lunar_year += L" · " + end_year;
+        if (!lunar_year.empty()) text(cn(lunar_year), fmt_small_.Get(), 16.0f, 33.0f, 200.0f, 50.0f, sec);
         for (const bool next : {false, true}) {
             const float cx = w - (next ? 26.0f : 56.0f);
             const float cy = 24.0f;
@@ -947,53 +1441,335 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
             dc->DrawLine(D2D1::Point2F(ox + cx + dx, oy + cy), D2D1::Point2F(ox + cx - dx, oy + cy + 4.5f), Brush(dc, pri), 1.5f, round.Get());
             click_regions_.push_back({act, RECT{static_cast<LONG>(cx - 13.0f), 12, static_cast<LONG>(cx + 13.0f), 36}});
         }
+        if (!on_today) {   // 今天: back to this month and today
+            const D2D1_RECT_F chip = D2D1::RectF(w - 124.0f, 13.0f, w - 74.0f, 35.0f);
+            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + chip.left, oy + chip.top, ox + chip.right, oy + chip.bottom), 11.0f, 11.0f),
+                                     Brush(dc, hovered_action_id_ == "dk:cal-today" ? hover_bg : chip_bg));
+            centered(l10n::Get(Id::CalToday), fmt_small_.Get(), chip.left, chip.top, chip.right, chip.bottom, pri);
+            click_regions_.push_back({"dk:cal-today", RECT{static_cast<LONG>(chip.left), static_cast<LONG>(chip.top),
+                                                           static_cast<LONG>(chip.right), static_cast<LONG>(chip.bottom)}});
+        }
 
-        // 7-column month grid respecting WidgetPrefs::week_start (1=Mon, 0=Sun)
-        static constexpr const wchar_t* kHeadSun[7] = {L"日", L"一", L"二", L"三", L"四", L"五", L"六"};
+        // Weekdays, then six weeks: the month's days and, dimmed, its neighbours'.
+        std::vector<std::wstring> wd;
+        {
+            const std::wstring& all = l10n::Get(Id::CalWeekdays);
+            size_t s = 0;
+            for (size_t e; (e = all.find(L',', s)) != std::wstring::npos; s = e + 1) wd.push_back(all.substr(s, e - s));
+            wd.push_back(all.substr(s));
+            while (wd.size() < 7) wd.emplace_back();
+        }
         const int ws = dock_panel_week_start_ ? 1 : 0;
-        const float gx = 12.0f;
-        const float cw = (w - 24.0f) / 7.0f;
-        const float ch = 28.0f;
-        const float gy = 80.0f;
+        const float gx = 12.0f, cw = (w - 24.0f) / 7.0f, ch = kClockCellH, gy = kClockGridTop;
         for (int c = 0; c < 7; ++c) {
             const int dow = (c + ws) % 7;
-            const bool wknd = (dow == 0 || dow == 6);
-            centered(kHeadSun[dow], fmt_small_.Get(), gx + cw * static_cast<float>(c), 58.0f,
-                     gx + cw * static_cast<float>(c + 1), 75.0f, wknd ? red : sec);
+            centered(wd[static_cast<size_t>(dow)].size() > 1 && l10n::IsChinese() ? wd[static_cast<size_t>(dow)].substr(1)
+                                                                                  : wd[static_cast<size_t>(dow)],
+                     fmt_small_.Get(), gx + cw * static_cast<float>(c), gy - 19.0f, gx + cw * static_cast<float>(c + 1),
+                     gy - 3.0f, (dow == 0 || dow == 6) ? red : sec);
         }
-        const int first_dow = DayOfWeek(year, month, 1);
-        const int offset = (first_dow - ws + 7) % 7;
-        const int days = DaysInMonth(year, month);
-        for (int d = 1; d <= days; ++d) {
-            const int slot = offset + d - 1;
-            const int col = slot % 7;
-            const int row = slot / 7;
-            const float cx = gx + cw * (static_cast<float>(col) + 0.5f);
-            const float cy = gy + ch * (static_cast<float>(row) + 0.5f);
-            const bool today = this_month && (d == now.wDay);
-            if (today) {
-                dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ox + cx, oy + cy), 11.5f, 11.5f), Brush(dc, red));
+        const CivilDate first{year, month, 1};
+        const int lead = (model::DayOfWeekOf(first) - ws + 7) % 7;
+        const CivilDate start = model::AddDays(first, -lead);
+        for (int slot = 0; slot < 42; ++slot) {
+            const CivilDate day = model::AddDays(start, slot);
+            const bool in_month = day.m == month;
+            const int col = slot % 7, row = slot / 7;
+            const float l = gx + cw * static_cast<float>(col), t = gy + ch * static_cast<float>(row);
+            const D2D1_RECT_F cell = D2D1::RectF(ox + l + 1.5f, oy + t + 1.0f, ox + l + cw - 1.5f, oy + t + ch - 1.0f);
+            const auto mark = holidays.Lookup(day);
+            const bool is_today = day == today;
+            const bool is_sel = day == selected && !is_today;
+            char act_buf[32]{};
+            std::snprintf(act_buf, sizeof(act_buf), "dk:cal-day:%04d%02d%02d", day.y, day.m, day.d);
+            const std::string act = act_buf;
+            const float fade = in_month ? 1.0f : 0.38f;
+            auto faded = [&](uint32_t argb) {
+                const uint32_t a = static_cast<uint32_t>(static_cast<float>(argb >> 24) * fade);
+                return (a << 24) | (argb & 0x00FFFFFFu);
+            };
+            if (mark.kind == HolidayKind::Off && !is_today)
+                dc->FillRoundedRectangle(D2D1::RoundedRect(cell, 8.0f, 8.0f), Brush(dc, faded(off_bg)));
+            if (is_today) dc->FillRoundedRectangle(D2D1::RoundedRect(cell, 8.0f, 8.0f), Brush(dc, faded(red)));
+            else if (hovered_action_id_ == act) dc->FillRoundedRectangle(D2D1::RoundedRect(cell, 8.0f, 8.0f), Brush(dc, hover_bg));
+            if (is_sel) {
+                const D2D1_RECT_F ring = D2D1::RectF(cell.left + 0.75f, cell.top + 0.75f, cell.right - 0.75f, cell.bottom - 0.75f);
+                dc->DrawRoundedRectangle(D2D1::RoundedRect(ring, 7.5f, 7.5f), Brush(dc, red), 1.5f);
             }
-            centered(std::to_wstring(d), today ? fmt_body_semi_.Get() : fmt_small_.Get(),
-                     cx - cw * 0.5f, cy - 8.5f, cx + cw * 0.5f, cy + 9.5f, today ? 0xFFFFFFFFu : pri);
+            const int dow = model::DayOfWeekOf(day);
+            const bool rest = mark.kind == HolidayKind::Off || ((dow == 0 || dow == 6) && mark.kind != HolidayKind::Work);
+            const uint32_t num_ink = is_today ? 0xFFFFFFFFu : faded(rest ? red : pri);
+            centered(std::to_wstring(day.d), fmt_cal_num_.Get(), l, t + 3.0f, l + cw, t + 21.0f, num_ink);
+            bool named = false;
+            const std::wstring sub = LunarCellLabel(day.y, day.m, day.d, &named);
+            centered(cn(sub), fmt_cal_tiny_.Get(), l + 1.0f, t + 21.0f, l + cw - 1.0f, t + ch - 4.0f,
+                     is_today ? 0xE6FFFFFFu : faded(named ? named_ink : sec));
+            if (mark.kind != HolidayKind::None) {
+                const bool off = mark.kind == HolidayKind::Off;
+                const std::wstring& badge = l10n::Get(off ? Id::CalOffBadge : Id::CalWorkBadge);
+                const float bw = l10n::IsChinese() ? 12.0f : 22.0f;
+                text(badge, fmt_cal_tiny_.Get(), l + cw - bw - 3.0f, t + 2.0f, l + cw - 1.0f, t + 13.0f,
+                     is_today ? 0xFFFFFFFFu : faded(off ? off_ink : work_ink));
+            }
+            click_regions_.push_back({act, RECT{static_cast<LONG>(l), static_cast<LONG>(t), static_cast<LONG>(l + cw),
+                                                static_cast<LONG>(t + ch)}});
         }
 
-        const float ny = gy + ch * 6.0f + 6.0f;
-        hline(ny);
-        text(L"今日待办", fmt_small_.Get(), 16.0f, ny + 8.0f, w - 16.0f, ny + 24.0f, sec);
-        float ty = ny + 28.0f;
-        int shown = 0;
-        for (const auto& td : dock_panel_todos_) {
-            if (td.done || td.text.empty()) continue;
-            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ox + 20.0f, oy + ty + 8.0f), 2.8f, 2.8f), Brush(dc, red));
-            text(td.text, fmt_small_.Get(), 30.0f, ty, w - 16.0f, ty + 18.0f, pri);
-            ty += 20.0f;
-            if (++shown >= 2) break;
+        // The picked day (today unless another was clicked): its date and lunar day, what it is, the next holiday.
+        float y = gy + ch * 6.0f + 6.0f;
+        {
+            const std::wstring& weekday = wd[static_cast<size_t>(model::DayOfWeekOf(selected))];
+            std::wstring day_line = fmt(Id::CalDayLine, selected.m, selected.d, weekday.c_str());
+            const std::wstring lunar = LunarFullText(selected.y, selected.m, selected.d);
+            if (!lunar.empty()) day_line += L"  " + cn(lunar);
+            text(day_line, fmt_body_semi_.Get(), 16.0f, y, w - 16.0f, y + 18.0f, pri);
+            y += 20.0f;
+            std::wstring what;
+            uint32_t what_ink = named_ink;
+            const auto mark = holidays.Lookup(selected);
+            if (mark.kind == HolidayKind::Off) {
+                if (const auto block = holidays.BlockOf(selected)) {
+                    const int nth = static_cast<int>(model::DaysFromCivil(selected) - model::DaysFromCivil(block->first)) + 1;
+                    what = fmt(Id::CalHolidayDay, cn(block->name).c_str(), nth, block->days);
+                    what_ink = off_ink;
+                }
+            } else if (mark.kind == HolidayKind::Work) {
+                what = fmt(Id::CalMakeupDay, cn(mark.name).c_str());
+                what_ink = work_ink;
+            }
+            const std::wstring festival = FestivalName(selected.y, selected.m, selected.d);
+            const int term = model::SolarTermOn(selected);
+            std::wstring named_day = festival;
+            if (term >= 0) named_day += (named_day.empty() ? L"" : L" · ") + std::wstring(model::SolarTermName(term));
+            if (!named_day.empty()) {
+                if (what.empty()) what = cn(named_day);
+                else if (mark.kind == HolidayKind::Off && festival.empty()) what += L" · " + cn(named_day);
+            }
+            if (!what.empty()) {
+                text(what, fmt_small_.Get(), 16.0f, y, w - 16.0f, y + 17.0f, what_ink);
+                y += 19.0f;
+            }
+            if (const auto next = holidays.NextAfter(today)) {
+                const int in_days = static_cast<int>(model::DaysFromCivil(next->first) - model::DaysFromCivil(today));
+                const std::wstring countdown = fmt(Id::CalNextHoliday, cn(next->name).c_str(), in_days) + L" · " +
+                                               fmt(Id::CalNextHolidaySpan, next->first.m, next->first.d, next->days);
+                text(countdown, fmt_small_.Get(), 16.0f, y, w - 16.0f, y + 17.0f, sec);
+            }
         }
-        if (shown == 0) {
-            text(L"今天没有未完成的待办", fmt_small_.Get(), 16.0f, ty, w - 16.0f, ty + 18.0f, sec);
+
+        // 通知: who asked for attention, newest unread first; 专注模式 and 清除 on the right.
+        y = gy + ch * 6.0f + kClockDetailH;
+        hline(y);
+        y += 8.0f;
+        const auto& notices = dock_panel_notices_;
+        int unread = 0;
+        for (const auto& n : notices) unread += n.unread ? 1 : 0;
+        text(l10n::Get(Id::NoticeTitle), fmt_body_semi_.Get(), 16.0f, y, 120.0f, y + 20.0f, pri);
+        if (unread > 0) {
+            const std::wstring count = std::to_wstring(unread);
+            const float px = 16.0f + (l10n::IsChinese() ? 30.0f : 92.0f);
+            const float pw = 8.0f + 6.5f * static_cast<float>(count.size());
+            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + px, oy + y + 3.0f, ox + px + pw, oy + y + 17.0f), 7.0f, 7.0f),
+                                     Brush(dc, red));
+            centered(count, fmt_cal_tiny_.Get(), px, y + 3.0f, px + pw, y + 17.0f, 0xFFFFFFFFu);
         }
-        footer_link(L"打开系统通知中心…", "dk:notif-center");
+        {
+            const std::wstring focus = l10n::Get(dock_panel_focus_ ? Id::NoticeFocusOn : Id::NoticeFocusOff);
+            const D2D1_RECT_F chip = D2D1::RectF(w - 16.0f - 74.0f, y, w - 16.0f, y + 21.0f);
+            const uint32_t focus_bg = dock_panel_focus_ ? 0xFF5E5CE6u : (hovered_action_id_ == "dk:focus-toggle" ? hover_bg : chip_bg);
+            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + chip.left, oy + chip.top, ox + chip.right, oy + chip.bottom), 10.5f, 10.5f),
+                                     Brush(dc, focus_bg));
+            centered(focus, fmt_small_.Get(), chip.left, chip.top, chip.right, chip.bottom, dock_panel_focus_ ? 0xFFFFFFFFu : pri);
+            click_regions_.push_back({"dk:focus-toggle", RECT{static_cast<LONG>(chip.left), static_cast<LONG>(chip.top),
+                                                              static_cast<LONG>(chip.right), static_cast<LONG>(chip.bottom)}});
+            if (!notices.empty()) {
+                const float cr = chip.left - 8.0f, cl = cr - 40.0f;
+                if (hovered_action_id_ == "dk:notice-clear")
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + cl, oy + y, ox + cr, oy + y + 21.0f), 10.5f, 10.5f),
+                                             Brush(dc, hover_bg));
+                centered(l10n::Get(Id::NoticeClear), fmt_small_.Get(), cl, y, cr, y + 21.0f, sec);
+                click_regions_.push_back({"dk:notice-clear", RECT{static_cast<LONG>(cl), static_cast<LONG>(y),
+                                                                  static_cast<LONG>(cr), static_cast<LONG>(y + 21.0f)}});
+            }
+        }
+        y += 28.0f;
+        const int64_t now_ms = dock_panel_now_unix_ms_ ? dock_panel_now_unix_ms_ : [] {
+            FILETIME ft{};
+            GetSystemTimeAsFileTime(&ft);
+            const uint64_t t = (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+            return static_cast<int64_t>(t / 10000 - 11644473600000ull);
+        }();
+        auto ago = [&](int64_t when) {
+            const int64_t m = std::max<int64_t>(0, now_ms - when) / 60000;
+            if (m < 1) return l10n::Get(Id::NoticeJustNow);
+            if (m < 60) return fmt(Id::NoticeMinutesAgo, static_cast<int>(m));
+            if (m < 24 * 60) return fmt(Id::NoticeHoursAgo, static_cast<int>(m / 60));
+            return l10n::Get(Id::NoticeYesterday);
+        };
+        if (notices.empty()) {
+            centered(l10n::Get(Id::NoticeEmpty), fmt_small_.Get(), 16.0f, y + 30.0f, w - 16.0f, y + 50.0f, sec);
+        }
+        // Without notification access the last row says where to allow it (the rows then only know who asked).
+        const size_t notice_rows = dock_panel_notice_access_ ? kClockNoticeRows - 1 : kClockNoticeRows;
+        for (size_t i = 0; i < notices.size() && i < notice_rows; ++i) {
+            const auto& n = notices[i];
+            const float rt = y + kClockNoticeRowH * static_cast<float>(i);
+            const std::string act = "dk:notice-open:" + std::to_string(i);
+            const std::string close_act = "dk:notice-remove:" + std::to_string(i);
+            const bool row_hot = hovered_action_id_ == act || hovered_action_id_ == close_act;
+            const D2D1_RECT_F row = D2D1::RectF(ox + 8.0f, oy + rt, ox + w - 8.0f, oy + rt + kClockNoticeRowH - 2.0f);
+            if (row_hot) dc->FillRoundedRectangle(D2D1::RoundedRect(row, 9.0f, 9.0f), Brush(dc, hover_bg));
+            if (ID2D1Bitmap* icon = GetOrLoadDockTrayIcon(dc, n.exe_path, n.hwnd)) {
+                dc->DrawBitmap(icon, D2D1::RectF(ox + 16.0f, oy + rt + 6.0f, ox + 40.0f, oy + rt + 30.0f), n.unread ? 1.0f : 0.6f,
+                               D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            } else {
+                dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + 16.0f, oy + rt + 6.0f, ox + 40.0f, oy + rt + 30.0f), 6.0f, 6.0f),
+                                         Brush(dc, chip_bg));
+            }
+            text(n.app, fmt_body_semi_.Get(), 50.0f, rt + 2.0f, w - 86.0f, rt + 19.0f, n.unread ? pri : sec);
+            std::wstring detail = n.detail;
+            if (n.messages && n.count > 0) detail = fmt(Id::NoticeMessages, n.count) + (detail.empty() ? L"" : L" · " + detail);
+            else if (n.count > 1) detail = fmt(Id::NoticeAsked, n.count) + (detail.empty() ? L"" : L" · " + detail);
+            text(detail, fmt_small_.Get(), 50.0f, rt + 19.0f, w - 30.0f, rt + 34.0f, sec);
+            // Hovered, the time gives way to the row's own ×: that notification alone goes.
+            if (row_hot) {
+                const float cx = w - 26.0f, cy = rt + 11.0f, r = 8.5f;
+                const bool x_hot = hovered_action_id_ == close_act;
+                dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ox + cx, oy + cy), r, r), Brush(dc, x_hot ? chip_bg : hover_bg));
+                if (x_hot) dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(ox + cx, oy + cy), r, r), Brush(dc, sec, 0.35f), 0.8f);
+                const float a = 3.2f;
+                dc->DrawLine(D2D1::Point2F(ox + cx - a, oy + cy - a), D2D1::Point2F(ox + cx + a, oy + cy + a), Brush(dc, x_hot ? pri : sec), 1.4f, round.Get());
+                dc->DrawLine(D2D1::Point2F(ox + cx - a, oy + cy + a), D2D1::Point2F(ox + cx + a, oy + cy - a), Brush(dc, x_hot ? pri : sec), 1.4f, round.Get());
+            } else {
+                right_aligned(ago(n.last_unix_ms), fmt_small_right_.Get(), w - 110.0f, rt + 3.0f, w - 18.0f, rt + 19.0f, sec);
+            }
+            if (n.unread) dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ox + w - 22.0f, oy + rt + 26.0f), 3.2f, 3.2f), Brush(dc, red));
+            // The × first: the first region under the pointer wins.
+            click_regions_.push_back({close_act, RECT{static_cast<LONG>(w - 38.0f), static_cast<LONG>(rt),
+                                                      static_cast<LONG>(w - 14.0f), static_cast<LONG>(rt + 22.0f)}});
+            click_regions_.push_back({act, RECT{8, static_cast<LONG>(rt), static_cast<LONG>(w - 8.0f), static_cast<LONG>(rt + kClockNoticeRowH - 2.0f)}});
+        }
+        if (dock_panel_notice_access_) {
+            const float rt = y + kClockNoticeRowH * static_cast<float>(kClockNoticeRows - 1);
+            const std::string act = "dk:uri:ms-settings:privacy-notifications";
+            const D2D1_RECT_F row = D2D1::RectF(ox + 8.0f, oy + rt, ox + w - 8.0f, oy + rt + kClockNoticeRowH - 2.0f);
+            if (hovered_action_id_ == act) dc->FillRoundedRectangle(D2D1::RoundedRect(row, 9.0f, 9.0f), Brush(dc, hover_bg));
+            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + 16.0f, oy + rt + 6.0f, ox + 40.0f, oy + rt + 30.0f), 6.0f, 6.0f),
+                                     Brush(dc, chip_bg));
+            centered(L"i", fmt_body_semi_.Get(), 16.0f, rt + 6.0f, 40.0f, rt + 30.0f, sec);
+            text(l10n::Get(Id::NoticeAccessTitle), fmt_body_semi_.Get(), 50.0f, rt + 2.0f, w - 30.0f, rt + 19.0f, pri);
+            text(l10n::Get(Id::NoticeAccessHint), fmt_small_.Get(), 50.0f, rt + 19.0f, w - 18.0f, rt + 34.0f, sec);
+            click_regions_.push_back({act, RECT{8, static_cast<LONG>(rt), static_cast<LONG>(w - 8.0f), static_cast<LONG>(rt + kClockNoticeRowH - 2.0f)}});
+        }
+        y += kClockNoticeRowH * static_cast<float>(kClockNoticeRows);
+
+        // 待办, when there is any left for today.
+        int pending = 0;
+        for (const auto& td : dock_panel_todos_) pending += (!td.done && !td.text.empty()) ? 1 : 0;
+        if (pending > 0) {
+            hline(y);
+            y += 8.0f;
+            text(l10n::Get(Id::TodoSection), fmt_small_.Get(), 16.0f, y, w - 16.0f, y + 16.0f, sec);
+            y += 20.0f;
+            int shown = 0;
+            for (const auto& td : dock_panel_todos_) {
+                if (td.done || td.text.empty()) continue;
+                dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ox + 20.0f, oy + y + 8.0f), 2.8f, 2.8f), Brush(dc, red));
+                text(td.text, fmt_small_.Get(), 30.0f, y, w - 16.0f, y + 18.0f, pri);
+                y += 20.0f;
+                if (++shown >= 2) break;
+            }
+        }
+        footer_link(l10n::Get(Id::NotifCenterLink), "dk:notif-center");
+        break;
+    }
+
+    case DockPanelKind::Power: {
+        using PA = live::SystemPowerAction;
+        using Id = l10n::StringId;
+        if (dock_power_confirm_) {
+            // 要现在关机吗？, the seconds left as text and a draining bar, a reminder to save, then
+            // 取消 and the action itself; the block is centred above the buttons.
+            const PA a = *dock_power_confirm_;
+            const float by0 = h - 58.0f, by1 = h - 22.0f;
+            const float top = std::max(14.0f, (by0 - 162.0f) * 0.5f);
+            const float cx = w * 0.5f, cy = top + 26.0f;
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ox + cx, oy + cy), 26.0f, 26.0f), Brush(dc, chip_bg));
+            D2D1_MATRIX_3X2_F prev{};
+            dc->GetTransform(&prev);
+            dc->SetTransform(D2D1::Matrix3x2F::Scale(1.7f, 1.7f, D2D1::Point2F(ox + cx, oy + cy)) * prev);
+            DrawPowerActionGlyph(fac.Get(), dc, Brush(dc, pri), round.Get(), ox + cx, oy + cy, a);
+            dc->SetTransform(prev);
+            const Id ask = a == PA::SignOut ? Id::DockPowerAskSignOut
+                         : a == PA::Restart ? Id::DockPowerAskRestart : Id::DockPowerAskShutdown;
+            const Id count = a == PA::SignOut ? Id::DockPowerCountSignOut
+                           : a == PA::Restart ? Id::DockPowerCountRestart : Id::DockPowerCountShutdown;
+            centered(l10n::Get(ask), fmt_title_.Get(), 16.0f, top + 66.0f, w - 16.0f, top + 92.0f, pri);
+            dock_power_drawn_left_ = DockPowerSecondsLeft();
+            wchar_t left[128]{};
+            swprintf_s(left, l10n::Get(count).c_str(), dock_power_drawn_left_);
+            centered(left, fmt_body_.Get(), 16.0f, top + 96.0f, w - 16.0f, top + 114.0f, sec);
+            const D2D1_RECT_F bar{ox + cx - 80.0f, oy + top + 126.0f, ox + cx + 80.0f, oy + top + 130.0f};
+            dc->FillRoundedRectangle(D2D1::RoundedRect(bar, 2.0f, 2.0f), Brush(dc, chip_bg));
+            const float frac = std::clamp(static_cast<float>(dock_power_drawn_left_) * 1000.0f /
+                                              static_cast<float>(kPowerCountdownMs), 0.0f, 1.0f);
+            if (frac > 0.0f) {
+                dc->FillRoundedRectangle(
+                    D2D1::RoundedRect(D2D1::RectF(bar.left, bar.top, bar.left + (bar.right - bar.left) * frac, bar.bottom),
+                                      2.0f, 2.0f),
+                    Brush(dc, accent_argb_));
+            }
+            centered(l10n::Get(Id::DockPowerSaveHint), fmt_small_.Get(), 16.0f, top + 142.0f, w - 16.0f, top + 160.0f, sec);
+            // The action button's label in whichever of white or near-black reads better on the accent.
+            namespace tc = render::text_contrast;
+            constexpr uint32_t kDarkInk = 0xFF09131Fu;
+            const float fill_l = tc::RelativeLuminance(tc::FromArgb(accent_argb_));
+            const uint32_t on_accent = tc::ContrastRatio(fill_l, 1.0f) >=
+                                               tc::ContrastRatio(fill_l, tc::RelativeLuminance(tc::FromArgb(kDarkInk)))
+                                           ? 0xFFFFFFFFu
+                                           : kDarkInk;
+            const float bw = (w - 32.0f - 10.0f) * 0.5f;
+            for (const bool go : {false, true}) {
+                const float bx = 16.0f + (go ? bw + 10.0f : 0.0f);
+                const std::string act = go ? "dk:power-confirm" : "dk:power-cancel";
+                const bool hot = (hovered_action_id_ == act);
+                const D2D1_RECT_F btn{ox + bx, oy + by0, ox + bx + bw, oy + by1};
+                dc->FillRoundedRectangle(D2D1::RoundedRect(btn, 10.0f, 10.0f),
+                                         Brush(dc, go ? accent_argb_ : (hot ? hover_bg : chip_bg),
+                                               go ? (hot ? 1.0f : 0.92f) : 1.0f));
+                centered(go ? PowerActionLabel(a) : l10n::Get(Id::Cancel), fmt_body_semi_.Get(), bx, by0 + 7.0f,
+                         bx + bw, by1 - 7.0f, go ? on_accent : pri);
+                click_regions_.push_back({act, RECT{static_cast<LONG>(bx), static_cast<LONG>(by0),
+                                                    static_cast<LONG>(bx + bw), static_cast<LONG>(by1)}});
+            }
+            break;
+        }
+        text(l10n::Get(Id::DockPowerTitle), fmt_body_semi_.Get(), 16.0f, 14.0f, 140.0f, 36.0f, pri);
+        right_aligned(dock_power_user_, fmt_small_.Get(), 120.0f, 16.0f, w - 16.0f, 34.0f, sec);
+        hline(44.0f);
+        float y = 50.0f;
+        auto row = [&](PA a, const wchar_t* hint) {
+            const std::string act = "dk:power:" + std::string(live::SystemPowerActionKey(a));
+            if (hovered_action_id_ == act) {
+                dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + 8.0f, oy + y, ox + w - 8.0f, oy + y + 38.0f),
+                                                           9.0f, 9.0f),
+                                         Brush(dc, hover_bg));
+            }
+            DrawPowerActionGlyph(fac.Get(), dc, Brush(dc, pri), round.Get(), ox + 30.0f, oy + y + 19.0f, a);
+            text(PowerActionLabel(a), fmt_body_.Get(), 50.0f, y + 9.0f, w - 76.0f, y + 29.0f, pri);
+            if (hint) right_aligned(hint, fmt_small_.Get(), w - 90.0f, y + 10.0f, w - 20.0f, y + 28.0f, sec);
+            click_regions_.push_back({act, RECT{8, static_cast<LONG>(y), static_cast<LONG>(w - 8.0f),
+                                                static_cast<LONG>(y + 38.0f)}});
+            y += 38.0f;
+        };
+        row(PA::Lock, L"Win+L");
+        if (dock_power_sleep_) row(PA::Sleep, nullptr);
+        hline(y + 4.0f);
+        y += 8.0f;
+        row(PA::SignOut, nullptr);
+        row(PA::Restart, nullptr);
+        row(PA::Shutdown, nullptr);
+        footer_link(l10n::Get(Id::DockPowerSettings), "dk:uri:ms-settings:powersleep");
         break;
     }
 
@@ -1007,7 +1783,10 @@ bool DesktopOverlayController::SaveDockPanelSnapshot(const wchar_t* path,
                                                      const live::DockSystemSnapshot& snap,
                                                      bool dark,
                                                      uint8_t week_start,
-                                                     uint8_t battery_low_pct) {
+                                                     uint8_t battery_low_pct,
+                                                     std::optional<live::SystemPowerAction> power_confirm,
+                                                     int cal_month_offset,
+                                                     model::CivilDate cal_selected) {
     if (!path || !*path || kind == DockPanelKind::None) return false;
     if (!EnsureRenderDevices() || !d2d_factory_) return false;
     dark_mode_ = dark;
@@ -1020,7 +1799,16 @@ bool DesktopOverlayController::SaveDockPanelSnapshot(const wchar_t* path,
     dock_panel_battery_low_pct_ = battery_low_pct;
     dock_panel_month_offset_ = 0;
     dock_panel_todos_ = {{L"15:00 项目评审", false}, {L"整理桌面小组件", false}};
-    ComputeDockPanelDimensions(kind, snap, card_w_, card_h_);
+    dock_power_confirm_ = power_confirm;
+    dock_power_deadline_ms_ = GetTickCount64() + kPowerCountdownMs;
+    dock_power_sleep_ = true;
+    dock_power_user_ = CurrentUserName();
+    ComputeDockPanelDimensions(kind, snap, card_w_, card_h_, dock_power_sleep_);
+    if (kind == DockPanelKind::Clock) {
+        dock_cal_selected_ = cal_selected;
+        dock_panel_month_offset_ = cal_month_offset;
+        card_h_ = ClockPanelHeight();
+    }
 
     const UINT pad = 20;
     const UINT img_w = static_cast<UINT>(card_w_) + pad * 2;
@@ -1066,6 +1854,7 @@ bool DesktopOverlayController::SaveDockPanelSnapshot(const wchar_t* path,
                     SUCCEEDED(frame->Commit()) &&
                     SUCCEEDED(enc->Commit());
     active_kind_ = OverlayKind::None;
+    dock_power_confirm_.reset();
     return ok;
 }
 

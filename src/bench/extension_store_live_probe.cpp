@@ -1,7 +1,7 @@
 // extension_store_live_probe.cpp - manual end-to-end check against the public
 // catalog: fetch + verify index.json, download + verify a package, install it
 // into an isolated store. Network access; never touches the user's store.
-//   pulse_extension_store_live_probe.exe <work-dir> [id] [host-version]
+//   pulse_extension_store_live_probe.exe <work-dir> [id] [host-version] [package-version]
 #include "../app/extensions/store/catalog_service.h"
 #include "../app/extensions/store/install_service.h"
 #include <cstdio>
@@ -27,7 +27,7 @@ static const char* Phase(InstallServicePhase phase) {
 
 int wmain(int argc, wchar_t** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
-    if (argc < 2) { std::printf("usage: probe <work-dir> [id] [host-version]\n"); return 2; }
+    if (argc < 2) { std::printf("usage: probe <work-dir> [id] [host-version] [package-version]\n"); return 2; }
     const fs::path work = fs::absolute(argv[1]);
     const std::string id = argc > 2 ? fs::path(argv[2]).string() : "pulse.7zip";
     const std::string host = argc > 3 ? fs::path(argv[3]).string() : "1.0.60";
@@ -45,7 +45,8 @@ int wmain(int argc, wchar_t** argv) {
     std::printf("[PASS] signed catalog fetched and verified\n");
 
     InstallService install({work / L"store", host, 3});
-    auto current = install.Prepare(snapshot.result, id, "1.0.0");
+    const std::string version = argc > 4 ? fs::path(argv[4]).string() : "1.0.0";
+    auto current = install.Prepare(snapshot.result, id, version);
     for (int step = 0; step < 600; ++step) {
         const auto state = install.GetSnapshot();
         if (state.generation != current) { Sleep(100); continue; }

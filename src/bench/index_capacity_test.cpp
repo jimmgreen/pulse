@@ -4,9 +4,11 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <psapi.h>
 
 namespace pulse::index {
 struct EngineTestAccess {
+    static bool Residency(const std::string& mode, const std::filesystem::path& dir);
     static bool RoundTrip(const std::wstring& path, size_t count) {
         Engine engine;
         Engine::Store store;
@@ -45,7 +47,11 @@ struct EngineTestAccess {
     }
 };
 }
-int main() {
+#include "index_residency_probe.inl"
+int main(int argc, char** argv) {
+    if (argc == 4 && std::string_view(argv[1]) == "--residency")
+        return pulse::index::EngineTestAccess::Residency(argv[2], std::filesystem::absolute(argv[3])) ? 0 : 1;
+    if (argc != 1) return 2;
     namespace fs = std::filesystem;
     using namespace pulse::index;
     const auto parent = fs::absolute(L"bench_data").lexically_normal();

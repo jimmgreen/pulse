@@ -57,6 +57,26 @@ int main() {
     size_t retired = 0;
     for (const auto& entry : std::filesystem::directory_iterator(paths.directory)) if (entry.path().filename().wstring().find(L".retired.") != std::wstring::npos) ++retired;
     check(retired == 0, "retired files do not accumulate after release");
+    const auto current = manifest.active_slot ? paths.base_b : paths.base_a;
+    const auto previous = manifest.active_slot ? paths.base_a : paths.base_b;
+    const auto stamp = manifest.verified_file;
+    manifest.verified_file.clear();
+    check(SaveShardManifest(paths.manifest, manifest) &&
+          ResolveActiveShard(paths, loaded, active) && active == current &&
+          (stamp.empty() || loaded.verified_file == stamp), "old manifest is checked before caching its file identity");
+    check(ResolveActiveShard(paths, loaded, active) && active == current, "second wake accepts the same immutable generation");
+    auto corrupt = [](const std::wstring& path) {
+        std::fstream out(std::filesystem::path(path), std::ios::in | std::ios::out | std::ios::binary);
+        out.seekp(100); out.put('x'); out.close();
+        return !!out;
+    };
+    const auto original_time = std::filesystem::last_write_time(current);
+    check(corrupt(current), "modify payload without touching size or header");
+    std::filesystem::last_write_time(current, original_time);
+    check(ResolveActiveShard(paths, loaded, active) && active == previous && loaded.active_built == 700,
+          "same-size edit with restored write time invalidates the stamp and selects previous base");
+    check(DeleteFileW(current.c_str()) && corrupt(previous) && !ResolveActiveShard(paths, loaded, active),
+          "damaged sole generation is not reopened by the missing-manifest scan");
     std::filesystem::remove_all(root);
     return failures ? 1 : 0;
 }

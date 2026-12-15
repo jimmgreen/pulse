@@ -742,32 +742,6 @@ BinState ReadBin(wchar_t drive) {
     return b;
 }
 
-std::vector<BinHit> FindInBin(const std::vector<std::wstring>& originals, FILETIME since) {
-    std::vector<BinHit> out;
-    std::unordered_set<std::wstring> want;
-    std::unordered_set<wchar_t> drives;
-    for (const std::wstring& p : originals) {
-        want.insert(Lower(fs::NormalizePath(p)));
-        if (p.size() >= 2 && p[1] == L':') drives.insert(static_cast<wchar_t>(std::towupper(p[0])));
-    }
-    // $I times are written as the item goes in; allow the clock a moment.
-    const uint64_t from = Ticks(since) > 20000000ull ? Ticks(since) - 20000000ull : 0;
-    for (wchar_t d : drives) {
-        std::vector<fs::DirEntry> items;
-        fs::EnumerateRecycleBinAtRoot(std::wstring(1, d) + L":\\$Recycle.Bin", items);
-        for (const fs::DirEntry& e : items) {
-            if (Ticks(e.mtime) < from || !want.count(Lower(e.full_path))) continue;
-            BinHit h;
-            h.original = e.full_path;
-            h.payload = e.recycle_path;
-            h.index = fs::RecycleIndexPath(e.recycle_path);
-            h.bytes = e.size;
-            if (!h.payload.empty() && !h.index.empty()) out.push_back(std::move(h));
-        }
-    }
-    return out;
-}
-
 namespace {
 struct AiList {
     std::wstring title;

@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include "elevated_transfer.h"
 #include "native_recycle.h"
 #include <shobjidl.h>
@@ -19,9 +19,24 @@ enum class DeleteStage : uint32_t {
 using DeleteStageObserver = std::function<void(DeleteStage, bool, HRESULT)>;
 
 struct DeleteHooks {
+    const receipt::Version* bound_source = nullptr;
+    RecyclePair* pair = nullptr;
     native_recycle::ScanProgressFn on_scan;
     std::function<void(const native_recycle::RecycleMetrics&)> on_native_metrics;
 };
+
+// A cancellation may race the committed move. Publish both outcomes.
+inline bool RecordNativeRecycle(const native_recycle::NativeRecycleResult& native, bool cancelled,
+                                const std::wstring& source, ShellTransferResult& result) {
+    result.hr = native.hr;
+    result.cancelled = native.cancelled || cancelled || result.hr == HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    if (result.cancelled && SUCCEEDED(result.hr)) result.hr = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    if (native.mutated) result.mutated = true;
+    if (FAILED(native.hr) || !native.mutated) return false;
+    result.sources.push_back(source);
+    if (!native.recycled_payload.empty()) result.destinations.push_back(native.recycled_payload);
+    return true;
+}
 
 // STA worker only. Recycle uses ITransferSource::RecycleItem, never DeleteItem.
 // Permanent deletion uses IFileOperation. Neither requests elevation or Shell UI.
@@ -57,9 +72,9 @@ constexpr HRESULT kRecycleBinTooSmall = MAKE_HRESULT(SEVERITY_ERROR, FACILITY_IT
 // are measured (links not entered), stopping once past the limit; a folder that
 // cannot be listed fails with its Win32 error while a limit must be proven, as
 // its size is unknown. `measure_folders` false: only files are judged (advisory
-// preflight).
+// preflight). An advisory caller that already probed this path can reuse its attributes.
 HRESULT CheckRecycleFits(const std::wstring& path, const RecycleBinLimits& limits, std::atomic<bool>& cancel,
-                         bool measure_folders = true);
+                         bool measure_folders = true, const WIN32_FILE_ATTRIBUTE_DATA* advisory_attributes = nullptr);
 // Shell objects one recycle task reuses from item to item: the Recycle Bin,
 // the transfer source of the folder last recycled from and that folder's
 // volume check. Same STA thread as the deletes; release before CoUninitialize.
@@ -87,11 +102,8 @@ ShellTransferResult DeleteWithCurrentToken(const std::vector<std::wstring>& sour
 // Finalizes native recycle batch notifications (icon/folder refresh) and
 // schedules background Recycle Bin quota compaction if any bin exceeded limits.
 struct RecycleBatchQuotaSummary {
-    uint64_t quota_check_ms = 0;
-    uint64_t bin_used_bytes = 0;
-    uint64_t bin_max_bytes = 0;
-    uint32_t victims_queued = 0;
-    uint64_t victim_bytes = 0;
+    uint64_t quota_enqueue_ms = 0;
+    uint32_t queued_bins = 0, not_queued_bins = 0;
     uint64_t notify_ms = 0;          // batched Shell notifications at the end
     uint32_t notified_parents = 0;   // folders told about in that final batch
 };

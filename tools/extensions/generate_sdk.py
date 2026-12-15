@@ -7,6 +7,7 @@ import contract_compat
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = ROOT / "schemas/extensions/manifest.schema.json"
+LAYOUT_PROFILE_SCHEMA = ROOT / "schemas/extensions/layout-profile.schema.json"
 HEADER = ROOT / "src/app/extensions/manifest_schema.generated.h"
 TYPES = ROOT / "sdk/typescript/manifest.generated.d.ts"
 API_HEADER = ROOT / "src/app/extensions/api_description.generated.h"
@@ -27,14 +28,26 @@ def read_json(path):
 
 
 
+def discovery_schema(node):
+    """Keep validation rules inline. The annotated schema ships in the SDK."""
+    if isinstance(node, list):
+        return [discovery_schema(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    # Keep literal values and properties named "description" (e.g. showcase).
+    return {key: value if key in ("const", "enum", "default", "examples") else discovery_schema(value)
+            for key, value in node.items() if key != "description" or not isinstance(value, str)}
+
+
 def describe(schema, metadata=None):
     description = {
-        "apiVersion": 1, "manifestSchema": schema,
+        "apiVersion": 1, "manifestSchema": discovery_schema(schema),
+        "manifestSchemaPath": "schemas/extensions/manifest.schema.json",
         "limits": {"manifestBytes": 65536, "idBytes": 64, "labelBytes": 128},
         "capabilities": [], "bindings": [],
         "templates": list(template_catalog.names()),
         "developerFeatures": ["nativePackages"],
-        "developmentNotes": ["Native DLL packages require installation review and explicit enablement. Resource declarations are installation disclosures, not per-call permission gates. Metadata validation does not load or execute a DLL."],
+        "developmentNotes": ["Review and explicitly enable native DLLs. Resources inform installation review. The pulse.files V2 undo preview, pulse.fileops V5 queue and pulse.actions V2-V4 check declared resources. Metadata validation does not execute a DLL."],
         "nativeSdk": {"abiVersion": 1, "status": "developer-preview",
                       "trust": "trusted-in-process-not-sandboxed", "catalogPath": "sdk/native/api-catalog.json",
                       "catalog": read_json(ROOT / "sdk/native/api-catalog.json")},
@@ -51,6 +64,23 @@ def cpp_string(symbol, value, delimiter):
             '#include <string_view>\nnamespace pulse::extensions::generated {\n'
             'inline constexpr std::string_view ' + symbol + ' =\n' +\
             '\n'.join('R"' + delimiter + '(' + text[i:i+8000] + ')' + delimiter + '"' for i in range(0, len(text), 8000)) + ';\n}\n')
+
+
+def layout_profile_type(profile):
+    """LayoutProfile from layout-profile.schema.json: every documented key, typed; others allowed."""
+    fields = []
+    for key, spec in profile["properties"].items():
+        if "const" in spec:
+            kind = json.dumps(spec["const"])
+        elif "enum" in spec:
+            kind = " | ".join(json.dumps(value) for value in spec["enum"])
+        elif spec.get("type") == "array":
+            kind = "string[]"
+        else:
+            kind = {"boolean": "boolean", "integer": "number", "string": "string"}[spec["type"]]
+        optional = "" if key in profile["required"] else "?"
+        fields.append(key + optional + ": " + kind)
+    return "export interface LayoutProfile { " + "; ".join(fields) + "; [key: string]: unknown }\n"
 
 
 def generate(schema, metadata=None):
@@ -70,12 +100,37 @@ def generate(schema, metadata=None):
     types += 'export type ResourceDeclaration = ' + declarations + ';\n'
     types += 'export type LocalizedText = string | { zh: string; en: string; tw?: string };\n'
     types += 'export type IconColorSpec = "inherit" | "accent" | "success" | "warning" | "danger" | string;\n'
-    types += 'export type ShowcaseCategory = "archive" | "preview" | "search" | "ai" | "files" | "utility";\n'
+    types += 'export type ShowcaseCategory = "archive" | "preview" | "search" | "ai" | "files" | "utility" | "layout" | "theme";\n'
+    theme_tokens = schema["$defs"]["themeColors"]["propertyNames"]["enum"]
+    types += 'export type ThemeToken = ' + ' | '.join(json.dumps(name) for name in theme_tokens) + ';\n'
+    types += 'export type ThemeColors = Partial<Record<ThemeToken, string>>;\n'
+    types += 'export interface ThemeMetrics { radiusWindow?: number; radiusControl?: number; radiusFlyout?: number; focusRing?: number; scrollbarWidth?: number }\n'
+    types += 'export type ThemeWallpaper = string | { light?: string; dark?: string };\n'
+    glass_props = schema["$defs"]["themeGlass"]["properties"]
+    glass_styles = " | ".join(map(json.dumps, glass_props["style"]["enum"]))
+    glass_numbers = " ".join(f"{k}?: number;" for k, v in glass_props.items() if v.get("type") in ("integer", "number"))
+    material_effects = " | ".join(map(json.dumps, schema["$defs"]["themeMaterial"]["properties"]["effect"]["enum"]))
+    types += 'export type ThemeGlassTint = string | { light: string; dark?: string } | { light?: string; dark: string };\n'
+    types += f'export interface ThemeGlass {{ style?: {glass_styles}; {glass_numbers} tint?: ThemeGlassTint }}\n'
+    types += f'export interface ThemeMaterial {{ effect?: {material_effects}; panelTransparency?: number; wallpaperBlur?: number; frameTransparency?: number; glass?: ThemeGlass }}\n'
+    types += 'export interface ThemeAppearance { contrast?: "soft" | "standard" | "high"; selection?: "bar" | "fill" | "outline"; tabs?: "card" | "line" | "pill"; icons?: { twoTone?: boolean; stroke?: number; tones?: Partial<Record<"nav" | "clip" | "new" | "edit" | "danger" | "view" | "place", string>> } }\n'
+    types += 'export interface ThemeContribution { id: string; name: LocalizedText; base?: "system" | "light" | "dark"; accent?: string; light?: ThemeColors; dark?: ThemeColors; metrics?: ThemeMetrics; wallpaper?: ThemeWallpaper; material?: ThemeMaterial; appearance?: ThemeAppearance; layout?: string; iconTheme?: string }\n'
+    types += 'export interface IconThemeContribution { id: string; name: LocalizedText; base?: "fallback" | "replace"; defaultFile?: string; defaultFolder?: string; defaultFolderOpen?: string; fileExtensions?: Record<string, string>; fileNames?: Record<string, string>; folderNames?: Record<string, string> }\n'
     types += 'export interface IconLayerContribution { path: string; stroke?: boolean; fill?: boolean; closed?: boolean; strokeWidth?: number; color?: IconColorSpec; opacity?: number }\n'
     types += 'export interface IconContribution { id: string; viewBox?: number; layers: IconLayerContribution[] }\n'
-    types += 'export interface CommandContribution { id: string; title: LocalizedText; detail?: LocalizedText; group?: LocalizedText; groupIcon?: string; submenu?: boolean; primary?: boolean; separatorBefore?: boolean; separatorAfter?: boolean; hidden?: boolean; checked?: boolean; icon?: string; kinds: ("files" | "directories" | "background")[]; minSelection: number; maxSelection: number; extensions?: string[]; excludeExtensions?: boolean; shortcut?: { key: string; ctrl?: boolean; shift?: boolean; alt?: boolean } }\n'
-    types += 'export interface ManifestContributions { icons?: IconContribution[]; commands?: CommandContribution[] }\n'
-    types += 'export interface ManifestShowcase { version?: string; summary?: LocalizedText; description?: LocalizedText; category?: ShowcaseCategory; publisher?: string; engine?: LocalizedText; license?: string; homepage?: string; source?: string; icon?: string; iconColor?: string; tags?: string[]; highlights?: LocalizedText[] }\n'
+    types += 'export interface CommandContribution { id: string; title: LocalizedText; detail?: LocalizedText; group?: LocalizedText; groupIcon?: string; submenu?: boolean; primary?: boolean; separatorBefore?: boolean; separatorAfter?: boolean; hidden?: boolean; checked?: boolean; toolbar?: boolean; icon?: string; kinds: ("files" | "directories" | "background")[]; minSelection: number; maxSelection: number; extensions?: string[]; excludeExtensions?: boolean; shortcut?: { key: string; ctrl?: boolean; shift?: boolean; alt?: boolean } }\n'
+    types += 'export interface FileHandlerContribution { id: string; displayName: LocalizedText; verbLabel?: LocalizedText; extensions: string[]; command: string; action?: "command" | "preview"; iconResource?: string; fallbackOnUnassociated?: boolean }\n'
+    types += layout_profile_type(read_json(LAYOUT_PROFILE_SCHEMA))
+    types += 'export interface LayoutContribution { id: string; name: LocalizedText; profile: LayoutProfile; optionalExtensions?: string[] }\n'
+    types += 'export interface ManifestContributions { icons?: IconContribution[]; commands?: CommandContribution[]; fileHandlers?: FileHandlerContribution[]; layouts?: LayoutContribution[]; themes?: ThemeContribution[]; iconThemes?: IconThemeContribution[] }\n'
+    types += 'export interface QuickSettingsOption { value: string; label: LocalizedText }\n'
+    types += 'export interface QuickSettingsCondition { state: string; equals: string }\n'
+    types += 'export interface QuickSettingsControl { kind: "switch" | "select" | "button"; state?: string; command?: string; label?: LocalizedText; width?: number; options?: QuickSettingsOption[]; disabledWhen?: QuickSettingsCondition; disabledLabel?: LocalizedText }\n'
+    types += 'export interface QuickSettingsRow { title: LocalizedText; description?: LocalizedText; controls: QuickSettingsControl[] }\n'
+    types += 'export interface QuickSettingsMenuSample { name: string; directory?: boolean }\n'
+    types += 'export interface QuickSettingsMenuPreview { caption?: LocalizedText; submenuState?: string; sampleEntries: QuickSettingsMenuSample[] }\n'
+    types += 'export interface ShowcaseQuickSettings { title?: LocalizedText; readyState?: string; statusState?: string; rows: QuickSettingsRow[]; menuPreview?: QuickSettingsMenuPreview }\n'
+    types += 'export interface ManifestShowcase { version?: string; summary?: LocalizedText; description?: LocalizedText; category?: ShowcaseCategory; publisher?: string; engine?: LocalizedText; license?: string; homepage?: string; source?: string; icon?: string; iconColor?: string; tags?: string[]; highlights?: LocalizedText[]; quickSettings?: ShowcaseQuickSettings }\n'
     types += 'export interface NativePackage { version: 1; architecture: "windows-x64"; library: string; sha256: string; files?: { path: string; sha256: string }[] }\n'
     types += 'export interface ExtensionManifest { apiVersion: 1; id: string; name: string; resources?: ResourceDeclaration[]; native?: NativePackage; activation?: "onDemand" | "startup"; contributes?: ManifestContributions; showcase?: ManifestShowcase }\n'
     api_types = '// Generated by tools/extensions/generate_sdk.py. Do not edit.\nexport interface ExtensionApiDescription { apiVersion: 1; manifestSchema: object; limits: Record<string, number>; capabilities: []; bindings: []; templates: string[]; developerFeatures: string[]; developmentNotes: string[]; contractIdentity: { formatVersion: 1; algorithm: "sha256"; canonicalization: "sorted-ascii-json-v1"; scope: "discovery-excluding-contractIdentity"; sha256: string }; nativeSdk: { abiVersion: 1; status: "developer-preview"; trust: "trusted-in-process-not-sandboxed"; catalogPath: string; catalog: object } }\n'

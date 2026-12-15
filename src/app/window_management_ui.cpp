@@ -97,6 +97,8 @@ int TrackTrayMenu(AppState &s, POINT screen, HWND owner) {
     menu.SetTopmost(true);
     menu.SetActivateOnOpen(true);
     menu.SetDropdownRect(anchor, true);
+    // Opens over the taskbar, away from the window's frame: a live lens or solid.
+    BindPopupMenuGlass(s, menu, false);
     menu.SetTheme(s.darkMode, s.accentColor);
     menu.SetRowHeightDip(static_cast<float>(app::MenuRowHeightDip(
         app::EffectiveRowHeightDip(s.appPrefs.row_height, s.appPrefs.ui_font_scale))));

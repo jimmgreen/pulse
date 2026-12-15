@@ -13,11 +13,19 @@
 
 namespace pulse::ffmpeg {
 
+// Gallery classification is metadata-only. These extra containers still need
+// the pack for playback; do not add them to the native preview extension list.
+namespace gallery_file {
+inline constexpr std::wstring_view nut = L".nut", ismv = L".ismv", mjpg = L".mjpg";
+}
+inline constexpr bool IsExtraGalleryVideo(std::wstring_view ext) {
+    return ext == gallery_file::nut || ext == gallery_file::ismv || ext == gallery_file::mjpg;
+}
 inline constexpr std::wstring_view kVideoExtensions[] = {
     L".mp4", L".m4v", L".mov", L".mkv", L".webm", L".avi", L".wmv", L".flv",
     L".f4v", L".mpg", L".mpeg", L".m2v", L".ts", L".m2t", L".mts", L".m2ts", L".vob",
     L".3gp", L".3g2", L".asf", L".ogv", L".rm", L".rmvb", L".mxf", L".divx", L".dv",
-    L".y4m", L".mjpeg", L".hevc", L".h264", L".264", L".265"};
+    gallery_file::nut, gallery_file::ismv, L".y4m", gallery_file::mjpg, L".mjpeg", L".hevc", L".h264", L".264", L".265"};
 inline constexpr std::wstring_view kAudioExtensions[] = {
     L".mp3", L".wav", L".flac", L".m4a", L".m4b", L".aac", L".wma", L".ogg", L".oga",
     L".opus", L".aif", L".aiff", L".aifc", L".ape", L".wv", L".tta", L".dsf", L".dff", L".mka",

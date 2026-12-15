@@ -23,6 +23,13 @@ enum class ExtensionMenuPlacement : uint8_t {
     Hidden = 3,
 };
 
+// Where a context-menu row shows (#ctx-pin-plus): the first level, the
+// 「更多」 flyout, or nowhere. Default follows the layout preset.
+enum class MenuPlacement : uint8_t { Default = 0, Top = 1, More = 2, Hidden = 3 };
+// Presets of the folded menu: 精简 keeps the everyday rows on the first level,
+// 标准 every Pulse row, 完整 everything (the menu before 「更多」).
+enum class MenuLayout : uint8_t { Compact = 0, Standard = 1, Full = 2 };
+
 struct SeenMenuItem {
     std::wstring key;
     std::wstring text;
@@ -79,6 +86,26 @@ struct ContextMenuPrefs {
     // Native extension context-menu overrides (UTF-8 package_id / "native:<pkg>:<cmd>").
     std::map<std::string, ExtensionMenuPlacement> extension_placement;
     std::set<std::string> extension_hidden_commands;
+    // Folded menu: preset and the per-row choices on top of it, keyed by
+    // FoldRowKey ("b:<pulse key>", "w:<label>", "x:<label>", "p:<label>").
+    MenuLayout menu_layout = MenuLayout::Compact;
+    std::map<std::wstring, MenuPlacement> row_place;
+
+    MenuPlacement RowPlacement(const std::wstring& key) const {
+        const auto it = row_place.find(key);
+        return it == row_place.end() ? MenuPlacement::Default : it->second;
+    }
+    void SetRowPlacement(const std::wstring& key, MenuPlacement placement) {
+        if (placement == MenuPlacement::Default) row_place.erase(key);
+        else row_place[key] = placement;
+    }
+    // A preset drops the per-row first-level/「更多」 choices; hidden rows stay hidden.
+    void ApplyMenuLayout(MenuLayout layout) {
+        menu_layout = layout;
+        std::erase_if(row_place, [](const auto& kv) { return kv.second != MenuPlacement::Hidden; });
+    }
+    // Rows the user hid from the menu (Pulse rows, Explorer rows, folded rows).
+    size_t HiddenMenuRowCount() const;
 
     void ResetToDefaults();
     ExtensionMenuPlacement PlacementForExtension(std::string_view package_id) const;
@@ -138,6 +165,7 @@ struct ContextMenuPrefs {
     bool Load();
     bool Save() const;
     bool SaveAsync() const;
+    bool SetOpenWithMruCap(int cap);
 
 private:
     void CoalesceCompressCatalog();

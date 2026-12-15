@@ -4,10 +4,14 @@
 #include "picker_appearance_ui.h"
 #include "../common/localization.h"
 #include "../ui/typography.h"
+#include "picker_host_graphics.h"
 #include "../common/dialog_auto_registration.h"
 #include "../common/dialog_bridge_paths.h"
 #include "picker_bridge_model.h"
 #include "../ipc/picker_transport.h"
+#include "../common/picker_owner_guard.h"
+#include "../common/runtime_log.h"
+#include "../common/picker_layout_settings.h"
 
 #include <atomic>
 #include <thread>
@@ -22,6 +26,15 @@ wire::Message Failure(const wire::Message& request, DWORD error, wire::ErrorSour
     response.error_source = source;
     response.error_code = error;
     return {request.request_id, std::move(response)};
+}
+// The caller's executable: the identity its in-process dialogs remember
+// their layout under (app_runtime_paths::StableEntryPath in that process).
+std::wstring ProcessImage(HANDLE process) {
+    std::wstring path(32768, L'\0');
+    DWORD size = static_cast<DWORD>(path.size());
+    if (!process || !QueryFullProcessImageNameW(process, 0, path.data(), &size)) return {};
+    path.resize(size);
+    return path;
 }
 struct ReaderGuard {
     HANDLE stop;
@@ -58,6 +71,8 @@ int RunPickerHostMode(const wchar_t* pipe_name, const wchar_t* parent_pid, const
     if (!parent) return 3;
     wire::Channel channel;
     if (!wire::Connect(pipe_name, parent.Get(), channel)) return 3;
+    // Reuse the main window's device hand-off while we receive the request.
+    PickerHostGraphics graphics;
     return Serve(channel, parent.Get(), static_cast<DWORD>(pid), owner_value);
 }
 
@@ -112,18 +127,42 @@ int Serve(wire::Channel& channel, HANDLE parent_process, DWORD pid, uint64_t own
         return 3;
     }
     // The caller owns its own modality. This process never disables an alien HWND.
-    // The caller's window, verified to belong to the parent, only places the
-    // dialog: over that window, above it in z-order, with no taskbar button of
-    // its own. The caller's PickerOwnerGuard (which a second guard here could
-    // not share) keeps disabling it and cancels us if it goes away.
+    // The caller's window (or a caller-guarded third-process owner validated under
+    // the same identity/integrity policy as picker_remote_host) places the dialog:
+    // over that window, above it in z-order, with no taskbar button of its own,
+    // and receives foreground focus back before the dialog hides.
     HWND owner = reinterpret_cast<HWND>(static_cast<uintptr_t>(owner_value));
     DWORD owner_pid = 0;
-    if (owner && (!IsWindow(owner) || !GetWindowThreadProcessId(owner, &owner_pid) || owner_pid != static_cast<DWORD>(pid))) owner = nullptr;
+    if (owner) {
+        if (!IsWindow(owner) || !GetWindowThreadProcessId(owner, &owner_pid) || !owner_pid) {
+            owner = nullptr;
+        } else if (owner_pid != static_cast<DWORD>(pid)) {
+            const auto checked = ValidateRemotePickerOwner(owner, parent_process, true);
+            if (checked.error != ERROR_SUCCESS) owner = nullptr;
+        }
+    }
     spec.placement_owner = owner;
     if (WaitForSingleObject(parent_process, 0) != WAIT_TIMEOUT) return 4;
 
     picker_inprocess::AttachJumpContext(spec, pid);
+    // Size, folds, view and section order belong to the calling program, as
+    // when the dialog runs inside it: a basic folder pick that comes here
+    // remembers the same things the in-process file dialog does.
+    auto caller_image = ProcessImage(parent_process);
+    spec.persist_layout = !caller_image.empty();
+    const picker_layout::ScopedIdentity caller_identity(std::move(caller_image));
     auto outcome = ui::ShowFilePickerDetailed(nullptr, spec, colors.dark, ui::HexColor(colors.accent_rgb));
+    {
+        DWORD fg_pid = 0;
+        const HWND fg = GetForegroundWindow();
+        if (fg) GetWindowThreadProcessId(fg, &fg_pid);
+        pulse::diagnostics::runtime::Event("picker_host_owner_closed", {
+            {"caller_pid", pid}, {"owner_provided", owner_value ? 1u : 0u},
+            {"owner_pid", owner_pid}, {"owner_accepted", owner ? 1u : 0u},
+            {"owner_visible", owner && IsWindowVisible(owner) ? 1u : 0u},
+            {"foreground_pid", fg_pid},
+            {"foreground_owner", owner && fg == owner ? 1u : 0u}});
+    }
     reader.Stop(); // All outstanding overlapped reads finish before response/write/destruction.
     wire::Message response;
     if (reader_error != ERROR_SUCCESS) {
@@ -210,26 +249,24 @@ int RunPickerStandbyMode() {
     }
 }
 
-void SeedPickerStandbyAsync() {
-    std::thread([] {
-        const auto executable = RegisteredStandbyExecutable();
-        if (executable.empty()) return;
-        wire::PipeHandle existing(OpenMutexW(SYNCHRONIZE, FALSE, wire::StandbyIdleMutexName(executable).c_str()));
-        if (!existing) LaunchStandby(executable);
-        if (dialog_auto::PreferRemoteHost()) {
-            const std::wstring warm_mutex = wire::StandbyIdleMutexName(executable) + L".WarmV2";
-            wire::PipeHandle existing_warm(OpenMutexW(SYNCHRONIZE, FALSE, warm_mutex.c_str()));
-            if (!existing_warm) {
-                std::wstring cmd = L"\"" + executable + L"\" --picker-warm-remote-host";
-                STARTUPINFOW startup{}; startup.cb = sizeof(startup);
-                PROCESS_INFORMATION info{};
-                if (CreateProcessW(executable.c_str(), cmd.data(), nullptr, nullptr, FALSE,
-                                   CREATE_NO_WINDOW, nullptr, nullptr, &startup, &info)) {
-                    CloseHandle(info.hThread);
-                    CloseHandle(info.hProcess);
-                }
-            }
-        }
-    }).detach();
+bool IsCurrentWarmPickerHost(const std::wstring& executable) {
+    if (executable.empty() || !dialog_auto::PreferOutOfProcess() || !dialog_auto::PreferRemoteHost()) return false;
+    wchar_t disabled[8]{};
+    if (GetEnvironmentVariableW(L"PULSE_DISABLE_WARM_REMOTE", disabled, ARRAYSIZE(disabled)) && disabled[0] == L'1')
+        return false;
+    // An active installation pointer can remain after the user disables interception.
+    const auto status = dialog_auto::Inspect();
+    if (!status.enabled || status.error || status.conflict || status.dll_path.empty()) return false;
+    const auto common = dialog_bridge_paths::CommonDialogBridgeRoot();
+    std::wstring expected;
+    if (!common.empty() && _wcsicmp(DirectoryOf(status.dll_path).c_str(), common.c_str()) == 0) {
+        dialog_bridge_paths::ActiveBridgePointer ptr{};
+        if (dialog_bridge_paths::ReadActiveBridgePointer(common, ptr) != ERROR_SUCCESS) return false;
+        expected = ptr.host_exe;
+    } else {
+        expected = DirectoryOf(status.dll_path) + L"\\pulse.exe";
+    }
+    return CompareStringOrdinal(expected.c_str(), -1, executable.c_str(), -1, TRUE) == CSTR_EQUAL;
 }
+
 } // namespace pulse::app

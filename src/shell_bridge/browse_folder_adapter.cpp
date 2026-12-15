@@ -48,7 +48,8 @@ template<class Input> bool Run(Input* input, const BrowseFolderFactory& create,
         (input->pszDisplayName ? 4u : 0u) | (input->lpszTitle ? 8u : 0u) |
         (input->lpfn ? 16u : 0u) | (input->lParam ? 32u : 0u);
     constexpr UINT supported = BIF_RETURNONLYFSDIRS | BIF_USENEWUI | BIF_NONEWFOLDERBUTTON |
-        BIF_STATUSTEXT | BIF_DONTGOBELOWDOMAIN | BIF_RETURNFSANCESTORS | BIF_NOTRANSLATETARGETS | BIF_UAHINT;
+        BIF_STATUSTEXT | BIF_DONTGOBELOWDOMAIN | BIF_RETURNFSANCESTORS | BIF_NOTRANSLATETARGETS | BIF_UAHINT |
+        BIF_EDITBOX; // Pulse picker always provides a filename/path edit; BIF_EDITBOX only asks for it.
     const bool fs_or_modern = input->ulFlags == 0 || (input->ulFlags & (BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE)) != 0;
     if (!fs_or_modern || (input->ulFlags & ~supported) ||
         ((input->ulFlags & BIF_NONEWFOLDERBUTTON) && !(input->ulFlags & BIF_NEWDIALOGSTYLE)) ||
@@ -72,11 +73,24 @@ template<class Input> bool Run(Input* input, const BrowseFolderFactory& create,
         bool owned = false;
         ~ApartmentGuard() { if (owned) CoUninitialize(); }
     } apartment_guard{own_apartment};
+    bool cross_thread_owner = false;
     if (input->hwndOwner) {
         DWORD process = 0;
         const DWORD thread = GetWindowThreadProcessId(input->hwndOwner, &process);
-        if (thread != GetCurrentThreadId() || process != GetCurrentProcessId()) {
-            report("browse-decline-owner"); return false;
+        if (!thread || !process) {
+            report("browse-decline-owner-invalid"); return false;
+        }
+        if (process != GetCurrentProcessId()) {
+            report("browse-decline-owner-cross-process"); return false;
+        }
+        cross_thread_owner = thread != GetCurrentThreadId();
+        if (cross_thread_owner) {
+            // Simple folder picks can use the picker's existing same-process
+            // owner guard. Do not extend this to legacy callbacks or special roots.
+            constexpr UINT simple = BIF_RETURNONLYFSDIRS | BIF_USENEWUI;
+            if (input->lpfn || input->pidlRoot || (input->ulFlags & ~simple)) {
+                report("browse-decline-owner-thread-contract"); return false;
+            }
         }
     }
     bool shown = false;
@@ -94,7 +108,7 @@ template<class Input> bool Run(Input* input, const BrowseFolderFactory& create,
         }
         bool use_original = false;
         const BrowseFolderPolicy policy{input->lpfn, input->lParam, !!root,
-            !!(input->ulFlags & BIF_NONEWFOLDERBUTTON), &use_original};
+            !!(input->ulFlags & BIF_NONEWFOLDERBUTTON), &use_original, cross_thread_owner};
         ComPtr<IFileDialog> dialog;
         HRESULT hr = create(policy, &dialog);
         if (FAILED(hr) || !dialog) { report("browse-decline-create", FAILED(hr) ? hr : E_UNEXPECTED); return false; }

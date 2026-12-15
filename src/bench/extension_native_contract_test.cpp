@@ -95,6 +95,22 @@ struct Fixture {
             result.revisions.empty() && result.manifest_bytes.empty() && result.signatures.empty(), name);
     }
 };
+void SevenZipManifestCase() {
+    std::ifstream input("extensions/7zip/manifest.json", std::ios::binary);
+    std::string bytes((std::istreambuf_iterator<char>(input)), {});
+    const auto parsed = ParseManifest(bytes);
+    Check(parsed && parsed.manifest->id == "pulse.7zip" && parsed.manifest->command_contributions_declared &&
+        parsed.manifest->command_contributions.size() == 8 &&
+        parsed.manifest->command_contributions[0].id == "extract" &&
+        parsed.manifest->command_contributions[0].extensions.size() == 32 &&
+        parsed.manifest->command_contributions[7].id == "browse-archive",
+        "official 7-Zip manifest static command contributions parse cleanly");
+    if (!parsed || parsed.manifest->command_contributions.size() != 8) return;
+    const auto& names = parsed.manifest->command_contributions[6];
+    Check(names.id == "zip-names" && names.min_selection == 1 && names.max_selection == 1 &&
+          names.extensions == std::vector<std::string>{".zip"} && !names.exclude_extensions,
+          "filename repair is available for a single ZIP only");
+}
 void ManifestCases() {
     const auto native = Native(std::string(64, 'a'));
     const auto parsed = ParseManifest(pulse::json::Serialize(Manifest("native", native)));
@@ -142,14 +158,7 @@ void ManifestCases() {
     Check(PackageRevision(pulse::json::Serialize(Manifest("native", native))) !=
         PackageRevision(pulse::json::Serialize(Manifest("native", changed))), "native binary hash change creates a new manifest revision");
     {
-        std::ifstream sz_in("extensions/7zip/manifest.json", std::ios::binary);
-        std::string sz_bytes((std::istreambuf_iterator<char>(sz_in)), {});
-        const auto sz = ParseManifest(sz_bytes);
-        Check(sz && sz.manifest->id == "pulse.7zip" && sz.manifest->command_contributions_declared &&
-            sz.manifest->command_contributions.size() == 6 &&
-            sz.manifest->command_contributions[0].id == "extract" &&
-            sz.manifest->command_contributions[0].extensions.size() == 32,
-            "official 7-Zip manifest static command contributions parse cleanly");
+        SevenZipManifestCase();
         auto empty_contributes = Manifest("native", native);
         auto contributes = Value::Object();
         contributes.set("commands", Value::Array());
@@ -701,7 +710,11 @@ void SettingsPagesV2AndBuildersCases() {
         "SettingsPagesClient falls back cleanly to pulse.settings.pages V1 when host lacks V2");
 }
 }
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--7zip-manifest") {
+        SevenZipManifestCase();
+        return failures ? 1 : 0;
+    }
     try { ManifestCases(); ImageAndStoreCases(); DeveloperModeCases(); IconAndCanvasContractCases(); SettingsPagesV2AndBuildersCases(); }
     catch (const std::exception& exception) { std::printf("[FAIL] native fixture: %s\n", exception.what()); return 1; }
     std::printf("native_contract_test: %d failed\n", failures);

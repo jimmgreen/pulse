@@ -14,7 +14,10 @@ int FluentSvgIdForGlyph(std::wstring_view glyph);
 
 // Parses the RCDATA resource; when Direct2D rejects the markup, retries with
 // solid fills from the first gradient stops. False when nothing parses.
-bool LoadFluentSvg(ID2D1DeviceContext5* dc, int resource_id, ComPtr<ID2D1SvgDocument>& out, HMODULE module = nullptr);
+// folder_accent, when given, recolours the folder artwork (IDR_FLUENT_FOLDER_SVG)
+// from the accent; every other icon keeps its own colours.
+bool LoadFluentSvg(ID2D1DeviceContext5* dc, int resource_id, ComPtr<ID2D1SvgDocument>& out, HMODULE module = nullptr,
+                   const D2D1_COLOR_F* folder_accent = nullptr);
 
 // Draws a 24-unit document as the largest square centred in bounds.
 bool DrawFluentSvgFitted(ID2D1DeviceContext5* dc, ID2D1SvgDocument* svg,

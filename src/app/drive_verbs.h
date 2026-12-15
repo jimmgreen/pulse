@@ -4,6 +4,7 @@
 // merged Explorer verbs never carry them.
 #pragma once
 #include <windows.h>
+#include "../ops/file_lock_owner.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -29,17 +30,31 @@ const wchar_t* EjectGlyph();
 
 enum class DriveVerb : uint8_t { Eject, Disconnect };
 
+enum class EjectBlock {
+    None, App, Explorer, Service, Handles, Pending, Driver, Device, Unknown, PulseReads, PulseIndex
+};
+
 struct DriveVerbResult {
     DriveVerb verb = DriveVerb::Eject;
     std::wstring root;        // "H:\"
     DWORD error = NO_ERROR;   // Win32 error, or ERROR_DEVICE_IN_USE for a veto
     std::wstring veto_name;   // eject: the device or program that refused
+    EjectBlock block = EjectBlock::None;
+    std::vector<ops::LockOwner> owners;
+    std::wstring volume, device;
+    DWORD end_error = ERROR_SUCCESS;
     bool open_files = false;  // disconnect: files are open (retry with force)
+};
+
+struct DriveEjectRetry {
+    std::wstring volume, device;
+    ops::LockOwner selected;
+    DWORD (*end_owner)(const ops::LockOwner&) = nullptr;
 };
 
 // Worker thread; posts `msg` with LPARAM = DriveVerbResult* (receiver deletes).
 bool StartDriveEject(HWND notify, UINT msg, const std::wstring& root, uint8_t drive_type,
-                     const std::wstring& expected_volume = {});
+                     const std::wstring& expected_volume = {}, const DriveEjectRetry& retry = {});
 bool StartDriveDisconnect(HWND notify, UINT msg, const std::wstring& root, bool force);
 
 // The system 映射网络驱动器 dialog, `share` prefilled (empty: blank).

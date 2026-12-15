@@ -18,12 +18,17 @@ public:
                      uint32_t tint_argb) noexcept;
     void Reset() noexcept;
     void BeginFrame() noexcept;
+    // A Dock-only foreground pass must retain every unrelated native backdrop.
+    bool BeginDockFrame() noexcept;
     bool AddCard(const D2D1_RECT_F& rect_dip, float radius_dip, float scale,
-                 float opacity = 1.0f) noexcept;
+                 float opacity = 1.0f, bool dock = false) noexcept;
     void EndFrame() noexcept;
     bool Active() const noexcept;
     uint32_t VisualCount() const noexcept;
     uint64_t UpdateCount() const noexcept;
+    uint64_t RebuildCount() const noexcept;
+    uint64_t VisualCreateCount() const noexcept;
+    const void* VisualIdentityPtr(size_t index) const noexcept;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

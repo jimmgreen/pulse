@@ -31,8 +31,6 @@ uint32_t ApplyDetailsColumnCommand(uint32_t mask, int command);
 
 } // namespace app
 
-// shown_extension_keys: extension columns the pane draws ("<package>/<id>").
-void ShowDetailsColumnMenu(AppState& s, POINT screen_pt, uint32_t visible, bool search,
-                           const std::vector<std::wstring>& shown_extension_keys = {});
+void ShowPaneColumns(AppState& s, POINT anchor, int pane_index, int clicked = -1);
 
 } // namespace pulse

@@ -13,6 +13,7 @@ struct FilesBackend {
     using Cancel = std::function<void()>;
     std::function<bool(const CallerBinding &)> live;
     std::function<Cancel(const CallerBinding &, const json::Value &, Completion)> dispatch;
+    std::function<bool(const CallerBinding &, const std::string &)> discard_plan;
 };
 class FilesAdapter final {
   public:

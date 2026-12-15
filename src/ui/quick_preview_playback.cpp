@@ -1,3 +1,4 @@
+#include "local_menu_glass_link.h"
 #include "quick_preview_window.h"
 #include "playback_timeline.h"
 #include "typography.h"
@@ -111,8 +112,12 @@ bool QuickPreviewWindow::HasPlayback() const noexcept {
     return frame_count_ > 1 || video_.active();
 }
 float QuickPreviewWindow::PlaybackHeight() const noexcept {
+    return PlaybackHeightForWidth(static_cast<float>(compositor_.Width()));
+}
+
+float QuickPreviewWindow::PlaybackHeightForWidth(float width_px) const noexcept {
     if (embedded_ && HasPlayback() && kVideoChrome) return (std::min)((video_.active() ? 80.0f : 40.0f) * scale_, (std::max)(0.0f, static_cast<float>(compositor_.Height()) - FooterHeight()));
-    return HasPlayback() ? (kVideoChrome ? (video_.active() && compositor_.Width() < kWidePlaybackWidth * scale_ ? 96.0f : kChromeBarHeight) : kPlaybackHeight) * scale_ : 0.0f;
+    return HasPlayback() ? (kVideoChrome ? (video_.active() && width_px < kWidePlaybackWidth * scale_ ? 96.0f : kChromeBarHeight) : kPlaybackHeight) * scale_ : 0.0f;
 }
 D2D1_RECT_F QuickPreviewWindow::PlaybackRect() const {
     // Directly above the footer.
@@ -259,7 +264,7 @@ void QuickPreviewWindow::DrawFfmpegFrame(ID2D1DeviceContext* dc, const D2D1_RECT
         upload = true;
     }
     if (upload) {
-        ffmpeg_bitmap_->CopyFromMemory(nullptr, picture->pixels.data(), picture->width * 4);
+        if (FAILED(ffmpeg_bitmap_->CopyFromMemory(nullptr, picture->pixels.data(), picture->width * 4))) return;
         ffmpeg_serial_ = serial;
     }
     if (!ffmpeg_brush_.get() && FAILED(dc->CreateBitmapBrush(ffmpeg_bitmap_.get(), &ffmpeg_brush_))) return;
@@ -326,9 +331,11 @@ void QuickPreviewWindow::DragPlaybackVolume(float x) {
 }
 bool QuickPreviewWindow::PlaybackWheel(POINT point, float steps) {
     if (!kVideoChrome || !video_.active()) return false;
+    if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) return false;
     const auto g = PlaybackLayout();
-    if (!Contains(g.volume, point) && !Contains(g.volume_track, point) &&
-        !Contains(g.volume_value, point)) return false;
+    const D2D1_RECT_F content = ContentRect();
+    if (!Contains(content, point) && !Contains(g.volume, point) &&
+        !Contains(g.volume_track, point) && !Contains(g.volume_value, point)) return false;
     SetPlaybackVolume(PlaybackVolume() + steps * 0.05f);
     PostAction(QuickPreviewAction::SavePlaybackAudio, &item_);
     return true;
@@ -386,6 +393,7 @@ void QuickPreviewWindow::ShowPlaybackTracks(bool subtitles, POINT point) {
     const uint64_t generation = generation_;
     auto items = PlaybackTrackItems(subtitles, state);
     if (!text_menu_.Create(hwnd_, &compositor_, scale_)) return;
+    local_menu_glass::Configure(text_menu_, compositor_, !video_.active() && native_kind_ != NativeKind::None, owner_);
     text_menu_.SetTheme(dark_, accent_);
     text_menu_.SetTopmost(true);
     ClientToScreen(hwnd_, &point);
@@ -425,11 +433,11 @@ D2D1_RECT_F QuickPreviewWindow::PlaybackTrackRect() const {
     return D2D1::RectF(left, bar.top + 6.0f * scale_,
         (std::max)(left + scale_, bar.right - 18.0f * scale_), bar.top + 38.0f * scale_);
 }
-void QuickPreviewWindow::BeginVideo() {
+void QuickPreviewWindow::BeginVideo(bool confirmed_transport) {
     if (safe_mode_ || OfflinePlaceholder() || (item_.attrs & FILE_ATTRIBUTE_DIRECTORY) ||
-        !VideoPreview::Supports(item_.path) || native_preview_.Available(owner_, item_.path)) return;
+        !VideoPreview::Supports(item_.path, confirmed_transport) || native_preview_.Available(owner_, item_.path)) return;
     handler_.Reset();
-    video_.Open(hwnd_, item_.path, false, !embedded_, PlaybackVolume(), options_.muted);
+    video_.Open(hwnd_, item_.path, false, !embedded_, PlaybackVolume(), options_.muted, !embedded_);
     ffmpeg_noted_ = false;
     playback_rate_ = 1.0f;
     playback_note_until_ = 0;
@@ -453,6 +461,9 @@ void QuickPreviewWindow::CancelPlaybackScrub() {
     }
 }
 void QuickPreviewWindow::ResetPlayback() {
+    // Frame serials restart at one in each decoder. Reuse the texture, never
+    // its old contents, when two consecutive videos have the same dimensions.
+    ffmpeg_serial_ = ~uint64_t{0};
     CancelPlaybackScrub();
     if (hwnd_) {
         KillTimer(hwnd_, kVideoTimer);
@@ -466,8 +477,7 @@ void QuickPreviewWindow::TogglePlayback() {
         if (GetCapture() == hwnd_) ReleaseCapture();
     }
     if (video_.active()) {
-        const auto state = video_.Snapshot();
-        if (state.ready && SUCCEEDED(state.error)) video_.Play(!state.playing);
+        video_.ToggleFromUser();
     } else if (frame_count_ > 1) {
         animation_active_ = !animation_active_;
         KillTimer(hwnd_, kAnimationTimer);
@@ -527,7 +537,7 @@ void QuickPreviewWindow::SubmitPlaybackSeek(bool immediate) {
             return;
         }
         if (!immediate && state.busy) return;
-        video_.Seek(playback_scrub_fraction_);
+        video_.Seek(playback_scrub_fraction_, playback_drag_);
     } else if (frame_count_ > 1) {
         // Do not replace an in-flight frame with every mouse move. Keep only the
         // newest desired fraction, then submit it when this decode has finished.
@@ -624,6 +634,9 @@ void QuickPreviewWindow::EndPlaybackDrag(bool resume) {
     playback_drag_ = false;
     const bool play = resume && playback_resume_;
     playback_resume_ = false;
+    // Even if the last pointer target was submitted, it was a preview seek.
+    // End scrubbing at full quality, leaving capture cancellation paused.
+    if (video_.active()) playback_seek_dirty_ = true;
     SubmitPlaybackSeek(true); // release bypasses throttling, but not a GIF decode in flight
     if (video_.active()) video_.Play(play);
     else animation_active_ = play;

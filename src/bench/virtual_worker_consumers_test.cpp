@@ -38,7 +38,7 @@ bool IsVirtualPath(const std::wstring& p) { return p.starts_with(L"pulse:"); }
 bool IsUncPath(const std::wstring& p) { return p.starts_with(L"\\\\"); }
 DWORD ReadReparseTag(const std::wstring&) { return 0; }
 void EnumerateDirectory(const std::wstring&, std::vector<DirEntry>&, const std::atomic_bool*) {}
-void EnumerateRecycleBin(std::vector<DirEntry>&, RecycleBinInfo*) {}
+void EnumerateRecycleBin(std::vector<DirEntry>&, RecycleBinInfo*, const std::function<bool()>&, bool) {}
 bool QueryDirectoryIdentity(const std::wstring&, DirectoryIdentity&) { return true; }
 NetSnapshotWrite BeginNetSnapshotWrite(const std::wstring&) { return {}; }
 bool SaveNetSnapshot(const NetSnapshotWrite&, const SnapshotPtr&) { return true; }
@@ -55,6 +55,7 @@ std::wstring FindGitRoot(const std::wstring&) { return {}; }
 void ResolveLinksInPlace(const std::wstring&, std::vector<fs::DirEntry>&, const std::function<bool()>&) {}
 }
 namespace pulse::diagnostics::runtime {
+bool Enabled() noexcept { return false; }
 void Event(const char*, std::initializer_list<Field>, Level) noexcept {}
 }
 namespace {

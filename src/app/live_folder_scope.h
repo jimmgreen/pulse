@@ -1,6 +1,7 @@
 #pragma once
 #include "../index/index_config.h"
 #include "../index/network_index.h"
+#include "../index/mounted_scope.h"
 #include <algorithm>
 #include <cstdint>
 #include <cwctype>
@@ -36,9 +37,7 @@ inline std::wstring NormalizeLiveScopeKey(std::wstring path) {
     while (path.back() == L'\\' && ((!unc && path.size() > 3) || (unc && path.size() > 2))) {
         path.pop_back();
     }
-    for (wchar_t& ch : path) {
-        ch = static_cast<wchar_t>(towlower(ch));
-    }
+    index::mounted::FoldKey(path);
     return path;
 }
 

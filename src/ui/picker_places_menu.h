@@ -8,12 +8,37 @@
 
 namespace pulse::ui {
 
+inline constexpr int kPickerQuickPin = 41, kPickerQuickUnpin = 42;
+inline constexpr int kPickerOpenInPulse = 43, kPickerPlaceProperties = 44, kPickerEditQuick = 45;
+inline constexpr int kPickerPinNetwork = 46, kPickerRenameNetwork = 47, kPickerUnpinNetwork = 48;
+
+inline bool PickerQuickPinned(const picker_places::Snapshot& data, const std::wstring& path) {
+    return std::any_of(data.quick_access.begin(), data.quick_access.end(), [&](const auto& entry) {
+        return entry.pinned && SamePickerPath(entry.path, path);
+    });
+}
+inline void AppendPickerQuickCommand(std::vector<FluentMenuItem>& items, const picker_places::Snapshot& data,
+                                     const std::vector<picker_places::StarredItem>& targets) {
+    if (!data.shared_available || !data.sidebar_actions_available || targets.empty() || targets.size() > 64 ||
+        !std::all_of(targets.begin(), targets.end(), [](const auto& entry) {
+            return entry.kind == 2 && picker_places::detail::DiskPath(entry.path);
+        })) return;
+    const bool pinned = std::all_of(targets.begin(), targets.end(),
+        [&](const auto& entry) { return PickerQuickPinned(data, entry.path); });
+    FluentMenuItem item;
+    item.command = pinned ? kPickerQuickUnpin : kPickerQuickPin;
+    item.text = l10n::Get(pinned ? l10n::StringId::UnpinQuickAccess : l10n::StringId::PinQuickAccess);
+    item.glyph = pinned ? L"\xE77A" : L"\xE718";
+    item.mnemonic = L'Q';
+    items.push_back(std::move(item));
+}
+
 // Commands 100+i and 200+i retain the original snapshot/hidden-path indices.
 inline std::vector<FluentMenuItem> BuildPickerPlacesMenu(
     const picker_places::Snapshot& snapshot, const std::wstring& path,
     const std::vector<std::wstring>& hidden_paths, bool mutations_available,
     bool is_folder = true, const std::wstring& host_app_name = {}, bool pinned_to_app = false,
-    bool removable_common = false) {
+    bool removable_common = false, bool allow_sidebar_actions = true) {
     using Id = l10n::StringId;
     constexpr wchar_t group_prefix[] = L"pulse:star-group:";
     const auto item = [](int command, Id text, bool enabled = true) {
@@ -69,11 +94,28 @@ inline std::vector<FluentMenuItem> BuildPickerPlacesMenu(
         return rows;
     }
     rows.push_back(item(3, Id::Open));
+    if (picker_places::detail::DiskPath(path)) {
+        rows.push_back(item(kPickerOpenInPulse, Id::PickerPulseOpenPlaces));
+        rows.back().shortcut = l10n::Get(Id::QuickAccessNewTabHint);
+        rows.back().glyph = L"\xE8A7";
+        rows.push_back(item(kPickerPlaceProperties, Id::Properties));
+    }
     rows.push_back(item(4, Id::CopyPath));
     rows.back().separator_after = true;
     const bool starred = favorite != snapshot.starred_items.end();
     rows.push_back(item(starred ? 5 : 6, starred ? Id::Unstar : Id::Star, mutations_available));
     const bool folder = starred ? favorite->kind == 2 : is_folder;
+    if (mutations_available && allow_sidebar_actions && folder) AppendPickerQuickCommand(rows, snapshot, {{path, 2, {}}});
+    if (mutations_available && allow_sidebar_actions && snapshot.sidebar_actions_available &&
+        folder && picker_places::NetworkPath(path)) {
+        const auto entry = std::find_if(snapshot.networks.begin(), snapshot.networks.end(),
+            [&](const auto& location) { return SamePickerPath(location.path, path); });
+        if (entry == snapshot.networks.end()) rows.push_back(item(kPickerPinNetwork, Id::PinNetwork));
+        else if (entry->pinned) {
+            rows.push_back(item(kPickerRenameNetwork, Id::NetworkRenameTitle));
+            rows.push_back(item(kPickerUnpinNetwork, Id::Unpin));
+        }
+    }
     if (starred && folder) {
         auto move = item(0, Id::FavoritesGroupMoveTo, mutations_available);
         for (size_t i = 0; i < std::min<size_t>(64, snapshot.starred_groups.size()); ++i) {

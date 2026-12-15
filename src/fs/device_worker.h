@@ -15,20 +15,30 @@ namespace pulse::fs {
 
 class DeviceWorker {
 public:
+    // At most two blocked predecessors plus a working STA. Refuse further
+    // work while all three slots are stalled, until a driver call returns.
+    static constexpr uint32_t kMaxLanes = 3;
+    static constexpr uint32_t kMaxPending = 16;
+
     explicit DeviceWorker(uint32_t idle_exit_ms = 60000);
     ~DeviceWorker();
     DeviceWorker(const DeviceWorker&) = delete;
     DeviceWorker& operator=(const DeviceWorker&) = delete;
 
-    // Runs `task` on the STA thread, in posting order. With a budget, a task
-    // still running after budget_ms abandons its thread and `on_stuck` runs
-    // on a pool thread (the task itself keeps running until its call returns).
+    // The budget starts on the STA, excluding queue time. on_failure is a
+    // short terminal signal: timeout, rejected submission, or shutdown.
+    // It can run inline, always outside the worker lock. A driver call
+    // already in progress may still return later.
     void Post(std::function<void()> task, uint32_t budget_ms = 0,
-              std::function<void()> on_stuck = {});
+              std::function<void()> on_failure = {});
 
-    // Asks the live thread to finish its current task and exit; waits up to
-    // wait_ms. Threads are never joined: a stuck one cannot hold up exit.
+    // Terminal: reject new work, notify waiters, then wait up to wait_ms
+    // for the live lane. Never join a possibly stuck thread.
     void Stop(uint32_t wait_ms);
+
+    // A timed-out task may return after its successor has published new
+    // data. Only the live STA may commit results to a shared device cache.
+    bool OnLiveThread() const;
 
     // Tests / diagnostics.
     bool HasThread() const;

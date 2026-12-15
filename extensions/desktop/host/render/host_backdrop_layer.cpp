@@ -101,20 +101,78 @@ bool EnsureDispatcherQueue() {
 }
 struct Card {
     float x, y, width, height, radius, opacity;
+    bool has_material = false;
+    winrt::Windows::UI::Color tint{};
+    winrt::Windows::UI::Color luminosity{};
+    bool dock = false;
     bool operator==(const Card&) const = default;
+};
+struct MaterialSlot {
+    winrt::Windows::UI::Color tint{};
+    winrt::Windows::UI::Color luminosity{};
+    CompositionBrush brush{nullptr};
+    CompositionColorBrush tint_brush{nullptr};
+    CompositionColorBrush luminosity_brush{nullptr};
 };
 }
 struct HostBackdropLayer::Impl {
+    struct VisualEntry {
+        SpriteVisual sprite{nullptr};
+        CompositionRoundedRectangleGeometry shape{nullptr};
+        Card state{};
+    };
+
     HWND hwnd = nullptr;
     Compositor compositor{nullptr};
     winrt::Windows::UI::Composition::Desktop::DesktopWindowTarget target{nullptr};
     ContainerVisual root{nullptr};
-    CompositionBrush brush{nullptr};
-    CompositionColorBrush tint{nullptr}, luminosity{nullptr};
-    winrt::Windows::UI::Color current_tint{}, current_luminosity{};
+    CompositionBrush backdrop_brush{nullptr};
+    CompositionEffectFactory effect_factory{nullptr};
+    std::vector<MaterialSlot> material_slots;
+    bool has_active_material = false;
+    winrt::Windows::UI::Color active_tint{}, active_luminosity{};
+    std::vector<VisualEntry> visuals;
     std::vector<Card> pending, current;
     bool recording = false;
     uint64_t updates = 0;
+    uint64_t rebuilds = 0;
+    uint64_t visual_creates = 0;
+
+    bool EnsureEffectFactory() {
+        if (effect_factory) return true;
+        // Match WinUI's Acrylic graph: the historical Color/Luminosity
+        // effect names are reversed; the ABI passes these numeric modes on.
+        auto luminosity = winrt::make<MaterialBlend>(D2D1_BLEND_MODE_COLOR,
+            CompositionEffectSourceParameter(L"Backdrop"), CompositionEffectSourceParameter(L"Luminosity"));
+        auto tint = winrt::make<MaterialBlend>(D2D1_BLEND_MODE_LUMINOSITY,
+            luminosity.as<IGraphicsEffectSource>(), CompositionEffectSourceParameter(L"Tint"));
+        effect_factory = compositor.CreateEffectFactory(tint);
+        return effect_factory != nullptr;
+    }
+
+    CompositionBrush BrushFor(bool has_mat, winrt::Windows::UI::Color tint,
+                              winrt::Windows::UI::Color luminosity) {
+        if (!has_mat) return backdrop_brush;
+        for (const auto& slot : material_slots) {
+            if (slot.tint == tint && slot.luminosity == luminosity) return slot.brush;
+        }
+        if (!EnsureEffectFactory()) return backdrop_brush;
+        MaterialSlot slot{};
+        slot.tint = tint;
+        slot.luminosity = luminosity;
+        auto fx = effect_factory.CreateBrush();
+        slot.tint_brush = compositor.CreateColorBrush(tint);
+        slot.luminosity_brush = compositor.CreateColorBrush(luminosity);
+        fx.SetSourceParameter(L"Backdrop", backdrop_brush);
+        fx.SetSourceParameter(L"Luminosity", slot.luminosity_brush);
+        fx.SetSourceParameter(L"Tint", slot.tint_brush);
+        slot.brush = fx;
+        if (material_slots.size() >= 8u) {
+            material_slots.erase(material_slots.begin());
+        }
+        material_slots.push_back(slot);
+        return slot.brush;
+    }
 };
 HostBackdropLayer::HostBackdropLayer() = default;
 HostBackdropLayer::~HostBackdropLayer() { Reset(); }
@@ -140,7 +198,7 @@ bool HostBackdropLayer::Initialize(HWND hwnd) noexcept {
         winrt::check_hresult(interop->CreateDesktopWindowTarget(hwnd, FALSE,
             reinterpret_cast<ABI::Windows::UI::Composition::Desktop::IDesktopWindowTarget**>(winrt::put_abi(state->target))));
         state->root = state->compositor.CreateContainerVisual();
-        state->brush = state->compositor.CreateHostBackdropBrush();
+        state->backdrop_brush = state->compositor.CreateHostBackdropBrush();
         state->target.Root(state->root);
         impl_ = std::move(state);
         ui::LogWindowMaterial("desktop live HostBackdropBrush active hwnd=%p", hwnd);
@@ -161,23 +219,7 @@ bool HostBackdropLayer::SetMaterial(bool dark, float tint_opacity, float luminos
                                     uint32_t tint_argb) noexcept {
     if (!impl_) return false;
     try {
-        if (!impl_->tint) {
-            // Match WinUI's Acrylic graph: the historical Color/Luminosity
-            // effect names are reversed; the ABI passes these numeric modes on.
-            auto luminosity = winrt::make<MaterialBlend>(D2D1_BLEND_MODE_COLOR,
-                CompositionEffectSourceParameter(L"Backdrop"), CompositionEffectSourceParameter(L"Luminosity"));
-            auto tint = winrt::make<MaterialBlend>(D2D1_BLEND_MODE_LUMINOSITY,
-                luminosity.as<IGraphicsEffectSource>(), CompositionEffectSourceParameter(L"Tint"));
-            auto brush = impl_->compositor.CreateEffectFactory(tint).CreateBrush();
-            impl_->tint = impl_->compositor.CreateColorBrush({0, 0, 0, 0});
-            impl_->luminosity = impl_->compositor.CreateColorBrush({0, 0, 0, 0});
-            brush.SetSourceParameter(L"Backdrop", impl_->brush);
-            brush.SetSourceParameter(L"Luminosity", impl_->luminosity);
-            brush.SetSourceParameter(L"Tint", impl_->tint);
-            impl_->brush = brush;
-            for (auto const& visual : impl_->root.Children())
-                visual.as<SpriteVisual>().Brush(impl_->brush);
-        }
+        if (!impl_->EnsureEffectFactory()) return false;
         const auto alpha = [](float value) {
             if (!std::isfinite(value)) value = 0.0f;
             return static_cast<uint8_t>(std::clamp(value, 0.0f, 1.0f) * 255.0f + 0.5f);
@@ -187,13 +229,43 @@ bool HostBackdropLayer::SetMaterial(bool dark, float tint_opacity, float luminos
             static_cast<uint8_t>(tint_argb >> 16), static_cast<uint8_t>(tint_argb >> 8),
             static_cast<uint8_t>(tint_argb)};
         const winrt::Windows::UI::Color luminosity{alpha(luminosity_opacity), tint.R, tint.G, tint.B};
-        if (tint != impl_->current_tint) {
-            impl_->tint.Color(tint);
-            impl_->current_tint = tint;
-        }
-        if (luminosity != impl_->current_luminosity) {
-            impl_->luminosity.Color(luminosity);
-            impl_->current_luminosity = luminosity;
+        impl_->active_tint = tint;
+        impl_->active_luminosity = luminosity;
+        impl_->has_active_material = true;
+        if (!impl_->recording) {
+            // Standalone material update outside BeginFrame/EndFrame (e.g. menu backdrop):
+            // create or update the primary slot in place and rebind existing visuals.
+            if (impl_->material_slots.empty()) {
+                auto brush = impl_->BrushFor(true, tint, luminosity);
+                for (auto& entry : impl_->visuals) {
+                    entry.sprite.Brush(brush);
+                }
+            } else {
+                auto& primary = impl_->material_slots.front();
+                if (primary.tint != tint) {
+                    primary.tint_brush.Color(tint);
+                    primary.tint = tint;
+                }
+                if (primary.luminosity != luminosity) {
+                    primary.luminosity_brush.Color(luminosity);
+                    primary.luminosity = luminosity;
+                }
+                for (auto& entry : impl_->visuals) {
+                    if (!entry.state.has_material) {
+                        entry.sprite.Brush(primary.brush);
+                    }
+                }
+            }
+            for (auto& card : impl_->current) {
+                card.has_material = true;
+                card.tint = tint;
+                card.luminosity = luminosity;
+            }
+            for (auto& entry : impl_->visuals) {
+                entry.state.has_material = true;
+                entry.state.tint = tint;
+                entry.state.luminosity = luminosity;
+            }
         }
         return true;
     } catch (const winrt::hresult_error& error) {
@@ -216,11 +288,36 @@ void HostBackdropLayer::Reset() noexcept {
 void HostBackdropLayer::BeginFrame() noexcept {
     if (impl_) { impl_->pending.clear(); impl_->recording = true; }
 }
-bool HostBackdropLayer::AddCard(const D2D1_RECT_F& rect, float radius, float scale, float opacity) noexcept {
+bool HostBackdropLayer::BeginDockFrame() noexcept {
+    if (!impl_) return false;
+    try {
+        impl_->pending.clear();
+        for (const auto& card : impl_->current) {
+            if (!card.dock) impl_->pending.push_back(card);
+        }
+        impl_->recording = true;
+        return true;
+    } catch (...) {
+        impl_->pending.clear();
+        return false;
+    }
+}
+
+bool HostBackdropLayer::AddCard(const D2D1_RECT_F& rect, float radius, float scale, float opacity, bool dock) noexcept {
     if (!impl_ || !impl_->recording) return false;
-    Card card{rect.left * scale, rect.top * scale, (rect.right - rect.left) * scale,
-              (rect.bottom - rect.top) * scale, radius * scale, opacity};
-    if (card.width <= 0 || card.height <= 0) return false;
+    const float s = (std::isfinite(scale) && scale > 0.01f) ? scale : 1.0f;
+    const float l_px = std::round(rect.left * s);
+    const float t_px = std::round(rect.top * s);
+    const float r_px = std::round(rect.right * s);
+    const float b_px = std::round(rect.bottom * s);
+    const float w_px = r_px - l_px;
+    const float h_px = b_px - t_px;
+    if (w_px <= 0.0f || h_px <= 0.0f) return false;
+    const float max_rad_px = std::min(w_px, h_px) * 0.5f;
+    const float raw_rad_px = std::isfinite(radius) ? (radius * s) : 0.0f;
+    const float rad_px = std::clamp(std::round(raw_rad_px * 2.0f) * 0.5f, 0.0f, max_rad_px);
+    Card card{l_px, t_px, w_px, h_px, rad_px, opacity,
+              impl_->has_active_material, impl_->active_tint, impl_->active_luminosity, dock};
     try {
         if (std::find(impl_->pending.begin(), impl_->pending.end(), card) == impl_->pending.end())
             impl_->pending.push_back(card);
@@ -235,19 +332,139 @@ void HostBackdropLayer::EndFrame() noexcept {
     impl_->recording = false;
     if (impl_->pending == impl_->current) return;
     try {
-        impl_->root.Children().RemoveAll();
-        for (const auto& card : impl_->pending) {
+        // Fast in-place brush update when every card's geometry is unchanged and all cards share
+        // one uniform material (e.g. live Windows Light <-> Dark switch or opacity slider drag).
+        auto same_geom = [](const Card& a, const Card& b) noexcept {
+            return a.x == b.x && a.y == b.y && a.width == b.width &&
+                   a.height == b.height && a.radius == b.radius && a.opacity == b.opacity;
+        };
+        if (!impl_->pending.empty() && impl_->pending.size() == impl_->current.size() &&
+            impl_->material_slots.size() == 1u &&
+            std::equal(impl_->pending.begin(), impl_->pending.end(), impl_->current.begin(), same_geom)) {
+            const auto& first = impl_->pending.front();
+            const bool uniform_mat = first.has_material &&
+                std::all_of(impl_->pending.begin(), impl_->pending.end(), [&](const Card& c) noexcept {
+                    return c.has_material && c.tint == first.tint && c.luminosity == first.luminosity;
+                });
+            const bool prev_uniform = std::all_of(impl_->current.begin(), impl_->current.end(),
+                [](const Card& c) noexcept { return c.has_material; });
+            if (uniform_mat && prev_uniform) {
+                auto& slot = impl_->material_slots.front();
+                if (slot.tint != first.tint) {
+                    slot.tint_brush.Color(first.tint);
+                    slot.tint = first.tint;
+                }
+                if (slot.luminosity != first.luminosity) {
+                    slot.luminosity_brush.Color(first.luminosity);
+                    slot.luminosity = first.luminosity;
+                }
+                for (auto& entry : impl_->visuals) {
+                    entry.state.has_material = true;
+                    entry.state.tint = first.tint;
+                    entry.state.luminosity = first.luminosity;
+                }
+                impl_->current = impl_->pending;
+                return;
+            }
+        }
+
+        // In-place diff against persistent SpriteVisuals (NEVER RemoveAll!):
+        // stationary Acrylic widgets retain their exact SpriteVisual COM objects with zero property writes
+        // while another card animates (e.g. 60Hz Dock magnification or card drag).
+        auto children = impl_->root.Children();
+        std::vector<uint8_t> matched_visual(impl_->visuals.size(), 0u);
+        std::vector<uint8_t> matched_pending(impl_->pending.size(), 0u);
+
+        // Pass 1: Lock exact-matching stationary cards to their existing SpriteVisuals untouched.
+        for (size_t p = 0; p < impl_->pending.size(); ++p) {
+            const Card& card = impl_->pending[p];
+            if (p < impl_->visuals.size() && !matched_visual[p] && impl_->visuals[p].state == card) {
+                matched_visual[p] = 1u;
+                matched_pending[p] = 1u;
+                continue;
+            }
+            for (size_t v = 0; v < impl_->visuals.size(); ++v) {
+                if (!matched_visual[v] && impl_->visuals[v].state == card) {
+                    matched_visual[v] = 1u;
+                    matched_pending[p] = 1u;
+                    break;
+                }
+            }
+        }
+
+        // Pass 2: Reuse remaining unmatched SpriteVisuals in place for changed cards,
+        // pairing each changed card with its nearest unmatched visual so animated cards keep identity.
+        for (size_t p = 0; p < impl_->pending.size(); ++p) {
+            if (matched_pending[p]) continue;
+            const Card& card = impl_->pending[p];
+            const float pcx = card.x + card.width * 0.5f;
+            const float pcy = card.y + card.height * 0.5f;
+            size_t best_v = impl_->visuals.size();
+            float best_dist = 0.0f;
+            for (size_t v = 0; v < impl_->visuals.size(); ++v) {
+                if (matched_visual[v]) continue;
+                const Card& old_c = impl_->visuals[v].state;
+                const float vcx = old_c.x + old_c.width * 0.5f;
+                const float vcy = old_c.y + old_c.height * 0.5f;
+                const float dist = std::fabs(pcx - vcx) + std::fabs(pcy - vcy);
+                if (best_v == impl_->visuals.size() || dist < best_dist) {
+                    best_v = v;
+                    best_dist = dist;
+                }
+            }
+            if (best_v == impl_->visuals.size()) continue;
+
+            matched_visual[best_v] = 1u;
+            matched_pending[p] = 1u;
+            auto& entry = impl_->visuals[best_v];
+            if (entry.state.x != card.x || entry.state.y != card.y) {
+                entry.sprite.Offset({card.x, card.y, 0.0f});
+            }
+            if (entry.state.width != card.width || entry.state.height != card.height) {
+                entry.sprite.Size({card.width, card.height});
+                entry.shape.Size({card.width, card.height});
+            }
+            if (entry.state.radius != card.radius) {
+                entry.shape.CornerRadius({card.radius, card.radius});
+            }
+            if (entry.state.opacity != card.opacity) {
+                entry.sprite.Opacity(card.opacity);
+            }
+            if (entry.state.has_material != card.has_material ||
+                entry.state.tint != card.tint ||
+                entry.state.luminosity != card.luminosity) {
+                entry.sprite.Brush(impl_->BrushFor(card.has_material, card.tint, card.luminosity));
+            }
+            entry.state = card;
+        }
+
+        // Pass 3: Remove excess unmatched visuals only when shrinking.
+        for (size_t v = impl_->visuals.size(); v > 0; --v) {
+            const size_t idx = v - 1u;
+            if (!matched_visual[idx]) {
+                children.Remove(impl_->visuals[idx].sprite);
+                impl_->visuals.erase(impl_->visuals.begin() + static_cast<ptrdiff_t>(idx));
+            }
+        }
+
+        // Pass 4: Append new SpriteVisuals only when growing.
+        for (size_t p = 0; p < impl_->pending.size(); ++p) {
+            if (matched_pending[p]) continue;
+            const Card& card = impl_->pending[p];
             auto sprite = impl_->compositor.CreateSpriteVisual();
-            sprite.Offset({card.x, card.y, 0});
+            sprite.Offset({card.x, card.y, 0.0f});
             sprite.Size({card.width, card.height});
             sprite.Opacity(card.opacity);
-            sprite.Brush(impl_->brush);
+            sprite.Brush(impl_->BrushFor(card.has_material, card.tint, card.luminosity));
             auto shape = impl_->compositor.CreateRoundedRectangleGeometry();
             shape.Size({card.width, card.height});
             shape.CornerRadius({card.radius, card.radius});
             sprite.Clip(impl_->compositor.CreateGeometricClip(shape));
-            impl_->root.Children().InsertAtTop(sprite);
+            children.InsertAtTop(sprite);
+            impl_->visuals.push_back(Impl::VisualEntry{std::move(sprite), std::move(shape), card});
+            ++impl_->visual_creates;
         }
+
         impl_->current = impl_->pending;
         ++impl_->updates;
     } catch (const winrt::hresult_error& error) {
@@ -256,6 +473,12 @@ void HostBackdropLayer::EndFrame() noexcept {
     } catch (...) { Reset(); }
 }
 bool HostBackdropLayer::Active() const noexcept { return impl_ != nullptr; }
-uint32_t HostBackdropLayer::VisualCount() const noexcept { return impl_ ? static_cast<uint32_t>(impl_->current.size()) : 0; }
+uint32_t HostBackdropLayer::VisualCount() const noexcept { return impl_ ? static_cast<uint32_t>(impl_->visuals.size()) : 0; }
 uint64_t HostBackdropLayer::UpdateCount() const noexcept { return impl_ ? impl_->updates : 0; }
+uint64_t HostBackdropLayer::RebuildCount() const noexcept { return impl_ ? impl_->rebuilds : 0; }
+uint64_t HostBackdropLayer::VisualCreateCount() const noexcept { return impl_ ? impl_->visual_creates : 0; }
+const void* HostBackdropLayer::VisualIdentityPtr(size_t index) const noexcept {
+    if (!impl_ || index >= impl_->visuals.size()) return nullptr;
+    return winrt::get_abi(impl_->visuals[index].sprite);
+}
 }

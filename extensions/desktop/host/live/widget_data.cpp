@@ -209,6 +209,10 @@ int Round(const Json* v) { return v && v->kind == Json::Kind::Number ? static_ca
 
 } // namespace
 
+bool HttpsGetText(const wchar_t* host, const std::wstring& path, std::string& body) {
+    return HttpsGet(host, path, body);
+}
+
 WeatherResult FetchWeather(const std::wstring& city) {
     WeatherResult r;
     if (city.empty()) { r.error = L"在设置里选一个城市"; return r; }
@@ -411,7 +415,13 @@ void SystemSampler::ProbeGpuOnce() {
     }
 }
 
-SystemSample SystemSampler::Sample() {
+int DiskUsedPercent(uint64_t free_bytes, uint64_t total_bytes) noexcept {
+    if (!total_bytes || free_bytes >= total_bytes) return 0;
+    return static_cast<int>(std::lround(100.0 * static_cast<double>(total_bytes - free_bytes) /
+                                       static_cast<double>(total_bytes)));
+}
+
+SystemSample SystemSampler::Sample(bool include_disk) {
     ProbeGpuOnce();
     SystemSample s;
     s.physical_cores = physical_cores_;
@@ -522,12 +532,13 @@ SystemSample SystemSampler::Sample() {
         }
     }
 
-    static const std::wstring sys_drive = QuerySystemDriveRoot();
-    ULARGE_INTEGER avail{}, total{}, free_total{};
-    if (GetDiskFreeSpaceExW(sys_drive.c_str(), &avail, &total, &free_total) && total.QuadPart) {
-        s.disk_free = avail.QuadPart;
-        const uint64_t used = (total.QuadPart > avail.QuadPart) ? (total.QuadPart - avail.QuadPart) : 0;
-        s.disk_used_pct = static_cast<int>(std::clamp<uint64_t>((used * 100 + total.QuadPart / 2) / total.QuadPart, 0, 100));
+    if (include_disk) {
+        static const std::wstring sys_drive = QuerySystemDriveRoot();
+        ULARGE_INTEGER avail{}, total{};
+        if (GetDiskFreeSpaceExW(sys_drive.c_str(), &avail, &total, nullptr) && total.QuadPart) {
+            s.disk_free = avail.QuadPart;
+            s.disk_used_pct = DiskUsedPercent(s.disk_free, total.QuadPart);
+        }
     }
 
     // Per-LUID hardware NIC deltas: excludes virtual VPN/TUN adapters (e.g. FlClash/Tailscale)

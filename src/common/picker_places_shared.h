@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include "picker_user_storage.h"
 // Included by picker_places_snapshot.h; the v1 mapping remains byte-for-byte compatible.
 namespace pulse::picker_places {
 namespace detail {
@@ -73,7 +74,7 @@ inline void PublishSharedVersion(const Snapshot& snapshot, detail::SharedWriter&
     for (const auto& w : snapshot.workspaces) add(1, w.root, w.name, {}, 0, w.color_rgb);
     for (const auto& g : snapshot.starred_groups) add(3, {}, g.name, g.id, 0, 0);
     for (const auto& i : snapshot.starred_items) add(2, i.path, {}, i.group, i.kind, 0);
-    if (networks) for (const auto& entry : snapshot.networks) add(4, entry.path, entry.label, {}, 0, 0);
+    if (networks) for (const auto& entry : snapshot.networks) add(4, entry.path, entry.label, {}, entry.pinned ? 1u : 0u, 0);
     const auto wait = WaitForSingleObject(writer.mutex, 0);
     if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) return;
     if (InterlockedCompareExchange(&writer.blob->sequence, 0, 0) & 1) InterlockedIncrement(&writer.blob->sequence);
@@ -114,12 +115,18 @@ inline void ReadSharedVersion(Snapshot& snapshot, bool networks, const std::wstr
         if (r.type == 1) snapshot.workspaces.push_back({r.path, r.name, r.color});
         if (r.type == 2) snapshot.starred_items.push_back({r.path, r.kind, r.group});
         if (r.type == 3) snapshot.starred_groups.push_back({r.group, r.name});
-        if (r.type == 4) snapshot.networks.push_back({r.path, r.name});
+        if (r.type == 4) snapshot.networks.push_back({r.path, r.name, false, r.kind == 1});
     }
 }
 inline void ReadShared(Snapshot& snapshot) {
     ReadSharedVersion(snapshot, true);
     if (!snapshot.shared_available) ReadSharedVersion(snapshot, false);
+    if (snapshot.shared_available && snapshot.endpoint_pid) {
+        snapshot.cloud = detail::ReadMapping(detail::CloudName(), snapshot.endpoint_pid).folders;
+        auto pins = detail::ReadMapping(detail::QuickAccessName(), snapshot.endpoint_pid, &snapshot.quick_access_available);
+        snapshot.sidebar_actions_available = pins.current == detail::kSidebarActions;
+        snapshot.quick_access = std::move(pins.folders);
+    }
 }
 struct AddStarredRequest { std::wstring path; uint32_t kind = 0; std::wstring group; };
 inline bool LiveEndpoint(const Snapshot& snapshot) {
@@ -172,7 +179,12 @@ inline bool RequestAddStarredBatch(const Snapshot& snapshot, const std::vector<S
 }
 enum class ManagePlacesAction : DWORD {
     Remove = 1, SetGroup, CreateGroup, RenameGroup, DeleteGroup,
-    PinWorkspace, UnpinWorkspace, RenameWorkspace, MoveWorkspaceUp, MoveWorkspaceDown
+    PinWorkspace, UnpinWorkspace, RenameWorkspace, MoveWorkspaceUp, MoveWorkspaceDown,
+    PinQuickAccess, UnpinQuickAccess, QuickBefore, QuickAfter, FavoriteBefore, FavoriteAfter,
+    PinNetwork, UnpinNetwork, RenameNetwork,
+    TagItems, FavoriteTag, UnfavoriteTag, RenameTag, MoveTag, RenameTagGroup, CreateTag, CreateTagGroup,
+    TagBefore, TagAfter, TagsByGroup, TagsByFavorite, TagsOnlyFavorites,
+    ManageTags, EditQuickAccess, ImportTags, ExportTags
 };
 struct ManagePlacesRequest {
     ManagePlacesAction action = ManagePlacesAction::Remove;
@@ -188,11 +200,53 @@ inline std::wstring TrimGroupName(const std::wstring& name) {
     const auto first = name.find_first_not_of(L" \t\r\n");
     return first == std::wstring::npos ? std::wstring{} : name.substr(first, name.find_last_not_of(L" \t\r\n") - first + 1);
 }
+inline bool NetworkPath(const std::wstring& path) {
+    picker_user_storage::Path parsed;
+    return detail::DiskPath(path) && picker_user_storage::Parse(path, parsed) && parsed.unc;
+}
 inline bool ValidManagePlaces(const ManagePlacesRequest& request) {
     if (request.paths.size() > 64 || !detail::Text(request.group, 128) || !detail::Text(request.name, 128) ||
         request.group.find_first_of(L"\r\n") != std::wstring::npos || request.name.find_first_of(L"\r\n") != std::wstring::npos) return false;
     for (const auto& path : request.paths) if (!detail::DiskPath(path)) return false;
     switch (request.action) {
+    case ManagePlacesAction::QuickBefore:
+    case ManagePlacesAction::QuickAfter:
+    case ManagePlacesAction::FavoriteBefore:
+    case ManagePlacesAction::FavoriteAfter:
+        return request.paths.size() == 2 && _wcsicmp(request.paths.front().c_str(), request.paths.back().c_str()) != 0 &&
+            request.group.empty() && request.name.empty();
+    case ManagePlacesAction::PinNetwork:
+    case ManagePlacesAction::UnpinNetwork:
+    case ManagePlacesAction::RenameNetwork:
+        return request.paths.size() == 1 && NetworkPath(request.paths.front()) && request.group.empty() &&
+            (request.action == ManagePlacesAction::RenameNetwork ? !TrimGroupName(request.name).empty() : request.name.empty());
+    case ManagePlacesAction::ImportTags:
+    case ManagePlacesAction::ExportTags:
+    case ManagePlacesAction::ManageTags:
+    case ManagePlacesAction::EditQuickAccess:
+    case ManagePlacesAction::TagsByGroup:
+    case ManagePlacesAction::TagsByFavorite:
+    case ManagePlacesAction::TagsOnlyFavorites:
+        return request.paths.empty() && request.group.empty() && request.name.empty();
+    case ManagePlacesAction::TagBefore:
+    case ManagePlacesAction::TagAfter:
+        return request.paths.empty() && !request.group.empty() &&
+            (request.name.starts_with(L"pulse:tag:") || request.name.starts_with(L"pulse:tag-group:"));
+    case ManagePlacesAction::TagItems:
+        return !request.paths.empty() && !request.group.empty() && request.name.empty();
+    case ManagePlacesAction::FavoriteTag:
+    case ManagePlacesAction::UnfavoriteTag:
+        return request.paths.empty() && !request.group.empty() && request.name.empty();
+    case ManagePlacesAction::RenameTag:
+    case ManagePlacesAction::RenameTagGroup:
+        return request.paths.empty() && !request.group.empty() && !TrimGroupName(request.name).empty();
+    case ManagePlacesAction::MoveTag:
+        return request.paths.empty() && !request.group.empty();
+    case ManagePlacesAction::CreateTag:
+    case ManagePlacesAction::CreateTagGroup:
+        return request.paths.empty() && request.group.empty() && !TrimGroupName(request.name).empty();
+    case ManagePlacesAction::PinQuickAccess:
+    case ManagePlacesAction::UnpinQuickAccess:
     case ManagePlacesAction::Remove:
         return !request.paths.empty() && request.group.empty() && request.name.empty();
     case ManagePlacesAction::SetGroup:

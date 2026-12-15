@@ -5,6 +5,7 @@
 #include "../../third_party/md4c/md4c.h"
 #include <cstdint>
 #include <algorithm>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -17,13 +18,31 @@ enum : unsigned {
 };
 
 void AppendEscaped(std::wstring& out, const wchar_t* text, size_t size) {
+    size_t start = 0;
     for (size_t i = 0; i < size; ++i) {
         const wchar_t c = text[i];
+        if (c != L'\\' && c != L'\t' && c != L'\n' && c != L'\r') continue;
+        if (i != start) out.append(text + start, i - start);
         if (c == L'\\') out += L"\\\\";
         else if (c == L'\t') out += L"\\t";
         else if (c == L'\n') out += L"\\n";
-        else if (c != L'\r') out += c;
+        start = i + 1;
     }
+    if (start < size) out.append(text + start, size - start);
+}
+
+void AppendNumber(std::wstring& out, size_t n) {
+    if (n < 10) {
+        out.push_back(static_cast<wchar_t>(L'0' + n));
+        return;
+    }
+    wchar_t digits[3 * sizeof(size_t)];
+    size_t start = std::size(digits);
+    do {
+        digits[--start] = static_cast<wchar_t>(L'0' + n % 10);
+        n /= 10;
+    } while (n);
+    out.append(digits + start, std::size(digits) - start);
 }
 
 void AppendTarget(std::wstring& out, const std::wstring& target) {
@@ -185,6 +204,7 @@ struct Builder {
     bool open = false;
     wchar_t kind = L'p';
     std::wstring arg, marker, text;
+    std::wstring block_record;
     std::vector<Run> runs;
     std::vector<OpenSpan> spans;
     // Context.
@@ -216,6 +236,7 @@ struct Builder {
     void Flush() {
         if (!open) return;
         open = false;
+        if (full) return;
         if (kind == L'c' || kind == L'x')
             while (!text.empty() && (text.back() == L'\n' || text.back() == L'\r')) text.pop_back();
         if (kind == L'p' && runs.size() == 1 && runs.front().flags == kDisplayMath) {
@@ -224,16 +245,28 @@ struct Builder {
             const size_t last = text.find_last_not_of(L" \t\r\n");
             if (first == run.start && last == run.start + run.length - 1) kind = L'm';
         }
-        std::wstring line = L"B\t";
+        // Reuse the largest block's storage and append numeric fields in
+        // place. Record still admits only complete rows under the character cap.
+        auto& line = block_record;
+        line = L"B\t";
         line += kind;
         line += L'\t';
         AppendEscaped(line, arg.data(), arg.size());
-        line += L'\t' + Context() + L'\t' + marker + L'\t';
+        line += L'\t';
+        AppendNumber(line, static_cast<size_t>(quote));
+        line += L'\t';
+        AppendNumber(line, lists.size() + static_cast<size_t>(base_indent));
+        line += L'\t';
+        line += marker;
+        line += L'\t';
         AppendEscaped(line, text.data(), text.size());
         line += L'\t';
         for (const Run& run : runs) {
-            line += std::to_wstring(run.start) + L',' + std::to_wstring(run.length) + L',' +
-                    std::to_wstring(run.flags);
+            AppendNumber(line, run.start);
+            line += L',';
+            AppendNumber(line, run.length);
+            line += L',';
+            AppendNumber(line, run.flags);
             if (!run.target.empty()) { line += L','; AppendTarget(line, run.target); }
             line += L';';
         }
@@ -454,6 +487,7 @@ bool MakeMarkdownDocument(const std::wstring& source, std::wstring& payload) {
     b.backslash_math = PrepareBackslashMath(source, masked);
     b.source = masked.empty() ? &source : &masked;
     b.limit = ipc::kPreviewMaxArchiveChars - source_cost - 64;
+    b.out.reserve((std::min)(source.size() * 3, size_t{ipc::kPreviewMaxArchiveChars}));
     b.out = L"PULSEMD\t1\n";
     MD_PARSER parser{};
     parser.abi_version = 0;

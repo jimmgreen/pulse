@@ -2,6 +2,7 @@
 // 应用程序 stack. A layered top-level window painted with Direct2D into a DIB (UpdateLayeredWindow),
 // so the Fan can float its icons and name pills straight over the desktop with no panel behind.
 #include "host/overlays/dock_stack_popup.h"
+#include "host/overlays/dock_stack_loader.h"
 #include "host/overlays/ole_drag_drop.h"
 
 #include "../../../../src/common/localization.h"
@@ -41,7 +42,7 @@ constexpr float kPanelCloseMs = 140.0f;
 constexpr float kGridCellW = 96.0f, kGridCellH = 100.0f, kGridIcon = 56.0f;
 constexpr float kListW = 300.0f, kListRow = 32.0f, kListIcon = 22.0f;
 constexpr float kHeader = 44.0f, kFooter = 36.0f, kPad = 12.0f, kShadow = 22.0f, kArrow = 10.0f;
-constexpr int kHitNone = -1, kHitOpenFolder = -2, kHitBack = -3;
+constexpr int kHitNone = -1, kHitOpenFolder = -2, kHitBack = -3, kHitRetry = -4;
 
 std::wstring OpenInPulseText() { return std::wstring(l10n::Get(l10n::StringId::PickerPulseOpenPlaces)); }
 
@@ -82,54 +83,39 @@ double NowMs() noexcept {
     return static_cast<double>(c.QuadPart) * 1000.0 / static_cast<double>(f.QuadPart);
 }
 
-std::vector<DockStackEntry> EnumerateFolder(const std::wstring& folder, DockStackSort sort) {
-    std::vector<DockStackEntry> out;
-    if (folder.empty()) return out;
-    std::wstring pattern = folder;
-    if (pattern.back() != L'\\' && pattern.back() != L'/') pattern += L'\\';
-    const std::wstring base = pattern;
-    pattern += L'*';
-    WIN32_FIND_DATAW fd{};
-    HANDLE h = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr,
-                                FIND_FIRST_EX_LARGE_FETCH);
-    if (h == INVALID_HANDLE_VALUE) return out;
-    do {
-        const std::wstring name = fd.cFileName;
-        if (name == L"." || name == L"..") continue;
-        if (fd.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) continue;
-        const std::wstring lower = Lower(name);
-        if (lower == L"desktop.ini" || lower == L"thumbs.db") continue;
-        DockStackEntry e;
-        e.path = base + name;
-        e.is_dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-        e.name = DockStackDisplayName(name, e.is_dir);
-        e.added = Ticks(fd.ftCreationTime);
-        e.modified = Ticks(fd.ftLastWriteTime);
-        out.push_back(std::move(e));
-    } while (out.size() < 4000 && FindNextFileW(h, &fd));
-    FindClose(h);
-    SortDockStackEntries(out, sort);
-    return out;
-}
+struct ShellApartment {
+    const HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    ~ShellApartment() { if (SUCCEEDED(hr)) CoUninitialize(); }
+};
+
+struct AppsCache {
+    std::vector<DockStackEntry> entries;
+    ULONGLONG tick = 0;
+};
 
 // Every app of the Start menu's 所有应用 list (desktop and Store apps), from shell:AppsFolder.
-std::vector<DockStackEntry> EnumerateApps() {
-    static std::vector<DockStackEntry> cache;
-    static ULONGLONG cache_tick = 0;
+DockStackListing EnumerateApps(AppsCache& cache, std::stop_token stop) {
     const ULONGLONG now = GetTickCount64();
-    if (!cache.empty() && now - cache_tick < 60000) return cache;
+    if (!cache.entries.empty() && now - cache.tick < 60000) return {cache.entries};
+    ShellApartment com;
+    if (FAILED(com.hr)) return {{}, ERROR_GEN_FAILURE};
     std::vector<DockStackEntry> out;
     ComPtr<IShellItem> apps;
     if (FAILED(SHGetKnownFolderItem(FOLDERID_AppsFolder, KF_FLAG_DEFAULT, nullptr, IID_PPV_ARGS(&apps))) || !apps) {
-        return out;
+        return {{}, ERROR_GEN_FAILURE};
     }
     ComPtr<IEnumShellItems> items;
-    if (FAILED(apps->BindToHandler(nullptr, BHID_EnumItems, IID_PPV_ARGS(&items))) || !items) return out;
+    if (FAILED(apps->BindToHandler(nullptr, BHID_EnumItems, IID_PPV_ARGS(&items))) || !items) {
+        return {{}, ERROR_GEN_FAILURE};
+    }
     std::unordered_set<std::wstring> seen;
     for (;;) {
         ComPtr<IShellItem> item;
         ULONG fetched = 0;
-        if (items->Next(1, &item, &fetched) != S_OK || !item) break;
+        if (stop.stop_requested()) return {{}, ERROR_CANCELLED};
+        const HRESULT hr = items->Next(1, &item, &fetched);
+        if (hr == S_FALSE) break;
+        if (FAILED(hr) || !item) return {{}, ERROR_GEN_FAILURE};
         PWSTR display = nullptr, parsing = nullptr;
         if (SUCCEEDED(item->GetDisplayName(SIGDN_NORMALDISPLAY, &display)) && display &&
             SUCCEEDED(item->GetDisplayName(SIGDN_PARENTRELATIVEPARSING, &parsing)) && parsing) {
@@ -144,20 +130,27 @@ std::vector<DockStackEntry> EnumerateApps() {
         }
         if (display) CoTaskMemFree(display);
         if (parsing) CoTaskMemFree(parsing);
-        if (out.size() >= 1500) break;
     }
+    if (stop.stop_requested()) return {{}, ERROR_CANCELLED};
     SortDockStackEntries(out, DockStackSort::Name);
-    cache = out;
-    cache_tick = now;
-    return out;
+    cache.entries = out;
+    cache.tick = now;
+    return {std::move(out)};
 }
 
 // Converts a shell image (straight or premultiplied, or alpha-less thumbnails) to a premultiplied
-// D2D bitmap on `rt`.
-ComPtr<ID2D1Bitmap> BitmapFromHbitmap(ID2D1RenderTarget* rt, HBITMAP hbm) {
-    if (!rt || !hbm) return {};
+// BGRA buffer. Shell objects and GDI bitmaps stay on the worker thread.
+struct StackIcon {
+    int index = -1;
+    UINT32 width = 0, height = 0;
+    std::vector<uint32_t> pixels;
+};
+
+StackIcon PixelsFromHbitmap(HBITMAP hbm) {
+    if (!hbm) return {};
     BITMAP bm{};
     if (!GetObjectW(hbm, sizeof(bm), &bm) || bm.bmWidth <= 0 || bm.bmHeight == 0) return {};
+    if (bm.bmWidth > 1024 || bm.bmHeight < -1024 || bm.bmHeight > 1024) return {};
     const int w = bm.bmWidth, h = std::abs(bm.bmHeight);
     std::vector<uint32_t> px(static_cast<size_t>(w) * h);
     BITMAPINFO bi{};
@@ -184,12 +177,7 @@ ComPtr<ID2D1Bitmap> BitmapFromHbitmap(ID2D1RenderTarget* rt, HBITMAP hbm) {
         const uint32_t r = ((p >> 16) & 0xFF) * a / 255, g = ((p >> 8) & 0xFF) * a / 255, b = (p & 0xFF) * a / 255;
         p = (a << 24) | (r << 16) | (g << 8) | b;
     }
-    ComPtr<ID2D1Bitmap> out;
-    rt->CreateBitmap(D2D1::SizeU(static_cast<UINT32>(w), static_cast<UINT32>(h)), px.data(),
-                     static_cast<UINT32>(w * 4),
-                     D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)),
-                     &out);
-    return out;
+    return {-1, static_cast<UINT32>(w), static_cast<UINT32>(h), std::move(px)};
 }
 
 bool IsImageExtension(const std::wstring& ext) {
@@ -199,6 +187,59 @@ bool IsImageExtension(const std::wstring& ext) {
     return false;
 }
 
+StackIcon ReadIcon(const DockStackEntry& entry, int want, std::stop_token stop) {
+    ComPtr<IShellItemImageFactory> factory;
+    if (FAILED(SHCreateItemFromParsingName(entry.path.c_str(), nullptr, IID_PPV_ARGS(&factory))) || !factory) return {};
+    const SIZE size{want, want};
+    const auto read = [&](SIIGBF flags) {
+        struct Bitmap {
+            HBITMAP handle = nullptr;
+            ~Bitmap() { if (handle) DeleteObject(handle); }
+        } bitmap;
+        if (stop.stop_requested() || FAILED(factory->GetImage(size, flags, &bitmap.handle))) return StackIcon{};
+        return PixelsFromHbitmap(bitmap.handle);
+    };
+    StackIcon icon;
+    if (!entry.is_dir && !entry.is_app) {
+        if (IsImageExtension(Extension(entry.path))) icon = read(SIIGBF_RESIZETOFIT);
+        if (icon.pixels.empty()) icon = read(static_cast<SIIGBF>(SIIGBF_THUMBNAILONLY | SIIGBF_INCACHEONLY));
+    }
+    if (icon.pixels.empty()) icon = read(SIIGBF_ICONONLY);
+    return icon;
+}
+
+bool SortEntries(std::vector<DockStackEntry>& entries, DockStackSort sort, std::stop_token stop) {
+    struct Cancelled {};
+    try {
+        std::stable_sort(entries.begin(), entries.end(), [&](const DockStackEntry& a, const DockStackEntry& b) {
+            if (stop.stop_requested()) throw Cancelled{};
+            switch (sort) {
+            case DockStackSort::Name:
+                break;
+            case DockStackSort::DateModified:
+                if (a.modified != b.modified) return a.modified > b.modified;
+                break;
+            case DockStackSort::Kind: {
+                if (a.is_dir != b.is_dir) return a.is_dir;
+                const std::wstring ea = Extension(a.path), eb = Extension(b.path);
+                if (ea != eb) return ea < eb;
+                break;
+            }
+            case DockStackSort::DateAdded:
+            default: {
+                const uint64_t ta = std::max(a.added, a.modified), tb = std::max(b.added, b.modified);
+                if (ta != tb) return ta > tb;
+                break;
+            }
+            }
+            return StrCmpLogicalW(a.name.c_str(), b.name.c_str()) < 0;
+        });
+    } catch (const Cancelled&) {
+        return false;
+    }
+    return !stop.stop_requested();
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------------------------
@@ -206,33 +247,7 @@ bool IsImageExtension(const std::wstring& ext) {
 // ---------------------------------------------------------------------------------------------
 
 void SortDockStackEntries(std::vector<DockStackEntry>& entries, DockStackSort sort) {
-    auto by_name = [](const DockStackEntry& a, const DockStackEntry& b) {
-        return StrCmpLogicalW(a.name.c_str(), b.name.c_str()) < 0;
-    };
-    switch (sort) {
-    case DockStackSort::Name:
-        std::stable_sort(entries.begin(), entries.end(), by_name);
-        break;
-    case DockStackSort::DateModified:
-        std::stable_sort(entries.begin(), entries.end(), [&](const DockStackEntry& a, const DockStackEntry& b) {
-            return a.modified != b.modified ? a.modified > b.modified : by_name(a, b);
-        });
-        break;
-    case DockStackSort::Kind:
-        std::stable_sort(entries.begin(), entries.end(), [&](const DockStackEntry& a, const DockStackEntry& b) {
-            if (a.is_dir != b.is_dir) return a.is_dir;
-            const std::wstring ea = Extension(a.path), eb = Extension(b.path);
-            return ea != eb ? ea < eb : by_name(a, b);
-        });
-        break;
-    case DockStackSort::DateAdded:
-    default:
-        std::stable_sort(entries.begin(), entries.end(), [&](const DockStackEntry& a, const DockStackEntry& b) {
-            const uint64_t ta = std::max(a.added, a.modified), tb = std::max(b.added, b.modified);
-            return ta != tb ? ta > tb : by_name(a, b);
-        });
-        break;
-    }
+    SortEntries(entries, sort, {});
 }
 
 std::wstring DockStackDisplayName(const std::wstring& file_name, bool is_dir) {
@@ -245,8 +260,56 @@ std::wstring DockStackDisplayName(const std::wstring& file_name, bool is_dir) {
     return file_name;
 }
 
+DockStackListing ReadDockStackFolder(const std::wstring& folder, DockStackSort sort, std::stop_token stop) {
+    if (stop.stop_requested()) return {{}, ERROR_CANCELLED};
+    if (folder.empty()) return {{}, ERROR_INVALID_NAME};
+    std::wstring base = folder;
+    if (base.back() != L'\\' && base.back() != L'/') base += L'\\';
+    const std::wstring pattern = base + L'*';
+    std::vector<DockStackEntry> entries;
+    {
+        WIN32_FIND_DATAW fd{};
+        struct Search {
+            HANDLE handle;
+            ~Search() { if (handle != INVALID_HANDLE_VALUE) FindClose(handle); }
+        } search{FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr,
+                                  FIND_FIRST_EX_LARGE_FETCH)};
+        if (search.handle == INVALID_HANDLE_VALUE) {
+            const DWORD error = GetLastError();
+            if (error == ERROR_FILE_NOT_FOUND || error == ERROR_NO_MORE_FILES) {
+                const DWORD attrs = GetFileAttributesW(folder.c_str());
+                if (attrs == INVALID_FILE_ATTRIBUTES) return {{}, GetLastError()};
+                if (attrs & FILE_ATTRIBUTE_DIRECTORY) return {};
+                return {{}, ERROR_DIRECTORY};
+            }
+            return {{}, error};
+        }
+        for (;;) {
+            if (stop.stop_requested()) return {{}, ERROR_CANCELLED};
+            const wchar_t* name = fd.cFileName;
+            if (!(fd.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) &&
+                wcscmp(name, L".") && wcscmp(name, L"..") && _wcsicmp(name, L"desktop.ini") && _wcsicmp(name, L"thumbs.db")) {
+                DockStackEntry e;
+                e.path = base + name;
+                e.is_dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+                e.name = DockStackDisplayName(name, e.is_dir);
+                e.added = Ticks(fd.ftCreationTime);
+                e.modified = Ticks(fd.ftLastWriteTime);
+                entries.push_back(std::move(e));
+            }
+            if (!FindNextFileW(search.handle, &fd)) {
+                const DWORD error = GetLastError();
+                if (error != ERROR_NO_MORE_FILES) return {{}, error};
+                break;
+            }
+        }
+    }
+    if (!SortEntries(entries, sort, stop)) return {{}, ERROR_CANCELLED};
+    return {std::move(entries)};
+}
+
 std::vector<DockStackEntry> ListDockStackFolder(const std::wstring& folder, DockStackSort sort) {
-    return EnumerateFolder(folder, sort);
+    return ReadDockStackFolder(folder, sort).entries;
 }
 
 bool IsDockStackAppNoise(const std::wstring& name) {
@@ -297,6 +360,11 @@ struct DockStackPopup::Impl {
     DockStackView view = DockStackView::Grid;
     std::vector<std::wstring> nav;           // grid/list subfolders opened inside the stack
     std::vector<DockStackEntry> entries;     // the current folder's items (sorted)
+    DockStackLoader<DockStackListing> folders;
+    DockStackLoader<StackIcon> images;
+    std::shared_ptr<AppsCache> apps_cache = std::make_shared<AppsCache>();
+    bool loading = false;
+    DWORD load_error = ERROR_SUCCESS;
     int shown = 0;                           // items laid out (fan: newest that fit)
     bool open = false, closing = false;
     double anim_start = 0.0;
@@ -337,10 +405,11 @@ struct DockStackPopup::Impl {
     HGDIOBJ old_bmp = nullptr;
     void* dib_bits = nullptr;
     int dib_w = 0, dib_h = 0;
-    std::unordered_map<std::wstring, ComPtr<ID2D1Bitmap>> icons;
-    std::unordered_set<std::wstring> icon_failed;
+    std::unordered_map<int, ComPtr<ID2D1Bitmap>> icons; // a null value keeps a failed request from looping
+    DockStackRange requested_icons;
 
     ~Impl() {
+        CancelLoads();
         ReleaseSurface();
         if (drop_registered && hwnd && IsWindow(hwnd)) RevokeDragDrop(hwnd);
         if (hwnd && IsWindow(hwnd)) {
@@ -420,7 +489,7 @@ struct DockStackPopup::Impl {
     void ReleaseSurface() {
         rt.Reset();
         icons.clear();
-        icon_failed.clear();
+        requested_icons = {};
         if (mem_dc) {
             if (old_bmp) SelectObject(mem_dc, old_bmp);
             DeleteDC(mem_dc);
@@ -468,46 +537,103 @@ struct DockStackPopup::Impl {
         return true;
     }
 
-    ID2D1Bitmap* Icon(const DockStackEntry& e, float dip, int& budget) {
-        if (auto it = icons.find(e.path); it != icons.end()) return it->second.Get();
-        if (icon_failed.count(e.path) || budget <= 0 || !rt) return nullptr;
-        --budget;
-        ComPtr<IShellItemImageFactory> factory;
-        if (FAILED(SHCreateItemFromParsingName(e.path.c_str(), nullptr, IID_PPV_ARGS(&factory))) || !factory) {
-            icon_failed.insert(e.path);
-            return nullptr;
+    DockStackRange VisibleRange() const {
+        if (view == DockStackView::Fan) return {0, shown};
+        const auto row = view == DockStackView::List ? kListRow : kGridCellH;
+        return VisibleDockStackRange(shown, cols, rows_visible, row, scroll);
+    }
+
+    void RequestIcons() {
+        const auto visible = VisibleRange();
+        if (requested_icons == visible) return;
+        requested_icons = visible;
+        if (icons.size() > 96) {
+            std::erase_if(icons, [&](const auto& kv) { return kv.first < visible.first || kv.first >= visible.end; });
         }
-        const int want = std::clamp(static_cast<int>(std::ceil(dip * req.scale)), 32, 256);
-        const SIZE sz{want, want};
-        HBITMAP hbm = nullptr;
-        const bool image = !e.is_dir && !e.is_app && IsImageExtension(Extension(e.path));
-        HRESULT hr = E_FAIL;
-        if (image) hr = factory->GetImage(sz, SIIGBF_RESIZETOFIT, &hbm);
-        if (FAILED(hr) && !e.is_app && !e.is_dir) {
-            hr = factory->GetImage(sz, static_cast<SIIGBF>(SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY | SIIGBF_INCACHEONLY), &hbm);
+        std::vector<std::pair<int, DockStackEntry>> missing;
+        for (int i = visible.first; i < visible.end; ++i) {
+            if (!icons.contains(i)) missing.emplace_back(i, entries[static_cast<size_t>(i)]);
         }
-        if (FAILED(hr)) hr = factory->GetImage(sz, static_cast<SIIGBF>(SIIGBF_RESIZETOFIT | SIIGBF_ICONONLY), &hbm);
-        ComPtr<ID2D1Bitmap> bmp;
-        if (SUCCEEDED(hr) && hbm) bmp = BitmapFromHbitmap(rt.Get(), hbm);
-        if (hbm) DeleteObject(hbm);
-        if (!bmp) {
-            icon_failed.insert(e.path);
-            return nullptr;
+        if (missing.empty()) {
+            images.Cancel();
+            return;
         }
-        auto* raw = bmp.Get();
-        icons.emplace(e.path, std::move(bmp));
-        return raw;
+        const float size = view == DockStackView::Fan ? kDockFanIcon : view == DockStackView::List ? kListIcon : kGridIcon;
+        const int want = std::clamp(static_cast<int>(std::ceil(size * req.scale)), 32, 256);
+        images.Start([batch = std::move(missing), want](const auto& job) {
+            ShellApartment com;
+            for (const auto& [index, entry] : batch) {
+                if (job.stop.stop_requested()) return;
+                StackIcon icon;
+                if (SUCCEEDED(com.hr)) icon = ReadIcon(entry, want, job.stop);
+                icon.index = index;
+                if (!job.Publish(std::move(icon))) return;
+            }
+        });
+    }
+
+    void UploadIcons() {
+        std::vector<StackIcon> ready;
+        images.Take(ready);
+        for (const auto& icon : ready) {
+            ComPtr<ID2D1Bitmap> bitmap;
+            if (!icon.pixels.empty()) {
+                rt->CreateBitmap(D2D1::SizeU(icon.width, icon.height), icon.pixels.data(), icon.width * 4,
+                                 D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
+                                                                         D2D1_ALPHA_MODE_PREMULTIPLIED)),
+                                 &bitmap);
+            }
+            icons.emplace(icon.index, std::move(bitmap));
+        }
     }
 
     // -----------------------------------------------------------------------------------------
     // Layout
     // -----------------------------------------------------------------------------------------
 
+    void CancelLoads() {
+        folders.Cancel();
+        images.Cancel();
+        spring_hit = kHitNone;
+        if (hwnd) KillTimer(hwnd, kTimerSpring);
+    }
+
+    void ApplyListing() {
+        std::vector<DockStackListing> ready;
+        const bool ok = folders.Take(ready);
+        if (ok && ready.empty()) return;
+        loading = false;
+        load_error = ok ? ready.back().error : ERROR_GEN_FAILURE;
+        if (!load_error) entries = std::move(ready.back().entries);
+        if (nav.empty()) {
+            view = ResolveDockStackView(req.view, req.is_apps, req.dock_edge, entries.size(), DockFanCapacity(RoomAboveDip()));
+            if (view == DockStackView::Fan && entries.empty()) view = DockStackView::Grid;
+        }
+        hover = pressed = spring_hit = kHitNone;
+    }
+
     void LoadEntries() {
-        entries = req.is_apps && nav.empty() ? EnumerateApps() : EnumerateFolder(CurrentFolder(), req.sort);
-        scroll = 0.0f;
+        CancelLoads();
+        entries.clear();
         icons.clear();
-        icon_failed.clear();
+        requested_icons = {};
+        scroll = scroll_max = 0.0f;
+        load_error = ERROR_SUCCESS;
+        view = req.view == DockStackView::List && !req.is_apps ? DockStackView::List : DockStackView::Grid;
+        loading = folders.Start([folder = CurrentFolder(), sort = req.sort, apps = req.is_apps && nav.empty(),
+                                 cache = apps_cache](const auto& job) {
+            job.Publish(apps ? EnumerateApps(*cache, job.stop) : ReadDockStackFolder(folder, sort, job.stop));
+        });
+        if (!loading) {
+            load_error = ERROR_NOT_ENOUGH_MEMORY;
+        } else if (req.headless && !req.poll_headless) {
+            if (folders.Wait()) ApplyListing();
+            else {
+                folders.Cancel();
+                loading = false;
+                load_error = ERROR_TIMEOUT;
+            }
+        }
     }
 
     float RoomAboveDip() const {
@@ -628,6 +754,10 @@ struct DockStackPopup::Impl {
     D2D1_RECT_F LinkRect() const {
         return D2D1::RectF(panel.right - 170.0f, panel.bottom - kFooter + 4.0f, panel.right - 12.0f, panel.bottom - 4.0f);
     }
+    D2D1_RECT_F RetryRect() const {
+        const float cy = ContentTop() + (view == DockStackView::List ? kListRow : kGridCellH) * 0.5f;
+        return D2D1::RectF(panel.right - 88.0f, cy - 14.0f, panel.right - kPad, cy + 14.0f);
+    }
     bool HasFooter() const { return !req.is_apps || !nav.empty(); }
 
     static bool In(const D2D1_RECT_F& r, float x, float y) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; }
@@ -645,7 +775,9 @@ struct DockStackPopup::Impl {
         const float top = ContentTop();
         const float bottom = top + rows_visible * (view == DockStackView::List ? kListRow : kGridCellH);
         if (y < top || y >= bottom) return kHitNone;
-        for (int i = 0; i < shown; ++i) {
+        if (load_error && In(RetryRect(), x, y)) return kHitRetry;
+        const auto visible = VisibleRange();
+        for (int i = visible.first; i < visible.end; ++i) {
             if (In(CellRect(i), x, y)) return i;
         }
         return kHitNone;
@@ -698,8 +830,10 @@ struct DockStackPopup::Impl {
         }
     }
 
-    void DrawEntryIcon(ID2D1SolidColorBrush* br, const DockStackEntry& e, const D2D1_RECT_F& r, float alpha, int& budget) {
-        if (ID2D1Bitmap* bmp = Icon(e, r.right - r.left, budget)) {
+    void DrawEntryIcon(ID2D1SolidColorBrush* br, int index, const D2D1_RECT_F& r, float alpha) {
+        const auto it = icons.find(index);
+        if (it != icons.end() && it->second) {
+            auto* bmp = it->second.Get();
             const D2D1_SIZE_F sz = bmp->GetSize();
             const float k = std::min((r.right - r.left) / std::max(1.0f, sz.width), (r.bottom - r.top) / std::max(1.0f, sz.height));
             const float w = sz.width * k, h = sz.height * k;
@@ -707,12 +841,11 @@ struct DockStackPopup::Impl {
             rt->DrawBitmap(bmp, D2D1::RectF(cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f), alpha,
                            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
         } else {
-            DrawGenericIcon(br, r, e.is_dir, alpha);
+            DrawGenericIcon(br, r, entries[static_cast<size_t>(index)].is_dir, alpha);
         }
     }
 
-    bool PaintFan(ID2D1SolidColorBrush* br, float progress, double now, int& budget) {
-        (void)now;
+    void PaintFan(ID2D1SolidColorBrush* br, float progress) {
         const float total = kFanOpenMs + kFanCascadeMs * shown;
         for (int i = shown; i >= 0; --i) {
             float e = 0.0f;
@@ -739,7 +872,7 @@ struct DockStackPopup::Impl {
             br->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.16f * alpha));
             rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y + size * 0.42f), size * 0.38f, size * 0.09f), br);
             if (i == shown) DrawOpenFolderGlyph(br, ir, alpha);
-            else DrawEntryIcon(br, entries[static_cast<size_t>(i)], ir, alpha, budget);
+            else DrawEntryIcon(br, i, ir, alpha);
             if (hot) {
                 br->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.18f * alpha));
                 rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ir.left - 3, ir.top - 3, ir.right + 3, ir.bottom + 3), 10.0f, 10.0f), br);
@@ -763,10 +896,9 @@ struct DockStackPopup::Impl {
                          D2D1::RectF(lr.left + 11.0f, lr.top, lr.right - 9.0f, lr.bottom), br,
                          D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
-        return false;
     }
 
-    bool PaintPanel(ID2D1SolidColorBrush* br, float progress, int& budget) {
+    void PaintPanel(ID2D1SolidColorBrush* br, float progress) {
         const float e = closing ? EaseInCubic(progress) : EaseOutCubic(progress);
         const float alpha = Clamp01(e * 1.2f);
         const float k = 0.92f + 0.08f * e;
@@ -823,17 +955,30 @@ struct DockStackPopup::Impl {
         const float top = ContentTop();
         const bool list = view == DockStackView::List;
         const float bottom = top + rows_visible * (list ? kListRow : kGridCellH);
-        bool more = false;
         if (shown == 0) {
-            const std::wstring empty(l10n::Get(l10n::StringId::FolderEmpty));
-            br->SetColor(Ink(0.55f * alpha));
-            rt->DrawText(empty.c_str(), static_cast<UINT32>(empty.size()), fmt_empty.Get(),
-                         D2D1::RectF(panel.left, top, panel.right, bottom), br);
+            auto id = loading ? l10n::StringId::PickerLoading : l10n::StringId::FolderEmpty;
+            float right = panel.right - kPad;
+            if (load_error) {
+                id = req.is_apps ? l10n::StringId::DockStackAppsFailed : l10n::StringId::TreeReadFailed;
+                const auto button = RetryRect();
+                right = button.left - 8.0f;
+                const float strength = pressed == kHitRetry ? 0.25f : hover == kHitRetry ? 0.18f : 0.10f;
+                br->SetColor(Ink(strength * alpha));
+                rt->FillRoundedRectangle(D2D1::RoundedRect(button, 7.0f, 7.0f), br);
+                br->SetColor(Ink(alpha));
+                const auto retry = l10n::Get(l10n::StringId::RecoveryRetry);
+                rt->DrawText(retry.data(), static_cast<UINT32>(retry.size()), fmt_empty.Get(), button, br,
+                             D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+            const auto status = l10n::Get(id);
+            br->SetColor(Ink((load_error ? 0.85f : 0.64f) * alpha));
+            rt->DrawText(status.data(), static_cast<UINT32>(status.size()), fmt_empty.Get(),
+                         D2D1::RectF(panel.left + kPad, top, right, bottom), br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
         rt->PushAxisAlignedClip(D2D1::RectF(panel.left, top, panel.right, bottom), D2D1_ANTIALIAS_MODE_ALIASED);
-        for (int i = 0; i < shown; ++i) {
+        const auto visible = VisibleRange();
+        for (int i = visible.first; i < visible.end; ++i) {
             const D2D1_RECT_F c = CellRect(i);
-            if (c.bottom < top || c.top > bottom) continue;
             const auto& entry = entries[static_cast<size_t>(i)];
             const bool hot = hover == i;
             if (hot) {
@@ -843,7 +988,7 @@ struct DockStackPopup::Impl {
             }
             if (list) {
                 const float cy = (c.top + c.bottom) * 0.5f;
-                DrawEntryIcon(br, entry, D2D1::RectF(c.left + 8, cy - kListIcon * 0.5f, c.left + 8 + kListIcon, cy + kListIcon * 0.5f), alpha, budget);
+                DrawEntryIcon(br, i, D2D1::RectF(c.left + 8, cy - kListIcon * 0.5f, c.left + 8 + kListIcon, cy + kListIcon * 0.5f), alpha);
                 br->SetColor(Ink(alpha));
                 rt->DrawText(entry.name.c_str(), static_cast<UINT32>(entry.name.size()), fmt_label.Get(),
                              D2D1::RectF(c.left + 16 + kListIcon, c.top, c.right - 22, c.bottom), br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
@@ -854,12 +999,11 @@ struct DockStackPopup::Impl {
                 }
             } else {
                 const float cx = (c.left + c.right) * 0.5f;
-                DrawEntryIcon(br, entry, D2D1::RectF(cx - kGridIcon * 0.5f, c.top + 8, cx + kGridIcon * 0.5f, c.top + 8 + kGridIcon), alpha, budget);
+                DrawEntryIcon(br, i, D2D1::RectF(cx - kGridIcon * 0.5f, c.top + 8, cx + kGridIcon * 0.5f, c.top + 8 + kGridIcon), alpha);
                 br->SetColor(Ink(alpha));
                 rt->DrawText(entry.name.c_str(), static_cast<UINT32>(entry.name.size()), fmt_caption.Get(),
                              D2D1::RectF(c.left + 4, c.top + 8 + kGridIcon + 4, c.right - 4, c.bottom - 6), br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
-            if (!icons.count(entry.path) && !icon_failed.count(entry.path)) more = true; // still to load
         }
         rt->PopAxisAlignedClip();
         // Scroll indicator.
@@ -880,7 +1024,6 @@ struct DockStackPopup::Impl {
             rt->DrawText(link.c_str(), static_cast<UINT32>(link.size()), fmt_link.Get(), LinkRect(), br);
         }
         rt->SetTransform(base);
-        return more;
     }
 
     // Paints the current frame into the DIB; returns true when another frame is needed.
@@ -888,6 +1031,11 @@ struct DockStackPopup::Impl {
         if (!EnsureFactories() || !EnsureSurface()) return false;
         RECT rc{0, 0, px_w, px_h};
         if (FAILED(rt->BindDC(mem_dc, &rc))) return false;
+        if (!closing) {
+            RequestIcons();
+            if (req.headless && shown > 0) images.Wait();
+            UploadIcons();
+        }
         const double now = NowMs();
         const float progress = Progress(now);
         rt->BeginDraw();
@@ -895,17 +1043,18 @@ struct DockStackPopup::Impl {
         rt->Clear(D2D1::ColorF(0, 0, 0, 0));
         ComPtr<ID2D1SolidColorBrush> br;
         rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &br);
-        int budget = (forced_progress >= 0.0f) ? 400 : 8; // lazy icon loading for long app lists
-        bool more = false;
-        if (br) more = (view == DockStackView::Fan) ? PaintFan(br.Get(), progress, now, budget)
-                                                    : PaintPanel(br.Get(), progress, budget);
+        if (br) {
+            if (view == DockStackView::Fan) PaintFan(br.Get(), progress);
+            else PaintPanel(br.Get(), progress);
+        }
         const HRESULT hr = rt->EndDraw();
         if (hr == D2DERR_RECREATE_TARGET) {
             rt.Reset();
             icons.clear();
+            requested_icons = {};
             return true;
         }
-        return more || Animating(now);
+        return Animating(now);
     }
 
     void Present() {
@@ -918,7 +1067,17 @@ struct DockStackPopup::Impl {
         ReleaseDC(nullptr, screen);
     }
 
+    void PollListing() {
+        if (!closing && loading && folders.Ready()) {
+            ApplyListing();
+            Layout();
+            if (view == DockStackView::Fan) anim_start = NowMs();
+        }
+    }
+
     void Frame() {
+        if (!open || req.headless) return;
+        PollListing();
         const bool more = Paint();
         Present();
         if (closing && !Animating(NowMs())) {
@@ -943,9 +1102,6 @@ struct DockStackPopup::Impl {
         if (!EnsureFactories()) return false;
         if (!req.headless && !EnsureWindow()) return false;
         LoadEntries();
-        const int capacity = DockFanCapacity(RoomAboveDip());
-        view = ResolveDockStackView(req.view, req.is_apps, req.dock_edge, entries.size(), capacity);
-        if (view == DockStackView::Fan && entries.empty()) view = DockStackView::Grid;
         Layout();
         open = true;
         closing = false;
@@ -979,6 +1135,7 @@ struct DockStackPopup::Impl {
 
     void Close(bool animate) {
         if (!open || closing) return;
+        CancelLoads();
         if (!animate || !hwnd || req.headless) {
             FinishClose();
             return;
@@ -997,8 +1154,12 @@ struct DockStackPopup::Impl {
 
     void FinishClose() {
         if (!open) return;
+        CancelLoads();
         open = false;
         closing = false;
+        loading = false;
+        load_error = ERROR_SUCCESS;
+        shown = 0;
         closed_key = req.key;
         closed_tick = GetTickCount64();
         drag_inside = false;
@@ -1016,6 +1177,12 @@ struct DockStackPopup::Impl {
     }
 
     void Activate(int hit) {
+        if (!open || closing) return;
+        if (hit == kHitRetry && load_error) {
+            LoadEntries();
+            Relayout();
+            return;
+        }
         if (hit == kHitBack) {
             if (!nav.empty()) nav.pop_back();
             LoadEntries();
@@ -1035,10 +1202,7 @@ struct DockStackPopup::Impl {
         if (entry.is_dir) {
             // A subfolder opens inside the stack, in the Grid (or stays a List), as on the Mac.
             nav.push_back(entry.path);
-            if (view == DockStackView::Fan) {
-                // Re-anchor: the panel takes the fan's place above the icon.
-                view = DockStackView::Grid;
-            }
+            if (view == DockStackView::Fan) req.view = DockStackView::Grid;
             LoadEntries();
             Relayout();
             return;
@@ -1086,6 +1250,7 @@ struct DockStackPopup::Impl {
     // host that could not hand the popup the foreground).
     void Watch() {
         if (!open || closing) return;
+        if ((loading && folders.Ready()) || images.Ready()) Frame();
         if (req.spring) {
             SpringWatch();
             return;
@@ -1133,7 +1298,7 @@ struct DockStackPopup::Impl {
     // Where a drop at `hit` goes: a folder item itself, else the folder the stack shows.
     std::wstring DropFolderAt(int hit) const {
         if (req.is_apps && nav.empty()) return {};
-        if (hit == kHitBack) return {};
+        if (hit == kHitBack || hit == kHitRetry || load_error) return {};
         if (hit >= 0 && hit < static_cast<int>(entries.size())) {
             const DockStackEntry& e = entries[static_cast<size_t>(hit)];
             if (e.is_dir && !e.is_app) return e.path;
@@ -1283,6 +1448,7 @@ struct DockStackPopup::Impl {
             return 0;
         case WM_KEYDOWN:
             if (wp == VK_ESCAPE) self->Close(true);
+            else if ((wp == VK_RETURN || wp == VK_F5) && self->load_error) self->Activate(kHitRetry);
             else if (wp == VK_BACK && !self->nav.empty()) self->Activate(kHitBack);
             return 0;
         case WM_ACTIVATE:
@@ -1322,6 +1488,19 @@ int DockStackPopup::EntryIndexByName(const std::wstring& name) const {
     for (size_t i = 0; i < impl_->entries.size(); ++i)
         if (impl_->entries[i].name == name) return static_cast<int>(i);
     return -1;
+}
+DWORD DockStackPopup::LoadError() const noexcept { return impl_->load_error; }
+bool DockStackPopup::PollHeadlessEntries() {
+    if (!impl_->open || !impl_->req.headless) return false;
+    impl_->PollListing();
+    return !impl_->loading;
+}
+size_t DockStackPopup::LoadedIconCount() const noexcept {
+    return static_cast<size_t>(std::count_if(impl_->icons.begin(), impl_->icons.end(),
+                                            [](const auto& kv) { return kv.second.Get() != nullptr; }));
+}
+void DockStackPopup::SimulateClick(float x_dip, float y_dip) {
+    impl_->Activate(impl_->HitTest(x_dip, y_dip));
 }
 bool DockStackPopup::Show(const DockStackRequest& request) { return impl_->Show(request); }
 void DockStackPopup::Close(bool animate) { impl_->Close(animate); }

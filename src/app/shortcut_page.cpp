@@ -2,6 +2,7 @@
 #include "../ui/ui_renderer.h"
 
 #include "app_internal.h"
+#include "caret_blink.h"
 #include "global_search_controller.h"
 #include "keymap.h"
 #include "shortcut_settings.h"
@@ -68,7 +69,11 @@ void FillShortcutsVm(AppState& s, ui::WindowViewModel& vm) {
     model.EnsureProbed();
     if (vm.settings_page != 7) model.CloseTransient();
     vm.settings_shortcut_issues = model.IssueCount();
-    if (vm.settings_page == 7) vm.settings_shortcuts = model.View();
+    if (vm.settings_page == 7) {
+        vm.settings_shortcuts = model.View();
+        if (vm.settings_shortcuts && vm.settings_shortcuts->search_focused)
+            BindMainHostedEdits(s);
+    }
 }
 
 void ShortcutsAction(AppState& s, int index) {

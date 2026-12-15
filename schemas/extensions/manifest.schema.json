@@ -57,7 +57,7 @@
     },
     "contributes": {
       "$ref": "#/$defs/contributions",
-      "description": "Optional static declarations used for zero-load command/shortcut discovery before the native DLL is activated on demand."
+      "description": "Optional static declarations used for zero-load command/shortcut discovery before the native DLL is activated on demand, as well as optional themes and window layouts (declarative-only or alongside a native runtime)."
     },
     "showcase": {
       "$ref": "#/$defs/showcaseMetadata",
@@ -183,6 +183,38 @@
           "maxItems": 32,
           "items": {
             "$ref": "#/$defs/fileHandlerContribution"
+          }
+        },
+        "layouts": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/layoutContribution"
+          }
+        },
+        "themes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/themeContribution"
+          }
+        },
+        "statusItems": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "items": {
+            "$ref": "#/$defs/statusItemContribution"
+          }
+        },
+        "iconThemes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/iconThemeContribution"
           }
         }
       }
@@ -433,6 +465,612 @@
         }
       }
     },
+    "layoutContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "profile"
+      ],
+      "description": "A window layout the package offers (declarative-only or alongside a native runtime). Applied only from Settings > Interface layout or via a paired theme after the user confirms the list of changes.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "name": {
+          "$ref": "#/$defs/localizedText"
+        },
+        "profile": {
+          "$ref": "layout-profile.schema.json"
+        },
+        "optionalExtensions": {
+          "type": "array",
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/identifier"
+          },
+          "description": "Package ids the layout leaves room for; listed when it is applied, never installed or enabled."
+        }
+      }
+    },
+    "statusItemContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "text"
+      ],
+      "description": "A status bar item declared up front. The bar shows it quietly with this text while the package's native runtime is not loaded, and a layout can place it as ext:<id> in ui_status_items; once loaded, the runtime adds the live item with the same id through pulse.statusbar.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "text": {
+          "$ref": "#/$defs/localizedText"
+        },
+        "icon": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96,
+          "description": "As PulseStatusItemDesc.icon: a built-in icon name, a package icon name, \"<package>/<name>\" or \"#<id>\"."
+        },
+        "tooltip": {
+          "$ref": "#/$defs/localizedText"
+        }
+      }
+    },
+    "themeColors": {
+      "type": "object",
+      "description": "Colors for one look by token name (#RRGGBB or #RRGGBBAA). Tokens left out keep Pulse's own color.",
+      "propertyNames": {
+        "enum": [
+          "background",
+          "text",
+          "textSecondary",
+          "textDisabled",
+          "fillHover",
+          "fillPressed",
+          "fillSelected",
+          "fillSelectedInactive",
+          "listSelectedStart",
+          "listSelectedEnd",
+          "listSelectedOutline",
+          "fillInput",
+          "fillInputHover",
+          "fillInputFocus",
+          "strokeCard",
+          "strokeDivider",
+          "strokeInputBottom",
+          "surfaceTitle",
+          "surfaceSheet",
+          "surfaceCard",
+          "surfaceFlyout",
+          "danger",
+          "iconFolder",
+          "iconFile",
+          "scrollbarThumb",
+          "headerBackground",
+          "tabBackground",
+          "tabActiveBackground",
+          "statusBackground",
+          "addressBackground",
+          "surfacePaneInactive",
+          "fillInputDisabled",
+          "accentHover",
+          "accentPressed",
+          "accentText",
+          "success",
+          "warning",
+          "info"
+        ]
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$"
+      }
+    },
+    "themeMetrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional geometry metrics in DIPs at 100% scale. Omitted fields keep Pulse's defaults.",
+      "properties": {
+        "radiusWindow": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 24
+        },
+        "radiusControl": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 16
+        },
+        "radiusFlyout": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 20
+        },
+        "focusRing": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 4
+        },
+        "scrollbarWidth": {
+          "type": "number",
+          "minimum": 2,
+          "maximum": 12
+        }
+      }
+    },
+    "wallpaperAssetPath": {
+      "type": "string",
+      "minLength": 5,
+      "maxLength": 256,
+      "pattern": "^[^/\\\\:<>\"|?*][^\\\\:<>\"|?*]*\\.(?:[Pp][Nn][Gg]|[Jj][Pp][Gg]|[Jj][Pp][Ee][Gg]|[Ww][Ee][Bb][Pp])$"
+    },
+    "themeWallpaper": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/wallpaperAssetPath"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "light": {
+              "$ref": "#/$defs/wallpaperAssetPath"
+            },
+            "dark": {
+              "$ref": "#/$defs/wallpaperAssetPath"
+            }
+          }
+        }
+      ]
+    },
+    "themeGlassTintColor": {
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?(?![\\s\\S])"
+    },
+    "themeGlass": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "style": {
+          "enum": [
+            "clear",
+            "balanced",
+            "frosted",
+            "prism"
+          ]
+        },
+        "opacity": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "thickness": {
+          "type": "integer",
+          "minimum": 6,
+          "maximum": 64
+        },
+        "ior": {
+          "type": "number",
+          "minimum": 1.05,
+          "maximum": 2.4
+        },
+        "dispersion": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 50
+        },
+        "glare": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 120
+        },
+        "angle": {
+          "type": "integer",
+          "minimum": -180,
+          "maximum": 180
+        },
+        "frost": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "tint": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/themeGlassTintColor"
+            },
+            {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": false,
+              "properties": {
+                "light": {
+                  "$ref": "#/$defs/themeGlassTintColor"
+                },
+                "dark": {
+                  "$ref": "#/$defs/themeGlassTintColor"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "themeMaterial": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "effect": {
+          "enum": [
+            "none",
+            "acrylic-material",
+            "mica",
+            "mica-alt",
+            "liquid-glass"
+          ]
+        },
+        "panelTransparency": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 90
+        },
+        "wallpaperBlur": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 40
+        },
+        "frameTransparency": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "glass": {
+          "$ref": "#/$defs/themeGlass"
+        }
+      }
+    },
+    "themeAppearance": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The look 主题弹窗 › 微调 starts from while the theme is active (the user's own choices there win).",
+      "properties": {
+        "contrast": {
+          "enum": [
+            "soft",
+            "standard",
+            "high"
+          ]
+        },
+        "selection": {
+          "enum": [
+            "bar",
+            "fill",
+            "outline"
+          ]
+        },
+        "tabs": {
+          "enum": [
+            "card",
+            "line",
+            "pill"
+          ]
+        },
+        "icons": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "twoTone": {
+              "type": "boolean"
+            },
+            "stroke": {
+              "type": "number",
+              "minimum": 1.25,
+              "maximum": 2.25,
+              "description": "Command icon line width in DIPs, snapped to 0.25."
+            },
+            "tones": {
+              "type": "object",
+              "additionalProperties": false,
+              "minProperties": 1,
+              "description": "Accent-part colours of the two-tone command icons, by command category.",
+              "properties": {
+                "nav": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+                "clip": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+                "new": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+                "edit": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+                "danger": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+                "view": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+                "place": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "iconThemeRef": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 135,
+          "pattern": "^icon:[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)?$"
+        },
+        {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 256,
+          "pattern": "^[^/\\\\:<>\"|?*][^\\\\:<>\"|?*]*\\.[Ss][Vv][Gg]$"
+        }
+      ]
+    },
+    "iconThemeContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "name": {
+          "$ref": "#/$defs/localizedText"
+        },
+        "base": {
+          "enum": [
+            "fallback",
+            "replace"
+          ]
+        },
+        "defaultFile": {
+          "$ref": "#/$defs/iconThemeRef"
+        },
+        "defaultFolder": {
+          "$ref": "#/$defs/iconThemeRef"
+        },
+        "defaultFolderOpen": {
+          "$ref": "#/$defs/iconThemeRef"
+        },
+        "fileExtensions": {
+          "type": "object",
+          "maxProperties": 256,
+          "propertyNames": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 32,
+            "pattern": "^\\.[a-z0-9][a-z0-9._-]{0,30}$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/iconThemeRef"
+          }
+        },
+        "fileNames": {
+          "type": "object",
+          "maxProperties": 128,
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/iconThemeRef"
+          }
+        },
+        "folderNames": {
+          "type": "object",
+          "maxProperties": 128,
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/iconThemeRef"
+          }
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "defaultFile"
+          ]
+        },
+        {
+          "required": [
+            "defaultFolder"
+          ]
+        },
+        {
+          "required": [
+            "defaultFolderOpen"
+          ]
+        },
+        {
+          "required": [
+            "fileExtensions"
+          ],
+          "properties": {
+            "fileExtensions": {
+              "minProperties": 1
+            }
+          }
+        },
+        {
+          "required": [
+            "fileNames"
+          ],
+          "properties": {
+            "fileNames": {
+              "minProperties": 1
+            }
+          }
+        },
+        {
+          "required": [
+            "folderNames"
+          ],
+          "properties": {
+            "folderNames": {
+              "minProperties": 1
+            }
+          }
+        }
+      ]
+    },
+    "themeContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name"
+      ],
+      "description": "A color theme (declarative-only or alongside a native runtime). The user picks it in Settings > Personalize > Theme pack; it recolors every Pulse window and can set the accent, geometry metrics, wallpaper and window material.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "name": {
+          "$ref": "#/$defs/localizedText"
+        },
+        "base": {
+          "enum": [
+            "system",
+            "light",
+            "dark"
+          ],
+          "description": "The look the theme is made for. light or dark switches Pulse to that look when the theme is chosen; system keeps following Windows."
+        },
+        "accent": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "description": "Replaces the accent color while the theme is active."
+        },
+        "accentDark": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "description": "The accent in the dark look (requires accent, which the light look keeps). Pulse 1.0.63 and later; older versions reject a theme that sets it."
+        },
+        "variantNames": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "light",
+            "dark"
+          ],
+          "description": "What a system theme calls its light and dark looks, shown on its card in the theme flyout. Pulse 1.0.63 and later; older versions reject a theme that sets it.",
+          "properties": {
+            "light": {
+              "$ref": "#/$defs/localizedText"
+            },
+            "dark": {
+              "$ref": "#/$defs/localizedText"
+            }
+          }
+        },
+        "light": {
+          "$ref": "#/$defs/themeColors"
+        },
+        "dark": {
+          "$ref": "#/$defs/themeColors"
+        },
+        "metrics": {
+          "$ref": "#/$defs/themeMetrics"
+        },
+        "wallpaper": {
+          "$ref": "#/$defs/themeWallpaper"
+        },
+        "material": {
+          "$ref": "#/$defs/themeMaterial"
+        },
+        "appearance": {
+          "$ref": "#/$defs/themeAppearance"
+        },
+        "layout": {
+          "$ref": "#/$defs/identifier",
+          "description": "The id of one of this package's contributes.layouts, offered (after confirmation) when the theme is chosen."
+        },
+        "iconTheme": {
+          "$ref": "#/$defs/identifier",
+          "description": "The id of one of this package's contributes.iconThemes, used for file and folder icons when the theme is chosen."
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "accent"
+          ]
+        },
+        {
+          "required": [
+            "light"
+          ],
+          "properties": {
+            "light": {
+              "minProperties": 1
+            }
+          }
+        },
+        {
+          "required": [
+            "dark"
+          ],
+          "properties": {
+            "dark": {
+              "minProperties": 1
+            }
+          }
+        },
+        {
+          "required": [
+            "metrics"
+          ],
+          "properties": {
+            "metrics": {
+              "minProperties": 1
+            }
+          }
+        },
+        {
+          "required": [
+            "wallpaper"
+          ]
+        },
+        {
+          "required": [
+            "material"
+          ],
+          "properties": {
+            "material": {
+              "minProperties": 1,
+              "not": {
+                "required": ["glass"],
+                "maxProperties": 1,
+                "properties": {
+                  "glass": { "maxProperties": 0 }
+                }
+              }
+            }
+          }
+        },
+        {
+          "required": [
+            "appearance"
+          ],
+          "properties": {
+            "appearance": {
+              "minProperties": 1
+            }
+          }
+        }
+      ]
+    },
     "summaryText": {
       "type": "string",
       "minLength": 1,
@@ -551,7 +1189,9 @@
             "search",
             "ai",
             "files",
-            "utility"
+            "utility",
+            "layout",
+            "theme"
           ]
         },
         "publisher": {

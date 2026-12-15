@@ -6,6 +6,7 @@
 #include <shlwapi.h>
 #include <xmllite.h>
 #include <wrl/client.h>
+#include "preview_codec_utils.h"
 #include <algorithm>
 #include <cstdlib>
 #include <cwchar>
@@ -30,72 +31,7 @@ void SetError(std::wstring* error, const wchar_t* text) {
     if (error) *error = text;
 }
 
-// ---- XmlLite ----------------------------------------------------------------------
-
-using CreateXmlReaderFn = HRESULT(WINAPI*)(REFIID, void**, IMalloc*);
-
-CreateXmlReaderFn XmlLiteFactory() {
-    static const CreateXmlReaderFn create = [] {
-        const HMODULE module = LoadLibraryExW(L"xmllite.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        return module ? reinterpret_cast<CreateXmlReaderFn>(GetProcAddress(module, "CreateXmlReader"))
-                      : nullptr;
-    }();
-    return create;
-}
-
-// Pull reader over one in-memory part. Truncated or malformed input ends the
-// walk; what was read so far stays usable.
-class XmlWalk {
-public:
-    bool Open(const std::vector<unsigned char>& bytes) {
-        const CreateXmlReaderFn create = XmlLiteFactory();
-        if (!create || bytes.empty()) return false;
-        stream_.Attach(SHCreateMemStream(bytes.data(), static_cast<UINT>(bytes.size())));
-        if (!stream_ || FAILED(create(__uuidof(IXmlReader), reinterpret_cast<void**>(reader_.GetAddressOf()),
-                                      nullptr)))
-            return false;
-        reader_->SetProperty(XmlReaderProperty_DtdProcessing, DtdProcessing_Prohibit);
-        return SUCCEEDED(reader_->SetInput(stream_.Get()));
-    }
-
-    // Next element start, element end or text node.
-    bool Next(XmlNodeType& type) {
-        for (;;) {
-            if (reader_->Read(&type) != S_OK) return false;
-            if (type == XmlNodeType_Element || type == XmlNodeType_EndElement || type == XmlNodeType_Text ||
-                type == XmlNodeType_CDATA || type == XmlNodeType_Whitespace)
-                return true;
-        }
-    }
-
-    std::wstring_view Name() const {
-        const wchar_t* name = nullptr;
-        UINT length = 0;
-        if (FAILED(reader_->GetLocalName(&name, &length)) || !name) return {};
-        return {name, length};
-    }
-
-    bool Empty() const { return reader_->IsEmptyElement() != FALSE; }
-
-    std::wstring Value() const {
-        const wchar_t* value = nullptr;
-        UINT length = 0;
-        if (FAILED(reader_->GetValue(&value, &length)) || !value) return {};
-        return {value, length};
-    }
-
-    // Attribute of the current element; the reader stays on the element.
-    std::wstring Attribute(const wchar_t* name, const wchar_t* ns = nullptr) {
-        std::wstring out;
-        if (reader_->MoveToAttributeByName(name, ns) == S_OK) out = Value();
-        reader_->MoveToElement();
-        return out;
-    }
-
-private:
-    ComPtr<IStream> stream_;
-    ComPtr<IXmlReader> reader_;
-};
+// ---- helpers ----------------------------------------------------------------------
 
 double ToNumber(const std::wstring& text) {
     return text.empty() ? 0.0 : std::wcstod(text.c_str(), nullptr);
@@ -144,8 +80,8 @@ void TrimParagraphs(SlideText& text) {
 // ---- pptx -------------------------------------------------------------------------
 
 void ReadPptxSlide(const std::vector<unsigned char>& bytes, SlideModel& model) {
-    XmlWalk xml;
-    if (!xml.Open(bytes)) return;
+    codec_utils::XmlLiteReader xml;
+    if (!xml.Open(bytes.data(), bytes.size())) return;
     const double sw = model.width_pt * 12700.0, sh = model.height_pt * 12700.0;   // EMU
     std::vector<std::wstring> stack;
     SlideText shape;
@@ -153,10 +89,10 @@ void ReadPptxSlide(const std::vector<unsigned char>& bytes, SlideModel& model) {
     bool in_shape = false, placeholder = false;
     std::wstring* paragraph = nullptr;
     XmlNodeType type{};
-    while (xml.Next(type)) {
+    while (xml.NextContent(type)) {
         if (type == XmlNodeType_Element) {
-            const std::wstring_view name = xml.Name();
-            const bool empty = xml.Empty();
+            const std::wstring_view name = xml.LocalNameView();
+            const bool empty = xml.IsEmpty();
             if (name == L"sp") {
                 in_shape = true;
                 placeholder = false;
@@ -413,17 +349,17 @@ bool ReadPptxSlideModel(const std::wstring& path, SlideModel& model, std::wstrin
     if (!ReadZipEntry(path, "ppt/presentation.xml", kSmallPartBytes * 4, bytes, error)) return false;
     std::wstring first_rid;
     {
-        XmlWalk xml;
-        if (!xml.Open(bytes)) {
+        codec_utils::XmlLiteReader xml;
+        if (!xml.Open(bytes.data(), bytes.size())) {
             SetError(error, L"xml-open-failed");
             return false;
         }
         model.width_pt = 960;    // PowerPoint 2013+ default 16:9 when sldSz is absent
         model.height_pt = 540;
         XmlNodeType type{};
-        while (xml.Next(type)) {
+        while (xml.NextContent(type)) {
             if (type != XmlNodeType_Element) continue;
-            const std::wstring_view name = xml.Name();
+            const std::wstring_view name = xml.LocalNameView();
             if (name == L"sldSz") {
                 const double cx = ToNumber(xml.Attribute(L"cx")), cy = ToNumber(xml.Attribute(L"cy"));
                 if (cx > 0 && cy > 0) {
@@ -439,11 +375,11 @@ bool ReadPptxSlideModel(const std::wstring& path, SlideModel& model, std::wstrin
     if (!ReadZipEntry(path, "ppt/_rels/presentation.xml.rels", kSmallPartBytes, bytes, error)) return false;
     std::string slide_part;
     {
-        XmlWalk xml;
+        codec_utils::XmlLiteReader xml;
         XmlNodeType type{};
-        if (xml.Open(bytes)) {
-            while (xml.Next(type)) {
-                if (type == XmlNodeType_Element && xml.Name() == L"Relationship" &&
+        if (xml.Open(bytes.data(), bytes.size())) {
+            while (xml.NextContent(type)) {
+                if (type == XmlNodeType_Element && xml.LocalNameView() == L"Relationship" &&
                     xml.Attribute(L"Id") == first_rid) {
                     slide_part = ResolvePart(xml.Attribute(L"Target"));
                     break;

@@ -3,6 +3,7 @@
 #include "current_user_security.h"
 #include "path_utils.h"
 #include "recycle_index.h"
+#include "recycle_mutation_fence.h"
 #include "../shell_host/recycle_restore_index.h"
 #include <shellapi.h>
 #include <shlobj.h>
@@ -80,13 +81,15 @@ inline std::wstring FreeSiblingName(const std::wstring& path, bool folder) {
 // Restores like the Shell's Restore: a missing original folder is recreated,
 // long paths work, and when the original name is taken again both are kept by
 // restoring under the next free "name (N)" name.
-inline bool RestoreSelectedRecyclePayload(const std::wstring& payload, std::wstring& error, bool exact_destination = false) {
+inline bool RestoreSelectedRecyclePayload(const std::wstring& payload, std::wstring& error, bool exact_destination = false,
+                                          std::wstring* restored_path = nullptr, const std::wstring* expected_original = nullptr) {
+    const BinMutation mutation;
     std::wstring index = payload;
     const size_t slash = index.find_last_of(L"\\/");
     if (slash == std::wstring::npos || slash + 2 >= index.size()) return false;
     index[slash + 2] = L'I';
     std::wstring original;
-    if (!ReadRecycleOriginal(index, original)) {
+    if (!ReadRecycleOriginal(index, original) || (expected_original && CanonPath(original) != CanonPath(*expected_original))) {
         error = L"无法读取所选回收站条目";
         return false;
     }
@@ -121,6 +124,7 @@ inline bool RestoreSelectedRecyclePayload(const std::wstring& payload, std::wstr
     DeleteFileW(ExtendedPath(index).c_str());
     // Explorer windows on the original folder and on the Recycle Bin update.
     const std::wstring shown = pulse::path::StripExtendedPathPrefix(dest);
+    if (restored_path) *restored_path = shown;
     const std::wstring gone = pulse::path::StripExtendedPathPrefix(source);
     SHChangeNotify(folder ? SHCNE_MKDIR : SHCNE_CREATE, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, shown.c_str(), nullptr);
     SHChangeNotify(folder ? SHCNE_RMDIR : SHCNE_DELETE, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, gone.c_str(), nullptr);
@@ -128,7 +132,8 @@ inline bool RestoreSelectedRecyclePayload(const std::wstring& payload, std::wstr
 }
 
 inline bool RestoreOneFromRecycle(const std::wstring& payload, std::wstring& error,
-                           pulse::shell::RecycleRestoreIndex& lookup, bool exact_destination = false) {
+                           pulse::shell::RecycleRestoreIndex& lookup, bool exact_destination = false,
+                           std::wstring* restored_path = nullptr, const std::wstring* expected_original = nullptr) {
     const std::wstring wanted = CanonPath(payload);
     const std::wstring sid = pulse::CurrentUserSidString();
     if (wanted.size() < 3 || wanted[1] != L':' || sid.empty()) {
@@ -139,6 +144,10 @@ inline bool RestoreOneFromRecycle(const std::wstring& payload, std::wstring& err
     const std::wstring expected = CanonPath(wanted.substr(0, 2) + L"\\$Recycle.Bin\\" + sid);
     const std::wstring name = wanted.substr(wanted.find_last_of(L'\\') + 1);
     if (parent != expected || name.size() <= 2 || name.substr(0, 2) != L"$R") {
+        if (expected_original) { // An exact receipt must never fall back to a pathname search.
+            error = L"无法读取所选回收站条目";
+            return false;
+        }
         // Legacy undo records contain only the original path. Never guess
         // between multiple versions of that path.
         const auto load = [](const std::wstring& root, pulse::shell::RecycleRestoreIndex::Entries& entries) {
@@ -161,11 +170,11 @@ inline bool RestoreOneFromRecycle(const std::wstring& payload, std::wstring& err
             index[index.find_last_of(L'\\') + 2] = L'I';
             return ReadRecycleOriginal(index, original) && CanonPath(original) == wanted;
         });
-        if (!match.empty()) return RestoreOneFromRecycle(match, error, lookup, exact_destination);
+        if (!match.empty()) return RestoreOneFromRecycle(match, error, lookup, exact_destination, restored_path, &payload);
         error = L"无法唯一确定回收站版本，请在回收站中选择具体条目";
         return false;
     }
-    return RestoreSelectedRecyclePayload(payload, error, exact_destination);
+    return RestoreSelectedRecyclePayload(payload, error, exact_destination, restored_path, expected_original);
 }
 
 } // namespace pulse::recycle

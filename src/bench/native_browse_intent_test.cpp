@@ -570,6 +570,71 @@ int wmain(int argc, wchar_t** argv) {
         Check(p.observer.ShouldWait(window.value, {}, false).error == ERROR_INVALID_DATA, "malformed overload deadline cannot claim an unbounded preservation period");
     }
     {
+        // Field regression: >1024 top-level windows made every Publish fail with
+        // ERROR_BUFFER_OVERFLOW and an EMPTY overload snapshot, so each new
+        // Explorer frame was Unavailable(111) and stayed native.
+        WNDCLASSW frame_class{}; frame_class.lpfnWndProc = DefWindowProcW;
+        frame_class.hInstance = GetModuleHandleW(nullptr); frame_class.lpszClassName = L"CabinetWClass";
+        const bool registered = RegisterClassW(&frame_class) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+        struct Frame {
+            HWND value = CreateWindowExW(0, L"CabinetWClass", L"native-intent-frame-test", WS_POPUP,
+                0, 0, 20, 20, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+            ~Frame() { if (value) DestroyWindow(value); }
+        };
+        const auto count_windows = [] {
+            unsigned total = 0;
+            EnumDesktopWindows(GetThreadDesktop(GetCurrentThreadId()), [](HWND, LPARAM value) -> BOOL {
+                ++*reinterpret_cast<unsigned*>(value); return TRUE; }, reinterpret_cast<LPARAM>(&total));
+            return total;
+        };
+        std::vector<std::unique_ptr<Window>> clutter;
+        for (unsigned total = count_windows(); total <= nb::detail::kBefore + 64; ++total) {
+            auto window = std::make_unique<Window>(); if (!window->value) break; clutter.push_back(std::move(window));
+        }
+        const unsigned busy_total = count_windows();
+        std::printf("[BUSY_DESKTOP] top_level=%u clutter=%zu\n", busy_total, clutter.size());
+        Check(registered && busy_total > nb::detail::kBefore, "fixture: real desktop holds more top-level windows than the fixed snapshot");
+        {
+            Pair p(prefix + L"-busy-desktop");
+            Frame old_frame;
+            const auto published = p.publisher.Publish({L"C:\\Users\\Busy\\Desktop", {}, 3000});
+            Check(old_frame.value && published.error == 0, "overfull desktop still publishes a complete Explorer-frame snapshot");
+            Check(p.observer.IsRetained(old_frame.value).state == nb::State::None &&
+                  p.observer.ShouldWait(old_frame.value, L"C:\\Users\\Busy\\Desktop", true).state == nb::State::None,
+                "pre-existing Explorer frame is excluded, not Unavailable");
+            Frame fallback;
+            Check(fallback.value && p.observer.MatchAndRetain(fallback.value, L"C:\\Users\\Busy\\Desktop", {}, true).state == nb::State::Retained,
+                "the real native fallback frame is still precisely retained");
+            Frame later;
+            const auto later_query = p.observer.IsRetained(later.value);
+            Check(later.value && later_query.state == nb::State::None,
+                "no global fail-open: a later unrelated Explorer frame stays takeover-eligible");
+        }
+        {
+            Pair p(prefix + L"-busy-frames");
+            std::vector<std::unique_ptr<Frame>> frames;
+            for (size_t i = 0; i <= nb::detail::kBefore; ++i) {
+                auto frame = std::make_unique<Frame>(); if (!frame->value) break; frames.push_back(std::move(frame));
+            }
+            unsigned all_frames = 0;
+            EnumDesktopWindows(GetThreadDesktop(GetCurrentThreadId()), [](HWND window, LPARAM value) -> BOOL {
+                wchar_t name[32]{}; if (GetClassNameW(window, name, 32) && !wcscmp(name, L"CabinetWClass")) ++*reinterpret_cast<unsigned*>(value); return TRUE; },
+                reinterpret_cast<LPARAM>(&all_frames));
+            const auto published = p.publisher.Publish({L"C:\\owned\\busy-frames", {}, 3000});
+            size_t unavailable = 0;
+            for (const auto& frame : frames) if (p.observer.IsRetained(frame->value).state == nb::State::Unavailable) ++unavailable;
+            Frame fresh;
+            const auto fresh_query = p.observer.IsRetained(fresh.value);
+            std::printf("[BUSY_FRAMES] frames=%zu all_frames=%u publish=%lu unavailable_old=%zu\n", frames.size(), all_frames, published.error, unavailable);
+            Check(frames.size() > nb::detail::kBefore && published.error == ERROR_BUFFER_OVERFLOW,
+                "even an Explorer-only snapshot overflow is reported, never truncated into success");
+            Check(all_frames > nb::detail::kBefore && unavailable <= all_frames - nb::detail::kBefore,
+                "overload keeps the partial pre-launch snapshot: recorded old frames are not forced native");
+            Check(fresh_query.state == nb::State::Unavailable && fresh_query.error == ERROR_BUFFER_OVERFLOW,
+                "a genuinely new frame during true overflow remains conservatively Unavailable");
+        }
+    }
+    {
         const auto name = prefix + L"-abandoned"; Pair p(name); Window window;
         Check(Child(child_executable, L"--abandon", name), "real writer exits while holding shared mutex");
         Check(p.observer.ShouldWait(window.value, {}, false).state == nb::State::Unavailable &&

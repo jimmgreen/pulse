@@ -4,12 +4,14 @@
 #include "../../third_party/sqlite/sqlite3.h"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <map>
 #include <mutex>
 #include <set>
 #include <thread>
+#include <utility>
 #include <objbase.h>
 
 namespace pulse::index {
@@ -45,7 +47,6 @@ ContentResultStore::Row ReadRow(sqlite3_stmt* p) {
     if (line) row.snippet = L"L" + std::to_wstring(line) + L"  " + row.snippet;
     return row;
 }
-constexpr const char* kRows = "SELECT h.name,h.path,h.size,h.mtime,h.line,h.snippet,h.file_id FROM visible v JOIN hits h ON h.seq=v.seq WHERE v.pos>=?1 AND v.pos<?2 ORDER BY v.pos";
 std::string SortOrder(ContentResultSort sort, bool descending, bool stable_ties = false) {
     std::string order = stable_ties ? "seq" : "file_id";
     if (sort == ContentResultSort::Name) order = "name COLLATE PULSE_ORDINAL";
@@ -63,11 +64,18 @@ struct ContentResultStore::Impl {
     std::wstring path;
     std::mutex io, mu;
     std::condition_variable wake;
+    uint64_t trim_at = 0; // Protected by mu. Zero after the one-shot idle trim.
     std::deque<std::function<void()>> tasks;
     std::map<size_t,std::vector<Row>> pages;
     std::deque<size_t> lru;
+    size_t displayed = SIZE_MAX, previous_displayed = SIZE_MAX;
     std::set<size_t> pending;
     std::atomic<size_t> count{0}, raw{0};
+    // Only the bounded semantic shortlist uses this side table. Keep ordinary
+    // searches on the existing spool schema and streaming membership path.
+    std::set<std::wstring> related;
+    std::atomic<size_t> related_count{0};
+    std::atomic<bool> expanded{false};
     std::atomic<uint64_t> revision{0}, filter_epoch{0}, page_epoch{0};
     std::atomic<DWORD> error{0};
     std::atomic<bool> stopping{false}, filtering{false};
@@ -98,9 +106,13 @@ struct ContentResultStore::Impl {
         indexed_order=next_order;
         return true;
     }
-    std::string RowsQuery() const {
-        if (!dynamic_visible) return kRows;
-        return "SELECT name,path,size,mtime,line,snippet,file_id FROM hits INDEXED BY hits_display_order "
+    std::string RowsQuery(ResolveMode mode = ResolveMode::FullRows) const {
+        // Keep ReadRow's column positions while skipping the body for file commands.
+        std::string sql = mode == ResolveMode::FileActions
+            ? "SELECT h.name,h.path,h.size,h.mtime,0,NULL,h.file_id "
+            : "SELECT h.name,h.path,h.size,h.mtime,h.line,h.snippet,h.file_id ";
+        if (!dynamic_visible) return sql + "FROM visible v JOIN hits h ON h.seq=v.seq WHERE v.pos>=?1 AND v.pos<?2 ORDER BY v.pos";
+        return sql + "FROM hits AS h INDEXED BY hits_display_order "
             "WHERE seq IN (SELECT seq FROM visible_members) ORDER BY " + order +
             " LIMIT (?2-?1) OFFSET ?1";
     }
@@ -131,6 +143,11 @@ struct ContentResultStore::Impl {
         return true;
     }
     bool Open() {
+        {
+            std::lock_guard lock(mu);
+            if (!trim_at) wake.notify_one();
+            trim_at = GetTickCount64() + 30000;
+        }
         if(db) return true;
         wchar_t directory[32768]{};
         if(!GetTempPathW(ARRAYSIZE(directory),directory)) return false;
@@ -154,7 +171,29 @@ struct ContentResultStore::Impl {
         for (;;) {
             std::function<void()> task;
             {
-                std::unique_lock lock(mu); wake.wait(lock,[&]{return stopping || !tasks.empty();});
+                std::unique_lock lock(mu);
+                if (!stopping && tasks.empty()) {
+                    const auto now = GetTickCount64();
+                    if (!trim_at) { wake.wait(lock); continue; }
+                    if (now < trim_at) { wake.wait_for(lock, std::chrono::milliseconds(trim_at - now)); continue; }
+                    // A viewport can straddle a page boundary. Speculative loads
+                    // must not displace the last two pages actually read.
+                    lock.unlock();
+                    decltype(pages) retired;
+                    std::lock_guard database(io);
+                    lock.lock();
+                    if (stopping || !tasks.empty() || GetTickCount64() < trim_at) continue;
+                    trim_at = 0;
+                    std::erase_if(lru, [&](size_t page) {
+                        if (page == displayed || page == previous_displayed) return false;
+                        retired.insert(pages.extract(page));
+                        return true;
+                    });
+                    lock.unlock();
+                    // Retire strings off the paint lock and keep the disk spool.
+                    if (db) sqlite3_db_release_memory(db);
+                    continue;
+                }
                 if(stopping) { tasks.clear(); return; }
                 task=std::move(tasks.front()); tasks.pop_front();
             }
@@ -212,7 +251,10 @@ struct ContentResultStore::Impl {
 ContentResultStore::ContentResultStore(HWND notify,UINT message):impl_(std::make_shared<Impl>(notify,message)) {
     std::thread([state=impl_]{state->Run();}).detach();
 }
-ContentResultStore::~ContentResultStore() { impl_->stopping=true; impl_->wake.notify_all(); }
+ContentResultStore::~ContentResultStore() {
+    { std::lock_guard lock(impl_->mu); impl_->stopping=true; }
+    impl_->wake.notify_one();
+}
 bool ContentResultStore::Append(const std::vector<ContentHit>& hits) {
     if(hits.empty()) return true;
     auto& p=*impl_; std::lock_guard lock(p.io);
@@ -287,6 +329,7 @@ bool ContentResultStore::UpsertChanges(const std::vector<ContentHit>& hits, Cont
     Statement admit(p.db,streaming ? "INSERT OR IGNORE INTO visible_members SELECT seq FROM hits WHERE path=?1 COLLATE PULSE_ORDINAL" : "SELECT 1");
     Statement exclude(p.db,streaming ? "DELETE FROM visible_members WHERE seq IN (SELECT seq FROM hits WHERE path=?1 COLLATE PULSE_ORDINAL)" : "SELECT 1");
     size_t stream_raw=p.raw, stream_count=p.count;
+    auto related = p.related;
     // There are no application triggers here: the only indirect changes made
     // by a hits deletion are its ON DELETE CASCADE membership deletions.
     auto account_deleted = [&](sqlite3_int64 before) {
@@ -297,6 +340,11 @@ bool ContentResultStore::UpsertChanges(const std::vector<ContentHit>& hits, Cont
     };
     for (const auto& hit : hits) {
         if (!ok || p.stopping) { ok = false; break; }
+        const bool suggestion = hit.group == kRelatedContentGroup && !hit.removed;
+        if (streaming) {
+            if (suggestion) related.insert(hit.path);
+            else if (!related.empty()) related.erase(hit.path);
+        }
         if (hit.removed) {
             remove.Text(1,hit.path); remove.Int(2,hit.file_id);
             const auto before = sqlite3_total_changes64(p.db);
@@ -329,7 +377,7 @@ bool ContentResultStore::UpsertChanges(const std::vector<ContentHit>& hits, Cont
                 if (inserted) ++stream_raw;
                 fs::DirEntry entry; entry.name=hit.name; entry.full_path=hit.path; entry.size=hit.size; entry.attrs=FILE_ATTRIBUTE_NORMAL;
                 entry.mtime={static_cast<DWORD>(hit.modified),static_cast<DWORD>(hit.modified>>32)};
-                const bool admitted = !p.filter || p.filter(entry);
+                const bool admitted = (!suggestion || p.expanded) && (!p.filter || p.filter(entry));
                 auto& changed = admitted ? admit : exclude;
                 changed.Text(1,hit.path); ok=changed.Step();
                 if (ok) {
@@ -342,6 +390,8 @@ bool ContentResultStore::UpsertChanges(const std::vector<ContentHit>& hits, Cont
     }
     if (streaming) {
         if (!ok || !p.Exec("COMMIT")) { p.Exec("ROLLBACK"); p.error=ERROR_DATABASE_FAILURE; p.Notify(); return false; }
+        p.related.swap(related);
+        p.related_count = p.related.size();
         p.raw=stream_raw; p.RefreshPages(stream_count); p.Notify(); return true;
     }
     // Rebuild only the compact display order; unchanged bodies and hit rows
@@ -365,6 +415,12 @@ bool ContentResultStore::UpsertChanges(const std::vector<ContentHit>& hits, Cont
     p.Notify(); return true;
 }
 size_t ContentResultStore::RawCount() const { return impl_->raw; }
+size_t ContentResultStore::RelatedCount() const { return impl_->related_count; }
+bool ContentResultStore::RelatedExpanded() const { return impl_->expanded; }
+void ContentResultStore::ShowRelated(bool show, Filter filter) {
+    impl_->expanded = show;
+    SetFilter(std::move(filter));
+}
 bool ContentResultStore::SameContents(const ContentResultStore& other, HANDLE cancel) const {
     if (this == &other) return true;
     auto& a = *impl_; auto& b = *other.impl_;
@@ -396,6 +452,10 @@ bool ContentResultStore::Get(size_t index,Row& row) const {
         std::lock_guard lock(impl_->mu);
         const auto found=impl_->pages.find(index/kPageSize);
         if(found!=impl_->pages.end() && index%kPageSize<found->second.size()) {
+            if (found->first != impl_->displayed) {
+                impl_->previous_displayed = impl_->displayed;
+                impl_->displayed = found->first;
+            }
             row=found->second[index%kPageSize]; return true;
         }
     }
@@ -431,6 +491,7 @@ void ContentResultStore::SetFilter(Filter filter) {
             Statement write(p->db,"INSERT INTO visible VALUES(?1,?2)");
             size_t count=0; int rc=SQLITE_DONE; bool ok=read.p && write.p;
             while(ok && !p->stopping && epoch==p->filter_epoch && (rc=sqlite3_step(read.p))==SQLITE_ROW) {
+                if (!p->expanded && !p->related.empty() && p->related.contains(Column(read.p,1))) continue;
                 if(!filter || filter(ReadEntry(read.p))) {
                     write.Int(1,count++); write.Int(2,static_cast<uint64_t>(sqlite3_column_int64(read.p,4)));
                     ok=write.Step(); write.Reset();
@@ -499,30 +560,40 @@ void ContentResultStore::SetSort(ContentResultSort sort, bool descending) {
         p->Notify();
     });
 }
-void ContentResultStore::Resolve(std::vector<int> indices,bool all,size_t count,std::function<void(Selection)> complete,uint64_t expected_order) {
+void ContentResultStore::Resolve(std::vector<int> indices,bool all,size_t count,std::function<void(Selection)> complete,uint64_t expected_order,ResolveMode mode) {
     const auto epoch=expected_order == UINT64_MAX ? impl_->page_epoch.load() : expected_order;
-    impl_->Enqueue([p=impl_,indices=std::move(indices),all,count,epoch,complete=std::move(complete)]() mutable {
+    impl_->Enqueue([p=impl_,indices=std::move(indices),all,count,epoch,mode,complete=std::move(complete)]() mutable {
         Selection result;
         {
             std::lock_guard lock(p->io);
             if(p->stopping || epoch!=p->page_epoch || !p->Open()) result.error=ERROR_CANCELLED;
             else {
-                Statement read(p->db,p->RowsQuery().c_str());
+                Statement read(p->db,p->RowsQuery(mode).c_str());
+                const auto add = [&](size_t index) {
+                    if (mode == ResolveMode::FileActions)
+                        result.files.emplace_hint(result.files.end(), index, ReadRow(read.p));
+                    else result.rows.emplace_back(index, ReadRow(read.p));
+                };
                 if(!read.p) result.error=ERROR_DATABASE_FAILURE;
                 else if(all) {
                     read.Int(1,0); read.Int(2,count); size_t index=0; int rc=SQLITE_DONE;
-                    while(!p->stopping && (rc=sqlite3_step(read.p))==SQLITE_ROW) result.rows.emplace_back(index++,ReadRow(read.p));
+                    while(!p->stopping && (rc=sqlite3_step(read.p))==SQLITE_ROW) add(index++);
                     if(rc!=SQLITE_DONE || index!=count) result.error=ERROR_DATABASE_FAILURE;
                 } else for(int index:indices) {
                     if(index<0 || p->stopping) { result.error=ERROR_CANCELLED; break; }
                     read.Int(1,static_cast<size_t>(index)); read.Int(2,static_cast<size_t>(index)+1);
                     if(sqlite3_step(read.p)!=SQLITE_ROW) { result.error=ERROR_DATABASE_FAILURE; break; }
-                    result.rows.emplace_back(static_cast<size_t>(index),ReadRow(read.p)); read.Reset();
+                    add(static_cast<size_t>(index)); read.Reset();
                 }
             }
         }
         complete(std::move(result));
     });
+}
+void ContentResultStore::ReleaseFiles(FileRows& files) {
+    if (files.size() <= kPageSize) { files.clear(); return; }
+    // Reclaim large selections on the existing worker after the command returns.
+    impl_->Enqueue([retired=std::exchange(files, FileRows{})]() mutable { retired.clear(); });
 }
 void ContentResultStore::FindPaths(std::vector<std::wstring> paths, std::function<void(std::vector<int>)> complete) {
     const auto epoch=impl_->page_epoch.load();

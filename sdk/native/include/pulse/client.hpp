@@ -1,20 +1,27 @@
 #pragma once
 #include "sdk.hpp"
+#include "actions.h"
 #include "associations.h"
 #include "ui.h"
 #include "ui_model.h"
 #include "model_builder.hpp"
 #include "ui_events.h"
 #include "ui_data.h"
+#include "ui_mount.h"
 #include "dispatch.h"
 #include "commands.h"
 #include "diagnostics.h"
 #include "dialogs.h"
+#include "directories.h"
+#include "fileops.h"
+#include "files.h"
 #include "icons.h"
 #include "pickers.h"
+#include "resources.h"
 #include "search.h"
 #include "settings_pages.h"
 #include "shell.h"
+#include "staging.h"
 #include "tasks.h"
 #include "tray.h"
 #include "vfs.h"
@@ -23,7 +30,11 @@
 #include "fileevents.h"
 #include "preview.h"
 #include "workbench.h"
+#include "decorators.h"
+#include "sidebar.h"
+#include "ai_tools.h"
 #include <algorithm>
+#include <map>
 #include <thread>
 #include <cstddef>
 #include <chrono>
@@ -33,6 +44,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -138,6 +150,12 @@ public:
             callback_ = std::move(callback);
         }
         return status;
+    }
+    PulseStatus Register(const PulseCommandsV3& api, const PulseCommandDescriptor& descriptor,
+                         std::function<void(PulseCommandId, const PulseContextSelectionSnapshot&)> fn) {
+        const PulseCommandsV2 v2{sizeof(PulseCommandsV2), PULSE_COMMANDS_VERSION_2, api.context,
+                                 api.register_command, api.unregister_command, api.update_command, api.set_command_flags};
+        return Register(v2, descriptor, std::move(fn));
     }
     PulseStatus Update(const PulseCommandDescriptor& descriptor) {
         if (!id_ || !has_v2_ || !v2_.update_command || !callback_) return PULSE_ERROR_UNAVAILABLE;
@@ -514,6 +532,7 @@ struct Diagnostic {
 };
 class DiagnosticsClient {
     PulseDiagnosticsV1 api_{};
+    PulseDiagnosticsV2 v2_{};
     static std::string CopyView(PulseStringView v) {
         return (v.data && v.length) ? std::string(v.data, v.length) : std::string{};
     }
@@ -533,18 +552,29 @@ class DiagnosticsClient {
 public:
     DiagnosticsClient() = default;
     explicit DiagnosticsClient(const PulseDiagnosticsV1& api) noexcept : api_(api) {}
+    explicit DiagnosticsClient(const PulseDiagnosticsV2& api) noexcept
+        : api_{sizeof(PulseDiagnosticsV1), PULSE_DIAGNOSTICS_VERSION_1, api.context, api.get_last_error, api.clear_last_error},
+          v2_(api) {}
     static std::optional<DiagnosticsClient> TryQuery(const Host& host) noexcept {
         DiagnosticsClient out;
         if (out.Init(host) == PULSE_OK) return out;
         return std::nullopt;
     }
     PulseStatus Init(const Host& host) noexcept {
+        PulseDiagnosticsV2 table2{};
+        if (host.Query(PULSE_DIAGNOSTICS_INTERFACE_NAME, PULSE_DIAGNOSTICS_VERSION_2, table2) == PULSE_OK) {
+            v2_ = table2;
+            api_ = PulseDiagnosticsV1{sizeof(PulseDiagnosticsV1), PULSE_DIAGNOSTICS_VERSION_1,
+                                      table2.context, table2.get_last_error, table2.clear_last_error};
+            return PULSE_OK;
+        }
         PulseDiagnosticsV1 table{};
         const auto status = host.Query(PULSE_DIAGNOSTICS_INTERFACE_NAME, PULSE_DIAGNOSTICS_VERSION_1, table);
-        if (status == PULSE_OK) api_ = table;
+        if (status == PULSE_OK) { api_ = table; v2_ = {}; }
         return status;
     }
     bool Available() const noexcept { return api_.get_last_error != nullptr; }
+    bool SupportsLog() const noexcept { return v2_.log != nullptr; }
     PulseStatus LastError(Diagnostic& out) const {
         out = {};
         if (!api_.get_last_error) return PULSE_ERROR_UNAVAILABLE;
@@ -553,6 +583,20 @@ public:
     PulseStatus Clear() const noexcept {
         if (!api_.clear_last_error) return PULSE_ERROR_UNAVAILABLE;
         return api_.clear_last_error(api_.context);
+    }
+    // Worker-safe (V2): emits an extension_log event to the host runtime log.
+    PulseStatus Log(uint32_t level, std::string_view category, std::string_view message) const noexcept {
+        if (!v2_.log) return PULSE_ERROR_UNAVAILABLE;
+        return v2_.log(v2_.context, level, View(category), View(message));
+    }
+    PulseStatus LogInfo(std::string_view category, std::string_view message) const noexcept {
+        return Log(PULSE_LOG_INFO, category, message);
+    }
+    PulseStatus LogWarn(std::string_view category, std::string_view message) const noexcept {
+        return Log(PULSE_LOG_WARN, category, message);
+    }
+    PulseStatus LogError(std::string_view category, std::string_view message) const noexcept {
+        return Log(PULSE_LOG_ERROR, category, message);
     }
 };
 struct PickerResultData {
@@ -2701,6 +2745,8 @@ struct ColumnItem {
 struct ColumnText {
     std::string text;
     uint32_t tone = PULSE_COLUMN_TONE_DEFAULT;
+    std::optional<int64_t> sort_number;
+    std::string group_label;
 };
 
 // Badge on one item's icon; empty icon = no badge.
@@ -2745,7 +2791,14 @@ class ColumnsClient {
                     if (slot->text) {
                         const std::optional<ColumnText> value = slot->text(item);
                         if (!value || !batch->set_text) continue;
-                        PulseColumnValue out{sizeof(PulseColumnValue), value->tone, View(value->text)};
+                        PulseColumnValue out{};
+                        out.size = sizeof(PulseColumnValue);
+                        out.tone = value->tone;
+                        out.text = View(value->text);
+                        out.has_sort_number = value->sort_number.has_value() ? 1u : 0u;
+                        out.reserved = 0;
+                        out.sort_number = value->sort_number.value_or(0);
+                        out.group_label = View(value->group_label);
                         (void)batch->set_text(batch->context, i, &out);
                     } else if (slot->badge) {
                         const std::optional<BadgeIcon> value = slot->badge(item);
@@ -3327,7 +3380,7 @@ public:
         result.entry_count = static_cast<uint32_t>(rows.size());
         return raw_.publish(raw_.context, &result);
     }
-    // A pulse.ui.model tree (local state and actions only; no native command callbacks).
+    // A pulse.ui.model tree (local state/actions on V1, plus declared commands with V2 on_command).
     PulseStatus PublishModel(const PulseUiModelTree& tree) const noexcept {
         if (!raw_.publish) return PULSE_ERROR_UNAVAILABLE;
         PulsePreviewResult result{};
@@ -3337,17 +3390,62 @@ public:
         return raw_.publish(raw_.context, &result);
     }
     PulseStatus PublishModel(const ModelTree& tree) const { return PublishModel(tree.Build()); }
+    // Rich V2 text/document kinds (UTF-8 <= 512 KiB; HEX raw bytes <= 256 KiB).
+    PulseStatus PublishText(std::string_view utf8, std::string_view format = {}, bool incomplete = false) const noexcept {
+        return PublishRich(PULSE_PREVIEW_TEXT, utf8, format, incomplete);
+    }
+    PulseStatus PublishMarkdown(std::string_view utf8, std::string_view format = {}, bool incomplete = false) const noexcept {
+        return PublishRich(PULSE_PREVIEW_MARKDOWN, utf8, format, incomplete);
+    }
+    PulseStatus PublishTable(std::string_view utf8, std::string_view format = {}, bool incomplete = false) const noexcept {
+        return PublishRich(PULSE_PREVIEW_TABLE, utf8, format, incomplete);
+    }
+    PulseStatus PublishTree(std::string_view utf8, std::string_view format = {}, bool incomplete = false) const noexcept {
+        return PublishRich(PULSE_PREVIEW_TREE, utf8, format, incomplete);
+    }
+    PulseStatus PublishHex(std::string_view bytes, std::string_view format = {}, bool incomplete = false) const noexcept {
+        return PublishRich(PULSE_PREVIEW_HEX, bytes, format, incomplete);
+    }
+    PulseStatus PublishHex(const uint8_t* bytes, size_t count, std::string_view format = {}, bool incomplete = false) const noexcept {
+        if (!raw_.publish) return PULSE_ERROR_UNAVAILABLE;
+        if (count > UINT32_MAX || (count > 0 && !bytes)) return PULSE_ERROR_ARGUMENT;
+        PulsePreviewResult result{};
+        result.size = sizeof(result);
+        result.kind = PULSE_PREVIEW_HEX;
+        result.format = View(format);
+        result.incomplete = incomplete ? 1u : 0u;
+        result.pixels = bytes;
+        result.byte_count = static_cast<uint32_t>(count);
+        return raw_.publish(raw_.context, &result);
+    }
     const PulsePreviewRequest& Raw() const noexcept { return raw_; }
+
+private:
+    PulseStatus PublishRich(uint32_t kind, std::string_view content, std::string_view format, bool incomplete) const noexcept {
+        if (!raw_.publish) return PULSE_ERROR_UNAVAILABLE;
+        PulsePreviewResult result{};
+        result.size = sizeof(result);
+        result.kind = kind;
+        result.format = View(format);
+        result.incomplete = incomplete ? 1u : 0u;
+        result.text_content = View(content);
+        result.text_flags = 0;
+        return raw_.publish(raw_.context, &result);
+    }
 };
 
 // Return PULSE_OK after one successful Publish*, or an error (nothing to show).
 using PreviewFn = std::function<PulseStatus(const PreviewContext& request)>;
+// V2 UI-thread callback for declared commands on a PULSE_PREVIEW_UI_MODEL surface.
+using PreviewCommandFn = std::function<void(uint64_t surface_id, std::string_view path, std::string_view command)>;
 
 class PreviewClient {
     PulsePreviewV1 api_{};
+    PulsePreviewV2 v2_{};
 
     struct ProviderSlot {
         PreviewFn fn;
+        PreviewCommandFn on_command;
         static PulseStatus PULSE_CALL Run(void* user, const PulsePreviewRequest* request) noexcept {
             try {
                 if (!user || !request || request->size < offsetof(PulsePreviewRequest, purpose)) return PULSE_ERROR_ARGUMENT;
@@ -3357,6 +3455,17 @@ class PreviewClient {
             } catch (...) {
                 return PULSE_ERROR_STATE;
             }
+        }
+        static void PULSE_CALL OnCommand(void* user, uint64_t surface_id, PulseStringView path,
+                                         PulseStringView command) noexcept {
+            try {
+                if (!user) return;
+                auto* slot = static_cast<ProviderSlot*>(user);
+                if (!slot->on_command) return;
+                slot->on_command(surface_id,
+                                 std::string_view(path.data ? path.data : "", path.length),
+                                 std::string_view(command.data ? command.data : "", command.length));
+            } catch (...) {}
         }
     };
 
@@ -3406,9 +3515,22 @@ public:
 
     PreviewClient() = default;
     explicit PreviewClient(const PulsePreviewV1& api) noexcept : api_(api) {}
+    explicit PreviewClient(const PulsePreviewV2& api) noexcept
+        : api_{sizeof(PulsePreviewV1), PULSE_PREVIEW_VERSION_1, api.context, api.register_provider, api.unregister_provider},
+          v2_(api) {}
 
     PulseStatus Attach(const Host& host) noexcept {
-        return host.Query(PULSE_PREVIEW_INTERFACE_NAME, PULSE_PREVIEW_VERSION_1, api_);
+        PulsePreviewV2 table2{};
+        if (host.Query(PULSE_PREVIEW_INTERFACE_NAME, PULSE_PREVIEW_VERSION_2, table2) == PULSE_OK) {
+            v2_ = table2;
+            api_ = PulsePreviewV1{sizeof(PulsePreviewV1), PULSE_PREVIEW_VERSION_1,
+                                  table2.context, table2.register_provider, table2.unregister_provider};
+            return PULSE_OK;
+        }
+        PulsePreviewV1 table1{};
+        const auto st = host.Query(PULSE_PREVIEW_INTERFACE_NAME, PULSE_PREVIEW_VERSION_1, table1);
+        if (st == PULSE_OK) { api_ = table1; v2_ = {}; }
+        return st;
     }
     static std::optional<PreviewClient> TryQuery(const Host& host) noexcept {
         PreviewClient client;
@@ -3416,7 +3538,9 @@ public:
         return std::nullopt;
     }
     bool Available() const noexcept { return api_.register_provider != nullptr; }
+    bool SupportsV2() const noexcept { return v2_.register_provider_v2 != nullptr; }
     const PulsePreviewV1& Table() const noexcept { return api_; }
+    const PulsePreviewV2& TableV2() const noexcept { return v2_; }
 
     // extension: lowercase dotted ASCII such as ".foo". flags: PULSE_PREVIEW_PROVIDER_THUMBNAIL
     // to also make grid thumbnails. One provider per extension per window; up to 16.
@@ -3440,6 +3564,3284 @@ public:
             out.slot_ = std::move(slot);
         }
         return st;
+    }
+
+    // V2 interactive preview provider with UI-thread command callbacks for PULSE_PREVIEW_UI_MODEL.
+    PulseStatus RegisterInteractive(std::string_view extension, PreviewFn fn, PreviewCommandFn on_command,
+                                    uint32_t flags, Provider& out) const {
+        out.Reset();
+        if (!v2_.register_provider_v2) return PULSE_ERROR_UNAVAILABLE;
+        if (!fn) return PULSE_ERROR_ARGUMENT;
+        auto slot = std::make_unique<ProviderSlot>();
+        slot->fn = std::move(fn);
+        slot->on_command = std::move(on_command);
+        PulsePreviewProviderV2 desc{};
+        desc.size = sizeof(desc);
+        desc.extension = View(extension);
+        desc.callback = ProviderSlot::Run;
+        desc.user = slot.get();
+        desc.flags = flags;
+        desc.on_command = slot->on_command ? ProviderSlot::OnCommand : nullptr;
+        PulsePreviewProviderId id = 0;
+        const PulseStatus st = v2_.register_provider_v2(v2_.context, &desc, &id);
+        if (st == PULSE_OK && id != 0) {
+            out.api_ = api_;
+            out.id_ = id;
+            out.slot_ = std::move(slot);
+        }
+        return st;
+    }
+
+    PulseStatus SetStates(uint64_t surface_id, const std::vector<std::pair<std::string, std::string>>& states) const {
+        if (!v2_.set_states) return PULSE_ERROR_UNAVAILABLE;
+        std::vector<PulseUiState> raw;
+        raw.reserve(states.size());
+        for (const auto& [k, v] : states) raw.push_back(PulseUiState{View(k), View(v)});
+        return v2_.set_states(v2_.context, surface_id, raw.empty() ? nullptr : raw.data(),
+                              static_cast<uint32_t>(raw.size()));
+    }
+    PulseStatus SetState(uint64_t surface_id, std::string_view key, std::string_view value) const noexcept {
+        if (!v2_.set_states) return PULSE_ERROR_UNAVAILABLE;
+        const PulseUiState state{View(key), View(value)};
+        return v2_.set_states(v2_.context, surface_id, &state, 1u);
+    }
+    PulseStatus UpdateModel(uint64_t surface_id, const PulseUiModelTree& model) const noexcept {
+        if (!v2_.update_model) return PULSE_ERROR_UNAVAILABLE;
+        return v2_.update_model(v2_.context, surface_id, &model);
+    }
+    PulseStatus UpdateModel(uint64_t surface_id, const ModelTree& model) const {
+        return UpdateModel(surface_id, model.Build());
+    }
+};
+
+namespace detail {
+inline std::string CopyStringView(PulseStringView v) {
+    return (v.data && v.length) ? std::string(v.data, v.length) : std::string{};
+}
+}  // namespace detail
+
+// ---- Current-directory files & rename plans (pulse.files) ----
+struct FileDirectoryContext {
+    std::string directory;
+    std::string selection_name;
+    std::string view_mode;
+    uint64_t selection_count = 0;
+    bool loading = false;
+};
+
+struct FileEntryData {
+    std::string entry;
+    std::string name;
+    uint64_t size_bytes = 0;
+    uint64_t modified_filetime = 0;
+    uint32_t attributes = 0;
+    uint32_t flags = 0;
+    bool IsDirectory() const noexcept { return (flags & PULSE_FILE_DIRECTORY) != 0; }
+    bool IsReparsePoint() const noexcept { return (flags & PULSE_FILE_REPARSE_POINT) != 0; }
+};
+
+struct FilePageData {
+    std::vector<FileEntryData> entries;
+    std::string next_cursor;
+    uint64_t total = 0;
+};
+
+struct RenameInputSpec {
+    std::string entry;
+    std::string new_leaf_name;
+};
+
+struct RenameRowData {
+    std::string entry;
+    std::string original_name;
+    std::string new_leaf_name;
+    uint32_t action = PULSE_RENAME_UNCHANGED;
+};
+
+struct RenamePlanData {
+    std::string plan_id;
+    uint64_t expires_in_ms = 0;
+    std::vector<RenameRowData> rows;
+};
+
+struct FileTaskItemData {
+    std::string source;
+    std::string destination;
+    uint32_t state = PULSE_FILE_TASK_NOT_STARTED;
+    uint32_t system_error = 0;
+    uint32_t cleanup_error = 0;
+};
+
+struct FileTaskData {
+    uint64_t task_id = 0;
+    uint64_t transferred_bytes = 0;
+    uint64_t total_bytes = 0;
+    std::vector<FileTaskItemData> items;
+    bool cancel_requested = false;
+    bool terminal = false;
+    bool completed = false;
+};
+
+struct FilesReplyData {
+    uint32_t operation = 0;
+    PulseFilesRequestId request_id = 0;
+    PulseStatus status = PULSE_OK;
+    bool cancel_accepted = false;
+    std::string error;
+    FileDirectoryContext directory;
+    FilePageData page;
+    RenamePlanData plan;
+    FileTaskData task;
+
+    static FilesReplyData CopyFrom(const PulseFilesReply& raw) {
+        FilesReplyData out;
+        out.operation = raw.operation;
+        out.request_id = raw.request_id;
+        out.status = raw.status;
+        out.cancel_accepted = raw.cancel_accepted != 0;
+        out.error = detail::CopyStringView(raw.error);
+
+        out.directory.directory = detail::CopyStringView(raw.directory.directory);
+        out.directory.selection_name = detail::CopyStringView(raw.directory.selection_name);
+        out.directory.view_mode = detail::CopyStringView(raw.directory.view_mode);
+        out.directory.selection_count = raw.directory.selection_count;
+        out.directory.loading = raw.directory.loading != 0;
+
+        out.page.next_cursor = detail::CopyStringView(raw.page.next_cursor);
+        out.page.total = raw.page.total;
+        if (raw.page.entries && raw.page.count > 0) {
+            out.page.entries.reserve(raw.page.count);
+            for (uint32_t i = 0; i < raw.page.count; ++i) {
+                const auto& e = raw.page.entries[i];
+                out.page.entries.push_back(FileEntryData{
+                    detail::CopyStringView(e.entry),
+                    detail::CopyStringView(e.name),
+                    e.size_bytes,
+                    e.modified_filetime,
+                    e.attributes,
+                    e.flags,
+                });
+            }
+        }
+
+        out.plan.plan_id = detail::CopyStringView(raw.plan.plan_id);
+        out.plan.expires_in_ms = raw.plan.expires_in_ms;
+        if (raw.plan.rows && raw.plan.count > 0) {
+            out.plan.rows.reserve(raw.plan.count);
+            for (uint32_t i = 0; i < raw.plan.count; ++i) {
+                const auto& r = raw.plan.rows[i];
+                out.plan.rows.push_back(RenameRowData{
+                    detail::CopyStringView(r.entry),
+                    detail::CopyStringView(r.original_name),
+                    detail::CopyStringView(r.new_leaf_name),
+                    r.action,
+                });
+            }
+        }
+
+        out.task.task_id = raw.task.task_id;
+        out.task.transferred_bytes = raw.task.transferred_bytes;
+        out.task.total_bytes = raw.task.total_bytes;
+        out.task.cancel_requested = raw.task.cancel_requested != 0;
+        out.task.terminal = raw.task.terminal != 0;
+        out.task.completed = raw.task.completed != 0;
+        if (raw.task.items && raw.task.count > 0) {
+            out.task.items.reserve(raw.task.count);
+            for (uint32_t i = 0; i < raw.task.count; ++i) {
+                const auto& it = raw.task.items[i];
+                out.task.items.push_back(FileTaskItemData{
+                    detail::CopyStringView(it.source),
+                    detail::CopyStringView(it.destination),
+                    it.state,
+                    it.system_error,
+                    it.cleanup_error,
+                });
+            }
+        }
+        return out;
+    }
+};
+
+using FilesCompletionFn = std::function<void(const FilesReplyData&)>;
+
+class FilesClient {
+    PulseFilesV1 api_{};
+    // Keep V1 clients at one host query. The extra table is negotiated
+    // only when the caller first uses a V2 capability.
+    mutable std::optional<Host> extensions_host_;
+    mutable PulseFilesV2 extended_{};
+
+    const PulseFilesV2& Extended() const noexcept {
+        if (extensions_host_) {
+            const auto host = *extensions_host_;
+            extensions_host_.reset();
+            PulseFilesV2 v2{};
+            if (host.Query(PULSE_FILES_INTERFACE_NAME, PULSE_FILES_VERSION_2, v2) == PULSE_OK &&
+                v2.size >= sizeof(v2) && v2.version == PULSE_FILES_VERSION_2 && v2.cancel_request)
+                extended_ = v2;
+        }
+        return extended_;
+    }
+
+public:
+    class Request {
+        struct Slot : std::enable_shared_from_this<Slot> {
+            Request* owner = nullptr;
+            bool active = true;
+            FilesCompletionFn fn;
+            static void PULSE_CALL OnReply(void* user, const PulseFilesReply* reply) noexcept {
+                try {
+                    if (!user || !reply || reply->size < sizeof(PulseFilesReply)) return;
+                    auto self = static_cast<Slot*>(user)->shared_from_this();
+                    if (!self->active) return;
+                    self->active = false;
+                    auto fn = std::move(self->fn);
+                    if (self->owner) {
+                        self->owner->id_ = 0;
+                        self->owner->slot_.reset();
+                        self->owner = nullptr;
+                    }
+                    if (fn) fn(FilesReplyData::CopyFrom(*reply));
+                } catch (...) {}
+            }
+        };
+
+        PulseFilesV1 api_{};
+        PulseFilesRequestId id_ = 0;
+        std::shared_ptr<Slot> slot_;
+        friend class FilesClient;
+
+    public:
+        Request() = default;
+        ~Request() { Cancel(); }
+        Request(const Request&) = delete;
+        Request& operator=(const Request&) = delete;
+        Request(Request&& other) noexcept
+            : api_(std::exchange(other.api_, {})),
+              id_(std::exchange(other.id_, 0)),
+              slot_(std::move(other.slot_)) {
+            if (slot_) slot_->owner = this;
+        }
+        Request& operator=(Request&& other) noexcept {
+            if (this != &other) {
+                Cancel();
+                api_ = std::exchange(other.api_, {});
+                id_ = std::exchange(other.id_, 0);
+                slot_ = std::move(other.slot_);
+                if (slot_) slot_->owner = this;
+            }
+            return *this;
+        }
+
+        bool Pending() const noexcept { return id_ != 0; }
+        PulseFilesRequestId Id() const noexcept { return id_; }
+        void Cancel() noexcept {
+            const auto id = std::exchange(id_, 0);
+            if (slot_) {
+                slot_->active = false;
+                slot_->owner = nullptr;
+            }
+            if (id != 0 && api_.cancel_request) {
+                (void)api_.cancel_request(api_.context, id);
+            }
+            slot_.reset();
+            api_ = {};
+        }
+    };
+
+    FilesClient() = default;
+    explicit FilesClient(const PulseFilesV1& api) noexcept : api_(api) {}
+
+    explicit FilesClient(const PulseFilesV2& api) noexcept
+        : api_{sizeof(PulseFilesV1), PULSE_FILES_VERSION_1, api.context, api.current_directory, api.list,
+               api.prepare_rename, api.commit_rename, api.task_get, api.task_cancel, api.cancel_request},
+          extended_(api) {}
+
+    bool SupportsRenameUndo() const noexcept { return Extended().prepare_undo_rename != nullptr; }
+    PulseStatus DiscardRenamePlan(std::string_view plan_id) const noexcept {
+        if (plan_id.empty() || plan_id.size() > 64 || plan_id.find(char{}) != plan_id.npos)
+            return PULSE_ERROR_ARGUMENT;
+        const auto& ext = Extended();
+        if (!ext.discard_rename_plan) return PULSE_ERROR_UNAVAILABLE;
+        return ext.discard_rename_plan(ext.context, View(plan_id));
+    }
+    PulseStatus Attach(const Host& host) noexcept {
+        *this = FilesClient{};
+        PulseFilesV1 table{};
+        const auto st = host.Query(PULSE_FILES_INTERFACE_NAME, PULSE_FILES_VERSION_1, table);
+        if (st == PULSE_OK) {
+            api_ = table;
+            extensions_host_ = host;
+        }
+        return st;
+    }
+    PulseStatus Init(const Host& host) noexcept { return Attach(host); }
+    static std::optional<FilesClient> TryQuery(const Host& host) noexcept {
+        FilesClient out;
+        if (out.Attach(host) == PULSE_OK) return out;
+        return std::nullopt;
+    }
+
+    bool Available() const noexcept { return api_.current_directory != nullptr; }
+    const PulseFilesV1& Table() const noexcept { return api_; }
+    const PulseFilesV1& Raw() const noexcept { return api_; }
+
+    PulseStatus CurrentDirectory(Request& out_request, FilesCompletionFn fn) const {
+        out_request.Cancel();
+        if (!fn) return PULSE_ERROR_ARGUMENT;
+        if (!api_.current_directory) return PULSE_ERROR_UNAVAILABLE;
+        auto slot = std::make_shared<Request::Slot>();
+        slot->fn = std::move(fn);
+        PulseFilesRequestId rid = 0;
+        const auto st = api_.current_directory(api_.context, Request::Slot::OnReply, slot.get(), &rid);
+        if (st == PULSE_OK && rid != 0 && slot->active) {
+            out_request.api_ = api_;
+            out_request.id_ = rid;
+            slot->owner = &out_request;
+            out_request.slot_ = std::move(slot);
+        }
+        return st;
+    }
+    std::optional<Request> CurrentDirectory(FilesCompletionFn fn, PulseStatus* out_status = nullptr) const {
+        Request req;
+        const auto st = CurrentDirectory(req, std::move(fn));
+        if (out_status) *out_status = st;
+        if (st == PULSE_OK) return req;
+        return std::nullopt;
+    }
+
+    PulseStatus List(std::string_view cursor, uint32_t limit, Request& out_request, FilesCompletionFn fn) const {
+        out_request.Cancel();
+        if (!fn) return PULSE_ERROR_ARGUMENT;
+        if (!api_.list) return PULSE_ERROR_UNAVAILABLE;
+        auto slot = std::make_shared<Request::Slot>();
+        slot->fn = std::move(fn);
+        PulseFilesRequestId rid = 0;
+        const auto st = api_.list(api_.context, View(cursor), limit, Request::Slot::OnReply, slot.get(), &rid);
+        if (st == PULSE_OK && rid != 0 && slot->active) {
+            out_request.api_ = api_;
+            out_request.id_ = rid;
+            slot->owner = &out_request;
+            out_request.slot_ = std::move(slot);
+        }
+        return st;
+    }
+    std::optional<Request> List(std::string_view cursor, uint32_t limit, FilesCompletionFn fn,
+                                PulseStatus* out_status = nullptr) const {
+        Request req;
+        const auto st = List(cursor, limit, req, std::move(fn));
+        if (out_status) *out_status = st;
+        if (st == PULSE_OK) return req;
+        return std::nullopt;
+    }
+
+    PulseStatus PrepareRename(const std::vector<RenameInputSpec>& inputs, Request& out_request, FilesCompletionFn fn) const {
+        out_request.Cancel();
+        if (!fn) return PULSE_ERROR_ARGUMENT;
+        if (!api_.prepare_rename) return PULSE_ERROR_UNAVAILABLE;
+        std::vector<PulseRenameInput> raw;
+        raw.reserve(inputs.size());
+        for (const auto& item : inputs) {
+            raw.push_back(PulseRenameInput{View(item.entry), View(item.new_leaf_name)});
+        }
+        auto slot = std::make_shared<Request::Slot>();
+        slot->fn = std::move(fn);
+        PulseFilesRequestId rid = 0;
+        const auto st = api_.prepare_rename(
+            api_.context, raw.empty() ? nullptr : raw.data(), static_cast<uint32_t>(raw.size()),
+            Request::Slot::OnReply, slot.get(), &rid);
+        if (st == PULSE_OK && rid != 0 && slot->active) {
+            out_request.api_ = api_;
+            out_request.id_ = rid;
+            slot->owner = &out_request;
+            out_request.slot_ = std::move(slot);
+        }
+        return st;
+    }
+    std::optional<Request> PrepareRename(const std::vector<RenameInputSpec>& inputs, FilesCompletionFn fn,
+                                         PulseStatus* out_status = nullptr) const {
+        Request req;
+        const auto st = PrepareRename(inputs, req, std::move(fn));
+        if (out_status) *out_status = st;
+        if (st == PULSE_OK) return req;
+        return std::nullopt;
+    }
+
+    PulseStatus CommitRename(std::string_view plan_id, Request& out_request, FilesCompletionFn fn) const {
+        out_request.Cancel();
+        if (!fn) return PULSE_ERROR_ARGUMENT;
+        if (!api_.commit_rename) return PULSE_ERROR_UNAVAILABLE;
+        auto slot = std::make_shared<Request::Slot>();
+        slot->fn = std::move(fn);
+        PulseFilesRequestId rid = 0;
+        const auto st = api_.commit_rename(api_.context, View(plan_id), Request::Slot::OnReply, slot.get(), &rid);
+        if (st == PULSE_OK && rid != 0 && slot->active) {
+            out_request.api_ = api_;
+            out_request.id_ = rid;
+            slot->owner = &out_request;
+            out_request.slot_ = std::move(slot);
+        }
+        return st;
+    }
+    std::optional<Request> CommitRename(std::string_view plan_id, FilesCompletionFn fn,
+                                        PulseStatus* out_status = nullptr) const {
+        Request req;
+        const auto st = CommitRename(plan_id, req, std::move(fn));
+        if (out_status) *out_status = st;
+        if (st == PULSE_OK) return req;
+        return std::nullopt;
+    }
+
+    PulseStatus PrepareUndoRename(uint64_t task_id, Request& out_request, FilesCompletionFn fn) const {
+        out_request.Cancel();
+        if (!task_id || !fn) return PULSE_ERROR_ARGUMENT;
+        const auto& ext = Extended();
+        if (!ext.prepare_undo_rename) return PULSE_ERROR_UNAVAILABLE;
+        auto slot = std::make_shared<Request::Slot>();
+        slot->fn = std::move(fn);
+        PulseFilesRequestId rid = 0;
+        const auto st = ext.prepare_undo_rename(ext.context, task_id, Request::Slot::OnReply, slot.get(), &rid);
+        if (st == PULSE_OK && rid != 0 && slot->active) {
+            out_request.api_ = FilesClient(ext).Table();
+            out_request.id_ = rid;
+            slot->owner = &out_request;
+            out_request.slot_ = std::move(slot);
+        }
+        return st == PULSE_OK && !rid ? PULSE_ERROR_ABI : st;
+    }
+    std::optional<Request> PrepareUndoRename(uint64_t task_id, FilesCompletionFn fn, PulseStatus* out_status = nullptr) const {
+        Request req;
+        const auto st = PrepareUndoRename(task_id, req, std::move(fn));
+        if (out_status) *out_status = st;
+        if (st == PULSE_OK) return req;
+        return std::nullopt;
+    }
+
+    PulseStatus TaskGet(uint64_t task_id, Request& out_request, FilesCompletionFn fn) const {
+        out_request.Cancel();
+        if (!fn) return PULSE_ERROR_ARGUMENT;
+        if (!api_.task_get) return PULSE_ERROR_UNAVAILABLE;
+        auto slot = std::make_shared<Request::Slot>();
+        slot->fn = std::move(fn);
+        PulseFilesRequestId rid = 0;
+        const auto st = api_.task_get(api_.context, task_id, Request::Slot::OnReply, slot.get(), &rid);
+        if (st == PULSE_OK && rid != 0 && slot->active) {
+            out_request.api_ = api_;
+            out_request.id_ = rid;
+            slot->owner = &out_request;
+            out_request.slot_ = std::move(slot);
+        }
+        return st;
+    }
+    std::optional<Request> TaskGet(uint64_t task_id, FilesCompletionFn fn, PulseStatus* out_status = nullptr) const {
+        Request req;
+        const auto st = TaskGet(task_id, req, std::move(fn));
+        if (out_status) *out_status = st;
+        if (st == PULSE_OK) return req;
+        return std::nullopt;
+    }
+
+    PulseStatus TaskCancel(uint64_t task_id, Request& out_request, FilesCompletionFn fn) const {
+        out_request.Cancel();
+        if (!fn) return PULSE_ERROR_ARGUMENT;
+        if (!api_.task_cancel) return PULSE_ERROR_UNAVAILABLE;
+        auto slot = std::make_shared<Request::Slot>();
+        slot->fn = std::move(fn);
+        PulseFilesRequestId rid = 0;
+        const auto st = api_.task_cancel(api_.context, task_id, Request::Slot::OnReply, slot.get(), &rid);
+        if (st == PULSE_OK && rid != 0 && slot->active) {
+            out_request.api_ = api_;
+            out_request.id_ = rid;
+            slot->owner = &out_request;
+            out_request.slot_ = std::move(slot);
+        }
+        return st;
+    }
+    std::optional<Request> TaskCancel(uint64_t task_id, FilesCompletionFn fn, PulseStatus* out_status = nullptr) const {
+        Request req;
+        const auto st = TaskCancel(task_id, req, std::move(fn));
+        if (out_status) *out_status = st;
+        if (st == PULSE_OK) return req;
+        return std::nullopt;
+    }
+
+    PulseStatus CancelRequest(PulseFilesRequestId request_id) const noexcept {
+        if (!api_.cancel_request) return PULSE_ERROR_UNAVAILABLE;
+        return api_.cancel_request(api_.context, request_id);
+    }
+};
+
+// ---- Package settings, stat & audit log (pulse.resources) ----
+struct ResourceFileStatData {
+    std::string name;
+    uint64_t size_bytes = 0;
+    uint64_t modified_filetime = 0;
+    uint32_t attributes = 0;
+    uint32_t flags = 0;
+    bool IsDirectory() const noexcept { return (flags & PULSE_RESOURCE_FILE_DIRECTORY) != 0; }
+    bool IsReparsePoint() const noexcept { return (flags & PULSE_RESOURCE_FILE_REPARSE_POINT) != 0; }
+};
+
+struct ResourceSettingEntry {
+    std::string key;
+    std::string value;
+};
+
+struct ResourceSettingsData {
+    uint64_t version = 0;
+    std::vector<ResourceSettingEntry> values;
+};
+
+struct ResourceAuditEntryData {
+    uint64_t sequence = 0;
+    uint64_t monotonic_ms = 0;
+    std::string operation;
+    std::string outcome;
+};
+
+struct ResourcesReplyData {
+    uint32_t operation = 0;
+    PulseResourcesRequestId request_id = 0;
+    PulseStatus status = PULSE_OK;
+    std::string error;
+    ResourceFileStatData file_stat;
+    ResourceSettingsData settings;
+    std::vector<ResourceAuditEntryData> audit;
+
+    static ResourcesReplyData CopyFrom(const PulseResourcesReply& raw) {
+        ResourcesReplyData out;
+        out.operation = raw.operation;
+        out.request_id = raw.request_id;
+        out.status = raw.status;
+        out.error = detail::CopyStringView(raw.error);
+
+        out.file_stat.name = detail::CopyStringView(raw.file_stat.name);
+        out.file_stat.size_bytes = raw.file_stat.size_bytes;
+        out.file_stat.modified_filetime = raw.file_stat.modified_filetime;
+        out.file_stat.attributes = raw.file_stat.attributes;
+        out.file_stat.flags = raw.file_stat.flags;
+
+        out.settings.version = raw.settings.version;
+        if (raw.settings.values && raw.settings.count > 0) {
+            out.settings.values.reserve(raw.settings.count);
+            for (uint32_t i = 0; i < raw.settings.count; ++i) {
+                out.settings.values.push_back(ResourceSettingEntry{
+                    detail::CopyStringView(raw.settings.values[i].key),
+                    detail::CopyStringView(raw.settings.values[i].value),
+                });
+            }
+        }
+
+        if (raw.audit.entries && raw.audit.count > 0) {
+            out.audit.reserve(raw.audit.count);
+            for (uint32_t i = 0; i < raw.audit.count; ++i) {
+                const auto& a = raw.audit.entries[i];
+                out.audit.push_back(ResourceAuditEntryData{
+                    a.sequence,
+                    a.monotonic_ms,
+                    detail::CopyStringView(a.operation),
+                    detail::CopyStringView(a.outcome),
+                });
+            }
+        }
+        return out;
+    }
+};
+
+using ResourcesCompletionFn = std::function<void(const ResourcesReplyData&)>;
+
+class ResourcesClient {
+    PulseResourcesV1 api_{};
+
+public:
+    class Request {
+        struct Slot : std::enable_shared_from_this<Slot> {
+            Request* owner = nullptr;
+            bool active = true;
+            ResourcesCompletionFn fn;
+            static void PULSE_CALL OnReply(void* user, const PulseResourcesReply* reply) noexcept {
+                try {
+                    if (!user || !reply || reply->size < sizeof(PulseResourcesReply)) return;
+                    auto self = static_cast<Slot*>(user)->shared_from_this();
+                    if (!self->active) return;
+                    self->active = false;
+                    auto fn = std::move(self->fn);
+                    if (self->owner) {
+                        self->owner->id_ = 0;
+                        self->owner->slot_.reset();
+                        self->owner = nullptr;
+                    }
+                    if (fn) fn(ResourcesReplyData::CopyFrom(*reply));
+                } catch (...) {}
+            }
+        };
+
+        PulseResourcesV1 api_{};
+        PulseResourcesRequestId id_ = 0;
+        std::shared_ptr<Slot> slot_;
+        friend class ResourcesClient;
+
+    public:
+        Request() = default;
+        ~Request() { Cancel(); }
+        Request(const Request&) = delete;
+        Request& operator=(const Request&) = delete;
+        Request(Request&& other) noexcept
+            : api_(std::exchange(other.api_, {})),
+              id_(std::exchange(other.id_, 0)),
+              slot_(std::move(other.slot_)) {
+            if (slot_) slot_->owner = this;
+        }
+        Request& operator=(Request&& other) noexcept {
+            if (this != &other) {
+                Cancel();
+                api_ = std::exchange(other.api_, {});
+                id_ = std::exchange(other.id_, 0);
+                slot_ = std::move(other.slot_);
+                if (slot_) slot_->owner = this;
+            }
+            return *this;
+        }
+
+        bool Pending() const noexcept { return id_ != 0; }
+        PulseResourcesRequestId Id() const noexcept { return id_; }
+        void Cancel() noexcept {
+            const auto id = std::exchange(id_, 0);
+            if (slot_) {
+                slot_->active = false;
+                slot_->owner = nullptr;
+            }
+            if (id != 0 && api_.cancel_request) {
+                (void)api_.cancel_request(api_.context, id);
+            }
+            slot_.reset();
+            api_ = {};
+        }
+    };
+
+    ResourcesClient() = default;
+    explicit ResourcesClient(const PulseResourcesV1& api) noexcept : api_(api) {}
+
+    PulseStatus Attach(const Host& host) noexcept {
+        PulseResourcesV1 table{};
+        const auto st = host.Query(PULSE_RESOURCES_INTERFACE_NAME, PULSE_RESOURCES_VERSION_1, table);
+        if (st == PULSE_OK) api_ = table;
+        return st;
+    }
+    PulseStatus Init(const Host& host) noexcept { return Attach(host); }
+    static std::optional<ResourcesClient> TryQuery(const Host& host) noexcept {
+        ResourcesClient out;
+        if (out.Attach(host) == PULSE_OK) return out;
+        return std::nullopt;
+    }
+
+    bool Available() const noexcept { return api_.settings_get != nullptr; }
+    const PulseResourcesV1& Table() const noexcept { return api_; }
+    const PulseResourcesV1& Raw() const noexcept { return api_; }
+
+    PulseStatus Stat(std::string_view entry, Request& out_request, ResourcesCompletionFn fn) const {
+        out_request.Cancel();
+        if (!fn) return PULSE_ERROR_ARGUMENT;
+        if (!api_.stat) return PULSE_ERROR_UNAVAILABLE;
+        auto slot = std::make_shared<Request::Slot>();
+        slot->fn = std::move(fn);
+        PulseResourcesRequestId rid = 0;
+        const auto st = api_.stat(api_.context, View(entry), Request::Slot::OnReply, slot.get(), &rid);
+        if (st == PULSE_OK && rid != 0 && slot->active) {
+            out_request.api_ = api_;
+            out_request.id_ = rid;
+            slot->owner = &out_request;
+            out_request.slot_ = std::move(slot);
+        }
+        return st;
+    }
+    std::optional<Request> Stat(std::string_view entry, ResourcesCompletionFn fn,
+                                PulseStatus* out_status = nullptr) const {
+        Request req;
+        const auto st = Stat(entry, req, std::move(fn));
+        if (out_status) *out_status = st;
+        if (st == PULSE_OK) return req;
+        return std::nullopt;
+    }
+
+    PulseStatus SettingsGet(Request& out_request, ResourcesCompletionFn fn) const {
+        out_request.Cancel();
+        if (!fn) return PULSE_ERROR_ARGUMENT;
+        if (!api_.settings_get) return PULSE_ERROR_UNAVAILABLE;
+        auto slot = std::make_shared<Request::Slot>();
+        slot->fn = std::move(fn);
+        PulseResourcesRequestId rid = 0;
+        const auto st = api_.settings_get(api_.context, Request::Slot::OnReply, slot.get(), &rid);
+        if (st == PULSE_OK && rid != 0 && slot->active) {
+            out_request.api_ = api_;
+            out_request.id_ = rid;
+            slot->owner = &out_request;
+            out_request.slot_ = std::move(slot);
+        }
+        return st;
+    }
+    std::optional<Request> SettingsGet(ResourcesCompletionFn fn, PulseStatus* out_status = nullptr) const {
+        Request req;
+        const auto st = SettingsGet(req, std::move(fn));
+        if (out_status) *out_status = st;
+        if (st == PULSE_OK) return req;
+        return std::nullopt;
+    }
+
+    PulseStatus SettingsSet(std::string_view key, std::string_view value, bool delete_value, uint64_t expected_version,
+                            Request& out_request, ResourcesCompletionFn fn) const {
+        out_request.Cancel();
+        if (!fn) return PULSE_ERROR_ARGUMENT;
+        if (!api_.settings_set) return PULSE_ERROR_UNAVAILABLE;
+        auto slot = std::make_shared<Request::Slot>();
+        slot->fn = std::move(fn);
+        PulseResourcesRequestId rid = 0;
+        const auto st = api_.settings_set(
+            api_.context, View(key), View(delete_value ? std::string_view{} : value),
+            delete_value ? 1u : 0u, expected_version, Request::Slot::OnReply, slot.get(), &rid);
+        if (st == PULSE_OK && rid != 0 && slot->active) {
+            out_request.api_ = api_;
+            out_request.id_ = rid;
+            slot->owner = &out_request;
+            out_request.slot_ = std::move(slot);
+        }
+        return st;
+    }
+    PulseStatus SettingsSet(std::string_view key, std::string_view value, uint64_t expected_version,
+                            Request& out_request, ResourcesCompletionFn fn) const {
+        return SettingsSet(key, value, false, expected_version, out_request, std::move(fn));
+    }
+    std::optional<Request> SettingsSet(std::string_view key, std::string_view value, uint64_t expected_version,
+                                       ResourcesCompletionFn fn, PulseStatus* out_status = nullptr) const {
+        Request req;
+        const auto st = SettingsSet(key, value, false, expected_version, req, std::move(fn));
+        if (out_status) *out_status = st;
+        if (st == PULSE_OK) return req;
+        return std::nullopt;
+    }
+    PulseStatus SettingsDelete(std::string_view key, uint64_t expected_version,
+                               Request& out_request, ResourcesCompletionFn fn) const {
+        return SettingsSet(key, {}, true, expected_version, out_request, std::move(fn));
+    }
+    std::optional<Request> SettingsDelete(std::string_view key, uint64_t expected_version,
+                                          ResourcesCompletionFn fn, PulseStatus* out_status = nullptr) const {
+        Request req;
+        const auto st = SettingsDelete(key, expected_version, req, std::move(fn));
+        if (out_status) *out_status = st;
+        if (st == PULSE_OK) return req;
+        return std::nullopt;
+    }
+
+    PulseStatus AuditList(uint32_t limit, Request& out_request, ResourcesCompletionFn fn) const {
+        out_request.Cancel();
+        if (!fn) return PULSE_ERROR_ARGUMENT;
+        if (!api_.audit_list) return PULSE_ERROR_UNAVAILABLE;
+        auto slot = std::make_shared<Request::Slot>();
+        slot->fn = std::move(fn);
+        PulseResourcesRequestId rid = 0;
+        const auto st = api_.audit_list(api_.context, limit, Request::Slot::OnReply, slot.get(), &rid);
+        if (st == PULSE_OK && rid != 0 && slot->active) {
+            out_request.api_ = api_;
+            out_request.id_ = rid;
+            slot->owner = &out_request;
+            out_request.slot_ = std::move(slot);
+        }
+        return st;
+    }
+    std::optional<Request> AuditList(uint32_t limit, ResourcesCompletionFn fn, PulseStatus* out_status = nullptr) const {
+        Request req;
+        const auto st = AuditList(limit, req, std::move(fn));
+        if (out_status) *out_status = st;
+        if (st == PULSE_OK) return req;
+        return std::nullopt;
+    }
+
+    PulseStatus CancelRequest(PulseResourcesRequestId request_id) const noexcept {
+        if (!api_.cancel_request) return PULSE_ERROR_UNAVAILABLE;
+        return api_.cancel_request(api_.context, request_id);
+    }
+};
+
+// ---- Directory handles, snapshots & watches (pulse.directories) ----
+struct DirectoryRowData {
+    uint64_t entry_id = 0;
+    std::string name;
+    uint64_t size_bytes = 0;
+    uint64_t modified_filetime = 0;
+    uint32_t attributes = 0;
+    uint32_t flags = 0;
+    bool IsFolder() const noexcept { return (flags & PULSE_DIRECTORY_ENTRY_FOLDER) != 0; }
+    bool IsReparse() const noexcept { return (flags & PULSE_DIRECTORY_ENTRY_REPARSE) != 0; }
+};
+
+struct DirectoryReplyData {
+    uint32_t operation = 0;
+    PulseDirectoryRequestId request_id = 0;
+    PulseStatus status = PULSE_OK;
+    uint32_t system_error = 0;
+    std::string error;
+    PulseDirectoryId directory_id = 0;
+    uint64_t snapshot_id = 0;
+    std::string path;
+    uint64_t total = 0;
+    std::vector<DirectoryRowData> rows;
+    uint32_t next_offset = UINT32_MAX;
+    bool Exhausted() const noexcept { return next_offset == UINT32_MAX; }
+
+    static DirectoryReplyData CopyFrom(const PulseDirectoryReply& raw) {
+        DirectoryReplyData out;
+        out.operation = raw.operation;
+        out.request_id = raw.request_id;
+        out.status = raw.status;
+        out.system_error = raw.system_error;
+        out.error = detail::CopyStringView(raw.error);
+        out.directory_id = raw.directory_id;
+        out.snapshot_id = raw.snapshot_id;
+        out.path = detail::CopyStringView(raw.path);
+        out.total = raw.total;
+        out.next_offset = raw.next_offset;
+        if (raw.rows && raw.count > 0) {
+            out.rows.reserve(raw.count);
+            for (uint32_t i = 0; i < raw.count; ++i) {
+                const auto& r = raw.rows[i];
+                out.rows.push_back(DirectoryRowData{
+                    r.entry_id,
+                    detail::CopyStringView(r.name),
+                    r.size_bytes,
+                    r.modified_filetime,
+                    r.attributes,
+                    r.flags,
+                });
+            }
+        }
+        return out;
+    }
+};
+
+struct DirectoryChangeData {
+    uint32_t kind = 0;
+    PulseDirectoryWatchId watch_id = 0;
+    PulseDirectoryId directory_id = 0;
+    uint64_t sequence = 0;
+    PulseStatus status = PULSE_OK;
+    bool overflow = false;
+    std::string error;
+
+    static DirectoryChangeData CopyFrom(const PulseDirectoryChange& raw) {
+        DirectoryChangeData out;
+        out.kind = raw.kind;
+        out.watch_id = raw.watch_id;
+        out.directory_id = raw.directory_id;
+        out.sequence = raw.sequence;
+        out.status = raw.status;
+        out.overflow = raw.overflow != 0;
+        out.error = detail::CopyStringView(raw.error);
+        return out;
+    }
+};
+
+using DirectoryCompletionFn = std::function<void(const DirectoryReplyData&)>;
+using DirectoryChangeFn = std::function<void(const DirectoryChangeData&)>;
+
+class DirectoriesClient {
+    PulseDirectoriesV1 api_{};
+
+public:
+    class Request {
+        struct Slot : std::enable_shared_from_this<Slot> {
+            Request* owner = nullptr;
+            bool active = true;
+            DirectoryCompletionFn fn;
+            static void PULSE_CALL OnReply(void* user, const PulseDirectoryReply* reply) noexcept {
+                try {
+                    if (!user || !reply || reply->size < sizeof(PulseDirectoryReply)) return;
+                    auto self = static_cast<Slot*>(user)->shared_from_this();
+                    if (!self->active) return;
+                    self->active = false;
+                    auto fn = std::move(self->fn);
+                    if (self->owner) {
+                        self->owner->id_ = 0;
+                        self->owner->slot_.reset();
+                        self->owner = nullptr;
+                    }
+                    if (fn) fn(DirectoryReplyData::CopyFrom(*reply));
+                } catch (...) {}
+            }
+        };
+
+        PulseDirectoriesV1 api_{};
+        PulseDirectoryRequestId id_ = 0;
+        std::shared_ptr<Slot> slot_;
+        friend class DirectoriesClient;
+
+    public:
+        Request() = default;
+        ~Request() { Cancel(); }
+        Request(const Request&) = delete;
+        Request& operator=(const Request&) = delete;
+        Request(Request&& other) noexcept
+            : api_(std::exchange(other.api_, {})),
+              id_(std::exchange(other.id_, 0)),
+              slot_(std::move(other.slot_)) {
+            if (slot_) slot_->owner = this;
+        }
+        Request& operator=(Request&& other) noexcept {
+            if (this != &other) {
+                Cancel();
+                api_ = std::exchange(other.api_, {});
+                id_ = std::exchange(other.id_, 0);
+                slot_ = std::move(other.slot_);
+                if (slot_) slot_->owner = this;
+            }
+            return *this;
+        }
+
+        bool Pending() const noexcept { return id_ != 0; }
+        PulseDirectoryRequestId Id() const noexcept { return id_; }
+        void Cancel() noexcept {
+            const auto id = std::exchange(id_, 0);
+            if (slot_) {
+                slot_->active = false;
+                slot_->owner = nullptr;
+            }
+            if (id != 0 && api_.cancel) {
+                (void)api_.cancel(api_.context, id);
+            }
+            slot_.reset();
+            api_ = {};
+        }
+    };
+
+    class Watch {
+        struct Slot : std::enable_shared_from_this<Slot> {
+            bool active = true;
+            DirectoryChangeFn fn;
+            static void PULSE_CALL OnChange(void* user, const PulseDirectoryChange* change) noexcept {
+                try {
+                    if (!user || !change || change->size < sizeof(PulseDirectoryChange)) return;
+                    auto self = static_cast<Slot*>(user)->shared_from_this();
+                    if (!self->active || !self->fn) return;
+                    const auto fn = self->fn;
+                    fn(DirectoryChangeData::CopyFrom(*change));
+                } catch (...) {}
+            }
+        };
+
+        PulseDirectoriesV1 api_{};
+        PulseDirectoryWatchId id_ = 0;
+        std::shared_ptr<Slot> slot_;
+        friend class DirectoriesClient;
+
+    public:
+        Watch() = default;
+        ~Watch() { Reset(); }
+        Watch(const Watch&) = delete;
+        Watch& operator=(const Watch&) = delete;
+        Watch(Watch&& other) noexcept
+            : api_(std::exchange(other.api_, {})),
+              id_(std::exchange(other.id_, 0)),
+              slot_(std::move(other.slot_)) {}
+        Watch& operator=(Watch&& other) noexcept {
+            if (this != &other) {
+                Reset();
+                api_ = std::exchange(other.api_, {});
+                id_ = std::exchange(other.id_, 0);
+                slot_ = std::move(other.slot_);
+            }
+            return *this;
+        }
+
+        bool Active() const noexcept { return id_ != 0; }
+        PulseDirectoryWatchId Id() const noexcept { return id_; }
+        PulseDirectoryWatchId Raw() const noexcept { return id_; }
+        void Reset() noexcept {
+            const auto id = std::exchange(id_, 0);
+            if (slot_) slot_->active = false;
+            if (id != 0 && api_.unwatch) {
+                (void)api_.unwatch(api_.context, id);
+            }
+            slot_.reset();
+            api_ = {};
+        }
+    };
+
+    // Owns an opened PulseDirectoryId; closes it on Reset or destruction.
+    class Handle {
+        PulseDirectoriesV1 api_{};
+        PulseDirectoryId id_ = 0;
+        friend class DirectoriesClient;
+
+    public:
+        Handle() = default;
+        Handle(const PulseDirectoriesV1& api, PulseDirectoryId id) noexcept : api_(api), id_(id) {}
+        ~Handle() { Reset(); }
+        Handle(const Handle&) = delete;
+        Handle& operator=(const Handle&) = delete;
+        Handle(Handle&& other) noexcept
+            : api_(std::exchange(other.api_, {})),
+              id_(std::exchange(other.id_, 0)) {}
+        Handle& operator=(Handle&& other) noexcept {
+            if (this != &other) {
+                Reset();
+                api_ = std::exchange(other.api_, {});
+                id_ = std::exchange(other.id_, 0);
+            }
+            return *this;
+        }
+
+        bool Active() const noexcept { return id_ != 0; }
+        PulseDirectoryId Id() const noexcept { return id_; }
+        PulseDirectoryId Raw() const noexcept { return id_; }
+        PulseDirectoryId Detach() noexcept {
+            api_ = {};
+            return std::exchange(id_, 0);
+        }
+        void Reset() noexcept {
+            const auto id = std::exchange(id_, 0);
+            if (id != 0 && api_.close) {
+                (void)api_.close(api_.context, id);
+            }
+            api_ = {};
+        }
+    };
+
+    DirectoriesClient() = default;
+    explicit DirectoriesClient(const PulseDirectoriesV1& api) noexcept : api_(api) {}
+
+    PulseStatus Attach(const Host& host) noexcept {
+        PulseDirectoriesV1 table{};
+        const auto st = host.Query(PULSE_DIRECTORIES_INTERFACE_NAME, PULSE_DIRECTORIES_VERSION_1, table);
+        if (st == PULSE_OK) api_ = table;
+        return st;
+    }
+    PulseStatus Init(const Host& host) noexcept { return Attach(host); }
+    static std::optional<DirectoriesClient> TryQuery(const Host& host) noexcept {
+        DirectoriesClient out;
+        if (out.Attach(host) == PULSE_OK) return out;
+        return std::nullopt;
+    }
+
+    bool Available() const noexcept { return api_.open != nullptr; }
+    const PulseDirectoriesV1& Table() const noexcept { return api_; }
+    const PulseDirectoriesV1& Raw() const noexcept { return api_; }
+
+    Handle Adopt(PulseDirectoryId directory_id) const noexcept { return Handle(api_, directory_id); }
+
+    PulseStatus Open(std::string_view path, Request& out_request, DirectoryCompletionFn fn) const {
+        out_request.Cancel();
+        if (!fn) return PULSE_ERROR_ARGUMENT;
+        if (!api_.open) return PULSE_ERROR_UNAVAILABLE;
+        auto slot = std::make_shared<Request::Slot>();
+        slot->fn = std::move(fn);
+        PulseDirectoryRequestId rid = 0;
+        const auto st = api_.open(api_.context, View(path), Request::Slot::OnReply, slot.get(), &rid);
+        if (st == PULSE_OK && rid != 0 && slot->active) {
+            out_request.api_ = api_;
+            out_request.id_ = rid;
+            slot->owner = &out_request;
+            out_request.slot_ = std::move(slot);
+        }
+        return st;
+    }
+    std::optional<Request> Open(std::string_view path, DirectoryCompletionFn fn, PulseStatus* out_status = nullptr) const {
+        Request req;
+        const auto st = Open(path, req, std::move(fn));
+        if (out_status) *out_status = st;
+        if (st == PULSE_OK) return req;
+        return std::nullopt;
+    }
+
+    PulseStatus Refresh(PulseDirectoryId directory_id, Request& out_request, DirectoryCompletionFn fn) const {
+        out_request.Cancel();
+        if (!fn) return PULSE_ERROR_ARGUMENT;
+        if (!api_.refresh) return PULSE_ERROR_UNAVAILABLE;
+        auto slot = std::make_shared<Request::Slot>();
+        slot->fn = std::move(fn);
+        PulseDirectoryRequestId rid = 0;
+        const auto st = api_.refresh(api_.context, directory_id, Request::Slot::OnReply, slot.get(), &rid);
+        if (st == PULSE_OK && rid != 0 && slot->active) {
+            out_request.api_ = api_;
+            out_request.id_ = rid;
+            slot->owner = &out_request;
+            out_request.slot_ = std::move(slot);
+        }
+        return st;
+    }
+    std::optional<Request> Refresh(PulseDirectoryId directory_id, DirectoryCompletionFn fn,
+                                   PulseStatus* out_status = nullptr) const {
+        Request req;
+        const auto st = Refresh(directory_id, req, std::move(fn));
+        if (out_status) *out_status = st;
+        if (st == PULSE_OK) return req;
+        return std::nullopt;
+    }
+
+    PulseStatus List(PulseDirectoryId directory_id, uint64_t snapshot_id, uint32_t offset, uint32_t limit,
+                     Request& out_request, DirectoryCompletionFn fn) const {
+        out_request.Cancel();
+        if (!fn) return PULSE_ERROR_ARGUMENT;
+        if (!api_.list) return PULSE_ERROR_UNAVAILABLE;
+        auto slot = std::make_shared<Request::Slot>();
+        slot->fn = std::move(fn);
+        PulseDirectoryRequestId rid = 0;
+        const auto st = api_.list(
+            api_.context, directory_id, snapshot_id, offset, limit, Request::Slot::OnReply, slot.get(), &rid);
+        if (st == PULSE_OK && rid != 0 && slot->active) {
+            out_request.api_ = api_;
+            out_request.id_ = rid;
+            slot->owner = &out_request;
+            out_request.slot_ = std::move(slot);
+        }
+        return st;
+    }
+    std::optional<Request> List(PulseDirectoryId directory_id, uint64_t snapshot_id, uint32_t offset, uint32_t limit,
+                                DirectoryCompletionFn fn, PulseStatus* out_status = nullptr) const {
+        Request req;
+        const auto st = List(directory_id, snapshot_id, offset, limit, req, std::move(fn));
+        if (out_status) *out_status = st;
+        if (st == PULSE_OK) return req;
+        return std::nullopt;
+    }
+
+    PulseStatus OpenEntry(PulseDirectoryId directory_id, uint64_t snapshot_id, uint64_t entry_id,
+                          Request& out_request, DirectoryCompletionFn fn) const {
+        out_request.Cancel();
+        if (!fn) return PULSE_ERROR_ARGUMENT;
+        if (!api_.open_entry) return PULSE_ERROR_UNAVAILABLE;
+        auto slot = std::make_shared<Request::Slot>();
+        slot->fn = std::move(fn);
+        PulseDirectoryRequestId rid = 0;
+        const auto st = api_.open_entry(
+            api_.context, directory_id, snapshot_id, entry_id, Request::Slot::OnReply, slot.get(), &rid);
+        if (st == PULSE_OK && rid != 0 && slot->active) {
+            out_request.api_ = api_;
+            out_request.id_ = rid;
+            slot->owner = &out_request;
+            out_request.slot_ = std::move(slot);
+        }
+        return st;
+    }
+    std::optional<Request> OpenEntry(PulseDirectoryId directory_id, uint64_t snapshot_id, uint64_t entry_id,
+                                     DirectoryCompletionFn fn, PulseStatus* out_status = nullptr) const {
+        Request req;
+        const auto st = OpenEntry(directory_id, snapshot_id, entry_id, req, std::move(fn));
+        if (out_status) *out_status = st;
+        if (st == PULSE_OK) return req;
+        return std::nullopt;
+    }
+
+    PulseStatus WatchDirectory(PulseDirectoryId directory_id, DirectoryChangeFn fn, Watch& out_watch) const {
+        out_watch.Reset();
+        if (!fn) return PULSE_ERROR_ARGUMENT;
+        if (!api_.watch) return PULSE_ERROR_UNAVAILABLE;
+        auto slot = std::make_shared<Watch::Slot>();
+        slot->fn = std::move(fn);
+        PulseDirectoryWatchId wid = 0;
+        const auto st = api_.watch(api_.context, directory_id, Watch::Slot::OnChange, slot.get(), &wid);
+        if (st == PULSE_OK && wid != 0) {
+            out_watch.api_ = api_;
+            out_watch.id_ = wid;
+            out_watch.slot_ = std::move(slot);
+        }
+        return st;
+    }
+    std::optional<Watch> WatchDirectory(PulseDirectoryId directory_id, DirectoryChangeFn fn,
+                                        PulseStatus* out_status = nullptr) const {
+        Watch watch;
+        const auto st = WatchDirectory(directory_id, std::move(fn), watch);
+        if (out_status) *out_status = st;
+        if (st == PULSE_OK) return watch;
+        return std::nullopt;
+    }
+
+    PulseStatus Unwatch(PulseDirectoryWatchId watch_id) const noexcept {
+        if (!api_.unwatch) return PULSE_ERROR_UNAVAILABLE;
+        return api_.unwatch(api_.context, watch_id);
+    }
+    PulseStatus Close(PulseDirectoryId directory_id) const noexcept {
+        if (!api_.close) return PULSE_ERROR_UNAVAILABLE;
+        return api_.close(api_.context, directory_id);
+    }
+    PulseStatus Cancel(PulseDirectoryRequestId request_id) const noexcept {
+        if (!api_.cancel) return PULSE_ERROR_UNAVAILABLE;
+        return api_.cancel(api_.context, request_id);
+    }
+};
+
+// ---- Controlled file operations (pulse.fileops V1..V4) ----
+struct FileOperationItemData {
+    uint32_t index = 0;
+    uint32_t state = 0;
+    uint32_t system_error = 0;
+    uint64_t transferred_bytes = 0;
+    std::string path;
+};
+
+class FileOpsClient {
+    PulseFileOpsV1 v1_{};
+    PulseFileOpsV2 v2_{};
+    PulseFileOpsV3 v3_{};
+    PulseFileOpsV4 v4_{};
+    uint32_t version_ = 0;
+
+    static PulseStatus GetItemFromTable(const PulseFileOpsV4& table, PulseFileOperationRequestId request_id,
+                                        uint32_t item_index, FileOperationItemData& out) {
+        out = {};
+        if (!table.get_item) return PULSE_ERROR_UNAVAILABLE;
+        PulseFileOperationItem raw{};
+        raw.size = sizeof(raw);
+        PulseStatus st = table.get_item(table.context, request_id, item_index, nullptr, 0, &raw);
+        if (st == PULSE_OK) {
+            out.index = raw.index;
+            out.state = raw.state;
+            out.system_error = raw.system_error;
+            out.transferred_bytes = raw.transferred_bytes;
+            return PULSE_OK;
+        }
+        if (st != PULSE_ERROR_ARGUMENT || raw.path_bytes == 0) return st;
+        std::string buf(raw.path_bytes, '\0');
+        raw = {};
+        raw.size = sizeof(raw);
+        st = table.get_item(table.context, request_id, item_index, buf.data(), static_cast<uint32_t>(buf.size()), &raw);
+        if (st != PULSE_OK) return st;
+        while (!buf.empty() && buf.back() == '\0') buf.pop_back();
+        out.index = raw.index;
+        out.state = raw.state;
+        out.system_error = raw.system_error;
+        out.transferred_bytes = raw.transferred_bytes;
+        out.path = std::move(buf);
+        return PULSE_OK;
+    }
+
+public:
+    // Owns a submitted PulseFileOperationRequestId; cancels on destruction unless terminal or released.
+    class Operation {
+        PulseFileOpsV1 v1_{};
+        PulseFileOpsV4 v4_{};
+        bool has_v4_ = false;
+        PulseFileOperationRequestId id_ = 0;
+        bool terminal_ = false;
+        friend class FileOpsClient;
+
+        Operation(const PulseFileOpsV1& v1, const PulseFileOpsV4& v4, bool has_v4,
+                  PulseFileOperationRequestId id) noexcept
+            : v1_(v1), v4_(v4), has_v4_(has_v4), id_(id) {}
+
+    public:
+        Operation() = default;
+        ~Operation() { Reset(); }
+        Operation(const Operation&) = delete;
+        Operation& operator=(const Operation&) = delete;
+        Operation(Operation&& other) noexcept
+            : v1_(std::exchange(other.v1_, {})),
+              v4_(std::exchange(other.v4_, {})),
+              has_v4_(std::exchange(other.has_v4_, false)),
+              id_(std::exchange(other.id_, 0)),
+              terminal_(std::exchange(other.terminal_, false)) {}
+        Operation& operator=(Operation&& other) noexcept {
+            if (this != &other) {
+                Reset();
+                v1_ = std::exchange(other.v1_, {});
+                v4_ = std::exchange(other.v4_, {});
+                has_v4_ = std::exchange(other.has_v4_, false);
+                id_ = std::exchange(other.id_, 0);
+                terminal_ = std::exchange(other.terminal_, false);
+            }
+            return *this;
+        }
+
+        bool Active() const noexcept { return id_ != 0; }
+        bool Terminal() const noexcept { return terminal_; }
+        PulseFileOperationRequestId Id() const noexcept { return id_; }
+        PulseFileOperationRequestId Raw() const noexcept { return id_; }
+
+        PulseStatus Get(PulseFileOperation& out) noexcept {
+            if (id_ == 0 || !v1_.get) return PULSE_ERROR_STATE;
+            out = {};
+            out.size = sizeof(out);
+            const PulseStatus st = v1_.get(v1_.context, id_, &out);
+            if (st == PULSE_OK && out.terminal != 0) terminal_ = true;
+            return st;
+        }
+        PulseStatus GetItem(uint32_t item_index, FileOperationItemData& out) const {
+            if (id_ == 0) return PULSE_ERROR_STATE;
+            if (!has_v4_) return PULSE_ERROR_UNAVAILABLE;
+            return FileOpsClient::GetItemFromTable(v4_, id_, item_index, out);
+        }
+        PulseStatus Cancel() noexcept {
+            if (id_ == 0 || !v1_.cancel) return PULSE_ERROR_STATE;
+            const auto id = std::exchange(id_, 0);
+            terminal_ = true;
+            const PulseStatus st = v1_.cancel(v1_.context, id);
+            v1_ = {};
+            v4_ = {};
+            has_v4_ = false;
+            return st;
+        }
+        PulseFileOperationRequestId Release() noexcept {
+            v1_ = {};
+            v4_ = {};
+            has_v4_ = false;
+            terminal_ = false;
+            return std::exchange(id_, 0);
+        }
+        void Reset() noexcept {
+            const auto id = std::exchange(id_, 0);
+            if (id != 0 && !terminal_ && v1_.cancel) {
+                (void)v1_.cancel(v1_.context, id);
+            }
+            v1_ = {};
+            v4_ = {};
+            has_v4_ = false;
+            terminal_ = false;
+        }
+    };
+
+    FileOpsClient() = default;
+    explicit FileOpsClient(const PulseFileOpsV1& api) noexcept : v1_(api), version_(1) {}
+    explicit FileOpsClient(const PulseFileOpsV2& api) noexcept
+        : v1_{sizeof(PulseFileOpsV1), PULSE_FILEOPS_VERSION_1, api.context, api.submit, api.get, api.cancel},
+          v2_(api),
+          version_(2) {}
+    explicit FileOpsClient(const PulseFileOpsV3& api) noexcept
+        : v1_{sizeof(PulseFileOpsV1), PULSE_FILEOPS_VERSION_1, api.context, api.submit, api.get, api.cancel},
+          v2_{sizeof(PulseFileOpsV2), PULSE_FILEOPS_VERSION_2, api.context, api.submit, api.get, api.cancel,
+              api.submit_to_directory},
+          v3_(api),
+          version_(3) {}
+    explicit FileOpsClient(const PulseFileOpsV4& api) noexcept
+        : v1_{sizeof(PulseFileOpsV1), PULSE_FILEOPS_VERSION_1, api.context, api.submit, api.get, api.cancel},
+          v2_{sizeof(PulseFileOpsV2), PULSE_FILEOPS_VERSION_2, api.context, api.submit, api.get, api.cancel,
+              api.submit_to_directory},
+          v3_{sizeof(PulseFileOpsV3), PULSE_FILEOPS_VERSION_3, api.context, api.submit, api.get, api.cancel,
+              api.submit_to_directory, api.submit_entries},
+          v4_(api),
+          version_(4) {}
+
+    PulseStatus Attach(const Host& host) noexcept {
+        PulseFileOpsV4 t4{};
+        if (host.Query(PULSE_FILEOPS_INTERFACE_NAME, PULSE_FILEOPS_VERSION_4, t4) == PULSE_OK) {
+            *this = FileOpsClient(t4);
+            return PULSE_OK;
+        }
+        PulseFileOpsV3 t3{};
+        if (host.Query(PULSE_FILEOPS_INTERFACE_NAME, PULSE_FILEOPS_VERSION_3, t3) == PULSE_OK) {
+            *this = FileOpsClient(t3);
+            return PULSE_OK;
+        }
+        PulseFileOpsV2 t2{};
+        if (host.Query(PULSE_FILEOPS_INTERFACE_NAME, PULSE_FILEOPS_VERSION_2, t2) == PULSE_OK) {
+            *this = FileOpsClient(t2);
+            return PULSE_OK;
+        }
+        PulseFileOpsV1 t1{};
+        const auto st = host.Query(PULSE_FILEOPS_INTERFACE_NAME, PULSE_FILEOPS_VERSION_1, t1);
+        if (st == PULSE_OK) *this = FileOpsClient(t1);
+        return st;
+    }
+    PulseStatus Init(const Host& host) noexcept { return Attach(host); }
+    static std::optional<FileOpsClient> TryQuery(const Host& host) noexcept {
+        FileOpsClient out;
+        if (out.Attach(host) == PULSE_OK) return out;
+        return std::nullopt;
+    }
+
+    bool Available() const noexcept { return v1_.submit != nullptr; }
+    uint32_t Version() const noexcept { return version_; }
+    bool SupportsV2() const noexcept { return version_ >= 2 && v2_.submit_to_directory != nullptr; }
+    bool SupportsV3() const noexcept { return version_ >= 3 && v3_.submit_entries != nullptr; }
+    bool SupportsV4() const noexcept { return version_ >= 4 && v4_.submit_directory_tree != nullptr; }
+    const PulseFileOpsV1& TableV1() const noexcept { return v1_; }
+    const PulseFileOpsV2& TableV2() const noexcept { return v2_; }
+    const PulseFileOpsV3& TableV3() const noexcept { return v3_; }
+    const PulseFileOpsV4& TableV4() const noexcept { return v4_; }
+
+    PulseStatus Submit(uint32_t operation, PulseFileOperationRequestId& out_id) const noexcept {
+        out_id = 0;
+        if (!v1_.submit) return PULSE_ERROR_UNAVAILABLE;
+        return v1_.submit(v1_.context, operation, &out_id);
+    }
+    PulseStatus Submit(uint32_t operation, Operation& out_op) const noexcept {
+        out_op.Reset();
+        PulseFileOperationRequestId id = 0;
+        const PulseStatus st = Submit(operation, id);
+        if (st == PULSE_OK && id != 0) out_op = Operation(v1_, v4_, SupportsV4(), id);
+        return st;
+    }
+    PulseStatus Get(PulseFileOperationRequestId request_id, PulseFileOperation& out) const noexcept {
+        if (!v1_.get) return PULSE_ERROR_UNAVAILABLE;
+        out = {};
+        out.size = sizeof(out);
+        return v1_.get(v1_.context, request_id, &out);
+    }
+    PulseStatus Cancel(PulseFileOperationRequestId request_id) const noexcept {
+        if (!v1_.cancel) return PULSE_ERROR_UNAVAILABLE;
+        return v1_.cancel(v1_.context, request_id);
+    }
+
+    PulseStatus SubmitToDirectory(uint32_t operation, PulseDirectoryId destination,
+                                  PulseFileOperationRequestId& out_id) const noexcept {
+        out_id = 0;
+        if (!SupportsV2()) return PULSE_ERROR_UNAVAILABLE;
+        return v2_.submit_to_directory(v2_.context, operation, destination, &out_id);
+    }
+    PulseStatus SubmitToDirectory(uint32_t operation, PulseDirectoryId destination, Operation& out_op) const noexcept {
+        out_op.Reset();
+        PulseFileOperationRequestId id = 0;
+        const PulseStatus st = SubmitToDirectory(operation, destination, id);
+        if (st == PULSE_OK && id != 0) out_op = Operation(v1_, v4_, SupportsV4(), id);
+        return st;
+    }
+
+    PulseStatus SubmitEntries(uint32_t operation, PulseDirectoryId source, uint64_t snapshot_id,
+                              const std::vector<uint64_t>& entry_ids, PulseDirectoryId destination,
+                              PulseFileOperationRequestId& out_id) const noexcept {
+        out_id = 0;
+        if (!SupportsV3()) return PULSE_ERROR_UNAVAILABLE;
+        return v3_.submit_entries(
+            v3_.context, operation, source, snapshot_id,
+            entry_ids.empty() ? nullptr : entry_ids.data(), static_cast<uint32_t>(entry_ids.size()),
+            destination, &out_id);
+    }
+    PulseStatus SubmitEntries(uint32_t operation, PulseDirectoryId source, uint64_t snapshot_id,
+                              const std::vector<uint64_t>& entry_ids, PulseDirectoryId destination,
+                              Operation& out_op) const noexcept {
+        out_op.Reset();
+        PulseFileOperationRequestId id = 0;
+        const PulseStatus st = SubmitEntries(operation, source, snapshot_id, entry_ids, destination, id);
+        if (st == PULSE_OK && id != 0) out_op = Operation(v1_, v4_, SupportsV4(), id);
+        return st;
+    }
+
+    PulseStatus SubmitDirectoryTree(PulseDirectoryId source, uint64_t snapshot_id, uint64_t entry_id,
+                                    PulseDirectoryId destination, PulseFileOperationRequestId& out_id) const noexcept {
+        out_id = 0;
+        if (!SupportsV4()) return PULSE_ERROR_UNAVAILABLE;
+        return v4_.submit_directory_tree(v4_.context, source, snapshot_id, entry_id, destination, &out_id);
+    }
+    PulseStatus SubmitDirectoryTree(PulseDirectoryId source, uint64_t snapshot_id, uint64_t entry_id,
+                                    PulseDirectoryId destination, Operation& out_op) const noexcept {
+        out_op.Reset();
+        PulseFileOperationRequestId id = 0;
+        const PulseStatus st = SubmitDirectoryTree(source, snapshot_id, entry_id, destination, id);
+        if (st == PULSE_OK && id != 0) out_op = Operation(v1_, v4_, true, id);
+        return st;
+    }
+
+    PulseStatus GetItem(PulseFileOperationRequestId request_id, uint32_t item_index, FileOperationItemData& out) const {
+        if (!SupportsV4()) return PULSE_ERROR_UNAVAILABLE;
+        return GetItemFromTable(v4_, request_id, item_index, out);
+    }
+};
+
+// ---- Panel placement / mounting (pulse.ui.mount) ----
+using UiMountChangedFn = std::function<void(uint64_t panel, const PulseUiMountInfo& info)>;
+
+class UiMountClient {
+    PulseUiMountV1 api_{};
+    PulseUiMountV2 v2_{};
+
+public:
+    class Subscription {
+        struct Slot : std::enable_shared_from_this<Slot> {
+            bool active = true;
+            UiMountChangedFn fn;
+            static void PULSE_CALL OnChanged(void* user, uint64_t panel, const PulseUiMountInfo* info) noexcept {
+                try {
+                    if (!user || !info || info->size < sizeof(PulseUiMountInfo)) return;
+                    auto self = static_cast<Slot*>(user)->shared_from_this();
+                    if (!self->active || !self->fn) return;
+                    const auto fn = self->fn;
+                    fn(panel, *info);
+                } catch (...) {}
+            }
+        };
+
+        PulseUiMountV1 api_{};
+        uint64_t token_ = 0;
+        std::shared_ptr<Slot> slot_;
+        friend class UiMountClient;
+
+    public:
+        Subscription() = default;
+        ~Subscription() { Reset(); }
+        Subscription(const Subscription&) = delete;
+        Subscription& operator=(const Subscription&) = delete;
+        Subscription(Subscription&& other) noexcept
+            : api_(std::exchange(other.api_, {})),
+              token_(std::exchange(other.token_, 0)),
+              slot_(std::move(other.slot_)) {}
+        Subscription& operator=(Subscription&& other) noexcept {
+            if (this != &other) {
+                Reset();
+                api_ = std::exchange(other.api_, {});
+                token_ = std::exchange(other.token_, 0);
+                slot_ = std::move(other.slot_);
+            }
+            return *this;
+        }
+
+        bool Active() const noexcept { return token_ != 0; }
+        uint64_t Id() const noexcept { return token_; }
+        void Reset() noexcept {
+            const auto tok = std::exchange(token_, 0);
+            if (slot_) slot_->active = false;
+            if (tok != 0 && api_.unsubscribe) {
+                (void)api_.unsubscribe(api_.context, tok);
+            }
+            slot_.reset();
+            api_ = {};
+        }
+    };
+
+    UiMountClient() = default;
+    explicit UiMountClient(const PulseUiMountV1& api) noexcept : api_(api) {}
+    explicit UiMountClient(const PulseUiMountV2& api) noexcept
+        : api_{sizeof(PulseUiMountV1), PULSE_UI_MOUNT_VERSION_1, api.context,
+               api.set, api.get, api.subscribe, api.unsubscribe},
+          v2_(api) {}
+
+    PulseStatus Attach(const Host& host) noexcept {
+        PulseUiMountV2 table2{};
+        if (host.Query(PULSE_UI_MOUNT_INTERFACE_NAME, PULSE_UI_MOUNT_VERSION_2, table2) == PULSE_OK) {
+            v2_ = table2;
+            api_ = PulseUiMountV1{sizeof(PulseUiMountV1), PULSE_UI_MOUNT_VERSION_1, table2.context,
+                                  table2.set, table2.get, table2.subscribe, table2.unsubscribe};
+            return PULSE_OK;
+        }
+        PulseUiMountV1 table{};
+        const auto st = host.Query(PULSE_UI_MOUNT_INTERFACE_NAME, PULSE_UI_MOUNT_VERSION_1, table);
+        if (st == PULSE_OK) { api_ = table; v2_ = {}; }
+        return st;
+    }
+    PulseStatus Init(const Host& host) noexcept { return Attach(host); }
+    static std::optional<UiMountClient> TryQuery(const Host& host) noexcept {
+        UiMountClient out;
+        if (out.Attach(host) == PULSE_OK) return out;
+        return std::nullopt;
+    }
+
+    bool Available() const noexcept { return api_.set != nullptr; }
+    bool SupportsV2() const noexcept { return v2_.supported_placements != nullptr; }
+    const PulseUiMountV1& Table() const noexcept { return api_; }
+    const PulseUiMountV1& Raw() const noexcept { return api_; }
+    const PulseUiMountV2& TableV2() const noexcept { return v2_; }
+
+    PulseStatus Set(uint64_t panel, uint32_t placement) const noexcept {
+        if (!api_.set) return PULSE_ERROR_UNAVAILABLE;
+        return api_.set(api_.context, panel, placement);
+    }
+    PulseStatus Get(uint64_t panel, PulseUiMountInfo& out_info) const noexcept {
+        if (!api_.get) return PULSE_ERROR_UNAVAILABLE;
+        out_info = {};
+        out_info.size = sizeof(out_info);
+        return api_.get(api_.context, panel, &out_info);
+    }
+    PulseStatus SupportedPlacements(uint32_t& out_mask) const noexcept {
+        out_mask = 0;
+        if (v2_.supported_placements) return v2_.supported_placements(v2_.context, &out_mask);
+        if (!api_.set) return PULSE_ERROR_UNAVAILABLE;
+        out_mask = (1u << PULSE_UI_MOUNT_WINDOW) |
+                   (1u << PULSE_UI_MOUNT_SIDEBAR) |
+                   (1u << PULSE_UI_MOUNT_WORKSPACE);
+        return PULSE_OK;
+    }
+    PulseStatus Subscribe(uint64_t panel, UiMountChangedFn fn, Subscription& out_sub) const {
+        out_sub.Reset();
+        if (!fn) return PULSE_ERROR_ARGUMENT;
+        if (!api_.subscribe) return PULSE_ERROR_UNAVAILABLE;
+        auto slot = std::make_shared<Subscription::Slot>();
+        slot->fn = std::move(fn);
+        uint64_t tok = 0;
+        const auto st = api_.subscribe(api_.context, panel, Subscription::Slot::OnChanged, slot.get(), &tok);
+        if (st == PULSE_OK && tok != 0) {
+            out_sub.api_ = api_;
+            out_sub.token_ = tok;
+            out_sub.slot_ = std::move(slot);
+        }
+        return st;
+    }
+    std::optional<Subscription> Subscribe(uint64_t panel, UiMountChangedFn fn, PulseStatus* out_status = nullptr) const {
+        Subscription sub;
+        const auto st = Subscribe(panel, std::move(fn), sub);
+        if (out_status) *out_status = st;
+        if (st == PULSE_OK) return sub;
+        return std::nullopt;
+    }
+    PulseStatus Unsubscribe(uint64_t token) const noexcept {
+        if (!api_.unsubscribe) return PULSE_ERROR_UNAVAILABLE;
+        return api_.unsubscribe(api_.context, token);
+    }
+};
+
+// ---- Same-volume staging directories (pulse.staging) ----
+struct StageSnapshotData {
+    PulseStageId id = 0;
+    uint64_t task_id = 0;
+    PulseStageState state = PULSE_STAGE_PREPARING;
+    uint32_t percent = 0;
+    uint64_t completed_items = 0;
+    uint64_t total_items = 0;
+    uint64_t completed_bytes = 0;
+    uint64_t total_bytes = 0;
+    std::string error;
+
+    bool Terminal() const noexcept { return state >= PULSE_STAGE_COMPLETED && state <= PULSE_STAGE_CANCELLED; }
+
+    static StageSnapshotData CopyFrom(const PulseStageSnapshot& raw) {
+        StageSnapshotData out;
+        out.id = raw.id;
+        out.task_id = raw.task_id;
+        out.state = raw.state;
+        out.percent = raw.percent;
+        out.completed_items = raw.completed_items;
+        out.total_items = raw.total_items;
+        out.completed_bytes = raw.completed_bytes;
+        out.total_bytes = raw.total_bytes;
+        out.error = detail::CopyStringView(raw.error);
+        return out;
+    }
+};
+
+class StagingClient {
+    PulseStagingV1 api_{};
+
+    static PulseStatus ReadSnapshot(const PulseStagingV1& api, PulseStageId id, StageSnapshotData& out) {
+        out = {};
+        if (!api.get) return PULSE_ERROR_UNAVAILABLE;
+        struct Capture {
+            StageSnapshotData* dst = nullptr;
+            bool got = false;
+            static void PULSE_CALL OnSnapshot(void* user, const PulseStageSnapshot* snap) noexcept {
+                try {
+                    auto* c = static_cast<Capture*>(user);
+                    if (!c || !c->dst || !snap || snap->size < sizeof(PulseStageSnapshot)) return;
+                    *c->dst = StageSnapshotData::CopyFrom(*snap);
+                    c->got = true;
+                } catch (...) {}
+            }
+        } cap{&out, false};
+        const PulseStatus st = api.get(api.context, id, Capture::OnSnapshot, &cap);
+        return st == PULSE_OK && !cap.got ? PULSE_ERROR_STATE : st;
+    }
+
+public:
+    // Owns a PulseStageId; best-effort releases on destruction unless already released or detached.
+    class Stage {
+        PulseStagingV1 api_{};
+        PulseStageId id_ = 0;
+        std::string path_;
+        friend class StagingClient;
+
+    public:
+        Stage() = default;
+        Stage(const PulseStagingV1& api, PulseStageId id, std::string path = {}) noexcept
+            : api_(api), id_(id), path_(std::move(path)) {}
+        ~Stage() { Reset(); }
+        Stage(const Stage&) = delete;
+        Stage& operator=(const Stage&) = delete;
+        Stage(Stage&& other) noexcept
+            : api_(std::exchange(other.api_, {})),
+              id_(std::exchange(other.id_, 0)),
+              path_(std::move(other.path_)) {}
+        Stage& operator=(Stage&& other) noexcept {
+            if (this != &other) {
+                Reset();
+                api_ = std::exchange(other.api_, {});
+                id_ = std::exchange(other.id_, 0);
+                path_ = std::move(other.path_);
+            }
+            return *this;
+        }
+
+        bool Active() const noexcept { return id_ != 0; }
+        PulseStageId Id() const noexcept { return id_; }
+        PulseStageId Raw() const noexcept { return id_; }
+        const std::string& Path() const noexcept { return path_; }
+
+        PulseStatus Commit() const noexcept {
+            if (id_ == 0 || !api_.commit) return PULSE_ERROR_STATE;
+            return api_.commit(api_.context, id_);
+        }
+        PulseStatus Get(StageSnapshotData& out) const {
+            if (id_ == 0) return PULSE_ERROR_STATE;
+            return StagingClient::ReadSnapshot(api_, id_, out);
+        }
+        PulseStatus Cancel() const noexcept {
+            if (id_ == 0 || !api_.cancel) return PULSE_ERROR_STATE;
+            return api_.cancel(api_.context, id_);
+        }
+        PulseStatus Release() noexcept {
+            if (id_ == 0 || !api_.release) return PULSE_ERROR_STATE;
+            const PulseStatus st = api_.release(api_.context, id_);
+            if (st == PULSE_OK) {
+                id_ = 0;
+                api_ = {};
+                path_.clear();
+            }
+            return st;
+        }
+        PulseStageId Detach() noexcept {
+            api_ = {};
+            path_.clear();
+            return std::exchange(id_, 0);
+        }
+        void Reset() noexcept {
+            const auto id = std::exchange(id_, 0);
+            if (id != 0 && api_.release) {
+                (void)api_.release(api_.context, id);
+            }
+            api_ = {};
+            path_.clear();
+        }
+    };
+
+    StagingClient() = default;
+    explicit StagingClient(const PulseStagingV1& api) noexcept : api_(api) {}
+
+    PulseStatus Attach(const Host& host) noexcept {
+        PulseStagingV1 table{};
+        const auto st = host.Query(PULSE_STAGING_INTERFACE_NAME, PULSE_STAGING_VERSION_1, table);
+        if (st == PULSE_OK) api_ = table;
+        return st;
+    }
+    PulseStatus Init(const Host& host) noexcept { return Attach(host); }
+    static std::optional<StagingClient> TryQuery(const Host& host) noexcept {
+        StagingClient out;
+        if (out.Attach(host) == PULSE_OK) return out;
+        return std::nullopt;
+    }
+
+    bool Available() const noexcept { return api_.create != nullptr; }
+    const PulseStagingV1& Table() const noexcept { return api_; }
+    const PulseStagingV1& Raw() const noexcept { return api_; }
+
+    Stage Adopt(PulseStageId id, std::string path = {}) const noexcept { return Stage(api_, id, std::move(path)); }
+
+    // Synchronous UI-thread destination chooser. Returns PULSE_OK only when the user chose a destination.
+    PulseStatus ChooseDestination(std::string_view initial_path, std::string& out_destination) const {
+        out_destination.clear();
+        if (!api_.choose_destination) return PULSE_ERROR_UNAVAILABLE;
+        struct Capture {
+            PulseStatus choice_status = PULSE_ERROR_STATE;
+            std::string* dst = nullptr;
+            bool called = false;
+            static void PULSE_CALL OnChoose(void* user, PulseStatus status, PulseStringView path) noexcept {
+                try {
+                    auto* c = static_cast<Capture*>(user);
+                    if (!c) return;
+                    c->called = true;
+                    c->choice_status = status;
+                    if (status == PULSE_OK && c->dst) *c->dst = detail::CopyStringView(path);
+                } catch (...) {}
+            }
+        } cap{PULSE_ERROR_STATE, &out_destination, false};
+        const PulseStatus st = api_.choose_destination(api_.context, View(initial_path), Capture::OnChoose, &cap);
+        if (st != PULSE_OK) return st;
+        return cap.called ? cap.choice_status : PULSE_ERROR_STATE;
+    }
+
+    // Worker-safe creation; callback runs once on a host worker when PULSE_OK is returned.
+    PulseStatus Create(std::string_view destination,
+                       std::function<void(PulseStatus, PulseStageId, std::string_view)> fn) const {
+        if (!fn) return PULSE_ERROR_ARGUMENT;
+        if (!api_.create) return PULSE_ERROR_UNAVAILABLE;
+        struct CreateSlot {
+            std::function<void(PulseStatus, PulseStageId, std::string_view)> fn;
+            static void PULSE_CALL OnCreate(void* user, PulseStatus status, PulseStageId id, PulseStringView path) noexcept {
+                try {
+                    std::unique_ptr<CreateSlot> own(static_cast<CreateSlot*>(user));
+                    if (!own || !own->fn) return;
+                    const std::string_view dir(path.data ? path.data : "", path.data ? path.length : 0);
+                    own->fn(status, id, dir);
+                } catch (...) {}
+            }
+        };
+        auto slot = std::make_unique<CreateSlot>();
+        slot->fn = std::move(fn);
+        auto* raw = slot.release();
+        const PulseStatus st = api_.create(api_.context, View(destination), CreateSlot::OnCreate, raw);
+        if (st != PULSE_OK) delete raw;
+        return st;
+    }
+
+    // Worker-safe creation handing an owning RAII Stage directly to the callback.
+    PulseStatus CreateStage(std::string_view destination, std::function<void(PulseStatus, Stage)> fn) const {
+        if (!fn) return PULSE_ERROR_ARGUMENT;
+        const PulseStagingV1 api_copy = api_;
+        return Create(destination, [api_copy, fn = std::move(fn)](PulseStatus status, PulseStageId id, std::string_view path) {
+            Stage stage;
+            if (id != 0) stage = Stage(api_copy, id, std::string(path));
+            fn(status, std::move(stage));
+        });
+    }
+
+    PulseStatus Commit(PulseStageId id) const noexcept {
+        if (!api_.commit) return PULSE_ERROR_UNAVAILABLE;
+        return api_.commit(api_.context, id);
+    }
+    PulseStatus Get(PulseStageId id, StageSnapshotData& out) const {
+        return ReadSnapshot(api_, id, out);
+    }
+    PulseStatus Cancel(PulseStageId id) const noexcept {
+        if (!api_.cancel) return PULSE_ERROR_UNAVAILABLE;
+        return api_.cancel(api_.context, id);
+    }
+    PulseStatus Release(PulseStageId id) const noexcept {
+        if (!api_.release) return PULSE_ERROR_UNAVAILABLE;
+        return api_.release(api_.context, id);
+    }
+};
+
+// ---- UI state change events (pulse.ui.events) ----
+struct UiStateChangeData {
+    std::string key;
+    std::string value;
+    uint64_t revision = 0;
+    uint32_t source_mask = 0;
+};
+
+struct UiStateBatchData {
+    uint64_t revision = 0;
+    std::vector<UiStateChangeData> changes;
+
+    static UiStateBatchData CopyFrom(const PulseUiStateBatch& raw) {
+        UiStateBatchData out;
+        out.revision = raw.revision;
+        if (raw.changes && raw.count > 0) {
+            out.changes.reserve(raw.count);
+            for (uint32_t i = 0; i < raw.count; ++i) {
+                const auto& c = raw.changes[i];
+                out.changes.push_back(UiStateChangeData{
+                    detail::CopyStringView(c.key),
+                    detail::CopyStringView(c.value),
+                    c.revision,
+                    c.source_mask,
+                });
+            }
+        }
+        return out;
+    }
+};
+
+using UiStateChangedFn = std::function<void(uint64_t panel, const UiStateBatchData& batch)>;
+
+class UiEventsClient {
+    PulseUiEventsV1 api_{};
+
+public:
+    class Subscription {
+        struct Slot : std::enable_shared_from_this<Slot> {
+            bool active = true;
+            UiStateChangedFn fn;
+            static void PULSE_CALL OnState(void* user, uint64_t panel, const PulseUiStateBatch* batch) noexcept {
+                try {
+                    if (!user || !batch) return;
+                    auto self = static_cast<Slot*>(user)->shared_from_this();
+                    if (!self->active || !self->fn) return;
+                    const auto fn = self->fn;
+                    fn(panel, UiStateBatchData::CopyFrom(*batch));
+                } catch (...) {}
+            }
+        };
+
+        PulseUiEventsV1 api_{};
+        uint64_t token_ = 0;
+        std::shared_ptr<Slot> slot_;
+        friend class UiEventsClient;
+
+    public:
+        Subscription() = default;
+        ~Subscription() { Reset(); }
+        Subscription(const Subscription&) = delete;
+        Subscription& operator=(const Subscription&) = delete;
+        Subscription(Subscription&& other) noexcept
+            : api_(std::exchange(other.api_, {})),
+              token_(std::exchange(other.token_, 0)),
+              slot_(std::move(other.slot_)) {}
+        Subscription& operator=(Subscription&& other) noexcept {
+            if (this != &other) {
+                Reset();
+                api_ = std::exchange(other.api_, {});
+                token_ = std::exchange(other.token_, 0);
+                slot_ = std::move(other.slot_);
+            }
+            return *this;
+        }
+
+        bool Active() const noexcept { return token_ != 0; }
+        uint64_t Id() const noexcept { return token_; }
+        void Reset() noexcept {
+            const auto tok = std::exchange(token_, 0);
+            if (slot_) slot_->active = false;
+            if (tok != 0 && api_.unsubscribe) {
+                (void)api_.unsubscribe(api_.context, tok);
+            }
+            slot_.reset();
+            api_ = {};
+        }
+    };
+
+    UiEventsClient() = default;
+    explicit UiEventsClient(const PulseUiEventsV1& api) noexcept : api_(api) {}
+
+    PulseStatus Attach(const Host& host) noexcept {
+        PulseUiEventsV1 table{};
+        const auto st = host.Query(PULSE_UI_EVENTS_INTERFACE_NAME, PULSE_UI_EVENTS_VERSION_1, table);
+        if (st == PULSE_OK) api_ = table;
+        return st;
+    }
+    PulseStatus Init(const Host& host) noexcept { return Attach(host); }
+    static std::optional<UiEventsClient> TryQuery(const Host& host) noexcept {
+        UiEventsClient out;
+        if (out.Attach(host) == PULSE_OK) return out;
+        return std::nullopt;
+    }
+
+    bool Available() const noexcept { return api_.subscribe_state != nullptr; }
+    const PulseUiEventsV1& Table() const noexcept { return api_; }
+    const PulseUiEventsV1& Raw() const noexcept { return api_; }
+
+    PulseStatus SubscribeState(uint64_t panel, std::string_view key, uint32_t source_mask,
+                               UiStateChangedFn fn, Subscription& out_sub) const {
+        out_sub.Reset();
+        if (!fn) return PULSE_ERROR_ARGUMENT;
+        if (!api_.subscribe_state) return PULSE_ERROR_UNAVAILABLE;
+        auto slot = std::make_shared<Subscription::Slot>();
+        slot->fn = std::move(fn);
+        uint64_t tok = 0;
+        const auto st = api_.subscribe_state(
+            api_.context, panel, View(key), source_mask, Subscription::Slot::OnState, slot.get(), &tok);
+        if (st == PULSE_OK && tok != 0) {
+            out_sub.api_ = api_;
+            out_sub.token_ = tok;
+            out_sub.slot_ = std::move(slot);
+        }
+        return st;
+    }
+    std::optional<Subscription> SubscribeState(uint64_t panel, std::string_view key, uint32_t source_mask,
+                                               UiStateChangedFn fn, PulseStatus* out_status = nullptr) const {
+        Subscription sub;
+        const auto st = SubscribeState(panel, key, source_mask, std::move(fn), sub);
+        if (out_status) *out_status = st;
+        if (st == PULSE_OK) return sub;
+        return std::nullopt;
+    }
+    PulseStatus Unsubscribe(uint64_t token) const noexcept {
+        if (!api_.unsubscribe) return PULSE_ERROR_UNAVAILABLE;
+        return api_.unsubscribe(api_.context, token);
+    }
+};
+
+// ---- Virtualized UI data streams (pulse.ui.data) ----
+struct UiDataRequestData {
+    uint32_t page_size = 0;
+    uint64_t request = 0;
+    uint64_t provider = 0;
+    uint64_t panel = 0;
+    std::string node;
+    std::string filter;
+    std::string sort;
+    std::string cursor;
+
+    static UiDataRequestData CopyFrom(const PulseUiDataRequest& raw) {
+        UiDataRequestData out;
+        out.page_size = raw.page_size;
+        out.request = raw.request;
+        out.provider = raw.provider;
+        out.panel = raw.panel;
+        out.node = detail::CopyStringView(raw.node);
+        out.filter = detail::CopyStringView(raw.filter);
+        out.sort = detail::CopyStringView(raw.sort);
+        out.cursor = detail::CopyStringView(raw.cursor);
+        return out;
+    }
+};
+
+struct UiDataBindingSpec {
+    uint32_t page_size = 50;
+    std::string filter_state;
+    std::string sort_state;
+    std::string status_state;
+    std::string error_state;
+    std::string progress_state;
+};
+
+using UiDataRequestFn = std::function<void(const UiDataRequestData&)>;
+using UiDataCancelFn = std::function<void(uint64_t request)>;
+
+class UiDataClient {
+    PulseUiDataV1 api_{};
+
+public:
+    class Provider {
+        struct Slot : std::enable_shared_from_this<Slot> {
+            bool active = true;
+            UiDataRequestFn on_request;
+            UiDataCancelFn on_cancel;
+            static void PULSE_CALL OnRequest(void* user, const PulseUiDataRequest* request) noexcept {
+                try {
+                    if (!user || !request || request->size < sizeof(PulseUiDataRequest)) return;
+                    auto self = static_cast<Slot*>(user)->shared_from_this();
+                    if (!self->active || !self->on_request) return;
+                    const auto fn = self->on_request;
+                    fn(UiDataRequestData::CopyFrom(*request));
+                } catch (...) {}
+            }
+            static void PULSE_CALL OnCancel(void* user, uint64_t request) noexcept {
+                try {
+                    if (!user) return;
+                    auto self = static_cast<Slot*>(user)->shared_from_this();
+                    if (!self->active || !self->on_cancel) return;
+                    const auto fn = self->on_cancel;
+                    fn(request);
+                } catch (...) {}
+            }
+        };
+
+        PulseUiDataV1 api_{};
+        uint64_t id_ = 0;
+        std::shared_ptr<Slot> slot_;
+        friend class UiDataClient;
+
+    public:
+        Provider() = default;
+        ~Provider() { Reset(); }
+        Provider(const Provider&) = delete;
+        Provider& operator=(const Provider&) = delete;
+        Provider(Provider&& other) noexcept
+            : api_(std::exchange(other.api_, {})),
+              id_(std::exchange(other.id_, 0)),
+              slot_(std::move(other.slot_)) {}
+        Provider& operator=(Provider&& other) noexcept {
+            if (this != &other) {
+                Reset();
+                api_ = std::exchange(other.api_, {});
+                id_ = std::exchange(other.id_, 0);
+                slot_ = std::move(other.slot_);
+            }
+            return *this;
+        }
+
+        bool Active() const noexcept { return id_ != 0; }
+        uint64_t Id() const noexcept { return id_; }
+        uint64_t Raw() const noexcept { return id_; }
+        void Reset() noexcept {
+            const auto id = std::exchange(id_, 0);
+            if (slot_) slot_->active = false;
+            if (id != 0 && api_.unregister_provider) {
+                (void)api_.unregister_provider(api_.context, id);
+            }
+            slot_.reset();
+            api_ = {};
+        }
+    };
+
+    UiDataClient() = default;
+    explicit UiDataClient(const PulseUiDataV1& api) noexcept : api_(api) {}
+
+    PulseStatus Attach(const Host& host) noexcept {
+        PulseUiDataV1 table{};
+        const auto st = host.Query(PULSE_UI_DATA_INTERFACE, PULSE_UI_DATA_VERSION, table);
+        if (st == PULSE_OK) api_ = table;
+        return st;
+    }
+    PulseStatus Init(const Host& host) noexcept { return Attach(host); }
+    static std::optional<UiDataClient> TryQuery(const Host& host) noexcept {
+        UiDataClient out;
+        if (out.Attach(host) == PULSE_OK) return out;
+        return std::nullopt;
+    }
+
+    bool Available() const noexcept { return api_.register_provider != nullptr; }
+    const PulseUiDataV1& Table() const noexcept { return api_; }
+    const PulseUiDataV1& Raw() const noexcept { return api_; }
+
+    PulseStatus RegisterProvider(UiDataRequestFn on_request, UiDataCancelFn on_cancel, Provider& out_provider) const {
+        out_provider.Reset();
+        if (!on_request) return PULSE_ERROR_ARGUMENT;
+        if (!api_.register_provider) return PULSE_ERROR_UNAVAILABLE;
+        auto slot = std::make_shared<Provider::Slot>();
+        slot->on_request = std::move(on_request);
+        slot->on_cancel = std::move(on_cancel);
+        uint64_t id = 0;
+        const auto st = api_.register_provider(
+            api_.context, Provider::Slot::OnRequest,
+            slot->on_cancel ? Provider::Slot::OnCancel : nullptr, slot.get(), &id);
+        if (st == PULSE_OK && id != 0) {
+            out_provider.api_ = api_;
+            out_provider.id_ = id;
+            out_provider.slot_ = std::move(slot);
+        }
+        return st;
+    }
+    std::optional<Provider> RegisterProvider(UiDataRequestFn on_request, UiDataCancelFn on_cancel = {},
+                                             PulseStatus* out_status = nullptr) const {
+        Provider prov;
+        const auto st = RegisterProvider(std::move(on_request), std::move(on_cancel), prov);
+        if (out_status) *out_status = st;
+        if (st == PULSE_OK) return prov;
+        return std::nullopt;
+    }
+    PulseStatus UnregisterProvider(uint64_t provider) const noexcept {
+        if (!api_.unregister_provider) return PULSE_ERROR_UNAVAILABLE;
+        return api_.unregister_provider(api_.context, provider);
+    }
+    PulseStatus Bind(uint64_t panel, std::string_view node, uint64_t provider, const PulseUiDataBinding& binding) const noexcept {
+        if (!api_.bind) return PULSE_ERROR_UNAVAILABLE;
+        return api_.bind(api_.context, panel, View(node), provider, &binding);
+    }
+    PulseStatus Bind(uint64_t panel, std::string_view node, uint64_t provider, const UiDataBindingSpec& spec) const noexcept {
+        PulseUiDataBinding raw{};
+        raw.size = sizeof(raw);
+        raw.page_size = spec.page_size;
+        raw.filter_state = View(spec.filter_state);
+        raw.sort_state = View(spec.sort_state);
+        raw.status_state = View(spec.status_state);
+        raw.error_state = View(spec.error_state);
+        raw.progress_state = View(spec.progress_state);
+        return Bind(panel, node, provider, raw);
+    }
+    PulseStatus Unbind(uint64_t panel, std::string_view node) const noexcept {
+        if (!api_.unbind) return PULSE_ERROR_UNAVAILABLE;
+        return api_.unbind(api_.context, panel, View(node));
+    }
+    PulseStatus Request(uint64_t panel, std::string_view node, uint32_t operation = PULSE_UI_DATA_REFRESH) const noexcept {
+        if (!api_.request) return PULSE_ERROR_UNAVAILABLE;
+        return api_.request(api_.context, panel, View(node), operation);
+    }
+    // Worker-safe: copies page synchronously and queues it for display.
+    PulseStatus Publish(uint64_t request, const PulseUiDataPage& page) const noexcept {
+        if (!api_.publish) return PULSE_ERROR_UNAVAILABLE;
+        return api_.publish(api_.context, request, &page);
+    }
+};
+
+// ---- Declarative UI panels (pulse.ui.model) ----
+class UiModelClient {
+    PulseUiModelV1 api_{};
+
+public:
+    UiModelClient() = default;
+    explicit UiModelClient(const PulseUiModelV1& api) noexcept : api_(api) {}
+
+    PulseStatus Attach(const Host& host) noexcept {
+        PulseUiModelV1 table{};
+        const auto st = host.Query(PULSE_UI_MODEL_INTERFACE, PULSE_UI_MODEL_VERSION, table);
+        if (st == PULSE_OK) api_ = table;
+        return st;
+    }
+    PulseStatus Init(const Host& host) noexcept { return Attach(host); }
+    static std::optional<UiModelClient> TryQuery(const Host& host) noexcept {
+        UiModelClient out;
+        if (out.Attach(host) == PULSE_OK) return out;
+        return std::nullopt;
+    }
+
+    bool Available() const noexcept { return api_.create != nullptr; }
+    const PulseUiModelV1& Table() const noexcept { return api_; }
+    const PulseUiModelV1& Raw() const noexcept { return api_; }
+
+    PulseStatus CreatePanel(std::string_view title, const PulseUiModelTree& tree, Panel& out_panel) const {
+        if (!api_.create) return PULSE_ERROR_UNAVAILABLE;
+        return out_panel.Create(api_, title, tree);
+    }
+    PulseStatus CreatePanel(std::string_view title, const ModelTree& tree, Panel& out_panel) const {
+        return CreatePanel(title, tree.Build(), out_panel);
+    }
+};
+
+// ---- Typed workspace actions (pulse.actions) ----
+struct ActionViewItem {
+    std::string name;
+    uint32_t flags = 0, attributes = 0;
+    uint64_t size_bytes = 0, modified_filetime = 0, created_filetime = 0, accessed_filetime = 0;
+
+    bool Directory() const noexcept { return (flags & PULSE_ACTION_ITEM_DIRECTORY) != 0; }
+    bool Reparse() const noexcept { return (flags & PULSE_ACTION_ITEM_REPARSE) != 0; }
+    bool Selected() const noexcept { return (flags & PULSE_ACTION_ITEM_SELECTED) != 0; }
+    bool Focused() const noexcept { return (flags & PULSE_ACTION_ITEM_FOCUSED) != 0; }
+};
+
+struct ActionViewPage {
+    uint64_t revision = 0;
+    uint32_t offset = 0, total = 0;
+    std::string directory, filter;
+    uint32_t view_mode = 0, sort_column = 0;
+    bool descending = false;
+    std::vector<ActionViewItem> items;
+
+    uint32_t NextOffset() const noexcept { return offset + static_cast<uint32_t>(items.size()); }
+    bool HasMore() const noexcept { return NextOffset() < total; }
+};
+
+class ActionsClient {
+    friend class WorkspaceClient;
+    PulseActionsV1 api_{};
+    // V1 stays usable on older hosts. Only request V2 when a plugin needs it.
+    mutable std::optional<Host> host_;
+    mutable PulseActionsV2 view_{};
+
+    PulseStatus EnsureView() const noexcept {
+        if (view_.view_read) return PULSE_OK;
+        if (!host_) return PULSE_ERROR_UNAVAILABLE;
+        PulseActionsV2 table{};
+        const auto status = host_->Query(PULSE_ACTIONS_INTERFACE, PULSE_ACTIONS_VERSION_2, table);
+        if (status == PULSE_ERROR_ABI || status == PULSE_ERROR_UNAVAILABLE) {
+            host_.reset();
+            return PULSE_ERROR_UNAVAILABLE;
+        }
+        if (status != PULSE_OK) return status;
+        if (table.size < sizeof(table) || table.version != PULSE_ACTIONS_VERSION_2 ||
+            !table.view_read || !table.view_reveal || !table.selection_apply) return PULSE_ERROR_ABI;
+        view_ = table;
+        return PULSE_OK;
+    }
+
+    static void PULSE_CALL CopyPage(void* user, const PulseActionViewPage* page) noexcept {
+        if (!page || page->size < sizeof(*page) || !page->revision || page->offset > page->total ||
+            page->count > page->total - page->offset || page->count > PULSE_ACTION_PAGE_LIMIT ||
+            (page->count && !page->items) || (!page->count && page->offset != page->total)) return;
+        try {
+            ActionViewPage copy;
+            copy.revision = page->revision;
+            copy.offset = page->offset;
+            copy.total = page->total;
+            copy.directory = detail::CopyStringView(page->directory);
+            copy.filter = detail::CopyStringView(page->filter);
+            copy.view_mode = page->view_mode;
+            copy.sort_column = page->sort_column;
+            copy.descending = page->descending != 0;
+            copy.items.reserve(page->count);
+            for (uint32_t i = 0; i < page->count; ++i) {
+                const auto& item = page->items[i];
+                if (item.size < sizeof(item)) return;
+                copy.items.push_back({detail::CopyStringView(item.name), item.flags, item.attributes,
+                    item.size_bytes, item.modified_filetime, item.created_filetime, item.accessed_filetime});
+            }
+            *static_cast<ActionViewPage*>(user) = std::move(copy);
+        } catch (...) {}
+    }
+
+public:
+    ActionsClient() = default;
+    explicit ActionsClient(const PulseActionsV1& api) noexcept : api_(api) {}
+
+    PulseStatus Attach(const Host& host) noexcept {
+        PulseActionsV1 table{};
+        const auto st = host.Query(PULSE_ACTIONS_INTERFACE, PULSE_ACTIONS_VERSION_1, table);
+        if (st == PULSE_OK) {
+            api_ = table;
+            host_ = host;
+            view_ = {};
+        }
+        return st;
+    }
+    PulseStatus Init(const Host& host) noexcept { return Attach(host); }
+    static std::optional<ActionsClient> TryQuery(const Host& host) noexcept {
+        ActionsClient out;
+        if (out.Attach(host) == PULSE_OK) return out;
+        return std::nullopt;
+    }
+
+    bool Available() const noexcept { return api_.nav_back != nullptr; }
+    const PulseActionsV1& Table() const noexcept { return api_; }
+    const PulseActionsV1& Raw() const noexcept { return api_; }
+
+    // Navigation
+    PulseStatus NavBack() const noexcept { return api_.nav_back ? api_.nav_back(api_.context) : PULSE_ERROR_UNAVAILABLE; }
+    PulseStatus NavForward() const noexcept { return api_.nav_forward ? api_.nav_forward(api_.context) : PULSE_ERROR_UNAVAILABLE; }
+    PulseStatus NavUp() const noexcept { return api_.nav_up ? api_.nav_up(api_.context) : PULSE_ERROR_UNAVAILABLE; }
+    PulseStatus NavRefresh() const noexcept { return api_.nav_refresh ? api_.nav_refresh(api_.context) : PULSE_ERROR_UNAVAILABLE; }
+
+    // Tabs
+    PulseStatus TabNew() const noexcept { return api_.tab_new ? api_.tab_new(api_.context) : PULSE_ERROR_UNAVAILABLE; }
+    PulseStatus TabCloseActive() const noexcept { return api_.tab_close_active ? api_.tab_close_active(api_.context) : PULSE_ERROR_UNAVAILABLE; }
+    PulseStatus TabDuplicate() const noexcept { return api_.tab_duplicate ? api_.tab_duplicate(api_.context) : PULSE_ERROR_UNAVAILABLE; }
+    PulseStatus TabActivate(uint32_t index) const noexcept {
+        return api_.tab_activate ? api_.tab_activate(api_.context, index) : PULSE_ERROR_UNAVAILABLE;
+    }
+    PulseStatus TabSetPinned(uint32_t index, bool pinned) const noexcept {
+        return api_.tab_set_pinned ? api_.tab_set_pinned(api_.context, index, pinned ? 1u : 0u) : PULSE_ERROR_UNAVAILABLE;
+    }
+    PulseStatus TabSetColor(uint32_t index, uint32_t color) const noexcept {
+        return api_.tab_set_color ? api_.tab_set_color(api_.context, index, color) : PULSE_ERROR_UNAVAILABLE;
+    }
+    PulseStatus TabQueryState(PulseTabState& out) const noexcept {
+        if (!api_.tab_query_state) return PULSE_ERROR_UNAVAILABLE;
+        out = {};
+        out.size = sizeof(out);
+        return api_.tab_query_state(api_.context, &out);
+    }
+
+    // Panes & layout
+    PulseStatus SetLayout(uint32_t preset) const noexcept {
+        return api_.set_layout ? api_.set_layout(api_.context, preset) : PULSE_ERROR_UNAVAILABLE;
+    }
+    PulseStatus PaneFocus(uint32_t index) const noexcept {
+        return api_.pane_focus ? api_.pane_focus(api_.context, index) : PULSE_ERROR_UNAVAILABLE;
+    }
+    PulseStatus PaneQueryState(PulsePaneState& out) const noexcept {
+        if (!api_.pane_query_state) return PULSE_ERROR_UNAVAILABLE;
+        out = {};
+        out.size = sizeof(out);
+        return api_.pane_query_state(api_.context, &out);
+    }
+
+    // View
+    PulseStatus ViewSetMode(uint32_t mode) const noexcept {
+        return api_.view_set_mode ? api_.view_set_mode(api_.context, mode) : PULSE_ERROR_UNAVAILABLE;
+    }
+    PulseStatus ViewSetSort(uint32_t column, bool descending = false) const noexcept {
+        return api_.view_set_sort ? api_.view_set_sort(api_.context, column, descending ? 1u : 0u) : PULSE_ERROR_UNAVAILABLE;
+    }
+
+    // Selection
+    PulseStatus SelectionSelectAll() const noexcept {
+        return api_.selection_select_all ? api_.selection_select_all(api_.context) : PULSE_ERROR_UNAVAILABLE;
+    }
+    PulseStatus SelectionInvert() const noexcept {
+        return api_.selection_invert ? api_.selection_invert(api_.context) : PULSE_ERROR_UNAVAILABLE;
+    }
+    PulseStatus SelectionClear() const noexcept {
+        return api_.selection_clear ? api_.selection_clear(api_.context) : PULSE_ERROR_UNAVAILABLE;
+    }
+
+    // V2. The page owns its strings. Continue with ViewRead(page, page.revision, page.NextOffset()).
+    PulseStatus ViewRead(ActionViewPage& page, uint64_t revision = 0, uint32_t offset = 0,
+                         uint32_t limit = PULSE_ACTION_PAGE_LIMIT) const noexcept {
+        page = {};
+        const auto status = EnsureView();
+        if (status != PULSE_OK) return status;
+        const auto read = view_.view_read(view_.context, revision, offset, limit, CopyPage, &page);
+        if (read != PULSE_OK) return read;
+        if (!page.revision || (revision && page.revision != revision) ||
+            offset != page.offset || page.items.size() > limit) {
+            page = {};
+            return PULSE_ERROR_STATE;
+        }
+        return PULSE_OK;
+    }
+    PulseStatus ViewReveal(uint64_t revision, uint32_t row) const noexcept {
+        const auto status = EnsureView();
+        return status == PULSE_OK ? view_.view_reveal(view_.context, revision, row) : status;
+    }
+    PulseStatus SelectionApply(uint64_t revision, std::span<const uint32_t> rows,
+                               uint32_t mode = PULSE_ACTION_SELECT_REPLACE) const noexcept {
+        if (rows.size() > PULSE_ACTION_SELECTION_LIMIT) return PULSE_ERROR_ARGUMENT;
+        const auto status = EnsureView();
+        return status == PULSE_OK ? view_.selection_apply(view_.context, revision, mode, rows.data(),
+            static_cast<uint32_t>(rows.size())) : status;
+    }
+};
+
+// ---- Commands & dynamic pre-popup context menu hooks (pulse.commands V1/V2/V3) ----
+class MenuQueryView {
+    const PulseMenuQuery& raw_;
+
+public:
+    explicit MenuQueryView(const PulseMenuQuery& raw) noexcept : raw_(raw) {}
+    const PulseMenuQuery& Raw() const noexcept { return raw_; }
+    const PulseContextSelectionSnapshot* Selection() const noexcept { return raw_.selection; }
+    bool Cancelled() const noexcept { return raw_.is_cancelled && raw_.is_cancelled(raw_.context) != 0; }
+    PulseStatus OverrideCommand(const PulseMenuCommandOverride& ov) const noexcept {
+        if (!raw_.override_command) return PULSE_ERROR_UNAVAILABLE;
+        return raw_.override_command(raw_.context, &ov);
+    }
+    PulseStatus AddItem(const PulseDynamicMenuItem& item) const noexcept {
+        if (!raw_.add_item) return PULSE_ERROR_UNAVAILABLE;
+        return raw_.add_item(raw_.context, &item);
+    }
+};
+
+using MenuProviderFn = std::function<PulseStatus(const MenuQueryView&)>;
+
+class CommandsClient {
+    PulseCommandsV1 v1_{};
+    PulseCommandsV2 v2_{};
+    PulseCommandsV3 v3_{};
+    uint32_t version_ = 0;
+
+    struct MenuProviderSlot {
+        MenuProviderFn fn;
+
+        static PulseStatus PULSE_CALL Query(void* user, const PulseMenuQuery* query) noexcept {
+            try {
+                if (!user || !query || query->size < sizeof(PulseMenuQuery)) return PULSE_ERROR_ARGUMENT;
+                auto* slot = static_cast<MenuProviderSlot*>(user);
+                if (!slot->fn) return PULSE_OK;
+                const MenuQueryView view(*query);
+                return slot->fn(view);
+            } catch (...) {
+                return PULSE_ERROR_STATE;
+            }
+        }
+    };
+
+public:
+    class MenuProvider {
+        friend class CommandsClient;
+        PulseCommandsV3 api_{};
+        PulseMenuProviderHandle handle_ = 0;
+        std::unique_ptr<MenuProviderSlot> slot_;
+
+    public:
+        MenuProvider() = default;
+        ~MenuProvider() { Reset(); }
+        MenuProvider(const MenuProvider&) = delete;
+        MenuProvider& operator=(const MenuProvider&) = delete;
+        MenuProvider(MenuProvider&& other) noexcept
+            : api_(std::exchange(other.api_, {})),
+              handle_(std::exchange(other.handle_, 0)),
+              slot_(std::move(other.slot_)) {}
+        MenuProvider& operator=(MenuProvider&& other) noexcept {
+            if (this != &other) {
+                Reset();
+                api_ = std::exchange(other.api_, {});
+                handle_ = std::exchange(other.handle_, 0);
+                slot_ = std::move(other.slot_);
+            }
+            return *this;
+        }
+
+        bool Active() const noexcept { return handle_ != 0; }
+        PulseMenuProviderHandle Raw() const noexcept { return handle_; }
+        void Reset() noexcept {
+            const auto h = std::exchange(handle_, 0);
+            if (h != 0 && api_.unregister_menu_provider) {
+                (void)api_.unregister_menu_provider(api_.context, h);
+            }
+            api_ = {};
+            slot_.reset();
+        }
+    };
+
+    CommandsClient() = default;
+    explicit CommandsClient(const PulseCommandsV1& api) noexcept : v1_(api), version_(PULSE_COMMANDS_VERSION_1) {}
+    explicit CommandsClient(const PulseCommandsV2& api) noexcept
+        : v1_{sizeof(PulseCommandsV1), PULSE_COMMANDS_VERSION_1, api.context, api.register_command, api.unregister_command},
+          v2_(api),
+          version_(PULSE_COMMANDS_VERSION_2) {}
+    explicit CommandsClient(const PulseCommandsV3& api) noexcept
+        : v1_{sizeof(PulseCommandsV1), PULSE_COMMANDS_VERSION_1, api.context, api.register_command, api.unregister_command},
+          v2_{sizeof(PulseCommandsV2), PULSE_COMMANDS_VERSION_2, api.context, api.register_command, api.unregister_command,
+              api.update_command, api.set_command_flags},
+          v3_(api),
+          version_(PULSE_COMMANDS_VERSION_3) {}
+
+    PulseStatus Attach(const Host& host) noexcept {
+        PulseCommandsV3 t3{};
+        if (host.Query(PULSE_COMMANDS_INTERFACE_NAME, PULSE_COMMANDS_VERSION_3, t3) == PULSE_OK) {
+            *this = CommandsClient(t3);
+            return PULSE_OK;
+        }
+        PulseCommandsV2 t2{};
+        if (host.Query(PULSE_COMMANDS_INTERFACE_NAME, PULSE_COMMANDS_VERSION_2, t2) == PULSE_OK) {
+            *this = CommandsClient(t2);
+            return PULSE_OK;
+        }
+        PulseCommandsV1 t1{};
+        const auto st = host.Query(PULSE_COMMANDS_INTERFACE_NAME, PULSE_COMMANDS_VERSION_1, t1);
+        if (st == PULSE_OK) *this = CommandsClient(t1);
+        return st;
+    }
+    PulseStatus Init(const Host& host) noexcept { return Attach(host); }
+    static std::optional<CommandsClient> TryQuery(const Host& host) noexcept {
+        CommandsClient out;
+        if (out.Attach(host) == PULSE_OK) return out;
+        return std::nullopt;
+    }
+
+    bool Available() const noexcept { return version_ >= PULSE_COMMANDS_VERSION_1 && v1_.register_command != nullptr; }
+    uint32_t Version() const noexcept { return version_; }
+    bool SupportsV2() const noexcept { return version_ >= PULSE_COMMANDS_VERSION_2; }
+    bool SupportsV3() const noexcept { return version_ >= PULSE_COMMANDS_VERSION_3 && v3_.register_menu_provider != nullptr; }
+    const PulseCommandsV1& TableV1() const noexcept { return v1_; }
+    const PulseCommandsV2& TableV2() const noexcept { return v2_; }
+    const PulseCommandsV3& TableV3() const noexcept { return v3_; }
+
+    PulseStatus RegisterCommand(const PulseCommandDescriptor& descriptor,
+                                std::function<void(PulseCommandId, const PulseContextSelectionSnapshot&)> fn,
+                                CommandRegistration& out) const {
+        if (!Available()) return PULSE_ERROR_UNAVAILABLE;
+        if (SupportsV2()) return out.Register(v2_, descriptor, std::move(fn));
+        return out.Register(v1_, descriptor, std::move(fn));
+    }
+
+    PulseStatus RegisterMenuProvider(MenuProviderFn fn, MenuProvider& out) const {
+        out.Reset();
+        if (!SupportsV3()) return PULSE_ERROR_UNAVAILABLE;
+        if (!fn) return PULSE_ERROR_ARGUMENT;
+        auto slot = std::make_unique<MenuProviderSlot>();
+        slot->fn = std::move(fn);
+        PulseMenuProviderDesc desc{};
+        desc.size = sizeof(desc);
+        desc.query = MenuProviderSlot::Query;
+        desc.user = slot.get();
+        PulseMenuProviderHandle handle = 0;
+        const auto st = v3_.register_menu_provider(v3_.context, &desc, &handle);
+        if (st == PULSE_OK && handle != 0) {
+            out.api_ = v3_;
+            out.handle_ = handle;
+            out.slot_ = std::move(slot);
+        }
+        return st;
+    }
+    std::optional<MenuProvider> RegisterMenuProvider(MenuProviderFn fn, PulseStatus* out_status = nullptr) const {
+        MenuProvider reg;
+        const auto st = RegisterMenuProvider(std::move(fn), reg);
+        if (out_status) *out_status = st;
+        if (st == PULSE_OK) return reg;
+        return std::nullopt;
+    }
+    PulseStatus UnregisterMenuProvider(PulseMenuProviderHandle handle) const noexcept {
+        if (!SupportsV3() || !v3_.unregister_menu_provider) return PULSE_ERROR_UNAVAILABLE;
+        return v3_.unregister_menu_provider(v3_.context, handle);
+    }
+};
+
+// ---- Deep list decorators and details metadata cards (pulse.decorators) ----
+struct DecoratorItem {
+    std::string_view path;
+    bool is_dir = false;
+    uint64_t size_bytes = 0;
+    int64_t modified_unix_ms = 0;
+};
+
+struct DecoratorPill {
+    std::string text;
+    uint32_t tone = PULSE_DECORATOR_TONE_DEFAULT;
+    uint32_t rgb = 0;
+};
+
+struct DecoratorBadge {
+    std::string icon;
+    uint32_t tone = PULSE_DECORATOR_TONE_DEFAULT;
+    uint32_t corner_hint = PULSE_DECORATOR_CORNER_AUTO;
+};
+
+struct ItemDecoration {
+    uint32_t flags = 0;
+    uint32_t row_tone = PULSE_DECORATOR_TONE_DEFAULT;
+    uint32_t row_rgb = 0;
+    float row_alpha = 0.0f;
+    uint32_t name_tone = PULSE_DECORATOR_TONE_DEFAULT;
+    uint32_t name_rgb = 0;
+    std::vector<DecoratorPill> pills;
+    std::vector<DecoratorBadge> badges;
+};
+
+struct DetailsRow {
+    std::string label;
+    std::string value;
+    uint32_t tone = PULSE_DECORATOR_TONE_DEFAULT;
+    bool monospace = false;
+};
+
+struct DetailsSection {
+    std::string title;
+    std::vector<DetailsRow> rows;
+};
+
+struct DecoratorSpec {
+    std::string id;
+    std::string title;
+    std::string extensions;
+    uint32_t applies_to = PULSE_DECORATOR_APPLIES_ALL;
+};
+
+using ItemDecoratorFn = std::function<std::optional<ItemDecoration>(const DecoratorItem&)>;
+using DetailsProviderFn = std::function<std::optional<DetailsSection>(const DecoratorItem&)>;
+
+class DecoratorsClient {
+    PulseDecoratorsV1 api_{};
+
+    struct ProviderSlot {
+        ItemDecoratorFn item_fn;
+        DetailsProviderFn details_fn;
+
+        static PulseStatus PULSE_CALL QueryItems(void* user, const PulseItemDecorationBatch* batch) noexcept {
+            try {
+                if (!user || !batch || batch->size < sizeof(PulseItemDecorationBatch) ||
+                    (batch->count && !batch->items)) {
+                    return PULSE_ERROR_ARGUMENT;
+                }
+                auto* slot = static_cast<ProviderSlot*>(user);
+                if (!slot->item_fn) return PULSE_OK;
+                for (uint32_t i = 0; i < batch->count; ++i) {
+                    if (batch->is_cancelled && batch->is_cancelled(batch->context)) break;
+                    const PulseDecoratorItem& raw = batch->items[i];
+                    DecoratorItem item{
+                        std::string_view(raw.path.data ? raw.path.data : "", raw.path.length),
+                        (raw.flags & PULSE_DECORATOR_ITEM_DIRECTORY) != 0,
+                        raw.size_bytes,
+                        raw.modified_unix_ms,
+                    };
+                    const std::optional<ItemDecoration> value = slot->item_fn(item);
+                    if (!value || !batch->set_decoration) continue;
+                    std::vector<PulseDecoratorPill> raw_pills;
+                    raw_pills.reserve(value->pills.size());
+                    for (const auto& p : value->pills) {
+                        raw_pills.push_back(PulseDecoratorPill{
+                            sizeof(PulseDecoratorPill), p.tone, p.rgb, 0u, View(p.text)});
+                    }
+                    std::vector<PulseDecoratorBadge> raw_badges;
+                    raw_badges.reserve(value->badges.size());
+                    for (const auto& b : value->badges) {
+                        raw_badges.push_back(PulseDecoratorBadge{
+                            sizeof(PulseDecoratorBadge), b.tone, b.corner_hint, 0u, View(b.icon)});
+                    }
+                    PulseItemDecoration out{};
+                    out.size = sizeof(out);
+                    out.flags = value->flags;
+                    out.row_tone = value->row_tone;
+                    out.row_rgb = value->row_rgb;
+                    out.row_alpha = value->row_alpha;
+                    out.name_tone = value->name_tone;
+                    out.name_rgb = value->name_rgb;
+                    out.pill_count = static_cast<uint32_t>(raw_pills.size());
+                    out.pills = raw_pills.empty() ? nullptr : raw_pills.data();
+                    out.badge_count = static_cast<uint32_t>(raw_badges.size());
+                    out.badges = raw_badges.empty() ? nullptr : raw_badges.data();
+                    (void)batch->set_decoration(batch->context, i, &out);
+                }
+                return PULSE_OK;
+            } catch (...) {
+                return PULSE_ERROR_STATE;
+            }
+        }
+
+        static PulseStatus PULSE_CALL QueryDetails(void* user, const PulseDetailsRequest* req) noexcept {
+            try {
+                if (!user || !req || req->size < sizeof(PulseDetailsRequest) || !req->item) {
+                    return PULSE_ERROR_ARGUMENT;
+                }
+                if (req->is_cancelled && req->is_cancelled(req->context)) return PULSE_OK;
+                auto* slot = static_cast<ProviderSlot*>(user);
+                if (!slot->details_fn) return PULSE_OK;
+                const PulseDecoratorItem& raw = *req->item;
+                DecoratorItem item{
+                    std::string_view(raw.path.data ? raw.path.data : "", raw.path.length),
+                    (raw.flags & PULSE_DECORATOR_ITEM_DIRECTORY) != 0,
+                    raw.size_bytes,
+                    raw.modified_unix_ms,
+                };
+                const std::optional<DetailsSection> sec = slot->details_fn(item);
+                if (!sec || !req->set_section) return PULSE_OK;
+                std::vector<PulseDetailsRow> raw_rows;
+                raw_rows.reserve(sec->rows.size());
+                for (const auto& r : sec->rows) {
+                    raw_rows.push_back(PulseDetailsRow{
+                        sizeof(PulseDetailsRow), r.tone, r.monospace ? 1u : 0u, 0u, View(r.label), View(r.value)});
+                }
+                PulseDetailsSection out{};
+                out.size = sizeof(out);
+                out.row_count = static_cast<uint32_t>(raw_rows.size());
+                out.title = View(sec->title);
+                out.rows = raw_rows.empty() ? nullptr : raw_rows.data();
+                return req->set_section(req->context, &out);
+            } catch (...) {
+                return PULSE_ERROR_STATE;
+            }
+        }
+    };
+
+public:
+    class Registration {
+        friend class DecoratorsClient;
+        PulseDecoratorsV1 api_{};
+        PulseDecoratorHandle handle_ = 0;
+        std::unique_ptr<ProviderSlot> slot_;
+
+    public:
+        Registration() = default;
+        ~Registration() { Reset(); }
+        Registration(const Registration&) = delete;
+        Registration& operator=(const Registration&) = delete;
+        Registration(Registration&& other) noexcept
+            : api_(std::exchange(other.api_, {})),
+              handle_(std::exchange(other.handle_, 0)),
+              slot_(std::move(other.slot_)) {}
+        Registration& operator=(Registration&& other) noexcept {
+            if (this != &other) {
+                Reset();
+                api_ = std::exchange(other.api_, {});
+                handle_ = std::exchange(other.handle_, 0);
+                slot_ = std::move(other.slot_);
+            }
+            return *this;
+        }
+
+        bool Active() const noexcept { return handle_ != 0; }
+        PulseDecoratorHandle Raw() const noexcept { return handle_; }
+        void Reset() noexcept {
+            const auto h = std::exchange(handle_, 0);
+            if (h != 0 && api_.unregister) (void)api_.unregister(api_.context, h);
+            api_ = {};
+            slot_.reset();
+        }
+        PulseStatus Invalidate(std::string_view path = {}) const noexcept {
+            if (handle_ == 0 || !api_.invalidate) return PULSE_ERROR_STATE;
+            return api_.invalidate(api_.context, handle_, View(path));
+        }
+    };
+
+    DecoratorsClient() = default;
+    explicit DecoratorsClient(const PulseDecoratorsV1& api) noexcept : api_(api) {}
+
+    PulseStatus Attach(const Host& host) noexcept {
+        PulseDecoratorsV1 table{};
+        const auto st = host.Query(PULSE_DECORATORS_INTERFACE, PULSE_DECORATORS_VERSION_1, table);
+        if (st == PULSE_OK) api_ = table;
+        return st;
+    }
+    PulseStatus Init(const Host& host) noexcept { return Attach(host); }
+    static std::optional<DecoratorsClient> TryQuery(const Host& host) noexcept {
+        DecoratorsClient out;
+        if (out.Attach(host) == PULSE_OK) return out;
+        return std::nullopt;
+    }
+
+    bool Available() const noexcept { return api_.register_item_decorator != nullptr; }
+    const PulseDecoratorsV1& Table() const noexcept { return api_; }
+    const PulseDecoratorsV1& Raw() const noexcept { return api_; }
+
+    PulseStatus RegisterItemDecorator(const DecoratorSpec& spec, ItemDecoratorFn fn, Registration& out) const {
+        out.Reset();
+        if (!api_.register_item_decorator) return PULSE_ERROR_UNAVAILABLE;
+        if (!fn) return PULSE_ERROR_ARGUMENT;
+        auto slot = std::make_unique<ProviderSlot>();
+        slot->item_fn = std::move(fn);
+        PulseItemDecoratorDesc desc{};
+        desc.size = sizeof(desc);
+        desc.applies_to = spec.applies_to;
+        desc.id = View(spec.id);
+        desc.title = View(spec.title);
+        desc.extensions = View(spec.extensions);
+        desc.query = ProviderSlot::QueryItems;
+        desc.user = slot.get();
+        PulseDecoratorHandle raw = 0;
+        const PulseStatus st = api_.register_item_decorator(api_.context, &desc, &raw);
+        if (st == PULSE_OK && raw != 0) {
+            out.api_ = api_;
+            out.handle_ = raw;
+            out.slot_ = std::move(slot);
+        }
+        return st;
+    }
+    std::optional<Registration> RegisterItemDecorator(const DecoratorSpec& spec, ItemDecoratorFn fn,
+                                                      PulseStatus* out_status = nullptr) const {
+        Registration reg;
+        const auto st = RegisterItemDecorator(spec, std::move(fn), reg);
+        if (out_status) *out_status = st;
+        if (st == PULSE_OK) return reg;
+        return std::nullopt;
+    }
+
+    PulseStatus RegisterDetailsProvider(const DecoratorSpec& spec, DetailsProviderFn fn, Registration& out) const {
+        out.Reset();
+        if (!api_.register_details_provider) return PULSE_ERROR_UNAVAILABLE;
+        if (!fn) return PULSE_ERROR_ARGUMENT;
+        auto slot = std::make_unique<ProviderSlot>();
+        slot->details_fn = std::move(fn);
+        PulseDetailsProviderDesc desc{};
+        desc.size = sizeof(desc);
+        desc.applies_to = spec.applies_to;
+        desc.id = View(spec.id);
+        desc.title = View(spec.title);
+        desc.extensions = View(spec.extensions);
+        desc.query = ProviderSlot::QueryDetails;
+        desc.user = slot.get();
+        PulseDecoratorHandle raw = 0;
+        const PulseStatus st = api_.register_details_provider(api_.context, &desc, &raw);
+        if (st == PULSE_OK && raw != 0) {
+            out.api_ = api_;
+            out.handle_ = raw;
+            out.slot_ = std::move(slot);
+        }
+        return st;
+    }
+    std::optional<Registration> RegisterDetailsProvider(const DecoratorSpec& spec, DetailsProviderFn fn,
+                                                        PulseStatus* out_status = nullptr) const {
+        Registration reg;
+        const auto st = RegisterDetailsProvider(spec, std::move(fn), reg);
+        if (out_status) *out_status = st;
+        if (st == PULSE_OK) return reg;
+        return std::nullopt;
+    }
+
+    PulseStatus Invalidate(PulseDecoratorHandle handle, std::string_view path = {}) const noexcept {
+        if (!api_.invalidate) return PULSE_ERROR_UNAVAILABLE;
+        return api_.invalidate(api_.context, handle, View(path));
+    }
+    PulseStatus Unregister(PulseDecoratorHandle handle) const noexcept {
+        if (!api_.unregister) return PULSE_ERROR_UNAVAILABLE;
+        return api_.unregister(api_.context, handle);
+    }
+};
+
+// ---- Custom sidebar sections and 2-level trees (pulse.sidebar) ----
+struct SidebarSectionSpec {
+    std::string id;
+    std::string title;
+    std::string rail_title;
+    std::string icon;
+    uint32_t icon_tone = PULSE_SIDEBAR_TONE_DEFAULT;
+    uint32_t flags = 0;
+};
+
+struct SidebarItemSpec {
+    std::string id;
+    std::string parent_id;
+    std::string label;
+    std::string detail;
+    std::string icon;
+    std::string badge_text;
+    uint32_t icon_tone = PULSE_SIDEBAR_TONE_DEFAULT;
+    uint32_t badge_tone = PULSE_SIDEBAR_TONE_DEFAULT;
+    uint32_t action_kind = PULSE_SIDEBAR_ACTION_NONE;
+    uint32_t flags = 0;
+    std::string target_path;
+    std::function<void(std::string_view)> on_activate;
+    std::function<void(std::string_view, bool)> on_toggle_expand;
+};
+
+class SidebarClient {
+    PulseSidebarV1 api_{};
+
+    struct ItemSlot : std::enable_shared_from_this<ItemSlot> {
+        std::function<void(std::string_view)> on_activate;
+        std::function<void(std::string_view, bool)> on_toggle_expand;
+
+        static void PULSE_CALL OnActivate(void* user, PulseSidebarSectionHandle, PulseStringView item_id) noexcept {
+            try {
+                if (!user) return;
+                auto self = static_cast<ItemSlot*>(user)->shared_from_this();
+                auto fn = self->on_activate;
+                if (fn) fn(std::string_view(item_id.data ? item_id.data : "", item_id.length));
+            } catch (...) {}
+        }
+        static void PULSE_CALL OnToggleExpand(void* user, PulseSidebarSectionHandle, PulseStringView item_id,
+                                              uint32_t expanded) noexcept {
+            try {
+                if (!user) return;
+                auto self = static_cast<ItemSlot*>(user)->shared_from_this();
+                auto fn = self->on_toggle_expand;
+                if (fn) fn(std::string_view(item_id.data ? item_id.data : "", item_id.length), expanded != 0);
+            } catch (...) {}
+        }
+    };
+
+public:
+    class Section {
+        friend class SidebarClient;
+        PulseSidebarV1 api_{};
+        PulseSidebarSectionHandle handle_ = 0;
+        std::map<std::string, std::shared_ptr<ItemSlot>> item_slots_;
+
+    public:
+        Section() = default;
+        ~Section() { Reset(); }
+        Section(const Section&) = delete;
+        Section& operator=(const Section&) = delete;
+        Section(Section&& other) noexcept
+            : api_(std::exchange(other.api_, {})),
+              handle_(std::exchange(other.handle_, 0)),
+              item_slots_(std::move(other.item_slots_)) {}
+        Section& operator=(Section&& other) noexcept {
+            if (this != &other) {
+                Reset();
+                api_ = std::exchange(other.api_, {});
+                handle_ = std::exchange(other.handle_, 0);
+                item_slots_ = std::move(other.item_slots_);
+            }
+            return *this;
+        }
+
+        bool Active() const noexcept { return handle_ != 0; }
+        PulseSidebarSectionHandle Raw() const noexcept { return handle_; }
+        void Reset() noexcept {
+            const auto h = std::exchange(handle_, 0);
+            if (h != 0 && api_.unregister_section) (void)api_.unregister_section(api_.context, h);
+            api_ = {};
+            item_slots_.clear();
+        }
+
+        PulseStatus UpsertItem(const SidebarItemSpec& spec) {
+            if (handle_ == 0 || !api_.upsert_item) return PULSE_ERROR_STATE;
+            std::shared_ptr<ItemSlot> slot;
+            if (spec.on_activate || spec.on_toggle_expand) {
+                slot = std::make_shared<ItemSlot>();
+                slot->on_activate = spec.on_activate;
+                slot->on_toggle_expand = spec.on_toggle_expand;
+            }
+            PulseSidebarItemDesc desc{};
+            desc.size = sizeof(desc);
+            desc.flags = spec.flags;
+            desc.id = View(spec.id);
+            desc.parent_id = View(spec.parent_id);
+            desc.label = View(spec.label);
+            desc.detail = View(spec.detail);
+            desc.icon = View(spec.icon);
+            desc.badge_text = View(spec.badge_text);
+            desc.icon_tone = spec.icon_tone;
+            desc.badge_tone = spec.badge_tone;
+            desc.action_kind = spec.action_kind;
+            desc.target_path = View(spec.target_path);
+            desc.on_activate = (slot && slot->on_activate) ? ItemSlot::OnActivate : nullptr;
+            desc.on_toggle_expand = (slot && slot->on_toggle_expand) ? ItemSlot::OnToggleExpand : nullptr;
+            desc.user = slot ? slot.get() : nullptr;
+            const PulseStatus st = api_.upsert_item(api_.context, handle_, &desc);
+            if (st == PULSE_OK) {
+                if (slot) item_slots_[spec.id] = std::move(slot);
+                else item_slots_.erase(spec.id);
+            }
+            return st;
+        }
+
+        PulseStatus RemoveItem(std::string_view item_id) {
+            if (handle_ == 0 || !api_.remove_item) return PULSE_ERROR_STATE;
+            const PulseStatus st = api_.remove_item(api_.context, handle_, View(item_id));
+            if (st == PULSE_OK) {
+                const auto it = item_slots_.find(std::string(item_id));
+                if (it != item_slots_.end()) item_slots_.erase(it);
+            }
+            return st;
+        }
+
+        // Any-thread safe: updates badge_text and badge_tone atomically on the host.
+        PulseStatus SetItemBadge(std::string_view item_id, std::string_view badge_text,
+                                 uint32_t badge_tone = PULSE_SIDEBAR_TONE_DEFAULT) const noexcept {
+            if (handle_ == 0 || !api_.set_item_badge) return PULSE_ERROR_STATE;
+            return api_.set_item_badge(api_.context, handle_, View(item_id), View(badge_text), badge_tone);
+        }
+    };
+
+    SidebarClient() = default;
+    explicit SidebarClient(const PulseSidebarV1& api) noexcept : api_(api) {}
+
+    PulseStatus Attach(const Host& host) noexcept {
+        PulseSidebarV1 table{};
+        const auto st = host.Query(PULSE_SIDEBAR_INTERFACE, PULSE_SIDEBAR_VERSION_1, table);
+        if (st == PULSE_OK) api_ = table;
+        return st;
+    }
+    PulseStatus Init(const Host& host) noexcept { return Attach(host); }
+    static std::optional<SidebarClient> TryQuery(const Host& host) noexcept {
+        SidebarClient out;
+        if (out.Attach(host) == PULSE_OK) return out;
+        return std::nullopt;
+    }
+
+    bool Available() const noexcept { return api_.register_section != nullptr; }
+    const PulseSidebarV1& Table() const noexcept { return api_; }
+    const PulseSidebarV1& Raw() const noexcept { return api_; }
+
+    PulseStatus RegisterSection(const SidebarSectionSpec& spec, Section& out) const {
+        out.Reset();
+        if (!api_.register_section) return PULSE_ERROR_UNAVAILABLE;
+        PulseSidebarSectionDesc desc{};
+        desc.size = sizeof(desc);
+        desc.flags = spec.flags;
+        desc.id = View(spec.id);
+        desc.title = View(spec.title);
+        desc.rail_title = View(spec.rail_title);
+        desc.icon = View(spec.icon);
+        desc.icon_tone = spec.icon_tone;
+        PulseSidebarSectionHandle raw = 0;
+        const PulseStatus st = api_.register_section(api_.context, &desc, &raw);
+        if (st == PULSE_OK && raw != 0) {
+            out.api_ = api_;
+            out.handle_ = raw;
+        }
+        return st;
+    }
+    std::optional<Section> RegisterSection(const SidebarSectionSpec& spec, PulseStatus* out_status = nullptr) const {
+        Section sec;
+        const auto st = RegisterSection(spec, sec);
+        if (out_status) *out_status = st;
+        if (st == PULSE_OK) return sec;
+        return std::nullopt;
+    }
+    PulseStatus UnregisterSection(PulseSidebarSectionHandle handle) const noexcept {
+        if (!api_.unregister_section) return PULSE_ERROR_UNAVAILABLE;
+        return api_.unregister_section(api_.context, handle);
+    }
+    PulseStatus UpsertItem(PulseSidebarSectionHandle handle, const PulseSidebarItemDesc& desc) const noexcept {
+        if (!api_.upsert_item) return PULSE_ERROR_UNAVAILABLE;
+        return api_.upsert_item(api_.context, handle, &desc);
+    }
+    PulseStatus RemoveItem(PulseSidebarSectionHandle handle, std::string_view item_id) const noexcept {
+        if (!api_.remove_item) return PULSE_ERROR_UNAVAILABLE;
+        return api_.remove_item(api_.context, handle, View(item_id));
+    }
+    // Any-thread safe.
+    PulseStatus SetItemBadge(PulseSidebarSectionHandle handle, std::string_view item_id,
+                             std::string_view badge_text,
+                             uint32_t badge_tone = PULSE_SIDEBAR_TONE_DEFAULT) const noexcept {
+        if (!api_.set_item_badge) return PULSE_ERROR_UNAVAILABLE;
+        return api_.set_item_badge(api_.context, handle, View(item_id), View(badge_text), badge_tone);
+    }
+};
+
+// ---- Controlled AI tools and context providers (pulse.ai.tools) ----
+struct AiToolSpec {
+    std::string id;
+    std::string title;
+    std::string description;
+    std::string input_schema_json = R"({"type":"object"})";
+    uint32_t risk = PULSE_AI_RISK_EXTERNAL;
+    uint32_t timeout_ms = 0;
+};
+
+class AiToolInvocationView {
+    const PulseAiToolInvocation& raw_;
+
+public:
+    explicit AiToolInvocationView(const PulseAiToolInvocation& raw) noexcept : raw_(raw) {}
+    const PulseAiToolInvocation& Raw() const noexcept { return raw_; }
+    std::string_view ArgumentsJson() const noexcept {
+        return std::string_view(raw_.arguments_json.data ? raw_.arguments_json.data : "", raw_.arguments_json.length);
+    }
+    bool Cancelled() const noexcept { return raw_.is_cancelled && raw_.is_cancelled(raw_.context) != 0; }
+    PulseStatus SetResultJson(std::string_view json_utf8) const noexcept {
+        if (!raw_.set_result_json) return PULSE_ERROR_UNAVAILABLE;
+        return raw_.set_result_json(raw_.context, View(json_utf8));
+    }
+    PulseStatus SetError(std::string_view code, std::string_view message) const noexcept {
+        if (!raw_.set_error) return PULSE_ERROR_UNAVAILABLE;
+        return raw_.set_error(raw_.context, View(code), View(message));
+    }
+};
+
+struct AiContextProviderSpec {
+    std::string id;
+    std::string title;
+};
+
+class AiContextRequestView {
+    const PulseAiContextRequest& raw_;
+
+public:
+    explicit AiContextRequestView(const PulseAiContextRequest& raw) noexcept : raw_(raw) {}
+    const PulseAiContextRequest& Raw() const noexcept { return raw_; }
+    std::string_view Directory() const noexcept {
+        return std::string_view(raw_.directory.data ? raw_.directory.data : "", raw_.directory.length);
+    }
+    uint32_t SelectedCount() const noexcept { return raw_.selected_paths ? raw_.selected_count : 0u; }
+    std::string_view SelectedPath(uint32_t index) const noexcept {
+        if (!raw_.selected_paths || index >= raw_.selected_count) return {};
+        const auto& v = raw_.selected_paths[index];
+        return std::string_view(v.data ? v.data : "", v.length);
+    }
+    bool Cancelled() const noexcept { return raw_.is_cancelled && raw_.is_cancelled(raw_.context) != 0; }
+    PulseStatus SetContext(std::string_view text_utf8) const noexcept {
+        if (!raw_.set_context) return PULSE_ERROR_UNAVAILABLE;
+        return raw_.set_context(raw_.context, View(text_utf8));
+    }
+};
+
+using AiToolInvokeFn = std::function<PulseStatus(const AiToolInvocationView&)>;
+using AiContextFn = std::function<PulseStatus(const AiContextRequestView&)>;
+
+class AiToolsClient {
+    PulseAiToolsV1 api_{};
+
+    struct ToolSlot {
+        AiToolInvokeFn fn;
+        static PulseStatus PULSE_CALL Invoke(void* user, const PulseAiToolInvocation* inv) noexcept {
+            try {
+                if (!user || !inv || inv->size < sizeof(PulseAiToolInvocation)) return PULSE_ERROR_ARGUMENT;
+                auto* slot = static_cast<ToolSlot*>(user);
+                if (!slot->fn) return PULSE_ERROR_STATE;
+                const AiToolInvocationView view(*inv);
+                return slot->fn(view);
+            } catch (...) {
+                return PULSE_ERROR_STATE;
+            }
+        }
+    };
+
+    struct ContextSlot {
+        AiContextFn fn;
+        static PulseStatus PULSE_CALL Provide(void* user, const PulseAiContextRequest* req) noexcept {
+            try {
+                if (!user || !req || req->size < sizeof(PulseAiContextRequest)) return PULSE_ERROR_ARGUMENT;
+                auto* slot = static_cast<ContextSlot*>(user);
+                if (!slot->fn) return PULSE_OK;
+                const AiContextRequestView view(*req);
+                return slot->fn(view);
+            } catch (...) {
+                return PULSE_ERROR_STATE;
+            }
+        }
+    };
+
+public:
+    class ToolRegistration {
+        friend class AiToolsClient;
+        PulseAiToolsV1 api_{};
+        PulseAiToolHandle handle_ = 0;
+        std::unique_ptr<ToolSlot> slot_;
+
+    public:
+        ToolRegistration() = default;
+        ~ToolRegistration() { Reset(); }
+        ToolRegistration(const ToolRegistration&) = delete;
+        ToolRegistration& operator=(const ToolRegistration&) = delete;
+        ToolRegistration(ToolRegistration&& other) noexcept
+            : api_(std::exchange(other.api_, {})),
+              handle_(std::exchange(other.handle_, 0)),
+              slot_(std::move(other.slot_)) {}
+        ToolRegistration& operator=(ToolRegistration&& other) noexcept {
+            if (this != &other) {
+                Reset();
+                api_ = std::exchange(other.api_, {});
+                handle_ = std::exchange(other.handle_, 0);
+                slot_ = std::move(other.slot_);
+            }
+            return *this;
+        }
+
+        bool Active() const noexcept { return handle_ != 0; }
+        PulseAiToolHandle Raw() const noexcept { return handle_; }
+        void Reset() noexcept {
+            const auto h = std::exchange(handle_, 0);
+            if (h != 0 && api_.unregister_tool) (void)api_.unregister_tool(api_.context, h);
+            api_ = {};
+            slot_.reset();
+        }
+    };
+
+    class ContextRegistration {
+        friend class AiToolsClient;
+        PulseAiToolsV1 api_{};
+        PulseAiContextHandle handle_ = 0;
+        std::unique_ptr<ContextSlot> slot_;
+
+    public:
+        ContextRegistration() = default;
+        ~ContextRegistration() { Reset(); }
+        ContextRegistration(const ContextRegistration&) = delete;
+        ContextRegistration& operator=(const ContextRegistration&) = delete;
+        ContextRegistration(ContextRegistration&& other) noexcept
+            : api_(std::exchange(other.api_, {})),
+              handle_(std::exchange(other.handle_, 0)),
+              slot_(std::move(other.slot_)) {}
+        ContextRegistration& operator=(ContextRegistration&& other) noexcept {
+            if (this != &other) {
+                Reset();
+                api_ = std::exchange(other.api_, {});
+                handle_ = std::exchange(other.handle_, 0);
+                slot_ = std::move(other.slot_);
+            }
+            return *this;
+        }
+
+        bool Active() const noexcept { return handle_ != 0; }
+        PulseAiContextHandle Raw() const noexcept { return handle_; }
+        void Reset() noexcept {
+            const auto h = std::exchange(handle_, 0);
+            if (h != 0 && api_.unregister_context_provider) {
+                (void)api_.unregister_context_provider(api_.context, h);
+            }
+            api_ = {};
+            slot_.reset();
+        }
+    };
+
+    AiToolsClient() = default;
+    explicit AiToolsClient(const PulseAiToolsV1& api) noexcept : api_(api) {}
+
+    PulseStatus Attach(const Host& host) noexcept {
+        PulseAiToolsV1 table{};
+        const auto st = host.Query(PULSE_AI_TOOLS_INTERFACE, PULSE_AI_TOOLS_VERSION_1, table);
+        if (st == PULSE_OK) api_ = table;
+        return st;
+    }
+    PulseStatus Init(const Host& host) noexcept { return Attach(host); }
+    static std::optional<AiToolsClient> TryQuery(const Host& host) noexcept {
+        AiToolsClient out;
+        if (out.Attach(host) == PULSE_OK) return out;
+        return std::nullopt;
+    }
+
+    bool Available() const noexcept { return api_.register_tool != nullptr; }
+    const PulseAiToolsV1& Table() const noexcept { return api_; }
+    const PulseAiToolsV1& Raw() const noexcept { return api_; }
+
+    PulseStatus RegisterTool(const AiToolSpec& spec, AiToolInvokeFn fn, ToolRegistration& out) const {
+        out.Reset();
+        if (!api_.register_tool) return PULSE_ERROR_UNAVAILABLE;
+        if (!fn) return PULSE_ERROR_ARGUMENT;
+        auto slot = std::make_unique<ToolSlot>();
+        slot->fn = std::move(fn);
+        PulseAiToolDesc desc{};
+        desc.size = sizeof(desc);
+        desc.risk = spec.risk;
+        desc.id = View(spec.id);
+        desc.title = View(spec.title);
+        desc.description = View(spec.description);
+        desc.input_schema_json = View(spec.input_schema_json);
+        desc.timeout_ms = spec.timeout_ms;
+        desc.invoke = ToolSlot::Invoke;
+        desc.user = slot.get();
+        PulseAiToolHandle raw = 0;
+        const PulseStatus st = api_.register_tool(api_.context, &desc, &raw);
+        if (st == PULSE_OK && raw != 0) {
+            out.api_ = api_;
+            out.handle_ = raw;
+            out.slot_ = std::move(slot);
+        }
+        return st;
+    }
+    std::optional<ToolRegistration> RegisterTool(const AiToolSpec& spec, AiToolInvokeFn fn,
+                                                 PulseStatus* out_status = nullptr) const {
+        ToolRegistration reg;
+        const auto st = RegisterTool(spec, std::move(fn), reg);
+        if (out_status) *out_status = st;
+        if (st == PULSE_OK) return reg;
+        return std::nullopt;
+    }
+
+    PulseStatus RegisterContextProvider(const AiContextProviderSpec& spec, AiContextFn fn,
+                                        ContextRegistration& out) const {
+        out.Reset();
+        if (!api_.register_context_provider) return PULSE_ERROR_UNAVAILABLE;
+        if (!fn) return PULSE_ERROR_ARGUMENT;
+        auto slot = std::make_unique<ContextSlot>();
+        slot->fn = std::move(fn);
+        PulseAiContextProviderDesc desc{};
+        desc.size = sizeof(desc);
+        desc.id = View(spec.id);
+        desc.title = View(spec.title);
+        desc.provide = ContextSlot::Provide;
+        desc.user = slot.get();
+        PulseAiContextHandle raw = 0;
+        const PulseStatus st = api_.register_context_provider(api_.context, &desc, &raw);
+        if (st == PULSE_OK && raw != 0) {
+            out.api_ = api_;
+            out.handle_ = raw;
+            out.slot_ = std::move(slot);
+        }
+        return st;
+    }
+    std::optional<ContextRegistration> RegisterContextProvider(const AiContextProviderSpec& spec, AiContextFn fn,
+                                                               PulseStatus* out_status = nullptr) const {
+        ContextRegistration reg;
+        const auto st = RegisterContextProvider(spec, std::move(fn), reg);
+        if (out_status) *out_status = st;
+        if (st == PULSE_OK) return reg;
+        return std::nullopt;
+    }
+
+    PulseStatus UnregisterTool(PulseAiToolHandle handle) const noexcept {
+        if (!api_.unregister_tool) return PULSE_ERROR_UNAVAILABLE;
+        return api_.unregister_tool(api_.context, handle);
+    }
+    PulseStatus UnregisterContextProvider(PulseAiContextHandle handle) const noexcept {
+        if (!api_.unregister_context_provider) return PULSE_ERROR_UNAVAILABLE;
+        return api_.unregister_context_provider(api_.context, handle);
     }
 };
 }

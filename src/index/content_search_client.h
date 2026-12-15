@@ -33,9 +33,14 @@ public:
     bool InstantMode() const { return mode_ != ContentAgentMode::LegacyWriter; }
     void SearchAsync(ContentSearchRequest request);
     void Cancel(uint64_t session_id = 0);
+    void CancelForReplacement(uint64_t session_id);
+    void CancelIfCurrent(uint64_t session_id, uint64_t generation);
     bool TakeUpdate(ContentSearchUpdate& update);
     uint64_t CurrentGeneration() const { return generation_.load(); }
     void Configure(const ContentIndexConfig& config);
+    void SetContentFolders(const ContentIndexConfig& folders);
+    ContentIndexConfig GetContentFolders() const;
+    bool HasContentFolder(const std::wstring& path) const;
     ContentIndexConfig GetConfig() const;
     bool ConfigurationReady() const { return config_ready_.load(); }
     ContentIndexStatus GetStatus() const;
@@ -45,6 +50,7 @@ private:
     friend struct ContentRefreshTestPeer;
     struct Command { uint32_t type; std::vector<uint8_t> payload; };
     void Worker();
+    void CancelLocked(uint64_t session_id, bool closing = true);
     void EnsureWorker();
     struct ActiveQuery {
         uint64_t session_id = 0, generation = 0;
@@ -87,6 +93,8 @@ private:
     std::map<uint64_t, uint64_t> current_sessions_;
     std::deque<Command> commands_;
     ContentIndexConfig config_;
+    ContentIndexConfig folders_;
+    bool building_folders_ = false; // worker thread only
     ContentIndexStatus status_;
     std::mutex updates_mu_;
     std::deque<ContentSearchUpdate> updates_;

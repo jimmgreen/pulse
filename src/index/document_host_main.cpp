@@ -1,10 +1,19 @@
 #include "document_protocol.h"
+#include "document_office_phases.h"
 #include "../fs/cloud_state.h"
 #include "document_filter.h"
+#include "document_formats.h"
+#include "document_packages.h"
+#include "document_design.h"
 #include "office_ooxml.h"
 #include "pdfium_text.h"
+#ifdef PULSE_SEARCH_ENHANCED
+#include "search_pack/assets.h"
+#include "search_pack/ocr.h"
+#endif
 #include "document_memory_trace.h"
 #include "document_file_version.h"
+#include "document_source_digest.h"
 #include <windows.h>
 #include <objbase.h>
 #include <filterr.h>
@@ -15,6 +24,8 @@
 #include <thread>
 
 namespace {
+namespace office_phase = pulse::index::office_phase;
+
 bool ReadAll(HANDLE pipe, void* output, DWORD size) {
     auto* bytes = static_cast<uint8_t*>(output);
     while (size) {
@@ -37,11 +48,12 @@ bool WriteAll(HANDLE pipe, HANDLE ready, const void* input, DWORD size) {
 DWORD Extract(const std::wstring& path, uint64_t maximum_bytes, std::wstring& body, uint64_t& size,
               std::wstring_view stop_needle, bool case_sensitive, pulse::index::DocumentReadMetrics& metrics,
               const pulse::index::document::Request& request, pulse::index::document::Begin& begin,
-              bool& began, HANDLE output, HANDLE ready) {
+              bool& began, uint32_t& flags, pulse::index::document::SourceDigest& digest, HANDLE output, HANDLE ready) {
     // Keep the checked file stable while OPC/IFilter reopen it by name. File
     // access itself is inside the parent's cancellation and timeout boundary.
+    office_phase::Mark(office_phase::Phase::Open);
     HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-        OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (file == INVALID_HANDLE_VALUE) return GetLastError();
     struct File { HANDLE value; ~File() { CloseHandle(value); } } owner{file};
     BY_HANDLE_FILE_INFORMATION info{};
@@ -59,11 +71,37 @@ DWORD Extract(const std::wstring& path, uint64_t maximum_bytes, std::wstring& bo
     std::wstring ext = dot == std::wstring::npos ? L"" : path.substr(dot);
     std::transform(ext.begin(), ext.end(), ext.begin(), [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
     HRESULT hr = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
-    if (ext == L".docx" || ext == L".xlsx" || ext == L".pptx")
-        hr = pulse::index::ExtractOfficeOpenXml(path, body, stop_needle, case_sensitive, &metrics);
-    else if (ext == L".doc" || ext == L".xls" || ext == L".ppt" || ext == L".rtf") {
+    using pulse::index::document::Format;
+    const auto format = pulse::index::document::FormatFor(ext);
+    if (format == Format::Package) {
+        hr = pulse::index::packages::Extract(file, path, ext, body);
+    } else if (format == Format::Design) {
+        hr = pulse::index::design::Extract(file, path, ext, body, request.expected_config);
+    } else if (format == Format::OpenXml || format == Format::Wps) {
+        using namespace pulse::index::document;
+        const bool digest_requested = request.expected_config == kRequestDigestProof && file_bytes <= kMaximumDigestBytes;
+        const bool requested = !(request.flags & 2) && (begin.flags & 1) &&
+            (request.expected_config == kRequestBodyProof || digest_requested);
+        bool complete = false;
+        hr = pulse::index::ExtractOfficeOpenXml(path, body, stop_needle, case_sensitive, &metrics,
+            requested ? &complete : nullptr, digest_requested);
+        // WPS also writes OPC packages with its own suffixes. Older binary
+        // files require the filter registered by the installed office suite.
+        if (format == Format::Wps && FAILED(hr) && hr != E_OUTOFMEMORY && hr != E_ACCESSDENIED) {
+            body.clear();
+            pulse::index::DocumentMetricScope timing(metrics.filter_us);
+            hr = pulse::index::ExtractOfficeFilter(path, body, stop_needle, case_sensitive);
+        } else if (SUCCEEDED(hr) && complete) {
+            if (!digest_requested) flags = kResponseCompleteBody;
+            else if (DigestSource(file, file_bytes, digest)) flags = kResponseCompleteBody | kResponseSourceDigest;
+        }
+    } else if (format == Format::Filter) {
         pulse::index::DocumentMetricScope timing(metrics.filter_us);
         hr = pulse::index::ExtractOfficeFilter(path, body, stop_needle, case_sensitive);
+#ifdef PULSE_SEARCH_ENHANCED
+    } else if (pulse::index::enhanced::ImageExtension(ext)) {
+        hr = pulse::index::enhanced::RecognizeImage(file, file_bytes, body);
+#endif
     } else if (ext == L".pdf") {
         const bool filter_only = begin.engine == 2;
         if (!filter_only) {
@@ -100,6 +138,7 @@ DWORD Extract(const std::wstring& path, uint64_t maximum_bytes, std::wstring& bo
 }
 }
 int wmain(int argc, wchar_t** argv) {
+    const auto entered_us = pulse::index::DocumentMicros();
     if (argc != 5) return 1;
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
     const auto input = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(_wcstoui64(argv[1], nullptr, 10)));
@@ -107,7 +146,11 @@ int wmain(int argc, wchar_t** argv) {
     const auto request_ready = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(_wcstoui64(argv[3], nullptr, 10)));
     const auto response_ready = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(_wcstoui64(argv[4], nullptr, 10)));
     if (!input || !output || !request_ready || !response_ready) return 1;
+    office_phase::ChildView phase_view;
+    phase_view.Attach(entered_us);
+    office_phase::Mark(office_phase::Phase::Com);
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 2;
+    office_phase::Mark(office_phase::Phase::Ready);
     using namespace pulse::index::document;
     pulse::index::DocumentMemoryTrace memory_trace;
     uint64_t document_sequence = 0;
@@ -133,14 +176,19 @@ int wmain(int argc, wchar_t** argv) {
             Begin begin;
             begin.config_mode = PdfEngineMode();
             const auto dot = path.find_last_of(L'.');
-            const bool pdf = dot != std::wstring::npos && _wcsicmp(path.c_str() + dot, L".pdf") == 0;
+            const wchar_t* ext = dot != std::wstring::npos ? path.c_str() + dot : L"";
+            phase_view.EnableFile(_wcsicmp(ext, L".docx") == 0 || _wcsicmp(ext, L".xlsx") == 0 ||
+                _wcsicmp(ext, L".pptx") == 0);
+            const bool pdf = _wcsicmp(ext, L".pdf") == 0;
             begin.engine = pdf ? ((request.override_engine == 2 || begin.config_mode == 2) ? 2u : 1u) : 0u;
             bool began = false;
+            SourceDigest digest{};
             const auto cpu_start = pulse::index::DocumentCpuMicros();
             try { response.error = Extract(path, request.maximum_bytes, body, response.file_bytes, stop_needle,
-                (request.flags & 1) != 0, response.metrics, request, begin, began, output, response_ready); }
+                (request.flags & 1) != 0, response.metrics, request, begin, began, response.flags, digest, output, response_ready); }
             catch (const std::bad_alloc&) { response.error = ERROR_NOT_ENOUGH_MEMORY; }
             catch (...) { response.error = ERROR_BAD_FORMAT; }
+            office_phase::Mark(office_phase::Phase::Extracted);
             response.metrics.cpu_us = pulse::index::DocumentCpuMicros() - cpu_start;
             if (!began) {
                 begin.error = response.error;
@@ -148,10 +196,13 @@ int wmain(int argc, wchar_t** argv) {
             }
             memory_trace.Sample(document_sequence, "after_extract", path, response.error);
             if (body.size() > kMaximumTextChars) response.error = ERROR_FILE_TOO_LARGE;
-            if (response.error) { body.clear(); response.file_bytes = 0; }
+            if (response.error) { body.clear(); response.file_bytes = 0; response.flags = 0; }
             response.text_chars = static_cast<uint32_t>(body.size());
+            office_phase::Mark(office_phase::Phase::Reply);
             if (!WriteAll(output, response_ready, &response, sizeof(response)) ||
-                !WriteAll(output, response_ready, body.data(), response.text_chars * sizeof(wchar_t))) return 0;
+                !WriteAll(output, response_ready, body.data(), response.text_chars * sizeof(wchar_t)) ||
+                ((response.flags & kResponseSourceDigest) && !WriteAll(output, response_ready, digest.data(), static_cast<DWORD>(digest.size())))) return 0;
+            office_phase::Mark(office_phase::Phase::Cleanup);
             document_error = response.error;
         }
         memory_trace.Sample(document_sequence, "after_release", path, document_error);
@@ -162,6 +213,7 @@ int wmain(int argc, wchar_t** argv) {
             completion.private_bytes = memory.PrivateUsage;
             if (completion.private_bytes >= kRetirePrivateBytes) completion.flags |= 2;
         }
+        office_phase::Mark(office_phase::Phase::Completion);
         if (!WriteAll(output, response_ready, &completion, sizeof(completion))) return 0;
     }
 }

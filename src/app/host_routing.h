@@ -64,6 +64,7 @@ inline constexpr UINT kHostRoutedMessages[] = {
     TrayController::kCallbackMessage,  // notification icon (owned by the host)
     WM_HOTKEY,                 // global search hotkey (registered on the host)
     WM_DOUBLE_CTRL,            // global search double Ctrl (posted to the host)
+    WM_GLOBAL_SPACE_PREVIEW,   // global Spacebar Quick Look trigger (posted to the host)
     WM_DIALOG_JUMP_CONTEXT,    // Open / Save dialog jump bar context request
 };
 
@@ -76,7 +77,7 @@ constexpr bool IsHostRoutedMessage(UINT message) noexcept {
 // System broadcasts with a Pulse handler (M3c). The shared part (theme flag,
 // drive list, places) runs once; the per-window part (accent, DWM chrome,
 // repaint) runs for every window.
-enum class SystemBroadcast { None, Theme, KnownFolders, Volumes, Devices, QueryEndSession, EndSession };
+enum class SystemBroadcast { None, Theme, KnownFolders, Volumes, VolumeInventory, Devices, QueryEndSession, EndSession };
 
 // GUID_DEVINTERFACE_WPD: phones and cameras (MTP / PTP). DeviceRegistry
 // registers for these; volume broadcasts reach every window anyway.
@@ -94,6 +95,12 @@ inline SystemBroadcast ClassifySystemBroadcast(UINT message, WPARAM wparam, LPAR
         return SystemBroadcast::None;
     }
     case WM_DEVICECHANGE: {
+        if (wparam == DBT_DEVNODES_CHANGED) return SystemBroadcast::VolumeInventory;
+        if (wparam == DBT_DEVICEREMOVEPENDING || wparam == DBT_DEVICEQUERYREMOVEFAILED) {
+            const auto* header = reinterpret_cast<const DEV_BROADCAST_HDR*>(lparam);
+            return header && header->dbch_size >= sizeof(DEV_BROADCAST_VOLUME) &&
+                header->dbch_devicetype == DBT_DEVTYP_VOLUME ? SystemBroadcast::Volumes : SystemBroadcast::None;
+        }
         // A USB stick, a mounted image, or any new volume changes the drive list.
         if (wparam != DBT_DEVICEARRIVAL && wparam != DBT_DEVICEREMOVECOMPLETE) return SystemBroadcast::None;
         const auto* header = reinterpret_cast<const DEV_BROADCAST_HDR*>(lparam);

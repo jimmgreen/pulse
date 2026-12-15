@@ -1,5 +1,6 @@
 #include "picker_appearance.h"
 #include "app_prefs.h"
+#include "window_glass_prefs.h"
 #include "blank_pane_click.h"
 #include "picker_list_order.h"
 #include "picker_tag_catalog.h"
@@ -91,6 +92,9 @@ PickerAppearanceSnapshot PickerAppearanceFromPrefs(const AppPrefs& prefs) {
     value.preview_trigger = prefs.preview_trigger;
     value.hover_preview_delay_ms = prefs.hover_preview_delay_ms;
     value.hover_card_size = prefs.hover_card_size;
+    value.window_glass = prefs.window_glass;
+    value.window_glass.Normalize();
+    value.glass_background_image = prefs.background_image;
     value.window_effect = prefs.window_effect;
     value.panel_transparency = prefs.wallpaper_look;
     value.frame_transparency = prefs.frame_transparency;
@@ -105,6 +109,8 @@ bool ParsePickerAppearanceJson(const std::wstring& json, PickerAppearanceSnapsho
     value.accent_rgb = Accent(pulse::json::ExtractString(json, L"accent_rgb"));
     value.accent_follow_system = Integer(json, L"accent_follow_system", 0) != 0;
     value.language = pulse::json::ExtractString(json, L"language", L"system");
+    value.window_glass = ParseWindowGlassSettings(json);
+    value.glass_background_image = pulse::json::ExtractString(json, L"background_image", L"");
     value.window_effect = pulse::json::ExtractString(json, L"window_effect", L"mica-alt");
     {
         // As AppPrefs::Load: the former 0/1/2 levels when panel_transparency is absent.
@@ -215,10 +221,13 @@ void ApplyPickerAppearanceToSpec(const PickerAppearanceSnapshot& snapshot, ui::F
     spec.hover_card_size = snapshot.hover_card_size;
     spec.details_columns = snapshot.details_columns;
     spec.explicit_details_columns = true;
+    spec.window_glass = snapshot.window_glass;
+    spec.glass_background_image = snapshot.glass_background_image;
     spec.window_effect = ui::WindowEffectFromId(snapshot.window_effect);
     spec.panel_transparency = snapshot.panel_transparency;
     spec.frame_transparency = snapshot.frame_transparency;
     if (snapshot.list_order) {
+        spec.browser_columns = std::shared_ptr<const BrowserColumnPrefs>(snapshot.list_order, &snapshot.list_order->columns);
         spec.folder_order = [order = snapshot.list_order](const std::wstring& folder) { return order->Resolve(folder); };
     }
 }

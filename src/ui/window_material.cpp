@@ -5,6 +5,8 @@
 //   GaussianBlur -> Blend(LUMINOSITY, flood x luminosityOpacity)
 //                -> Blend(COLOR, flood x tintOpacity)
 // Tint recipes match WinUI MicaController / DesktopAcrylicController.
+#include "window_material_environment.inc"
+#ifndef PULSE_WINDOW_MATERIAL_ENVIRONMENT_ONLY
 #include "window_material.h"
 #include "../common/windows_compat.h"
 #include "../common/os_version.h"
@@ -150,6 +152,7 @@ IWICBitmapSource* ToDisplayPixels(IWICImagingFactory* wic, IWICBitmapFrameDecode
 DWORD BackdropTypeForEffect(WindowEffect effect) noexcept {
     switch (effect) {
     case WindowEffect::Acrylic: return DWMSBT_TRANSIENTWINDOW;
+    case WindowEffect::LiquidGlass: return DWMSBT_NONE;
     case WindowEffect::Mica:    return DWMSBT_MAINWINDOW;
     case WindowEffect::MicaAlt: return DWMSBT_TABBEDWINDOW;
     default:                    return DWMSBT_NONE;
@@ -200,24 +203,6 @@ struct TargetGuard {
         active = false;
     }
 };
-
-void AppendMaterialLog(const char* line) {
-    static const std::wstring path = []() -> std::wstring {
-        wchar_t dir[MAX_PATH]{};
-        const DWORD count = GetEnvironmentVariableW(L"LOCALAPPDATA", dir, MAX_PATH);
-        if (!count || count >= MAX_PATH) return {};
-        std::wstring folder = std::wstring(dir) + L"\\Pulse";
-        CreateDirectoryW(folder.c_str(), nullptr);
-        return folder + L"\\material.log";
-    }();
-    if (path.empty()) return;
-    HANDLE file = CreateFileW(path.c_str(), FILE_APPEND_DATA,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return;
-    DWORD written = 0;
-    WriteFile(file, line, static_cast<DWORD>(std::strlen(line)), &written, nullptr);
-    CloseHandle(file);
-}
 
 struct DecodedPixels {
     UINT width = 0;
@@ -338,28 +323,11 @@ struct WindowMaterial::DecodeWorker {
     std::atomic<DWORD> test_delay_ms{0};
 };
 
-void LogWindowMaterial(const char* fmt, ...) {
-    SYSTEMTIME st{};
-    GetLocalTime(&st);
-    char line[1024];
-    va_list args;
-    va_start(args, fmt);
-    const int n = vsnprintf(line, sizeof(line), fmt, args);
-    va_end(args);
-    if (n < 0) return;
-    char out[1200];
-    sprintf_s(out, "%02u:%02u:%02u.%03u %s\n", st.wHour, st.wMinute, st.wSecond,
-              st.wMilliseconds, line);
-    AppendMaterialLog(out);
-    OutputDebugStringA(out);
-    fputs(out, stderr);
-    fflush(stderr);
-}
-
 const wchar_t* WindowEffectId(WindowEffect effect) noexcept {
     switch (effect) {
     case WindowEffect::Acrylic: return L"acrylic-material";
     case WindowEffect::Mica:    return L"mica";
+    case WindowEffect::LiquidGlass: return L"liquid-glass";
     case WindowEffect::MicaAlt: return L"mica-alt";
     default:                    return L"none";
     }
@@ -369,6 +337,7 @@ const wchar_t* WindowEffectLabel(WindowEffect effect) noexcept {
     switch (effect) {
     case WindowEffect::Acrylic: return L"\u4e9a\u514b\u529b";
     case WindowEffect::Mica:    return L"Mica";
+    case WindowEffect::LiquidGlass: return L"Liquid Glass";
     case WindowEffect::MicaAlt: return L"Mica Alt";
     default:                    return L"\u65e0";
     }
@@ -435,20 +404,6 @@ bool DrawAcrylicSample(ID2D1DeviceContext* dc, const TargetSample& sample, const
     dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), shape.get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE), nullptr);
     dc->DrawImage(image.get(), sample.origin, D2D1_INTERPOLATION_MODE_LINEAR);
     dc->PopLayer();
-    return true;
-}
-
-bool SystemAllowsPopupAcrylic() noexcept {
-    if (IsHighContrast()) return false;
-    DWORD transparency = 1;
-    DWORD size = sizeof(transparency);
-    if (RegGetValueW(HKEY_CURRENT_USER,
-                     L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-                     L"EnableTransparency", RRF_RT_REG_DWORD, nullptr, &transparency,
-                     &size) == ERROR_SUCCESS && transparency == 0)
-        return false;
-    SYSTEM_POWER_STATUS power{};
-    if (GetSystemPowerStatus(&power) && power.SystemStatusFlag == 1) return false;
     return true;
 }
 
@@ -567,6 +522,7 @@ bool ApplyWindowEffect(HWND hwnd, WindowEffect effect, bool dark) noexcept {
     DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
 
     const bool win11_or_newer = pulse::os::TrueWindowsBuild() >= 22000;
+    const bool liquid_glass = effect == WindowEffect::LiquidGlass && !IsHighContrast() && compat::ModernWindows();
     if (IsHighContrast() || !compat::ModernWindows() || !win11_or_newer) {
         effect = WindowEffect::None;
     }
@@ -597,9 +553,11 @@ bool ApplyWindowEffect(HWND hwnd, WindowEffect effect, bool dark) noexcept {
         DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
     }
 
-    // Windows 11 system backdrops need a sheet-of-glass extension (-1); on Windows 10 a
+    // Windows 11 system backdrops need a sheet-of-glass extension (-1); LiquidGlass draws its
+    // own DirectComposition/D2D surface on both Win10 and Win11 so keep MARGINS{} clean (no
+    // sheet-of-glass or 1 px DWM frame bleed-through). On Windows 10 non-glass windows, a
     // 1 px bottom margin keeps DWM shadow & animations without extending a non-client top frame.
-    const MARGINS margins = win11_or_newer ? MARGINS{ -1 } : MARGINS{ 0, 0, 0, 1 };
+    const MARGINS margins = liquid_glass ? MARGINS{} : win11_or_newer ? MARGINS{ -1 } : MARGINS{ 0, 0, 0, 1 };
     DwmExtendFrameIntoClientArea(hwnd, &margins);
     return WindowEffectUsesBackdrop(effect) && SUCCEEDED(hr);
 }
@@ -1126,7 +1084,11 @@ bool WindowMaterial::DrawSourceCover(ID2D1DeviceContext* dc, const D2D1_RECT_F& 
     const UINT edge = SourceEdgeForBlur(blur_px);
     if (blur_px > 0.5f) {
         if (ID2D1Bitmap* blurred = EnsureBlurred(dc, dest, path, blur_px)) {
-            dc->DrawBitmap(blurred, dest, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
+            const D2D1_SIZE_F bsz = blurred->GetSize();
+            const D2D1_RECT_F cover = CoverRect(bsz.width, bsz.height, dest);
+            dc->PushAxisAlignedClip(dest, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            dc->DrawBitmap(blurred, cover, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
+            dc->PopAxisAlignedClip();
             return true;
         }
         // Effect failure: fall through to the sharp cover rather than no wallpaper.
@@ -1158,10 +1120,11 @@ ID2D1Bitmap* WindowMaterial::EnsureBlurred(ID2D1DeviceContext* dc, const D2D1_RE
     const int sh = (std::max)(2, static_cast<int>(dh * scale + 0.5f));
 
     if (blurred_.get() && blurred_dc_ == dc && blurred_path_ == path &&
-        std::abs(blurred_px_ - blur_px) < 0.5f) {
-        // Same resize tolerance as EnsureSampled: skip rebakes on every WM_SIZE tick.
-        if (std::abs(blurred_w_ - sw) <= (std::max)(16, sw / 8) &&
-            std::abs(blurred_h_ - sh) <= (std::max)(16, sh / 8)) {
+        std::abs(blurred_px_ - blur_px) < 0.5f && blurred_h_ > 0 && sh > 0) {
+        const float aspect_diff = std::abs(static_cast<float>(blurred_w_) / blurred_h_ - static_cast<float>(sw) / sh);
+        if (aspect_diff < 0.005f &&
+            std::abs(blurred_w_ - sw) <= 4 &&
+            std::abs(blurred_h_ - sh) <= 4) {
             return blurred_.get();
         }
     }
@@ -1236,14 +1199,11 @@ ID2D1Bitmap* WindowMaterial::EnsureSampled(ID2D1DeviceContext* dc, const D2D1_RE
 
     if (sampled_.get() && sampled_dc_ == dc && sampled_path_ == path &&
         sampled_effect_ == effect && sampled_dark_ == dark &&
-        sampled_blur_scale_ == blur_scale) {
-        // Interactive resize can deliver a WM_SIZE for every pixel. Reusing
-        // a nearby sample avoids rebuilding the full blur graph on each tick;
-        // a larger change still refreshes the cache for final quality.
-        const int tolerance_w = (std::max)(16, sw / 8);
-        const int tolerance_h = (std::max)(16, sh / 8);
-        if (std::abs(sampled_w_ - sw) <= tolerance_w &&
-            std::abs(sampled_h_ - sh) <= tolerance_h) {
+        sampled_blur_scale_ == blur_scale && sampled_h_ > 0 && sh > 0) {
+        const float aspect_diff = std::abs(static_cast<float>(sampled_w_) / sampled_h_ - static_cast<float>(sw) / sh);
+        if (aspect_diff < 0.005f &&
+            std::abs(sampled_w_ - sw) <= 4 &&
+            std::abs(sampled_h_ - sh) <= 4) {
             return sampled_.get();
         }
     }
@@ -1318,13 +1278,40 @@ bool WindowMaterial::DrawBackdrop(ID2D1DeviceContext* dc, const D2D1_RECT_F& des
                                   WindowEffect effect, bool dark, const std::wstring& path,
                                   float blur_scale) {
     if (!dc || path.empty() || effect == WindowEffect::None || IsHighContrast() || !compat::ModernWindows()) {
+        if (path.empty() || effect == WindowEffect::None || IsHighContrast() || !compat::ModernWindows()) {
+            ReleaseIfLoaded();
+        }
         return false;
     }
     ID2D1Bitmap* sampled = EnsureSampled(dc, dest, effect, dark, path, blur_scale);
     if (!sampled) return false;
-    dc->DrawBitmap(sampled, dest, 1.0f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+    const D2D1_SIZE_F ssz = sampled->GetSize();
+    const D2D1_RECT_F cover = CoverRect(ssz.width, ssz.height, dest);
+    dc->PushAxisAlignedClip(dest, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    dc->DrawBitmap(sampled, cover, 1.0f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
                    nullptr, nullptr);
+    dc->PopAxisAlignedClip();
     return true;
 }
 
+void WindowMaterial::InvalidateForGeneration(uint64_t generation) {
+    if (generation == material_generation_) return;
+    material_generation_ = generation;
+    Invalidate();
+}
+
+bool WindowMaterial::DrawEffectiveBackdrop(ID2D1DeviceContext* dc, const D2D1_RECT_F& dest,
+                                           const EffectiveMaterialConfig& config, bool dark,
+                                           float blur_px, bool high_contrast) {
+    InvalidateForGeneration(config.theme_generation);
+    if (!dc || high_contrast || IsHighContrast()) return false;
+    if (config.effect == WindowEffect::None) {
+        if (config.background_image.empty()) return false;
+        return DrawSourceCover(dc, dest, config.background_image, blur_px);
+    }
+    return DrawBackdrop(dc, dest, config.effect, dark, config.background_image);
+}
+
 } // namespace pulse::ui
+
+#endif // PULSE_WINDOW_MATERIAL_ENVIRONMENT_ONLY

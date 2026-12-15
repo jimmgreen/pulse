@@ -5,6 +5,7 @@
 #include "app_ops_ui.h"
 #include "drag_shake_watcher.h"
 #include "shelf_snippets.h"
+#include "theme_packs.h"
 #include "../common/windows_compat.h"
 #include "../ui/drag_drop.h"
 #include "../ui/confirm_dialog.h"
@@ -38,6 +39,7 @@ bool AtSidebar(AppState& s, POINT point) {
     if (s.renderer.SidebarRailVisible(width) && !s.renderer.SidebarPeekVisible(width)) return false;
     // The sidebar (docked or its overlay) starts under the title and address rows.
     const D2D1_RECT_F sidebar = s.renderer.SidebarRect(width, static_cast<float>(client.bottom));
+    client.left = static_cast<LONG>(sidebar.left);
     client.right = static_cast<LONG>(sidebar.right);
     client.top = static_cast<LONG>(sidebar.top);
     return PtInRect(&client, point) != FALSE;
@@ -382,8 +384,9 @@ private:
     }
 
     void Appearance(AppState& s) {
-        window_.SetAppearance(s.darkMode, ui::WindowEffectFromId(s.appPrefs.window_effect),
-                              s.accentColor, s.appPrefs.shelf_view_grid, s.appPrefs.wallpaper_look);
+        window_.SetAppearance(s.darkMode, s.safeMode || s.shot_high_contrast ? ui::WindowEffect::None : EffectiveWindowEffect(s.appPrefs),
+                              s.accentColor, s.appPrefs.shelf_view_grid, s.appPrefs.wallpaper_look,
+                              s.hwnd, ui::FrostedPopupGlassSettings(EffectiveWindowGlass(s.appPrefs)));
     }
 
     void UpdateWatcher() {
@@ -583,6 +586,20 @@ bool StageShelfDrop(AppState& s, IDataObject* obj, int target, bool shift_move) 
     bool content = false;
     if (!app::ExtractShelfDropItems(obj, app::DefaultShelfSnippetsDir(), items, &content)) return false;
     return CollectShelfItems(s, items, target, !content && (target == 1 || shift_move));
+}
+
+bool StagePathsToShelf(AppState& s, const std::vector<std::wstring>& paths, int target, bool move) {
+    if (target != 2 && target < 10) return false;
+    std::vector<app::ShelfContentItem> items;
+    items.reserve(paths.size());
+    for (const auto& path : paths) {
+        app::ShelfContentItem item;
+        item.path = path;
+        items.push_back(std::move(item));
+    }
+    const bool staged = CollectShelfItems(s, items, target, move);
+    if (staged && s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+    return staged;
 }
 
 bool FloatingShelfDragActive(const AppState& s) {

@@ -1,4 +1,5 @@
 #pragma once
+#include "network_locations.h"
 #include <memory>
 #include <string>
 
@@ -12,4 +13,6 @@ void ApplyNetworkLocations(AppState& state);
 void CancelNetworkLocations(AppState& state);
 void FillNetworkLocationsView(AppState& state, app::Tab& tab);
 bool OpenSystemNetworkShortcut(AppState& state, const std::wstring& path);
+app::NetworkSidebarMenu SidebarNetworkPlaceMenu(const AppState& state, const std::wstring& path);
+std::wstring SystemNetworkLocationsFolder(const AppState& state);
 } // namespace pulse

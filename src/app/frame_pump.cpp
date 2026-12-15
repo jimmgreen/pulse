@@ -1,15 +1,10 @@
 // frame_pump.cpp - see frame_pump.h.
 #include "frame_pump.h"
+#include "../ui/glass_display_rate.h"
+#include <algorithm>
 #include <dwmapi.h>
 
 namespace pulse::app {
-
-namespace {
-// Never faster than this, whatever the clock claims (a clock that returns at
-// once - display off, DWM idle - must not become a busy loop).
-constexpr double kMinFrameMs = 4.0;
-constexpr double kFallbackFrameMs = 1000.0 / 60.0;
-}
 
 bool FramePump::Start(HWND hwnd, UINT message) {
     if (running_) return true;
@@ -112,7 +107,10 @@ void FramePump::WaitForFrame() {
         QueryPerformanceCounter(&now);
         double elapsed = static_cast<double>(now.QuadPart - last_frame_) * 1000.0 /
                          static_cast<double>(qpc_frequency_);
-        const double floor_ms = paced ? kMinFrameMs : kFallbackFrameMs;
+        // A failed or early-returning compositor clock must not busy-loop.
+        // Keep the low-rate guard, without clipping 360/480 Hz ticks to 4 ms.
+        const double period_ms = 1000.0 / ui::WindowDisplayRate(hwnd_);
+        const double floor_ms = paced ? (std::min)(4.0, period_ms * 0.84) : period_ms;
         if (last_frame_ != 0 && elapsed < floor_ms) {
             SleepMs(floor_ms - elapsed);
             QueryPerformanceCounter(&now);

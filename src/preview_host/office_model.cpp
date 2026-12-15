@@ -6,6 +6,7 @@
 #include <shlwapi.h>
 #include <xmllite.h>
 #include <wrl/client.h>
+#include "preview_codec_utils.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -35,64 +36,40 @@ void SetError(std::wstring* error, const wchar_t* text) {
     if (error) *error = text;
 }
 
-// ---- XmlLite, resolved on first use like d2d1/dwrite --------------------------
-
-using CreateXmlReaderFn = HRESULT(WINAPI*)(REFIID, void**, IMalloc*);
-
-CreateXmlReaderFn XmlLiteFactory() {
-    static const CreateXmlReaderFn create = [] {
-        const HMODULE module = LoadLibraryExW(L"xmllite.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        return module ? reinterpret_cast<CreateXmlReaderFn>(GetProcAddress(module, "CreateXmlReader"))
-                      : nullptr;
-    }();
-    return create;
-}
-
 // Pull reader over an in-memory part with an element-name stack. Truncated
 // input simply ends the walk.
 class Xml {
 public:
     bool Open(const std::vector<unsigned char>& bytes) {
-        const CreateXmlReaderFn create = XmlLiteFactory();
-        if (!create || bytes.empty()) return false;
-        stream_.Attach(SHCreateMemStream(bytes.data(), static_cast<UINT>(bytes.size())));
-        if (!stream_ || FAILED(create(__uuidof(IXmlReader), reinterpret_cast<void**>(reader_.GetAddressOf()), nullptr)))
-            return false;
-        reader_->SetProperty(XmlReaderProperty_DtdProcessing, DtdProcessing_Prohibit);
-        return SUCCEEDED(reader_->SetInput(stream_.Get()));
+        stack_.clear();
+        name_.clear(); parent_.clear(); grand_.clear(); text_.clear();
+        empty_ = false; pop_ = false;
+        return reader_.Open(bytes.data(), bytes.size());
     }
 
     // Advances to the next element start, element end or text node.
     bool Next() {
         if (pop_) { stack_.pop_back(); pop_ = false; }
-        for (;;) {
-            XmlNodeType type = XmlNodeType_None;
-            if (reader_->Read(&type) != S_OK) return false;
-            if (type == XmlNodeType_Element) {
-                kind_ = Kind::Start;
-                name_ = LocalName();
-                empty_ = reader_->IsEmptyElement() != FALSE;
-                parent_ = stack_.empty() ? std::wstring() : stack_.back();
-                grand_ = stack_.size() < 2 ? std::wstring() : stack_[stack_.size() - 2];
-                stack_.push_back(name_);
-                return true;
-            }
-            if (type == XmlNodeType_EndElement) {
-                kind_ = Kind::End;
-                name_ = stack_.empty() ? std::wstring() : stack_.back();
-                pop_ = true;
-                return true;
-            }
-            if (type == XmlNodeType_Text || type == XmlNodeType_CDATA ||
-                type == XmlNodeType_Whitespace) {
-                kind_ = Kind::Text;
-                const wchar_t* value = nullptr;
-                UINT length = 0;
-                text_.clear();
-                if (SUCCEEDED(reader_->GetValue(&value, &length)) && value) text_.assign(value, length);
-                return true;
-            }
+        XmlNodeType type = XmlNodeType_None;
+        if (!reader_.NextContent(type)) return false;
+        if (type == XmlNodeType_Element) {
+            kind_ = Kind::Start;
+            name_ = reader_.LocalName();
+            empty_ = reader_.IsEmpty();
+            parent_ = stack_.empty() ? std::wstring() : stack_.back();
+            grand_ = stack_.size() < 2 ? std::wstring() : stack_[stack_.size() - 2];
+            stack_.push_back(name_);
+            return true;
         }
+        if (type == XmlNodeType_EndElement) {
+            kind_ = Kind::End;
+            name_ = stack_.empty() ? std::wstring() : stack_.back();
+            pop_ = true;
+            return true;
+        }
+        kind_ = Kind::Text;
+        text_ = reader_.Value();
+        return true;
     }
 
     // After a Start of an empty element: report its End on the next call.
@@ -110,26 +87,12 @@ public:
     size_t Depth() const { return stack_.size(); }   // including the current element
 
     bool Attr(const wchar_t* local, const wchar_t* ns, std::wstring& out) {
-        out.clear();
-        if (reader_->MoveToAttributeByName(local, ns) != S_OK) return false;
-        const wchar_t* value = nullptr;
-        UINT length = 0;
-        if (SUCCEEDED(reader_->GetValue(&value, &length)) && value) out.assign(value, length);
-        reader_->MoveToElement();
-        return true;
+        return reader_.Attribute(local, ns, out);
     }
 
 private:
     enum class Kind { Start, End, Text };
-    std::wstring LocalName() {
-        const wchar_t* value = nullptr;
-        UINT length = 0;
-        if (FAILED(reader_->GetLocalName(&value, &length)) || !value) return {};
-        return std::wstring(value, length);
-    }
-
-    ComPtr<IStream> stream_;
-    ComPtr<IXmlReader> reader_;
+    codec_utils::XmlLiteReader reader_;
     std::vector<std::wstring> stack_;
     std::wstring name_, parent_, grand_, text_;
     Kind kind_ = Kind::Text;
@@ -189,9 +152,9 @@ struct Styles {
     }
 };
 
-void ReadStyles(const std::wstring& path, Styles& styles) {
+void ReadStyles(const std::wstring& path, Styles& styles, const std::string& styles_part = "word/styles.xml") {
     std::vector<unsigned char> bytes;
-    if (!ReadZipEntry(path, "word/styles.xml", kStylesBytes, bytes, nullptr)) return;
+    if (!ReadZipEntry(path, styles_part, kStylesBytes, bytes, nullptr)) return;
     Xml xml;
     if (!xml.Open(bytes)) return;
     Style* current = nullptr;
@@ -328,12 +291,13 @@ std::wstring FormatNumber(const std::wstring& raw) {
 
 bool ReadDocxModel(const std::wstring& path, DocModel& model, std::wstring* error) {
     model = DocModel{};
+    const WordPackageParts parts = ResolveWordPackageParts(path);
     std::vector<unsigned char> document;
-    if (!ReadZipEntryPrefix(path, "word/document.xml", kDocumentBytes, document, nullptr, error))
+    if (!ReadZipEntryPrefix(path, parts.document, kDocumentBytes, document, nullptr, error))
         return false;
     ReadFirstSection(document, model);
     Styles styles;
-    ReadStyles(path, styles);
+    ReadStyles(path, styles, parts.styles);
 
     Xml xml;
     if (!xml.Open(document)) {

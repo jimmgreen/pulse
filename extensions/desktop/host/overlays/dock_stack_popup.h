@@ -66,11 +66,12 @@ struct DockStackRequest {
     float scale = 1.0f;    // px per DIP
     uint8_t dock_edge = 0; // 0 bottom, 1 left, 2 right
     bool dark = true;
-    bool headless = false; // lay out and enumerate only; never shown (tests / review snapshots)
+    bool headless = false; // wait for the same worker results offscreen (tests / review snapshots)
     // 弹簧文件夹: opened by a file drag resting on the Dock icon. It does not take the focus, a subfolder
     // held under the drag opens in place, a drop lands in the folder under the pointer, and it closes
     // when the drag ends or wanders off.
     bool spring = false;
+    bool poll_headless = false; // drive pending listings explicitly in offscreen interaction tests
 };
 
 class DockStackPopup {
@@ -97,6 +98,11 @@ public:
     HWND Hwnd() const noexcept;
     bool IsSpringLoaded() const noexcept;
     std::wstring CurrentFolder() const;
+    DWORD LoadError() const noexcept;
+    // Offscreen interaction tests use the same loading, hit testing and upload paths as the popup.
+    bool PollHeadlessEntries();
+    size_t LoadedIconCount() const noexcept;
+    void SimulateClick(float x_dip, float y_dip);
     // Test hooks for the drop target (window DIP point; `key_state` as in IDropTarget).
     DWORD SimulateDragOver(const std::vector<std::wstring>& paths, float x_dip, float y_dip, DWORD key_state, ULONGLONG now);
     void SimulateSpringTick(ULONGLONG now);

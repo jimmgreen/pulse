@@ -51,8 +51,12 @@ size_t FindText(std::wstring_view text_value, std::wstring_view needle,
         return (static_cast<unsigned>(left) < folded.size() ? folded[left] : towlower(left)) ==
             (static_cast<unsigned>(right) < folded.size() ? folded[right] : towlower(right));
     };
-    auto word_char = [](wchar_t c) {
-        return iswalnum(c) || static_cast<unsigned>(c) > 127;
+    auto word_char = [](wchar_t c) -> bool {
+        if (static_cast<unsigned>(c) < 128) return iswalnum(c) != 0;
+        // Preserve non-ASCII letters, combining marks and surrogate halves as
+        // word constituents, but allow a term delimited by e.g. 《...》 or NBSP.
+        WORD type = 0;
+        return !GetStringTypeW(CT_CTYPE1, &c, 1, &type) || !(type & (C1_SPACE | C1_PUNCT));
     };
     auto from = text_value.begin();
     while (from <= text_value.end()) {
@@ -127,15 +131,18 @@ ContentHit MakeContentHit(const Candidate& file, std::wstring_view content, size
     hit.modified = file.modified;
     hit.line = 1;
     for (size_t i = 0; i < match; ++i) if (content[i] == L'\n') ++hit.line;
-    size_t line_start = content.rfind(L'\n', match);
+    size_t line_start = match ? content.rfind(L'\n', match - 1) : std::wstring_view::npos;
     line_start = line_start == std::wstring_view::npos ? 0 : line_start + 1;
     size_t line_end = content.find(L'\n', match);
     if (line_end == std::wstring_view::npos) line_end = content.size();
+    if (line_end > line_start && content[line_end - 1] == L'\r') --line_end;
     constexpr size_t kSnippetChars = 240;
     if (line_end - line_start > kSnippetChars) {
         const size_t before = (std::min)(match - line_start, kSnippetChars / 3);
         line_start = match - before;
-        line_end = (std::min)(content.size(), line_start + kSnippetChars);
+        line_end = (std::min)(line_end, line_start + kSnippetChars);
+        if (line_start && IS_SURROGATE_PAIR(content[line_start - 1], content[line_start])) ++line_start;
+        if (line_end < content.size() && IS_SURROGATE_PAIR(content[line_end - 1], content[line_end])) --line_end;
     }
     hit.snippet.assign(content.substr(line_start, line_end - line_start));
     for (wchar_t& c : hit.snippet) if (c == L'\r' || c == L'\n') c = L' ';
@@ -607,11 +614,18 @@ bool RunContentSearch(const ContentSearchRequest& request, const std::atomic<boo
             if(!callback(progress,std::move(batch))) return false;
             batch.clear();last_update=GetTickCount64();
         }
-        ++progress.scanned_files;
         const auto dot = file.name.find_last_of(L'.');
         const auto extension = dot == std::wstring::npos ? std::wstring_view{} : std::wstring_view(file.name).substr(dot);
         const auto maximum = IsExtractedDocumentExtension(extension) ? request.maximum_document_bytes : request.maximum_file_bytes;
-        if (file.size > maximum || !MatchContentFilename(file.path, file.size, file.modified, filename_query)) continue;
+        if (!MatchContentFilename(file.path, file.size, file.modified, filename_query)) {
+            ++progress.scanned_files;
+            continue;
+        }
+        if (file.size > maximum) {
+            ++progress.skipped_oversize_files;
+            continue;
+        }
+        ++progress.scanned_files;
         std::wstring content;
         uint64_t bytes = 0;
         DWORD read_error = ERROR_SUCCESS;

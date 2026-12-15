@@ -19,8 +19,10 @@
 #include "host/render/text_contrast.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -44,6 +46,10 @@ inline constexpr int32_t kGlassMaxInputHalo = 384;
 inline GlassIntRect BoundedGlassInputRect(const GlassIntRect& output,
                                           const GlassIntRect& background,
                                           int32_t pad) noexcept {
+    if (background.right < background.left || background.bottom < background.top ||
+        output.right < output.left || output.bottom < output.top) {
+        return {};
+    }
     pad = std::clamp(pad, 0, kGlassMaxInputHalo);
     const auto bound = [](int64_t value, int32_t low, int32_t high) {
         return static_cast<int32_t>(std::clamp<int64_t>(value, low, high));
@@ -164,6 +170,7 @@ struct TileGlassConfig {
     // Subtle Gaussian frost + Apple Vibrancy saturation boost
     float frost_amount = 0.08f;
     float min_blur_dip = 0.0f;
+    bool sharp_sampling = false; // Single native texel for crisp live underlays.
     float vibrancy = 1.92f;
 
     // Body tint, interior white veil, anti-banding monochrome dither noise
@@ -238,32 +245,61 @@ TileGlassConfig MakeTileGlassConfig(const model::BeautifySettings& settings,
                                     bool elevated_hover = false,
                                     bool energy_saver = false) noexcept;
 
-// Evaluates normalized convex superellipse bezel Snell refraction profile in [0, 1].
-// t = 0 at outer border (max bend), t = 1 at inner bezel edge (flat glass, 0 bend).
-float EvaluateTileSnellProfile(float t, float ior, float slope) noexcept;
-
-// Computes rounded-rectangle signed distance (negative inside) and outward unit normal.
-void TileRoundedRectSdfAndNormal(float px, float py, float hx, float hy, float r,
-                                 float& out_sdf, float& out_nx, float& out_ny) noexcept;
-
-// Computes background sampling padding margin in physical pixels.
-int ComputeTileGlassPaddingMargin(const TileGlassConfig& cfg, int w_px, int h_px, float dpi_scale) noexcept;
-
-// Draws dual-ring directional specular rim with optional cursor-tracking light origin (lx, ly in [0,1]).
-void DrawTileSpecularRim(ID2D1RenderTarget* rt,
-                         const D2D1_RECT_F& rect_dip,
-                         float corner_radius_dip,
-                         float stroke_width_dip,
-                         bool dark_appearance,
-                         float strength = 1.0f,
-                         bool clear_style = true,
-                         float specular_intensity = 0.85f,
-                         float light_norm_x = -1.0f,
-                         float light_norm_y = -1.0f);
-
 // Stateful GPU renderer for desktop tile Liquid Glass.
 // Executes exact macOS Tahoe optical pipeline via a single-pass custom HLSL D2D1 effect
 // (zero intermediate blur/displacement/composite surfaces, < 250 KB persistent atlas).
+// The hollowed ambient + contact shadow of a w x h DIP card as a tw x th alpha texture (A in the top
+// byte, premultiplied black). Cards are resized every frame while dragged, hovered or magnified, so
+// this skips the hollow interior (provably zero, see the .cpp) and fills rows on all cores; the
+// texels it does compute use the same arithmetic as before, so the texture is byte-identical.
+// Returns false when the texture would be empty or too large.
+bool BuildAmbientShadowTexels(int w_dip, int h_dip, int radius_q, int blur_q, int offset_q,
+                              int& out_tw, int& out_th, std::vector<uint32_t>& out_px);
+bool BuildAmbientShadowAlpha(int w_dip, int h_dip, int radius_q, int blur_q, int offset_q,
+                             int& out_tw, int& out_th, std::vector<uint8_t>& alpha);
+
+// Exact physical-pixel specular rim band width driven by light_norm_x/y in tile_liquid_glass.hlsl.
+// Outside the 4 perimeter strips returned by ComputeTileRimStripsPx (thickness >= max(B, B/sqrt(2) + R*(1-1/sqrt(2))) + 2px),
+// every pixel has depth > band (even across 45-degree rounded-corner arcs) and is strictly invariant to pointer movement.
+inline float ComputeTileRimBandPx(float width_px, float height_px, float dip_scale) noexcept {
+    const float s = std::clamp(std::isfinite(dip_scale) ? dip_scale : 1.0f, 0.5f, 4.0f);
+    const float h = std::max(0.0f, std::min(width_px, height_px));
+    return std::clamp(h * 0.08f, 2.5f * s, 7.0f * s);
+}
+
+inline size_t ComputeTileRimStripsPx(const D2D1_RECT_F& rect_px, const D2D1_RECT_F& bounds_px,
+                                     float corner_radius_px, float dip_scale,
+                                     std::array<D2D1_RECT_F, 4>& out) noexcept {
+    const float l = std::max(std::floor(rect_px.left) - 1.0f, std::floor(bounds_px.left));
+    const float t = std::max(std::floor(rect_px.top) - 1.0f, std::floor(bounds_px.top));
+    const float r = std::min(std::ceil(rect_px.right) + 1.0f, std::ceil(bounds_px.right));
+    const float b = std::min(std::ceil(rect_px.bottom) + 1.0f, std::ceil(bounds_px.bottom));
+    const float w = rect_px.right - rect_px.left;
+    const float h = rect_px.bottom - rect_px.top;
+    if (r <= l || b <= t || w <= 0.0f || h <= 0.0f) return 0;
+    const float rad = std::clamp(std::isfinite(corner_radius_px) ? corner_radius_px : 0.0f, 0.0f, std::min(w, h) * 0.5f);
+    const float band = ComputeTileRimBandPx(w, h, dip_scale);
+    const float diag = band * 0.70710678f + rad * 0.29289322f;
+    const float thick = std::ceil(std::max(band, diag)) + 2.0f;
+    const float il = std::min(r, std::ceil(rect_px.left + thick));
+    const float ir = std::max(l, std::floor(rect_px.right - thick));
+    const float it = std::min(b, std::ceil(rect_px.top + thick));
+    const float ib = std::max(t, std::floor(rect_px.bottom - thick));
+    if (il >= ir || it >= ib) {
+        out[0] = {l, t, r, b};
+        return 1;
+    }
+    size_t n = 0;
+    auto push = [&](float x0, float y0, float x1, float y1) noexcept {
+        if (x1 > x0 && y1 > y0 && n < 4) out[n++] = {x0, y0, x1, y1};
+    };
+    push(l, t, r, it);
+    push(l, ib, r, b);
+    push(l, it, il, ib);
+    push(ir, it, r, ib);
+    return n;
+}
+
 class TileLiquidGlassRenderer {
 public:
     TileLiquidGlassRenderer() = default;
@@ -275,6 +311,7 @@ public:
     void EndFrame() noexcept;
     void Reset() noexcept;
     void TrimCaches() noexcept;
+    void TrimUnusedShadows() noexcept;
 
     size_t EffectSlotCount() const noexcept { return slots_.size(); }
     bool Unavailable() const noexcept { return unavailable_; }
@@ -297,7 +334,9 @@ public:
                   float light_norm_y = -1.0f,
                   ID2D1Bitmap1* frost_bmp = nullptr,
                   uint32_t frost_w = 0,
-                  uint32_t frost_h = 0);
+                  uint32_t frost_h = 0,
+                  std::span<const D2D1_RECT_F> clip_strips_px = {},
+                  bool opaque_copy = false);
 
 private:
     struct EffectSlot {
@@ -329,7 +368,10 @@ private:
         Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;
     };
     std::vector<ShadowEntry> shadow_cache_;
+    std::vector<uint8_t> shadow_alpha_;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> shadow_brush_;
     uint64_t shadow_clock_ = 0;
+    uint64_t frame_start_shadow_clock_ = 0;
 };
 
 } // namespace pulse::desktop::render

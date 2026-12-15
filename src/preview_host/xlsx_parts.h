@@ -44,6 +44,11 @@ inline std::string ResolvePartTarget(std::string_view owner, std::string_view ta
     return part;
 }
 
+inline bool InternalPartTarget(std::string_view mode, std::string_view target) {
+    return (mode.empty() || mode == "Internal") && !target.empty() && target.size() <= 2048 &&
+           !target.starts_with("//") && target.find_first_of(":\\?#") == target.npos;
+}
+
 // "xl/workbook.xml" -> "xl/_rels/workbook.xml.rels".
 inline std::string RelationshipsPart(std::string_view owner) {
     const size_t slash = owner.rfind('/');

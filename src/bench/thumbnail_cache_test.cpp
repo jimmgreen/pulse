@@ -1,5 +1,8 @@
 #include "../app/thumbnail_rename.h"
+#include "../common/decode_memory_budget.h"
+#include "../ui/preview_resource_budget.h"
 #include "../ui/thumbnail_cache.h"
+#include "../ui/thumbnail_scroll.h"
 #include "../ui/thumbnail_pack_store.h"
 #include "../ui/thumbnail_retry_timer.h"
 #include "../ui/thumbnail_artwork_layout.h"
@@ -42,6 +45,7 @@ struct ThumbnailCacheTestAccess {
         first.join(); second.join();
         return queued && all;
     }
+#include "thumbnail_picture_lookahead_test.inc"
 #include "thumbnail_orientation_zoom_test.inc"
 #include "thumbnail_editor_save_test.inc"
 #include "thumbnail_rename_test.inc"
@@ -424,6 +428,117 @@ struct ThumbnailCacheTestAccess {
         return ok;
     }
 
+    // Real update regions need visible HWNDs. Isolate them on a desktop we
+    // never switch to; no monitor, focus, or user session is disturbed.
+    static bool VisibleCompletionRegression() {
+        const auto name = L"Pulse.ThumbnailInterest." + std::to_wstring(GetCurrentProcessId()) +
+            L"." + std::to_wstring(GetTickCount64());
+        HDESK desktop = CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
+        if (!desktop) return false;
+        bool ok = true;
+        std::thread ui([&] {
+            const auto check = [&](bool value, const char* label) {
+                std::printf("[%s] %s\n", value ? "PASS" : "FAIL", label);
+                ok &= value;
+            };
+            if (!SetThreadDesktop(desktop)) { check(false, "isolated thumbnail test desktop"); return; }
+            const auto owner = [] {
+                return CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", L"",
+                    WS_POPUP | WS_VISIBLE, 0, 0, 32, 32, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+            };
+            HWND a = owner(), b = owner();
+            if (a && b) {
+                ThumbnailCache cache;
+                cache.SetParallelism(1);
+                cache.running_ = true; // Take the real queued request ourselves, without starting a host.
+                cache.SetNotifyWindow(a);
+                cache.AddNotifyWindow(b);
+                const wchar_t* path = L"visibility.png";
+                const auto prefetch = [&](HWND hwnd) {
+                    cache.AdvanceFrame(hwnd);
+                    cache.Prefetch(path, 0, 64, 1, 2, 3);
+                    cache.EndInterestFrame();
+                };
+                prefetch(a);
+                prefetch(b);
+                if (!cache.queue_.empty()) {
+                    const auto req = cache.queue_.front();
+                    cache.queue_.pop_front();
+                    const auto clear = [&] { ValidateRect(a, nullptr); ValidateRect(b, nullptr); };
+                    const auto pair = [&](bool dirty_a, bool dirty_b) {
+                        return !!GetUpdateRect(a, nullptr, FALSE) == dirty_a &&
+                            !!GetUpdateRect(b, nullptr, FALSE) == dirty_b;
+                    };
+                    const auto notify = [&](const ThumbnailCache::Request& r) {
+                        clear();
+                        std::thread lane([&] { cache.NotifyResult(r); }); lane.join();
+                    };
+                    clear();
+                    bool stored = false;
+                    std::thread lane([&] {
+                        ThumbnailCache::Item item;
+                        item.kind = ipc::PreviewContentKind::Bitmap;
+                        item.w = item.h = 2; item.stride = 8; item.pixels.assign(16, 255);
+                        stored = cache.StoreResult(req, std::move(item));
+                        if (stored) cache.NotifyResult(req);
+                    });
+                    lane.join();
+                    check(stored && pair(false, false), "prefetch-only result is stored without invalidating either window");
+                    cache.AdvanceFrame(a);
+                    notify(req);
+                    check(pair(true, false), "active paint before visible-key registration is not missed");
+
+                    ComPtr<ID3D11Device> d3d;
+                    ComPtr<IDXGIDevice> dxgi;
+                    ComPtr<ID2D1Device> device;
+                    ComPtr<ID2D1DeviceContext> dc;
+                    ComPtr<ID2D1Bitmap1> target;
+                    const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
+                        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+                    const bool graphics = SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr,
+                        D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &d3d, nullptr, nullptr)) &&
+                        SUCCEEDED(d3d->QueryInterface(IID_PPV_ARGS(&dxgi))) &&
+                        SUCCEEDED(D2D1CreateDevice(dxgi.get(), nullptr, &device)) &&
+                        SUCCEEDED(device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc)) &&
+                        SUCCEEDED(dc->CreateBitmap(D2D1::SizeU(32, 32), nullptr, 0, &props, &target));
+                    if (graphics) {
+                        cache.SetDeviceContext(dc.get());
+                        dc->SetTarget(target.get());
+                        dc->BeginDraw();
+                        const auto draw = cache.Draw(dc.get(), D2D1::RectF(0, 0, 32, 32), path, 0, 64, 1, 2, 3);
+                        check(dc->EndDraw() == S_OK && draw == PreviewDrawResult::Bitmap && cache.queue_.empty() &&
+                              cache.pending_.empty(), "scroll-in draws prefetched bitmap immediately without another request");
+                    } else check(false, "create offscreen WARP target for roll-in");
+                    cache.EndInterestFrame();
+                    notify(req);
+                    check(pair(true, false), "same key visible in one window, prefetch-only in the other");
+                    cache.AdvanceFrame(a, false);
+                    cache.EndInterestFrame();
+                    notify(req);
+                    check(pair(true, false), "partial paint preserves earlier visible-key notification");
+                    prefetch(a);
+                    notify(req);
+                    check(pair(false, false), "new full prefetch-only frame retires previous visible interest");
+                    auto details = req;
+                    details.details = true;
+                    notify(details);
+                    check(pair(true, true), "detail completion for same key bypasses prefetch-only suppression");
+                    auto untracked = req;
+                    untracked.interest_tracked = false;
+                    notify(untracked);
+                    check(pair(true, true), "untracked completion preserves ordinary fanout");
+                } else check(false, "ordinary tracked prefetch produced a real request");
+                cache.RemoveNotifyWindow(a); cache.RemoveNotifyWindow(b);
+                cache.running_ = false;
+            } else check(false, "create isolated thumbnail window pair");
+            if (a) DestroyWindow(a);
+            if (b) DestroyWindow(b);
+        });
+        ui.join();
+        CloseDesktop(desktop);
+        return ok;
+    }
+
     static bool InterestRegression() {
         ThumbnailCache cache;
         const HWND a = reinterpret_cast<HWND>(1), b = reinterpret_cast<HWND>(2);
@@ -452,7 +567,7 @@ struct ThumbnailCacheTestAccess {
         ok &= !cache.StoreResult(old, {}) && cache.pending_.contains(req.key);
         cache.Reset(); ok &= cache.interests_.empty();
         std::printf("[%s] multi-window interests survive other paints and reject unneeded completion\n", ok ? "PASS" : "FAIL");
-        return ok;
+        return VisibleCompletionRegression() && ok;
     }
 
     static bool IdleRegression(bool baseline) {
@@ -622,6 +737,15 @@ struct ThumbnailCacheTestAccess {
             std::printf("[%s] %s\n", value ? "PASS" : "FAIL", name);
             ok &= value;
         };
+        ThumbnailScroll scroll;
+        check(!scroll.Update(1, 0, 48, 2048, 100) && scroll.Update(1, 48, 48, 2048, 116) &&
+              scroll.Update(1, 96, 48, 2048, 132) && scroll.Update(1, 96, 48, 2048, 155) &&
+              !scroll.Update(1, 96, 48, 2048, 156) && !scroll.Update(1, 96, 48, 2048, 164),
+              "continuous 16 ms scrolling settles at 24 ms before a third frame can be missed");
+        check(scroll.Update(1, 144, 48, 2048, 182) && scroll.Update(1, 144, 48, 2048, 256) &&
+              !scroll.Update(1, 144, 48, 2048, 257), "slow input retains bounded glide grace");
+        check(!scroll.Update(2, 0, 48, 2048, 258) && !scroll.Update(2, 48, 48, 255, 274) &&
+              !scroll.Update(2, 49, 48, 2048, 290), "context changes, small folders and slow steps use full quality");
         ThumbnailCache cache;
         cache.SetParallelism(4);
         const auto add = [&](const std::wstring& key, uint64_t frame, uint64_t order, bool details = false) {
@@ -636,7 +760,7 @@ struct ThumbnailCacheTestAccess {
         check(cache.queue_.size() == 120, "one-frame grace preserves quick reverse scrolling");
         cache.AdvanceFrame();
         // Refresh visible requests as Draw does, including both panes.
-        for (int i = 0; i < 8; ++i) cache.wanted_[L"old" + std::to_wstring(i)] = {3, i};
+        for (uint64_t i = 0; i < 8; ++i) cache.wanted_[L"old" + std::to_wstring(i)] = {3, i};
         cache.AdvanceFrame();
         const auto retained = cache.queue_.size();
         std::printf("[MEASURE] scroll backlog before=120 retained=%zu dropped=%zu\n", retained, 120 - retained);
@@ -648,11 +772,11 @@ struct ThumbnailCacheTestAccess {
         const auto ahead_key = cache.Key(ahead_path, 128, 1, 1);
         add(ahead_key, 1, 1);
         cache.Prefetch(ahead_path, 0, 128, 1, 1, 1);
-        check(cache.wanted_.at(ahead_key).first == 0, "offscreen item entering prefetch range stays wanted");
+        check(cache.wanted_.at(ahead_key).frame == 0, "offscreen item entering prefetch range stays wanted");
         const auto visible_key = cache.Key(L"visible.png", 128, 1, 1);
         add(visible_key, cache.frame_, 1);
         cache.Prefetch(L"visible.png", 0, 128, 1, 1, 1);
-        check(cache.wanted_.at(visible_key).first == cache.frame_, "other pane prefetch cannot demote visible work");
+        check(cache.wanted_.at(visible_key).frame == cache.frame_, "other pane prefetch cannot demote visible work");
         add(L"prefetch", 0, 1);
         add(L"details", 1, 0, true);
         cache.AdvanceFrame();
@@ -672,6 +796,77 @@ struct ThumbnailCacheTestAccess {
         single.wanted_[request.key] = {1, 0};
         for (int i = 0; i < 5; ++i) single.AdvanceFrame();
         check(single.queue_.size() == 1, "non-grid queues keep their lifecycle");
+        return ok;
+    }
+
+    static bool GridRetentionRegression() {
+        ThumbnailCache cache(72u << 20, 1024);
+        cache.SetParallelism(4);
+        bool ok = true;
+        const auto check = [&](bool result, const char* label) {
+            std::printf("[%s] %s\n", result ? "PASS" : "FAIL", label);
+            ok &= result;
+        };
+        const auto store = [&](const wchar_t* key) {
+            ThumbnailCache::Request request;
+            request.key = key;
+            request.epoch = cache.epoch_.load();
+            ThumbnailCache::Item item;
+            item.kind = ipc::PreviewContentKind::Bitmap;
+            item.cost = 4u << 20;
+            cache.wanted_[key] = {1, 1};
+            ok &= cache.StoreResult(request, std::move(item));
+        };
+        const auto frame = [&](HWND window, const wchar_t* visible, const wchar_t* ahead = nullptr) {
+            cache.AdvanceFrame(window);
+            auto& interest = cache.interests_.at(window);
+            if (visible) {
+                interest.drawing.insert(visible);
+                interest.drawing_visible.insert(visible);
+            }
+            if (ahead) interest.drawing.insert(ahead);
+            cache.EndInterestFrame();
+        };
+        const HWND a = reinterpret_cast<HWND>(static_cast<uintptr_t>(1));
+        const HWND b = reinterpret_cast<HWND>(static_cast<uintptr_t>(2));
+        for (const auto* key : {L"old", L"near1", L"near2", L"a", L"b", L"ahead"}) store(key);
+        check(cache.wanted_.empty(), "completed grid requests release their scheduling ranks");
+        frame(b, L"b");
+        frame(a, L"a", L"ahead");
+        const auto changed = cache.last_grid_change_ms_;
+        cache.last_grid_change_ms_ = 1;
+        frame(a, L"a");
+        check(cache.last_grid_change_ms_ == 1 && cache.WantedByWindowLocked(L"ahead"),
+              "unchanged redraw preserves adjacent prefetch without restarting the idle timer");
+        cache.last_grid_change_ms_ = changed;
+        check(cache.TrimGridWorkingSet(changed + 9999, false) == 0 && cache.items_.size() == 6,
+              "active scrolling keeps recently seen tiles within the normal budget");
+        check(cache.TrimGridWorkingSet(changed + 10000, false) == (4u << 20) &&
+              !cache.items_.contains(L"old") && cache.items_.contains(L"ahead"),
+              "short idle drops the farthest tile before next-screen images");
+        check(cache.TrimGridWorkingSet(changed + 30000, false) == (12u << 20) &&
+              cache.items_.size() == 2 && cache.items_.contains(L"a") && cache.items_.contains(L"b"),
+              "long idle keeps both windows sharp and frees speculative tiles");
+        store(L"pending"); store(L"upload"); store(L"new"); store(L"unused");
+        cache.pending_.insert(L"pending");
+        cache.items_.at(L"upload").upload_token = 7;
+        cache.AdvanceFrame(a, false);
+        auto& partial = cache.interests_.at(a);
+        partial.drawing.insert(L"new");
+        partial.drawing_visible.insert(L"new");
+        check(cache.TrimGridWorkingSet(GetTickCount64(), true) == (4u << 20) &&
+              !cache.items_.contains(L"unused") && cache.items_.size() == 5,
+              "pressure frees offscreen tiles during a partial frame without dropping in-flight work");
+        cache.EndInterestFrame();
+        cache.pending_.clear();
+        cache.items_.at(L"upload").upload_token = 0;
+        frame(a, L"new");
+        check(!cache.WantedByWindowLocked(L"ahead") && !cache.WantedByWindowLocked(L"a"),
+              "a real viewport change retires the previous range");
+        frame(a, nullptr);
+        cache.RemoveNotifyWindow(b);
+        cache.TrimGridWorkingSet(GetTickCount64(), true);
+        check(cache.items_.empty() && cache.cache_bytes_ == 0, "empty grid releases all completed tiles");
         return ok;
     }
 
@@ -776,7 +971,7 @@ struct ThumbnailCacheTestAccess {
             ok &= active_ok && idle_ok;
         }
         std::printf("[%s] live retry backoff survives replacement; eviction clears metadata\n", backoff_ok ? "PASS" : "FAIL");
-        return ok && backoff_ok;
+        return GridRetentionRegression() && ok && backoff_ok;
     }
 
     static bool InlineAndWarmPrimaryRegression() {
@@ -864,17 +1059,26 @@ struct ThumbnailCacheTestAccess {
     static bool VolumeReleaseRegression() {
         ThumbnailCache cache;
         ThumbnailCache::Request target, other;
+        target.epoch = other.epoch = cache.epoch_.load(); // Match real request admission.
         target.path = L"Q:\\target.png"; target.key = L"target";
         other.path = L"R:\\other.png"; other.key = L"other";
         cache.queue_.push_back(target); cache.queue_.push_back(other);
         cache.pending_.insert(target.key); cache.pending_.insert(other.key);
+        auto& misses = cache.interests_[reinterpret_cast<HWND>(1)].glide_misses;
+        misses.emplace(1, target);
+        misses.emplace(2, other);
         auto ready = cache.SuspendVolume(L"q:\\");
         bool ok = ready.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready &&
+            !misses.contains(1) && misses.contains(2) &&
             cache.queue_.size() == 1 && cache.queue_.front().path == other.path &&
             !cache.pending_.contains(target.key) && cache.pending_.contains(other.key) &&
             !cache.FolderRequestCurrent(target) && cache.FolderRequestCurrent(other);
+        auto stale = other;
+        --stale.epoch;
+        ok = ok && !cache.FolderRequestCurrent(stale);
         auto other_ready = cache.SuspendVolume(L"r:/");
         ok = ok && other_ready.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready &&
+            misses.empty() &&
             !cache.FolderRequestCurrent(target) && !cache.FolderRequestCurrent(other);
         cache.ResumeVolume(L"q:\\");
         ok = ok && cache.FolderRequestCurrent(target);
@@ -934,6 +1138,118 @@ struct ThumbnailCacheTestAccess {
         std::printf("[%s] preview retry deadline excludes pending work and capability eviction changes epoch\n", deadline && expired && inactive && queued && evicted ? "PASS" : "FAIL");
         return deadline && expired && inactive && queued && evicted;
     }
+    static bool GlidePromotion(ID2D1DeviceContext* dc) {
+        struct DelayedStore final : ThumbnailStore {
+            std::promise<void> started, resume;
+            std::atomic<int> loads{0}, probes{0};
+            bool LoadMicro(const ThumbnailStoreKey&, MicroThumbData&) override {
+                if (++probes == 1) {
+                    started.set_value();
+                    resume.get_future().wait();
+                }
+                return false;
+            }
+            bool Load(const ThumbnailStoreKey&, StoredThumbnail& out) override {
+                ++loads;
+                out.width = out.height = out.source_width = out.source_height = 64;
+                out.pixels.assign(64 * 64 * 4, 255);
+                return true;
+            }
+            void Save(const ThumbnailStoreKey&, uint32_t, const StoredThumbnail&) override {}
+        } store;
+        ComPtr<ID2D1Bitmap1> target;
+        const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        if (FAILED(dc->CreateBitmap(D2D1::SizeU(64, 64), nullptr, 0, &props, &target))) return false;
+        const HWND hwnd = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+        if (!hwnd) return false;
+        dc->SetTarget(target.get());
+        bool ok = true;
+        ThumbnailCache::SetGridStore(&store);
+        {
+            ThumbnailCache grid;
+            grid.SetParallelism(1);
+            grid.SetDeviceContext(dc);
+            const auto paint = [&](bool glide) {
+                grid.AdvanceFrame(hwnd);
+                dc->BeginDraw();
+                grid.SetFastScrollGlide(glide);
+                const auto result = grid.DrawGridThumbnail(dc, D2D1::RectF(0, 0, 64, 64),
+                    L"delayed.mp4", 0, 64, 1, 2, 3, 1.0f, false, nullptr);
+                grid.SetFastScrollGlide(false);
+                grid.EndInterestFrame();
+                ok &= SUCCEEDED(dc->EndDraw());
+                return result;
+            };
+            ok &= paint(true) == PreviewDrawResult::Pending;
+            ok &= store.started.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+            ok &= store.loads == 0 && paint(false) == PreviewDrawResult::Pending;
+            store.resume.set_value();
+            const auto until = GetTickCount64() + 2000;
+            while (GetTickCount64() < until) {
+                { std::lock_guard lock(grid.mutex_); if (grid.pending_.empty()) break; }
+                Sleep(1);
+            }
+            ok &= paint(false) == PreviewDrawResult::Bitmap && store.loads == 1 && grid.next_id_ == 2;
+            grid.RemoveNotifyWindow(hwnd);
+        }
+        std::printf("[%s] settling during micro lookup promotes one request to a full bitmap\n", ok ? "PASS" : "FAIL");
+        {
+            ThumbnailCache grid;
+            grid.SetParallelism(1);
+            grid.SetDeviceContext(dc);
+            const auto name = [](int i) { return L"C:\\photos\\" + std::to_wstring(i) + L".jpg"; };
+            constexpr uint64_t size = 2u << 20;
+            const auto page = [&](int first, bool glide, uint64_t generation = 1) {
+                grid.AdvanceFrame(hwnd);
+                grid.SetFastScrollGlide(glide);
+                dc->BeginDraw();
+                for (int i = first; i < first + 8; ++i)
+                    grid.DrawGridThumbnail(dc, D2D1::RectF(0, 0, 64, 64), name(i), 0,
+                                           64, generation, 2, size, 1.0f, false, nullptr);
+                grid.SetFastScrollGlide(false);
+                grid.EndInterestFrame();
+                if (FAILED(dc->EndDraw())) return false;
+                const auto until = GetTickCount64() + 5000;
+                do {
+                    { std::lock_guard lock(grid.mutex_); if (grid.pending_.empty()) return true; }
+                    Sleep(1);
+                } while (GetTickCount64() < until);
+                return false;
+            };
+            const auto ready = [&](int i) {
+                std::lock_guard lock(grid.mutex_);
+                return grid.items_.contains(grid.Key(name(i), 64, 2, size));
+            };
+            const auto check = [&](bool result, const char* message) {
+                std::printf("[%s] %s\n", result ? "PASS" : "FAIL", message);
+                ok &= result;
+            };
+            check(page(0, true) && page(8, true) && page(16, true) && !ready(15) &&
+                  page(16, false) && ready(15) && ready(23) && !ready(7),
+                  "settling fills only the adjacent cold screen");
+            check(page(24, true) && page(32, true) && !ready(31) && page(24, true) && ready(31),
+                  "a quick reversal promotes missed images while still gliding");
+            check(page(40, true) && page(48, true) && page(48, false, 2) && !ready(47),
+                  "a new view generation discards prior return requests");
+            const auto deferred = [&] {
+                std::lock_guard lock(grid.mutex_);
+                return !grid.interests_.at(hwnd).glide_misses.empty();
+            };
+            const bool waiting = page(56, true) && deferred();
+            grid.TrimGridWorkingSet(GetTickCount64(), true);
+            check(waiting && !deferred(), "memory pressure releases deferred return work");
+            const bool again = page(64, true) && deferred();
+            grid.TrimToBytes(4u << 20);
+            check(again && !deferred(), "tray trim drops return work before the next cache epoch");
+            grid.RemoveNotifyWindow(hwnd);
+        }
+        ThumbnailCache::SetGridStore(nullptr);
+        dc->SetTarget(nullptr);
+        DestroyWindow(hwnd);
+        return ok;
+    }
+
     static bool UploadRegression() {
         ComPtr<ID3D11Device> d3d;
         HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr,
@@ -998,6 +1314,202 @@ struct ThumbnailCacheTestAccess {
         cache.PrepareBitmap(key, false);
         ok &= cache.items_.empty();
         std::printf("[%s] upload budget defers CPU data and failed upload restores retryable ownership\n", ok ? "PASS" : "FAIL");
+        ok &= GlidePromotion(dc.get());
+        {
+            ThumbnailCache grid;
+            grid.SetParallelism(4);
+            grid.SetDeviceContext(dc.get());
+            auto& tile = grid.items_[L"tile"];
+            tile.w = tile.h = 2; tile.stride = 8; tile.pixels.assign(16, 255);
+            grid.upload_bytes_ = 4u << 20;
+            grid.SetFastScrollGlide(true);
+            grid.PrepareBitmap(L"tile", true);
+            const bool motion_limit = !tile.bitmap.get() && grid.TakeUploadFrameRequest();
+            grid.SetFastScrollGlide(false);
+            grid.upload_elapsed_us_ = 2600;
+            grid.PrepareBitmap(L"tile", true);
+            const bool time_limit = !tile.bitmap.get() && grid.TakeUploadFrameRequest();
+            grid.upload_elapsed_us_ = 500;
+            grid.PrepareBitmap(L"tile", true);
+            const bool burst = motion_limit && time_limit && tile.bitmap.get() && tile.pixels.empty();
+            std::printf("[%s] only a fast settled grid exceeds the regular byte limit\n", burst ? "PASS" : "FAIL");
+            ok &= burst;
+            MicroThumbData micro;
+            const std::vector<uint8_t> sample(64 * 64 * 4, 255);
+            const bool encoded = EncodeMicroThumb(sample.data(), 64, 64, 256, 64, 64, 64, micro);
+            grid.StageMicroLocked(1, 2, 3, micro);
+            grid.FlushStagedMicros(dc.get(), 1, 1);
+            grid.StageMicroLocked(4, 5, 6, micro);
+            grid.TrimToBytes(4u << 20);
+            const bool restored = encoded && grid.HasMicroInAtlas(1, 2, 3) && grid.has_staged_micros_;
+            grid.TrimGridWorkingSet(GetTickCount64(), true);
+            const bool cleared = !grid.HasMicroInAtlas(1, 2, 3) && !grid.has_staged_micros_;
+            std::printf("[%s] tray restore keeps micro previews and empty grid pressure releases them\n",
+                        restored && cleared ? "PASS" : "FAIL");
+            ok &= restored && cleared;
+
+            // Place visible tiles from two windows on opposite sides of a cold page.
+            const std::wstring left = L"C:\\photos\\left.jpg", right = L"C:\\photos\\right.jpg";
+            const auto first = MicroThumbPack::IdentityHash(left), second = MicroThumbPack::IdentityHash(right);
+            for (uint64_t i = 0; i <= 768; ++i)
+                grid.StageMicroLocked(i == 0 ? first : i == 512 ? second : i, 2, 3, micro);
+            grid.FlushStagedMicros(dc.get(), 0, 769);
+            auto show = [&](HWND view, const std::wstring& path) {
+                grid.AdvanceFrame(view);
+                const auto visible = grid.Key(path, 256, 2, 3);
+                grid.interests_[view].drawing.insert(visible);
+                grid.interests_[view].drawing_visible.insert(visible);
+                grid.EndInterestFrame();
+            };
+            show(window, left);
+            show(reinterpret_cast<HWND>(2), right);
+            const auto has = [&](uint64_t id) { return grid.HasMicroInAtlas(id, 2, 3); };
+            const auto changed = grid.last_grid_change_ms_;
+            grid.TrimGridWorkingSet(changed + 29999, false);
+            const bool retained = has(256) && has(768);
+            grid.TrimGridWorkingSet(changed + 30000, false);
+            const bool cooled = retained && !has(256) && has(768) && has(first) && has(second);
+            std::printf("[%s] idle atlas releases cold pages and keeps visible and recent tiles\n",
+                        cooled ? "PASS" : "FAIL");
+            ok &= cooled;
+            grid.AdvanceFrame(window, false);
+            grid.TrimGridWorkingSet(changed + 30000, true);
+            const bool during_paint = has(768);
+            grid.EndInterestFrame();
+            grid.TrimGridWorkingSet(changed + 30000, true);
+            const bool pinned = during_paint && !has(768) && has(first) && has(second);
+            grid.StageMicroLocked(768, 4, 5, micro);
+            grid.FlushStagedMicros(dc.get(), 768, 1);
+            const bool reused = pinned && !has(768) && grid.HasMicroInAtlas(768, 4, 5);
+            std::printf("[%s] pressure respects both windows and a reclaimed page accepts fresh pixels\n",
+                        reused ? "PASS" : "FAIL");
+            ok &= reused;
+        }
+        // Photo Wall strobe regressions:
+        // 1) Visible on-screen tiles exceeding nominal budget must stay resident
+        //    (evicting off-screen tiles first) and reclaim once scrolled away.
+        // 2) An uploaded fallback bitmap in still_by_identity_ must survive while
+        //    a larger tier waits in the per-frame GPU upload queue.
+        // 3) Damage-only partial frames must not wipe committed window interest.
+        {
+            ThumbnailCache wall(2ull * 1024 * 1024, 32);
+            wall.SetDeviceContext(dc.get());
+            wall.running_ = true;
+            const auto win = reinterpret_cast<HWND>(2);
+            const auto make_req = [&](const std::wstring& path, uint32_t px) {
+                ThumbnailCache::Request r;
+                r.path = path;
+                r.pixels = px;
+                r.epoch = wall.epoch_.load();
+                r.key = wall.Key(path, px, 10, 20);
+                r.identity = wall.Key(path, 0, 10, 20);
+                r.interest_tracked = true;
+                return r;
+            };
+            const auto make_bmp = [&](size_t cost) {
+                ThumbnailCache::Item it;
+                it.kind = ipc::PreviewContentKind::Bitmap;
+                it.w = 2; it.h = 2; it.stride = 8;
+                it.pixels.assign(16, 255);
+                it.cost = cost;
+                return it;
+            };
+            // Store 3 off-screen items first in an earlier viewport, then switch viewport to
+            // 6 visible items totaling 6 MiB > 2 MiB budget.
+            wall.AdvanceFrame(win, true);
+            for (int i = 0; i < 3; ++i) {
+                wall.interests_[win].drawing.insert(wall.Key(L"offscreen_" + std::to_wstring(i) + L".jpg", 512, 10, 20));
+            }
+            wall.EndInterestFrame();
+            for (int i = 0; i < 3; ++i) {
+                wall.StoreResult(make_req(L"offscreen_" + std::to_wstring(i) + L".jpg", 512), make_bmp(1024 * 1024));
+            }
+            wall.AdvanceFrame(win, true);
+            for (int i = 0; i < 6; ++i) {
+                wall.interests_[win].drawing.insert(wall.Key(L"wall_" + std::to_wstring(i) + L".jpg", 512, 10, 20));
+            }
+            wall.EndInterestFrame();
+            for (int i = 0; i < 6; ++i) {
+                wall.StoreResult(make_req(L"wall_" + std::to_wstring(i) + L".jpg", 512), make_bmp(1024 * 1024));
+            }
+            bool visible_kept = wall.items_.size() == 6;
+            for (int i = 0; i < 6; ++i)
+                visible_kept &= wall.items_.contains(wall.Key(L"wall_" + std::to_wstring(i) + L".jpg", 512, 10, 20));
+            for (int i = 0; i < 3; ++i)
+                visible_kept &= !wall.items_.contains(wall.Key(L"offscreen_" + std::to_wstring(i) + L".jpg", 512, 10, 20));
+
+            // Partial damage frame drawing only 1 tile must keep all 6 visible tiles committed
+            // and must not prune queued work for tiles outside the dirty rect.
+            const auto queued_req = make_req(L"wall_5.jpg", 512);
+            wall.queue_.push_back(queued_req);
+            wall.pending_.insert(queued_req.key);
+            wall.AdvanceFrame(win, false);
+            wall.interests_[win].drawing.insert(wall.Key(L"wall_0.jpg", 512, 10, 20));
+            wall.EndInterestFrame();
+            const bool partial_kept = wall.interests_[win].committed.size() == 6 &&
+                wall.queue_.size() == 1 && wall.pending_.contains(queued_req.key);
+            wall.queue_.clear();
+            wall.pending_.clear();
+
+            // Scrolling away releases protection; next store reclaims back within nominal budget.
+            const auto next_req = make_req(L"next_folder.jpg", 512);
+            wall.AdvanceFrame(win, true);
+            wall.interests_[win].drawing.insert(next_req.key);
+            wall.EndInterestFrame();
+            wall.StoreResult(next_req, make_bmp(1024 * 1024));
+            const bool reclaimed = wall.cache_bytes_ <= 2ull * 1024 * 1024 &&
+                wall.items_.contains(next_req.key);
+
+            // Uploaded 256 px fallback must remain in still_by_identity_ and render while 512 px
+            // waits for its GPU upload slot, then switch atomically after upload.
+            wall.Reset();
+            wall.SetDeviceContext(dc.get());
+            wall.running_ = true;
+            const auto req256 = make_req(L"tier.jpg", 256);
+            const auto req512 = make_req(L"tier.jpg", 512);
+            wall.AdvanceFrame(win, true);
+            wall.interests_[win].drawing.insert(req256.key);
+            wall.EndInterestFrame();
+            wall.StoreResult(req256, make_bmp(512 * 1024));
+            wall.AdvanceFrame(win, true);
+            wall.PrepareBitmap(req256.key, true);
+            wall.interests_[win].drawing.insert(req512.key);
+            wall.EndInterestFrame();
+            wall.StoreResult(req512, make_bmp(1800 * 1024)); // pushes total > 2 MiB budget while req256 is active fallback
+            bool stale_preserved = wall.still_by_identity_.at(req256.identity) == req256.key &&
+                wall.items_.contains(req256.key);
+            // Exhaust GPU upload budget for this frame and draw 512 px tile: must draw uploaded 256 px, not Pending!
+            ComPtr<ID2D1Bitmap1> target;
+            const auto tprops = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+            if (SUCCEEDED(dc->CreateBitmap(D2D1::SizeU(64, 64), nullptr, 0, tprops, &target))) {
+                dc->SetTarget(target.get());
+                dc->BeginDraw();
+                wall.AdvanceFrame(win, true);
+                wall.upload_elapsed_us_ = 3000;
+                float aspect = 0.0f;
+                const auto drawn = wall.DrawWallThumbnail(dc.get(), D2D1::RectF(0, 0, 64, 64),
+                    L"tier.jpg", 0, 512, 1, 10, 20, 1.0f, &aspect);
+                wall.EndInterestFrame();
+                dc->EndDraw();
+                dc->SetTarget(nullptr);
+                stale_preserved &= drawn == PreviewDrawResult::Bitmap &&
+                    wall.still_by_identity_.at(req256.identity) == req256.key;
+            } else {
+                stale_preserved = false;
+            }
+            // Next frame uploads 512 px and switches still_by_identity_ atomically.
+            wall.AdvanceFrame(win, true);
+            wall.PrepareBitmap(req512.key, true);
+            wall.EndInterestFrame();
+            const bool promoted = wall.items_.at(req512.key).bitmap.get() != nullptr &&
+                wall.still_by_identity_.at(req256.identity) == req512.key;
+            wall.running_ = false;
+            const bool wall_ok = visible_kept && partial_kept && reclaimed && stale_preserved && promoted;
+            std::printf("[%s] photo wall visible burst=%d partial=%d reclaimed=%d stale_preserved=%d promoted=%d\n",
+                        wall_ok ? "PASS" : "FAIL", visible_kept, partial_kept, reclaimed, stale_preserved, promoted);
+            ok &= wall_ok;
+        }
         return ok;
     }
     static bool SheetRegression() {
@@ -1362,6 +1874,29 @@ struct ThumbnailCacheTestAccess {
     }
 };
 }
+
+bool RunPictureLookaheadLoad(const char* sample) {
+    using namespace pulse::ui;
+    const auto file = std::filesystem::absolute(sample);
+    const auto size = std::filesystem::file_size(file);
+    ThumbnailCache cache;
+    cache.SetQuickLookContent(true); cache.EnablePictureLookahead();
+    const auto begin = GetTickCount64(); unsigned completed = 0;
+    for (unsigned i = 1; GetTickCount64() - begin < 3200; ++i) {
+        const auto path = file.wstring();
+        cache.SetPictureLookahead(path, FILE_ATTRIBUTE_NORMAL, 1024, i, i, size);
+        ImageStats stats{};
+        const auto deadline = GetTickCount64() + 4000;
+        while (!cache.Stats(path,1024,i,size,stats) && GetTickCount64() < deadline) Sleep(3);
+        if (!stats.valid) break;
+        ++completed;
+        Sleep(25);
+    }
+    std::printf("completed_real_host_decodes=%u elapsed_ms=%llu\n", completed, GetTickCount64() - begin);
+    return completed > 2;
+}
+
+bool RunPictureLookaheadRegression(bool enabled) { return pulse::ui::ThumbnailCacheTestAccess::PictureLookahead(enabled); }
 
 bool RunThumbnailCacheTests() {
     return pulse::ui::ThumbnailCacheTestAccess::Run();

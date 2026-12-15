@@ -110,11 +110,12 @@ int RunDialogManagementUiTest(pulse::AppState& s,const wchar_t* output) {
                     bounds&=B(r.left>=bar.left && r.right<=bar.right && r.top>=bar.top && r.bottom<=bar.bottom &&
                         (inline_retry ? bar.top+32*scale+msg_h<=bar.bottom-10*scale+0.5f : bar.top+32*scale+msg_h<=r.top+0.5f),10);
                 }
-                bounds&=B(l.dialog_api_test_button.right>l.dialog_api_test_button.left &&
-                    l.dialog_api_test_button.top>=l.dialog_api_test_row.top && l.dialog_api_test_button.bottom<=l.dialog_api_test_row.bottom &&
-                    l.dialog_api_test_row.bottom<=l.dialog_history_heading.top,2);
-                bounds&=B(l.dialog_feedback_button.right>l.dialog_feedback_button.left && l.dialog_feedback_button.top>=l.dialog_feedback_row.top &&
-                    l.dialog_feedback_button.bottom<=l.dialog_feedback_row.bottom && l.dialog_feedback_row.bottom<=l.dialog_api_test_row.top,3);
+                // The test panel entry is gone; the feedback row only stays to finish a recording in progress.
+                bounds&=B(l.dialog_api_test_button.right<=l.dialog_api_test_button.left && l.dialog_api_test_row.bottom<=l.dialog_api_test_row.top,2);
+                bounds&=B(vm.settings_dialog_feedback_recording
+                    ? (l.dialog_feedback_button.right>l.dialog_feedback_button.left && l.dialog_feedback_button.top>=l.dialog_feedback_row.top &&
+                       l.dialog_feedback_button.bottom<=l.dialog_feedback_row.bottom && l.dialog_feedback_row.bottom<=l.dialog_history_heading.top)
+                    : l.dialog_feedback_row.bottom<=l.dialog_feedback_row.top,3);
                 for(int j=0;j<2;++j) {
                     const auto r=j ? l.dialog_jump_auto_row : l.dialog_jump_row;
                     bounds&=B(r.right>r.left && r.left>=l.content.left && r.right<=l.content.right,4);
@@ -172,8 +173,8 @@ int RunDialogManagementUiTest(pulse::AppState& s,const wchar_t* output) {
                 if(variant==0) for(int mode=0;mode<5;++mode) {
                     auto quick=vm;
                     quick.settings_integration_restore_busy=false;
-                    quick.settings_integration_experimental=mode<3;
-                    quick.settings_integration_folders_compat=mode==4;
+                    quick.settings_integration_experimental=mode<3 || mode==4;
+                    quick.settings_integration_folders=mode!=4;
                     quick.settings_keep_running=mode==1 || mode==2;
                     quick.settings_launch_on_startup=mode==2;
                     const auto q=ui::MakeSettingsLayout(quick,window,scale,s.renderer.TitleBarHeight(),28*scale,&painter);
@@ -919,6 +920,45 @@ int RunSettingsIntegrationUiTest(pulse::AppState& s, const wchar_t* output) {
     const int original_width = s.compositor.Width(), original_height = s.compositor.Height();
     ui::fluent::Painter painter(&s.compositor);
     bool labels = true, separate = true, pill_fits = true, tiles = true, choices_hit = true;
+    if (s.isolatedTest && GetEnvironmentVariableW(L"PULSE_TEST_DESKTOP_NAMESPACE_ONLY", nullptr, 0)) {
+        const auto saved = s.appPrefs;
+        auto& prefs = s.appPrefs;
+        prefs.persist = false;
+        prefs.integration_enabled = true;
+        prefs.integration_this_pc = prefs.take_over_this_pc = false;
+        prefs.integration_recycle_bin = true;
+        prefs.take_over_recycle_bin = false; // Unrelated drift must survive a This PC choice.
+        const auto window = D2D1::RectF(0, 0, 1040 * s.scale, 860 * s.scale);
+        auto select = [&](int choice) {
+            auto vm = BuildVm(s, false);
+            vm.settings_open = true;
+            vm.settings_page = 11;
+            vm.settings_integration_enabled = true;
+            vm.settings_scroll = 0;
+            auto layout = ui::MakeSettingsLayout(vm, window, s.scale, s.renderer.TitleBarHeight(), 28 * s.scale, &painter);
+            vm.settings_scroll = layout.integration_cover[1].top - layout.content.top - 24 * s.scale;
+            layout = ui::MakeSettingsLayout(vm, window, s.scale, s.renderer.TitleBarHeight(), 28 * s.scale, &painter);
+            const auto cell = layout.integration_segments[1][choice];
+            const auto hit = s.renderer.HitTest(vm, window, (cell.left + cell.right) / 2, (cell.top + cell.bottom) / 2);
+            if (hit.region != H::SettingsIntegration || hit.index != 23 + choice) return false;
+            HandleSettingsControl(s, hit);
+            return prefs.integration_this_pc == (choice != 0) && prefs.take_over_this_pc == (choice != 0) &&
+                (!choice || prefs.open_this_pc == choice - 1) && prefs.integration_recycle_bin && !prefs.take_over_recycle_bin;
+        };
+        check(select(1), "new window enables This PC only");
+        check(select(2), "switching to a tab leaves This PC enabled");
+        prefs.take_over_this_pc = false;
+        check(select(2), "reselecting the same mode repairs only the inactive registration");
+        check(select(0), "Explorer explicitly releases This PC");
+        check(select(2), "tab re-enables This PC after releasing it");
+        prefs.integration_folders = prefs.open_folders_in_pulse = prefs.take_over_explorer_windows = true;
+        check(select(2) && select(1) && select(0) && prefs.integration_folders &&
+            prefs.open_folders_in_pulse && prefs.take_over_explorer_windows,
+            "tab to new window to Explorer releases This PC while both folder routes stay enabled");
+        s.appPrefs = saved;
+        log << "failures=" << failures << std::endl;
+        return failures ? 1 : 0;
+    }
     if (GetEnvironmentVariableW(L"PULSE_TEST_WIN_E_ACTIVATE_ONLY", nullptr, 0)) {
         const auto saved_prefs = s.appPrefs;
         s.appPrefs.persist = false;
@@ -971,7 +1011,7 @@ int RunSettingsIntegrationUiTest(pulse::AppState& s, const wchar_t* output) {
         log << "failures=" << failures << std::endl;
         return failures ? 1 : 0;
     }
-    bool extras = true, action_hits = true, bar_fits = true, foot = true, search = true;
+    bool extras = true, action_hits = true, bar_fits = true, foot = true, search = true, dialog_badge_fits = true;
     auto nonempty = [](D2D1_RECT_F r) { return r.right > r.left && r.bottom > r.top; };
     auto inside = [](D2D1_RECT_F inner, D2D1_RECT_F outer) {
         return inner.left >= outer.left-0.5f && inner.right <= outer.right+0.5f &&
@@ -988,9 +1028,7 @@ int RunSettingsIntegrationUiTest(pulse::AppState& s, const wchar_t* output) {
         vm.settings_integration_state = state == 0 ? 0 : state == 4 ? 2 : state == 5 ? 1 : state;
         vm.settings_integration_enabled = state != 0;
         vm.settings_integration_folders = vm.settings_integration_win_e = vm.settings_integration_this_pc = true;
-        // State 1 runs 兼容打开方式: no folder verb, yet the tile still reads as covered.
-        vm.settings_integration_folders_compat = state == 1;
-        vm.settings_integration_folders_active = state != 0 && state != 1;
+        vm.settings_integration_folders_active = state != 0;
         vm.settings_integration_win_e_active = state != 0;
         vm.settings_integration_this_pc_active = state != 0 && state != 2;
         vm.settings_integration_recycle_bin = state == 1;
@@ -1043,8 +1081,24 @@ int RunSettingsIntegrationUiTest(pulse::AppState& s, const wchar_t* output) {
                     };
                     const auto l = ui::MakeSettingsLayout(vm, window, scale, s.renderer.TitleBarHeight(), 28*scale, &painter);
                     const auto card = l.integration_card;
-                    separate &= l.integration_section.bottom <= card.top && card.bottom <= l.dialog_management_section.top &&
+                    const auto title = l.integration_section;
+                    const bool aligned = l.section_side
+                        ? title.right <= card.left && title.top == card.top &&
+                            nonempty(l.section_name[0]) && inside(l.section_name[0], title) &&
+                            inside(l.section_desc[0], title)
+                        : title.bottom <= card.top && title.left == card.left;
+                    separate &= nonempty(title) && nonempty(card) && aligned && !overlap(title, card) &&
+                        l.section_title[0] == I::SettingsIntegration && card.bottom <= l.dialog_management_section.top &&
                         l.group[2].top == l.startup_row[0].top && l.default_manager_row.top == card.top;
+                    const float title_width = ui::DialogSectionTitleWidth(s.compositor);
+                    const auto tag = ui::DialogSectionBadgeBounds(l, 1, title_width,
+                        painter.MeasureBadgeWidth(l10n::Get(I::IntegrationExperimentalTag)), scale);
+                    auto text = l.section_side ? l.section_name[1] : l.section[1];
+                    if (!l.section_side) text.left += 2*scale;
+                    text.right = text.left + title_width;
+                    dialog_badge_fits &= title_width > 0 && l.section_title[1] == I::StartupDialogsTitle &&
+                        nonempty(tag) && inside(tag, l.section[1]) && !overlap(tag, text) &&
+                        !overlap(tag, l.section_tile[1]) && !overlap(tag, l.section_desc[1]);
                     // Master row: the pill never collides with the switch and the description fits.
                     const auto m = l.default_manager_row;
                     const auto badge = l.integration_badge;
@@ -1075,20 +1129,18 @@ int RunSettingsIntegrationUiTest(pulse::AppState& s, const wchar_t* output) {
                             ? choice_hit.region==H::SettingsIntegration && choice_hit.index==20+i*3
                             : choice_hit.region!=H::SettingsIntegration;
                     }
-                    // The extras (recycle bin, takeover, 兼容打开方式): their descriptions fit,
-                    // they never overlap, and they are only editable while the switch is on.
-                    const D2D1_RECT_F rows[] = {l.recycle_bin_row, l.explorer_windows_row, l.folders_compat_row};
-                    const I descriptions[] = {I::SettingsRecycleBinDesc, I::IntegrationExperimentalDesc,
-                                              I::IntegrationCompatDesc};
-                    const int row_actions[] = {7, 4, 9};
-                    for (int i = 0; i < 3; ++i) {
+                    // Recycle Bin and the single Explorer observer must fit above the footer.
+                    const D2D1_RECT_F rows[] = {l.recycle_bin_row, l.explorer_windows_row};
+                    const I descriptions[] = {I::SettingsRecycleBinDesc, I::IntegrationExperimentalDesc};
+                    const int row_actions[] = {7, 4};
+                    for (size_t i = 0; i < std::size(rows); ++i) {
                         const float text_left = rows[i].left+112*scale;
                         const float height = painter.MeasureWrappedCaptionHeight(l10n::Get(descriptions[i]),
                             rows[i].right-16*scale-text_left);
                         extras &= nonempty(rows[i]) && inside(rows[i], card) &&
                             rows[i].top+31*scale+height <= rows[i].bottom-12*scale+0.5f;
                         action_hits &= is_action(rows[i], row_actions[i]) == vm.settings_integration_enabled;
-                        for (int j = 0; j < i; ++j) extras &= !overlap(rows[i], rows[j]);
+                        for (size_t j = 0; j < i; ++j) extras &= !overlap(rows[i], rows[j]);
                     }
                     const bool problem = state >= 2 && state <= 4;
                     action_hits &= is_action(l.integration_retry, 5) == problem &&
@@ -1108,7 +1160,8 @@ int RunSettingsIntegrationUiTest(pulse::AppState& s, const wchar_t* output) {
                     // Footer: the try-it button only while on and healthy; the sentence fits.
                     const auto h = l.integration_hint, t = l.integration_hint_text;
                     const bool try_it = vm.settings_integration_enabled && !problem;
-                    foot &= nonempty(h) && h.top >= l.folders_compat_row.bottom-0.5f && h.bottom <= card.bottom+0.5f &&
+                    foot &= nonempty(h) && h.top >= l.explorer_windows_row.bottom-0.5f &&
+                        h.top <= l.explorer_windows_row.bottom+24*scale && h.bottom <= card.bottom+0.5f &&
                         inside(t, h) && nonempty(l.integration_try) == try_it && is_action(l.integration_try, 8) == try_it &&
                         t.top+painter.MeasureWrappedCaptionHeight(ui::IntegrationHint(vm), t.right-t.left) <= h.bottom+0.5f;
                     if (try_it) foot &= inside(l.integration_try, h) && !overlap(l.integration_try, t);
@@ -1119,10 +1172,11 @@ int RunSettingsIntegrationUiTest(pulse::AppState& s, const wchar_t* output) {
     check(labels, "integration resources exist in all three languages");
     check(search, "nonempty localized integration queries find their search destinations");
     check(separate, "integration owns a titled card before startup settings");
+    check(dialog_badge_fits, "dialog experimental badge clears its section title, icon and description");
     check(pill_fits, "status pill fits beside or below the master text without touching the switch");
     check(tiles, "coverage tiles fit inside the card without overlapping at every width and DPI");
     check(choices_hit, "integration dropdowns follow master enabled state");
-    check(extras, "the three extras fit narrow and high-DPI layouts without overlapping");
+    check(extras, "Recycle Bin and the single Explorer observer fit narrow and high-DPI layouts without overlapping");
     check(action_hits, "switch always hits; extras only while on; retry and restore only for problems");
     check(bar_fits, "problem bar and its actions fit; healthy states have no bar or action targets");
     check(foot, "footer sentence fits; try-it appears only while on and healthy");
@@ -1158,7 +1212,10 @@ int RunSettingsIntegrationUiTest(pulse::AppState& s, const wchar_t* output) {
 }
 
 
+#include "settings_discovery_test.inc"
+
 int RunSettingsSearchTest(pulse::AppState& s,const wchar_t* output) {
+        if (GetEnvironmentVariableW(L"PULSE_TEST_SETTINGS_HUB",nullptr,0)) return RunSettingsDiscoveryTest(s,output);
         using namespace pulse;
         std::ofstream log{std::filesystem::path(output)};
         int failures = 0;
@@ -1176,8 +1233,12 @@ int RunSettingsSearchTest(pulse::AppState& s,const wchar_t* output) {
                 [&](const auto& result) { return result.title == l10n::Get(I::SettingsRecentItems) && result.page == 12; });
             check(recent_found, "settings search finds recent recording setting on file operations page");
             if (recent_found) {
-                recent_vm.settings_open = true;
-                recent_vm.settings_page = 12;
+                const auto selected = std::find_if(recent_vm.settings_search_results.begin(), recent_vm.settings_search_results.end(),
+                    [&](const auto& result) { return result.title == l10n::Get(I::SettingsRecentItems) && result.page == 12; });
+                OpenSettingsSearchResult(s, static_cast<int>(selected - recent_vm.settings_search_results.begin()));
+                recent_vm = BuildVm(s, false);
+                check(recent_vm.settings_open && recent_vm.settings_page == 12 && recent_vm.settings_search_query.empty()
+                    && s.settingsSearchTarget == static_cast<int>(I::SettingsRecentItems), "opens the recent items destination");
                 const auto recent_layout = ui::MakeSettingsLayout(recent_vm, D2D1::RectF(0, 0, 900, 800), 1, 40, 24, nullptr);
                 check(recent_layout.recent_items_row.bottom > recent_layout.recent_items_row.top,
                     "settings search target keeps recent recording row geometry");
@@ -1205,9 +1266,10 @@ int RunSettingsSearchTest(pulse::AppState& s,const wchar_t* output) {
             if(scenario==6) l10n::SetLanguage(L"en-US");
             if(scenario==7) l10n::SetLanguage(L"zh-TW");
             s.compositor.RecreateTextFormats(fixture_scale);s.renderer.SetScale(fixture_scale);
-            auto vm=BuildVm(s,false);vm.settings_open=true;vm.settings_page=10;vm.settings_scroll=0;
+            OpenSettingsTab(s,10);
+            auto vm=BuildVm(s,false);vm.settings_scroll=0;
+            check(vm.settings_open && vm.settings_page==10 && vm.settings_search_query.empty(), "tab settings open without stale search");
             vm.settings_vertical_tabs=false;vm.dark=scenario%2!=0;vm.backdrop_enabled=false;
-            vm.settings_search_query.clear();vm.settings_search_results.clear();
             vm.tab_max_rows=3;
             vm.tab_layout=scenario>=2 && scenario!=5 ? (scenario==3 ? 2 : 1) : 0;
             if(vm.tab_layout) {
@@ -1410,7 +1472,46 @@ int RunRecentRecordingSettingsTest(pulse::AppState& s, const wchar_t* output) {
 }
 
 #ifdef PULSE_WITH_SELFTEST
+static int RunGlassOpacityDragTest(AppState& s,const wchar_t* output) {
+    std::ofstream log{std::filesystem::path(output)};
+    int failures=0;
+    auto check=[&](bool ok,const char* name) { log<<(ok ? "[PASS] " : "[FAIL] ")<<name<<std::endl; if(!ok) ++failures; };
+    check(s.isolatedTest && s.isolatedTestPersist && s.appPrefs.persist && !IsWindowVisible(s.hwnd),
+          "isolated persistent fixture and hidden production HWND");
+    if(failures) return 1;
+    s.appPrefs.window_effect=L"liquid-glass";
+    s.appPrefs.window_glass.opacity=60;
+    OpenSettingsTab(s,0);
+    const auto window=D2D1::RectF(0,0,static_cast<float>(s.compositor.Width()),static_cast<float>(s.compositor.Height()));
+    ui::fluent::Painter painter(&s.compositor);
+    auto layout=[&] { return ui::MakeSettingsLayout(BuildVm(s,false),window,s.scale,s.renderer.TitleBarHeight(),28*s.scale,&painter); };
+    const auto page=layout();
+    s.settings.SetScroll(page.glass_slider[0].top-page.content.top-24*s.scale,
+                         s.renderer.SettingsMaxScroll(BuildVm(s,false),window.right,window.bottom));
+    const auto visible=layout();
+    const auto geom=ui::SettingsSlider(visible.glass_cells[0],s.scale,65);
+    const int y=static_cast<int>(std::lround(geom.cy));
+    auto at=[&](int pct) { return static_cast<int>(std::lround(geom.left+(geom.right-geom.left)*pct/100.0f)); };
+    for(const int target : {0,50,100}) {
+        const int initial=s.appPrefs.window_glass.opacity;
+        const int x=at(initial), end=at(target);
+        const auto hit=s.renderer.HitTest(BuildVm(s,false),window,static_cast<float>(x),static_cast<float>(y));
+        log<<"drag "<<initial<<" -> "<<target<<"; x="<<x<<".."<<end<<" y="<<y<<std::endl;
+        check(hit.region==ui::HitTestResult::SettingsToggle && hit.index==ui::kGlassSliderHit,"painted thumb hits opacity control");
+        SendMessageW(s.hwnd,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(x,y));
+        check(s.settings.slider_drag()==ui::kGlassSliderDrag && GetCapture()==s.hwnd,"press immediately captures slider");
+        SendMessageW(s.hwnd,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(end,y));
+        check(BuildVm(s,false).window_glass.opacity==target,"drag changes rendered model before release");
+        SendMessageW(s.hwnd,WM_LBUTTONUP,0,MAKELPARAM(end,y));
+        check(s.settings.slider_drag()<0 && GetCapture()!=s.hwnd,"release ends drag and releases capture");
+        app::AppPrefs saved;
+        check(saved.Load() && saved.window_glass.opacity==target,"release persists exact value to isolated prefs");
+    }
+    return failures ? 1 : 0;
+}
+
 int RunSettingsFlowTest(AppState& s,const wchar_t* output) {
+    if(GetEnvironmentVariableW(L"PULSE_TEST_GLASS_OPACITY_DRAG",nullptr,0)) return RunGlassOpacityDragTest(s,output);
     if (GetEnvironmentVariableW(L"PULSE_TEST_NATIVE_HEADER", nullptr, 0)) return RunNativeSettingsHeaderTest(s, output);
     if (GetEnvironmentVariableW(L"PULSE_TEST_RECENT_RECORDING", nullptr, 0)) return RunRecentRecordingSettingsTest(s, output);
     if (GetEnvironmentVariableW(L"PULSE_TEST_SETTINGS_SEARCH", nullptr, 0)) return RunSettingsSearchTest(s, output);

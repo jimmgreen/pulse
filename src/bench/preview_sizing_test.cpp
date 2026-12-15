@@ -139,6 +139,28 @@ int main() {
               "cascade: full work-area preview stays anchored");
     }
 
+    {
+        auto in = Base(PreviewSizeMode::Fit);
+        in.scale = 1.25f;
+        auto chrome = [](int width) { return width < 1125 ? 200 : 150; };
+        in.content_w = 1124;
+        in.content_h = 600;
+        const RECT narrow = PreviewWindowRectWithChrome(in, chrome);
+        Check(W(narrow) == 1124 && H(narrow) == 800, "fit: target below DPI-scaled breakpoint reserves second row");
+        in.content_w = 1125;
+        const RECT wide = PreviewWindowRectWithChrome(in, chrome);
+        Check(W(wide) == 1125 && H(wide) == 750, "fit: exact breakpoint uses single row");
+        in.content_w = 2000;
+        in.content_h = 2200;
+        const RECT shrunk = PreviewWindowRectWithChrome(in, chrome);
+        Check(W(shrunk) < 1125 && std::abs(W(shrunk) * 1.1 - (H(shrunk) - 200)) < 1.5,
+              "fit: height-constrained target retains picture aspect after wrapping");
+        in.remembered_w = 1100;
+        in.remembered_h = 777;
+        const RECT kept = PreviewWindowRectWithChrome(in, chrome);
+        Check(W(kept) == 1100 && H(kept) == 777, "fit: remembered size wins over wrapping");
+    }
+
     uint32_t w = 0, h = 0;
     {
         const uint8_t png[24] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13,
@@ -180,6 +202,27 @@ int main() {
         const uint8_t text[12] = {'h', 'e', 'l', 'l', 'o', ' ', 'w', 'o', 'r', 'l', 'd', '!'};
         Check(!ProbeImageSize(text, sizeof(text), w, h), "not an image");
         Check(!ProbeImageSize(nullptr, 0, w, h), "null buffer");
+    }
+    {
+        uint8_t psd[26] = {'8', 'B', 'P', 'S', 0, 1};
+        psd[13] = 3; psd[16] = 4; psd[17] = 56; psd[20] = 7; psd[21] = 128;
+        Check(ProbeImageSize(psd, sizeof(psd), w, h) && w == 1920 && h == 1080, "PSD canvas");
+        psd[5] = 2;
+        Check(ProbeImageSize(psd, sizeof(psd), w, h) && w == 1920 && h == 1080, "PSB canvas");
+        Check(!ProbeImageSize(psd, 21, w, h), "truncated PSD");
+    }
+    {
+        uint8_t tiff[] = {'M', 'M', 0, 42, 0, 0, 0, 8, 0, 3,
+            1, 0, 0, 4, 0, 0, 0, 1, 0, 0, 4, 0,
+            1, 1, 0, 3, 0, 0, 0, 1, 3, 0, 0, 0,
+            1, 18, 0, 3, 0, 0, 0, 1, 0, 8, 0, 0,
+            0, 0, 0, 0};
+        Check(ProbeImageSize(tiff, sizeof(tiff), w, h, true) && w == 768 && h == 1024,
+              "big-endian TIFF uses orientation and inline SHORT/LONG dimensions");
+        Check(!ProbeImageSize(tiff, sizeof(tiff), w, h), "TIFF-structured RAW is not sized from its thumbnail IFD");
+        Check(!ProbeImageSize(tiff, 36, w, h, true), "incomplete IFD cannot hide a later orientation tag");
+        tiff[17] = 2;
+        Check(!ProbeImageSize(tiff, sizeof(tiff), w, h, true), "TIFF offset is not an inline dimension");
     }
     std::printf("%d passed, %d failed\n", passes, failures);
     return failures ? 1 : 0;

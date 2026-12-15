@@ -281,7 +281,7 @@ int wmain(int argc, wchar_t** argv) {
     picker_places::Snapshot shared;
     shared.jump_policy_available = true; shared.auto_jump = true; shared.remember = true; shared.pinyin = true;
     shared.current = L"C:\\active";
-    shared.folders = {{L"C:\\active", L"Active", true, false}, {L"C:\\季度报告", L"季度报告", false, true}};
+    shared.folders = {{L"C:\\active", L"Active", true, false}, {L"C:\\季度报告", L"季度报告", false, true}, {L"D:\\项目\\结果", L"", false, false}};
     picker_inprocess::JumpContextOptions options;
     options.read_places = [shared] { return shared; }; options.history_root = root.wstring(); options.enumerate_explorer = false;
     {
@@ -291,6 +291,11 @@ int wmain(int argc, wchar_t** argv) {
         Check(!spec.host_app_name.empty(), "real executable supplies name");
         Check(spec.initial_path == L"C:\\explicit" && spec.auto_jump_from.empty(), "explicit and legacy folder remains unchanged");
         Check(spec.open_folders.size() == 1 && spec.open_folders.front().path == shared.current, "only open Pulse rows become chips");
+        // Pulse's recent folders take part like the jump bar's, answered at once from memory.
+        const auto pulse_recent = context.Search(L"结果");
+        Check(pulse_recent.size() == 1 && pulse_recent.front().path == L"D:\\项目\\结果" && pulse_recent.front().group == 1 &&
+            pulse_recent.front().note == l10n::Get(l10n::StringId::PickerJumpPulseRecent),
+            "Pulse recent folder is a synchronous local result tagged as Pulse");
         context.Search(L"jd");
         std::vector<ui::PickerJumpResult> results;
         for (int i = 0; i < 100 && results.empty(); ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); results = context.Search(L"jd"); }
@@ -307,6 +312,7 @@ int wmain(int argc, wchar_t** argv) {
         };
         picker_inprocess::JumpContext context(GetCurrentProcessId(), static_cast<int>(ui::PickerMode::Folder), delayed_options);
         context.Search(L"early-query");
+        Check(context.Search(L"结果").empty(), "unloaded places answer nothing rather than guessing");
         ui::FolderPickerSpec spec;
         Check(!context.Poll(spec), "early search revision cannot publish an unloaded history snapshot");
         gate->store(true);

@@ -118,10 +118,6 @@ void DesktopOverlayController::TrimIdleResources() noexcept {
         DeleteObject(popup_edit_font_13_);
         popup_edit_font_13_ = nullptr;
     }
-    if (popup_edit_brush_) {
-        DeleteObject(popup_edit_brush_);
-        popup_edit_brush_ = nullptr;
-    }
     ReleaseRenderDevices();
 }
 
@@ -144,14 +140,6 @@ bool DesktopOverlayController::EnsureUiCompositor() {
         }
         if (!popup_edit_font_13_) {
             popup_edit_font_13_ = ui::typography::CreateEditFont(scale_, 13.0f);
-        }
-        if (popup_edit_brush_ && popup_edit_brush_dark_ != dark_mode_) {
-            DeleteObject(popup_edit_brush_);
-            popup_edit_brush_ = nullptr;
-        }
-        if (!popup_edit_brush_) {
-            popup_edit_brush_ = CreateSolidBrush(dark_mode_ ? RGB(28, 32, 42) : RGB(250, 250, 252));
-            popup_edit_brush_dark_ = dark_mode_;
         }
     };
 
@@ -306,7 +294,8 @@ bool DesktopOverlayController::AttachHostedPopupEdit(
             SetPropW(popup_edit_hwnd_, L"Pulse.EditCueColor",
                      reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(0x01000000u | cue_rgb)));
         }
-    } else if (!popup_edit_cue_.empty()) {
+    } else if (!popup_edit_cue_.empty() && active_kind_ != OverlayKind::DockAppDrawer) {
+        // The drawer paints its own cue: the native grey disappears on dark glass.
         SendMessageW(popup_edit_hwnd_, EM_SETCUEBANNER, TRUE,
                      reinterpret_cast<LPARAM>(popup_edit_cue_.c_str()));
     }
@@ -370,7 +359,68 @@ void DesktopOverlayController::SyncHostedPopupEditChanged() {
                 Render();
             }
         }
+    } else if (active_kind_ == OverlayKind::DockAppDrawer) {
+        SyncAppDrawerEditChanged(current);
     }
+}
+
+int DesktopOverlayController::TrackOverlayFluentMenu(POINT screen_pt, std::vector<ui::FluentMenuItem> items) {
+    if (items.empty() || shared_menu_tracking_) return 0;
+
+    const auto appearance = render::ReadSystemAppearance();
+    const auto material = beautify_settings_.default_material == model::CardMaterial::FollowHost
+                              ? host_material_
+                              : beautify_settings_.default_material;
+    const bool liquid_glass =
+        appearance.transparency && material == model::CardMaterial::LiquidGlass && backdrop_ != nullptr;
+    const bool native_acrylic =
+        appearance.transparency && material != model::CardMaterial::Solid && !liquid_glass;
+    const uint64_t key = BuildSharedMenuMaterialKey(
+        native_acrylic, dark_mode_, liquid_glass, beautify_settings_, scale_);
+    if (shared_menu_ && (shared_menu_material_key_ != key || shared_menu_source_ != backdrop_ ||
+                         shared_menu_source_dc_ != backdrop_owner_dc_)) {
+        shared_menu_.reset();
+    }
+    if (!EnsureSharedMenu()) return 0;
+    shared_menu_material_key_ = key;
+    shared_menu_source_ = backdrop_;
+    shared_menu_source_dc_ = backdrop_owner_dc_;
+    shared_menu_->SetTheme(dark_mode_, MenuColor(accent_argb_));
+    shared_menu_->SetGlassSurface(liquid_glass || native_acrylic);
+    shared_menu_->SetNativeAcrylic(false);
+    shared_menu_->SetMaterialPainter({});
+    if (liquid_glass) {
+        if (callbacks_.on_prepare_menu_underlay) callbacks_.on_prepare_menu_underlay(screen_pt);
+        AssignSharedMenuGlassPainter(shared_menu_.get(), backdrop_, beautify_settings_);
+    } else if (native_acrylic) {
+        const bool dark = dark_mode_;
+        const uint8_t opacity = beautify_settings_.card_opacity_percent;
+        const auto* source = backdrop_;
+        shared_menu_->SetNativeAcrylic(true, [dark, opacity, source](HWND hwnd) -> std::unique_ptr<ui::NativeMenuBackdrop> {
+            auto layer = std::make_unique<MenuHostBackdrop>(dark, opacity, source);
+            return layer->Initialize(hwnd) ? std::move(layer) : nullptr;
+        });
+    }
+    shared_menu_->SetTopmost(true);
+    if (hwnd_ && IsWindow(hwnd_)) {
+        SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+
+    const bool prev_ignore = popup_edit_ignore_killfocus_;
+    const bool prev_tracking = shared_menu_tracking_;
+    popup_edit_ignore_killfocus_ = true;
+    shared_menu_tracking_ = true;
+    const int cmd = shared_menu_->TrackPopup(screen_pt, std::move(items));
+    shared_menu_tracking_ = prev_tracking;
+    popup_edit_ignore_killfocus_ = prev_ignore;
+    if (shared_menu_) shared_menu_->SetTopmost(false);
+    if (backdrop_) backdrop_->ReleaseMenuMaterialCache();
+    if (shared_menu_compositor_) shared_menu_compositor_->Resize(1, 1);
+
+    if (hwnd_ && IsWindowVisible(hwnd_)) {
+        SetForegroundWindow(hwnd_);
+    }
+    return cmd;
 }
 
 void DesktopOverlayController::ShowPopupEditContextMenu(HWND edit_hwnd, POINT screen_pt) {
@@ -416,51 +466,7 @@ void DesktopOverlayController::ShowPopupEditContextMenu(HWND edit_hwnd, POINT sc
     items.back().separator_after = true;
     items.push_back(mk(kEditSelectAll, L"全选", L"\xE8B3", L"Ctrl+A", can_select_all));
 
-    const auto appearance = render::ReadSystemAppearance();
-    const auto material = beautify_settings_.default_material == model::CardMaterial::FollowHost
-                              ? host_material_
-                              : beautify_settings_.default_material;
-    const bool liquid_glass =
-        appearance.transparency && material == model::CardMaterial::LiquidGlass && backdrop_ != nullptr;
-    const bool native_acrylic =
-        appearance.transparency && material != model::CardMaterial::Solid && !liquid_glass;
-    const uint64_t key = BuildSharedMenuMaterialKey(
-        native_acrylic, dark_mode_, liquid_glass, beautify_settings_, scale_);
-    if (shared_menu_ && (shared_menu_material_key_ != key || shared_menu_source_ != backdrop_ ||
-                         shared_menu_source_dc_ != backdrop_owner_dc_)) {
-        shared_menu_.reset();
-    }
-    if (!EnsureSharedMenu()) return;
-    shared_menu_material_key_ = key;
-    shared_menu_source_ = backdrop_;
-    shared_menu_source_dc_ = backdrop_owner_dc_;
-    shared_menu_->SetTheme(dark_mode_, MenuColor(accent_argb_));
-    shared_menu_->SetGlassSurface(liquid_glass || native_acrylic);
-    shared_menu_->SetNativeAcrylic(false);
-    shared_menu_->SetMaterialPainter({});
-    if (liquid_glass) {
-        if (callbacks_.on_prepare_menu_underlay) callbacks_.on_prepare_menu_underlay(screen_pt);
-        AssignSharedMenuGlassPainter(shared_menu_.get(), backdrop_, beautify_settings_);
-    } else if (native_acrylic) {
-        const bool dark = dark_mode_;
-        const uint8_t opacity = beautify_settings_.card_opacity_percent;
-        const auto* source = backdrop_;
-        shared_menu_->SetNativeAcrylic(true, [dark, opacity, source](HWND hwnd) -> std::unique_ptr<ui::NativeMenuBackdrop> {
-            auto layer = std::make_unique<MenuHostBackdrop>(dark, opacity, source);
-            return layer->Initialize(hwnd) ? std::move(layer) : nullptr;
-        });
-    }
-    shared_menu_->SetTopmost(true);
-    SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-
-    const bool prev_ignore = popup_edit_ignore_killfocus_;
-    const bool prev_tracking = shared_menu_tracking_;
-    popup_edit_ignore_killfocus_ = true;
-    shared_menu_tracking_ = true;
-    const int cmd = shared_menu_->TrackPopup(screen_pt, std::move(items));
-    shared_menu_tracking_ = prev_tracking;
-    popup_edit_ignore_killfocus_ = prev_ignore;
-    shared_menu_->SetTopmost(false);
+    const int cmd = TrackOverlayFluentMenu(screen_pt, std::move(items));
 
     if (!popup_edit_hwnd_ || popup_edit_hwnd_ != edit_hwnd || !IsWindow(edit_hwnd)) return;
     if (hwnd_ && IsWindowVisible(hwnd_)) {
@@ -506,12 +512,26 @@ LRESULT CALLBACK DesktopOverlayController::PopupEditSubclassProc(
         return 0;
     }
 
-    if (msg == WM_MOUSEWHEEL && !self->popup_edit_multiline_ && self->hwnd_) {
+    if ((msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) && !self->popup_edit_multiline_ && self->hwnd_) {
         return SendMessageW(self->hwnd_, msg, wparam, lparam);
     }
 
     if (!self->popup_edit_composing_ && wparam != VK_PROCESSKEY) {
         if (msg == WM_KEYDOWN) {
+            if (self->active_kind_ == OverlayKind::DockAppDrawer) {
+                if (wparam == VK_ESCAPE || wparam == VK_RETURN || wparam == VK_APPS ||
+                    (wparam == VK_F10 && (GetKeyState(VK_SHIFT) & 0x8000) != 0)) {
+                    // Defer destructive/menu transitions outside child EDIT's WM_KEYDOWN so
+                    // DestroyHostedPopupEdit() never destroys hwnd while inside its own subclass proc.
+                    if (self->hwnd_) PostMessageW(self->hwnd_, WM_APP + 75, wparam, 0);
+                    return 0;
+                }
+                if (wparam == VK_UP || wparam == VK_DOWN || wparam == VK_LEFT || wparam == VK_RIGHT) {
+                    if (self->HandleAppDrawerKeyDown(wparam, /*from_edit=*/true)) {
+                        return 0;
+                    }
+                }
+            }
             if (wparam == VK_ESCAPE) {
                 if (self->active_kind_ == OverlayKind::AiOrganizeDrawer ||
                     self->active_kind_ == OverlayKind::InlineRename) {
@@ -606,7 +626,7 @@ LRESULT CALLBACK DesktopOverlayController::PopupEditSubclassProc(
         const D2D1_COLOR_F fg = self->HostedPopupEditForeground();
         const D2D1_COLOR_F bg = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
         if (!ui::HandleChildEditMessage(*self->shared_menu_compositor_, fmt, fg, bg,
-                                        self->popup_edit_brush_, hwnd, msg, wparam, lparam, result)) {
+                                        nullptr, hwnd, msg, wparam, lparam, result)) {
             result = ui::DefPresentedChildEditProc(*self->shared_menu_compositor_, fmt, fg, bg,
                                                    hwnd, msg, wparam, lparam);
         }
@@ -621,17 +641,22 @@ LRESULT CALLBACK DesktopOverlayController::PopupEditSubclassProc(
          msg == WM_IME_COMPOSITION || msg == WM_IME_ENDCOMPOSITION)) {
         DWORD s0 = 0, s1 = 0;
         SendMessageW(hwnd, EM_GETSEL, reinterpret_cast<WPARAM>(&s0), reinterpret_cast<LPARAM>(&s1));
-        if (SendMessageW(hwnd, EM_POSFROMCHAR, s1, 0) == -1 && self->shared_menu_compositor_) {
+        // The native editor already knows its end position, including horizontal scrolling.
+        // Only replace it when the custom renderer can supply its own measurement.
+        if (self->shared_menu_compositor_ && self->shared_menu_compositor_->CustomEditEnabled() &&
+            SendMessageW(hwnd, EM_POSFROMCHAR, s1, 0) == -1) {
             const std::wstring txt = self->ReadHostedPopupEditText();
             const size_t idx = std::min<size_t>(s1, txt.size());
             float px_w = 0.0f;
-            self->shared_menu_compositor_->MeasureLumaText(
-                std::wstring_view(txt.data(), idx), self->HostedPopupEditFormat(), px_w);
-            RECT crc{};
-            GetClientRect(hwnd, &crc);
-            const int cx = std::clamp(static_cast<int>(std::lround(2.0f + px_w)), 2, std::max(2, static_cast<int>(crc.right) - 2));
-            SetCaretPos(cx, 2);
-            NotifyWinEvent(EVENT_OBJECT_LOCATIONCHANGE, hwnd, OBJID_CARET, CHILDID_SELF);
+            if (self->shared_menu_compositor_->MeasureLumaText(
+                    std::wstring_view(txt.data(), idx), self->HostedPopupEditFormat(), px_w)) {
+                RECT crc{};
+                GetClientRect(hwnd, &crc);
+                const int cx = std::clamp(static_cast<int>(std::lround(2.0f + px_w)), 2,
+                                          std::max(2, static_cast<int>(crc.right) - 2));
+                SetCaretPos(cx, 2);
+                NotifyWinEvent(EVENT_OBJECT_LOCATIONCHANGE, hwnd, OBJID_CARET, CHILDID_SELF);
+            }
         }
     }
 
@@ -713,6 +738,52 @@ void DesktopOverlayController::PulseButton(ID2D1DeviceContext* dc, float ox, flo
         dc->DrawText(text.c_str(), static_cast<UINT32>(text.size()), fmt_small_center_.Get(), b, brush.Get());
 }
 
+// The EDIT owns input, selection and IME. If a transparent raster fails, use one
+// DirectWrite layout for both its glyphs and the caret, including the end of a line.
+static void DrawDrawerEditFallback(ID2D1DeviceContext* dc, IDWriteFactory* factory, IDWriteTextFormat* format,
+                                   HWND edit, const D2D1_RECT_F& bounds, D2D1_COLOR_F ink, D2D1_COLOR_F accent,
+                                   std::wstring_view text, std::wstring_view cue) {
+    const float width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
+    if (!factory || !format || width < 4.f || height < 3.f) return;
+    const auto label = text.empty() ? cue : text;
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
+    if (FAILED(factory->CreateTextLayout(label.data(), static_cast<UINT32>(label.size()), format, width, height, &layout)) ||
+        FAILED(dc->CreateSolidColorBrush(ink, &brush))) return;
+    layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    const auto position = [&](DWORD index) {
+        float x = 0.f, y = 0.f;
+        DWRITE_HIT_TEST_METRICS hit{};
+        if (index && !text.empty()) layout->HitTestTextPosition(index - 1, TRUE, &x, &y, &hit);
+        return x;
+    };
+    const bool focused = GetFocus() == edit;
+    DWORD start = 0, end = 0;
+    SendMessageW(edit, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
+    const auto first = static_cast<DWORD>(SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0));
+    const float x = position(end);
+    const float offset = std::clamp(2.f - position(first), 0.f - x, width - 2.f - x);
+    const float origin = bounds.left + offset;
+    dc->PushAxisAlignedClip(bounds, D2D1_ANTIALIAS_MODE_ALIASED);
+    if (focused && start != end) {
+        const float a = origin + position(start), b = origin + x;
+        accent.a = 0.36f;
+        brush->SetColor(accent);
+        dc->FillRectangle(D2D1::RectF(std::min(a, b), bounds.top, std::max(a, b), bounds.bottom), brush.Get());
+        brush->SetColor(ink);
+    }
+    if (text.empty()) brush->SetOpacity(0.65f);
+    dc->DrawTextLayout(D2D1::Point2F(text.empty() ? bounds.left + 4.f : origin, bounds.top), layout.Get(), brush.Get());
+    if (focused && start == end) {
+        const float caret = std::round(origin + x);
+        brush->SetOpacity(1.f);
+        dc->FillRectangle(D2D1::RectF(caret, bounds.top + 1.f, caret + 1.f, bounds.bottom - 1.f), brush.Get());
+        SetCaretPos(static_cast<int>(caret - bounds.left), 0);
+    }
+    dc->PopAxisAlignedClip();
+}
+
 void DesktopOverlayController::PaintPulseControls() {
     const bool has_segments = (active_kind_ == OverlayKind::WidgetGalleryDrawer && !gallery_segments_.empty());
     const bool has_buttons = !pulse_buttons_.empty();
@@ -787,9 +858,22 @@ void DesktopOverlayController::PaintPulseControls() {
         const D2D1_RECT_F bounds = D2D1::RectF(
             static_cast<float>(rect.left), static_cast<float>(rect.top),
             static_cast<float>(rect.right), static_cast<float>(rect.bottom));
-        ui::DrawPulsePaintedChildEdit(
-            *shared_menu_compositor_, HostedPopupEditFormat(), HostedPopupEditForeground(),
+        auto* format = HostedPopupEditFormat();
+        const auto ink = HostedPopupEditForeground();
+        const bool painted = ui::DrawPulsePaintedChildEdit(*shared_menu_compositor_, format, ink,
             D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f), popup_edit_hwnd_, bounds);
+        if (active_kind_ == OverlayKind::DockAppDrawer) {
+            if (!painted) {
+                DrawDrawerEditFallback(cdc, dwrite_.Get(), format, popup_edit_hwnd_, bounds, ink,
+                                       MenuColor(accent_argb_), ReadHostedPopupEditText(), popup_edit_cue_);
+            } else if (format && !popup_edit_composing_ && !popup_edit_cue_.empty() &&
+                       GetWindowTextLengthW(popup_edit_hwnd_) == 0) {
+                auto cue = bounds;
+                cue.left += 4.f;
+                cdc->DrawText(popup_edit_cue_.data(), static_cast<UINT32>(popup_edit_cue_.size()), format,
+                              cue, Brush(cdc, dark_mode_ ? 0xB8FFFFFFu : 0xB0181E28u), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        }
     }
 
     cdc->EndDraw();
@@ -799,7 +883,10 @@ void DesktopOverlayController::PaintPulseControls() {
 }
 
 bool DesktopOverlayController::EnsureSharedMenu() {
-    if (shared_menu_) return true;
+    if (shared_menu_) {
+        shared_menu_->SetScale(scale_);
+        return true;
+    }
     if (!EnsureWindowCreated()) return false;
     // Owned popups inherit their owner's topmost band, even without TOPMOST themselves.
     SetWindowPos(hwnd_, HWND_NOTOPMOST, 0, 0, 0, 0,

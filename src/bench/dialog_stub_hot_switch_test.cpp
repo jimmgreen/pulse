@@ -1,4 +1,5 @@
 #include "../common/dialog_bridge_paths.h"
+#include "../common/takeover_exclusions.h"
 #include "../shell_bridge/dialog_core_abi.h"
 
 #include <windows.h>
@@ -54,11 +55,12 @@ int wmain(int argc, wchar_t** argv) {
     fs::create_directories(v1_dir, ec);
     fs::create_directories(v2_dir, ec);
 
-    const fs::path stub_dst = bridge_root / paths::kStubDllName64;
-    const fs::path core_v1_dst = v1_dir / paths::kCoreDllName64;
-    const fs::path core_v2_dst = v2_dir / paths::kCoreDllName64;
+    constexpr bool x64 = sizeof(void*) == 8;
+    const fs::path stub_dst = bridge_root / (x64 ? paths::kStubDllName64 : paths::kStubDllName32);
+    const fs::path core_v1_dst = v1_dir / (x64 ? paths::kCoreDllName64 : paths::kCoreDllName32);
+    const fs::path core_v2_dst = v2_dir / (x64 ? paths::kCoreDllName64 : paths::kCoreDllName32);
     fs::copy_file(argv[1], stub_dst, fs::copy_options::overwrite_existing, ec);
-    check(!ec, "stage fixed-path PulseDialogStub64.dll");
+    check(!ec, "stage fixed-path dialog stub for the test architecture");
     fs::copy_file(argv[2], core_v1_dst, fs::copy_options::overwrite_existing, ec);
     check(!ec, "stage Core v1 (build 101)");
     fs::copy_file(argv[3], core_v2_dst, fs::copy_options::overwrite_existing, ec);
@@ -67,7 +69,7 @@ int wmain(int argc, wchar_t** argv) {
     // 1. Write active-bridge.json pointing to Core v1 (generation 1).
     paths::ActiveBridgePointer ptr1;
     ptr1.schema = 1;
-    ptr1.core_dir_x64 = v1_dir.wstring();
+    (x64 ? ptr1.core_dir_x64 : ptr1.core_dir_x86) = v1_dir.wstring();
     ptr1.host_exe = L"D:\\Pulse\\pulse.exe";
     ptr1.install_root = L"D:\\Pulse";
     ptr1.generation = 1;
@@ -76,7 +78,7 @@ int wmain(int argc, wchar_t** argv) {
 
     // 2. Load Stub DLL ONCE.
     HMODULE stub = LoadLibraryW(stub_dst.c_str());
-    check(stub != nullptr, "LoadLibraryW(PulseDialogStub64.dll) succeeds");
+    check(stub != nullptr, "load the staged dialog stub");
     if (!stub) return 1;
 
     using DllGetClassObjectFn = HRESULT (WINAPI*)(REFCLSID, REFIID, void**);
@@ -94,6 +96,34 @@ int wmain(int argc, wchar_t** argv) {
     auto p_reveal = reinterpret_cast<DirectRevealFn>(GetProcAddress(stub, "PulseInitializeDirectReveal"));
     check(p_gco && p_can_unload && p_activate && p_reload && p_status && p_reveal,
           "all Stub ABI exports resolved");
+
+    const bool user_excluded = argc == 5 && wcscmp(argv[4], L"--user-excluded") == 0;
+    if (user_excluded) {
+        // Keep this process's policy isolated, including when the developer has a real list.
+        namespace exclusions = pulse::takeover_exclusions;
+        const auto policy_dir = fixture.dir / L"Pulse";
+        const auto name = fs::path(argv[0]).filename().wstring();
+        const auto list = exclusions::ListPath(policy_dir.wstring());
+        check(!exclusions::IsBuiltInSecuritySoftware(name) && !exclusions::RequiresNativeDialogs(name) &&
+              SetEnvironmentVariableW(L"LOCALAPPDATA", fixture.dir.c_str()) &&
+              exclusions::Save(list, {{name, L""}}), "stage a user exclusion for this ordinary host");
+    }
+    if (user_excluded || (argc == 5 && wcscmp(argv[4], L"--native-only") == 0)) {
+        if (failures) return 1;
+        ComPtr<IClassFactory> native_open, native_save;
+        const auto open_hr = p_gco(CLSID_FileOpenDialog, IID_PPV_ARGS(&native_open));
+        const auto save_hr = p_gco(CLSID_FileSaveDialog, IID_PPV_ARGS(&native_save));
+        check(SUCCEEDED(open_hr) && native_open, "exempt host gets Windows' own open dialog factory");
+        check(SUCCEEDED(save_hr) && native_save, "exempt host gets Windows' own save dialog factory");
+        check(p_activate(PULSE_STUB_FLAG_COM_ONLY) == ERROR_NOT_SUPPORTED &&
+              p_reload() == ERROR_NOT_SUPPORTED && p_reveal(nullptr) == ERROR_NOT_SUPPORTED,
+              "exempt host refuses every optional bridge entry");
+        PulseStubStatusV1 state{};
+        state.size = sizeof(state);
+        check(SUCCEEDED(p_status(&state)) && !state.core_loaded && p_can_unload() == S_OK &&
+              !fs::exists(bridge_root / L"init_101.txt"), "Core never loaded and Stub was not pinned");
+        return failures ? 1 : 0;
+    }
 
     // 3. Activate via Stub -> loads Core v1 and installs sink hooks.
     const DWORD act1 = p_activate(PULSE_STUB_FLAG_INSTALL_SINK_HOOKS);
@@ -116,7 +146,7 @@ int wmain(int argc, wchar_t** argv) {
     //    First trigger hot-swap PASSIVELY via Stub DllGetClassObject (simulating acad.exe/COM call after
     //    upgrade without Broker reload) to verify sink hooks are NEVER dropped to COM_ONLY!
     paths::ActiveBridgePointer ptr2 = ptr1;
-    ptr2.core_dir_x64 = v2_dir.wstring();
+    (x64 ? ptr2.core_dir_x64 : ptr2.core_dir_x86) = v2_dir.wstring();
     ptr2.host_exe = L"D:\\Pulse\\AppRuntime\\v2\\pulse.exe";
     ptr2.generation = 2;
     check(paths::WriteActiveBridgePointer(bridge_root.wstring(), ptr2) == ERROR_SUCCESS,

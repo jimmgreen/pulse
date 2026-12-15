@@ -35,6 +35,7 @@ public:
         std::wstring key_;
     };
     PreviewResourceBudget(unsigned limit, unsigned per_key = 0) : limit_(limit), per_key_(per_key) {}
+    bool Active() { std::lock_guard lock(mutex_); return active_ != 0; }
     Lease TryAcquire(std::wstring key = {}) {
         Lease lease;
         std::lock_guard lock(mutex_);
@@ -63,6 +64,10 @@ inline PreviewResourceBudget& PreviewApartmentBudget() {
 }
 inline PreviewResourceBudget& PreviewProviderBudget() {
     static auto* budget = new PreviewResourceBudget(8, 2);
+    return *budget;
+}
+inline PreviewResourceBudget& PictureLookaheadBudget() {
+    static auto* budget = new PreviewResourceBudget(1);
     return *budget;
 }
 inline PreviewResourceBudget& VideoWorkerBudget() {

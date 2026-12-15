@@ -44,6 +44,68 @@ bool RunListingSelectionRestoreTest() {
     check(log != nullptr, "regression log opened");
     {
         app::Tab tab; initialize(tab);
+        tab.pending_external_reveal_name = L"new file";
+        tab.pending_selected_name = L"new file";
+        tab.pending_selected_names = {L"new file"};
+        tab.pending_selection_revision = tab.selection_revision;
+        tab.pending_ensure_selection_visible = true;
+        app::CapturePendingListingSelection(tab);
+        app::CapturePendingListingSelection(tab);
+        auto pending = app::TakeListingSelection(tab,tab.current_path);
+        tab.SetSnapshot(snapshot({L"a", L"new file"}));
+        app::RestoreListingSelection(tab,pending);
+        check(names(tab)==std::set<std::wstring>{L"new file"} && tab.pending_external_reveal_name.empty(),
+            "explicit reveal survives stale snapshot capture and is consumed once");
+    }
+    {
+        app::Tab tab; initialize(tab);
+        tab.pending_external_reveal_name = L"new file";
+        tab.pending_selected_name = L"new file";
+        tab.pending_selected_names = {L"new file"};
+        tab.pending_selection_revision = tab.selection_revision;
+        tab.pending_ensure_selection_visible = true;
+        tab.ClearSelection();
+        check(publish(tab,{L"a",L"new file"}) && names(tab).empty() && tab.pending_external_reveal_name.empty(),
+            "user clear outranks a pending explicit reveal without an intervening refresh");
+    }
+    // A direct reveal reaches a fresh tab before its first enumeration. A watch
+    // waking the window can replace that request (more than once).
+    {
+        app::Tab tab; tab.current_path = L"C:\\fixture\\Assets";
+        tab.pending_selected_name = L"Z.prefab";
+        tab.pending_selected_names = {tab.pending_selected_name};
+        tab.pending_selection_revision = tab.selection_revision;
+        tab.pending_ensure_selection_visible = true;
+        app::CapturePendingListingSelection(tab);
+        app::CapturePendingListingSelection(tab);
+        auto pending = app::TakeListingSelection(tab, tab.current_path);
+        tab.SetSnapshot(snapshot({L"A.prefab", L"Z.prefab.meta", L"Z.prefab"}));
+        app::RestoreListingSelection(tab, pending);
+        check(pending.ensure_visible && names(tab) == std::set<std::wstring>{L"Z.prefab"},
+            "first reveal survives two refreshes before first snapshot; exact file, not its .meta");
+        check(tab.pending_selected_names.empty() && !tab.pending_ensure_selection_visible,
+            "one reveal is consumed exactly once");
+    }
+    {
+        app::Tab tab; tab.current_path = L"C:\\fixture\\Assets";
+        tab.pending_selected_name = L"Z.prefab"; tab.pending_selected_names = {L"Z.prefab"};
+        tab.pending_selection_revision = tab.selection_revision; tab.pending_ensure_selection_visible = true;
+        tab.ClearSelection();  // user cancelled the requested selection during enumeration
+        app::CapturePendingListingSelection(tab);
+        auto pending = app::TakeListingSelection(tab,tab.current_path);
+        check(pending.names.empty() && !pending.ensure_visible, "explicit clear revokes unrendered reveal");
+    }
+    {
+        app::Tab tab; initialize(tab);
+        tab.pending_selected_name = L"b"; tab.pending_selected_names = {L"b"};
+        tab.pending_selection_revision = tab.selection_revision; tab.pending_ensure_selection_visible = true;
+        tab.SelectOnly(2);
+        app::CapturePendingListingSelection(tab);
+        publish(tab,{L"d",L"c",L"b",L"a"});
+        check(names(tab) == std::set<std::wstring>{L"c"}, "actual newer user choice wins over pending reveal");
+    }
+    {
+        app::Tab tab; initialize(tab);
         check(!publish(tab, {L"d", L"c", L"b", L"a"}) && names(tab) == std::set<std::wstring>{L"a"},
             "unchanged selection retains captured identity across reorder");
         check(tab.pending_selection_revision == UINT64_MAX, "consumed capture resets revision marker");

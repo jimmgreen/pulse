@@ -751,6 +751,37 @@ int RunTaskLaneTest(const std::filesystem::path& base) {
         if(!progress.done&&active_pdf>0)cancel=true;final=progress;return true;
     },reader)&&final.error==ERROR_CANCELLED&&active_pdf==0&&GetTickCount64()-cancelled_at<2500,
         "cancellation joins blocked category workers and enumerator");
+    // Force backpressure on the bounded result queue. A consumer can either
+    // resume or close while producers from several categories wait for space.
+    cancel = false;
+    release = true;
+    request.candidate_paths.clear();
+    for (int i = 0; i < 120; ++i) {
+        const auto path = root / (std::to_wstring(i) + (i % 3 == 0 ? L".pdf" : i % 3 == 1 ? L".rtf" : L".txt"));
+        if (!Write(path, "fixture")) { Check(false, "create result queue fixture"); return 1; }
+        request.candidate_paths.push_back(path.wstring());
+    }
+    auto fast_reader = [](const std::wstring&,uint64_t,std::wstring& body,uint64_t& bytes,DWORD*,text::Encoding,const auto&) {
+        body = L"lane_marker"; bytes = 22; return true;
+    };
+    for (bool close : {false, true}) {
+        std::vector<std::wstring> paths;
+        unsigned terminals = 0;
+        const bool completed = index::RunContentTaskSupplement(config,request,cancel,cache,{},0,[&](const auto& state, auto batch) {
+            if (state.done) ++terminals;
+            if (!batch.empty() && paths.empty()) Sleep(100);
+            for (const auto& hit : batch) paths.push_back(hit.path);
+            return !close || paths.empty();
+        },fast_reader);
+        if (close) {
+            Check(!completed && paths.size()==1 && !terminals,"closing a full result queue releases blocked producers");
+        } else {
+            auto expected = request.candidate_paths;
+            std::sort(paths.begin(),paths.end());
+            std::sort(expected.begin(),expected.end());
+            Check(completed && terminals==1 && paths==expected,"slow consumer drains every lane exactly once");
+        }
+    }
     printf("Task lane fixture: %ls\n",base.c_str());return failed?1:0;
 }
 
@@ -1009,9 +1040,9 @@ int RunTaskPrefetchTest(const std::filesystem::path& base) {
                 const char* sql = sqlite3_sql(static_cast<sqlite3_stmt*>(statement));
                 if (!sql) return 0;
                 const std::string_view query(sql);
-                if (event == SQLITE_TRACE_STMT && query == "SELECT size,modified,version FROM documents WHERE path=?1")
+                if (event == SQLITE_TRACE_STMT && query == "SELECT size,modified,version,root FROM documents WHERE path=?1")
                     trace.positive = static_cast<sqlite3*>(context);
-                if (query == "SELECT path,size,modified,version FROM documents") {
+                if (query == "SELECT path,size,modified,version FROM documents WHERE root=?1") {
                     if (event == SQLITE_TRACE_STMT) trace.metadata = static_cast<sqlite3*>(context);
                     if (event == SQLITE_TRACE_ROW) ++trace.rows;
                     if (event == SQLITE_TRACE_PROFILE) trace.finished = true;

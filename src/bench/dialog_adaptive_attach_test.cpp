@@ -1,6 +1,7 @@
 #include "../common/dialog_adaptive_attach.h"
 #include "../common/dialog_admin_trust.h"
 #include "../common/dialog_auto_binding.h"
+#include "../common/takeover_exclusions.h"
 #include <commdlg.h>
 #include <objbase.h>
 #include <cstdio>
@@ -53,6 +54,14 @@ int main() {
           "allows full-trust Store desktop app under WindowsApps");
     check(adaptive::IsExcludedExecutable(L"C:\\Games\\Foo\\EasyAntiCheat_EOS.exe", win, pulse_root),
           "excludes EasyAntiCheat prefix");
+    check(adaptive::IsExcludedExecutable(L"D:\\Games\\Diablo IV.exe", win, pulse_root) &&
+          !adaptive::IsExcludedExecutable(L"D:\\CAD\\AcadHelper.exe", win, pulse_root),
+          "Known incompatible hosts stay on native dialogs without matching lookalike names");
+    check(!adaptive::IsExcludedExecutable(L"D:\\CAD\\ACAD.EXE", win, pulse_root) &&
+          !pulse::takeover_exclusions::RequiresNativeDialogs(L"D:\\CAD\\ACAD.EXE") &&
+          pulse::takeover_exclusions::KeepsCustomizedDialogsNative(L"D:\\CAD\\ACAD.EXE") &&
+          !pulse::takeover_exclusions::KeepsCustomizedDialogsNative(L"D:\\CAD\\AcadHelper.exe"),
+          "AutoCAD plain dialogs are taken over; only its customized dialogs stay native (#955)");
     check(!adaptive::IsExcludedExecutable(L"C:\\Tools\\MyLegacyApp\\editor.exe", win, pulse_root),
           "allows ordinary third-party desktop app");
 
@@ -236,6 +245,67 @@ int main() {
     } else {
         check(binding::CaptureCurrentWithHelperUser(GetCurrentProcess(), 1, nonce, bound) == ERROR_ACCESS_DENIED,
               "user binding strictly rejects elevated process");
+    }
+
+    // Takeover exclusions: built-in security software and the user's list (Settings).
+    {
+        namespace tex = pulse::takeover_exclusions;
+        check(adaptive::IsExcludedExecutable(L"C:\\Program Files\\Huorong\\Sysdiag\\bin\\HipsTray.exe", win, pulse_root) &&
+              adaptive::IsExcludedExecutable(L"D:\\Apps\\Vendor\\Defender.exe", win, pulse_root) &&
+              adaptive::IsExcludedExecutable(L"C:\\Program Files (x86)\\360\\360Safe\\safemon\\360tray.exe", win, pulse_root) &&
+              adaptive::IsExcludedExecutable(L"C:\\Program Files\\ESET\\ESET Security\\egui.exe", win, pulse_root),
+              "built-in security software is never attached");
+        check(!tex::IsBuiltInSecuritySoftware(L"C:\\Program Files\\Tencent\\QQNT\\QQ.exe") &&
+              !tex::IsBuiltInSecuritySoftware(L"C:\\Tools\\MyLegacyApp\\editor.exe") &&
+              !adaptive::IsExcludedExecutable(L"C:\\Program Files\\Tencent\\QQNT\\QQ.exe", win, pulse_root),
+              "ordinary programs are not treated as security software");
+        const auto parsed = tex::Parse("\xEF\xBB\xBF# comment\r\nFoo.exe\tC:\\A\\Foo.exe\r\n\r\nbar.EXE\r\nfoo.exe\tdup\r\nbad\\name.exe\r\n");
+        check(parsed.size() == 2 && parsed[0].name == L"Foo.exe" && parsed[0].path == L"C:\\A\\Foo.exe" &&
+              parsed[1].name == L"bar.EXE" && parsed[1].path.empty(),
+              "list parses names and paths, skips comments, duplicates and paths as names");
+        check(tex::Contains(parsed, L"D:\\x\\FOO.EXE") && tex::Contains(parsed, L"bar.exe") && !tex::Contains(parsed, L"foo2.exe"),
+              "list matches the executable file name case-insensitively");
+        wchar_t temp[MAX_PATH]{};
+        GetTempPathW(MAX_PATH, temp);
+        const std::wstring dir = std::wstring(temp) + L"pulse_takeover_exclusions_test_" + std::to_wstring(GetCurrentProcessId());
+        const std::wstring file = tex::ListPath(dir);
+        std::vector<tex::Entry> list;
+        check(tex::Add(list, L"C:\\Program Files\\Vendor\\Defender\u4e2d\u6587.exe") &&
+              !tex::Add(list, L"D:\\other\\DEFENDER\u4e2d\u6587.EXE") && tex::Add(list, L"C:\\x\\b.exe"),
+              "add keeps one entry per file name");
+        tex::Watcher startup(file, 60000);
+        check(!startup.Excludes(L"C:\\Other\\B.exe"), "missing policy leaves normal apps alone");
+        check(tex::Save(file, list), "list saves");
+        check(startup.Excludes(L"C:\\Other\\B.exe") && !startup.Excludes(L"C:\\Other\\b-helper.exe"),
+              "a newly excluded process cannot use a cached miss before the next poll");
+        const HANDLE locked = CreateFileW(file.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        check(locked != INVALID_HANDLE_VALUE && tex::ExcludedByFile(file, L"b.exe"),
+              "a temporarily unreadable policy cannot admit a listed app");
+        if (locked != INVALID_HANDLE_VALUE) CloseHandle(locked);
+        const std::wstring profile_file = tex::ListPath(dir + L"\\Pulse");
+        std::vector<tex::Entry> full_list;
+        for (size_t i = 0; i < tex::kMaxEntries; ++i)
+            tex::Add(full_list, L"app-" + std::to_wstring(i) + L".exe");
+        const auto last_name = L"APP-" + std::to_wstring(tex::kMaxEntries - 1) + L".EXE";
+        check(tex::Save(profile_file, full_list) && tex::ExcludedInProfile(dir, last_name) &&
+              !tex::ExcludedInProfile(dir + L"\\other", last_name),
+              "per-user policy honors all 128 entries without leaking to another profile");
+        DeleteFileW(profile_file.c_str());
+        RemoveDirectoryW((dir + L"\\Pulse").c_str());
+        tex::Watcher watcher(file, 0);
+        check(watcher.Matches(L"E:\\y\\defender\u4e2d\u6587.exe") && watcher.Entries().size() == 2 &&
+              watcher.Entries()[0].path == L"C:\\Program Files\\Vendor\\Defender\u4e2d\u6587.exe",
+              "watcher reads the saved list (unicode name and path)");
+        check(tex::Remove(list, L"B.EXE") && tex::Save(file, list), "remove by file name and save");
+        check(!startup.Excludes(L"B.EXE"), "removing an entry applies on next launch");
+        check(!watcher.Matches(L"C:\\x\\b.exe") && watcher.Matches(L"defender\u4e2d\u6587.exe"),
+              "watcher rereads the list after it changes");
+        DeleteFileW(file.c_str());
+        RemoveDirectoryW(dir.c_str());
+        tex::Watcher missing(file, 0);
+        check(!missing.Matches(L"defender\u4e2d\u6587.exe") && missing.Excludes(L"C:\\Program Files\\ESET\\ESET Security\\egui.exe") &&
+              !missing.Excludes(L"C:\\Tools\\editor.exe"),
+              "a missing list excludes only the built-in security software");
     }
 
     std::printf("ADAPTIVE_ATTACH_TEST checks=%u failures=%u\n", checks, failures);

@@ -25,4 +25,22 @@ bool RasterizePdfFile(const std::wstring& path, UINT max_edge,
                       std::wstring* error, UINT page_index = 0,
                       UINT* page_count = nullptr, bool thumbnail = false);
 
+// Extracts PDF bookmark outline + searchable page text (token == 0x80000000u,
+// format PULSEPDFT\t1) or raw plain text of page `token` for clipboard copy.
+bool ExtractPdfTextPayload(const std::wstring& path, uint32_t token, std::wstring& out);
+
+struct PdfCacheStats {
+    uint64_t loads = 0;
+    uint64_t hits = 0;
+    uint64_t evictions = 0;
+    uint64_t page_hits = 0;
+    uint64_t page_stores = 0;
+    uint64_t parsed_hits = 0;
+    uint64_t parsed_stores = 0;
+};
+
+void ClearPdfDocumentCache() noexcept;
+PdfCacheStats GetPdfCacheStats() noexcept;
+void ResetPdfCacheStats() noexcept;
+
 } // namespace pulse::preview

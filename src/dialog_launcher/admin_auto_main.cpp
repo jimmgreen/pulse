@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <cstdio>
 #include <string_view>
+#include <thread>
 namespace admin = pulse::dialog_launcher::admin_auto;
 namespace user_auto = pulse::dialog_launcher::user_auto;
 namespace runtime_log = pulse::diagnostics::runtime;
@@ -39,6 +40,10 @@ int RunMain(int argc, wchar_t** argv) {
     bool user_adaptive = false;
     bool no_reg_check = false;
     DWORD parent_pid = 0;
+    // An event the parent passed by inheritance (--stop-event <handle>): setting it
+    // asks this helper to finish the target it is on and exit, instead of being
+    // terminated halfway through attaching to another process.
+    HANDLE parent_stop = nullptr;
     std::wstring custom_data_dir;
     for (int i = 1; i < argc; ++i) {
         const std::wstring_view arg = argv[i];
@@ -48,6 +53,14 @@ int RunMain(int argc, wchar_t** argv) {
         else if (arg == L"--user-adaptive") user_adaptive = true;
         else if (arg == L"--no-reg-check") no_reg_check = true;
         else if (arg == L"--data-dir" && i + 1 < argc && custom_data_dir.empty()) custom_data_dir = argv[++i];
+        else if (arg == L"--stop-event" && i + 1 < argc && !parent_stop) {
+            wchar_t* end = nullptr;
+            const auto value = wcstoull(argv[++i], &end, 10);
+            if (!end || *end || !value) return 2;
+            parent_stop = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(value));
+            // Only accept a handle that really is a waitable object in this process.
+            if (WaitForSingleObject(parent_stop, 0) == WAIT_FAILED) return 2;
+        }
         else if (arg == L"--parent-pid" && i + 1 < argc) {
             wchar_t* end = nullptr;
             const auto pid = wcstoul(argv[++i], &end, 10);
@@ -74,6 +87,18 @@ int RunMain(int argc, wchar_t** argv) {
     if (!stop_event) return 2;
     options.stop = stop_event;
     SetConsoleCtrlHandler(Stop, TRUE);
+    std::thread parent_stop_watch;
+    if (parent_stop) {
+        parent_stop_watch = std::thread([parent_stop]() {
+            HANDLE waits[]{parent_stop, stop_event};
+            if (WaitForMultipleObjects(2, waits, FALSE, INFINITE) == WAIT_OBJECT_0) SetEvent(stop_event);
+        });
+    }
+    // Exceptions unwind through here too; a joinable std::thread must never be destroyed.
+    struct WatchGuard {
+        std::thread& watch;
+        ~WatchGuard() { if (watch.joinable()) { SetEvent(stop_event); watch.join(); } }
+    } watch_guard{parent_stop_watch};
     DWORD result = 0;
     if (user_adaptive) {
         HANDLE parent = nullptr;
@@ -81,6 +106,9 @@ int RunMain(int argc, wchar_t** argv) {
             parent = OpenProcess(SYNCHRONIZE, FALSE, parent_pid);
             if (!parent) {
                 SetConsoleCtrlHandler(Stop, FALSE);
+                SetEvent(stop_event);
+                if (parent_stop_watch.joinable()) parent_stop_watch.join();
+                if (parent_stop) CloseHandle(parent_stop);
                 CloseHandle(stop_event);
                 stop_event = nullptr;
                 return static_cast<int>(ERROR_PROCESS_ABORTED);
@@ -124,6 +152,7 @@ int RunMain(int argc, wchar_t** argv) {
             std::printf("admin_auto stage=%s pid=%lu error=%lu entries=%lu\n", event.stage, event.pid, event.error, event.entries);
             std::fflush(stdout);
         };
+        options.data_dir = data;
         result = admin::Run(options);
     }
     runtime_log::Event(user_adaptive ? "user_auto_exit" : "admin_auto_exit",
@@ -131,6 +160,10 @@ int RunMain(int argc, wchar_t** argv) {
     runtime_log::Flush();
     runtime_log::Shutdown();
     SetConsoleCtrlHandler(Stop, FALSE);
+    // Wake the watcher before closing the event it waits on.
+    SetEvent(stop_event);
+    if (parent_stop_watch.joinable()) parent_stop_watch.join();
+    if (parent_stop) CloseHandle(parent_stop);
     CloseHandle(stop_event);
     stop_event = nullptr;
     return static_cast<int>(result);

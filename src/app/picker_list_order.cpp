@@ -1,6 +1,7 @@
 #include "picker_list_order.h"
 #include "app_prefs.h"
 #include "entry_sort.h"
+#include "browser_groups.h"
 #include "../common/json_utils.h"
 #include "../common/localization.h"
 #include "../common/path_utils.h"
@@ -24,6 +25,7 @@ ui::PickerListOrder PickerListOrderPrefs::Resolve(const std::wstring& folder) co
 
 std::shared_ptr<const PickerListOrderPrefs> PickerListOrderPrefsFromPrefs(const AppPrefs& prefs) {
     auto order = std::make_shared<PickerListOrderPrefs>();
+    order->columns = {prefs.details_columns, prefs.details_column_order, prefs.media_columns, prefs.media_views};
     order->sorts = prefs.folder_sorts;
     order->groups = prefs.folder_groups;
     order->folder_sort_mode = prefs.folder_sort_mode >= 0 && prefs.folder_sort_mode <= 2 ? prefs.folder_sort_mode : 0;
@@ -33,6 +35,10 @@ std::shared_ptr<const PickerListOrderPrefs> PickerListOrderPrefsFromPrefs(const 
 
 std::shared_ptr<const PickerListOrderPrefs> ParsePickerListOrderPrefs(const std::wstring& json) {
     auto prefs = std::make_shared<PickerListOrderPrefs>();
+    auto& columns = prefs->columns;
+    ReadBrowserMediaPrefs(json, columns.media_columns, columns.media_views);
+    columns.details_column_order = ui::ParseDetailsColumnOrder(pulse::json::ExtractString(
+        json, L"details_column_order", ui::FormatDetailsColumnOrder(ui::kDetailsColumnOrderDefault)));
     prefs->sorts.ReadJson(json);
     prefs->groups.ReadJson(json);
     prefs->folder_sort_mode = pulse::json::ExtractInt(json, L"folder_sort_mode", 0);
@@ -51,7 +57,8 @@ int PickerSupportedGroup(int group_by) noexcept {
 }
 
 void OrderPickerEntries(std::vector<ui::PickerEntry>& entries, const std::vector<fs::DirEntry>& rows,
-                        const std::wstring& folder, const ui::PickerListOrder& order) {
+                        const std::wstring& folder, const ui::PickerListOrder& order,
+                        MediaSortKeySource media_source) {
     const auto column = static_cast<ui::SortColumn>(order.column);
     const auto direction = order.descending ? ui::SortDirection::Desc : ui::SortDirection::Asc;
     ScopedFolderSortMode folders(FolderSortModeFromInt(order.folder_mode));
@@ -60,6 +67,9 @@ void OrderPickerEntries(std::vector<ui::PickerEntry>& entries, const std::vector
     if (context.by == GroupBy::Date) context.clock = MakeGroupClock(column);
     if (context.by == GroupBy::Tag) context.clock.tags = TagGroupsForFolder(folder, order.tags);
     ScopedEntryGrouping grouping(std::move(context));
+    std::vector<MediaSortKey> keys;
+    if (media_source && ui::IsMediaSortColumn(column)) media_source(folder, rows, column, keys);
+    const bool media = !keys.empty() && keys.size() == rows.size();
     const auto row = [&](const ui::PickerEntry& entry) -> const fs::DirEntry* {
         return entry.source < rows.size() ? &rows[entry.source] : nullptr;
     };
@@ -67,6 +77,7 @@ void OrderPickerEntries(std::vector<ui::PickerEntry>& entries, const std::vector
         const fs::DirEntry* ra = row(a);
         const fs::DirEntry* rb = row(b);
         if (!ra || !rb) return ra != nullptr && rb == nullptr;
+        if (media) return EntryLessWithMedia(*ra, *rb, column, direction, &keys[a.source], &keys[b.source]);
         return EntryLess(*ra, *rb, column, direction);
     });
 }
@@ -83,40 +94,8 @@ std::shared_ptr<const ui::ListGroups> BuildPickerListGroups(const std::vector<fs
     GroupClock clock = by == GroupBy::Date ? MakeGroupClock(column) : GroupClock{};
     clock.folders = FolderSortModeFromInt(order.folder_mode);
     if (by == GroupBy::Tag) clock.tags = TagGroupsForFolder(folder, order.tags);
-    auto groups = std::make_shared<ui::ListGroups>();
-    std::set<std::wstring> seen;
-    int prev_rank = 0;
-    for (size_t index = 0; index < rows.size(); ++index) {
-        const fs::DirEntry& entry = rows[index];
-        const int rank = GroupRank(entry, by, clock);
-        if (groups->empty() ||
-            GroupCompareRanks(rows[index - 1], entry, by, column, direction, prev_rank, rank, clock) != 0) {
-            ui::ListGroup group;
-            group.first = static_cast<int>(index);
-            group.rank = rank;
-            group.sample = static_cast<int>(index);
-            group.key = GroupKey(entry, by, clock);
-            group.collapsed = collapsed.contains(group.key);
-            if (by == GroupBy::Tag && order.tags && rank >= 0 &&
-                static_cast<size_t>(rank) < order.tags->tags.size()) {
-                group.label = order.tags->tags[static_cast<size_t>(rank)].name;
-                group.color_rgb = order.tags->tags[static_cast<size_t>(rank)].rgb;
-            }
-            if (by == GroupBy::Location) {
-                group.label = GroupLocationLabel(entry);
-                if (group.label.empty()) group.label = path::StripExtendedPathPrefix(folder);
-            }
-            if (rank == kFolderGroupRank) group.label = l10n::Get(l10n::StringId::GroupFolders);
-            // A key seen twice: the rows are not in grouped order; draw flat.
-            if (!seen.insert(group.key).second) return nullptr;
-            groups->push_back(std::move(group));
-        }
-        ui::ListGroup& group = groups->back();
-        ++group.count;
-        if (!entry.is_dir) group.bytes += entry.size;
-        prev_rank = rank;
-    }
-    return groups;
+    auto groups = BrowserGroups(rows, nullptr, by, clock, column, direction, &collapsed, order.tags.get(), folder);
+    return groups->empty() ? nullptr : groups;
 }
 
 } // namespace pulse::app

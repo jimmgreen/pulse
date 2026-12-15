@@ -12,7 +12,9 @@
 #include "../common/dialog_process_diagnostics.h"
 #include "../common/dialog_log_excerpt.h"
 #include "../common/diagnostics_report.h"
+#ifdef PULSE_DIALOG_CONTROLLER_LEGACY_ADMIN_TASK
 #include "../common/dialog_admin_auto_task.h"
+#endif
 #include "../common/runtime_log.h"
 #include "../common/current_user_security.h"
 #include "../common/json_value.h"
@@ -75,7 +77,7 @@ std::wstring Quote(const std::wstring& value) {
     }
     result.append(slashes*2,L'\\');result+=L'"';return result;
 }
-DWORD OrdinaryLaunchContext() {
+DWORD RequireUnelevatedProcess() {
     HANDLE raw=nullptr;
     if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&raw)) return GetLastError();
     Handle token{raw};TOKEN_ELEVATION elevation{};DWORD returned=0;
@@ -138,6 +140,7 @@ struct CommonBridgeInfo {
     std::wstring core_dir_x64;
     std::wstring core_dir_x86;
     std::string digest_x64;
+    std::string digest_x86;
 };
 std::wstring NormalizeDirKey(std::wstring path) {
     path = Plain(std::move(path));
@@ -157,7 +160,7 @@ bool ResolveCommonBridgeForInstall(const fs::path& install_root, CommonBridgeInf
     if (common_root.empty()) return false;
     dialog_bridge_paths::ActiveBridgePointer ptr;
     if (dialog_bridge_paths::ReadActiveBridgePointer(common_root, ptr) != ERROR_SUCCESS) return false;
-    if (ptr.core_dir_x64.empty() || ptr.install_root.empty()) return false;
+    if (ptr.disabled || ptr.core_dir_x64.empty() || ptr.install_root.empty()) return false;
     const auto lhs = NormalizeDirKey(ptr.install_root);
     const auto rhs = NormalizeDirKey(install_root.wstring());
     if (CompareStringOrdinal(lhs.c_str(), -1, rhs.c_str(), -1, TRUE) != CSTR_EQUAL) return false;
@@ -174,6 +177,7 @@ bool ResolveCommonBridgeForInstall(const fs::path& install_root, CommonBridgeInf
         if (NoReparse(stub32) == ERROR_SUCCESS && NoReparse(core32) == ERROR_SUCCESS) {
             out.stub32 = stub32;
             out.core_dir_x86 = ptr.core_dir_x86;
+            out.digest_x86 = ptr.core_digest_x86;
         }
     }
     return true;
@@ -202,7 +206,7 @@ void QueryDialogBrokerRunning(bool& running, DWORD& error) noexcept {
 }
 }
 struct DialogManagementController::State {
-    struct Command {DialogManagementOperation operation;uint64_t generation;std::wstring path;std::string digest;dialog_diagnostics::ReproductionWindow reproduction;};
+    struct Command {DialogManagementOperation operation;uint64_t generation;std::wstring path;std::string digest;dialog_diagnostics::ReproductionWindow reproduction;dialog_history::RecordKey record_key;};
     std::mutex mutex;std::condition_variable cv;
     HWND host=nullptr;UINT wake=0;bool stopping=false;uint64_t generation=0;
     std::deque<Command> commands;std::vector<DialogManagementResult> results;
@@ -221,10 +225,25 @@ struct DialogManagementController::State {
     ULONGLONG restart_checked_at=0;
     std::vector<dialog_adaptive::PausedTarget> paused;
     bool Current(uint64_t value){std::lock_guard lock(mutex);return !stopping && generation==value;}
+    fs::path DataDirectory() const {
+        return requested_root.empty() ? root.parent_path() : fs::path(GetPulseDataDir());
+    }
     DWORD Initialize() {
         if(initialized) return ERROR_SUCCESS;
-        const auto requested=requested_root.empty()?GetPulseDataDir()+L"\\DialogManagement":requested_root;
-        fs::path path(requested);if(!path.is_absolute()) return ERROR_BAD_PATHNAME;
+        fs::path path(requested_root);
+        if (requested_root.empty()) {
+            fs::path data(GetPulseDataDir());
+            if (!data.is_absolute()) return ERROR_BAD_PATHNAME;
+            if (NoReparse(data) == ERROR_REPARSE_TAG_INVALID) {
+                // Follow user-data relocation in the ordinary desktop process.
+                // Checks below start from the physical directory and cover every state file.
+                if (const DWORD error = RequireUnelevatedProcess()) return error;
+                data = Plain(dialog_session::Canonical(data, true));
+                if (data.empty()) return ERROR_BAD_PATHNAME;
+            }
+            path = data / L"DialogManagement";
+        }
+        if(!path.is_absolute()) return ERROR_BAD_PATHNAME;
         auto ancestor=path;while(!fs::exists(ancestor) && ancestor!=ancestor.parent_path()) ancestor=ancestor.parent_path();
         if(const DWORD error=NoReparse(ancestor)) return error;
         std::error_code ec;fs::create_directories(path,ec);if(ec) return static_cast<DWORD>(ec.value());
@@ -257,6 +276,8 @@ struct DialogManagementController::State {
             result.configuration = configuration;
             result.configuration.bundle_root = common_bridge.root;
             result.configuration.manifest_digest = common_bridge.digest_x64;
+            result.bridge_core_digest_x64 = common_bridge.digest_x64;
+            result.bridge_core_digest_x86 = common_bridge.digest_x86;
             result.auto_path_mismatch = result.auto_enabled &&
                 _wcsicmp(common_bridge.stub64.c_str(), result.auto_dll.c_str()) != 0;
             component_directories = {common_bridge.core_dir_x64, common_bridge.core_dir_x86};
@@ -651,18 +672,15 @@ struct DialogManagementController::State {
             history_loaded=true;
         }
         if(command.operation==DialogManagementOperation::ClearHistory) {
-            // "all", or "<image id>:<reason>" of one record.
-            const bool all=command.path==L"all";
-            wchar_t* end=nullptr;
-            const uint64_t id=all ? 0 : wcstoull(command.path.c_str(),&end,10);
-            const uint32_t reason=!all && end && *end==L':' ? static_cast<uint32_t>(wcstoul(end+1,nullptr,10)) : 0;
-            if(all || id) dialog_history::ForgetRecords(history,all,id,static_cast<dialog_history::Reason>(reason));
+            if (command.path.empty()) dialog_history::ForgetRecord(history, command.record_key);
+            else dialog_history::ForgetRecords(history, command.path == L"all",
+                command.record_key.app_image_id, command.record_key.reason);
         }
         // No PID-only historical joins. The collector requires producer identity.
         // New managed events also use the bounded global runtime log.
         auto next=history;
-        const auto data=GetPulseDataDir();
-        const auto observed=dialog_history::CollectTakeoverHistory(data.empty()?std::wstring{}:(fs::path(data)/L"Diagnostics"/L"Runtime").wstring(),{},next,
+        const auto data=DataDirectory();
+        const auto observed=dialog_history::CollectTakeoverHistory(data.empty()?std::wstring{}:(data/L"Diagnostics"/L"Runtime").wstring(),{},next,
             [&]{return !Current(command.generation);});
         result.history_error=history_load_error ? history_load_error : observed.error ? observed.error : paused_error;
         if(!observed.cancelled && Current(command.generation)) {
@@ -734,6 +752,7 @@ struct DialogManagementController::State {
                 result.admin_auto_checked = true;
                 QueryDialogBrokerRunning(result.admin_auto_running, result.admin_auto_error);
             } else {
+#ifdef PULSE_DIALOG_CONTROLLER_LEGACY_ADMIN_TASK
                 if (command.operation == DialogManagementOperation::EnableAuto && !result.error) {
                     const auto started = dialog_admin_auto::StartExisting(install_root.wstring());
                     if (FAILED(started)) result.admin_auto_error = HRESULT_FACILITY(started) == FACILITY_WIN32 ? HRESULT_CODE(started) : static_cast<DWORD>(started);
@@ -744,13 +763,17 @@ struct DialogManagementController::State {
                 result.admin_auto_running = SUCCEEDED(inspected_task) && automatic.exists && automatic.running;
                 if (FAILED(inspected_task)) result.admin_auto_error = HRESULT_FACILITY(inspected_task) == FACILITY_WIN32 ? HRESULT_CODE(inspected_task) : static_cast<DWORD>(inspected_task);
                 else if (!result.admin_auto_running && !result.admin_auto_error) result.admin_auto_error = ERROR_NOT_READY;
+#else
+                result.admin_auto_checked = true;
+                QueryDialogBrokerRunning(result.admin_auto_running, result.admin_auto_error);
+#endif
             }
         }
         VerifyLaunch(result,launch_bundle);
         VerifyAdmin(result,launch_bundle);
         if(command.operation==DialogManagementOperation::PrepareLaunch) {
             if(!result.application_valid || !result.launch_bundle_verified) result.error=result.launch_bundle_error ? result.launch_bundle_error : ERROR_INVALID_DATA;
-            else if(const auto context_error=OrdinaryLaunchContext()) result.error=context_error;
+            else if(const auto context_error=RequireUnelevatedProcess()) result.error=context_error;
             else {
                 const auto observed=dialog_launcher::ScanExistingTarget(configuration.application,
                     [&]{return !Current(command.generation);});
@@ -763,7 +786,7 @@ struct DialogManagementController::State {
         }
         if(command.operation==DialogManagementOperation::Launch) {
             if(!result.application_valid || !result.launch_bundle_verified) result.error=result.launch_bundle_error ? result.launch_bundle_error : ERROR_INVALID_DATA;
-            else if(const auto context_error=OrdinaryLaunchContext()) result.error=context_error;
+            else if(const auto context_error=RequireUnelevatedProcess()) result.error=context_error;
             else result.error=Start(command,launch_bundle,result.launcher_started);
         }
         if(command.operation==DialogManagementOperation::PrepareAdminLaunch) {
@@ -867,8 +890,8 @@ struct DialogManagementController::State {
                     +",\"registration\":\""+registrations[static_cast<size_t>(status.registration)]+"\",\"component\":\""+components[static_cast<size_t>(status.component)]
                     +"\",\"registry_error\":"+std::to_string(status.registry_error)+",\"component_error\":"+std::to_string(status.component_error)+"}}\n";
             }
-            const auto data=GetPulseDataDir();
-            const auto runtime_dir=data.empty()?std::wstring{}:(fs::path(data)/L"Diagnostics"/L"Runtime").wstring();
+            const auto data=DataDirectory();
+            const auto runtime_dir=data.empty()?std::wstring{}:(data/L"Diagnostics"/L"Runtime").wstring();
             const auto cancelled=[&]{return !Current(command.generation);};
             if(include_raw) {
                 const bool flushed=diagnostics::runtime::Flush(1500);
@@ -876,6 +899,7 @@ struct DialogManagementController::State {
                     std::string(flushed?"true":"false")+"}}\n";
                 report+=dialog_diagnostics::CollectExplorerLogExcerpt(runtime_dir,cancelled,reproduction);
             }
+            report+=dialog_diagnostics::CollectPickerHostLogExcerpt(runtime_dir,cancelled,reproduction);
             dialog_diagnostics::RawLogCopy raw;
             unsigned started=0,finished=0,foreground_started=0,foreground_finished=0;
             const auto append=[&](const std::wstring& source,bool managed,const std::wstring& label){
@@ -976,9 +1000,10 @@ DialogManagementController::DialogManagementController(HWND host,UINT wake,std::
 DialogManagementController::~DialogManagementController(){
     std::lock_guard lock(state_->mutex);state_->stopping=true;state_->host=nullptr;state_->commands.clear();state_->results.clear();++state_->generation;state_->cv.notify_one();
 }
-uint64_t DialogManagementController::Submit(DialogManagementOperation operation,std::wstring path,std::string digest,dialog_diagnostics::ReproductionWindow reproduction){
+uint64_t DialogManagementController::Submit(DialogManagementOperation operation,std::wstring path,std::string digest,
+    dialog_diagnostics::ReproductionWindow reproduction,dialog_history::RecordKey record_key){
     std::lock_guard lock(state_->mutex);const auto generation=++state_->generation;
-    state_->commands.clear();state_->results.clear();state_->commands.push_back({operation,generation,std::move(path),std::move(digest),reproduction});state_->cv.notify_one();return generation;
+    state_->commands.clear();state_->results.clear();state_->commands.push_back({operation,generation,std::move(path),std::move(digest),reproduction,record_key});state_->cv.notify_one();return generation;
 }
 uint64_t DialogManagementController::SelectBundle(std::wstring path,std::string digest){return Submit(DialogManagementOperation::SelectBundle,std::move(path),std::move(digest));}
 uint64_t DialogManagementController::SelectApplication(std::wstring path){return Submit(DialogManagementOperation::SelectApplication,std::move(path));}
@@ -998,7 +1023,11 @@ uint64_t DialogManagementController::ExportFeedback(dialog_diagnostics::Reproduc
 uint64_t DialogManagementController::PollHistory(bool refresh_running_applications){return Submit(DialogManagementOperation::PollHistory,refresh_running_applications ? L"refresh-running" : L"");}
 uint64_t DialogManagementController::ResumePaused(std::wstring basename){return basename.empty() ? 0 : Submit(DialogManagementOperation::ResumePaused,std::move(basename));}
 uint64_t DialogManagementController::ClearHistory(bool all,uint64_t app_image_id,uint32_t reason){
-    return Submit(DialogManagementOperation::ClearHistory,all ? std::wstring(L"all") : std::to_wstring(app_image_id)+L":"+std::to_wstring(reason));
+    return Submit(DialogManagementOperation::ClearHistory, all ? L"all" : L"legacy", {}, {},
+        {app_image_id, static_cast<dialog_history::Reason>(reason)});
+}
+uint64_t DialogManagementController::ClearHistory(dialog_history::RecordKey key){
+    return Submit(DialogManagementOperation::ClearHistory, {}, {}, {}, key);
 }
 uint64_t DialogManagementController::Refresh(){return Submit(DialogManagementOperation::Refresh);}
 uint64_t DialogManagementController::Disable(std::wstring path){return Submit(DialogManagementOperation::Disable,std::move(path));}

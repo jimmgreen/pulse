@@ -3,6 +3,7 @@
 #include "app_input.h"
 #include "folder_sizes_ui.h"
 #include "folder_size_store.h"
+#include "../common/localization.h"
 #include "../ui/view_layout.h"
 #include "../common/text_format.h"
 #include "../ui/ui_renderer.h"
@@ -52,14 +53,21 @@ int RunFolderSizeExperienceProbe(pulse::AppState& s, const wchar_t* output) {
         GetEnvironmentVariableW(L"PULSE_TEST_FOLDER_SIZE_SAMPLE_DIR", sample_dir, ARRAYSIZE(sample_dir))) {
         NavigateTo(s, sample_dir);
         check(ready(), "isolated known-size fixture loads");
-        pump(1500);
-        const auto current = labels();
         const std::pair<const wchar_t*, uint64_t> expected[] = {
-            {L"Completed", 65536}, {L"Empty", 0}, {L"Nested", 3145728}
+            {L"Completed", 65536}, {L"Empty", 0}, {L"Nested", 3145728}, {L"HiddenOnly", 12345}
         };
+        const auto deadline = GetTickCount64() + 15000;
+        do {
+            pump(30);
+            if (std::all_of(std::begin(expected), std::end(expected), [&](const auto& item) {
+                return s.folderSizes.Get(std::wstring(sample_dir) + L"\\" + item.first).verified;
+            })) break;
+        } while (GetTickCount64() < deadline);
+        const auto current = labels();
         for (const auto& [name, bytes] : expected) {
             const auto path = std::wstring(sample_dir) + L"\\" + name;
             const auto value = s.folderSizes.Get(path);
+            std::fprintf(log, "[ROW] %ls expected=%llu actual=%llu verified=%d\n", name, bytes, value.bytes, value.verified);
             check(value.has_value && value.bytes == bytes && !value.partial && value.verified,
                   "known file metadata produces a complete monitored total, including empty folders");
             const auto label = std::find_if(current.begin(), current.end(), [&](const auto& item) {
@@ -85,9 +93,16 @@ int RunFolderSizeExperienceProbe(pulse::AppState& s, const wchar_t* output) {
     bool compact_labels = true;
     for (const auto& [path, label] : baseline_labels) {
         const auto value = s.folderSizes.Get(path);
-        compact_labels &= label.find(L'\u2248') == std::wstring::npos &&
-            label.find(L'\u00b7') == std::wstring::npos &&
-            (!value.partial || label.starts_with(L"\u2265 "));
+        if (value.partial) {
+            const std::wstring prefix = value.state == app::FolderSizeState::Cached
+                ? l10n::Get(l10n::StringId::Cache) + L" \u2265 " : L"\u2265 ";
+            compact_labels &= label.starts_with(prefix) && label.size() > prefix.size();
+        } else {
+            const bool estimate = value.state == app::FolderSizeState::Cached ||
+                value.source != app::FolderSizeSource::Scan;
+            compact_labels &= label == (estimate ? L"\u2248 " : L"") + format::ByteSize(value.bytes);
+        }
+        compact_labels &= label.find(L'\u00b7') == std::wstring::npos;
     }
     check(!baseline_labels.empty() && compact_labels,
           "real published labels are compact numbers and preserve incomplete lower bounds");

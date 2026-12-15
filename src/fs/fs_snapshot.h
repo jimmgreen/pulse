@@ -1,10 +1,12 @@
 // fs_snapshot.h — Path -> read-only snapshot cache with LRU and generation tracking.
 #pragma once
 #include "fs_enum.h"
+#include <array>
 #include <cstdint>
 #include <list>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -71,6 +73,10 @@ public:
     void NoteArm(const std::wstring& path, uint64_t armed_at);
     bool TakeArmMissed(const std::wstring& path, uint64_t listed_at);
 
+    // Drive letters are reusable. Drop the old medium's folders (and This PC),
+    // even when no window currently shows them; ignore workers queued before removal.
+    void DiscardVolumeSnapshots(DWORD mask, uint64_t through_generation);
+    bool IsRemovedVolumeResult(const std::wstring& path, uint64_t generation) const;
     size_t EntryCount() const;
     // Snapshot payload allocations, excluding allocator bookkeeping and map nodes.
     size_t ResidentBytes() const;
@@ -91,6 +97,7 @@ private:
     size_t capacity_;
     size_t byte_capacity_;
     size_t resident_bytes_ = 0;
+    std::array<uint64_t, 26> removed_through_{};
     std::unordered_map<std::wstring, Entry> map_;
     std::list<std::wstring> lru_;
     // Changed folders with no entry: never listed here, or evicted while a
@@ -101,7 +108,9 @@ private:
     static constexpr size_t kStaleLimit = 1024;
 
     size_t SnapshotBytes(const std::wstring& key, const SnapshotPtr& snapshot) const;
-    void EvictToBudget(const std::wstring* protected_key = nullptr);
+    uint64_t Publish(const std::wstring& path, SnapshotPtr snapshot, std::optional<uint64_t> generation,
+                     DirectoryIdentity identity = {}, uint64_t listed_at = 0);
+    Entry& FindOrCreate(const std::wstring& key);
     // Removes one entry (map and LRU); a dirty one leaves its mark in stale_.
     void Evict(std::unordered_map<std::wstring, Entry>::iterator it);
     void EvictOldest();

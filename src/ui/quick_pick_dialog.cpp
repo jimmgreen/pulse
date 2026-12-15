@@ -1,6 +1,7 @@
 #include "quick_pick_dialog.h"
 #include "dialog_lifecycle.h"
 #include "edit_host.h"
+#include "dialog_edit_surface.h"
 #include "FluentTokens.h"
 #include "fluent_components.h"
 #include "store_icons.h"
@@ -24,11 +25,11 @@ namespace {
 
 constexpr wchar_t kClass[] = L"PulseQuickPickDialogWindow";
 constexpr float kDlgW = 540.0f;
-constexpr float kTitleH = 36.0f;
+constexpr float kTitleH = kDialogTitleBarHeight;
 constexpr float kPad = 16.0f;
-constexpr float kSearchTop = 48.0f;
+constexpr float kSearchTop = kTitleH + 12.0f;
 constexpr float kSearchH = 36.0f;
-constexpr float kListTop = 94.0f;
+constexpr float kListTop = kSearchTop + kSearchH + 10.0f;
 constexpr float kBottomPad = 14.0f;
 constexpr int kMaxVisibleRows = 8;
 
@@ -237,7 +238,7 @@ public:
     }
 
 private:
-    D2D1_RECT_F CloseRect() const { return DipRect(scale_, kDlgW - 46.0f, 0.0f, 46.0f, kTitleH); }
+    D2D1_RECT_F CloseRect() const { return DipRect(scale_, kDlgW - kCaptionButtonWidth, 0.0f, kCaptionButtonWidth, kTitleH); }
     D2D1_RECT_F FieldRect() const { return DipRect(scale_, kPad, kSearchTop, kDlgW - 2.0f * kPad, kSearchH); }
     D2D1_RECT_F ListViewport() const { return DipRect(scale_, kPad, kListTop, kDlgW - 2.0f * kPad, list_h_); }
 
@@ -460,7 +461,7 @@ private:
         if (!dc) return;
 
         const bool hc = IsHighContrast();
-        const Theme theme = hc ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
+        Theme theme = hc ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
         BeginSurface(compositor_, painter_, theme, dark_, hc, backdrop_, scale_);
 
         const std::wstring title = spec_->title.empty()
@@ -485,7 +486,7 @@ private:
         search_spec.state.hovered = hover_ == kHitField;
         search_spec.text = query_;
         search_spec.suppress_text = true;
-        search_spec.hosted_edit = true;
+        search_spec.hosted_edit = !dialog_glass::HasOpticalPixels(hwnd_);
         painter_.DrawCommandSearchBox(search_spec);
 
         const D2D1_RECT_F viewport = ListViewport();
@@ -577,6 +578,7 @@ private:
             painter_.DrawScrollbar(sb);
         }
 
+        dialog_field::Draw(compositor_, edit_, compositor_.TextFormat(), theme.text);
         EndSurface(compositor_);
     }
 
@@ -640,6 +642,7 @@ private:
             return 0;
         case WM_CTLCOLOREDIT: {
             const HDC hdc = reinterpret_cast<HDC>(wparam);
+            if (HBRUSH brush = dialog_field::Matte(reinterpret_cast<HWND>(lparam), hdc)) return reinterpret_cast<LRESULT>(brush);
             SetTextColor(hdc, EditTextColor(dark_));
             SetBkColor(hdc, EditBackColor(dark_));
             return reinterpret_cast<LRESULT>(EditBackBrush(edit_brush_));

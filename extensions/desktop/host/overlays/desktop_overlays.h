@@ -17,9 +17,13 @@
 #include <wrl/client.h>
 
 #include "host/ai/desktop_ai_organizer.h"
+#include "host/live/attention_log.h"
 #include "host/live/dock_system_provider.h"
+#include "host/live/system_power.h"
+#include "host/model/cn_calendar.h"
 #include "host/model/desktop_model.h"
 #include "host/overlays/desktop_menu_policy.h"
+#include "host/overlays/dock_app_drawer.h"
 #include "host/overlays/ole_drag_drop.h"
 #include "host/render/desktop_renderer.h"
 #include "host/video/video_wallpaper_types.h"
@@ -41,7 +45,6 @@ enum class OverlayKind : uint8_t {
     None = 0,
     ContextMenu = 1,
     SearchPopup = 2,
-    QuickLook = 3,
     HealthDrawer = 4,
     BeautifyDrawer = 5,
     StagingTrayPopover = 6,
@@ -54,6 +57,7 @@ enum class OverlayKind : uint8_t {
     WidgetDetail = 13,    // the card a 天气 / 日历 / 系统 tile opens (widget_detail.cpp)
     DockSystemPanel = 14, // frosted glass panel for Dock .dk-sys (dock_system_panel.cpp)
     DockVolumeOsd = 15,   // 1.2s auto-dismiss floating Volume OSD pill on Dock wheel scroll
+    DockAppDrawer = 16,   // Android-style categorized Applications Drawer (dock_app_drawer.cpp)
 };
 
 enum class DockPanelKind : uint8_t {
@@ -66,6 +70,7 @@ enum class DockPanelKind : uint8_t {
     Bluetooth = 6,    // BT radio + devices with battery % + add device
     Battery = 7,      // battery % + remaining time + 节能/平衡/性能 + power settings
     Clock = 8,        // lunar date + 7-col month calendar + notification center
+    Power = 9,        // 锁定 / 睡眠 / 注销 / 重启 / 关机; the last three ask first with a countdown
 };
 
 // What a widget detail card shows: a snapshot the host refreshes while it is open.
@@ -211,9 +216,39 @@ struct ContextMenuSpec {
     uint64_t dock_active_hwnd = 0;
     std::vector<std::pair<uint64_t, std::wstring>> dock_item_windows;
     std::vector<std::pair<std::wstring, std::wstring>> dock_recent_downloads;
+    // DockBar, App: the app's jump list as the taskbar shows it (已固定, 最近使用, the app's own categories, 任务),
+    // each row carrying what the host starts for it.
+    struct DockJumpRow {
+        std::wstring label;
+        std::wstring program;   // empty: open `target`
+        std::wstring args;
+        std::wstring work_dir;
+        std::wstring target;
+        wchar_t glyph = 0;
+        bool folder = false;
+    };
+    struct DockJumpSection {
+        std::wstring title;
+        std::vector<DockJumpRow> rows;
+    };
+    std::vector<DockJumpSection> dock_jump_sections;
+    bool dock_item_can_run_as = false;      // 以管理员身份运行: a local program or shortcut outside WindowsApps
+    bool dock_item_has_properties = false;  // 属性: a local launch path
+    int dock_item_window_count = 0;         // its open windows: 关闭窗口 / 关闭所有窗口（N）
+    bool dock_item_can_force_quit = false;  // 强制退出: a running app that is not a shared Windows host
+    int dock_item_force_helpers = 0;        // the background helpers from its folder that end with it
+    // 稍后提醒 / 免打扰 on a Dock app: it is asking for attention now; muted until this time ("16:30").
+    bool dock_item_attention = false;
+    std::wstring dock_item_muted_until;
 
     // BlankDesktop 布局快照: snapshot file name and its menu label, newest first.
     std::vector<std::pair<std::wstring, std::wstring>> layout_snapshots;
+    bool quick_access_hotkey = false;
+    bool quick_hotkey_conflict = false;
+    std::vector<std::wstring> project_names;
+    std::vector<std::wstring> layout_names;
+    std::wstring active_profile;
+    bool remember_layout = false;
 };
 
 struct OverlayCallbacks {
@@ -226,7 +261,6 @@ struct OverlayCallbacks {
     std::function<void(const std::wstring& path)> on_open_path;
     std::function<void(const std::wstring& query)> on_open_search_in_pulse;
 
-    std::function<void(int delta)> on_cycle_quick_look;
 
     std::function<void(bool archive_instead_of_recycle, const std::vector<std::wstring>& paths)> on_execute_health_action;
     std::function<void()> on_undo_requested;
@@ -257,6 +291,17 @@ struct OverlayCallbacks {
     // Dock .dk-sys glass panel action callbacks (dock_system_panel.cpp)
     std::function<void(const std::string& action_id)> on_dock_panel_action;
     std::function<void(int new_volume_pct, bool dragging)> on_dock_volume_changed;
+
+    // Dock Applications Drawer callbacks (dock_app_drawer.cpp)
+    std::function<void(const model::AppDrawerRawItem& app, bool run_as_admin)> on_app_drawer_launch;
+    std::function<void(const model::AppDrawerRawItem& app)> on_app_drawer_open_location;
+    std::function<void(const model::AppDrawerRawItem& app)> on_app_drawer_properties;
+    std::function<bool(const model::AppDrawerRawItem& app)> on_app_drawer_is_pinned_to_dock;
+    // Optional: true while the app has a running window (best-match card shows "正在运行").
+    std::function<bool(const model::AppDrawerRawItem& app)> on_app_drawer_is_running;
+    std::function<void(const model::AppDrawerRawItem& app, bool pin)> on_app_drawer_toggle_dock_pin;
+    std::function<void(const model::AppDrawerState& state)> on_app_drawer_state_changed;
+    std::function<void()> on_app_drawer_request_refresh;
 
     // Video live wallpaper actions from the redesigned tabbed BeautifyDrawer
     std::function<void(const std::wstring& video_path)> on_set_video_wallpaper;
@@ -319,6 +364,7 @@ public:
         live_wallpaper_ = live;
         live_wallpaper_owner_dev_ = owner_d2d_device;
     }
+    bool NeedsLiveVideoFrame() const noexcept;
     void OnLiveVideoFrameArrived(bool force = false);
 
     // Dismisses popups and releases overlay surfaces. The shared menu device is
@@ -366,11 +412,6 @@ public:
     void UpdateRemoteSearchHits(std::vector<SearchHitEntry> remote_hits);
     const std::wstring& CurrentSearchQuery() const noexcept { return search_query_; }
 
-    // 3. Space Quick Look Overlay.
-    bool OpenQuickLook(const RECT& work_area, const model::DesktopItem& item,
-                       const ipc::PreviewPayloadData* preview);
-    void UpdateQuickLookPreview(const ipc::PreviewPayloadData& preview);
-
     // 4. Side Drawers (Health Check, Beautify Desktop, & AI Smart Organize).
     bool OpenHealthDrawer(const RECT& work_area, const model::HealthReport& report,
                           size_t total_desktop_items = 0);
@@ -390,6 +431,8 @@ public:
                                  std::optional<model::PointI> target_cell = std::nullopt);
     void UpdateWidgetGalleryTiles(std::span<const model::DesktopTile> current_tiles);
     // The detail card beside a widget tile; Update refreshes it in place while it shows that kind.
+    // UI-thread only. No swap chain, visible window, activation or sampling.
+    bool PrepareWidgetResources();
     bool OpenWidgetDetail(const RECT& anchor_screen_rc, const std::string& tile_id, WidgetDetailData data);
     void UpdateWidgetDetail(WidgetDetailData data);
     bool WidgetDetailShows(model::TileKind kind) const noexcept {
@@ -440,6 +483,13 @@ public:
                              uint8_t battery_low_pct = 20,
                              const std::vector<model::TodoItem>& todos = {});
     void UpdateDockSystemPanel(const live::DockSystemSnapshot& snap);
+    // The 日历 panel's 通知 (who asked for attention) and whether 专注模式 is on; redraws an open 日历 panel.
+    void SetDockNotices(std::vector<live::DockNotice> notices, bool focus_mode);
+    void SetDockNoticeAccess(bool need_access);  // 通知: how to let Pulse read what the notifications say
+    // Snapshots: pin "now" for the rows' times (0 = the real clock).
+    void SetDockPanelClockForTest(int64_t unix_ms) noexcept { dock_panel_now_unix_ms_ = unix_ms; }
+    // Tray apps asking for attention (DockTrayApp::key): the ⌃ panel lists them first with a red dot.
+    void SetDockPanelAttention(std::vector<std::wstring> tray_keys);
     bool ShowDockVolumeOsd(const RECT& work_area,
                            const RECT& anchor_screen_rc,
                            uint8_t dock_position,
@@ -451,7 +501,10 @@ public:
                                const live::DockSystemSnapshot& snap,
                                bool dark,
                                uint8_t week_start = 1,
-                               uint8_t battery_low_pct = 20);
+                               uint8_t battery_low_pct = 20,
+                               std::optional<live::SystemPowerAction> power_confirm = std::nullopt,
+                               int cal_month_offset = 0,
+                               model::CivilDate cal_selected = {});
     DockPanelKind ActiveDockPanelKind() const noexcept {
         return active_kind_ == OverlayKind::DockSystemPanel ? dock_panel_kind_ : DockPanelKind::None;
     }
@@ -459,11 +512,29 @@ public:
         return active_kind_ == OverlayKind::DockSystemPanel ? dock_panel_tray_index_ : -1;
     }
 
+    // 7. Dock Applications Drawer (dock_app_drawer.cpp)
+    void SetAppDrawerScanner(AppDrawerScanner* scanner) noexcept;
+    void SetAppDrawerState(const model::AppDrawerState& state);
+    const model::AppDrawerState& CurrentAppDrawerState() const noexcept;
+    void SetAppDrawerApps(std::vector<model::AppDrawerRawItem> apps, bool scanning = false);
+    bool OpenDockAppDrawer(const RECT& work_area,
+                           const RECT& anchor_screen_rc,
+                           uint8_t dock_position);
+    bool WasAppDrawerRecentlyDismissed(uint64_t within_ms = 350) const noexcept;
+    bool SaveAppDrawerSnapshot(const wchar_t* path,
+                               const AppDrawerSnapshotOptions& opts,
+                               const std::vector<model::AppDrawerRawItem>& apps,
+                               const model::AppDrawerState& state,
+                               const std::unordered_map<std::wstring, DecodedAppIcon>* synthetic_icons = nullptr);
+    int TrackOverlayFluentMenu(POINT screen_pt, std::vector<ui::FluentMenuItem> items);
+
 private:
     friend struct DesktopMenuPolicyTestPeer;
     friend struct DesktopBeautifyTestPeer;
     friend struct DesktopWidgetTextTestPeer;
     friend struct DesktopGroupMenuTestPeer;
+    friend struct DesktopAppDrawerUiTestPeer;
+    friend struct DesktopDockPowerTestPeer;
     struct MenuRow {
         std::string command_id;
         wchar_t icon_glyph = 0;
@@ -474,6 +545,7 @@ private:
         bool checked = false;
         bool is_icon_bar = false;
         bool is_tag_row = false;
+        bool is_header = false;  // a section title (a jump list's 最近使用 / 任务): small, grey, never clicked
         bool is_shell_verb = false;
         bool is_danger = false;
         bool is_accent_primary = false;
@@ -501,6 +573,7 @@ private:
     void RepositionAndShow(int card_screen_x, int card_screen_y, int card_w, int card_h, bool take_focus);
     void OpenSubmenuForRow(int row_idx);
     void Render();
+    bool PresentOverlayFrame();
     void RenderSubmenu();
 
     std::vector<ui::FluentMenuItem> BuildSharedMenuItems();
@@ -546,6 +619,10 @@ private:
     uint32_t menu_generation_ = 0;
 
     void BuildMenuRows(const model::BeautifySettings& settings);
+    model::CardMaterial EffectivePopupMaterial() const noexcept {
+        return beautify_settings_.default_material == model::CardMaterial::FollowHost
+            ? host_material_ : beautify_settings_.default_material;
+    }
     void DrawPopupCardBackground(ID2D1DeviceContext* dc, const D2D1_RECT_F& card_rc,
                                  float radius, bool with_shadow, bool sticky_tint = false);
     void DrawPopupCardBorder(ID2D1DeviceContext* dc, const D2D1_RECT_F& card_rc,
@@ -556,7 +633,6 @@ private:
     void DrawMenuRowList(ID2D1DeviceContext* dc, float ox, float oy, float card_w,
                          const std::vector<MenuRow>& rows, int hot_row, int hot_icon_idx, int hot_tag_idx);
     void DrawSearchPopup(ID2D1DeviceContext* dc, float ox, float oy);
-    void DrawQuickLook(ID2D1DeviceContext* dc, float ox, float oy);
     void DrawHealthDrawer(ID2D1DeviceContext* dc, float ox, float oy);
     void DrawBeautifyDrawer(ID2D1DeviceContext* dc, float ox, float oy);
     void DrawWidgetGalleryDrawer(ID2D1DeviceContext* dc, float ox, float oy);
@@ -633,7 +709,6 @@ private:
     Microsoft::WRL::ComPtr<IDCompositionTarget> sub_dcomp_target_;
     Microsoft::WRL::ComPtr<IDCompositionVisual> sub_dcomp_visual_;
 
-    Microsoft::WRL::ComPtr<ID2D1Bitmap1> quicklook_bitmap_;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> popup_shadow_bitmap_;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;
 
@@ -646,6 +721,8 @@ private:
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_small_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_small_center_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_small_right_;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_cal_num_;    // the 日历 panel's day numbers
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_cal_tiny_;   // its lunar line and 休 / 班 badges
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_mono_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_fluent_12_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_fluent_15_;
@@ -683,9 +760,6 @@ private:
     int search_selected_idx_ = 0;
 
     // Quick Look state
-    model::DesktopItem ql_item_{};
-    ipc::PreviewPayloadData ql_preview_{};
-    bool ql_has_preview_ = false;
 
     // Drawers & popovers state
     model::HealthReport health_report_{};
@@ -762,14 +836,45 @@ private:
     int dock_panel_tray_index_ = -1;
     uint8_t dock_panel_week_start_ = 1;
     uint8_t dock_panel_battery_low_pct_ = 20;
+    std::vector<std::wstring> dock_panel_attention_keys_;
     std::vector<model::TodoItem> dock_panel_todos_;
     int dock_panel_month_offset_ = 0;
+    // 日历 panel: the day picked in the grid ({} = today), the 通知 rows, 专注模式, and the clock the rows'
+    // times are measured from (0 = now; snapshots pin it).
+    model::CivilDate dock_cal_selected_{};
+    std::vector<live::DockNotice> dock_panel_notices_;
+    bool dock_panel_focus_ = false;
+    bool dock_panel_notice_access_ = false;  // the toasts' text is off in 设置 › 隐私和安全性 › 通知
+    int64_t dock_panel_now_unix_ms_ = 0;
+    int ClockPanelHeight() const;
     bool dock_panel_light_ink_ = true;
     bool dock_panel_drew_live_glass_ = false;
     RECT dock_vol_track_{};
     bool dock_vol_dragging_ = false;
+    // Volume panel 应用 rows: each slider's track (left..right, the row's height), and the one held.
+    struct DockAppTrack {
+        std::wstring key;
+        RECT track{};
+    };
+    std::vector<DockAppTrack> dock_app_tracks_;
+    std::wstring dock_app_drag_key_;
+    RECT dock_app_drag_track_{};
+    int dock_app_drag_sent_pct_ = -1;
+    RECT dock_panel_anchor_{};       // where the open panel hangs from, to re-anchor it when it changes size
+    uint8_t dock_panel_dock_pos_ = 0;
+    bool ApplyDockAppTrackAtX(int card_x, bool dragging) noexcept;
+    bool BeginDockAppTrackDrag(int card_x, int card_y) noexcept;
+    bool EndDockAppTrackDrag() noexcept;
     int dock_osd_volume_pct_ = 50;
     bool dock_osd_muted_ = false;
+    // ⏻ panel: the action waiting on its confirmation, when its countdown ends, and the rows shown.
+    std::optional<live::SystemPowerAction> dock_power_confirm_;
+    uint64_t dock_power_deadline_ms_ = 0;
+    int dock_power_drawn_left_ = -1;  // the seconds last drawn; the 250 ms tick redraws only when they change
+    bool dock_power_sleep_ = true;
+    std::wstring dock_power_user_;
+    void RunDockPowerAction(live::SystemPowerAction action);
+    int DockPowerSecondsLeft() const noexcept;
     Microsoft::WRL::ComPtr<IWICImagingFactory> dock_tray_wic_;
     ID2D1DeviceContext* dock_tray_icon_dc_ = nullptr;
     std::unordered_map<std::wstring, Microsoft::WRL::ComPtr<ID2D1Bitmap>> dock_tray_icon_cache_;
@@ -779,12 +884,43 @@ private:
     void DrawDockSystemPanel(ID2D1DeviceContext* dc, float ox, float oy);
     void DrawDockVolumeOsd(ID2D1DeviceContext* dc, float ox, float oy);
 
+    // Dock Applications Drawer state & helpers (dock_app_drawer.cpp)
+    AppDrawerRuntimeState app_drawer_{};
+    void EnsureAppDrawerTextFormats();
+    void RefreshAppDrawerQuery(bool reset_scroll = false, bool keep_selection = false);
+    void RecomputeAppDrawerLayout();
+    void AttachAppDrawerEditToSearch();
+    void BeginAppDrawerInlineCategoryEdit(AppDrawerInlineMode mode,
+                                          const std::string& target_cat_id = {},
+                                          const std::wstring& pending_move_app_id = {});
+    void CommitAppDrawerInlineCategoryEdit();
+    void CancelAppDrawerInlineCategoryEdit();
+    void DrawDockAppDrawer(ID2D1DeviceContext* dc, float ox, float oy);
+    void HandleAppDrawerMouseMove(int card_x, int card_y);
+    void HandleAppDrawerLeftDown(int card_x, int card_y);
+    void HandleAppDrawerRightClick(int card_x, int card_y);
+    void HandleAppDrawerContextMenuKey();
+    void HandleAppDrawerMouseWheel(int delta, bool horizontal, int card_x, int card_y);
+    bool HandleAppDrawerKeyDown(WPARAM vk, bool from_edit);
+    void HandleAppDrawerChar(wchar_t ch);
+    void SyncAppDrawerEditChanged(const std::wstring& current);
+    void DrainAppDrawerReadyIcons();
+    void QueueVisibleAppDrawerIcons();
+    ID2D1Bitmap* GetOrUploadAppDrawerIcon(ID2D1DeviceContext* dc, const std::wstring& app_id);
+    void ExecuteAppDrawerMenuCommand(int cmd, const model::AppDrawerItem* item,
+                                     const std::vector<std::string>& move_cat_ids,
+                                     const std::string& cat_id);
+    void LaunchAppDrawerItem(const model::AppDrawerItem& item, bool run_as_admin);
+    void EnsureAppDrawerSelectedVisible();
+    void EnsureAppDrawerCategoryVisible(std::string_view cat_id);
+    void NotifyAppDrawerStateChanged();
+    void CopyTextToClipboard(const std::wstring& text);
+    void SetAppDrawerStatusNotice(const std::wstring& text, uint64_t duration_ms = 2200);
+
     // Pulse hosted child EDIT (EditHost + LumaTextRenderer + FluentMenu context menu)
     HWND popup_edit_hwnd_ = nullptr;
     HFONT popup_edit_font_14_ = nullptr;
     HFONT popup_edit_font_13_ = nullptr;
-    HBRUSH popup_edit_brush_ = nullptr;
-    bool popup_edit_brush_dark_ = true;   // the theme popup_edit_brush_ was made for
     D2D1_RECT_F popup_edit_card_dip_{};
     std::wstring popup_edit_cue_;
     bool popup_edit_multiline_ = false;

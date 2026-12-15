@@ -139,14 +139,31 @@ inline uint64_t SizeOf(const WIN32_FIND_DATAW& data) {
 
 // Pairs $I and $R entries by their shared suffix. desktop.ini and anything
 // else in the folder is left alone.
-inline DWORD ListBinFolder(const std::wstring& folder, std::vector<Item>& items, MetadataBudget& budget) {
+inline DWORD BinEnumerationError(const std::wstring& folder, DWORD error) {
+    if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) return error;
+    // A missing per-user directory is normal only on an accessible volume.
+    std::vector<wchar_t> volume(32768);
+    if (!GetVolumePathNameW(folder.c_str(), volume.data(), static_cast<DWORD>(volume.size())) ||
+        !GetVolumeInformationW(volume.data(), nullptr, 0, nullptr, nullptr, nullptr, nullptr, 0))
+        return GetLastError();
+    return ERROR_SUCCESS;
+}
+
+inline DWORD ListBinFolder(const std::wstring& folder, std::vector<Item>& items, MetadataBudget& budget,
+                           const CancelFn& cancelled = {}) {
+    if (cancelled && cancelled()) return ERROR_CANCELLED;
+    const DWORD attributes = GetFileAttributesW(folder.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES) return BinEnumerationError(folder, GetLastError());
+    if (!(attributes & FILE_ATTRIBUTE_DIRECTORY) || (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+        return ERROR_ACCESS_DENIED;
     WIN32_FIND_DATAW data{};
     HANDLE find = FindFirstFileExW((folder + L"\\*").c_str(), FindExInfoBasic, &data,
                                    FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
-    if (find == INVALID_HANDLE_VALUE) return ERROR_SUCCESS;
+    if (find == INVALID_HANDLE_VALUE) return BinEnumerationError(folder, GetLastError());
     struct Close { HANDLE handle; ~Close() { FindClose(handle); } } close{find};
     std::map<std::wstring, size_t> by_suffix;
     do {
+        if (cancelled && cancelled()) return ERROR_CANCELLED;
         const std::wstring name = data.cFileName;
         if (name.size() < 3 || name[0] != L'$') continue;
         const bool index = name[1] == L'I' || name[1] == L'i';
@@ -269,10 +286,12 @@ inline Result EmptyFolders(const std::vector<std::wstring>& bin_folders, const C
     std::vector<Item> items;
     MetadataBudget item_budget;
     for (const auto& folder : bin_folders) {
-        const DWORD error = ListBinFolder(folder, items, item_budget);
+        const DWORD error = ListBinFolder(folder, items, item_budget, should_stop);
+        if (error == ERROR_CANCELLED || should_stop()) { result.cancelled = true; return result; }
         if (error != ERROR_SUCCESS) { result.first_error = error; result.failed_entries = 1; return result; }
     }
     for (auto& item : items) {
+        if (should_stop()) { result.cancelled = true; return result; }
         if (item.index.empty()) continue;
         recycle::IndexRecord record;
         if (recycle::ReadIndex(item.index, record)) {
@@ -395,16 +414,23 @@ inline Result EmptyFolders(const std::vector<std::wstring>& bin_folders, const C
 
         // Folders deepest first, then the $I record once its payload is gone.
         for (size_t i = begin; i < end; ++i) {
+            if (should_stop()) break;
             Item& item = items[i];
             if (item.left == 0 && item.failed == 0) {
                 for (auto it = item.folders.rbegin(); it != item.folders.rend(); ++it) {
+                    if (should_stop()) break;
                     const DWORD error = RemoveOneFolder(*it);
                     if (error != ERROR_SUCCESS) { ++item.failed; note_error(error); }
                 }
             }
-            const bool payload_gone = item.payload.empty() ||
-                GetFileAttributesW(item.payload.c_str()) == INVALID_FILE_ATTRIBUTES;
-            if (item.left == 0 && item.failed == 0 && payload_gone) {
+            if (should_stop()) break;
+            bool payload_gone = item.payload.empty();
+            if (!payload_gone && GetFileAttributesW(item.payload.c_str()) == INVALID_FILE_ATTRIBUTES) {
+                const DWORD error = GetLastError();
+                payload_gone = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+                if (!payload_gone) { ++item.failed; note_error(error); }
+            }
+            if (item.left == 0 && item.failed == 0 && payload_gone && !should_stop()) {
                 const DWORD error = item.index.empty() ? ERROR_SUCCESS : DeleteOneFile(item.index);
                 if (error != ERROR_SUCCESS) { ++item.failed; note_error(error); }
                 else if (!item.index.empty() && !item.payload.empty()) ++state.removed_items;
@@ -432,8 +458,9 @@ inline Result EmptyFolders(const std::vector<std::wstring>& bin_folders, const C
 
 // Confirm the original current-user bin roots only. Do not infer emptiness from
 // the Shell's item count: orphaned or inaccessible payloads may be omitted there.
-inline DWORD ConfirmEmptyFolders(const std::vector<std::wstring>& folders) {
+inline DWORD ConfirmEmptyFolders(const std::vector<std::wstring>& folders, const CancelFn& cancelled = {}) {
     for (const auto& folder : folders) {
+        if (cancelled && cancelled()) return ERROR_CANCELLED;
         const DWORD attributes = GetFileAttributesW(folder.c_str());
         if (attributes != INVALID_FILE_ATTRIBUTES &&
             (!(attributes & FILE_ATTRIBUTE_DIRECTORY) || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)))
@@ -442,18 +469,13 @@ inline DWORD ConfirmEmptyFolders(const std::vector<std::wstring>& folders) {
         HANDLE find = FindFirstFileExW((folder + L"\\*").c_str(), FindExInfoBasic, &data,
             FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
         if (find == INVALID_HANDLE_VALUE) {
-            const DWORD error = GetLastError();
-            if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) return error;
-            // A missing bin on an online volume is empty; a disconnected or
-            // unreadable volume is unknown and must not clear a prior failure.
-            std::vector<wchar_t> volume(32768);
-            if (!GetVolumePathNameW(folder.c_str(), volume.data(), static_cast<DWORD>(volume.size())) ||
-                !GetVolumeInformationW(volume.data(), nullptr, 0, nullptr, nullptr, nullptr, nullptr, 0))
-                return GetLastError();
+            const DWORD error = detail::BinEnumerationError(folder, GetLastError());
+            if (error != ERROR_SUCCESS) return error;
             continue;
         }
         struct Close { HANDLE value; ~Close() { FindClose(value); } } close{find};
         do {
+            if (cancelled && cancelled()) return ERROR_CANCELLED;
             const auto* name = data.cFileName;
             if (name[0] == L'$' && name[1] && name[2] &&
                 (name[1] == L'I' || name[1] == L'i' || name[1] == L'R' || name[1] == L'r'))
@@ -465,13 +487,59 @@ inline DWORD ConfirmEmptyFolders(const std::vector<std::wstring>& folders) {
     return ERROR_SUCCESS;
 }
 
+inline bool IsCancellation(HRESULT hr) {
+    return hr == E_ABORT || hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) ||
+           hr == HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED);
+}
+
+struct EmptyVerification {
+    HRESULT query = E_FAIL;
+    LONGLONG items = -1;
+    unsigned attempts = 0;
+    DWORD physical = ERROR_NOT_READY;
+};
+
+// Recheck only the ambiguous state: every original physical root is empty,
+// but the aggregate still sees items. Shell refresh can lag direct cleanup.
+// Never retry the destructive operation, or interpret an unavailable query,
+// inaccessible volume, or remaining physical entries as success.
+template <class Query, class Confirm, class Cancel, class Wait>
+EmptyVerification VerifyAfterShellFailure(Query query, Confirm confirm, Cancel cancelled, Wait wait) {
+    EmptyVerification evidence;
+    if (cancelled()) return evidence;
+    evidence.physical = confirm();
+    if (evidence.physical != ERROR_SUCCESS || cancelled()) return evidence;
+    for (const DWORD delay : {0u, 50u, 100u, 150u}) {
+        if (delay) wait(delay);
+        if (cancelled()) break;
+        evidence.items = -1;
+        ++evidence.attempts;
+        evidence.query = query(evidence.items);
+        if (evidence.query != S_OK || evidence.items <= 0) {
+            // Reconfirm physical state after any wait, to avoid masking a
+            // payload that arrived concurrently and is not counted by Shell.
+            if (evidence.query == S_OK && evidence.items == 0) evidence.physical = confirm();
+            break;
+        }
+    }
+    return evidence;
+}
 inline HRESULT FinalizeResult(const Result& native, HRESULT shell_result,
-                              const std::vector<std::wstring>& folders) {
-    if (native.cancelled) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
-    if (FAILED(shell_result)) return shell_result;
-    if (!native.failed_entries) return shell_result;
+                              const std::vector<std::wstring>& folders,
+                              HRESULT verify_query = E_FAIL, LONGLONG verify_items = -1,
+                              DWORD verify_folders = ERROR_NOT_READY, const CancelFn& cancelled = {}) {
+    if (native.cancelled || IsCancellation(shell_result)) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    if (FAILED(shell_result)) {
+        // The Shell can report an error after removing the last visible item.
+        // Require both its aggregate count and the original physical roots:
+        // either one alone can omit recycled entries.
+        if (verify_query == S_OK && verify_items == 0 && verify_folders == ERROR_SUCCESS)
+            return S_OK;
+        return shell_result;
+    }
     if (folders.empty()) return HRESULT_FROM_WIN32(native.first_error ? native.first_error : ERROR_GEN_FAILURE);
-    const DWORD remaining = ConfirmEmptyFolders(folders);
+    // Even a clean initial pass can race a new entry or an orphaned index.
+    const DWORD remaining = ConfirmEmptyFolders(folders, cancelled);
     if (remaining == ERROR_SUCCESS) return S_OK;
     return HRESULT_FROM_WIN32(remaining == ERROR_DIR_NOT_EMPTY && native.first_error
         ? native.first_error : remaining);

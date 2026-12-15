@@ -7,6 +7,7 @@
 // app puts the composer's EDIT); everything it shows comes from the view model.
 #pragma once
 #include "ai_panel_icons.h"
+#include "flyout_plate_painter.h"
 #include "FluentTokens.h"
 #include "fluent_components.h"
 
@@ -50,6 +51,7 @@ enum class AiPanelPart : uint8_t {
     Mode,           // docked <-> floating
     Close,
     Suggestion,     // index
+    WorkflowChoice, // index into filtered saved workflows
     ContextChip,
     ContextRemove,
     AttachRemove,   // index = attachment chip index
@@ -155,6 +157,7 @@ enum class AiPanelPart : uint8_t {
     HistDelOk,
     HistRenameBox,
     JumpLatest,   // 55 P4: the 回到最新 pill over the conversation's bottom
+    BoxScrollbar, // index in the visible rich-text scrollbars for this frame
 };
 
 struct AiPanelHit {
@@ -692,6 +695,9 @@ struct AiPanelViewModel {
     std::vector<AiAttachChipView> attachments;
     std::wstring attach_notice;       // privacy notice shown when attachments exist
     bool drop_hot = false;            // files dragged over the panel
+    std::vector<std::wstring> workflow_names;
+    std::wstring workflow_hint;
+    int workflow_selected = 0;
     bool composer_focused = false;
     bool composer_empty = true;
     int composer_lines = 1;           // the EDIT's line count (input grows to 6)
@@ -786,9 +792,9 @@ public:
     // The overlay scrollbar (conversation or welcome) works like Pulse's other scrollbars: drag the thumb, or press the track
     // to jump there and keep dragging. Hover widens the bar.
     bool BeginScrollDrag(float x, float y);   // true when a bar took the press
-    bool DragScroll(float y);                 // true when the view moved
+    bool DragScroll(float x, float y);        // true when the view moved
     void EndScrollDrag() noexcept { scroll_drag_ = 0; }
-    int ScrollDragging() const noexcept { return scroll_drag_; }   // 1 conversation
+    int ScrollDragging() const noexcept { return scroll_drag_; }   // 1 conversation, 2 rich box
     bool SetScrollHot(float x, float y);      // true when the hover changed
     bool ScrollHot() const noexcept { return scroll_hot_ != 0; }
 
@@ -813,6 +819,7 @@ public:
     // wallpaper or Mica (`on`) and its frame color. The docked column then
     // draws as the same translucent card; the composer rests translucent and
     // turns solid while its EDIT has focus.
+    void SetFlyoutPainter(FlyoutPlatePainter paint) { flyout_paint_ = std::move(paint); }
     void SetGlass(bool on, float card_alpha, D2D1_COLOR_F frame) noexcept {
         glass_ = on;
         glass_alpha_ = card_alpha;
@@ -841,7 +848,7 @@ public:
     // The peek bubble over the chip (`chip`: its rect this frame); it fades
     // and rises in and out on its own (ai_panel_peek.cpp).
     void DrawPeek(Compositor* compositor, const AiPanelViewModel& vm, const Theme& theme, const D2D1_RECT_F& chip,
-                  float scale, uint64_t now_ms);
+                  float scale, uint64_t now_ms, const FlyoutPlatePainter& glass = {});
     AiPanelHit PeekHitTest(float x, float y) const;
     bool PeekVisible() const noexcept { return peek_value_ > 0.0f; }
 
@@ -943,6 +950,8 @@ private:
                         const D2D1_RECT_F& area, float scale, uint64_t now_ms);
     void DrawConversation(Compositor* compositor, const AiPanelViewModel& vm, const Palette& pal,
                           const D2D1_RECT_F& area, float scale, uint64_t now_ms);
+    void DrawWorkflowChoices(Compositor* compositor, const AiPanelViewModel& vm, const Palette& pal,
+                             const D2D1_RECT_F& box, float scale);
     float ComposerHeight(const AiPanelViewModel& vm, float scale) const;
     void DrawComposer(Compositor* compositor, const AiPanelViewModel& vm, const Palette& pal,
                       const D2D1_RECT_F& box, float scale, uint64_t now_ms);
@@ -989,12 +998,16 @@ private:
     D2D1_RECT_F panel_rect_{};     // clipped to what is visible
     D2D1_RECT_F head_rect_{};
     D2D1_RECT_F new_button_{}, mode_button_{}, close_button_{};
+    std::vector<std::pair<D2D1_RECT_F, int>> workflow_rows_;
     std::vector<D2D1_RECT_F> suggestion_rects_;
     D2D1_RECT_F composer_rect_{};
     D2D1_RECT_F context_chip_{}, context_remove_{};
     D2D1_RECT_F input_rect_{};
     bool input_placed_ = false;
     bool glass_ = false;
+    FlyoutPlatePainter flyout_paint_;
+    Theme flyout_theme_{};
+    bool PaintFlyout(const D2D1_RECT_F& bounds, float radius, Palette& palette);
     bool glass_drawn_ = false;
     float glass_alpha_ = 1.0f;
     D2D1_COLOR_F glass_frame_{};
@@ -1052,6 +1065,8 @@ private:
     void BeginRichFrame(const AiPanelViewModel& vm);
     void EndRichFrame();
     float BoxScroll(uint32_t id, int box) const;
+    bool BeginBoxScroll(int index, float x);
+    bool DragBoxScroll(float x);
     bool RichPosAt(float x, float y, bool strict, AiRichSelPos& out) const;
     bool SelectionIn(uint32_t id, int piece, uint32_t length, uint32_t& a, uint32_t& b) const;
     int ComparePos(const AiRichSelPos& x, const AiRichSelPos& y) const;

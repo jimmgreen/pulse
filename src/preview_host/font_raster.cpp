@@ -1,52 +1,26 @@
 // font_raster.cpp — see font_raster.h.
 #include "font_raster.h"
+#include "../ipc/preview_protocol.h"
 
 #include <d2d1.h>
 #include <dwrite_3.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#include "preview_codec_utils.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <vector>
 
 namespace pulse::preview {
 namespace {
 
 using Microsoft::WRL::ComPtr;
 
-using D2D1CreateFactoryFn = HRESULT(WINAPI*)(D2D1_FACTORY_TYPE, REFIID,
-                                              const D2D1_FACTORY_OPTIONS*, void**);
-using DWriteCreateFactoryFn = HRESULT(WINAPI*)(DWRITE_FACTORY_TYPE, REFIID, IUnknown**);
+IDWriteFactory5* DWrite() { return codec_utils::SharedDWriteFactory<IDWriteFactory5>(); }
 
-// Resolved on first use so the host does not import d2d1/dwrite at start-up.
-template <typename Fn>
-Fn Resolve(const wchar_t* dll, const char* name) {
-    const HMODULE module = LoadLibraryExW(dll, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    return module ? reinterpret_cast<Fn>(GetProcAddress(module, name)) : nullptr;
-}
-
-IDWriteFactory5* DWrite() {
-    static ComPtr<IDWriteFactory5> factory = [] {
-        ComPtr<IDWriteFactory5> f;
-        static const auto create = Resolve<DWriteCreateFactoryFn>(L"dwrite.dll", "DWriteCreateFactory");
-        if (create) create(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory5),
-                           reinterpret_cast<IUnknown**>(f.GetAddressOf()));
-        return f;
-    }();
-    return factory.Get();
-}
-
-ID2D1Factory* D2D() {
-    static ComPtr<ID2D1Factory> factory = [] {
-        ComPtr<ID2D1Factory> f;
-        static const auto create = Resolve<D2D1CreateFactoryFn>(L"d2d1.dll", "D2D1CreateFactory");
-        D2D1_FACTORY_OPTIONS options{};
-        if (create) create(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), &options,
-                           reinterpret_cast<void**>(f.GetAddressOf()));
-        return f;
-    }();
-    return factory.Get();
-}
+ID2D1Factory* D2D() { return codec_utils::SharedD2D1Factory(); }
 
 std::wstring Localized(IDWriteLocalizedStrings* strings) {
     if (!strings || strings->GetCount() == 0) return {};
@@ -84,13 +58,90 @@ bool RasterizeFontFile(const std::wstring& path, UINT max_edge,
     ID2D1Factory* d2d = D2D();
     if (!dwrite || !d2d) return fail(L"font-no-dwrite");
 
+    // Container fonts (.woff / .woff2) unpack through DirectWrite without installing.
+    std::vector<uint8_t> unpacked_storage;
+    ComPtr<IDWriteInMemoryFontFileLoader> mem_loader;
+    bool registered_loader = false;
+    struct LoaderGuard {
+        IDWriteFactory5* dw = nullptr;
+        ComPtr<IDWriteInMemoryFontFileLoader>* loader = nullptr;
+        bool* registered = nullptr;
+        ~LoaderGuard() {
+            if (registered && *registered && dw && loader && loader->Get()) {
+                dw->UnregisterFontFileLoader(loader->Get());
+                *registered = false;
+            }
+        }
+    } loader_guard{dwrite, &mem_loader, &registered_loader};
+
+    std::wstring ext_lower;
+    if (const size_t dot = path.find_last_of(L'.'); dot != std::wstring::npos) {
+        ext_lower = path.substr(dot);
+        for (wchar_t& ch : ext_lower) {
+            if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+        }
+    }
+    std::wstring container_prefix;
+    if (ext_lower == L".woff" || ext_lower == L".woff2") {
+        HANDLE hf = CreateFileW(path.c_str(), GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        if (hf == INVALID_HANDLE_VALUE) return fail(L"font-open-failed");
+        LARGE_INTEGER fsz{};
+        const bool size_ok = GetFileSizeEx(hf, &fsz) && fsz.QuadPart >= 12 && fsz.QuadPart <= 32ll * 1024 * 1024;
+        std::vector<uint8_t> raw;
+        bool read_ok = false;
+        if (size_ok) {
+            raw.resize(static_cast<size_t>(fsz.QuadPart));
+            DWORD got = 0;
+            read_ok = ReadFile(hf, raw.data(), static_cast<DWORD>(raw.size()), &got, nullptr) && got == raw.size();
+        }
+        CloseHandle(hf);
+        if (!read_ok) return fail(size_ok ? L"font-open-failed" : L"font-unsupported");
+
+        const DWRITE_CONTAINER_TYPE ctype = dwrite->AnalyzeContainerType(
+            raw.data(), static_cast<UINT32>(raw.size()));
+        if (ctype == DWRITE_CONTAINER_TYPE_WOFF || ctype == DWRITE_CONTAINER_TYPE_WOFF2) {
+            container_prefix = (ctype == DWRITE_CONTAINER_TYPE_WOFF2) ? L"WOFF2" : L"WOFF";
+            ComPtr<IDWriteFontFileStream> unpacked_stream;
+            if (FAILED(dwrite->UnpackFontFile(ctype, raw.data(), static_cast<UINT32>(raw.size()),
+                                              &unpacked_stream)) || !unpacked_stream) {
+                return fail(L"font-unsupported");
+            }
+            UINT64 u_size = 0;
+            if (FAILED(unpacked_stream->GetFileSize(&u_size)) || u_size == 0 || u_size > 64ull * 1024 * 1024) {
+                return fail(L"font-unsupported");
+            }
+            const void* frag = nullptr;
+            void* ctx = nullptr;
+            if (FAILED(unpacked_stream->ReadFileFragment(&frag, 0, u_size, &ctx)) || !frag) {
+                return fail(L"font-load-failed");
+            }
+            unpacked_storage.resize(static_cast<size_t>(u_size));
+            std::memcpy(unpacked_storage.data(), frag, static_cast<size_t>(u_size));
+            unpacked_stream->ReleaseFileFragment(ctx);
+        }
+    }
+
     // Load the file into a private collection (no install, no registry).
     ComPtr<IDWriteFontFile> file;
     ComPtr<IDWriteFontSetBuilder1> builder;
     ComPtr<IDWriteFontSet> set;
     ComPtr<IDWriteFontCollection1> collection;
-    if (FAILED(dwrite->CreateFontFileReference(path.c_str(), nullptr, &file)))
+    if (!unpacked_storage.empty()) {
+        if (FAILED(dwrite->CreateInMemoryFontFileLoader(&mem_loader)) ||
+            FAILED(dwrite->RegisterFontFileLoader(mem_loader.Get()))) {
+            return fail(L"font-load-failed");
+        }
+        registered_loader = true;
+        if (FAILED(mem_loader->CreateInMemoryFontFileReference(
+                dwrite, unpacked_storage.data(), static_cast<UINT32>(unpacked_storage.size()),
+                nullptr, &file))) {
+            return fail(L"font-open-failed");
+        }
+    } else if (FAILED(dwrite->CreateFontFileReference(path.c_str(), nullptr, &file))) {
         return fail(L"font-open-failed");
+    }
     BOOL supported = FALSE;
     DWRITE_FONT_FILE_TYPE file_type{};
     DWRITE_FONT_FACE_TYPE face_type{};
@@ -156,17 +207,19 @@ bool RasterizeFontFile(const std::wstring& path, UINT max_edge,
     const bool cff = file_type == DWRITE_FONT_FILE_TYPE_CFF || face_type == DWRITE_FONT_FACE_TYPE_CFF;
     // The host has no string table; follow the Windows display language.
     const bool zh = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
-    std::wstring meta = cff ? L"OpenType" : L"TrueType";
+    std::wstring meta = container_prefix.empty()
+        ? (cff ? L"OpenType" : L"TrueType")
+        : (container_prefix + L" (" + (cff ? L"OpenType" : L"TrueType") + L")");
     if (!face_name.empty()) meta += L" \x00B7 " + face_name;
     if (glyphs) meta += L" \x00B7 " + std::to_wstring(glyphs) + (zh ? L" \x4E2A\x5B57\x5F62" : L" glyphs");
     if (faces > 1) meta += L" \x00B7 " + std::to_wstring(faces) + (zh ? L" \x79CD\x5B57\x4F53" : L" faces");
 
     // Page: 4:3, longest edge max_edge.
-    const UINT W = (std::clamp)(max_edge, 128u, 2048u);
+    const UINT W = (std::clamp)(max_edge, 128u, ipc::kPreviewMaxPixelSize);
     const UINT H = W * 3 / 4;
-    ComPtr<IWICImagingFactory> wic;
+    IWICImagingFactory* const wic = codec_utils::SharedWicFactory();
     ComPtr<IWICBitmap> bitmap;
-    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
+    if (!wic ||
         FAILED(wic->CreateBitmap(W, H, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bitmap)))
         return fail(L"font-target-failed");
     ComPtr<ID2D1RenderTarget> rt;

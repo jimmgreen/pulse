@@ -159,24 +159,25 @@ bool OpenMappedSidecar(const std::wstring& path, const SidecarIdentity& identity
 }
 
 bool WriteSidecarV3(const std::wstring& path, const SidecarHeaderV3& header,
-                    const std::vector<int32_t>& chinese, const std::vector<int32_t>& flat_pairs) {
+                    std::span<const int32_t> chinese, const std::vector<std::vector<int32_t>>& pairs,
+                    const std::atomic<bool>& stopping) {
     if (path.empty() || !header.identity[0]) return false;
     const std::wstring temporary = path + L".tmp-" + std::to_wstring(GetCurrentProcessId());
     {
         std::ofstream file(std::filesystem::path(temporary), std::ios::binary | std::ios::trunc);
         if (!file) return false;
         file.write(reinterpret_cast<const char*>(&header), sizeof(header));
-        if (!chinese.empty()) {
-            file.write(reinterpret_cast<const char*>(chinese.data()),
-                       static_cast<std::streamsize>(chinese.size() * sizeof(int32_t)));
+        const auto write = [&](std::span<const int32_t> ids) {
+            if (!ids.empty()) file.write(reinterpret_cast<const char*>(ids.data()),
+                                         static_cast<std::streamsize>(ids.size_bytes()));
+        };
+        write(chinese);
+        for (const auto& bucket : pairs) {
+            if (!file || stopping.load(std::memory_order_relaxed)) break;
+            write(bucket);
         }
-        if (!flat_pairs.empty()) {
-            file.write(reinterpret_cast<const char*>(flat_pairs.data()),
-                       static_cast<std::streamsize>(flat_pairs.size() * sizeof(int32_t)));
-        }
-        file.flush();
-        if (!file) {
-            file.close();
+        file.close();
+        if (!file || stopping.load(std::memory_order_relaxed)) {
             DeleteFileW(temporary.c_str());
             return false;
         }
@@ -216,6 +217,7 @@ void Engine::StopPinyinWorker() {
 void Engine::PinyinWorker() {
     uint64_t processed = 0;
     for (;;) {
+        pinyin_completed_ = processed;
         uint64_t generation;
         {
             std::unique_lock<std::mutex> guard(pinyin_build_mutex_);
@@ -271,36 +273,34 @@ void Engine::PinyinWorker() {
                     SidecarHeaderV3 header{};
                     header.identity = identity;
                     header.chinese_count = static_cast<uint32_t>(chinese.size());
-                    std::vector<int32_t> flat_pairs;
-                    flat_pairs.reserve(static_cast<size_t>(total_pairs));
-
                     uint64_t hash = kHashBasis;
                     HashSpan(hash, chinese);
                     uint32_t cursor = 0;
-                    for (size_t b = 0; b < 676; ++b) {
+                    for (size_t b = 0; b < pairs.size(); ++b) {
+                        if (pinyin_stopping_) return;
                         header.pair_offsets[b] = cursor;
-                        auto& bucket = pairs[b];
+                        const auto& bucket = pairs[b];
                         HashSpan(hash, bucket);
-                        flat_pairs.insert(flat_pairs.end(), bucket.begin(), bucket.end());
                         cursor += static_cast<uint32_t>(bucket.size());
-                        std::vector<int32_t>().swap(bucket);
                     }
-                    header.pair_offsets[676] = cursor;
+                    header.pair_offsets[pairs.size()] = cursor;
                     header.hash = hash;
-                    std::vector<std::vector<int32_t>>().swap(pairs);
 
-                    const bool wrote = WriteSidecarV3(path, header, chinese, flat_pairs);
-                    if (wrote && OpenMappedSidecar(path, identity, store, pinyin_stopping_)) {
-                        std::vector<int32_t>().swap(chinese);
-                        std::vector<int32_t>().swap(flat_pairs);
-                        built_heap = true;
-                    } else {
+                    // V3 stores the buckets consecutively. Only the in-memory fallback
+                    // needs a second contiguous buffer for random access.
+                    if (!WriteSidecarV3(path, header, chinese, pairs, pinyin_stopping_) ||
+                        !OpenMappedSidecar(path, identity, store, pinyin_stopping_)) {
+                        if (pinyin_stopping_) return;
                         store.mem_chinese = std::move(chinese);
                         std::copy(std::begin(header.pair_offsets), std::end(header.pair_offsets),
                                   store.mem_offsets.begin());
-                        store.mem_pairs = std::move(flat_pairs);
-                        built_heap = true;
+                        store.mem_pairs.reserve(static_cast<size_t>(total_pairs));
+                        for (auto& bucket : pairs) {
+                            store.mem_pairs.insert(store.mem_pairs.end(), bucket.begin(), bucket.end());
+                            std::vector<int32_t>().swap(bucket);
+                        }
                     }
+                    built_heap = true;
                 }
             }
             if (!v2_legacy_path.empty()) DeleteFileW(v2_legacy_path.c_str());

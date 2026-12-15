@@ -2,7 +2,12 @@
 #include "dialog_management_ui.h"
 #include "dialog_api_probe.h"
 #include "dialog_management_controller.h"
+#include "picker_host_mode.h"
+#include "dialog_pack.h"
+#include "dialog_pack_ui.h"
+#include "../common/text_format.h"
 #include "../common/json_value.h"
+#include "../common/takeover_exclusions.h"
 #include "app_messages.h"
 #include "app_commands.h"
 #include "session.h"
@@ -30,6 +35,8 @@ struct DialogManagementUiState {
     dialog_diagnostics::ReproductionWindow feedback;
     bool exporting_feedback=false;
     ULONGLONG refreshed = 0, history_refreshed = 0;
+    // 不接管的软件, as the attach helpers read it.
+    takeover_exclusions::Watcher exclusions{takeover_exclusions::ListPath(app::GetPulseDataDir()),1500};
     ~DialogManagementUiState() { if(api_probe) CloseHandle(api_probe); }
 };
 namespace {
@@ -150,6 +157,16 @@ void FillHistoryVm(const app::DialogManagementResult& result,ui::WindowViewModel
         vm.settings_dialog_records.push_back(std::move(row));
     }
 }
+void FillExclusionsVm(const std::vector<takeover_exclusions::Entry>& entries,ui::WindowViewModel& vm) {
+    vm.settings_dialog_exclusions.clear();
+    for(const auto& entry:entries) {
+        ui::WindowViewModel::DialogTakeoverRow row;
+        row.application=entry.name;row.file=entry.name;
+        row.meta=entry.path.empty() ? entry.name : entry.path;
+        row.status=l10n::Get(I::DialogExclusionStatus);row.tone=0;
+        vm.settings_dialog_exclusions.push_back(std::move(row));
+    }
+}
 void Redraw(AppState& s) {
     s.core.windows.ForEach([](HWND hwnd,AppState&) {InvalidateRect(hwnd,nullptr,FALSE);});
 }
@@ -160,11 +177,31 @@ void GoTo(AppState& s,int page,I target) {
     s.settings.SetScroll(s.renderer.SettingsDestinationOffset(vm,static_cast<int>(target),w,h),s.renderer.SettingsMaxScroll(vm,w,h));
     InvalidateRect(s.hwnd,nullptr,FALSE);
 }
+// On, verified, but provisioned by another build: an upgrade keeps the previous
+// Core until a new sweep, so offer the update through the Try again path.
+bool BridgeOutdated(const app::DialogManagementResult& snapshot) {
+    // A bridge setup deployed is updated by the next setup, not by a pack download.
+    return !app::DialogBridgeShippedWithSetup() &&
+           snapshot.bundle_verified && snapshot.auto_enabled && !snapshot.auto_path_mismatch &&
+           app::DialogBridgeNeedsUpdate(app::DialogPackRelease(), snapshot.bridge_core_digest_x64,
+                                        snapshot.bridge_core_digest_x86);
+}
 bool Confirm(AppState& s,bool restore) {
     ui::ConfirmDialogSpec spec;
     spec.title=l10n::Get(restore ? I::StartupRestoreConfirm : I::StartupDialogsEnableTitle);
     spec.message=l10n::Get(restore ? I::StartupRestoreDesc : I::StartupDialogsScopeBody);
-    spec.confirm_text=l10n::Get(restore ? I::StartupRestoreAction : I::StartupDialogsEnableConfirm);
+    // The state comes from the background check the Settings page started; while
+    // it is still unknown, assume the usual first-time case (needs a download).
+    // A setup that deployed the bridge itself never needs the pack.
+    app::DialogPackState pack_state{};
+    const bool pack_ready = KnownDialogPackState(pack_state) && app::DialogPackReady(pack_state);
+    const bool needs_pack_download = !restore && !pack_ready && !app::DialogBridgeShippedWithSetup() &&
+                                     app::DialogPackRelease().file_count > 0;
+    if (needs_pack_download) {
+        spec.note = format::ByteSize(app::ContentPackDownloadBytes(app::DialogPackRelease()));
+    }
+    spec.confirm_text=l10n::Get(restore ? I::StartupRestoreAction :
+                                (needs_pack_download ? I::DownloadAndInstall : I::StartupDialogsEnableConfirm));
     spec.cancel_text=l10n::Get(I::Cancel);
     spec.default_choice=ui::ConfirmChoice::Cancel;
     return ui::ShowConfirmDialog(s.hwnd,spec,s.darkMode,s.accentColor);
@@ -179,7 +216,6 @@ void RestoreOthers(AppState& s,DialogManagementUiState& current) {
     // Reuse the same ownership-aware restoration as the folder master switch.
     s.settings.IntegrationAction(6);
     s.appPrefs.take_over_explorer_windows=false;
-    s.appPrefs.integration_folders_compat=false;
     s.appPrefs.shell_tag_menu=false;
     current.restore_other_ok=!s.settings.IntegrationCanRetry() && s.settings.IntegrationState()==0;
     current.restore_other_ok=s.appPrefs.Save() && current.restore_other_ok;
@@ -190,6 +226,74 @@ void RestoreOthers(AppState& s,DialogManagementUiState& current) {
         try {error=app::RemoveTagMenu(app::GetPulseDataDir()+L"\\tagicons") ? ERROR_SUCCESS : ERROR_WRITE_FAULT;} catch(...) {}
         completion->set_value(error);
     }).detach();
+}
+// 添加软件: a program chosen in an Open dialog (a shortcut resolves to its target).
+std::wstring PickExecutable(HWND owner) {
+    const HRESULT co=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED|COINIT_DISABLE_OLE1DDE);
+    std::wstring chosen;
+    IFileOpenDialog* dialog=nullptr;
+    if(SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dialog))) && dialog) {
+        DWORD options=0;
+        if(SUCCEEDED(dialog->GetOptions(&options)))
+            dialog->SetOptions(options|FOS_FORCEFILESYSTEM|FOS_FILEMUSTEXIST|FOS_PATHMUSTEXIST|FOS_DONTADDTORECENT);
+        const std::wstring title=l10n::Get(I::DialogExclusionsPickTitle),label=l10n::Get(I::DialogExclusionsFilter)+L" (*.exe)";
+        const COMDLG_FILTERSPEC filter{label.c_str(),L"*.exe"};
+        dialog->SetTitle(title.c_str());dialog->SetFileTypes(1,&filter);dialog->SetFileTypeIndex(1);
+        PWSTR known=nullptr;IShellItem* folder=nullptr;
+        if(SUCCEEDED(SHGetKnownFolderPath(FOLDERID_ProgramFiles,KF_FLAG_DEFAULT,nullptr,&known)) && known &&
+           SUCCEEDED(SHCreateItemFromParsingName(known,nullptr,IID_PPV_ARGS(&folder))) && folder) {dialog->SetDefaultFolder(folder);folder->Release();}
+        if(known) CoTaskMemFree(known);
+        if(SUCCEEDED(dialog->Show(owner))) {
+            IShellItem* item=nullptr;
+            if(SUCCEEDED(dialog->GetResult(&item)) && item) {
+                PWSTR path=nullptr;
+                if(SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH,&path)) && path) {chosen=path;CoTaskMemFree(path);}
+                item->Release();
+            }
+        }
+        dialog->Release();
+    }
+    if(SUCCEEDED(co)) CoUninitialize();
+    return chosen;
+}
+std::wstring WithName(I id,std::wstring_view name) {
+    auto text=l10n::Get(id);
+    if(const auto slot=text.find(L"{name}");slot!=std::wstring::npos) text.replace(slot,6,name);
+    return text;
+}
+// 19 adds a program, 200+i removes the i-th listed one. The file is reread first so
+// an edit never drops a change made elsewhere; the helpers pick it up within seconds.
+void EditExclusions(AppState& s,DialogManagementUiState& current,int action) {
+    const std::wstring file=current.exclusions.File();
+    if(file.empty()) return;
+    std::vector<takeover_exclusions::Entry> entries;
+    (void)takeover_exclusions::Load(file,entries);
+    std::wstring name;
+    bool changed=false;
+    if(action==19) {
+        const HWND owner=s.hwnd;
+        std::wstring chosen;
+        {
+            current.modal=true;
+            struct EndModal {bool& flag;~EndModal(){flag=false;}} end{current.modal};
+            chosen=PickExecutable(owner);
+        }
+        if(chosen.empty() || !IsWindow(owner)) return;
+        name=std::wstring(takeover_exclusions::Basename(chosen));
+        if(takeover_exclusions::Contains(entries,name)) {current.notice=WithName(I::DialogExclusionsExists,name);Redraw(s);return;}
+        changed=takeover_exclusions::Add(entries,chosen);
+    } else {
+        const auto& shown=current.exclusions.Entries();
+        const auto index=static_cast<size_t>(action-200);
+        if(index>=shown.size()) return;
+        name=shown[index].name;
+        if(!takeover_exclusions::Remove(entries,name)) {current.exclusions.SetFile(file);Redraw(s);return;}  // already gone
+        changed=true;
+    }
+    current.notice=changed && takeover_exclusions::Save(file,entries)
+        ? WithName(action==19 ? I::DialogExclusionsAdded : I::DialogExclusionsRemoved,name) : l10n::Get(I::DialogExclusionsSaveFailed);
+    current.exclusions.SetFile(file);  // show the change now, not after the poll interval
+    Redraw(s);
 }
 }
 void DialogManagementReady(AppState& s) {
@@ -250,8 +354,16 @@ void DialogManagementReady(AppState& s) {
             else if(current->snapshot.diagnostics_raw_incomplete)
                 current->notice+=L"\n"+l10n::Get(I::StartupDiagnosticsPartialRawLogs);
         }
-        if(operation==app::DialogManagementOperation::EnableAuto && !current->error)
+        if(operation==app::DialogManagementOperation::EnableAuto && !current->error) {
             current->notice=l10n::Get(I::StartupDialogsEnabledHint);
+            if (!s.isolatedTest && !s.shot.active) s.worker.EnqueueIo([] { app::SeedPickerStandby(); });
+        }
+        // Turned off (also as part of restore): take the shared bridge away too, so a
+        // machine where nobody uses Pulse dialogs keeps no broker service or hook DLLs.
+        // A bridge that setup deployed stays until uninstall: turning takeover back on
+        // must not need a download.
+        if(operation==app::DialogManagementOperation::DisableAuto && !current->error &&
+           !app::DialogBridgeShippedWithSetup()) StartDialogBridgeRemoval(s);
         if(operation==app::DialogManagementOperation::DisableAuto && current->restoring) {
             try {RestoreOthers(s,*current);} catch(...) {current->restore_other_ok=false;FinishRestore(s,*current,ERROR_NOT_ENOUGH_MEMORY);}
         }
@@ -306,22 +418,36 @@ void FillDialogManagementVm(AppState& s,ui::WindowViewModel& vm) {
     vm.settings_dialog_feedback_recording=current->feedback.start_filetime!=0;
     vm.settings_dialog_busy=current->busy || current->modal;
     FillHistoryVm(snapshot,vm);
+    current->exclusions.Refresh();
+    FillExclusionsVm(current->exclusions.Entries(),vm);
     vm.settings_dialog_can_launch=snapshot.launch_bundle_verified && snapshot.application_valid;
     vm.settings_dialog_can_launch_admin=snapshot.admin_launch_ready && snapshot.application_valid;
     vm.settings_integration_restore_busy=current->restoring;
+    const bool pack_working = !s.isolatedTest && DialogPackWorking();
+    if (!s.isolatedTest && vm.settings_page == 11) RefreshDialogPackStateAsync(s.hwnd);
+    const bool on_demand_available = snapshot.bundle_verified || app::DialogPackAvailable();
+    vm.settings_dialog_busy = current->busy || pack_working;
     vm.settings_dialog_enabled=snapshot.auto_enabled && !snapshot.auto_path_mismatch;
     s.core.userDialogAuto.Update(!s.isolatedTest && !s.shot.active && s.appPrefs.dialog_adaptive_legacy && vm.settings_dialog_enabled, app::GetPulseDataDir());
     vm.settings_dialog_conflict=snapshot.auto_conflict;
-    vm.settings_dialog_failed=snapshot.auto_path_mismatch || current->error || snapshot.auto_error || (!snapshot.bundle_verified && !snapshot.auto_enabled && !current->busy);
+    const bool bridge_outdated = !vm.settings_dialog_busy && BridgeOutdated(snapshot);
+    vm.settings_dialog_failed=snapshot.auto_path_mismatch || current->error || snapshot.auto_error || bridge_outdated ||
+                              (!snapshot.bundle_verified && !on_demand_available && !snapshot.auto_enabled && !vm.settings_dialog_busy);
     vm.settings_dialog_scope_expanded=current->scope_expanded;
-    vm.settings_dialog_can_enable_auto=snapshot.bundle_verified;
-    if(current->busy) vm.settings_dialog_status=l10n::Get(I::StartupDialogsChecking);
+    vm.settings_dialog_can_enable_auto=on_demand_available;
+    if(pack_working) {
+        const std::wstring progress = DialogPackStatusNote();
+        vm.settings_dialog_status = progress.empty() ? l10n::Get(I::StartupDialogsChecking) : progress;
+    } else if(current->busy) vm.settings_dialog_status=l10n::Get(I::StartupDialogsChecking);
     else if(snapshot.auto_conflict) vm.settings_dialog_status=l10n::Get(I::StartupDialogsConflict);
     else if(current->error || snapshot.auto_error) vm.settings_dialog_status=l10n::Get(I::StartupDialogsFailed);
     else if(snapshot.auto_path_mismatch) vm.settings_dialog_status=l10n::Get(I::StartupDialogsPathMismatch);
-    else if(!snapshot.bundle_verified && !snapshot.auto_enabled) vm.settings_dialog_status=l10n::Get(I::StartupDialogsMissing);
+    else if(bridge_outdated) vm.settings_dialog_status=l10n::Get(I::StartupDialogsUpdateNeeded);
+    else if(!snapshot.bundle_verified && !on_demand_available && !snapshot.auto_enabled) vm.settings_dialog_status=l10n::Get(I::StartupDialogsMissing);
     else vm.settings_dialog_status=l10n::Get(snapshot.auto_enabled ? I::StartupDialogsOn : I::StartupDialogsOff);
-    const DWORD error=current->error ? current->error : snapshot.auto_error ? snapshot.auto_error : (!snapshot.bundle_verified ? snapshot.bundle_error : 0);
+    const DWORD error=current->error ? current->error
+                     : snapshot.auto_error ? snapshot.auto_error
+                     : (!snapshot.bundle_verified && (snapshot.auto_enabled || !on_demand_available) ? snapshot.bundle_error : 0);
     if(error && !current->busy) vm.settings_dialog_status+=L" ("+std::to_wstring(error)+L")";
     if(!current->notice.empty()) vm.settings_dialog_status+=L"\n"+current->notice;
 }
@@ -337,6 +463,7 @@ void DialogManagementAction(AppState& s,int action) {
     if(s.isolatedTest || !IsWindow(s.core.host.Hwnd())) return;
     auto current=s.core.dialogManagement;
     if(!current || !current->controller || current->busy || current->restoring || current->modal) return;
+    if(action==19 || (action>=200 && action<200+static_cast<int>(takeover_exclusions::kMaxEntries))) {EditExclusions(s,*current,action);return;}
     if(action==17) {
         if(current->api_probe || current->feedback.start_filetime) return;
         const auto choice=DialogMenu(s,{{100,I::DialogApiTestOpen},{101,I::DialogApiTestSave},{102,I::DialogApiTestFolder},{103,I::DialogApiTestLegacy}});
@@ -385,7 +512,8 @@ void DialogManagementAction(AppState& s,int action) {
     }
     if(action==16 || (action>=100 && action<100+12)) {
         // 16 clears every record; 100+i deletes the i-th listed row, or resumes a paused program.
-        bool all=action==16;uint64_t id=0;uint32_t reason=0;
+        const bool all=action==16;
+        dialog_history::RecordKey key;
         if(!all) {
             // The rows as drawn: restart rows, paused programs, then records newest first.
             ui::WindowViewModel listed;FillHistoryVm(current->snapshot,listed);
@@ -402,18 +530,23 @@ void DialogManagementAction(AppState& s,int action) {
             for(const auto& record:current->snapshot.history.records) recent.push_back(&record);
             std::stable_sort(recent.begin(),recent.end(),[](const auto* a,const auto* b){return a->last_utc>b->last_utc;});
             if(index<restart || index-restart>=recent.size()) return;
-            id=recent[index-restart]->app_image_id;reason=static_cast<uint32_t>(recent[index-restart]->reason);
+            key=recent[index-restart]->Key();
         }
         current->refreshing=false;current->notice.clear();
-        try {current->generation=current->controller->ClearHistory(all,id,reason);current->busy=current->generation!=0;}
+        try {
+            current->generation=all ? current->controller->ClearHistory(true) : current->controller->ClearHistory(key);
+            current->busy=current->generation!=0;
+        }
         catch(...) {current->snapshot.history_error=ERROR_NOT_ENOUGH_MEMORY;}
         Redraw(s);return;
     }
     if(action!=10 && action!=11 && action!=12 && action!=15) return;
-    const bool disabling=action==15 || (!current->snapshot.auto_path_mismatch && (action==11 ? current->retry_disable : current->snapshot.auto_enabled));
+    // Try again on an outdated bridge means "update", never "turn off".
+    const bool outdated=BridgeOutdated(current->snapshot);
+    const bool disabling=action==15 || (!current->snapshot.auto_path_mismatch && (action==11 ? (!outdated && current->retry_disable) : current->snapshot.auto_enabled));
     if((action==15 || ((action==10 || action==11) && !disabling)) && !Confirm(s,action==15)) return;
     // Confirmation pumps messages: recheck shared state before submitting.
-    if(current->busy || current->restoring || current->modal) return;
+    if(current->busy || DialogPackWorking() || current->restoring || current->modal) return;
     std::wstring destination;
     if(action==12) {
         std::wstring desktop;
@@ -433,12 +566,73 @@ void DialogManagementAction(AppState& s,int action) {
     current->refreshing=false;
     current->notice.clear();current->error=0;
     try {
-        if(action==12) current->generation=current->controller->ExportDiagnostics(std::move(destination));
-        else if(action==15) {current->restoring=true;current->retry_disable=true;current->generation=current->controller->DisableAuto();}
-        else {current->retry_disable=disabling;current->generation=disabling ? current->controller->DisableAuto() : current->controller->EnableAuto();}
-        current->busy=current->generation!=0;
-        if(!current->busy) {current->error=ERROR_NOT_READY;current->restoring=false;}
+        if(action==12) {
+            current->generation=current->controller->ExportDiagnostics(std::move(destination));
+            current->busy=current->generation!=0;
+            if(!current->busy) current->error=ERROR_NOT_READY;
+        } else if(action==15) {
+            current->restoring=true;current->retry_disable=true;
+            current->generation=current->controller->DisableAuto();
+            current->busy=current->generation!=0;
+            if(!current->busy) {current->error=ERROR_NOT_READY;current->restoring=false;}
+        } else if(!disabling && !app::DialogBridgeShippedWithSetup() &&
+                  (!current->snapshot.bundle_verified || outdated || !app::QueryDialogBrokerRunning()) && app::DialogPackAvailable()) {
+            current->retry_disable=false;
+            if(!StartDialogTakeoverProvisionAndEnable(s)) current->error=ERROR_NOT_READY;
+        } else {
+            current->retry_disable=disabling;
+            current->generation=disabling ? current->controller->DisableAuto() : current->controller->EnableAuto();
+            current->busy=current->generation!=0;
+            if(!current->busy) current->error=ERROR_NOT_READY;
+        }
     } catch(...) {current->error=ERROR_NOT_ENOUGH_MEMORY;current->busy=false;current->restoring=false;}
+    Redraw(s);
+}
+
+void OnDialogBridgeRemovalFinished(AppState& s, unsigned long error) {
+    auto current = s.core.dialogManagement;
+    if (!current || !current->controller) {
+        Redraw(s);
+        return;
+    }
+    // Takeover is already off for this user and the broker only serves users who
+    // opted in, so a refused or failed cleanup is a note, not an error state.
+    if (error != ERROR_SUCCESS) {
+        std::wstring note = l10n::Get(I::StartupDialogsCleanupKept);
+        if (error != ERROR_CANCELLED) note += L" (" + std::to_wstring(error) + L")";
+        current->notice = current->notice.empty() ? note : current->notice + L"\n" + note;
+    }
+    if (!current->busy && !current->refreshing) {
+        current->generation = current->controller->Refresh();
+        current->refreshing = current->generation != 0;
+    }
+    Redraw(s);
+}
+
+void OnDialogBridgeProvisionFinished(AppState& s, unsigned long error, bool enable_after) {
+    auto current = s.core.dialogManagement;
+    if (!current || !current->controller) {
+        Redraw(s);
+        return;
+    }
+    if (error != ERROR_SUCCESS) {
+        if (error != ERROR_CANCELLED) current->error = error;
+        current->busy = false;
+        Redraw(s);
+        return;
+    }
+    if (enable_after) {
+        current->refreshing = false;
+        current->notice.clear();
+        current->error = 0;
+        current->retry_disable = false;
+        current->generation = current->controller->EnableAuto();
+        current->busy = current->generation != 0;
+        if (!current->busy) current->error = ERROR_NOT_READY;
+    } else {
+        current->generation = current->controller->Refresh();
+        current->refreshing = current->generation != 0;
+    }
     Redraw(s);
 }
 }

@@ -10,6 +10,7 @@ add_executable(pulse_plugin_harness EXCLUDE_FROM_ALL
     "${PULSE_HARNESS_ROOT}/src/app/extensions/native/module.cpp"
     "${PULSE_HARNESS_ROOT}/src/app/extensions/native_image_verify.cpp"
     "${PULSE_HARNESS_ROOT}/src/app/extensions/native/commands_adapter.cpp"
+    "${PULSE_HARNESS_ROOT}/src/app/extensions/native/context_menu_hook.cpp"
     "${PULSE_HARNESS_ROOT}/src/app/extensions/native/icons_adapter.cpp"
     "${PULSE_HARNESS_ROOT}/src/app/extensions/native/diagnostics_adapter.cpp"
     "${PULSE_HARNESS_ROOT}/src/app/extensions/native/dialogs_adapter.cpp"
@@ -20,6 +21,7 @@ add_executable(pulse_plugin_harness EXCLUDE_FROM_ALL
     "${PULSE_HARNESS_ROOT}/src/app/extensions/native/tasks_adapter.cpp"
     "${PULSE_HARNESS_ROOT}/src/app/extensions/native/worker_budget.cpp"
     "${PULSE_HARNESS_ROOT}/src/app/extensions/native/fileops_adapter.cpp"
+    "${PULSE_HARNESS_ROOT}/src/app/extensions/native/actions_adapter.cpp"
     "${PULSE_HARNESS_ROOT}/src/app/extensions/authorization.cpp"
     "${PULSE_HARNESS_ROOT}/src/app/extensions/manifest.cpp"
     "${PULSE_HARNESS_ROOT}/src/common/json_value.cpp")

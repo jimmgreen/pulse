@@ -35,9 +35,10 @@ Value Read(const std::wstring& path, const wchar_t* name = L"") {
     }
     RegCloseKey(key); return v;
 }
-bool Set(const std::wstring& path, const wchar_t* name, const std::wstring& text, DWORD type = REG_SZ) {
+bool Set(const std::wstring& path, const wchar_t* name, const std::wstring& text, DWORD type = REG_SZ,
+         HKEY root = HKEY_CURRENT_USER) {
     HKEY key = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &key, nullptr) != ERROR_SUCCESS) return false;
+    if (RegCreateKeyExW(root, path.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &key, nullptr) != ERROR_SUCCESS) return false;
     const bool ok = RegSetValueExW(key, name, 0, type, reinterpret_cast<const BYTE*>(text.c_str()), static_cast<DWORD>((text.size()+1)*sizeof(wchar_t))) == ERROR_SUCCESS;
     RegCloseKey(key); return ok;
 }
@@ -100,7 +101,312 @@ void SetLegacyOrphans() {
 }
 }
 
-int wmain() {
+namespace {
+// Recreate the original 3-pair format from a clean registration. These extra
+// pairs have absent values (no payload bytes) on both sides.
+bool UsePreMarkerSnapshot(const std::wstring& key) {
+    auto entry = Read(key, L"Snapshot");
+    if (entry.type != REG_BINARY || entry.bytes.size() < 8) return false;
+    DWORD count = 0;
+    std::memcpy(&count, entry.bytes.data() + 4, sizeof(count));
+    constexpr DWORD original = 3;
+    if (count <= original) return false;
+    const size_t extra = (count - original) * 6ull * sizeof(DWORD);
+    if (entry.bytes.size() < extra + 8) return false;
+    entry.bytes.resize(entry.bytes.size() - extra);
+    std::memcpy(entry.bytes.data() + 4, &original, sizeof(original));
+    return RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), L"Snapshot", REG_BINARY,
+                           entry.bytes.data(), static_cast<DWORD>(entry.bytes.size())) == ERROR_SUCCESS;
+}
+
+int TestDesktopNamespaces(HKEY classes) {
+    using namespace pulse::app;
+    const std::wstring exe = L"F:\\Pulse test\\pulse.exe", next = L"D:\\Pulse next\\pulse.exe";
+    for (const auto kind : {ShellIntegrationKind::ThisPc, ShellIntegrationKind::RecycleBin}) {
+        const bool pc = kind == ShellIntegrationKind::ThisPc;
+        std::printf("[CASE] %s\n", pc ? "This PC" : "Recycle Bin");
+        const std::wstring shell = pc ? L"Software\\Classes\\CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\shell" :
+                                        L"Software\\Classes\\CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}\\shell";
+        const auto verb = shell + L"\\open", command = verb + L"\\command";
+        const auto backup = std::wstring(L"Software\\Pulse\\ShellIntegration\\Backups\\v1\\") + (pc ? L"ThisPc" : L"RecycleBin");
+        const auto set = [&](bool on) { return ApplyShellIntegration(kind, exe, on); };
+        const auto active = [&] { return ReadShellIntegration(kind, exe); };
+        constexpr auto marker = L"ProgrammaticAccessOnly";
+        Clear();
+        Check(Set(shell, L"", L"none") && Set(verb, marker, L"") &&
+              SetDword(verb, L"HideBasedOnVelocityId", 0x10203040) &&
+              Set(verb, L"AppliesTo", L"%fixture%", REG_EXPAND_SZ), "seed typed hidden desktop verb");
+        const auto original = Read(shell), hidden = Read(verb, marker), velocity = Read(verb, L"HideBasedOnVelocityId");
+        const auto filter = Read(verb, L"AppliesTo");
+        Check(set(true) && active() && !Read(verb, marker).exists &&
+              !Read(verb, L"HideBasedOnVelocityId").exists && !Read(verb, L"AppliesTo").exists,
+              "desktop open becomes available after removing its hidden markers");
+        const auto saved = Read(backup, L"Snapshot");
+        Check(set(true) && Read(backup, L"Snapshot") == saved && set(false) && !active() && Read(shell) == original &&
+              Read(verb, marker) == hidden && Read(verb, L"HideBasedOnVelocityId") == velocity &&
+              Read(verb, L"AppliesTo") == filter && !Read(command).exists && !KeyExists(backup),
+              "idempotent retry preserves typed originals, restores the default and drops the backup");
+        Clear();
+        Check(SetDword(verb, L"CommandFlags", 0x28), "seed hidden command with unrelated flags");
+        const auto original_flags = Read(verb, L"CommandFlags");
+        Check(set(true) && active(), "hidden command is enabled");
+        const auto visible_flags = Read(verb, L"CommandFlags");
+        Check(SetDword(verb, L"CommandFlags", 0x20) && visible_flags == Read(verb, L"CommandFlags") &&
+              set(true) && PrepareShellIntegrationUpgrade(kind, exe) && UpgradeShellIntegration(kind, exe, next) &&
+              ReadShellIntegration(kind, next) && ApplyShellIntegration(kind, next, false) &&
+              original_flags == Read(verb, L"CommandFlags"), "clear only the hidden bit and restore all flags after move");
+        Clear();
+        Check(set(true) && UsePreMarkerSnapshot(backup) && SetDword(verb, L"CommandFlags", 0x28) &&
+              !active() && ReconcileLegacyNamespaceOpen(kind, exe) && Read(verb, L"CommandFlags") == visible_flags,
+              "legacy registration with only hidden CommandFlags is detected and repaired");
+        Check(SetDword(verb, L"CommandFlags", 0x40), "external tool updates command flags");
+        const auto later_flags = Read(verb, L"CommandFlags");
+        Check(set(false) && later_flags == Read(verb, L"CommandFlags"), "preserve flags modified after registration");
+        for (const auto name : {marker, L"LegacyDisable", L"NeverDefault", L"Extended", L"OnlyInBrowserWindow",
+                                L"AppliesTo", L"HideBasedOnVelocityId"}) {
+            Clear();
+            Check(set(true) && Set(verb, name, L"external") && !active() && HasShellIntegrationOwnership(kind, exe) &&
+                  !ReconcileLegacyNamespaceOpen(kind, exe) && Read(verb, name).exists,
+                  "marker drift is detected without re-enabling it on startup");
+            const auto external = Read(verb, name);
+            Check(set(true) && active() && Set(verb, name, L"later") && Read(verb, name) != external &&
+                  set(false) && Read(verb, name).exists && Read(verb, name) != external,
+                  "disable keeps the later third-party marker");
+        }
+        Clear();
+        Check(set(true) && UsePreMarkerSnapshot(backup) && Set(verb, marker, L"") &&
+              !ReconcileLegacyNamespaceOpen(kind, next) && !active() && ReconcileLegacyNamespaceOpen(kind, exe) &&
+              active() && !ReconcileLegacyNamespaceOpen(kind, exe) && set(false) && Read(verb, marker) == hidden,
+              "one-time migration requires the exact old owner, then restores its marker on disable");
+        Clear();
+        Check(set(true) && UsePreMarkerSnapshot(backup) && Set(verb, marker, L"") &&
+              Set(command, L"", L"external.exe"), "seed replaced desktop command");
+        const auto other = Read(command);
+        Check(!ReconcileLegacyNamespaceOpen(kind, exe) && set(false) && Read(command) == other &&
+              Read(verb, marker) == hidden, "neither startup nor disable modifies a replacement handler");
+        Clear();
+        Check(set(true) && UsePreMarkerSnapshot(backup) && Set(verb, marker, L"") &&
+              set(false) && Read(verb, marker) == hidden && !Read(command).exists,
+              "disabling an old three-entry registration never consumes an untracked marker");
+        Clear();
+        Check(set(true) && UsePreMarkerSnapshot(backup) && Set(verb, marker, L""), "seed installer upgrade");
+        const auto v1 = Read(backup, L"Snapshot");
+        Check(PrepareShellIntegrationUpgrade(kind, exe) && Read(backup, L"Snapshot") == v1 &&
+              UpgradeShellIntegration(kind, exe, next) && ReadShellIntegration(kind, next) &&
+              ApplyShellIntegration(kind, next, false) && Read(verb, marker) == hidden && !Read(command).exists,
+              "legacy installer handoff keeps its old proof readable and restores markers after a move");
+        Clear();
+        Check(Set(verb, marker, L"") && set(true) && PrepareShellIntegrationUpgrade(kind, exe) &&
+              UpgradeShellIntegration(kind, exe, next) && ReadShellIntegration(kind, next) &&
+              ApplyShellIntegration(kind, next, false) && Read(verb, marker) == hidden,
+              "moving a repaired registration keeps the pre-Pulse hidden state");
+        Clear();
+        Check(Set(backup, L"Snapshot", L"damaged", REG_BINARY) && Set(verb, marker, L"") &&
+              !ReconcileLegacyNamespaceOpen(kind, exe) && !set(true) &&
+              LastShellIntegrationFailure().kind == ShellIntegrationFailureKind::BadBackup &&
+              Read(verb, marker) == hidden && !Read(command).exists, "unreadable snapshot blocks marker edits");
+#ifdef PULSE_INTEGRATION_TEST
+        Clear();
+        Check(Set(shell, L"", L"none") && Set(verb, marker, L"") && Set(verb, L"Extended", L""),
+              "seed failed marker write");
+        SetIntegrationWriteHookForTesting(+[](const std::wstring&, const std::wstring& name) { return name != L"Extended"; });
+        const bool failed = !set(true);
+        SetIntegrationWriteHookForTesting(nullptr);
+        Check(failed && !active() && Read(verb, marker) == hidden && Read(verb, L"Extended").exists &&
+              Read(shell) == original && !Read(command).exists && !Read(backup, L"Snapshot").exists,
+              "failed marker removal rolls back the command and earlier marker edits");
+        Check(set(true), "retry after rollback succeeds");
+        SetIntegrationWriteHookForTesting(+[](const std::wstring&, const std::wstring& name) { return name != L"ProgrammaticAccessOnly"; });
+        const bool interrupted = !set(false);
+        SetIntegrationWriteHookForTesting(nullptr);
+        Check(interrupted && Read(command).exists && Read(backup, L"Snapshot").exists &&
+              set(false) && Read(verb, marker) == hidden && !Read(command).exists,
+              "failed restore keeps the command and proof until retry succeeds");
+#endif
+        Clear();
+        const auto merged = verb.substr(std::size(L"Software\\Classes\\") - 1);
+        Check(Set(merged, marker, L"", REG_SZ, classes) && !set(true) && !active() &&
+              LastShellIntegrationFailure().name == marker && !Read(verb, marker).exists,
+              "an inherited hidden marker cannot be reported as effective");
+        Check(RegDeleteKeyValueW(classes, merged.c_str(), marker) == ERROR_SUCCESS &&
+              active() && set(false), "removing the inherited restriction unblocks the registration");
+    }
+    return failures ? 1 : 0;
+}
+
+int TestPrivateRegistry(const wchar_t* user_file, const wchar_t* machine_file, bool namespaces) {
+    using namespace pulse::app;
+    struct PrivateRoots {
+        HKEY user = nullptr, machine = nullptr;
+        bool user_override = false, machine_override = false, classes_override = false;
+        ~PrivateRoots() {
+            if (classes_override) RegOverridePredefKey(HKEY_CLASSES_ROOT, nullptr);
+            if (machine_override) RegOverridePredefKey(HKEY_LOCAL_MACHINE, nullptr);
+            if (user_override) RegOverridePredefKey(HKEY_CURRENT_USER, nullptr);
+            if (machine) RegCloseKey(machine);
+            if (user) RegCloseKey(user);
+        }
+    } roots;
+    if (GetFileAttributesW(user_file) != INVALID_FILE_ATTRIBUTES ||
+        GetFileAttributesW(machine_file) != INVALID_FILE_ATTRIBUTES ||
+        CompareStringOrdinal(user_file, -1, machine_file, -1, TRUE) == CSTR_EQUAL) return 2;
+    if (RegLoadAppKeyW(user_file, &roots.user, KEY_ALL_ACCESS, REG_PROCESS_APPKEY, 0) != ERROR_SUCCESS ||
+        RegLoadAppKeyW(machine_file, &roots.machine, KEY_ALL_ACCESS, REG_PROCESS_APPKEY, 0) != ERROR_SUCCESS) return 3;
+    // Write sentinels via the private handles, never via a predefined root.
+    const auto sentinel = std::wstring(L"PulsePrivateHive-") + std::to_wstring(GetCurrentProcessId());
+    if (!Set(sentinel, L"User", L"private", REG_SZ, roots.user) ||
+        !Set(sentinel, L"Machine", L"private", REG_SZ, roots.machine)) return 4;
+    roots.user_override = RegOverridePredefKey(HKEY_CURRENT_USER, roots.user) == ERROR_SUCCESS;
+    roots.machine_override = RegOverridePredefKey(HKEY_LOCAL_MACHINE, roots.machine) == ERROR_SUCCESS;
+    HKEY marker = nullptr;
+    const bool machine_redirected = roots.machine_override &&
+        RegOpenKeyExW(HKEY_LOCAL_MACHINE, sentinel.c_str(), 0, KEY_READ, &marker) == ERROR_SUCCESS;
+    if (marker) RegCloseKey(marker);
+    if (!roots.user_override || !machine_redirected || !Read(sentinel, L"User").exists) return 5;
+    if (namespaces) {
+        roots.classes_override = RegOverridePredefKey(HKEY_CLASSES_ROOT, roots.machine) == ERROR_SUCCESS;
+        if (!roots.classes_override) return 6;
+        return TestDesktopNamespaces(roots.machine);
+    }
+
+    const auto folders = ShellIntegrationKind::Folders;
+    const auto explore_kind = ShellIntegrationKind::DirectoryExplore;
+    const auto directory = ShellIntegrationKind::Directory;
+    const std::wstring exe = L"D:\\pulse-fixture\\pulse.exe", next = L"D:\\pulse-fixture-next\\pulse.exe";
+    const std::wstring shell = L"Software\\Classes\\Directory\\shell";
+    const std::wstring explore = shell + L"\\explore", explore_command = explore + L"\\command";
+    const std::wstring open = shell + L"\\open\\command";
+    const std::wstring inherited = L"Software\\Classes\\Folder\\shell\\explore\\command";
+    const std::wstring backups = L"Software\\Pulse\\ShellIntegration\\Backups\\v1\\";
+    const std::wstring stock = L"{11dbb47c-a525-400b-9e80-a54615a090c0}";
+
+    Check(!ApplyShellIntegration(explore_kind, exe, true) && !Read(explore_command).exists,
+          "requires active standard Directory takeover");
+    Check(ApplyShellIntegration(directory, exe, true) &&
+          ApplyShellIntegration(ShellIntegrationKind::Drive, exe, true) && ReadShellIntegration(folders, exe)
+          && !ReadShellIntegration(explore_kind, exe) && !Read(explore_command).exists,
+          "older registrations begin without the new companion");
+    const auto open_before = Read(open), default_before = Read(shell);
+    const auto snapshot_before = Read(backups + L"Directory", L"Snapshot");
+    Check(!ApplyShellIntegration(explore_kind, exe, true, true), "upgrade flag does not opt in");
+    Check(Set(explore_command, L"", L"other manager") &&
+          !ApplyShellIntegration(explore_kind, exe, true), "reject foreign user Directory explore");
+    RegDeleteTreeW(HKEY_CURRENT_USER, explore.c_str());
+    Check(Set(inherited, L"DelegateExecute", stock) &&
+          !ApplyShellIntegration(explore_kind, exe, true), "reject inherited user Folder explore");
+    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\Folder");
+    Check(Set(inherited, L"", L"other manager", REG_SZ, HKEY_LOCAL_MACHINE) &&
+          !ApplyShellIntegration(explore_kind, exe, true), "reject foreign machine Folder explore");
+    RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"Software\\Classes\\Folder");
+    Check(Set(explore_command, L"DelegateExecute", stock, REG_SZ, HKEY_LOCAL_MACHINE),
+          "set machine stock delegate in private hive");
+#ifdef PULSE_INTEGRATION_TEST
+    SetIntegrationWriteHookForTesting([](const std::wstring& key, const std::wstring& value) {
+        return key.find(L"Directory\\shell\\explore") == std::wstring::npos || value != L"ProgrammaticAccessOnly";
+    });
+    const bool write_failed = !ApplyShellIntegration(explore_kind, exe, true);
+    SetIntegrationWriteHookForTesting(nullptr);
+    Check(write_failed && !Read(explore_command).exists && !HasShellIntegrationOwnership(explore_kind, exe),
+          "failed write rolls back independently");
+#endif
+    Check(ApplyShellIntegration(explore_kind, exe, true) && ReadShellIntegration(explore_kind, exe) &&
+          HasShellIntegrationOwnership(explore_kind, exe) && Read(explore_command) == open_before &&
+          Read(explore, L"ProgrammaticAccessOnly").exists && Read(shell) == default_before &&
+          Read(backups + L"Directory", L"Snapshot") == snapshot_before && !Read(inherited).exists,
+          "explicit opt-in adds only the programmatic verb and separate ownership");
+    const auto existing = Read(backups + L"DirectoryExplore", L"Snapshot");
+    Check(ApplyShellIntegration(explore_kind, exe, true) && existing.exists &&
+          Read(backups + L"DirectoryExplore", L"Snapshot") == existing, "repeat enable keeps snapshot");
+    Check(PrepareShellIntegrationUpgrade(directory, exe) && UpgradeShellIntegration(directory, exe, next) &&
+          ReadShellIntegration(explore_kind, next) && !ReadShellIntegration(explore_kind, exe),
+          "installer Directory update brings existing optional verb forward");
+    Check(ApplyShellIntegration(folders, next, false) && !Read(explore_command).exists &&
+          !Read(explore, L"ProgrammaticAccessOnly").exists, "turning off folders releases optional verb");
+    Check(ApplyShellIntegration(folders, exe, true) && ApplyShellIntegration(explore_kind, exe, true) &&
+          PrepareShellIntegrationUpgrade(directory, exe), "prepare optional ownership for upgrade recovery");
+#ifdef PULSE_INTEGRATION_TEST
+    SetIntegrationWriteHookForTesting([](const std::wstring& key, const std::wstring& value) {
+        if (key.find(L"Directory\\shell\\explore\\command") != std::wstring::npos && value.empty())
+            throw InterruptedUpgrade{};
+        return true;
+    });
+    bool interrupted = false;
+    try { UpgradeShellIntegration(directory, exe, next); }
+    catch (const InterruptedUpgrade&) { interrupted = true; }
+    SetIntegrationWriteHookForTesting(nullptr);
+    Check(interrupted && Read(backups + L"DirectoryExplore", L"UpgradeJournal").exists &&
+          UpgradeShellIntegration(directory, exe, next) && ReadShellIntegration(explore_kind, next) &&
+          !Read(backups + L"DirectoryExplore", L"UpgradeJournal").exists,
+          "interrupted optional rebind resumes from its durable journal");
+#else
+    Check(UpgradeShellIntegration(directory, exe, next), "prepare next installation");
+#endif
+    DeleteValue(open, L"");
+    Check(PrepareShellIntegrationUpgrade(explore_kind, next) &&
+          UpgradeShellIntegration(explore_kind, next, exe) &&
+          !Read(explore_command).exists && !Read(open).exists,
+          "orphan-only installer cleanup never recreates a base association");
+    Clear();
+    Check(ApplyShellIntegration(folders, exe, true) && ApplyShellIntegration(explore_kind, exe, true) &&
+          Set(explore_command, L"", L"another app") && SetDword(explore_command, L"DelegateExecute", 77),
+          "write synthetic competing owner");
+    const auto foreign_command = Read(explore_command), foreign_delegate = Read(explore_command, L"DelegateExecute");
+    Check(!ApplyShellIntegration(explore_kind, exe, true) &&
+          ApplyShellIntegration(folders, exe, false) &&
+          Read(explore_command) == foreign_command &&
+          Read(explore_command, L"DelegateExecute") == foreign_delegate,
+          "foreign anchor and data survive enable and restore");
+    Clear();
+    Check(!ReconcileFolderExploreOnce(exe) && !Read(explore_command).exists,
+          "startup without base takeover cannot add Explore");
+    Check(ApplyShellIntegration(directory, exe, true) && ReconcileFolderExploreOnce(exe) &&
+          ReadShellIntegration(explore_kind, exe) && !ReconcileFolderExploreOnce(exe),
+          "startup upgrades older enabled profile once");
+    DeleteValue(explore_command, L"");
+    Check(!ReconcileFolderExploreOnce(exe) && !Read(explore_command).exists &&
+          ApplyShellIntegration(folders, exe, true) && !Read(explore_command).exists &&
+          UpgradeShellIntegration(directory, exe, next) && !Read(explore_command).exists,
+          "explicit retry/startup and non-prepared move do not reclaim lost ownership");
+    Clear();
+    Check(Set(explore_command, L"", L"foreign") &&
+          ApplyShellIntegration(folders, exe, true) && ReadShellIntegration(folders, exe) &&
+          !ReadShellIntegration(explore_kind, exe) &&
+          LastShellIntegrationFailure().kind == ShellIntegrationFailureKind::None &&
+          !ReconcileFolderExploreOnce(exe),
+          "foreign Explore is not a failure of the combined switch");
+    RegDeleteTreeW(HKEY_CURRENT_USER, explore.c_str());
+    Check(!ReconcileFolderExploreOnce(exe) &&
+          ApplyShellIntegration(folders, exe, true) && ReadShellIntegration(explore_kind, exe),
+          "startup does not retry the skipped takeover; explicit user reconcile can");
+    Check(ApplyShellIntegration(folders, exe, false) && !Read(explore_command).exists,
+          "combined switch rolls back the claimed Explore verb on disable");
+#ifdef PULSE_INTEGRATION_TEST
+    Clear();
+    SetIntegrationWriteHookForTesting([](const std::wstring& key, const std::wstring& value) {
+        return key.find(L"Directory\\shell\\explore") == std::wstring::npos || value != L"ProgrammaticAccessOnly";
+    });
+    const bool main_ok = ApplyShellIntegration(folders, exe, true);
+    SetIntegrationWriteHookForTesting(nullptr);
+    Check(main_ok && ReadShellIntegration(folders, exe) && !Read(explore_command).exists &&
+          LastShellIntegrationFailure().kind == ShellIntegrationFailureKind::None &&
+          ApplyShellIntegration(folders, exe, true) && ReadShellIntegration(explore_kind, exe),
+          "optional write failure leaves main state on and permits explicit retry");
+#endif
+    Clear();
+    Check(ApplyShellIntegration(folders, exe, true) &&
+          Set(explore_command, L"", L"\"" + exe + L"\" --different %1"),
+          "simulate another app changing arguments to the same executable");
+    const auto changed_args = Read(explore_command);
+    Check(ApplyShellIntegration(folders, exe, false) && Read(explore_command) == changed_args &&
+          !Read(open).exists, "disable reports success and preserves a changed command with same executable");
+    return failures ? 1 : 0;
+}
+}
+int wmain(int argc, wchar_t** argv) {
+    if (argc == 4 && std::wstring(argv[1]) == L"--directory-explore-private")
+        return TestPrivateRegistry(argv[2], argv[3], false);
+    if (argc == 4 && std::wstring(argv[1]) == L"--namespace-private")
+        return TestPrivateRegistry(argv[2], argv[3], true);
     const std::wstring sandbox = L"Software\\PulseTest\\IntegrationRegistry-" + std::to_wstring(GetCurrentProcessId());
     HKEY root = nullptr;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, sandbox.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &root, nullptr) != ERROR_SUCCESS) return 2;
@@ -450,6 +756,101 @@ int wmain() {
     Check(ApplyShellIntegration(ShellIntegrationKind::Folders, exe, false) && !KeyExists(shell) &&
           !KeyExists(L"Software\\Classes\\Drive\\shell"),
           "turning off then leaves no open verb behind");
+    {
+        const std::wstring drive = L"Software\\Classes\\Drive\\shell";
+        const std::wstring explore = drive + L"\\explore", cmd = explore + L"\\command";
+        const std::wstring backups = L"Software\\Pulse\\ShellIntegration\\Backups\\v1\\";
+        const std::wstring folder = L"Software\\Classes\\Folder\\shell\\explore";
+        const std::wstring dir = shell + L"\\explore";
+        // Redirect machine-class probes too, so these cases do not depend on
+        // the test host's installed file managers.
+        HKEY machine = nullptr;
+        if (RegCreateKeyExW(root, L"Machine", 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &machine, nullptr) ||
+            RegOverridePredefKey(HKEY_LOCAL_MACHINE, machine)) return 2;
+        auto seed_v1 = [&] {
+            if (!ApplyShellIntegration(ShellIntegrationKind::Drive, exe, true)) return false;
+            return RegDeleteTreeW(HKEY_CURRENT_USER, explore.c_str()) == ERROR_SUCCESS &&
+                RegDeleteTreeW(HKEY_CURRENT_USER, (backups + L"DriveExplore").c_str()) == ERROR_SUCCESS;
+        };
+        Clear();
+        Set(cmd, L"", L"%ALT%\\file-manager /e %L", REG_EXPAND_SZ);
+        Set(cmd, L"DelegateExecute", L"{custom delegate}", REG_BINARY);
+        Set(explore, L"MUIVerb", L"custom verb label");
+        SetDword(explore, L"ProgrammaticAccessOnly", 3);
+        const auto old_cmd = Read(cmd), old_delegate = Read(cmd, L"DelegateExecute"), label = Read(explore, L"MUIVerb");
+        const auto old_visibility = Read(explore, L"ProgrammaticAccessOnly");
+        Check(ApplyShellIntegration(ShellIntegrationKind::Drive, exe, true) &&
+              Read(cmd) == Read(drive_command) && Read(cmd, L"DelegateExecute") == Read(drive_command, L"DelegateExecute") &&
+              Read(explore, L"ProgrammaticAccessOnly") == Read(cmd, L"DelegateExecute") &&
+              !KeyExists(dir) && !KeyExists(folder) && !KeyExists(shell),
+              "explicit Drive explore uses the same shell-open command without touching Directory or Folder");
+        Check(PrepareShellIntegrationUpgrade(ShellIntegrationKind::Drive, exe) &&
+              UpgradeShellIntegration(ShellIntegrationKind::Drive, exe, next) &&
+              ReadShellIntegration(ShellIntegrationKind::Drive, next) &&
+              ApplyShellIntegration(ShellIntegrationKind::Folders, next, false) &&
+              Read(cmd) == old_cmd && Read(cmd, L"DelegateExecute") == old_delegate && Read(explore, L"MUIVerb") == label &&
+              Read(explore, L"ProgrammaticAccessOnly") == old_visibility,
+              "moved install and uninstall restore exact typed explore values, preserving unrelated metadata");
+        Clear();
+        bool changed = true;
+        Check(MigrateDriveExplore(exe, true, changed) && !changed && !KeyExists(explore),
+              "a selected scope without an active Drive open does not register explore");
+        Check(seed_v1(), "seed the independent four-field v1 Drive snapshot");
+        const auto original_v1 = Read(backups + L"Drive", L"Snapshot");
+        DWORD fields = 0;
+        if (original_v1.bytes.size() >= 8) std::memcpy(&fields, original_v1.bytes.data() + 4, 4);
+        Check(fields == 4 && MigrateDriveExplore(exe, false, changed) && !changed && !KeyExists(explore),
+              "disabled profile scope does not backfill even with a fully active old Drive registration");
+        Set(cmd, L"DelegateExecute", L"{another handler}");
+        const auto handler = Read(cmd, L"DelegateExecute");
+        Check(MigrateDriveExplore(exe, true, changed) && !changed && !Read(cmd).exists &&
+              !ApplyShellIntegration(ShellIntegrationKind::Drive, exe, true, true) &&
+              Read(cmd, L"DelegateExecute") == handler && !KeyExists(backups + L"DriveExplore"),
+              "startup and compatibility migration both preserve a third-party explore delegate without a command");
+        RegDeleteTreeW(HKEY_CURRENT_USER, explore.c_str());
+        Set(folder + L"\\command", L"", L"inherited custom manager");
+        Check(MigrateDriveExplore(exe, true, changed) && !changed && !KeyExists(explore),
+              "startup migration preserves an inherited user Folder explore override");
+        RegDeleteTreeW(HKEY_CURRENT_USER, folder.c_str());
+        HKEY machine_verb = nullptr;
+        const bool seeded_machine = RegCreateKeyExW(machine, explore.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS,
+                                                     nullptr, &machine_verb, nullptr) == ERROR_SUCCESS;
+        if (machine_verb) RegCloseKey(machine_verb);
+        Check(seeded_machine && MigrateDriveExplore(exe, true, changed) && !changed && !KeyExists(explore),
+              "startup migration does not shadow an explicit machine-wide Drive explore");
+        RegDeleteTreeW(machine, explore.c_str());
+        Check(Set(folder + L"\\command", L"DelegateExecute", L"{another machine-wide delegate}", REG_SZ, machine) &&
+              MigrateDriveExplore(exe, true, changed) && !changed && !KeyExists(explore),
+              "startup migration does not shadow a machine-wide inherited third-party Folder delegate");
+        Check(Set(folder + L"\\command", L"DelegateExecute", L"{11DBB47C-A525-400B-9E80-A54615A090C0}", REG_SZ, machine),
+              "seed the stock inherited Windows Explorer delegate");
+        Check(MigrateDriveExplore(exe, true, changed) && changed && Read(cmd) == Read(drive_command) &&
+              Read(backups + L"Drive", L"Snapshot") == original_v1 && ReadShellIntegration(ShellIntegrationKind::Drive, exe),
+              "startup adds only the companion verb; original four-field v1 snapshot bytes remain unchanged");
+        const auto companion = Read(backups + L"DriveExplore", L"Snapshot");
+        Check(MigrateDriveExplore(exe, true, changed) && !changed &&
+              Read(backups + L"DriveExplore", L"Snapshot") == companion,
+              "startup backfill is idempotent");
+        Set(cmd, L"", L"new manager /explore");
+        const auto new_manager = Read(cmd);
+        Check(MigrateDriveExplore(exe, true, changed) && !changed && ApplyShellIntegration(ShellIntegrationKind::Drive, exe, false) &&
+              Read(cmd) == new_manager && !Read(drive_command).exists,
+              "changing the explore owner after enable leaves the new command alone when Drive is disabled");
+        Clear();
+        Check(seed_v1() && PrepareShellIntegrationUpgrade(ShellIntegrationKind::Drive, exe) &&
+              UpgradeShellIntegration(ShellIntegrationKind::Drive, exe, next) && !KeyExists(explore) &&
+              MigrateDriveExplore(next, true, changed) && changed &&
+              ApplyShellIntegration(ShellIntegrationKind::Drive, next, false) && !KeyExists(drive),
+              "move old installation, backfill after profile selection, then remove both verbs without residue");
+        Clear();
+        Set(cmd, L"", L"\"" + exe + L"\" --custom-user-command");
+        const auto manual = Read(cmd);
+        Check(!HasShellIntegrationOwnership(ShellIntegrationKind::Drive, exe) &&
+              ApplyShellIntegration(ShellIntegrationKind::Drive, exe, false) && Read(cmd) == manual,
+              "a manually authored explore command targeting Pulse does not prove ownership");
+        RegOverridePredefKey(HKEY_LOCAL_MACHINE, nullptr);
+        RegCloseKey(machine);
+    }
     RegOverridePredefKey(HKEY_CURRENT_USER,nullptr); RegCloseKey(root);
     const LONG cleanup=RegDeleteTreeW(HKEY_CURRENT_USER,sandbox.c_str());
     Check(cleanup==ERROR_SUCCESS, "isolated registry fixture removed");

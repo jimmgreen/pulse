@@ -7,22 +7,23 @@
 #include <memory>
 #include <new>
 namespace pulse::ui {
-constexpr UINT_PTR kEditCaretTimer = 71;
 namespace {
-// Re-arm the blink timer after a caret move so the next toggle comes one full
-// interval later; the painter restarts the blink phase at the same moment.
-void RestartCaretBlink(HWND hwnd) {
-    if (GetFocus() == hwnd) SetTimer(hwnd, kEditCaretTimer, GetCaretBlinkTime(), nullptr);
-}
 constexpr wchar_t kPaintedPlain[] = L"Pulse.PaintedPlainEdit";
 struct PaintedEditState {
     HWND parent = nullptr;
     DWORD thread = 0;
     DWORD error = ERROR_SUCCESS;
     bool allow_native_raster = false;
+    ULONGLONG caret_epoch = 0;
 };
 PaintedEditState* PaintedState(HWND hwnd) {
     return static_cast<PaintedEditState*>(GetPropW(hwnd, kPaintedPlain));
+}
+// Re-arm the blink timer after a caret move so the next toggle comes one full
+// interval later; the painter restarts the blink phase at the same moment.
+void RestartCaretBlink(HWND hwnd) {
+    if (auto* state = PaintedState(hwnd)) state->caret_epoch = GetTickCount64();
+    if (GetFocus() == hwnd) SetTimer(hwnd, kEditCaretTimer, GetCaretBlinkTime(), nullptr);
 }
 LRESULT CALLBACK PaintedLifetimeProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam,
     UINT_PTR id, DWORD_PTR data) {
@@ -131,7 +132,7 @@ bool CustomEdit(Compositor& compositor, HWND hwnd) {
         RemovePropW(hwnd, kPolicyNative);
         if (GetFocus() == hwnd) {
             HideCaret(hwnd);
-            SetTimer(hwnd, kEditCaretTimer, GetCaretBlinkTime(), nullptr);
+            RestartCaretBlink(hwnd);
         }
         InvalidateRect(hwnd, nullptr, FALSE);
         RemovePropW(hwnd, kMigrating);
@@ -185,7 +186,10 @@ HWND CreatePulsePaintedChildEdit(HWND parent, const wchar_t* text, DWORD edit_st
     std::unique_ptr<PaintedEditState> state(new (std::nothrow) PaintedEditState{parent, thread, ERROR_SUCCESS, allow_native_raster});
     if (!state) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return nullptr; }
     SetLastError(ERROR_SUCCESS);
-    HWND edit = CreateWindowExW(0, L"EDIT", text,
+    // WS_EX_TRANSPARENT (without WS_EX_LAYERED) keeps a WS_CLIPCHILDREN parent's
+    // topmost=FALSE composition tree from punching a hole at the child rect, while
+    // preserving direct child hit-testing over the parent.
+    HWND edit = CreateWindowExW(WS_EX_TRANSPARENT, L"EDIT", text,
         WS_CHILD | WS_CLIPSIBLINGS | WS_TABSTOP | ES_AUTOHSCROLL | edit_style,
         0, 0, 0, 0, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!edit) { const DWORD error = GetLastError(); SetLastError(error ? error : ERROR_GEN_FAILURE); return nullptr; }
@@ -201,6 +205,59 @@ HWND CreatePulsePaintedChildEdit(HWND parent, const wchar_t* text, DWORD edit_st
     }
     state.release();
     return edit;
+}
+bool IsChildEditParentPainted(HWND edit) { return PaintedState(edit) != nullptr; }
+bool SetChildEditParentPainted(HWND edit, bool enabled) {
+    const auto state = PaintedState(edit);
+    if (enabled == (state != nullptr)) return true;
+    const LONG_PTR ex = GetWindowLongPtrW(edit, GWL_EXSTYLE);
+    if (enabled) {
+        auto value = std::unique_ptr<PaintedEditState>(new (std::nothrow) PaintedEditState{
+            GetParent(edit), GetCurrentThreadId(), ERROR_SUCCESS, true, GetTickCount64()});
+        if (!value || !SetPropW(edit, kPaintedPlain, value.get())) return false;
+        if (!SetWindowSubclass(edit, PaintedLifetimeProc, 72, reinterpret_cast<DWORD_PTR>(value.get()))) {
+            RemovePropW(edit, kPaintedPlain);
+            return false;
+        }
+        value.release();
+        RemovePropW(edit, kFramePending);
+        // Strip WS_EX_LAYERED and set WS_EX_TRANSPARENT so a WS_CLIPCHILDREN parent's
+        // topmost=FALSE composition surface is not clipped out over the child rect.
+        SetWindowLongPtrW(edit, GWL_EXSTYLE, (ex & ~static_cast<LONG_PTR>(WS_EX_LAYERED)) | WS_EX_TRANSPARENT);
+        SetWindowPos(edit, nullptr, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        if (GetFocus() == edit) RestartCaretBlink(edit);
+    } else {
+        RemoveWindowSubclass(edit, PaintedLifetimeProc, 72);
+        RemovePropW(edit, kPaintedPlain);
+        delete state;
+        // Clear WS_EX_TRANSPARENT when restoring WS_EX_LAYERED: both together make
+        // the layered child click-through.
+        SetWindowLongPtrW(edit, GWL_EXSTYLE, (ex & ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT)) | WS_EX_LAYERED);
+        SetLayeredWindowAttributes(edit, 0, 255, LWA_ALPHA);
+        SetWindowPos(edit, nullptr, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        RestoreNativeCaret(edit);
+    }
+    InvalidateRect(edit, nullptr, FALSE);
+    return true;
+}
+namespace {
+constexpr wchar_t kRasterMatte[] = L"Pulse.EditRasterMatte";
+}
+bool SetEditRasterMatte(HWND edit, HDC dc, COLORREF foreground) {
+    const auto pass = reinterpret_cast<UINT_PTR>(GetPropW(edit, kRasterMatte));
+    if (!pass || !dc) return false;
+    // Mark this pass as handled. Without a cooperating WM_CTLCOLOR handler,
+    // the two rasters may contain the same opaque EDIT background.
+    if (!(pass & 4) &&
+        !SetPropW(edit, kRasterMatte, reinterpret_cast<HANDLE>(pass | 4))) return false;
+    const COLORREF matte = (pass & 3) == 1 ? RGB(0,0,0) : RGB(255,255,255);
+    SetDCBrushColor(dc, matte);
+    SetBkColor(dc, matte);
+    SetBkMode(dc, OPAQUE);
+    SetTextColor(dc, foreground);
+    return true;
 }
 bool DrawPulsePaintedChildEdit(Compositor& compositor, IDWriteTextFormat* format,
     D2D1_COLOR_F foreground, D2D1_COLOR_F background, HWND hwnd, const D2D1_RECT_F& bounds) {
@@ -229,19 +286,70 @@ bool DrawPulsePaintedChildEdit(Compositor& compositor, IDWriteTextFormat* format
         RecordPaintFailure(hwnd); return false;
     }
     HGDIOBJ old = SelectObject(dc, bitmap);
-    SetPropW(hwnd, L"Pulse.EditOffscreenPrint", reinterpret_cast<HANDLE>(1));
-    SendMessageW(hwnd, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(dc), PRF_CLIENT | PRF_ERASEBKGND);
-    RemovePropW(hwnd, L"Pulse.EditOffscreenPrint");
-    GdiFlush();
     auto* data = static_cast<DWORD*>(pixels);
-    for (int i = 0; i < width * height; ++i) data[i] |= 0xff000000u;
+    const size_t count = static_cast<size_t>(width) * height;
+    const bool transparent = background.a == 0.0f;
+    // Two native passes preserve antialiased glyphs and the real selection tint.
+    // GDI supplies no alpha; the difference on white and black gives coverage.
+    std::unique_ptr<DWORD[]> black(transparent ? new (std::nothrow) DWORD[count] : nullptr);
+    bool ok = !transparent || black != nullptr;
+    auto paint = [&](UINT_PTR pass) {
+        if (!SetPropW(hwnd, L"Pulse.EditOffscreenPrint", reinterpret_cast<HANDLE>(1))) return false;
+        if (pass && !SetPropW(hwnd, kRasterMatte, reinterpret_cast<HANDLE>(pass))) {
+            RemovePropW(hwnd, L"Pulse.EditOffscreenPrint");
+            return false;
+        }
+        if (pass) std::fill_n(data, count, pass == 1 ? 0u : 0x00ffffffu);
+        SendMessageW(hwnd, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(dc), PRF_CLIENT | PRF_ERASEBKGND);
+        GdiFlush();
+        const bool handled = !pass ||
+            reinterpret_cast<UINT_PTR>(GetPropW(hwnd, kRasterMatte)) == (pass | 4);
+        if (pass) RemovePropW(hwnd, kRasterMatte);
+        RemovePropW(hwnd, L"Pulse.EditOffscreenPrint");
+        return handled;
+    };
+    if (ok && transparent) {
+        ok = paint(1);
+        if (ok) {
+            std::copy_n(data, count, black.get());
+            ok = paint(2);
+        }
+        if (ok) for (size_t i = 0; i < count; ++i) {
+            const DWORD k = black[i], w = data[i];
+            const int delta = (std::min)({int(w & 255) - int(k & 255),
+                int((w >> 8) & 255) - int((k >> 8) & 255), int((w >> 16) & 255) - int((k >> 16) & 255)});
+            data[i] = (k & 0xffffff) | (static_cast<DWORD>(255 - std::clamp(delta, 0, 255)) << 24);
+        }
+    } else if (ok) {
+        ok = paint(0);
+        for (size_t i = 0; i < count; ++i) data[i] |= 0xff000000u;
+    }
     ID2D1Bitmap* image = nullptr;
-    const HRESULT hr = compositor.Dc()->CreateBitmap(D2D1::SizeU(width, height), pixels, width * 4,
+    const HRESULT hr = ok ? compositor.Dc()->CreateBitmap(D2D1::SizeU(width, height), pixels, width * 4,
         D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
-            D2D1_ALPHA_MODE_IGNORE)), &image);
+            transparent ? D2D1_ALPHA_MODE_PREMULTIPLIED : D2D1_ALPHA_MODE_IGNORE)), &image) : E_FAIL;
     if (SUCCEEDED(hr)) {
         compositor.Dc()->DrawBitmap(image, bounds);
         image->Release();
+        // WM_PRINTCLIENT does not include USER's system caret; the actual EDIT
+        // still owns its position for IME/accessibility.
+        GUITHREADINFO gui{sizeof(gui)};
+        const UINT blink = GetCaretBlinkTime();
+        const auto elapsed = GetTickCount64() - PaintedState(hwnd)->caret_epoch;
+        DWORD begin = 0, end = 0;
+        SendMessageW(hwnd, EM_GETSEL, reinterpret_cast<WPARAM>(&begin), reinterpret_cast<LPARAM>(&end));
+        if (GetFocus() == hwnd && begin == end && (blink == INFINITE || !(elapsed / (std::max)(1u, blink) % 2)) &&
+            GetGUIThreadInfo(GetCurrentThreadId(), &gui) && gui.hwndCaret == hwnd) {
+            RECT clipped{};
+            if (IntersectRect(&clipped, &client, &gui.rcCaret)) {
+                ID2D1SolidColorBrush* ink = nullptr;
+                if (SUCCEEDED(compositor.Dc()->CreateSolidColorBrush(foreground, &ink))) {
+                    compositor.Dc()->FillRectangle(D2D1::RectF(bounds.left + clipped.left, bounds.top + clipped.top,
+                        bounds.left + clipped.right, bounds.top + clipped.bottom), ink);
+                    ink->Release();
+                }
+            }
+        }
     }
     SelectObject(dc, old);
     DeleteObject(bitmap);
@@ -280,7 +388,7 @@ bool HandleChildEditMessage(Compositor& compositor, IDWriteTextFormat* format,
         result = DefSubclassProc(hwnd, msg, wParam, lParam);
         return true;
     }
-    if (GetPropW(hwnd, kGuardFrames) && msg == WM_WINDOWPOSCHANGING) {
+    if (GetPropW(hwnd, kGuardFrames) && !PaintedState(hwnd) && msg == WM_WINDOWPOSCHANGING) {
         const auto* position = reinterpret_cast<const WINDOWPOS*>(lParam);
         if ((position->flags & SWP_SHOWWINDOW) || !(position->flags & SWP_NOSIZE)) {
             // Suppress publication before USER resizes/allocates its redirected bitmap.
@@ -354,7 +462,7 @@ bool HandleChildEditMessage(Compositor& compositor, IDWriteTextFormat* format,
         if (CustomEdit(compositor, hwnd)) {
             HideCaret(hwnd);
             compositor.SynchronizeEditSelection(hwnd, msg, wParam, lParam); // caret starts solid
-            SetTimer(hwnd, kEditCaretTimer, GetCaretBlinkTime(), nullptr);
+            RestartCaretBlink(hwnd);
             PresentEdit(compositor, hwnd, format,
                                          foreground, background);
         } else {

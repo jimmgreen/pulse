@@ -1,4 +1,6 @@
 #include "thumbnail_rename.h"
+#include "volume_removal_ui.h"
+#include "../fs/drive_presence.h"
 #include "extensions/vfs_path.h"
 #include "extensions/vfs_registry.h"
 #include "app_vfs_ops.h"
@@ -18,6 +20,7 @@
 #include "app_window_title.h"
 // app_navigation.cpp — extracted from app_main.cpp.
 #include "app_internal.h"
+#include "app_wall_hint.h"
 #include "tree_transfer_destination.h"
 #include "extensions/native/search_adapter_host.h"
 #include "extension_store_ui.h"
@@ -35,6 +38,7 @@
 #include "../fs/drive_kind.h"
 #include "../fs/device_source.h"
 #include "../fs/wsl_path.h"
+#include "../index/mounted_scope.h"
 #include "device_registry.h"
 #include "shell_window_sync.h"
 #include "app_column_view.h"
@@ -72,9 +76,12 @@
 #include "batch_rename.h"
 #include "search_query.h"
 #include "search_snapshot_hint.h"
+#include "mapped_search_scope.h"
 #include "search_refresh_log.h"
 #include "link_resolve.h"
 #include "content_pack_ui.h"
+#include "git_pack.h"
+#include "content_size_notice.h"
 #include "startup_location.h"
 #include "last_tab_close.h"
 #include "folder_move_remap.h"
@@ -200,10 +207,13 @@ std::wstring ProjectSearchRoot(AppState& s) {
         return s.places.workspaces[static_cast<size_t>(s.places.active_workspace)].root;
     }
     app::Tab* tab = ActiveTab(s);
-    if (!tab) return L"";
-    std::wstring git = app::FindGitRoot(tab->current_path);
-    if (!git.empty()) return git;
-    return fs::IsVirtualPath(tab->current_path) ? L"" : tab->current_path;
+    if (!tab || fs::IsVirtualPath(tab->current_path)) return L"";
+    if (app::GitPackReady()) {
+        if (!tab->git_root.empty()) return tab->git_root;
+        std::wstring git = app::FindGitRoot(tab->current_path);
+        if (!git.empty()) return git;
+    }
+    return tab->current_path;
 }
 
 static void RestoreWorkspace(AppState& s, int index, bool new_tab) {
@@ -308,12 +318,12 @@ index::Query MakeSearchPageQuery(const app::Tab& tab, const std::wstring& rest,
 // answers for roots added in Settings whose crawl has finished. A name search
 // scoped anywhere else on the network walks the folder live, like Explorer.
 static app::LiveFolderSearchKind ClassifyLiveFolderSearchForApp(
-    const AppState& s, const index::Query& query) {
+    const AppState& s, const index::Query& query, const std::vector<index::NetworkRootInfo>& roots) {
     std::vector<index::VolumeInfo> volumes;
     std::vector<std::wstring> excluded;
     const bool scope_known = s.index.GetScope(volumes, excluded);
     return app::ClassifyLiveFolderSearch(
-        s.index.Ready(), scope_known, volumes, excluded, s.networkIndex.Roots(),
+        s.index.Ready(), scope_known, volumes, excluded, roots,
         query.path_prefix, s.isolatedTest);
 }
 
@@ -405,11 +415,12 @@ static void ApplyLiveNetworkBanner(AppState& s, uint32_t id, const std::wstring&
             tab->network_live_root.clear();
         } else {
             // Mapped drives normalize to their share; the button adds that share.
-            const std::wstring share = index::NormalizeNetworkRoot(root);
+            auto share = index::mounted::Resolve(root);
+            if (share.empty()) share = index::network_share::ResolveSharePath(root);
             const bool added = !share.empty() &&
                 (tab->network_live_added_root == share ||
                  index::NetworkRootsCover(s.networkIndex.Roots(), share, false));
-            const bool drive = !fs::IsUncPath(root);
+            const bool drive = share.empty() && !fs::IsUncPath(root);
             if (added) {
                 tab->banner_title = l10n::Get(l10n::StringId::NetworkLiveAdded);
                 tab->banner_message = l10n::Get(l10n::StringId::NetworkLiveAddedMessage);
@@ -418,10 +429,7 @@ static void ApplyLiveNetworkBanner(AppState& s, uint32_t id, const std::wstring&
                 tab->banner_title = l10n::Get(l10n::StringId::NetworkLiveTitle);
                 tab->banner_message = l10n::Get(!done ? l10n::StringId::NetworkLiveRunning
                     : drive ? l10n::StringId::NetworkLiveDoneDrive : l10n::StringId::NetworkLiveDone);
-                // A drive-letter scope keeps walking live even once its share
-                // is indexed, so only share paths offer the button. WSL is
-                // never indexed (#360).
-                tab->network_live_root = drive || fs::IsWslPath(share) ? std::wstring{} : share;
+                tab->network_live_root = share;
             }
         }
         InvalidateRect(s.hwnd, nullptr, FALSE);
@@ -485,11 +493,14 @@ void DispatchIndexSearch(AppState& s, const index::Query& query, uint32_t id) {
     std::erase_if(s.pendingIndexSearches, [&](const auto& item) { if (item.second.query.session_id != query.session_id) return false; if (item.second.recycle_cancel) *item.second.recycle_cancel = true; return true; });
     AppState::PendingIndexSearch pending;
     pending.query = query;
-    const auto live_kind = ClassifyLiveFolderSearchForApp(s, query);
+    const auto roots = s.networkIndex.Roots();
+    auto network_query = provider_query;
+    network_query.path_prefix = app::NetworkProviderScope(query.path_prefix, roots);
+    const auto live_kind = ClassifyLiveFolderSearchForApp(s, network_query, roots);
     const bool live_walk = live_kind != app::LiveFolderSearchKind::None;
     pending.live_walk_kind = live_kind;
-    pending.network_snapshot = app::UsesNetworkSnapshot(s.networkIndex.Roots(), query, live_walk);
-    pending.network_expected = live_walk || !s.networkIndex.Roots().empty();
+    pending.network_snapshot = app::UsesNetworkSnapshot(roots, network_query, live_walk);
+    pending.network_expected = live_walk || !roots.empty();
     pending.network_ready = !pending.network_expected;
     if (live_kind == app::LiveFolderSearchKind::Local) pending.local_ready = true;
     if (live_walk) pending.live_network_root = query.path_prefix;
@@ -509,7 +520,7 @@ void DispatchIndexSearch(AppState& s, const index::Query& query, uint32_t id) {
     if (live_walk) StartLiveNetworkSearch(s, provider_query, id);
     else {
         DropLiveNetworkSearch(s, query.session_id);
-        s.networkIndex.SearchAsync(provider_query, id);
+        s.networkIndex.SearchAsync(network_query, id);
     }
 }
 
@@ -677,6 +688,10 @@ void ApplySearchHits(app::Tab& tab, const std::wstring& rest,
 }
 
 void RequestSavedSearch(AppState& s, app::Tab& tab, size_t saved_index) {
+    if (tab.banner_title == l10n::Get(l10n::StringId::ContentSizeLimitTitle)) {
+        tab.banner_title.clear();
+        tab.banner_message.clear();
+    }
     tab.search_content_stopped = false;
     tab.content_subscription_error = ERROR_SUCCESS;
     tab.content_subscription_failure = index::ContentSubscriptionFailure::None;
@@ -806,7 +821,7 @@ void ApplyContentSearchUpdate(AppState& s, index::ContentSearchUpdate update) {
         target->pending_generation = 0;
         target->search_content_active = false;
         target->loading = false;
-        const auto scan_message = target->content_scan_error ? target->banner_title + L" · " + target->banner_message : std::wstring{};
+        const auto scan_message = (target->content_scan_error || target->banner_title == l10n::Get(l10n::StringId::ContentSizeLimitTitle)) ? target->banner_title + L" · " + target->banner_message : std::wstring{};
         target->banner_title = l10n::Get(l10n::StringId::ContentUpdatesPaused);
         target->banner_message = l10n::Get(l10n::StringId::ContentUpdatesPausedDesc);
         if (!scan_message.empty()) target->banner_message += L" · " + scan_message;
@@ -825,7 +840,7 @@ void ApplyContentSearchUpdate(AppState& s, index::ContentSearchUpdate update) {
             target->search_preserve_selection = target->EntryAt(static_cast<size_t>(target->selected_index)).full_path;
         target->content_results=update.results;
         if(!update.progress.delta)
-            target->content_count_final=update.progress.done && update.progress.error==ERROR_SUCCESS && !update.progress.truncated;
+            target->content_count_final=update.progress.done && update.progress.error==ERROR_SUCCESS && !update.progress.truncated && !update.progress.skipped_oversize_files;
         target->search_total=update.results->Count();
         target->search_retaining_results=false;
         target->loading=!update.progress.done && target->search_total==0;
@@ -885,7 +900,9 @@ void ApplyContentSearchUpdate(AppState& s, index::ContentSearchUpdate update) {
         target->search_retaining_results = false;
         target->search_content_active = false;
         target->pending_generation = 0;
-        if(!update.progress.delta && !update.progress.error && target->banner_title==l10n::Get(l10n::StringId::SearchIncomplete)) {
+        if (!update.progress.delta && !update.progress.error &&
+            (target->banner_title == l10n::Get(l10n::StringId::SearchIncomplete) ||
+             target->banner_title == l10n::Get(l10n::StringId::ContentSizeLimitTitle))) {
             target->banner_title.clear();target->banner_message.clear();
         }
         if (target->banner_title == l10n::Get(l10n::StringId::ContentIndexScanRunning)) {
@@ -903,6 +920,17 @@ void ApplyContentSearchUpdate(AppState& s, index::ContentSearchUpdate update) {
             swprintf_s(error, l10n::Get(l10n::StringId::ErrorCodeFormat).c_str(),
                        update.progress.error);
             target->banner_message = error;
+        }
+        if (!update.progress.delta && update.progress.skipped_oversize_files &&
+            update.progress.error != ERROR_CANCELLED) {
+            auto notice = app::ContentSizeLimitNotice(update.progress.skipped_oversize_files);
+            if (target->banner_title.empty()) {
+                target->banner_title = l10n::Get(l10n::StringId::ContentSizeLimitTitle);
+                target->banner_message = std::move(notice);
+            } else {
+                if (!target->banner_message.empty()) target->banner_message += L" · ";
+                target->banner_message += notice;
+            }
         }
         // A live delta is a refresh, not a new result list: never invent a
         // selection (and never pre-empt a pending path restore).
@@ -1113,7 +1141,7 @@ void CancelUnsharedDirectoryRequest(AppState& s, app::Tab& tab) {
         app::ParsePulsePath(tab.current_path, &kind, nullptr);
         // Search and other virtual providers own separate generation spaces.
         // Only these views dispatch independent WorkerPool::LoadPaths jobs.
-        if (app::IsTagViewKind(kind) || kind == L"starred" || kind == L"recent")
+        if (app::IsTagViewKind(kind) || kind == L"starred" || kind == L"recent" || fs::IsDevicePath(tab.current_path))
             s.worker.CancelGeneration(generation);
         return;
     }
@@ -1246,18 +1274,23 @@ void RefreshDeviceViews(AppState& s) {
     // After the phone list changed: views of a phone that came, went or was
     // unlocked load again (a waiting banner turns into the folder, an open
     // folder into 手机未连接); a device root shows the current storages.
-    const auto devices = app::DeviceRegistry::Instance().Devices();
+    UpdateDeviceFolderWatch(s); // drop a registration whose connection invalidated its Shell IDs
+    auto& registry = app::DeviceRegistry::Instance();
+    const auto devices = registry.Devices();
     std::vector<std::wstring> paths;
     ForEachPane(s, [&](app::Pane& pane) {
         app::Tab* tab = pane.ActiveTab();
-        if (!tab || tab->loading || !fs::IsDevicePath(tab->current_path)) return;
+        if (!IsDeviceTab(tab)) return;
         const auto where = fs::ParseDevicePath(tab->current_path);
         if (!where) return;
         const bool present = std::any_of(devices.begin(), devices.end(), [&](const fs::DeviceInfo& d) {
             return d.key == where->device && !d.locked;
         });
         const bool waiting = IsDeviceBannerTitle(tab->banner_title);
-        if (!where->IsDeviceRoot() && !waiting && present) return;  // an open folder: keep it
+        // A topology change can invalidate the Shell ID without changing the
+        // readable path. Relist it to obtain a fresh ID, including pending tabs.
+        if (!where->IsDeviceRoot() && !waiting && present &&
+            !registry.FolderShellId(tab->current_path).empty()) return;
         if (std::find(paths.begin(), paths.end(), tab->current_path) == paths.end())
             paths.push_back(tab->current_path);
     });
@@ -1429,9 +1462,15 @@ void LoadVirtualView(AppState& s, app::Tab& tab, const std::wstring& path, PathL
         return;
     } else if (kind == L"recent") {
         tab.virtual_title = l10n::Get(l10n::StringId::Recent);
-        tab.loading = true;
         tab.view_mode = ui::ViewMode::Details;
-        tab.SetSnapshot(nullptr);
+        const bool same_view = tab.snapshot && _wcsicmp(tab.snapshot_path.c_str(), path.c_str()) == 0;
+        if (same_view) {
+            app::CapturePendingListingSelection(tab);
+        } else {
+            if (ActiveTab(s) == &tab && s.renameIndex >= 0) HideRenameOverlay(s, false);
+            tab.SetSnapshot(nullptr);
+        }
+        tab.loading = !same_view;
         const auto filter = static_cast<app::RecentFilter>(
             std::clamp(tab.recent_filter, 0, 2));
         const auto recent = s.places.RecentItems(filter);
@@ -1449,17 +1488,27 @@ void LoadVirtualView(AppState& s, app::Tab& tab, const std::wstring& path, PathL
         return;
     } else if (kind == L"device") {
         // A phone folder: listed on the device thread (WorkerPool -> DeviceRegistry).
+        // Keep the existing snapshot across same-folder refreshes (such as the
+        // delayed SHChangeNotify after New Folder) so inline rename stays intact.
         tab.virtual_title = DeviceViewTitle(path);
-        tab.loading = true;
-        tab.SetSnapshot(nullptr);
-        tab.banner_title.clear();
-        tab.banner_message.clear();
+        const bool same_view = tab.snapshot && tab.banner_title.empty() &&
+            _wcsicmp(tab.snapshot_path.c_str(), path.c_str()) == 0;
+        if (same_view) {
+            app::CapturePendingListingSelection(tab);
+        } else {
+            if (ActiveTab(s) == &tab && s.renameIndex >= 0) HideRenameOverlay(s, false);
+            tab.SetSnapshot(nullptr);
+            tab.banner_title.clear();
+            tab.banner_message.clear();
+        }
+        tab.loading = !same_view;
         tab.pending_generation = s.worker.Refresh(
             path, tab.sort_column, tab.sort_direction, tab.EffectiveGroup(), nullptr, tab.EffectiveFolderSort());
         return;
     } else if (kind == L"vfs") {
         const auto parsed = pulse::extensions::vfs::ParseVfsPath(path);
         if (!parsed) {
+            if (ActiveTab(s) == &tab && s.renameIndex >= 0) HideRenameOverlay(s, false);
             tab.virtual_title = L"VFS";
             tab.loading = false;
             tab.SetSnapshot(std::make_shared<std::vector<fs::DirEntry>>());
@@ -1468,10 +1517,17 @@ void LoadVirtualView(AppState& s, app::Tab& tab, const std::wstring& path, PathL
             return;
         }
         tab.virtual_title = VfsViewTitle(*parsed);
-        tab.loading = true;
-        tab.SetSnapshot(nullptr);
-        tab.banner_title.clear();
-        tab.banner_message.clear();
+        const bool same_view = tab.snapshot && tab.banner_title.empty() &&
+            _wcsicmp(tab.snapshot_path.c_str(), path.c_str()) == 0;
+        if (same_view) {
+            app::CapturePendingListingSelection(tab);
+        } else {
+            if (ActiveTab(s) == &tab && s.renameIndex >= 0) HideRenameOverlay(s, false);
+            tab.SetSnapshot(nullptr);
+            tab.banner_title.clear();
+            tab.banner_message.clear();
+        }
+        tab.loading = !same_view;
         tab.pending_generation = s.worker.Refresh(
             path,
             tab.sort_column,
@@ -1507,17 +1563,21 @@ void LoadVirtualView(AppState& s, app::Tab& tab, const std::wstring& path, PathL
         return;
     } else if (kind == L"recycle") {
         tab.virtual_title = l10n::Get(l10n::StringId::RecycleBin);
-        tab.loading = true;
         tab.view_mode = ui::ViewMode::Details;
-        if (tab.snapshot_path != path) {
+        const bool same_view = tab.snapshot && _wcsicmp(tab.snapshot_path.c_str(), path.c_str()) == 0;
+        if (!same_view) {
+            if (ActiveTab(s) == &tab && s.renameIndex >= 0) HideRenameOverlay(s, false);
             // Entering the Recycle Bin: the most recently deleted first, folders
             // and files in one order (an entry's mtime is its deletion time).
             // A sort chosen here holds while the tab stays (refreshes).
             tab.sort_column = ui::SortColumn::Mtime;
             tab.sort_direction = ui::SortDirection::Desc;
             tab.folder_sort = static_cast<int>(app::FolderSortMode::Mixed);
+            tab.SetSnapshot(nullptr);
+        } else {
+            app::CapturePendingListingSelection(tab);
         }
-        tab.SetSnapshot(nullptr);
+        tab.loading = !same_view;
         tab.banner_title = l10n::Get(l10n::StringId::RecycleBin);
         tab.banner_message = RecycleOccupancyText(s.recycle_info);
         tab.pending_generation = s.worker.Refresh(
@@ -1563,6 +1623,20 @@ static bool NormalizeNavigationTarget(AppState& s, app::Tab& tab,
     return false;
 }
 
+// A cached This PC listing (including one queued before DBT_DEVICEREMOVECOMPLETE)
+// must not reintroduce a removed drive. Keep devices and shell launchers intact.
+static fs::SnapshotPtr WithoutRemovedDriveRows(fs::SnapshotPtr rows, DWORD mask) {
+    if (!mask || !rows) return rows;
+    const auto removed = [mask](const fs::DirEntry& item) {
+        return (fs::DriveLetterBit(item.full_path) & mask) != 0;
+    };
+    if (std::none_of(rows->begin(), rows->end(), removed)) return rows;
+    auto filtered = std::make_shared<std::vector<fs::DirEntry>>();
+    filtered->reserve(rows->size());
+    std::remove_copy_if(rows->begin(), rows->end(), std::back_inserter(*filtered), removed);
+    return filtered;
+}
+
 void StartLoadingPath(AppState& s, app::Tab& tab, const std::wstring& path, PathLoadReason reason) {
     pulse::app::startup_trace::Mark("listing_requested");
     std::wstring normalized;
@@ -1587,7 +1661,7 @@ void StartLoadingPath(AppState& s, app::Tab& tab, const std::wstring& path, Path
     tab.search_retaining_results = false;
     tab.current_path = normalized;
     tab.group_by = FolderGroupFor(s, normalized);
-    if (const auto git = s.gitRoots.find(normalized); git != s.gitRoots.end())
+    if (const auto git = s.gitRoots.find(normalized); git != s.gitRoots.end() && app::GitPackReady())
         tab.git_root = git->second;
     else
         tab.git_root.clear();
@@ -1595,11 +1669,13 @@ void StartLoadingPath(AppState& s, app::Tab& tab, const std::wstring& path, Path
     tab.ClearSelection();
     tab.pending_selected_name.clear();
     tab.pending_preview_rename.clear();
+    tab.pending_external_reveal_name.clear();
     tab.pending_selected_names.clear();
     tab.pending_selection_revision = UINT64_MAX;
     tab.pending_ensure_selection_visible = false;
     tab.pending_generation = 0;
     tab.applied_generation = 0;
+    tab.folder_permission = {};
     tab.scroll_y = 0.0f;
     CancelContentSelection(s,tab);
     tab.content_results.reset();
@@ -1609,7 +1685,12 @@ void StartLoadingPath(AppState& s, app::Tab& tab, const std::wstring& path, Path
     tab.search_total = 0;
     tab.search_next_offset = 0;
     tab.pending_search_offset = 0;
-    if (tab.search_session_id) s.contentSearch.Cancel(tab.search_session_id);
+    std::wstring target_kind;
+    const auto previous_content = tab.search_live_generation;
+    const bool handing_off = previous_content && reason != PathLoadReason::History &&
+        reason != PathLoadReason::RestoreSession && app::ParsePulsePath(normalized, &target_kind, nullptr) &&
+        target_kind == L"search";
+    if (tab.search_session_id && !handing_off) s.contentSearch.Cancel(tab.search_session_id);
     tab.search_live_generation = 0;
     tab.search_loading_more = false;
     tab.content_subscription_error = ERROR_SUCCESS;
@@ -1627,6 +1708,10 @@ void StartLoadingPath(AppState& s, app::Tab& tab, const std::wstring& path, Path
     }
     if (fs::IsVirtualPath(normalized)) {
         LoadVirtualView(s, tab, normalized, reason);
+        // SearchAsync cancels the old generation as it installs the new one.
+        // If this navigation didn't submit one (empty, name-only, missing pack),
+        // the previous subscription still needs to be cancelled now.
+        if (handing_off) s.contentSearch.CancelIfCurrent(tab.search_session_id, previous_content);
         return;
     }
     tab.virtual_title.clear();
@@ -1637,11 +1722,12 @@ void StartLoadingPath(AppState& s, app::Tab& tab, const std::wstring& path, Path
         const auto saved = s.appPrefs.folder_views.Find(normalized);
         const auto mode = saved.value_or(reason == PathLoadReason::RestoreSession
             ? tab.view_mode : s.appPrefs.folder_views.Default());
-        tab.auto_view_pending = !saved && reason != PathLoadReason::RestoreSession &&
-            mode != ui::ViewMode::LargeIcons && mode != ui::ViewMode::ExtraLargeIcons &&
-            !app::FolderPrefKey(normalized).empty();
+        const bool auto_wall = s.appPrefs.photo_wall_auto;
+        tab.auto_view_pending = !saved && !app::FolderPrefKey(normalized).empty() &&
+            (auto_wall || (reason != PathLoadReason::RestoreSession &&
+                           mode != ui::ViewMode::LargeIcons && mode != ui::ViewMode::ExtraLargeIcons));
         // Migrate older sessions/workspaces so returning later keeps their mode.
-        if (!saved && reason == PathLoadReason::RestoreSession)
+        if (!saved && !auto_wall && reason == PathLoadReason::RestoreSession)
             s.appPrefs.folder_views.Set(normalized, mode);
         const bool icons = ui::IsZoomIconMode(mode);
         const float icon_dip = icons
@@ -1677,11 +1763,12 @@ void StartLoadingPath(AppState& s, app::Tab& tab, const std::wstring& path, Path
     tab.refresh_keeps_order = false;
     tab.order_held = false;
     tab.held_renames.clear();
+    const bool focused = s.pane && s.pane->ActiveTab() == &tab;
     if (tab.snapshot_path != normalized) {
+        if (focused && s.renameIndex >= 0) HideRenameOverlay(s, false);
         tab.SetSnapshot(nullptr);
         tab.applied_generation = 0;
     }
-    const bool focused = s.pane && s.pane->ActiveTab() == &tab;
     if (focused) {
         s.scrollTargetY = 0.0f;
         s.scrollAnimating = false;
@@ -1694,7 +1781,7 @@ void StartLoadingPath(AppState& s, app::Tab& tab, const std::wstring& path, Path
             if (shared_generation != 0) return;
             const app::Tab* other = pane.ActiveTab();
             if (!other || other == &tab || other->current_path != normalized ||
-                other->pending_generation == 0 ||
+                other->pending_generation == 0 || other->folder_permission.InFlight(other->pending_generation) ||
                 other->sort_column != tab.sort_column ||
                 other->sort_direction != tab.sort_direction ||
                 other->EffectiveGroup() != tab.EffectiveGroup() ||
@@ -1702,7 +1789,7 @@ void StartLoadingPath(AppState& s, app::Tab& tab, const std::wstring& path, Path
                 return;
             }
             shared_generation = other->pending_generation;
-            shared_snapshot = other->snapshot;
+            if (!other->folder_permission.authorized_snapshot) shared_snapshot = other->snapshot;
         });
     });
 
@@ -1720,6 +1807,7 @@ void StartLoadingPath(AppState& s, app::Tab& tab, const std::wstring& path, Path
     if (from_net)
         snap = fs::LoadNetSnapshot(normalized, &disk_ts);
 
+    if (normalized.empty()) snap = WithoutRemovedDriveRows(std::move(snap), fs::RemovedDriveLetters());
     if (snap) {
         tab.SetSnapshot(snap);
         tab.loading = false;
@@ -1740,6 +1828,7 @@ void StartLoadingPath(AppState& s, app::Tab& tab, const std::wstring& path, Path
         ? shared_generation
         : s.worker.Refresh(normalized, tab.sort_column, tab.sort_direction, tab.EffectiveGroup(),
                            SortFolderSizes(s, tab, normalized), tab.EffectiveFolderSort());
+    if (reason == PathLoadReason::History) tab.folder_permission.interactive = tab.pending_generation;
     if (fs::IsUncPath(normalized)) RequestUncProbe(s, normalized);
     else if (!normalized.empty() && !fs::IsVirtualPath(normalized) &&
              fs::TryBeginSeekPenaltyProbe(normalized)) {
@@ -1795,7 +1884,10 @@ static ListingRefresh ApplyWorkerResultData(AppCore& core, const app::WorkResult
         refresh.evidence = (arm_missed ? 1u : 0u) | (dirty ? 2u : 0u);
         core.store.Update(res.path, res.generation, res.snapshot, res.identity, res.listed_at);
     }
-    if (!fs::IsVirtualPath(res.path)) core.gitRoots[res.path] = res.git_root;
+    // A listing can outlive the optional pack. Never resurrect a removed
+    // project row, or keep an empty entry for every folder ever visited.
+    if (!res.git_root.empty() && app::GitPackReady()) core.gitRoots[res.path] = res.git_root;
+    else core.gitRoots.erase(res.path);
     return refresh;
 }
 
@@ -1803,6 +1895,16 @@ static ListingRefresh ApplyWorkerResultData(AppCore& core, const app::WorkResult
 // icons. Not saved: choosing any view there is what the folder remembers.
 static void ApplyPictureFolderView(AppState& s, app::Tab& tab, const std::vector<fs::DirEntry>& entries) {
     if (s.appPrefs.folder_views.Find(tab.current_path)) return;  // chosen while it loaded
+    if (s.appPrefs.photo_wall_auto && IsPhotoWallFolder(entries)) {
+        if (!ui::IsZoomIconMode(tab.view_mode)) {
+            tab.view_mode = tab.last_icon_mode = ui::ViewMode::LargeIcons;
+            tab.icon_dip = tab.last_icon_dip = 0.0f;
+        }
+        tab.wall = true;
+        ++tab.view_generation;
+        return;
+    }
+    if (tab.view_mode == ui::ViewMode::LargeIcons || tab.view_mode == ui::ViewMode::ExtraLargeIcons) return;
     size_t files = 0, pictures = 0;
     for (const auto& entry : entries) {
         if (entry.is_dir) continue;
@@ -1823,17 +1925,17 @@ static void ShowConnectingBanner(app::Tab& tab) {
     tab.banner_message = l10n::Get(l10n::StringId::IfTheServerAsksYouToSignInEnterTheUserNameAndPasswordInTheWi).c_str();
 }
 
-// Window layer: the panes of one window that wait for this listing. Returns
-// whether a failed listing was awaited here (that window owns the unlock prompt).
-static void RequestAuthorizedFolder(AppState& s, app::Tab& tab) {
+static void RequestAuthorizedFolder(AppState& s, app::Tab& tab, ops::FolderAuthorization mode) {
     const auto folder = tab.current_path;
-    tab.loading = true;
+    tab.loading = !tab.snapshot;
     tab.banner_title.clear();
     tab.banner_message.clear();
     tab.pending_generation = s.worker.Refresh(folder, tab.sort_column, tab.sort_direction, tab.EffectiveGroup(),
-        SortFolderSizes(s, tab, folder), tab.EffectiveFolderSort(), [folder, owner = s.hwnd](auto& entries, const auto& stale) {
+        SortFolderSizes(s, tab, folder), tab.EffectiveFolderSort(), [folder, owner = s.hwnd, mode](auto& entries, const auto& stale) {
             std::vector<WIN32_FIND_DATAW> rows;
-            const auto hr = ops::ListWithElevatedHelper(folder, owner, rows, [&] { return stale() || GetForegroundWindow() != owner; });
+            const auto hr = ops::ListWithElevatedHelper(folder, owner, rows, [&] {
+                return stale() || (mode == ops::FolderAuthorization::AllowPrompt && GetForegroundWindow() != owner);
+            }, mode);
             if (FAILED(hr)) return hr;
             entries.reserve(rows.size());
             for (const auto& row : rows) {
@@ -1850,6 +1952,7 @@ static void RequestAuthorizedFolder(AppState& s, app::Tab& tab) {
             }
             return S_OK;
         });
+    tab.folder_permission.authorizing = tab.pending_generation;
 }
 // Restore only the submitted editor's selection, using the worker's full
 // destination rather than a guessed leaf. A user click/navigation wins; a
@@ -1913,20 +2016,25 @@ static bool ApplyWorkerResultToWindow(AppState& s, app::WorkResult& res, bool ag
                 tab->banner_title = l10n::Get(title);
                 tab->banner_message = l10n::Get(message);
                 if (!tab->snapshot) tab->SetSnapshot(std::make_shared<std::vector<fs::DirEntry>>());
+                if (&pane == s.pane && s.renameIndex >= 0 &&
+                    s.renameIndex >= static_cast<int>(tab->EntryCount()))
+                    HideRenameOverlay(s, false);
             } else if (res.bitlocker_locked) {
                 tab->banner_title = l10n::Get(l10n::StringId::DriveLockedTitle);
                 tab->banner_message = l10n::Get(l10n::StringId::DriveLockedMessage);
             } else if (res.authorized_listing) {
                 tab->banner_title = l10n::Get(l10n::StringId::LocalFolderPermissionTitle);
-                if (res.listing_error != ERROR_CANCELLED && &pane == s.pane && GetForegroundWindow() == s.hwnd)
-                    OpenNativePermissionFolder(s, res.path);
+                if (res.listing_error == ERROR_CANCELLED || res.listing_error == ERROR_ELEVATION_REQUIRED)
+                    tab->banner_message = l10n::Get(l10n::StringId::OpAuthNotGrantedShort);
             } else if ((res.listing_error == ERROR_ACCESS_DENIED || res.listing_error == ERROR_PRIVILEGE_NOT_HELD) &&
                        !tab->net_readonly && !fs::IsVirtualPath(res.path) && !fs::IsDevicePath(res.path)) {
                 tab->banner_title = l10n::Get(l10n::StringId::LocalFolderPermissionTitle);
-                if (tab->interactive_permission_generation == res.generation && &pane == s.pane && GetForegroundWindow() == s.hwnd) {
-                    tab->interactive_permission_generation = 0;
-                    RequestAuthorizedFolder(s, *tab);
-                }
+                const auto action = tab->folder_permission.OnDenied(res.generation,
+                    &pane == s.pane && GetForegroundWindow() == s.hwnd, tab->snapshot && tab->snapshot_path == res.path);
+                using Action = app::FolderPermission::Action;
+                if (action != Action::ShowBanner)
+                    RequestAuthorizedFolder(s, *tab, action == Action::PromptIfNeeded
+                        ? ops::FolderAuthorization::AllowPrompt : ops::FolderAuthorization::ExistingSessionOnly);
             } else if (tab->net_readonly && app::NetworkConnectPending(res.path)) {
                 // A second listing failed while the logon runs; ApplyNetworkConnect says how it went.
                 ShowConnectingBanner(*tab);
@@ -2002,18 +2110,29 @@ static bool ApplyWorkerResultToWindow(AppState& s, app::WorkResult& res, bool ag
             else tab->held_renames.clear();
             tab->SetSnapshot(listing);
             if (focusedTab) UpdateDeviceFolderWatch(s);
+            const int loaded_group = tab->EffectiveGroup();
             if (std::exchange(tab->auto_view_pending, false) && res.snapshot)
                 ApplyPictureFolderView(s, *tab, *res.snapshot);
-            tab->git_root = res.git_root;
+            if (!res.git_root.empty() && app::GitPackReady()) tab->git_root = res.git_root;
+            else tab->git_root.clear();
             tab->loading = false;
             tab->pending_generation = 0;
             tab->applied_generation = res.generation;
+            tab->folder_permission.authorized_snapshot = res.authorized_listing;
+            if (tab->wall && loaded_group != tab->EffectiveGroup()) {
+                // A wall has no group headers. Request its normal sort once,
+                // just as a manual switch does, without reapplying the default.
+                tab->pending_generation = s.worker.Refresh(tab->current_path, tab->sort_column,
+                    tab->sort_direction, tab->EffectiveGroup(), SortFolderSizes(s, *tab, tab->current_path),
+                    tab->EffectiveFolderSort());
+            }
             tab->net_readonly = false;
             tab->banner_title.clear();
             tab->banner_message.clear();
             tab->cache_unix = 0;
             if (virtual_kind == L"recycle" || fs::IsRecycleViewPath(res.path)) {
-                ApplyQueriedRecycleInfo(s, res.recycle_info);
+                if (res.recycle_info.valid) ApplyQueriedRecycleInfo(s, res.recycle_info);
+                else RequestRecycleOccupancy(s);
                 ApplyRecycleOccupancy(s);
             }
 
@@ -2032,6 +2151,9 @@ static bool ApplyWorkerResultToWindow(AppState& s, app::WorkResult& res, bool ag
             }
             const bool createdRename = createRename.has_value();
             bool startedRename = false;
+            if (focusedTab && s.renameIndex >= 0 && !tab->snapshot) {
+                HideRenameOverlay(s, false);
+            }
             if (focusedTab && (createdRename || !renameTarget.empty()) && tab->snapshot) {
                 for (int i = 0; i < static_cast<int>(tab->EntryCount()); ++i) {
                     const auto& entry = tab->EntryAt(i);
@@ -2066,11 +2188,8 @@ static bool ApplyWorkerResultToWindow(AppState& s, app::WorkResult& res, bool ag
             }
             if (tab->explorer_handoff) ExplorerTakeoverProbeNavigation(s, tab, "listing-record-before", static_cast<unsigned>(res.generation));
             if (reconcile_lease && !res.cancelled && res.snapshot) {
-                std::vector<std::wstring> selected;
-                for (int index : tab->SelectedIndices())
-                    if (index >= 0 && static_cast<size_t>(index) < tab->EntryCount() && tab->EntryVisible(index)) selected.push_back(tab->EntryAt(index).name);
+                auto selected = ApplyExplorerListingSelection(*tab);
                 auto expected = tab->explorer_handoff->names;
-                if (expected.empty()) { tab->ClearSelection(); selected.clear(); }
                 std::sort(selected.begin(), selected.end()); std::sort(expected.begin(), expected.end());
                 if (selected == expected) {
                     tab->explorer_handoff->initial_selection_revision = tab->selection_revision;
@@ -2101,6 +2220,15 @@ static bool ApplyWorkerResultToWindow(AppState& s, app::WorkResult& res, bool ag
 }
 
 void ApplyWorkerResult(AppState& s, app::WorkResult& res) {
+    if (s.store.IsRemovedVolumeResult(res.path, res.generation)) return;
+    if (fs::DriveLetterBit(res.path) & fs::RemovedDriveLetters()) {
+        // A reconnect may lag the UI event. Do not cache old files or launch
+        // an unlock prompt if somebody follows an old bookmark meanwhile.
+        res.snapshot.reset();
+        res.bitlocker_locked = false;
+        res.error = true;
+        res.listing_error = ERROR_NOT_READY;
+    }
     // A listing may be on screen in any window: update the shared data once,
     // then let every window that shares the core pick it up.
     bool has_panes = false;
@@ -2113,6 +2241,8 @@ void ApplyWorkerResult(AppState& s, app::WorkResult& res) {
                 TraceArmEligibility(window, *tab, "arm-before-shared-data", res.generation, false, 0);
         });
     });
+    if (res.path.empty())
+        res.snapshot = WithoutRemovedDriveRows(std::move(res.snapshot), fs::RemovedDriveLetters());
     const auto refresh = ApplyWorkerResultData(s.core, res);
     app::ForEachWindowSharingCore(s, [&](AppState& window) {
         ForEachPane(window, [&](app::Pane& pane) {
@@ -2228,16 +2358,28 @@ static void RefreshPathImpl(AppState& s, const std::wstring& path, RefreshReason
     // Worker generations are shared by all windows. Rebind every subscriber
     // before replacing a request, otherwise the cancelled generation strands
     // the window that requested it first.
-    std::vector<std::pair<AppState*, app::Tab*>> subscribers;
+    struct Subscriber {
+        AppState* window;
+        app::Tab* tab;
+        bool interactive;
+    };
+    std::vector<Subscriber> subscribers;
     app::ForEachWindowSharingCore(s, [&](AppState& window) {
         ForEachPane(window, [&](app::Pane& pane) {
             auto* tab = pane.ActiveTab();
-            if (tab && tab->current_path == normalized) subscribers.emplace_back(&window, tab);
+            if (!tab || tab->current_path != normalized) return;
+            // A watcher or another pane must not displace a pending authorization.
+            const auto& permission = tab->folder_permission;
+            if (permission.InFlight(tab->pending_generation)) return;
+            // A replacement ordinary listing inherits only this tab's outstanding
+            // user request. Skipping this subscriber would strand a shared generation.
+            subscribers.push_back({&window, tab, tab->pending_generation != 0 &&
+                permission.interactive == tab->pending_generation});
         });
     });
     tabs.clear();
-    for (const auto& [owner, tab] : subscribers) tabs.push_back(tab);
-    for (const auto& [owner, tab] : subscribers) {
+    for (const auto& subscriber : subscribers) tabs.push_back(subscriber.tab);
+    for (const auto& [owner, tab, interactive] : subscribers) {
         AppState& window = *owner;
         char phase[64]{};
         std::snprintf(phase, sizeof(phase), "arm-refresh-entry initial_arm=%u reason=%u",
@@ -2268,7 +2410,7 @@ static void RefreshPathImpl(AppState& s, const std::wstring& path, RefreshReason
         tab->loading = !tab->snapshot;
         tab->pending_generation = 0;
     }
-    for (const auto& [owner, tab] : subscribers) {
+    for (const auto& [owner, tab, interactive] : subscribers) {
         AppState& window = *owner;
         if (tab->pending_generation != 0) continue;
         for (app::Tab* other : tabs) {
@@ -2292,6 +2434,7 @@ static void RefreshPathImpl(AppState& s, const std::wstring& path, RefreshReason
                     SortFolderSizes(window, *tab, normalized), tab->EffectiveFolderSort());
             } catch (...) { tab->explorer_handoff.reset(); throw; }
         }
+        tab->folder_permission.interactive = interactive ? tab->pending_generation : 0;
         if (tab->explorer_handoff) {
             if (!tab->pending_generation) tab->explorer_handoff.reset();
             else {
@@ -2305,6 +2448,12 @@ static void RefreshPathImpl(AppState& s, const std::wstring& path, RefreshReason
 
 void RevalidateVisibleFolders(AppState& s) {
     std::vector<std::wstring> paths = VisibleFolderPaths(s);
+    // A hidden phone tab might have missed both a Shell notification and the
+    // result of a listing started before the tab switch. Recheck on activation.
+    ForEachPane(s, [&](app::Pane& pane) {
+        if (const app::Tab* tab = pane.ActiveTab(); IsDeviceTab(tab))
+            paths.push_back(tab->current_path);
+    });
     std::sort(paths.begin(), paths.end());
     paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
     for (const std::wstring& path : paths) {
@@ -2349,6 +2498,58 @@ void FollowMovedFolder(AppState& s, const std::wstring& from, const std::wstring
         InvalidateRect(window.hwnd, nullptr, FALSE);
     });
     if (moved_any) SyncVisibleWatches(s);
+}
+
+void HandleRemovedVolumeTabs(AppState& s, DWORD removed_mask) {
+    if (!removed_mask) return;
+    s.store.DiscardVolumeSnapshots(removed_mask, s.worker.LastIssuedGeneration());
+    bool changed = false;
+    ForEachPane(s, [&](app::Pane& pane) {
+        auto& tab = pane.view;
+        if ((fs::DriveLetterBit(tab.current_path) & removed_mask) != 0) {
+            if (&tab == ActiveTab(s)) {
+                CancelFileClick(s);
+                s.detailsPreview.Close();
+                if (s.renameIndex >= 0) HideRenameOverlay(s, false);
+                if (s.addressEditing) {
+                    s.addressLiveDue = s.addressHistoryDue = 0;
+                    HideAddressEditor(s, false);
+                }
+            }
+            // Forced relocation is not a Back destination. Leave history alone;
+            // bump the view identity for delayed editor, notify and reveal work.
+            ++tab.view_generation;
+            tab.filter_text.clear();
+            tab.virtual_header_note.clear();
+            tab.tree.reset();
+            tab.column_strip = {};
+            tab.SetSnapshot(nullptr);
+            StartLoadingPath(s, tab, L"");
+            changed = true;
+        }
+        if (!tab.current_path.empty()) return;
+        auto kept = WithoutRemovedDriveRows(tab.snapshot, removed_mask);
+        if (kept == tab.snapshot) return;
+        // A vanished row must not transfer selection to the drive below it.
+        std::vector<int> selected;
+        int focus = -1, next = 0;
+        for (size_t i = 0; i < tab.snapshot->size(); ++i) {
+            if (fs::DriveLetterBit((*tab.snapshot)[i].full_path) & removed_mask) continue;
+            if (tab.IsSelected(static_cast<int>(i))) {
+                selected.push_back(next);
+                if (tab.selected_index == static_cast<int>(i)) focus = next;
+            }
+            ++next;
+        }
+        tab.SetSnapshot(std::move(kept));
+        tab.SelectIndices(selected);
+        if (focus >= 0) tab.selected_index = tab.selection_anchor = focus;
+        changed = true;
+    });
+    if (changed) {
+        SyncTaskbarWindowTitle(s);
+        InvalidateRect(s.hwnd, nullptr, FALSE);
+    }
 }
 
 void ApplyBitLockerUnlock(AppState& s, const std::wstring& root, bool unlocked) {
@@ -2423,6 +2624,13 @@ void RefreshActiveTab(AppState& s, RefreshReason reason) {
     RefreshPath(s, tab->current_path, reason);
 }
 
+void RefreshFolderFromUser(AppState& s) {
+    auto* tab = ActiveTab(s);
+    if (!tab || tab->folder_permission.InFlight(tab->pending_generation)) return;
+    RefreshActiveTab(s);
+    tab->folder_permission.interactive = tab->pending_generation;
+}
+
 void QueueSnapshotValidation(AppState& s, app::Tab& tab) {
     if (tab.loading || tab.current_path.empty() ||
         fs::IsVirtualPath(tab.current_path) || fs::IsUncPath(tab.current_path) ||
@@ -2488,7 +2696,8 @@ static bool ApplyNotifiesToVisible(AppState& s, const std::wstring& path,
              (prepared && std::any_of(prepared->metadata.begin(), prepared->metadata.end(),
                  [&](const auto& item) { return item.second && is_folder(*item.second); })));
         if (tab->sort_column >= ui::SortColumn::MediaTaken ||
-            app::IsMediaGroup(app::GroupByFromInt(tab->EffectiveGroup())) || size_uses_folder_totals) {
+            app::IsMediaGroup(app::GroupByFromInt(tab->EffectiveGroup())) ||
+            app::IsExtensionGroup(app::GroupByFromInt(tab->EffectiveGroup())) || size_uses_folder_totals) {
             need_full = true;
             return;
         }
@@ -2962,7 +3171,7 @@ void NavigateTo(AppState& s, const std::wstring& path) {
         fs::IsDevicePath(normalized) || pulse::extensions::vfs::IsVfsPath(normalized);
     if (!ephemeral_virtual) RecordSearchHistory(s, normalized);
     StartLoadingPath(s, *tab, normalized);
-    tab->interactive_permission_generation = tab->pending_generation;
+    tab->folder_permission.interactive = tab->pending_generation;
     SyncTaskbarWindowTitle(s);
     RestoreNavigationReturnSelection(s, *tab, returnedChild);
     RememberPath(s, normalized);
@@ -3240,7 +3449,7 @@ void TransferToTarget(AppState& s, bool move) {
     }
     if (fs::IsVirtualPath(dst->current_path) || dst->net_readonly ||
         app::IsUncServerRoot(dst->current_path)) return;
-    std::vector<std::wstring> paths = SelectedFullPaths(*src);
+    std::vector<std::wstring> paths = SelectedFullPaths(*src, true);
     if (paths.empty()) return;
     const auto destinations = TreeTransferDestinationsForTab(*dst);
     bool moved = false;
@@ -3324,7 +3533,7 @@ void TransferSelectionToFolder(AppState& s, const std::wstring& folder, bool mov
         return;
     }
     if (fs::IsVirtualPath(folder) || app::IsUncServerRoot(folder)) return;
-    std::vector<std::wstring> paths = SelectedFullPaths(*src);
+    std::vector<std::wstring> paths = SelectedFullPaths(*src, true);
     if (paths.empty()) return;
     ops::OpRequest req;
     req.type = move ? ops::OpType::Move : ops::OpType::Copy;
@@ -3433,10 +3642,12 @@ void SetGroupBy(AppState& s, int group_by) {
     // The recycle bin groups by deleted date (mtime) or original folder.
     const bool multi = pulse_view && (kind == L"search" || kind == L"saved-search" ||
                                       app::IsTagViewKind(kind) || kind == L"recycle");
-    if (!recent && !multi && (tab->current_path.empty() || fs::IsVirtualPath(tab->current_path))) return;
+    const bool vfs_folder = pulse::extensions::vfs::IsVfsPath(tab->current_path);
+    if (!recent && !multi && !vfs_folder && (tab->current_path.empty() || fs::IsVirtualPath(tab->current_path))) return;
     const app::GroupBy by = app::GroupByFromInt(group_by);
     // Tag groups need one parent folder; Recent keeps its opened-time order.
-    if ((recent || multi) && (by == app::GroupBy::Tag || app::IsMediaGroup(by))) return;
+    if ((recent || multi) && (by == app::GroupBy::Tag || app::IsMediaGroup(by) || app::IsExtensionGroup(by))) return;
+    if (vfs_folder && (by == app::GroupBy::Tag || app::IsMediaGroup(by))) return;
     if (!multi && by == app::GroupBy::Location) return;
     SyncTagGroups(s);
     if (s.appPrefs.folder_groups.Set(tab->current_path, by)) s.appPrefs.Save();
@@ -3466,14 +3677,9 @@ void SetGroupBy(AppState& s, int group_by) {
 static void OpenThisPcLauncher(AppState& s, const fs::DirEntry& e) {
     const std::wstring_view prefix = app::kThisPcLauncherPrefix;
     if (!std::wstring_view(e.full_path).starts_with(prefix)) return;
-    const std::wstring clsid = e.full_path.substr(prefix.size());
-    for (const auto& launcher : app::CurrentThisPcLaunchers()) {
-        if (_wcsicmp(launcher.clsid.c_str(), clsid.c_str()) != 0) continue;
-        if (!launcher.target.empty()) {
-            NavigateTo(s, launcher.target);
-            return;
-        }
-        break;
+    if (const std::wstring folder = app::ThisPcLauncherFolder(e.full_path); !folder.empty()) {
+        NavigateTo(s, folder);
+        return;
     }
     wchar_t data[MAX_PATH]{};
     const DWORD n = GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", data, ARRAYSIZE(data));
@@ -3603,7 +3809,24 @@ bool HandlePaneBannerPress(AppState& s, const ui::HitTestResult& hit) {
     if (hit.region != ui::HitTestResult::PaneBannerButton) return false;
     using A = ui::PaneBannerAction;
     switch (static_cast<A>(hit.index)) {
-    case A::Retry:
+    case A::ExpandRelated:
+    case A::CollapseRelated: {
+        auto* tab = ActiveTab(s);
+        if (!tab || !tab->content_results || !tab->content_results->RelatedCount()) break;
+        tab->ClearSelection();
+        tab->scroll_y = 0;
+        tab->content_results->ShowRelated(static_cast<A>(hit.index) == A::ExpandRelated,
+            app::ContentFilter(tab->filter_text, s.places));
+        break;
+    }
+    case A::Retry: {
+        const auto* tab = ActiveTab(s);
+        if (tab && tab->banner_title == l10n::Get(l10n::StringId::LocalFolderPermissionTitle))
+            RefreshFolderFromUser(s);
+        else
+            RefreshActiveTab(s);
+        break;
+    }
     case A::Reconnect:
     case A::Unlock:
     case A::Refresh:
@@ -3839,22 +4062,29 @@ void OpenFolderTab(AppState& s, const std::wstring& path) {
     if (!ActivateExistingFolderTab(s, path)) NewTab(s, path);
 }
 
-void SelectNameInTab(AppState& s, app::Tab& tab, const std::wstring& name) {
+void SelectNameInTab(AppState& s, app::Tab& tab, const std::wstring& name, bool direct_reveal) {
+    tab.pending_external_reveal_name = direct_reveal ? name : std::wstring{};
     tab.pending_selected_names = {name};
     tab.pending_selected_name = name;
     tab.pending_selection_revision = tab.selection_revision;
     tab.pending_ensure_selection_visible = true;
     tab.pending_selection_revision = tab.selection_revision;
-    if (!tab.snapshot) return;
+    if (!tab.snapshot || (direct_reveal && tab.snapshot_path != tab.current_path)) return;
     const auto& entries = *tab.snapshot;
     for (size_t i = 0; i < entries.size(); ++i) {
         if (_wcsicmp(entries[i].name.c_str(), name.c_str()) != 0 ||
             !tab.EntryVisible(static_cast<int>(i))) continue;
         tab.SelectOnly(static_cast<int>(i));
         tab.pending_selection_revision = tab.selection_revision;
+        if (direct_reveal && !tab.pending_generation) tab.pending_external_reveal_name.clear();
         EnsureRowVisible(s, tab, static_cast<int>(i));
-        break;
+        return;
     }
+    // A warm tab may not yet include a newly created target. Start one
+    // listing if no request is already outstanding; the explicit one-shot
+    // survives changes of generation but not a deliberate user selection.
+    if (direct_reveal && !tab.pending_generation && !tab.current_path.empty() &&
+        !fs::IsVirtualPath(tab.current_path)) RefreshPath(s, tab.current_path, RefreshReason::FileChange);
 }
 
 void NewBackgroundTab(AppState& s, const std::wstring& path) {
@@ -3902,6 +4132,7 @@ static void ClampSettingsScroll(AppState& s) {
 }
 
 void OpenSettingsTab(AppState& s, int page) {
+    if (!s.settingsDiscovery.navigating) app::ResetSettingsPlace(s);
     if (!IsSettingsTab(ActiveTab(s))) s.settings.set_return_tab(s.window_tabs.Active());
     s.settings.SelectPage(page);
     const std::wstring path = app::MakeSettingsPath(

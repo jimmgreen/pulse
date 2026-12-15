@@ -12,6 +12,7 @@
 #include <vector>
 #include <condition_variable>
 #include <mutex>
+#include <memory>
 #include <optional>
 #include <thread>
 #include <windows.h>
@@ -166,11 +167,17 @@ public:
     std::vector<QuickAccessBadge> quick_access_badges;
     std::vector<RecentItem> recent_items;
     int active_workspace = -1;
+    // 库 rows opened in the quick-access sidebar (bit = BuiltinQuickAccess);
+    // this run only, not written to places.json.
+    uint32_t library_expanded_mask = 0;
     bool persist = true; // self-test can disable disk writes
     bool load_failed = false;
 
     void EnsureDefaults();
     bool Load();
+    // Worker-only snapshot. No default seeding, migration writes or catalog writers.
+    static std::shared_ptr<const PlacesCatalog> ReadOnlyTags(const std::wstring& dir,
+        const struct TagCatalogSnapshot* fallback = nullptr);
     bool Save() const;
     // UI-owned batch: reuse mutation helpers while queueing one final disk snapshot.
     class ScopedAsyncSave {
@@ -323,6 +330,8 @@ public:
     void SetTagSidebarMode(TagSidebarMode mode);
 
 private:
+    bool LoadImpl(const std::wstring& dir, bool tags_only);
+    void LoadOtherPlaces(const std::wstring& json);
     friend struct PlacesPersistenceAudit;
 #ifdef PULSE_PLACES_SAVE_TEST
     friend struct PlacesSaveTestAccess;

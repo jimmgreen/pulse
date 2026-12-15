@@ -9,6 +9,7 @@
 #include <d2d1_3.h>
 #include <dwrite_3.h>
 #include <wincodec.h>
+#include <wrl/client.h>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -56,6 +57,11 @@ public:
     // Secondary tool/progress windows sharing the UI thread's DXGI device use
     // sync_interval=0 so their Present() never VSync-stalls the main window.
     void SetSyncInterval(UINT interval) { sync_interval_ = interval; }
+    UINT SyncInterval() const noexcept { return sync_interval_; }
+    // Keeps a DirectComposition swap chain's backing height at >= logical height with
+    // headroom_px slack and clips the root visual to logical (width_, height_), so
+    // frequent height-only resizes (e.g. header_scroll) avoid d3d->Flush()+ResizeBuffers().
+    void SetGrowOnlyHeight(bool enabled, int headroom_px = 384);
     struct SharedThreadDevices {
         ID3D11Device* d3d = nullptr;
         IDXGIDevice1* dxgi = nullptr;
@@ -80,6 +86,7 @@ public:
     static void PrefetchSharedDevice();
     const std::wstring& InitializationError() const { return initialization_error_; }
     void Shutdown();
+    void TrimIdleTextCaches() noexcept;
     void HibernateHiddenSurface() noexcept;
     void EnsureAwake() noexcept;
     static void TrimThreadGraphicsForBackground() noexcept;
@@ -88,23 +95,67 @@ public:
     // a whole frame. Ignored unless CanPresentPartial().
     // Reports swap-chain/DirectComposition submission status; S_OK alone means
     // both succeeded. Existing callers may deliberately ignore the status.
-    HRESULT Present(const RECT* dirty = nullptr);
+#ifdef PULSE_WITH_SELFTEST
+    HRESULT LastPresentCountForTest(UINT* count) const {
+        return swapChain_.get() ? swapChain_->GetLastPresentCount(count) : E_FAIL;
+    }
+#endif
+    // Transfer the existing premultiplied chain to a WUC root in the same HWND slot.
+    bool IsCurrentForeground(IDXGISwapChain1* chain) const { return chain && chain == swapChain_.get(); }
+    IDXGISwapChain1* DetachForeground();
+    bool RestoreForeground();
+    // Optional second DirectComposition layer below the UI swapchain (e.g. dedicated-thread
+    // Liquid Glass swapchain). Passing nullptr detaches and releases the backdrop visual.
+    // When defer_commit is true, marks DComp dirty without committing immediately so the
+    // upcoming Present() commits backdropVisual_ + compositionVisual_ atomically.
+    bool SetBackdropSwapChain(IDXGISwapChain1* sc, bool defer_commit = false);
+    void SetBackdropClip(int w, int h, bool defer_commit = false);
+    bool HasBackdropSwapChain() const noexcept { return backdropVisual_.get() != nullptr; }
+    uint64_t DCompCommitCount() const noexcept { return dcomp_commit_count_; }
+    bool DCompDirty() const noexcept { return dcomp_dirty_; }
+    UINT SwapChainFlags() const noexcept { return swapchain_flags_; }
+    // Non-blocking check against the DXGI waitable latency object so rapid WM_MOUSEMOVE
+    // bursts can skip into the next VBlank before BeginDraw() instead of stalling inside EndDraw().
+    bool TryAcquireFrameSlot(DWORD timeout_ms = 0) noexcept;
+    bool LastPresentSkippedStillDrawing() const noexcept { return last_present_ == DXGI_ERROR_WAS_STILL_DRAWING; }
+    HRESULT Present(const RECT* dirty = nullptr, bool skip_frame_copy = false);
+    // Partial present supporting 1..N dirty rects (e.g. perimeter rim strips for
+    // pointer glare updates without touching interior pixels).
+    HRESULT PresentDirtyRects(const RECT* dirty_rects, UINT count, bool skip_frame_copy = false);
     // Partial redraw (plans/Pulse_局部重绘方案.md): the swap chain keeps its
     // buffers (FLIP_SEQUENTIAL) and the last frame reached the screen whole,
     // so the next one may redraw part of it. PULSE_PARTIAL_REDRAW=0 turns it off.
     static bool PartialRedrawEnabled();
     bool CanPresentPartial() const {
         return partial_swap_ && !full_next_ && !device_lost_ && !captureNext_ &&
-            (!FrameCopyEnabled() || frameCopy_.get());
+            (!WantsFrameCopy() || frameCopy_.get());
     }
     void ForceFullFrame() { full_next_ = true; }
+    // The last Present: S_OK once DWM took the frame; DXGI_STATUS_OCCLUDED while the window
+    // cannot show it (hidden), which drops the frame; E_PENDING before the first.
+    HRESULT LastPresent() const { return last_present_; }
     // A lost device, or a swap chain that could not be resized: the next
     // Recover() rebuilds the window's graphics.
     void NotifyDeviceLost(HRESULT reason);
     bool Recover();
     bool NeedsRecovery() const { return device_lost_; }
     bool SaveSnapshot(const wchar_t* path);
+    // The frame just drawn (after EndDraw, before Present) inside region, clamped to the window
+    // (region is updated): premultiplied BGRA rows.
+    bool ReadPixels(RECT& region, std::vector<uint32_t>& out);
+    // GPU-only copy of a clamped client-pixel region of the current target bitmap into a
+    // device-shared ID2D1Bitmap1 on this compositor's ID2D1Device (zero CPU readback).
+    // Reuses `in_out` in place when pixel size and format match; safe inside BeginDraw/EndDraw
+    // (flushes pending D2D commands to GPU first when `flush_dc` is true).
+    bool CopyTargetRegionToBitmap(RECT& region,
+                                  Microsoft::WRL::ComPtr<ID2D1Bitmap1>& in_out,
+                                  bool flush_dc = true);
+    // Test hook: with PULSE_TEST_FRAME_DUMP naming a folder and a tag set, every
+    // Present also saves its frame as <folder>\<tag>-<window class>.png (last frame wins).
+    static void SetFrameDumpTag(const std::wstring& tag);
 
+    ID3D11Device* GlassSourceDevice() const noexcept { return d3dDevice_.get(); }
+    ID2D1Device* D2DDevice() const noexcept { return d2dDevice_.get(); }
     ID2D1DeviceContext* Dc() const {
         const_cast<Compositor*>(this)->EnsureAwake();
         return dc_.get();
@@ -167,6 +218,21 @@ public:
     // same device; FrameCopy() is null until a frame has been presented.
     static void SetFrameCopyEnabled(bool enabled) noexcept;
     static bool FrameCopyEnabled() noexcept;
+    // Per-window opt-out when the window uses native WUC menus/dialogs (e.g.
+    // Win11 Liquid Glass) and no popup/dialog reads FrameCopy(); frees the
+    // full-window frameCopy_ GPU bitmap immediately.
+    void SetFrameCopySuppressed(bool suppressed) noexcept;
+    // The address flyout reads the owner only while tracking, including when ordinary
+    // menu acrylic is disabled. Its first frame must be complete on a flip swap chain.
+    void TrackFlyoutFrames(bool active) {
+        if (active) {
+            if (++flyout_frames_ == 1) ForceFullFrame();
+        } else if (flyout_frames_) --flyout_frames_;
+        if (!WantsFrameCopy()) frameCopy_.reset();
+    }
+    bool TrackingFlyoutFrames() const { return flyout_frames_; }
+    bool WantsFrameCopy() const { return flyout_frames_ || (FrameCopyEnabled() && !frame_copy_suppressed_); }
+    bool FrameCopySuppressed() const noexcept { return frame_copy_suppressed_; }
     ID2D1Bitmap1* FrameCopy() const { return frameCopy_.get(); }
     // Counts the copies, so a reader can tell the frame has changed.
     unsigned long long FrameCopySerial() const { return frameCopySerial_; }
@@ -181,7 +247,8 @@ public:
     // The window of this thread whose frame copy shows right under `dialog`
     // (screen rect `area`); null when another program's window is in between
     // or nothing of ours is there.
-    static Compositor* FrameSourceUnder(HWND dialog, const RECT& area);
+    // A cascade can ignore only its own root and sibling/ancestor popup windows.
+    static Compositor* FrameSourceUnder(HWND dialog, const RECT& area, HWND menu_root = nullptr);
 
     // Theme reveal: the next Present() also keeps that frame in HeldFrame()
     // until ReleaseHeldFrame() (or a resize / device loss drops it).
@@ -207,24 +274,37 @@ private:
     void CopyFrame(const RECT* dirty);
     void ResizeSwapChain();
     bool ResizeSwapChainTo(int width, int height);
+    void ApplyVisualClip() noexcept;
+    void ApplyBackdropClip() noexcept;
+    HRESULT CommitCompositionHr() noexcept;
+    void CloseLatencyWaitable() noexcept;
     static bool IsDeviceLost(HRESULT hr);
 
     HWND hwnd_ = nullptr;
     bool composition_above_children_ = false;
     UINT sync_interval_ = 1;
+    bool grow_only_height_ = false;
+    int height_headroom_ = 384;
     int width_ = 0;
     int height_ = 0;
+    int backing_width_ = 0;
+    int backing_height_ = 0;
+    int backdrop_clip_w_ = 0;
+    int backdrop_clip_h_ = 0;
 
     ComPtr<ID3D11Device> d3dDevice_;
     ComPtr<IDXGIDevice1> dxgiDevice_;
     ComPtr<IDXGISwapChain1> swapChain_;
     ComPtr<IDCompositionDevice> compositionDevice_;
     ComPtr<IDCompositionTarget> compositionTarget_;
+    ComPtr<IDCompositionVisual> rootVisual_;
+    ComPtr<IDCompositionVisual> backdropVisual_;
     ComPtr<IDCompositionVisual> compositionVisual_;
     ComPtr<ID2D1Factory1> d2dFactory_;
     ComPtr<ID2D1Device> d2dDevice_;
     ComPtr<ID2D1DeviceContext> dc_;
     ComPtr<ID2D1Bitmap1> targetBitmap_;
+    unsigned flyout_frames_ = 0;
     ComPtr<ID2D1Bitmap1> frameCopy_;
     unsigned long long frameCopySerial_ = 0;
     ComPtr<ID2D1Bitmap1> held_;
@@ -245,8 +325,15 @@ private:
     bool transparentComposition_ = false;
     bool device_lost_ = false;
     bool partial_swap_ = false;   // FLIP_SEQUENTIAL: buffers keep their pixels
+    HRESULT last_present_ = E_PENDING;
     bool full_next_ = true;       // new buffers, a skipped or occluded present
     bool hibernated_ = false;
+    bool frame_copy_suppressed_ = false;
+    UINT swapchain_flags_ = 0;
+    HANDLE frame_latency_waitable_ = nullptr;
+    bool latency_token_held_ = false;
+    bool dcomp_dirty_ = false;
+    uint64_t dcomp_commit_count_ = 0;
 };
 
 } // namespace pulse::ui

@@ -1,4 +1,5 @@
 #include "isolated_start_pin.h"
+#include "../common/child_job.h"
 #include "../common/current_user_security.h"
 #include <mutex>
 #include <shellapi.h>
@@ -7,11 +8,14 @@
 namespace pulse::shell {
 namespace {
 constexpr DWORD limit = 1024 * 1024;
+constexpr ULONGLONG idle_ms = 30000;
+constexpr ULONGLONG session_ms = 120000;
 struct IdleChild {
     std::mutex mutex;
     HANDLE pipe = INVALID_HANDLE_VALUE;
     HANDLE process = nullptr;
     HANDLE job = nullptr;
+    ULONGLONG returned_at = 0;
     ~IdleChild() {
         if (pipe != INVALID_HANDLE_VALUE)
             CloseHandle(pipe);
@@ -119,6 +123,7 @@ void IsolatedStartPinSession::ReturnIdle() {
             pool.pipe = std::exchange(pipe_, INVALID_HANDLE_VALUE);
             pool.process = std::exchange(process_, nullptr);
             pool.job = std::exchange(job_, nullptr);
+            pool.returned_at = GetTickCount64();
         }
     }
     // A second active session never waits for the pooled one; surplus children exit here.
@@ -157,13 +162,17 @@ void IsolatedStartPinSession::Prewarm() {
 }
 HRESULT IsolatedStartPinSession::AcquireProcess() {
     auto &pool = Pool();
+    ULONGLONG returned_at = 0;
     {
         std::lock_guard lock(pool.mutex);
         pipe_ = std::exchange(pool.pipe, INVALID_HANDLE_VALUE);
         process_ = std::exchange(pool.process, nullptr);
         job_ = std::exchange(pool.job, nullptr);
+        returned_at = pool.returned_at;
     }
-    if (process_ && WaitForSingleObject(process_, 0) != WAIT_TIMEOUT)
+    // Don't send a new menu to a child about to time out in its idle read.
+    if (process_ && (GetTickCount64() - returned_at >= idle_ms - 1000 ||
+                     WaitForSingleObject(process_, 0) != WAIT_TIMEOUT))
         Destroy();
     HRESULT hr = S_OK;
     if (!process_) {
@@ -197,16 +206,6 @@ HRESULT IsolatedStartPinSession::AcquireProcess() {
             Destroy();
             return create_error;
         }
-        SIZE_T bytes = 0;
-        InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
-        std::vector<uint8_t> attrs(bytes);
-        STARTUPINFOEXW si{};
-        si.StartupInfo.cb = sizeof(si);
-        si.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrs.data());
-        BOOL initialized = InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &bytes);
-        BOOL ready =
-            initialized && UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                                                     &child_pipe, sizeof(child_pipe), nullptr, nullptr);
         wchar_t exe[32768]{};
         GetModuleFileNameW(nullptr, exe, 32768);
         std::wstring path(exe);
@@ -215,19 +214,12 @@ HRESULT IsolatedStartPinSession::AcquireProcess() {
         std::wstring cmd = L"\"" + path + L"\" --isolated-start-pin " +
                            std::to_wstring(reinterpret_cast<uintptr_t>(child_pipe));
         PROCESS_INFORMATION pi{};
-        BOOL created =
-            ready && CreateProcessW(path.c_str(), cmd.data(), nullptr, nullptr, TRUE,
-                                    EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_SUSPENDED,
-                                    nullptr, nullptr, &si.StartupInfo, &pi);
+        const bool created = process::CreateJobChild(job_, path.c_str(), cmd.data(), CREATE_NO_WINDOW,
+                                                    nullptr, {}, {&child_pipe, 1}, pi);
         hr = created ? S_OK : Error();
-        if (initialized)
-            DeleteProcThreadAttributeList(si.lpAttributeList);
         CloseHandle(child_pipe);
         if (created) {
             process_ = pi.hProcess;
-            if (!AssignProcessToJobObject(job_, process_) ||
-                ResumeThread(pi.hThread) == static_cast<DWORD>(-1))
-                hr = Error();
             CloseHandle(pi.hThread);
         }
         if (FAILED(hr)) {
@@ -354,10 +346,12 @@ int RunIsolatedStartPin(int argc, wchar_t **argv) {
             owner = nullptr;
         };
         for (;;) {
-            const ULONGLONG deadline = GetTickCount64() + 120000;
+            ULONGLONG deadline = GetTickCount64() + (bind ? session_ms : idle_ms);
             DWORD size = 0;
             if (FAILED(Transfer(pipe, &size, sizeof(size), false, nullptr, deadline, true)) || size > limit)
                 break;
+            // The idle timeout applies only up to the start of the next request.
+            deadline = GetTickCount64() + session_ms;
             std::vector<uint8_t> payload(size);
             if (FAILED(Transfer(pipe, payload.data(), size, false, nullptr, deadline, true)))
                 break;

@@ -1,4 +1,10 @@
 #include "../app/duplicate_scan.h"
+#include "../app/dup_recycle_preflight.h"
+#include "../app/ai_dup_scan.h"
+#include <chrono>
+#include <fstream>
+#include <tuple>
+#include <stdexcept>
 #include "../ops/ops_manager.h"
 #include <algorithm>
 #include <filesystem>
@@ -132,6 +138,26 @@ void TestCleanupGuard() {
         ops::DuplicateCleanupGuard guard;
         Check(!guard.Validate({group}, sources, running), L"changed candidate content is rejected despite matching metadata");
     }
+    {
+        const auto kept_two = (root / L"keeper-two.bin").wstring();
+        const auto extra_two = (root / L"extra-two.bin").wstring();
+        Check(write(kept_two, bytes) && write(extra_two, bytes), L"independent group fixture created");
+        ops::DuplicateCleanupGroup valid{snapshot(kept_two), {snapshot(extra_two)}};
+        {
+            ops::DuplicateCleanupGuard guard;
+            const auto selected = guard.ValidateSelection({group, valid}, {extra, extra_two}, running);
+            Check(selected.plan_valid && !selected.cancelled && selected.rejected_groups == 1 &&
+                  selected.accepted == std::vector<std::wstring>{extra_two},
+                  L"stale content rejects its whole group without blocking an independent verified group");
+        }
+        {
+            ops::DuplicateCleanupGuard guard;
+            const auto invalid = guard.ValidateSelection({group, valid}, {extra_two, extra}, running);
+            Check(!invalid.plan_valid && invalid.accepted.empty() && !invalid.bytes_read,
+                  L"wrong source ordering rejects the whole plan before reading or accepting anything");
+        }
+        Check(DeleteFileW(extra_two.c_str()) && DeleteFileW(kept_two.c_str()), L"extra guard fixtures cleaned up");
+    }
     Check(write(extra, bytes, &timestamp), L"candidate fixture restored");
     {
         auto stale = group; ++stale.keeper.modified;
@@ -148,9 +174,173 @@ void TestCleanupGuard() {
           L"guard fixture handles released and isolated files cleaned up");
 }
 
+void TestRecyclePreflight() {
+    using namespace app::dup;
+    std::atomic<bool> stop{false};
+    std::map<wchar_t, RecycleDemand> demand;
+    AddRecycleDemand(demand[L'C'], 850);
+    AddRecycleDemand(demand[L'D'], 50);
+    const auto known = [](wchar_t drive, uint64_t, const std::atomic<bool>&) {
+        return drive == L'C' ? RecycleCapacity{true, true, 1000, 300}
+                             : RecycleCapacity{true, true, 100, 20};
+    };
+    auto result = PlanRecycle(demand, known, stop);
+    Check(result.kind == RecycleDecisionKind::Tight && result.drive == L'C' && result.free == 700,
+          L"candidate size and the tight warning are derived per drive");
+    AddRecycleDemand(demand[L'D'], 101);
+    result = PlanRecycle(demand, known, stop);
+    Check(result.kind == RecycleDecisionKind::Permanent && result.drive == L'D',
+          L"oversized file is classified as permanent on its own volume");
+    Check(!NeedsPermanentDelete(known(L'C', 850, stop), 850) &&
+          !NeedsPermanentDelete(known(L'D', 101, stop), 50) &&
+          NeedsPermanentDelete(known(L'D', 101, stop), 101) &&
+          !NeedsPermanentDelete({}, 101) && NeedsPermanentDelete({true, false}, 1),
+          L"split mixed drives and oversized files without promoting smaller or unknown files");
+    const auto unknown = [](wchar_t drive, uint64_t, const std::atomic<bool>&) {
+        return drive == L'C' ? RecycleCapacity{true, false} : RecycleCapacity{};
+    };
+    Check(PlanRecycle(demand, unknown, stop).kind == RecycleDecisionKind::Unknown,
+          L"uncertain mixed-volume policy never authorizes permanent deletion");
+    const auto empty_capacity = [](wchar_t, uint64_t, const std::atomic<bool>&) {
+        return RecycleCapacity{true, true, 100, 100};
+    };
+    const auto zero = PlanRecycle({{L'X', {1, 1}}}, empty_capacity, stop);
+    Check(zero.kind == RecycleDecisionKind::Tight && zero.free == 0,
+          L"zero space is a valid tight warning, not an unknown sentinel");
+    RecycleDemand saturated{UINT64_MAX - 5, 2};
+    AddRecycleDemand(saturated, 10);
+    Check(saturated.total == UINT64_MAX && saturated.largest == 10, L"large demand saturates without wrapping");
+
+    constexpr UINT heartbeat = WM_APP + 15, ready = WM_APP + 16;
+    const HWND window = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr,
+                                         GetModuleHandleW(nullptr), nullptr);
+    Check(window != nullptr, L"create isolated Windows message target");
+    if (!window) return;
+    const DWORD ui_tid = GetCurrentThreadId();
+    const auto synchronous_start = GetTickCount64();
+    PostMessageW(window, heartbeat, 0, 0);
+    const auto inline_result = PlanRecycle({{L'D', {25, 25}}},
+        [](wchar_t, uint64_t, const std::atomic<bool>&) {
+            Sleep(250);
+            return RecycleCapacity{true, true, 512, 16};
+        }, stop);
+    MSG baseline_message{};
+    const bool baseline_dispatched = PeekMessageW(&baseline_message, window, heartbeat, heartbeat, PM_REMOVE);
+    if (baseline_dispatched) DispatchMessageW(&baseline_message);
+    const auto inline_lag = GetTickCount64() - synchronous_start;
+    Check(baseline_dispatched && inline_lag >= 240 && inline_result.kind == RecycleDecisionKind::Room,
+          L"an inline slow probe delays an already-posted Windows message");
+    wprintf(L"[PROBE] synchronous_heartbeat_ms=%llu\n", static_cast<unsigned long long>(inline_lag));
+    for (const bool cancel_after_heartbeat : {false, true}) {
+        const auto job = std::make_shared<RecycleProbeJob>();
+        const auto began = GetTickCount64();
+        const auto ran_on = std::make_shared<std::atomic<DWORD>>(0);
+        const bool started = StartRecycleProbe(job, std::map<wchar_t, RecycleDemand>{{L'D', {25, 25}}},
+            [ran_on](wchar_t, uint64_t, const std::atomic<bool>& cancelled) {
+                *ran_on = GetCurrentThreadId();
+                const auto start = GetTickCount64();
+                while (!cancelled.load() && GetTickCount64() - start < 250) Sleep(1);
+                return RecycleCapacity{true, true, 512, 16};
+            }, [window, ready] { PostMessageW(window, ready, 0, 0); });
+        PostMessageW(window, heartbeat, 0, 0);
+        bool dispatched_during_probe = false, notified = false;
+        uint64_t heartbeat_ms = 0;
+        MSG msg{};
+        while (started && !notified && GetTickCount64() - began < 2000) {
+            if (!PeekMessageW(&msg, window, 0, 0, PM_REMOVE)) { Sleep(1); continue; }
+            if (msg.message == heartbeat) {
+                heartbeat_ms = GetTickCount64() - began;
+                dispatched_during_probe = !job->ready.load(std::memory_order_acquire);
+                if (cancel_after_heartbeat) job->cancel = true;
+            } else if (msg.message == ready) {
+                notified = job->ready.load(std::memory_order_acquire);
+            }
+            DispatchMessageW(&msg);
+        }
+        Check(started && dispatched_during_probe && notified &&
+             (!cancel_after_heartbeat ? ran_on->load() != 0 && ran_on->load() != ui_tid : true),
+             cancel_after_heartbeat ? L"cancel can be processed in the Windows pump during the probe"
+                                    : L"the Windows pump processes input while slow capacity I/O runs elsewhere");
+        Check(notified && job->decision.kind == (cancel_after_heartbeat ? RecycleDecisionKind::Unknown : RecycleDecisionKind::Room),
+              L"posted result is complete; cancelled work does not return a confirmation");
+        wprintf(L"[PROBE] cancel=%d heartbeat_ms=%llu ready_ms=%llu\n", cancel_after_heartbeat,
+                 static_cast<unsigned long long>(heartbeat_ms),
+                 static_cast<unsigned long long>(GetTickCount64() - began));
+    }
+    DestroyWindow(window);
+}
+
+bool BenchCompare() {
+    namespace fs = std::filesystem;
+    using Clock = std::chrono::steady_clock;
+    using namespace pulse::app::ai;
+    const auto base = fs::absolute(L"bench_data").lexically_normal();
+    const auto root = base / (L"duplicate-check-ab-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+    if (!fs::create_directories(root)) return false;
+    const auto snapshot = [](const fs::path& p) {
+        WIN32_FILE_ATTRIBUTE_DATA d{};
+        if (!GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &d)) throw std::runtime_error("stat");
+        return ops::DuplicateCleanupFile{p.wstring(),
+            (static_cast<uint64_t>(d.nFileSizeHigh) << 32) | d.nFileSizeLow,
+            (static_cast<uint64_t>(d.ftLastWriteTime.dwHighDateTime) << 32) | d.ftLastWriteTime.dwLowDateTime};
+    };
+    for (const auto& [label, count, bytes] : {std::tuple<const char*, int, size_t>{"large", 24, 8 * 1024 * 1024},
+                                               {"tiny", 1024, 4096}}) {
+        std::vector<ops::DuplicateCleanupGroup> groups;
+        std::vector<std::wstring> candidates;
+        const auto data_root = root / label;
+        fs::create_directory(data_root);
+        std::vector<char> data(bytes);
+        for (int i = 0; i < count; ++i) {
+            uint32_t seed = 0xA9230u + static_cast<uint32_t>(i);
+            for (auto& b : data) { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; b = static_cast<char>(seed); }
+            const auto keep = data_root / (L"a" + std::to_wstring(i));
+            const auto extra = data_root / (L"b" + std::to_wstring(i));
+            for (const auto& p : {keep, extra}) {
+                std::ofstream stream(p, std::ios::binary);
+                if (!stream.write(data.data(), static_cast<std::streamsize>(data.size()))) return false;
+            }
+            groups.push_back({snapshot(keep), {snapshot(extra)}});
+            candidates.push_back(extra.wstring());
+        }
+        const std::atomic<bool> stop{false};
+        for (int round = 0; round < 6; ++round) {
+            for (const bool old : {round % 2 == 0, round % 2 != 0}) {
+                const auto start = Clock::now();
+                if (old) {
+                    for (const auto& g : groups) {
+                        const auto& a = g.keeper;
+                        const auto& b = g.extras.front();
+                        if (!DupStillSame({a.path, a.size, a.modified}, {b.path, b.size, b.modified}, stop)) return false;
+                    }
+                }
+                const auto middle = Clock::now();
+                ops::DuplicateCleanupGuard guard;
+                const auto result = guard.ValidateSelection(groups, candidates, [] { return false; });
+                const auto end = Clock::now();
+                if (!result.plan_valid || result.rejected_groups || result.accepted != candidates ||
+                    result.bytes_read != 2ull * bytes * count) return false;
+                auto ms = [](auto dt) { return std::chrono::duration<double, std::milli>(dt).count(); };
+                wprintf(L"%hs %ls %d pairs=%d pre_ms=%.3f guard_ms=%.3f total_ms=%.3f bytes=%llu\n",
+                    label, old ? L"twice" : L"once", round + 1, count, ms(middle - start),
+                    ms(end - middle), ms(end - start),
+                    static_cast<unsigned long long>(result.bytes_read * (old ? 2 : 1)));
+            }
+        }
+    }
+    // Only the generated, isolated tree, and never traverse a reparse point.
+    if (root.parent_path() == base && root.filename().wstring().starts_with(L"duplicate-check-ab-") &&
+        std::none_of(fs::recursive_directory_iterator(root), fs::recursive_directory_iterator{}, [](const auto& p) {
+            return GetFileAttributesW(p.path().c_str()) & FILE_ATTRIBUTE_REPARSE_POINT;
+        })) fs::remove_all(root);
+    return true;
+}
+
 } // namespace
 
-int wmain() {
+int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && wcscmp(argv[1], L"--compare-verification") == 0) return BenchCompare() ? 0 : 1;
+    TestRecyclePreflight();
     TestDeletedKeepers();
     TestCleanupGuard();
     app::DuplicateScanSession session;

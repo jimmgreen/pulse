@@ -1,4 +1,5 @@
 #include "../ui/shell_icons.h"
+#include "../fs/cloud_state.h"
 #include "../ui/thumbnail_artwork_layout.h"
 #include <shellapi.h>
 #include <cstdio>
@@ -59,6 +60,17 @@ static bool TestArtworkBounds() {
              "landscape thumbnail bottom alignment preserves aspect ratio");
     geometry(100, 200, {}, true, 35, 20, 85, 120,
              "portrait thumbnail bottom alignment preserves horizontal centering");
+
+    const D2D1_RECT_F sidebar_slot = D2D1::RectF(10, 20, 26, 40);
+    const auto sidebar = [&](uint32_t w, uint32_t h, float left, float top,
+                             float right, float bottom, const char* name) {
+        const auto fitted = pulse::ui::ContainedThumbnailRect(sidebar_slot, w, h, {}, false);
+        check({fitted.left, fitted.top, fitted.right, fitted.bottom},
+              left, top, right, bottom, name);
+    };
+    sidebar(32, 32, 10, 22, 26, 38, "square sidebar icon is centered in a tall slot");
+    sidebar(32, 16, 10, 26, 26, 34, "wide sidebar icon keeps its aspect ratio");
+    sidebar(16, 32, 13, 20, 23, 40, "tall sidebar icon keeps its aspect ratio");
 
     // The 256-pixel list's frame around an icon that has only a small image.
     using pulse::ui::UndersizedIconSide;
@@ -260,6 +272,65 @@ struct ShellIconCacheTestAccess {
         std::printf("[%s] association change permits fresh Shell icon resolution\n", rebuilt ? "PASS" : "FAIL");
         return rebuilt;
     }
+    // 广联达 .GBQ7 and similar: DefaultIcon "%1" or an IconHandler on a spinning
+    // drive still resolve per file; ordinary types keep the generic icon.
+    static bool PerFileIconTypes() {
+        bool ok = true;
+        auto check = [&](bool result, const char* name) {
+            std::printf("[%s] %s\n", result ? "PASS" : "FAIL", name);
+            ok &= result;
+        };
+        wchar_t temp[MAX_PATH]{};
+        GetTempPathW(MAX_PATH, temp);
+        SetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", temp);
+        SetEnvironmentVariableW(L"PULSE_TEST_SPINNING_DRIVES", L"Q");
+        const auto set = [](const std::wstring& key, const wchar_t* name, const std::wstring& value) {
+            HKEY k = nullptr;
+            if (RegCreateKeyExW(HKEY_CURRENT_USER, (L"Software\\Classes\\" + key).c_str(), 0, nullptr, 0,
+                                KEY_SET_VALUE, nullptr, &k, nullptr) != ERROR_SUCCESS) return;
+            RegSetValueExW(k, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(value.c_str()),
+                           static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t)));
+            RegCloseKey(k);
+        };
+        set(L".pulsepf1", nullptr, L"Pulse.TestPerFile1");
+        set(L"Pulse.TestPerFile1\\DefaultIcon", nullptr, L"%1");
+        set(L".pulsepf2", nullptr, L"Pulse.TestPerFile2");
+        set(L"Pulse.TestPerFile2\\ShellEx\\IconHandler", nullptr, L"{742B51BC-69CE-4310-9641-36D3E81B028C}");
+        set(L".pulsepf3", nullptr, L"Pulse.TestPerFile3");
+        set(L"Pulse.TestPerFile3\\DefaultIcon", nullptr, L"C:\\Windows\\System32\\shell32.dll,1");
+        {
+            ShellIconCache cache;
+            cache.InvalidateAssociations();
+            check(ShellIconCache::NeedsExactIcon(L"a.pulsepf1", false, L"Q:\\data\\a.pulsepf1"),
+                  "DefaultIcon %1 type resolves per file on a spinning drive");
+            check(ShellIconCache::NeedsExactIcon(L"b.PULSEPF2", false, L"Q:\\data\\b.PULSEPF2"),
+                  "IconHandler type resolves per file on a spinning drive");
+            check(!ShellIconCache::NeedsExactIcon(L"c.pulsepf3", false, L"Q:\\data\\c.pulsepf3") &&
+                  !ShellIconCache::NeedsExactIcon(L"d.pulsenone", false, L"Q:\\data\\d.pulsenone"),
+                  "fixed-icon and unknown types keep the generic icon on a spinning drive");
+            check(ShellIconCache::NeedsExactIcon(L"e.exe", false, L"Q:\\data\\e.exe"),
+                  "programs still resolve per file on a spinning drive");
+            check(!ShellIconCache::NeedsExactIcon(L"online.docx", false, L"C:\\Sync\\online.docx",
+                                                 pulse::fs::kAttrRecallOnDataAccess) &&
+                      !ShellIconCache::NeedsExactIcon(L"online.ico", false, L"C:\\Sync\\online.ico",
+                                                     FILE_ATTRIBUTE_OFFLINE) &&
+                      ShellIconCache::NeedsExactIcon(L"local.docx", false, L"C:\\Sync\\local.docx",
+                                                     FILE_ATTRIBUTE_ARCHIVE),
+                  "online files use type icons without asking an icon handler to open their path");
+            set(L"Pulse.TestPerFile3\\DefaultIcon", nullptr, L"%1");
+            const bool cached = !ShellIconCache::NeedsExactIcon(L"c.pulsepf3", false, L"Q:\\data\\c.pulsepf3");
+            cache.InvalidateAssociations();
+            check(cached && ShellIconCache::NeedsExactIcon(L"c.pulsepf3", false, L"Q:\\data\\c.pulsepf3"),
+                  "the per-type answer is cached until associations change");
+            cache.Reset();
+        }
+        for (const wchar_t* key : {L".pulsepf1", L".pulsepf2", L".pulsepf3", L"Pulse.TestPerFile1",
+                                   L"Pulse.TestPerFile2", L"Pulse.TestPerFile3"})
+            RegDeleteTreeW(HKEY_CURRENT_USER, (std::wstring(L"Software\\Classes\\") + key).c_str());
+        SetEnvironmentVariableW(L"PULSE_TEST_SPINNING_DRIVES", nullptr);
+        SetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", nullptr);
+        return ok;
+    }
     static bool Run() {
         ShellIconCache cache;
         bool ok = true;
@@ -447,7 +518,8 @@ int main(int argc, char** argv) {
     const bool bounds_ok = TestArtworkBounds();
     if (argc == 2 && std::strcmp(argv[1], "--bounds-only") == 0) return bounds_ok ? 0 : 1;
     const HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    const bool ok = pulse::ui::ShellIconCacheTestAccess::Run() && bounds_ok;
+    const bool per_file_ok = pulse::ui::ShellIconCacheTestAccess::PerFileIconTypes();
+    const bool ok = pulse::ui::ShellIconCacheTestAccess::Run() && bounds_ok && per_file_ok;
     if (SUCCEEDED(hr)) CoUninitialize();
     return ok ? 0 : 1;
 }

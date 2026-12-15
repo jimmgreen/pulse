@@ -28,6 +28,12 @@ struct MediaSessionSnapshot {
     std::wstring artist;
     std::wstring album;
     std::wstring source_app;          // Friendly player name (e.g. "Spotify", "网易云音乐", "Edge")
+    std::wstring source_aumid;        // Raw SourceAppUserModelId ("Spotify.exe", "cloudmusic.exe", a package AUMID)
+    // Timeline, when the player reports one (duration_s > 0): the position at sampled_tick_ms
+    // (GetTickCount64). While playing it is already moved forward from the player's own timestamp.
+    double position_s = 0.0;
+    double duration_s = 0.0;
+    uint64_t sampled_tick_ms = 0;
     std::vector<uint8_t> cover_bytes; // Raw PNG/JPEG thumbnail bytes from GSMTC
     uint64_t cover_hash = 0;          // FNV-1a hash of cover_bytes (0 when no cover)
 };

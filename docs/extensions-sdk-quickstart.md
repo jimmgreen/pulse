@@ -2,7 +2,7 @@
 
 目标是开发者编写自己的 DLL，使用 Pulse 的真实 UI 和可复用服务，然后安装挂载到 Pulse。当前发布为 Windows x64/MSVC/C++20 开发预览。能力边界见 [原生 SDK](../sdk/native/README.md)，规划不等于已实现接口。
 
-> **稳定性分层（Frozen vs Experimental）**：当前公开契约分为 **`frozen`**（核心入口 ABI 与 `pulse.files`、`pulse.resources`、`pulse.dispatch`、`pulse.directories`、`pulse.context`、`pulse.fileops`、`pulse.commands`、`pulse.preview`、`pulse.tasks`、`pulse.staging`、`pulse.settings.pages`、`pulse.dialogs` 共 12 个宿主服务接口）与 **`experimental`**（`pulse.ui.model`、`pulse.ui.events`、`pulse.ui.data`、`pulse.ui.mount`、`pulse.icons`、`pulse.diagnostics`、`pulse.pickers`、`pulse.workbench` 8 个 UI、矢量绘图、结构化诊断、通用选择器与工作台集成接口，调用方须支持 `PULSE_ERROR_UNAVAILABLE` / `std::nullopt` 优雅降级）。完整 1.0 冻结标准、兼容矩阵、弃用窗口（至少 2 个次版本且满 180 天）及跨进程 worker 迁移指南见 [生命周期、支持窗口与迁移策略][lifecycle-policy]。
+> **稳定性分层（Frozen vs Experimental）**：当前公开契约共包含 **33 个可查询宿主服务接口**（加上核心入口 ABI），分为 **`frozen`**（核心入口 ABI 与 `pulse.files`、`pulse.resources`、`pulse.dispatch`、`pulse.directories`、`pulse.context`、`pulse.fileops`、`pulse.commands`、`pulse.preview`、`pulse.tasks`、`pulse.staging`、`pulse.settings.pages`、`pulse.dialogs` 共 12 个宿主服务接口）与 **`experimental`**（`pulse.ui.model`、`pulse.ui.events`、`pulse.ui.data`、`pulse.ui.mount`、`pulse.icons`、`pulse.diagnostics`、`pulse.pickers`、`pulse.workbench`、`pulse.tray`、`pulse.search`、`pulse.shell`、`pulse.associations`、`pulse.vfs`、`pulse.columns`、`pulse.statusbar`、`pulse.fileevents`、`pulse.messaging`、`pulse.actions`、`pulse.decorators`、`pulse.sidebar`、`pulse.ai.tools` 共 21 个 UI、矢量绘图、诊断、选择器、工作台、动作桥接、深度装饰、自定义侧栏、受控 AI 工具及宿主集成接口，调用方须支持 `PULSE_ERROR_UNAVAILABLE` / `PULSE_ERROR_ABI` 优雅降级）。完整 1.0 冻结标准、兼容矩阵、弃用窗口（至少 2 个次版本且满 180 天）及跨进程 worker 迁移指南见 [生命周期、支持窗口与迁移策略][lifecycle-policy]。
 
 [lifecycle-policy]: extensions-sdk-lifecycle-and-support.md
 
@@ -17,7 +17,7 @@ cmake -S C:/PulseAuthor/my-rename -B C:/PulseAuthor/my-rename/build -G Ninja -DC
 cmake --build C:/PulseAuthor/my-rename/build
 ```
 
-需要源码级断点与 `.pdb` 符号调试时，使用 `-B C:/PulseAuthor/my-rename/build-debug -DCMAKE_BUILD_TYPE=RelWithDebInfo`（或 `Debug`）并将 Visual Studio / VS Code (`cppvsdbg`) 附加到隔离测试宿主的 PID。`new` 支持 `examples/native/catalog.json` 中的全部 9 个可打包模板（`archive-dialog`、`directory-browser`、`directory-transfer`、`directory-workbench`、`file-operations`、`inspector`、`live-data`、`reactive-panel`、`rename-panel`），自动渲染新包 `id`/`name`、CMake 目标名与 README；最小 ABI 示例 `examples/native/basic` 不含 `manifest.json`，仅作头文件编译参考。业务源码只依赖公开头，不包含 Pulse 的私有类或内部静态库。
+需要源码级断点与 `.pdb` 符号调试时，使用 `-B C:/PulseAuthor/my-rename/build-debug -DCMAKE_BUILD_TYPE=RelWithDebInfo`（或 `Debug`）并将 Visual Studio / VS Code (`cppvsdbg`) 附加到隔离测试宿主的 PID。`new` 支持 `examples/native/catalog.json` 中的全部 11 个可打包模板（`quickstart`［默认］、`archive-dialog`、`directory-browser`、`directory-transfer`、`directory-workbench`、`file-columns`、`file-operations`、`inspector`、`live-data`、`reactive-panel`、`rename-panel`），自动渲染新包 `id`/`name`、CMake 目标名与 README；最小 ABI 示例 `examples/native/basic` 不含 `manifest.json`，仅作头文件编译参考。业务源码只依赖公开头，不包含 Pulse 的私有类或内部静态库。
 
 ## 2. 生成清单并打包
 
@@ -46,6 +46,14 @@ python tools/extensions/pulse_ext.py --pulse C:/PulsePreview/pulse.exe --json st
 当前原生挂载能力是插件页面和正常打开入口，**不是所有侧栏、工作区或桌面贡献点都已开放**。面板里的启停只改变当前进程；作者 CLI 修改持久状态，下一次启动生效。完整升级/回退与卸载语义见 [原生包契约](native-packages.md)。
 
 ## 4. 实现业务与验证
+
+选中多个文件批量改名可直接使用 [rename-selection](../sdk/native/samples/rename-selection/README.md)。`RenameBatch::Preview` 生成预览，`Commit` 弹出宿主复核并跟踪任务。撤销时只传本次会话的成功任务编号。复制、移动、回收和目录树复制的进度可通过 [操作队列](../sdk/native/README.md#operation-queue) 订阅。
+
+要按自定义条件选择文件，可直接参考 [view-selection](../sdk/native/samples/view-selection/README.md)。声明 `context.read` 和 `files.readCurrentDirectory` 后，调用 `App::SelectMatching` 即可按名称、大小、时间或属性匹配当前列表。需要逐页处理、滚动定位或增减选区时，使用 [pulse.actions V2](../sdk/native/include/pulse/actions.h)。旧宿主可继续使用 V1。
+
+要读取多个标签页、设置筛选和分组，或使用拖放、独立浮窗、文件写入与跨插件通信，请参阅 [SDK 开发指南](../sdk/native/README.md#workspace-sdk)。`App::Workspace()` 返回空指针时可隐藏对应命令。跨窗格数据另需 `context.read` 和 `files.readDirectory`。再声明 `context.events` 后可订阅工作区变化，参考 [workspace-tools](../sdk/native/samples/workspace-tools/README.md)。
+
+用 `Messaging::Discover` 查找同一窗口中其他插件提供的服务，用 `CallAsync` 延后调用。生成一组文件时，在后台任务中通过 `FileWriter::WriteBatch` 一起交给宿主确认。
 
 - 按公开接口查询 UI、文件、资源与派发函数表；不把宿主内部动作 ID 当作 C++ 服务。
 - 耗时任务放插件后台线程；按线程/回调寿命契约回到 UI 更新；停用时取消并收回工作。
@@ -76,18 +84,20 @@ python tools/extensions/pulse_ext.py --pulse C:/PulsePreview/pulse.exe --json st
 python tools/extensions/native_author_mcp.py --workspace C:/PulseAuthor --sdk-root C:/PulseSdk --pulse C:/PulsePreview/pulse.exe
 ```
 
-需要 Python 3、MSVC x64、CMake 3.25+ 和 Ninja。工作目录和 SDK 根目录使用绝对路径。
+需要 Python 3、MSVC x64、CMake 3.25+ 和 Ninja。工作目录和 SDK 根目录使用绝对路径。服务共暴露 10 个工具：
 
 | 工具 | 用途 |
 |---|---|
-| `native_sdk_describe` | 发现接口（按 `interface` 读取完整公开头）、9 个可打包 `templates` 及 `abiSamples` (`["basic"]`) |
-| `native_project_create` | 基于可打包模板创建带唯一包 ID（支持可选 `id`/`displayName`，默认派生 `local.<name>`）的独立工程 |
-| `native_project_build` | 支持 `config`（`Debug` / `RelWithDebInfo` / `Release`），返回 DLL、`.pdb` 符号与调试器附加提示 |
-| `native_package_stage` | 计算哈希、生成 manifest、打包和校验 |
-| `native_package_install` | 安装到作者工作目录的独立测试库 |
+| `native_sdk_describe` | 发现全部 32 个公开接口（按 `interface` 读取完整公开头）、11 个可打包 `templates`、`abiSamples` (`["basic"]`) 及 `referenceSamples` (`archive`、`sandboxed-worker`、`view-selection`) |
+| `native_project_create` | 基于 11 个可打包模板创建带唯一包 ID（支持可选 `id`/`displayName`，默认派生 `local.<name>`）的独立工程 |
+| `native_project_build` | 支持 `config`（`Debug` / `RelWithDebInfo` / `Release`），自动发现 MSVC/CMake/Ninja 并返回 DLL、`.pdb` 符号与调试器附加提示 |
+| `native_package_stage` | 计算哈希、生成 manifest、打包和校验 `.pulse-ext` |
+| `native_package_install` | 安装到作者工作目录的独立测试库（`.pulse-author/extensions`） |
 | `native_host_diagnose` | 细化对比宿主与 SDK 的 `sdkPreview`、接口版本/哈希差异及本地工具链就绪状态 |
 | `native_host_run` | 启动独立配置的宿主，记录实例元数据并返回 PID、`profile` 和日志路径 |
 | `native_host_stop` | 校验作者工作目录记录后合作式关闭隔离测试宿主并等待退出，安全释放被占用的插件 DLL |
+| `native_plugin_test` | 运行离线 manifest/PE64 ABI 静态检查，并在具备 `pulse_plugin_harness.exe` 时执行无界面生命周期与命令冒烟测试（支持 `smokeCommands`、`invokeCommands`、`selection`、`directory`、`omitExperimentalUi`、`strictResources`、`timeoutMs`） |
+| `native_host_logs` | 从隔离工作区配置目录与测试库读取已脱敏（隐藏外部路径与宿主环境变量）的启动状态（`extension-startup-status.json`）、持久化审计记录（`extension-audit`）及崩溃归因日志 |
 
 安装与运行参数需带 `allowNative=true`；安装可用 `enable=true`。重编或覆盖安装前可调用 `native_host_stop` 合作式停止该工作区的隔离宿主（拒绝外部无关进程）。每次结果含命令、退出码与诊断；启动成功仍需实际打开插件验证行为。只读发现无需加载插件。
 
@@ -97,8 +107,26 @@ python tools/extensions/native_author_mcp.py --workspace C:/PulseAuthor --sdk-ro
 
 当前 `PULSE_SDK_PREVIEW` 为 `3`；机器发现中的 `sdkPreview` 必须与头文件一致，升级 SDK 后重新编译 DLL。
 
-- **零加载静态命令发现（`contributes.commands`）**：`manifest.json` 支持可选 `"contributes": { "commands": [{ "id": "...", "title": "...", "icon": "default|archive|extract", "shortcut": "..." }] }`，宿主无需预先 `LoadLibraryExW` 即可在命令面板和菜单展示静态命令元数据，首次触发时按需激活 DLL。
-- **动态选择条件命令与矢量图标（`pulse.commands` V2 + `pulse.icons` V1）**：在插件入口查询 `pulse.commands`（V1/V2）并注册命令，每实例最多 32 项。命令支持文件、目录与空白背景（`PULSE_COMMAND_BACKGROUND`）右键上下文，支持 `update_command` / `set_command_flags` 动态更新与显隐切换（`PULSE_COMMAND_HIDDEN` / `CHECKED` / `SEPARATOR_*` / `PRIMARY`），并可直接使用全部 68 个内置 Fluent 矢量图标（`PULSE_ICON_*` `0..67` 或名称）及 `contributes.icons` / `pulse.icons` 注册的多图层 SVG Path 自定义矢量图标；宿主在“设置 → 扩展 → 右键菜单”中同时提供用户级平铺/子菜单/隐藏覆盖。固定工具栏标识 `native:package:command` 保存到现有 `toolbar_tools`，停用使瞬时菜单 token 失效。
+- **零加载静态命令发现（`contributes.commands`）**：`manifest.json` 支持可选 `contributes.commands`（每项必填 `id`、`title`、`kinds`、`minSelection`、`maxSelection`，可选 `icon`、`extensions`、`toolbar`、`shortcut` 等，其中 `shortcut` 为对象 `{ "key", "ctrl?", "shift?", "alt?" }`，非功能键须搭配 `ctrl` 或 `alt`），使宿主无需预先 `LoadLibraryExW` 即可在命令面板和菜单展示静态命令元数据，首次触发时按需激活 DLL：
+  ```json
+  {
+    "contributes": {
+      "commands": [
+        {
+          "id": "extract-here",
+          "title": "Extract here",
+          "icon": "extract",
+          "kinds": ["files"],
+          "minSelection": 1,
+          "maxSelection": 64,
+          "extensions": [".7z", ".zip"],
+          "shortcut": { "key": "E", "ctrl": true, "shift": true }
+        }
+      ]
+    }
+  }
+  ```
+- **动态选择条件命令与矢量图标（`pulse.commands` V2 + `pulse.icons` V1/V2）**：在插件入口查询 `pulse.commands`（V1/V2）并注册命令，每实例最多 32 项。命令支持文件、目录与空白背景（`PULSE_COMMAND_BACKGROUND`）右键上下文，支持 `update_command` / `set_command_flags` 动态更新与显隐切换（`PULSE_COMMAND_HIDDEN` / `CHECKED` / `SEPARATOR_*` / `PRIMARY` / `TOOLBAR`），并可直接使用全部 68 个内置 Fluent 矢量图标（`PULSE_ICON_*` `0..67` 或名称）及 `contributes.icons` / `pulse.icons` 注册的多图层 SVG Path 自定义矢量图标；宿主在“设置 → 扩展 → 右键菜单”中同时提供用户级平铺/子菜单/隐藏覆盖。固定工具栏标识 `native:package:command` 保存到现有 `toolbar_tools`，停用使瞬时菜单 token 失效。
 
 命令回调直接收到借用选择快照，也可调用 `pulse.context.get_selection` 同步读取当前目录与选择路径/名称/目录标志。普通空选择返回零条和目录；最多 4096 条、4 MiB UTF-8，超限失败而不截断，不访问磁盘。复制数据后再启动后台工作；不要保留回调中的指针或递归读取。
 
@@ -118,8 +146,8 @@ publish 同步复制，最多成功一次；检查返回值，所有异常在 AB
 archive 最多4096项、路径总计4 MiB，每路径32768字节、format 128字节。
 bitmap 使用预乘 BGRA，尺寸<=4096、stride>=width*4、总量<=16 MiB。
 UI-model 使用 model 指向 PulseUiModelTree，publish 在工作线程转换并复制。
-支持本地状态/动作，最多128节点、深度8、64 KiB；不支持data_source/context.*。
-不设置原生命令：command_count>0 返回 UNAVAILABLE；action.data_operation 也不支持。
+支持本地状态/动作，沿用 pulse.ui.model 预算上限（384 节点、深度 12、128 状态键、单串 4096 字节、总计 256 KiB）；不支持 data_source/context.*。
+不设置原生命令：预览场景的主要额外限制为 command_count>0 返回 PULSE_ERROR_UNAVAILABLE；action.data_operation 也不支持。
 P1.3 已完成宿主验收；修改提供者后仍须定向验证取消和选择快速切换，不把既有验收当作新改动的测试结果。
 ```
 
@@ -168,7 +196,7 @@ P1.5确认、冲突、定位、撤销重做、暂存清理已有真实宿主证�
 
 ## 插件设置页与宿主模态对话框
 
-`pulse.settings.pages` V1 的create(title,tree,page)同步复制既有UI-model树，每个包会话最多一页，挂在宿主增强包设置区；所有调用和回调在owner UI线程。page也是普通panel ID；query仅提供该页专用的 `pulse.ui.model`、`pulse.ui.events` 表，独立于插件主面板，不提供mount/data。remove或停用使ID与订阅失效，专用context保留到会话destroy；回调借用文本须立即复制，userdata保留到当前回调返回。
+`pulse.settings.pages` V1 的create(title,tree,page)同步复制既有UI-model树，每个包会话最多一页，挂在宿主增强包设置区；所有调用和回调在owner UI线程。V2（`PulseSettingsPagesV2`）在此基础上支持最多 6 个标签页（`create_tab`）、页头保存状态胶囊（`set_status`）与实时只读侧边预览（`set_side_preview`）。page也是普通panel ID；query仅提供该页专用的 `pulse.ui.model`、`pulse.ui.events` 与 `pulse.ui.data` 表，独立于插件主面板，不提供mount。remove或停用使ID与订阅失效，专用context保留到会话destroy；回调借用文本须立即复制，userdata保留到当前回调返回。
 
 `pulse.dialogs` V1/V2（`pulse/dialogs.h`）在 owner UI 线程提供宿主自绘 Fluent 模态对话框（标题、可选正文、可选 UI-model 表单及 1–3 个底部按钮，支持 `password` 掩码输入，由 `PickerOwnerGuard` 统一管理模态焦点与父窗口禁用），每会话最多一个活动模态框；V2 新增对话框内不关闭弹窗的命令回调（`subscribe_command` / `unsubscribe_command`）、表单模型原地刷新（`update_model`）与同步状态读取（`get_state`），并可与 `pulse.pickers`（打开/保存文件、目录选择、带拼音匹配的 `quick_pick`）、`pulse.workbench`（胶囊提示、通知卡片、路径定位、内置文本对比、剪贴板）和 `pulse.diagnostics`（节点/字段级结构化错误诊断）组合完成完整向导工作流。官方 `extensions/7zip` 用其承载密码输入、压缩参数与哈希校验结果。`PulseDialogRequest` 末尾的可选字段（`heading` 大标题、`icon` 标题图标 `PULSE_DIALOG_ICON_*`、`subject_kind`/`subject`/`subject_detail` 对象卡片、`footnote`/`footnote_icon` 底部提示，按 `size` 读取）决定 7-Zip 对话框的外观；完整写法见可打包模板 [`archive-dialog`](../examples/native/archive-dialog/README.md)。
 

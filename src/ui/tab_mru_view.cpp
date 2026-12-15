@@ -157,7 +157,8 @@ void TabMruView::EnsureFormats(IDWriteFactory* dwrite, IDWriteTextFormat* base) 
 }
 
 void TabMruView::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTextFormat* base_format,
-                      const Theme& theme) {
+                      const Theme& base_theme, const FlyoutPlatePainter& plate) {
+    Theme theme = base_theme;
     if (!IsOpen() || !dc || !dwrite || data_.rows.empty()) return;
     const uint64_t now = motion::NowMs();
     ++frame_;
@@ -204,12 +205,14 @@ void TabMruView::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTex
 
     // Flyout: soft shadow, opaque flyout surface, hairline.
     const float pr = kPanelRadius * s;
-    for (int i = 5; i >= 1; --i) {
-        const float g = static_cast<float>(i) * 2.5f * s;
-        fill(D2D1::RectF(panel_.left - g, panel_.top - g + 6.0f * s, panel_.right + g, panel_.bottom + g + 6.0f * s),
-             pr + g, D2D1::ColorF(0, 0, 0, 0.035f));
+    if (!plate || !plate(panel_, pr, theme, fade)) {
+        for (int i = 5; i >= 1; --i) {
+            const float g = static_cast<float>(i) * 2.5f * s;
+            fill(D2D1::RectF(panel_.left - g, panel_.top - g + 6.0f * s, panel_.right + g, panel_.bottom + g + 6.0f * s),
+                 pr + g, D2D1::ColorF(0, 0, 0, 0.035f));
+        }
+        fill(panel_, pr, Solid(theme.surface_flyout, theme.bg));
     }
-    fill(panel_, pr, Solid(theme.surface_flyout, theme.bg));
     stroke(panel_, pr, theme.stroke_card, std::max(1.0f, s));
 
     // Title row: 最近使用的标签 ............ N 个

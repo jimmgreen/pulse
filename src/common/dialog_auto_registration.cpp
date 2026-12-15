@@ -426,6 +426,27 @@ DWORD RebindDisabled(Architecture architecture, const std::wstring& expected_old
 DWORD EnableIfDisabledFor(Architecture architecture, const std::wstring& expected_old_dll, const std::wstring& new_dll) {
     return RebindDisabled(architecture, expected_old_dll, new_dll, false, nullptr);
 }
+DWORD RebindActiveRegistration(Architecture arch, const std::wstring& old_path, const std::wstring& new_path) {
+    MutationLock lock; if (lock.error) return lock.error;
+    DWORD error = Validate(arch, new_path);
+    if (error) return error;
+    const auto state = Inspect(arch);
+    if (state.error) return state.error;
+    if (!state.enabled || state.conflict || state.dll_path != old_path) return ERROR_REVISION_MISMATCH;
+    // Inspect verifies the owner/model/server values. Also reject *extra* keys
+    // or values on either CLSID before Disable can remove the other CLSID.
+    for (const auto root : roots) {
+        Key key, server;
+        const auto sub = std::wstring(root) + L"\\InprocServer32";
+        if ((error = Open(arch, root, key)) || (error = Open(arch, sub.c_str(), server))) return error;
+        if (!Shape(key.h, 1, 1) || !Shape(server.h, 0, 2)) return ERROR_ALREADY_EXISTS;
+    }
+    if ((error = DisableFor(arch, old_path))) return error;
+    if ((error = EnableIfDisabledFor(arch, old_path, new_path))) return error;
+    const auto after = Inspect(arch);
+    if (after.error) return after.error;
+    return after.enabled && !after.conflict && after.dll_path == new_path ? ERROR_SUCCESS : ERROR_INVALID_DATA;
+}
 DWORD EnableIfRetiredDisabledFor(Architecture architecture, const std::wstring& expected_old_dll,
     const std::wstring& new_dll, bool* mutation_attempted) {
     return RebindDisabled(architecture, expected_old_dll, new_dll, true, mutation_attempted);

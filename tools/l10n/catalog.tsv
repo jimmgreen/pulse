@@ -75,7 +75,7 @@ ArcIncomplete	IDS_ARC_INCOMPLETE	2097	仅显示部分内容：压缩包过大或
 ArcEmpty	IDS_ARC_EMPTY	2098	空压缩包	Empty archive	空壓縮檔
 ArcMatches	IDS_ARC_MATCHES	2099	显示 %d / %d 个文件	Showing %d of %d files	顯示 %d / %d 個檔案
 ArcArchive	IDS_ARC_ARCHIVE	2100	压缩包	archive	壓縮檔
-ArcSearchHint	IDS_ARC_SEARCH_HINT	2101	Ctrl+F 在包内搜索 · ←/→ 折叠/展开	Ctrl+F to search · ←/→ collapse/expand	Ctrl+F 在包內搜尋 · ←/→ 摺疊/展開
+ArcSearchHint	IDS_ARC_SEARCH_HINT	2101	Ctrl+单击多选 · Shift+单击连选 · Ctrl+F 搜索	Ctrl+click to toggle · Shift+click for a range · Ctrl+F to find	Ctrl+按一下多選 · Shift+按一下連選 · Ctrl+F 搜尋
 ArcNoMatch	IDS_ARC_NO_MATCH	2102	没有匹配的文件	No matching files	沒有符合的檔案
 ArcFamCode	IDS_ARC_FAM_CODE	2103	代码	Code	程式碼
 ArcFamImage	IDS_ARC_FAM_IMAGE	2104	图片	Images	圖片
@@ -127,7 +127,7 @@ SearchPinyin	IDS_SEARCH_ENH_3	1803	文件名拼音搜索	Pinyin file-name search
 SearchPinyinDesc	IDS_SEARCH_ENH_4	1804	支持全拼、首字母和中英文混合	Match full pinyin, initials and mixed text	支援全拼、首字母和中英文混合
 SearchRelevance	IDS_SEARCH_ENH_5	1805	按相关性排序	Sort by relevance	按相關性排序
 ContentIndexManage	IDS_SEARCH_ENH_6	1806	管理内容索引	Manage content index	管理內容索引
-ContentIndexAdd	IDS_SEARCH_ENH_7	1807	添加本地文件夹…	Add local folder…	新增本機資料夾…
+ContentIndexAdd	IDS_SEARCH_ENH_7	1807	添加索引文件夹…	Add folder to index…	新增索引資料夾…
 ContentIndexAddCurrent	IDS_SEARCH_ENH_8	1808	加入内容索引	Add to content index	加入內容索引
 ContentScanCurrent	IDS_SEARCH_ENH_9	1809	搜索此文件夹内容	Scan this folder's contents	搜尋此資料夾內容
 ContentIndexPause	IDS_SEARCH_ENH_10	1810	暂停内容索引	Pause content indexing	暫停內容索引
@@ -139,11 +139,11 @@ ContentIndexAutoEncoding	IDS_SEARCH_ENH_15	1815	编码：自动识别	Encoding: 
 ContentIndexUtf8Encoding	IDS_SEARCH_ENH_16	1816	编码：UTF-8	Encoding: UTF-8	編碼：UTF-8
 ContentIndexSystemEncoding	IDS_SEARCH_ENH_17	1817	编码：系统代码页	Encoding: system code page	編碼：系統內碼表
 ContentIndexGbEncoding	IDS_SEARCH_ENH_18	1818	编码：GB18030	Encoding: GB18030	編碼：GB18030
-ContentIndexEmpty	IDS_SEARCH_ENH_19	1819	尚未启用本地索引磁盘	No local index drives enabled	尚未啟用本機索引磁碟
-ContentIndexEmptyDesc	IDS_SEARCH_ENH_20	1820	在“存储与维护”中启用本地磁盘，文件名和内容使用同一搜索范围。	Enable local drives in Storage & maintenance to search file names and contents in the same scope.	在「儲存與維護」中啟用本機磁碟，檔名和內容使用同一搜尋範圍。
-ContentIndexNotCovered	IDS_SEARCH_ENH_21	1821	此文件夹不在共用索引范围内	This folder is outside the shared index scope	此資料夾不在共用索引範圍內
-ContentIndexNotCoveredDesc	IDS_SEARCH_ENH_22	1822	请在“存储与维护”中检查已启用磁盘和排除路径。	Check enabled drives and excluded paths in Storage & maintenance.	請在「儲存與維護」中檢查已啟用磁碟和排除路徑。
-ContentIndexOnlyLocal	IDS_SEARCH_ENH_23	1823	请选择本地磁盘上的文件夹；首版不索引网络共享内容。	Choose a local folder. Network content indexing is not available in this version.	請選擇本機磁碟上的資料夾；首版不索引網路共用內容。
+ContentIndexEmpty	IDS_SEARCH_ENH_19	1819	尚未选择内容搜索范围	No content search locations selected	尚未選擇內容搜尋範圍
+ContentIndexEmptyDesc	IDS_SEARCH_ENH_20	1820	启用本地磁盘，或添加共享、WSL 或挂载目录。WSL 和挂载目录需在目录内搜索。	Enable local drives or add a share, WSL folder or mount. Search WSL and mounted folders from within the selected folder.	請啟用本機磁碟，或新增共用、WSL 或掛載資料夾。WSL 和掛載資料夾需在所選資料夾內搜尋。
+ContentIndexNotCovered	IDS_SEARCH_ENH_21	1821	此文件夹不在内容搜索范围内	This folder is outside the content search scope	此資料夾不在內容搜尋範圍內
+ContentIndexNotCoveredDesc	IDS_SEARCH_ENH_22	1822	先将共享、WSL 或挂载目录加入内容索引。本地目录请检查磁盘和排除设置。	Add the shared, WSL or mounted folder to the content index first. For a local folder, check enabled drives and exclusions.	請先將共用、WSL 或掛載資料夾加入內容索引。本機資料夾請檢查磁碟和排除設定。
+ContentIndexOnlyLocal	IDS_SEARCH_ENH_23	1823	请选择本地目录、共享文件夹、WSL 子目录或挂载目录。	Choose a local folder, share, WSL subfolder or mounted folder.	請選擇本機資料夾、共用資料夾、WSL 子資料夾或掛載資料夾。
 ContentIndexBuilding	IDS_SEARCH_ENH_24	1824	正在建立内容索引	Indexing contents	正在建立內容索引
 ContentIndexPaused	IDS_SEARCH_ENH_25	1825	内容索引已暂停	Content indexing paused	內容索引已暫停
 ContentIndexReady	IDS_SEARCH_ENH_26	1826	内容索引已更新	Content index up to date	內容索引已更新
@@ -194,7 +194,7 @@ ChangeAll	IDS_CHANGE_ALL	1745	全部	All	全部
 ChangeMore	IDS_CHANGE_MORE	1746	加载更多	Load more	載入更多
 ChangeDisabled	IDS_CHANGE_DISABLED	1747	文件夹最近变化已关闭	Recent folder changes are turned off	資料夾最近變化已關閉
 PinQuickAccess	IDS_PIN_QUICK_ACCESS	1439	固定到快速访问	Pin to Quick access	固定到快速存取
-UnpinQuickAccess	IDS_UNPIN_QUICK_ACCESS	1440	从快速访问取消固定	Unpin from Quick access	從快速存取取消固定
+UnpinQuickAccess	IDS_UNPIN_QUICK_ACCESS	1440	取消固定	Unpin from Quick access	取消固定
 EffectUnavailable	IDS_EFFECT_UNAVAILABLE	1441	此系统不支持，使用纯色背景	Unavailable on this system; using a solid background	此系統不支援，使用純色背景
 IndexMigrating	IDS_INDEX_MIGRATING	1442	正在迁移索引，可继续浏览文件…	Moving the index. You can keep browsing files...	正在遷移索引，可繼續瀏覽檔案…
 IndexMigratingShort	IDS_INDEX_MIGRATING_SHORT	1443	正在后台迁移…	Moving in background...	正在背景遷移…
@@ -254,7 +254,7 @@ LanguageZhCN	IDS_LANGUAGE_ZH_CN	1026	简体中文	简体中文	簡體中文
 LanguageZhTW	IDS_LANGUAGE_ZH_TW	2448	繁體中文	繁體中文	繁體中文
 LanguageEnUS	IDS_LANGUAGE_EN_US	1027	English	English	English
 SettingsWallpaper	IDS_SETTINGS_WALLPAPER	1028	背景图	Background image	背景圖
-SettingsWallpaperDesc	IDS_SETTINGS_WALLPAPER_DESC	1029	窗口效果选“无”时透出显示；亚克力 / Mica 则以其取样	Shown directly with None; sampled by Acrylic and Mica	視窗效果選「無」時透出顯示；壓克力 / Mica 則以其取樣
+SettingsWallpaperDesc	IDS_SETTINGS_WALLPAPER_DESC	1029	窗口效果选「无」时透出显示；亚克力 / Mica 则以其取样	Shown directly with None; sampled by Acrylic and Mica	
 ChooseImage	IDS_CHOOSE_IMAGE	1030	选择图片	Choose image	選擇圖片
 Clear	IDS_CLEAR	1031	清除	Clear	清除
 SettingsStartupShutdown	IDS_SETTINGS_STARTUP_SHUTDOWN	1032	启动与关闭	Startup & shutdown	啟動與關閉
@@ -383,8 +383,8 @@ PreviewUnsupported	IDS_PREVIEW_UNSUPPORTED	1147	此格式暂不支持预览	This
 SettingsFullIndex	IDS_SETTINGS_FULL_INDEX	1148	全机索引	Full-device index	全機索引
 SettingsServiceWaiting	IDS_SETTINGS_SERVICE_WAITING	1754	全机索引服务已安装，正在等待连接。	The full-device index service is installed. Waiting for a connection.	全機索引服務已安裝，正在等待連線。
 SettingsUserIndex	IDS_SETTINGS_USER_INDEX	1149	当前用户模式	Current-user mode	目前使用者模式
-SettingsFullIndexDesc	IDS_SETTINGS_FULL_INDEX_DESC	1150	本地磁盘（NTFS、FAT32、exFAT）由系统服务索引；服务器文件夹使用当前 Windows 登录凭据。	The system service indexes local drives (NTFS, FAT32, exFAT). Server folders use your Windows credentials.	
-SettingsUserIndexDesc	IDS_SETTINGS_USER_INDEX_DESC	1151	本地仅索引用户目录；服务器文件夹使用当前 Windows 登录凭据。安装服务可启用全盘索引。	Only user folders are indexed locally. Server folders use your Windows credentials. Install the service for full-device indexing.	本機僅索引使用者目錄；伺服器資料夾使用目前 Windows 登入憑證。安裝服務可啟用全磁碟索引。
+SettingsFullIndexDesc	IDS_SETTINGS_FULL_INDEX_DESC	1150	本地支持 NTFS、ReFS、FAT32 和 exFAT。WSL、WebDAV 和云盘仅按需索引所选目录。	Local drives support NTFS, ReFS, FAT32 and exFAT. Selected WSL, WebDAV and cloud folders are indexed on demand.	本機支援 NTFS、ReFS、FAT32 和 exFAT。WSL、WebDAV 和雲端硬碟僅按需索引所選資料夾。
+SettingsUserIndexDesc	IDS_SETTINGS_USER_INDEX_DESC	1151	本地仅索引用户目录。安装服务可启用全盘索引。WSL、WebDAV 和云盘仅按需索引所选目录。	Only local user folders are indexed. Install the service for all drives. Selected WSL, WebDAV and cloud folders are indexed on demand.	本機僅索引使用者資料夾。安裝服務可啟用全磁碟索引。WSL、WebDAV 和雲端硬碟僅按需索引所選資料夾。
 IndexStatus	IDS_INDEX_STATUS	1152	索引状态	Index status	索引狀態
 IndexLocation	IDS_INDEX_LOCATION	1153	索引位置	Index location	索引位置
 Rebuild	IDS_REBUILD	1154	重建	Rebuild	重建
@@ -397,9 +397,9 @@ AddFolder	IDS_ADD_FOLDER	1160	添加文件夹	Add folder	新增資料夾
 NoExcludedFolders	IDS_NO_EXCLUDED_FOLDERS	1161	尚未排除文件夹	No excluded folders	尚未排除資料夾
 NoExcludedFoldersDesc	IDS_NO_EXCLUDED_FOLDERS_DESC	1162	尚未排除文件夹，它们不会进入全盘索引。	No folders are excluded from the full-device index.	尚未排除資料夾，它們不會進入全磁碟索引。
 Remove	IDS_REMOVE	1163	移除	Remove	移除
-ServerFolders	IDS_SERVER_FOLDERS	1164	服务器文件夹	Server folders	伺服器資料夾
+ServerFolders	IDS_SERVER_FOLDERS	1164	共享与挂载目录	Shares and mounts	共用與掛載資料夾
 Rescan	IDS_RESCAN	1165	重新扫描	Rescan	重新掃描
-NoServerFoldersDesc	IDS_NO_SERVER_FOLDERS_DESC	1166	尚未添加。可索引服务器共享中所选文件夹下的全部文件。	None added. Pulse can index all files below selected server folders.	尚未新增。可索引伺服器共用中所選資料夾下的全部檔案。
+NoServerFoldersDesc	IDS_NO_SERVER_FOLDERS_DESC	1166	可添加 SMB 共享。WSL、WebDAV 和云盘仅本次会话建立文件名索引。	Add SMB shares. WSL, WebDAV and cloud file names are indexed for this session only.	可新增 SMB 共用。WSL、WebDAV 和雲端硬碟的檔名索引僅本次有效。
 ContextMenuDesc	IDS_CONTEXT_MENU_DESC	1167	选择哪些 Windows 和软件菜单项显示在 Pulse 中；下次右键时生效，不改动资源管理器。	Choose which Windows and app menu items appear in Pulse. Changes apply on the next right-click; File Explorer is unchanged.	
 ContextSoftware	IDS_CONTEXT_SOFTWARE	1168	软件功能	Software features	軟體功能
 ContextOpenWith	IDS_CONTEXT_OPEN_WITH	1169	打开方式	Open with	開啟方式
@@ -564,9 +564,9 @@ ListSizeBarDesc	IDS_LIST_SIZE_BAR_DESC	2005	在大小列下方用细条直观比
 // File list: folder ordering against files.
 SettingsFolderSort	IDS_SETTINGS_FOLDER_SORT	2007	文件夹位置	Folder placement	資料夾位置
 SettingsFolderSortDesc	IDS_SETTINGS_FOLDER_SORT_DESC	2008	默认位置；在某个文件夹里改过的会单独记住	The default; a folder you change keeps its own choice	預設位置；在某個資料夾裡改過的會單獨記住
-FolderSortTop	IDS_FOLDER_SORT_TOP	2009	置顶	Top	置頂
-FolderSortFollow	IDS_FOLDER_SORT_FOLLOW	2010	置底	Bottom	置底
-FolderSortMixed	IDS_FOLDER_SORT_MIXED	2011	混排	Mixed	混排
+FolderSortTop	IDS_FOLDER_SORT_TOP	2009	文件夹置顶	Folders first	資料夾置頂
+FolderSortFollow	IDS_FOLDER_SORT_FOLLOW	2010	文件夹置底	Folders last	資料夾置底
+FolderSortMixed	IDS_FOLDER_SORT_MIXED	2011	文件与文件夹混排	Mix files and folders	檔案與資料夾混排
 SettingsHomeFolder	IDS_SETTINGS_HOME_FOLDER	2361	默认位置	Default location	預設位置
 SettingsHomeFolderPick	IDS_SETTINGS_HOME_FOLDER_PICK	2362	选择文件夹…	Choose folder…	選擇資料夾…
 SettingsHomeFolderTitle	IDS_SETTINGS_HOME_FOLDER_TITLE	2363	选择默认位置	Choose the default location	選擇預設位置
@@ -601,7 +601,7 @@ SettingsExternalOpenDesc	IDS_SETTINGS_EXTERNAL_OPEN_DESC	2592	智能：正在用
 ExternalOpenSmart	IDS_EXTERNAL_OPEN_SMART	2593	智能	Smart	智慧
 ExternalOpenTab	IDS_EXTERNAL_OPEN_TAB	2594	标签页	Tab	索引標籤
 ExternalOpenWindow	IDS_EXTERNAL_OPEN_WINDOW	2595	新窗口	New window	新視窗
-ExternalOpenActivate	IDS_EXTERNAL_OPEN_ACTIVATE	8069	只呼出	Activate only	僅叫出
+ExternalOpenActivate	IDS_EXTERNAL_OPEN_ACTIVATE	8896	只呼出	Activate only	僅叫出
 OpenedInNewWindow	IDS_OPENED_IN_NEW_WINDOW	2596	已在新窗口打开	Opened in a new window	已在新視窗開啟
 OpenedInTab	IDS_OPENED_IN_TAB	2597	已在标签页打开	Opened in a tab	已在索引標籤開啟
 OpenConvertToTab	IDS_OPEN_CONVERT_TO_TAB	2598	点击改为标签页	Click to make it a tab	按一下改為索引標籤
@@ -1070,12 +1070,12 @@ SplitSwapTopBottom	IDS_SPLIT_SWAP_TB	2568	上下对调	Swap top and bottom	上�
 ContextOrderReset	IDS_CONTEXT_ORDER_RESET	2569	恢复默认顺序	Restore order	恢復預設順序
 ContextOrderHint	IDS_CONTEXT_ORDER_HINT	2570	按住 ⋮⋮ 上下拖动，可调整菜单顺序	Drag ⋮⋮ up or down to reorder	按住 ⋮⋮ 上下拖曳，可調整選單順序
 ContextOrderHintRow	IDS_CONTEXT_ORDER_HINT_ROW	2571	按住图标左右拖动，可调整顺序	Drag an icon left or right to reorder	按住圖示左右拖曳，可調整順序
-SettingsRemoveServerError	IDS_SETTINGS_REMOVE_SERVER_ERROR	1672	无法移除服务器文件夹。	Could not remove the server folder.	無法移除伺服器資料夾。
-SettingsAddServerError	IDS_SETTINGS_ADD_SERVER_ERROR	1673	无法添加服务器文件夹。	Could not add the server folder.	無法新增伺服器資料夾。
+SettingsRemoveServerError	IDS_SETTINGS_REMOVE_SERVER_ERROR	1672	无法移除共享或挂载目录。	Could not remove the shared or mounted folder.	無法移除共用或掛載資料夾。
+SettingsAddServerError	IDS_SETTINGS_ADD_SERVER_ERROR	1673	无法添加共享或挂载目录。	Could not add the shared or mounted folder.	無法新增共用或掛載資料夾。
 SettingsOperationError	IDS_SETTINGS_OPERATION_ERROR	1674	操作未完成。管理员授权可能已取消，或索引服务无法更新配置。	The operation did not complete. Administrator approval may have been cancelled, or the indexing service could not update its configuration.	操作未完成。管理員授權可能已取消，或索引服務無法更新設定。
 SettingsPickExclude	IDS_SETTINGS_PICK_EXCLUDE	1675	选择要排除的本地文件夹	Choose a local folder to exclude	選擇要排除的本機資料夾
 SettingsPickStorage	IDS_SETTINGS_PICK_STORAGE	1676	选择索引存储位置	Choose the index storage location	選擇索引儲存位置
-SettingsPickServer	IDS_SETTINGS_PICK_SERVER	1677	选择要索引的服务器文件夹	Choose a server folder to index	選擇要索引的伺服器資料夾
+SettingsPickServer	IDS_SETTINGS_PICK_SERVER	1677	选择共享或挂载目录	Choose a shared or mounted folder	選擇共用或掛載資料夾
 TrayExit	IDS_TRAY_EXIT	1678	退出	Exit	結束
 DropTag	IDS_DROP_TAG	1679	打标签	Apply tag	打標籤
 DropOpen	IDS_DROP_OPEN	1680	打开 	Open 	開啟 
@@ -1252,7 +1252,7 @@ SettingsMaintenance	IDS_SETTINGS_UI_1911	1911	存储与维护	Storage & maintena
 SettingsMaintenanceDesc	IDS_SETTINGS_UI_1912	1912	磁盘、索引位置、排除路径与网络文件夹	Drives, index location, excluded paths and network folders	磁碟、索引位置、排除路徑與網路資料夾
 SettingsContentFolders	IDS_SETTINGS_UI_1913	1913	共用索引范围	Shared index scope	共用索引範圍
 SettingsContentTypes	IDS_SETTINGS_CONTENT_TYPES	1977	支持的文档类型	Supported document types	支援的文件類型
-SettingsContentTypesDesc	IDS_SETTINGS_CONTENT_TYPES_DESC	1978	文档：PDF、Word（DOCX）、Excel（XLSX）、PowerPoint（PPTX）\n文本与代码：TXT、MD、LOG、CSV、JSON、XML 等常见格式\nDOC、XLS、PPT、RTF 需系统安装相应文档筛选器。\nPDF 仅搜索可提取文字，暂不支持扫描图片文字识别。	Documents: PDF, Word (DOCX), Excel (XLSX), PowerPoint (PPTX)\nText and code: TXT, MD, LOG, CSV, JSON, XML and other common formats\nDOC, XLS, PPT and RTF require the corresponding system document filters.\nPDF search requires extractable text; scanned-image OCR is not supported.	文件：PDF、Word（DOCX）、Excel（XLSX）、PowerPoint（PPTX）\n文字與程式碼：TXT、MD、LOG、CSV、JSON、XML 等常見格式\nDOC、XLS、PPT、RTF 需系統安裝相應文件篩選器。\nPDF 僅搜尋可擷取文字，暫不支援掃描圖片文字辨識。
+SettingsContentTypesDesc	IDS_SETTINGS_CONTENT_TYPES_DESC	1978	文档：PDF、Word（DOCX）、Excel（XLSX）、PowerPoint（PPTX）\n文本与代码：TXT、MD、LOG、CSV、JSON、XML 等常见格式\nDOC、XLS、PPT、RTF 需系统安装相应文档筛选器。\n离线 OCR 支持无文字层的 PDF 页面和 PNG、JPEG、BMP、TIFF 图片。	Documents: PDF, Word (DOCX), Excel (XLSX), PowerPoint (PPTX)\nText and code: TXT, MD, LOG, CSV, JSON, XML and other common formats\nDOC, XLS, PPT and RTF require the corresponding system document filters.\nOffline OCR reads PDF pages without a text layer and PNG, JPEG, BMP and TIFF images.	文件：PDF、Word（DOCX）、Excel（XLSX）、PowerPoint（PPTX）\n文字與程式碼：TXT、MD、LOG、CSV、JSON、XML 等常見格式\nDOC、XLS、PPT、RTF 需系統安裝相應文件篩選器。\n離線 OCR 支援沒有文字層的 PDF 頁面和 PNG、JPEG、BMP、TIFF 圖片。
 SettingsContentHelp	IDS_SETTINGS_UI_1914	1914	内容搜索使用与文件名相同的本地磁盘和排除路径。	Contents use the same local drives and excluded paths as filenames.	內容搜尋使用與檔名相同的本機磁碟和排除路徑。
 SettingsContentOptions	IDS_SETTINGS_UI_1915	1915	文本编码	Text encoding	文字編碼
 SettingsContentOptionsDesc	IDS_SETTINGS_UI_1916	1916	选择纯文本文件的解码方式，应用于所有索引磁盘	Choose the text encoding for all indexed drives	選擇純文字檔案的解碼方式，套用於所有索引磁碟
@@ -2284,12 +2284,12 @@ PacksPageIntro	IDS_PACKS_PAGE_INTRO	3482	按需为 Pulse 添加模块：预览�
 ManagePacks	IDS_MANAGE_PACKS	3483	管理增强包	Manage packs	管理增強包
 UpdateAllPacks	IDS_UPDATE_ALL_PACKS	3484	全部更新	Update all	全部更新
 PackSearchSection	IDS_PACK_SEARCH_SECTION	3485	搜索	Search	搜尋
-ContentPackTitle	IDS_CONTENT_PACK_TITLE	3486	内容搜索	Content search	內容搜尋
-ContentPackDesc	IDS_CONTENT_PACK_DESC	3487	在 Word、Excel、PowerPoint、PDF 和文本文件的正文中搜索关键词，结果中高亮命中片段。索引只在本机建立，不上传任何内容。	Search for words inside Word, Excel, PowerPoint, PDF and text files, with the matching passages highlighted. The index is built on this PC only; nothing is uploaded.	在 Word、Excel、PowerPoint、PDF 和文字檔的內文中搜尋關鍵字，結果中醒目提示命中片段。索引只在本機建立，不上傳任何內容。
-ContentPackMeta	IDS_CONTENT_PACK_META	3488	SQLite FTS5 · PDFium · 随 Pulse 同步更新	SQLite FTS5 · PDFium · updates with Pulse	SQLite FTS5 · PDFium · 隨 Pulse 同步更新
+ContentPackTitle	IDS_CONTENT_PACK_TITLE	3486	搜索增强包	Search pack	搜尋增強包
+ContentPackDesc	IDS_CONTENT_PACK_DESC	3487	搜索 Office、PDF、文本、图片及部分电子书和压缩包。在内容搜索框输入「语义:出差怎么报销」可按意思查找。索引保存在本机。	Search Office files, PDFs, text, images and supported e-books and archives. Type “semantic:出差怎么报销” to find related passages in Chinese. Indexes stay on this PC.	搜尋 Office、PDF、文字檔、圖片及部分電子書和壓縮檔。在內容搜尋框輸入「語意:出差怎麼報銷」可依語意查找。索引儲存在本機。
+ContentPackMeta	IDS_CONTENT_PACK_META	3488	全文检索 · 离线 OCR · 中文语义搜索	Full text · Offline OCR · Chinese semantic search	全文檢索 · 離線 OCR · 中文語意搜尋
 ManageContentIndex	IDS_MANAGE_CONTENT_INDEX	3489	管理索引	Manage index	管理索引
 OcrPackTitle	IDS_OCR_PACK_TITLE	3490	图片文字识别（OCR）	Text in images (OCR)	圖片文字辨識（OCR）
-OcrPackDesc	IDS_OCR_PACK_DESC	3491	截图、扫描件和照片里的文字也能被搜到。需要先安装「内容搜索」模块。	Find the text in screenshots, scans and photos too. Needs the Content search module.	截圖、掃描檔和相片裡的文字也能被搜到。需要先安裝「內容搜尋」模組。
+OcrPackDesc	IDS_OCR_PACK_DESC	3491	搜索增强包可识别截图、照片和扫描 PDF 中的文字。	The search pack recognizes text in screenshots, photos and scanned PDFs.	搜尋增強包可辨識螢幕擷取畫面、相片和掃描 PDF 中的文字。
 PackPlanned	IDS_PACK_PLANNED	3492	规划中	Planned	規劃中
 PackComingSoon	IDS_PACK_COMING_SOON	3493	即将推出	Coming soon	即將推出
 ContentPackBundled	IDS_CONTENT_PACK_BUNDLED	3494	开发版内置	Bundled (dev build)	開發版內建
@@ -2485,7 +2485,7 @@ SearchSwitchOffMessage	IDS_SEARCH_SWITCH_OFF_MESSAGE	3647	索引服务会停止�
 SearchSwitchOffPurge	IDS_SEARCH_SWITCH_OFF_PURGE	3648	关闭并删除索引	Turn off and delete index	關閉並刪除索引
 SearchSwitchOffKeep	IDS_SEARCH_SWITCH_OFF_KEEP	3649	关闭，保留索引	Turn off, keep index	關閉，保留索引
 StatusHintIdleNoSearch	IDS_STATUS_HINT_IDLE_NO_SEARCH	3650	空格 预览  ·  Ctrl+F 筛选	Space preview  ·  Ctrl+F filter	空格 預覽  ·  Ctrl+F 篩選
-PhotoWallSuggest	IDS_PHOTO_WALL_SUGGEST	3651	这个文件夹以照片为主，试试照片墙：按原始比例排列，一屏能多放一倍左右	Mostly photos here. Try Photo wall: pictures keep their shape and about twice as many fit	這個資料夾以相片為主，試試相片牆：依原始比例排列，一屏能多放一倍左右
+PhotoWallSuggest	IDS_PHOTO_WALL_SUGGEST	3651	这个文件夹以图片为主，试试照片墙	Mostly pictures here. Try Photo wall	這個資料夾以圖片為主，試試相片牆
 PhotoWallSuggestSwitch	IDS_PHOTO_WALL_SUGGEST_SWITCH	3652	切换	Switch	切換
 PhotoWallSuggestNever	IDS_PHOTO_WALL_SUGGEST_NEVER	3653	不再提示	Don't show again	不再提示
 WallRowHeight	IDS_WALL_ROW_HEIGHT	3654	行高	row height	列高
@@ -2690,7 +2690,7 @@ NameHighlightAlways	IDS_NAME_HIGHLIGHT_ALWAYS	3856	始终	Always	一律
 SettingsHoverSelect	IDS_SETTINGS_HOVER_SELECT	3857	悬停选中	Select on hover	停留即選取
 SettingsHoverSelectDesc	IDS_SETTINGS_HOVER_SELECT_DESC	3858	单击打开时，鼠标在某一项上停留约半秒就选中它	With single-click, resting the pointer on an item for about half a second selects it	按一下開啟時，滑鼠在某個項目上停留約半秒就選取它
 SettingsItemCheckboxes	IDS_SETTINGS_ITEM_CHECKBOXES	3859	用复选框选择项目	Use check boxes to select items	使用核取方塊選取項目
-SettingsItemCheckboxesDesc	IDS_SETTINGS_ITEM_CHECKBOXES_DESC	3860	每一项前面显示复选框，勾一下就能多选，不用按 Ctrl	Show a check box on each item to select several without holding Ctrl	每個項目前面顯示核取方塊，勾一下就能多選，不用按 Ctrl
+SettingsItemCheckboxesDesc	IDS_SETTINGS_ITEM_CHECKBOXES_DESC	3860	鼠标悬停时显示复选框，勾选多项无需按住 Ctrl	Show check boxes on hover to select multiple items without holding Ctrl	滑鼠停留時顯示核取方塊，勾選多個項目時無需按住 Ctrl
 // Header-less cloud section (OneDrive, WPS网盘, 百度网盘同步空间, ...): section menu title and toast.
 SidebarCloudDrives	IDS_SIDEBAR_CLOUD_DRIVES	3898	网盘	Cloud drives	雲端硬碟
 // Details 状态 column (folders under a Cloud Files sync root): header, the three states, menu badge.
@@ -2953,8 +2953,8 @@ SettingsClearNetwork	IDS_SETTINGS_CLEAR_NETWORK	4125	清除网络记录	Clear ne
 SettingsClearNetworkDesc	IDS_SETTINGS_CLEAR_NETWORK_DESC	4126	清除最近访问和发现的设备；固定位置、映射驱动器和凭据不受影响。	Clears recent servers and found devices. Pins, mapped drives and saved credentials stay.	清除最近存取和探索到的裝置；釘選位置、對應磁碟機和認證不受影響。
 LanDiscoveryDisabled	IDS_LAN_DISCOVERY_DISABLED	4127	自动发现已关闭	Device discovery is off	自動探索已關閉
 NetworkHistoryCleared	IDS_NETWORK_HISTORY_CLEARED	4128	网络记录已清除	Network history cleared	網路記錄已清除
-NetworkIndexNeedsShare	IDS_NETWORK_INDEX_NEEDS_SHARE	4129	这是本机上的文件夹。请选择服务器共享里的文件夹，或映射的网络驱动器；本地磁盘在「本地磁盘」中勾选即可索引。	That's a folder on this PC. Choose a folder on a server share or a mapped network drive. To index a local disk, check it under Local drives.	這是本機上的資料夾。請選擇伺服器共用中的資料夾，或對應的網路磁碟機；本機磁碟在「本機磁碟」中勾選即可索引。
-NetworkIndexNoWsl	IDS_NETWORK_INDEX_NO_WSL	4130	WSL 中的文件不能加入网络索引：持续扫描会让 WSL 无法关闭。可以打开该文件夹，把它钉为网络位置。	Files in WSL can't be added to the network index: constant scanning keeps WSL from shutting down. You can open the folder and pin it as a network location instead.	WSL 中的檔案不能加入網路索引：持續掃描會讓 WSL 無法關閉。可以開啟該資料夾，把它釘為網路位置。
+NetworkIndexNeedsShare	IDS_NETWORK_INDEX_NEEDS_SHARE	4129	请选择共享、WSL 子目录或挂载目录。本机磁盘可在“本地磁盘”中勾选。	Choose a share, WSL subfolder or mounted folder. Select local disks under Local drives.	請選擇共用、WSL 子資料夾或掛載資料夾。本機磁碟可在「本機磁碟」中勾選。
+NetworkIndexNoWsl	IDS_NETWORK_INDEX_NO_WSL	4130	请选择 WSL 发行版下的普通子目录，例如 home 下的项目目录。仅本次会话建立文件名索引。	Choose a regular subfolder inside a WSL distribution, such as a project under home. File names are indexed for this session only.	請選擇 WSL 發行版下的一般子資料夾，例如 home 下的專案資料夾。檔名索引僅本次有效。
 DateLastWeekFormat	IDS_DATE_LAST_WEEK_FORMAT	4131	上%s	Last %s	上%s
 AiAsstTitle	IDS_AI_ASST_TITLE	4132	Pulse 助手	Pulse Assistant	Pulse 助手
 AiAsstNewChat	IDS_AI_ASST_NEW_CHAT	4133	新对话	New chat	新對話
@@ -2975,7 +2975,7 @@ AiAsstSugDupDetail	IDS_AI_ASST_SUG_DUP_DETAIL	4147	只比较内容，不会删�
 AiAsstSugPhotoTitle	IDS_AI_ASST_SUG_PHOTO_TITLE	4148	把照片按拍摄日期重命名	Rename photos by date taken	把照片按拍攝日期重新命名
 AiAsstSugPhotoDetail	IDS_AI_ASST_SUG_PHOTO_DETAIL	4149	例如 2026-10-09 旅行 01.jpg	For example 2026-10-09 Trip 01.jpg	例如 2026-10-09 旅行 01.jpg
 AiAsstSafe	IDS_AI_ASST_SAFE	4150	所有修改都会先在 Pulse 里让你确认，做完可以撤销。	Every change is confirmed in Pulse first and can be undone.	所有修改都會先在 Pulse 裡讓你確認，做完可以復原。
-AiAsstPlaceholder	IDS_AI_ASST_PLACEHOLDER	4151	让 Pulse 助手帮你找文件、整理文件夹…	Ask Pulse Assistant to find files, tidy folders…	讓 Pulse 助手幫你找檔案、整理資料夾…
+AiAsstPlaceholder	IDS_AI_ASST_PLACEHOLDER	4151	输入消息，或用 / 调用工作流…	Type a message, or use / for workflows…	輸入訊息，或用 / 呼叫工作流程…
 AiAsstContext	IDS_AI_ASST_CONTEXT	4152	{folder} · {n} 项	{folder} · {n} items	{folder} · {n} 項
 AiAsstAddFiles	IDS_AI_ASST_ADD_FILES	4153	添加文件	Add files	新增檔案
 AiAsstModelHeading	IDS_AI_ASST_MODEL_HEADING	4154	模型	Model	模型
@@ -4498,9 +4498,9 @@ PackMismatchOne	IDS_PACK_MISMATCH_ONE	5720	下载源「{source}」给出的文�
 PackMismatchSize	IDS_PACK_MISMATCH_SIZE	5721	大小不一致	size differs	
 PackMismatchHash	IDS_PACK_MISMATCH_HASH	5722	校验值不一致	checksum differs	
 AiPackDiskTitle	IDS_AI_PACK_DISK_TITLE	5723	无法保存 AI 增强包	Couldn't save the AI pack	
-ContentPackDiskTitle	IDS_CONTENT_PACK_DISK_TITLE	5724	无法保存内容搜索增强包	Couldn't save the content search pack	
+ContentPackDiskTitle	IDS_CONTENT_PACK_DISK_TITLE	5724	无法保存搜索增强包	Couldn't save the search pack	無法儲存搜尋增強包
 PackDiskMessage	IDS_PACK_DISK_MESSAGE	5725	写入增强包文件夹失败：磁盘空间不足，或者文件夹没有写入权限。	Writing to the packs folder failed: the disk may be full, or the folder isn't writable.	
-ContentPackFailedTitle	IDS_CONTENT_PACK_FAILED_TITLE	5726	内容搜索增强包下载失败	Content search pack download failed	
+ContentPackFailedTitle	IDS_CONTENT_PACK_FAILED_TITLE	5726	搜索增强包下载失败	Search pack download failed	搜尋增強包下載失敗
 PackActionSources	IDS_PACK_ACTION_SOURCES	5727	下载源设置	Download source	
 PackActionDetails	IDS_PACK_ACTION_DETAILS	5728	查看详情	Details	
 UpdateSourceAuto	IDS_UPDATE_SOURCE_AUTO	5729	自动（推荐）	Automatic (recommended)	
@@ -4529,7 +4529,7 @@ PackDetailsSources	IDS_PACK_DETAILS_SOURCES	5751	试过的下载源：{sources}	
 PackDetailsResult	IDS_PACK_DETAILS_RESULT	5752	结果：{result}（错误代码 {code}）	Result: {result} (error code {code})	
 PackDetailsNote	IDS_PACK_DETAILS_NOTE	5753	Pulse 里登记了每个增强包文件的大小和校验值，下载到的文件完全一致才会安装。自己编译的 Pulse 登记的是本机编译的增强包，所以下载不到匹配的文件。	Pulse records the size and checksum of every pack file and installs only an exact match. A Pulse you built yourself records packs built on your PC, so no download can match.	
 AiPackName	IDS_AI_PACK_NAME	5754	AI 增强包	AI pack	
-ContentPackName	IDS_CONTENT_PACK_NAME	5755	内容搜索增强包	Content search pack	
+ContentPackName	IDS_CONTENT_PACK_NAME	5755	搜索增强包	Search pack	搜尋增強包
 AsstPageTitle	IDS_ASST_PAGE_TITLE	5756	AI 助手	AI assistant	
 AsstPageIntro	IDS_ASST_PAGE_INTRO	5757	Pulse 内置的对话助手（Ctrl+J）。它用你自己的模型服务和 API Key，Key 只加密保存在这台电脑上。	Pulse's built-in chat assistant (Ctrl+J). It uses your own model service and API key; the key is stored encrypted on this PC only.	
 AsstModelSection	IDS_ASST_MODEL_SECTION	5758	模型服务	Model service	
@@ -4695,7 +4695,7 @@ ColumnMediaDuration	IDS_COLUMN_MEDIA_DURATION	5938	时长	Length	長度
 ColumnMediaResolution	IDS_COLUMN_MEDIA_RESOLUTION	5939	分辨率	Resolution	解析度
 ColumnMediaFps	IDS_COLUMN_MEDIA_FPS	5940	帧率	Frame rate	影格速率
 MediaColumnsTitle	IDS_MEDIA_COLUMNS_TITLE	5941	媒体文件夹使用专用列	Media columns in media folders	媒體資料夾使用專用欄
-MediaColumnsDesc	IDS_MEDIA_COLUMNS_DESC	5942	以图片、音乐或视频为主的文件夹，显示拍摄日期、艺术家、时长等列	Folders that are mostly pictures, music or videos show date taken, artist, length and more	以圖片、音樂或影片為主的資料夾，顯示拍攝日期、演出者、長度等欄
+MediaColumnsDesc	IDS_MEDIA_COLUMNS_DESC	5942	自动识别图片、音乐、视频和三维模型文件夹。右键表头可自定义媒体列	Detect photo, music, video and 3D model folders. Right-click a header to choose columns.	自動辨識圖片、音樂、影片和 3D 模型資料夾。右鍵按一下欄標題即可自訂媒體欄
 GroupMediaUnknown	IDS_GROUP_MEDIA_UNKNOWN	5943	未知	Unknown	未知
 GroupMediaMonth	IDS_GROUP_MEDIA_MONTH	5944	%d年%d月	%d/%d	%d年%d月
 GroupByTakenMonth	IDS_GROUP_BY_TAKEN_MONTH	5945	拍摄月份	Month taken	拍攝月份
@@ -5862,6 +5862,16 @@ DialogRecordGroupPaused	IDS_DIALOG_RECORD_GROUP_PAUSED	7195	暂时改用系统�
 DialogRecordStatusPaused	IDS_DIALOG_RECORD_STATUS_PAUSED	7196	已暂停	Paused	已暫停
 DialogPausedReason	IDS_DIALOG_PAUSED_REASON	7197	这个软件连续 {count} 次没能用上 Pulse，已暂时改用系统对话框，{days} 天后自动再试。	Pulse didn't work in this app {count} times in a row, so it's using the Windows dialog for now and will try again in {days} days.	這個軟體連續 {count} 次沒能用上 Pulse，已暫時改用系統對話方塊，{days} 天後自動再試。
 DialogPausedNext	IDS_DIALOG_PAUSED_NEXT	7198	如果软件已经更新或问题已解决，点右边的重试按钮，下次打开它时会重新使用 Pulse。	If the app has been updated or the problem is fixed, select the retry button on the right; Pulse will be used the next time you open it.	如果軟體已經更新或問題已解決，點右邊的重試按鈕，下次開啟它時會重新使用 Pulse。
+DialogExclusionsTitle	IDS_DIALOG_EXCLUSIONS_TITLE	8069	不接管的软件	Programs Pulse leaves alone	不接管的軟體
+DialogExclusionsDesc	IDS_DIALOG_EXCLUSIONS_DESC	8070	这些软件始终使用系统对话框，Pulse 不会加载到它们里面。杀毒、终端防护等安全软件默认不接管。添加或移除后，重新打开该软件生效。	These programs always use the Windows dialogs and Pulse never loads into them. Antivirus and other security software is left alone by default. Reopen a program after adding or removing it.	這些軟體始終使用系統對話方塊，Pulse 不會載入到它們裡面。防毒、端點防護等安全軟體預設不接管。新增或移除後，重新開啟該軟體生效。
+DialogExclusionsAdd	IDS_DIALOG_EXCLUSIONS_ADD	8071	添加软件	Add program	新增軟體
+DialogExclusionsPickTitle	IDS_DIALOG_EXCLUSIONS_PICK_TITLE	8072	选择不接管的软件	Choose a program for Pulse to leave alone	選擇不接管的軟體
+DialogExclusionsFilter	IDS_DIALOG_EXCLUSIONS_FILTER	8073	程序	Programs	程式
+DialogExclusionStatus	IDS_DIALOG_EXCLUSION_STATUS	8074	不接管	Left alone	不接管
+DialogExclusionsAdded	IDS_DIALOG_EXCLUSIONS_ADDED	8075	已添加「{name}」。如果它正在运行，请重新打开它。	Added {name}. If it is running, reopen it.	已新增「{name}」。如果它正在執行，請重新開啟它。
+DialogExclusionsRemoved	IDS_DIALOG_EXCLUSIONS_REMOVED	8076	已移除「{name}」，下次打开它时会重新使用 Pulse。	Removed {name}. Pulse will be used the next time you open it.	已移除「{name}」，下次開啟它時會重新使用 Pulse。
+DialogExclusionsExists	IDS_DIALOG_EXCLUSIONS_EXISTS	8077	「{name}」已在列表中。	{name} is already in the list.	「{name}」已在清單中。
+DialogExclusionsSaveFailed	IDS_DIALOG_EXCLUSIONS_SAVE_FAILED	8078	未能保存不接管的软件列表	Could not save the list of programs to leave alone	無法儲存不接管的軟體清單
 GitScTitle	IDS_GIT_SC_TITLE	7200	源代码管理	Source Control	原始檔控制
 GitScMenu	IDS_GIT_SC_MENU	7201	源代码管理…	Source Control…	原始檔控制…
 GitScMessageCue	IDS_GIT_SC_MESSAGE_CUE	7202	提交消息（Ctrl+Enter 提交到 {branch}）	Message (Ctrl+Enter to commit on {branch})	提交訊息（Ctrl+Enter 提交到 {branch}）
@@ -6238,7 +6248,7 @@ UilSidebarDesc	IDS_UIL_SIDEBAR_DESC	7571	固定：常驻左侧；浮起：贴左
 UilSidebarLiteDesc	IDS_UIL_SIDEBAR_LITE_DESC	7572	只保留常用的几组，其余不显示	Keep only the most used groups	只保留常用的幾組，其餘不顯示
 UilTabsDesc	IDS_UIL_TABS_DESC	7573	关掉后不显示标签栏；Ctrl+T、中键仍能开新标签	Hides the tab strip; Ctrl+T and middle-click still open tabs	關掉後不顯示標籤欄；Ctrl+T、中鍵仍能開新標籤
 UilAddressDesc	IDS_UIL_ADDRESS_DESC	7574	并入标题栏后，导航、地址和搜索放在同一行，省出一行高度	In the title bar, navigation, address and search share one row	併入標題欄後，導航、地址和搜尋放在同一行，省出一行高度
-UilCommandsDesc	IDS_UIL_COMMANDS_DESC	7575	完整命令栏单独一行；并入地址栏只留新建、排序和「更多」	Full command bar on its own row; inline keeps New, Sort and More	完整命令欄單獨一行；併入位址列只留新建、排序和「更多」
+UilCommandsDesc	IDS_UIL_COMMANDS_DESC	7575	完整命令栏单独一行；并入地址栏只留新建、视图、排序、搜索和详情窗格开关	Full command bar on its own row; inline keeps New, views, Sort, search and the details pane	
 UilToolbarLabels	IDS_UIL_TOOLBAR_LABELS	7576	按钮文字	Button labels	按鈕文字
 UilToolbarLabelsDesc	IDS_UIL_TOOLBAR_LABELS_DESC	7577	「新建文件夹」「排序」「筛选」「分组」旁的文字	Text beside New folder, Sort, Filter and Group	「新建資料夾」「排序」「篩選」「分組」旁的文字
 UilSelectionDesc	IDS_UIL_SELECTION_DESC	7578	命令栏里出现「已选中 N 项」；命令栏关闭时浮在窗口底部	Shows "N selected" in the command bar, or floats at the bottom	命令欄裡出現「已選中 N 項」；命令欄關閉時浮在視窗底部
@@ -6277,7 +6287,7 @@ UilExtTitle	IDS_UIL_EXT_TITLE	7610	显示扩展名	File name extensions	顯示�
 UilBackToFolder	IDS_UIL_BACK_TO_FOLDER	7611	回到文件夹看效果	Back to the folder	回到資料夾看效果
 UilHintStartKeys	IDS_UIL_HINT_START_KEYS	7612	在任何窗口切换起点	switch the starting point in any window	在任何視窗切換起點
 UilHintTbZen	IDS_UIL_HINT_TB_ZEN	7613	专注：界面、设置	Zen: Layout, Settings	專注：介面、設定
-UilHintTbStandard	IDS_UIL_HINT_TB_STANDARD	7614	标准：界面、设置、切换主题	Standard: Layout, Settings, Theme	標準：介面、設定、切換主題
+UilHintTbStandard	IDS_UIL_HINT_TB_STANDARD	7614	标准：界面、设置	Standard: Layout, Settings	
 UilHintTbPro	IDS_UIL_HINT_TB_PRO	7615	工作台：窗口、界面、设置、切换主题	Workbench: Windows, Layout, Settings, Theme	工作臺：視窗、介面、設定、切換主題
 UilSecCompare	IDS_UIL_SEC_COMPARE	7616	三套有什么不同	How the three differ	三套有什麼不同
 SecDescUilCompare	IDS_SEC_DESC_UIL_COMPARE	7617	从上到下一行行少：工作台是现在的 Pulse，标准省掉命令栏和状态栏，专注只剩一行标题栏。高亮的一列是当前起点。	Each drops a row: Workbench is the classic Pulse, Standard drops the command and status bars, Zen keeps just the title bar. The highlighted column is the current one.	從上到下一行行少：工作臺是現在的 Pulse，標準省掉命令欄和狀態列，專注只剩一行標題欄。高亮的一列是當前起點。
@@ -6329,11 +6339,11 @@ UilCmp4S	IDS_UIL_CMP4_S	7662	独立一行	Own row	獨立一行
 UilCmp4P	IDS_UIL_CMP4_P	7663	独立一行	Own row	獨立一行
 UilCmp5L	IDS_UIL_CMP5_L	7664	命令	Commands	命令
 UilCmp5Z	IDS_UIL_CMP5_Z	7665	收起，选中才浮出	Collapsed; float on selection	收起，選中才浮出
-UilCmp5S	IDS_UIL_CMP5_S	7666	新建、排序并入地址栏，选中浮出	New and Sort beside the address	新建、排序併入位址列，選中浮出
+UilCmp5S	IDS_UIL_CMP5_S	7666	新建、视图、排序和搜索并入地址栏，选中浮出	New, views, Sort and search beside the address	
 UilCmp5P	IDS_UIL_CMP5_P	7667	完整命令栏：剪贴板、分栏、排序筛选分组、固定的工具	Full command bar	完整命令欄：剪貼簿、分欄、排序篩選分組、固定的工具
 UilCmp6L	IDS_UIL_CMP6_L	7668	侧边栏	Sidebar	側邊欄
 UilCmp6Z	IDS_UIL_CMP6_Z	7669	浮起：贴左缘悬停唤出，移开自动收起	Floating at the left edge	浮起：貼左緣懸停喚出，移開自動收起
-UilCmp6S	IDS_UIL_CMP6_S	7670	精简：常用位置、收藏夹、磁盘	Lite: places, favorites, drives	精簡：常用位置、收藏夾、磁碟
+UilCmp6S	IDS_UIL_CMP6_S	7670	精简：常用位置、收藏夹、磁盘；侧栏通顶	Lite: places, favorites, drives; full height	
 UilCmp6P	IDS_UIL_CMP6_P	7671	完整：再加工作区、项目、标签、暂存托盘	Full: adds workspaces, projects, tags, tray	完整：再加工作區、專案、標籤、暫存托盤
 UilCmp7L	IDS_UIL_CMP7_L	7672	暂存	Staging	暫存
 UilCmp7Z	IDS_UIL_CMP7_Z	7673	用时出现：拖动或晃一晃时出现	Appears when dragging or shaking	用時出現：拖動或晃一晃時出現
@@ -6341,15 +6351,15 @@ UilCmp7S	IDS_UIL_CMP7_S	7674	用时出现：拖动时侧栏底部出现放置区
 UilCmp7P	IDS_UIL_CMP7_P	7675	侧栏底部托盘常驻	Tray always in the sidebar	側欄底部托盤常駐
 UilCmp8L	IDS_UIL_CMP8_L	7676	标题栏按钮	Title buttons	標題欄按鈕
 UilCmp8Z	IDS_UIL_CMP8_Z	7677	界面、设置	Layout, Settings	介面、設定
-UilCmp8S	IDS_UIL_CMP8_S	7678	界面、设置、切换主题	Layout, Settings, Theme	介面、設定、切換主題
+UilCmp8S	IDS_UIL_CMP8_S	7678	界面、设置	Layout, Settings	
 UilCmp8P	IDS_UIL_CMP8_P	7679	窗口、界面、设置、切换主题（可加 AI 助手）	Windows, Layout, Settings, Theme	視窗、介面、設定、切換主題（可加 AI 助手）
 UilCmp9L	IDS_UIL_CMP9_L	7680	状态栏	Status bar	狀態列
 UilCmp9Z	IDS_UIL_CMP9_Z	7681	—	—	—
-UilCmp9S	IDS_UIL_CMP9_S	7682	—	—	—
+UilCmp9S	IDS_UIL_CMP9_S	7682	项目数、Git、操作记录、分栏切换	Items, Git, history, panes	
 UilCmp9P	IDS_UIL_CMP9_P	7683	项目数、Git、操作记录、分栏切换	Items, Git, history, panes	專案數、Git、操作記錄、分欄切換
 UilCmp10L	IDS_UIL_CMP10_L	7684	文件区	Files	檔案區
 UilCmp10Z	IDS_UIL_CMP10_Z	7685	图标 · 宽松	Icons, roomy	圖示 · 寬鬆
-UilCmp10S	IDS_UIL_CMP10_S	7686	详细信息	Details	詳細資訊
+UilCmp10S	IDS_UIL_CMP10_S	7686	详细信息；仓库里加一列 Git	Details; a Git column in repos	
 UilCmp10P	IDS_UIL_CMP10_P	7687	详细信息；可开详情窗格、双栏	Details; details pane, dual panes	詳細資訊；可開詳情窗格、雙欄
 TabMruTitle	IDS_TAB_MRU_TITLE	7688	最近使用的标签	Recent tabs	最近使用的標籤
 TabMruCount	IDS_TAB_MRU_COUNT	7689	%d 个	%d	%d 個
@@ -6503,7 +6513,7 @@ PickerSuggestDate	IDS_PICKER_SUGGEST_DATE	7838	加日期	Add date	加日期
 PickerSuggestOriginal	IDS_PICKER_SUGGEST_ORIGINAL	7839	原文件名	Original name	原檔名
 PickerSuggestRemoveCopy	IDS_PICKER_SUGGEST_REMOVE_COPY	7840	去掉副本	Remove copy suffix	移除副本字樣
 PickerSaveCheckContinue	IDS_PICKER_SAVE_CHECK_CONTINUE	7841	检查并保存	Check and save	檢查並儲存
-PickerLiveConflict	IDS_PICKER_LIVE_CONFLICT	7842	已有同名文件 {name}，请选择改名或继续检查保存。	{name} already exists. Rename or continue to check and save.	已有同名檔案 {name}，請選擇改名或繼續檢查儲存。
+PickerLiveConflict	IDS_PICKER_LIVE_CONFLICT	7842	已有同名文件 {name}，请选择「改名保存」或「替换」。	{name} already exists. Save with a new name or replace the existing file.	已有同名檔案 {name}，請選擇「重新命名並儲存」或「替換」。
 PickerLiveDirectoryConflict	IDS_PICKER_LIVE_DIRECTORY_CONFLICT	7843	同名文件夹已存在，请更换文件名。	A folder with this name exists. Choose another filename.	同名資料夾已存在，請更換檔名。
 PickerSaveNameInvalid	IDS_PICKER_SAVE_NAME_INVALID	7844	文件名无效：请检查非法字符、系统保留名称及末尾空格或句点。	Invalid filename: check reserved names, invalid characters, and trailing spaces or periods.	檔名無效：請檢查無效字元、系統保留名稱及結尾空格或句點。
 PickerSavePathInvalid	IDS_PICKER_SAVE_PATH_INVALID	7845	保存路径无效，请检查文件夹路径。	Invalid save path. Check the folder path.	儲存路徑無效，請檢查資料夾路徑。
@@ -6687,9 +6697,726 @@ DockSpringCopyFormat	IDS_DOCK_SPRING_COPY_FORMAT	8031	复制到「%s」	Copy to 
 DockSpringDropped	IDS_DOCK_SPRING_DROPPED	8032	已放入「%s」	Moved to %s	已放入「%s」
 SettingsSidebarNewTab	IDS_SETTINGS_SIDEBAR_NEW_TAB	8033	侧栏单击在新标签页中打开	Open sidebar items in a new tab	側欄按一下在新分頁中開啟
 SettingsSidebarNewTabDesc	IDS_SETTINGS_SIDEBAR_NEW_TAB_DESC	8034	收藏、快速访问、磁盘、网络等侧栏项目都新开标签页，已打开的位置直接切换过去	Starred, Quick access, drives, network and other sidebar items open in a new tab; a location that is already open is switched to	收藏、快速存取、磁碟、網路等側欄項目都新開分頁，已開啟的位置直接切換過去
+SettingsDimInactivePanes	IDS_SETTINGS_DIM_INACTIVE_PANES	8084	分屏时淡化非活动窗格	Dim inactive panes	分割畫面時淡化非作用中窗格
+SettingsDimInactivePanesDesc	IDS_SETTINGS_DIM_INACTIVE_PANES_DESC	8085	多窗格时，没有焦点的窗格图标和文字变淡，突出当前窗格；关闭后每个窗格都正常显示	With several panes, panes without focus show faded icons and text so the active one stands out; turn off to show every pane normally	多窗格時，沒有焦點的窗格圖示和文字變淡，突顯目前窗格；關閉後每個窗格都正常顯示
+StoreCatalogChecking	IDS_STORE_CATALOG_CHECKING	8086	正在检查目录更新…	Checking for updates…	正在檢查目錄更新…
+StoreCatalogUpdating	IDS_STORE_CATALOG_UPDATING	8087	正在连接商店并更新目录…	Connecting to the store to update the catalog…	正在連線商店並更新目錄…
+StoreCatalogUnreachable	IDS_STORE_CATALOG_UNREACHABLE	8088	暂时无法连接商店，当前显示的是 {age}更新的目录。	Can't reach the store right now. Showing the catalog updated {age}.	暫時無法連線商店，目前顯示的是 {age}更新的目錄。
+StoreCatalogAgeUnderHour	IDS_STORE_CATALOG_AGE_UNDER_HOUR	8089	不到 1 小时前	less than an hour ago	不到 1 小時前
+StoreCatalogAgeHour	IDS_STORE_CATALOG_AGE_HOUR	8090	1 小时前	an hour ago	1 小時前
+StoreCatalogAgeHours	IDS_STORE_CATALOG_AGE_HOURS	8091	{n} 小时前	{n} hours ago	{n} 小時前
+StoreCatalogAgeDays	IDS_STORE_CATALOG_AGE_DAYS	8092	{n} 天前	{n} days ago	{n} 天前
+StoreCatalogRetrySeconds	IDS_STORE_CATALOG_RETRY_SECONDS	8093	将在 {n} 秒后自动重试。	Retrying automatically in {n} s.	將在 {n} 秒後自動重試。
+StoreCatalogRetryMinutes	IDS_STORE_CATALOG_RETRY_MINUTES	8094	将在 {n} 分钟后自动重试。	Retrying automatically in {n} min.	將在 {n} 分鐘後自動重試。
+StoreCatalogRetrySoon	IDS_STORE_CATALOG_RETRY_SOON	8095	即将自动重试…	Retrying shortly…	即將自動重試…
 OpenFailedOpenWith	IDS_OPEN_FAILED_OPEN_WITH	8063	用其他应用打开…	Open with another app…	用其他應用程式開啟…
 OpenFailedAccessDeniedNote	IDS_OPEN_FAILED_ACCESS_DENIED_NOTE	8064	Windows 拒绝启动它的默认应用。可以换一个应用打开；如果 Pulse 是以受限权限启动的，请用普通方式重新启动 Pulse 后再试。	Windows refused to start its default app. Open it with another app, or, if Pulse was started with restricted rights, restart Pulse normally and try again.	Windows 拒絕啟動它的預設應用程式。可以換一個應用程式開啟；如果 Pulse 是以受限權限啟動的，請用一般方式重新啟動 Pulse 後再試。
 QuickPreviewUnavailable	IDS_QUICK_PREVIEW_UNAVAILABLE	8065	无法预览此文件	Can't preview this file	無法預覽此檔案
 QuickPreviewUnavailableHint	IDS_QUICK_PREVIEW_UNAVAILABLE_HINT	8066	按 Enter 用默认应用打开	Press Enter to open it in its default app	按 Enter 用預設應用程式開啟
 StoreSwitchToStoreBuild	IDS_STORE_SWITCH_TO_STORE_BUILD	8067	换成商店版	Switch to store build	換成商店版
 StoreInstallStoreBuild	IDS_STORE_INSTALL_STORE_BUILD	8068	安装商店版	Install store build	安裝商店版
+SettingsContextLargeIcons	IDS_SETTINGS_CONTEXT_LARGE_ICONS	8079	图标样式	Icon style	圖示樣式
+SettingsContextLargeIconsDesc	IDS_SETTINGS_CONTEXT_LARGE_ICONS_DESC	8080	右键菜单顶部剪切、复制、删除、重命名按钮：原本、宽版或窄版	Cut, Copy, Delete and Rename buttons in the context menu: original, wide or narrow	右鍵選單頂端剪切、複製、刪除、重新命名按鈕：原本、寬版或窄版
+SettingsContextIconOriginal	IDS_SETTINGS_CONTEXT_ICON_ORIGINAL	8081	原本	Original	原本
+SettingsContextIconWide	IDS_SETTINGS_CONTEXT_ICON_WIDE	8082	宽版	Wide	寬版
+SettingsContextIconNarrow	IDS_SETTINGS_CONTEXT_ICON_NARROW	8083	窄版	Narrow	窄版
+UilSidebarSide	IDS_UIL_SIDEBAR_SIDE	8096	侧边栏位置	Sidebar position	側邊欄位置
+UilSidebarSideDesc	IDS_UIL_SIDEBAR_SIDE_DESC	8097	放在窗口左侧或右侧；文件列表和详情窗格随之让到另一边	Dock the sidebar on the left or right edge; the files and details move to the other side	放在視窗左側或右側；檔案清單和詳細資料窗格隨之讓到另一邊
+UilSegLeft	IDS_UIL_SEG_LEFT	8098	左侧	Left	左側
+UilSegRight	IDS_UIL_SEG_RIGHT	8099	右侧	Right	右側
+UilDetailsDock	IDS_UIL_DETAILS_DOCK	8100	详情窗格位置	Details pane position	詳細資料窗格位置
+UilDetailsDockDesc	IDS_UIL_DETAILS_DOCK_DESC	8101	放在文件列表右侧，或列表下方：预览在左、信息在右	Beside the file list, or under it with the preview on the left and the info on the right	放在檔案清單右側，或清單下方：預覽在左、資訊在右
+UilSegBottom	IDS_UIL_SEG_BOTTOM	8102	底部	Bottom	底部
+UilExtDock	IDS_UIL_EXT_DOCK	8103	扩展面板位置	Extension panel position	擴充面板位置
+UilExtDockDesc	IDS_UIL_EXT_DOCK_DESC	8104	停靠的扩展面板放在窗格右侧，或窗格下方	Docked extension panels sit right of the panes, or under them	停靠的擴充面板放在窗格右側，或窗格下方
+LayoutRowPanes	IDS_LAYOUT_ROW_PANES	8105	窗格	Panes	窗格
+LayoutSegSingle	IDS_LAYOUT_SEG_SINGLE	8106	单个	Single	單個
+LayoutSegSideBySide	IDS_LAYOUT_SEG_SIDE_BY_SIDE	8107	左右	Side by side	左右
+LayoutSegStacked	IDS_LAYOUT_SEG_STACKED	8108	上下	Stacked	上下
+LayoutSegOff	IDS_LAYOUT_SEG_OFF	8109	关	Off	關
+LayoutSegTop	IDS_LAYOUT_SEG_TOP	8110	顶部	Top	頂部
+LayoutSegInline	IDS_LAYOUT_SEG_INLINE	8111	并入地址栏	Inline	
+UilCommandDock	IDS_UIL_COMMAND_DOCK	8112	命令栏位置	Command bar position	命令列位置
+UilCommandDockDesc	IDS_UIL_COMMAND_DOCK_DESC	8113	完整命令栏放在地址栏下方，或窗口底部、状态栏上方	Put the full command bar under the address bar, or at the bottom of the window above the status bar	完整命令列放在網址列下方，或視窗底部、狀態列上方
+UilSecSize	IDS_UIL_SEC_SIZE	8114	尺寸	Sizes	尺寸
+UilSizeSidebar	IDS_UIL_SIZE_SIDEBAR	8115	侧边栏宽度	Sidebar width	側邊欄寬度
+UilSizeSidebarDesc	IDS_UIL_SIZE_SIDEBAR_DESC	8116	侧边栏展开时的宽度；也可以直接拖动它的边缘	How wide the open sidebar is; you can also drag its edge	側邊欄展開時的寬度；也可以直接拖曳它的邊緣
+UilSizeRowDesc	IDS_UIL_SIZE_ROW_DESC	8117	每行文件的高度；紧凑、标准、宽松是行距的三档	The height of each file row; Compact, Standard and Roomy are the density stops	每列檔案的高度；緊湊、標準、寬鬆是行距的三檔
+UilSizeSearch	IDS_UIL_SIZE_SEARCH	8118	搜索框宽度	Search box width	搜尋框寬度
+UilSizeSearchDesc	IDS_UIL_SIZE_SEARCH_DESC	8119	拉到最左为自动，随窗口宽度变化；窗口较窄时会自动收窄	All the way left is automatic and follows the window; a narrow window still shrinks it	拉到最左為自動，隨視窗寬度變化；視窗較窄時會自動收窄
+UilEditLayout	IDS_UIL_EDIT_LAYOUT	8120	编辑布局	Edit layout	編輯配置
+UilEditLayoutBtn	IDS_UIL_EDIT_LAYOUT_BTN	8121	编辑布局…	Edit layout…	編輯配置…
+UilSheetHint	IDS_UIL_SHEET_HINT	8122	改动立即生效，所有窗口一起变	Changes apply at once, in every window	改動立即生效，所有視窗一起變
+UilSheetHidden	IDS_UIL_SHEET_HIDDEN	8123	隐藏的区块	Hidden parts	隱藏的區塊
+UilSheetHiddenHint	IDS_UIL_SHEET_HIDDEN_HINT	8124	点一下放回窗口	Click to put back	點一下放回視窗
+UilSheetHiddenNone	IDS_UIL_SHEET_HIDDEN_NONE	8125	所有区块都在窗口里	Every part is in the window	所有區塊都在視窗裡
+UilPartCommands	IDS_UIL_PART_COMMANDS	8126	命令栏	Command bar	命令列
+UilSheetExtDock	IDS_UIL_SHEET_EXT_DOCK	8127	扩展面板	Extension panel	擴充面板
+UilSidebarFull	IDS_UIL_SIDEBAR_FULL	8128	侧边栏通顶	Full-height sidebar	側邊欄通頂
+UilSheetTools	IDS_UIL_SHEET_TOOLS	8129	命令按钮	Command buttons	命令按鈕
+UilSheetToolsHint	IDS_UIL_SHEET_TOOLS_HINT	8130	点按放到命令栏	Click to add to the bar	點按放到命令列
+UilSheetToolsNone	IDS_UIL_SHEET_TOOLS_NONE	8131	都已在命令栏上	All are on the bar	都已在命令列上
+UilSizeRadius	IDS_UIL_SIZE_RADIUS	8132	圆角	Corners	圓角
+UilSizeSpacing	IDS_UIL_SIZE_SPACING	8133	间距	Spacing	間距
+UilSizeBar	IDS_UIL_SIZE_BAR	8134	工具栏行高	Toolbar row height	工具列高度
+UilSheetTitlesHint	IDS_UIL_SHEET_TITLES_HINT	8135	点按放回标题栏	Click to put back	點按放回標題列
+UilSheetTitlesNone	IDS_UIL_SHEET_TITLES_NONE	8136	所有按钮都在标题栏上	All buttons are on the title bar	所有按鈕都在標題列上
+UilSheetSections	IDS_UIL_SHEET_SECTIONS	8137	侧边栏分组	Sidebar groups	側邊欄分組
+UilSheetSectionsHint	IDS_UIL_SHEET_SECTIONS_HINT	8138	点按放回侧边栏	Click to put back	點按放回側邊欄
+UilSheetSectionsNone	IDS_UIL_SHEET_SECTIONS_NONE	8139	所有分组都在侧边栏里	All groups are in the sidebar	所有分組都在側邊欄裡
+UilStatusItems	IDS_UIL_STATUS_ITEMS	8140	状态栏项目	Status bar items	狀態列項目
+UilStItemCount	IDS_UIL_ST_ITEM_COUNT	8141	项目数	Item count	項目數
+UilStItemGit	IDS_UIL_ST_ITEM_GIT	8142	Git 分支	Git branch	Git 分支
+UilStItemSel	IDS_UIL_ST_ITEM_SEL	8143	选中数	Selection	選取數
+UilSheetStatusHint	IDS_UIL_SHEET_STATUS_HINT	8144	点按放回状态栏	Click to put back	點按放回狀態列
+UilSheetStatusNone	IDS_UIL_SHEET_STATUS_NONE	8145	所有项目都在状态栏上	All items are on the status bar	所有項目都在狀態列上
+UilStHideBar	IDS_UIL_ST_HIDE_BAR	8146	隐藏状态栏	Hide status bar	隱藏狀態列
+UilExportPack	IDS_UIL_EXPORT_PACK	8147	导出为主题包	Export as theme pack	匯出為主題包
+UilExportPackFail	IDS_UIL_EXPORT_PACK_FAIL	8148	无法在这个文件夹里写入主题包，请换一个位置。	Couldn't write the theme pack in this folder. Choose another place.	無法在這個資料夾裡寫入主題包，請換一個位置。
+UilPackName	IDS_UIL_PACK_NAME	8149	我的布局	My layout	我的版面
+UilSidebarFullDesc	IDS_UIL_SIDEBAR_FULL_DESC	8150	侧边栏占满窗口高度，地址栏和命令栏排在它旁边	The sidebar runs the full window height; the address and command rows sit beside it	側邊欄佔滿視窗高度，位址列和命令列排在它旁邊
+SettingsThemePack	IDS_SETTINGS_THEME_PACK	8151	主题包	Theme pack	
+SettingsThemePackDesc	IDS_SETTINGS_THEME_PACK_DESC	8152	用已安装的主题包替换界面配色和强调色；想自己做主题，可以从「导出当前配色」开始	Recolor Pulse and set its accent with an installed theme pack. To make your own, start from Export current colors	
+ThemePackBuiltin	IDS_THEME_PACK_BUILTIN	8153	Pulse 默认	Pulse default	Pulse 預設
+ThemePackNoneInstalled	IDS_THEME_PACK_NONE_INSTALLED	8154	还没有安装主题包	No theme packs installed	
+ThemePackExport	IDS_THEME_PACK_EXPORT	8155	导出当前配色为主题模板…	Export current colors as a theme template…	
+ThemePackExportFail	IDS_THEME_PACK_EXPORT_FAIL	8156	无法在这个文件夹里写入主题模板，请换一个位置。	Couldn't write the theme template in this folder. Choose another place.	
+ThemePackMine	IDS_THEME_PACK_MINE	8157	我的主题	My theme	
+ThemePackApplyLayout	IDS_THEME_PACK_APPLY_LAYOUT	8158	主题“{theme}”还带有布局“{layout}”，会改变 {n} 项界面布局设置。也换成这个布局吗？	The theme "{theme}" comes with the layout "{layout}", which changes {n} interface layout settings. Use this layout too?	
+LayoutPanelFromPacks	IDS_LAYOUT_PANEL_FROM_PACKS	8159	来自主题包的布局	Layouts from theme packs	
+LayoutPanelNewBadge	IDS_LAYOUT_PANEL_NEW_BADGE	8160	新	New	
+LayoutPanelSaveCurrent	IDS_LAYOUT_PANEL_SAVE_CURRENT	8161	存当前	Save current	
+LayoutPanelPackBase	IDS_LAYOUT_PANEL_PACK_BASE	8162	「{name}」主题包	the {name} theme pack	
+LayoutPanelQuoted	IDS_LAYOUT_PANEL_QUOTED	8163	「{name}」	{name}	
+LayoutPanelSavedName	IDS_LAYOUT_PANEL_SAVED_NAME	8164	我的布局 {n}	My layout {n}	
+LayoutPanelBasedOnBase	IDS_LAYOUT_PANEL_BASED_ON_BASE	8165	· 基于{base}改了 {n} 项	· {n} changes from {base}	
+LayoutRowCommandBar	IDS_LAYOUT_ROW_COMMAND_BAR	8166	命令栏	Command bar	
+LayoutRowDetails	IDS_LAYOUT_ROW_DETAILS	8167	详情	Details	
+LayoutRowDensityAll	IDS_LAYOUT_ROW_DENSITY_ALL	8168	密度	Density	
+LayoutSegLeftShort	IDS_LAYOUT_SEG_LEFT_SHORT	8169	左	Left	
+LayoutSegRightShort	IDS_LAYOUT_SEG_RIGHT_SHORT	8170	右	Right	
+SettingsIconTheme	IDS_SETTINGS_ICON_THEME	8171	图标主题	Icon theme	
+SettingsIconThemeDesc	IDS_SETTINGS_ICON_THEME_DESC	8172	用已安装的图标主题替换文件和文件夹图标	Replace file and folder icons with an installed icon theme	
+IconThemeBuiltin	IDS_ICON_THEME_BUILTIN	8173	系统图标	System icons	
+IconThemeNoneInstalled	IDS_ICON_THEME_NONE_INSTALLED	8174	还没有安装图标主题	No icon themes installed	
+ThemeFlyTabPacks	IDS_THEME_FLY_TAB_PACKS	8175	主题包	Theme packs	
+ThemeFlyTabTune	IDS_THEME_FLY_TAB_TUNE	8176	微调	Fine-tune	
+ThemeFlyHint	IDS_THEME_FLY_HINT	8177	配色、图标、布局；不执行代码	Colors, icons and layout. No code.	配色、圖示、版面配置；不執行程式碼
+ThemeFlyAccent	IDS_THEME_FLY_ACCENT	8178	强调色	Accent	
+ThemeFlyAccentFrom	IDS_THEME_FLY_ACCENT_FROM	8179	来自「{name}」	From {name}	
+ThemeFlyAccentCustom	IDS_THEME_FLY_ACCENT_CUSTOM	8180	自定义	Custom	
+ThemeFlyAccentWindows	IDS_THEME_FLY_ACCENT_WINDOWS	8181	跟随 Windows	Follows Windows	
+ThemeFlyMode	IDS_THEME_FLY_MODE	8182	深浅	Look	
+ThemeFlyLight	IDS_THEME_FLY_LIGHT	8183	浅	Light	
+ThemeFlyDark	IDS_THEME_FLY_DARK	8184	深	Dark	
+ThemeFlySystem	IDS_THEME_FLY_SYSTEM	8185	跟随系统	System	
+ThemeFlyMaterial	IDS_THEME_FLY_MATERIAL	8186	材质	Material	
+ThemeFlySolid	IDS_THEME_FLY_SOLID	8187	纯色	Solid	
+ThemeFlyMica	IDS_THEME_FLY_MICA	8188	云母	Mica	
+ThemeFlyAcrylic	IDS_THEME_FLY_ACRYLIC	8189	亚克力	Acrylic	
+ThemeFlyFont	IDS_THEME_FLY_FONT	8190	字号	Text size	
+ThemeFlyFontSmall	IDS_THEME_FLY_FONT_SMALL	8191	小	Small	
+ThemeFlyFontLarge	IDS_THEME_FLY_FONT_LARGE	8192	大	Large	
+ThemeFlyInstall	IDS_THEME_FLY_INSTALL	8193	获取更多主题	Browse themes	取得更多主題
+ThemeFlyLocked	IDS_THEME_FLY_LOCKED	8194	「{name}」固定为{look}	{name} is always {look}	
+ThemeFlyLookDark	IDS_THEME_FLY_LOOK_DARK	8195	深色	dark	
+ThemeFlyLookLight	IDS_THEME_FLY_LOOK_LIGHT	8196	浅色	light	
+ThemeFlyBuiltin	IDS_THEME_FLY_BUILTIN	8197	内置	Built in	
+ThemeFlyCustomTitle	IDS_THEME_FLY_CUSTOM_TITLE	8198	自定义强调色	Custom accent	
+ThemeFlyTabMix	IDS_THEME_FLY_TAB_MIX	8199	组合	Mix	
+ThemeFlyContrast	IDS_THEME_FLY_CONTRAST	8200	对比度	Contrast	
+ThemeFlyContrastSoft	IDS_THEME_FLY_CONTRAST_SOFT	8201	柔和	Soft	
+ThemeFlyContrastHigh	IDS_THEME_FLY_CONTRAST_HIGH	8202	高	High	
+ThemeFlySelection	IDS_THEME_FLY_SELECTION	8203	选中样式	Selection	
+ThemeFlySelectionBar	IDS_THEME_FLY_SELECTION_BAR	8204	色条	Bar	
+ThemeFlySelectionFill	IDS_THEME_FLY_SELECTION_FILL	8205	填充	Fill	
+ThemeFlySelectionOutline	IDS_THEME_FLY_SELECTION_OUTLINE	8206	描边	Outline	
+ThemeFlyTabs	IDS_THEME_FLY_TABS	8207	标签页	Tabs	
+ThemeFlyTabsCard	IDS_THEME_FLY_TABS_CARD	8208	卡片	Card	
+ThemeFlyTabsLine	IDS_THEME_FLY_TABS_LINE	8209	下划线	Line	
+ThemeFlyTabsPill	IDS_THEME_FLY_TABS_PILL	8210	胶囊	Pill	
+ThemeFlyIcons	IDS_THEME_FLY_ICONS	8211	图标	Icons	
+ThemeFlyIconsTwoTone	IDS_THEME_FLY_ICONS_TWO_TONE	8212	双色	Two-tone	
+ThemeFlyIconsMono	IDS_THEME_FLY_ICONS_MONO	8213	单色	Mono	
+ThemeFlyMixHead	IDS_THEME_FLY_MIX_HEAD	8214	当前组合	Current mix	
+ThemeFlyMixHint	IDS_THEME_FLY_MIX_HINT	8215	每一部分可以来自不同的包	Each part can come from a different pack	
+ThemeFlyMixColors	IDS_THEME_FLY_MIX_COLORS	8216	颜色	Colors	
+ThemeFlyMixCommandIcons	IDS_THEME_FLY_MIX_COMMAND_ICONS	8219	命令图标	Command icons	
+ThemeFlyMixIcons	IDS_THEME_FLY_MIX_ICONS	8217	文件图标	File icons	
+ThemeFlyMixLayout	IDS_THEME_FLY_MIX_LAYOUT	8218	布局	Layout	
+ThemeApplyTitle	IDS_THEME_APPLY_TITLE	8220	应用主题包「{theme}」	Apply theme pack "{theme}"	
+ThemeApplyLayoutChanges	IDS_THEME_APPLY_LAYOUT_CHANGES	8221	布局「{layout}」会改变 {n} 处：	The layout "{layout}" changes {n} things:	
+ThemeApplyLayoutMore	IDS_THEME_APPLY_LAYOUT_MORE	8222	还有 {n} 处…	and {n} more…	
+ThemeApplyNoLayout	IDS_THEME_APPLY_NO_LAYOUT	8223	界面布局保持不变。	The layout stays as it is.	
+ThemeApplyScopeLayout	IDS_THEME_APPLY_SCOPE_LAYOUT	8224	界面布局（{n} 处）	Layout ({n} changes)	
+ThemeApplyNote	IDS_THEME_APPLY_NOTE	8225	你在「编辑布局」里改过的地方会被替换；之后随时可以在 界面布局 › 恢复 回到这个主题包的样子。	What you changed in Edit layout is replaced; Layout › Restore brings this pack's layout back at any time.	
+ThemeApplyConfirm	IDS_THEME_APPLY_CONFIRM	8226	应用	Apply	
+ThemeApplyTry	IDS_THEME_APPLY_TRY	8227	试用 15 秒	Try for 15 s	
+ThemeTrialText	IDS_THEME_TRIAL_TEXT	8228	正在试用「{theme}」	Trying "{theme}"	
+ThemeTrialDetail	IDS_THEME_TRIAL_DETAIL	8229	15 秒后恢复	Goes back in 15 s	
+ThemeTrialKeep	IDS_THEME_TRIAL_KEEP	8230	保留	Keep	
+ThemeTrialRevert	IDS_THEME_TRIAL_REVERT	8231	恢复	Revert	
+ThemeTrialReverted	IDS_THEME_TRIAL_REVERTED	8232	已恢复之前的主题	The previous theme is back	
+ThemeApplyExtensionReady	IDS_THEME_APPLY_EXTENSION_READY	8233	布局里有「{name}」的按钮、状态项和面板。已安装，会一起摆好。	The layout has buttons, status items and panels from "{name}". It is installed and is set up too.	
+ThemeApplyExtensionOff	IDS_THEME_APPLY_EXTENSION_OFF	8234	布局里有「{name}」的按钮、状态项和面板。未启用：这些位置会先空着，启用后自动出现。	The layout has buttons, status items and panels from "{name}". It is not enabled: their places stay empty and fill in once it is.	
+UilVerticalTabs	IDS_UIL_VERTICAL_TABS	8235	竖排标签	Vertical tabs	
+UilIconFolderSize	IDS_UIL_ICON_FOLDER_SIZE	8236	图标视图显示文件夹大小	Folder sizes in icon view	
+PickerJumpPulseRecent	IDS_PICKER_JUMP_PULSE_RECENT	8237	Pulse 最近使用	Pulse recent	
+PickerJumpMatchName	IDS_PICKER_JUMP_MATCH_NAME	8238	名称匹配	Name matches	
+PickerJumpMatchPinyin	IDS_PICKER_JUMP_MATCH_PINYIN	8239	拼音 / 首字母匹配	Pinyin or initials	
+PickerJumpMatchPath	IDS_PICKER_JUMP_MATCH_PATH	8240	路径片段匹配	Path matches	
+PickerJumpHere	IDS_PICKER_JUMP_HERE	8241	在 {name} 中	In {name}	
+PickerJumpDirectPath	IDS_PICKER_JUMP_DIRECT_PATH	8242	直接路径	Go to path	
+PickerSearchOrJump	IDS_PICKER_SEARCH_OR_JUMP	8270	搜索或跳转	Search or go to	
+PickerSearchOrJumpHint	IDS_PICKER_SEARCH_OR_JUMP_HINT	8271	搜索或跳转：名字、拼音首字母、项目\jg、D:\…	Search or go to: a name, pinyin initials, project\jg, D:\…	
+PickerSearchEscBack	IDS_PICKER_SEARCH_ESC_BACK	8272	Esc 返回	Esc to go back	
+PickerSearchMatchChip	IDS_PICKER_SEARCH_MATCH_CHIP	8273	匹配“{name}”	Matching “{name}”	
+TrayStripDropHere	IDS_TRAY_STRIP_DROP_HERE	8280	拖到这里暂存	Drop here to stage	
+ShelfFloatedNameFormat	IDS_SHELF_FLOATED_NAME_FORMAT	8281	{name} · 正在桌面上浮动	{name} · floating on the desktop	
+TrayClearTip	IDS_TRAY_CLEAR_TIP	8282	清空暂存（可撤销）	Clear staging (undoable)	
+TrayMoveTagFormat	IDS_TRAY_MOVE_TAG_FORMAT	8283	{n} 移动	{n} move	
+LayoutPanelMine	IDS_LAYOUT_PANEL_MINE	8243	我的布局	My layouts	
+ThemeFlyMoreSettings	IDS_THEME_FLY_MORE_SETTINGS	8244	更多外观设置	More appearance settings	
+ThemeFlyStroke	IDS_THEME_FLY_STROKE	8245	线宽	Weight	
+UilSheetToolsInline	IDS_UIL_SHEET_TOOLS_INLINE	8246	命令栏在顶部或底部时显示	Shown with the bar at top or bottom	
+ThemeFlyBothLooks	IDS_THEME_FLY_BOTH_LOOKS	8247	浅色和深色	Light and dark	
+FolderCoverPick	IDS_FOLDER_COVER_PICK	8248	选择封面图片…	Choose cover picture…	
+FolderCoverSet	IDS_FOLDER_COVER_SET	8249	设为文件夹封面	Set as folder cover	
+FolderCoverSetDone	IDS_FOLDER_COVER_SET_DONE	8250	已设为文件夹封面	Set as the folder cover	
+FolderCoverClear	IDS_FOLDER_COVER_CLEAR	8251	取消文件夹封面	Remove folder cover	
+FolderCoverClearDone	IDS_FOLDER_COVER_CLEAR_DONE	8252	已取消文件夹封面	Folder cover removed	
+AiWorkflowEmpty	IDS_AI_WORKFLOW_EMPTY	8253	还没有已保存的工作流	No saved workflows yet	還沒有已儲存的工作流程
+EffectLiquidGlass	IDS_EFFECT_LIQUID_GLASS	8284	液态玻璃	Liquid Glass	液態玻璃
+GlassStyle	IDS_GLASS_STYLE	8285	液态玻璃风格	Liquid glass style	液態玻璃風格
+GlassStyleDesc	IDS_GLASS_STYLE_DESC	8286	选择光学预设	Choose an optical preset	選擇光學預設
+GlassCustom	IDS_GLASS_CUSTOM	8287	自定义 · 选择预设以恢复	Custom · Select a preset to restore	自定義 · 選擇預設以恢復
+GlassDrop	IDS_GLASS_DROP	8288	清透水滴	Clear drop	清透水滴
+GlassClassic	IDS_GLASS_CLASSIC	8289	标准液态	Classic liquid	標準液態
+GlassMist	IDS_GLASS_MIST	8290	柔雾凝脂	Soft mist	柔霧凝脂
+GlassPrism	IDS_GLASS_PRISM	8291	流光棱镜	Prism	流光稜鏡
+GlassStatic	IDS_GLASS_STATIC	8292	静态	Static	靜態
+Glass30	IDS_GLASS_30	8293	30 Hz	30 Hz	30 Hz
+Glass60	IDS_GLASS_60	8294	60 Hz	60 Hz	60 Hz
+GlassRate	IDS_GLASS_RATE	8295	玻璃刷新率	Glass refresh rate	玻璃更新率
+GlassRateDesc	IDS_GLASS_RATE_DESC	8296	跟随屏幕按窗口所在显示器的刷新率更新；也可选固定频率或静态壁纸。	Auto follows the refresh rate of the display containing the window. Choose a fixed rate or a static wallpaper to save power.	跟隨螢幕按視窗所在顯示器的更新率更新；也可選固定頻率或靜態桌布。
+GlassOpacity	IDS_GLASS_OPACITY	8297	不透明度	Opacity	不透明度
+GlassOpacityDesc	IDS_GLASS_OPACITY_DESC	8298	数值越低，玻璃越通透	Lower values make the glass clearer	數值越低，玻璃越通透
+GlassThickness	IDS_GLASS_THICKNESS	8299	边缘厚度	Edge thickness	邊緣厚度
+GlassIor	IDS_GLASS_IOR	8300	折射率	Refractive index	折射率
+GlassDispersion	IDS_GLASS_DISPERSION	8301	色散	Dispersion	色散
+GlassGlare	IDS_GLASS_GLARE	8302	高光	Glare	高光
+GlassAngle	IDS_GLASS_ANGLE	8303	高光方向	Highlight angle	高光方向
+GlassFrost	IDS_GLASS_FROST	8304	磨砂	Frost	磨砂
+GlassTuneDesc	IDS_GLASS_TUNE_DESC	8305	调整光学参数后，风格变为自定义	Changing optics creates a custom style	調整光學引數後，風格變為自定義
+GlassMenus	IDS_GLASS_MENUS	8306	菜单和弹出层也用液态玻璃	Glass menus and popups	選單和彈出層也用液態玻璃
+GlassMenusDesc	IDS_GLASS_MENUS_DESC	8307	关闭后仅窗口框架使用玻璃	Turn off to keep glass on the frame only	關閉後僅視窗框架使用玻璃
+GlassPointer	IDS_GLASS_POINTER	8308	高光跟随指针	Highlights follow the pointer	高光跟隨指標
+GlassPointerDesc	IDS_GLASS_POINTER_DESC	8309	移动指针可改变高光方向	Move the pointer to steer highlights	移動指標可改變高光方向
+GlassBattery	IDS_GLASS_BATTERY	8310	使用电池时改为静态折射	Static refraction on battery	使用電池時改為靜態折射
+GlassBatteryDesc	IDS_GLASS_BATTERY_DESC	8311	减少动态采样并加厚磨砂	Reduce live sampling and increase frost	減少動態取樣並加厚磨砂
+GlassSync	IDS_GLASS_SYNC	8312	与桌面整理同步	Sync with Desktop Organizer	與桌面整理同步
+GlassSyncDesc	IDS_GLASS_SYNC_DESC	8313	当前桌面插件暂不支持参数同步	The current desktop plugin does not support syncing optics.	當前桌面外掛暫不支援引數同步
+GlassAdvanced	IDS_GLASS_ADVANCED	8314	高级光学参数	Advanced optics	高階光學引數
+GlassSharpUnderlay	IDS_GLASS_SHARP_UNDERLAY	8315	当前：下层窗口 · 原生透镜折射	Current: window underneath · native lens refraction	目前：下層視窗 · 原生透鏡折射
+GlassSystemUnderlay	IDS_GLASS_SYSTEM_UNDERLAY	8316	当前：系统背景 · 未取得下层窗口的清晰画面	Current: system backdrop · no sharp window frame available	目前：系統背景 · 未取得下層視窗的清晰畫面
+GlassWallpaperSource	IDS_GLASS_WALLPAPER_SOURCE	8317	当前：静态壁纸折射	Current: static wallpaper refraction	目前：靜態桌布折射
+StartupDialogsUpdateNeeded	IDS_STARTUP_DIALOGS_UPDATE_NEEDED	8318	Pulse 对话框增强包还是旧版本。点「重试」下载并更新到当前版本。	The Pulse dialogs pack is from an older version. Select Try again to download and update it.	
+StartupDialogsCleanupKept	IDS_STARTUP_DIALOGS_CLEANUP_KEPT	8319	后台文件暂未移除（没有获得管理员权限）。它们不会再接管任何对话框，卸载 Pulse 时会一并删除。	The background files weren't removed because administrator permission wasn't granted. They no longer take over any dialogs and are removed when you uninstall Pulse.	
+DialogPackName	IDS_DIALOG_PACK_NAME	8320	Pulse 对话框增强包	Pulse dialogs pack	
+DialogPackFailedTitle	IDS_DIALOG_PACK_FAILED_TITLE	8321	Pulse 对话框增强包下载失败	Pulse dialogs pack download failed	
+DialogPackDiskTitle	IDS_DIALOG_PACK_DISK_TITLE	8322	无法保存 Pulse 对话框增强包	Couldn't save the Pulse dialogs pack	
+StartupDialogsDownloading	IDS_STARTUP_DIALOGS_DOWNLOADING	8323	正在下载 Pulse 对话框增强包（{percent}）…	Downloading the Pulse dialogs pack ({percent})…	
+StartupDialogsInstalling	IDS_STARTUP_DIALOGS_INSTALLING	8324	正在安装。Windows 请求管理员权限时，请选择「是」。	Installing. When Windows asks for administrator permission, select Yes.	
+StartupDialogsRemoving	IDS_STARTUP_DIALOGS_REMOVING	8325	正在移除后台文件。Windows 请求管理员权限时，请选择「是」。	Removing background files. When Windows asks for administrator permission, select Yes.	
+GlassRateAuto	IDS_GLASS_RATE_AUTO	8326	跟随屏幕	Auto	跟隨螢幕
+StoreFeatured	IDS_STORE_FEATURED	8327	精选	Featured	
+StoreShowcaseCaption	IDS_STORE_SHOWCASE_CAPTION	8328	效果预览	Preview	
+DockPowerSlotTip	IDS_DOCK_POWER_SLOT_TIP	8329	锁定、睡眠、注销、重启或关机	Lock, sleep, sign out, restart or shut down	鎖定、睡眠、登出、重新啟動或關機
+DockPowerTitle	IDS_DOCK_POWER_TITLE	8330	电源	Power	電源
+DockPowerLock	IDS_DOCK_POWER_LOCK	8331	锁定	Lock	鎖定
+DockPowerSleep	IDS_DOCK_POWER_SLEEP	8332	睡眠	Sleep	睡眠
+DockPowerSignOut	IDS_DOCK_POWER_SIGN_OUT	8333	注销	Sign out	登出
+DockPowerRestart	IDS_DOCK_POWER_RESTART	8334	重启	Restart	重新啟動
+DockPowerShutdown	IDS_DOCK_POWER_SHUTDOWN	8335	关机	Shut down	關機
+DockPowerAskSignOut	IDS_DOCK_POWER_ASK_SIGN_OUT	8336	要现在注销吗？	Sign out now?	要現在登出嗎？
+DockPowerAskRestart	IDS_DOCK_POWER_ASK_RESTART	8337	要现在重启吗？	Restart now?	要現在重新啟動嗎？
+DockPowerAskShutdown	IDS_DOCK_POWER_ASK_SHUTDOWN	8338	要现在关机吗？	Shut down now?	要現在關機嗎？
+DockPowerCountSignOut	IDS_DOCK_POWER_COUNT_SIGN_OUT	8339	%d 秒后自动注销	Signing out in %d seconds	%d 秒後自動登出
+DockPowerCountRestart	IDS_DOCK_POWER_COUNT_RESTART	8340	%d 秒后自动重启	Restarting in %d seconds	%d 秒後自動重新啟動
+DockPowerCountShutdown	IDS_DOCK_POWER_COUNT_SHUTDOWN	8341	%d 秒后自动关机	Shutting down in %d seconds	%d 秒後自動關機
+DockPowerSettings	IDS_DOCK_POWER_SETTINGS	8342	电源和睡眠设置…	Power & sleep settings…	電源和睡眠設定…
+DockPowerFailed	IDS_DOCK_POWER_FAILED	8343	Windows 拒绝了这次操作	Windows refused the request	Windows 拒絕了這次操作
+DockPowerSaveHint	IDS_DOCK_POWER_SAVE_HINT	8344	请先保存正在编辑的内容	Save your work first	請先儲存正在編輯的內容
+StageManager	IDS_STAGE_MANAGER	8345	台前调度	Stage Manager	幕前調度
+StageAutoHide	IDS_STAGE_AUTO_HIDE	8346	自动隐藏最近使用的应用	Hide recent apps until the edge	自動隱藏最近使用的應用程式
+StageFullscreenPush	IDS_STAGE_FULLSCREEN_PUSH	8347	全屏应用中：推过左缘唤出	Fullscreen apps: push past the edge	全螢幕應用程式中：推過左緣喚出
+StageFullscreenHotkey	IDS_STAGE_FULLSCREEN_HOTKEY	8348	全屏应用中：仅快捷键	Fullscreen apps: shortcut only	全螢幕應用程式中：僅快速鍵
+StageFullscreenOff	IDS_STAGE_FULLSCREEN_OFF	8349	全屏应用中：不唤出	Fullscreen apps: never	全螢幕應用程式中：不喚出
+StageCardFullscreen	IDS_STAGE_CARD_FULLSCREEN	8350	全屏	Fullscreen	全螢幕
+StageCardWindows	IDS_STAGE_CARD_WINDOWS	8351	%d 个窗口	%d windows	%d 個視窗
+PreviewDocEncrypted	IDS_PREVIEW_DOC_ENCRYPTED	8352	此文档已加密，无法预览正文	This document is password-protected and cannot be previewed	
+StageMenuShow	IDS_STAGE_MENU_SHOW	8353	显示	Show	顯示
+StageMenuJoin	IDS_STAGE_MENU_JOIN	8354	加入当前舞台	Add to the stage	加入目前舞台
+StageMenuShiftClick	IDS_STAGE_MENU_SHIFT_CLICK	8355	Shift+单击	Shift+click	Shift+按一下
+StageMenuClose	IDS_STAGE_MENU_CLOSE	8356	关闭 %d 个窗口	Close %d windows	關閉 %d 個視窗
+StageMenuExclude	IDS_STAGE_MENU_EXCLUDE	8357	不让「%s」参与台前调度	Keep %s out of Stage Manager	不讓「%s」參與幕前調度
+StageMenuInclude	IDS_STAGE_MENU_INCLUDE	8358	让「%s」重新参与台前调度	Bring %s back into Stage Manager	讓「%s」重新參與幕前調度
+StageBarTitle	IDS_STAGE_BAR_TITLE	8404	舞台	Stage	舞台
+StageBarSeats	IDS_STAGE_BAR_SEATS	8405	%d/%d 席	%d of %d	
+StageMenuSolo	IDS_STAGE_MENU_SOLO	8407	只看它	Only this	
+StageMenuCtrlClick	IDS_STAGE_MENU_CTRL_CLICK	8408	Ctrl+单击	Ctrl+click	Ctrl+按一下
+StageMenuBack	IDS_STAGE_MENU_BACK	8409	退回侧栏	Back to the strip	
+StageSettings	IDS_STAGE_SETTINGS	8410	台前调度设置	Stage Manager settings	幕前調度設定
+StageSeatsOne	IDS_STAGE_SEATS_ONE	8411	舞台只放 1 个应用（单击即换台）	Stage holds 1 app (a click swaps it)	舞台只放 1 個應用程式（按一下即換台）
+StageSeatsMany	IDS_STAGE_SEATS_MANY	8412	舞台同时放 %d 个应用	Stage holds %d apps	舞台同時放 %d 個應用程式
+StageStripApps	IDS_STAGE_STRIP_APPS	8413	侧栏最多显示 %d 个应用	Strip shows up to %d apps	側欄最多顯示 %d 個應用程式
+StageMenuLock	IDS_STAGE_MENU_LOCK	8414	把舞台上的应用锁成组合	Lock the stage's apps together	把舞台上的應用程式鎖成組合
+StageMenuSplit	IDS_STAGE_MENU_SPLIT	8415	拆开组合	Split into separate apps	
+CalToday	IDS_CAL_TODAY	8416	今天	Today	
+CalOffBadge	IDS_CAL_OFF_BADGE	8417	休	Off	
+CalWorkBadge	IDS_CAL_WORK_BADGE	8418	班	Work	
+CalMonthTitle	IDS_CAL_MONTH_TITLE	8419	%d年%d月	%d / %d	
+CalWeekdays	IDS_CAL_WEEKDAYS	8420	周日,周一,周二,周三,周四,周五,周六	Sun,Mon,Tue,Wed,Thu,Fri,Sat	
+CalDayLine	IDS_CAL_DAY_LINE	8421	%d月%d日 %s	%d/%d %s	
+CalHolidayDay	IDS_CAL_HOLIDAY_DAY	8422	%s · 放假第 %d 天，共 %d 天	%s · day %d of %d off	
+CalMakeupDay	IDS_CAL_MAKEUP_DAY	8423	补班 · %s调休	Working day · made up for %s	
+CalNextHoliday	IDS_CAL_NEXT_HOLIDAY	8424	下个假期 %s · 还有 %d 天	Next: %s in %d days	
+CalNextHolidaySpan	IDS_CAL_NEXT_HOLIDAY_SPAN	8425	%d月%d日起放 %d 天	From %d/%d, %d days off	
+NoticeTitle	IDS_NOTICE_TITLE	8426	通知	Notifications	
+NoticeEmpty	IDS_NOTICE_EMPTY	8427	没有新通知	No new notifications	
+NoticeClear	IDS_NOTICE_CLEAR	8428	清除	Clear	
+NoticeFocusOn	IDS_NOTICE_FOCUS_ON	8429	专注中	Focusing	
+NoticeFocusOff	IDS_NOTICE_FOCUS_OFF	8430	专注模式	Focus	
+NoticeJustNow	IDS_NOTICE_JUST_NOW	8431	刚刚	Just now	
+NoticeMinutesAgo	IDS_NOTICE_MINUTES_AGO	8432	%d 分钟前	%d min ago	
+NoticeHoursAgo	IDS_NOTICE_HOURS_AGO	8433	%d 小时前	%d h ago	
+NoticeYesterday	IDS_NOTICE_YESTERDAY	8434	昨天	Yesterday	
+NoticeAsked	IDS_NOTICE_ASKED	8435	提醒 %d 次	%d alerts	
+TodoSection	IDS_TODO_SECTION	8436	待办	To-do	
+NotifCenterLink	IDS_NOTIF_CENTER_LINK	8437	打开系统通知中心…	Open the Windows notification center…	
+DeviceOrDriverRefusedOperation	IDS_DEVICE_OR_DRIVER_REFUSED_OPERATION	8359	无法完成操作，可能是设备连接异常、云盘/挂载工具未就绪，或被安全软件拦截。请检查后重试。	The operation couldn't be completed. Check the device connection, sync or mount app, or security software, then try again.	
+RenameItemChangedExternally	IDS_RENAME_ITEM_CHANGED_EXTERNALLY	8360	此项在操作期间已被其他程序更改，未执行重命名。请刷新后重试。	This item was changed by another program during the operation, so it wasn't renamed. Refresh and try again.	
+RenameFailedGeneric	IDS_RENAME_FAILED_GENERIC	8361	无法完成重命名。请检查磁盘连接、位置权限或同步状态后重试。	Couldn't rename this item. Check the drive connection, permissions, or sync status and try again.	
+UilPanelCards	IDS_UIL_PANEL_CARDS	8400	面板做成卡片	Panels as cards	
+UilPanelCardsDesc	IDS_UIL_PANEL_CARDS_DESC	8401	壁纸铺底时，侧边栏、地址栏、文件列表和详情各成一张卡片，卡片之间透出壁纸	Over a wallpaper, the sidebar, address row, file list and details each sit on a card with the wallpaper between them	
+UilAddressTitle	IDS_UIL_ADDRESS_TITLE	8402	标题式地址栏	Address as a title	
+UilAddressTitleDesc	IDS_UIL_ADDRESS_TITLE_DESC	8403	地址栏并入标题栏时，当前文件夹显示为大标题，路径以小字排在下面	With the address in the title bar, the current folder shows as a large title with its path in small type below	
+DockJumpTasks	IDS_DOCK_JUMP_TASKS	8438	任务	Tasks	工作
+NoticeAccessTitle	IDS_NOTICE_ACCESS_TITLE	8439	显示通知内容	Show what notifications say	顯示通知內容
+NoticeAccessHint	IDS_NOTICE_ACCESS_HINT	8440	在 设置 › 隐私和安全性 › 通知 中允许访问通知	Allow notification access in Settings › Privacy & security › Notifications	在 設定 › 隱私權與安全性 › 通知 中允許存取通知
+NoticeMessages	IDS_NOTICE_MESSAGES	8441	%d 条新消息	%d new messages	%d 則新訊息
+DockCloseAllWindows	IDS_DOCK_CLOSE_ALL_WINDOWS	8442	关闭所有窗口（%d）	Close All Windows (%d)	關閉所有視窗（%d）
+DockForceQuit	IDS_DOCK_FORCE_QUIT	8443	强制退出	Force Quit	強制結束
+DockForceQuitWarn	IDS_DOCK_FORCE_QUIT_WARN	8444	未保存的内容会丢失	Unsaved changes will be lost	未儲存的內容會遺失
+DockForceQuitHelpers	IDS_DOCK_FORCE_QUIT_HELPERS	8445	还会结束 %d 个后台进程	Also ends %d background processes	還會結束 %d 個背景處理程序
+DockForceQuitDone	IDS_DOCK_FORCE_QUIT_DONE	8446	已强制退出 %s	Force quit %s	已強制結束 %s
+DockForceQuitFailed	IDS_DOCK_FORCE_QUIT_FAILED	8447	%s 有进程没能结束（可能以管理员身份运行）	Some of %s could not be ended (it may be running as administrator)	%s 有處理程序未能結束（可能以系統管理員身分執行）
+DockVolumeApps	IDS_DOCK_VOLUME_APPS	8448	应用	Apps	應用程式
+DockSystemSounds	IDS_DOCK_SYSTEM_SOUNDS	8449	系统声音	System sounds	系統音效
+DockNoAudioSession	IDS_DOCK_NO_AUDIO_SESSION	8450	%s 没有声音	%s has no sound	%s 沒有聲音
+NetworkManageWindowsPlaces	IDS_NETWORK_MANAGE_WINDOWS_PLACES	8451	管理 Windows 网络位置	Manage Windows Network Locations	管理 Windows 網路位置
+SettingsOpenWithMru	IDS_SETTINGS_OPEN_WITH_MRU	8452	顶层「用 X 打开」	Top-level “Open with”	頂層「用 X 開啟」
+SettingsOpenWithMruDesc	IDS_SETTINGS_OPEN_WITH_MRU_DESC	8453	限制文件右键菜单顶层的「用 X 打开」应用数量，不影响「打开方式」子菜单。	Limit the app shortcuts at the top level of a file’s context menu. The Open with submenu is unchanged.	限制檔案右鍵選單頂層的「用 X 開啟」應用程式數量，不影響「開啟檔案」子選單。
+ContentSizeLimitTitle	IDS_CONTENT_SIZE_LIMIT_TITLE	8454	部分文件未搜索	Some files were not searched	部分檔案未搜尋
+ContentSkippedOversizeFormat	IDS_CONTENT_SKIPPED_OVERSIZE_FORMAT	8455	已跳过 %llu 个超过大小上限的文件	Files skipped because of the size limit: %llu	已略過 %llu 個超過大小上限的檔案
+PreviewPdfFindFailed	IDS_PREVIEW_PDF_FIND_FAILED	8456	无法读取文字	Text unavailable	無法讀取文字
+PreviewPdfFindPartial	IDS_PREVIEW_PDF_FIND_PARTIAL	8457	仅搜索部分文字	Partial text search	僅搜尋部分文字
+PreviewPdfFindNoText	IDS_PREVIEW_PDF_FIND_NO_TEXT	8458	无可搜索文字	No searchable text	無可搜尋文字
+PreviewPdfPassword	IDS_PREVIEW_PDF_PASSWORD	8459	此 PDF 需要密码，请用默认应用打开。	This PDF needs a password. Open it in your default app.	此 PDF 需要密碼，請用預設應用程式開啟。
+PreviewOfficeReading	IDS_PREVIEW_OFFICE_READING	8462	阅读版	Reading view	閱讀版
+PreviewOfficeSystemLayout	IDS_PREVIEW_OFFICE_SYSTEM_LAYOUT	8463	系统版式	System layout	系統版面
+PreviewPdfFindContinueHint	IDS_PREVIEW_PDF_FIND_CONTINUE_HINT	8461	按 Enter 继续查找	Enter to search more	按 Enter 繼續尋找
+PreviewPdfUnreadable	IDS_PREVIEW_PDF_UNREADABLE	8460	无法读取此 PDF，文件可能损坏或格式不受支持。	This PDF could not be read. It may be damaged or unsupported.	無法讀取此 PDF，檔案可能損毀或格式不受支援。
+CtxMenuMore	IDS_CTX_MENU_MORE	8500	更多	More	更多
+CtxMenuRecent	IDS_CTX_MENU_RECENT	8501	最近用过	Recently used	最近用過
+CtxMenuGroupSoftware	IDS_CTX_MENU_GROUP_SOFTWARE	8502	软件与扩展	Apps and extensions	軟體與擴充功能
+CtxMenuMoreHint	IDS_CTX_MENU_MORE_HINT	8503	点击图钉固定到第一层，再点取消	Click the pin to pin or unpin	點擊圖釘固定到第一層，再點取消
+CtxMenuHiddenCount	IDS_CTX_MENU_HIDDEN_COUNT	8504	已隐藏 {n} 项	{n} hidden	已隱藏 {n} 項
+CtxMenuStateMore	IDS_CTX_MENU_STATE_MORE	8505	已收进「更多」	Moved to “More”	已收進「更多」
+CtxMenuStatePinned	IDS_CTX_MENU_STATE_PINNED	8506	已固定到第一层	Pinned to the top level	已固定到第一層
+CtxMenuStateFrequent	IDS_CTX_MENU_STATE_FREQUENT	8507	常用 · {n} 次	Frequent · {n}×	常用 · {n} 次
+CtxMenuStateHidden	IDS_CTX_MENU_STATE_HIDDEN	8508	已隐藏	Hidden	已隱藏
+CtxMenuToastTitle	IDS_CTX_MENU_TOAST_TITLE	8509	右键菜单	Context menu	右鍵選單
+CtxMenuToastPinned	IDS_CTX_MENU_TOAST_PINNED	8510	已固定「{x}」到第一层	Pinned “{x}” to the top level	已固定「{x}」到第一層
+CtxMenuToastMore	IDS_CTX_MENU_TOAST_MORE	8511	「{x}」已收进「更多」· 下次打开时生效	“{x}” moved to “More” · applies next time	「{x}」已收進「更多」· 下次開啟時生效
+CtxMenuToastHidden	IDS_CTX_MENU_TOAST_HIDDEN	8512	已隐藏「{x}」· 在「管理右键菜单」里可以恢复	Hid “{x}” · restore it in “Manage context menu”	已隱藏「{x}」· 在「管理右鍵選單」裡可以復原
+CtxMenuPinTop	IDS_CTX_MENU_PIN_TOP	8513	固定到第一层	Pin to the top level	固定到第一層
+CtxMenuUnpin	IDS_CTX_MENU_UNPIN	8514	收回「更多」	Move back to “More”	收回「更多」
+CtxMenuHide	IDS_CTX_MENU_HIDE	8515	隐藏	Hide	隱藏
+CtxMenuShowInSettings	IDS_CTX_MENU_SHOW_IN_SETTINGS	8516	在设置中查看	Show in Settings	在設定中檢視
+CtxMenuPlaceTop	IDS_CTX_MENU_PLACE_TOP	8517	第一层	Top level	第一層
+CtxMenuToastBackToMore	IDS_CTX_MENU_TOAST_BACK_TO_MORE	8518	「{x}」已收回「更多」	“{x}” moved back to “More”	「{x}」已收回「更多」
+CtxMenuFolderProperties	IDS_CTX_MENU_FOLDER_PROPERTIES	8519	文件夹属性	Folder properties	資料夾內容
+OpRetryCopyRemainder	IDS_OP_COPY_REMAINDER_BUTTON	8464	仅重试未完成项	Retry remaining files	僅重試未完成項目
+OpCopyRemainderTargetUnavailable	IDS_OP_COPY_REMAINDER_TARGET	8465	原目标文件夹暂不可用或已被替换。已停止重试，未写入任何文件。	The original destination is unavailable or was replaced. Retry stopped without writing any files.	原目標資料夾目前無法使用或已被取代。已停止重試，未寫入任何檔案。
+OpCopyRemainderSourceChanged	IDS_OP_COPY_REMAINDER_SOURCE	8466	有未完成的源文件已更改。请检查源文件后重新发起复制。	An unfinished source has changed. Check the source files and start a new copy.	有未完成的來源檔案已變更。請檢查來源檔案後重新開始複製。
+DupFRecycleChecking	IDS_DUP_F_RECYCLE_CHECKING	8480	正在检查回收站	Checking Recycle Bin capacity	正在檢查資源回收筒
+DupFRecycleCancelling	IDS_DUP_F_RECYCLE_CANCELLING	8481	正在取消检查	Cancelling the check	正在取消檢查
+SelChipCustomize	IDS_SEL_CHIP_CUSTOMIZE	8520	自定义选中区…	Customize selection bar…	自訂選取區…
+SelChipMoveLeft	IDS_SEL_CHIP_MOVE_LEFT	8521	向左移动	Move left	向左移動
+SelChipMoveRight	IDS_SEL_CHIP_MOVE_RIGHT	8522	向右移动	Move right	向右移動
+SelChipRemove	IDS_SEL_CHIP_REMOVE	8523	从选中区移除	Remove from selection bar	從選取區移除
+SelChipMute	IDS_SEL_CHIP_MUTE	8524	不再自动出现	Stop suggesting this	不再自動出現
+SelChipShowCount	IDS_SEL_CHIP_SHOW_COUNT	8525	显示数量	Show up to	顯示數量
+SelChipRemoved	IDS_SEL_CHIP_REMOVED	8526	已从选中区移除「%s」	Removed “%s” from the selection bar	已從選取區移除「%s」
+SelChipResetDone	IDS_SEL_CHIP_RESET_DONE	8527	选中区已恢复默认	Selection bar reset to defaults	選取區已恢復預設
+SelChipCapLabel	IDS_SEL_CHIP_CAP_LABEL	8528	最多显示	Show up to	最多顯示
+SelChipCapHint	IDS_SEL_CHIP_CAP_HINT	8529	窗口变窄时从末尾收进 ⋯	Narrow windows fold the last ones into ⋯	視窗變窄時從末尾收進 ⋯
+SelChipFoldNote	IDS_SEL_CHIP_FOLD_NOTE	8530	收进 ⋯	In ⋯	收進 ⋯
+DupFRecycleUnknown	IDS_DUP_F_RECYCLE_UNKNOWN	8482	暂时无法确认回收站容量，没有删除任何文件。	Recycle Bin capacity couldn't be confirmed. No files were deleted.	目前無法確認資源回收筒容量，未刪除任何檔案。
+TaskbarShowProgress	IDS_TASKBAR_SHOW_PROGRESS	8531	显示进度	Show progress	顯示進度
+TaskbarTaskCount	IDS_TASKBAR_TASK_COUNT	8532	%u 个任务	%u tasks	%u 個任務
+PickerQuickName	IDS_PICKER_QUICK_NAME	8533	快速命名	Quick name	快速命名
+PickerSuggestCopy	IDS_PICKER_SUGGEST_COPY	8534	存为副本	Save a copy	另存副本
+PickerSuggestTimestamp	IDS_PICKER_SUGGEST_TIMESTAMP	8535	加日期和时间	Add date and time	加日期和時間
+PickerSuggestFolder	IDS_PICKER_SUGGEST_FOLDER	8536	加文件夹名	Prefix with folder name	加資料夾名稱
+PickerSuggestStartVersion	IDS_PICKER_SUGGEST_START_VERSION	8537	加版本号	Add version	加版本號
+PhotoWallAuto	IDS_PHOTO_WALL_AUTO	8538	图片文件夹默认使用照片墙	Use Photo wall for picture folders	圖片資料夾預設使用相片牆
+ColumnMediaTrack	IDS_COLUMN_MEDIA_TRACK	8539	音轨号	Track number	曲目編號
+ColumnMediaGenre	IDS_COLUMN_MEDIA_GENRE	8540	流派	Genre	曲風
+ColumnMediaYear	IDS_COLUMN_MEDIA_YEAR	8541	年份	Year	年份
+ColumnMediaBitrate	IDS_COLUMN_MEDIA_BITRATE	8542	码率	Bit rate	位元速率
+ColumnMediaSampleRate	IDS_COLUMN_MEDIA_SAMPLE_RATE	8543	采样率	Sample rate	取樣率
+ColumnMediaChannels	IDS_COLUMN_MEDIA_CHANNELS	8544	声道数	Channels	聲道數
+ColumnMediaCodec	IDS_COLUMN_MEDIA_CODEC	8545	视频编码	Video codec	影片編碼
+ColumnMediaVertices	IDS_COLUMN_MEDIA_VERTICES	8546	顶点数	Vertices	頂點數
+ColumnMediaFaces	IDS_COLUMN_MEDIA_FACES	8547	面数	Faces	面數
+ColumnMediaIso	IDS_COLUMN_MEDIA_ISO	8548	感光度	ISO speed	感光度
+ColumnMediaLens	IDS_COLUMN_MEDIA_LENS	8549	镜头	Lens	鏡頭
+MediaHeader	IDS_MEDIA_HEADER	8550	媒体列	Media columns	媒體欄
+MediaModels	IDS_MEDIA_MODELS	8551	三维模型	3D models	3D 模型
+MediaAutomatic	IDS_MEDIA_AUTOMATIC	8552	自动识别	Detect automatically	自動偵測
+MediaUseHere	IDS_MEDIA_USE_HERE	8553	在此文件夹使用	Use in this folder	在此資料夾使用
+MediaReset	IDS_MEDIA_RESET	8554	恢复此类默认列	Reset these columns	還原此類預設欄
+MediaNone	IDS_MEDIA_NONE	8555	不显示媒体列	Hide media columns	隱藏媒體欄
+ColumnPicker	IDS_COLUMN_PICKER	8556	选择列…	Choose columns…	選擇欄位…
+ColumnHideHere	IDS_COLUMN_HIDE_HERE	8557	隐藏此列	Hide this column	隱藏此欄
+ColumnCustomize	IDS_COLUMN_CUSTOMIZE	8558	自定义列…	Customize columns…	自訂欄位…
+ColumnLayoutScope	IDS_COLUMN_LAYOUT_SCOPE	8559	应用到同类文件夹	Apply to folders of this type	套用至同類資料夾
+ColumnViews	IDS_COLUMN_VIEWS	8560	已保存的视图	Saved views	已儲存的檢視
+ColumnViewName	IDS_COLUMN_VIEW_NAME	8561	输入视图名称	Enter a view name	輸入檢視名稱
+ColumnDragTip	IDS_COLUMN_DRAG_TIP	8562	拖动调整顺序，单击切换显示	Drag to reorder, click to show or hide	拖曳調整順序，按一下切換顯示
+ColumnPhotoGear	IDS_COLUMN_PHOTO_GEAR	8563	器材	Gear	器材
+ColumnPhotoShot	IDS_COLUMN_PHOTO_SHOT	8564	拍摄信息	Capture	拍攝資訊
+ColumnAudioQuality	IDS_COLUMN_AUDIO_QUALITY	8565	音质	Audio quality	音質
+ColumnVideoQuality	IDS_COLUMN_VIDEO_QUALITY	8566	画质	Video quality	畫質
+ColumnVideoAudio	IDS_COLUMN_VIDEO_AUDIO	8567	音轨	Audio	音軌
+ColumnModelGeometry	IDS_COLUMN_MODEL_GEOMETRY	8568	几何	Geometry	幾何
+ColumnModelFiles	IDS_COLUMN_MODEL_FILES	8569	文件信息	File info	檔案資訊
+ColumnStandardFields	IDS_COLUMN_STANDARD_FIELDS	8570	基本列	Basic columns	基本欄位
+ColumnBack	IDS_COLUMN_BACK	8571	返回选列	Back to columns	返回選擇欄位
+ColumnPresets	IDS_COLUMN_PRESETS	8572	预设	Presets	預設
+ColumnDeleteView	IDS_COLUMN_DELETE_VIEW	8573	删除已保存的视图	Delete saved view	刪除已儲存的檢視
+ColumnRestore	IDS_COLUMN_RESTORE	8574	恢复默认列	Restore default columns	還原預設欄位
+ArchiveVaultManager	IDS_ARCHIVE_VAULT_MANAGER	8575	密码管理器	Password manager	密碼管理員
+ArchiveVaultManage	IDS_ARCHIVE_VAULT_MANAGE	8576	管理密码	Manage passwords	管理密碼
+ArchiveVaultDescription	IDS_ARCHIVE_VAULT_DESCRIPTION	8577	为常用密码起名，压缩和解压时按名称选用。	Save passwords by name for compression and extraction.	為常用密碼取名，壓縮與解壓縮時依名稱選用。
+ArchiveVaultPrivacy	IDS_ARCHIVE_VAULT_PRIVACY	8578	保存在这台电脑上，由当前 Windows 账户加密保护。请另行备份重要密码。	Protected by your Windows account on this PC. Keep a separate backup of important passwords.	儲存在這台電腦上，由目前的 Windows 帳戶加密保護。請另行備份重要密碼。
+ArchiveVaultSaved	IDS_ARCHIVE_VAULT_SAVED	8579	已保存的密码	Saved passwords	已儲存的密碼
+ArchiveVaultManual	IDS_ARCHIVE_VAULT_MANUAL	8580	手动输入	Enter manually	手動輸入
+ArchiveVaultNew	IDS_ARCHIVE_VAULT_NEW	8581	添加新密码	Add a password	新增密碼
+ArchiveVaultName	IDS_ARCHIVE_VAULT_NAME	8582	显示名称	Display name	顯示名稱
+ArchiveVaultPlaceholder	IDS_ARCHIVE_VAULT_PLACEHOLDER	8583	例如，项目归档	For example, Project archives	例如，專案封存
+ArchiveVaultReplacement	IDS_ARCHIVE_VAULT_REPLACEMENT	8584	留空保留原密码	Leave blank to keep the current password	留空以保留原密碼
+ArchiveVaultFirst	IDS_ARCHIVE_VAULT_FIRST	8585	放在列表首位	Move to the top	移到清單最上方
+ArchiveVaultSave	IDS_ARCHIVE_VAULT_SAVE	8586	保存	Save	儲存
+ArchiveVaultRemove	IDS_ARCHIVE_VAULT_REMOVE	8587	删除…	Delete…	刪除…
+ArchiveVaultDelete	IDS_ARCHIVE_VAULT_DELETE	8588	删除	Delete	刪除
+ArchiveVaultQuestion	IDS_ARCHIVE_VAULT_QUESTION	8589	从密码管理器删除“{name}”？此操作不会更改已有压缩包的密码。	Delete “{name}” from the password manager? This will not change any existing archive.	從密碼管理員刪除「{name}」？這不會變更現有壓縮檔的密碼。
+ArchiveVaultSavedOk	IDS_ARCHIVE_VAULT_SAVED_OK	8590	已保存密码。	Password saved.	已儲存密碼。
+ArchiveVaultRemoved	IDS_ARCHIVE_VAULT_REMOVED	8591	已删除密码。	Password deleted.	已刪除密碼。
+ArchiveVaultNameError	IDS_ARCHIVE_VAULT_NAME_ERROR	8592	请填写不重复的显示名称，长度不超过 32 个字符。	Enter a unique name of up to 32 characters.	請填寫不重複的顯示名稱，長度不超過 32 個字元。
+ArchiveVaultRequired	IDS_ARCHIVE_VAULT_REQUIRED	8593	请输入密码。	Enter a password.	請輸入密碼。
+ArchiveVaultFailed	IDS_ARCHIVE_VAULT_FAILED	8594	无法读取或保存密码。请检查 Windows 账户和本机存储权限。	Cannot read or save passwords. Check your Windows account and local storage permissions.	無法讀取或儲存密碼。請檢查 Windows 帳戶和本機儲存權限。
+ArchiveVaultChanged	IDS_ARCHIVE_VAULT_CHANGED	8595	密码列表已更改，请重新选择。	The password list has changed. Select again.	密碼清單已變更，請重新選擇。
+ArchiveVaultFull	IDS_ARCHIVE_VAULT_FULL	8596	密码列表已满，请先删除不再使用的条目。	The list is full. Delete an unused entry first.	密碼清單已滿，請先刪除不再使用的項目。
+ArchiveVaultSelect	IDS_ARCHIVE_VAULT_SELECT	8597	请先选择已保存的密码。	Select a saved password first.	請先選擇已儲存的密碼。
+ArchiveVaultEmpty	IDS_ARCHIVE_VAULT_EMPTY	8598	还没有保存的密码。请填写名称和密码，保存后可以在压缩和解压时选用。	Enter a name and password to save your first entry for compression and extraction.	尚未儲存密碼。請填寫名稱和密碼，儲存後可在壓縮與解壓縮時選用。
+ArchiveVaultZipChars	IDS_ARCHIVE_VAULT_ZIP_CHARS	8599	创建 ZIP 时，密码只能使用半角英文字母、数字、空格和符号。要使用其他字符，请选择 7z。	ZIP passwords must use ASCII letters, digits, spaces or symbols. Choose 7z for other characters.	建立 ZIP 時，密碼只能使用半形英文字母、數字、空格和符號。若要使用其他字元，請選擇 7z。
+ArchiveVaultZipLength	IDS_ARCHIVE_VAULT_ZIP_LENGTH	8600	创建 AES 加密 ZIP 时，密码最多为 99 个字符。要保留更长的密码，请选择 7z。	AES ZIP passwords can have up to 99 characters. Choose 7z to use a longer password.	建立 AES 加密 ZIP 時，密碼最多為 99 個字元。若要保留更長的密碼，請選擇 7z。
+DockStackAppsFailed	IDS_DOCK_STACK_APPS_FAILED	8601	无法读取应用列表	Can't load the app list	無法讀取套用清單
+DesktopDockAllWindows	IDS_DESKTOP_DOCK_ALL_WINDOWS	8602	查看全部窗口	Show all windows	檢視全部視窗
+DesktopDockSearchWindows	IDS_DESKTOP_DOCK_SEARCH_WINDOWS	8603	搜索窗口标题	Search window titles	搜尋視窗標題
+DesktopDockNoMatchingWindows	IDS_DESKTOP_DOCK_NO_MATCHING_WINDOWS	8604	没有匹配的窗口	No matching windows	沒有符合的視窗
+DesktopRuleAdvanced	IDS_DESKTOP_RULE_ADVANCED	8605	高级整理规则	Advanced rules	進階整理規則
+DesktopRuleExtensions	IDS_DESKTOP_RULE_EXTENSIONS	8606	扩展名	Extensions	副檔名
+DesktopRuleStartsWith	IDS_DESKTOP_RULE_STARTS_WITH	8607	文件名开头	Name starts with	檔名開頭
+DesktopRuleContains	IDS_DESKTOP_RULE_CONTAINS	8608	文件名包含	Name contains	檔名包含
+DesktopRuleEndsWith	IDS_DESKTOP_RULE_ENDS_WITH	8609	文件名结尾	Name ends with	檔名結尾
+DesktopRuleExcludes	IDS_DESKTOP_RULE_EXCLUDES	8610	排除含有	Exclude names with	排除含有
+DesktopRulePriority	IDS_DESKTOP_RULE_PRIORITY	8611	优先级	Priority	優先順序
+DesktopRulePriorityHint	IDS_DESKTOP_RULE_PRIORITY_HINT	8612	0–99，数值越大越优先，同级按分组顺序。	0–99. Higher wins. Ties follow group order.	0–99，數值越大越優先，同級按分組順序。
+DesktopRuleHelp	IDS_DESKTOP_RULE_HELP	8613	同一栏用逗号分隔，满足任一项即可。各栏需同时满足。	Separate alternatives with commas. All filled fields must match.	同一欄用逗號分隔，滿足任一項即可。各欄需同時滿足。
+DesktopRulePreview	IDS_DESKTOP_RULE_PREVIEW	8614	归属预览	Preview	歸屬預覽
+DesktopRuleAssigned	IDS_DESKTOP_RULE_ASSIGNED	8615	归入本组	In this group	歸入本組
+DesktopRuleConflict	IDS_DESKTOP_RULE_CONFLICT	8616	规则冲突	Conflicts	規則衝突
+DesktopRuleManual	IDS_DESKTOP_RULE_MANUAL	8617	保留手动归属	Manual overrides	保留手動歸屬
+DesktopRuleEmpty	IDS_DESKTOP_RULE_EMPTY	8618	暂无匹配项	No matching items	暫無符合項
+DesktopRuleInvalid	IDS_DESKTOP_RULE_INVALID	8619	请检查扩展名和优先级（0–99）。	Check the extensions and priority (0–99).	請檢查副檔名和優先順序（0–99）。
+DesktopRuleLoose	IDS_DESKTOP_RULE_LOOSE	8620	桌面	Desktop	桌面
+DesktopRuleFallback	IDS_DESKTOP_RULE_FALLBACK	8621	兜底规则仅处理其他分组未匹配的项目。	Fallback rules only collect items left unmatched by other groups.	兜底規則僅處理其他分組未符合的項目。
+DesktopRuleBasic	IDS_DESKTOP_RULE_BASIC	8622	保留原有的类型、标签和时间条件。	File type, tag and date filters still apply.	保留原有的類型、標籤和時間條件。
+DesktopRuleChange	IDS_DESKTOP_RULE_CHANGE	8623	修改整理规则	Edit rules	修改整理規則
+DesktopMappedReadFailed	IDS_DESKTOP_MAPPED_READ_FAILED	8624	无法读取文件夹，请检查连接或权限	Check the connection or folder permissions	無法讀取資料夾，請檢查連線或權限
+DesktopMappedMoved	IDS_DESKTOP_MAPPED_MOVED	8625	文件夹已移动或离线，右键标题可重新连接	Folder moved or offline. Right-click the title to reconnect	資料夾已移動或離線，右鍵標題可重新連線
+DesktopMappedRetry	IDS_DESKTOP_MAPPED_RETRY	8626	重新读取文件夹	Reload folder	重新讀取資料夾
+DesktopQuickAccess	IDS_DESKTOP_QUICK_ACCESS	8627	桌面速取	Desktop quick access	桌面速取
+DesktopQuickSearch	IDS_DESKTOP_QUICK_SEARCH	8628	搜索分组、暂存区和文件	Search groups, staging and files	搜尋分組、暫存區和檔案
+DesktopQuickHelp	IDS_DESKTOP_QUICK_HELP	8629	双击打开，空格预览，拖出即可使用	Double-click to open, press Space to preview or drag out	按兩下開啟，空格預覽，拖出即可使用
+DesktopQuickShortcut	IDS_DESKTOP_QUICK_SHORTCUT	8630	快捷键已被占用，仍可从桌面菜单打开速取	Shortcut unavailable. Open quick access from the desktop menu	快速鍵已被佔用，仍可從桌面選單開啟速取
+DesktopQuickTray	IDS_DESKTOP_QUICK_TRAY	8631	暂存区	Staging	暫存區
+DesktopQuickAll	IDS_DESKTOP_QUICK_ALL	8632	全部文件	All files	全部檔案
+DesktopProjects	IDS_DESKTOP_PROJECTS	8633	项目栈	Projects	項目棧
+DesktopProjectNew	IDS_DESKTOP_PROJECT_NEW	8634	新建项目栈	New project	新增項目棧
+DesktopProjectAdd	IDS_DESKTOP_PROJECT_ADD	8635	加入项目栈	Add to project	加入項目棧
+DesktopProjectRemove	IDS_DESKTOP_PROJECT_REMOVE	8636	从项目栈移除	Remove from project	從項目棧移除
+DesktopProjectDelete	IDS_DESKTOP_PROJECT_DELETE	8637	解散项目栈	Remove project	解散項目棧
+DesktopProjectName	IDS_DESKTOP_PROJECT_NAME	8638	项目名称	Project name	項目名稱
+DesktopProjectOpen	IDS_DESKTOP_PROJECT_OPEN	8639	打开项目中的全部项目	Open all items	開啟項目中的全部項目
+DesktopModeLabel	IDS_DESKTOP_MODE_LABEL	8640	桌面体验	Desktop experience	桌面體驗
+DesktopModeHint	IDS_DESKTOP_MODE_HINT	8641	选择要启用的功能，已有布局与固定项会保留。	Choose which features to enable. Your layout and pins are kept.	選擇要啟用的功能，已有版面配置與固定項會保留。
+DesktopModeOnly	IDS_DESKTOP_MODE_ONLY	8642	仅整理	Organize only	僅整理
+DesktopModeDock	IDS_DESKTOP_MODE_DOCK	8643	整理与程序坞	With Dock	整理與程式塢
+DesktopModeFull	IDS_DESKTOP_MODE_FULL	8644	完整增强	Full	完整增強
+DesktopModeCustom	IDS_DESKTOP_MODE_CUSTOM	8645	自定义	Custom	自訂
+DesktopModeDetails	IDS_DESKTOP_MODE_DETAILS	8646	仅整理保留 Windows 任务栏，完整增强会隐藏任务栏并启用台前调度。	Organize keeps the Windows taskbar. Full hides it and enables Stage Manager.	僅整理保留 Windows 工作列，完整增強會隱藏工作列並啟用臺前排程。
+DesktopLayoutSave	IDS_DESKTOP_LAYOUT_SAVE	8647	保存当前布局为…	Save layout as…	儲存目前版面配置為…
+DesktopLayoutName	IDS_DESKTOP_LAYOUT_NAME	8648	布局名称	Layout name	版面配置名稱
+DesktopLayoutSwitch	IDS_DESKTOP_LAYOUT_SWITCH	8649	切换布局	Switch layout	切換版面配置
+DesktopLayoutRemember	IDS_DESKTOP_LAYOUT_REMEMBER	8650	按显示器组合记忆布局	Remember layout per display setup	按顯示器組合記憶版面配置
+DesktopLayoutDelete	IDS_DESKTOP_LAYOUT_DELETE	8651	删除已保存的布局	Remove saved layout	刪除已儲存的版面配置
+DesktopLooks	IDS_DESKTOP_LOOKS	8652	外观预设	Appearance presets	外觀預設
+DesktopLookClean	IDS_DESKTOP_LOOK_CLEAN	8653	极简	Minimal	極簡
+DesktopLookSoft	IDS_DESKTOP_LOOK_SOFT	8654	通透	Translucent	通透
+DesktopLookGlass	IDS_DESKTOP_LOOK_GLASS	8655	液态玻璃	Liquid glass	液態玻璃
+DesktopStageManager	IDS_DESKTOP_STAGE_MANAGER	8656	台前调度	Stage Manager	臺前排程
+DesktopQuickToggle	IDS_DESKTOP_QUICK_TOGGLE	8657	启用桌面速取快捷键	Enable quick access shortcut	啟用桌面速取快速鍵
+DesktopQuickToggleHint	IDS_DESKTOP_QUICK_TOGGLE_HINT	8658	按 Ctrl+Alt+空格键，随时打开桌面分组和暂存区。	Press Ctrl+Alt+Space to open your groups and staged files.	按 Ctrl+Alt+空格鍵，隨時開啟桌面分組和暫存區。
+ArchiveVaultUnlock	IDS_ARCHIVE_VAULT_UNLOCK	8659	解锁	Unlock	解鎖
+ArchiveVaultBrowseHint	IDS_ARCHIVE_VAULT_BROWSE_HINT	8660	解锁后可浏览和提取文件，离开此压缩包后需重新解锁。	Browse and extract files until you leave this archive.	解鎖後可瀏覽和解壓縮檔案，離開此壓縮檔後需重新解鎖。
+ArchiveBatchTogether	IDS_ARCHIVE_BATCH_TOGETHER	8661	合并压缩	One archive	合併壓縮
+ArchiveBatchSeparate	IDS_ARCHIVE_BATCH_SEPARATE	8662	分别压缩	One per item	分別壓縮
+ArchiveBatchHint	IDS_ARCHIVE_BATCH_HINT	8663	将生成 {count} 个 {name} 压缩包，按原名命名，重名自动编号。	Create {count} {name} archives using the original names. Duplicates get a number.	將建立 {count} 個 {name} 壓縮檔，沿用原名，同名時自動編號。
+ArchiveBatchTask	IDS_ARCHIVE_BATCH_TASK	8664	分别压缩 {name} 项	Compress {name} items separately	分別壓縮 {name} 個項目
+ArchiveBatchDone	IDS_ARCHIVE_BATCH_DONE	8665	已创建 {name} 个压缩包	Created {name} archives	已建立 {name} 個壓縮檔
+ArchiveBatchCustom	IDS_ARCHIVE_BATCH_CUSTOM	8666	自定义…	Custom…	自訂…
+ArchiveBatchAmount	IDS_ARCHIVE_BATCH_AMOUNT	8667	每卷大小	Size per volume	每個分割檔大小
+ArchiveBatchInvalid	IDS_ARCHIVE_BATCH_INVALID	8668	请填写有效的分卷大小，使用大于零的整数。	Enter a valid whole number greater than zero for the volume size.	請輸入有效的分割大小，使用大於零的整數。
+ArchiveBatchVerify	IDS_ARCHIVE_BATCH_VERIFY	8669	压缩后校验	Test after compression	壓縮後測試
+ArchiveBatchVerifyHint	IDS_ARCHIVE_BATCH_VERIFY_HINT	8670	校验通过再写入目标文件夹，需要额外时间。	Check integrity before saving. This takes extra time.	測試通過後再寫入目的資料夾，需要額外時間。
+ArchiveBatchChecking	IDS_ARCHIVE_BATCH_CHECKING	8671	正在校验 {name}	Testing {name}	正在測試 {name}
+ArchiveBatchCheckFailed	IDS_ARCHIVE_BATCH_CHECK_FAILED	8672	校验失败，未写入目标文件夹。	Integrity check failed. No output was published.	測試失敗，未寫入目的資料夾。
+DesktopLayoutUpdate	IDS_DESKTOP_LAYOUT_UPDATE	8673	更新当前布局	Update current layout	更新目前版面配置
+DesktopLayoutInvalid	IDS_DESKTOP_LAYOUT_INVALID	8674	未保存。请使用不重复的名称（最多 40 个字符），最多可保存 12 套布局。	Couldn't save. Use a unique name of up to 40 characters. You can save up to 12 layouts.	未儲存。請使用不重複的名稱（最多 40 個字元），最多可儲存 12 套版面配置。
+DesktopProjectHint	IDS_DESKTOP_PROJECT_HINT	8675	输入项目名称或从列表选择	Enter or choose a project	輸入項目名稱或從清單選擇
+DesktopQuickEmpty	IDS_DESKTOP_QUICK_EMPTY	8676	这里还没有文件	No files here yet	這裡還沒有檔案
+ArchiveVaultAfter	IDS_ARCHIVE_VAULT_AFTER	8677	解压成功后保存到密码管理器	Save to Password Manager after successful extraction	解壓縮成功後儲存到密碼管理員
+ArchiveVaultAfterError	IDS_ARCHIVE_VAULT_AFTER_ERROR	8678	文件已解压，但密码未保存。	Files were extracted. The password was not saved.	已解壓縮檔案，但密碼未儲存。
+ArchivePresetPick	IDS_ARCHIVE_PRESET_PICK	8679	压缩预设	Compression preset	壓縮預設
+ArchivePresetCustom	IDS_ARCHIVE_PRESET_CUSTOM	8680	当前设置	Current settings	目前設定
+ArchivePresetSave	IDS_ARCHIVE_PRESET_SAVE	8681	保存预设…	Save preset…	儲存預設…
+ArchivePresetManage	IDS_ARCHIVE_PRESET_MANAGE	8682	管理预设…	Manage preset…	管理預設…
+ArchivePresetName	IDS_ARCHIVE_PRESET_NAME	8683	预设名称	Preset name	預設名稱
+ArchivePresetExample	IDS_ARCHIVE_PRESET_EXAMPLE	8684	例如，客户交付	For example, Client delivery	例如，客戶交付
+ArchivePresetNotice	IDS_ARCHIVE_PRESET_NOTICE	8685	保存格式、压缩等级、分卷和保护选项。文件名和密码不会保存到预设。	Keep format, level, volume and protection options. Names of files and passwords stay out of the preset.	儲存格式、壓縮等級、分割和保護選項。檔名和密碼不會存入預設。
+ArchivePresetDelete	IDS_ARCHIVE_PRESET_DELETE	8686	删除预设“{name}”？已有的压缩包不会受到影响。	Delete the preset “{name}”? This leaves existing archives unchanged.	刪除預設「{name}」？現有壓縮檔不受影響。
+ArchivePresetInvalid	IDS_ARCHIVE_PRESET_INVALID	8687	请填写不重复的预设名称，最多 32 个字符。	Enter a unique preset name of up to 32 characters.	請輸入不重複的預設名稱，最多 32 個字元。
+ArchivePresetFailed	IDS_ARCHIVE_PRESET_FAILED	8688	无法读写预设，仍可使用当前设置压缩。	Cannot access presets. You can still compress with the current settings.	無法讀寫預設，仍可用目前設定壓縮。
+ArchivePresetChanged	IDS_ARCHIVE_PRESET_CHANGED	8689	预设列表已变化，请重新选择。	The presets changed. Please select one again.	預設清單已變更，請重新選擇。
+ArchivePresetFull	IDS_ARCHIVE_PRESET_FULL	8690	预设列表已满，请删除不用的预设。	The list is full. Delete an unused preset first.	預設清單已滿，請先刪除不用的預設。
+ArchivePresetSaveAs	IDS_ARCHIVE_PRESET_SAVE_AS	8691	另存为新预设	Save as a new preset	另存為新預設
+ArchivePresetApplied	IDS_ARCHIVE_PRESET_APPLIED	8692	已保存预设“{name}”。	Saved preset “{name}”.	已儲存預設「{name}」。
+ArchiveCheckMissing	IDS_ARCHIVE_CHECK_MISSING	8693	缺少分卷“{name}”，请将它放到同一文件夹再重试。	Missing volume “{name}”. Place it with the other parts and retry.	缺少分割檔「{name}」，請放到同一資料夾再重試。
+ArchiveCheckCollision	IDS_ARCHIVE_CHECK_COLLISION	8694	包内路径冲突，无法同时解压“{name}”。	Conflicting archive paths prevent extracting “{name}”.	壓縮檔內路徑衝突，無法同時解壓縮「{name}」。
+ArchiveCheckSpace	IDS_ARCHIVE_CHECK_SPACE	8695	目标磁盘空间不足，还需约 {name}。	The destination needs about {name} more free space.	目的磁碟空間不足，還需要約 {name}。
+ArchiveCheckReadSpace	IDS_ARCHIVE_CHECK_READ_SPACE	8696	无法读取目标磁盘的可用空间，请检查目录和访问权限。	Cannot check free space. Check the destination and its permissions.	無法讀取目的磁碟的可用空間，請檢查目錄和存取權限。
+ArchiveCheckOtherFolder	IDS_ARCHIVE_CHECK_OTHER_FOLDER	8697	更换目录…	Change folder…	變更資料夾…
+ArchiveZipFix	IDS_ARCHIVE_ZIP_FIX	8698	修复 ZIP 文件名乱码…	Fix garbled ZIP names…	修復 ZIP 檔名亂碼…
+ArchiveZipFixHint	IDS_ARCHIVE_ZIP_FIX_HINT	8699	切换旧版 ZIP 编码，预览文件名后浏览或解压。	Preview legacy names in another encoding before browsing or extracting.	切換舊版 ZIP 編碼，預覽檔名後瀏覽或解壓縮。
+ArchiveZipEncoding	IDS_ARCHIVE_ZIP_ENCODING	8700	文件名编码	Filename encoding	檔名編碼
+ArchiveZipDefault	IDS_ARCHIVE_ZIP_DEFAULT	8701	默认编码	Default encoding	預設編碼
+ArchiveZipPreview	IDS_ARCHIVE_ZIP_PREVIEW	8702	文件名预览	Filename preview	檔名預覽
+ArchiveZipReading	IDS_ARCHIVE_ZIP_READING	8703	正在读取文件名…	Reading filenames…	正在讀取檔名…
+ArchiveZipNoPreview	IDS_ARCHIVE_ZIP_NO_PREVIEW	8704	没有可预览的文件名，请检查压缩包或选择其他编码。	No filenames available. Check the ZIP or try another encoding.	沒有可預覽的檔名，請檢查壓縮檔或選擇其他編碼。
+ArchiveZipNote	IDS_ARCHIVE_ZIP_NOTE	8705	切换编码，直到预览中的文件名显示正确。原压缩包不会被修改。	Choose the encoding that makes the names readable. The original ZIP stays unchanged.	切換編碼，直到預覽中的檔名顯示正確。原壓縮檔不會被修改。
+ArchiveZipOpen	IDS_ARCHIVE_ZIP_OPEN	8706	只读浏览	Browse read-only	唯讀瀏覽
+ArchiveZipTo	IDS_ARCHIVE_ZIP_TO	8707	解压到…	Extract to…	解壓縮至…
+ArchiveZipGbk	IDS_ARCHIVE_ZIP_GBK	8708	简体中文 · GBK	Simplified Chinese · GBK	簡體中文 · GBK
+ArchiveZipBig5	IDS_ARCHIVE_ZIP_BIG5	8709	繁体中文 · Big5	Traditional Chinese · Big5	繁體中文 · Big5
+ArchiveZipJapanese	IDS_ARCHIVE_ZIP_JAPANESE	8710	日文 · Shift-JIS	Japanese · Shift-JIS	日文 · Shift-JIS
+ArchiveZipUtf8	IDS_ARCHIVE_ZIP_UTF8	8711	多语言 · UTF-8	Multilingual · UTF-8	多語言 · UTF-8
+ArchiveZipDos	IDS_ARCHIVE_ZIP_DOS	8712	英文 DOS · OEM 437	US English DOS · OEM 437	英文 DOS · OEM 437
+ArchiveZipWestern	IDS_ARCHIVE_ZIP_WESTERN	8713	西欧语言 · Windows-1252	Western European · Windows-1252	西歐語言 · Windows-1252
+FolderLocationMenu	IDS_FOLDER_LOCATION_MENU	8714	位置	Location	位置
+FolderLocationChange	IDS_FOLDER_LOCATION_CHANGE	8715	更改位置…	Change location…	變更位置…
+FolderLocationRestore	IDS_FOLDER_LOCATION_RESTORE	8716	还原默认位置	Restore default location	還原預設位置
+FolderLocationChooseFormat	IDS_FOLDER_LOCATION_CHOOSE	8717	为“%s”选择新位置	Choose a new location for %s	為「%s」選擇新位置
+FolderLocationMoveTitleFormat	IDS_FOLDER_LOCATION_MOVE_TITLE	8718	把“%s”移到新位置？	Move %s to the new location?	將「%s」移到新位置？
+FolderLocationRestoreTitleFormat	IDS_FOLDER_LOCATION_RESTORE_TITLE	8719	把“%s”还原到默认位置？	Restore %s to its default location?	將「%s」還原到預設位置？
+FolderLocationMoveMessage	IDS_FOLDER_LOCATION_MOVE_MESSAGE	8720	是否把原位置中的所有文件一起移到新位置？	Also move all files from the old location to the new one?	是否將原位置中的所有檔案一併移到新位置？
+FolderLocationMoveFiles	IDS_FOLDER_LOCATION_MOVE_FILES	8721	移动文件	Move files	移動檔案
+FolderLocationOnlyPath	IDS_FOLDER_LOCATION_ONLY_PATH	8722	仅更改位置	Change location only	僅變更位置
+FolderLocationRootNote	IDS_FOLDER_LOCATION_ROOT_NOTE	8723	新位置是驱动器根目录。资源管理器同样不建议这样做，之后很难再分开。	The new location is a drive root. Explorer advises against this too: it is hard to separate again later.	新位置是磁碟機根目錄。檔案總管同樣不建議這樣做，之後很難再分開。
+FolderLocationInsideOld	IDS_FOLDER_LOCATION_INSIDE_OLD	8724	新位置不能放在原文件夹里面。	The new location can't be inside the current folder.	新位置不能放在原資料夾裡面。
+FolderLocationFailed	IDS_FOLDER_LOCATION_FAILED	8725	无法更改文件夹位置	Couldn't change the folder location	無法變更資料夾位置
+LibraryManage	IDS_LIBRARY_MANAGE	8726	管理库…	Manage library…	管理媒體櫃…
+LibraryManageTitleFormat	IDS_LIBRARY_MANAGE_TITLE	8727	“%s”库	%s library	「%s」媒體櫃
+LibraryManageHint	IDS_LIBRARY_MANAGE_HINT	8728	与资源管理器的库同步；拖动排序，第一个是保存位置	Synced with Explorer. Drag to reorder; the first is the save location	與檔案總管的媒體櫃同步；拖曳排序，第一個是儲存位置
+LibrarySaveLocation	IDS_LIBRARY_SAVE_LOCATION	8729	保存位置	Save location	儲存位置
+LibraryChooseFolder	IDS_LIBRARY_CHOOSE_FOLDER	8730	选择要加入库的文件夹	Choose a folder to include	選擇要加入媒體櫃的資料夾
+LibrarySaveFailed	IDS_LIBRARY_SAVE_FAILED	8731	无法保存库	Couldn't save the library	無法儲存媒體櫃
+SettingsHubHome	IDS_SETTINGS_HUB_HOME	8732	设置首页	Settings home	設定首頁
+SettingsHubRecent	IDS_SETTINGS_HUB_RECENT	8733	最近修改	Recent changes	最近修改
+SettingsHubChanged	IDS_SETTINGS_HUB_CHANGED	8734	已修改	Modified	已修改
+SettingsHubQuick	IDS_SETTINGS_HUB_QUICK	8735	常用设置	Quick settings	常用設定
+SettingsHubCustomize	IDS_SETTINGS_HUB_CUSTOMIZE	8736	自定义	Customize	自訂
+SettingsHubEdit	IDS_SETTINGS_HUB_EDIT	8737	自定义常用设置	Customize quick settings	自訂常用設定
+SettingsHubScenes	IDS_SETTINGS_HUB_SCENES	8738	按场景查找	Browse by task	按場景查詢
+SettingsHubMoreScenes	IDS_SETTINGS_HUB_MORE_SCENES	8739	全部场景	All tasks	全部場景
+SettingsHubMore	IDS_SETTINGS_HUB_MORE	8740	查看全部	See all	檢視全部
+SettingsHubBrowse	IDS_SETTINGS_HUB_BROWSE	8741	浏览文件	Browse files	瀏覽檔案
+SettingsHubBrowseHint	IDS_SETTINGS_HUB_BROWSE_HINT	8742	显示、选择与排序	Visibility, selection and sorting	顯示、選擇與排序
+SettingsHubTabs	IDS_SETTINGS_HUB_TABS	8743	管理标签页	Manage tabs	管理分頁
+SettingsHubTabsHint	IDS_SETTINGS_HUB_TABS_HINT	8744	多开、排列与恢复	Layout, windows and restore	多開、排列與恢復
+SettingsHubFind	IDS_SETTINGS_HUB_FIND	8745	查找文件	Find files	查詢檔案
+SettingsHubFindHint	IDS_SETTINGS_HUB_FIND_HINT	8746	搜索快捷键与索引	Hotkeys and indexing	搜尋快速鍵與索引
+SettingsHubSave	IDS_SETTINGS_HUB_SAVE	8747	打开与保存	Open and save	開啟與儲存
+SettingsHubSaveHint	IDS_SETTINGS_HUB_SAVE_HINT	8748	文件对话框与路径跳转	File dialogs and folder jumps	檔案對話方塊與路徑跳轉
+SettingsHubExplorer	IDS_SETTINGS_HUB_EXPLORER	8749	替代资源管理器	Replace File Explorer	替代檔案總管
+SettingsHubExplorerHint	IDS_SETTINGS_HUB_EXPLORER_HINT	8750	默认应用与系统入口	Defaults and system shortcuts	預設應用程式與系統入口
+SettingsHubPrivacy	IDS_SETTINGS_HUB_PRIVACY	8751	管理使用记录	Manage history	管理使用記錄
+SettingsHubPrivacyHint	IDS_SETTINGS_HUB_PRIVACY_HINT	8752	最近文件与常去的位置	Recent files and frequent places	最近檔案與常去的位置
+SettingsHubTray	IDS_SETTINGS_HUB_TRAY	8753	管理后台运行	Run in background	管理背景執行
+SettingsHubTrayHint	IDS_SETTINGS_HUB_TRAY_HINT	8754	自启、托盘与退出	Startup, tray and exit	自啟、托盤與退出
+SettingsHubSimple	IDS_SETTINGS_HUB_SIMPLE	8755	精简界面	Simplify the interface	精簡介面
+SettingsHubSimpleHint	IDS_SETTINGS_HUB_SIMPLE_HINT	8756	工具栏、侧栏与行高	Toolbar, sidebar and row height	工具列、側欄與行高
+SettingsHubPreview	IDS_SETTINGS_HUB_PREVIEW	8757	快速查看文件	Preview files	快速檢視檔案
+SettingsHubPreviewHint	IDS_SETTINGS_HUB_PREVIEW_HINT	8758	空格预览与增强包	Spacebar and add-ons	空格預覽與增強包
+SettingsHubSort	IDS_SETTINGS_HUB_SORT	8759	整理与删除	Organize and delete	整理與刪除
+SettingsHubSortHint	IDS_SETTINGS_HUB_SORT_HINT	8760	暂存区与删除确认	Staging and confirmation	暫存區與刪除確認
+SettingsHubSearchHint	IDS_SETTINGS_HUB_SEARCH_HINT	8761	搜索设置，试试“关闭到托盘”或“双击 Ctrl”	Search settings, try “close to tray” or “double Ctrl”	搜尋設定，試試「關閉到托盤」或「按兩下 Ctrl」
+SettingsHubSearchResults	IDS_SETTINGS_HUB_SEARCH_RESULTS	8762	搜索结果	Search results	搜尋結果
+SettingsHubReturn	IDS_SETTINGS_HUB_RETURN	8763	返回	Return to	返回
+SettingsHubPin	IDS_SETTINGS_HUB_PIN	8764	固定到首页	Pin to home	固定到首頁
+SettingsHubUnpin	IDS_SETTINGS_HUB_UNPIN	8765	从首页移除	Unpin from home	從首頁移除
+SettingsHubPinned	IDS_SETTINGS_HUB_PINNED	8766	已固定	Pinned	已固定
+SettingsHubAvailable	IDS_SETTINGS_HUB_AVAILABLE	8767	可添加	Available	可新增
+SettingsHubUp	IDS_SETTINGS_HUB_UP	8768	上移	Move up	上移
+SettingsHubDown	IDS_SETTINGS_HUB_DOWN	8769	下移	Move down	下移
+SettingsHubEditHint	IDS_SETTINGS_HUB_EDIT_HINT	8770	搜索设置来添加，拖动已固定的项目调整顺序。	Search to add settings. Drag pinned items to reorder.	搜尋設定來新增，拖曳已釘選的項目調整順序。
+SettingsHubEmptyQuick	IDS_SETTINGS_HUB_EMPTY_QUICK	8771	还没有固定的设置	No pinned settings	還沒有固定的設定
+SettingsHubEmptyRecent	IDS_SETTINGS_HUB_EMPTY_RECENT	8772	修改设置后，可在这里查看和还原最近的更改。	Your recent changes will appear here.	修改設定後，可在這裡檢視和還原最近的更改。
+SettingsHubEmptyChanged	IDS_SETTINGS_HUB_EMPTY_CHANGED	8773	可还原的设置都在使用默认值。	All restorable settings are at their defaults.	可還原的設定都在使用預設值。
+SettingsHubDefault	IDS_SETTINGS_HUB_DEFAULT	8774	默认值	Default	預設值
+SettingsHubRequired	IDS_SETTINGS_HUB_REQUIRED	8775	需先调整	Requires	需先調整
+SettingsHubResetAll	IDS_SETTINGS_HUB_RESET_ALL	8776	全部恢复默认	Reset all	全部恢復預設
+SettingsHubResetConfirm	IDS_SETTINGS_HUB_RESET_CONFIRM	8777	将当前列表中可还原的设置恢复为默认值？	Reset all restorable settings in this list to their defaults?	將目前清單中可還原的設定恢復為預設值？
+SettingsHubRestore	IDS_SETTINGS_HUB_RESTORE	8778	还原上一次的值	Restore previous value	還原上一次的值
+SettingsHubJustNow	IDS_SETTINGS_HUB_JUST_NOW	8779	刚刚	Just now	剛剛
+SettingsHubHotkey	IDS_SETTINGS_HUB_HOTKEY	8780	双击 Ctrl 呼出搜索	Double Ctrl for search	按兩下 Ctrl 叫出搜尋
+SettingsHubStartupHint	IDS_SETTINGS_HUB_STARTUP_HINT	8781	登录 Windows 后自动打开 Pulse	Open Pulse at sign-in	登入 Windows 後自動開啟 Pulse
+SettingsHubTrayQuick	IDS_SETTINGS_HUB_TRAY_QUICK	8782	关闭窗口时最小化到托盘	Minimize to the tray on close	關閉視窗時最小化到托盤
+SettingsHubHiddenQuick	IDS_SETTINGS_HUB_HIDDEN_QUICK	8783	在列表中显示隐藏的文件和文件夹	Show hidden files and folders	在清單中顯示隱藏的檔案和資料夾
+SettingsHubDeleteQuick	IDS_SETTINGS_HUB_DELETE_QUICK	8784	移到回收站前先询问	Ask before moving to the Recycle Bin	移到資源回收筒前先詢問
+SettingsHubCtrlHint	IDS_SETTINGS_HUB_CTRL_HINT	8785	在其他应用中呼出全局搜索	Search from other apps	在其他套用中叫出全域搜尋
+SettingsHubPreviewQuick	IDS_SETTINGS_HUB_PREVIEW_QUICK	8786	选中文件后按空格键预览	Press Space to preview a selected file	選取檔案後按空格鍵預覽
+SettingsHubSaveFailed	IDS_SETTINGS_HUB_SAVE_FAILED	8787	无法保存这些更改，请重试。	Could not save your changes. Try again.	無法儲存這些更改，請重試。
+SettingsHubChangedHint	IDS_SETTINGS_HUB_CHANGED_HINT	8788	只列出支持还原且偏离默认值的选项。	Only restorable settings that differ from their defaults are shown.	只列出支援還原且偏離預設值的選項。
+SettingsHubHistoryHint	IDS_SETTINGS_HUB_HISTORY_HINT	8789	每个选项保留最近一次修改，最多记录 30 项。	The latest change for each setting is kept, up to 30 settings.	每個選項保留最近一次修改，最多記錄 30 項。
+SettingsHubCustomizeFind	IDS_SETTINGS_HUB_CUSTOMIZE_FIND	8790	搜索要固定的设置	Find a setting to pin	搜尋要固定的設定
+SettingsHubRelated	IDS_SETTINGS_HUB_RELATED	8791	相关设置	Related settings	相關設定
+SettingsHubChooseAction	IDS_SETTINGS_HUB_CHOOSE_ACTION	8792	选择要执行的操作	Choose an action	選擇要執行的操作
+SettingsHubResultHint	IDS_SETTINGS_HUB_RESULT_HINT	8793	点标题可定位到设置所在的位置。	Select a title to go to its original setting.	點標題可定位到設定所在的位置。
+SettingsHubGoTo	IDS_SETTINGS_HUB_GO_TO	8794	前往设置	Go to setting	前往設定
+SettingsHubResetPins	IDS_SETTINGS_HUB_RESET_PINS	8795	恢复推荐	Use suggested settings	恢復推薦
+SettingsHubRestoreBatch	IDS_SETTINGS_HUB_RESTORE_BATCH	8796	撤销全部还原	Undo reset	復原全部還原
+SettingsHubFileListSettings	IDS_SETTINGS_HUB_FILE_LIST_SETTINGS	8797	文件列表设置	File list settings	檔案清單設定
+SettingsHubTabSettings	IDS_SETTINGS_HUB_TAB_SETTINGS	8798	标签页设置	Tab settings	分頁設定
+SettingsHubDrag	IDS_SETTINGS_HUB_DRAG	8799	拖动调整顺序	Drag to reorder	拖曳調整順序
+SearchPackAsk	IDS_SEARCH_PACK_ASK	8800	首次使用时需下载约 %s。文件内容和索引只保存在本机。	The first download is about %s. File contents and the index stay on this PC.	首次使用時需下載約 %s。檔案內容和索引只儲存在本機。
+SearchPackUpdate	IDS_SEARCH_PACK_UPDATE	8801	Pulse 已更新，需要同步更新搜索增强包。下载约 %s。	Update the search pack to match this version of Pulse. The download is about %s.	Pulse 已更新，需要同步更新搜尋增強包。下載約 %s。
+SearchPackRepair	IDS_SEARCH_PACK_REPAIR	8802	搜索增强包有文件缺失或已被更改。请重新下载，约 %s。	Some search pack files are missing or have changed. Download the pack again (about %s).	搜尋增強包有檔案缺失或已被更改。請重新下載，約 %s。
+SearchPackText	IDS_SEARCH_PACK_TEXT	8803	搜索 Office、PDF 和文本正文，查找重复文件	Search Office files, PDFs and text, and find duplicates	搜尋 Office、PDF 和文字正文，查詢重複檔案
+SearchPackOcr	IDS_SEARCH_PACK_OCR	8804	离线识别图片和扫描 PDF 中的文字	Read text in images and scanned PDFs offline	離線辨識圖片和掃描 PDF 中的文字
+SearchPackSemantic	IDS_SEARCH_PACK_SEMANTIC	8805	按意思查找中文段落，例如「语义:出差怎么报销」	Find passages by meaning in Chinese, e.g. “semantic:出差怎么报销”	依語意尋找中文段落，例如「語意:出差怎麼報銷」
+SearchPackNote	IDS_SEARCH_PACK_NOTE	8806	逐个校验文件的 SHA-256，安装到当前用户目录，无需管理员权限。	Each file is verified with SHA-256. Installation is for the current user and requires no administrator rights.	逐個驗證檔案的 SHA-256，安裝到目前使用者目錄，無需管理員權限。
+SearchPackInstalled	IDS_SEARCH_PACK_INSTALLED	8807	搜索增强包已安装	Search pack installed	搜尋增強包已安裝
+SearchPackRequired	IDS_SEARCH_PACK_REQUIRED	8808	请先安装搜索增强包	Install the search pack to continue	請先安裝搜尋增強包
+SearchPackWaiting	IDS_SEARCH_PACK_WAITING	8809	正在下载，安装完成后自动重新搜索。	Downloading. Search will run again after installation.	正在下載，安裝完成後自動重新搜尋。
+SearchPackEnter	IDS_SEARCH_PACK_ENTER	8810	按 Enter 下载并安装（约 %s）。	Press Enter to download and install the pack (about %s).	按 Enter 下載並安裝（約 %s）。
+SetupErrorInstallCode	IDS_SETUP_ERROR_INSTALL_CODE	8820	安装未完成 · 错误 %1	Setup did not finish · Error %1	安裝未完成 · 錯誤 %1
+SetupErrorUpgradeCode	IDS_SETUP_ERROR_UPGRADE_CODE	8821	升级未完成 · 错误 %1	Update did not finish · Error %1	升級未完成 · 錯誤 %1
+SetupErrorSystemCode	IDS_SETUP_ERROR_SYSTEM_CODE	8822	Windows 错误 %1	Windows error %1	Windows 錯誤 %1
+SetupErrorFile	IDS_SETUP_ERROR_FILE	8823	相关文件或文件夹  %1	File or folder  %1	相關檔案或資料夾  %1
+SetupErrorHelp	IDS_SETUP_ERROR_HELP	8824	如果仍有问题，请打开安装日志，将末尾的报错信息反馈给我们。	If the problem persists, open the setup log and send us the last error message.	如果問題仍然存在，請開啟安裝記錄，將末尾的錯誤訊息回報給我們。
+SetupErrorLogPath	IDS_SETUP_ERROR_LOG_PATH	8825	安装日志  %1	Setup log  %1	安裝記錄  %1
+SetupErrorMissing	IDS_SETUP_ERROR_MISSING	8826	找不到部分 Pulse 程序文件	Some Pulse files are missing	找不到部分 Pulse 程式檔案
+SetupErrorMismatch	IDS_SETUP_ERROR_MISMATCH	8827	现有的 Pulse 文件未通过校验	Existing Pulse files could not be verified	現有的 Pulse 檔案未通過驗證
+SetupErrorVersion	IDS_SETUP_ERROR_VERSION	8828	无法验证 Pulse 程序文件	Pulse files could not be verified	無法驗證 Pulse 程式檔案
+SetupErrorPackage	IDS_SETUP_ERROR_PACKAGE	8829	安装包不完整或已损坏	The installer is incomplete or damaged	安裝程式不完整或已損毀
+SetupErrorExtract	IDS_SETUP_ERROR_EXTRACT	8830	无法解压安装文件	Setup could not extract the files	無法解壓縮安裝檔案
+SetupErrorWrite	IDS_SETUP_ERROR_WRITE	8831	无法写入安装文件	Setup could not write the files	無法寫入安裝檔案
+SetupErrorAccess	IDS_SETUP_ERROR_ACCESS	8832	无法访问安装文件	Setup cannot access the installation files	無法存取安裝檔案
+SetupErrorLocation	IDS_SETUP_ERROR_LOCATION	8833	安装目录不可用	The installation folder is unavailable	安裝資料夾無法使用
+SetupErrorScope	IDS_SETUP_ERROR_SCOPE	8834	找不到要升级的 Pulse	Setup could not find the copy of Pulse to update	找不到要升級的 Pulse
+SetupErrorRunning	IDS_SETUP_ERROR_RUNNING	8835	Pulse 仍在运行	Pulse is still running	Pulse 仍在執行
+SetupErrorLocked	IDS_SETUP_ERROR_LOCKED	8836	部分安装文件正被其他程序占用	Another app is using Pulse files	部分安裝檔案正由其他程式使用
+SetupErrorMaintenance	IDS_SETUP_ERROR_MAINTENANCE	8837	另一个 Pulse 安装或维护任务正在运行	Another Pulse setup or maintenance task is running	另一個 Pulse 安裝或維護工作正在執行
+SetupErrorReplace	IDS_SETUP_ERROR_REPLACE	8838	无法完成文件替换	Setup could not finish replacing files	無法完成檔案替換
+SetupErrorRecovery	IDS_SETUP_ERROR_RECOVERY	8839	上次安装尚未恢复完成	Setup could not finish recovering the previous installation	上次安裝尚未復原完成
+SetupErrorIndex	IDS_SETUP_ERROR_INDEX	8840	无法完成索引服务配置	Setup could not configure the index service	無法完成索引服務設定
+SetupErrorExplorer	IDS_SETUP_ERROR_EXPLORER	8841	文件已安装，资源管理器集成未完成	Files installed, but Explorer integration failed	檔案已安裝，檔案總管整合未完成
+SetupErrorRegister	IDS_SETUP_ERROR_REGISTER	8842	文件已安装，系统注册未完成	Files installed, but Windows registration failed	檔案已安裝，系統註冊未完成
+SetupErrorMove	IDS_SETUP_ERROR_MOVE	8843	新文件已安装，旧版迁移未完成	Files installed, but migration did not finish	新檔案已安裝，舊版移轉未完成
+SetupErrorWindows10	IDS_SETUP_ERROR_WINDOWS10	8844	此安装包需要 Windows 10 或更高版本。使用 Windows 8.1 的用户请下载 Pulse 的 Windows 8.1 x64 专用安装包。	This installer requires Windows 10 or later. On Windows 8.1, download the Windows 8.1 x64 edition of Pulse.	此安裝程式需要 Windows 10 或更新版本。使用 Windows 8.1 的使用者請下載 Pulse 的 Windows 8.1 x64 專用安裝程式。
+SetupErrorWindows81	IDS_SETUP_ERROR_WINDOWS81	8845	此安装包需要 Windows 8.1 x64 或更高版本。请先检查系统版本和架构。	This installer requires Windows 8.1 x64 or later. Check your Windows version and system type.	此安裝程式需要 Windows 8.1 x64 或更新版本。請先檢查系統版本和架構。
+SetupFixQuarantine	IDS_SETUP_FIX_QUARANTINE	8846	查看 Windows 安全中心的“保护历史记录”或杀毒软件的隔离记录，确认是否有 Pulse 文件被拦截。	Check Protection history in Windows Security or your antivirus quarantine for blocked Pulse files.	查看 Windows 安全性的「保護歷程記錄」或防毒軟體的隔離記錄，確認是否有 Pulse 檔案遭封鎖。
+SetupFixReinstall	IDS_SETUP_FIX_REINSTALL	8847	退出 Pulse，从官方渠道重新下载完整安装包，安装到原目录。无需先卸载。	Quit Pulse and download the full installer from the official source. Install it in the original folder without uninstalling first.	結束 Pulse，從官方管道下載完整安裝程式，安裝到原資料夾。無須先解除安裝。
+SetupFixExtraFiles	IDS_SETUP_FIX_EXTRA_FILES	8848	请移出你存放在 AppRuntime 中的个人文件，保留所有程序文件。	If you saved personal files in the Pulse AppRuntime folder, move them elsewhere. Keep the program files in place.	請移出你存放在 AppRuntime 中的個人檔案，保留所有程式檔案。
+SetupFixDownload	IDS_SETUP_FIX_DOWNLOAD	8849	从 Pulse 官方渠道重新下载完整安装包，等下载完成后再打开。	Download a fresh copy of the full installer from the official Pulse source. Wait for the download to finish before opening it.	從 Pulse 官方管道重新下載完整安裝程式，等下載完成後再開啟。
+SetupFixLocal	IDS_SETUP_FIX_LOCAL	8850	将安装包保存到本机磁盘。如果下载的是压缩包，请先完整解压。	Save the installer to a local drive. If it came in an archive, extract all files first.	將安裝程式儲存到本機磁碟。如果下載的是壓縮檔，請先完整解壓縮。
+SetupFixFreeSpace	IDS_SETUP_FIX_FREE_SPACE	8851	在安装目录所在的磁盘上释放空间，例如清理临时文件。	Free up space on the drive where you are installing Pulse, for example by clearing temporary files.	在安裝資料夾所在的磁碟上釋放空間，例如清理暫存檔。
+SetupFixRetrySpace	IDS_SETUP_FIX_RETRY_SPACE	8852	重新打开安装包，确认可用空间大于所需空间后再安装。	Reopen the installer. Check that the available space exceeds the space required before continuing.	重新開啟安裝程式，確認可用空間大於所需空間後再安裝。
+SetupFixWritable	IDS_SETUP_FIX_WRITABLE	8853	确认安装目录所在的磁盘已连接、可以写入，并且有足够的可用空间。	Check that the installation drive is connected, writable and has enough free space.	確認安裝資料夾所在的磁碟已連接、可以寫入，而且有足夠的可用空間。
+SetupFixAdmin	IDS_SETUP_FIX_ADMIN	8854	使用有安装权限的账户重新运行安装包，并在 Windows 提示时允许安装。	Run the installer with an account that can install apps and approve the Windows prompt.	使用具備安裝權限的帳戶重新執行安裝程式，並在 Windows 提示時允許安裝。
+SetupFixPolicy	IDS_SETUP_FIX_POLICY	8855	如果设备由单位管理，请联系管理员确认该目录的写入权限。	On a managed device, ask your administrator to check write access to the folder.	如果裝置由組織管理，請聯絡管理員確認該資料夾的寫入權限。
+SetupFixLocation	IDS_SETUP_FIX_LOCATION	8856	选择本机磁盘上可写入的文件夹，尽量使用较短的路径。	Choose a writable folder on a local drive and keep the path short.	選擇本機磁碟上可寫入的資料夾，盡量使用較短的路徑。
+SetupFixSeparate	IDS_SETUP_FIX_SEPARATE	8857	升级时可直接选择原安装目录。若要更换目录，请勿让新旧目录相互包含。	Use the original folder for an update. If you change folders, neither folder should be inside the other.	升級時可直接選擇原安裝資料夾。若要更換資料夾，請勿讓新舊資料夾互相包含。
+SetupFixOriginal	IDS_SETUP_FIX_ORIGINAL	8858	确认原安装盘已连接，并检查原安装目录中是否还有 pulse.exe。	Connect the original drive and check that the original installation folder contains pulse.exe.	確認原安裝磁碟已連接，並檢查原安裝資料夾中是否仍有 pulse.exe。
+SetupFixExit	IDS_SETUP_FIX_EXIT	8859	等复制或移动任务结束，保存工作后从托盘菜单退出 Pulse。	Wait for file transfers to finish, save your work and quit Pulse from the system tray.	等複製或移動工作結束，儲存工作後從系統匣選單結束 Pulse。
+SetupFixClient	IDS_SETUP_FIX_CLIENT	8860	关闭连接到 Pulse 的应用（包括 MCP 客户端），然后重新运行安装包。	Close apps connected to Pulse, including MCP clients, then run the installer again.	關閉連線至 Pulse 的應用程式（包括 MCP 用戶端），然後重新執行安裝程式。
+SetupFixLocked	IDS_SETUP_FIX_LOCKED	8861	保存工作，关闭正在使用 Pulse 的程序及打开的文件对话框，然后退出 Pulse。	Save your work. Close apps using Pulse and any open file dialogs, then quit Pulse.	儲存工作，關閉正在使用 Pulse 的程式及開啟的檔案對話方塊，然後結束 Pulse。
+SetupFixRestart	IDS_SETUP_FIX_RESTART	8862	重新运行安装包。如果仍然失败，请重启电脑后先安装，再打开其他程序。	Run the installer again. If it still fails, restart your PC and install Pulse before opening other apps.	重新執行安裝程式。如果仍然失敗，請重新啟動電腦後先安裝，再開啟其他程式。
+SetupFixWait	IDS_SETUP_FIX_WAIT	8863	等另一个安装、卸载或维护任务结束，避免同时运行多个安装包。	Wait for the other setup, uninstall or maintenance task to finish. Run only one installer at a time.	等另一個安裝、解除安裝或維護工作結束，避免同時執行多個安裝程式。
+SetupFixKeep	IDS_SETUP_FIX_KEEP	8864	保留原安装目录和其中的文件，以便安装程序恢复上次操作。	Keep the original installation folder and its files in place so setup can recover the previous operation.	保留原安裝資料夾和其中的檔案，以便安裝程式復原上次操作。
+SetupFixIndex	IDS_SETUP_FIX_INDEX	8865	确认索引目录所在的磁盘已连接，且当前账户可以写入该目录。	Check that the index drive is connected and your account can write to the index folder.	確認索引資料夾所在的磁碟已連接，且目前的帳戶可以寫入該資料夾。
+SetupFixSameFolder	IDS_SETUP_FIX_SAME_FOLDER	8866	重启电脑，再次运行安装包并选择相同的安装目录。	Restart your PC, run the installer again and select the same installation folder.	重新啟動電腦，再次執行安裝程式並選擇相同的安裝資料夾。
+SetupFixKeepBoth	IDS_SETUP_FIX_KEEP_BOTH	8867	先保留新旧两个目录。确认文件关联和快捷方式正常后再处理旧版本。	Keep both folders until you have checked your file associations and shortcuts.	先保留新舊兩個資料夾。確認檔案關聯和捷徑正常後再處理舊版。
+SetupErrorSpace	IDS_SETUP_ERROR_SPACE	8868	安装盘空间不足	Not enough space on the installation drive	安裝磁碟空間不足
+SetupErrorUnknown	IDS_SETUP_ERROR_UNKNOWN	8869	安装时遇到意外错误	Setup encountered an unexpected error	安裝時發生未預期的錯誤
+SetupFixDamaged	IDS_SETUP_FIX_DAMAGED	8870	退出 Pulse，保留原安装目录。请勿手动删除或替换其中的程序文件。	Quit Pulse and keep the original folder. Do not delete or replace program files by hand.	結束 Pulse，保留原安裝資料夾。請勿手動刪除或替換其中的程式檔案。
+SetupFixNewFolder	IDS_SETUP_FIX_NEW_FOLDER	8871	打开完整安装包，点击“自定义安装”，在原目录之外选一个空文件夹。	Run the official full installer. Choose “Custom install” and select a new empty folder outside the original one.	開啟完整安裝程式，按一下「自訂安裝」，在原資料夾外選一個空白資料夾。
+SetupErrorReadPackage	IDS_SETUP_ERROR_READ_PACKAGE	8872	无法读取安装包	Setup could not read the installer	無法讀取安裝程式
+ContentRelated	IDS_CONTENT_RELATED	8873	可能相关	Possible matches	可能相關
+ContentShowRelated	IDS_CONTENT_SHOW_RELATED	8874	展开相关结果	Show suggestions	展開相關結果
+ContentHideRelated	IDS_CONTENT_HIDE_RELATED	8875	收起相关结果	Hide suggestions	收起相關結果
+ContentRelatedCount	IDS_CONTENT_RELATED_COUNT	8876	有 %zu 个文件可能与搜索内容相关。	Files that may be related to your search (%zu).	有 %zu 個檔案可能與搜尋內容相關。
+EjectBlockedExplorer	IDS_EJECT_BLOCKED_EXPLORER	8877	文件资源管理器正在使用此设备。请关闭相关窗口和预览，等文件操作完成后重试。	File Explorer is using this device. Close the related windows and previews, wait for file operations to finish, then retry.	檔案總管正在使用此裝置。請關閉相關視窗和預覽，等檔案操作完成後重試。
+EjectBlockedApp	IDS_EJECT_BLOCKED_APP	8878	有程序正在使用此设备。请保存工作，关闭相关文件或程序后重试。	An app is using this device. Save your work and close the affected files or app, then retry.	有程式正在使用此裝置。請儲存工作，關閉相關檔案或程式後重試。
+EjectBlockedService	IDS_EJECT_BLOCKED_SERVICE	8879	Windows 服务正在使用此设备。请等待相关任务完成后重试。	A Windows service is using this device. Wait for its task to finish, then retry.	Windows 服務正在使用此裝置。請等待相關任務完成後重試。
+EjectBlockedHandles	IDS_EJECT_BLOCKED_HANDLES	8880	此设备上仍有文件或文件夹打开。Windows 未提供占用程序的名称。请关闭相关窗口和预览后重试。	Files or folders are still open on this device. Windows did not identify the app. Close the related windows and previews, then retry.	此裝置上仍有檔案或資料夾開啟。Windows 未提供佔用程式的名稱。請關閉相關視窗和預覽後重試。
+EjectBlockedPending	IDS_EJECT_BLOCKED_PENDING	8881	Windows 正在关闭对此设备的访问。请稍等片刻再重试。	Windows is still closing access to this device. Wait a moment, then retry.	Windows 正在關閉對此裝置的存取。請稍等片刻再重試。
+EjectBlockedDriver	IDS_EJECT_BLOCKED_DRIVER	8882	驱动程序阻止了弹出。请等待设备完成读写后重试。	A driver blocked ejection. Wait for the device to finish reading or writing, then retry.	驅動程式阻止了彈出。請等待裝置完成讀寫後重試。
+EjectBlockedDevice	IDS_EJECT_BLOCKED_DEVICE	8883	设备拒绝了弹出请求。请等待设备完成读写后重试。	The device rejected the eject request. Wait for reading or writing to finish, then retry.	裝置拒絕了彈出請求。請等待裝置完成讀寫後重試。
+EjectBlockedUnknown	IDS_EJECT_BLOCKED_UNKNOWN	8884	Windows 拒绝了弹出请求，未提供具体原因。请等待设备完成读写后重试。	Windows rejected the eject request without giving a reason. Wait for reading or writing to finish, then retry.	Windows 拒絕了彈出請求，未提供具體原因。請等待裝置完成讀寫後重試。
+EjectBlockedPulseReads	IDS_EJECT_BLOCKED_PULSE_READS	8885	Pulse 尚未释放对此设备的访问。请关闭相关预览，稍后重试。	Pulse has not released this device yet. Close the related previews and retry shortly.	Pulse 尚未釋放對此裝置的存取。請關閉相關預覽，稍後重試。
+EjectBlockedPulseIndex	IDS_EJECT_BLOCKED_PULSE_INDEX	8886	Pulse 索引服务未能释放此设备。请稍后重试。	The Pulse indexing service could not release this device. Retry shortly.	Pulse 索引服務未能釋放此裝置。請稍後重試。
+EjectEndProcess	IDS_EJECT_END_PROCESS	8887	结束进程…	End process…	結束處理程序…
+EjectEndQuestion	IDS_EJECT_END_QUESTION	8888	结束此进程并重试弹出？	End this process and retry ejection?	結束此處理程序並重試彈出？
+EjectEndWarning	IDS_EJECT_END_WARNING	8889	如果它仍在占用设备，Pulse 将结束此进程。未保存的内容可能丢失，请先保存工作。	If this process still blocks ejection, Pulse will end it. Save your work first to avoid losing unsaved changes.	如果它仍在佔用裝置，Pulse 將結束此處理程序。未儲存的內容可能遺失，請先儲存工作。
+EjectEndExplorer	IDS_EJECT_END_EXPLORER	8890	如果此资源管理器进程仍在占用设备，Pulse 将关闭它的所有窗口。请先确认复制、移动等操作已完成。	If this File Explorer process still blocks ejection, Pulse will close all its windows. Make sure copies and moves have finished first.	如果此檔案總管處理程序仍在佔用裝置，Pulse 將關閉它的所有視窗。請先確認複製、移動等操作已完成。
+EjectOwners	IDS_EJECT_OWNERS	8891	以下进程阻止了弹出。请先保存工作并关闭相关文件，然后重试。	These processes blocked ejection. Save your work and close the affected files, then retry.	以下處理程序阻止了彈出。請先儲存工作並關閉相關檔案，然後重試。
+EjectEndUnavailable	IDS_EJECT_END_UNAVAILABLE	8892	无法安全结束此进程。请手动关闭相关文件或窗口。	Pulse cannot safely end this process. Close the related files or windows manually.	無法安全結束此處理程序。請手動關閉相關檔案或視窗。
+EjectShowOwners	IDS_EJECT_SHOW_OWNERS	8893	查看全部进程	View all processes	檢視全部處理程序
+ShortcutPreviousTab	IDS_SHORTCUT_PREVIOUS_TAB	8894	上一个标签页	Previous Tab	上一個分頁
+ShortcutNextTab	IDS_SHORTCUT_NEXT_TAB	8895	下一个标签页	Next Tab	下一個分頁

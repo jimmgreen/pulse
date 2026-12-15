@@ -6,6 +6,7 @@
 #include "../fs/drive_kind.h"
 #include "app_internal.h"
 #include "app_details_tree.h"
+#include "drive_eject_ui.h"
 #include "entry_sort.h"
 #include "../common/localization.h"
 #include "../common/text_format.h"
@@ -82,6 +83,35 @@ app::Tab* TabAtSlot(AppState& s, int slot) {
 }
 
 using ui::hover_preview_content::CardVideo;
+
+bool ArchiveName(const std::wstring& name) {
+    return preview::IsArchiveExtension(ui::hover_preview_content::LowerExtension(name));
+}
+
+bool LocalArchive(const ui::QuickPreviewItem& item) {
+    return !item.read_only && !fs::IsCloudPlaceholder(item.attrs) && !fs::IsVirtualPath(item.path) &&
+           fs::DriveLetterOf(item.path) && !fs::IsUncPath(item.path) && !fs::IsRemoteLikeDrive(item.path);
+}
+
+bool ArchiveChild(const AppState& s, HWND hwnd) {
+    const HWND child = s.hoverArchivePreview ? s.hoverArchivePreview->hwnd() : nullptr;
+    return child && hwnd && (hwnd == child || IsChild(child, hwnd));
+}
+
+bool ArchiveInteracting(const AppState& s) {
+    return s.hoverPreview.archive_open && s.hoverArchivePreview &&
+        (ArchiveChild(s, GetCapture()) || s.hoverArchivePreview->ArchiveInteractionActive());
+}
+
+void CloseArchive(AppState& s) {
+    if (!s.hoverPreview.archive_open) return;
+    s.hoverPreview.archive_open = false;
+    KillTimer(s.hwnd, kTimerHoverArchivePointer);
+    const bool had_focus = ArchiveChild(s, GetFocus());
+    s.hoverArchivePreview->Close();
+    if (had_focus && GetForegroundWindow() == s.hwnd && IsWindowEnabled(s.hwnd) && !IsIconic(s.hwnd))
+        SetFocus(s.hwnd);
+}
 
 bool SlowToDecode(const fs::DirEntry& entry, const std::wstring& path) {
     return ui::hover_preview_content::SlowToDecode(entry.name, entry.size, path);
@@ -407,15 +437,22 @@ void FolderSizeFact(AppState& s, const std::wstring& path, std::wstring& text, b
     }
 }
 
-// The pointer on the folder card, or in the gap between it and its row.
-bool InFolderCard(const AppState& s, POINT point) {
+// Interactive folder/archive cards retain the pointer across the placement gap.
+bool InInteractiveCard(AppState& s, POINT point) {
     const auto& card = s.hoverPreview;
-    if (!card.visible || !card.folder) return false;
+    if (!card.visible || (!card.folder && !card.archive)) return false;
     const D2D1_RECT_F r = s.renderer.HoverCardRect();
     if (r.right <= r.left) return false;
     const float grace = 10.0f * s.scale;
     const float x = static_cast<float>(point.x), y = static_cast<float>(point.y);
-    return x >= r.left - grace && x < r.right + grace && y >= r.top && y < r.bottom;
+    // The parent draws its picker above the child; let input pass through the
+    // same hole we cut in the preview window's region.
+    if (card.archive) {
+        const auto cover = s.renderer.GroupWheelPicker().OcclusionBounds();
+        if (x >= cover.left && x < cover.right && y >= cover.top && y < cover.bottom) return false;
+    }
+    return x >= r.left - grace && x < r.right + grace && y >= r.top - (card.archive ? grace : 0.0f) &&
+           y < r.bottom + (card.archive ? grace : 0.0f);
 }
 
 // Repaints for the card's animations (dwell line, loading sweep, video
@@ -494,6 +531,7 @@ void Prefetch(AppState& s) {
     }
     ui::QuickPreviewItem item;
     if (!QuickPreviewItemForRow(s, *tab, s.hoverRow, item)) return;
+    if (ArchiveName(item.name)) return;  // only the embedded reader opens an archive, after dwell
     s.renderer.PrefetchHoverPreview(item.path, item.attrs, item.size, item.modified);
 }
 
@@ -517,6 +555,10 @@ void Show(AppState& s) {
     } else if (!QuickPreviewItemForRow(s, *tab, s.hoverRow, item)) {
         return;
     }
+    const bool archive = !entry.is_dir && ArchiveName(item.name);
+    card.archive = archive && LocalArchive(item);
+    card.archive_metadata = archive && !card.archive;
+    card.archive_tab = archive ? tab : nullptr;
     card.visible = true;
     card.row = s.hoverRow;
     card.pane = s.hoverPaneIndex;
@@ -570,6 +612,7 @@ void HideHoverPreview(AppState& s) {
     }
     ClearDwell(s);
     CancelFolderWork(s);
+    CloseArchive(s);
     if (!card.visible) return;
     card.visible = false;
     card.hidden_at = GetTickCount64();
@@ -582,18 +625,60 @@ void NoteHoverPreviewRow(AppState& s) {
 }
 
 bool HoverPreviewHoldsPointer(AppState& s, POINT point) {
-    if (!s.hwnd || !InFolderCard(s, point)) return false;
+    if (!s.hwnd || !InInteractiveCard(s, point)) return false;
     // Only while the pointer is really over this window (a hover refresh
     // after it left passes the last point it had).
     POINT screen = point;
-    return ClientToScreen(s.hwnd, &screen) && WindowFromPoint(screen) == s.hwnd;
+    if (!ClientToScreen(s.hwnd, &screen)) return false;
+    const HWND target = WindowFromPoint(screen);
+    return target == s.hwnd || (s.hoverPreview.archive && ArchiveChild(s, target));
 }
 
 bool HoverPreviewMessage(AppState& s, HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     if (hwnd != s.hwnd) return false;
     auto& card = s.hoverPreview;
     switch (msg) {
+    case WM_HOVER_ARCHIVE_COMMAND: {
+        ui::QuickPreviewCommand cmd;
+        auto* src = s.hoverArchivePreview.get();
+        if (!src || !src->TakeCommand(static_cast<UINT_PTR>(lparam), cmd)) return true;
+        auto* tab = TabAtSlot(s, card.pane);
+        ui::QuickPreviewItem item;
+        if (card.visible && card.archive_open && tab && tab == card.archive_tab && !tab->loading &&
+            QuickPreviewItemForRow(s, *tab, card.row, item) && item.path == card.path &&
+            item.path == src->item().path && item.modified == card.modified && item.size == card.size &&
+            LocalArchive(item)) {
+            if (card.pane >= 0) FocusPane(s, PaneAtSlot(s, card.pane));
+            HandleQuickPreviewCommand(s, *src, cmd);
+            if (!src->visible()) HideHoverPreview(s);
+        }
+        return true;
+    }
+    case WM_HOVER_ARCHIVE_KEY:
+        if (card.archive_open) {
+            if (wparam == VK_SPACE) OpenHoverPreviewInQuickLook(s);
+            else Quiet(s, true);
+        }
+        return true;
+    case WM_MOUSELEAVE:
+        if (card.visible && card.archive) {
+            POINT at{};
+            if (ArchiveInteracting(s) || (GetCursorPos(&at) && ScreenToClient(hwnd, &at) &&
+                HoverPreviewHoldsPointer(s, at))) return true;
+            HideHoverPreview(s);
+        }
+        return false;
     case WM_TIMER:
+        if (wparam == kTimerHoverArchivePointer) {
+            // The parent receives no WM_MOUSELEAVE when the pointer leaves a child
+            // for another app. Check the actual target, without repainting on idle.
+            if (card.archive_open && !s.shot.active && !ArchiveInteracting(s)) {
+                POINT at{};
+                const HWND target = GetCursorPos(&at) ? WindowFromPoint(at) : nullptr;
+                if (target != hwnd && !ArchiveChild(s, target)) HideHoverPreview(s);
+            }
+            return true;
+        }
         if (wparam == kTimerHoverPreviewFrame) {
             if (!card.visible && card.dwell_row < 0) SetFrameTimer(s, 0);
             else InvalidateRect(hwnd, nullptr, FALSE);
@@ -637,7 +722,7 @@ bool HoverPreviewMessage(AppState& s, HWND hwnd, UINT msg, WPARAM wparam, LPARAM
     case WM_RBUTTONDBLCLK: {
         // A click on a folder card goes no further than the card: the rows
         // under it are not clicked.
-        const bool on_card = InFolderCard(s, POINT{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
+        const bool on_card = InInteractiveCard(s, POINT{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
         Quiet(s, true);
         return on_card;
     }
@@ -645,7 +730,12 @@ bool HoverPreviewMessage(AppState& s, HWND hwnd, UINT msg, WPARAM wparam, LPARAM
     case WM_MOUSEHWHEEL: {
         // The wheel on a folder card scrolls its list.
         POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-        if (ScreenToClient(hwnd, &point) && InFolderCard(s, point)) {
+        if (ScreenToClient(hwnd, &point) && InInteractiveCard(s, point)) {
+            if (card.archive) {
+                if (card.archive_open && msg == WM_MOUSEWHEEL)
+                    SendMessageW(s.hoverArchivePreview->hwnd(), msg, wparam, lparam);
+                return true;
+            }
             if (msg == WM_MOUSEWHEEL) {
                 const float step = s.renderer.HoverFolderRowHeight() * 3.0f;
                 const float notches = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA;
@@ -659,9 +749,17 @@ bool HoverPreviewMessage(AppState& s, HWND hwnd, UINT msg, WPARAM wparam, LPARAM
         return false;
     }
     case WM_ACTIVATE:
+        if (s.hoverArchivePreview)
+            s.hoverArchivePreview->NotifyEmbeddedOwnerActive(LOWORD(wparam) != WA_INACTIVE);
         if (LOWORD(wparam) == WA_INACTIVE) HideHoverPreview(s);
         return false;
     case WM_KILLFOCUS:
+        if (card.archive_open && ArchiveChild(s, reinterpret_cast<HWND>(wparam))) return false;
+        HideHoverPreview(s);
+        return false;
+    case WM_SHOWWINDOW:
+        if (!wparam) HideHoverPreview(s);
+        return false;
     case WM_ENTERSIZEMOVE:
     case WM_SIZE:
         HideHoverPreview(s);
@@ -683,7 +781,8 @@ bool OpenHoverPreviewInQuickLook(AppState& s) {
     card.quiet_pane = slot;
     app::Pane* pane = slot >= 0 ? PaneAtSlot(s, slot) : s.pane;
     app::Tab* tab = pane ? pane->ActiveTab() : nullptr;
-    if (!tab || !tab->snapshot || row < 0 || row >= static_cast<int>(tab->EntryCount())) return false;
+    if (!tab || tab->loading || !tab->snapshot || row < 0 || row >= static_cast<int>(tab->EntryCount()) ||
+        EntryFullPath(*tab, row) != card.path) return false;
     if (pane != s.pane) FocusPane(s, pane);
     if (s.quickPreview->visible()) s.quickPreview->Close();
     tab->SelectOnly(row);
@@ -733,6 +832,11 @@ bool StageHoverPreviewShot(AppState& s, int nth_file) {
             return false;
         }
         auto& card = s.hoverPreview;
+        const bool archive = !folders && ArchiveName(item.name);
+        HideHoverPreview(s);
+        card.archive = archive && LocalArchive(item);
+        card.archive_metadata = archive && !card.archive;
+        card.archive_tab = archive ? tab : nullptr;
         s.hoverRegion = static_cast<int>(ui::HitTestResult::Row);
         s.hoverRow = row;
         s.hoverPaneIndex = -1; // the focused pane (vm.pane)
@@ -795,19 +899,24 @@ void FillHoverPreviewView(AppState& s, const ui::WindowViewModel& vm, ui::HoverP
     }
     const auto drop = [&] {
         CancelFolderWork(s);
+        CloseArchive(s);
         card.visible = false;
         card.hidden_at = 0;
     };
     const bool staged = s.shot.active; // --shot-hover-preview: no foreground, no pointer
     if (!HoverPreviewOn(s) || card.row != s.hoverRow || card.pane != s.hoverPaneIndex ||
         s.quickPreview->visible() || s.renameIndex >= 0 || s.context_menu.menu_open() ||
-        (!staged && (GetForegroundWindow() != s.hwnd || !PointerFree(s)))) {
+        (!staged && (GetForegroundWindow() != s.hwnd || (!PointerFree(s) && !ArchiveInteracting(s))))) {
         drop();
         return;
     }
     app::Tab* tab = TabAtSlot(s, card.pane);
     if (!tab || !tab->snapshot || card.row >= static_cast<int>(tab->EntryCount()) ||
-        tab->EntryAt(static_cast<size_t>(card.row)).name != card.name) {
+        tab->EntryAt(static_cast<size_t>(card.row)).name != card.name ||
+        ((card.archive || card.archive_metadata) && (tab != card.archive_tab || tab->loading || EntryFullPath(*tab, card.row) != card.path ||
+            tab->EntryAt(static_cast<size_t>(card.row)).size != card.size ||
+            FileTimeValue(tab->EntryAt(static_cast<size_t>(card.row)).mtime) != card.modified ||
+            tab->EntryAt(static_cast<size_t>(card.row)).attrs != card.attrs))) {
         drop();
         return;
     }
@@ -817,6 +926,8 @@ void FillHoverPreviewView(AppState& s, const ui::WindowViewModel& vm, ui::HoverP
         return;
     }
     view.visible = true;
+    view.embedded_archive = card.archive;
+    view.metadata_only = card.archive_metadata;
     view.anchor = cell;
     view.pointer = D2D1::Point2F(static_cast<float>(card.point.x), static_cast<float>(card.point.y));
     view.path = card.path;
@@ -1051,7 +1162,46 @@ void SyncDetailsPreviewOcclusion(AppState& s) {
         s.renderer.HoverCardRect());
 }
 
+namespace {
+void SyncArchive(AppState& s) {
+    auto& card = s.hoverPreview;
+    const RECT rect = s.renderer.HoverEmbeddedArchiveRect();
+    if (!card.visible || !card.archive || IsRectEmpty(&rect)) {
+        CloseArchive(s);
+        return;
+    }
+    if (!s.hoverArchivePreview) {
+        auto child = std::make_unique<ui::QuickPreviewWindow>();
+        if (!child->InitializeEmbedded(s.hwnd, 0, 0, WM_HOVER_ARCHIVE_COMMAND)) return;
+        child->SetEmbeddedOwnerKeyMessage(WM_HOVER_ARCHIVE_KEY);
+        child->NotifyEmbeddedOwnerActive(GetForegroundWindow() == s.hwnd);
+        s.hoverArchivePreview = std::move(child);
+        InheritHoverArchiveSuspension(s);
+    }
+    auto& host = *s.hoverArchivePreview;
+    if (!card.archive_open || host.item().path != card.path) {
+        auto* tab = TabAtSlot(s, card.pane);
+        ui::QuickPreviewItem item;
+        if (!tab || !QuickPreviewItemForRow(s, *tab, card.row, item) || item.path != card.path ||
+            !LocalArchive(item)) {
+            CloseArchive(s);
+            return;
+        }
+        host.SetAccent(s.accentColor);
+        host.SetOptions(QuickPreviewOptionsFromPrefs(s.appPrefs));
+        card.archive_open = true;
+        host.ShowEmbedded(item, rect, s.darkMode, s.safeMode);
+        SetWindowPos(host.hwnd(), HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if (!s.shot.active) SetTimer(s.hwnd, kTimerHoverArchivePointer, 120, nullptr);
+    } else {
+        host.SetEmbeddedBounds(rect);
+    }
+    host.SetEmbeddedOcclusion(s.renderer.GroupWheelPicker().OcclusionBounds());
+}
+} // namespace
+
 void AfterHoverPreviewDraw(AppState& s) {
+    SyncArchive(s);
     SyncDetailsPreviewOcclusion(s);
     auto& card = s.hoverPreview;
     UINT ms = s.renderer.HoverPreviewFrameMs();

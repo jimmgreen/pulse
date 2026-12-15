@@ -9,7 +9,7 @@
 
 namespace pulse::app::media {
 
-enum class Kind : uint8_t { None = 0, Photo = 1, Music = 2, Video = 3 };
+enum class Kind : uint8_t { None = 0, Photo = 1, Music = 2, Video = 3, Model = 4 };
 
 namespace detail {
 inline bool ExtIs(std::wstring_view ext, const wchar_t* const* list) noexcept {
@@ -40,6 +40,8 @@ inline Kind KindOfName(std::wstring_view name) noexcept {
         L"wma", L"ape", L"aif", L"aiff", L"alac", L"wv", L"dsf", L"dff", nullptr};
     static const wchar_t* const kVideo[] = {L"mp4", L"m4v", L"mkv", L"mov", L"avi", L"wmv", L"webm", L"ts",
         L"m2ts", L"mts", L"flv", L"mpg", L"mpeg", L"3gp", L"vob", L"ogv", L"rmvb", L"rm", L"asf", nullptr};
+    static const wchar_t* const kModel[] = {L"obj", L"stl", L"ply", L"off", nullptr};
+    if (detail::ExtIs(ext, kModel)) return Kind::Model;
     if (detail::ExtIs(ext, kPhoto)) return Kind::Photo;
     if (detail::ExtIs(ext, kMusic)) return Kind::Music;
     if (detail::ExtIs(ext, kVideo)) return Kind::Video;
@@ -47,7 +49,7 @@ inline Kind KindOfName(std::wstring_view name) noexcept {
 }
 
 struct Tally {
-    uint32_t files = 0, photo = 0, music = 0, video = 0;
+    uint32_t files = 0, photo = 0, music = 0, video = 0, model = 0;
     void Add(std::wstring_view name, bool is_dir) noexcept {
         if (is_dir) return;
         ++files;
@@ -55,6 +57,7 @@ struct Tally {
         case Kind::Photo: ++photo; break;
         case Kind::Music: ++music; break;
         case Kind::Video: ++video; break;
+        case Kind::Model: ++model; break;
         default: break;
         }
     }
@@ -65,12 +68,13 @@ struct Tally {
 constexpr uint32_t kMinFiles = 5;
 inline Kind Classify(const Tally& t) noexcept {
     if (t.files < kMinFiles) return Kind::None;
-    const uint32_t top = t.photo >= t.music && t.photo >= t.video ? t.photo
+    const uint32_t media = t.photo >= t.music && t.photo >= t.video ? t.photo
                        : t.music >= t.video ? t.music : t.video;
+    const uint32_t top = media > t.model ? media : t.model;
     if (top == 0 || uint64_t{top} * 5u < uint64_t{t.files} * 3u) return Kind::None;
     if (top == t.photo) return Kind::Photo;
     if (top == t.music) return Kind::Music;
-    return Kind::Video;
+    return top == t.video ? Kind::Video : Kind::Model;
 }
 
 // 3:07, 1:02:03; empty when unknown.

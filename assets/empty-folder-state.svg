@@ -1,38 +1,68 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="360" viewBox="0 0 512 360" fill="none">
   <title>Empty folder</title>
-  <desc>An open Pulse folder with a dashed drop slot.</desc>
+  <desc>A small blue paper plane lifts away from an open amber folder.</desc>
   <defs>
-    <linearGradient id="folderBack" x1="0" y1="50" x2="0" y2="214" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#E9AE2B"/><stop offset="1" stop-color="#D2930F"/>
-    </linearGradient>
-    <linearGradient id="folderFront" x1="0" y1="150" x2="0" y2="222" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#FFEBB0"/><stop offset="0.07" stop-color="#FFDA6E"/><stop offset="1" stop-color="#F6B42A"/>
-    </linearGradient>
-    <linearGradient id="pocketShade" x1="0" y1="128" x2="0" y2="150" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#6E3C00" stop-opacity="0"/><stop offset="1" stop-color="#6E3C00" stop-opacity="0.22"/>
-    </linearGradient>
-    <radialGradient id="ground" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(128 224) scale(118 12)">
-      <stop stop-color="#000000" stop-opacity="0.22"/><stop offset="1" stop-color="#000000" stop-opacity="0"/>
+    <radialGradient id="shadow">
+      <stop stop-color="#502B13" stop-opacity=".29"/>
+      <stop offset=".56" stop-color="#613411" stop-opacity=".14"/>
+      <stop offset="1" stop-color="#613411" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
-      <stop stop-color="#FFFFFF"/><stop offset="1" stop-color="#EEF1F5"/>
+    <linearGradient id="spine" x1="111" y1="99" x2="265" y2="296" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFE08A"/>
+      <stop offset=".22" stop-color="#FFAF32"/>
+      <stop offset=".67" stop-color="#EC7815"/>
+      <stop offset="1" stop-color="#C24B0A"/>
     </linearGradient>
-    <linearGradient id="paperRear" x1="0" y1="0" x2="0" y2="1">
-      <stop stop-color="#F1F4F8"/><stop offset="1" stop-color="#DCE2EA"/>
+    <linearGradient id="inside" x1="241" y1="111" x2="263" y2="231" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFB82F"/>
+      <stop offset=".38" stop-color="#F59612"/>
+      <stop offset=".73" stop-color="#DF6209"/>
+      <stop offset="1" stop-color="#B6420A"/>
+    </linearGradient>
+    <linearGradient id="lip" x1="245" y1="158" x2="258" y2="302" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFF5BA"/>
+      <stop offset=".23" stop-color="#FFDF64"/>
+      <stop offset=".7" stop-color="#FFC032"/>
+      <stop offset=".96" stop-color="#FFAB1B"/>
+      <stop offset="1" stop-color="#EC8C16"/>
+    </linearGradient>
+    <linearGradient id="light" x1="137" y1="188" x2="361" y2="294" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFF9D8" stop-opacity=".63"/>
+      <stop offset=".57" stop-color="#FFF5AD" stop-opacity="0"/>
+      <stop offset="1" stop-color="#F47C00" stop-opacity=".25"/>
+    </linearGradient>
+    <linearGradient id="wing" x1="316" y1="48" x2="357" y2="115" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#8BD9FF"/>
+      <stop offset=".45" stop-color="#55AEFF"/>
+      <stop offset="1" stop-color="#4264ED"/>
     </linearGradient>
   </defs>
-  <circle cx="256" cy="168" r="124" fill="#8A96A8" fill-opacity="0.09"/>
-  <circle cx="256" cy="168" r="108" stroke="#8A96A8" stroke-opacity="0.10" stroke-width="2"/>
-  <path d="M150 87L152.52 93.48L159 96L152.52 98.52L150 105L147.48 98.52L141 96L147.48 93.48Z" fill="#A7B1C2" fill-opacity="0.7"/><path d="M366 73L367.96 78.04L373 80L367.96 81.96L366 87L364.04 81.96L359 80L364.04 78.04Z" fill="#A7B1C2" fill-opacity="0.7"/><path d="M384 191L385.4 194.6L389 196L385.4 197.4L384 201L382.6 197.4L379 196L382.6 194.6Z" fill="#A7B1C2" fill-opacity="0.55"/><circle cx="132" cy="182" r="3.5" fill="#A7B1C2" fill-opacity="0.6"/><circle cx="356" cy="122" r="2.5" fill="#A7B1C2" fill-opacity="0.6"/>
-  <g transform="translate(104.96 44.04) scale(1.18)">
-    <ellipse cx="128" cy="224" rx="118" ry="12" fill="url(#ground)"/>
-    <path d="M26 62C26 55.4 31.4 50 38 50H92C96 50 99 51.4 102 54L114 64H218C224.6 64 230 69.4 230 76V214H26Z" fill="url(#folderBack)"/>
-    <path d="M38 55.5H91.5C94.5 55.5 96.8 56.5 99 58.5L112 69.5H218" stroke="#FFE7A3" stroke-opacity="0.45" stroke-width="1.6" stroke-linecap="round"/>
-    <rect x="90" y="52" width="76" height="106" rx="8" fill="#FFFFFF" fill-opacity="0.22"/><rect x="91.5" y="53.5" width="73" height="103" rx="7" stroke="#FFFFFF" stroke-opacity="0.9" stroke-width="3" stroke-dasharray="7 6"/><path d="M128 70V104M115 92L128 105L141 92" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-    <rect x="26" y="116" width="204" height="34" fill="url(#pocketShade)"/>
-    <path d="M12.39 160.74Q10 150 21 150L235 150Q246 150 243.61 160.74L232.39 211.26Q230 222 219 222L37 222Q26 222 23.61 211.26Z" fill="url(#folderFront)"/>
-    <path d="M21 151.4H235" stroke="#FFFAE4" stroke-opacity="0.95" stroke-width="1.6" stroke-linecap="round"/>
-    <path d="M12.39 160.74Q10 150 21 150L235 150Q246 150 243.61 160.74L232.39 211.26Q230 222 219 222L37 222Q26 222 23.61 211.26Z" stroke="#965A00" stroke-opacity="0.18"/>
-  </g>
+  <ellipse cx="254" cy="303" rx="163" ry="21" fill="url(#shadow)"/>
+  <ellipse cx="256" cy="300" rx="139" ry="10" fill="url(#shadow)"/>
+  <!-- Tab, rolled top edge and shaded inside of the pocket. -->
+  <path d="M120 279 96 135Q93 114 114 111L180 101Q193 99 203 107L220 121Q226 126 236 125L351 112Q371 110 374 129L393 270Q397 292 373 294L147 300Q124 300 120 279Z" fill="url(#spine)"/>
+  <path d="M126 277 101 136Q98 119 116 116L179 106Q190 104 199 111L216 125Q224 132 237 130L350 117Q366 115 369 130L389 272Z" fill="url(#inside)"/>
+  <path d="M99 137Q96 116 115 113L180 103Q192 101 202 109L219 123Q226 129 237 127L351 114Q369 112 372 130" stroke="#FFF0A6" stroke-width="3" stroke-linecap="round"/>
+  <path d="M111 185 140 215 150 290Q126 302 121 272Z" fill="#BA470B" fill-opacity=".55"/>
+  <path d="M120 279 114 220 138 243 148 299Q125 300 120 279Z" fill="#FF9B1C"/>
+  <path d="M134 208Q135 195 151 193L381 165 390 267 139 289Z" fill="#A53D0B" fill-opacity=".28"/>
+  <!-- Curved flight path disappears behind the front cover. -->
+  <path d="M185 185C137 153 178 60 241 77C283 88 257 119 235 100C219 86 243 50 294 62" stroke="#6998DE" stroke-width="4" stroke-opacity=".76" stroke-dasharray="6 10" stroke-linecap="round"/>
+  <path d="M185 185C168 174 162 154 165 135" stroke="#FFEAB4" stroke-width="4" stroke-dasharray="6 10" stroke-linecap="round"/>
+  <path d="M134 207Q136 185 156 183L395 155Q419 152 414 176L394 272Q390 293 370 294L146 300Q124 300 127 279Z" fill="url(#lip)" stroke="#F19A1B" stroke-width="2"/>
+  <path d="M134 207Q136 185 156 183L395 155Q419 152 414 176L394 272Q390 293 370 294L146 300Q124 300 127 279Z" fill="url(#light)"/>
+  <path d="M130 274 137 207Q139 188 156 186L395 158Q415 155 411 176" stroke="#FFF8C9" stroke-width="4" stroke-linecap="round"/>
+  <path d="M145 296 370 290Q386 289 390 273L408 189" stroke="#FFDF69" stroke-opacity=".65" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M150 263 153 231Q155 209 175 205L304 177 155 194Q143 196 142 211L137 264Q136 276 144 280Z" fill="#FFF8C2" fill-opacity=".25"/>
+  <!-- Folded paper plane. -->
+  <path d="M278 54 391 24 350 111 322 83 302 99 302 69Z" fill="#3156CA"/>
+  <path d="M278 54 391 24 302 69Z" fill="#9DDCFF"/>
+  <path d="M302 69 391 24 312 78 302 99Z" fill="#477BEE"/>
+  <path d="M312 78 391 24 350 111Z" fill="url(#wing)"/>
+  <path d="M312 78 389 26" stroke="#D3F2FF" stroke-width="2.6" stroke-linecap="round"/>
+  <path d="M132 60Q134 74 146 76Q134 78 132 92Q130 78 118 76Q130 74 132 60Z" fill="#FFBE3F"/>
+  <path d="M419 95Q421 105 431 107Q421 109 419 120Q417 109 407 107Q417 105 419 95Z" fill="#83BCFF"/>
+  <circle cx="78" cy="194" r="5" fill="#85BDFF"/>
+  <circle cx="436" cy="211" r="4" fill="#FFD069"/>
 </svg>

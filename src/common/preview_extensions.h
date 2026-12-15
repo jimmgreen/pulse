@@ -29,12 +29,16 @@ enum class PreviewFamily {
     Psd,
     Font,
     Raw,
+    PortableRaster,
+    HtmlDocument,
+    AppPackage,
 };
 
 namespace formats {
 
 inline constexpr std::wstring_view kText[] = {
-    L".txt", L".md", L".log", L".json", L".jsonl", L".ndjson", L".xml", L".yaml", L".yml",
+    L".txt", L".md", L".markdown", L".mdown", L".mkd", L".mkdn",
+    L".log", L".json", L".jsonc", L".jsonl", L".ndjson", L".xml", L".yaml", L".yml",
     L".ini", L".cfg", L".conf", L".csv", L".tsv", L".cpp", L".c",
     L".h", L".hpp", L".cc", L".cxx", L".cs", L".java", L".js",
     L".jsx", L".ts", L".tsx", L".py", L".rs", L".go", L".php",
@@ -53,6 +57,10 @@ inline constexpr std::wstring_view kRaw[] = {
     L".dng", L".raf", L".orf", L".rw2", L".pef", L".srw", L".rwl"
 };
 
+inline constexpr std::wstring_view kPortableRaster[] = {
+    L".pbm", L".pgm", L".ppm", L".pnm", L".pam", L".pfm", L".dpx", L".tga", L".wbmp"
+};
+
 // Media families describe file categories; decoder availability remains backend-specific.
 inline constexpr std::wstring_view kVideo[] = {
     L".mp4", L".m4v", L".mov", L".wmv", L".avi", L".mkv", L".webm",
@@ -66,7 +74,7 @@ inline constexpr std::wstring_view kAudio[] = {
 // Vector documents WIC cannot decode but Direct2D renders natively. They are
 // deliberately not part of the image list: that list feeds the WIC decoder,
 // and sending an SVG there only produced "image-decode-failed".
-inline constexpr std::wstring_view kVector[] = { L".svg" };
+inline constexpr std::wstring_view kVector[] = { L".svg", L".svgz" };
 
 // Windows metafiles: WIC only decodes them where its codec is installed and the
 // shell exposes no thumbnail provider for them, so the host draws them with GDI.
@@ -92,7 +100,16 @@ inline constexpr std::wstring_view kArchive[] = {
 inline constexpr std::wstring_view kPsd[] = { L".psd", L".psb" };
 
 // Font files render a specimen page through DirectWrite without installing.
-inline constexpr std::wstring_view kFont[] = { L".ttf", L".otf", L".ttc", L".otc" };
+inline constexpr std::wstring_view kFont[] = { L".ttf", L".otf", L".ttc", L".otc", L".woff", L".woff2" };
+
+// Native HTML/XHTML/MHTML documents and executables/installers inspected natively.
+inline constexpr std::wstring_view kHtmlDocument[] = { L".html", L".htm", L".xhtml", L".mht", L".mhtml" };
+inline constexpr std::wstring_view kAppPackage[] = {
+    L".exe", L".dll", L".sys", L".ocx", L".scr",
+    L".msi", L".msp",
+    L".appx", L".msix", L".appxbundle", L".msixbundle",
+    L".apk",
+};
 
 } // namespace formats
 
@@ -105,6 +122,7 @@ struct PreviewFormat {
 inline constexpr PreviewFormat kPreviewFormats[] = {
     { PreviewFamily::Text,      formats::kText,      std::size(formats::kText) },
     { PreviewFamily::Image,     formats::kImage,     std::size(formats::kImage) },
+    { PreviewFamily::PortableRaster, formats::kPortableRaster, std::size(formats::kPortableRaster) },
     { PreviewFamily::Vector,    formats::kVector,    std::size(formats::kVector) },
     { PreviewFamily::MetaFile,  formats::kMetaFile,  std::size(formats::kMetaFile) },
     { PreviewFamily::PdfRaster, formats::kPdfRaster, std::size(formats::kPdfRaster) },
@@ -112,6 +130,8 @@ inline constexpr PreviewFormat kPreviewFormats[] = {
     { PreviewFamily::Psd,       formats::kPsd,       std::size(formats::kPsd) },
     { PreviewFamily::Raw,       formats::kRaw,       std::size(formats::kRaw) },
     { PreviewFamily::Font,      formats::kFont,      std::size(formats::kFont) },
+    { PreviewFamily::HtmlDocument, formats::kHtmlDocument, std::size(formats::kHtmlDocument) },
+    { PreviewFamily::AppPackage,   formats::kAppPackage,   std::size(formats::kAppPackage) },
 };
 
 inline bool FormatHasExtension(const PreviewFormat& format, std::wstring_view extension) {
@@ -135,7 +155,8 @@ inline bool IsTextExtension(std::wstring_view extension) {
 }
 
 inline bool IsImageExtension(std::wstring_view extension) {
-    return IsFamilyExtension(PreviewFamily::Image, extension);
+    return IsFamilyExtension(PreviewFamily::Image, extension) ||
+        IsFamilyExtension(PreviewFamily::PortableRaster, extension);
 }
 
 inline bool IsVideoExtension(std::wstring_view extension) {
@@ -169,6 +190,23 @@ inline bool IsPsdExtension(std::wstring_view extension) {
 
 inline bool IsFontExtension(std::wstring_view extension) {
     return IsFamilyExtension(PreviewFamily::Font, extension);
+}
+
+inline bool IsHtmlDocumentExtension(std::wstring_view extension) {
+    return IsFamilyExtension(PreviewFamily::HtmlDocument, extension);
+}
+
+inline bool IsAppPackageExtension(std::wstring_view extension) {
+    return IsFamilyExtension(PreviewFamily::AppPackage, extension);
+}
+
+inline bool IsSqlitePreviewExtension(std::wstring_view extension) {
+    return IsOneOf(extension, {L".sqlite", L".sqlite3", L".db", L".db3", L".s3db"});
+}
+
+inline bool IsArchiveDecodablePictureExtension(std::wstring_view extension) {
+    return IsFamilyExtension(PreviewFamily::Image, extension) ||
+           IsOneOf(extension, {L".dib", L".jxr", L".wdp"});
 }
 
 // Any row of kPreviewFormats: the host has its own decoder for the file.

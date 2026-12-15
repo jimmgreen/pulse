@@ -10,8 +10,8 @@
 // hover tracking, keyboard nav (Up/Down/Enter/Esc), click-outside dismiss,
 // open: the card grows from the anchor point (0.94 -> 1, Pop spring) while it
 // fades in over 90ms and the rows follow with a 9ms stagger (capped); the
-// hover plate glides between rows (Plate spring); flyouts fade/slide in and
-// glide to a new header instead of closing and reopening; close shrinks to
+// hover plate glides between rows (Plate spring); flyouts fade/slide in on
+// first reveal and snap to a sibling without shifting its hit target; close shrinks to
 // 0.97 while fading from the alpha on screen. Everything is instant when
 // Windows animation effects are off. Frames are paced by DwmFlush.
 // The same component serves the right-click menu and the toolbar "新建▾"
@@ -27,6 +27,7 @@
 #include "../common/menu_icon.h"
 
 #include <dwrite_3.h>
+#include <array>
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -34,6 +35,9 @@
 #include <vector>
 
 namespace pulse::ui {
+
+// Three layouts for the context menu's edit-action strip, in settings order.
+enum class SwatchButtonStyle : unsigned char { None = 0, Wide = 1, Narrow = 2, Segment = 3 };
 
 struct FluentMenuSwatch {
     int command = 0;
@@ -45,6 +49,10 @@ struct FluentMenuSwatch {
     std::wstring glyph;
     wchar_t mnemonic = 0;          // keyboard access key (case-insensitive), 0 = none
     std::wstring label;
+    // Context menu's action strip: draw the glyph with `label` beneath it
+    // (File Explorer command-bar style) at one of two widths; None is the
+    // original compact icon-only strip.
+    SwatchButtonStyle button_style = SwatchButtonStyle::None;
     fluent::MenuPictogram pictogram = fluent::MenuPictogram::None;
     bool custom_color = false;   // color-wheel dot that opens a custom picker
 };
@@ -80,8 +88,14 @@ struct FluentMenuItem {
     int trailing_command = 0;     // Optional hover-revealed close action at the right edge.
     bool trailing_on_hover = false; // the × takes the shortcut's place on hover; no column otherwise (tab list)
     bool detail_inline = false;   // detail follows the label on its line, grey; single-height row (tab list .pp)
+    // The widest inline detail this row may switch to while the menu is open
+    // (the pin states, #ctx-pin-plus). The width is fixed at the open, so it
+    // is reserved up front; such a menu may grow past the compact cap.
+    std::wstring detail_reserve;
     bool current = false;         // the selected entry: selection fill and a 3 DIP accent bar (tab list .on)
     std::wstring tooltip;
+    // Persistent context-menu placement identity, never a title or a live command token.
+    std::wstring placement_key;
     // Keyboard access key like a native menu's "&X" (case-insensitive). 0 falls
     // back to a trailing "(X)" in text, which Explorer's CJK labels keep.
     wchar_t mnemonic = 0;
@@ -100,6 +114,18 @@ struct FluentMenuItem {
     bool group_tint = false, group_start = false, group_end = false;
     bool primary = false;
     StoreIcon trailing_vector_icon = StoreIcon::None; // always visible trailing action
+    // Context menu 📌: a Segoe glyph drawn for trailing_command instead of the
+    // hover ×; shown without hover when trailing_glyph_always, accent when lit.
+    std::wstring trailing_glyph;
+    bool trailing_glyph_always = false;
+    bool trailing_lit = false;
+    // Hover opens this row's flyout without the dwell (「更多」).
+    bool instant_flyout = false;
+    // Right-click on the row hands this id to the row-menu handler (0: none).
+    int context_command = 0;
+    // The leading glyph is a pin glyph (E718 / E840 / E841) drawn as the
+    // context menu's 📌, not the two-tone command icon (its row popover).
+    bool glyph_row_pin = false;
 
 };
 
@@ -138,6 +164,7 @@ public:
     int WidthPx() const { return width_; }
     int HeightPx() const { return height_; }
     float InlineLabelWidthPx() const { return inline_label_width_; }
+    float EdgeInsetPx(const FluentMenuItem& item) const;
     float RowHeightPx() const { return row_h_; }
     float RowHeightPx(int i) const;   // row i's height: heading rows are shorter
     int Count() const { return (int)items_.size(); }
@@ -156,6 +183,10 @@ public:
     // place, the menu grows downwards and widens only for a longer new label.
     // False, changing nothing, for any other shape.
     bool PatchGrow(std::vector<FluentMenuItem> src, IDWriteFactory2* dwrite);
+    // Takes src whatever its shape at the shown width (a longer label
+    // ellipsizes): rows pinned from the context menu's 「更多」 join or leave
+    // the first level. FluentMenu animates the move.
+    bool Reflow(std::vector<FluentMenuItem> src, IDWriteFactory2* dwrite);
     // Content y (px) of row i's top edge.
     float RowTopPx(int i) const;
     int HitTestRow(float y_px) const;                 // -1 = not on a row
@@ -172,6 +203,7 @@ private:
     float heading_h_ = 26.0f; // a heading row (26 DIP)
     float detail_row_h_ = 48.0f; // a row with a detail line (row + 16 DIP)
     float inline_label_width_ = 0.0f;
+    bool edge_column_ = false;
     int width_ = 0;
     int locked_width_ = 0;    // PatchInPlace: Layout keeps this width
     std::vector<unsigned char> truncated_;
@@ -181,6 +213,7 @@ private:
 // The popup window. One instance per app, reused across invocations.
 class FluentMenu {
     friend struct FluentMenuTestPeer;
+    friend struct LiveFlyoutReadback;
 #ifdef PULSE_WITH_SELFTEST
     friend struct P1MenuTestPeer;
 #endif
@@ -193,22 +226,62 @@ public:
     // owner: main window. compositor supplies the D2D device + DWrite factory
     // (drawing happens on the UI thread between its own BeginDraw/EndDraw).
     bool Create(HWND owner, Compositor* compositor, float scale);
+    void SetScale(float scale);
+    float Scale() const noexcept { return scale_; }
     void SetTheme(bool dark, D2D1_COLOR_F accent);
     void SetGlassSurface(bool enabled) { glass_surface_ = enabled; }
+    void SetSolidBackdrop(bool solid) noexcept { solid_backdrop_ = solid; }
     void SetNativeAcrylic(bool enabled, NativeMenuSurface::BackdropFactory factory = {}) {
         native_acrylic_requested_ = enabled;
         native_backdrop_factory_ = std::move(factory);
     }
     using MaterialPainter = std::function<bool(ID2D1DeviceContext*, const D2D1_RECT_F&,
         POINT, float, bool)>;
+    static constexpr size_t kPopupInkBands = 16;
+    struct PopupBandInk {
+        bool valid = false;
+        bool light_ink = false;
+        float veil_alpha = 0.0f;
+    };
+    using PopupInkProvider = std::function<bool(size_t slot, const RECT& card_screen_rect,
+                                                bool dark, PopupBandInk out_bands[kPopupInkBands])>;
     // Draws only the supplied wallpaper material, in physical pixels at 96 DPI.
     void SetMaterialPainter(MaterialPainter painter) {
         material_painter_ = std::move(painter);
         ResetMaterialRefresh();
     }
+    // Provides real-time per-vertical-band ink polarity for live/native glass popups
+    // (works both inside owner window and overhanging onto the desktop / live video).
+    void SetPopupInkProvider(PopupInkProvider provider) {
+        popup_ink_provider_ = std::move(provider);
+    }
     // A GPU-backed material can become ready after the first paint. Retry without
     // blocking input, and stop after a bounded number of attempts on device failure.
     void RequestMaterialRefresh();
+    void NotifyMaterialFrame();
+    void SetMaterialTracking(std::function<void(bool)> track) { material_tracking_ = std::move(track); }
+    size_t MaterialLevel() const { return material_level_; }
+    HWND MaterialWindow() const { return material_level_ && sub_ ? sub_->hwnd : hwnd_; }
+    bool HasSampledMaterialInk() const { return IsOpen() && (material_light_ink_ >= 0 || material_bands_valid_); }
+    void SetMaterialInk(bool light) {
+        material_light_ink_ = light ? 1 : 0;
+        for (auto& b : material_bands_) b = {true, light, 0.0f};
+        material_bands_valid_ = true;
+    }
+    void SetMaterialInkBands(const PopupBandInk bands[kPopupInkBands]) {
+        if (!bands) return;
+        int light_cnt = 0;
+        bool any = false;
+        for (size_t i = 0; i < kPopupInkBands; ++i) {
+            material_bands_[i] = bands[i];
+            if (bands[i].valid) {
+                any = true;
+                if (bands[i].light_ink) ++light_cnt;
+            }
+        }
+        material_bands_valid_ = any;
+        if (any) material_light_ink_ = (light_cnt * 2 >= static_cast<int>(kPopupInkBands)) ? 1 : 0;
+    }
     // Corner radius in DIPs (0: the theme's flyout radius) and the hover highlight's radius and side inset.
     void SetCornerRadiusDip(float dip) { corner_radius_dip_ = dip; }
     void SetHoverPlate(float radius_dip, float inset_dip) { plate_radius_dip_ = radius_dip; plate_inset_dip_ = inset_dip; }
@@ -242,11 +315,25 @@ public:
     // Patches the open menu in place: same rows and separators, while labels,
     // states and flyouts may change (the context menu maps late rows onto the
     // shown ones first, ReconcileCtxDisplay), or the shown rows plus rows
-    // appended below them (PatchGrow). No shown row ever moves, unless the
-    // grown menu no longer fits below its top edge and is lifted to stay on
-    // screen. Never shrinks an open menu. False, changing nothing, for another
-    // shape or when a visible flyout's rows would change.
-    bool ReplaceItems(std::vector<FluentMenuItem> items);
+    // appended below them (PatchGrow). Returns false for an incompatible shape
+    // or when an open flyout cannot be kept intact. Automatic insertions can
+    // use an immediate reflow; explicit pin/unpin keeps the row animation: the
+    // shown rows slide, a new one grows in with an accent glow, the card
+    // follows and a changed flyout count bumps; the open flyout stays put.
+    bool ReplaceItems(std::vector<FluentMenuItem> items, bool animate_reflow = true);
+    bool CanPlaceLateRows() const noexcept;
+    // A clicked command the handler accepts runs with the menu kept open (the
+    // context menu's 📌); the handler may call ReplaceItems. One popup only.
+    // When installed, dragging a row stays within this popup. The callback
+    // receives the source and destination drag identities on release.
+    using ReorderFn = std::function<void(int, int)>;
+    void SetReorderHandler(ReorderFn fn) { reorder_fn_ = std::move(fn); }
+    using KeepOpenFn = std::function<bool(int command)>;
+    void SetKeepOpenHandler(KeepOpenFn fn) { keep_open_fn_ = std::move(fn); }
+    // Right-click on a row with context_command: returns a command that ends
+    // the menu, 0 keeps it open. One popup only.
+    using RowMenuFn = std::function<int(int context_command, POINT screen_pt)>;
+    void SetRowMenuHandler(RowMenuFn fn) { row_menu_fn_ = std::move(fn); }
     void SetFilterPlaceholder(std::wstring text) { filter_placeholder_ = std::move(text); }
     const std::wstring& LastFilterQuery() const { return filter_query_; }
     // True when the last TrackPopup closed because Enter was pressed with no
@@ -321,6 +408,7 @@ private:
         ComPtr<ID2D1Bitmap1> plate;
         RECT plate_key{};
         bool plate_dark = false;
+        bool glass_plate_painted = false;
         // Render targets reused across frames (hover glides and the open
         // transition redraw every frame; allocating per frame churned VRAM).
         const void* dc_key = nullptr;
@@ -337,6 +425,8 @@ private:
     bool EnsureFilterEdit();
     void ApplyFilterLead();   // SetFilterLead's props on edit_ (none: removed)
     void PlaceFilterEdit(int y_offset_px);
+    RECT FilterEditBoundsPx(float card_drop) const;
+    void PlacePaintedFilterEdit(const RECT& bounds);
     void HideFilterEdit();
     void HideRootWindow();
     void SyncFilterFromEdit();
@@ -356,6 +446,7 @@ private:
     // Cascading flyouts share one modal loop and preserve each parent card.
     bool EnsureSubWindow();
     void OpenSubmenu(int row, size_t depth = 0);
+    void OpenPendingSubmenu(size_t depth, std::chrono::steady_clock::time_point now);
     void CloseSubmenu();
     void OnSubMouse(POINT client_pt, bool button_up);
     HWND SubmenuWheelTarget(POINT screen_pt) const;
@@ -370,6 +461,9 @@ private:
     void PresentSub(BYTE alpha);
     bool TickSubMotion();            // flyout fade/slide or glide; true while running
     void HideSubWindow();
+    HMONITOR TargetMonitor(POINT screen_pt) const noexcept;
+    void ApplyScale(float scale, UINT dpi);
+    void SyncScaleForMonitor(HMONITOR monitor);
     void LayoutWindow(POINT screen_pt);
     void RefreshFilter();
     int RunModalLoop();
@@ -416,6 +510,7 @@ private:
     Compositor* compositor_ = nullptr;
     fluent::Painter painter_;
     float scale_ = 1.0f;
+    UINT scale_dpi_ = 0; // owner/target monitor DPI when scale_ was last applied
     bool dark_ = false;
     D2D1_COLOR_F accent_{};
 
@@ -434,6 +529,8 @@ private:
     bool hover_first_on_open_ = true;
     bool filter_committed_ = false;
     bool filter_composing_ = false;
+    bool filter_parent_painted_ = false;
+    D2D1_COLOR_F filter_painted_ink_{};
     bool forward_tab_key_ = false;
     RECT anchor_rect_{};
     bool anchor_to_rect_ = false;
@@ -446,15 +543,22 @@ private:
     bool topmost_ = false;
     bool activate_on_open_ = false;
     bool activation_confirmed_ = false;
+    std::function<void(bool)> material_tracking_;
+    size_t material_level_ = 0;
     MaterialPainter material_painter_;
+    PopupInkProvider popup_ink_provider_;
     unsigned material_retries_left_ = 16;
     bool material_retry_pending_ = false;
     float corner_radius_dip_ = 0.0f;
     float plate_radius_dip_ = 5.0f;
     float plate_inset_dip_ = 6.0f;
+    bool solid_backdrop_ = false;
     NativeMenuSurface::BackdropFactory native_backdrop_factory_;
     bool native_acrylic_requested_ = false;
     bool native_acrylic_active_ = false;
+    int material_light_ink_ = -1;
+    std::array<PopupBandInk, kPopupInkBands> material_bands_{};
+    bool material_bands_valid_ = false;
     bool glass_surface_ = false;
     bool acrylic_active_ = false;  // decided when a popup opens
     HWND external_edit_ = nullptr; // borrowed; never moved, hidden or destroyed
@@ -513,6 +617,14 @@ private:
         BYTE alpha = 255;
         int pending_row = -1;
         std::chrono::steady_clock::time_point pending_since;
+        double pending_delay_ms = 90.0;
+        // The open child flyout closes close_delay_ms after the pointer
+        // settles on another row (300 while it travels towards the child).
+        bool close_pending = false;
+        double close_delay_ms = 160.0;
+        std::chrono::steady_clock::time_point close_since;
+        POINT last_pt{};            // screen px of the previous move on this level
+        bool has_last_pt = false;
     };
     SubmenuState first_sub_;
     std::vector<std::unique_ptr<SubmenuState>> deeper_subs_;
@@ -520,6 +632,25 @@ private:
     Surface tip_surf_;
     int sub_pending_row_ = -1;
     std::chrono::steady_clock::time_point sub_pending_since_;
+    // Hover timing: the pending flyout opens after sub_pending_delay_ms_
+    // (「更多」 0, flyouts 90, 300 while aiming); a plain row closes the open
+    // flyout after sub_close_delay_ms_ (160, 300 while aiming).
+    double sub_pending_delay_ms_ = 90.0;
+    bool sub_close_pending_ = false;
+    double sub_close_delay_ms_ = 160.0;
+    std::chrono::steady_clock::time_point sub_close_since_;
+    POINT last_pointer_{};          // screen px of the previous main-card move
+    bool has_last_pointer_ = false;
+    bool keyboard_targeted_ = false;
+    bool AimingAtFlyout(POINT screen_pt) const;
+    bool AimingAtWindow(HWND flyout, POINT from, POINT screen_pt) const;
+    bool refreshing_sub_ = false;   // OpenSubmenu re-lays the open flyout in place
+    void RefreshFirstSubmenu();
+    KeepOpenFn keep_open_fn_;
+    ReorderFn reorder_fn_;
+    bool reordering_ = false;
+    RowMenuFn row_menu_fn_;
+    bool KeepOpen(int command) { return keep_open_fn_ && keep_open_fn_(command); }
     size_t SubmenuDepth() const;
     SubmenuState* SubmenuAt(size_t depth);
     void CloseSubmenusFrom(size_t depth);
@@ -538,6 +669,27 @@ private:
     ::pulse::ui::motion::SpringRectMotion plate_;
     uint64_t plate_frame_ = 0;
     uint64_t plate_context_ = 0;   // bumped per TrackPopup
+
+    // ReplaceItems' reflow (see there). Positions are final at once for
+    // hit-testing; only drawing interpolates, from what was on screen.
+    struct ReflowMotion {
+        bool active = false;
+        std::chrono::steady_clock::time_point start;
+        std::vector<float> from_dy;          // per row: on-screen top - new top (px)
+        std::vector<unsigned char> born;     // per row: just inserted
+        float from_body = 0.0f;              // body height on screen at the start
+        float lift = 0.0f;                   // the window rose this much (px) to stay on screen
+        int bump_row = -1;                   // row whose shortcut (count) changed
+        std::chrono::steady_clock::time_point bump_start;
+    };
+    ReflowMotion reflow_;
+    bool TryReflow(std::vector<FluentMenuItem>& items, bool animate);  // true: taken
+    float ReflowMs() const;
+    float BumpMs() const;
+    float ReflowSlide() const;          // 0..1, Smooth spring
+    float ReflowShiftPx(int row) const;
+    float ReflowBodyPx() const;
+    bool TickReflow();                  // true while it runs, plus one settled frame
 };
 
 } // namespace pulse::ui

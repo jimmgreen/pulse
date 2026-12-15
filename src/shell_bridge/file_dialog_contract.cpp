@@ -80,7 +80,8 @@ bool Filename(std::u16string_view name, const PreparationContext& context, bool 
     std::u16string path(name);
     if (!AbsoluteDirectory(path)) {
         if (path.front() == u'\\' || path.find(u':') != path.npos) return false;
-        path = *context.resolved_initial_directory + u"\\" + path;
+        const auto& base = *context.resolved_initial_directory;
+        path = (!base.empty() && base.back() == u'\\' ? base : base + u"\\") + path;
     }
     picker_user_storage::Path parsed;
     return picker_user_storage::Parse(std::wstring_view(reinterpret_cast<const wchar_t*>(path.data()), path.size()), parsed);
@@ -152,6 +153,7 @@ static ContractDecision PrepareMapping(DialogFactory factory, std::span<const Se
     uint32_t index = 1;
     bool save_name_masks = false;
     bool types_set = false, folder_set = false, extension_set = false;
+    std::optional<size_t> rejected_early_index;
     bool shadowed_save_extension = false;
     size_t shadowed_save_extension_index = 0;
     wire::Request body;
@@ -163,6 +165,14 @@ static ContractDecision PrepareMapping(DialogFactory factory, std::span<const Se
         // Native folder dialogs reject both filter setters without changing state.
         if ((call.setting == Setting::FileTypes || call.setting == Setting::FileTypeIndex) &&
             call.native_result == E_UNEXPECTED && (options & FOS_PICKFOLDERS) && !types_set) continue;
+        // Some callers restore a remembered index before adding their filters.
+        // Windows rejects that attempt without selecting anything. Only a later
+        // successful, read-back selection can supersede this specific failure.
+        if (call.setting == Setting::FileTypeIndex && !types_set && !(options & FOS_PICKFOLDERS) &&
+            call.native_result == E_FAIL && call.observed_filter_index == 0u) {
+            if (!rejected_early_index) rejected_early_index = i;
+            continue;
+        }
         if (FAILED(call.native_result)) return Native(NativeReason::SetterFailed, i, call.native_result);
         if (call.native_result != S_OK) return Native(NativeReason::UnrecognizedSuccess, i, call.native_result);
         switch (call.setting) {
@@ -212,6 +222,7 @@ static ContractDecision PrepareMapping(DialogFactory factory, std::span<const Se
             if (!types_set) return Native(NativeReason::UnsupportedSettingOrder, i);
             const uint32_t effective = call.observed_filter_index.value_or(call.value);
             if (!effective || effective > body.filters.size()) return Invalid(i);
+            if (call.observed_filter_index) rejected_early_index.reset();
             index = effective;
             break;
         }
@@ -234,7 +245,7 @@ static ContractDecision PrepareMapping(DialogFactory factory, std::span<const Se
                 const bool local = policy == AccessPolicy::LocalOpenV1 || policy == AccessPolicy::LocalSaveV1;
                 const auto& filename = local && context.resolved_filename ? *context.resolved_filename : call.text;
                 if (!TextValid(filename)) return Invalid(i);
-                if (!Filename(filename, context, local)) return Native(NativeReason::UnsupportedFilename, i);
+                if (!Filename(filename, context, local && !(final_options & FOS_PICKFOLDERS))) return Native(NativeReason::UnsupportedFilename, i);
                 body.filename = filename;
             }
             break;
@@ -322,6 +333,7 @@ static ContractDecision PrepareMapping(DialogFactory factory, std::span<const Se
         default: return Native(NativeReason::UnknownSetting, i);
         }
     }
+    if (rejected_early_index) return Native(NativeReason::SetterFailed, *rejected_early_index, E_FAIL);
     if (save_as_item && save_metadata && !context.save_properties_owned) return Native(NativeReason::SaveMetadata);
     // SetFilter(nullptr) clears only this requirement. Earlier failed setters
     // and independent unsupported settings still keep their original gates.
@@ -493,7 +505,12 @@ std::optional<wire::Message> BridgeRequestFor(const ContractDecision& decision) 
         decision.reject_readonly_save || ((*decision.effective_options & FOS_PICKFOLDERS) && decision.skip_open_access_validation)) return std::nullopt;
     auto message = *decision.request;
     auto* body = std::get_if<wire::Request>(&message.body);
-    if (!body || body->initial_directory == u"pulse:computer") return std::nullopt;
+    if (!body) return std::nullopt;
+    // The bridge passes this navigation token through to FolderPickerSpec.
+    // It can start a validated Open, but can never be a file or Save target.
+    if (body->initial_directory == u"pulse:computer" &&
+        (body->operation != wire::Operation::OpenFiles || !(body->options & wire::ValidateLocalOpenAccessV1)))
+        return std::nullopt;
     if (decision.supported_access_policy == AccessPolicy::LocalSaveV1) {
         body->required_capabilities |= wire::LocalSaveAccessV1;
         body->options |= wire::ValidateLocalSaveAccessV1;

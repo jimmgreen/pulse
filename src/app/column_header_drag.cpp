@@ -1,5 +1,7 @@
 // column_header_drag.cpp — Details header: click sorts, drag reorders columns.
 #include "column_header_drag.h"
+#include "media_column_menu.h"
+#include "folder_view_prefs.h"
 #include "app_internal.h"
 #include "app_navigation.h"
 #include "app_runtime.h"
@@ -41,8 +43,7 @@ bool BeginColumnHeaderPress(AppState& s, const ui::WindowViewModel& vm, const ui
     d.pending = true;
     d.pane = hit.pane_index;
     d.from = from;
-    d.sortable = layout.kinds[static_cast<size_t>(from)] != K::Status &&
-                 !ui::MainRenderer::IsExtensionColumn(layout.kinds[static_cast<size_t>(from)]);
+    d.sortable = layout.kinds[static_cast<size_t>(from)] != K::Status;
     d.column = hit.column;
     d.start = POINT{mx, my};
     const float left = layout.DividerX(from - 1);
@@ -95,8 +96,26 @@ void EndColumnHeaderPress(AppState& s) {
             const ui::WindowViewModel vm = BuildVm(s, false);
             ui::MainRenderer::DetailsColumnLayout layout;
             if (SlotLayout(s, vm, d.pane, layout)) {
-                s.settings.DetailsColumnOrder(ui::MainRenderer::ReorderedColumns(
-                    layout, s.appPrefs.details_column_order, d.from, d.slot));
+                const auto profile = vm.pane_slots[d.pane].pane.media_columns;
+                if (profile && d.from >= layout.FirstOrderable() && d.from < layout.OrderableEnd() &&
+                    d.slot >= layout.FirstOrderable() && d.slot <= layout.OrderableEnd()) {
+                    auto* pane = PaneAtSlot(s, d.pane);
+                    if (!pane || !pane->ActiveTab()) return;
+                    const auto key = app::FolderPrefKey(pane->ActiveTab()->current_path);
+                    auto view = app::media_menu::Resolve(s.appPrefs, key, profile);
+                    const int from = app::media_menu::Token(profile, layout.kinds[d.from]);
+                    const bool end = d.slot == layout.OrderableEnd();
+                    const int target = app::media_menu::Token(profile, layout.kinds[d.slot - (end ? 1 : 0)]);
+                    if (from && target && d.slot != d.from && d.slot != d.from + 1) {
+                        view.order = ui::MoveMediaField(view.order, from, target, end);
+                        auto next = s.appPrefs.media_views;
+                        next.Set(key, profile, view);
+                        s.settings.MediaColumns(true, next);
+                    }
+                } else if (!profile) {
+                    s.settings.DetailsColumnOrder(ui::MainRenderer::ReorderedColumns(
+                        layout, s.appPrefs.details_column_order, d.from, d.slot));
+                }
                 if (s.renameIndex >= 0) LayoutRenameOverlay(s);
             }
         }

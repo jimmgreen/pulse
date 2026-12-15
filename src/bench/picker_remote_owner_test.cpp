@@ -11,12 +11,13 @@
 #endif
 
 namespace {
-constexpr UINT kEnable = WM_APP + 101, kDestroy = WM_APP + 102;
+constexpr UINT kEnable = WM_APP + 101, kDestroy = WM_APP + 102, kDelayEnable = WM_APP + 103;
 struct Shared {
     HWND window;
     DWORD pid, thread;
     volatile LONG ready;
     DWORD guard_error, setup_error;
+    volatile LONG enabled_samples, dead_samples;
 };
 unsigned checks = 0, failures = 0;
 void Check(bool value, const char* name) { ++checks; if (!value) ++failures; std::printf("[%s] %s\n", value ? "PASS" : "FAIL", name); std::fflush(stdout); }
@@ -26,7 +27,7 @@ bool LowerOwnIntegrity() {
     if (ok) { TOKEN_MANDATORY_LABEL label{{sid, SE_GROUP_INTEGRITY}}; ok = SetTokenInformation(token, TokenIntegrityLevel, &label, sizeof(label) + GetLengthSid(sid)) != FALSE; LocalFree(sid); }
     CloseHandle(token); return ok;
 }
-int Child(const wchar_t* mapping_arg, const wchar_t* owner_arg, bool low, bool lease) {
+int Child(const wchar_t* mapping_arg, const wchar_t* owner_arg, bool low, bool lease, bool monitor = false) {
     const auto mapping = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(_wcstoui64(mapping_arg, nullptr, 10)));
     auto* shared = static_cast<Shared*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Shared)));
     if (!shared) return 2;
@@ -34,6 +35,9 @@ int Child(const wchar_t* mapping_arg, const wchar_t* owner_arg, bool low, bool l
     WNDCLASSW wc{}; wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"Pulse.RemoteOwner.IsolatedTest";
     wc.lpfnWndProc = [](HWND window, UINT message, WPARAM wp, LPARAM lp) -> LRESULT {
         static bool keep_process = false;
+        static DWORD enable_delay = 0;
+        if (message == kDelayEnable) { enable_delay = static_cast<DWORD>(wp); return 0; }
+        if (message == WM_ENABLE && wp && enable_delay) Sleep(enable_delay);
         if (message == kEnable) { EnableWindow(window, wp != 0); return 0; }
         if (message == kDestroy) { keep_process = true; DestroyWindow(window); return 0; }
         if (message == WM_DESTROY && !keep_process) PostQuitMessage(0);
@@ -47,6 +51,24 @@ int Child(const wchar_t* mapping_arg, const wchar_t* owner_arg, bool low, bool l
     std::unique_ptr<pulse::PickerOwnerGuard> guard;
     const auto guarded = reinterpret_cast<HWND>(static_cast<uintptr_t>(_wcstoui64(owner_arg, nullptr, 10)));
     if (guarded) { wchar_t self[32768]{}; GetModuleFileNameW(nullptr, self, 32768); guard = lease ? std::make_unique<pulse::PickerOwnerGuard>(guarded, self) : std::make_unique<pulse::PickerOwnerGuard>(guarded); shared->guard_error = guard->Error(); }
+    if (monitor && guard) {
+        InterlockedExchange(&shared->ready, 1);
+        bool quit = false;
+        while (!quit) {
+            HANDLE pre_hide = guard->PreHideEvent();
+            const DWORD wait = MsgWaitForMultipleObjectsEx(pre_hide ? 1 : 0, &pre_hide, 10, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            if (pre_hide && wait == WAIT_OBJECT_0) guard->CompletePreHideRestore();
+            MSG msg{};
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                if (msg.message == WM_QUIT) { quit = true; break; }
+                DispatchMessageW(&msg);
+            }
+            // Sample the actual caller guard exactly as the remote provider's STA does.
+            if (IsWindowEnabled(guarded)) InterlockedIncrement(&shared->enabled_samples);
+            if (!guard->Alive()) InterlockedIncrement(&shared->dead_samples);
+        }
+        guard.reset(); UnmapViewOfFile(shared); CloseHandle(mapping); return 0;
+    }
     InterlockedExchange(&shared->ready, 1);
     MSG message{}; while (GetMessageW(&message, nullptr, 0, 0) > 0) DispatchMessageW(&message);
     guard.reset(); UnmapViewOfFile(shared); CloseHandle(mapping); return 0;
@@ -56,7 +78,7 @@ struct Process {
     Shared* shared = nullptr;
     PROCESS_INFORMATION process{};
     bool ready = false;
-    Process(HWND guarded = nullptr, bool low = false, bool lease = false) {
+    Process(HWND guarded = nullptr, bool low = false, bool lease = false, bool monitor = false) {
         SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
         mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, &security, PAGE_READWRITE, 0, sizeof(Shared), nullptr);
         if (!mapping) return;
@@ -65,7 +87,7 @@ struct Process {
         *shared = {};
         wchar_t self[32768]{}; GetModuleFileNameW(nullptr, self, 32768);
         std::wstring command = L"\"" + std::wstring(self) + L"\" --child " + std::to_wstring(reinterpret_cast<uintptr_t>(mapping)) +
-            L" " + std::to_wstring(reinterpret_cast<uintptr_t>(guarded)) + (lease ? L" 2" : low ? L" 1" : L" 0");
+            L" " + std::to_wstring(reinterpret_cast<uintptr_t>(guarded)) + (monitor ? L" 3" : lease ? L" 2" : low ? L" 1" : L" 0");
         STARTUPINFOW startup{}; startup.cb = sizeof(startup);
         if (!CreateProcessW(self, command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process)) return;
         const auto end = GetTickCount64() + 5000;
@@ -202,6 +224,72 @@ void EnabledLease(const wchar_t* executable = nullptr) {
         }
     }
 }
+void LeaseRestoreBody(const wchar_t* expected_desktop) {
+    wchar_t desktop[256]{}; DWORD bytes = 0;
+    const bool isolated = GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME,
+        desktop, sizeof(desktop), &bytes) && std::wstring_view(desktop) == expected_desktop &&
+        std::wstring_view(desktop).starts_with(L"PulseLeaseRegression_");
+    Check(isolated, "three-process lease fixture runs on private desktop");
+    if (!isolated) return;
+    for (const bool direct_enable : {false, true}) {
+        Process owner;
+        Check(owner.ready, "foreign owner ready");
+        if (!owner.ready) return;
+        const HWND window = owner.shared->window;
+        SendMessageW(window, kEnable, TRUE, 0);
+        Process caller(window, false, true, true);
+        Check(caller.ready && !IsWindowEnabled(window), "remote caller holds a real lease on initially enabled owner");
+        if (!caller.ready) return;
+        pulse::PickerOwnerGuard host(window, pulse::PickerOwnerGuard::CallerManagedRemoteOwner{caller.process.dwProcessId});
+        Check(!host.Error() && host.Alive(), "remote host observes leased owner");
+        if (host.Error()) return;
+        if (direct_enable) {
+            SendMessageW(window, kEnable, TRUE, 0);
+            const auto until = GetTickCount64() + 1000;
+            while (!caller.shared->dead_samples && GetTickCount64() < until) Sleep(5);
+            Check(caller.shared->dead_samples && !host.Alive(), "unauthorized early re-enable still invalidates both guards");
+            continue;
+        }
+        HWND dialog = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 100, 100,
+            window, nullptr, GetModuleHandleW(nullptr), nullptr);
+        Check(dialog != nullptr, "create host popup owned by foreign window");
+        if (!dialog) return;
+        SendMessageW(window, kDelayEnable, 350, 0);
+        pulse::picker_owner_detail::RestoreBeforeDialogHideForTest(host, dialog);
+        const auto until = GetTickCount64() + 1000;
+        while (!caller.shared->enabled_samples && GetTickCount64() < until) Sleep(5);
+        const LONG enabled_samples = caller.shared->enabled_samples, dead_samples = caller.shared->dead_samples;
+        std::printf("LEASE_RESTORE caller_enabled_samples=%ld caller_dead_samples=%ld\n", enabled_samples, dead_samples);
+        Check(host.Diagnostics().restore_attempted && IsWindowEnabled(window) && host.Alive() &&
+            !GetPropW(window, L"Pulse.PickerClient.ForeignLease.v1"),
+            "host restores owner before hiding and retains identity");
+        Check(enabled_samples && !dead_samples, "caller never misreports owner loss during delayed WM_ENABLE");
+        DestroyWindow(dialog);
+        SendMessageW(window, kDestroy, 0, 0);
+        const auto destroyed = GetTickCount64() + 1000;
+        while (caller.shared->dead_samples == dead_samples && GetTickCount64() < destroyed) Sleep(5);
+        Check(caller.shared->dead_samples > dead_samples && !host.Alive(), "destroy after authorized restoration invalidates both guards");
+    }
+}
+int LeaseRestorePrivate() {
+    auto name = L"PulseLeaseRegression_" + std::to_wstring(GetCurrentProcessId());
+    const HDESK desktop = CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
+    if (!desktop) return 2;
+    wchar_t self[32768]{}; GetModuleFileNameW(nullptr, self, ARRAYSIZE(self));
+    std::wstring command = L"\"" + std::wstring(self) + L"\" --lease-restore-body " + name;
+    STARTUPINFOW startup{sizeof(startup)}; startup.lpDesktop = name.data();
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    PROCESS_INFORMATION child{}; DWORD result = 2;
+    if (CreateProcessW(self, command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &child)) {
+        if (WaitForSingleObject(child.hProcess, 30000) == WAIT_OBJECT_0) GetExitCodeProcess(child.hProcess, &result);
+        else { TerminateProcess(child.hProcess, 2); WaitForSingleObject(child.hProcess, 3000); }
+        CloseHandle(child.hThread); CloseHandle(child.hProcess);
+    }
+    CloseDesktop(desktop); return static_cast<int>(result);
+}
 void CallerExit() {
     Process owner; Process caller(owner.ready ? owner.shared->window : nullptr);
     Check(owner.ready && caller.ready, "caller-exit fixture ready"); if (!owner.ready || !caller.ready) return;
@@ -323,7 +411,12 @@ int wmain(int argc, wchar_t** argv) {
     if (argc >= 2 && std::wstring_view(argv[1]) == L"--picker-owner-lease") return pulse::RunPickerOwnerLease(argc, argv);
     if (argc == 3 && std::wstring_view(argv[1]) == L"--lease-host") { EnabledLease(argv[2]); std::printf("Checks: %u, failures: %u\n", checks, failures); return failures ? 1 : 0; }
     if(argc==2 && (std::wstring_view(argv[1])==L"--focus-foreign" || std::wstring_view(argv[1])==L"--focus-direct")){ForeignFocus(std::wstring_view(argv[1])==L"--focus-direct");printf("Checks: %u, failures: %u\n",checks,failures);return failures?1:0;}
-    if (argc == 5 && std::wstring_view(argv[1]) == L"--child") return Child(argv[2], argv[3], std::wstring_view(argv[4]) == L"1", std::wstring_view(argv[4]) == L"2");
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--lease-restore-private") return LeaseRestorePrivate();
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--lease-restore-body") {
+        LeaseRestoreBody(argv[2]); std::printf("Checks: %u, failures: %u\n", checks, failures); return failures ? 1 : 0;
+    }
+    if (argc == 5 && std::wstring_view(argv[1]) == L"--child") return Child(argv[2], argv[3], std::wstring_view(argv[4]) == L"1",
+        std::wstring_view(argv[4]) == L"2" || std::wstring_view(argv[4]) == L"3", std::wstring_view(argv[4]) == L"3");
 #if defined(PULSE_REMOTE_PROVIDER_TEST)
     if (argc == 3 && std::wstring_view(argv[1]) == L"--policy-validate") {
         PolicyValidate(argv[2]); std::printf("Checks: %u, failures: %u\n", checks, failures); return failures ? 1 : 0;

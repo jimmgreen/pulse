@@ -114,9 +114,19 @@ template<class O> class LegacyHookEvents final : public IFileDialogEvents {
     LONG references_ = 1;
     O* input_;
     bool save_ = false;
+    UINT initial_filter_index_ = 0;
     LegacyHookHost host_;
     bool initialized_ = false;
+    bool initial_type_observed_ = false;
     DWORD terminal_error_ = 0;
+    void SyncProxyFileName(IFileDialog* dialog) {
+        if (!host_.OwnsParent() || !dialog) return;
+        PWSTR text = nullptr;
+        if (SUCCEEDED(dialog->GetFileName(&text))) {
+            host_.SyncFileName(text ? text : L"");
+            CoTaskMemFree(text);
+        }
+    }
     LRESULT ParentMessage(IFileDialog* dialog, UINT message, WPARAM capacity, LPARAM buffer) {
         using C=std::remove_pointer_t<decltype(input_->lpstrFile)>;
         if (message == CDM_GETSPEC || message == CDM_GETFILEPATH || message == CDM_GETFOLDERPATH) {
@@ -156,14 +166,22 @@ template<class O> class LegacyHookEvents final : public IFileDialogEvents {
         }
         if(message==CDM_SETCONTROLTEXT) {
             const auto text=Wide(reinterpret_cast<const C*>(buffer));
-            if(capacity==edt1 || capacity==cmb13) return SUCCEEDED(dialog->SetFileName(text.c_str()))?0:-1;
-            if(capacity==IDOK) return SUCCEEDED(dialog->SetOkButtonLabel(text.c_str()))?0:-1;
+            if(capacity==edt1 || capacity==cmb13) {
+                host_.SyncFileName(text.c_str());
+                return SUCCEEDED(dialog->SetFileName(text.c_str()))?0:-1;
+            }
+            if(capacity==IDOK) {
+                host_.SyncControlText(IDOK, text.c_str());
+                return SUCCEEDED(dialog->SetOkButtonLabel(text.c_str()))?0:-1;
+            }
             const HWND control=GetDlgItem(host_.Window(),static_cast<int>(capacity));
-            return control && SetWindowTextW(control,text.c_str())?0:-1;
+            if(control) return SetWindowTextW(control,text.c_str())?0:-1;
+            return host_.SyncControlText(static_cast<int>(capacity), text.c_str())?0:-1;
         }
         if(message==CDM_HIDECONTROL) {
             const HWND control=GetDlgItem(host_.Window(),static_cast<int>(capacity));
-            if(!control) return -1; ShowWindow(control,SW_HIDE);return 0;
+            if(control) { ShowWindow(control,SW_HIDE); return 0; }
+            return host_.SyncHideControl(static_cast<int>(capacity))?0:-1;
         }
         if(message==WM_CLOSE) {
             dialog->Close(HRESULT_FROM_WIN32(ERROR_CANCELLED));
@@ -177,11 +195,15 @@ template<class O> class LegacyHookEvents final : public IFileDialogEvents {
         HRESULT hr = dialog->QueryInterface(IID_PPV_ARGS(&window));
         if (FAILED(hr) || FAILED(hr = window->GetWindow(&parent))) return hr;
         if (FAILED(hr = host_.Create(parent, [this, dialog](UINT message, WPARAM wp, LPARAM lp) { return ParentMessage(dialog, message, wp, lp); }))) { dialog->Close(hr); return hr; }
+        if (initial_filter_index_) host_.SyncFilterIndex(initial_filter_index_);
         initialized_ = true; host_.Notify(CDN_INITDONE); return S_OK;
     }
 public:
-    explicit LegacyHookEvents(O* input, bool save) : input_(input), save_(save), host_(input) {}
+    explicit LegacyHookEvents(O* input, bool save, UINT initial_filter_index = 0)
+        : input_(input), save_(save), initial_filter_index_(initial_filter_index), host_(input) {}
+    void SetInitialFilterIndex(UINT index) noexcept { initial_filter_index_ = index; }
     DWORD TerminalError() const noexcept { return terminal_error_; }
+    HRESULT PrepareParentMessages() noexcept { return host_.PrepareParentMessages(); }
     HRESULT Prepare() { return host_.Prepare(); }
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
         if (!out) return E_POINTER; *out = nullptr;
@@ -194,11 +216,30 @@ public:
         const HRESULT hr=Ensure(dialog); if(SUCCEEDED(hr)) host_.Notify(CDN_FOLDERCHANGE); return hr;
     }
     HRESULT STDMETHODCALLTYPE OnSelectionChange(IFileDialog* dialog) override {
-        const HRESULT hr=Ensure(dialog); if(SUCCEEDED(hr)) host_.Notify(CDN_SELCHANGE); return hr;
+        const HRESULT hr=Ensure(dialog);
+        if(SUCCEEDED(hr)) {
+            SyncProxyFileName(dialog);
+            host_.Notify(CDN_SELCHANGE);
+        }
+        return hr;
     }
     HRESULT STDMETHODCALLTYPE OnTypeChange(IFileDialog* dialog) override {
+        // IFileDialog emits an initial OnTypeChange before any folder commits or
+        // window is shown; native GetOpenFileName/GetSaveFileName never sends
+        // CDN_TYPECHANGE at startup, only after the user changes the filter.
+        const bool initializing = !initialized_;
         const HRESULT hr=Ensure(dialog); if(FAILED(hr)) return hr;
-        UINT index=0; if(SUCCEEDED(dialog->GetFileTypeIndex(&index))) input_->nFilterIndex=index;
+        UINT index=0;
+        const bool have_index = SUCCEEDED(dialog->GetFileTypeIndex(&index));
+        if(have_index) {
+            input_->nFilterIndex=index;
+            host_.SyncFilterIndex(index);
+        }
+        const bool suppress_initial = initializing ||
+            (!initial_type_observed_ && (!have_index || index == initial_filter_index_));
+        initial_type_observed_ = true;
+        if (suppress_initial) return S_OK;
+        SyncProxyFileName(dialog);
         host_.Notify(CDN_TYPECHANGE); return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnFileOk(IFileDialog* dialog) override {
@@ -414,7 +455,8 @@ template<class O> bool Run(O* input, bool save, const LegacyDialogFactory& creat
         if (IsLegacyWildcardMask(initial)) {
             if (filter_strings.empty()) {
                 const std::u16string_view pattern_u16(reinterpret_cast<const char16_t*>(initial.data()), initial.size());
-                const bool promotable = save ? IsSimpleSaveWildcard(initial) : picker_filter::OpenPattern(pattern_u16);
+                const bool promotable = save ? IsSimpleSaveWildcard(initial) :
+                    picker_filter::OpenPattern(pattern_u16, picker_filter::OpenMaskContext::LegacyInitialName);
                 if (promotable) {
                     filter_strings.push_back(!orphan_filter_label.empty() ? orphan_filter_label : initial);
                     filter_strings.push_back(initial);
@@ -427,8 +469,17 @@ template<class O> bool Run(O* input, bool save, const LegacyDialogFactory& creat
         if (FAILED(initialized)) return decline("legacy-decline-apartment", initialized);
         struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
         ComPtr<IFileDialog> dialog;
+        ComPtr<IFileDialogEvents> hook_events;
+        LegacyHookEvents<O>* hook_state = nullptr;
+        HRESULT setup = S_OK;
+        if (customization) {
+            hook_state = new LegacyHookEvents<O>(input, save);
+            hook_events.Attach(hook_state);
+            if (FAILED(setup = hook_state->PrepareParentMessages())) return decline("legacy-decline-host-subclass", setup);
+            if (FAILED(setup = hook_state->Prepare())) return decline("legacy-decline-template-format", setup);
+        }
         stage = "legacy-decline-factory-exception";
-        HRESULT setup = create(save, &dialog);
+        setup = create(save, &dialog);
         if (FAILED(setup) || !dialog) return decline("legacy-decline-factory", FAILED(setup) ? setup : E_POINTER);
         DWORD options = FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR;
         const std::pair<DWORD, DWORD> mapped[]{
@@ -443,10 +494,12 @@ template<class O> bool Run(O* input, bool save, const LegacyDialogFactory& creat
         if (FAILED(setup = dialog->SetOptions(options))) return decline("legacy-decline-set-options", setup);
         std::vector<COMDLG_FILTERSPEC> filters;
         for (size_t i = 0; i < filter_strings.size(); i += 2) filters.push_back({filter_strings[i].c_str(), filter_strings[i + 1].c_str()});
+        UINT initial_filter_index = 0;
         if (!filters.empty()) {
             if (FAILED(setup = dialog->SetFileTypes(static_cast<UINT>(filters.size()), filters.data()))) return decline("legacy-decline-set-types", setup);
             const UINT bounded_index = (input->nFilterIndex >= 1 && input->nFilterIndex <= filters.size()) ? input->nFilterIndex : 1u;
             if (FAILED(setup = dialog->SetFileTypeIndex(bounded_index))) return decline("legacy-decline-set-type-index", setup);
+            initial_filter_index = bounded_index;
         }
         if (!directory.empty()) {
             ComPtr<IShellItem> folder;
@@ -475,12 +528,8 @@ template<class O> bool Run(O* input, bool save, const LegacyDialogFactory& creat
             subscription.dialog = dialog.Get();
         }
         LegacySubscription hook_subscription;
-        ComPtr<IFileDialogEvents> hook_events;
-        LegacyHookEvents<O>* hook_state = nullptr;
-        if (customization) {
-            hook_state = new LegacyHookEvents<O>(input, save);
-            hook_events.Attach(hook_state);
-            if (FAILED(setup = hook_state->Prepare())) return decline("legacy-decline-template-format", setup);
+        if (hook_state) {
+            hook_state->SetInitialFilterIndex(initial_filter_index);
             if (FAILED(setup = dialog->Advise(hook_events.Get(), &hook_subscription.cookie))) return decline("legacy-decline-hook-events", setup);
             hook_subscription.dialog = dialog.Get();
         }

@@ -22,6 +22,7 @@ struct Edits {
     HFONT font = nullptr;
     HBRUSH brush = nullptr;
     COLORREF background = CLR_INVALID;
+    std::wstring cue;
     float scale = 0;
     bool updating = false, destroying = false, composing = false;
 };
@@ -36,10 +37,9 @@ COLORREF Color(D2D1_COLOR_F c) {
     return RGB(byte(c.r), byte(c.g), byte(c.b));
 }
 void Colors(AppState& s, D2D1_COLOR_F& back, D2D1_COLOR_F& fore) {
-    const auto theme = ui::MakeTheme(s.darkMode, s.accentColor);
-    // Hosted EDIT fields use the same opaque fill as Painter::TextFieldFillColor.
-    back = theme.fill_input_focus;
-    fore = theme.text;
+    // The glass pane can choose dark ink on a light backdrop (or vice versa)
+    // independently of the overall app theme. Follow the frame that was drawn.
+    s.renderer.SettingsStoreEditColors(back, fore);
 }
 std::wstring Text(HWND edit) {
     const int length = GetWindowTextLengthW(edit);
@@ -80,7 +80,7 @@ LRESULT CALLBACK EditProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp, UINT_PT
                                                         fore, back, hwnd, message, wp, lp);
     if (message == WM_NCDESTROY) {
         RemoveWindowSubclass(hwnd, EditProc, kSubclass);
-        if (edits->search == hwnd) edits->search = nullptr;
+        if (edits->search == hwnd) { edits->search = nullptr; s.renderer.SetSettingsStoreEdit(nullptr); }
         return result;
     }
     if (!edits->updating && !edits->destroying) {
@@ -113,6 +113,9 @@ HBRUSH StoreEditsCtlColor(AppState& s, HDC hdc, HWND edit) {
     if (!edits || !edit || edit != edits->search) return nullptr;
     D2D1_COLOR_F back{}, fore{};
     Colors(s, back, fore);
+    if (hdc && ui::SetEditRasterMatte(edit, hdc, Color(fore))) {
+        return static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
+    }
     const auto color = Color(back);
     if (!edits->brush || edits->background != color) {
         if (edits->brush) DeleteObject(edits->brush);
@@ -125,7 +128,8 @@ HBRUSH StoreEditsCtlColor(AppState& s, HDC hdc, HWND edit) {
 void SyncStoreEdits(AppState& s, const ui::WindowViewModel& vm) {
     const auto& view = vm.settings_store_view;
     const bool store = vm.settings_open && vm.settings_page == 8;
-    const bool search = store && !view.detail;
+    const bool search = store && !view.detail && vm.settings_search_query.empty() &&
+                        (vm.settings_store_browse || vm.settings_store_installed);
     auto* edits = Find(s);
     if (!search) {
         if (edits) Hide(s, edits->search);
@@ -137,8 +141,9 @@ void SyncStoreEdits(AppState& s, const ui::WindowViewModel& vm) {
     }
     auto ensure = [&](HWND& edit) {
         if (edit) return;
-        edit = ui::CreateChildEdit(s.hwnd);
+        edit = ui::CreatePulsePaintedChildEdit(s.hwnd, L"", 0, true);
         if (!edit) return;
+        s.renderer.SetSettingsStoreEdit(edit);
         SetWindowTheme(edit, L"", L"");
         SendMessageW(edit, EM_LIMITTEXT, 32767, 0);
         SetWindowSubclass(edit, EditProc, kSubclass, reinterpret_cast<DWORD_PTR>(&s));
@@ -168,9 +173,11 @@ void SyncStoreEdits(AppState& s, const ui::WindowViewModel& vm) {
             edits->updating = true; SetWindowTextW(edit, value.c_str()); edits->updating = false;
         }
         const auto& hint = l10n::Get(l10n::StringId::StoreSearchHint);
-        SendMessageW(edit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(hint.c_str()));
-        SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(edits->font), FALSE);
-        SendMessageW(edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
+        if (edits->cue != hint) {
+            edits->cue = hint;
+            SendMessageW(edit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(hint.c_str()));
+            SendMessageW(edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
+        }
         bounds.left += 32.0f * s.scale;
         bounds.right -= 10.0f * s.scale;
         const int height = ui::EditLineHeight(edit, edits->font, (std::max)(1, static_cast<int>(bounds.bottom - bounds.top - 4*s.scale)));
@@ -178,10 +185,11 @@ void SyncStoreEdits(AppState& s, const ui::WindowViewModel& vm) {
         const int y = static_cast<int>(std::lround((bounds.top + bounds.bottom - height) * .5f));
         const int width = (std::max)(1, static_cast<int>(std::lround(bounds.right - bounds.left)));
         RECT current{}; GetWindowRect(edit, &current); MapWindowPoints(nullptr, s.hwnd, reinterpret_cast<POINT*>(&current), 2);
-        if (!IsWindowVisible(edit) || current.left != x || current.top != y || current.right - current.left != width || current.bottom - current.top != height)
+        if (!(GetWindowLongPtrW(edit, GWL_STYLE) & WS_VISIBLE) || current.left != x || current.top != y ||
+            current.right - current.left != width || current.bottom - current.top != height) {
             SetWindowPos(edit, HWND_TOP, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        D2D1_COLOR_F back{}, fore{}; Colors(s, back, fore);
-        ui::PresentChildEdit(s.compositor, s.compositor.TextFormat(), fore, back, edit);
+            Redraw(s);
+        }
     };
     place(edits->search, search, s.store_search);
 }

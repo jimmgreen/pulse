@@ -7,7 +7,9 @@
 #include "preview_viewport.h"
 #include "icon_artwork_bounds.h"
 #include "cover_palette.h"
+#include "preview_ambient_sample.h"
 #include "../ipc/preview_protocol.h"
+#include "../ipc/preview_shared_channel.h"
 #include "thumbnail_bc1.h"
 #include <atomic>
 #include <condition_variable>
@@ -16,6 +18,7 @@
 #include <list>
 #include <memory>
 #include <mutex>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -98,8 +101,9 @@ public:
     void SetParallelism(uint32_t lanes);
     static uint32_t DefaultParallelism();
     // Once per painted frame of a SetParallelism cache: what this frame draws
-    // goes ahead of requests only earlier frames asked for.
-    void AdvanceFrame(HWND window = nullptr);
+    // goes ahead of requests only earlier frames asked for. Damage-only frames
+    // pass full=false so tiles outside the dirty rect stay protected.
+    void AdvanceFrame(HWND window = nullptr, bool full = true);
     void EndInterestFrame();
     bool TakeUploadFrameRequest() { std::lock_guard lock(mutex_); return std::exchange(upload_frame_pending_, false); }
     static constexpr uint32_t kMaxLanes = 4;
@@ -146,10 +150,16 @@ public:
     // as thumbnails is still being listed).
     void Warm();
     void WarmPrimary();
+    void EnablePictureLookahead();
+    bool HasExactPicture(const std::wstring& path, uint32_t pixels, uint64_t modified, uint64_t size);
+    void ClearPictureLookahead();
+    void SetPictureLookahead(const std::wstring& path, DWORD attrs, uint32_t pixels,
+                             uint64_t generation, uint64_t modified, uint64_t size);
     void Reset();
     void Evict();
     void TrimToBytes(size_t max_bytes);
     size_t TrimInactiveToSlack(size_t active_slack_bytes, size_t idle_max_bytes);
+    size_t TrimGridWorkingSet(uint64_t now_ms, bool memory_pressure);
     // Caller verifies unchanged file metadata; only matching image extensions transfer.
     void RenameImage(const std::wstring& from, const std::wstring& to, uint64_t modified, uint64_t size);
     std::shared_future<void> SuspendVolume(const std::wstring& root);
@@ -189,7 +199,20 @@ public:
                            uint32_t* media_duration_ms = nullptr,
                            preview::Integrity* integrity = nullptr,
                            const std::shared_ptr<DocumentImageSession>& document = {},
-                           std::shared_ptr<const std::wstring>* shared_text = nullptr);
+                           std::shared_ptr<const std::wstring>* shared_text = nullptr,
+                           bool* confirmed_transport = nullptr, bool paused_animation_detail = false,
+                           bool* scalable_raster = nullptr);
+    // A PDF page may have several resolutions in this cache; never substitute another page.
+    PreviewDrawResult DrawDocumentPage(ID2D1DeviceContext* dc, const D2D1_RECT_F& dest,
+        const std::wstring& path, DWORD attrs, uint32_t pixels, uint64_t generation,
+        uint64_t modified, uint64_t size, uint32_t page, bool current, uint32_t& width,
+        uint32_t& height, uint32_t& source_width, uint32_t& source_height);
+    using PageRaster = std::pair<uint32_t, uint32_t>; // zero-based page and requested edge
+    void RetainDocumentPageRequests(std::vector<PageRaster>& wanted);
+    // Copies the largest cached bitmap for (path, modified, size, frame_index) to
+    // the Windows clipboard as a 32-bit bottom-up CF_DIB (from CPU pixels or GPU readback).
+    bool CopyCachedBitmapToClipboard(const std::wstring& path, uint64_t modified, uint64_t size,
+                                     uint32_t frame_index = 0);
     // shared_text is reset on every call; empty payloads return a null holder.
     // A nonempty holder owns immutable text independently of cache lifetime.
     // media_duration_ms (optional): a video's playing time, 0 when unknown.
@@ -215,6 +238,19 @@ public:
                     std::vector<PreviewProperty>& properties);
     bool CachedProperties(const std::wstring& path, uint64_t modified, uint64_t size,
                           std::vector<PreviewProperty>& properties);
+    enum class StreamChunkStatus { Pending, Ready, Failed };
+    struct StreamChunkResult {
+        StreamChunkStatus status = StreamChunkStatus::Pending;
+        std::shared_ptr<const std::wstring> text;
+        bool truncated = false;
+        uint32_t bytes_read = 0;
+        uint32_t text_encoding = 0;
+    };
+    // Progressive continuation chunk for Quick Look (PPTX slide canvas, table row
+    // batches, text/Markdown/DOCX continuation). Reuses the preview host and
+    // automatically cancels stale chunks on file change.
+    StreamChunkResult FetchStreamChunk(const std::wstring& path, DWORD attrs, uint64_t generation,
+                                       uint64_t modified, uint64_t size, uint32_t chunk_token, bool consume = false);
     // In-memory dimensions of any cached thumbnail/content bitmap or micro-thumb
     // for this file (never blocks on disk or starts a decode).
     bool CachedDimensions(const std::wstring& path, uint64_t modified, uint64_t size,
@@ -224,6 +260,8 @@ public:
     // until decoded, and for covers without a usable colour.
     bool Palette(const std::wstring& path, uint32_t pixel_size, uint64_t modified,
                  uint64_t size, CoverPalette& palette);
+    bool AmbientSample(const std::wstring& path, uint32_t pixel_size, uint64_t modified,
+                       uint64_t size, PreviewAmbientSample& sample);
     // Quick Look only: histogram and transparency of the same bitmap.
     bool Stats(const std::wstring& path, uint32_t pixel_size, uint64_t modified,
                uint64_t size, ImageStats& stats);
@@ -234,7 +272,10 @@ private:
     friend class FolderThumbnailCache;
     friend struct FolderThumbnailCacheTestAccess;
     struct Item {
+        bool confirmed_transport = false;
+        bool scalable_raster = false;
         uint32_t renamed_before_request = 0;
+        uint32_t published_grid_request = 0;
         bool needs_psd_refine = false;
         uint64_t upload_token = 0;
         bool upload_failed = false;
@@ -242,6 +283,7 @@ private:
         std::vector<uint8_t> pixels;
         IconArtworkBounds artwork_bounds;
         CoverPalette palette;   // Quick Look content only (see Palette)
+        std::unique_ptr<PreviewAmbientSample> ambient;
         ImageStats stats;       // Quick Look content only (see Stats)
         std::wstring text;
         std::shared_ptr<const std::wstring> shared_text;
@@ -267,6 +309,8 @@ private:
         bool transient = false;
         bool folder_refresh_complete = false;
         bool bitmap_dirty = false;
+        bool still_eligible = false;
+        uint64_t last_stale_draw_frame = 0;
         uint64_t retry_at = 0;
         size_t cost = 0;
         std::list<std::wstring>::iterator lru_position;
@@ -281,10 +325,12 @@ private:
         uint32_t frame_index = 0;
         uint32_t epoch = 0;
         bool details = false;
+        bool lookahead = false;
         bool interest_tracked = false;
         // Set when taken: on screen and quick, so its host runs a step higher.
         bool urgent = false;
         bool store_checked = false;
+        bool micro_ready = false;
         uint32_t timeout_ms = 0;
         uint32_t budget_deferrals = 0;
         uint32_t flags = 0;
@@ -305,6 +351,7 @@ private:
     struct UploadBudget { std::atomic<uint64_t> elapsed_us{0}; std::atomic<size_t> bytes{0}; };
     std::shared_ptr<UploadBudget> shared_upload_budget_;
     bool upload_frame_pending_ = false;
+    bool micro_drawn_ = false; // UI thread, current interest frame
     void (*upload_probe_)(ThumbnailCache&) = nullptr;
     Item* StaleBitmap(const std::wstring& identity, const std::wstring& except_key);
     static uint32_t ResponseTimeoutMs(const std::wstring& path, ipc::PreviewRequestKind kind, uint64_t source_size = 0);
@@ -314,17 +361,19 @@ private:
     struct ExtraLane {
         HANDLE pipe = INVALID_HANDLE_VALUE;
         PROCESS_INFORMATION child{};
+        ipc::PreviewSharedSlot slot;
         uint32_t token = 0;
         std::thread worker;
     };
     struct LaneRef {
         HANDLE& pipe;
         PROCESS_INFORMATION& child;
+        ipc::PreviewSharedSlot& slot;
         uint32_t token;
     };
     LaneRef LaneAt(uint32_t lane);
     void StartWorkersLocked();
-    bool TakeRequestLocked(Request& out, bool& slow);
+    bool TakeRequestLocked(Request& out, bool& slow, uint32_t lane = 0);
     void DropOverflowLocked();
     static bool IsSlowRequest(const Request& request) noexcept;
     bool FolderRequestCurrent(const Request& request);
@@ -344,11 +393,20 @@ private:
     ID2D1DeviceContext* dc_ = nullptr;  // device_binding_'s private context
     struct WindowInterest {
         std::unordered_set<std::wstring> committed, drawing, visible, drawing_visible;
+        std::unordered_map<uint64_t, Request> glide_misses;
+        uint64_t generation = 0;
+        bool gliding = false;
         bool active = false;
+        bool full_frame = true;
     };
     std::unordered_map<HWND, WindowInterest> interests_;
     HWND interest_window_ = nullptr;
-    bool WantedByWindowLocked(const std::wstring& key) const;
+    uint64_t last_grid_change_ms_ = 0;
+    bool WantedByWindowLocked(const std::wstring& key, bool visible_only = false) const;
+    void PruneUnwantedLocked();
+    enum class Retain { Wanted, Visible, InFlight };
+    size_t TrimInactiveLocked(size_t slack, size_t idle_max, Retain retain);
+    bool ActiveStaleLocked(const std::wstring& key, const Item& item, std::wstring_view identity = {}) const;
     void NotifyResult(const Request& req);
     RepaintTargets repaint_;
     std::atomic<bool> quick_look_content_{false};
@@ -358,6 +416,7 @@ private:
     std::unordered_map<std::wstring, uint32_t> folder_requests_;
     HANDLE pipe_ = INVALID_HANDLE_VALUE;
     PROCESS_INFORMATION child_{};
+    ipc::PreviewSharedSlot slot_;
     std::atomic<bool> running_{false};
     std::atomic<uint32_t> next_id_{1};
     uint32_t pipe_token_ = 0;
@@ -377,6 +436,8 @@ private:
     std::unordered_map<std::wstring, std::wstring> still_by_identity_;
     std::unordered_map<std::wstring, uint32_t> transient_failures_;
     std::wstring latest_details_identity_;
+    bool picture_lookahead_ = false;
+    std::wstring lookahead_key_;
     std::atomic<uint32_t> epoch_{1};
     struct VolumeRelease {
         std::promise<void> promise;
@@ -394,6 +455,7 @@ private:
         MicroThumbData data;
     };
     void StoreWorker();
+    void ClearStagedMicrosLocked();
     void StageMicroLocked(uint64_t identity_hash, uint64_t modified, uint64_t size, const MicroThumbData& micro);
     void FlushStagedMicros(ID2D1DeviceContext* dc, uint64_t priority_hash, uint32_t max_uploads);
     bool HasMicroInAtlas(uint64_t identity_hash, uint64_t modified, uint64_t size);
@@ -427,6 +489,16 @@ private:
     uint64_t frame_ = 1;
     uint64_t draw_sequence_ = 0;
     // Visible order: queued key -> (frame, paint sequence) of its latest draw.
-    std::unordered_map<std::wstring, std::pair<uint64_t, uint64_t>> wanted_;
+    struct Demand {
+        uint64_t frame = 0;
+        uint64_t order = UINT64_MAX;
+        bool gliding = false;
+        bool EarlierThan(const Demand& other) const {
+            return frame != other.frame ? frame > other.frame : order < other.order;
+        }
+    };
+    Demand DemandLocked(const Request& request) const;
+    void QueueStoreLocked(Request&& request);
+    std::unordered_map<std::wstring, Demand> wanted_;
 };
 } // namespace pulse::ui

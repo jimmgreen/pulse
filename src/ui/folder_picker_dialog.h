@@ -1,4 +1,5 @@
 #pragma once
+#include "../common/picker_layout_settings.h"
 
 // Pulse's own open dialog: a modal window that replaces IFileOpenDialog for
 // folders, pictures and files. It hosts the main window's renderer in embedded
@@ -10,6 +11,7 @@
 #include "../common/picker_places_snapshot.h"
 #include "../common/menu_icon.h"
 #include "window_effect_support.h"
+#include "window_glass_settings.h"
 
 #include <d2d1.h>
 #include <windows.h>
@@ -20,6 +22,7 @@
 #include <vector>
 
 namespace pulse { class PickerOwnerGuard; }
+namespace pulse::app { struct BrowserColumnPrefs; }
 namespace pulse::ui {
 
 // A sidebar row: a known folder or a place the caller
@@ -89,6 +92,7 @@ struct FolderPickerSpec {
     std::function<bool(const picker_places::ManagePlacesRequest&)> manage_shared_places;
     uint32_t native_options = 0; // Raw FILEOPENDIALOGOPTIONS; zero keeps standalone defaults.
     bool persist_layout = false; // In-process takeover remembers presentation per host and mode.
+    picker_layout::Store layout_store; // Optional instance-local layout, separate from shared places/order.
     PickerMode mode = PickerMode::Folder;
     std::wstring title;         // empty: "Choose a folder" / "Choose background image" / "Open"
     bool explicit_title = false, has_ok_button_label = false, has_file_name_label = false, has_cancel_button_label = false;
@@ -127,12 +131,15 @@ struct FolderPickerSpec {
     int hover_card_size = 1;
     // The main window's 窗口效果 (Mica Alt, Mica, Acrylic or none); hosts without
     // the user's preferences keep acrylic, the dialog material before this setting.
+    WindowGlassSettings window_glass;
+    std::wstring glass_background_image;
     WindowEffect window_effect = WindowEffect::Acrylic;
     int panel_transparency = 50;  // 界面透明度 (AppPrefs::wallpaper_look)
     int frame_transparency = 10;  // 侧边栏与标题栏 (AppPrefs::frame_transparency)
     // The main window's sort and group-by for a folder (its per-folder memory);
     // empty: the dialog's own order. Called on the dialog thread, memory only.
     std::function<PickerListOrder(const std::wstring& folder)> folder_order;
+    std::shared_ptr<const app::BrowserColumnPrefs> browser_columns;
     uint32_t details_columns = 0;         // Without explicit_details_columns, 0 uses defaults.
     bool explicit_details_columns = false;
     // ---- Jump strip (HTML 跳转条): all optional, filled by the host process. ----

@@ -197,6 +197,21 @@ model::PointI DesktopDropTarget::ToClientPoint(POINTL screen_pt) const noexcept 
     return model::PointI{pt.x, pt.y};
 }
 
+namespace {
+// The effect to report given what the source allows. A link (映射) touches nothing, so any allowed effect
+// will do; otherwise copy is the fallback.
+DWORD ResolveAllowedEffect(DWORD allowed, DWORD desired) {
+    if ((allowed & desired) != 0) return desired;
+    if (desired == DROPEFFECT_LINK) {
+        for (const DWORD e : {DROPEFFECT_COPY, DROPEFFECT_MOVE}) {
+            if ((allowed & e) != 0) return e;
+        }
+        return DROPEFFECT_NONE;
+    }
+    return (allowed & DROPEFFECT_COPY) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+}
+}  // namespace
+
 DWORD DesktopDropTarget::EvaluateHover(model::PointI client_pt, DWORD key_state,
                                        DropZoneQueryResult& out_zone,
                                        std::wstring& out_hint) const {
@@ -205,6 +220,28 @@ DWORD DesktopDropTarget::EvaluateHover(model::PointI client_pt, DWORD key_state,
         out_zone = callbacks_.hit_test_zone(client_pt);
     }
     const bool force_copy = (key_state & MK_CONTROL) != 0;
+
+    // 映射文件夹 (#24): Alt + one folder on a group maps it there, on the desktop it becomes a new mapped group.
+    // Nothing is moved, hence the link effect (the drop falls back to whatever the source allows).
+    if (single_folder_ && !cached_paths_.empty() &&
+        (out_zone.kind == DropZoneKind::GroupCard || out_zone.kind == DropZoneKind::BareDesktop)) {
+        const std::wstring& src = cached_paths_.front();
+        const size_t cut = src.find_last_of(L"\\/");
+        const std::wstring leaf = cut == std::wstring::npos ? src : src.substr(cut + 1);
+        if ((key_state & MK_ALT) != 0) {
+            out_zone.map_folder = true;
+            if (out_zone.kind == DropZoneKind::BareDesktop) {
+                out_hint = L"映射为新分组 · " + leaf;
+            } else {
+                out_hint = (out_zone.target_path.empty() ? L"映射到此分组 · " : L"改为映射 · ") + leaf;
+            }
+            return DROPEFFECT_LINK;
+        }
+        if (out_zone.kind == DropZoneKind::GroupCard) {
+            out_hint = L"移动到分组 · " + out_zone.target_title + L"（按住 Alt 映射）";
+            return force_copy ? DROPEFFECT_COPY : DROPEFFECT_MOVE;
+        }
+    }
 
     switch (out_zone.kind) {
     case DropZoneKind::DockBar:
@@ -253,6 +290,11 @@ HRESULT STDMETHODCALLTYPE DesktopDropTarget::DragEnter(IDataObject* data_obj, DW
     if (!effect) return E_POINTER;
     cached_paths_ = DesktopDropManager::ExtractHDropPaths(data_obj);
     has_hdrop_ = !cached_paths_.empty();
+    single_folder_ = false;
+    if (cached_paths_.size() == 1) {
+        const DWORD attrs = GetFileAttributesW(cached_paths_.front().c_str());
+        single_folder_ = attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    }
     if (!has_hdrop_) {
         *effect = DROPEFFECT_NONE;
         return S_OK;
@@ -262,7 +304,7 @@ HRESULT STDMETHODCALLTYPE DesktopDropTarget::DragEnter(IDataObject* data_obj, DW
     DropZoneQueryResult zone{};
     std::wstring hint;
     const DWORD desired = EvaluateHover(cpt, key_state, zone, hint);
-    *effect = (*effect & desired) != 0 ? desired : ((*effect & DROPEFFECT_COPY) ? DROPEFFECT_COPY : DROPEFFECT_NONE);
+    *effect = ResolveAllowedEffect(*effect, desired);
     if (callbacks_.on_drag_hint) {
         callbacks_.on_drag_hint(*effect != DROPEFFECT_NONE, cpt, hint);
     }
@@ -280,7 +322,7 @@ HRESULT STDMETHODCALLTYPE DesktopDropTarget::DragOver(DWORD key_state, POINTL pt
     DropZoneQueryResult zone{};
     std::wstring hint;
     const DWORD desired = EvaluateHover(cpt, key_state, zone, hint);
-    *effect = (*effect & desired) != 0 ? desired : ((*effect & DROPEFFECT_COPY) ? DROPEFFECT_COPY : DROPEFFECT_NONE);
+    *effect = ResolveAllowedEffect(*effect, desired);
     if (callbacks_.on_drag_hint) {
         callbacks_.on_drag_hint(*effect != DROPEFFECT_NONE, cpt, hint);
     }
@@ -289,6 +331,7 @@ HRESULT STDMETHODCALLTYPE DesktopDropTarget::DragOver(DWORD key_state, POINTL pt
 
 HRESULT STDMETHODCALLTYPE DesktopDropTarget::DragLeave() {
     has_hdrop_ = false;
+    single_folder_ = false;
     cached_paths_.clear();
     if (callbacks_.on_drag_hint) {
         callbacks_.on_drag_hint(false, {0, 0}, {});
@@ -304,11 +347,11 @@ HRESULT STDMETHODCALLTYPE DesktopDropTarget::Drop(IDataObject* data_obj, DWORD k
     }
 
     std::vector<std::wstring> paths = DesktopDropManager::ExtractHDropPaths(data_obj);
-    if (paths.empty()) paths = std::move(cached_paths_);
-    has_hdrop_ = false;
-    cached_paths_.clear();
-
+    if (paths.empty()) paths = cached_paths_;
     if (paths.empty()) {
+        has_hdrop_ = false;
+        single_folder_ = false;
+        cached_paths_.clear();
         *effect = DROPEFFECT_NONE;
         return S_OK;
     }
@@ -316,10 +359,12 @@ HRESULT STDMETHODCALLTYPE DesktopDropTarget::Drop(IDataObject* data_obj, DWORD k
     const model::PointI cpt = ToClientPoint(pt);
     DropZoneQueryResult zone{};
     std::wstring hint;
-    DWORD resolved_effect = EvaluateHover(cpt, key_state, zone, hint);
-    if ((*effect & resolved_effect) == 0) {
-        resolved_effect = (*effect & DROPEFFECT_COPY) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
-    }
+    // Evaluated while the drag's paths are still known (映射 needs the single folder).
+    cached_paths_ = paths;
+    DWORD resolved_effect = ResolveAllowedEffect(*effect, EvaluateHover(cpt, key_state, zone, hint));
+    has_hdrop_ = false;
+    single_folder_ = false;
+    cached_paths_.clear();
     if (resolved_effect != DROPEFFECT_NONE && callbacks_.on_drop_files) {
         callbacks_.on_drop_files(zone, cpt, paths, key_state, resolved_effect);
     }

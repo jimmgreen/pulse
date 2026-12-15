@@ -1,7 +1,11 @@
 // archive_listing.cpp — see archive_listing.h.
 #include "archive_listing.h"
 #include "archive_serialization.h"
+#include "preview_codec_utils.h"
 #include "udf_listing.h"
+#if PULSE_HAS_RUST_ARCHIVE
+#include "zip_directory_stream.h"
+#endif
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -53,11 +57,36 @@ std::wstring DecodeName(const unsigned char* data, size_t size, bool utf8_flag) 
         MultiByteToWideChar(cp, flags, text, n, out.data(), chars);
         return out;
     };
-    if (ascii || utf8_flag) return convert(CP_UTF8, 0);
+    if (ascii) return std::wstring(data, data + size);
+    if (utf8_flag) return convert(CP_UTF8, 0);
     // No UTF-8 flag: macOS and newer tools still write UTF-8; Windows
     // archivers write the OEM code page (GBK on Chinese systems).
     if (std::wstring utf8 = convert(CP_UTF8, MB_ERR_INVALID_CHARS); !utf8.empty()) return utf8;
     return convert(CP_OEMCP, 0);
+}
+
+#if !PULSE_HAS_RUST_ARCHIVE
+// Info-ZIP explicitly binds the Unicode name to the original filename bytes.
+bool MatchesNameCrc(const uint8_t* data, size_t length, uint32_t expected) {
+    uint32_t crc = UINT32_MAX;
+    for (size_t i = 0; i < length; ++i) {
+        crc ^= data[i];
+        for (unsigned bit = 0; bit < 8; ++bit)
+            crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0u);
+    }
+    return ~crc == expected;
+}
+#endif
+
+void SetZipTime(Entry& entry, uint16_t dos_date, uint16_t dos_time) {
+    if (dos_date) {
+        entry.time.wYear = static_cast<WORD>(1980 + (dos_date >> 9));
+        entry.time.wMonth = static_cast<WORD>((dos_date >> 5) & 15);
+        entry.time.wDay = static_cast<WORD>(dos_date & 31);
+        entry.time.wHour = static_cast<WORD>(dos_time >> 11);
+        entry.time.wMinute = static_cast<WORD>((dos_time >> 5) & 63);
+        entry.has_time = entry.time.wMonth >= 1 && entry.time.wMonth <= 12;
+    }
 }
 
 bool ListZip(HANDLE file, uint64_t file_size, Listing& listing, uint32_t& bytes_read) {
@@ -65,7 +94,19 @@ bool ListZip(HANDLE file, uint64_t file_size, Listing& listing, uint32_t& bytes_
     const DWORD tail_size = static_cast<DWORD>((std::min<uint64_t>)(file_size, 65535 + 22));
     std::vector<unsigned char> tail(tail_size);
     if (tail_size < 22 || !ReadAt(file, file_size - tail_size, tail.data(), tail_size)) return false;
-    bytes_read = tail_size;
+    bytes_read += tail_size;
+    const uint64_t tail_start = file_size - tail_size;
+    auto read_metadata = [&](uint64_t offset, void* data, DWORD bytes) {
+        if (offset > file_size || bytes > file_size - offset) return false;
+        const DWORD prefix = offset < tail_start
+            ? static_cast<DWORD>((std::min)(uint64_t{bytes}, tail_start - offset)) : 0;
+        if (prefix && !ReadAt(file, offset, data, prefix)) return false;
+        bytes_read += prefix;
+        if (prefix < bytes)
+            std::memcpy(static_cast<uint8_t*>(data) + prefix,
+                        tail.data() + (offset + prefix - tail_start), bytes - prefix);
+        return true;
+    };
     uint64_t count = 0, cd_size = 0, cd_offset = 0, cd_end = 0;
     bool found = false;
     // Prefer the enclosing EOCD over signatures embedded in its comment.
@@ -82,7 +123,7 @@ bool ListZip(HANDLE file, uint64_t file_size, Listing& listing, uint32_t& bytes_
             unsigned char z64[56]{};
             auto read_zip64 = [&](uint64_t pos) {
                 return pos <= locator_pos && locator_pos - pos >= sizeof(z64) &&
-                    ReadAt(file, pos, z64, sizeof(z64)) && U32(z64) == 0x06064b50 &&
+                    read_metadata(pos, z64, sizeof(z64)) && U32(z64) == 0x06064b50 &&
                     U64(z64 + 4) >= 44 && U64(z64 + 4) == locator_pos - pos - 12;
             };
             if (!read_zip64(z64_pos)) {
@@ -104,11 +145,11 @@ bool ListZip(HANDLE file, uint64_t file_size, Listing& listing, uint32_t& bytes_
             if (candidate_size != 0) continue;
             if (candidate_end != 0) {
                 unsigned char stub[2]{};
-                if (!ReadAt(file, 0, stub, sizeof(stub)) || stub[0] != 'M' || stub[1] != 'Z') continue;
+                if (!read_metadata(0, stub, sizeof(stub)) || stub[0] != 'M' || stub[1] != 'Z') continue;
             }
         } else {
             unsigned char signature[4]{};
-            if (!ReadAt(file, candidate_end - candidate_size, signature, sizeof(signature)) ||
+            if (!read_metadata(candidate_end - candidate_size, signature, sizeof(signature)) ||
                 U32(signature) != 0x02014b50) continue;
         }
         count = candidate_count;
@@ -123,10 +164,35 @@ bool ListZip(HANDLE file, uint64_t file_size, Listing& listing, uint32_t& bytes_
     if (cd_size > cd_end) return false;
     const uint64_t cd_start = cd_end - cd_size;
     (void)cd_offset;
+#if PULSE_HAS_RUST_ARCHIVE
+    listing.has_packed = true;
+    listing.entries.reserve(static_cast<size_t>((std::min)(count, uint64_t{kMaxEntries})));
+    auto result = VisitZipDirectory(cd_size, count, kMaxEntries,
+        [&](uint64_t at, void* buffer, size_t bytes) {
+            return read_metadata(cd_start + at, buffer, static_cast<DWORD>(bytes));
+        },
+        [&](const PulseUnzipEntry& item) {
+            Entry entry;
+            entry.path = DecodeName(item.name, item.name_len, (item.flags & PULSE_UNZIP_UTF8) != 0);
+            entry.size = item.size;
+            entry.packed = item.compressed;
+            entry.dir = (item.flags & PULSE_UNZIP_DIR) != 0;
+            entry.encrypted = (item.flags & PULSE_UNZIP_ENCRYPTED) != 0;
+            SetZipTime(entry, static_cast<uint16_t>(item.dos_datetime >> 16),
+                       static_cast<uint16_t>(item.dos_datetime));
+            listing.entries.push_back(std::move(entry));
+            if (item.compressed > UINT64_MAX - listing.packed_total) listing.packed_total_known = false;
+            else listing.packed_total += item.compressed;
+        });
+    if (!result.complete) {
+        listing.incomplete = true;
+        listing.packed_total_known = false;
+    }
+    return result.ok;
+#else
     if (cd_size > 64ull * 1024 * 1024) { listing.incomplete = true; cd_size = 64ull * 1024 * 1024; }
     std::vector<unsigned char> cd(static_cast<size_t>(cd_size));
-    if (cd_size && !ReadAt(file, cd_start, cd.data(), static_cast<DWORD>(cd_size))) return false;
-    bytes_read += static_cast<uint32_t>(cd_size);
+    if (cd_size && !read_metadata(cd_start, cd.data(), static_cast<DWORD>(cd_size))) return false;
     listing.has_packed = true;
     size_t at = 0;
     uint64_t seen = 0;
@@ -150,7 +216,10 @@ bool ListZip(HANDLE file, uint64_t file_size, Listing& listing, uint32_t& bytes_
                 if (size == 0xFFFFFFFFull && k + 8 <= len) { size = U64(field + k); k += 8; }
                 if (packed == 0xFFFFFFFFull && k + 8 <= len) { packed = U64(field + k); k += 8; }
             } else if (id == 0x7075 && len > 5 && field[0] == 1) {  // Info-ZIP Unicode path
-                unicode_name = DecodeName(field + 5, len - 5, true);
+                if (MatchesNameCrc(name, name_len, U32(field + 1)) &&
+                    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                        reinterpret_cast<const char*>(field + 5), len - 5, nullptr, 0) > 0)
+                    unicode_name = DecodeName(field + 5, len - 5, true);
             }
             e += 4 + len;
         }
@@ -164,14 +233,7 @@ bool ListZip(HANDLE file, uint64_t file_size, Listing& listing, uint32_t& bytes_
             entry.packed = packed;
             entry.dir = (name_len && name[name_len - 1] == '/') || (external & 0x10);
             entry.encrypted = (flags & 1) != 0;
-            if (dos_date) {
-                entry.time.wYear = static_cast<WORD>(1980 + (dos_date >> 9));
-                entry.time.wMonth = static_cast<WORD>((dos_date >> 5) & 15);
-                entry.time.wDay = static_cast<WORD>(dos_date & 31);
-                entry.time.wHour = static_cast<WORD>(dos_time >> 11);
-                entry.time.wMinute = static_cast<WORD>((dos_time >> 5) & 63);
-                entry.has_time = entry.time.wMonth >= 1 && entry.time.wMonth <= 12;
-            }
+            SetZipTime(entry, dos_date, dos_time);
             listing.entries.push_back(std::move(entry));
         } else {
             ++listing.skipped;
@@ -181,64 +243,14 @@ bool ListZip(HANDLE file, uint64_t file_size, Listing& listing, uint32_t& bytes_
     }
     if (seen != count || at != cd.size()) listing.incomplete = true;
     return seen > 0 || count == 0;
+#endif
 }
 
 // ---- libarchive (Windows' archiveint.dll) ----------------------------------
 
-struct archive;
-struct archive_entry;
-
-struct LibArchive {
-    HMODULE module = nullptr;
-    archive* (*read_new)() = nullptr;
-    int (*support_filter_all)(archive*) = nullptr;
-    int (*support_format_all)(archive*) = nullptr;
-    int (*support_format_raw)(archive*) = nullptr;
-    int (*format)(archive*) = nullptr;
-    const char* (*format_name)(archive*) = nullptr;
-    int (*filter_code)(archive*, int) = nullptr;
-    intptr_t (*read_data)(archive*, void*, size_t) = nullptr;
-    int (*open_filename_w)(archive*, const wchar_t*, size_t) = nullptr;
-    int (*next_header)(archive*, archive_entry**) = nullptr;
-    int (*data_skip)(archive*) = nullptr;
-    int (*read_free)(archive*) = nullptr;
-    const wchar_t* (*pathname_w)(archive_entry*) = nullptr;
-    const char* (*pathname_utf8)(archive_entry*) = nullptr;
-    int64_t (*entry_size)(archive_entry*) = nullptr;
-    int (*size_is_set)(archive_entry*) = nullptr;
-    int64_t (*entry_mtime)(archive_entry*) = nullptr;   // time_t is 64-bit here
-    unsigned short (*filetype)(archive_entry*) = nullptr;  // __LA_MODE_T on Windows
-    int (*is_encrypted)(archive_entry*) = nullptr;
-    bool ready = false;
-
-    LibArchive() {
-        module = LoadLibraryExW(L"archiveint.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!module) return;
-        auto load = [&](auto& fn, const char* name) {
-            fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(GetProcAddress(module, name));
-            return fn != nullptr;
-        };
-        load(support_format_raw, "archive_read_support_format_raw");
-        load(format, "archive_format");
-        load(format_name, "archive_format_name");
-        load(filter_code, "archive_filter_code");
-        load(read_data, "archive_read_data");
-        ready = load(read_new, "archive_read_new") &&
-            load(support_filter_all, "archive_read_support_filter_all") &&
-            load(support_format_all, "archive_read_support_format_all") &&
-            load(open_filename_w, "archive_read_open_filename_w") &&
-            load(next_header, "archive_read_next_header") &&
-            load(data_skip, "archive_read_data_skip") &&
-            load(read_free, "archive_read_free") &&
-            load(pathname_w, "archive_entry_pathname_w") &&
-            load(pathname_utf8, "archive_entry_pathname_utf8") &&
-            load(entry_size, "archive_entry_size") &&
-            load(size_is_set, "archive_entry_size_is_set") &&
-            load(entry_mtime, "archive_entry_mtime") &&
-            load(filetype, "archive_entry_filetype") &&
-            load(is_encrypted, "archive_entry_is_encrypted");
-    }
-};
+using codec_utils::archive;
+using codec_utils::archive_entry;
+using codec_utils::LibArchiveApi;
 
 const wchar_t* FormatLabel(std::wstring_view ext) {
     if (ext == L".7z") return L"7Z";
@@ -254,15 +266,15 @@ const wchar_t* FormatLabel(std::wstring_view ext) {
 
 bool ListWithLibarchive(const std::wstring& path, std::wstring_view ext, uint64_t file_size,
                         Listing& listing, uint32_t& bytes_read, std::wstring* error, bool compressed) {
-    static LibArchive lib;
-    if (!lib.ready) {
+    LibArchiveApi& lib = codec_utils::SharedLibArchiveApi();
+    if (!lib.ready_listing) {
         if (error) *error = L"libarchive-unavailable";
         return false;
     }
     listing.format = FormatLabel(ext);
     archive* a = lib.read_new();
     if (!a) return false;
-    struct Owner { LibArchive& lib; archive* a; ~Owner() { lib.read_free(a); } } owner{lib, a};
+    struct Owner { LibArchiveApi& lib; archive* a; ~Owner() { lib.read_free(a); } } owner{lib, a};
     lib.support_filter_all(a);
     lib.support_format_all(a);
     // Raw is a last-resort bidder and must never turn arbitrary input into an archive.
@@ -299,15 +311,7 @@ bool ListWithLibarchive(const std::wstring& path, std::wstring_view ext, uint64_
         }
         if (listing.entries.size() < kMaxEntries) {
             Entry item;
-            if (const wchar_t* w = lib.pathname_w(entry)) item.path = w;
-            else if (const char* u = lib.pathname_utf8(entry)) {
-                const int n = MultiByteToWideChar(CP_UTF8, 0, u, -1, nullptr, 0);
-                if (n > 1) {
-                    item.path.resize(static_cast<size_t>(n));
-                    MultiByteToWideChar(CP_UTF8, 0, u, -1, item.path.data(), n);
-                    item.path.resize(static_cast<size_t>(n - 1));
-                }
-            }
+            item.path = codec_utils::DecodeArchiveEntryNameWide(lib, entry);
             item.dir = (lib.filetype(entry) & 0170000) == 0040000;
             if (lib.size_is_set(entry)) item.size = static_cast<uint64_t>((std::max<int64_t>)(0, lib.entry_size(entry)));
             item.encrypted = lib.is_encrypted(entry) != 0;
@@ -399,6 +403,7 @@ bool MakeArchiveListing(const std::wstring& path, std::wstring& text,
     if (sized && (zip_magic || (ext == L".zip" && !sniffed) ||
                   (ext == L".zip" && !(magic[0] == '7' && magic[1] == 'z') &&
                    !(magic[0] == 'R' && magic[1] == 'a' && magic[2] == 'r')))) {
+        bytes_read = got;
         ok = ListZip(file, static_cast<uint64_t>(size.QuadPart), listing, bytes_read);
     }
     // UDF's volume recognition sequence uses NSR02/NSR03 identifiers.

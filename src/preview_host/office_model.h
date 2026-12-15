@@ -2,12 +2,19 @@
 #pragma once
 
 #include <windows.h>
+#include <cstdint>
 #include <string>
 #include <vector>
 
 namespace pulse::preview {
 
 enum class DocAlign { Left, Center, Right, Justify };
+
+struct DocSpan {
+    size_t start = 0;
+    unsigned flags = 0, color = 0xffffffffu, highlight = 0xffffffffu;
+    int half_points = 0;
+};
 
 struct DocBlock {
     bool table = false;
@@ -16,6 +23,10 @@ struct DocBlock {
     bool bold = false;
     DocAlign align = DocAlign::Left;
     std::vector<std::vector<std::wstring>> rows;     // table: first rows, cell texts
+    std::vector<DocSpan> spans;
+    bool break_after = false;
+    // Binary Word full previews only. One Data offset per 0x01 in text or row-major cells.
+    std::vector<uint32_t> picture_offsets;
 };
 
 // Page geometry of the first section (points) and its first blocks.

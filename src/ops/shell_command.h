@@ -3,6 +3,7 @@
 #include <shellapi.h>
 #include <string>
 #include <string_view>
+#include <cwctype>
 
 namespace pulse::ops {
 struct ShellCommandParts { std::wstring executable, arguments; };
@@ -26,6 +27,28 @@ struct ShellItemResult {
     DWORD process_id = 0; // zero is valid for a delegated/packaged activation
     DWORD mask = 0;
 };
+// Lower-case extension of the last path element ("" when there is none).
+inline std::wstring LowerFileExtension(std::wstring_view file) {
+    const size_t dot = file.find_last_of(L'.');
+    if (dot == std::wstring_view::npos || file.find_first_of(L"\\/:", dot) != std::wstring_view::npos) return {};
+    std::wstring extension(file.substr(dot));
+    for (auto& c : extension) c = static_cast<wchar_t>(towlower(c));
+    return extension;
+}
+// .exe / .com: the default action is always CreateProcess, so the shell's
+// context-menu lookup for the default verb (SEE_MASK_INVOKEIDLIST) is skipped.
+inline bool IsDirectExecutable(std::wstring_view file) {
+    const auto extension = LowerFileExtension(file);
+    return extension == L".exe" || extension == L".com";
+}
+// Programs and shortcuts that start something themselves: double-clicked, they
+// get their own open lane so they never wait behind a document handoff.
+inline bool IsProgramFile(std::wstring_view file) {
+    const auto extension = LowerFileExtension(file);
+    for (const wchar_t* program : {L".exe", L".com", L".lnk", L".appref-ms", L".bat", L".cmd", L".msc", L".pif", L".scr"})
+        if (extension == program) return true;
+    return false;
+}
 // Empty verb means the registered default action, not a hard-coded "open".
 // The caller owns COM initialization; handoff completes on its worker thread.
 ShellItemResult LaunchShellItem(const std::wstring& file, const std::wstring& verb,

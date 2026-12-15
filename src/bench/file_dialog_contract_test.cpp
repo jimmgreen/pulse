@@ -191,14 +191,16 @@ int main(int argc, char** argv) {
     }
 
     if (argc == 2 && std::string_view(argv[1]) == "--open-filter-separators") {
-        for (const auto* pattern : {u"*.txt;", u"*.txt;;", u";*.txt", u"*.txt;;*.zip;", u";;*.txt;;"}) {
+        for (const auto* pattern : {u"*.txt;", u"*.txt;;", u";*.txt", u"*.txt;;*.zip;", u";;*.txt;;",
+                                    u"*.txt;;*.?", u"*.txt;report*"}) {
             auto calls = Baseline(); auto types = Types(); types.filters = {{u"Generic", pattern}}; calls.push_back(types);
             const auto open = PrepareFileDialogContract(DialogFactory::Open, calls, Id(), AccessPolicy::LocalOpenV1);
             Check(open.request && std::get<wire::Request>(open.request->body).filters[0].pattern == pattern, "Open empty separators preserve literal filter list");
             calls = Baseline(DialogFactory::Save); calls.push_back(types);
             Check(NativeReasonIs(PrepareFileDialogContract(DialogFactory::Save, calls, Id(), AccessPolicy::LocalSaveV1), NativeReason::UnsupportedFilter), "Save filter contract remains unchanged");
         }
-        for (const auto* pattern : {u"", u";", u";;;", u"*.txt;;C:\\*", u"*.txt;;*.?", u"*.txt;;../*", u"*.txt;report*"}) {
+        for (const auto* pattern : {u"", u";", u";;;", u"*.txt;;C:\\*", u"*.txt;;../*",
+                                    u"*.txt;re**port", u"*.txt;re*port*"}) {
             auto calls = Baseline(); auto types = Types(); types.filters = {{u"Unsupported", pattern}}; calls.push_back(types);
             Check(!PrepareFileDialogContract(DialogFactory::Open, calls, Id(), AccessPolicy::LocalOpenV1).request, "empty-only and dangerous nonempty pieces rejected");
         }
@@ -458,6 +460,24 @@ int main(int argc, char** argv) {
     }
     calls = Baseline(); calls.push_back(index); calls.push_back(Types());
     Check(NativeReasonIs(PrepareFileDialogContract(DialogFactory::Open, calls, Id()), NativeReason::UnsupportedSettingOrder), "index before file types not silently reordered");
+    {
+        auto retry = calls;
+        auto& early = retry[retry.size() - 2];
+        early.native_result = E_FAIL;
+        early.observed_filter_index = 0;
+        Check(NativeReasonIs(PrepareFileDialogContract(DialogFactory::Open, retry, Id()), NativeReason::SetterFailed),
+            "rejected early index without retry stays native");
+        retry.push_back(index);
+        Check(NativeReasonIs(PrepareFileDialogContract(DialogFactory::Open, retry, Id()), NativeReason::SetterFailed),
+            "missing index readback cannot certify a retry");
+        retry.back().observed_filter_index = 2;
+        const auto recovered = PrepareFileDialogContract(DialogFactory::Open, retry, Id());
+        Check(recovered.request && std::get<wire::Request>(recovered.request->body).filter_index == 1,
+            "verified index retry uses actual Windows selection");
+        retry[retry.size() - 3].native_result = E_ACCESSDENIED;
+        Check(NativeReasonIs(PrepareFileDialogContract(DialogFactory::Open, retry, Id()), NativeReason::SetterFailed),
+            "another setter error cannot be hidden by a later selection");
+    }
     for (uint32_t invalid_index : {0u, 3u}) {
         calls = Baseline(); calls.push_back(Types()); index.value = invalid_index; calls.push_back(index);
         Check(PrepareFileDialogContract(DialogFactory::Open, calls, Id()).disposition == Disposition::InvalidArgument, "invalid native filter index rejected");
@@ -502,7 +522,14 @@ int main(int argc, char** argv) {
             "existing-file LocalOpen validates parent existence without caller PATHMUSTEXIST");
     }
     calls = Baseline(); auto types = Types(); types.filters[0].pattern = u"report?.txt"; calls.push_back(types);
-    Check(NativeReasonIs(PrepareFileDialogContract(DialogFactory::Open, calls, Id()), NativeReason::UnsupportedFilter), "complex filter not approximated");
+    const auto mask = BridgeRequestFor(PrepareFileDialogContract(DialogFactory::Open, calls, Id()));
+    const auto* open_mask = mask ? std::get_if<wire::Request>(&mask->body) : nullptr;
+    Check(open_mask && (open_mask->required_capabilities & wire::AdvisoryFilters) &&
+        (open_mask->options & wire::AdvisoryFileFilters) && open_mask->filters.size() == 2 &&
+        open_mask->filters.front().pattern == u"report?.txt", "Shell question mask requires advisory support and is never approximated");
+    calls.back().filters[0].pattern = u"../report?.txt";
+    Check(NativeReasonIs(PrepareFileDialogContract(DialogFactory::Open, calls, Id()), NativeReason::UnsupportedFilter),
+        "complex filter containing path syntax is not approximated");
     calls = Baseline(); calls.push_back(Text(Setting::FileName, u"C:\\other\\file.txt"));
     Check(NativeReasonIs(PrepareFileDialogContract(DialogFactory::Open, calls, Id()), NativeReason::UnsupportedFilename), "path filename not silently split into different folder semantics");
     for (uint32_t unsupported : {uint32_t{FOS_STRICTFILETYPES}, uint32_t{FOS_FORCEPREVIEWPANEON}, uint32_t{FOS_ALLNONSTORAGEITEMS}, uint32_t{0x400000}}) {
@@ -810,8 +837,13 @@ int main(int argc, char** argv) {
         pc_calls[1].filesystem_folder = false;
         const auto pc_open = PrepareFileDialogContract(DialogFactory::Open, pc_calls, Id(), AccessPolicy::LocalOpenV1, pc_ctx);
         Check(pc_open.request && std::get<wire::Request>(pc_open.request->body).initial_directory == u"pulse:computer" &&
-            RuntimeContractCertified(pc_open) && !BridgeRequestFor(pc_open),
-            "This PC initial folder on Open maps to pulse:computer via provider");
+            RuntimeContractCertified(pc_open) && BridgeRequestFor(pc_open).has_value(),
+            "This PC initial folder on Open maps to pulse:computer via provider and bridge");
+        const auto pc_message = BridgeRequestFor(pc_open);
+        const auto* pc_body = pc_message ? std::get_if<wire::Request>(&pc_message->body) : nullptr;
+        Check(pc_body && pc_body->initial_directory == u"pulse:computer" &&
+            (pc_body->options & wire::ValidateLocalOpenAccessV1) && (pc_body->required_capabilities & wire::LocalOpenAccessV1),
+            "This PC still requires local open validation over the bridge");
         Check(NativeReasonIs(PrepareFileDialogContract(DialogFactory::Open, pc_calls, Id(), AccessPolicy::None, pc_ctx), NativeReason::NonFilesystemFolder),
             "This PC initial folder remains rejected under AccessPolicy::None");
         auto pc_save = Baseline(DialogFactory::Save);

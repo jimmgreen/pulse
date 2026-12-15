@@ -1,0 +1,161 @@
+{
+  "apiVersion": 1,
+  "id": "com.example.graphite",
+  "name": "Slate",
+  "showcase": {
+    "version": "1.1.0",
+    "category": "theme",
+    "summary": {
+      "zh": "安静的青灰配色，靛蓝强调色，附带一套紧凑布局",
+      "en": "A quiet slate palette with an indigo accent and a compact layout"
+    }
+  },
+  "contributes": {
+    "layouts": [
+      {
+        "id": "compact",
+        "name": {
+          "zh": "紧凑",
+          "en": "Compact"
+        },
+        "profile": {
+          "pulseUiProfile": 1,
+          "base": "standard",
+          "ui_commands": 1,
+          "ui_status_bar": false,
+          "row_height": 28,
+          "ui_spacing": 2,
+          "ui_bar_height": 40,
+          "ui_sidebar_lite": true,
+          "ui_selection_float": true,
+          "ui_title_buttons": "layout,settings,|,theme,-win,-ai",
+          "tray_hide_when_empty": true
+        }
+      }
+    ],
+    "themes": [
+      {
+        "id": "graphite",
+        "name": {
+          "zh": "青灰",
+          "en": "Slate"
+        },
+        "base": "system",
+        "accent": "#4A63D8",
+        "light": {
+          "background": "#EEEEF1",
+          "text": "#1F2329",
+          "textSecondary": "#5E6672",
+          "textDisabled": "#9AA0AA",
+          "fillHover": "#1F23290D",
+          "fillPressed": "#1F232914",
+          "fillSelected": "#4A63D81A",
+          "fillSelectedInactive": "#1F232912",
+          "listSelectedStart": "#4A63D82B",
+          "listSelectedEnd": "#4A63D806",
+          "listSelectedOutline": "#4A63D8",
+          "fillInput": "#FFFFFF",
+          "fillInputHover": "#FFFFFF",
+          "fillInputFocus": "#FFFFFF",
+          "strokeCard": "#E1E2E7",
+          "strokeDivider": "#EAEBEE",
+          "strokeInputBottom": "#9EA4AF",
+          "surfaceTitle": "#EEEEF1",
+          "surfaceSheet": "#F7F7F9",
+          "surfaceCard": "#FFFFFF",
+          "surfaceFlyout": "#FFFFFF",
+          "danger": "#C93C3C",
+          "iconFolder": "#8A9AB8",
+          "iconFile": "#9AA0AA",
+          "scrollbarThumb": "#8A90997A",
+          "headerBackground": "#F7F7F9",
+          "tabBackground": "#EEEEF1",
+          "tabActiveBackground": "#F7F7F9",
+          "statusBackground": "#F7F7F9",
+          "addressBackground": "#FFFFFF",
+          "surfacePaneInactive": "#0000009C",
+          "fillInputDisabled": "#F2F2F5",
+          "accentHover": "#5B73E0",
+          "accentPressed": "#3D53BF",
+          "accentText": "#FFFFFF",
+          "success": "#287A50",
+          "warning": "#98620F",
+          "info": "#4A63D8"
+        },
+        "dark": {
+          "background": "#15171A",
+          "text": "#E6E8EC",
+          "textSecondary": "#E6E8EC9E",
+          "textDisabled": "#E6E8EC5C",
+          "fillHover": "#FFFFFF0D",
+          "fillPressed": "#FFFFFF17",
+          "fillSelected": "#6F85F02E",
+          "fillSelectedInactive": "#FFFFFF12",
+          "listSelectedStart": "#6F85F042",
+          "listSelectedEnd": "#6F85F00B",
+          "listSelectedOutline": "#8C9DF4",
+          "fillInput": "#FFFFFF0D",
+          "fillInputHover": "#FFFFFF14",
+          "fillInputFocus": "#191B1F",
+          "strokeCard": "#FFFFFF0F",
+          "strokeDivider": "#FFFFFF14",
+          "strokeInputBottom": "#FFFFFF4D",
+          "surfaceTitle": "#15171A",
+          "surfaceSheet": "#1B1E22",
+          "surfaceCard": "#22262B",
+          "surfaceFlyout": "#272B31",
+          "danger": "#F07A72",
+          "iconFolder": "#8E9DBD",
+          "iconFile": "#9AA1AD",
+          "scrollbarThumb": "#FFFFFF33",
+          "headerBackground": "#1B1E22",
+          "tabBackground": "#15171A",
+          "tabActiveBackground": "#1B1E22",
+          "statusBackground": "#1B1E22",
+          "addressBackground": "#1F2227",
+          "surfacePaneInactive": "#FFFFFFB8",
+          "fillInputDisabled": "#FFFFFF08",
+          "accentHover": "#6177E3",
+          "accentPressed": "#4258C4",
+          "accentText": "#FFFFFF",
+          "success": "#5CC98A",
+          "warning": "#E2B65C",
+          "info": "#8C9DF4"
+        },
+        "metrics": {
+          "radiusWindow": 8,
+          "radiusControl": 4,
+          "radiusFlyout": 8
+        },
+        "appearance": {
+          "contrast": "standard",
+          "selection": "fill",
+          "tabs": "line",
+          "icons": {
+            "twoTone": false,
+            "stroke": 1.5
+          }
+        },
+        "layout": "compact",
+        "iconTheme": "files"
+      }
+    ],
+    "iconThemes": [
+      {
+        "id": "files",
+        "name": {
+          "zh": "青灰 · 线性图标",
+          "en": "Slate line icons"
+        },
+        "base": "fallback",
+        "defaultFolder": "icons/folder.svg",
+        "defaultFile": "icons/file.svg",
+        "fileExtensions": {
+          ".md": "icons/md.svg",
+          ".html": "icons/html.svg",
+          ".htm": "icons/html.svg"
+        }
+      }
+    ]
+  }
+}

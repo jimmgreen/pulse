@@ -4,6 +4,9 @@
 #include "../ui/text_contrast_scope.h"
 #include "../ui/typography.h"
 #include "../ui/ui_renderer.h"
+#include "../app/extensions/manifest.h"
+#include "../app/theme_packs.h"
+#include "../app/quick_preview_gallery_model.h"
 #include <objbase.h>
 #include <commctrl.h>
 #include <algorithm>
@@ -17,8 +20,10 @@
 #include <filesystem>
 #include <fstream>
 #include <atomic>
+namespace pulse { struct AppState; }
 namespace pulse::ui {
 struct QuickPreviewAuditTest {
+    static int HoverArchive(AppState& s, const wchar_t* report);
     static bool VideoFeedback(QuickPreviewWindow& q) {
         std::vector<wchar_t> path(32768), output(32768);
         if (!GetEnvironmentVariableW(L"PULSE_TEST_VIDEO_FEEDBACK", path.data(), static_cast<DWORD>(path.size())) ||
@@ -294,6 +299,16 @@ struct QuickPreviewAuditTest {
         q.compositor_.ReleaseHeldFrame();
         printf("pdf_switch_capture=%ls\n", screenshot.c_str());
         q.Close();
+        if (GetEnvironmentVariableW(L"PULSE_TEST_PDF_IDLE", nullptr, 0)) {
+            ok &= Check(q.page_aspect_.capacity() >= 2, "retain PDF page sizes during quick switching");
+            Pump(QuickPreviewWindow::kClosedTrimDelayMs + 500);
+            ok &= Check(!q.page_aspect_.capacity() && !q.pdf_page_text_.capacity() &&
+                        !q.pdf_outline_.capacity() && !q.pdf_geometry_.capacity() && !q.pdf_find_matches_.capacity(),
+                        "release closed PDF indexing buffers");
+            q.Show(items.back(), false, WindowEffect::None, true);
+            ok &= Check(wait_ready(), "reload the last PDF after idle trim");
+            q.Close();
+        }
         return ok;
     }
     static bool Check(bool ok,const char* label){printf("[%s] %s\n",ok?"PASS":"FAIL",label);fflush(stdout);return ok;}
@@ -306,6 +321,7 @@ struct QuickPreviewAuditTest {
         if(auto it=cache.items_.find(key);it!=cache.items_.end()){cache.lru_.erase(it->second.lru_position);cache.items_.erase(it);}
         cache.pending_.erase(key);cache.queue_.clear();cache.lru_.push_front(key);item.lru_position=cache.lru_.begin();cache.items_[key]=std::move(item);
     }
+#include "quick_preview_archive_input_test.inc"
     static bool SaveCapturedPng(ID2D1DeviceContext* dc, ID2D1Bitmap1* bitmap, const wchar_t* path,
                                 size_t minimum_colored = 0) {
     if (!dc || !bitmap) return false;
@@ -421,6 +437,23 @@ struct QuickPreviewAuditTest {
                     q.sel_anchor_ = 400; q.sel_focus_ = 1800; snapshot(L"text_selection");
                     q.sel_anchor_ = q.sel_focus_ = 0;
                     q.dark_ = true; snapshot(L"text_dark"); q.dark_ = false;
+                    // PULSE_TEST_THEME_PACK=<manifest.json>: the same frames with that pack's first theme active.
+                    wchar_t pack_path[32768]{};
+                    if (GetEnvironmentVariableW(L"PULSE_TEST_THEME_PACK", pack_path, ARRAYSIZE(pack_path))) {
+                        std::ifstream pack_file(std::filesystem::path(pack_path), std::ios::binary);
+                        const std::string pack_text((std::istreambuf_iterator<char>(pack_file)), std::istreambuf_iterator<char>());
+                        const auto pack = extensions::ParseManifest(pack_text);
+                        ok &= Check(pack && !pack.manifest->themes.empty(), "theme pack manifest parses");
+                        if (pack && !pack.manifest->themes.empty()) {
+                            SetActiveThemePalette(pulse::ThemePaletteFrom(pack.manifest->themes.front(), L"audit/pack"));
+                            const D2D1_COLOR_F saved_accent = q.accent_;
+                            q.accent_ = ThemePackAccentOr(q.accent_);
+                            q.dark_ = true; snapshot(L"text_dark_pack");
+                            q.OpenFind(); q.find_query_ = L"Unicode"; q.UpdateFindMatches();
+                            snapshot(L"text_find_pack"); q.CloseFind(); q.dark_ = false; q.accent_ = saved_accent;
+                            SetActiveThemePalette(nullptr);
+                        }
+                    }
                     q.OpenFind(); q.find_query_ = L"Unicode"; q.UpdateFindMatches();
                     snapshot(L"text_find"); q.CloseFind();
                     const float original_scale = q.scale_;
@@ -737,13 +770,125 @@ struct QuickPreviewAuditTest {
         q.thumbnails_.running_ = false;
         return ok;
     }
+    static bool ClosedPreview(QuickPreviewWindow& popup, HWND owner) {
+        wchar_t root[32768]{};
+        const auto length = GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", root, ARRAYSIZE(root));
+        if (!length || length >= ARRAYSIZE(root)) return false;
+        const auto file = std::filesystem::path(root) / L"preview-idle.cpp";
+        WIN32_FILE_ATTRIBUTE_DATA info{};
+        if (!Check(GetFileAttributesExW(file.c_str(), GetFileExInfoStandard, &info) != FALSE,
+                   "read preview fixture")) return false;
+        QuickPreviewItem item;
+        item.path = file.wstring();
+        item.name = file.filename().wstring();
+        item.attrs = info.dwFileAttributes;
+        item.size = (uint64_t{info.nFileSizeHigh} << 32) | info.nFileSizeLow;
+        item.modified = (uint64_t{info.ftLastWriteTime.dwHighDateTime} << 32) | info.ftLastWriteTime.dwLowDateTime;
+        ShowWindow(owner, SW_SHOWNOACTIVATE);
+        QuickPreviewWindow pane;
+        if (!Check(pane.InitializeEmbedded(owner, WM_APP + 201, WM_APP + 202, 0), "initialize details pane")) return false;
+        item.gallery_row = 0;
+        item.gallery = app::BuildQuickPreviewGallery(0, 100000, {}, {}, root, {},
+            [](int) -> uint8_t { return 0; }, [&](int) { return QuickPreviewGalleryEntry{item.path}; });
+        std::weak_ptr<const QuickPreviewGallery> gallery = item.gallery;
+        RECT bounds{0, 0, 800, 600};
+        const auto show = [&](QuickPreviewWindow& q, const char* phase) {
+            const auto start = std::chrono::steady_clock::now();
+            if (q.embedded_) q.ShowEmbedded(item, bounds, false, true);
+            else q.Show(item, false, WindowEffect::None, true, nullptr, false);
+            printf("show %s %s wall_ms=%.3f\n", q.embedded_ ? "pane" : "popup", phase,
+                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+        };
+        const auto loaded = [](QuickPreviewWindow& q) {
+            const auto end = GetTickCount64() + 10000;
+            while (!q.text_layout_.get() && GetTickCount64() < end) Pump(20);
+            return q.visible() && q.text_layout_.get() && !q.line_starts_.empty() &&
+                   q.preview_text_.starts_with(L"// Pulse preview");
+        };
+        const auto surface = [](QuickPreviewWindow& q, const char* phase) -> uint64_t {
+            // Dc() would wake a sleeping surface and invalidate the observation.
+            DXGI_SWAP_CHAIN_DESC1 desc{};
+            if (!q.compositor_.swapChain_.get() || FAILED(q.compositor_.swapChain_->GetDesc1(&desc)) ||
+                desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) return 0;
+            printf("preview %s %s size=%ux%u buffers=%u line_capacity=%zu\n",
+                   q.embedded_ ? "pane" : "popup", phase, desc.Width, desc.Height, desc.BufferCount,
+                   q.line_starts_.capacity());
+            return uint64_t{desc.Width} * desc.Height;
+        };
+        bool ok = true;
+        for (auto* q : {&popup, &pane}) {
+            show(*q, "open");
+            ok &= Check(loaded(*q), "load real source with line numbers");
+            const auto pixels = surface(*q, "open");
+            q->Close();
+            Pump(50);
+            ok &= Check(pixels > 1 && surface(*q, "grace") == pixels, "retain surface during quick switching");
+            show(*q, "quick");
+            SendMessageW(q->hwnd_, WM_TIMER, QuickPreviewWindow::kClosedTrimTimer, 0);
+            ok &= Check(loaded(*q) && surface(*q, "quick") == pixels, "reopen and ignore stale timer");
+            if (q->embedded_) {
+                ShowWindow(pane.hwnd_, SW_HIDE);
+                SendMessageW(pane.hwnd_, WM_TIMER, QuickPreviewWindow::kClosedTrimTimer, 0);
+                ok &= Check(surface(pane, "occluded") == pixels && pane.text_layout_.get(),
+                            "a temporary overlay keeps the active preview");
+                ShowWindow(pane.hwnd_, SW_SHOWNOACTIVATE);
+            }
+            q->Close();
+            SendMessageW(q->hwnd_, WM_TIMER, QuickPreviewWindow::kClosedTrimTimer, 0);
+            ok &= Check(surface(*q, "reclosed") == pixels, "old timer cannot shorten a new grace period");
+        }
+        item.gallery.reset();
+        item.gallery_row = -1;
+        Pump(QuickPreviewWindow::kClosedTrimDelayMs + 500);
+        ok &= Check(gallery.expired(), "drop the closed gallery and its directory index");
+        for (auto* q : {&popup, &pane}) {
+            ok &= Check(!q->visible() && surface(*q, "idle") == 1, "shrink only a closed preview to one pixel");
+            ok &= Check(!q->line_starts_.capacity(), "release dormant line index");
+            if (q->embedded_) {
+                pane.SetEmbeddedBounds({0, 0, 700, 450});
+                ok &= Check(surface(pane, "hidden-resize") == 1, "hidden layout cannot reallocate the surface");
+                if (GetEnvironmentVariableW(L"PULSE_TEST_PREVIEW_RESIZE", nullptr, 0)) bounds = {0, 0, 700, 450};
+            }
+            q->compositor_.CaptureNextFrame();
+            show(*q, "awake");
+            const auto path = std::filesystem::path(root) / (q->embedded_ ? L"pane.png" : L"popup.png");
+            const auto pixels = surface(*q, "awake");
+            ok &= Check(pixels > 1 && (!q->embedded_ || pixels == static_cast<uint64_t>(bounds.right * bounds.bottom)) &&
+                        SUCCEEDED(q->compositor_.LastPresent()) &&
+                        SaveCapturedPng(q->compositor_.Dc(), q->compositor_.HeldFrame(), path.c_str()),
+                        "present the preview chrome at the requested size on wake");
+            ok &= Check(loaded(*q), "reload text and line numbers on wake");
+            q->compositor_.CaptureNextFrame();
+            q->Render();
+            const auto content = std::filesystem::path(root) / (q->embedded_ ? L"pane-text.png" : L"popup-text.png");
+            ok &= Check(SaveCapturedPng(q->compositor_.Dc(), q->compositor_.HeldFrame(), content.c_str()),
+                        "capture the loaded text frame");
+            q->Close();
+        }
+        return ok;
+    }
     static bool Run(){
         OleInitialize(nullptr);INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_STANDARD_CLASSES};InitCommonControlsEx(&controls);
         struct OleScope { ~OleScope() { OleUninitialize(); } } ole_scope;
         HWND owner=CreateWindowExW(0,L"STATIC",L"",WS_POPUP,0,0,800,600,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
         bool ok=owner!=nullptr;
         {
-            QuickPreviewWindow q;ok &= Check(q.Initialize(owner,WM_APP+201,WM_APP+202),"initialize private Quick Look window");
+            QuickPreviewWindow q;ok &= Check(q.Initialize(owner,WM_APP+201,WM_APP+202,
+                GetEnvironmentVariableW(L"PULSE_TEST_ARCHIVE_INPUT", nullptr, 0) ? WM_APP+203 : 0),"initialize private Quick Look window");
+            if (GetEnvironmentVariableW(L"PULSE_TEST_PREVIEW_IDLE", nullptr, 0)) {
+                ok &= ClosedPreview(q, owner);
+                DestroyWindow(owner);
+                return ok;
+            }
+            if (GetEnvironmentVariableW(L"PULSE_TEST_ARCHIVE_INPUT", nullptr, 0)) {
+                ok &= ArchiveInput(q, false);
+                ShowWindow(owner, SW_SHOWNOACTIVATE); // private desktop; embedded visibility follows the parent.
+                QuickPreviewWindow embedded;
+                if (embedded.InitializeEmbedded(owner, WM_APP + 201, WM_APP + 202, WM_APP + 203))
+                    ok &= ArchiveInput(embedded, true);
+                else ok = false;
+                return ok;
+            }
             if (GetEnvironmentVariableW(L"PULSE_TEST_VIDEO_FEEDBACK", nullptr, 0)) {
                 ok &= VideoFeedback(q);
                 DestroyWindow(owner);
@@ -1088,6 +1233,8 @@ struct QuickPreviewAuditTest {
     }
 };
 }
+#include "archive_hover_probe.inc"
+
 int RunQuickPreviewGalleryProbe();
 int RunQuickPreviewAuditTest(){
     if (GetEnvironmentVariableW(L"PULSE_TEST_GALLERY_DIR", nullptr, 0)) return RunQuickPreviewGalleryProbe();

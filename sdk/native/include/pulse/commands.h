@@ -8,6 +8,7 @@ extern "C" {
 #define PULSE_COMMANDS_INTERFACE_NAME "pulse.commands"
 #define PULSE_COMMANDS_VERSION_1 1u
 #define PULSE_COMMANDS_VERSION_2 2u
+#define PULSE_COMMANDS_VERSION_3 3u
 #define PULSE_COMMAND_ALL_FLAGS 127u
 #pragma pack(push, 8)
 typedef uint64_t PulseCommandId;
@@ -55,8 +56,14 @@ enum {
        time it sees the flag (at most 2 per package, only while the toolbar has room, never
        while HIDDEN); the user may remove it and it does not come back. Clearing the flag
        later does not unpin. */
-    PULSE_COMMAND_TOOLBAR = 64u
+    PULSE_COMMAND_TOOLBAR = 64u,
+    /* Omit from the context menu only. Can be combined with TOOLBAR.
+       DISABLED keeps a pinned button in place and blocks all invocations.
+       Older hosts reject these bits with PULSE_ERROR_ARGUMENT. */
+    PULSE_COMMAND_NO_CONTEXT_MENU = 128u,
+    PULSE_COMMAND_DISABLED = 256u
 };
+#define PULSE_COMMAND_EXTENDED_FLAGS (PULSE_COMMAND_ALL_FLAGS | PULSE_COMMAND_NO_CONTEXT_MENU | PULSE_COMMAND_DISABLED)
 /* Descriptors from SDKs before detail/group/flags end here. */
 #define PULSE_COMMAND_DESCRIPTOR_SIZE_V1 ((uint32_t)offsetof(PulseCommandDescriptor, detail))
 /* Descriptors from SDKs before icon_name/group_icon end here. */
@@ -77,6 +84,84 @@ typedef struct PulseCommandsV2 {
     PulseStatus(PULSE_CALL *update_command)(void*, PulseCommandId, const PulseCommandDescriptor*);
     PulseStatus(PULSE_CALL *set_command_flags)(void*, PulseCommandId, uint32_t);
 } PulseCommandsV2;
+/* V3: Pre-popup dynamic context menu provider (1 provider per package).
+   Runs on a dedicated per-provider worker thread (NEVER UI thread) with a
+   shared 30 ms total deadline across active providers; late results are
+   discarded and 3 consecutive timeouts trip a 30-second circuit breaker. */
+typedef uint64_t PulseMenuProviderHandle;
+#define PULSE_MENU_PROVIDER_MAX_SELECTION_PATHS 64u
+#define PULSE_MENU_PROVIDER_MAX_DYNAMIC_ITEMS 16u
+#define PULSE_MENU_PROVIDER_MAX_OVERRIDES 32u
+#define PULSE_MENU_PROVIDER_TIMEOUT_MS 30u
+#define PULSE_MENU_DYNAMIC_TOKEN_FIRST 0x30000000u
+#define PULSE_MENU_DYNAMIC_TOKEN_LAST  0x3000FFFFu
+enum {
+    PULSE_MENU_OVERRIDE_VISIBLE = 1u << 0,
+    PULSE_MENU_OVERRIDE_ENABLED = 1u << 1,
+    PULSE_MENU_OVERRIDE_TITLE   = 1u << 2,
+    PULSE_MENU_OVERRIDE_DETAIL  = 1u << 3,
+    PULSE_MENU_OVERRIDE_CHECKED = 1u << 4,
+    PULSE_MENU_OVERRIDE_ALL     = (1u << 5) - 1u
+};
+enum {
+    PULSE_DYNAMIC_MENU_ALLOWED_FLAGS =
+        PULSE_COMMAND_GROUP_SUBMENU | PULSE_COMMAND_PRIMARY |
+        PULSE_COMMAND_SEPARATOR_BEFORE | PULSE_COMMAND_SEPARATOR_AFTER |
+        PULSE_COMMAND_CHECKED
+};
+typedef struct PulseMenuCommandOverride {
+    uint32_t size; /* sizeof(PulseMenuCommandOverride) */
+    uint32_t mask; /* Bitmask of PULSE_MENU_OVERRIDE_* */
+    PulseStringView command_id; /* Package-local ASCII command id, 1..64 bytes. */
+    uint32_t visible; /* Used when PULSE_MENU_OVERRIDE_VISIBLE is set. */
+    uint32_t enabled; /* Used when PULSE_MENU_OVERRIDE_ENABLED is set. */
+    uint32_t checked; /* Used when PULSE_MENU_OVERRIDE_CHECKED is set. */
+    uint32_t reserved; /* Must be 0. */
+    PulseStringView title; /* UTF-8, 1..128 bytes, used when PULSE_MENU_OVERRIDE_TITLE is set. */
+    PulseStringView detail; /* UTF-8, 0..160 bytes, used when PULSE_MENU_OVERRIDE_DETAIL is set. */
+} PulseMenuCommandOverride;
+typedef struct PulseDynamicMenuItem {
+    uint32_t size; /* sizeof(PulseDynamicMenuItem) */
+    uint32_t flags; /* Subset of PULSE_DYNAMIC_MENU_ALLOWED_FLAGS. */
+    PulseStringView id; /* Package-local ASCII [A-Za-z0-9._-], 1..64 bytes. */
+    PulseStringView title; /* UTF-8, 1..128 bytes. */
+    PulseStringView detail; /* Optional UTF-8, 0..160 bytes. */
+    PulseStringView group; /* Optional UTF-8, 0..32 bytes. */
+    uint32_t icon; /* Built-in PULSE_ICON_* or custom PulseIconId. */
+    uint32_t group_icon; /* Optional icon ID for submenu header. */
+    PulseStringView icon_name; /* Optional UTF-8, 0..96 bytes; overrides icon when non-empty. */
+    uint32_t enabled; /* Non-zero = enabled, 0 = disabled. */
+    uint32_t reserved; /* Must be 0. */
+    PulseCommandFn invoke; /* Called on UI thread when picked (required when enabled != 0). */
+    void* user;
+} PulseDynamicMenuItem;
+typedef struct PulseMenuQuery {
+    uint32_t size; /* sizeof(PulseMenuQuery) */
+    uint32_t reserved;
+    const PulseContextSelectionSnapshot* selection; /* Immutable snapshot (<=64 entries), borrowed during call. */
+    void* context;
+    uint32_t(PULSE_CALL *is_cancelled)(void* context);
+    PulseStatus(PULSE_CALL *override_command)(void* context, const PulseMenuCommandOverride* item);
+    PulseStatus(PULSE_CALL *add_item)(void* context, const PulseDynamicMenuItem* item);
+} PulseMenuQuery;
+typedef PulseStatus(PULSE_CALL *PulseMenuProviderFn)(void* user, const PulseMenuQuery* query);
+typedef struct PulseMenuProviderDesc {
+    uint32_t size; /* sizeof(PulseMenuProviderDesc) */
+    uint32_t reserved; /* Must be 0. */
+    PulseMenuProviderFn query;
+    void* user;
+} PulseMenuProviderDesc;
+typedef struct PulseCommandsV3 {
+    uint32_t size;
+    uint32_t version;
+    void* context;
+    PulseStatus(PULSE_CALL *register_command)(void*, const PulseCommandDescriptor*, PulseCommandId*);
+    PulseStatus(PULSE_CALL *unregister_command)(void*, PulseCommandId);
+    PulseStatus(PULSE_CALL *update_command)(void*, PulseCommandId, const PulseCommandDescriptor*);
+    PulseStatus(PULSE_CALL *set_command_flags)(void*, PulseCommandId, uint32_t);
+    PulseStatus(PULSE_CALL *register_menu_provider)(void*, const PulseMenuProviderDesc*, PulseMenuProviderHandle*);
+    PulseStatus(PULSE_CALL *unregister_menu_provider)(void*, PulseMenuProviderHandle);
+} PulseCommandsV3;
 /* UI thread only; <=32 commands per attachment. Register during plugin entry so
    menus can discover commands without activating/opening a plugin panel. Entry
    must return promptly. IDs are never reused; stop invalidates menu callbacks.

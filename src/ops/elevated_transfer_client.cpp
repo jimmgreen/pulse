@@ -21,9 +21,11 @@ struct Session {
     void Reset() { pipe.Reset(); process.Reset(); }
 };
 Session& Shared() { static Session session; return session; }
-HRESULT LastFailure() { const DWORD error = GetLastError(); return HRESULT_FROM_WIN32(error ? error : ERROR_GEN_FAILURE); }
-HRESULT StartSession(Session& session, HWND owner, const std::function<void(bool)>& authorization) {
+HRESULT LastFailure() { const DWORD error = GetLastError(); return error ? HRESULT_FROM_WIN32(error) : E_FAIL; }
+HRESULT StartSession(Session& session, HWND owner, const std::function<void(bool)>& authorization, FolderAuthorization mode) {
     if (session.pipe && session.process && WaitForSingleObject(session.process.Get(), 0) == WAIT_TIMEOUT) return S_OK;
+    // Test for a live session and decide whether to start it under the same lock.
+    if (mode == FolderAuthorization::ExistingSessionOnly) return HRESULT_FROM_WIN32(ERROR_ELEVATION_REQUIRED);
     session.Reset();
     if (BCryptGenRandom(nullptr, session.nonce.data(), static_cast<ULONG>(session.nonce.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) return E_FAIL;
     const DWORD parent = GetCurrentProcessId();
@@ -79,14 +81,14 @@ HRESULT StartSession(Session& session, HWND owner, const std::function<void(bool
 }
 static ShellTransferResult RunAuthorizedRequest(elevated::Kind kind, const elevated::Writer& request,
     HWND owner, std::atomic<bool>& cancel, ElevatedTransferCallbacks callbacks, std::vector<WIN32_FIND_DATAW>* rows = nullptr,
-    const std::function<bool()>& stale = {}) {
+    const std::function<bool()>& stale = {}, FolderAuthorization mode = FolderAuthorization::AllowPrompt) {
     using namespace elevated;
     ShellTransferResult result;
     auto& session = Shared();
     std::lock_guard lock(session.mutex);
     if (stale && stale()) { result.hr = HRESULT_FROM_WIN32(ERROR_CANCELLED); result.cancelled = true; return result; }
     if (cancel.load()) { result.hr = HRESULT_FROM_WIN32(ERROR_CANCELLED); result.cancelled = true; return result; }
-    result.hr = StartSession(session, owner, callbacks.authorization);
+    result.hr = StartSession(session, owner, callbacks.authorization, mode);
     if (FAILED(result.hr)) {
         result.cancelled = result.hr == HRESULT_FROM_WIN32(ERROR_CANCELLED);
         result.helper_unavailable = result.hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) ||
@@ -257,7 +259,7 @@ ShellTransferResult EjectWithElevatedHelper(const storage::VirtualDiskIdentity& 
 }
 
 HRESULT ListWithElevatedHelper(const std::wstring& path, HWND owner, std::vector<WIN32_FIND_DATAW>& rows,
-    const std::function<bool()>& stale) {
+    const std::function<bool()>& stale, FolderAuthorization mode) {
     rows.clear();
     if (!elevated::SafePath(path)) return E_INVALIDARG;
     const auto friendly = pulse::path::FriendlyPathText(path);
@@ -266,7 +268,7 @@ HRESULT ListWithElevatedHelper(const std::wstring& path, HWND owner, std::vector
     if (drive != DRIVE_FIXED && drive != DRIVE_REMOVABLE) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
     elevated::Writer request; request.Text(path);
     std::atomic<bool> cancel{false};
-    const auto result = RunAuthorizedRequest(elevated::Kind::ListFolder, request, owner, cancel, {}, &rows, stale);
+    const auto result = RunAuthorizedRequest(elevated::Kind::ListFolder, request, owner, cancel, {}, &rows, stale, mode);
     if (FAILED(result.hr)) rows.clear();
     return result.hr;
 }

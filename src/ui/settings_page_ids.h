@@ -15,5 +15,13 @@ inline constexpr int kSettingsPageNativeExtensions = 15;
 // Settings > 个性化 > 界面布局 (ui_modes_mockup settingsWindow): a grouped
 // general page listed right after 外观 (0).
 inline constexpr int kSettingsPageUiLayout = 16;
+inline constexpr int kSettingsHome = 17;
+inline constexpr int kSettingsRecent = 18;
+inline constexpr int kSettingsChanged = 19;
+inline constexpr bool SettingsHubPage(int page) noexcept {
+    return page >= kSettingsHome && page <= kSettingsChanged;
+}
+
+inline constexpr int kSettingsDropdownOpenWithMru = 16;
 
 } // namespace pulse::ui

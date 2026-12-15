@@ -1,5 +1,7 @@
 #include "../app/extensions/manifest.h"
 #include "../common/json_value.h"
+#include "../app/extensions/manifest_schema.generated.h"
+#include "../ui/theme_tokens.h"
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -69,6 +71,19 @@ int main() {
         ++checked;
     }
     Check(checked >= 11, "every native example manifest checked (11 templates or more)");
+    // examples/themes: the theme pack samples the theme guide points to.
+    size_t themes_checked = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(examples.parent_path() / "themes")) {
+        const auto path = entry.path() / "manifest.json";
+        if (!std::filesystem::is_regular_file(path)) continue;
+        std::ifstream input(path, std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(input)), {});
+        const auto sample = ParseManifest(text);
+        Check(sample && (!sample.manifest->themes.empty() || !sample.manifest->icon_themes.empty()) && !sample.manifest->native,
+              "theme pack sample parses as a color or icon theme pack");
+        ++themes_checked;
+    }
+    Check(themes_checked >= 1, "every theme pack sample checked");
 
     const std::string showcase_manifest = Wrap(
         R"(,"contributes":{"icons":[{"id":"brand","viewBox":24,"layers":[{"path":"M4 4h16v16H4z","fill":true,"color":"accent"}]}]})"
@@ -130,6 +145,167 @@ int main() {
            "contributes.fileHandlers rejects duplicate extension across handlers");
     Reject(Wrap(R"(,"contributes":{"fileHandlers":[{"id":"dup","displayName":"A","extensions":[".zip"],"command":"open"},{"id":"dup","displayName":"B","extensions":[".rar"],"command":"open2"}]})"),
            "contributes.fileHandlers rejects duplicate handler id");
+    // contributes.layouts (layout packs): declarative only, a 界面方案 per entry.
+    const auto lp = ParseManifest(Wrap(
+        R"(,"showcase":{"category":"layout"},"contributes":{"layouts":[)"
+        R"({"id":"main","name":{"zh":"双栏","en":"Two panes"},"profile":{"pulseUiProfile":1,"base":"pro","ui_sidebar_side":1,"ui_spacing":8}}]})"));
+    Check(lp && lp.manifest->layouts.size() == 1 && lp.manifest->layouts[0].id == "main" &&
+              lp.manifest->layouts[0].name.en == "Two panes" && lp.manifest->showcase && lp.manifest->showcase->category == "layout" &&
+              lp.manifest->layouts[0].profile.find("\"ui_sidebar_side\":1") != std::string::npos &&
+              lp.manifest->layouts[0].profile.find("\"base\":\"pro\"") != std::string::npos,
+          "contributes.layouts: a layout pack with category layout is accepted and keeps its profile");
+    const auto native_lp = ParseManifest(Wrap(native + R"(,"contributes":{"layouts":[{"id":"main","name":"A","profile":{"pulseUiProfile":1,"base":"pro"}}]})"));
+    Check(native_lp && native_lp.manifest->native && native_lp.manifest->layouts.size() == 1 &&
+              native_lp.manifest->layouts[0].id == "main",
+          "contributes.layouts: native packages may also contribute layouts");
+    for (const auto* profile : {R"({"base":"pro"})", R"({"pulseUiProfile":2,"base":"pro"})",
+                                R"({"pulseUiProfile":1,"base":"other"})", R"([])", R"("pro")"})
+        Reject(Wrap(std::string(R"(,"contributes":{"layouts":[{"id":"main","name":"A","profile":)") + profile + "}]}"),
+               "contributes.layouts: a profile needs pulseUiProfile 1 and a known base");
+    Reject(Wrap(R"(,"contributes":{"layouts":[]})"), "contributes.layouts: an empty list is rejected");
+    Reject(Wrap(R"(,"contributes":{"layouts":[{"id":"a","name":"A","profile":{"pulseUiProfile":1,"base":"pro"}},)"
+                R"({"id":"a","name":"B","profile":{"pulseUiProfile":1,"base":"zen"}}]})"),
+           "contributes.layouts: duplicate layout ids are rejected");
+    Reject(Wrap(R"(,"contributes":{"layouts":[{"id":"a","name":"A","profile":{"pulseUiProfile":1,"base":"pro"},"path":"x.json"}]})"),
+           "contributes.layouts: unknown layout fields are rejected");
+    // optionalExtensions: the packages the layout leaves room for (the offline validator matches).
+    const auto ext_lp = ParseManifest(Wrap(R"(,"contributes":{"layouts":[{"id":"a","name":"A","profile":{"pulseUiProfile":1,"base":"pro"},)"
+                                           R"("optionalExtensions":["com.example.git","com.example.words"]}]})"));
+    Check(ext_lp && ext_lp.manifest->layouts.size() == 1 &&
+              ext_lp.manifest->layouts[0].optional_extensions == std::vector<std::string>{"com.example.git", "com.example.words"},
+          "contributes.layouts: optionalExtensions keeps its package ids");
+    for (const auto* bad : {R"("com.example.git")", R"(["com.example.git","com.example.git"])", R"(["bad id"])", R"([""])", R"([3])",
+                            R"(["a","b","c","d","e","f","g","h","i"])"})
+        Reject(Wrap(std::string(R"(,"contributes":{"layouts":[{"id":"a","name":"A","profile":{"pulseUiProfile":1,"base":"pro"},"optionalExtensions":)") +
+                    bad + "}]}"),
+               "contributes.layouts: optionalExtensions needs up to 8 distinct package ids");
+    Reject(Wrap(std::string(R"(,"contributes":{"layouts":[{"id":"a","name":"A","profile":{"pulseUiProfile":1,"base":"pro","pad":")") +
+                std::string(17000, 'x') + R"("}}]})"),
+           "contributes.layouts: a profile over 16384 bytes is rejected");
+    // contributes.themes (theme packs): token colors per look, an accent, a layout.
+    const auto tp = ParseManifest(Wrap(
+        R"(,"showcase":{"category":"theme"},"contributes":{)"
+        R"("layouts":[{"id":"main","name":"A","profile":{"pulseUiProfile":1,"base":"pro"}}],)"
+        R"("themes":[{"id":"graphite","name":{"zh":"石墨","en":"Graphite"},"base":"dark","accent":"#4a63d8",)"
+        R"("light":{"background":"#EEEEF1"},"dark":{"text":"#E8EEF7","fillHover":"#AAC8FF14"},"layout":"main"}]})"));
+    const bool tp_ok = tp && tp.manifest->themes.size() == 1;
+    const auto* theme = tp_ok ? &tp.manifest->themes[0] : nullptr;
+    Check(theme && theme->id == "graphite" && theme->name.en == "Graphite" &&
+              theme->base == pulse::extensions::ManifestThemeBase::Dark && theme->has_accent && theme->accent_rgb == 0x4A63D8 &&
+              theme->light.size() == 1 && theme->light[0].token == pulse::ui::ThemeTokenIndex("background") &&
+              theme->light[0].rgba == 0xEEEEF1FFu && theme->dark.size() == 2 && theme->dark[1].rgba == 0xAAC8FF14u &&
+              theme->layout == "main" && tp.manifest->showcase->category == "theme",
+          "contributes.themes: tokens, accent, base and a layout reference are parsed");
+    const std::string theme_ok = R"("id":"t","name":"T","accent":"#123456")";
+    for (const auto* bad : {R"("light":{"nope":"#000000"})", R"("light":{"text":"black"})", R"("light":{"text":"#00000"})",
+                            R"("base":"sepia")", R"("layout":"missing")", R"("extra":1)"})
+        Reject(Wrap(std::string(R"(,"contributes":{"themes":[{)") + theme_ok + "," + bad + "}]}"),
+               "contributes.themes: unknown tokens, bad colors, bases, layouts and fields are rejected");
+    Reject(Wrap(R"(,"contributes":{"themes":[{"id":"t","name":"T","accent":"#12345678"}]})"),
+           "contributes.themes: the accent is #RRGGBB only");
+    Reject(Wrap(R"(,"contributes":{"themes":[{"id":"t","name":"T"}]})"),
+           "contributes.themes: a theme without colors or an accent is rejected");
+    const auto native_tp = ParseManifest(Wrap(native + R"(,"contributes":{"themes":[{)" + theme_ok + "}]}"));
+    Check(native_tp && native_tp.manifest->native && native_tp.manifest->themes.size() == 1 &&
+              native_tp.manifest->themes[0].id == "t",
+          "contributes.themes: native packages may also contribute themes");
+    const auto new_tokens = ParseManifest(Wrap(
+        R"(,"contributes":{"themes":[{"id":"ext","name":"Ext","light":{)"
+        R"("surfacePaneInactive":"#F1F2F3","fillInputDisabled":"#E1E2E3",)"
+        R"("accentHover":"#112233","accentPressed":"#223344","accentText":"#FFFFFF",)"
+        R"("success":"#0F7B0F","warning":"#9D5D00","info":"#005FB8"},)"
+        R"("metrics":{"radiusWindow":12,"radiusControl":6,"radiusFlyout":10,"focusRing":2,"scrollbarWidth":10}}]})"));
+    Check(new_tokens && new_tokens.manifest->themes.size() == 1 &&
+              new_tokens.manifest->themes[0].light.size() == 8 &&
+              new_tokens.manifest->themes[0].metrics.radius_window.value_or(-1.0f) == 12.0f &&
+              new_tokens.manifest->themes[0].metrics.scrollbar_width.value_or(-1.0f) == 10.0f,
+          "contributes.themes: new 8 tokens and valid metrics are parsed");
+    const auto metrics_only = ParseManifest(Wrap(
+        R"(,"contributes":{"themes":[{"id":"m","name":"MetricsOnly","metrics":{"radiusControl":4}}]})"));
+    Check(metrics_only && metrics_only.manifest->themes.size() == 1 &&
+              metrics_only.manifest->themes[0].metrics.radius_control.value_or(-1.0f) == 4.0f,
+          "contributes.themes: metrics-only theme is accepted");
+    Reject(Wrap(R"(,"contributes":{"themes":[{"id":"m","name":"EmptyMetrics","metrics":{}}]})"),
+           "contributes.themes: empty metrics object is rejected");
+    const auto appearance = ParseManifest(Wrap(
+        R"(,"contributes":{"themes":[{"id":"a","name":"Look","appearance":)"
+        R"({"contrast":"soft","selection":"fill","tabs":"pill","icons":{"twoTone":false,"stroke":1.6}}}]})"));
+    Check(appearance && appearance.manifest->themes.size() == 1 &&
+              appearance.manifest->themes[0].appearance.contrast == 0 &&
+              appearance.manifest->themes[0].appearance.selection == 1 &&
+              appearance.manifest->themes[0].appearance.tabs == 2 &&
+              appearance.manifest->themes[0].appearance.icon_two_tone == false &&
+              appearance.manifest->themes[0].appearance.icon_stroke == 150,
+          "contributes.themes: an appearance-only theme is accepted; the icon stroke snaps to 0.25");
+    Reject(Wrap(R"(,"contributes":{"themes":[{"id":"a","name":"L","appearance":{}}]})"),
+           "contributes.themes: empty appearance object is rejected");
+    Reject(Wrap(R"(,"contributes":{"themes":[{"id":"a","name":"L","appearance":{"tabs":"round"}}]})"),
+           "contributes.themes: unknown appearance tab style is rejected");
+    Reject(Wrap(R"(,"contributes":{"themes":[{"id":"a","name":"L","appearance":{"icons":{"stroke":3}}}]})"),
+           "contributes.themes: out-of-range icon stroke is rejected");
+    Reject(Wrap(R"(,"contributes":{"themes":[{"id":"a","name":"L","appearance":{"blur":1}}]})"),
+           "contributes.themes: unknown appearance field is rejected");
+    const auto with_icons = ParseManifest(Wrap(
+        R"(,"contributes":{"themes":[{"id":"a","name":"L","accent":"#4A63D8","iconTheme":"files"}],)"
+        R"("iconThemes":[{"id":"files","name":"Files","defaultFolder":"icon:folder"}]})"));
+    Check(with_icons && with_icons.manifest->themes.size() == 1 && with_icons.manifest->themes[0].icon_theme == "files",
+          "contributes.themes: iconTheme names the package's icon theme, whatever the key order");
+    Reject(Wrap(R"(,"contributes":{"themes":[{"id":"a","name":"L","accent":"#4A63D8","iconTheme":"files"}]})"),
+           "contributes.themes: iconTheme without contributes.iconThemes is rejected");
+    Reject(Wrap(R"(,"contributes":{"themes":[{"id":"a","name":"L","accent":"#4A63D8","iconTheme":"other"}],)"
+                R"("iconThemes":[{"id":"files","name":"Files","defaultFolder":"icon:folder"}]})"),
+           "contributes.themes: iconTheme naming an unknown icon theme is rejected");
+    {
+        // A theme bundle brings one icon theme per theme: the published official bundle
+        // (1.0.0) has five; up to eight (kMaxContributedThemes), and no more.
+        const auto icon_themes = [](int n) {
+            std::string list;
+            for (int k = 0; k < n; ++k)
+                list += std::string(k ? "," : "") + R"({"id":"i)" + std::to_string(k) + R"(","name":"I","defaultFolder":"icon:folder"})";
+            return Wrap(R"(,"contributes":{"iconThemes":[)" + list + "]}");
+        };
+        const auto five = ParseManifest(icon_themes(5));
+        Check(five && five.manifest->icon_themes.size() == 5, "contributes.iconThemes: five icon themes (the official bundle) are accepted");
+        Check(static_cast<bool>(ParseManifest(icon_themes(8))), "contributes.iconThemes: eight icon themes are accepted");
+        Reject(icon_themes(9), "contributes.iconThemes: nine icon themes are rejected");
+    }
+    const auto variants = ParseManifest(Wrap(
+        R"(,"contributes":{"themes":[{"id":"tide","name":"Tide","accent":"#2A7F96","accentDark":"#56C7BA",)"
+        R"("variantNames":{"light":{"zh":"晨雾","en":"Mist"},"dark":"Tide"}}]})"));
+    Check(variants && variants.manifest->themes.size() == 1 &&
+              variants.manifest->themes[0].accent_rgb == 0x2A7F96 &&
+              variants.manifest->themes[0].has_accent_dark &&
+              variants.manifest->themes[0].accent_dark_rgb == 0x56C7BA &&
+              variants.manifest->themes[0].variant_light.zh == "晨雾" &&
+              variants.manifest->themes[0].variant_light.en == "Mist" &&
+              variants.manifest->themes[0].variant_dark.zh == "Tide",
+          "contributes.themes: accentDark and variantNames are read");
+    Reject(Wrap(R"(,"contributes":{"themes":[{"id":"a","name":"L","light":{"text":"#000000"},"accentDark":"#56C7BA"}]})"),
+           "contributes.themes: accentDark without accent is rejected");
+    Reject(Wrap(R"(,"contributes":{"themes":[{"id":"a","name":"L","accent":"#2A7F96","accentDark":"#56C7BA80"}]})"),
+           "contributes.themes: accentDark with alpha is rejected");
+    Reject(Wrap(R"(,"contributes":{"themes":[{"id":"a","name":"L","accent":"#2A7F96","variantNames":{"light":"Mist"}}]})"),
+           "contributes.themes: variantNames with only one look is rejected");
+    Reject(Wrap(R"(,"contributes":{"themes":[{"id":"a","name":"L","accent":"#2A7F96",)"
+                R"("variantNames":{"light":"Mist","dark":"Tide","high":"X"}}]})"),
+           "contributes.themes: unknown variantNames field is rejected");
+    Reject(Wrap(R"(,"contributes":{"themes":[{"id":"m","name":"BadMetrics","metrics":{"radiusWindow":99}}]})"),
+           "contributes.themes: out-of-range metric is rejected");
+    Reject(Wrap(R"(,"contributes":{"themes":[{"id":"m","name":"BadMetrics2","metrics":{"focusRing":0.5}}]})"),
+           "contributes.themes: below-min focusRing metric is rejected");
+    // The schema lists the same tokens as the host, in the same order.
+    pulse::json::Value schema;
+    std::vector<std::string> schema_tokens;
+    if (pulse::json::Parse(pulse::extensions::generated::kManifestSchema, schema))
+        if (const auto* defs = schema.find("$defs"))
+            if (const auto* colors = defs->find("themeColors"))
+                if (const auto* names = colors->find("propertyNames"))
+                    if (const auto* list = names->find("enum"))
+                        for (const auto& name : list->items()) schema_tokens.push_back(name.as_string());
+    bool tokens_match = schema_tokens.size() == pulse::ui::kThemeTokenCount;
+    for (size_t i = 0; tokens_match && i < schema_tokens.size(); ++i)
+        tokens_match = schema_tokens[i] == pulse::ui::kThemeTokenNames[i];
+    Check(tokens_match, "contributes.themes: the schema's token names match ui/theme_tokens.h");
     Reject(Wrap(R"(,"contributes":{"fileHandlers":[{"id":"bad-icon","displayName":"A","extensions":[".zip"],"command":"open","iconResource":"../evil.dll,0"}]})"),
            "contributes.fileHandlers rejects path-traversal iconResource");
     Reject(Wrap(R"(,"contributes":{"fileHandlers":[{"id":"bad-icon2","displayName":"A","extensions":[".zip"],"command":"open","iconResource":"sub\\a.ico"}]})"),

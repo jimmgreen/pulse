@@ -1,8 +1,11 @@
 #include "drive_verbs.h"
+#include "drive_eject_ui.h"
 #include "app_sidebar_refresh.h"
 #include "app_internal.h"
 #include "app_navigation.h"
 #include "sidebar_refresh_schedule.h"
+#include "volume_removal_ui.h"
+#include "../fs/drive_presence.h"
 #include "device_registry.h"
 #include "../common/localization.h"
 #include <algorithm>
@@ -11,7 +14,15 @@
 #include <mutex>
 
 namespace pulse {
+struct SidebarFolderEdit {
+    HRESULT result = E_FAIL;
+    std::wstring error;
+    std::atomic<bool> ready{false};
+    std::function<void(AppState&, HRESULT, const std::wstring&)> finish;
+};
+
 struct SidebarRefreshLoad {
+    std::shared_ptr<SidebarFolderEdit> edit;
     std::atomic<bool> cancelled{false};
     std::mutex mutex;
     app::SidebarRefreshSchedule schedule;
@@ -20,6 +31,10 @@ struct SidebarRefreshLoad {
     bool rebuilt = false;
     bool succeeded = false;
     bool retry_rebuild = false; // UI thread only
+    DWORD result_optical = 0;
+    DWORD last_present = 0; // Last accepted worker observation, before filtering.
+    DWORD last_optical = 0;
+    bool observed = false;
 };
 
 struct SidebarKnownFolderOpen {
@@ -47,6 +62,16 @@ bool SameColor(const D2D1_COLOR_F& a, const D2D1_COLOR_F& b) {
 // A system drive's usage moves by a few bytes on every pass: below 0.1%
 // (under a pixel of the usage bar) it counts as unchanged.
 constexpr float kUsedRatioStep = 0.001f;
+DWORD ListedLetters(const std::vector<app::SidebarEntry>& drives) {
+    DWORD mask = 0;
+    for (const auto& drive : drives) mask |= fs::DriveLetterBit(drive.path);
+    return mask;
+}
+
+void HideDriveRows(std::vector<app::SidebarEntry>& drives, DWORD mask) {
+    std::erase_if(drives, [mask](const auto& row) { return (fs::DriveLetterBit(row.path) & mask) != 0; });
+}
+
 bool SameEntries(const std::vector<app::SidebarEntry>& a, const std::vector<app::SidebarEntry>& b) {
     if (a.size() != b.size()) return false;
     for (size_t i = 0; i < a.size(); ++i) {
@@ -60,6 +85,7 @@ bool SameEntries(const std::vector<app::SidebarEntry>& a, const std::vector<app:
             x.drive_type != y.drive_type || x.drive_locked != y.drive_locked ||
             std::abs(x.used_ratio - y.used_ratio) > kUsedRatioStep || x.total_bytes != y.total_bytes ||
             x.expandable != y.expandable ||
+            x.default_location != y.default_location || x.library_folders != y.library_folders ||
             x.builtin != y.builtin) {
             return false;
         }
@@ -79,18 +105,21 @@ void StartPending(AppState& state) {
     const bool rebuild = *request || load->retry_rebuild;
     const auto recycle = state.recycle_info;
     auto drives = rebuild ? std::vector<app::SidebarEntry>{} : state.sidebar.drives;
-    state.worker.EnqueueIo([load, rebuild, recycle, drives = std::move(drives)]() mutable {
+    state.worker.EnqueueIo([load, full = rebuild, recycle, drives = std::move(drives),
+                            observed = load->observed, previous = load->last_present,
+                            optical = load->last_optical]() mutable {
         if (load->cancelled) return;
         app::SidebarModel result;
         bool succeeded = false;
         try {
             ThreadErrorModeScope error_mode;
-            if (rebuild) {
+            full = full || !observed || fs::DriveTopologyChanged(previous, optical);
+            if (full) {
                 // Known-folder Shell calls run on a pooled thread without a
                 // COM apartment; capacity-only updates do not need one.
                 SidebarComScope com;
                 if (SUCCEEDED(com.result) || com.result == RPC_E_CHANGED_MODE) {
-                    result = app::BuildSidebarModel(&recycle);
+                    result = app::BuildSidebarModel(&recycle, &optical);
                     succeeded = true;
                 }
             } else {
@@ -107,7 +136,7 @@ void StartPending(AppState& state) {
             // Publish completion even on failure: WorkerPool's outer catch
             // otherwise leaves the sidebar scheduler permanently busy.
         }
-        if (succeeded && rebuild)
+        if (succeeded && full)
             for (const auto& drive : result.drives)
                 if (drive.is_drive) {
                     const uint8_t type = drive.drive_type
@@ -118,7 +147,8 @@ void StartPending(AppState& state) {
         if (load->cancelled) return;
         std::lock_guard lock(load->mutex);
         load->result = std::move(result);
-        load->rebuilt = rebuild;
+        load->result_optical = optical;
+        load->rebuilt = full;
         load->succeeded = succeeded;
         load->ready = true;
     });
@@ -130,6 +160,41 @@ void RequestSidebarRefresh(AppState& state, bool rebuild) {
     if (state.sidebarRefresh->cancelled) return;
     state.sidebarRefresh->schedule.Request(rebuild);
     StartPending(state);
+}
+
+void RunSidebarFolderEdit(AppState& state, std::function<HRESULT(std::wstring&)> work,
+                          std::function<void(AppState&, HRESULT, const std::wstring&)> finish) {
+    if (!state.sidebarRefresh) state.sidebarRefresh = std::make_shared<SidebarRefreshLoad>();
+    const auto load = state.sidebarRefresh;
+    if (load->cancelled) return;
+    if (load->edit) {
+        finish(state, HRESULT_FROM_WIN32(ERROR_BUSY), {});
+        return;
+    }
+    auto edit = std::make_shared<SidebarFolderEdit>();
+    edit->finish = std::move(finish);
+    load->edit = edit;
+    if (!state.worker.EnqueueIo([load, edit, work = std::move(work), hwnd = state.hwnd] {
+        if (load->cancelled) return;
+        try {
+            SidebarComScope com;
+            edit->result = (SUCCEEDED(com.result) || com.result == RPC_E_CHANGED_MODE)
+                ? work(edit->error) : com.result;
+        } catch (...) {
+            edit->result = E_FAIL;
+        }
+        edit->ready = true;
+        if (!load->cancelled) PostMessageW(hwnd, WM_UI_KICK, 0, 0);
+    })) {
+        load->edit.reset();
+        edit->finish(state, HRESULT_FROM_WIN32(ERROR_BUSY), {});
+    }
+}
+
+void UpdateSidebarVolumePresence(AppState& state, DWORD removed_letters, DWORD arrived_letters) {
+    fs::ProcessDrivePresence().Notify(removed_letters, arrived_letters);
+    HideDriveRows(state.sidebar.drives, fs::RemovedDriveLetters());
+    RequestSidebarRefresh(state, true);
 }
 
 bool OpenSidebarKnownFolder(AppState& state, int builtin, SidebarFolderOpenMode mode) {
@@ -175,10 +240,17 @@ bool TickSidebarRefresh(AppState& state, ULONGLONG now) {
     TickSidebarKnownFolderOpen(state);
     const auto load = state.sidebarRefresh;
     if (!load || load->cancelled) return false;
+    if (load->edit && load->edit->ready) {
+        const auto edit = std::move(load->edit);
+        RequestSidebarRefresh(state);
+        edit->finish(state, edit->result, edit->error);
+        return true;
+    }
     app::SidebarModel result;
     bool ready = false;
     bool rebuilt = false;
     bool succeeded = false;
+    DWORD optical = 0;
     {
         std::lock_guard lock(load->mutex);
         ready = load->ready;
@@ -186,6 +258,7 @@ bool TickSidebarRefresh(AppState& state, ULONGLONG now) {
             result = std::move(load->result);
             rebuilt = load->rebuilt;
             succeeded = load->succeeded;
+            optical = load->result_optical;
             load->ready = false;
         }
     }
@@ -198,11 +271,28 @@ bool TickSidebarRefresh(AppState& state, ULONGLONG now) {
         // A newer language/volume rebuild supersedes the in-flight snapshot.
         if (succeeded && !load->schedule.RebuildPending()) {
             if (rebuilt) {
+                const DWORD previous = ListedLetters(state.sidebar.drives);
+                load->last_present = ListedLetters(result.drives);
+                load->last_optical = optical;
+                const bool had_previous = load->observed;
+                load->observed = true;
+                fs::ProcessDrivePresence().Reconcile(load->last_present, previous);
+                HideDriveRows(result.drives, fs::RemovedDriveLetters());
+                const DWORD current = ListedLetters(result.drives);
                 result.system_networks = std::move(state.sidebar.system_networks);
                 state.sidebar = std::move(result);
+                SyncVisibleWatches(state);
                 SyncDeviceSidebar(state);
                 SyncSavedSearchSidebar(state);
                 ApplyRecycleOccupancy(state);
+                if (had_previous && previous != current) {
+                    NoteChangedEjectLetters(state, previous ^ current);
+                    const DWORD removed = previous & ~current;
+                    if (removed) app::ForEachWindowSharingCore(state, [removed](AppState& window) {
+                        HandleRemovedVolumeTabs(window, removed);
+                    });
+                    RefreshPath(state, L"", RefreshReason::ShellNotification);
+                }
                 applied = true;
             } else {
                 if (!result.quick_access.empty() && !SameEntries(state.sidebar.quick_access, result.quick_access)) {

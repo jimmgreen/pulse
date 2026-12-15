@@ -1,4 +1,5 @@
 #include "app_internal.h"
+#include "content_folders_menu.h"
 #include "search_query.h"
 #include "../index/content_index.h"
 #include "../ui/address_search_layout.h"
@@ -14,7 +15,7 @@ using I = l10n::StringId;
 std::wstring NormalScope(std::wstring path) {
     std::replace(path.begin(), path.end(), L'/', L'\\');
     while (path.size() > 3 && path.back() == L'\\') path.pop_back();
-    std::transform(path.begin(), path.end(), path.begin(), [](wchar_t c) { return towlower(c); });
+    index::mounted::FoldKey(path);
     return path;
 }
 bool Within(std::wstring_view path, std::wstring_view parent) {
@@ -30,11 +31,12 @@ ui::FluentMenuItem MenuItem(int command, I label, bool checked = false) {
 }
 
 std::wstring ContentIndexStatusText(AppState& s) {
-    if (s.contentSearch.InstantMode()) return l10n::Get(I::ContentInstantReady);
-    const auto config = s.contentSearch.GetConfig();
     const auto status = s.contentSearch.GetStatus();
+    if (s.contentSearch.InstantMode() && !status.indexing && !status.error) return l10n::Get(I::ContentInstantReady);
+    const auto config = s.contentSearch.GetConfig();
 
-    if (config.roots.empty()) return l10n::Get(I::ContentIndexEmpty);
+    if (config.roots.empty() && s.contentSearch.GetContentFolders().roots.empty())
+        return l10n::Get(I::ContentIndexEmpty);
     wchar_t counts[256]{};
     swprintf_s(counts, l10n::Get(I::ContentIndexStatusFormat).c_str(),
         static_cast<unsigned long long>(status.indexed_files),
@@ -65,8 +67,12 @@ void StartIndexedContentSearch(AppState& s, app::Tab& tab, const std::wstring& r
     tab.content_subscription_failure = index::ContentSubscriptionFailure::None;
     tab.content_scan_error = ERROR_SUCCESS;
     if (!tab.search_session_id) tab.search_session_id = ++s.nextIndexReq;
-    const auto split = app::SplitSearchQueryText(rest);
-    const auto config = s.contentSearch.GetConfig();
+    auto split = app::SplitSearchQueryText(rest);
+    auto config = s.contentSearch.GetConfig();
+    if (s.contentSearch.InstantMode()) {
+        index::content_remote::Normalize(split.path_prefix);
+        index::IncludeScopedFolders(config, s.contentSearch.GetContentFolders(), split.path_prefix);
+    }
     tab.search_awaiting_content = false;
     tab.search_content_active = false;
     tab.search_allow_scan = scan;
@@ -183,6 +189,8 @@ void ShowSearchOptions(AppState& s, bool management) {
         advanced.text += L"…";
         advanced.shortcut = app::ShownShortcut(L"Ctrl+Shift+F");
         items.insert(items.end() - 1, std::move(advanced));
+        app::ContentFoldersMenu folders(s);
+        if (s.addressSearchContent) folders.Append(s, items, s.addressSearchRoot);
         POINT anchor{};
         if (s.addressSearching) {
             const auto layout = ui::LayoutAddressSearch(s.renderer.SearchBarRect(static_cast<float>(s.compositor.Width())), s.scale);
@@ -201,6 +209,7 @@ void ShowSearchOptions(AppState& s, bool management) {
             return;
         }
         const int command = s.menu->TrackPopup(anchor, std::move(items));
+        if (folders.Handle(s, command)) return;
         if (command == 6) { ShowAdvancedSearch(s, false); return; }
         if (command == 5) { OpenSettingsTab(s, 1); return; }
         bool search = false;

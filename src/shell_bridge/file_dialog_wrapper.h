@@ -36,6 +36,13 @@ struct FileDialogShowObservation {
     NativeReason contract_reason = NativeReason::None;
     FileDialogShowFallback fallback = FileDialogShowFallback::None;
     FileDialogShowFailurePhase failure_phase = FileDialogShowFailurePhase::None;
+
+    // After dispatch, only ShowNative may explicitly authorize a retry. A
+    // missing visibility flag is not proof that the user saw no dialog.
+    bool FailedBeforeDispatch() const noexcept {
+        return FAILED(result) && result != HRESULT_FROM_WIN32(ERROR_CANCELLED) &&
+            !native_fallback && !provider_started && !ui_shown.value_or(false);
+    }
 };
 struct FileDialogBridgeServices {
     std::wstring executable;
@@ -70,6 +77,9 @@ struct FileDialogBridgeServices {
     // and reads results through this wrapper. true answers that query with the
     // native interface and keeps Pulse eligible; false keeps the native dialog.
     bool private_interface_passthrough = false;
+    // Set by the GetOpenFileName/GetSaveFileName adapter: its own event sinks
+    // (working-directory tracking, hook bridge) are not the caller's.
+    bool legacy_adapter = false;
     // Optional: load inprocess_provider only when a Show actually takes the
     // in-process route (a pulse.exe Show never loads it). Called on the Show
     // STA; null means the provider is unavailable and that Show stays native.

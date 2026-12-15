@@ -547,6 +547,74 @@ fn unzip_reads_zip64_end_records() {
 }
 
 #[test]
+fn unzip_visit_central_windows_and_stops() {
+    fn record(name: &[u8], extra: &[u8], comment: usize) -> Vec<u8> {
+        let mut r = vec![0; 46];
+        r[..4].copy_from_slice(b"PK\x01\x02");
+        r[28..30].copy_from_slice(&(name.len() as u16).to_le_bytes());
+        r[30..32].copy_from_slice(&(extra.len() as u16).to_le_bytes());
+        r[32..34].copy_from_slice(&(comment as u16).to_le_bytes());
+        r.extend_from_slice(name);
+        r.extend_from_slice(extra);
+        r.resize(r.len() + comment, 0);
+        r
+    }
+    type Visited = Vec<(Vec<u8>, usize, u32, u64)>;
+    struct State {
+        stop: usize,
+        seen: Visited,
+    }
+    unsafe extern "C" fn collect(ctx: *mut c_void, entry: *const PulseUnzipEntry) -> u32 {
+        let state = &mut *ctx.cast::<State>();
+        let e = &*entry;
+        let name = std::slice::from_raw_parts(e.name, e.name_len as usize);
+        state.seen.push((name.to_vec(), e.name as usize, e.flags, e.size));
+        (state.seen.len() != state.stop) as u32
+    }
+    let run = |data: &[u8], max: usize, stop| {
+        let mut state = State { stop, seen: Vec::new() };
+        let mut used = usize::MAX;
+        let status = unsafe { pulse_unzip_visit_central(data.as_ptr(), data.len(), max, Some(collect),
+            (&mut state as *mut State).cast(), &mut used) };
+        (status, used, state.seen)
+    };
+    let raw = b"legacy";
+    let unicode = "資料/".as_bytes();
+    let mut extra = vec![0x75, 0x70, (5 + unicode.len()) as u8, 0, 1];
+    extra.extend_from_slice(&crc32fast::hash(raw).to_le_bytes());
+    extra.extend_from_slice(unicode);
+    extra.extend_from_slice(&[1, 0, 8, 0]);
+    extra.extend_from_slice(&0x1_0000_0042u64.to_le_bytes());
+    let mut a = record(raw, &extra, 0);
+    a[24..28].fill(0xff);
+    let b = record(b"b", &[], 65535);
+    let mut both = [a.as_slice(), &b].concat();
+    let (status, used, seen) = run(&both, 3, 0);
+    assert_eq!((status, used, seen.len()), (PULSE_UNZIP_VISIT_OK, both.len(), 2));
+    assert_eq!(seen[0], (unicode.to_vec(), both.as_ptr() as usize + 46 + raw.len() + 9,
+        unzip::FLAG_DIR | unzip::FLAG_SUPPORTED | unzip::FLAG_UTF8, 0x1_0000_0042));
+    assert_eq!(seen[1].0, b"b");
+    for tail in [1, 4, 45, 46, b.len() - 1] {
+        let (status, used, seen) = run(&both[..a.len() + tail], 3, 0);
+        assert_eq!((status, used, seen.len()), (PULSE_UNZIP_VISIT_MORE, a.len(), 1));
+    }
+    for (limit, stop, n, bytes) in [(0, 0, 0, 0), (1, 0, 1, a.len()), (3, 1, 1, a.len()), (2, 0, 2, both.len())] {
+        let (status, used, seen) = run(&both, limit, stop);
+        assert_eq!((status, used, seen.len()), (PULSE_UNZIP_VISIT_STOP, bytes, n));
+    }
+    both[a.len()] = b'X';
+    let (status, used, seen) = run(&both, 3, 0);
+    assert_eq!((status, used, seen.len()), (unzip::ERROR_INVALID_DATA, a.len(), 1));
+    // Truncated required ZIP64 value in an otherwise complete extra field.
+    let mut broken = record(b"x", &[1, 0, 1, 0, 42], 0);
+    broken[24..28].fill(0xff);
+    assert_eq!(run(&broken, 1, 0), (unzip::ERROR_INVALID_DATA, 0, Vec::new()));
+    a[46 + raw.len() + 5] ^= 1; // corrupt Unicode path CRC: fall back to original
+    assert_eq!(run(&a, 2, 0).2[0].0, raw);
+    assert_eq!(run(&[], 1, 0), (PULSE_UNZIP_VISIT_OK, 0, Vec::new()));
+}
+
+#[test]
 fn unzip_layout_matches_the_header() {
     assert_eq!(std::mem::size_of::<PulseUnzipEntry>(), 56);
     assert_eq!(std::mem::offset_of!(PulseUnzipEntry, method), 16);
@@ -554,4 +622,79 @@ fn unzip_layout_matches_the_header() {
     assert_eq!(std::mem::offset_of!(PulseUnzipEntry, compressed), 48);
     assert_eq!(std::mem::size_of::<PulseUnzipJob>(), 24);
     assert_eq!(std::mem::size_of::<PulseUnzipOutcome>(), 32);
+}
+
+#[test]
+fn unzip_read_member_and_stream_match_full_contents() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let d = dir("unzip_mem");
+    let big = text(180_000);
+    let raw = noise(64, 0x1234_5678);
+    let p_big = fixture(&d, "big.xml", &big);
+    let p_raw = fixture(&d, "raw.bin", &raw);
+    let entries_in = vec![
+        Src { path: wide(&p_big), name: wide_str("word/document.xml"), size: big.len() as u64, dir: false },
+        Src { path: wide(&p_raw), name: wide_str("word/raw.bin"), size: raw.len() as u64, dir: false },
+    ];
+    let zip = d.join("doc.docx");
+    assert_eq!(run(&zip, &entries_in, 4, false, None).status, 0);
+
+    // Hold a concurrent write lock (like Word/WPS keeping the file open) while reading.
+    let _writer = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0x1 | 0x2 | 0x4)
+        .open(&zip)
+        .unwrap();
+
+    let h = open_zip(&zip).unwrap();
+
+    unsafe extern "C" fn collect(ctx: *mut c_void, data: *const u8, len: usize) -> u32 {
+        let buf = &mut *ctx.cast::<Vec<u8>>();
+        buf.extend_from_slice(std::slice::from_raw_parts(data, len));
+        1
+    }
+
+    for (idx, expected) in [(0usize, &big), (1usize, &raw)] {
+        let mut got = Vec::new();
+        let mut trunc = 99u32;
+        let st = unsafe {
+            pulse_unzip_read_member(h.0, idx, 1024 * 1024, 0, Some(collect), (&mut got as *mut Vec<u8>).cast(), &mut trunc)
+        };
+        assert_eq!((st, trunc), (0, 0));
+        assert_eq!(&got, expected);
+
+        // Streamed read in awkward chunk size (777 bytes)
+        let mut stream: *mut PulseUnzipStream = std::ptr::null_mut();
+        assert_eq!(unsafe { pulse_unzip_stream_open(h.0, idx, &mut stream) }, 0);
+        let mut streamed = Vec::new();
+        let mut tmp = [0u8; 777];
+        loop {
+            let mut n = 0usize;
+            assert_eq!(unsafe { pulse_unzip_stream_read(stream, tmp.as_mut_ptr(), tmp.len(), &mut n) }, 0);
+            if n == 0 {
+                break;
+            }
+            streamed.extend_from_slice(&tmp[..n]);
+        }
+        unsafe { pulse_unzip_stream_close(stream) };
+        assert_eq!(&streamed, expected);
+    }
+
+    // Prefix limit vs strict limit
+    let mut prefix = Vec::new();
+    let mut trunc = 0u32;
+    assert_eq!(
+        unsafe { pulse_unzip_read_member(h.0, 0, 1024, 1, Some(collect), (&mut prefix as *mut Vec<u8>).cast(), &mut trunc) },
+        0
+    );
+    assert_eq!((trunc, prefix.len()), (1, 1024));
+    assert_eq!(prefix, &big[..1024]);
+
+    let mut strict = Vec::new();
+    assert_eq!(
+        unsafe { pulse_unzip_read_member(h.0, 0, 1024, 0, Some(collect), (&mut strict as *mut Vec<u8>).cast(), &mut trunc) },
+        unzip::ERROR_INSUFFICIENT_BUFFER
+    );
 }

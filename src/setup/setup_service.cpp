@@ -52,7 +52,7 @@ DWORD SwitchServiceRuntime(const wchar_t* name, const std::wstring& executable, 
     const std::wstring command = L"\"" + executable + L"\" --service";
     const DWORD stopped = StopService(name, 15000);
     if (stopped) return stopped;
-    if (!ChangeServiceConfigW(svc.h, SERVICE_NO_CHANGE, SERVICE_AUTO_START, SERVICE_NO_CHANGE,
+    if (!ChangeServiceConfigW(svc.h, SERVICE_NO_CHANGE, SERVICE_DEMAND_START, SERVICE_NO_CHANGE,
         command.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr)) return GetLastError();
     return ERROR_SUCCESS;
 }

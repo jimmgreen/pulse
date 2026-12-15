@@ -110,6 +110,7 @@ void ShowAddressSearchHistory(AppState& s) {
                 ui::FluentMenuItem item;
                 item.text = l10n::Get(id);
                 item.enabled = false;
+                item.heading = true;
                 items.push_back(std::move(item));
             };
             const auto first = filter.find_first_not_of(L" \t");

@@ -25,16 +25,27 @@ namespace pulse::app {
 // grouped by values the media property reader found: offered only in the
 // group wheel of a picture / music / video folder and kept for the session
 // only (FolderGroupPrefs never writes them).
+// Extension0..3 are the extension column groups (pulse.columns): kept for the
+// session only (FolderGroupPrefs never writes them), mirroring Media*.
 enum class GroupBy : uint8_t { None = 0, Name = 1, Date = 2, Type = 3, Size = 4, Tag = 5, Location = 6, ThisPc = 7,
                                Network = 8, AiDup = 9, MediaMonth = 10, MediaCamera = 11, MediaAlbum = 12,
-                               MediaArtist = 13, MediaTier = 14 };
+                               MediaArtist = 13, MediaTier = 14,
+                               Extension0 = 15, Extension1 = 16, Extension2 = 17, Extension3 = 18 };
 
 constexpr GroupBy GroupByFromInt(int v) noexcept {
-    return v >= 1 && v <= 14 ? static_cast<GroupBy>(v) : GroupBy::None;
+    return v >= 1 && v <= 18 ? static_cast<GroupBy>(v) : GroupBy::None;
 }
 
 constexpr bool IsMediaGroup(GroupBy g) noexcept {
     return g >= GroupBy::MediaMonth && g <= GroupBy::MediaTier;
+}
+
+constexpr bool IsExtensionGroup(GroupBy g) noexcept {
+    return g >= GroupBy::Extension0 && g <= GroupBy::Extension3;
+}
+
+constexpr size_t ExtensionGroupIndex(GroupBy g) noexcept {
+    return static_cast<size_t>(g) - static_cast<size_t>(GroupBy::Extension0);
 }
 
 // Parent folder of a virtual-view entry (full_path), without the \\?\ prefix.
@@ -80,6 +91,13 @@ using MediaGroupSource = std::shared_ptr<const MediaGroupMap> (*)(const std::wst
 void SetMediaGroupSource(MediaGroupSource source) noexcept;
 std::shared_ptr<const MediaGroupMap> MediaGroupsForFolder(const std::wstring& folder, GroupBy g);
 
+// Extension column grouping (pulse.columns, GroupBy::Extension0..3):
+// registered by extension_columns_ui.cpp at startup; tests have none.
+using ExtensionGroupMap = MediaGroupMap;
+using ExtensionGroupSource = std::shared_ptr<const ExtensionGroupMap> (*)(const std::wstring& folder, GroupBy g);
+void SetExtensionGroupSource(ExtensionGroupSource source) noexcept;
+std::shared_ptr<const ExtensionGroupMap> ExtensionGroupsForFolder(const std::wstring& folder, GroupBy g);
+
 // Local-time day boundaries (FILETIME ticks, UTC) used by the date buckets.
 // Built once per sort / span pass so every comparison sees the same "today".
 struct GroupClock {
@@ -90,8 +108,9 @@ struct GroupClock {
     // GroupCompare takes the column from its own argument.
     ui::SortColumn date_column = ui::SortColumn::Mtime;
     FolderSortMode folders = FolderSortMode::Mixed;
-    std::shared_ptr<const TagGroupMap> tags;  // GroupBy::Tag only
-    std::shared_ptr<const MediaGroupMap> media;  // Media* only
+    std::shared_ptr<const TagGroupMap> tags;            // GroupBy::Tag only
+    std::shared_ptr<const MediaGroupMap> media;         // Media* only
+    std::shared_ptr<const ExtensionGroupMap> extension; // Extension0..3 only
 };
 GroupClock MakeGroupClock(ui::SortColumn sort_column = ui::SortColumn::Mtime);
 
@@ -127,9 +146,10 @@ int GroupCompareRanks(const fs::DirEntry& a, const fs::DirEntry& b, GroupBy g,
 // Stable key for collapse state ("d3", "t:pdf", ...).
 std::wstring GroupKey(const fs::DirEntry& e, GroupBy g, const GroupClock& clock);
 
-// A media group's title for `rank`; empty for folders (-1) and unknown values,
-// which the callers name.
+// A media or extension group's title for `rank`; empty for folders (-1) and
+// unknown values, which the callers name.
 std::wstring MediaGroupLabel(const GroupClock& clock, int rank);
+std::wstring ExtensionGroupLabel(const GroupClock& clock, int rank);
 
 // Stable in-place reorder of `entries` (and `parallel`, if the same size) into
 // group order; order inside a group is kept. For views whose order comes from
@@ -173,6 +193,7 @@ public:
     // per-folder choices go. Virtual views (Recent, search, tags, recycle bin) keep theirs.
     void ApplyToAll(GroupBy by);
     std::optional<GroupBy> Default() const { return default_; }
+    void ClearDefault() noexcept { default_.reset(); }
     void Clear() { groups_.clear(); default_.reset(); }
     void AppendJson(std::wstring& out) const;
     void ReadJson(const std::wstring& json);

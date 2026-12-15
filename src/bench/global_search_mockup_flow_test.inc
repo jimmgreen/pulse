@@ -34,6 +34,26 @@ int RunMockupFlow(const std::filesystem::path& destination, bool interactive) {
     window.SetEvents(events);
     check(window.Show(nullptr, false, 1, files.wstring()), "native mockup window opens");
     auto& state = pulse::GlobalSearchWindowTestPeer::Get(window);
+    // Recent history is no longer a visible result list. Supply this fixture's
+    // actual files through the same result acceptance path as the index.
+    const auto show_files = [&] {
+        SetWindowTextW(state.edit, L"*");
+        KillTimer(state.hwnd, pulse::kDebounce);
+        state.providers.ExpectNetwork(false);
+        pulse::index::SearchResult results;
+        for (const auto& recent : context.recent_files) {
+            pulse::index::Hit hit;
+            hit.path = recent.path;
+            hit.name = std::filesystem::path(hit.path).filename().wstring();
+            hit.is_dir = recent.directory;
+            results.hits.push_back(std::move(hit));
+        }
+        results.total = results.hits.size();
+        state.AcceptFilenames(false, state.generation, std::move(results));
+        check(state.rows.size() == context.recent_files.size() && state.height > state.Header(),
+            "fixture search expands to expose every local sample");
+    };
+    show_files();
     auto click = [&](State::Hot kind, int index) {
         state.Render();
         const auto hit = std::find_if(state.hot.begin(), state.hot.end(), [&](const auto& h) { return h.kind == kind && h.index == index; });
@@ -90,10 +110,12 @@ int RunMockupFlow(const std::filesystem::path& destination, bool interactive) {
         state.selected = static_cast<int>(toggle - state.commands.begin());
         SendMessageW(state.edit, WM_KEYDOWN, VK_RETURN, 0);
         check(state.grid_view && !state.command_mode, "Enter executes view command and restores results");
+        show_files();
         click(State::HotView, 0);
     } else check(false, "view command is available");
     SetWindowTextW(state.edit, L"");
     check(staged.size() == 2, "staging survives a different query");
+    show_files();
     state.selected = 0; state.keyboard_nav = true;
     SendMessageW(state.edit, WM_KEYDOWN, VK_RIGHT, 0);
     const auto deadline = GetTickCount64() + 5000;
@@ -108,6 +130,7 @@ int RunMockupFlow(const std::filesystem::path& destination, bool interactive) {
         "leaving folder cancels and discards late enumeration");
     const auto csv = output / L"sample.csv";
     std::ofstream(csv) << "Name,Count\nAlpha,12\nBeta,34\n";
+    show_files();
     State::Row csv_row;
     csv_row.path = csv.wstring(); csv_row.name = L"sample.csv";
     state.rows = {csv_row}; state.selected = 0; state.preview_open = true;
@@ -121,7 +144,7 @@ int RunMockupFlow(const std::filesystem::path& destination, bool interactive) {
     preview_surface.CaptureNextFrame(); pulse::ui::DetailsPreviewProbe::Render(state.preview);
     check(CapturePresentedFrame(preview_surface, (output / L"csv-preview.png").wstring()), "capture shared CSV preview");
     preview_surface.ReleaseHeldFrame();
-    state.preview_open = false; state.Changed(true); Pump(50);
+    state.preview_open = false; show_files(); Pump(50);
     static State* menu_state = nullptr;
     static bool menu_owner_visible = false, menu_escape_sent = false;
     menu_state = &state; menu_owner_visible = menu_escape_sent = false;

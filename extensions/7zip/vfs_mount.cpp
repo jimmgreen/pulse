@@ -16,9 +16,29 @@
 #include "engine.h"
 
 namespace fs = std::filesystem;
+using pulse::seven_zip::BrowseSession;
 
 namespace {
 std::atomic<uint64_t> g_stage_sequence{0};
+
+struct ArchiveStamp {
+    DWORD volume, index_hi, index_lo, size_hi, size_lo, write_hi, write_lo;
+    bool operator==(const ArchiveStamp&) const = default;
+};
+
+// Only called from VFS workers. Replacing an archive with the same name must
+// never carry a previous password or a decrypted directory across to it.
+std::optional<ArchiveStamp> FileStamp(const std::wstring& path) {
+    HANDLE file = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return {};
+    BY_HANDLE_FILE_INFORMATION data{};
+    const bool ok = GetFileInformationByHandle(file, &data) != FALSE;
+    CloseHandle(file);
+    if (!ok) return {};
+    return ArchiveStamp{data.dwVolumeSerialNumber, data.nFileIndexHigh, data.nFileIndexLow, data.nFileSizeHigh,
+                        data.nFileSizeLow, data.ftLastWriteTime.dwHighDateTime, data.ftLastWriteTime.dwLowDateTime};
+}
 
 std::string WideToUtf8(std::wstring_view text) {
     if (text.empty()) return {};
@@ -221,6 +241,7 @@ struct ArchiveVfsManager::MountData {
     std::wstring archive_path;
     std::string display_name;
     bool writable = false;
+    uint32_t code_page = 0;
     std::mutex write_mu;      // one modification at a time per archive
     std::wstring last_backup; // guarded by write_mu; the state before the last modification
     // Seen while listing: an item needs a password (or the listing itself does).
@@ -236,28 +257,44 @@ struct ArchiveVfsManager::MountData {
     };
 
     struct Tree {
+        std::shared_ptr<BrowseSession> session;
+        std::optional<ArchiveStamp> stamp;
         std::vector<Node> nodes; // index 0 = root directory ("")
         std::unordered_map<std::string, size_t> by_lower_path;
     };
 
     std::mutex mu;
     std::condition_variable cv;
-    bool loaded = false;
     bool loading = false;
-    engine::Status load_status = engine::Status::Ok;
     std::shared_ptr<const Tree> tree;
 
-    MountData(std::wstring path, std::string name)
-        : archive_path(std::move(path)), display_name(std::move(name)), writable(WritableArchivePath(archive_path)) {}
+    BrowseSession::Prompt prompt;
+    std::shared_ptr<BrowseSession> session;
 
-    uint32_t ReadonlyFlag() const noexcept { return writable ? 0u : static_cast<uint32_t>(PULSE_VFS_ENTRY_READONLY); }
+    MountData(std::wstring path, std::string name, BrowseSession::Prompt ask, std::optional<uint32_t> zip_names)
+        : archive_path(std::move(path)), display_name(std::move(name)), writable(!zip_names && WritableArchivePath(archive_path)),
+          code_page(zip_names.value_or(0)), prompt(std::move(ask)) {}
+
+    uint32_t ReadonlyFlag() const noexcept {
+        return writable && !encrypted.load() ? 0u : static_cast<uint32_t>(PULSE_VFS_ENTRY_READONLY);
+    }
+
+    void ResetLocked() {
+        if (session) session->Close();
+        session.reset();
+        tree.reset();
+    }
+
+    void LockArchive() {
+        std::lock_guard lock(mu);
+        if (loading || encrypted.load() || (session && session->Protected())) ResetLocked();
+    }
 
     // Forget the listing so the next call reads the archive again.
     void Reload() {
         std::lock_guard lock(mu);
         if (loading) return;  // the running load reads the new file anyway
-        loaded = false;
-        tree.reset();
+        ResetLocked();
     }
 
     static bool ArchiveKey(std::string_view rel_path, std::wstring& out) {
@@ -301,8 +338,14 @@ struct ArchiveVfsManager::MountData {
         const std::wstring dest = Utf8ToWide(dest_dir_utf8);
         if (dest.empty()) return PULSE_ERROR_ARGUMENT;
         const auto cancelled = [&op]() { return op.Cancelled(); };
-        const engine::ExtractResult res = engine::ExtractSelected(archive_path, entries, base, dest, cancelled, Forward(op), {},
-                                                                  engine::Budget::DefaultExtractBudget());
+        std::shared_ptr<const Tree> snapshot;
+        const auto status = EnsureLoaded(cancelled, snapshot);
+        if (status != PULSE_OK) return status;
+        auto budget = engine::DefaultExtractBudget();
+        budget.zip_code_page = code_page;
+        const auto res = snapshot->session->Run(archive_path, cancelled, [&](const engine::AskPassword& ask) {
+            return engine::ExtractSelected(archive_path, entries, base, dest, cancelled, Forward(op), ask, budget);
+        });
         if (res.status != engine::Status::Ok && !res.error.empty()) op.Message(res.error);
         return MapEngineStatus(res.status);
     }
@@ -387,7 +430,7 @@ struct ArchiveVfsManager::MountData {
         if (!last_backup.empty()) DeleteFileW(last_backup.c_str());
     }
 
-    std::shared_ptr<const Tree> BuildTree(const engine::Listing& listing) const {
+    std::shared_ptr<Tree> BuildTree(const engine::Listing& listing) const {
         auto built = std::make_shared<Tree>();
         Node root;
         root.entry.name = display_name;
@@ -464,47 +507,67 @@ struct ArchiveVfsManager::MountData {
 
     PulseStatus EnsureLoaded(const std::function<bool()>& cancelled, std::shared_ptr<const Tree>& out_tree) {
         out_tree.reset();
+        std::shared_ptr<BrowseSession> visit;
+        {
+            std::lock_guard lock(mu);
+            // An ordinary folder stat stays a pure in-memory lookup.
+            if (tree && !encrypted.load() && !tree->session->Protected() && !tree->session->Closed()) {
+                out_tree = tree;
+                return PULSE_OK;
+            }
+        }
+        const auto stamp = FileStamp(archive_path);
         {
             std::unique_lock lock(mu);
             while (loading) {
                 if (cancelled && cancelled()) return PULSE_ERROR_STATE;
-                cv.wait(lock);
+                cv.wait_for(lock, std::chrono::milliseconds(50));
             }
-            if (loaded) {
-                if (load_status != engine::Status::Ok || !tree) return MapEngineStatus(load_status);
+            if (tree && (!stamp || tree->stamp != stamp || tree->session->Closed())) ResetLocked();
+            if (tree) {
                 out_tree = tree;
                 return PULSE_OK;
             }
+            visit = session = std::make_shared<BrowseSession>(prompt, [path = archive_path, stamp] {
+                return stamp && FileStamp(path) == stamp;
+            });
             loading = true;
         }
 
         engine::Budget budget = engine::Budget::PreviewBudget();
+        budget.zip_code_page = code_page;
         budget.max_entries = 50000;
         budget.max_duration_ms = 15000;
         budget.max_total_bytes = 256ull << 20;
         budget.max_single_bytes = 256ull << 20;
 
-        const engine::Listing listing = engine::List(archive_path, cancelled, {}, 50000, budget);
-        if (listing.status == engine::Status::NeedPassword || listing.status == engine::Status::WrongPassword ||
-            std::any_of(listing.entries.begin(), listing.entries.end(), [](const engine::Entry& e) { return e.encrypted; }))
-            encrypted.store(true, std::memory_order_relaxed);
-        std::shared_ptr<const Tree> built;
-        if (listing.status == engine::Status::Ok) {
-            built = BuildTree(listing);
+        engine::Listing listing;
+        std::shared_ptr<Tree> built;
+        try {
+            listing = visit->Run(archive_path, cancelled, [&](const engine::AskPassword& ask) {
+                return engine::List(archive_path, cancelled, ask, 50000, budget);
+            });
+            encrypted.store(visit->Protected() || std::any_of(listing.entries.begin(), listing.entries.end(),
+                [](const engine::Entry& e) { return e.encrypted; }));
+            if (listing.status == engine::Status::Ok) {
+                built = BuildTree(listing);
+                built->session = visit;
+                built->stamp = stamp;
+            }
+        } catch (...) {
+            listing.status = engine::Status::IoError;
         }
 
         {
             std::lock_guard lock(mu);
             loading = false;
-            if (listing.status != engine::Status::Cancelled && (!cancelled || !cancelled())) {
-                loaded = true;
-                load_status = listing.status;
+            if (!visit->Closed() && listing.status == engine::Status::Ok && (!cancelled || !cancelled())) {
                 tree = built;
             }
             cv.notify_all();
         }
 
-        if (cancelled && cancelled()) return PULSE_ERROR_STATE;
+        if (visit->Closed() || (cancelled && cancelled())) return PULSE_ERROR_STATE;
         if (listing.status != engine::Status::Ok) return MapEngineStatus(listing.status);
         out_tree = std::move(built);
         return out_tree ? PULSE_OK : PULSE_ERROR_STATE;
@@ -605,13 +668,15 @@ struct ArchiveVfsManager::MountData {
         if (staged_path.empty()) return PULSE_ERROR_STATE;
 
         engine::Budget extract_budget = engine::Budget::DefaultExtractBudget();
+        extract_budget.zip_code_page = code_page;
         extract_budget.max_single_bytes = 512ull << 20;
         extract_budget.max_total_bytes = 512ull << 20;
         extract_budget.max_duration_ms = 60000;
 
-        const engine::ExtractResult res = engine::ExtractEntry(
-            archive_path, node.archive_entry_path, staged_path.wstring(),
-            cancelled, {}, {}, extract_budget);
+        const auto res = snapshot->session->Run(archive_path, cancelled, [&](const engine::AskPassword& ask) {
+            return engine::ExtractEntry(archive_path, node.archive_entry_path, staged_path.wstring(),
+                                        cancelled, {}, ask, extract_budget);
+        });
         if (res.status != engine::Status::Ok) {
             DeleteFileW(staged_path.c_str());
             return MapEngineStatus(res.status);
@@ -655,6 +720,8 @@ void ArchiveVfsManager::Clear() noexcept {
     std::vector<MountRecord> old;
     {
         std::lock_guard lock(mutex_);
+        for (auto& mount : mounts_) mount.data->LockArchive();
+        active_mount_.clear();
         old = std::move(mounts_);
         mounts_.clear();
         vfs_ = pulse::sdk::VfsClient{};
@@ -672,9 +739,25 @@ size_t ArchiveVfsManager::MountCount() const noexcept {
     return mounts_.size();
 }
 
-PulseStatus ArchiveVfsManager::OpenArchive(const std::wstring& archive_path, bool new_tab) {
+void ArchiveVfsManager::Navigation(std::string_view directory) {
+    constexpr std::string_view prefix = "pulse:vfs:pulse.7zip/";
+    std::string_view next;
+    if (directory.starts_with(prefix)) {
+        directory.remove_prefix(prefix.size());
+        next = directory.substr(0, directory.find('/'));
+    }
+    std::lock_guard lock(mutex_);
+    if (active_mount_ == next) return;
+    for (const auto& mount : mounts_) {
+        if (mount.mount_id == active_mount_) mount.data->LockArchive();
+    }
+    active_mount_ = next;
+}
+
+PulseStatus ArchiveVfsManager::OpenArchive(const std::wstring& archive_path, bool new_tab, std::optional<uint32_t> zip_names) {
     if (archive_path.empty()) return PULSE_ERROR_ARGUMENT;
-    const std::wstring key = CanonicalArchiveKey(archive_path);
+    auto key = CanonicalArchiveKey(archive_path);
+    if (zip_names) key += L"?zip-page=" + std::to_wstring(*zip_names);
     const std::string display_name = MakeDisplayName(archive_path);
     const uint32_t open_mode = new_tab ? PULSE_VFS_OPEN_NEW_TAB : PULSE_VFS_OPEN_CURRENT_TAB;
 
@@ -689,6 +772,7 @@ PulseStatus ArchiveVfsManager::OpenArchive(const std::wstring& archive_path, boo
                 mounts_.erase(mounts_.begin() + static_cast<std::ptrdiff_t>(i));
                 mounts_.push_back(std::move(rec));
             }
+            mounts_.back().data->LockArchive();
             return mounts_.back().handle.Open({}, open_mode);
         }
     }
@@ -704,11 +788,12 @@ PulseStatus ArchiveVfsManager::OpenArchive(const std::wstring& archive_path, boo
     }
 
     if (mounts_.size() >= kMaxMounts) {
+        mounts_.front().data->LockArchive();
         evicted.push_back(std::move(mounts_.front()));
         mounts_.erase(mounts_.begin());
     }
 
-    auto state = std::make_shared<MountData>(archive_path, display_name);
+    auto state = std::make_shared<MountData>(archive_path, display_name, prompt_, zip_names);
     pulse::sdk::VfsProviderCallbacks cb;
     cb.capabilities = PULSE_VFS_CAP_LIST_DIR | PULSE_VFS_CAP_EXTRACT_FILE | PULSE_VFS_CAP_STAT | PULSE_VFS_CAP_EXTRACT_ITEMS |
                       (state->writable ? PULSE_VFS_CAP_MODIFY : PULSE_VFS_CAP_READONLY);

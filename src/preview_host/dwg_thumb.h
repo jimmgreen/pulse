@@ -20,4 +20,6 @@ bool ExtractDwgThumbnail(const std::wstring& path, UINT max_edge,
                          UINT& source_width, UINT& source_height,
                          std::wstring* error);
 
+void ReleaseDwgWicFactory() noexcept;
+
 } // namespace pulse::preview

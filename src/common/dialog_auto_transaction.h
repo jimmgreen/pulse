@@ -18,6 +18,7 @@ struct RegistrationApi {
     std::function<DWORD(Architecture, const std::wstring&)> disable_for;
     std::function<DWORD(Architecture, const std::wstring&, const std::wstring&)> enable_if_disabled_for{};
     std::function<DWORD(Architecture, const std::wstring&, const std::wstring&, bool&)> enable_if_retired_disabled_for{};
+    std::function<DWORD(Architecture, const std::wstring&, const std::wstring&)> rebind_active{};
 };
 struct RegistrationTargetResult {
     RegistrationTarget target;

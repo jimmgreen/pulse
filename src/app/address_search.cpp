@@ -1,5 +1,8 @@
 #include "app_internal.h"
+#include "search_response.h"
+#include "../fs/device_path.h"
 #include "../index/content_scope.h"
+#include "../index/content_folders.h"
 #include "../index/content_search_protocol.h"
 #include "search_query.h"
 #include "../common/localization.h"
@@ -167,6 +170,7 @@ void ExitAddressSearch(AppState& s) {
 
 void ShowAddressSearch(AppState& s) {
     if (!s.appPrefs.search_enabled) return;   // search off: only the folder filter remains
+    if (!s.index.Connected()) s.index.RefreshVolumesAsync();
     if (s.addressSearching && s.hwndAddressEdit) {
         SetForegroundWindow(GetAncestor(s.hwndAddressEdit, GA_ROOT));
         SetFocus(s.hwndAddressEdit);
@@ -310,7 +314,10 @@ void QueueAddressSearch(AppState& s) {
         SubmitAddressSearch(s, true);
         return;
     }
-    s.addressLiveDue = GetTickCount64() + (s.addressSearchContent ? 150 : 100);
+    const auto length = s.hwndAddressEdit ? GetWindowTextLengthW(s.hwndAddressEdit) : 0;
+    s.addressLiveDue = GetTickCount64() + app::SearchInputDelay(s.addressSearchContent,
+        static_cast<size_t>(length), s.addressSearchContent && s.addressSearchCurrent &&
+        s.contentSearch.HasContentFolder(s.addressSearchRoot));
 }
 
 void FlushAddressSearch(AppState& s) {
@@ -447,6 +454,20 @@ void ShowAddressSearchScope(AppState& s) {
         return;
     }
     if (!s.addressSearching || !EnsureMenu(s)) return;
+    // A phone is not an index scope. Offer the existing list filter instead,
+    // even after live name search has navigated to its first results page.
+    const auto* owner = ActiveTab(s);
+    const auto generation = owner ? owner->view_generation : 0;
+    const HWND editor = s.hwndAddressEdit;
+    std::wstring device_folder;
+    if (owner && editor && !s.addressSearchContent && s.addressSearchRoot.empty()) {
+        if (IsDeviceTab(owner)) device_folder = owner->current_path;
+        else if (IsAddressSearchResults(owner) && owner->search_origin_valid &&
+                 fs::IsDevicePath(owner->search_origin_path))
+            device_folder = owner->search_origin_path;
+    }
+    constexpr int filter_device = 4;
+    constexpr int filter_capacity = 512;  // SyncFilterEditor / HideFilterEditor
     std::vector<ui::FluentMenuItem> items(3);
     items[0].command = 1;
     items[0].text = l10n::Get(l10n::StringId::LocationCurrent);
@@ -454,6 +475,13 @@ void ShowAddressSearchScope(AppState& s) {
     items[0].checked = s.addressSearchCurrent;
     items[0].radio = s.addressSearchCurrent;
     items[0].radio_group = true;
+    if (!device_folder.empty()) {
+        items[0].command = filter_device;
+        items[0].text = l10n::Get(l10n::StringId::HelpFilter);
+        items[0].detail = l10n::Get(l10n::StringId::HintFiltering);
+        items[0].enabled = !s.addressSearchComposing && GetWindowTextLengthW(editor) < filter_capacity;
+        items[0].checked = items[0].radio = items[0].radio_group = false;
+    }
     items[1].command = 2;
     items[1].text = l10n::Get(l10n::StringId::LocationIndexed);
     items[1].checked = !s.addressSearchCurrent;
@@ -468,7 +496,33 @@ void ShowAddressSearchScope(AppState& s) {
     anchor.x -= ui::FluentMenu::kShadowMargin;
     anchor.y += static_cast<LONG>(4 * s.scale) - ui::FluentMenu::kShadowMargin;
     s.addressIgnoreKillFocus = true;
+    // TrackPopup pumps timers. Don't launch the pending global query while
+    // choosing a local filter, or let a stale menu edit a different tab.
+    const auto live_due = s.addressLiveDue, history_due = s.addressHistoryDue;
+    if (!device_folder.empty()) s.addressLiveDue = s.addressHistoryDue = 0;
     const int command = s.menu->TrackPopup(anchor, std::move(items));
+    if (!device_folder.empty()) {
+        if (!s.addressSearching || s.hwndAddressEdit != editor || ActiveTab(s) != owner ||
+            owner->view_generation != generation || s.addressSearchContent || !s.addressSearchRoot.empty()) {
+            s.addressIgnoreKillFocus = false;
+            return;
+        }
+        if (command == filter_device && !s.addressSearchComposing && GetWindowTextLengthW(editor) < filter_capacity) {
+            wchar_t draft[filter_capacity]{};
+            GetWindowTextW(editor, draft, filter_capacity);
+            s.addressIgnoreKillFocus = false;
+            ExitAddressSearch(s);  // Cancels the pending generation before returning to the device.
+            if (ActiveTab(s) != owner || owner->current_path != device_folder) return;
+            ShowFilterEditor(s);
+            if (*draft && s.filterEditing && s.hwndFilterEdit && ActiveTab(s) == owner) {
+                SetWindowTextW(s.hwndFilterEdit, draft);
+                SyncFilterEditor(s);
+            }
+            return;
+        }
+        if (!s.addressLiveDue) s.addressLiveDue = live_due;
+        if (!s.addressHistoryDue) s.addressHistoryDue = history_due;
+    }
     if (command == 3) {
         std::wstring chosen;
         if (PickFolder(s, chosen, l10n::Get(l10n::StringId::SearchChooseScope).c_str(), L"search_scope")) {
@@ -555,7 +609,12 @@ bool TickAddressSearch(AppState& s, ULONGLONG now) {
                  tab->banner_title == l10n::Get(l10n::StringId::ContentIndexEmpty))) {
                 index::ContentSearchRequest scope_request;
                 scope_request.root = app::SplitSearchQueryText(rest).path_prefix;
-                if (!index::ContentTaskRoots(s.contentSearch.GetConfig(), scope_request).empty()) {
+                auto config = s.contentSearch.GetConfig();
+                if (s.contentSearch.InstantMode()) {
+                    index::content_remote::Normalize(scope_request.root);
+                    index::IncludeScopedFolders(config, s.contentSearch.GetContentFolders(), scope_request.root);
+                }
+                if (!index::ContentTaskRoots(config, scope_request).empty()) {
                     RequestSearchPage(s, *tab, rest, true);
                     content_busy = tab->search_content_active;
                     searched = true;

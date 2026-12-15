@@ -110,6 +110,7 @@ size_t ApplyLayoutSnapshot(const DesktopModelState& snapshot, DesktopModelState&
     for (auto& it : state.items) {
         if (auto p = placed.find(LowerPath(it.path)); p != placed.end()) {
             it.loose_pos = p->second->loose_pos;
+            it.manual_loose_pos = p->second->manual_loose_pos;
             it.pinned_group_id = p->second->pinned_group_id;
             it.force_loose = p->second->force_loose;
             ++restored;

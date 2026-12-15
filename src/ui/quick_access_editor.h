@@ -36,6 +36,11 @@ struct QuickAccessEditorText {
     std::wstring reset;
     std::wstring add_folder;
     std::wstring done;
+    // Optional: a badge after the first row's label (管理库: 保存位置, the
+    // first folder being the library's save location).
+    std::wstring lead_badge;
+    // Optional: what 恢复默认 puts back instead of ResetQuickAccessEditorRows.
+    std::vector<QuickAccessEditorRow> reset_rows;
 };
 
 enum class QuickAccessEditorResult {

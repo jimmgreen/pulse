@@ -1,0 +1,136 @@
+{
+  "apiVersion": 1,
+  "id": "com.example.abyss",
+  "name": "Night Tide",
+  "showcase": {
+    "version": "2.1.0",
+    "category": "theme",
+    "summary": {
+      "zh": "夜色墨青配色，海玻璃强调色，附带一套安静的单栏布局",
+      "en": "A night-sea teal palette with a sea-glass accent and a calm one-pane layout"
+    }
+  },
+  "contributes": {
+    "layouts": [
+      {
+        "id": "calm",
+        "name": {
+          "zh": "静水 · 单栏通顶",
+          "en": "Still water, one pane"
+        },
+        "profile": {
+          "pulseUiProfile": 1,
+          "base": "pro",
+          "panes": "single",
+          "ui_sidebar_full": true,
+          "sidebar_width": 220,
+          "ui_commands": 1,
+          "ui_toolbar_labels": false,
+          "ui_selection_float": true,
+          "ui_bar_height": 44,
+          "ui_spacing": 8,
+          "ui_radius": 8,
+          "row_height": 32,
+          "list_zebra_rows": false,
+          "favorites_bar": false,
+          "ui_title_buttons": "layout,settings,|,theme,-win,-ai",
+          "ui_status_items": "count,sel,git,-ai,-undo",
+          "tray_hide_when_empty": true
+        }
+      }
+    ],
+    "themes": [
+      {
+        "id": "abyss",
+        "name": {
+          "zh": "夜潮",
+          "en": "Night Tide"
+        },
+        "base": "dark",
+        "accent": "#56C7BA",
+        "dark": {
+          "background": "#0A1114",
+          "text": "#D9E6E8",
+          "textSecondary": "#D9E6E894",
+          "textDisabled": "#D9E6E857",
+          "fillHover": "#9BE3DA0F",
+          "fillPressed": "#9BE3DA17",
+          "fillSelected": "#56C7BA29",
+          "fillSelectedInactive": "#9BE3DA12",
+          "listSelectedStart": "#56C7BA3D",
+          "listSelectedEnd": "#56C7BA0A",
+          "listSelectedOutline": "#56C7BA",
+          "fillInput": "#121E23",
+          "fillInputHover": "#16242A",
+          "fillInputFocus": "#0E171B",
+          "strokeCard": "#9BE3DA14",
+          "strokeDivider": "#9BE3DA0F",
+          "strokeInputBottom": "#56C7BA4D",
+          "surfaceTitle": "#0A1114",
+          "surfaceSheet": "#0E171B",
+          "surfaceCard": "#111C21",
+          "surfaceFlyout": "#16242B",
+          "danger": "#F0857A",
+          "iconFolder": "#5FBFB4",
+          "iconFile": "#8AA6AB",
+          "scrollbarThumb": "#9BE3DA33",
+          "headerBackground": "#111C21",
+          "tabBackground": "#0A1114",
+          "tabActiveBackground": "#0E171B",
+          "statusBackground": "#0A1114",
+          "addressBackground": "#121E23",
+          "surfacePaneInactive": "#FFFFFFB8",
+          "fillInputDisabled": "#9BE3DA0A",
+          "accentHover": "#6FD6CA",
+          "accentPressed": "#45AFA3",
+          "accentText": "#04201D",
+          "success": "#6FD3A8",
+          "warning": "#E6C27A",
+          "info": "#6CB8E6"
+        },
+        "metrics": {
+          "radiusWindow": 12,
+          "radiusControl": 6,
+          "radiusFlyout": 12
+        },
+        "appearance": {
+          "contrast": "soft",
+          "selection": "fill",
+          "tabs": "pill",
+          "icons": {
+            "twoTone": true,
+            "stroke": 1.5,
+            "tones": {
+              "nav": "#56C7BA",
+              "clip": "#7ED6E0",
+              "new": "#6FD3A8",
+              "edit": "#E6C27A",
+              "danger": "#F0857A",
+              "view": "#8FB7E8",
+              "place": "#5FBFB4"
+            }
+          }
+        },
+        "layout": "calm",
+        "iconTheme": "files"
+      }
+    ],
+    "iconThemes": [
+      {
+        "id": "files",
+        "name": {
+          "zh": "夜潮 · 海玻璃图标",
+          "en": "Night Tide sea-glass icons"
+        },
+        "base": "fallback",
+        "defaultFolder": "icons/folder.svg",
+        "defaultFile": "icons/file.svg",
+        "fileExtensions": {
+          ".md": "icons/md.svg",
+          ".html": "icons/html.svg",
+          ".htm": "icons/html.svg"
+        }
+      }
+    ]
+  }
+}

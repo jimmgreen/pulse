@@ -1,5 +1,8 @@
 #include "explorer_handoff.h"
+#include "explorer_window_takeover.h"
+#include "explorer_takeover_targets.h"
 #include "shell_window_plan.h"
+#include "shell_integration_policy.h"
 
 #include <cstdio>
 #include <functional>
@@ -54,6 +57,54 @@ bool TestWake() {
 
 int main() {
     bool ok = TestWake<ExplorerHandoff>();
+    AppPrefs prefs;
+    bool routes_ok = true;
+    for (unsigned mask = 0; mask < 256; ++mask) {
+        prefs.integration_enabled = (mask & 1) != 0;
+        prefs.integration_folders = (mask & 2) != 0;
+        prefs.open_folders_in_pulse = (mask & 4) != 0;
+        prefs.take_over_explorer_windows = (mask & 8) != 0;
+        prefs.integration_this_pc = (mask & 16) != 0;
+        prefs.integration_recycle_bin = (mask & 32) != 0;
+        prefs.integration_win_e = (mask & 64) != 0;
+        prefs.take_over_win_e = (mask & 128) != 0;
+        const auto policy = ShellPolicyFor(prefs);
+        routes_ok &= policy.folders == ((mask & 3) == 3) &&
+            policy.direct_folders == ((mask & 7) == 7) &&
+            policy.observe_folders == ((mask & 9) == 9) &&
+            policy.this_pc == ((mask & 17) == 17) &&
+            policy.recycle_bin == ((mask & 33) == 33) &&
+            policy.win_e == ((mask & 193) == 193);
+    }
+    ok &= Check(routes_ok, "all 256 shell setting combinations respect scope and stale registrations");
+    const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    ok &= Check(SUCCEEDED(initialized), "initialize Shell STA");
+    auto check_location = [&](const wchar_t* display, const wchar_t* expected) {
+        PIDLIST_ABSOLUTE pidl = nullptr;
+        if (FAILED(SHParseDisplayName(display, nullptr, &pidl, 0, nullptr)) || !pidl) return false;
+        std::wstring folder = L"unset";
+        const bool supported = ExplorerNamespaceFolder(pidl, folder);
+        CoTaskMemFree(pidl);
+        return expected ? supported && folder == expected : !supported;
+    };
+    ok &= Check(check_location(L"shell:MyComputerFolder", L""), "live Shell This PC PIDL routes to the drive view");
+    ok &= Check(check_location(L"shell:RecycleBinFolder", L"pulse:recycle"), "live Shell Recycle Bin PIDL routes to the recycle view");
+    ok &= Check(check_location(L"shell:ControlPanelFolder", nullptr), "live Shell Control Panel PIDL stays native");
+    if (SUCCEEDED(initialized)) CoUninitialize();
+    for (unsigned mask = 0; mask < 8; ++mask) {
+        ExplorerTakeoverTargets targets{(mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0};
+        ok &= Check(targets.Any() == (mask != 0) && targets.Allows(L"C:\\") == targets.folders &&
+            targets.Allows(L"") == targets.this_pc && targets.Allows(L"pulse:recycle") == targets.recycle_bin,
+            "folder, This PC and Recycle Bin obey independent settings");
+    }
+    ok &= Check(ExplorerVeilBudgetMs(false) <= 250 && ExplorerVeilBudgetMs(true) > ExplorerVeilBudgetMs(false),
+                "an unregistered or unidentified frame has a short veil budget");
+    ok &= Check(ExplorerNamespaceItemKey(L"\\\\?\\C:\\$Recycle.Bin\\sid\\$RA.txt") ==
+                ExplorerNamespaceItemKey(L"c:\\$recycle.bin\\SID\\$RA.txt") &&
+                ExplorerNamespaceItemKey(L"C:\\$Recycle.Bin\\sid\\$RA.txt") !=
+                ExplorerNamespaceItemKey(L"C:\\$Recycle.Bin\\sid\\$RB.txt"),
+                "same-name recycled rows are selected by distinct original payload identities");
+
     ExplorerSelectionStability stability;
     ExplorerWindowProbe probe;
     probe.view_ready = probe.supported = probe.selection_read = true;

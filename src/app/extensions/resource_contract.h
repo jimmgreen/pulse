@@ -5,7 +5,7 @@
 #include <string>
 
 namespace pulse::extensions {
-enum class ResourceOperation { Context, List, Stat, TaskGet, TaskCancel, SettingsGet, SettingsSet, Audit, RenamePrepare, RenameCommit };
+enum class ResourceOperation { Context, List, Stat, TaskGet, TaskCancel, SettingsGet, SettingsSet, Audit, RenamePrepare, RenameCommit, RenameUndoPrepare };
 struct ResourceRequest {
     ResourceOperation operation = ResourceOperation::Context;
     std::string name, cursor, entry, key;

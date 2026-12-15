@@ -13,15 +13,21 @@ int failures = 0;
 void Check(bool condition, const char* label) {
     std::cout << (condition ? "[PASS] " : "[FAIL] ") << label << '\n'; if (!condition) ++failures;
 }
-void Fixture(const fs::path& file, int variant) {
-    constexpr int side = 160;
+void Fixture(const fs::path& file, int variant, int width = 160, int height = 160, bool stripes = false) {
     BITMAPFILEHEADER header{}; header.bfType=0x4d42; header.bfOffBits=sizeof(header)+sizeof(BITMAPINFOHEADER);
-    header.bfSize=header.bfOffBits+side*side*4;
-    BITMAPINFOHEADER info{}; info.biSize=sizeof(info); info.biWidth=side; info.biHeight=-side;
+    header.bfSize=header.bfOffBits+width*height*4;
+    BITMAPINFOHEADER info{}; info.biSize=sizeof(info); info.biWidth=width; info.biHeight=-height;
     info.biPlanes=1; info.biBitCount=32; info.biCompression=BI_RGB;
-    std::vector<uint8_t> bytes(side*side*4);
-    for (int y=0; y<side; ++y) for (int x=0; x<side; ++x) {
-        const size_t i=size_t(y*side+x)*4;
+    std::vector<uint8_t> bytes(width*height*4);
+    for (int y=0; y<height; ++y) for (int x=0; x<width; ++x) {
+        const size_t i=size_t(y*width+x)*4;
+        if (stripes) {
+            bytes[i] = 24;
+            bytes[i+1] = y >= height * 3 / 4 ? 208 : 38;
+            bytes[i+2] = y < height / 4 ? 235 : 38;
+            bytes[i+3] = 255;
+            continue;
+        }
         const bool disk=(x-110)*(x-110)+(y-38)*(y-38)<225;
         bytes[i]=disk?60:static_cast<uint8_t>(variant==0?180-y/2:60+x/2);
         bytes[i+1]=disk?220:static_cast<uint8_t>(variant==1?170:80+y/2);
@@ -112,7 +118,53 @@ int wmain(int argc, wchar_t** argv) {
         Check(SavePng(root/L"card.png",pixels,256),"card fixture saved");
         fs::create_directories(root/L"texts"); { std::ofstream(root/L"texts"/L"notes.txt")<<"text"; }
         Check(!card(root/L"texts"),"card style without a picture leaves the tinted card to the UI");
+        // 封面图片: the chosen picture instead of the first one, wherever it lives.
+        const std::vector<uint8_t> first_cover=[&]{card(root/L"input");return pixels;}();
+        const auto covered=[&](const fs::path& folder,const fs::path& picture){
+            return pulse::preview::DecodeFolderThumbnail(folder.wstring(),256,pixels,w,h,stride,false,false,true,picture.wstring());};
+        Check(covered(root/L"input",root/L"input"/L"2.bmp")&&pixels.size()==256*256*4&&pixels!=first_cover,
+              "a chosen cover replaces the folder's first picture");
+        const std::vector<uint8_t> chosen=pixels;
+        Check(covered(root/L"texts",root/L"input"/L"2.bmp")&&pixels==chosen,
+              "a chosen cover may live outside the folder");
+        Check(card(root/L"input")&&pixels==first_cover,"the plain card keeps its own cache entry");
+        Check(!covered(root/L"input",root/L"input"/L"missing.bmp"),"a missing cover falls back to the UI's card");
+        Check(!covered(root/L"texts",root/L"texts"/L"notes.txt"),"a non-picture cover falls back to the UI's card");
         Check(decode(true)&&!pixels.empty(),"card requests keep the classic composites apart");
+    }
+    {
+        const auto album = root/L"portrait-album";
+        fs::create_directories(album);
+        const auto decode_cover = [&](UINT cap, bool accept_portrait, bool force) {
+            return pulse::preview::DecodeFolderThumbnail(album.wstring(), cap, pixels, w, h, stride,
+                false, force, true, {}, accept_portrait);
+        };
+        for (const auto [width, height] : {std::pair{90,160}, std::pair{120,160}, std::pair{45,160}}) {
+            Fixture(album/L"cover.bmp", 0, width, height, true);
+            for (const UINT cap : {32u, 97u, 256u, 512u}) {
+                const bool okay = decode_cover(cap, true, true);
+                Check(okay && w == cap && h == cap-1 && stride == cap*4 && pixels.size() == size_t(stride) * h,
+                      "portrait atlas fits the bitmap transport at every tested size");
+                if (!okay || w != cap || h != cap-1) continue;
+                const UINT rows = (cap*4+2)/5, x = cap/2;
+                const auto px = [&](UINT x, UINT y, int channel) { return pixels[size_t(y)*stride+4*x+channel]; };
+                Check(px(x, rows/5, 2) > 200 && px(x, rows*82/100, 1) > 175 &&
+                      px(0, rows/2, 3) == 0 && px(cap-1, rows/2, 3) == 0,
+                      "both ends of the image survive; the foreground has transparent sides");
+                const auto staged = pixels;
+                Check(decode_cover(cap, true, false) && h == cap-1 && pixels == staged,
+                      "warm disk cache returns identical portrait pixels and dimensions");
+                Check(decode_cover(cap, false, true) && h == cap && pixels.size() == size_t(stride)*h,
+                      "legacy consumer still receives its existing square atlas");
+            }
+        }
+        Fixture(album/L"cover.bmp", 0, 160, 90, true);
+        Check(decode_cover(256, false, true), "legacy landscape renders");
+        const auto legacy = pixels;
+        Check(decode_cover(256, true, true) && h == 256 && pixels == legacy,
+              "landscape card output stays pixel-identical");
+        Fixture(album/L"cover.bmp", 0, 160, 160, true);
+        Check(decode_cover(256, true, true) && h == 256, "square sources stay on the old cover route");
     }
     Fixture(root/L"input"/L"0.bmp",2);
     Check(decode()&&pixels!=prior,"child write invalidates persisted composite");

@@ -1,8 +1,11 @@
 #include "shelf_snippets.h"
 #include "drop_staging.h"
+#include "../common/archiver_temp.h"
 #include "../common/localization.h"
 #include "../common/path_utils.h"
 #include "../fs/fs_snapshot.h"
+#include "../ops/virtual_file_drop.h"
+#include "../ui/bandizip_fast_drop.h"
 #include "../ui/drag_drop.h"
 #include <shellapi.h>
 #include <shlobj.h>
@@ -50,6 +53,42 @@ bool HasFormat(IDataObject* obj, CLIPFORMAT cf) {
     if (!obj || !cf) return false;
     FORMATETC fmt{cf, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL | TYMED_ISTREAM};
     return obj->QueryGetData(&fmt) == S_OK;
+}
+
+std::wstring ToExtendedPath(const std::wstring& plain) {
+    if (plain.starts_with(L"\\\\?\\")) return plain;
+    if (plain.starts_with(L"\\\\")) return L"\\\\?\\UNC\\" + plain.substr(2);
+    return L"\\\\?\\" + plain;
+}
+
+std::wstring CreateUniqueVirtualStageRun(const std::wstring& stage_root) {
+    if (stage_root.empty()) return {};
+    const std::wstring plain_root = common::PlainPathForTempCheck(stage_root, false);
+    if (plain_root.empty()) return {};
+    const std::wstring long_root = ToExtendedPath(plain_root);
+    if (!CreateDirectoryW(long_root.c_str(), nullptr) &&
+        GetLastError() != ERROR_ALREADY_EXISTS) {
+        return {};
+    }
+    // Naming "<pid>-v<seq>-<tick>" matches SweepDropStages ("<pid>-...") while
+    // avoiding collisions with drop_staging.cpp's numeric "<pid>-<n>-<tick>".
+    static std::atomic<unsigned> counter{0};
+    const DWORD pid = GetCurrentProcessId();
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        const std::wstring run_dir = plain_root + L"\\" + std::to_wstring(pid) + L"-v" +
+            std::to_wstring(++counter) + L"-" + std::to_wstring(GetTickCount64());
+        if (CreateDirectoryW(ToExtendedPath(run_dir).c_str(), nullptr)) {
+            return run_dir;
+        }
+        if (GetLastError() != ERROR_ALREADY_EXISTS) break;
+    }
+    return {};
+}
+
+void RemoveStageRunQuiet(const std::wstring& plain_dir) {
+    if (plain_dir.empty()) return;
+    std::error_code ec;
+    std::filesystem::remove_all(std::filesystem::path(ToExtendedPath(plain_dir)), ec);
 }
 
 std::wstring Trim(std::wstring_view sv) {
@@ -427,10 +466,23 @@ ShelfDropPayloadKind ProbeShelfDropPayload(IDataObject* obj) {
     // Delayed rendering on DragEnter can stall the source. Preview using only
     // format queries; inspect a possible temporary HDROP image on Drop.
     if (HasFormat(obj, FmtHtml()) && HasFormat(obj, FmtPng())) return ShelfDropPayloadKind::Content;
-    if (HasFormat(obj, CF_HDROP) || HasFormat(obj, FmtShellIdList())) return ShelfDropPayloadKind::Files;
+    if (HasFormat(obj, FmtShellIdList())) return ShelfDropPayloadKind::Files;
+    if (HasFormat(obj, CF_HDROP)) {
+        // Bandizip Fast Drag sends a 0-file CF_HDROP that expects a physical
+        // destination folder in shared memory; reject on DragEnter so Bandizip
+        // cancels quietly instead of popping its Fast Drag failure dialog.
+        if (ui::IsBandizipFastDropObject(obj)) return ShelfDropPayloadKind::None;
+        return ShelfDropPayloadKind::Files;
+    }
+    const bool has_url_format =
+        HasFormat(obj, FmtMozUrl()) || HasFormat(obj, FmtUrlW()) || HasFormat(obj, FmtUrlA());
+    // Pure QueryGetData probe (strict == S_OK, zero GetData) for virtual file
+    // streams (zipfldr, Outlook, cloud drives) without hijacking browser links.
+    if (!has_url_format && ui::HasVirtualFileDropFormat(obj)) {
+        return ShelfDropPayloadKind::Files;
+    }
     if (HasFormat(obj, FmtPng()) || HasFormat(obj, CF_DIBV5) || HasFormat(obj, CF_DIB) ||
-        HasFormat(obj, FmtMozUrl()) || HasFormat(obj, FmtUrlW()) || HasFormat(obj, FmtUrlA()) ||
-        HasFormat(obj, CF_UNICODETEXT) || HasFormat(obj, CF_TEXT)) {
+        has_url_format || HasFormat(obj, CF_UNICODETEXT) || HasFormat(obj, CF_TEXT)) {
         return ShelfDropPayloadKind::Content;
     }
     return ShelfDropPayloadKind::None;
@@ -444,8 +496,18 @@ bool ExtractShelfDropItems(IDataObject* obj, const std::wstring& shelf_dir,
 
     std::vector<std::wstring> paths;
     if (ui::ExtractHDropPaths(obj, paths) || ui::ExtractShellItemIds(obj, paths)) {
+        if (std::all_of(paths.begin(), paths.end(),
+                        [](const std::wstring& p) { return common::IsBarePlaceholderFilename(p); })) {
+            return false;
+        }
         const std::wstring temp_dir = TempDirectory();
+        const std::wstring raw_temp_dir = common::RawTempDirectory();
         const std::wstring stage_root = DropStageRoot();
+        const bool all_external_temp =
+            common::AreAllExternalTempPaths(paths, temp_dir, raw_temp_dir, stage_root);
+        if (all_external_temp && common::AllPathsMissingOnDisk(paths)) {
+            return false;
+        }
         // Single temporary image from a browser drag: copy into shelf_dir as Pic.
         if (paths.size() == 1 && IsImagePath(paths[0]) && HasFormat(obj, FmtHtml()) &&
             IsTemporaryDropSource(paths[0], temp_dir, stage_root)) {
@@ -468,7 +530,12 @@ bool ExtractShelfDropItems(IDataObject* obj, const std::wstring& shelf_dir,
             }
         }
         std::vector<std::wstring> staged;
-        const auto res = StageDropSources(paths, temp_dir, stage_root, staged);
+        const std::wstring effective_temp =
+            common::EffectiveTempRootForStage(paths, temp_dir, stage_root);
+        const auto res = StageDropSources(paths, effective_temp, stage_root, staged);
+        if (res.error && all_external_temp && common::AllPathsMissingOnDisk(paths)) {
+            return false;
+        }
         const auto& use = (!res.error && !staged.empty()) ? staged : paths;
         for (const auto& p : use) {
             if (p.empty() || ui::IsShellItemId(p)) continue;
@@ -478,6 +545,32 @@ bool ExtractShelfDropItems(IDataObject* obj, const std::wstring& shelf_dir,
             out.push_back(std::move(item));
         }
         return !out.empty();
+    }
+
+    // Virtual file streams (Windows zipfldr, Outlook, cloud drives): extract
+    // synchronously into a unique %TEMP%\PulseDrop run folder before Drop returns.
+    if (!(HasFormat(obj, FmtHtml()) && HasFormat(obj, FmtPng()))) {
+        std::vector<VirtualDropItem> virtual_items;
+        if (ui::ReadVirtualFileDrop(obj, virtual_items)) {
+            const std::wstring stage_run = CreateUniqueVirtualStageRun(DropStageRoot());
+            if (stage_run.empty()) return false;
+            const std::wstring dest_dir = stage_run + L"\\Virtual";
+            std::vector<std::wstring> created_top_paths;
+            const bool ok = ops::ExtractVirtualFileDropSync(
+                obj, std::move(virtual_items), dest_dir, &created_top_paths);
+            if (ok && !created_top_paths.empty()) {
+                for (const auto& p : created_top_paths) {
+                    if (p.empty()) continue;
+                    ShelfContentItem item;
+                    item.path = fs::NormalizePath(p);
+                    item.kind = TrayContentKind::File;
+                    out.push_back(std::move(item));
+                }
+                if (!out.empty()) return true;
+            }
+            RemoveStageRunQuiet(stage_run);
+            return false;
+        }
     }
 
     if (out_is_content) *out_is_content = true;

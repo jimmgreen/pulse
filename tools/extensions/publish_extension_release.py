@@ -52,7 +52,10 @@ MAX_CATALOG_RELEASES = 8192
 MAX_CATALOG_SEQUENCE = 9007199254740991  # 2^53 - 1
 MAX_PACKAGE_ASSET_BYTES = 256 * 1024 * 1024 + 256 * 1024
 
-ALLOWED_CATEGORIES = frozenset({"fileops", "preview", "search", "panel", "tools"})
+ALLOWED_CATEGORIES = frozenset({
+    "archive", "preview", "search", "ai", "files", "utility", "layout", "theme",
+    "fileops", "panel", "tools",
+})
 ALLOWED_GLYPHS = frozenset({
     "archive", "film", "image", "doc", "find", "ocr",
     "git", "rename", "duplicate", "compress", "cloud", "puzzle",
@@ -64,7 +67,10 @@ _UNICODE_WHITESPACE = frozenset({
     *range(0x2000, 0x200B), 0x2028, 0x2029, 0x202F, 0x205F, 0x3000,
 })
 _EXTENSION_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}(\.[a-z0-9][a-z0-9-]{0,30}){1,3}$")
-_SEMVER_RE = re.compile(r"^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$")
+_SEMVER_RE = re.compile(
+    r"^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})"
+    r"(?:-((?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?$"
+)
 _MIN_PULSE_RE = re.compile(r"^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,4}$")
 _COLOR_RE = re.compile(r"^#[0-9A-F]{6}$")
 _HTTPS_RE = re.compile(r"^https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~%/+-]*)?$")
@@ -297,12 +303,23 @@ def _validate_github_asset_url(url, suffix, field_name="asset.url"):
 
 
 def parse_semver(version_text):
-    if not isinstance(version_text, str):
-        _fail("invalid_version", "Version must be a string")
+    if not isinstance(version_text, str) or len(version_text) > 64:
+        _fail("invalid_version", "Version must be a string of at most 64 characters")
     match = _SEMVER_RE.fullmatch(version_text)
     if not match:
-        _fail("invalid_version", f"Invalid SemVer '{version_text}'; expected MAJOR.MINOR.PATCH without leading zeros")
-    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+        _fail(
+            "invalid_version",
+            f"Invalid SemVer '{version_text}'; expected MAJOR.MINOR.PATCH[-PRERELEASE] without leading zeros",
+        )
+    major, minor, patch = int(match.group(1)), int(match.group(2)), int(match.group(3))
+    prerelease = match.group(4)
+    if prerelease is None:
+        return (major, minor, patch, 1, ())
+    pre_key = tuple(
+        (0, int(part)) if part.isdigit() else (1, part)
+        for part in prerelease.split(".")
+    )
+    return (major, minor, patch, 0, pre_key)
 
 
 def _decode_key_material(source, allow_private=False):
@@ -535,10 +552,12 @@ def _resolve_manifest_source(source_path):
 def _validate_manifest_for_packaging(manifest):
     if not isinstance(manifest, dict):
         _fail("invalid_manifest", "Manifest root must be a JSON object")
-    allowed_keys = {"apiVersion", "id", "name", "resources", "native", "contributes", "showcase"}
+    allowed_keys = {"apiVersion", "id", "name", "resources", "native", "activation", "contributes", "showcase"}
     extra_keys = set(manifest.keys()) - allowed_keys
     if extra_keys:
         _fail("invalid_manifest", f"Manifest contains unsupported fields: {sorted(extra_keys)}")
+    if "activation" in manifest and manifest["activation"] not in ("onDemand", "startup"):
+        _fail("invalid_manifest", "Manifest activation must be 'onDemand' or 'startup'")
     _require_int(manifest.get("apiVersion"), 1, 1, "manifest.apiVersion")
     ext_id = manifest.get("id")
     if not isinstance(ext_id, str) or not _EXTENSION_ID_RE.fullmatch(ext_id):
@@ -1427,7 +1446,7 @@ def verify_catalog(
         if total_releases > MAX_CATALOG_RELEASES:
             _fail("catalog_entry_limit_or_type", "Catalog exceeds max releases")
 
-        prev_ver = (100000, 0, 0)
+        prev_ver = None
         for rel in versions:
             _exact_fields(
                 rel,
@@ -1435,7 +1454,7 @@ def verify_catalog(
                 context="release",
             )
             curr_ver = parse_semver(rel["version"])
-            if curr_ver >= prev_ver:
+            if prev_ver is not None and curr_ver >= prev_ver:
                 _fail("invalid_version_order", f"Versions in '{ext_id}' must be strictly descending SemVer")
             prev_ver = curr_ver
 

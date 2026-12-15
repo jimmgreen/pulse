@@ -4,7 +4,12 @@
 #include "../common/windows_compat.h"
 #include "../ui/folder_picker_dialog.h"
 #include "picker_interaction_test_api.h"
+#include "picker_test_snapshot.h"
 
+#include <commctrl.h>
+#include <imm.h>
+#pragma comment(lib, "imm32.lib")
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -173,6 +178,7 @@ bool HasPaths(const Outcome& outcome, const std::vector<std::wstring>& expected)
         if (!SamePickerPath(outcome.result.paths[i], expected[i])) return false;
     return true;
 }
+#include "picker_save_ime_test.inc"
 } // namespace
 
 #include "picker_view_switch_test.h"
@@ -187,13 +193,16 @@ int RunFilePickerDialogTest(int argc, wchar_t** argv) {
     const bool mockup_panels = argc == 2 && std::wstring_view(argv[1]) == L"--mockup-panels";
     const bool blank_click = argc == 2 && std::wstring_view(argv[1]) == L"--blank-click";
     const bool create_selection = argc == 2 && std::wstring_view(argv[1]) == L"--create-selection";
+    const bool save_ime = argc == 2 && std::wstring_view(argv[1]) == L"--save-ime";
     const bool input_surfaces = argc == 2 && std::wstring_view(argv[1]) == L"--input-surfaces";
-    if (!create_selection && !blank_click && !mockup_panels && !owner_focus && !save && !outcomes && !input_surfaces && (argc != 2 || std::wstring_view(argv[1]) != L"--interaction")) {
-        std::puts("Use --interaction, --input-surfaces, --outcomes or --owner-focus for scoped file picker regression cases.");
+    const bool glass = argc == 2 && std::wstring_view(argv[1]) == L"--glass";
+    const bool checkboxes = argc == 2 && std::wstring_view(argv[1]) == L"--checkboxes";
+    if (!glass && !save_ime && !checkboxes && !create_selection && !blank_click && !mockup_panels && !owner_focus && !save && !outcomes && !input_surfaces && (argc != 2 || std::wstring_view(argv[1]) != L"--interaction")) {
+        std::puts("Use --interaction, --input-surfaces, --checkboxes, --outcomes or --owner-focus for scoped file picker regression cases.");
         return 2;
     }
     // Surface regression runs without activating any window on the user's desktop.
-    if ((owner_focus && !owner_focus_interactive) || create_selection || blank_click || input_surfaces || outcomes || (save && !save_interactive)) {
+    if (glass || save_ime || (owner_focus && !owner_focus_interactive) || checkboxes || create_selection || blank_click || input_surfaces || outcomes || (save && !save_interactive)) {
         const auto name = L"PulsePickerInputs_" + std::to_wstring(GetCurrentProcessId());
         HDESK desktop = CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
         if (!desktop || !SetThreadDesktop(desktop)) return 3;
@@ -209,7 +218,63 @@ int RunFilePickerDialogTest(int argc, wchar_t** argv) {
         if (!pass) ++failures;
     };
     try {
-        Fixture fixture(create_selection || blank_click || owner_focus || outcomes || save || mockup_panels);
+        if (save_ime) { const int result = SaveFolderImeCase(); CoUninitialize(); return result; }
+        Fixture fixture(glass || create_selection || blank_click || owner_focus || outcomes || save || mockup_panels);
+        if (glass) {
+            const auto image = fixture.root / L"known-static.bmp";
+            BITMAPFILEHEADER fh{}; BITMAPINFOHEADER bh{};
+            fh.bfType=0x4d42; fh.bfOffBits=sizeof(fh)+sizeof(bh); fh.bfSize=fh.bfOffBits+64*64*4;
+            bh.biSize=sizeof(bh); bh.biWidth=64; bh.biHeight=64; bh.biPlanes=1; bh.biBitCount=32;
+            {
+                std::ofstream bytes(image,std::ios::binary);
+                bytes.write(reinterpret_cast<const char*>(&fh),sizeof(fh));
+                bytes.write(reinterpret_cast<const char*>(&bh),sizeof(bh));
+                for (int i=0; i<64*64; ++i) {
+                    const uint32_t pixel=(i%64 < 32) ? 0xffe54638 : 0xff268bd2;
+                    bytes.write(reinterpret_cast<const char*>(&pixel),sizeof(pixel));
+                }
+            }
+            struct Case { const char* name; int rate, expected; bool menu, painted; };
+            for (const auto& tc : {Case{"follow", -1,1,true,false}, Case{"fixed60",60,1,true,false},
+                     Case{"painted-child",30,1,true,true}, Case{"static",0,2,true,false}, Case{"disabled",-1,0,false,false}}) {
+                FolderPickerSpec spec; spec.mode=PickerMode::File; spec.initial_path=fixture.root.wstring();
+                spec.persist_layout=false; spec.window_effect=WindowEffect::LiquidGlass;
+                spec.window_glass.rate=tc.rate; spec.window_glass.menus=tc.menu; spec.window_glass.battery=false;
+                spec.glass_background_image=image.wstring(); spec.pulse_painted_plain_child=tc.painted;
+                PickerInteractionTest observed{};
+                const auto outcome=Run(spec,[&](HWND hwnd,const std::atomic<bool>& done){
+                    const auto ready=[&] {
+                        observed={};
+                        return Send(hwnd,kPickerInteractionTestMessage,0,reinterpret_cast<LPARAM>(&observed)) &&
+                            observed.ready && observed.rendered_glass_mode==tc.expected && observed.rendered_glass_rate==tc.rate &&
+                            observed.native_glass_wash_clear==(tc.expected!=0);
+                    };
+                    bool rendered=Until(ready,done);
+                    wchar_t capture_dir[MAX_PATH]{};
+                    if (rendered && GetEnvironmentVariableW(L"PULSE_PICKER_GLASS_SNAPSHOT_DIR", capture_dir, MAX_PATH)) {
+                        const auto png = std::filesystem::path(capture_dir) / (std::string(tc.name) + ".png");
+                        const auto atom = GlobalAddAtomW(png.c_str());
+                        if (!atom || !SetPropW(hwnd,L"Pulse.PickerTestSnapshot",reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(atom)))) {
+                            if (atom) GlobalDeleteAtom(atom);
+                            rendered = false;
+                        } else {
+                            InvalidateRect(hwnd,nullptr,FALSE);
+                            rendered = Until([&]{return !GetPropW(hwnd,L"Pulse.PickerTestSnapshot") && std::filesystem::exists(png);},done);
+                            // Render consumes the atom. Release it here only if the request never ran.
+                            if (RemovePropW(hwnd,L"Pulse.PickerTestSnapshot")) GlobalDeleteAtom(atom);
+                        }
+                    }
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                    return rendered;
+                });
+                std::printf("picker=%s material=%d rate=%d clear_wash=%d status=%d error=%lu\n",tc.name,
+                    observed.rendered_glass_mode,observed.rendered_glass_rate,observed.native_glass_wash_clear,
+                    static_cast<int>(outcome.status),outcome.error);
+                check(tc.name, outcome.driven && outcome.status==FilePickerStatus::Cancelled);
+            }
+            CoUninitialize();
+            return failures ? 1 : 0;
+        }
         if (create_selection) {
             int scenario = 0;
             for (const auto mode : {PickerMode::File, PickerMode::Save}) for (const auto view : {ViewMode::Details, ViewMode::MediumIcons}) {
@@ -229,24 +294,53 @@ int RunFilePickerDialogTest(int argc, wchar_t** argv) {
                     if (!Until(read, done)) return false;
                     PickerViewSwitchTest request; request.begin = true; request.mode = static_cast<int>(view);
                     if (!Send(hwnd, kPickerViewSwitchTestMessage, 0, reinterpret_cast<LPARAM>(&request)) || !Until(read, done)) return false;
-                    const auto creating = [&] {
-                        return read() && query.rename_edit && query.selected_paths.size() == 1;
+                    const auto directory = [&] {
+                        query = {};
+                        return Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&query)) &&
+                            query.directory_ready;
                     };
-                    if (!PostMessageW(hwnd, WM_KEYDOWN, VK_F7, 0) || !Until(creating, done)) return false;
-                    const auto first = query.selected_paths.front();
-                    check("new folder stays in parent, selects actual result and scrolls into view",
-                        SamePickerPath(query.current, parent.wstring()) && query.selected_visible && std::filesystem::is_directory(first));
-                    if (!Send(query.rename_edit, WM_KEYDOWN, VK_ESCAPE) || !Until([&] { return read() && !query.rename_edit; }, done)) return false;
-                    check("Escape cancels naming without deleting or entering the created folder",
-                        query.selected_paths == std::vector<std::wstring>{first} && std::filesystem::is_directory(first) &&
-                        SamePickerPath(query.current, parent.wstring()));
+                    const auto in_folder = [&](const std::filesystem::path& path) {
+                        return directory() && SamePickerPath(query.current, path.wstring());
+                    };
+                    const auto navigate = [&](const std::filesystem::path& path) {
+                        PickerInteractionTest address;
+                        address.key = 'L'; address.ctrl = true;
+                        return Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&address)) &&
+                            SetText(GetDlgItem(hwnd, kPathId), path.wstring()) &&
+                            Send(GetDlgItem(hwnd, kPathId), WM_KEYDOWN, VK_RETURN) &&
+                            Until([&] { return in_folder(path) && !query.rename_edit; }, done);
+                    };
+                    const auto count = [&] {
+                        return std::distance(std::filesystem::directory_iterator(parent), std::filesystem::directory_iterator{});
+                    };
+                    const auto initial = count();
+                    const auto draft = [&] {
+                        return PostMessageW(hwnd, WM_KEYDOWN, VK_F7, 0) &&
+                            Until([&] { return in_folder(parent) && query.rename_edit; }, done);
+                    };
+                    if (!draft()) return false;
+                    const auto first = parent / Text(query.rename_edit);
+                    check("F7 shows a visible uncommitted draft in the requested view",
+                        query.mode == static_cast<int>(view) && query.selected_visible &&
+                        query.selected_paths.empty() && !std::filesystem::exists(first) && count() == initial);
+                    if (!Send(query.rename_edit, WM_KEYDOWN, VK_ESCAPE) ||
+                        !Until([&] { return in_folder(parent) && !query.rename_edit; }, done)) return false;
+                    check("Escape leaves the parent unchanged and clears the draft",
+                        query.selected_paths.empty() && !std::filesystem::exists(first) && count() == initial);
                     GUITHREADINFO keyboard{sizeof(GUITHREADINFO)};
                     check("Escape returns keyboard focus to the file list",
                         GetGUIThreadInfo(GetWindowThreadProcessId(hwnd, nullptr), &keyboard) && keyboard.hwndFocus == hwnd);
-                    if (!PostMessageW(hwnd, WM_KEYDOWN, VK_F7, 0) || !Until(creating, done)) return false;
-                    const auto second = query.selected_paths.front();
-                    check("repeated creation picks a unique name and preserves the first folder",
-                        second != first && std::filesystem::is_directory(first) && std::filesystem::is_directory(second));
+                    if (!draft()) return false;
+                    const auto conflict = parent / L"existing.txt";
+                    if (!SetText(query.rename_edit, conflict.filename().wstring()) ||
+                        !Send(query.rename_edit, WM_KEYDOWN, VK_RETURN) ||
+                        !Until([&] { return in_folder(parent) && !query.rename_edit; }, done)) return false;
+                    std::string contents;
+                    std::ifstream(conflict) >> contents;
+                    check("folder name conflict leaves the existing file intact and creates no alternate folder",
+                        contents == "preserve" && std::filesystem::is_regular_file(conflict) &&
+                        count() == initial && query.selected_paths.empty());
+                    if (!draft()) return false;
                     wchar_t edit_capture_base[32768]{};
                     if (GetEnvironmentVariableW(L"PULSE_PICKER_TEST_SNAPSHOT", edit_capture_base, ARRAYSIZE(edit_capture_base))) {
                         const auto capture = std::wstring(edit_capture_base) + L"-editing-" + std::to_wstring(scenario) + L".png";
@@ -257,15 +351,19 @@ int RunFilePickerDialogTest(int argc, wchar_t** argv) {
                     }
                     const auto renamed = (parent / L"Renamed folder").wstring();
                     if (!SetText(query.rename_edit, L"bad/name") || !Send(query.rename_edit, WM_KEYDOWN, VK_RETURN) || !read()) return false;
-                    check("invalid name keeps inline editor available for correction", query.rename_edit != nullptr && std::filesystem::exists(second));
+                    check("invalid name keeps inline editor available for correction",
+                        query.rename_edit && query.selected_paths.empty() && !std::filesystem::exists(first) && count() == initial);
                     if (!query.rename_edit) return false;
                     if (!SetText(query.rename_edit, L"Renamed folder") || !Send(query.rename_edit, WM_KEYDOWN, VK_RETURN) ||
-                        !Until([&] { return read() && !query.rename_edit && query.selected_paths == std::vector<std::wstring>{renamed}; }, done)) return false;
-                    check("inline rename retains selection and visibility after listing refresh",
-                        query.selected_visible && std::filesystem::is_directory(renamed) && !std::filesystem::exists(second) &&
-                        SamePickerPath(query.current, parent.wstring()));
+                        !Until([&] { return in_folder(renamed) && !query.rename_edit; }, done)) return false;
+                    check("confirming creates exactly the named directory, enters it and preserves the save name",
+                        std::filesystem::is_directory(renamed) && std::filesystem::is_empty(renamed) &&
+                        count() == initial + 1 && query.selected_paths.empty() && !std::filesystem::exists(first) &&
+                        (mode != PickerMode::Save || Text(GetDlgItem(hwnd, kFilenameId)) == spec.filename));
+                    if (!navigate(parent)) return false;
                     PickerInteractionTest create_text; create_text.command = 24;
-                    if (!Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&create_text)) || !Until(creating, done)) return false;
+                    if (!Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&create_text)) ||
+                        !Until([&] { return read() && query.rename_edit && query.selected_paths.size() == 1; }, done)) return false;
                     const auto original_text = query.selected_paths.front();
                     check("new text file uses actual completion and starts inline naming in place",
                         query.selected_visible && SamePickerPath(query.current, parent.wstring()) &&
@@ -287,19 +385,298 @@ int RunFilePickerDialogTest(int argc, wchar_t** argv) {
                         RemovePropW(hwnd, L"Pulse.PickerTestSnapshot");
                         check("created item visual capture exists", std::filesystem::exists(capture));
                     }
-                    if (!PostMessageW(hwnd, WM_KEYDOWN, VK_F7, 0) || !Until(creating, done)) return false;
-                    const auto retained = query.selected_paths.front();
-                    PickerInteractionTest address; address.key = 'L'; address.ctrl = true;
-                    const auto other = (fixture.root / L"nested").wstring();
-                    if (!Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&address)) ||
-                        !SetText(GetDlgItem(hwnd, kPathId), other) || !Send(GetDlgItem(hwnd, kPathId), WM_KEYDOWN, VK_RETURN) ||
-                        !Until([&] { return read() && SamePickerPath(query.current, other); }, done)) return false;
-                    check("navigation discards stale creation selection and editor without deleting its result",
-                        !query.rename_edit && query.selected_paths.empty() && std::filesystem::is_directory(retained));
+                    if (!draft() || !SetText(query.rename_edit, L"Abandoned") ||
+                        !navigate(fixture.root / L"nested")) return false;
+                    check("navigation discards a pending draft without affecting committed results",
+                        !query.rename_edit && query.selected_paths.empty() &&
+                        !std::filesystem::exists(parent / L"Abandoned") && std::filesystem::is_directory(renamed) &&
+                        std::filesystem::is_regular_file(renamed_text) && count() == initial + 2);
                     return PostMessageW(hwnd, WM_CLOSE, 0, 0) != FALSE;
                 });
-                check("open/save creation finishes without accepting or navigating into the result",
-                    outcome.driven && outcome.status == FilePickerStatus::Cancelled);
+                check("open/save creation cancels without returning a file",
+                    outcome.driven && outcome.status == FilePickerStatus::Cancelled && outcome.result.paths.empty());
+            }
+            CoUninitialize();
+            return failures ? 1 : 0;
+        }
+        if (checkboxes) {
+            // Item check boxes in the real multi-select Open and Browse pickers:
+            // only returnable rows carry one, each toggles its own row (tree
+            // children included), the header box selects/clears them, and the
+            // ticked rows are what the dialog returns.
+            wchar_t snapshot_base[32768]{};
+            const bool snapshots = GetEnvironmentVariableW(L"PULSE_PICKER_TEST_SNAPSHOT", snapshot_base, 32768) != 0;
+            const auto root = fixture.root / L"checks";
+            for (const auto* dir : {L"FolderA\\Sub", L"FolderB", L"FolderC"}) std::filesystem::create_directories(root / dir);
+            for (const auto* name : {L"f1.txt", L"f2.txt", L"f3.txt", L"FolderA\\a1.txt", L"FolderA\\a2.txt", L"FolderA\\Sub\\s1.txt"})
+                std::ofstream(root / name) << "x";
+            for (const auto mode : {PickerMode::File, PickerMode::Folder}) {
+                const bool browse = mode == PickerMode::Folder;
+                const wchar_t* tag = browse ? L"browse" : L"open";
+                std::printf("[CHECKBOXES] %ls\n", tag);
+                FolderPickerSpec spec; spec.mode = mode; spec.initial_path = root.wstring();
+                spec.persist_layout = false; spec.allow_multiselect = true;
+                const std::vector<std::filesystem::path> top = browse
+                    ? std::vector<std::filesystem::path>{root / L"FolderA", root / L"FolderB", root / L"FolderC"}
+                    : std::vector<std::filesystem::path>{root / L"f1.txt", root / L"f2.txt", root / L"f3.txt"};
+                const std::vector<std::filesystem::path> tree_range = browse
+                    ? std::vector<std::filesystem::path>{root / L"FolderA" / L"Sub", root / L"FolderB", root / L"FolderC"}
+                    : std::vector<std::filesystem::path>{root / L"FolderA" / L"a1.txt", root / L"FolderA" / L"a2.txt", root / L"f1.txt", root / L"f2.txt"};
+                const std::vector<std::filesystem::path> expected = browse
+                    ? std::vector<std::filesystem::path>{root / L"FolderA" / L"Sub", root / L"FolderB"}
+                    : std::vector<std::filesystem::path>{root / L"FolderA" / L"a1.txt", root / L"f2.txt"};
+                const std::filesystem::path non_returnable = browse ? (root / L"f1.txt") : (root / L"FolderA");
+                const auto outcome = Run(spec, [&](HWND hwnd, const std::atomic<bool>& done) {
+                    PickerInteractionTest query;
+                    const auto read = [&] {
+                        query = {}; query.inspect_checks = true;
+                        return Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&query)) && query.ready;
+                    };
+                    if (!Until(read, done)) return false;
+                    PickerViewSwitchTest request; request.begin = true; request.mode = static_cast<int>(ViewMode::Details);
+                    if (!Send(hwnd, kPickerViewSwitchTestMessage, 0, reinterpret_cast<LPARAM>(&request)) || !Until(read, done)) return false;
+                    const auto find = [&](const std::filesystem::path& path) {
+                        for (size_t i = 0; i < query.row_paths.size(); ++i)
+                            if (SamePickerPath(query.row_paths[i], path.wstring())) return static_cast<int>(i);
+                        return -1;
+                    };
+                    const auto selected_are = [&](const std::vector<std::filesystem::path>& paths) {
+                        if (query.selected_paths.size() != paths.size()) return false;
+                        for (const auto& path : paths)
+                            if (std::none_of(query.selected_paths.begin(), query.selected_paths.end(),
+                                    [&](const std::wstring& item) { return SamePickerPath(item, path.wstring()); })) return false;
+                        return true;
+                    };
+                    const auto dump = [&](const wchar_t* step) {
+                        std::printf("[DIAG] %ls %ls header=%ld,%ld checkable=%d checked=%d tags=%d gutter=%.1f hover=%d/%d chosen=%ls\n",
+                            tag, step, query.header_check.x, query.header_check.y, query.checkable_count,
+                            query.checked_count, query.selected_tag_count, query.check_gutter_dip,
+                            query.hover_row, query.hover_pane, query.chosen.c_str());
+                        for (size_t i = 0; i < query.row_paths.size(); ++i)
+                            std::printf("[DIAG]   %zu %ls folder=%d depth=%d box=%ld,%ld owner=%d\n", i,
+                                std::filesystem::path(query.row_paths[i]).filename().c_str(), query.row_folders[i] ? 1 : 0,
+                                query.row_depths[i], query.row_checks[i].x, query.row_checks[i].y, query.row_check_owners[i]);
+                        for (const auto& path : query.selected_paths) std::printf("[DIAG]   selected %ls\n", path.c_str());
+                        std::fflush(stdout);
+                    };
+                    const auto snapshot = [&](const wchar_t* step) {
+                        if (!snapshots) return;
+                        const auto path = std::wstring(snapshot_base) + L"-" + tag + L"-" + step + L".png";
+                        check("check box visual capture exists", pulse::bench::CapturePickerSnapshot(hwnd, path));
+                    };
+                    // Boxes sit on returnable rows only and each toggles the row it is drawn on.
+                    const auto boxes_match_rows = [&] {
+                        bool ok = !query.row_paths.empty();
+                        for (size_t i = 0; i < query.row_paths.size(); ++i) {
+                            const bool want = query.row_depths[i] >= 0 && (browse ? query.row_folders[i] : !query.row_folders[i]);
+                            const bool has = query.row_check_owners[i] >= 0;
+                            if (want != has || (has && query.row_check_owners[i] != static_cast<int>(i))) ok = false;
+                        }
+                        return ok;
+                    };
+                    const auto click = [&](POINT at, bool shift) {
+                        PickerInteractionTest press; press.command = 42; press.item = at; press.shift = shift;
+                        return Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&press));
+                    };
+                    const auto hover = [&](POINT at) {
+                        query = {}; query.command = 43; query.item = at; query.inspect_checks = true;
+                        return Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&query)) && query.ready;
+                    };
+                    const auto tick = [&](const std::filesystem::path& path, bool shift) {
+                        const int row = find(path);
+                        return row >= 0 && query.row_checks[static_cast<size_t>(row)].x >= 0 &&
+                            click(query.row_checks[static_cast<size_t>(row)], shift);
+                    };
+                    const auto expect = [&](const char* name, const std::vector<std::filesystem::path>& paths) {
+                        const bool pass = Until([&] { return read() && selected_are(paths) &&
+                            query.checked_count == static_cast<int>(paths.size()); }, done);
+                        check(name, pass);
+                        if (!pass) dump(L"failure");
+                        return pass;
+                    };
+                    dump(L"initial");
+                    check("only returnable rows carry a check box, each on its own row", boxes_match_rows());
+                    check("header select-all box is present", query.header_check.x >= 0 &&
+                        query.checkable_count == static_cast<int>(top.size()));
+                    if (query.header_check.x < 0) return false;
+                    // Hovering a row check box keeps that row hovered; hovering the header check box lights pane 0.
+                    const int first_row = find(top.front());
+                    const POINT first_box = first_row >= 0 ? query.row_checks[static_cast<size_t>(first_row)] : POINT{-1, -1};
+                    const POINT header_box = query.header_check;
+                    if (first_row < 0 || !hover(first_box)) return false;
+                    check("hovering RowCheck keeps row hovered", query.hover_row == first_row);
+                    if (!hover(header_box)) return false;
+                    check("hovering HeaderCheck sets hover_pane to pane 0", query.hover_pane == 0);
+                    if (!click(query.header_check, false) || !expect("header box ticks every returnable row", top)) return false;
+                    check("select-all shows footer selection tags and count",
+                        query.selected_tag_count == static_cast<int>(top.size()) &&
+                        query.primary_text.find(L"(" + std::to_wstring(top.size()) + L")") != std::wstring::npos);
+                    if (!click(query.header_check, false) || !expect("header box again clears them", {})) return false;
+                    if (browse) {
+                        check("browse uncheck-all reverts chosen to current directory",
+                            SamePickerPath(query.chosen, root.wstring()) && query.selected_tag_count == 0);
+                    }
+                    // Ctrl+A selects all returnable rows in both Open and Browse.
+                    PickerInteractionTest select_all; select_all.key = 'A'; select_all.ctrl = true;
+                    if (!Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&select_all)) ||
+                        !expect("Ctrl+A ticks every returnable row", top)) return false;
+                    if (!click(query.header_check, false) || !expect("header box clears Ctrl+A selection", {})) return false;
+                    // In Open mode, clicking a non-returnable row body then ticking a check box drops the non-returnable row.
+                    const int non_ret_row = find(non_returnable);
+                    if (non_ret_row >= 0) {
+                        if (!click(query.row_bodies[static_cast<size_t>(non_ret_row)], false) ||
+                            !Until([&] { return read() && selected_are({non_returnable}); }, done)) {
+                            check("clicking non-returnable row selects it", false); dump(L"non-ret-failure"); return false;
+                        }
+                        if (!tick(top.front(), false) || !expect("ticking a row box drops prior non-returnable selection", {top.front()})) return false;
+                    } else {
+                        if (!tick(top.front(), false) || !expect("first row box ticks that row", {top.front()})) return false;
+                    }
+                    if (!tick(top.back(), false) || !expect("second row box adds without Ctrl", {top.front(), top.back()})) return false;
+                    check("two checked rows show two footer tags and (2) on primary button",
+                        query.selected_tag_count == 2 && query.primary_text.find(L"(2)") != std::wstring::npos);
+                    snapshot(L"two");
+                    if (!click(query.header_check, false) || !expect("partial header box completes the selection", top)) return false;
+                    if (!click(query.header_check, false) || !expect("header box clears the completed selection", {})) return false;
+                    if (!tick(top.front(), false) || !tick(top.back(), true) ||
+                        !expect("Shift box range ticks returnable rows only", top)) return false;
+                    if (!click(query.header_check, false) || !expect("header box clears the range", {})) return false;
+                    // Icon grid must not accept hidden check-box clicks when unhovered/unselected,
+                    // and must reveal and keep the box hovered once the tile is hovered.
+                    if (!browse) {
+                        PickerViewSwitchTest icons; icons.begin = true; icons.mode = static_cast<int>(ViewMode::MediumIcons);
+                        if (!Send(hwnd, kPickerViewSwitchTestMessage, 0, reinterpret_cast<LPARAM>(&icons)) || !Until(read, done)) return false;
+                        if (query.blank_ready) hover(query.blank);
+                        const int icon_row = find(top.front());
+                        check("icon grid hides RowCheck hit-test on unselected unhovered tile",
+                            icon_row >= 0 && query.row_check_owners[static_cast<size_t>(icon_row)] < 0);
+                        if (icon_row >= 0 && hover(query.row_bodies[static_cast<size_t>(icon_row)])) {
+                            const bool revealed = query.hover_row == icon_row &&
+                                query.row_check_owners[static_cast<size_t>(icon_row)] == icon_row;
+                            check("icon grid reveals RowCheck when tile is hovered", revealed);
+                            if (revealed && hover(query.row_checks[static_cast<size_t>(icon_row)])) {
+                                check("icon grid keeps tile hovered when moving onto RowCheck", query.hover_row == icon_row);
+                            }
+                        }
+                        if (!Send(hwnd, kPickerViewSwitchTestMessage, 0, reinterpret_cast<LPARAM>(&request)) || !Until(read, done)) return false;
+                        check("switching view mode after clearing checks keeps selection empty",
+                            query.checked_count == 0 && query.selected_paths.empty());
+                    }
+                    PickerInteractionTest toggle; toggle.command = 41; toggle.tree_toggle = (root / L"FolderA").wstring();
+                    if (!Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&toggle)) ||
+                        !Until([&] { return read() && query.tree_ready && find(expected.front()) >= 0; }, done)) {
+                        check("FolderA expands inline", false); dump(L"tree-failure"); return false;
+                    }
+                    dump(L"tree");
+                    check("expanded tree: boxes on returnable child rows, each on its own row", boxes_match_rows());
+                    // Shift-ticking across expanded tree children and top-level siblings skips non-returnable rows.
+                    if (!tick(tree_range.front(), false) || !tick(tree_range.back(), true) ||
+                        !expect("expanded tree Shift box range skips non-returnable rows", tree_range)) return false;
+                    // Clear all via header box (complete then clear if partial).
+                    if (!click(query.header_check, false) || !read()) return false;
+                    if (query.checked_count > 0 && (!click(query.header_check, false) || !expect("header box clears expanded tree selection", {}))) return false;
+                    if (!tick(expected.front(), false) || !tick(expected.back(), false) ||
+                        !expect("tree child and top-level boxes tick exactly those rows", expected)) return false;
+                    snapshot(L"tree");
+                    const POINT primary{(query.primary.left + query.primary.right) / 2, (query.primary.top + query.primary.bottom) / 2};
+                    const LPARAM at = MAKELPARAM(primary.x, primary.y);
+                    return Send(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, at) && Send(hwnd, WM_LBUTTONUP, 0, at);
+                });
+                bool returned = outcome.driven && outcome.picked && outcome.result.paths.size() == expected.size();
+                for (const auto& path : expected)
+                    if (std::none_of(outcome.result.paths.begin(), outcome.result.paths.end(),
+                            [&](const std::wstring& item) { return SamePickerPath(item, path.wstring()); })) returned = false;
+                for (const auto& path : outcome.result.paths) std::printf("[DIAG] %ls returned %ls\n", tag, path.c_str());
+                std::printf("[DIAG] %ls driven=%d status=%d error=%lu\n", tag, outcome.driven ? 1 : 0,
+                    static_cast<int>(outcome.status), outcome.error);
+                check("dialog returns exactly the ticked rows", returned);
+            }
+            // Sub-case 1: folder-only directory in multi-select Open omits both header box and 24-DIP gutter.
+            {
+                const auto folders_only = fixture.root / L"checks_folders_only";
+                std::filesystem::create_directories(folders_only / L"Dir1");
+                std::filesystem::create_directories(folders_only / L"Dir2");
+                FolderPickerSpec spec; spec.mode = PickerMode::File; spec.initial_path = folders_only.wstring();
+                spec.persist_layout = false; spec.allow_multiselect = true;
+                const auto outcome = Run(spec, [&](HWND hwnd, const std::atomic<bool>& done) {
+                    PickerInteractionTest query;
+                    const auto read = [&] {
+                        query = {}; query.inspect_checks = true;
+                        return Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&query)) && query.ready;
+                    };
+                    if (!Until(read, done)) return false;
+                    PickerViewSwitchTest request; request.begin = true; request.mode = static_cast<int>(ViewMode::Details);
+                    if (!Send(hwnd, kPickerViewSwitchTestMessage, 0, reinterpret_cast<LPARAM>(&request)) || !Until(read, done)) return false;
+                    check("folder-only Open picker has zero checkable rows, no header box, and zero check gutter",
+                        query.checkable_count == 0 && query.header_check.x < 0 && query.check_gutter_dip == 0.0f);
+                    if (snapshots) {
+                        const auto path = std::wstring(snapshot_base) + L"-open-folders-only.png";
+                        check("folder-only visual capture exists", pulse::bench::CapturePickerSnapshot(hwnd, path));
+                    }
+                    return PostMessageW(hwnd, WM_CLOSE, 0, 0) != FALSE;
+                });
+                check("folder-only Open picker closes cleanly", outcome.driven && outcome.status == FilePickerStatus::Cancelled);
+            }
+            // Sub-case 2: 1 folder + 1 file in Open multi-select — click folder, Ctrl+A, Enter returns the file.
+            {
+                const auto one_each = fixture.root / L"checks_one_each";
+                std::filesystem::create_directories(one_each / L"Dir1");
+                std::ofstream(one_each / L"only.txt") << "x";
+                FolderPickerSpec spec; spec.mode = PickerMode::File; spec.initial_path = one_each.wstring();
+                spec.persist_layout = false; spec.allow_multiselect = true;
+                const auto outcome = Run(spec, [&](HWND hwnd, const std::atomic<bool>& done) {
+                    PickerInteractionTest query;
+                    const auto read = [&] {
+                        query = {}; query.inspect_checks = true;
+                        return Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&query)) && query.ready;
+                    };
+                    if (!Until(read, done)) return false;
+                    PickerViewSwitchTest request; request.begin = true; request.mode = static_cast<int>(ViewMode::Details);
+                    if (!Send(hwnd, kPickerViewSwitchTestMessage, 0, reinterpret_cast<LPARAM>(&request)) || !Until(read, done)) return false;
+                    int dir_row = -1;
+                    for (size_t i = 0; i < query.row_paths.size(); ++i)
+                        if (SamePickerPath(query.row_paths[i], (one_each / L"Dir1").wstring())) dir_row = static_cast<int>(i);
+                    if (dir_row < 0) return false;
+                    PickerInteractionTest click_dir; click_dir.command = 42; click_dir.item = query.row_bodies[static_cast<size_t>(dir_row)];
+                    if (!Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&click_dir)) || !Until(read, done)) return false;
+                    PickerInteractionTest select_all; select_all.key = 'A'; select_all.ctrl = true;
+                    if (!Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&select_all)) ||
+                        !Until([&] { return read() && query.selected_paths.size() == 1 &&
+                            SamePickerPath(query.selected_paths[0], (one_each / L"only.txt").wstring()); }, done)) return false;
+                    PickerInteractionTest enter; enter.key = VK_RETURN;
+                    return Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&enter));
+                });
+                check("1-folder + 1-file Ctrl+A then Enter returns the file instead of opening the folder",
+                    HasPaths(outcome, {(one_each / L"only.txt").wstring()}));
+            }
+            // Sub-case 3: Browse multi-select — tick FolderA then untick it, click Primary returns root (not FolderA).
+            {
+                FolderPickerSpec spec; spec.mode = PickerMode::Folder; spec.initial_path = root.wstring();
+                spec.persist_layout = false; spec.allow_multiselect = true;
+                const auto outcome = Run(spec, [&](HWND hwnd, const std::atomic<bool>& done) {
+                    PickerInteractionTest query;
+                    const auto read = [&] {
+                        query = {}; query.inspect_checks = true;
+                        return Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&query)) && query.ready;
+                    };
+                    if (!Until(read, done)) return false;
+                    PickerViewSwitchTest request; request.begin = true; request.mode = static_cast<int>(ViewMode::Details);
+                    if (!Send(hwnd, kPickerViewSwitchTestMessage, 0, reinterpret_cast<LPARAM>(&request)) || !Until(read, done)) return false;
+                    int fa = -1;
+                    for (size_t i = 0; i < query.row_paths.size(); ++i)
+                        if (SamePickerPath(query.row_paths[i], (root / L"FolderA").wstring())) fa = static_cast<int>(i);
+                    if (fa < 0 || query.row_checks[static_cast<size_t>(fa)].x < 0) return false;
+                    PickerInteractionTest press; press.command = 42; press.item = query.row_checks[static_cast<size_t>(fa)];
+                    if (!Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&press)) ||
+                        !Until([&] { return read() && query.checked_count == 1; }, done)) return false;
+                    if (!Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&press)) ||
+                        !Until([&] { return read() && query.checked_count == 0; }, done)) return false;
+                    const POINT primary{(query.primary.left + query.primary.right) / 2, (query.primary.top + query.primary.bottom) / 2};
+                    const LPARAM at = MAKELPARAM(primary.x, primary.y);
+                    return Send(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, at) && Send(hwnd, WM_LBUTTONUP, 0, at);
+                });
+                check("browse untick-all then confirm returns current directory, not unchecked folder",
+                    HasPaths(outcome, {root.wstring()}));
             }
             CoUninitialize();
             return failures ? 1 : 0;
@@ -380,12 +757,9 @@ int RunFilePickerDialogTest(int argc, wchar_t** argv) {
                     const int dpi = static_cast<int>(pulse::compat::WindowDpi(hwnd));
                     const bool sized = SetWindowPos(hwnd, nullptr, 0, 0, MulDiv(width, dpi, 96),
                         MulDiv(640, dpi, 96), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) != FALSE;
-                    const bool prop = SetPropW(hwnd, L"Pulse.PickerTestSnapshot", const_cast<wchar_t*>(snapshot.c_str())) != FALSE;
-                    const bool painted = Send(hwnd, WM_PAINT);
-                    RemovePropW(hwnd, L"Pulse.PickerTestSnapshot");
-                    const bool captured = std::filesystem::exists(snapshot) && std::filesystem::file_size(snapshot) > 0;
+                    const bool captured = pulse::bench::CapturePickerSnapshot(hwnd, snapshot);
                     const bool closed = Send(hwnd, WM_CLOSE);
-                    return sized && prop && painted && captured && closed;
+                    return sized && captured && closed;
                 });
                 check("mockup panel snapshot captured and cancelled without result or file writes",
                     outcome.driven && outcome.status == FilePickerStatus::Cancelled && outcome.result.paths.empty() &&
@@ -477,9 +851,7 @@ int RunFilePickerDialogTest(int argc, wchar_t** argv) {
                 check("save native filename edit contains the initial text", initial_name);
                 wchar_t snapshot[32768]{};
                 if (GetEnvironmentVariableW(L"PULSE_PICKER_TEST_SNAPSHOT", snapshot, 32768)) {
-                    SetPropW(hwnd, L"Pulse.PickerTestSnapshot", snapshot);
-                    Send(hwnd, WM_PAINT);
-                    RemovePropW(hwnd, L"Pulse.PickerTestSnapshot");
+                    check("save panel visual capture exists", pulse::bench::CapturePickerSnapshot(hwnd, snapshot));
                     // The jump panel: Alt+D, then a typed name in the address row.
                     Send(hwnd, WM_SYSKEYDOWN, 'D');
                     struct Find { HWND edit = nullptr; } find;
@@ -495,9 +867,7 @@ int RunFilePickerDialogTest(int argc, wchar_t** argv) {
                     if (find.edit) {
                         SendMessageW(find.edit, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"bench"));
                         const std::wstring jump_shot = std::wstring(snapshot) + L".jump.png";
-                        SetPropW(hwnd, L"Pulse.PickerTestSnapshot", const_cast<wchar_t*>(jump_shot.c_str()));
-                        Send(hwnd, WM_PAINT);
-                        RemovePropW(hwnd, L"Pulse.PickerTestSnapshot");
+                        check("jump panel visual capture exists", pulse::bench::CapturePickerSnapshot(hwnd, jump_shot));
                         SendMessageW(find.edit, WM_KEYDOWN, VK_ESCAPE, 0);
                     }
                 }
@@ -522,7 +892,7 @@ int RunFilePickerDialogTest(int argc, wchar_t** argv) {
             });
             check("declining overwrite keeps picker open and submits no path",
                 outcome.driven && outcome.status == FilePickerStatus::Cancelled && outcome.result.paths.empty());
-            outcome = Run(spec, [](HWND hwnd, const std::atomic<bool>& done) {
+            outcome = Run(spec, [&check](HWND hwnd, const std::atomic<bool>& done) {
                 if (!Send(GetDlgItem(hwnd, kFilenameId), WM_KEYDOWN, VK_RETURN)) return false;
                 HWND confirm = nullptr;
                 if (!Until([&] { confirm = OwnConfirmation(); return confirm != nullptr; }, done)) return false;
@@ -530,8 +900,7 @@ int RunFilePickerDialogTest(int argc, wchar_t** argv) {
                 wchar_t snapshot[32768]{};
                 if (GetEnvironmentVariableW(L"PULSE_PICKER_TEST_SNAPSHOT", snapshot, 32768)) {
                     const std::wstring confirmation_snapshot = std::wstring(snapshot) + L".overwrite.png";
-                    SetPropW(hwnd, L"Pulse.PickerTestSnapshot", const_cast<wchar_t*>(confirmation_snapshot.c_str()));
-                    Send(hwnd, WM_PAINT); RemovePropW(hwnd, L"Pulse.PickerTestSnapshot");
+                    check("overwrite panel visual capture exists", pulse::bench::CapturePickerSnapshot(hwnd, confirmation_snapshot));
                 }
                 return Send(confirm, WM_KEYDOWN, VK_LEFT) && Send(confirm, WM_KEYDOWN, VK_RETURN);
             });

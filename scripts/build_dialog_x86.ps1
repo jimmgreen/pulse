@@ -15,7 +15,11 @@ $sdk = Get-Content -LiteralPath (Join-Path $repo "third_party\lumatext\sdk-manif
 $shortCommit = $sdk.source_base_commit.Substring(0, 7)
 $archive = Join-Path $buildPath ("lumatext-source-" + $shortCommit + ".tar")
 $upstream = Join-Path $buildPath ("_upstream\lumatext-" + $shortCommit)
-if (-not (Test-Path -LiteralPath $copy)) {
+if ($sdk.source_includes_uncommitted_changes) {
+    & (Join-Path $PSScriptRoot 'verify_lumatext_sdk.ps1') | Out-Null
+    python -B (Join-Path $PSScriptRoot "prepare_lumatext_x86.py") --pinned-snapshot --source $LumaTextSource --output $copy
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+} elseif (-not (Test-Path -LiteralPath $copy)) {
     New-Item -ItemType Directory -Path $buildPath -Force | Out-Null
     if ((Test-Path -LiteralPath $archive) -or (Test-Path -LiteralPath $upstream)) { throw "Use a new build directory after incomplete source preparation" }
     & git -c "safe.directory=$LumaTextSource" -C $LumaTextSource archive --format=tar "--output=$archive" $sdk.source_base_commit
@@ -28,7 +32,8 @@ if (-not (Test-Path -LiteralPath $copy)) {
     python -B (Join-Path $PSScriptRoot "prepare_lumatext_x86.py") --source $upstream --output $copy
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
 }
-if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $sdk.source_snapshot_sha256) {
+if (-not $sdk.source_includes_uncommitted_changes -and
+    (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $sdk.source_snapshot_sha256) {
     throw "LumaText source archive hash changed"
 }
 $provenance = Get-Content -LiteralPath (Join-Path $copy "x86-source.json") -Raw | ConvertFrom-Json

@@ -25,7 +25,19 @@ struct ControlState {
 };
 
 enum class HorizontalAlignment { Left, Center, Right };
-enum class ButtonKind { Standard, Primary, Danger, Transparent, Toggle, TransparentToggle };
+// AccentSubtle (concept v6 .newbtn): an accent tint with accent ink, no border.
+enum class ButtonKind { Standard, Primary, Danger, Transparent, Toggle, TransparentToggle, AccentSubtle };
+
+// v6 --accent-subtle: the tint (11.5% light / 20% dark; hover 17% / 28%) and
+// its ink, the accent darkened by 32% on light or lifted 45% toward white on dark.
+inline D2D1_COLOR_F AccentSubtleFill(D2D1_COLOR_F accent, bool dark, bool hovered, bool pressed) noexcept {
+    accent.a = dark ? (pressed ? 0.34f : hovered ? 0.28f : 0.20f) : (pressed ? 0.22f : hovered ? 0.17f : 0.115f);
+    return accent;
+}
+inline D2D1_COLOR_F AccentSubtleInk(D2D1_COLOR_F accent, bool dark) noexcept {
+    const auto lift = [dark](float v) { return dark ? v + (1.0f - v) * 0.45f : v * 0.68f; };
+    return D2D1::ColorF(lift(accent.r), lift(accent.g), lift(accent.b), 1.0f);
+}
 enum class TitleBarButtonRole { Custom, Minimize, Maximize, Restore, Close };
 enum class BadgeKind { Neutral, Accent, Success, Warning, Danger, Keycap };
 enum class SegmentPosition { Single, First, Middle, Last };
@@ -83,6 +95,11 @@ struct ButtonSpec {
     // Key that does the same (L"Enter", L"Esc"): a faint keycap after the
     // text, centred with it. MeasureButtonWidth takes the same text.
     std::wstring_view keycap;
+    // Optional text format (a popup's own type ramp); null = BodyFormat. The
+    // caller measures with the same format.
+    IDWriteTextFormat* text_format = nullptr;
+    // Secondary text colour (concept v6 .ffoot buttons: a quieter label).
+    bool quiet_text = false;
 };
 
 struct TextFieldSpec {
@@ -100,6 +117,7 @@ struct TextFieldSpec {
     // Opaque hosted EDIT/Luma overlay sits on the frame; rest fill must match it.
     bool hosted_edit = false;
     bool suppress_leading_glyph = false; // Reserve space for a caller-drawn vector icon.
+    bool share_glass_surface = false; // A field inset into an already frosted menu.
 };
 
 struct TabSpec {
@@ -110,6 +128,22 @@ struct TabSpec {
     bool show_close = false;
 };
 
+inline constexpr float kMenuChevronWidthDip = 22.0f;
+inline constexpr float kMenuChevronOuterDip = 16.0f;
+inline constexpr float kMenuChevronGapDip = 4.0f;
+// A submenu row that also has a trailing 📌: the row ends this far before the
+// card edge, so its chevron lands just left of the pin column.
+inline constexpr float kMenuPinnedChevronInsetDip = 18.0f;
+
+inline float MenuChevronRight(float card_right, float scale) noexcept {
+    return card_right - kMenuChevronOuterDip * scale;
+}
+inline float MenuTrailingActionRight(float card_right, float scale, bool submenu) noexcept {
+    // The 📌 column keeps one x on every row; a submenu row moves its chevron
+    // to the left of the pin instead (kMenuPinnedChevronInsetDip).
+    (void)submenu;
+    return card_right - 6.0f * scale;
+}
 struct MenuItemSpec {
     D2D1_RECT_F bounds{};
     std::wstring_view text;
@@ -290,6 +324,7 @@ struct ProgressSpec {
     bool paused = false;
     bool error = false;
     float animation_progress = 0.0f;
+    bool muted = false;  // a stopped or failed task: secondary ink instead of the accent
 };
 
 struct BreadcrumbSegmentSpec {
@@ -334,6 +369,11 @@ struct SegmentedItemSpec {
     SegmentPosition position = SegmentPosition::Single;
     bool shared_track = false;
     bool suppress_plate = false;
+    // Optional formats for the label (unselected / selected); null = Nav / Section.
+    IDWriteTextFormat* text_format = nullptr;
+    IDWriteTextFormat* selected_format = nullptr;
+    // The chosen option in the text colour rather than the accent (v6 .fseg).
+    bool neutral_selected = false;
 };
 
 struct BadgeSpec {
@@ -344,6 +384,7 @@ struct BadgeSpec {
     D2D1_COLOR_F custom_foreground{};
     bool use_custom_colors = false;
     bool dot = false;
+    float corner = -1.0f;  // px; < 0 = a pill
 };
 
 // Compact filled tag used for user-assigned labels (starred/quick-access
@@ -364,6 +405,7 @@ struct SidebarSectionHeaderSpec {
     // The caller already painted the embedded vector icon for `glyph`; the text
     // still leaves room for it.
     bool skip_glyph = false;
+    D2D1_COLOR_F icon_color{};  // a=0: the header's text colour
     // A trailing header button (e.g. '+' or pin) sits left of the chevron.
     bool has_trailing_action = false;
     ControlState state{};
@@ -481,6 +523,22 @@ struct InfoBarLayout {
     bool two_line = false;     // message on its own line under the title
 };
 
+// A note in an InfoBar's tones without a title: the wash, the hairline, the
+// status disc and a caption that wraps (or one line cut with an ellipsis).
+// For notices inside a panel or under a field that have no buttons of their
+// own; `trailing` keeps room on the right for a control the caller draws.
+struct InfoNoteSpec {
+    D2D1_RECT_F bounds{};
+    InfoBarKind kind = InfoBarKind::Informational;
+    std::wstring_view text;
+    float trailing = 0.0f;     // dips kept free at the right edge
+    bool single_line = false;  // one line with an ellipsis instead of wrapping
+    float opacity = 1.0f;      // fades the whole note
+    D2D1_COLOR_F backdrop{};   // alpha 0: the theme background
+    // Optional measured text block. Its centre anchors the disc when an action sits beside or below it.
+    D2D1_RECT_F caption_bounds{};
+};
+
 struct EmptyStateSpec {
     D2D1_RECT_F bounds{};
     std::wstring_view glyph;
@@ -499,10 +557,25 @@ public:
     void SetCompositor(Compositor* compositor) noexcept;
     void SetScale(float scale) noexcept;
     void InvalidateTypography() noexcept;
+    // Prepare the drawing fonts when measuring controls before the first frame.
+    void EnsureTextFormats();
     float Scale() const noexcept { return scale_; }
 
     // Call once before drawing a frame. Updating brush colors does not allocate resources.
     bool BeginFrame(const Theme& theme, bool high_contrast = false);
+
+    // Liquid Glass chrome mode: enables translucent glass pills, top specular
+    // rims, tinted glass badges, and subtle contrast-aware text micro-protection.
+    // Disabled (default) leaves Solid / Mica / Acrylic / High Contrast untouched.
+    void SetGlassMode(bool active, float veil_alpha = 0.0f) noexcept {
+        glass_active_ = active;
+        glass_veil_alpha_ = veil_alpha;
+    }
+    // O(1) per-row polarity switch inside an active BeginFrame (no resource allocation).
+    // Used by per-band glass menus so rows over sky get dark ink and rows over forest get white ink.
+    void SetGlassRowTheme(const Theme& row_theme, float veil_alpha = 0.0f) noexcept;
+    bool GlassMode() const noexcept { return glass_active_ && !high_contrast_; }
+    float GlassVeilAlpha() const noexcept { return glass_veil_alpha_; }
 
     void FillRoundedRect(const D2D1_RECT_F& bounds, float radius,
                          const D2D1_COLOR_F& color);
@@ -526,12 +599,13 @@ public:
     // Main toolbar and file picker command buttons share 20-DIP vector icons.
     void DrawCommandButton(const ButtonSpec& spec);
     void DrawTextFieldFrame(const D2D1_RECT_F& bounds, const ControlState& state,
-                           bool hosted_edit = false);
+                           bool hosted_edit = false, D2D1_COLOR_F* edit_layer_fill = nullptr, bool share_glass_surface = false);
     void DrawTextField(const TextFieldSpec& spec);
     void DrawCheckBox(const D2D1_RECT_F& bounds, std::wstring_view text,
-                      const ControlState& state);
+                      const ControlState& state, IDWriteTextFormat* text_format = nullptr);
     void DrawRadioButton(const D2D1_RECT_F& bounds, std::wstring_view text,
-                         const ControlState& state, float indicator_dip = 20.0f);
+                         const ControlState& state, float indicator_dip = 20.0f,
+                         IDWriteTextFormat* text_format = nullptr);
     void DrawSwitch(const D2D1_RECT_F& bounds, std::wstring_view text,
                     const ControlState& state);
     void DrawTitleBarButton(const D2D1_RECT_F& bounds, TitleBarButtonRole role,
@@ -635,6 +709,9 @@ public:
     // Height of a one-line strip, or of two lines when the message does not
     // fit beside the title and the actions at this width (pixels).
     float InfoBarStripHeight(const InfoBarSpec& spec, float width) const;
+    void DrawInfoNote(const InfoNoteSpec& spec);
+    // Height (pixels) a wrapped note of `text` needs at `width` pixels wide.
+    float InfoNoteHeight(std::wstring_view text, float width, float trailing = 0.0f) const;
     void DrawEmptyState(const EmptyStateSpec& spec);
 
     D2D1_RECT_F ScrollbarThumbRect(const ScrollbarSpec& spec) const noexcept;
@@ -687,23 +764,28 @@ private:
                  float span_degrees, float stroke_width, const D2D1_COLOR_F& color);
     // A 1px rounded border whose last few pixels on one side shade from
     // `border` to `edge` (WinUI's elevation border).
+    void StrokeGlassControlOutline(const D2D1_RECT_F& bounds, float radius, const D2D1_COLOR_F& border);
     void StrokeElevationRect(const D2D1_RECT_F& bounds, float radius,
                              const D2D1_COLOR_F& border, const D2D1_COLOR_F& edge,
                              bool edge_on_top);
     // A two-stop linear gradient brush from a small cache keyed by the colour
     // pair; the caller sets its start and end points. Null if creation failed.
     ID2D1LinearGradientBrush* CachedGradient(const D2D1_COLOR_F& from, const D2D1_COLOR_F& to);
-    void EnsureTextFormats();
     void EnsureStrokeStyle();
     IDWriteTextFormat* BodyFormat() const noexcept;
     IDWriteTextFormat* CaptionFormat() const noexcept;
     IDWriteTextFormat* NavFormat() const noexcept;     // sidebar rows: 13px
     IDWriteTextFormat* SectionFormat() const noexcept; // sidebar group headers: 13px semibold
     IDWriteTextFormat* SmallIconFormat() const noexcept;
+    IDWriteTextFormat* IconFormat() const noexcept;        // standard Fluent glyphs: 16px
     IDWriteTextFormat* MenuChevronFormat() const noexcept; // submenu ">" : 12px
     IDWriteTextFormat* MenuIconFormat() const noexcept;    // menu row glyphs: 14px
     IDWriteTextFormat* MicroIconFormat() const noexcept;
+    void DrawGlassTextShadow(std::wstring_view text, const D2D1_RECT_F& snapped,
+                             IDWriteTextFormat* format, DWRITE_TEXT_ALIGNMENT alignment,
+                             const D2D1_COLOR_F& ink_color);
     float Px(float dips) const noexcept;
+    float ControlCorner(const D2D1_RECT_F& bounds) const noexcept;
 
     Compositor* compositor_ = nullptr;
     ID2D1DeviceContext* dc_ = nullptr;
@@ -711,6 +793,8 @@ private:
     float scale_ = 1.0f;
     bool high_contrast_ = false;
     bool dark_ = false;
+    bool glass_active_ = false;
+    float glass_veil_alpha_ = 0.0f;
     float format_scale_ = 0.0f;
     std::uint64_t format_generation_ = 0;   // typography::Generation() of the formats
     std::array<ComPtr<ID2D1SolidColorBrush>, static_cast<size_t>(BrushId::Count)> brushes_{};
@@ -731,6 +815,7 @@ private:
     mutable float ramp_scale_ = 0.0f;
     mutable std::uint64_t ramp_generation_ = 0;
     ComPtr<IDWriteTextFormat> small_icon_format_;
+    ComPtr<IDWriteTextFormat> icon_format_;
     ComPtr<IDWriteTextFormat> menu_icon_format_;
     ComPtr<IDWriteTextFormat> micro_icon_format_;
     ComPtr<IDWriteInlineObject> ellipsis_sign_;

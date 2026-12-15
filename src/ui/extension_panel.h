@@ -60,16 +60,37 @@ public:
     bool ShowDocked(HWND parent, const RECT& bounds, ExtensionPanelSpec spec, bool dark, D2D1_COLOR_F accent, float scale, bool visible = true);
     bool IsDocked() const;
     void UpdateDocked(const RECT& bounds, bool dark, D2D1_COLOR_F accent, float scale);
+    // Forward a header wheel to the docked panel at an owner-client point.
+    static bool ForwardDockedWheel(HWND owner, POINT point, WPARAM wheel);
     // Moves the same HWND/tree between owned-window and child hosting.
     bool Remount(HWND owner, const RECT* dock_bounds, bool dark, D2D1_COLOR_F accent, float scale);
     void UpdateAppearance(bool dark, D2D1_COLOR_F accent, float scale);
-    // Docked content-only panel: the page's wash under it (MainRenderer::EmbeddedBackdropWash).
-    void SetEmbeddedWash(D2D1_COLOR_F wash);
+    // Docked content-only panel: the page it sits on (MainRenderer::EmbeddedPageSurface): the wash
+    // under it and, on glass, the page's theme for it and its tree.
+    void SetEmbeddedSurface(const EmbeddedSurface& surface);
+    // A docked panel that waits for its turn on a page is parked: shown, but outside its parent,
+    // so its frames stay valid (a hidden flip chain drops them and composes black when shown
+    // again). MountDocked parks a hidden panel at bounds' size, or re-sizes a parked one, and
+    // draws it until DWM has a frame; it returns whether the panel can move in (UpdateDocked)
+    // without a black frame. A panel already in place returns true untouched.
+    bool MountDocked(const RECT& bounds, bool dark, D2D1_COLOR_F accent, float scale);
+    // Moves a shown panel out of its parent (still shown); focus inside it goes to the parent.
+    void ParkDocked();
     bool Undock(bool dark, D2D1_COLOR_F accent, float scale);
     bool SaveCurrentFrame(const wchar_t* path);
     void Close();
     bool IsOpen() const;
     HWND Hwnd() const;
+    const std::wstring& Title() const;
+    bool IsVisible() const;
+    // True while the hosted tree's smooth-scroll pump is actively animating.
+    bool IsTreeScrolling() const noexcept;
+    // Shows or hides a docked panel without destroying its HWND, control tree, or state.
+    void SetDockedVisible(bool visible);
+    // When hosted beneath a multi-panel dock Tab Strip (>=2 panels), suppresses duplicate
+    // inner title/close chrome while keeping the panel surface and Escape behavior.
+    void SetDockTabHosted(bool hosted);
+    bool IsDockTabHosted() const;
     HWND TreeNodeWindow(const std::string& id) const;
     std::optional<std::string> TreeStateValue(const std::string& key) const;
     uint64_t Instance() const;

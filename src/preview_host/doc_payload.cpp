@@ -1,6 +1,7 @@
 // doc_payload.cpp — see doc_payload.h.
 #include "doc_payload.h"
 #include "doc_payload_race_test_hook.h"
+#include "preview_codec_utils.h"
 
 #include <algorithm>
 #include <atomic>
@@ -27,6 +28,43 @@ namespace {
 constexpr size_t kMaxImageBytes = 24u * 1024u * 1024u;   // one picture
 constexpr size_t kMaxStoredBytes = 96u * 1024u * 1024u;  // one document
 constexpr size_t kMaxStoredCount = 400;
+constexpr size_t kMaxCanvasBytes = 72u * 1024u * 1024u;
+
+// Locally rendered slides can be regenerated on demand. Reclaim cold files
+// instead of rejecting every later page once the document budget is spent.
+void PruneCanvases(const std::filesystem::path& dir, const std::wstring& cover) {
+    namespace fs = std::filesystem;
+    constexpr uintmax_t kSoftBytes = 512u * 1024u * 1024u;
+    constexpr size_t kSoftCount = 1024;
+    const auto cutoff = fs::file_time_type::clock::now() - std::chrono::minutes(15);
+    struct Entry { fs::path path; fs::file_time_type modified; uintmax_t bytes; };
+    std::vector<Entry> cold;
+    uintmax_t total = 0;
+    size_t count = 0;
+    std::error_code ec;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const auto name = it->path().filename().wstring();
+        if (name.size() != 27 || !name.starts_with(L"canvas-") || !name.ends_with(L".png") ||
+            name.find_first_not_of(L"0123456789abcdef", 7) != 23) continue;
+        std::error_code err;
+        if (!it->is_regular_file(err) || err || it->is_symlink(err) || err) continue;
+        const auto bytes = it->file_size(err);
+        if (err) continue;
+        total += bytes;
+        ++count;
+        const auto modified = it->last_write_time(err);
+        if (!err && modified < cutoff && it->path() != cover && cold.size() < 4096)
+            cold.push_back({it->path(), modified, bytes});
+    }
+    if (total <= kSoftBytes && count <= kSoftCount) return;
+    std::sort(cold.begin(), cold.end(), [](const Entry& a, const Entry& b) { return a.modified < b.modified; });
+    for (const auto& item : cold) {
+        if (total <= kSoftBytes && count <= kSoftCount) break;
+        if (fs::last_write_time(item.path, ec) != item.modified || ec || !fs::remove(item.path, ec)) continue;
+        total -= item.bytes;
+        --count;
+    }
+}
 
 FILE* OpenImagePartial(const std::filesystem::path& file, std::filesystem::path& partial) {
     static std::atomic<uint64_t> sequence{0};
@@ -74,6 +112,12 @@ void AppendTarget(std::wstring& out, const std::wstring& target) {
     AppendPayloadField(out, encoded);
 }
 
+void AppendRgb(std::wstring& out, uint32_t rgb) {
+    if (rgb > 0xffffff) return;
+    constexpr wchar_t kHex[] = L"0123456789ABCDEF";
+    for (int shift = 20; shift >= 0; shift -= 4) out += kHex[(rgb >> shift) & 15];
+}
+
 uint64_t Fnv1a(const unsigned char* data, size_t size) {
     uint64_t h = 1469598103934665603ull;
     for (size_t i = 0; i < size; ++i) { h ^= data[i]; h *= 1099511628211ull; }
@@ -113,7 +157,8 @@ void DocPayload::Record(const std::wstring& line) {
     out_ += L'\n';
 }
 
-void DocPayload::Begin(wchar_t kind, std::wstring arg, int quote, int indent, std::wstring marker) {
+void DocPayload::Begin(wchar_t kind, std::wstring arg, int quote, int indent, std::wstring marker,
+                       int alignment, uint32_t background, size_t span, unsigned vertical_merge) {
     if (open_) End();
     open_ = true;
     kind_ = kind;
@@ -121,13 +166,17 @@ void DocPayload::Begin(wchar_t kind, std::wstring arg, int quote, int indent, st
     quote_ = quote;
     indent_ = indent;
     marker_ = std::move(marker);
+    alignment_ = alignment;
+    background_ = background;
+    span_ = span;
+    vertical_merge_ = vertical_merge;
     text_.clear();
     runs_.clear();
 }
 
-void DocPayload::Text(std::wstring_view text, unsigned flags, const std::wstring& target) {
+void DocPayload::Text(std::wstring_view text, unsigned flags, const std::wstring& target,
+                      const DocTextStyle& style) {
     if (!open_ || text.empty() || text_truncated_) return;
-    constexpr size_t kMaxBlockChars = 200000;
     size_t count = (std::min)(text.size(), kMaxBlockChars - text_.size());
     if (count < text.size()) {
         text_truncated_ = true;
@@ -139,15 +188,15 @@ void DocPayload::Text(std::wstring_view text, unsigned flags, const std::wstring
     if (text.empty()) return;
     const size_t start = text_.size();
     text_.append(text);
-    if (!flags) return;
-    if (!runs_.empty()) {
+    if (!flags && style.empty()) return;
+    if (!runs_.empty() && !(flags & (kDocMath | kDocDisplayMath))) {
         Run& last = runs_.back();
-        if (last.flags == flags && last.target == target && last.start + last.length == start) {
+        if (last.flags == flags && last.target == target && last.style == style && last.start + last.length == start) {
             last.length += text.size();
             return;
         }
     }
-    runs_.push_back({start, text.size(), flags, target});
+    runs_.push_back({start, text.size(), flags, target, style});
 }
 
 void DocPayload::End(bool keep_empty) {
@@ -176,8 +225,27 @@ void DocPayload::End(bool keep_empty) {
     for (const Run& run : runs_) {
         if (!run.length) continue;
         line += std::to_wstring(run.start) + L',' + std::to_wstring(run.length) + L',' + std::to_wstring(run.flags);
-        if (!run.target.empty()) { line += L','; AppendTarget(line, run.target); }
+        if (!run.target.empty() || !run.style.empty()) {
+            line += L',';
+            AppendTarget(line, run.target);
+        }
+        if (!run.style.empty()) {
+            line += L',';
+            AppendRgb(line, run.style.color);
+            line += L',';
+            AppendRgb(line, run.style.highlight);
+            line += L',';
+            if (run.style.half_points) line += std::to_wstring(run.style.half_points);
+            line += L',';
+            AppendTarget(line, run.style.font);
+        }
         line += L';';
+    }
+    if (alignment_ || background_ <= 0xffffff || span_ > 1 || vertical_merge_) {
+        line += L'\t' + std::to_wstring(alignment_) + L'\t';
+        AppendRgb(line, background_);
+        if (span_ > 1 || vertical_merge_) line += L'\t' + std::to_wstring(span_);
+        if (vertical_merge_) line += L'\t' + std::to_wstring(vertical_merge_);
     }
     const bool was_full = full_;
     Record(line);
@@ -198,14 +266,20 @@ void DocPayload::Rule() {
     End(true);
 }
 
-void DocPayload::TableBegin(size_t columns, int quote, int indent) {
+void DocPayload::TableBegin(size_t columns, int quote, int indent, const std::vector<int>& grid, bool continue_merge) {
     if (open_) End();
-    Record(L"T\t" + std::to_wstring(columns) + L'\t' + std::to_wstring(quote) + L'\t' + std::to_wstring(indent));
+    auto line = L"T\t" + std::to_wstring(columns) + L'\t' + std::to_wstring(quote) + L'\t' + std::to_wstring(indent);
+    if (grid.size() == columns && std::all_of(grid.begin(), grid.end(), [](int width) { return width > 0; })) {
+        for (size_t i = 0; i < grid.size(); ++i) line += (i ? L',' : L'\t') + std::to_wstring(grid[i]);
+    } else if (continue_merge) line += L'\t';
+    if (continue_merge) line += L"\tv";
+    Record(line);
 }
 
-void DocPayload::TableRow() {
+void DocPayload::TableRow(bool page_before, bool repeat_header) {
     if (open_) End(true);
-    Record(L"R");
+    if (page_before) Record(repeat_header ? L"R\tpage\theader" : L"R\tpage");
+    else Record(repeat_header ? L"R\theader" : L"R");
 }
 
 void DocPayload::TableEnd() {
@@ -214,6 +288,15 @@ void DocPayload::TableEnd() {
 }
 
 // ---- Image cache ------------------------------------------------------------
+
+namespace {
+struct RegisterSheetImageWriter {
+    RegisterSheetImageWriter() {
+        g_xlsx_image_store = [](PreviewImageCache& cache, const std::vector<unsigned char>& bytes,
+                                std::wstring_view extension) { return cache.Store(bytes, extension); };
+    }
+} register_sheet_image_writer;
+}
 
 bool PreviewImageCache::Ready() {
     if (tried_) return !dir_.empty();
@@ -238,9 +321,15 @@ bool PreviewImageCache::Ready() {
     return true;
 }
 
-std::wstring PreviewImageCache::Store(const std::vector<unsigned char>& bytes, std::wstring_view extension) {
-    if (bytes.size() < 8 || bytes.size() > kMaxImageBytes) return {};
-    if (stored_count_ >= kMaxStoredCount || stored_bytes_ + bytes.size() > kMaxStoredBytes) return {};
+std::wstring PreviewImageCache::Store(const std::vector<unsigned char>& bytes, std::wstring_view extension,
+                                       bool rendered_canvas) {
+    if (bytes.size() < 8 || bytes.size() > (rendered_canvas ? kMaxCanvasBytes : kMaxImageBytes)) return {};
+    if (rendered_canvas) {
+        constexpr unsigned char png[] = {0x89, 'P', 'N', 'G', 13, 10, 26, 10};
+        if (extension != L".png" || !std::equal(png, png + sizeof(png), bytes.begin())) return {};
+    } else if (stored_count_ >= kMaxStoredCount || stored_bytes_ + bytes.size() > kMaxStoredBytes) {
+        return {};
+    }
     if (!Ready()) return {};
     std::wstring ext(extension);
     for (auto& c : ext) c = static_cast<wchar_t>(std::towlower(c));
@@ -248,9 +337,12 @@ std::wstring PreviewImageCache::Store(const std::vector<unsigned char>& bytes, s
     if (ext.size() > 6) ext = L".bin";
     wchar_t name[40];
     swprintf(name, 40, L"%016llx", static_cast<unsigned long long>(Fnv1a(bytes.data(), bytes.size())));
-    const std::filesystem::path file = std::filesystem::path(dir_) / (std::wstring(name) + ext);
+    const std::wstring prefix = rendered_canvas ? L"canvas-" : L"";
+    const std::filesystem::path file = std::filesystem::path(dir_) / (prefix + name + ext);
     std::error_code ec;
-    if (!std::filesystem::exists(file, ec)) {
+    const auto modified = std::filesystem::last_write_time(file, ec);
+    if (ec) {
+        ec.clear();
         // Each writer owns its temporary file; another host can publish the
         // same content without truncating or removing this writer's bytes.
         std::filesystem::path partial;
@@ -269,36 +361,34 @@ std::wstring PreviewImageCache::Store(const std::vector<unsigned char>& bytes, s
         if (ec) {
             std::filesystem::remove(partial, ec);
             if (!std::filesystem::exists(file, ec)) return {};
+        } else if (rendered_canvas) {
+            new_canvas_bytes_ += bytes.size();
+            ++new_canvas_count_;
         }
     } else {
-        // Touch, so pruning keeps pictures still in use.
-        std::filesystem::last_write_time(file, std::filesystem::file_time_type::clock::now(), ec);
+        // Duplicate drawings share a content-hashed file. Touching a fresh
+        // image invalidates earlier anchors and every page using its stamp.
+        // Refresh well before the daily prune. Canvases have separate eviction.
+        const auto now = std::filesystem::file_time_type::clock::now();
+        if (rendered_canvas || modified < now - std::chrono::hours(1))
+            std::filesystem::last_write_time(file, now, ec);
     }
-    stored_bytes_ += bytes.size();
-    ++stored_count_;
+    if (rendered_canvas) {
+        if (first_canvas_.empty() || new_canvas_bytes_ >= 128u * 1024u * 1024u || new_canvas_count_ >= 128) {
+            if (first_canvas_.empty()) first_canvas_ = file.wstring();
+            PruneCanvases(dir_, first_canvas_);
+            new_canvas_bytes_ = new_canvas_count_ = 0;
+        }
+    } else {
+        stored_bytes_ += bytes.size();
+        ++stored_count_;
+    }
     return file.wstring();
 }
 
 std::wstring PreviewImageCache::StoreBase64(const std::wstring& data, std::wstring_view extension) {
     std::vector<unsigned char> out;
-    out.reserve(data.size() * 3 / 4);
-    unsigned value = 0;
-    int bits = 0;
-    for (wchar_t c : data) {
-        int d;
-        if (c >= L'A' && c <= L'Z') d = c - L'A';
-        else if (c >= L'a' && c <= L'z') d = c - L'a' + 26;
-        else if (c >= L'0' && c <= L'9') d = c - L'0' + 52;
-        else if (c == L'+' || c == L'-') d = 62;
-        else if (c == L'/' || c == L'_') d = 63;
-        else continue;  // padding, line breaks
-        value = (value << 6) | static_cast<unsigned>(d);
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            out.push_back(static_cast<unsigned char>((value >> bits) & 0xFF));
-        }
-    }
+    codec_utils::DecodeBase64ToBytes(std::wstring_view(data), out);
     return Store(out, extension);
 }
 
@@ -365,47 +455,7 @@ std::wstring DecodeDocumentText(const std::vector<unsigned char>& b) {
 }
 
 std::wstring DecodeXmlEntities(std::wstring_view s) {
-    if (s.find(L'&') == std::wstring_view::npos) return std::wstring(s);
-    struct Named { const wchar_t* name; uint32_t cp; };
-    static constexpr Named kNamed[] = {
-        {L"lt", '<'}, {L"gt", '>'}, {L"amp", '&'}, {L"quot", '"'}, {L"apos", '\''},
-        {L"nbsp", 0xA0}, {L"copy", 0xA9}, {L"reg", 0xAE}, {L"trade", 0x2122}, {L"hellip", 0x2026},
-        {L"mdash", 0x2014}, {L"ndash", 0x2013}, {L"lsquo", 0x2018}, {L"rsquo", 0x2019},
-        {L"ldquo", 0x201C}, {L"rdquo", 0x201D}, {L"laquo", 0xAB}, {L"raquo", 0xBB},
-        {L"middot", 0xB7}, {L"bull", 0x2022}, {L"times", 0xD7}, {L"deg", 0xB0}, {L"shy", 0xAD},
-        {L"emsp", 0x2003}, {L"ensp", 0x2002}, {L"thinsp", 0x2009}, {L"zwnj", 0x200C}, {L"zwj", 0x200D},
-        {L"sect", 0xA7}, {L"para", 0xB6}, {L"eacute", 0xE9}, {L"egrave", 0xE8}, {L"agrave", 0xE0},
-        {L"ccedil", 0xE7}, {L"uuml", 0xFC}, {L"ouml", 0xF6}, {L"auml", 0xE4}, {L"szlig", 0xDF},
-    };
-    std::wstring out;
-    out.reserve(s.size());
-    for (size_t i = 0; i < s.size(); ++i) {
-        if (s[i] != L'&') { out += s[i]; continue; }
-        const size_t semi = s.find(L';', i + 1);
-        if (semi == std::wstring_view::npos || semi - i > 12) { out += s[i]; continue; }
-        const std::wstring_view e = s.substr(i + 1, semi - i - 1);
-        uint32_t cp = 0;
-        bool known = false;
-        if (!e.empty() && e[0] == L'#') {
-            const bool hex = e.size() > 1 && (e[1] == L'x' || e[1] == L'X');
-            for (size_t k = hex ? 2 : 1; k < e.size(); ++k) {
-                const wchar_t d = e[k];
-                int v = -1;
-                if (d >= L'0' && d <= L'9') v = d - L'0';
-                else if (hex && d >= L'a' && d <= L'f') v = d - L'a' + 10;
-                else if (hex && d >= L'A' && d <= L'F') v = d - L'A' + 10;
-                if (v < 0 || cp > 0x10FFFF) { cp = 0xFFFD; break; }
-                cp = cp * (hex ? 16 : 10) + static_cast<uint32_t>(v);
-            }
-            known = e.size() > (hex ? 2u : 1u);
-        } else {
-            for (const Named& n : kNamed) if (e == n.name) { cp = n.cp; known = true; break; }
-        }
-        if (!known) { out += s[i]; continue; }
-        if (cp != 0xAD) AppendCodePoint(out, cp);  // soft hyphens vanish
-        i = semi;
-    }
-    return out;
+    return codec_utils::DecodeXmlEntitiesCommon(s, false);
 }
 
 std::wstring ResolvePartName(std::wstring_view base_dir, std::wstring_view href) {
@@ -557,6 +607,37 @@ std::wstring XmlPull::Attr(std::wstring_view local) const {
 std::wstring XmlPull::QAttr(std::wstring_view qualified) const {
     for (const auto& a : attrs_) if (a.qualified == qualified) return a.value;
     return {};
+}
+
+void XmlPull::SkipPropertyTree() {
+    if (self_closing_) return;
+    // XML forbids literal '<' inside attribute values. Until a comment,
+    // CDATA section, PI or nested namesake occurs, scanning tag names is
+    // enough. Leave pos_ untouched so the full parser can always replay.
+    if (!html_) {
+        size_t cursor = pos_;
+        while ((cursor = s_.find(L'<', cursor)) != s_.npos) {
+            ++cursor;
+            if (cursor >= s_.size() || s_[cursor] == L'!' || s_[cursor] == L'?') break;
+            const bool closing = s_[cursor] == L'/';
+            if (closing) ++cursor;
+            const auto start = cursor;
+            size_t local = start;
+            while (cursor < s_.size()) {
+                const auto c = s_[cursor];
+                if (c == L'>' || c == L'/' || c <= L' ') break;
+                if (c == L':') local = cursor + 1;
+                ++cursor;
+            }
+            if (cursor == start || cursor >= s_.size()) break;
+            if (s_.substr(local, cursor - local) != name_) continue;
+            if (!closing || s_[cursor] != L'>') break;
+            pos_ = cursor + 1;
+            attrs_.clear();
+            return;
+        }
+    }
+    SkipElement();
 }
 
 void XmlPull::SkipElement() {

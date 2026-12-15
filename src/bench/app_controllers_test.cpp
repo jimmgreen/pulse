@@ -419,11 +419,23 @@ bool TestShellWindowPlan() {
         ClassifyShellWindowItem(static_cast<HRESULT>(2), false) == Item::Invalid &&
         ClassifyShellWindowItem(static_cast<HRESULT>(2), true) == Item::Invalid);
     passed &= Report("shell windows: drives, shares and This PC are shell folders; Pulse views are not",
-        IsShellWindowPath(L"") && IsShellWindowPath(L"C:\\") && IsShellWindowPath(L"d:\\Work") &&
-        IsShellWindowPath(L"\\\\server\\share\\dir") && !IsShellWindowPath(L"pulse:search?q=a") &&
-        !IsShellWindowPath(L"pulse:settings") && !IsShellWindowPath(L"\\\\?\\C:\\x"));
+        IsShellWindowPath(L"", true) && IsShellWindowPath(L"C:\\", true) && IsShellWindowPath(L"d:\\Work", true) &&
+        IsShellWindowPath(L"\\\\server\\share\\dir", true) && !IsShellWindowPath(L"pulse:search?q=a", true) &&
+        !IsShellWindowPath(L"pulse:settings", true) && !IsShellWindowPath(L"\\\\?\\C:\\x", true));
 
     using K = ShellWindowActionKind;
+    const std::vector<ShellWindowEntry> panes{
+        {11, L""}, {12, L"C:\\Work"}, {13, L""}, {14, L"\\\\server\\share"}};
+    std::vector<ShellWindowEntry> native_pc;
+    for (const auto& pane : panes)
+        if (IsShellWindowPath(pane.path, false)) native_pc.push_back(pane);
+    passed &= Report("shell windows: switching This PC to Explorer revokes both panes but keeps local and UNC folders",
+        PlanShellWindowChanges(panes, native_pc) == std::vector<ShellWindowAction>{
+            {K::Revoke, 11, L""}, {K::Revoke, 13, L""}});
+    passed &= Report("shell windows: switching This PC back registers both panes without republishing folders",
+        PlanShellWindowChanges(native_pc, panes) == std::vector<ShellWindowAction>{
+            {K::Register, 11, L""}, {K::Register, 13, L""}});
+
     const std::vector<ShellWindowEntry> current = {{1, L"C:\\A"}, {2, L"C:\\B"}, {3, L""}};
     const std::vector<ShellWindowEntry> wanted = {{2, L"c:\\b"}, {3, L"D:\\"}, {4, L"C:\\New"}};
     const std::vector<ShellWindowAction> expected = {
@@ -597,6 +609,12 @@ bool TestShortcutKeymap() {
     auto chord = [](const wchar_t* text) { KeyChord c{}; k::ParseChord(text, c); return c; };
     bool passed = true;
     k::Keymap fresh;
+    const auto old_tab_prefs = k::Keymap::FromPrefs({L"NextTab=Ctrl+PgDn"});
+    const auto old_tab_route = old_tab_prefs.Translate(chord(L"Ctrl+Shift+PgDn"));
+    passed &= Report("keymap: a legacy tab switch binding keeps its reverse chord",
+        old_tab_route.action == KeyAction::NextTab && old_tab_route.target == chord(L"Ctrl+Shift+Tab") &&
+        old_tab_prefs.Bindings(KeyAction::PreviousTabInOrder).empty() &&
+        old_tab_prefs.Bindings(KeyAction::NextTabInOrder).empty());
     passed &= Report("keymap: close others default and stable prefs ID",
         fresh.Find(chord(L"Ctrl+Alt+W")).action == KeyAction::CloseOtherTabs &&
         k::ActionFromId("CloseOtherTabs") == KeyAction::CloseOtherTabs);
@@ -1370,12 +1388,18 @@ bool TestOpenWithFlyoutReplacesStatic() {
     ContextMenuPrefs prefs;
     prefs.persist = false;
     prefs.ResetToDefaults();
+    prefs.menu_layout = pulse::app::MenuLayout::Full;  // these checks read the unfolded rows
     ContextMenuController::ShellOperations operations;
     operations.query = [](auto, HWND, bool, bool, auto) { return 17u; };
     controller.SetShellOperations(std::move(operations));
     StaticVerb edit{L"edit", L"Edit", L"", L"cmd-edit", {}};
     StaticVerb open_as{L"openas", L"Open with...", L"", L"", {}};
-    controller.CompleteStaticVerbs(L".dwg", {edit, open_as}, controller.cache_generation());
+    StaticVerb promoted{L"__openwith", L"Open with CAD Viewer", L"", L"", {}};
+    promoted.app_path = L"C:\\Apps\\Cad.exe";
+    StaticVerb second = promoted;
+    second.display = L"Open with Editor";
+    second.app_path = L"C:\\Apps\\Editor.exe";
+    controller.CompleteStaticVerbs(L".dwg", {edit, open_as, promoted, second}, controller.cache_generation());
     controller.StartQuery(prefs, nullptr, {L"C:\\a.dwg"}, false, L".dwg", false,
         [](const auto& path) { return path; }, {});
     auto find = [](const std::vector<pulse::ui::FluentMenuItem>& rows,
@@ -1415,6 +1439,40 @@ bool TestOpenWithFlyoutReplacesStatic() {
         if (item.key == pulse::ipc::HandlerCatalogKey(open_with_clsid))
             seen_local = !item.from_com && item.category == pulse::ipc::CtxMenuCategory::OpenWith;
     ok &= Report("the Open with flyout is catalogued under the Open with switch", seen_local);
+
+    ok &= Report("top-level suggestions are shown by default",
+        prefs.open_with_mru == -1 && find(rows, promoted.display) && find(rows, second.display));
+    ok &= Report("settings cap zero accepted", prefs.SetOpenWithMruCap(0));
+    rows = controller.BuildDisplay(prefs, {}, changed);
+    flyout = find(rows, L"Open with(H)");
+    ok &= Report("cap zero hides suggestions but preserves the Open with submenu and its choices",
+        !find(rows, promoted.display) && !find(rows, second.display) && flyout && flyout->children.size() == 2);
+    ok &= Report("settings cap one accepted", prefs.SetOpenWithMruCap(1));
+    rows = controller.BuildDisplay(prefs, {}, changed);
+    ok &= Report("positive cap limits only top-level suggestions",
+        find(rows, promoted.display) && !find(rows, second.display) && find(rows, L"Open with(H)"));
+    ContextMenuPrefs round_trip;
+    ok &= Report("settings cap round-trips and rejects invalid values",
+        round_trip.FromJson(prefs.ToJson()) && round_trip.open_with_mru == 1 &&
+        !prefs.SetOpenWithMruCap(-2) && !prefs.SetOpenWithMruCap(9) && prefs.open_with_mru == 1);
+    ok &= Report("settings cap can restore the unlimited default", prefs.SetOpenWithMruCap(-1));
+    ContextMenuPrefs unwritable;
+    unwritable.load_failed = true; // refuse writes to an unreadable settings file
+    ok &= Report("failed cap save preserves the last value",
+        !unwritable.SetOpenWithMruCap(0) && unwritable.open_with_mru == -1);
+    const auto catalog = prefs.NodeChildren(L"");
+    const auto promoted_node = std::find_if(catalog.begin(), catalog.end(),
+        [&](const auto& node) { return node.text == promoted.display; });
+    if (promoted_node != catalog.end()) prefs.SetNodeEnabled(promoted_node->key, false);
+    rows = controller.BuildDisplay(prefs, {}, changed);
+    ok &= Report("restoring All still respects per-extension suppression",
+        promoted_node != catalog.end() && !find(rows, promoted.display) && find(rows, second.display));
+    ContextMenuController folder_controller;
+    folder_controller.StartQuery(prefs, nullptr, {L"C:\\FixtureFolder"}, true, L"", false, {}, {});
+    const auto folder_default = folder_controller.BuildDisplay(prefs, {}, changed).size();
+    ok &= Report("folder commands are unaffected by the file shortcut cap",
+        prefs.SetOpenWithMruCap(0) && folder_default > 0 &&
+        folder_controller.BuildDisplay(prefs, {}, changed).size() == folder_default);
     prefs.open_with = false;
     rows = controller.BuildDisplay(prefs, {}, changed);
     ok &= Report("turning Open with off hides the COM flyout too",
@@ -1483,8 +1541,8 @@ bool TestHungPrefsMigration() {
     ContextMenuPrefs reloaded;
     reloaded.persist = false;
     const std::wstring v2 = prefs.ToJson();
-    ok &= Report("migrated prefs are written as version 4 and reload without migrating",
-        v2.find(L"\"version\":4") != std::wstring::npos && reloaded.FromJson(v2) &&
+    ok &= Report("migrated prefs are written as version 5 and reload without migrating",
+        v2.find(L"\"version\":5") != std::wstring::npos && reloaded.FromJson(v2) &&
         !reloaded.migrated && reloaded.HandlerEnabled(healthy) && !reloaded.HandlerEnabled(user_off));
     ok &= Report("old implicit open-with restrictions are removed", reloaded.open_with_com && reloaded.open_with_mru == -1);
     const std::wstring hung = L"h:{cccccccc-0000-0000-0000-000000000003}";
@@ -1530,6 +1588,31 @@ bool TestPulseOnlyVisibility() {
 bool TestComMenuIdentity() {
     using namespace pulse::app;
     bool ok = true;
+    {
+        ContextMenuController controller;
+        ContextMenuPrefs prefs;
+        prefs.persist = false;
+        uint32_t invoked_token = 0, invoked_id = 0;
+        int waits = 0; bool sent_label_fallback = false;
+        ContextMenuController::ShellOperations operations;
+        operations.query = [](auto, HWND, bool, bool, auto) { return 17u; };
+        operations.invoke = [&](uint32_t token, uint32_t id, auto verb, auto text) {
+            invoked_token = token;
+            invoked_id = id; sent_label_fallback = !verb.empty() || !text.empty();
+        };
+        controller.SetShellOperations(std::move(operations));
+        controller.StartQuery(prefs, nullptr, {L"C:\\synthetic.mp4"}, false, L".mp4", false, {}, {});
+        pulse::ops::ShellMenuItem leaf;
+        leaf.id = 10; leaf.text = L"Add to archive"; leaf.verb = L"review-add";
+        leaf.clsid = L"{5BDD1DD3-0FCA-460D-AA3A-FBA92F679235}";
+        leaf.child = true; leaf.enabled = true;
+        controller.CompleteComQuery(17, {leaf}, GetTickCount64(), true);
+        controller.OpenMenu({});
+        const bool handled = controller.ExecuteShellCommand(CmdShellComBase + 10,
+            [&] { ++waits; }, {});
+        ok &= Report("COM exact current partial leaf dispatches without blocking the UI",
+            handled && waits == 0 && invoked_token == 17 && invoked_id == 10 && !sent_label_fallback);
+    }
     for (int scenario = 0; scenario < 3; ++scenario) {
         ContextMenuController controller;
         ContextMenuPrefs prefs;
@@ -1756,6 +1839,16 @@ bool TestPackAutoUpdate() {
 
 bool TestCompatibleFolderUpgrade() {
     using namespace pulse::app;
+    for (const bool observer : {false, true}) for (const bool legacy : {false, true}) {
+        AppPrefs old, saved;
+        const std::wstring json = std::wstring(L"{\"integration_enabled\":false,\"take_over_explorer_windows\":") +
+            (observer ? L"true" : L"false") + L",\"integration_folders_compat\":" + (legacy ? L"true" : L"false") + L"}";
+        if (!Report("compat: preserve either old switch, never enable the master and save only one key",
+            old.FromJson(json) && old.take_over_explorer_windows == (observer || legacy) && !old.integration_enabled &&
+            old.ToJson().find(L"\"integration_folders_compat\"") == std::wstring::npos &&
+            saved.FromJson(old.ToJson()) && saved.take_over_explorer_windows == (observer || legacy) &&
+            !saved.integration_enabled)) return false;
+    }
     const std::wstring scratch_path = L"Software\\PulseTest\\CompatUpgrade-" + std::to_wstring(GetCurrentProcessId());
     HKEY scratch = nullptr;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, scratch_path.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS,
@@ -1773,7 +1866,6 @@ bool TestCompatibleFolderUpgrade() {
     prefs.integration_configured = true;
     prefs.integration_enabled = true;
     prefs.integration_folders = true;
-    prefs.integration_folders_compat = true;
     prefs.integration_win_e = false;
     prefs.integration_this_pc = false;
     prefs.integration_recycle_bin = false;
@@ -1783,12 +1875,23 @@ bool TestCompatibleFolderUpgrade() {
     pulse::index::NetworkAgentClient network;
     SettingsController settings;
     settings.BindUi(prefs, context, index, network, {});
-    ok &= Report("compat: old configuration saved in isolated directory", prefs.Save());
+    const auto save_legacy = [&] {
+        auto json = prefs.ToJson();
+        json.insert(1, L"\n  \"integration_folders_compat\":true,");
+        return pulse::WriteUtf8FileAtomic(directory + L"\\app.json", json);
+    };
+    ok &= Report("compat: old configuration saved in isolated directory", save_legacy());
     ok &= Report("compat: startup restores direct folder registration", prefs.Load() &&
-        prefs.open_folders_in_pulse && prefs.ReadFolderOpen() && settings.IntegrationState() == 1);
-    settings.IntegrationAction(9);
+        prefs.open_folders_in_pulse && prefs.ReadFolderOpen() && prefs.take_over_explorer_windows &&
+        settings.IntegrationState() == 1);
+    settings.IntegrationAction(4);
     ok &= Report("compat: disabling fallback keeps direct registration", prefs.ReadFolderOpen());
+    ok &= Report("compat: one click disables the migrated observer across reload", prefs.Load() &&
+        !prefs.take_over_explorer_windows && prefs.ReadFolderOpen() &&
+        prefs.ToJson().find(L"\"integration_folders_compat\"") == std::wstring::npos);
     settings.IntegrationAction(9);
+    ok &= Report("compat: retired action cannot toggle a second observer", !prefs.take_over_explorer_windows);
+    settings.IntegrationAction(4);
     ok &= Report("compat: enabling fallback keeps direct registration", prefs.ReadFolderOpen());
     for (const int action : {2, 3, 4, 7, 5}) {
         settings.IntegrationAction(action);
@@ -1803,7 +1906,9 @@ bool TestCompatibleFolderUpgrade() {
     ok &= Report("compat: disabled master survives startup", prefs.Load() &&
         !prefs.integration_enabled && prefs.integration_folders && !prefs.ReadFolderOpen());
     prefs.integration_enabled = true;
-    ok &= Report("compat: enabled old configuration saved for failed upgrade", prefs.Save());
+    ok &= Report("compat: a new observer setting alone does not repair folder associations",
+        prefs.Save() && prefs.Load() && prefs.take_over_explorer_windows && !prefs.ReadFolderOpen());
+    ok &= Report("compat: enabled old configuration saved for failed upgrade", save_legacy());
     SetIntegrationWriteHookForTesting([](const std::wstring&, const std::wstring&) { return false; });
     ok &= Report("compat: failed startup registration is never reported active", prefs.Load() &&
         !prefs.open_folders_in_pulse && !prefs.ReadFolderOpen() && settings.IntegrationState() != 1);
@@ -1908,6 +2013,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && std::wstring(argv[1]) == L"--shortcut-keymap") return TestShortcutKeymap() ? 0 : 1;
     if (argc == 2 && std::wstring(argv[1]) == L"--view-hit-bounds") return TestViewHitBounds() ? 0 : 1;
     if (argc == 2 && std::wstring(argv[1]) == L"--com-menu-identity") return TestComMenuIdentity() ? 0 : 1;
+    if (argc == 2 && std::wstring(argv[1]) == L"--open-with-mru") return TestOpenWithFlyoutReplacesStatic() ? 0 : 1;
     if (argc == 2 && std::wstring(argv[1]) == L"--explorer-parity") {
         const bool open_with = TestOpenWithFlyoutReplacesStatic();
         const bool migration = TestHungPrefsMigration();
@@ -1961,6 +2067,40 @@ int wmain(int argc, wchar_t** argv) {
             prefs.integration_folders && !prefs.integration_this_pc && !prefs.integration_win_e);
         return ok ? 0 : 1;
     }
+    if (argc == 2 && std::wstring(argv[1]) == L"--window-glass") {
+        using namespace pulse::app;
+        AppPrefs prefs;
+        prefs.persist = false;
+        ContextMenuPrefs context;
+        context.persist = false;
+        pulse::index::IndexClient index;
+        pulse::index::NetworkAgentClient network;
+        SettingsController settings;
+        settings.BindUi(prefs, context, index, network, {});
+        settings.WindowEffect(L"liquid-glass");
+        AppPrefs restored;
+        prefs.window_glass.ApplyPreset(2);
+        auto& g = prefs.window_glass;
+        bool ok = Report("prism preset optics", g.thickness == 44 && g.ior == 1.88 &&
+            g.dispersion == 22 && g.glare == 108 && g.angle == -38 && g.frost == 0);
+        g.custom = true;
+        g.rate = 60;
+        g.opacity = 73;
+        g.ior = 1.736;
+        g.menus = g.pointer = g.battery = g.sync = false;
+        auto expected = g;
+        expected.ior = 1.74;
+        expected.opacity = 75;
+        ok &= Report("custom glass round trips at control precision",
+            restored.FromJson(prefs.ToJson()) && restored.window_glass == expected);
+        ok &= Report("glass JSON clamps invalid optics", restored.FromJson(
+            LR"({"window_glass_custom":true,"window_glass_thickness":-1,"window_glass_glare":121,"window_glass_ior100":999})") &&
+            restored.window_glass.thickness == 6 && restored.window_glass.glare == 120 && restored.window_glass.ior == 2.40);
+        ok &= Report("old preferences restore glass defaults", restored.FromJson(L"{}") &&
+            restored.window_glass == pulse::ui::WindowGlassSettings{});
+        return ok && Report("window glass persists through controller and JSON",
+            restored.FromJson(prefs.ToJson()) && restored.window_effect == L"liquid-glass") ? 0 : 1;
+    }
     if (argc == 2 && std::wstring(argv[1]) == L"--integration-settings") {
         using namespace pulse::app;
         AppPrefs prefs;
@@ -1977,6 +2117,15 @@ int wmain(int argc, wchar_t** argv) {
         settings.IntegrationAction(4);
         ok &= Report("experimental choice alone does not enable master",
             prefs.take_over_explorer_windows && !prefs.integration_enabled && settings.IntegrationState() == 0);
+        settings.IntegrationAction(0);
+        ok &= Report("master respects the disabled Win + E scope even with the Explorer observer enabled",
+            prefs.integration_enabled && prefs.take_over_explorer_windows && prefs.open_folders_in_pulse &&
+            prefs.take_over_this_pc && !prefs.integration_win_e && !prefs.take_over_win_e &&
+            settings.IntegrationState() == 1);
+        settings.IntegrationAction(0);
+        settings.IntegrationAction(2);
+        ok &= Report("selecting Win + E while off defers registration until the master turns on",
+            !prefs.integration_enabled && prefs.integration_win_e && !prefs.take_over_win_e);
         settings.IntegrationAction(0);
         ok &= Report("master turns on folders, This PC and Win + E together",
             prefs.open_folders_in_pulse && prefs.take_over_win_e && prefs.take_over_this_pc &&
@@ -2412,6 +2561,7 @@ int wmain(int argc, wchar_t** argv) {
     pulse::app::ContextMenuPrefs context;
     prefs.persist = false;
     context.persist = false;
+    context.menu_layout = pulse::app::MenuLayout::Full;  // these checks read the unfolded rows
     SettingsController settings;
     settings.SelectPage(2);
     settings.ScrollBy(-120.0f, 1.0f, 100.0f);
@@ -2721,6 +2871,22 @@ int wmain(int argc, wchar_t** argv) {
     parsed_prefs.sidebar_new_tab = true;
     parsed_prefs.ResetToDefaults();
     passed &= Report("reset turns the sidebar new-tab setting off", !parsed_prefs.sidebar_new_tab);
+    passed &= Report("dim-inactive-panes setting has localized text",
+        !pulse::l10n::Get(pulse::l10n::StringId::SettingsDimInactivePanes).empty() &&
+        !pulse::l10n::Get(pulse::l10n::StringId::SettingsDimInactivePanesDesc).empty());
+    passed &= Report("inactive panes are dimmed by default", prefs.dim_inactive_panes);
+    settings_ui.ToggleUi(93);
+    passed &= Report("dim-inactive-panes switch turns off and persists",
+        !prefs.dim_inactive_panes && parsed_prefs.FromJson(prefs.ToJson()) && !parsed_prefs.dim_inactive_panes);
+    settings_ui.ToggleUi(93);
+    passed &= Report("dim-inactive-panes switch turns back on and persists",
+        prefs.dim_inactive_panes && parsed_prefs.FromJson(prefs.ToJson()) && parsed_prefs.dim_inactive_panes);
+    parsed_prefs.dim_inactive_panes = false;
+    passed &= Report("older preferences keep inactive panes dimmed",
+        parsed_prefs.FromJson(L"{}") && parsed_prefs.dim_inactive_panes);
+    parsed_prefs.dim_inactive_panes = false;
+    parsed_prefs.ResetToDefaults();
+    passed &= Report("reset dims inactive panes again", parsed_prefs.dim_inactive_panes);
     passed &= Report("recent recording is on by default", prefs.recent_items_enabled);
     settings_ui.ToggleUi(86);
     passed &= Report("recent recording switch turns off and persists without touching apps-first",
@@ -2757,6 +2923,34 @@ int wmain(int argc, wchar_t** argv) {
     parsed_prefs.folder_card_style = true;
     passed &= Report("older preferences keep shell folder icons",
         parsed_prefs.FromJson(L"{}") && !parsed_prefs.folder_card_style);
+    passed &= Report("context menu icon style has localized text",
+        pulse::l10n::Get(pulse::l10n::StringId::SettingsContextLargeIcons) == L"\u56FE\u6807\u6837\u5F0F" &&
+        !pulse::l10n::Get(pulse::l10n::StringId::SettingsContextIconOriginal).empty() &&
+        !pulse::l10n::Get(pulse::l10n::StringId::SettingsContextIconWide).empty() &&
+        !pulse::l10n::Get(pulse::l10n::StringId::SettingsContextIconNarrow).empty());
+    passed &= Report("context menu icon style stays original by default",
+        prefs.context_menu_icon_style == 0);
+    settings_ui.ToggleUi(69);
+    passed &= Report("context menu icon style cycles to wide and persists",
+        prefs.context_menu_icon_style == 1 && parsed_prefs.FromJson(prefs.ToJson()) &&
+        parsed_prefs.context_menu_icon_style == 1);
+    settings_ui.ToggleUi(69);
+    passed &= Report("context menu icon style cycles to narrow and persists",
+        prefs.context_menu_icon_style == 2 && parsed_prefs.FromJson(prefs.ToJson()) &&
+        parsed_prefs.context_menu_icon_style == 2);
+    settings_ui.ToggleUi(69);
+    passed &= Report("context menu icon style cycles back to original",
+        prefs.context_menu_icon_style == 0 && parsed_prefs.FromJson(prefs.ToJson()) &&
+        parsed_prefs.context_menu_icon_style == 0);
+    passed &= Report("legacy wide-icon preference migrates to the wide style",
+        parsed_prefs.FromJson(L"{\"context_menu_large_icons\":true}") &&
+        parsed_prefs.context_menu_icon_style == 1);
+    passed &= Report("legacy preferences keep the original icon strip",
+        parsed_prefs.FromJson(L"{}") && parsed_prefs.context_menu_icon_style == 0);
+    parsed_prefs.context_menu_icon_style = 2;
+    parsed_prefs.ResetToDefaults();
+    passed &= Report("reset turns context menu icon style back to original",
+        parsed_prefs.context_menu_icon_style == 0);
     passed &= Report("confirm before deleting setting has localized text",
         !pulse::l10n::Get(pulse::l10n::StringId::SettingsConfirmDelete).empty() &&
         !pulse::l10n::Get(pulse::l10n::StringId::SettingsConfirmDeleteDesc).empty() &&
@@ -3065,6 +3259,7 @@ int wmain(int argc, wchar_t** argv) {
             [](uint32_t) {}, [](uint32_t, uint32_t, std::wstring, std::wstring) {}, {}, {},
         });
         pulse::app::ContextMenuPrefs cache_prefs;
+        cache_prefs.menu_layout = pulse::app::MenuLayout::Full;
 
         // First right-click: complete answer, so this is what must be cached.
         cache_menu.CompleteStaticVerbs(L".zip", {}, cache_menu.cache_generation());

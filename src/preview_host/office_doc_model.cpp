@@ -14,7 +14,10 @@
 // Every offset read from the file is range checked; anything inconsistent
 // fails the read instead of guessing.
 #include "office_doc_model.h"
+#include "doc_payload.h"
 #include "compound_file.h"
+#include "legacy_word_images.h"
+#include "preview_codec_utils.h"
 #include <filter.h>
 #include <filterr.h>
 #include <ntquery.h>
@@ -39,10 +42,109 @@ constexpr size_t kMaxTableRows = 8;
 constexpr size_t kMaxChars = 60000;        // text scanned for the first blocks
 constexpr size_t kDocumentChars = 2u << 20;
 constexpr size_t kDocumentBlocks = 32768;
+constexpr size_t kDocumentPictures = 400;
 constexpr size_t kDocumentRows = 32768;
 constexpr size_t kWordStreamBytes = 64u << 20;
 constexpr size_t kTableStreamBytes = 32u << 20;
 constexpr size_t kRtfBytes = 8u << 20;
+constexpr uint64_t kRtfMaxScanBytes = 64ull << 20;
+
+// Streams large RTF files (>8 MB) while skipping bulky hex-encoded binary groups
+// (\pict, \object, \themedata, \datastore, \colorschememapping) so body text
+// sitting behind multi-megabyte embedded pictures stays completely readable.
+bool ReadRtfFiltered(File& file, std::string& out, bool& input_cut) {
+    out.clear();
+    input_cut = false;
+    const uint64_t total = file.Size();
+    if (total == 0) return false;
+    if (total <= kRtfBytes) {
+        out.resize(static_cast<size_t>(total));
+        return file.ReadAt(0, out.data(), out.size());
+    }
+    const uint64_t scan_limit = (std::min)(total, kRtfMaxScanBytes);
+    input_cut = total > scan_limit;
+    out.reserve(512u * 1024u);
+    std::vector<char> chunk(64u * 1024u);
+    uint64_t pos = 0;
+    int depth = 0;
+    int skip_depth = 0;
+    bool escaped = false;
+    bool in_word = false;
+    std::string word;
+    int group_head_words = 0;  // checks first two control words after '{'
+    auto is_heavy_group = [](const std::string& w) {
+        return w == "pict" || w == "shppict" || w == "nonshppict" || w == "objdata" ||
+               w == "themedata" || w == "datastore" || w == "colorschememapping" || w == "xmlnstbl";
+    };
+    while (pos < scan_limit && out.size() < kRtfBytes) {
+        const size_t want = static_cast<size_t>((std::min<uint64_t>)(chunk.size(), scan_limit - pos));
+        if (!file.ReadAt(pos, chunk.data(), want)) break;
+        pos += want;
+        for (size_t i = 0; i < want && out.size() < kRtfBytes; ++i) {
+            const char c = chunk[i];
+            if (skip_depth > 0) {
+                if (escaped) { escaped = false; continue; }
+                if (c == '\\') { escaped = true; continue; }
+                if (c == '{') { ++depth; continue; }
+                if (c == '}') {
+                    --depth;
+                    if (depth < skip_depth) {
+                        skip_depth = 0;
+                        out.push_back('}');
+                    }
+                }
+                continue;
+            }
+            if (in_word) {
+                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+                    if (word.size() < 24) word.push_back(c);
+                    out.push_back(c);
+                    continue;
+                }
+                in_word = false;
+                if (group_head_words > 0 && is_heavy_group(word)) {
+                    skip_depth = depth;
+                    // Handle closing brace immediately if it terminated this control word.
+                    if (c == '}') {
+                        --depth;
+                        if (depth < skip_depth) { skip_depth = 0; out.push_back('}'); }
+                    } else if (c == '{') {
+                        ++depth;
+                    }
+                    continue;
+                }
+                if (group_head_words > 0) --group_head_words;
+            }
+            if (escaped) {
+                escaped = false;
+                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+                    in_word = true;
+                    word.assign(1, c);
+                } else if (c != '*') {
+                    group_head_words = 0;
+                }
+                out.push_back(c);
+                continue;
+            }
+            if (c == '\\') {
+                escaped = true;
+                out.push_back(c);
+            } else if (c == '{') {
+                ++depth;
+                group_head_words = 2;
+                out.push_back(c);
+            } else if (c == '}') {
+                if (depth > 0) --depth;
+                group_head_words = 0;
+                out.push_back(c);
+            } else {
+                out.push_back(c);
+            }
+        }
+    }
+    if (pos < total) input_cut = true;
+    return !out.empty();
+}
 
 void SetError(std::wstring* error, const wchar_t* text) {
     if (error) *error = text;
@@ -147,6 +249,8 @@ struct DocStyle {
     uint16_t base = 0x0FFF;
     int half_points = -1;
     int bold = -1;
+    int italic = -1, strike = -1, underline = -1, script = -1;
+    int color = -1, highlight = -1;
     int align = -1;
 };
 
@@ -164,10 +268,38 @@ struct StyleSheet {
     }
 };
 
-void ApplyChpx(const uint8_t* data, size_t size, DocStyle& style) {
+// MS-DOC Ico values are 1-based, unlike COLORREF in sprmCCv.
+int WordColor(unsigned value) {
+    static constexpr int colors[] = {0x1000000, 0, 0x0000ff, 0x00ffff, 0x00ff00, 0xff00ff,
+        0xff0000, 0xffff00, 0xffffff, 0x000080, 0x008080, 0x008000, 0x800080, 0x800000,
+        0x808000, 0x808080, 0xc0c0c0};
+    return value < std::size(colors) ? colors[value] : -1;
+}
+
+void ApplyChpx(const uint8_t* data, size_t size, DocStyle& style, bool direct = false) {
     ForEachSprm(data, size, [&](const Sprm& sprm) {
-        if (sprm.code == kSprmCHps) style.half_points = sprm.Word();
-        else if (sprm.code == kSprmCFBold) style.bold = (sprm.Byte() == 1 || sprm.Byte() == 0x81) ? 1 : 0;
+        const auto toggle = [&](int& flag) {
+            const auto v = sprm.Byte();
+            if (v <= 1 || (v == 0x81 && !direct)) flag = v & 1;
+            else if (v == 0x81) flag = !flag;
+        };
+        switch (sprm.code) {
+        case kSprmCHps: style.half_points = sprm.Word(); break;
+        case kSprmCFBold: toggle(style.bold); break;
+        case 0x0836: toggle(style.italic); break;
+        case 0x0837: toggle(style.strike); break;
+        case 0x2a3e: style.underline = sprm.Byte() != 0; break;
+        case 0x2a48: style.script = sprm.Byte(); break;
+        case 0x2a42: style.color = WordColor(sprm.Byte()); break;
+        case 0x2a0c: style.highlight = WordColor(sprm.Byte()); break;
+        case 0x6870:
+            if (sprm.size == 4) {
+                const auto* c = sprm.operand;
+                style.color = c[3] ? 0x1000000 : (c[0] << 16) | (c[1] << 8) | c[2];
+            }
+            break;
+        default: break;
+        }
     });
 }
 
@@ -323,6 +455,7 @@ bool ReadText(const std::vector<uint8_t>& word, const std::vector<uint8_t>& tabl
     size_t at = fc_clx;
     const size_t end = static_cast<size_t>(fc_clx) + lcb_clx;
     while (at < end && table[at] == 1) {                 // Prc: property modifiers, skipped
+        if (at + 3 > end) return false;
         at += 3 + static_cast<size_t>(U16(table, at + 1));
     }
     if (at + 5 > end || table[at] != 2) return false;     // Pcdt
@@ -334,7 +467,8 @@ bool ReadText(const std::vector<uint8_t>& word, const std::vector<uint8_t>& tabl
     for (size_t i = 0; i < n && text.size() < limit; ++i) {
         const uint32_t cp0 = U32(table, plc + 4 * i);
         const uint32_t cp1 = U32(table, plc + 4 * (i + 1));
-        if (cp0 != text.size() || cp1 <= cp0) return false;
+        if (cp0 != text.size() || cp1 < cp0) return false;
+        if (cp1 == cp0) continue;
         if (cp0 >= ccp_text) break;
         const uint32_t raw = U32(table, plc + 4 * (n + 1) + 8 * i + 2);
         const bool compressed = (raw & 0x40000000u) != 0;
@@ -353,7 +487,7 @@ bool ReadText(const std::vector<uint8_t>& word, const std::vector<uint8_t>& tabl
             }
         }
     }
-    return text.size() == limit && !text.empty();
+    return !text.empty();
 }
 
 // Collects paragraphs into DocModel blocks, grouping table paragraphs into
@@ -366,11 +500,13 @@ public:
     bool Full() const { return model_.blocks.size() >= max_blocks_; }
     bool Truncated() const { return truncated_; }
 
-    void Paragraph(const std::wstring& text, float points, bool bold, int align) {
+    void Paragraph(const std::wstring& text, float points, bool bold, int align,
+                   const std::vector<uint32_t>& pictures = {}) {
         CloseTable();
         if (Full()) { truncated_ = true; return; }
         DocBlock block;
         block.text = Trim(text);
+        block.picture_offsets = pictures;
         block.points = (std::clamp)(points, 4.0f, 200.0f);
         block.bold = bold;
         block.align = static_cast<DocAlign>(align);
@@ -378,12 +514,14 @@ public:
     }
 
     // Text of a paragraph inside a table cell (more may follow in the cell).
-    void CellText(const std::wstring& text) {
+    void CellText(const std::wstring& text, const std::vector<uint32_t>& pictures = {}) {
         in_table_ = true;
         const std::wstring trimmed = Trim(text);
         if (trimmed.empty()) return;
         if (!cell_.empty()) cell_ += L' ';
         cell_ += trimmed;
+        if (!pictures.empty() && table_.rows.size() < max_rows_)
+            table_.picture_offsets.insert(table_.picture_offsets.end(), pictures.begin(), pictures.end());
     }
     void EndCell() {
         in_table_ = true;
@@ -671,20 +809,360 @@ private:
     bool para_bold_ = false;
 };
 
+std::string AsciiLowerPreview(const uint8_t* raw, size_t len) {
+    if (len >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF) {
+        raw += 3; len -= 3;
+    } else if (len >= 4 && ((raw[0] == 0xFF && raw[1] == 0xFE) || (raw[0] == 0xFE && raw[1] == 0xFF))) {
+        const bool le = raw[0] == 0xFF;
+        std::string out;
+        out.reserve((len - 2) / 2);
+        for (size_t i = 2; i + 1 < len; i += 2) {
+            const uint16_t u = le ? static_cast<uint16_t>(raw[i] | (raw[i + 1] << 8))
+                                  : static_cast<uint16_t>((raw[i] << 8) | raw[i + 1]);
+            if (u < 0x80) out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(u))));
+        }
+        return out;
+    }
+    std::string out;
+    out.reserve(len);
+    for (size_t i = 0; i < len; ++i) {
+        out.push_back(static_cast<char>(std::tolower(raw[i])));
+    }
+    return out;
+}
+
+std::wstring DecodeTextBytes(const std::vector<uint8_t>& bytes, UINT hint_cp = 0) {
+    if (bytes.empty()) return {};
+    size_t off = 0;
+    bool le = false, be = false;
+    if (bytes.size() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) {
+        off = 3;
+        hint_cp = CP_UTF8;
+    } else if (bytes.size() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) {
+        off = 2;
+        le = true;
+    } else if (bytes.size() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) {
+        off = 2;
+        be = true;
+    }
+    if (le || be) {
+        const size_t n = (bytes.size() - off) / 2;
+        std::wstring out(n, L'\0');
+        for (size_t i = 0; i < n; ++i) {
+            const uint8_t a = bytes[off + 2 * i], b = bytes[off + 2 * i + 1];
+            out[i] = static_cast<wchar_t>(le ? (a | (b << 8)) : ((a << 8) | b));
+        }
+        return out;
+    }
+    const char* src = reinterpret_cast<const char*>(bytes.data() + off);
+    const int src_len = static_cast<int>((std::min<size_t>)(bytes.size() - off, 32u << 20));
+    auto convert = [&](UINT cp, DWORD flags) -> std::wstring {
+        const int n = MultiByteToWideChar(cp, flags, src, src_len, nullptr, 0);
+        if (n <= 0) return {};
+        std::wstring w(static_cast<size_t>(n), L'\0');
+        MultiByteToWideChar(cp, flags, src, src_len, w.data(), n);
+        return w;
+    };
+    if (hint_cp != 0 && hint_cp != CP_UTF8) {
+        if (std::wstring w = convert(hint_cp, 0); !w.empty()) return w;
+    }
+    if (std::wstring w = convert(CP_UTF8, MB_ERR_INVALID_CHARS); !w.empty()) return w;
+    if (std::wstring w = convert(54936, 0); !w.empty()) return w; // GB18030
+    return convert(CP_ACP, 0);
+}
+
+std::wstring DecodeXmlEntitiesBasic(std::wstring_view s) {
+    return codec_utils::DecodeXmlEntitiesCommon(s, true);
+}
+
+std::string ExtractMhtmlHtmlBytes(const std::string& raw, UINT& cp_out) {
+    return codec_utils::ExtractMhtmlHtmlBody(raw, &cp_out);
+}
+
+UINT DetectHtmlCharset(std::string_view raw) {
+    return codec_utils::DetectHtmlCharset(raw);
+}
+
 } // namespace
 
 WordFileFormat SniffWordFile(const std::wstring& path) {
     File file;
-    uint8_t head[8]{};
-    if (!file.Open(path) || file.Size() < 8 || !file.ReadAt(0, head, sizeof(head)))
-        return WordFileFormat::Unknown;
-    if (head[0] == 'P' && head[1] == 'K' && head[2] == 3 && head[3] == 4) return WordFileFormat::OpenXml;
-    if (head[0] == 0xD0 && head[1] == 0xCF && head[2] == 0x11 && head[3] == 0xE0) return WordFileFormat::Binary;
-    if (memcmp(head, "{\\rtf", 5) == 0) return WordFileFormat::Rtf;
+    if (!file.Open(path) || file.Size() < 4) return WordFileFormat::Unknown;
+    const size_t probe = static_cast<size_t>((std::min<uint64_t>)(file.Size(), 4096));
+    std::vector<uint8_t> buf(probe);
+    if (!file.ReadAt(0, buf.data(), probe)) return WordFileFormat::Unknown;
+    if (probe >= 4 && buf[0] == 'P' && buf[1] == 'K' && buf[2] == 3 && buf[3] == 4) return WordFileFormat::OpenXml;
+    if (probe >= 4 && buf[0] == 0xD0 && buf[1] == 0xCF && buf[2] == 0x11 && buf[3] == 0xE0) return WordFileFormat::Binary;
+    if (probe >= 5 && memcmp(buf.data(), "{\\rtf", 5) == 0) return WordFileFormat::Rtf;
+
+    std::string lower = AsciiLowerPreview(buf.data(), probe);
+    size_t start = 0;
+    while (start < lower.size() && (lower[start] == ' ' || lower[start] == '\t' ||
+                                    lower[start] == '\r' || lower[start] == '\n')) {
+        ++start;
+    }
+    const std::string_view trimmed(lower.data() + start, lower.size() - start);
+    if (trimmed.rfind("<?xml", 0) == 0 || trimmed.rfind("<?mso-application", 0) == 0 ||
+        trimmed.rfind("<w:worddocument", 0) == 0 || trimmed.rfind("<worddocument", 0) == 0) {
+        if (trimmed.find("worddocument") != std::string_view::npos ||
+            trimmed.find("word.document") != std::string_view::npos ||
+            trimmed.find("word/2003/wordml") != std::string_view::npos) {
+            return WordFileFormat::WordXml;
+        }
+    }
+    if (trimmed.rfind("mime-version:", 0) == 0 &&
+        (trimmed.find("text/html") != std::string_view::npos ||
+         trimmed.find("<html") != std::string_view::npos)) {
+        return WordFileFormat::Html;
+    }
+    if (trimmed.rfind("<!doctype html", 0) == 0 || trimmed.rfind("<html", 0) == 0 ||
+        trimmed.rfind("<head", 0) == 0 || trimmed.rfind("<body", 0) == 0 ||
+        trimmed.rfind("<meta", 0) == 0 || trimmed.rfind("<xml", 0) == 0 ||
+        ((trimmed.rfind("<p", 0) == 0 || trimmed.rfind("<div", 0) == 0 || trimmed.rfind("<table", 0) == 0) &&
+         (trimmed.find("<html") != std::string_view::npos || trimmed.find("<body") != std::string_view::npos ||
+          trimmed.find("</p>") != std::string_view::npos || trimmed.find("</table>") != std::string_view::npos ||
+          trimmed.find("</div>") != std::string_view::npos))) {
+        return WordFileFormat::Html;
+    }
     return WordFileFormat::Unknown;
 }
 
+bool IsEncryptedOfficeCompoundFile(const std::wstring& path) {
+    CompoundFile cfb;
+    if (!cfb.Open(path)) return false;
+    std::vector<uint8_t> enc;
+    if (cfb.ReadStream(L"EncryptedPackage", 64, enc, true)) return true;
+    std::vector<uint8_t> word;
+    if (cfb.ReadStream(L"WordDocument", 0x400, word, true) && word.size() >= 0x200 &&
+        U16(word, 0) == 0xA5EC && (U16(word, 0x0A) & 0x8100u) != 0) {
+        return true;
+    }
+    return false;
+}
+
+bool ReadWordXmlModel(const std::wstring& path, DocModel& model, std::wstring* error, bool* truncated) {
+    if (truncated) *truncated = false;
+    model = DocModel{};
+    File file;
+    if (!file.Open(path) || file.Size() == 0) { SetError(error, L"wordxml-open-failed"); return false; }
+    constexpr uint64_t kMaxXmlBytes = 16ull << 20;
+    const size_t take = static_cast<size_t>((std::min<uint64_t>)(file.Size(), kMaxXmlBytes));
+    std::vector<uint8_t> bytes(take);
+    if (!file.ReadAt(0, bytes.data(), take)) { SetError(error, L"wordxml-read-failed"); return false; }
+    const bool input_cut = file.Size() > kMaxXmlBytes;
+    const std::wstring xml = DecodeTextBytes(bytes);
+    if (xml.empty()) { SetError(error, L"wordxml-decode-failed"); return false; }
+
+    BlockBuilder out(model, truncated ? kDocumentBlocks : kMaxBlocks, truncated ? kDocumentRows : kMaxTableRows);
+    std::wstring para;
+    bool in_p = false, in_t = false, in_tbl = false;
+    int skip_depth = 0;
+    size_t pos = 0;
+    while (pos < xml.size() && !out.Full()) {
+        const size_t lt = xml.find(L'<', pos);
+        const size_t text_end = lt == std::wstring::npos ? xml.size() : lt;
+        if (skip_depth == 0 && in_t && text_end > pos) {
+            para += DecodeXmlEntitiesBasic(std::wstring_view(xml.data() + pos, text_end - pos));
+        }
+        if (lt == std::wstring::npos) break;
+        if (xml.compare(lt, 4, L"<!--") == 0) {
+            const size_t end_c = xml.find(L"-->", lt + 4);
+            pos = end_c == std::wstring::npos ? xml.size() : end_c + 3;
+            continue;
+        }
+        if (xml.compare(lt, 9, L"<![CDATA[") == 0) {
+            const size_t end_cd = xml.find(L"]]>", lt + 9);
+            const size_t ce = end_cd == std::wstring::npos ? xml.size() : end_cd;
+            if (skip_depth == 0 && in_t && ce > lt + 9) para.append(xml, lt + 9, ce - (lt + 9));
+            pos = end_cd == std::wstring::npos ? xml.size() : end_cd + 3;
+            continue;
+        }
+        const size_t gt = xml.find(L'>', lt + 1);
+        if (gt == std::wstring::npos) break;
+        pos = gt + 1;
+        std::wstring_view tag(xml.data() + lt + 1, gt - lt - 1);
+        if (tag.empty() || tag[0] == L'?' || tag[0] == L'!') continue;
+        const bool closing = tag[0] == L'/';
+        if (closing) tag.remove_prefix(1);
+        const bool self_closing = !closing && !tag.empty() && tag.back() == L'/';
+        size_t sp = 0;
+        while (sp < tag.size() && !std::iswspace(tag[sp]) && tag[sp] != L'/') ++sp;
+        std::wstring local(tag.substr(0, sp));
+        if (const size_t colon = local.rfind(L':'); colon != std::wstring::npos) local.erase(0, colon + 1);
+        for (wchar_t& c : local) c = static_cast<wchar_t>(std::towlower(c));
+
+        if (local == L"bindata" || local == L"deltext" || local == L"instrtext" ||
+            local == L"sectpr" || local == L"styles" || local == L"fonts" || local == L"docpr") {
+            if (closing && skip_depth > 0) --skip_depth;
+            else if (!closing && !self_closing) ++skip_depth;
+            continue;
+        }
+        if (skip_depth > 0) continue;
+        if (!closing) {
+            if (local == L"tbl") {
+                if (!self_closing) { out.CloseTable(); in_tbl = true; }
+            } else if (local == L"tc" && in_tbl) {
+                para.clear();
+            } else if (local == L"p") {
+                if (!self_closing) { in_p = true; para.clear(); }
+            } else if (local == L"t" && in_p) {
+                if (!self_closing) in_t = true;
+            } else if ((local == L"tab" || local == L"br" || local == L"cr") && in_p) {
+                para += (local == L"tab") ? L' ' : L'\n';
+            }
+        } else {
+            if (local == L"t") {
+                in_t = false;
+            } else if (local == L"p") {
+                in_p = false;
+                in_t = false;
+                if (in_tbl) out.CellText(para);
+                else if (!Trim(para).empty()) out.Paragraph(para, 10.5f, false, 0);
+                para.clear();
+            } else if (local == L"tc" && in_tbl) {
+                out.EndCell();
+            } else if (local == L"tr" && in_tbl) {
+                out.EndRow();
+            } else if (local == L"tbl" && in_tbl) {
+                in_tbl = false;
+                out.CloseTable();
+            }
+        }
+    }
+    out.Finish();
+    if (truncated) *truncated = input_cut || out.Truncated() || pos < xml.size();
+    if (model.blocks.empty()) { SetError(error, L"wordxml-empty"); return false; }
+    return true;
+}
+
+bool ReadHtmlDocModel(const std::wstring& path, DocModel& model, std::wstring* error, bool* truncated) {
+    if (truncated) *truncated = false;
+    model = DocModel{};
+    File file;
+    if (!file.Open(path) || file.Size() == 0) { SetError(error, L"html-open-failed"); return false; }
+    constexpr uint64_t kMaxHtmlBytes = 8ull << 20;
+    const size_t take = static_cast<size_t>((std::min<uint64_t>)(file.Size(), kMaxHtmlBytes));
+    std::string raw(take, '\0');
+    if (!file.ReadAt(0, raw.data(), take)) { SetError(error, L"html-read-failed"); return false; }
+    const bool input_cut = file.Size() > kMaxHtmlBytes;
+
+    UINT cp = 0;
+    std::string mhtml = ExtractMhtmlHtmlBytes(raw, cp);
+    const std::string& html_bytes = mhtml.empty() ? raw : mhtml;
+    if (cp == 0) cp = DetectHtmlCharset(html_bytes);
+    std::vector<uint8_t> vec(html_bytes.begin(), html_bytes.end());
+    const std::wstring html = DecodeTextBytes(vec, cp);
+    if (html.empty()) { SetError(error, L"html-decode-failed"); return false; }
+
+    BlockBuilder out(model, truncated ? kDocumentBlocks : kMaxBlocks, truncated ? kDocumentRows : kMaxTableRows);
+    std::wstring para;
+    bool in_table = false, in_cell = false, heading_bold = false;
+    float heading_pt = 10.5f;
+    int skip_depth = 0;
+    auto append_space = [&](wchar_t ch) {
+        const bool ws = std::iswspace(ch) || ch == 0x00A0;
+        if (ws) {
+            if (!para.empty() && para.back() != L' ' && para.back() != L'\n') para.push_back(L' ');
+        } else {
+            para.push_back(ch);
+        }
+    };
+    auto flush_para = [&] {
+        if (in_table) {
+            if (in_cell && !Trim(para).empty()) out.CellText(para);
+        } else if (!Trim(para).empty()) {
+            out.Paragraph(para, heading_pt, heading_bold, 0);
+        }
+        para.clear();
+        heading_pt = 10.5f;
+        heading_bold = false;
+    };
+
+    size_t pos = 0;
+    while (pos < html.size() && !out.Full()) {
+        const size_t lt = html.find(L'<', pos);
+        const size_t text_end = lt == std::wstring::npos ? html.size() : lt;
+        if (skip_depth == 0 && text_end > pos) {
+            const std::wstring decoded = DecodeXmlEntitiesBasic(std::wstring_view(html.data() + pos, text_end - pos));
+            for (wchar_t c : decoded) append_space(c);
+        }
+        if (lt == std::wstring::npos) break;
+        if (html.compare(lt, 4, L"<!--") == 0) {
+            const size_t end_c = html.find(L"-->", lt + 4);
+            pos = end_c == std::wstring::npos ? html.size() : end_c + 3;
+            continue;
+        }
+        const size_t gt = html.find(L'>', lt + 1);
+        if (gt == std::wstring::npos) break;
+        pos = gt + 1;
+        std::wstring_view tag(html.data() + lt + 1, gt - lt - 1);
+        if (tag.empty() || tag[0] == L'!' || tag[0] == L'?') continue;
+        const bool closing = tag[0] == L'/';
+        if (closing) tag.remove_prefix(1);
+        const bool self_closing = !closing && !tag.empty() && tag.back() == L'/';
+        size_t sp = 0;
+        while (sp < tag.size() && !std::iswspace(tag[sp]) && tag[sp] != L'/') ++sp;
+        std::wstring name(tag.substr(0, sp));
+        if (const size_t colon = name.rfind(L':'); colon != std::wstring::npos) name.erase(0, colon + 1);
+        for (wchar_t& c : name) c = static_cast<wchar_t>(std::towlower(c));
+
+        if (name == L"script" || name == L"style" || name == L"head" || name == L"xml" || name == L"title") {
+            if (closing && skip_depth > 0) --skip_depth;
+            else if (!closing && !self_closing) ++skip_depth;
+            continue;
+        }
+        if (skip_depth > 0) continue;
+
+        if (!closing) {
+            if (name == L"h1" || name == L"h2" || name == L"h3" || name == L"h4" || name == L"h5" || name == L"h6") {
+                flush_para();
+                heading_bold = true;
+                heading_pt = name == L"h1" ? 18.0f : name == L"h2" ? 15.0f : 12.5f;
+            } else if (name == L"p" || name == L"div" || name == L"li" || name == L"blockquote" || name == L"pre") {
+                flush_para();
+                if (name == L"li") para = L"\x2022 ";
+            } else if (name == L"br") {
+                para += L'\n';
+            } else if (name == L"table") {
+                flush_para();
+                in_table = !self_closing;
+            } else if (name == L"td" || name == L"th") {
+                if (in_table) { in_cell = !self_closing; para.clear(); }
+            }
+        } else {
+            if (name == L"h1" || name == L"h2" || name == L"h3" || name == L"h4" || name == L"h5" || name == L"h6" ||
+                name == L"p" || name == L"div" || name == L"li" || name == L"blockquote" || name == L"pre") {
+                flush_para();
+            } else if (name == L"td" || name == L"th") {
+                if (in_table) {
+                    if (!Trim(para).empty()) out.CellText(para);
+                    para.clear();
+                    out.EndCell();
+                    in_cell = false;
+                }
+            } else if (name == L"tr") {
+                if (in_table) out.EndRow();
+            } else if (name == L"table") {
+                if (in_table) { in_table = false; in_cell = false; out.CloseTable(); }
+            }
+        }
+    }
+    flush_para();
+    out.Finish();
+    if (truncated) *truncated = input_cut || out.Truncated() || pos < html.size();
+    if (model.blocks.empty()) { SetError(error, L"html-empty"); return false; }
+    return true;
+}
+
+WordFileFormat SniffWordFile_UnusedRemovedPlaceholder();
+
 bool ReadDocBinaryModel(const std::wstring& path, DocModel& model, std::wstring* error, bool* truncated) {
+    return ReadDocBinaryModel(path, model, error, truncated, nullptr);
+}
+
+bool ReadDocBinaryModel(const std::wstring& path, DocModel& model, std::wstring* error, bool* truncated,
+                        CompoundFile::StreamIndex* data) {
+    if (data) *data = {};
     if (truncated) *truncated = false;
     model = DocModel{};
     CompoundFile cfb;
@@ -737,8 +1215,9 @@ bool ReadDocBinaryModel(const std::wstring& path, DocModel& model, std::wstring*
     BlockBuilder out(model, truncated ? kDocumentBlocks : kMaxBlocks, truncated ? kDocumentRows : kMaxTableRows);
     if (truncated) *truncated = text.size() < ccp_text;
     std::wstring paragraph;
-    uint32_t first_fc = 0;
-    bool have_first = false;
+    std::vector<uint32_t> pictures;
+    size_t picture_count = 0;
+    std::vector<std::pair<size_t, const Run*>> char_runs;
     std::vector<bool> field_code;       // per open field: still in its code part
     auto in_field_code = [&] {
         return std::any_of(field_code.begin(), field_code.end(), [](bool code) { return code; });
@@ -753,10 +1232,31 @@ bool ReadDocBinaryModel(const std::wstring& path, DocModel& model, std::wstring*
         if (!mark && in_field_code()) continue;
         if (!mark) {
             wchar_t shown = ch;
-            if (ch == 0x0B || ch == 0x09 || ch == 0x0E) shown = L' ';
+            if (ch == 0x01) {
+                if (!data || !truncated) continue;
+                if (IsCurrentRequestCancelled()) return false;
+                if (picture_count++ >= kDocumentPictures) { *truncated = true; continue; }
+                // sprmCPicLocation is a byte offset into Data, including zero. When
+                // sprmCFObj is set the same operand is an object id, not a PICF.
+                int32_t offset = -1;
+                bool object = false;
+                if (const Run* pic = chpx.Find(c.fc)) {
+                    ForEachSprm(chpx.Data(*pic), pic->size, [&](const Sprm& sprm) {
+                        if (sprm.code == 0x6A03 && sprm.size == 4) offset = sprm.Long();
+                        else if (sprm.code == 0x0856 && sprm.Byte()) object = true;
+                    });
+                }
+                if (offset < 0 || object) { *truncated = true; continue; }
+                pictures.push_back(static_cast<uint32_t>(offset));
+            } else if (ch == 0x0B || ch == 0x09 || ch == 0x0E) shown = L' ';
             else if (ch == 0x1E) shown = L'-';
-            else if (ch < 0x20) continue;              // pictures, objects, notes, optional hyphens
-            if (!have_first && !std::iswspace(shown) && shown != 0x3000) { first_fc = c.fc; have_first = true; }
+            else if (ch < 0x20) continue;              // objects, notes, optional hyphens
+            const Run* run = char_runs.empty() ? nullptr : char_runs.back().second;
+            if (!run || c.fc < run->fc_begin || c.fc >= run->fc_end) {
+                run = chpx.Find(c.fc);
+                if (char_runs.empty() || run != char_runs.back().second)
+                    char_runs.emplace_back(paragraph.size(), run);
+            }
             paragraph += shown;
             continue;
         }
@@ -781,41 +1281,68 @@ bool ReadDocBinaryModel(const std::wstring& path, DocModel& model, std::wstring*
         if (in_table) {
             if (itap > 1) {
                 // Nested table: its cells read as text of the outer cell.
-                if (!inner_row_end) out.CellText(paragraph);
+                if (!inner_row_end) out.CellText(paragraph, pictures);
             } else if (row_end) {
                 out.EndRow();
             } else if (ch == 0x07) {
-                out.CellText(paragraph);
+                out.CellText(paragraph, pictures);
                 out.EndCell();
             } else {
-                out.CellText(paragraph);
+                out.CellText(paragraph, pictures);
             }
         } else {
-            int half = -1, bold = -1;
-            if (have_first) {
-                if (const Run* run = chpx.Find(first_fc)) {
-                    ForEachSprm(chpx.Data(*run), run->size, [&](const Sprm& sprm) {
-                        if (sprm.code == kSprmCHps) half = sprm.Word();
-                        else if (sprm.code == kSprmCFBold) bold = sprm.Byte();
-                    });
+            if (align < 0) align = styles.Resolve(istd, [](const DocStyle& s) { return s.align; }, 0);
+            const auto before = model.blocks.size();
+            out.Paragraph(paragraph, 10.0f, false, align, pictures);
+            if (model.blocks.size() > before && !model.blocks.back().table) {
+                auto& block = model.blocks.back();
+                block.break_after = ch == 0x0c;
+                const auto first = paragraph.find(block.text);
+                const auto inherited = [&](int DocStyle::*member, int fallback = 0) {
+                    return styles.Resolve(istd, [member](const DocStyle& s) { return s.*member; }, fallback);
+                };
+                DocStyle base;
+                base.half_points = inherited(&DocStyle::half_points, 20);
+                base.bold = inherited(&DocStyle::bold);
+                base.italic = inherited(&DocStyle::italic);
+                base.strike = inherited(&DocStyle::strike);
+                base.underline = inherited(&DocStyle::underline);
+                base.script = inherited(&DocStyle::script);
+                base.color = inherited(&DocStyle::color, -1);
+                base.highlight = inherited(&DocStyle::highlight, -1);
+                for (size_t i = 0; i < char_runs.size() && first != paragraph.npos; ++i) {
+                    const auto [pos, run] = char_runs[i];
+                    if (i + 1 < char_runs.size() && char_runs[i + 1].first <= first) continue;
+                    if (pos >= first + block.text.size()) break;
+                    DocStyle style = base;
+                    if (run) ApplyChpx(chpx.Data(*run), run->size, style, true);
+                    const int half = (std::clamp)(style.half_points, 8, 400);
+                    if (block.spans.empty()) {
+                        block.points = static_cast<float>(half) * .5f;
+                        block.bold = style.bold != 0;
+                    }
+                    if (!truncated) break;
+                    const unsigned span_flags = (style.bold ? kDocBold : 0u) | (style.italic ? kDocItalic : 0u) |
+                        (style.strike ? kDocStrike : 0u) | (style.underline ? kDocUnderline : 0u) |
+                        (style.script == 1 ? kDocSuperscript : style.script == 2 ? kDocSubscript : 0u);
+                    block.spans.push_back({pos > first ? pos - first : 0, span_flags,
+                        static_cast<unsigned>(style.color), static_cast<unsigned>(style.highlight), half});
                 }
             }
-            const int style_half = styles.Resolve(istd, [](const DocStyle& s) { return s.half_points; }, 20);
-            const bool style_bold = styles.Resolve(istd, [](const DocStyle& s) { return s.bold; }, 0) == 1;
-            bool is_bold = style_bold;
-            if (bold == 0 || bold == 1) is_bold = bold == 1;
-            else if (bold == 0x81) is_bold = !style_bold;
-            if (align < 0) align = styles.Resolve(istd, [](const DocStyle& s) { return s.align; }, 0);
-            out.Paragraph(paragraph, static_cast<float>(half > 0 ? half : style_half) / 2.0f, is_bold, align);
         }
+        pictures.clear();
         paragraph.clear();
-        have_first = false;
+        char_runs.clear();
         if (!truncated && ch == 0x0C && !model.blocks.empty()) break;   // first page only
     }
-    if (!paragraph.empty()) out.Paragraph(paragraph, 10.5f, false, 0);
+    if (!paragraph.empty()) out.Paragraph(paragraph, 10.5f, false, 0, pictures);
     out.Finish();
     if (truncated) *truncated = *truncated || out.Truncated();
     if (model.blocks.empty()) { SetError(error, L"doc-empty"); return false; }
+    if (data && picture_count && !cfb.IndexRootStream(L"Data", 1u << 30, *data, IsCurrentRequestCancelled)) {
+        if (IsCurrentRequestCancelled()) return false;
+        if (truncated) *truncated = true;
+    }
     return true;
 }
 
@@ -824,13 +1351,14 @@ bool ReadRtfModel(const std::wstring& path, DocModel& model, std::wstring* error
     model = DocModel{};
     File file;
     if (!file.Open(path)) { SetError(error, L"rtf-open-failed"); return false; }
-    std::string data(static_cast<size_t>((std::min<uint64_t>)(file.Size(), kRtfBytes)), '\0');
-    if (data.empty() || !file.ReadAt(0, data.data(), data.size())) { SetError(error, L"rtf-read-failed"); return false; }
+    std::string data;
+    bool input_cut = false;
+    if (!ReadRtfFiltered(file, data, input_cut)) { SetError(error, L"rtf-read-failed"); return false; }
     RtfReader reader(data, model, truncated ? kDocumentBlocks : kMaxBlocks,
                      truncated ? kDocumentRows : kMaxTableRows,
-                     truncated ? RtfReader::Mode::Text : RtfReader::Mode::FirstPage, file.Size() > kRtfBytes);
+                     truncated ? RtfReader::Mode::Text : RtfReader::Mode::FirstPage, input_cut);
     if (!reader.Run()) { SetError(error, L"rtf-not-rtf"); return false; }
-    if (truncated) *truncated = file.Size() > kRtfBytes || reader.Truncated();
+    if (truncated) *truncated = input_cut || reader.Truncated();
     if (reader.page_w_ >= 72 && reader.page_h_ >= 72 && reader.page_w_ <= 5000 && reader.page_h_ <= 5000) {
         model.page_width = reader.page_w_;
         model.page_height = reader.page_h_;
@@ -848,12 +1376,13 @@ bool ReadRtfText(const std::wstring& path, std::wstring& text, bool* truncated, 
     if (truncated) *truncated = false;
     File file;
     if (!file.Open(path)) { SetError(error, L"rtf-open-failed"); return false; }
-    std::string data(static_cast<size_t>((std::min<uint64_t>)(file.Size(), kRtfBytes)), '\0');
-    if (data.empty() || !file.ReadAt(0, data.data(), data.size())) { SetError(error, L"rtf-read-failed"); return false; }
+    std::string data;
+    bool input_cut = false;
+    if (!ReadRtfFiltered(file, data, input_cut)) { SetError(error, L"rtf-read-failed"); return false; }
     DocModel model;
-    RtfReader reader(data, model, kTextBlocks, kTextRows, RtfReader::Mode::Text, file.Size() > kRtfBytes);
+    RtfReader reader(data, model, kTextBlocks, kTextRows, RtfReader::Mode::Text, input_cut);
     if (!reader.Run()) { SetError(error, L"rtf-not-rtf"); return false; }
-    bool cut = file.Size() > kRtfBytes || reader.Truncated();
+    bool cut = input_cut || reader.Truncated();
     for (const DocBlock& block : model.blocks) {
         if (text.size() >= kTextChars) { cut = true; break; }
         if (!block.table) {
@@ -940,10 +1469,13 @@ bool ReadWordModel(const std::wstring& path, DocModel& model, std::wstring* erro
     case WordFileFormat::OpenXml: ok = ReadDocxModel(path, model, error); break;
     case WordFileFormat::Binary: ok = ReadDocBinaryModel(path, model, error); break;
     case WordFileFormat::Rtf: ok = ReadRtfModel(path, model, error); break;
+    case WordFileFormat::WordXml: ok = ReadWordXmlModel(path, model, error); break;
+    case WordFileFormat::Html: ok = ReadHtmlDocModel(path, model, error); break;
     default: SetError(error, L"office-not-word"); break;
     }
     if (ok) return true;
     std::wstring structured = error ? *error : std::wstring();
+    if (structured == L"doc-encrypted") return false;
     if (ReadFilterTextModel(path, model, nullptr)) return true;
     if (error) *error = structured.empty() ? L"office-not-word" : structured;
     return false;

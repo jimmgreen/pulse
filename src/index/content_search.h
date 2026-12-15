@@ -49,8 +49,11 @@ struct ContentSearchRequest {
     size_t maximum_hits = 0; // 0 means complete results.
     bool paged_results = false; // Client-side disk spool; not an IPC payload flag.
     std::shared_ptr<ContentResultStore> previous_results; // Same-query background refresh only.
+    bool progressive_hits = false; // Caller can retract a streamed hit before completion.
+    bool related_hits = false; // Caller can keep optional semantic suggestions collapsed.
 };
 
+inline constexpr uint32_t kRelatedContentGroup = 0x40000000u;
 struct ContentHit {
     std::wstring path;
     std::wstring name;
@@ -74,6 +77,7 @@ struct ContentSearchProgress {
     bool live = false;
     bool delta = false;
     uint64_t scanned_files = 0;
+    uint64_t skipped_oversize_files = 0; // In scope and accepted by filters, but above the input limit.
     uint64_t scanned_bytes = 0;
     uint64_t total_files = 0;
     ContentSearchPhase phase = ContentSearchPhase::Enumerating;

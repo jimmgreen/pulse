@@ -1,14 +1,13 @@
 #include "image_pack.h"
+#include "pack_runner.h"
 #include "../common/ffmpeg_tool.h"
 #include "../common/image_pack_protocol.h"
 #include "../common/preview_extensions.h"
 #include "../common/preview_packs.h"
 #include "../common/runtime_log.h"
 #include <algorithm>
-#include <atomic>
 #include <cstring>
 #include <mutex>
-#include <thread>
 
 namespace pulse::preview {
 namespace {
@@ -19,10 +18,6 @@ std::wstring Utf8ToWide(std::string_view text) {
     std::wstring out(n > 0 ? n : 0, L'\0');
     if (n > 0) MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), n);
     return out;
-}
-
-bool HasRow(const std::vector<PreviewPropertyValue>& rows, const std::wstring& label) {
-    return std::any_of(rows.begin(), rows.end(), [&](const PreviewPropertyValue& row) { return row.label == label; });
 }
 
 // ---- Concurrency -------------------------------------------------------------
@@ -45,79 +40,7 @@ HANDLE ViewSlot() {
     return slot;
 }
 
-class SlotLease {
-public:
-    SlotLease(HANDLE semaphore, DWORD wait_ms)
-        : semaphore_(semaphore), held_(semaphore && WaitForSingleObject(semaphore, wait_ms) == WAIT_OBJECT_0) {}
-    ~SlotLease() { if (held_) ReleaseSemaphore(semaphore_, 1, nullptr); }
-    SlotLease(const SlotLease&) = delete;
-    SlotLease& operator=(const SlotLease&) = delete;
-    bool held() const { return held_; }
-private:
-    HANDLE semaphore_;
-    bool held_;
-};
-
-// Launch failures (blocked by antivirus, damaged pack) back off instead of
-// costing a CreateProcess per thumbnail.
-std::atomic<uint32_t> g_launch_failures{0};
-std::atomic<ULONGLONG> g_backoff_until{0};
-constexpr uint32_t kLaunchFailureLimit = 3;
-constexpr ULONGLONG kLaunchBackoffMs = 60000;
-
-bool StartPack(ffmpeg::Process& process, const std::wstring& arguments, SIZE_T memory_limit, DWORD stdout_buffer,
-               DWORD priority = BELOW_NORMAL_PRIORITY_CLASS) {
-    if (GetTickCount64() < g_backoff_until.load()) return false;
-    const std::wstring exe = packs::PackToolPath(packs::PackId::Images, L"pulse-imgpack.exe");
-    if (exe.empty()) return false;
-    ffmpeg::LaunchOptions options;
-    options.memory_limit = memory_limit;
-    options.stdout_buffer = stdout_buffer;
-    options.priority = priority;
-    options.discard_stderr = true;   // a line at most; nobody needs to drain it
-    if (process.Start(exe, arguments, options)) {
-        g_launch_failures = 0;
-        return true;
-    }
-    if (g_launch_failures.fetch_add(1) + 1 >= kLaunchFailureLimit) {
-        g_backoff_until = GetTickCount64() + kLaunchBackoffMs;
-        g_launch_failures = 0;
-        diagnostics::runtime::Event("image_pack_backoff", {{"error", GetLastError()}});
-    }
-    return false;
-}
-
-// Kills the decoder when it overruns; a blocked pipe read then returns.
-class Watchdog {
-public:
-    Watchdog(ffmpeg::Process& process, DWORD timeout_ms)
-        : thread_([this, &process, timeout_ms] {
-              if (!process.Wait(timeout_ms)) {
-                  timed_out_ = true;
-                  process.Terminate(ERROR_TIMEOUT);
-              }
-          }) {}
-    ~Watchdog() { thread_.join(); }
-    bool timed_out() const { return timed_out_; }
-private:
-    std::atomic<bool> timed_out_{false};
-    std::thread thread_;
-};
-
-bool ValidHeader(const imgpack::FrameHeader& h, UINT cap) {
-    const UINT limit = cap ? cap : imgpack::kMaxCap;
-    return h.magic == imgpack::kMagic && h.version == imgpack::kVersion && h.width && h.height &&
-           h.width <= limit && h.height <= limit && h.stride == h.width * 4;
-}
-
-void FillFrame(const imgpack::FrameHeader& h, ImagePackFrame& frame) {
-    frame.width = h.width;
-    frame.height = h.height;
-    frame.stride = h.stride;
-    frame.source_width = h.source_width ? h.source_width : h.width;
-    frame.source_height = h.source_height ? h.source_height : h.height;
-    frame.flags = h.flags;
-}
+pack_runner::PackLaunchState g_image_launch_state;
 
 // Brands of HEIF still images (ISO/IEC 23008-12) and AVIF.
 std::wstring_view HeifBrand(const uint8_t* b, size_t size) {
@@ -195,10 +118,10 @@ bool ParseImagePackFrame(const std::vector<uint8_t>& output, UINT cap, ImagePack
     imgpack::FrameHeader header;
     if (output.size() < sizeof(header)) return false;
     std::memcpy(&header, output.data(), sizeof(header));
-    if (!ValidHeader(header, cap)) return false;
+    if (!pack_runner::ValidPackHeader(header, cap, false)) return false;
     const size_t bytes = static_cast<size_t>(header.stride) * header.height;
     if (output.size() != sizeof(header) + bytes) return false;
-    FillFrame(header, frame);
+    pack_runner::FillPackFrame(header, frame);
     frame.pixels.assign(output.begin() + sizeof(header), output.end());
     return true;
 }
@@ -209,57 +132,24 @@ namespace {
 // decoder slot; `exit_code` gets the pack's exit code (0 when none ran).
 bool RunPackDecode(const std::wstring& path, UINT cap, bool grid, DWORD slot_wait_ms, ImagePackFrame& frame,
                    DWORD& exit_code, DWORD priority = BELOW_NORMAL_PRIORITY_CLASS) {
-    exit_code = 0;
-    frame = ImagePackFrame{};
     cap = std::clamp<UINT>(cap, 16, imgpack::kMaxCap);
-    const ULONGLONG started = GetTickCount64();
-    SlotLease slot(grid ? GridSlots() : ViewSlot(), slot_wait_ms);
-    if (!slot.held()) {
-        if (slot_wait_ms) diagnostics::runtime::Event("image_pack_busy", {{"grid", grid ? 1u : 0u}});
-        return false;
-    }
     const std::wstring arguments = L"decode " + ffmpeg::QuoteArgument(path) + L" " + std::to_wstring(cap);
+    pack_runner::PackDecodeConfig cfg;
+    cfg.pack_id = packs::PackId::Images;
+    cfg.tool_name = L"pulse-imgpack.exe";
+    cfg.backoff_event = "image_pack_backoff";
+    cfg.busy_event = "image_pack_busy";
+    cfg.startup_failed_event = "image_pack_startup_failed";
+    cfg.frame_event = "image_pack_frame";
+    cfg.frame_failed_event = "image_pack_frame_failed";
+    cfg.slot = grid ? GridSlots() : ViewSlot();
+    cfg.slot_wait_ms = slot_wait_ms;
     // Grid pictures are small, a full view may hold a 100 MP 16-bit decode.
-    const SIZE_T memory = static_cast<SIZE_T>(grid ? 1024 : 3072) * 1024 * 1024;
-    bool ok = false;
-    bool timed_out = false;
-    DWORD code = 0;
-    for (int attempt = 0;; ++attempt) {
-        ffmpeg::Process process;
-        if (!StartPack(process, arguments, memory, 1u << 20, priority)) return false;
-        ok = false;
-        {
-            Watchdog watchdog(process, grid ? 10000 : 30000);
-            imgpack::FrameHeader header;
-            if (process.ReadOutExact(&header, sizeof(header)) && ValidHeader(header, cap)) {
-                FillFrame(header, frame);
-                frame.pixels.resize(static_cast<size_t>(header.stride) * header.height);
-                ok = process.ReadOutExact(frame.pixels.data(), static_cast<DWORD>(frame.pixels.size()));
-            }
-            // Drain to the end so a well-behaved decoder exits with its code.
-            uint8_t rest[256];
-            while (process.ReadOut(rest, sizeof(rest))) ok = false;   // more than announced
-            process.Wait(INFINITE);   // the watchdog bounds this
-            timed_out = watchdog.timed_out();
-        }
-        code = process.ExitCode();
-        // Starved before main() (every decoder starting at once on a full
-        // machine): one more try after a breath instead of a blank tile.
-        if (attempt == 0 && !timed_out && ffmpeg::StartupFailed(code)) {
-            diagnostics::runtime::Event("image_pack_startup_failed", {{"code", static_cast<uint64_t>(code)}});
-            frame = ImagePackFrame{};
-            Sleep(150);
-            continue;
-        }
-        break;
-    }
-    exit_code = timed_out ? 0 : code;
-    ok = ok && !timed_out && code == imgpack::kExitOk;
-    diagnostics::runtime::Event(ok ? "image_pack_frame" : "image_pack_frame_failed",
-        {{"ms", GetTickCount64() - started}, {"grid", grid ? 1u : 0u}, {"code", static_cast<uint64_t>(code)},
-         {"thumb", (frame.flags & imgpack::kFlagEmbeddedThumbnail) ? 1u : 0u}});
-    if (!ok) frame = ImagePackFrame{};
-    return ok;
+    cfg.memory_limit = static_cast<SIZE_T>(grid ? 1024 : 3072) * 1024 * 1024;
+    cfg.timeout_ms = grid ? 10000 : 30000;
+    cfg.priority = priority;
+    cfg.require_source_size = false;
+    return pack_runner::RunPackProcessDecode(g_image_launch_state, cfg, arguments, cap, grid, frame, exit_code);
 }
 
 // Pack folder that answered "unsupported" to a PNG / WebP: an older pack.
@@ -398,30 +288,8 @@ std::vector<PreviewPropertyValue> ParseImagePackProbe(std::string_view output) {
 }
 
 bool ImagePackProperties(const std::wstring& path, std::vector<PreviewPropertyValue>& rows, size_t max_rows) {
-    if (rows.size() >= max_rows) return false;
-    ffmpeg::Process process;
-    // Headers only: small, quick, and outside the decode slots.
-    if (!StartPack(process, L"probe " + ffmpeg::QuoteArgument(path), static_cast<SIZE_T>(256) * 1024 * 1024,
-                   64 * 1024))
-        return false;
-    std::string text;
-    {
-        Watchdog watchdog(process, 5000);
-        char buffer[4096];
-        while (const DWORD got = process.ReadOut(buffer, sizeof(buffer)))
-            if (text.size() < 64 * 1024) text.append(buffer, got);
-        process.Wait(INFINITE);
-        if (watchdog.timed_out()) return false;
-    }
-    if (process.ExitCode() != imgpack::kExitOk) return false;
-    bool added = false;
-    for (PreviewPropertyValue& row : ParseImagePackProbe(text)) {
-        if (rows.size() >= max_rows) break;
-        if (HasRow(rows, row.label)) continue;
-        rows.push_back(std::move(row));
-        added = true;
-    }
-    return added;
+    return pack_runner::RunPackProcessProbe(g_image_launch_state, packs::PackId::Images, L"pulse-imgpack.exe",
+                                            "image_pack_backoff", path, rows, max_rows);
 }
 
 } // namespace pulse::preview

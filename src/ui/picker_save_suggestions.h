@@ -6,7 +6,12 @@
 
 namespace pulse::ui {
 
-enum class SaveNameSuggestionKind { Version, Date, Original, RemoveCopy };
+enum class SaveNameSuggestionKind { Version, Date, Original, RemoveCopy, StartVersion, Copy, Timestamp, Folder, Undo };
+struct SaveNameActions {
+    std::wstring_view folder;
+    std::wstring_view time;
+    std::wstring_view undo;
+};
 struct SaveNameSuggestion {
     SaveNameSuggestionKind kind;
     std::wstring filename;
@@ -63,12 +68,7 @@ inline bool ValidDate(std::wstring_view date) {
     const int leap = month == 2 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) ? 1 : 0;
     return day >= 1 && day <= days[month - 1] + leap;
 }
-inline std::wstring IncrementVersion(std::wstring_view stem) {
-    size_t digits = stem.size();
-    while (digits && Digit(stem[digits - 1])) --digits;
-    if (!digits || digits == stem.size() || (stem[digits - 1] != L'v' && stem[digits - 1] != L'V')) return {};
-    const size_t marker = digits - 1;
-    if (marker && std::wstring_view(L" _-.").find(stem[marker - 1]) == std::wstring_view::npos) return {};
+inline std::wstring IncrementDigits(std::wstring_view stem, size_t digits) {
     std::wstring result(stem);
     for (size_t i = result.size(); i > digits;) {
         --i;
@@ -77,6 +77,27 @@ inline std::wstring IncrementVersion(std::wstring_view stem) {
     }
     result.insert(digits, 1, L'1');
     return result;
+}
+inline bool ValidTime(std::wstring_view time) {
+    if (time.size() != 6) return false;
+    for (auto ch : time) if (!Digit(ch)) return false;
+    return time.substr(0, 2) <= L"23" && time[2] < L'6' && time[4] < L'6';
+}
+inline std::wstring_view WithoutDate(std::wstring_view stem) {
+    auto base = stem;
+    if (base.size() >= 18 && base[base.size() - 7] == L'_' && ValidTime(base.substr(base.size() - 6)))
+        base.remove_suffix(7);
+    if (base.size() > 11 && base[base.size() - 11] == L'_' && ValidDate(base.substr(base.size() - 10)))
+        return base.substr(0, base.size() - 11);
+    return stem;
+}
+inline std::wstring IncrementVersion(std::wstring_view stem) {
+    size_t digits = stem.size();
+    while (digits && Digit(stem[digits - 1])) --digits;
+    if (!digits || digits == stem.size() || (stem[digits - 1] != L'v' && stem[digits - 1] != L'V')) return {};
+    const size_t marker = digits - 1;
+    if (marker && std::wstring_view(L" _-.").find(stem[marker - 1]) == std::wstring_view::npos) return {};
+    return IncrementDigits(stem, digits);
 }
 inline std::wstring_view WithoutCopy(std::wstring_view stem) {
     constexpr std::wstring_view chinese = L" - 副本", english = L" - Copy";
@@ -100,7 +121,7 @@ inline std::wstring_view WithoutCopy(std::wstring_view stem) {
 
 // Suggestions only: never probes existence, resolves paths, or applies a caller's default extension.
 inline std::vector<SaveNameSuggestion> BuildSaveNameSuggestions(std::wstring_view filename,
-    std::wstring_view original_filename, std::wstring_view date) {
+    std::wstring_view original_filename, std::wstring_view date, const SaveNameActions* actions = nullptr) {
     using namespace save_suggestion_detail;
     std::vector<SaveNameSuggestion> suggestions;
     if (!ValidFilename(filename)) return suggestions;
@@ -114,20 +135,40 @@ inline std::vector<SaveNameSuggestion> BuildSaveNameSuggestions(std::wstring_vie
     const auto add = [&](SaveNameSuggestionKind kind, std::wstring candidate) {
         if (candidate == filename || !ValidFilename(candidate)) return;
         for (const auto& prior : suggestions) if (prior.filename == candidate) return;
-        if (suggestions.size() < 4) suggestions.push_back({kind, std::move(candidate)});
+        suggestions.push_back({kind, std::move(candidate)});
     };
     const auto with_stem = [&](std::wstring_view value) {
         return std::wstring(prefix) + std::wstring(value) + std::wstring(extension);
     };
-    if (const auto version = IncrementVersion(stem); !version.empty()) add(SaveNameSuggestionKind::Version, with_stem(version));
-    if (ValidDate(date)) {
-        auto base = stem;
-        if (base.size() >= 11 && base[base.size() - 11] == L'_' && ValidDate(base.substr(base.size() - 10)))
-            base.remove_suffix(11);
-        if (!base.empty()) add(SaveNameSuggestionKind::Date, with_stem(std::wstring(base) + L"_" + std::wstring(date)));
+    using Kind = SaveNameSuggestionKind;
+    const auto base = WithoutDate(stem);
+    const auto suffix = std::wstring(stem.substr(base.size()));
+    if (const auto version = IncrementVersion(base); !version.empty())
+        add(Kind::Version, with_stem(version + suffix));
+    else if (actions) add(Kind::StartVersion, with_stem(std::wstring(base) + L"_v01" + suffix));
+    if (ValidDate(date))
+        add(Kind::Date, with_stem(std::wstring(base) + L"_" + std::wstring(date)));
+    if (actions) {
+        const auto clean = WithoutCopy(stem);
+        const auto copy = clean != stem && stem.ends_with(L')')
+            ? IncrementDigits(stem.substr(0, stem.size() - 1), clean.size() + 2) + L")"
+            : std::wstring(stem) + L" (2)";
+        add(Kind::Copy, with_stem(copy));
+        if (!actions->undo.empty()) add(Kind::Undo, std::wstring(actions->undo));
     }
-    if (!original_filename.empty()) add(SaveNameSuggestionKind::Original, std::wstring(original_filename));
-    if (const auto clean = WithoutCopy(stem); clean != stem && !clean.empty()) add(SaveNameSuggestionKind::RemoveCopy, with_stem(clean));
+    if (!original_filename.empty()) add(Kind::Original, std::wstring(original_filename));
+    if (const auto clean = WithoutCopy(stem); clean != stem && !clean.empty()) add(Kind::RemoveCopy, with_stem(clean));
+    if (actions) {
+        if (ValidDate(date) && ValidTime(actions->time))
+            add(Kind::Timestamp, with_stem(std::wstring(base) + L"_" + std::wstring(date) + L"_" + std::wstring(actions->time)));
+        auto folder = actions->folder;
+        if (!prefix.empty()) {
+            const auto parent = prefix.substr(0, prefix.size() - 1);
+            folder = parent.substr(parent.find_last_of(L"\\/") + 1);
+        }
+        if (ValidLeaf(folder) && !stem.starts_with(std::wstring(folder) + L"_"))
+            add(Kind::Folder, with_stem(std::wstring(folder) + L"_" + std::wstring(stem)));
+    }
     return suggestions;
 }
 }

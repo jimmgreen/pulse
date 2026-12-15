@@ -23,6 +23,8 @@
 
 #include <windows.h>
 #include <knownfolders.h>
+#include "../common/legacy_delivery_maintenance.h"
+#include "setup_desktop_launch.h"
 
 #include <optional>
 #include <algorithm>
@@ -108,11 +110,12 @@ struct UpgradePrefs {
     bool captured = false;
     std::wstring previous_exe;
     std::optional<std::wstring> startup;
-    bool directory = false, drive = false, win_e = false, this_pc = false, recycle_bin = false;
+    bool directory = false, drive = false, win_e = false, this_pc = false, recycle_bin = false, directory_explore = false;
 
     std::wstring Flags() const {
         std::wstring p;
         if (directory) p += L" --directory";
+        else if (directory_explore) p += L" --directory-explore";
         if (drive) p += L" --drive";
         if (win_e) p += L" --win-e";
         if (this_pc) p += L" --this-pc";
@@ -145,6 +148,7 @@ UpgradePrefs CaptureUpgradePrefs(const std::wstring& previous_exe) {
         return c && CommandTargetsExe(*c, previous_exe);
     };
     p.directory = targets(L"Software\\Classes\\Directory\\shell\\open\\command");
+    p.directory_explore = targets(L"Software\\Classes\\Directory\\shell\\explore\\command");
     p.drive = targets(L"Software\\Classes\\Drive\\shell\\open\\command");
     p.win_e = targets(kWinEVerbKey);
     p.this_pc = targets(kThisPcCommandKey);
@@ -265,10 +269,11 @@ struct Ctx {
     }
 };
 
-InstallResult Fail(int code, std::wstring error) {
+InstallResult Fail(int code, std::wstring error, InstallIssue issue = InstallIssue::General) {
     Log(L"FAILED (" + std::to_wstring(code) + L"): " + error);
     InstallResult r;
     r.exit_code = code;
+    r.issue = issue;
     r.error = std::move(error);
     return r;
 }
@@ -325,7 +330,7 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
                                                                        payload.Info().version.end()) +
                                     L" to " + app + (o.test ? L" (test mode)" : L""));
     Log(L"Tasks: " + FormatTaskList(req.tasks) + L"; index path: " + target_index_path);
-    if (app.size() < 4 || app[1] != L':') return Fail(kExitPrepareFailed, L"Invalid installation directory: " + app);
+    if (app.size() < 4 || app[1] != L':') return Fail(kExitPrepareFailed, L"Invalid installation directory: " + app, InstallIssue::Location);
 
     const auto previous = FindPreviousInstall(UninstallKey(o));
     const bool in_place = previous && SameDirectory(previous->dir, app) && FileExists(previous->dir + L"\\pulse.exe");
@@ -333,11 +338,11 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
                       (in_place ? L", upgrading in place" : L""));
 
     if (previous && real && NestedInstallDirectories(previous->dir, app))
-        return Fail(kExitPrepareFailed, L"The old and new installation directories must not contain each other. Choose a separate directory.");
+        return Fail(kExitPrepareFailed, L"The old and new installation directories must not contain each other. Choose a separate directory.", InstallIssue::Location);
 
     // An unattended update may only replace the registered machine install in place.
     if (o.pulse_update && (!in_place || (real && !previous->where.machine())))
-        return Fail(kExitPrepareFailed, L"Pulse update requires the existing installation directory and scope.");
+        return Fail(kExitPrepareFailed, L"Pulse update requires the existing installation directory and scope.", InstallIssue::Scope);
 
     // 1. Extract and verify everything before any running Pulse is disturbed.
     CreateDirs(app);
@@ -346,7 +351,7 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
     VersionLock version_lock;
     if (const DWORD locked = version_lock.Acquire(app, 120000)) {
         if (locked == ERROR_SHARING_VIOLATION)
-            return Fail(kExitPrepareFailed, L"Another Pulse maintenance task is still running. Try again in a few minutes.");
+            return Fail(kExitPrepareFailed, L"Another Pulse maintenance task is still running. Try again in a few minutes.", InstallIssue::Maintenance);
         Log(L"Version lock unavailable; continuing: " + Win32Error(locked));
     }
     DialogLayoutMigration migration(app, real);
@@ -354,7 +359,7 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
     DialogAdminTaskTransaction admin_task(app, real);
     FileTransaction tx(app, [&](std::wstring& failure) { return migration.Recover(failure) && runtime_registration.Recover(failure) && admin_task.Recover(failure); });
     std::wstring error;
-    if (!tx.Begin(error)) return Fail(kExitPrepareFailed, error);
+    if (!tx.Begin(error)) return Fail(kExitPrepareFailed, error, InstallIssue::Write);
     ctx.Phase(Phase::Extracting, L"Extracting files");
     const ULONGLONG t0 = GetTickCount64();
     bool cancelled = false;
@@ -365,7 +370,7 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
     if (!payload.ExtractTo(tx.StagingDir(), progress, error)) {
         tx.Abort();
         if (cancelled) return Fail(kExitCancelledDuring, L"Cancelled.");
-        return Fail(kExitPrepareFailed, L"Extraction failed: " + error);
+        return Fail(kExitPrepareFailed, L"Extraction failed: " + error, InstallIssue::Extract);
     }
     std::vector<std::wstring> files;
     uint64_t total_bytes = 0;
@@ -373,7 +378,7 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
     if (!WriteUninstaller(self_path, payload.Info().payload_offset, tx.StagingDir() + L"\\" + kUninstallerName,
                           error)) {
         tx.Abort();
-        return Fail(kExitPrepareFailed, error);
+        return Fail(kExitPrepareFailed, error, InstallIssue::Write);
     }
     files.push_back(kUninstallerName);
     total_bytes += payload.Info().payload_offset;
@@ -383,10 +388,10 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
     const bool defaults_written = FileExists(defaults_source)
         ? CopyFileW(defaults_source.c_str(), defaults_staged.c_str(), FALSE) != FALSE
         : WriteWholeFile(defaults_staged, defaults.data(), defaults.size());
-    if (!defaults_written) { tx.Abort(); return Fail(kExitPrepareFailed, L"Cannot write setup defaults"); }
+    if (!defaults_written) { tx.Abort(); return Fail(kExitPrepareFailed, L"Cannot write setup defaults", InstallIssue::Write); }
     files.push_back(L"setup-defaults.ini");
     DialogVersionPlan dialog_version;
-    if (!PrepareDialogVersion(app, tx.StagingDir(), files, dialog_version, error)) { tx.Abort(); return Fail(kExitPrepareFailed, error); }
+    if (!PrepareDialogVersion(app, tx.StagingDir(), files, dialog_version, error)) { tx.Abort(); return Fail(kExitPrepareFailed, error, InstallIssue::Version); }
     const auto supplied = [&](const std::wstring& relative) {
         return std::any_of(files.begin(), files.end(), [&](auto file) {
             std::replace(file.begin(), file.end(), L'/', L'\\');
@@ -394,12 +399,18 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
         });
     };
     const std::wstring helper_relative = dialog_version.app_runtime.relative_directory + L"\\pulse_explorer_bridge.exe";
-    const bool strict_bridge_payload = dialog_version.app_runtime.versioned && supplied(helper_relative);
+    const bool has_bridge_stage = std::any_of(files.begin(), files.end(), IsDialogBridgeStageFile);
+    const bool has_app_helper = dialog_version.app_runtime.versioned && supplied(helper_relative);
+    const bool strict_bridge_payload = has_bridge_stage && has_app_helper;
     const bool helper32_payload = supplied(L"DialogBridgeStage\\pulse_explorer_bridge32.exe");
     const bool core32_payload = supplied(L"DialogBridgeStage\\PulseDialogCore32.dll");
     const bool main_helper64 = dialog_version.app_runtime.machine == IMAGE_FILE_MACHINE_AMD64;
+    if (has_app_helper && !ExplorerHelperMachine(tx.StagingDir() + L"\\" + helper_relative,
+            static_cast<WORD>(dialog_version.app_runtime.machine))) {
+        tx.Abort(); return Fail(kExitPrepareFailed, L"Explorer bridge helper architecture does not match application payload.", InstallIssue::Package);
+    }
     if (helper32_payload && (!strict_bridge_payload || !main_helper64)) {
-        tx.Abort(); return Fail(kExitPrepareFailed, L"Explorer bridge sidecar has no matching x64 application payload.");
+        tx.Abort(); return Fail(kExitPrepareFailed, L"Explorer bridge sidecar has no matching x64 application payload.", InstallIssue::Package);
     }
     if (strict_bridge_payload) {
         const auto core = main_helper64 ? L"DialogBridgeStage\\PulseDialogCore64.dll" : L"DialogBridgeStage\\PulseDialogCore32.dll";
@@ -413,7 +424,7 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
             (main_helper64 && core32_payload && !helper32_payload) ||
             (helper32_payload && (!core32_payload || !ExplorerHelperMachine(
                 tx.StagingDir() + L"\\DialogBridgeStage\\pulse_explorer_bridge32.exe", IMAGE_FILE_MACHINE_I386)))) {
-            tx.Abort(); return Fail(kExitPrepareFailed, L"Explorer bridge payload is incomplete or has mismatched architectures.");
+            tx.Abort(); return Fail(kExitPrepareFailed, L"Explorer bridge payload is incomplete or has mismatched architectures.", InstallIssue::Package);
         }
     }
     if (dialog_version.versioned) migration.SetVersionDirectory(dialog_version.relative_directory);
@@ -424,16 +435,16 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
     for (const auto& f : files) {
         if (!IsDialogBridgeStageFile(f)) manifest_files.push_back(f);
     }
-    if (!WriteFileManifest(tx.StagingDir(), manifest_files)) { tx.Abort(); return Fail(kExitPrepareFailed, L"Cannot stage installed-file list."); }
+    if (!WriteFileManifest(tx.StagingDir(), manifest_files)) { tx.Abort(); return Fail(kExitPrepareFailed, L"Cannot stage installed-file list.", InstallIssue::Write); }
     files.push_back(kFileManifestName);
     if (dialog_version.versioned || dialog_version.app_runtime.versioned)
         dialog_version.replacements.insert(dialog_version.replacements.end() - 1, kFileManifestName);
     else dialog_version.replacements.push_back(kFileManifestName);
-    if (!FlushTree(tx.StagingDir(), files, error)) { tx.Abort(); return Fail(kExitPrepareFailed, error); }
+    if (!FlushTree(tx.StagingDir(), files, error)) { tx.Abort(); return Fail(kExitPrepareFailed, error, InstallIssue::Write); }
     Log(L"Extracted and flushed " + std::to_wstring(files.size()) + L" files in " +
         std::to_wstring(GetTickCount64() - t0) + L" ms");
 
-    if (!PublishDialogVersion(app, tx.StagingDir(), dialog_version, error)) { tx.Abort(); return Fail(kExitPrepareFailed, error); }
+    if (!PublishDialogVersion(app, tx.StagingDir(), dialog_version, error)) { tx.Abort(); return Fail(kExitPrepareFailed, error, InstallIssue::Version); }
 
     if (!runtime_registration.Prepare(error)) { tx.Abort(); return Fail(kExitPrepareFailed, error); }
     // 2. Close Pulse and its hosts (PrepareToInstall).
@@ -456,7 +467,7 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
         WaitUntilImageGone(L"Pulse.Index.exe", dirs, 10000);
         return true;
     };
-    if (!close_all()) { tx.Abort(); return Fail(kExitPrepareFailed, error); }
+    if (!close_all()) { tx.Abort(); return Fail(kExitPrepareFailed, error, InstallIssue::Running); }
 
     const bool shared_dialog_layout = std::any_of(files.begin(), files.end(), [](const auto& path) {
         return EqualsNoCase(path, L"PulseDialogAuto64.dll") || EqualsNoCase(path, L"PulseDialogAuto32.dll");
@@ -475,11 +486,11 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
         Log(L"Replacement preflight:\n" + DescribeReplacementLocks(locks));
         if (locks.error != ERROR_SUCCESS) {
             tx.Abort();
-            return Fail(kExitPrepareFailed, L"Installation file preflight failed (Win32 " + std::to_wstring(locks.error) + L").\n" + DescribeReplacementLocks(locks));
+            return Fail(kExitPrepareFailed, L"Installation file preflight failed (Win32 " + std::to_wstring(locks.error) + L").\n" + DescribeReplacementLocks(locks), InstallIssue::Locked);
         }
         if (!cb.locked || !cb.locked(locks)) {
             tx.Abort();
-            return Fail(kExitPrepareFailed, L"Installation files are unavailable. Close the programs using them and retry.\n" + DescribeReplacementLocks(locks));
+            return Fail(kExitPrepareFailed, L"Installation files are unavailable. Close the programs using them and retry.\n" + DescribeReplacementLocks(locks), InstallIssue::Locked);
         }
     }
     if (cancelled) { tx.Abort(); return Fail(kExitCancelledDuring, L"Cancelled."); }
@@ -492,11 +503,11 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
         if (!previous->uninstall_string.empty()) {
             if (!SplitCommandLine(previous->uninstall_string, exe, args)) {
                 tx.Abort();
-                return Fail(kExitPrepareFailed, L"Cannot parse the previous uninstaller command.");
+                return Fail(kExitPrepareFailed, L"Cannot parse the previous uninstaller command.", InstallIssue::Scope);
             }
             if (!FileExists(exe)) {
                 tx.Abort();
-                return Fail(kExitPrepareFailed, L"The previous uninstaller is missing: " + exe);
+                return Fail(kExitPrepareFailed, L"The previous uninstaller is missing: " + exe, InstallIssue::Scope);
             }
             prefs = CaptureUpgradePrefs(ParentDir(exe) + L"\\pulse.exe");
             previous_directory = ParentDir(exe);
@@ -521,14 +532,20 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
     if ((shared_dialog_layout || dialog_version.versioned) && !migration.Prepare(error)) { tx.Abort(); return Fail(kExitPrepareFailed, error); }
     bool early_index_configured = false;
     bool deferred_service_migration = false;
+    InstallIssue commit_issue = InstallIssue::Replace;
     auto register_runtime = [&](std::wstring& failure) {
         if (!real) return true;
         if (!RegisterStartPin(app, failure)) return false;
+        const auto index_failed = [&](std::wstring reason) {
+            commit_issue = InstallIssue::Index;
+            failure = std::move(reason);
+            return false;
+        };
         if (req.tasks.index_service) {
             const auto index = InstalledRuntimeFile(app, L"Pulse.Index.exe");
             bool exists = true;
             const DWORD switched = SwitchServiceRuntime(kServiceName, index, exists);
-            if (switched) { failure = L"Index service runtime switch failed: " + Win32Error(switched); return false; }
+            if (switched) return index_failed(L"Index service runtime switch failed: " + Win32Error(switched));
             if (!exists) {
                 const auto cfg = RunProcess(index, L"--set-index-path " + Quote(target_index_path), true);
                 Log(L"Initial index path configuration: launched=" + std::to_wstring(cfg.started) +
@@ -550,16 +567,15 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
                     L" win32_exit=" + std::to_wstring(status.dwWin32ExitCode) +
                     L" service_exit=" + std::to_wstring(status.dwServiceSpecificExitCode));
                 if (!r.started || r.exit_code != 0) {
-                    failure = L"Index service configuration failed (" + std::wstring(command) + L"): " +
-                        std::to_wstring(r.exit_code);
-                    return false;
+                    return index_failed(L"Index service configuration failed (" + std::wstring(command) + L"): " +
+                        std::to_wstring(r.exit_code));
                 }
-                if (query) { failure = L"Cannot verify index service: " + Win32Error(query); return false; }
+                if (query) return index_failed(L"Cannot verify index service: " + Win32Error(query));
             }
         }
         if (!req.tasks.index_service && in_place) {
             const DWORD disabled = DisableService(kServiceName);
-            if (disabled) { failure = L"Cannot disable index service: " + Win32Error(disabled); return false; }
+            if (disabled) return index_failed(L"Cannot disable index service: " + Win32Error(disabled));
         }
         return true;
     };
@@ -583,10 +599,10 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
                 Log(L"Admin auto task skipped (unsupported root): enabled=" + std::to_wstring(enabled) +
                     L" hr=" + std::to_wstring(static_cast<unsigned long>(root_check)));
             } else {
-                // Registered here, inside the rollback; started after the commit. The
-                // helper's first step reads the dialog registration, whose mutex this
-                // transaction holds until it finishes: starting it here deadlocks
-                // until the 15 s readiness wait fails the install.
+                // Registered here, inside the rollback; started after the commit, and only
+                // when takeover is on. The helper's first step reads the dialog registration,
+                // whose mutex this transaction holds until it finishes: starting it here
+                // deadlocks until the 15 s readiness wait fails the install.
                 admin_auto_start = enabled;
                 const auto configured = dialog_admin_auto::Configure(app, false);
                 Log(L"Admin auto task: enabled=" + std::to_wstring(enabled) + L" hr=" +
@@ -600,21 +616,51 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
             }
         }
         return true;
-    })) return Fail(kExitFatalInstall, error);
-    // Provision the decoupled protected bridge tree under C:\Program Files\Common Files\Pulse\DialogBridge
-    // directly from staging BEFORE tx.Finish() deletes .pulse-staging, so C:\Program Files\Pulse stays clean.
+    })) return Fail(kExitFatalInstall, error, commit_issue);
+    // A setup that carries DialogBridgeStage deploys Common Files\Pulse\DialogBridge and
+    // the broker at install, whether or not takeover is on yet: the broker injects only
+    // into a process whose user has turned takeover on. A setup built --dialog-pack (no
+    // stage) leaves the bridge to the on-demand pack and cleans it up while takeover is off.
     BridgeStageResult bridge_res{};
     bool strict_bridge_failed = false;
+    bool dialog_takeover_enabled = false;
     if (real) {
+        // Wait out an on-demand provisioning or removal still running from Pulse.
+        // The install goes on either way: the bridge steps below were never fatal.
+        const DialogBridgeMaintenanceLock maintenance_lock(60000);
+        if (maintenance_lock.error != ERROR_SUCCESS)
+            Log(L"DialogBridge maintenance lock unavailable: err=" + std::to_wstring(maintenance_lock.error));
+        for (const auto architecture : {dialog_auto::Architecture::X64, dialog_auto::Architecture::X86}) {
+            const auto status = dialog_auto::Inspect(architecture);
+            if (status.error == ERROR_SUCCESS && status.enabled && !status.conflict) {
+                dialog_takeover_enabled = true;
+                break;
+            }
+        }
+        // Inspect reads the elevated process's HKCU, which is the admin's when a
+        // standard user typed admin credentials. Removing the bridge then would break
+        // the user's dialogs, so also look at every signed-in user, and at the marker
+        // an on-demand provisioning left for users who are not signed in now.
+        if (!dialog_takeover_enabled && AnyUserDialogTakeoverEnabled()) {
+            dialog_takeover_enabled = true;
+            Log(L"Dialog takeover is on for another signed-in user; keeping DialogBridge.");
+        }
+        if (!dialog_takeover_enabled && DialogBridgeOptInMarkerPresent()) {
+            dialog_takeover_enabled = true;
+            Log(L"DialogBridge was provisioned by a user's opt-in; keeping it.");
+        }
         const std::wstring staged_bridge = tx.StagingDir() + L"\\DialogBridgeStage";
-        if (GetFileAttributesW(staged_bridge.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        const bool bridge_staged = GetFileAttributesW(staged_bridge.c_str()) != INVALID_FILE_ATTRIBUTES;
+        if (!bridge_staged && !dialog_takeover_enabled) {
+            const DWORD cleaned = DisableAndRemoveDialogBridge(previous ? previous->dir : app);
+            Log(L"Dialog takeover is off and this setup has no DialogBridgeStage; skipped provisioning (cleanup err=" +
+                std::to_wstring(cleaned) + L").");
+        } else if (bridge_staged) {
             BridgeStageRequest bridge_req;
             bridge_req.app_dir = app;
             bridge_req.stage_source_dir = staged_bridge;
             bridge_req.host_exe = InstalledRuntimeFile(app, L"pulse.exe");
             if (strict_bridge_payload) {
-                // Bind only this payload's immutable runtime, never a previous
-                // install or the helper digest from the active pointer.
                 if (main_helper64) bridge_req.explorer_bridge_source_x64 = app + L"\\" + helper_relative;
                 else bridge_req.explorer_bridge_source_x86 = app + L"\\" + helper_relative;
                 if (helper32_payload) bridge_req.explorer_bridge_source_x86 = staged_bridge + L"\\pulse_explorer_bridge32.exe";
@@ -633,12 +679,33 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
                 L" helper64=" + std::to_wstring(bridge_res.explorer_bridge64_staged ? 1 : 0) +
                 L" helper32=" + std::to_wstring(bridge_res.explorer_bridge32_staged ? 1 : 0) +
                 L" strict_payload=" + std::to_wstring(strict_bridge_payload ? 1 : 0) +
-                L" broker_running=" + std::to_wstring(bridge_res.service_running ? 1 : 0));
+                L" broker_running=" + std::to_wstring(bridge_res.service_running ? 1 : 0) + DescribeBridgeProvisionSteps(bridge_res));
+            strict_bridge_failed = strict_bridge_payload && (bridge_res.error != ERROR_SUCCESS ||
+                (main_helper64 ? !bridge_res.explorer_bridge64_staged : !bridge_res.explorer_bridge32_staged) ||
+                (helper32_payload && !bridge_res.explorer_bridge32_staged));
+            // The marker records a user's opt-in, not an install-time deployment.
+            if (bridge_res.error == ERROR_SUCCESS && dialog_takeover_enabled) (void)WriteDialogBridgeOptInMarker();
+        } else if (has_app_helper) {
+            // Takeover is enabled and this installer omits DialogBridgeStage (on-demand pack):
+            // refresh host_exe / install_root / pulse_explorer_bridge.exe on an existing CommonBridge.
+            const std::wstring common_root = dialog_bridge_paths::CommonDialogBridgeRoot();
+            dialog_bridge_paths::ActiveBridgePointer prev_ptr{};
+            if (!common_root.empty() &&
+                dialog_bridge_paths::ReadActiveBridgePointer(common_root, prev_ptr) == ERROR_SUCCESS &&
+                !prev_ptr.disabled && !prev_ptr.core_dir_x64.empty()) {
+                BridgeStageRequest refresh_req{};
+                refresh_req.core_only = true;
+                refresh_req.allow_host_update = true;
+                refresh_req.app_dir = app;
+                refresh_req.host_exe = InstalledRuntimeFile(app, L"pulse.exe");
+                if (main_helper64) refresh_req.explorer_bridge_source_x64 = app + L"\\" + helper_relative;
+                else refresh_req.explorer_bridge_source_x86 = app + L"\\" + helper_relative;
+                refresh_req.harden_dacl = true;
+                bridge_res = ProvisionDialogBridge(refresh_req);
+                Log(L"DialogBridge upgrade host/helper refresh: err=" + std::to_wstring(bridge_res.error) +
+                    L" gen=" + std::to_wstring(bridge_res.generation));
+            }
         }
-        strict_bridge_failed = strict_bridge_payload && (bridge_res.error != ERROR_SUCCESS ||
-            (main_helper64 ? !bridge_res.explorer_bridge64_staged : !bridge_res.explorer_bridge32_staged) ||
-            (helper32_payload && !bridge_res.explorer_bridge32_staged));
-        if (!strict_bridge_payload) Log(L"Legacy helper-free payload: strict Explorer routing was not provisioned.");
     }
     tx.Finish();
     // Rebind active HKCU dialog registrations from any legacy DialogBridge\<hash>\ version
@@ -697,7 +764,7 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
                 if (!close_all()) { failure = error; return false; }
                 WaitUntilServiceGone(kServiceName, 10000);
                 return true;
-            }, register_runtime, error)) return Fail(kExitFatalInstall, error);
+            }, register_runtime, error)) return Fail(kExitFatalInstall, error, InstallIssue::Move);
     }
     bool cleanup_pending = false;
     size_t versions_removed = 0;
@@ -767,7 +834,7 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
     entry.estimated_kb = (total_bytes - payload.SharedBytesAt(app)) / 1024;
     const RegLocation where = real ? RegLocation{HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY}
                                    : RegLocation{HKEY_CURRENT_USER, KEY_WOW64_64KEY};
-    if (!WriteUninstallEntry(where, UninstallKey(o), entry, error)) return Fail(kExitFatalInstall, error);
+    if (!WriteUninstallEntry(where, UninstallKey(o), entry, error)) return Fail(kExitFatalInstall, error, InstallIssue::Register);
     if (previous && previous->inno && in_place) RemoveInnoUninstaller(app);
 
     const std::wstring group = KnownFolder(real ? FOLDERID_CommonPrograms : FOLDERID_Programs) +
@@ -847,10 +914,24 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
     }
 
     // GetCustomSetupExitCode: only unattended updates report post-install failures.
-    if (strict_bridge_failed)
+    if (post_failed) result.issue = InstallIssue::Index;
+    if (strict_bridge_failed) {
+        result.issue = InstallIssue::Explorer;
         result.error = L"Application files were installed, but Explorer bridge provisioning failed (Win32 " +
             std::to_wstring(bridge_res.error ? bridge_res.error : ERROR_INVALID_DATA) + L").";
+    }
     result.exit_code = (strict_bridge_failed || (o.pulse_update && post_failed)) ? kExitFailed : kExitOk;
+    if (real && strict_bridge_payload && result.exit_code == kExitOk) {
+        // Data-only receipt, scoped to the committed generation. It also lets
+        // the normal desktop user recover an offline/no-Explorer installation.
+        const auto helper = InstalledRuntimeFile(app, legacy_delivery_maintenance::kHelper);
+        if (!helper.empty() && FileExists(helper)) {
+            if (WriteString(where.root, where.view, UninstallKey(o), legacy_delivery_maintenance::kReceipt, ParentDir(helper))) {
+                const HRESULT hr = LaunchMaintenanceFromDesktop(helper, app);
+                Log(L"Desktop-user legacy delivery maintenance request: hr=" + std::to_wstring(static_cast<unsigned long>(hr)));
+            } else Log(L"Legacy delivery maintenance receipt write failed");
+        }
+    }
     ctx.Phase(Phase::Done, L"Done, exit code " + std::to_wstring(result.exit_code));
     return result;
 }

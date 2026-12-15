@@ -59,15 +59,27 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
         return D2D1::RectF(row.right - 16*s - 42*s, cy - 16*s, row.right - 16*s, cy + 16*s);
     };
     auto setting = [&](D2D1_RECT_F r, const wchar_t* icon, std::wstring_view title, std::wstring_view desc,
-                       StoreIcon vector_icon = StoreIcon::None) {
-        const float right = r.right - 72*s;
-        if (vector_icon != StoreIcon::None)
-            DrawStoreIcon(dc, vector_icon, D2D1::RectF(r.left+16*s,r.top+20*s,r.left+40*s,r.top+44*s), theme.text_secondary);
-        else
-            DrawIconText(r.left + 16*s, r.top + 20*s, 24*s, 24*s, icon, L"", theme.text_secondary, 0.85f);
-        text(title, D2D1::RectF(r.left + 54*s, r.top + 10*s, right, r.top + 34*s));
-        painter_.DrawWrappedCaption(desc, D2D1::Point2F(r.left + 54*s, r.top + 35*s),
-                                    right - r.left - 54*s, theme.text_secondary);
+                       StoreIcon vector_icon = StoreIcon::None, D2D1_RECT_F action = {}) {
+        const float left = r.left + 54*s;
+        float right = r.right - 72*s;
+        if (store_view::Has(action)) {
+            if (action.left <= left) {
+                r.bottom = action.top + 4*s;
+                right = r.right - 16*s;
+            } else {
+                right = action.left - 14*s;
+            }
+        }
+        const auto glyph = store_view::RowIcon(r, r.left + 16*s, 24*s);
+        if (vector_icon != StoreIcon::None) DrawStoreIcon(dc, vector_icon, glyph, theme.text_secondary);
+        else DrawIconText(glyph.left, glyph.top, 24*s, 24*s, icon, L"", theme.text_secondary, 0.85f);
+        const float width = (std::max)(1.0f, right - left);
+        const float title_h = store_view::PackTitleHeight(title, width, s, &painter_);
+        const float block_h = title_h + s + painter_.MeasureWrappedCaptionHeight(desc, width);
+        const float top = (std::max)(r.top, (r.top + r.bottom - block_h) * .5f);
+        if (title_h > 24*s) painter_.DrawWrappedBody(title, {left, top}, width, theme.text);
+        else text(title, D2D1::RectF(left, top, right, top + title_h));
+        painter_.DrawWrappedCaption(desc, {left, top + title_h + s}, width, theme.text_secondary);
     };
 
     // Format availability and pack controls share the same current settings model.
@@ -162,8 +174,10 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
                     const bool updates = std::any_of(vm.settings_store_view.items.begin(), vm.settings_store_view.items.end(),
                         [](const auto& item) { return item.settings_package >= 0 && item.action_enabled; });
                     const auto count_color = updates ? theme.accent : theme.text_secondary;
-                    const auto badge_rect = D2D1::RectF(r.right-32*s, r.top+8*s, r.right-8*s, r.bottom-10*s);
-                    painter_.FillRoundedRect(badge_rect, 9*s, WithAlpha(count_color, .10f));
+                    const float center = (label_rect.top + label_rect.bottom) * .5f;
+                    const float radius = (r.bottom - r.top) * .25f;
+                    const auto badge_rect = D2D1::RectF(r.right - 32*s, center - radius, r.right - 8*s, center + radius);
+                    painter_.FillRoundedRect(badge_rect, radius, WithAlpha(count_color, .10f));
                     painter_.DrawText(std::to_wstring(vm.settings_store_view.installed.size()), badge_rect,
                         compositor_->SmallFormat(), count_color, fluent::HorizontalAlignment::Center);
                 }
@@ -179,12 +193,7 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
                 if (r.bottom<=r.top) return;
                 painter_.DrawWrappedCaption(value,D2D1::Point2F(r.left,r.top),r.right-r.left,color);
             };
-            if (lay.store_search.right > lay.store_search.left) {
-                painter_.DrawTextFieldFrame(lay.store_search, {}, true);
-                DrawStoreIcon(dc, StoreIcon::Search,
-                    D2D1::RectF(lay.store_search.left+10*s,lay.store_search.top+9*s,
-                        lay.store_search.left+26*s,lay.store_search.top+25*s), theme.text_secondary);
-            }
+            DrawStoreSearchFrame(lay.store_search, theme);
             caption(l10n::Get(I::StoreNoMatch),lay.store_no_match,theme.text_secondary);
             button(lay.store_refresh,l10n::Get(I::Refresh),PackAction::InstalledRefresh,
                 fluent::ButtonKind::Standard,store_text::CanRefreshInstalled(view));
@@ -194,7 +203,8 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
                 fluent::ButtonKind::Standard,store_text::CanInstallFromFile(view));
             caption(l10n::Get(view.installed_loading ? I::StoreInstalledLoading : I::StoreInstalledFailed),
                 lay.store_state,view.installed_loading ? theme.text_secondary : painter_.StatusToneColor(fluent::InfoBarKind::Error));
-            store_notify::DrawStatusBanners(painter_, lay, view, theme, false, true, hovered(PackAction::StoreRestartNow));
+            store_notify::DrawStatusBanners(painter_, lay, view, false, true, hovered(PackAction::StoreRestartNow),
+                hovered(PackAction::StoreNoticeRefresh));
             caption(l10n::Get(I::StoreInstalledEmpty),lay.store_empty,theme.text_secondary);
             for (size_t i=0;i<lay.installed_items.size() && i<view.installed.size();++i) {
                 const auto& c=lay.installed_items[i]; const auto& item=view.installed[i];
@@ -263,8 +273,8 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
             DrawSettingsStore(vm, rect, theme);
             return;
         }
-        store_notify::DrawStatusBanners(painter_, lay, vm.settings_store_view, theme,
-            false, false, hovered(PackAction::StoreRestartNow));
+        store_notify::DrawStatusBanners(painter_, lay, vm.settings_store_view,
+            false, false, hovered(PackAction::StoreRestartNow), hovered(PackAction::StoreNoticeRefresh));
     }
 
     if (vm.settings_page != 8) {
@@ -397,20 +407,21 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
     hover_row(lay.pack_native_settings, PackAction::NativeSettings);
     setting(lay.pack_native_settings, nullptr, l10n::Get(l10n::StringId::NativeExtensionSettingsTitle),
         l10n::Get(l10n::StringId::NativeExtensionSettingsIntro), StoreIcon::Gear);
-    DrawStoreIcon(dc, StoreIcon::ChevronRight, D2D1::RectF(lay.pack_native_settings.right-38*s,
-        lay.pack_native_settings.top+24*s, lay.pack_native_settings.right-18*s,
-        lay.pack_native_settings.top+44*s), theme.text_secondary);
+    DrawStoreIcon(dc, StoreIcon::ChevronRight,
+        store_view::RowIcon(lay.pack_native_settings, lay.pack_native_settings.right - 38*s, 20*s), theme.text_secondary);
 
     // Summary: count, disk use and location.
     {
         const auto& r = lay.pack_summary;
         card(r);
-        DrawStoreIcon(dc, StoreIcon::Box, D2D1::RectF(r.left+16*s,r.top+24*s,r.left+40*s,r.top+48*s), theme.text_secondary);
         const bool compact = r.right - r.left < 560*s*static_cast<float>(vm.settings_ui_font_scale)/100;
         const float right = compact ? r.right - 16*s
             : (lay.pack_update_all.right > lay.pack_update_all.left ? lay.pack_update_all.left : lay.pack_open.left) - 12*s;
-        text(pack_text::Summary(vm), D2D1::RectF(r.left + 54*s, r.top + 14*s, right, r.top + 38*s));
-        text(vm.settings_pack_root, D2D1::RectF(r.left + 54*s, r.top + 38*s, right, r.top + 58*s), true);
+        const float mid = compact ? r.top + 36*s : (r.top + r.bottom) * .5f;
+        const float top = mid - (vm.settings_pack_root.empty() ? 12 : 22)*s;
+        DrawStoreIcon(dc, StoreIcon::Box, {r.left + 16*s, mid - 12*s, r.left + 40*s, mid + 12*s}, theme.text_secondary);
+        text(pack_text::Summary(vm), D2D1::RectF(r.left + 54*s, top, right, top + 24*s));
+        text(vm.settings_pack_root, D2D1::RectF(r.left + 54*s, top + 24*s, right, top + 44*s), true);
         button(lay.pack_open, pack_text::OpenFolder(), PackAction::OpenFolder);
         if (lay.pack_update_all.right > lay.pack_update_all.left)
             button(lay.pack_update_all, pack_text::UpdateAll(vm.settings_pack_updates), PackAction::UpdateAll,
@@ -436,31 +447,46 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
         const auto& r = c.card;
         card(r);
         const float text_left = r.left + 54*s, inner_right = r.right - 16*s;
-        DrawStoreIcon(dc, c.icon, D2D1::RectF(r.left+16*s,r.top+18*s,r.left+40*s,r.top+42*s), theme.accent);
         const bool stacked = c.badge.top > r.top + 30*s;
-        text(c.title, D2D1::RectF(text_left, r.top + 12*s,
-            stacked ? inner_right : c.badge.left - 12*s, r.top + 40*s));
+        const auto title = D2D1::RectF(text_left, r.top + 12*s,
+            stacked ? inner_right : c.badge.left - 12*s, r.top + 40*s);
+        DrawStoreIcon(dc, c.icon, store_view::RowIcon(title, r.left + 16*s, 24*s), theme.accent);
+        text(c.title, title);
         fluent::BadgeSpec spec{};
         spec.bounds = c.badge;
         spec.text = c.badge_text.text;
         spec.kind = c.badge_text.kind;
-        painter_.DrawBadge(spec);
+        if (c.badge.right - c.badge.left + .5f < painter_.MeasureBadgeWidth(spec.text)) {
+            // Keep long installed versions inside the card and clear of the switch.
+            spec.text = {};
+            spec.corner = 8*s;
+            painter_.DrawBadge(spec);
+            painter_.DrawWrappedCaption(c.badge_text.text, {c.badge.left + 7*s, c.badge.top + 4*s},
+                                        c.badge.right - c.badge.left - 14*s, theme.text);
+        } else {
+            painter_.DrawBadge(spec);
+        }
         if (c.shows_enable) toggle(c.enable, c.enabled, c.enable_action);
         const float desc_top = stacked ? c.badge.bottom + 12*s : r.top + 40*s;
         painter_.DrawWrappedCaption(c.desc, D2D1::Point2F(text_left, desc_top),
                                     inner_right - text_left, theme.text_secondary);
         const bool updatable = c.update.right > c.update.left;
-        const float meta_right = (updatable ? c.update.left : c.primary.left) - 12*s;
+        const float meta_top = desc_top + painter_.MeasureWrappedCaptionHeight(c.desc, inner_right - text_left) + 12*s;
+        const auto& first_action = updatable ? c.update : c.primary;
+        const bool separate = first_action.top > meta_top + s;
+        const float meta_right = separate ? inner_right : first_action.left - 12*s;
         if (c.installing) {
             // Status above a thin bar, both centred on the button's row.
-            const float cy = (c.primary.top + c.primary.bottom) * 0.5f;
+            const float cy = separate ? (meta_top + first_action.top - 8*s) * .5f : (c.primary.top + c.primary.bottom) * .5f;
             text(pack_text::Downloading(c.progress), D2D1::RectF(text_left, cy - 16*s, meta_right, cy + 2*s), true);
             fluent::ProgressSpec bar;
             bar.bounds = D2D1::RectF(text_left, cy + 6*s, (std::min)(meta_right, text_left + 320*s), cy + 10*s);
             bar.value = c.progress;
             painter_.DrawProgressBar(bar);
+        } else if (separate) {
+            painter_.DrawWrappedCaption(c.meta, {text_left, meta_top}, meta_right - text_left, theme.text_secondary);
         } else {
-            text(c.meta, D2D1::RectF(text_left, c.primary.top + 6*s, meta_right, c.primary.bottom - 6*s), true);
+            text(c.meta, D2D1::RectF(text_left, c.primary.top, meta_right, c.primary.bottom), true);
         }
         const bool installed = c.installed && !c.installing;
         if (c.primary.right > c.primary.left)
@@ -508,7 +534,7 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
                vm.settings_pack_raw_notice, lay.pack_raw_update, pack_text::RawUpdate(vm), PackAction::RawUpdate});
 
 
-    // 搜索: 内容搜索 (index status in the notice box once installed) and OCR.
+    // 搜索增强包
     text(pack_text::SearchSection(), lay.pack_search_section);
     {
         static const std::wstring kNone;
@@ -519,12 +545,6 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
                    false, false, ready, false, pack_text::ContentAvailable(vm), 0.0f, pack_text::ContentPrimary(vm),
                    PackAction::ContentInstall, PackAction::ContentInstall, PackAction::ContentManage,
                    ready ? vm.settings_content_status : kNone, lay.pack_content_update, std::wstring{}, PackAction::ContentInstall});
-        draw_card({lay.pack_ocr_card, lay.pack_ocr_badge, lay.pack_ocr_enable, lay.pack_ocr_primary,
-                   lay.pack_ocr_notice, StoreIcon::TextSearch,
-                   pack_text::OcrTitle(), pack_text::OcrDesc(), {}, pack_text::OcrBadge(),
-                   false, false, false, false, false, 0.0f, pack_text::ComingSoon(),
-                   PackAction::ContentInstall, PackAction::ContentInstall, PackAction::ContentInstall,
-                   kNone, lay.pack_ocr_update, std::wstring{}, PackAction::ContentInstall});
     }
 
     // AI: the AI pack; its download shows here (progress bar), not in a toast.
@@ -576,13 +596,9 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
     text(pack_text::Advanced(), lay.pack_advanced_section);
     card(lay.pack_group);
     if (lay.pack_dl_row.bottom > lay.pack_dl_row.top) {
-        // 下载源: title and caption, the drop-down at the right.
         const auto& r = lay.pack_dl_row;
-        const float right = lay.pack_dl_choice.left - 14*s;
-        DrawStoreIcon(dc, StoreIcon::Download, D2D1::RectF(r.left+16*s,r.top+20*s,r.left+40*s,r.top+44*s), theme.text_secondary);
-        text(pack_text::DownloadSourceTitle(), D2D1::RectF(r.left + 54*s, r.top + 10*s, right, r.top + 34*s));
-        painter_.DrawWrappedCaption(pack_text::DownloadSourceDesc(), D2D1::Point2F(r.left + 54*s, r.top + 35*s),
-                                    right - r.left - 54*s, theme.text_secondary);
+        setting(r, nullptr, pack_text::DownloadSourceTitle(), pack_text::DownloadSourceDesc(),
+                StoreIcon::Download, lay.pack_dl_choice);
         fluent::ButtonSpec control{};
         control.bounds = lay.pack_dl_choice;
         control.text = pack_text::SourceName(vm.settings_pack_download_source);
@@ -604,11 +620,9 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
         // (shorter for a slower source) and the result.
         card(lay.pack_speed_card);
         const auto& c = lay.pack_speed_card;
-        const float right = lay.pack_speed_button.left - 14*s;
-        DrawStoreIcon(dc, StoreIcon::Refresh, D2D1::RectF(c.left+16*s,c.top+20*s,c.left+40*s,c.top+44*s), theme.text_secondary);
-        text(pack_text::SpeedTestTitle(), D2D1::RectF(c.left + 54*s, c.top + 10*s, right, c.top + 34*s));
-        painter_.DrawWrappedCaption(pack_text::SpeedTestDesc(), D2D1::Point2F(c.left + 54*s, c.top + 35*s),
-                                    right - c.left - 54*s, theme.text_secondary);
+        const auto header = D2D1::RectF(c.left, c.top, c.right, lay.pack_speed_list.top - 4*s);
+        setting(header, nullptr, pack_text::SpeedTestTitle(), pack_text::SpeedTestDesc(),
+                StoreIcon::Refresh, lay.pack_speed_button);
         button(lay.pack_speed_button, pack_text::SpeedTestButton(vm), PackAction::SpeedTest,
                fluent::ButtonKind::Standard, !pack_text::SpeedTestRunning(vm));
         const auto& list = lay.pack_speed_list;
@@ -625,12 +639,22 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
             }
             const int ms = vm.settings_pack_speed_ms[i];
             const float mid = (r.top + r.bottom) * 0.5f;
-            const D2D1_RECT_F status = D2D1::RectF(r.right - 12*s - 120*s, mid - 10*s, r.right - 12*s, mid + 10*s);
-            painter_.DrawText(pack_text::SpeedRowStatus(ms), status, compositor_->SmallFormat(),
-                              ms >= 0 ? success : ms == -3 ? failed : theme.text_secondary,
-                              fluent::HorizontalAlignment::Right);
+            const auto status_text = pack_text::SpeedRowStatus(ms);
+            const auto name = pack_text::SpeedRowName(vm, i);
+            const auto color = ms >= 0 ? success : ms == -3 ? failed : theme.text_secondary;
+            if (store_view::StackSpeedResult(vm, i, r.right - r.left, s, &painter_)) {
+                const float width = r.right - r.left - 24*s;
+                const float next = r.top + 11*s + painter_.MeasureWrappedCaptionHeight(name, width);
+                painter_.DrawWrappedCaption(name, {r.left + 12*s, r.top + 7*s}, width, theme.text);
+                painter_.DrawWrappedCaption(status_text, {r.left + 12*s, next}, width, color);
+                continue;
+            }
+            const float status_width = painter_.MeasureBadgeWidth(status_text) - 12*s;
+            const D2D1_RECT_F status = D2D1::RectF(r.right - 12*s - status_width, r.top, r.right - 12*s, r.bottom);
+            painter_.DrawText(status_text, status, compositor_->SmallFormat(), color, fluent::HorizontalAlignment::Right);
             const D2D1_RECT_F bar = D2D1::RectF(status.left - 16*s - 90*s, mid - 2*s, status.left - 16*s, mid + 2*s);
-            if (bar.left > r.left + 140*s) {
+            const bool show_bar = bar.left > r.left + (std::max)(140*s, painter_.MeasureBadgeWidth(name) + 12*s);
+            if (show_bar) {
                 painter_.FillRoundedRect(bar, 2*s, theme.stroke_divider);
                 if (ms >= 0) {
                     // 320 ms about two thirds, 1.5 s under a third, 15 s a sliver.
@@ -639,8 +663,8 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
                                                          bar.bottom), 2*s, success);
                 }
             }
-            const float name_right = (bar.left > r.left + 140*s ? bar.left : status.left) - 12*s;
-            painter_.DrawText(pack_text::SpeedRowName(vm, i), D2D1::RectF(r.left + 12*s, mid - 10*s, name_right, mid + 10*s),
+            const float name_right = (show_bar ? bar.left : status.left) - 12*s;
+            painter_.DrawText(name, D2D1::RectF(r.left + 12*s, r.top, name_right, r.bottom),
                               compositor_->SmallFormat(), theme.text);
         }
     }

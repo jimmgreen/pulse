@@ -122,6 +122,23 @@ void ExplorerReproduction() {
     Check(!Contains(f.Collect(), "\"window\":101"), "ordinary dialog excerpts do not include app logs");
 }
 void Privacy() {
+    {
+        Fixture logs(453);
+        logs.Write(L"dialog_auto-42.jsonl",
+            Auto("loaded_bridge", R"("pe_timestamp":2345678901,"image_size":123456,"path":"PRIVATE_FILE")") +
+            Auto("dialog_show_terminal", R"("hr":2147500037,"failure_phase":"BRIDGE_RESPONSE_INVALID","filename":"PRIVATE_FILE")") +
+            Auto("dialog_show_terminal", R"("failure_phase":"PRIVATE_FILE")") +
+            Auto("dialog_show_terminal", R"("failure_phase":25)"));
+        const auto local = pulse::dialog_diagnostics::CollectLocalTakeoverExcerpt(logs.root.wstring());
+        const auto exported = logs.Collect();
+        Check(Contains(local, R"("pe_timestamp":2345678901)") && Contains(local, R"("image_size":123456)") &&
+            !Contains(exported, "loaded_bridge"), "mapped bridge build stays in local excerpt");
+        for (const auto* text : {&local, &exported}) {
+            Check(Contains(*text, R"("hr":2147500037)") && Contains(*text, "BRIDGE_RESPONSE_INVALID") &&
+                !Contains(*text, "PRIVATE_FILE") && !Contains(*text, R"("failure_phase":25)"),
+                "only allowlisted failure phases and numeric HRESULT survive filtering");
+        }
+    }
     Fixture f(1);
     f.Write(L"dialog_auto-42.jsonl", Auto("token_rejected", "\"reason\":5,\"reason_name\":\"ELEVATED_BUNDLE_UNTRUSTED\",\"stage\":\"activation\",\"detail\":\"PRIVATE_SENTINEL\",\"path\":\"C:\\\\secret\",\"filename\":\"PRIVATE_SENTINEL\",\"commandline\":\"PRIVATE_SENTINEL\",\"unknown\":\"PRIVATE_SENTINEL\",\"process_arch_bits\":64,\"process_elevated\":1") +
         Auto("activation_gate", "\"token_safe\":0,\"reason_name\":\"PRIVATE_SENTINEL\",\"stage\":\"activation\"", "18446744073709551615", 2) +
@@ -135,6 +152,37 @@ void Privacy() {
     Check(out.find("\"seq\":1") < out.find("\"seq\":2"), "original order within each file");
     Check(Flag(out, "no_entry_inference") && !Flag(out, "process_snapshot_joined"), "summary forbids missing-entry and snapshot inference");
     Check(!Flag(out, "incomplete"), "field redaction alone is not collection failure");
+}
+void PickerHostReproduction() {
+    using namespace pulse::dialog_diagnostics;
+    Fixture f(453);
+    const auto app = [](std::string event, std::string data, const char* time) {
+        auto line = Auto(std::move(event), std::move(data));
+        line.replace(line.find("\"dialog_auto\""), 13, "\"app\"");
+        line.replace(line.find("56.789"), 6, time);
+        return line;
+    };
+    f.Write(L"app-42.jsonl", app("picker_remote_host_ready", "\"parent_pid\":111,\"total_ms\":15", "56.789") +
+        app("picker_remote_command_failure", "\"caller_pid\":111,\"stage\":5,\"hr\":2147942450,\"show\":1,\"ui_shown\":0,\"path\":\"PRIVATE_SENTINEL\"", "56.790") +
+        app("picker_remote_command_failure", "\"caller_pid\":222,\"stage\":6", "56.788") +
+        app("picker_remote_config_unsupported", "\"filename\":\"PRIVATE_SENTINEL\"", "56.789") +
+        app("unrelated_app_event", "\"caller_pid\":333", "56.790"));
+    f.Write(L"dialog_auto-43.jsonl", app("picker_remote_command_failure", "\"caller_pid\":444,\"stage\":5", "56.790"));
+    SYSTEMTIME timestamp{2026,11,0,10,12,34,56,789}; FILETIME utc{};
+    if (!SystemTimeToFileTime(&timestamp, &utc)) throw std::runtime_error("fixture timestamp invalid");
+    const uint64_t time = (static_cast<uint64_t>(utc.dwHighDateTime) << 32) | utc.dwLowDateTime;
+    const ReproductionWindow window{time, time + 10000, 111, 0};
+    const auto out = CollectPickerHostLogExcerpt(f.root.wstring(), {}, &window);
+    Check(Counter(out, "files_read", 1) && Counter(out, "records_emitted", 2) &&
+        Contains(out, "\"pid\":42") && Contains(out, "\"parent_pid\":111") &&
+        Contains(out, "\"caller_pid\":111") && Contains(out, "\"stage\":5") &&
+        Contains(out, "\"hr\":2147942450") && Contains(out, "\"ui_shown\":0"),
+        "picker feedback preserves host PID, caller PID, timestamps and numeric failure stage");
+    Check(!Contains(out, "PRIVATE_SENTINEL") && !Contains(out, "\"caller_pid\":222") &&
+        !Contains(out, "\"caller_pid\":333") && !Contains(out, "\"caller_pid\":444") &&
+        !Contains(out, "picker_remote_config_unsupported") &&
+        !Contains(CollectExplorerLogExcerpt(f.root.wstring()), "picker_remote_command_failure"),
+        "picker excerpt excludes private fields, unrelated logs and out-of-window evidence");
 }
 void Filtering() {
     Fixture f(2);
@@ -272,7 +320,7 @@ int wmain(int argc, wchar_t** argv) {
         return 0;
     }
     if (argc != 1) return 2;
-    try { Privacy(); Filtering(); Managed(); ActivationRoutes(); LaunchPreflight(); RawCopy(); Limits(); Errors(); Reproduction(); ExplorerReproduction(); }
+    try { Privacy(); Filtering(); Managed(); ActivationRoutes(); LaunchPreflight(); RawCopy(); Limits(); Errors(); Reproduction(); ExplorerReproduction(); PickerHostReproduction(); }
     catch (const std::exception& error) { ++failures; std::cout << "[FAIL] fixture exception: " << error.what() << '\n'; }
     std::cout << "DIALOG_LOG_EXCERPT " << checks << " checks " << failures << " failures\n";
     return failures ? 1 : 0;

@@ -57,7 +57,7 @@ void TrimLegacySeen(ContextMenuPrefs& prefs, size_t limit) {
 // once; per-row switches in "items" are the user's and stay.
 // 4: expose COM Open-with entries and remove the old implicit MRU cap.
 // 5: ancestry-scoped actual-menu node catalog and sibling ordering.
-constexpr int kPrefsVersion = 5;
+constexpr int kPrefsVersion = 6;
 
 int ClampCap(int v, int lo, int hi, int fallback) {
     if (v < lo || v > hi) return fallback;
@@ -121,6 +121,20 @@ void ContextMenuPrefs::ResetToDefaults() {
     ResetBuiltinOrder();
     extension_placement.clear();
     extension_hidden_commands.clear();
+    menu_layout = MenuLayout::Compact;
+    row_place.clear();
+}
+
+size_t ContextMenuPrefs::HiddenMenuRowCount() const {
+    size_t count = 0;
+    for (int i = 0; i < kBuiltinMenuItemCount; ++i) {
+        const auto item = static_cast<BuiltinMenuItem>(i);
+        if (item == BuiltinMenuItem::RowNewTab || item == BuiltinMenuItem::RowStar || item == BuiltinMenuItem::RowMore) continue;
+        if (!BuiltinVisible(item)) ++count;
+    }
+    for (const auto& [key, on] : item_enabled) if (!on) ++count;
+    for (const auto& [key, placement] : row_place) if (placement == MenuPlacement::Hidden) ++count;
+    return count;
 }
 
 ExtensionMenuPlacement ContextMenuPrefs::PlacementForExtension(std::string_view package_id) const {
@@ -505,6 +519,23 @@ std::wstring ContextMenuPrefs::ToJson() const {
     out += L"{\n  \"version\":";
     out += std::to_wstring(kPrefsVersion);
     out += L",\n";
+    out += L"  \"menu_layout\":";
+    out += std::to_wstring(static_cast<int>(menu_layout));
+    out += L",\n  \"row_place\":\"";
+    {
+        // One row per line: T/M/H then the row key.
+        std::wstring lines;
+        for (const auto& [key, placement] : row_place) {
+            if (placement == MenuPlacement::Default) continue;
+            lines += placement == MenuPlacement::Top ? L'T' : placement == MenuPlacement::More ? L'M' : L'H';
+            lines += key;
+            lines += L'\n';
+        }
+        std::wstring escaped;
+        pulse::json::Escape(lines, escaped);
+        out += escaped;
+    }
+    out += L"\",\n";
     out += L"  \"open_with_mru\":";
     out += std::to_wstring(open_with_mru);
     out += L",\n  \"categories\":{\n";
@@ -677,6 +708,22 @@ bool ContextMenuPrefs::FromJson(const std::wstring& json) {
     system_extra = pulse::json::ExtractBool(src, L"system_extra", true);
     print = pulse::json::ExtractBool(src, L"print", true);
 
+    menu_layout = static_cast<MenuLayout>(ClampCap(pulse::json::ExtractInt(json, L"menu_layout", 0), 0, 2, 0));
+    row_place.clear();
+    {
+        const std::wstring lines = pulse::json::ExtractString(json, L"row_place");
+        for (size_t at = 0; at < lines.size();) {
+            size_t end = lines.find(L'\n', at);
+            if (end == std::wstring::npos) end = lines.size();
+            if (end > at + 1) {
+                const wchar_t tag = lines[at];
+                const MenuPlacement placement = tag == L'T' ? MenuPlacement::Top : tag == L'M' ? MenuPlacement::More
+                    : tag == L'H' ? MenuPlacement::Hidden : MenuPlacement::Default;
+                if (placement != MenuPlacement::Default) row_place[lines.substr(at + 1, end - at - 1)] = placement;
+            }
+            at = end + 1;
+        }
+    }
     builtin_hidden = 0;
     const std::wstring builtin = ExtractObject(json, L"pulse_items");
     for (int i = 0; i < kBuiltinMenuItemCount && !builtin.empty(); ++i) {
@@ -950,6 +997,16 @@ bool ContextMenuPrefs::Load() {
         migrated = false;
     }
     return true;
+}
+
+bool ContextMenuPrefs::SetOpenWithMruCap(int cap) {
+    if (cap < -1 || cap > 8) return false;
+    if (cap == open_with_mru) return true;
+    const int previous = open_with_mru;
+    open_with_mru = cap;
+    if (Save()) return true;
+    open_with_mru = previous;
+    return false;
 }
 
 bool ContextMenuPrefs::Save() const {

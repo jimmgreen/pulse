@@ -6,7 +6,7 @@
 // migrate). One AppCore outlives every AppState that uses it.
 #pragma once
 #include "recycle_refresh_state.h"
-namespace pulse::app { class RecycleShellWatch; class ExtensionStoreController; }
+namespace pulse::app { class CloudFolderWatchSet; class RecycleShellWatch; class ExtensionStoreController; }
 #include "../fs/fs_recycle.h"
 #include "../fs/fs_snapshot.h"
 #include "../fs/fs_watch.h"
@@ -37,6 +37,8 @@ namespace pulse::app { class RecycleShellWatch; class ExtensionStoreController; 
 #include "dialog_jump.h"
 #include "user_dialog_auto_controller.h"
 #include "double_ctrl.h"
+#include "global_space_preview.h"
+#include "desktop_preview_bridge.h"
 #include "global_search_hotkey.h"
 #include "global_search_window.h"
 #include "jump_history.h"
@@ -96,6 +98,7 @@ struct AppCore {
     };
     std::mutex notify_mu;
     std::vector<DirNotifyBatch> notify_queue;
+    std::shared_ptr<app::CloudFolderWatchSet> cloud_folder_watches;
     // Taken from notify_queue on the UI thread (DrainDirNotifies); holds the
     // batches of folders that were patched moments ago.
     app::DirNotifyPacer<DirNotifyBatch> notify_pacer;
@@ -155,6 +158,8 @@ struct AppCore {
 
     GlobalSearchHotkey globalSearchHotkey;
     DoubleCtrlWatcher doubleCtrl;          // Ctrl Ctrl summons the quick search popup
+    GlobalSpacePreviewWatcher globalSpacePreview;
+    std::unique_ptr<DesktopPreviewBridge> externalDesktopPreview;
     // Frequent places, shared by quick search and the dialog jump bar.
     std::shared_ptr<app::JumpHistory> jumpHistory = std::make_shared<app::JumpHistory>();
     app::DialogJump dialogJump;            // jump bar under other programs' Open / Save dialogs
@@ -269,6 +274,7 @@ struct AppCore {
     ULONGLONG all_windows_hidden_since_tick = 0;
     bool tray_hibernated = false;
     ULONGLONG last_shell_idle_check_tick = 0;
+    ULONGLONG last_idle_graphics_tick = 0;
     ULONGLONG last_thumb_working_set_trim_tick = 0;
     // Session v8 (M4d): the windows of the last session other than the focused
     // one (which the first window restores), most recent first. The first

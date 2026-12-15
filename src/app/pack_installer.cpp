@@ -220,6 +220,21 @@ void RemoveOtherVersions(const std::wstring& base, const std::wstring& keep) {
 } // namespace
 
 bool RemovePackTree(const std::wstring& directory) {
+    // Pin this directory while enumerating it. A reparse-point root is a
+    // directory entry to remove, never a tree to enumerate.
+    FileHandle self(CreateFileW(directory.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!self.ok() || !GetFileInformationByHandle(self.value, &info)) return false;
+    if (!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        SetLastError(ERROR_DIRECTORY);
+        return false;
+    }
+    if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+        self.Close();
+        return RemoveDirectoryW(directory.c_str()) != FALSE;
+    }
     WIN32_FIND_DATAW data{};
     HANDLE find = FindFirstFileExW((directory + L"\\*").c_str(), FindExInfoBasic, &data,
                                    FindExSearchNameMatch, nullptr, 0);
@@ -234,12 +249,14 @@ bool RemovePackTree(const std::wstring& directory) {
             } else if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
                 ok = RemoveDirectoryW(child.c_str()) && ok;   // a junction: never follow it
             } else {
-                SetFileAttributesW(child.c_str(), FILE_ATTRIBUTE_NORMAL);
+                if (!(data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+                    SetFileAttributesW(child.c_str(), FILE_ATTRIBUTE_NORMAL);
                 ok = DeleteFileW(child.c_str()) && ok;
             }
         } while (FindNextFileW(find, &data));
         FindClose(find);
     }
+    self.Close();
     return RemoveDirectoryW(directory.c_str()) && ok;
 }
 
@@ -266,9 +283,37 @@ PackInstallOutcome InstallPack(const PackRelease& release, const std::wstring& r
     const std::wstring version = release.version;
     const std::wstring staging = base + L"\\" + version + L".partial";
     const std::wstring target = base + L"\\" + version;
-    if (!packs::CreateDirectoryChain(base)) return failed(Fail(GetLastError()));
+    const bool git_pack = !wcscmp(release.key, L"git");
+    FileHandle app_root, packs_root, pack_root, staging_root;
+    const auto hold_directory = [](const std::wstring& path, FileHandle& lease) {
+        lease.value = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (!lease.ok() || !GetFileInformationByHandle(lease.value, &info)) return false;
+        if (!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+            (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            SetLastError(ERROR_CANT_ACCESS_FILE);
+            return false;
+        }
+        return true;
+    };
+    const auto create_and_hold = [&](const std::wstring& path, FileHandle& lease) {
+        return (CreateDirectoryW(path.c_str(), nullptr) || GetLastError() == ERROR_ALREADY_EXISTS) &&
+               hold_directory(path, lease);
+    };
+    if (git_pack) {
+        // Never install or clean up Git package files below a redirected
+        // package directory. Pin the expected directory chain for the job.
+        if (!create_and_hold(packs::DirectoryOf(root), app_root) ||
+            !create_and_hold(root, packs_root) || !create_and_hold(base, pack_root))
+            return failed(Fail(GetLastError()));
+        reuse_installed = false;
+    } else if (!packs::CreateDirectoryChain(base)) {
+        return failed(Fail(GetLastError()));
+    }
     RemovePackTree(staging);
-    if (!CreateDirectoryW(staging.c_str(), nullptr)) return failed(Fail(GetLastError()));
+    if (!CreateDirectoryW(staging.c_str(), nullptr) || (git_pack && !hold_directory(staging, staging_root)))
+        return failed(Fail(GetLastError()));
     // An update starts from the files of the version installed now.
     std::wstring installed_directory = reuse_installed ? packs::InstalledPackDirectory(base) : std::wstring();
     if (!_wcsicmp(installed_directory.c_str(), staging.c_str())) installed_directory.clear();
@@ -285,6 +330,7 @@ PackInstallOutcome InstallPack(const PackRelease& release, const std::wstring& r
             code = InstallFile(release, release.files[i], staging, lzms, progress, done, read, why);
         }
         if (code != ERROR_SUCCESS) {
+            staging_root.Close();
             RemovePackTree(staging);
             diagnostics::runtime::Event("pack_install_failed",
                                         {{"error", code}, {"file", i}, {"kind", static_cast<uint64_t>(why)}});
@@ -294,6 +340,11 @@ PackInstallOutcome InstallPack(const PackRelease& release, const std::wstring& r
         progress.received.store(done, std::memory_order_relaxed);
     }
     if (reused) diagnostics::runtime::Event("pack_install_reused", {{"files", reused}});
+    staging_root.Close();
+    if (git_pack && progress.cancelled.load()) {
+        RemovePackTree(staging);
+        return failed(ERROR_CANCELLED);
+    }
     // Reinstalling the same version replaces it; a running preview may still
     // hold the old files, in which case the old copy stays and we fail cleanly.
     if (GetFileAttributesW(target.c_str()) != INVALID_FILE_ATTRIBUTES && !RemovePackTree(target)) {
@@ -307,7 +358,7 @@ PackInstallOutcome InstallPack(const PackRelease& release, const std::wstring& r
     }
     const std::wstring installed = L"{\"version\":\"" + version + L"\",\"dir\":\"" + version + L"\"}\n";
     if (!WriteUtf8FileAtomic(base + L"\\installed.json", installed)) return failed(Fail(GetLastError()));
-    RemoveOtherVersions(base, version);
+    if (!git_pack) RemoveOtherVersions(base, version);
     return PackInstallOutcome::Installed;
 }
 

@@ -199,8 +199,58 @@ struct ClsidEq {
     }
 };
 
-thread_local std::unordered_map<CLSID, ComPtr<IClassFactory>, ClsidHash, ClsidEq> g_factories_64;
-thread_local std::unordered_map<CLSID, ComPtr<IClassFactory>, ClsidHash, ClsidEq> g_factories_32;
+// Idle timeout before releasing LockServer(TRUE) holds on cached COM class
+// factories. Keeps rapid switching between Office files warm without pinning
+// WINWORD/EXCEL/POWERPNT/prevhost in memory indefinitely after previewing stops.
+constexpr ULONGLONG kFactoryIdleReleaseMs = 60 * 1000;
+
+ULONGLONG FactoryIdleReleaseMs() {
+#ifdef PULSE_PREVIEW_HANDLER_TESTING
+    wchar_t text[32]{};
+    if (GetEnvironmentVariableW(L"PULSE_PREVIEW_HANDLER_IDLE_RELEASE_MS", text,
+                                ARRAYSIZE(text)) > 0) {
+        const unsigned long long value = std::wcstoull(text, nullptr, 10);
+        if (value > 0) return static_cast<ULONGLONG>(value);
+    }
+#endif
+    return kFactoryIdleReleaseMs;
+}
+
+COLORREF ColorRefFromD2D(const D2D1_COLOR_F& color) noexcept {
+    const auto to_byte = [](float channel) -> BYTE {
+        return static_cast<BYTE>(std::lround(std::clamp(channel, 0.0f, 1.0f) * 255.0f));
+    };
+    return RGB(to_byte(color.r), to_byte(color.g), to_byte(color.b));
+}
+
+struct CachedFactory {
+    ComPtr<IClassFactory> factory;
+    bool locked = false;
+};
+
+thread_local std::unordered_map<CLSID, CachedFactory, ClsidHash, ClsidEq> g_factories_64;
+thread_local std::unordered_map<CLSID, CachedFactory, ClsidHash, ClsidEq> g_factories_32;
+
+void ReleaseCachedFactory(CachedFactory& entry) noexcept {
+    if (entry.factory) {
+        if (entry.locked) {
+            try { entry.factory->LockServer(FALSE); } catch (...) {}
+            entry.locked = false;
+        }
+        entry.factory.Reset();
+    }
+}
+
+void ClearThreadFactories() noexcept {
+    for (auto& [clsid, entry] : g_factories_64) ReleaseCachedFactory(entry);
+    g_factories_64.clear();
+    for (auto& [clsid, entry] : g_factories_32) ReleaseCachedFactory(entry);
+    g_factories_32.clear();
+}
+
+bool HasThreadFactories() noexcept {
+    return !g_factories_64.empty() || !g_factories_32.empty();
+}
 std::once_flag g_register_class_once;
 #ifdef PULSE_PREVIEW_HANDLER_TESTING
 std::atomic<uint32_t> g_test_open_attempts{0};
@@ -555,6 +605,31 @@ bool FindPreviewHandlerClsid(const std::wstring& extension, CLSID& clsid) {
             query_progid_handlers(default_progid);
         }
     }
+    // Fallback for Office extensions when a third-party app replaces UserChoice
+    // with a ProgId that omits ShellEx\{8895b1c6-...} even though Microsoft
+    // Office's own local-server previewer is installed and activatable.
+    {
+        static constexpr CLSID kMsWordPreviewer = {
+            0x84f66100, 0xff7c, 0x4fb4, {0xb0, 0xc0, 0x02, 0xcd, 0x7f, 0xb6, 0x68, 0xfe}
+        };
+        static constexpr CLSID kMsExcelPreviewer = {
+            0x00020827, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}
+        };
+        static constexpr CLSID kMsPowerPointPreviewer = {
+            0x65235197, 0x874b, 0x4a07, {0xbd, 0xc5, 0xe6, 0x5e, 0xa8, 0x25, 0xb7, 0x18}
+        };
+        static constexpr CLSID kMsVisioPreviewer = {
+            0x21e17c2f, 0xad3a, 0x4b89, {0x84, 0x1f, 0x09, 0xcf, 0xe0, 0x2d, 0x16, 0xb7}
+        };
+        if (IsOneOf(extension, {L".docx", L".docm", L".doc", L".dot", L".dotx", L".dotm", L".rtf", L".odt"}))
+            push_candidate(kMsWordPreviewer);
+        else if (IsOneOf(extension, {L".xlsx", L".xlsm", L".xls", L".xlsb", L".xltx", L".xltm", L".ods"}))
+            push_candidate(kMsExcelPreviewer);
+        else if (IsOneOf(extension, {L".pptx", L".pptm", L".ppt", L".ppsx", L".pps", L".ppsm", L".potx", L".pot", L".odp"}))
+            push_candidate(kMsPowerPointPreviewer);
+        else if (IsOneOf(extension, {L".vsd", L".vsdx", L".vsdm", L".vss", L".vssx"}))
+            push_candidate(kMsVisioPreviewer);
+    }
 
     // The TXT previewer means the native text path is the faster preview of the
     // same content, so its extensions are not handed to a COM server at all.
@@ -590,18 +665,27 @@ ComPtr<IClassFactory> FactoryFor(const CLSID& clsid, bool activate_32, HRESULT& 
     auto& factories = activate_32 ? g_factories_32 : g_factories_64;
     if (auto it = factories.find(clsid); it != factories.end()) {
         hr_out = S_OK;
-        return it->second;
+        return it->second.factory;
     }
     ComPtr<IClassFactory> factory;
     hr_out = QueryIsolatedClassObject(clsid, activate_32, factory);
     if (FAILED(hr_out) || !factory) return {};
-    factories[clsid] = factory;
+    CachedFactory entry;
+    entry.factory = factory;
+    // Mirror PowerToys Peek's ShellPreviewHandlerPreviewer: keep the local
+    // preview server warm across consecutive documents via LockServer(TRUE)
+    // and pair it with LockServer(FALSE) on eviction, idle timeout, or exit.
+    entry.locked = SUCCEEDED(factory->LockServer(TRUE));
+    factories.emplace(clsid, std::move(entry));
     return factory;
 }
 
 void EvictFactory(const CLSID& clsid, bool activate_32) {
     auto& factories = activate_32 ? g_factories_32 : g_factories_64;
-    factories.erase(clsid);
+    if (auto it = factories.find(clsid); it != factories.end()) {
+        ReleaseCachedFactory(it->second);
+        factories.erase(it);
+    }
 }
 
 ComPtr<IUnknown> CreateHandler(const CLSID& clsid, HRESULT& result) {
@@ -665,7 +749,7 @@ ComPtr<IUnknown> CreateHandler(const CLSID& clsid, HRESULT& result) {
 
 class PreviewFrame final : public IPreviewHandlerFrame {
 public:
-    explicit PreviewFrame(HWND hwnd) : hwnd_(hwnd) {}
+    PreviewFrame(HWND hwnd, HWND owner) : hwnd_(hwnd), owner_(owner) {}
 
     IFACEMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
@@ -691,20 +775,40 @@ public:
         info->cAccelEntries = 0;
         return S_OK;
     }
-    IFACEMETHODIMP TranslateAccelerator(MSG*) override { return S_FALSE; }
+    IFACEMETHODIMP TranslateAccelerator(MSG* pmsg) override {
+        if (!pmsg || !owner_ || !IsWindow(owner_)) return S_FALSE;
+        if (pmsg->message != WM_KEYDOWN && pmsg->message != WM_SYSKEYDOWN) return S_FALSE;
+        const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+        const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        const WPARAM vk = pmsg->wParam;
+        const bool forward =
+            (!ctrl && !alt && !shift && (vk == VK_ESCAPE || vk == VK_F11)) ||
+            (ctrl && !alt && !shift && vk == 'W') ||
+            (!ctrl && alt && !shift && (vk == VK_LEFT || vk == VK_RIGHT));
+        if (!forward) return S_FALSE;
+        PostMessageW(owner_, pmsg->message, pmsg->wParam, pmsg->lParam);
+        return S_OK;
+    }
 
 private:
     LONG refs_ = 1;
     HWND hwnd_ = nullptr;
+    HWND owner_ = nullptr;
 };
 
-HRESULT InitWithStream(IUnknown* handler, const std::wstring& path, IUnknown** kept_stream) {
+HRESULT InitWithStream(IUnknown* handler, const std::wstring& path, const std::wstring& raw_path,
+                       IUnknown** kept_stream) {
     ComPtr<IInitializeWithStream> init;
     HRESULT hr = handler->QueryInterface(IID_PPV_ARGS(&init));
     if (FAILED(hr)) return hr;
     ComPtr<IStream> stream;
     hr = SHCreateStreamOnFileEx(path.c_str(), STGM_READ | STGM_SHARE_DENY_NONE, 0, FALSE,
                                 nullptr, &stream);
+    if (FAILED(hr) && !raw_path.empty() && raw_path != path) {
+        hr = SHCreateStreamOnFileEx(raw_path.c_str(), STGM_READ | STGM_SHARE_DENY_NONE, 0, FALSE,
+                                    nullptr, &stream);
+    }
     if (FAILED(hr)) return hr;
     hr = init->Initialize(stream.Get(), STGM_READ);
     if (hr == E_NOTIMPL) return hr;
@@ -724,11 +828,14 @@ HRESULT InitWithItem(IUnknown* handler, const std::wstring& path) {
     return hr;
 }
 
-HRESULT InitWithFile(IUnknown* handler, const std::wstring& path) {
+HRESULT InitWithFile(IUnknown* handler, const std::wstring& path, const std::wstring& raw_path) {
     ComPtr<IInitializeWithFile> init;
     HRESULT hr = handler->QueryInterface(IID_PPV_ARGS(&init));
     if (FAILED(hr)) return hr;
     hr = init->Initialize(path.c_str(), STGM_READ);
+    if (FAILED(hr) && !raw_path.empty() && raw_path != path) {
+        hr = init->Initialize(raw_path.c_str(), STGM_READ);
+    }
     return hr;
 }
 
@@ -771,6 +878,9 @@ struct PreviewHandlerHost::WorkerState {
         bool app_active = true;
         bool covered = false;
         bool immediate = false;
+        bool dark = false;
+        COLORREF bg_color = RGB(255, 255, 255);
+        COLORREF fg_color = RGB(0, 0, 0);
     };
 
     ~WorkerState() {
@@ -1041,16 +1151,16 @@ struct PreviewHandlerHost::WorkerState {
             return false;
         }
 
-        site = new PreviewFrame(hwnd);
+        site = new PreviewFrame(hwnd, owner);
         ComPtr<IObjectWithSite> object_with_site;
         if (SUCCEEDED(unknown.As(&object_with_site)) && object_with_site)
             object_with_site->SetSite(site);
 
         const std::wstring open_path = ShellPath(path);
-        const HRESULT stream_hr = InitWithStream(unknown.Get(), open_path, &stream);
+        const HRESULT stream_hr = InitWithStream(unknown.Get(), open_path, path, &stream);
         const HRESULT item_hr = FAILED(stream_hr) ? InitWithItem(unknown.Get(), open_path) : S_OK;
         const HRESULT file_hr = (FAILED(stream_hr) && FAILED(item_hr))
-            ? InitWithFile(unknown.Get(), open_path) : S_OK;
+            ? InitWithFile(unknown.Get(), open_path, path) : S_OK;
         if (FAILED(stream_hr) && FAILED(item_hr) && FAILED(file_hr)) {
             // Initialization and rendering errors belong to this document, not
             // its registered provider. Keep each attempted initialization HRESULT.
@@ -1092,6 +1202,7 @@ struct PreviewHandlerHost::WorkerState {
             report(7, window_hr);
             return abandon_surface();
         }
+        ApplyVisuals();
         if (!IsCurrent(opening_identity)) {
             report(8, HRESULT_FROM_WIN32(ERROR_CANCELLED));
             return abandon_surface();
@@ -1109,6 +1220,17 @@ struct PreviewHandlerHost::WorkerState {
         initializing_surface = false;
         provider_lease = std::move(opening_lease);
         return true;
+    }
+
+    void ApplyVisuals(bool redraw = false) {
+        if (!handler) return;
+        ComPtr<IPreviewHandlerVisuals> visuals;
+        if (SUCCEEDED(handler->QueryInterface(IID_PPV_ARGS(&visuals))) && visuals) {
+            visuals->SetBackgroundColor(bg_color);
+            visuals->SetTextColor(fg_color);
+            if (redraw && hwnd && IsWindowVisible(hwnd))
+                RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+        }
     }
 
     // Callers hold mutex. Bumping the version makes the apartment re-read the
@@ -1155,6 +1277,9 @@ struct PreviewHandlerHost::WorkerState {
     DWORD attrs = 0;
     bool app_active = true;
     bool covered = false;
+    bool dark = false;
+    COLORREF bg_color = RGB(255, 255, 255);
+    COLORREF fg_color = RGB(0, 0, 0);
     bool shown = false;
     bool surface_cloaked = false;
     bool initializing_surface = false;
@@ -1302,7 +1427,8 @@ void PreviewHandlerHost::SetNotifyWindow(HWND hwnd) {
 
 void PreviewHandlerHost::Publish(bool enabled, HWND owner, const RECT& bounds,
                                  const std::wstring& path, const std::wstring& identity,
-                                 DWORD attrs, bool immediate) {
+                                 DWORD attrs, bool immediate, COLORREF bg_color,
+                                 COLORREF fg_color, bool dark) {
     // A hide must not spawn an apartment of its own.
     if (!enabled && !worker_) return;
     EnsureWorker();
@@ -1318,6 +1444,9 @@ void PreviewHandlerHost::Publish(bool enabled, HWND owner, const RECT& bounds,
     command.app_active = app_active_;
     command.covered = covered_;
     command.immediate = immediate;
+    command.dark = dark;
+    command.bg_color = bg_color;
+    command.fg_color = fg_color;
     {
         std::lock_guard<std::mutex> lock(worker_->mutex);
         worker_->command = std::move(command);
@@ -1392,9 +1521,8 @@ void PreviewHandlerHost::Sync(HWND owner, const D2D1_RECT_F& bounds, const std::
     const std::wstring identity = path + L"\n" + std::to_wstring(generation) + L":" +
         std::to_wstring(modified) + L":" + std::to_wstring(size);
     if (RetireStalledApartment(identity, enabled)) return;
-    (void)dark;
-    (void)bg;
-    (void)fg;
+    const COLORREF bg_color = ColorRefFromD2D(bg);
+    const COLORREF fg_color = ColorRefFromD2D(fg);
     RECT target{};
     target.left = static_cast<LONG>(std::lround(bounds.left));
     target.top = static_cast<LONG>(std::lround(bounds.top));
@@ -1410,7 +1538,8 @@ void PreviewHandlerHost::Sync(HWND owner, const D2D1_RECT_F& bounds, const std::
     }
 
     const bool same_bounds = EqualRect(&target, &last_bounds_) != FALSE;
-    if (last_enabled_ && owner == last_owner_ && identity == last_identity_ && same_bounds)
+    const bool same_theme = dark == last_dark_ && bg_color == last_bg_ && fg_color == last_fg_;
+    if (last_enabled_ && owner == last_owner_ && identity == last_identity_ && same_bounds && same_theme)
         return;
     const bool new_content = !last_enabled_ || identity != last_identity_;
     EnsureWorker();
@@ -1420,8 +1549,11 @@ void PreviewHandlerHost::Sync(HWND owner, const D2D1_RECT_F& bounds, const std::
     last_bounds_ = target;
     last_identity_ = identity;
     last_path_ = path;
+    last_dark_ = dark;
+    last_bg_ = bg_color;
+    last_fg_ = fg_color;
     if (new_content) worker_->state.store(State::Loading, std::memory_order_release);
-    Publish(true, owner, target, path, identity, attrs, immediate);
+    Publish(true, owner, target, path, identity, attrs, immediate, bg_color, fg_color, dark);
 }
 
 uint64_t PreviewHandlerHost::NextWatchdogDeadline() const {
@@ -1572,7 +1704,7 @@ LRESULT CALLBACK PreviewHandlerHost::WndProc(HWND hwnd, UINT msg, WPARAM wParam,
         if (self->handler) return 1;
         RECT rc{};
         GetClientRect(hwnd, &rc);
-        HBRUSH brush = CreateSolidBrush(RGB(255, 255, 255));
+        HBRUSH brush = CreateSolidBrush(self->bg_color);
         FillRect(reinterpret_cast<HDC>(wParam), &rc, brush);
         DeleteObject(brush);
         return 1;
@@ -1608,6 +1740,7 @@ DWORD WINAPI PreviewHandlerHost::WorkerMain(void* parameter) {
     PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE);
     uint64_t applied_version = 0;
     std::optional<std::chrono::steady_clock::time_point> open_due;
+    std::optional<std::chrono::steady_clock::time_point> factory_idle_due;
     for (;;) {
         WorkerState::Command command;
         uint64_t version = 0;
@@ -1627,6 +1760,9 @@ DWORD WINAPI PreviewHandlerHost::WorkerMain(void* parameter) {
                 DestroyWindow(self->hwnd);
                 self->hwnd = nullptr;
             }
+            const bool visuals_changed =
+                command.bg_color != self->bg_color || command.fg_color != self->fg_color ||
+                command.dark != self->dark;
             self->owner = command.owner;
             self->notify = command.notify;
             self->bounds = command.bounds;
@@ -1634,6 +1770,9 @@ DWORD WINAPI PreviewHandlerHost::WorkerMain(void* parameter) {
             self->attrs = command.attrs;
             self->app_active = command.app_active;
             self->covered = command.covered;
+            self->dark = command.dark;
+            self->bg_color = command.bg_color;
+            self->fg_color = command.fg_color;
             if (!command.enabled) {
                 self->Unload();
                 self->HideWindow();
@@ -1644,13 +1783,19 @@ DWORD WINAPI PreviewHandlerHost::WorkerMain(void* parameter) {
                     self->working_identity.clear();
                 }
                 open_due.reset();
+                if (HasThreadFactories()) {
+                    factory_idle_due = std::chrono::steady_clock::now() +
+                        std::chrono::milliseconds(FactoryIdleReleaseMs());
+                }
                 self->state.store(State::Idle, std::memory_order_release);
             } else if (command.identity == self->identity) {
                 self->pending_identity.clear();
                 open_due.reset();
+                factory_idle_due.reset();
                 self->shown = self->handler != nullptr;
                 self->state.store(self->shown ? State::Shown : State::Failed,
                                   std::memory_order_release);
+                if (visuals_changed) self->ApplyVisuals(true);
                 self->PlaceOverlay();
             } else if (command.identity != self->pending_identity) {
                 self->HideWindow();
@@ -1661,6 +1806,7 @@ DWORD WINAPI PreviewHandlerHost::WorkerMain(void* parameter) {
                 }
                 open_due = std::chrono::steady_clock::now() + std::chrono::milliseconds(
                     command.immediate ? 0 : kOpenDelayMs);
+                factory_idle_due.reset();
                 self->state.store(State::Loading, std::memory_order_release);
             } else {
                 self->PlaceOverlay();
@@ -1706,14 +1852,30 @@ DWORD WINAPI PreviewHandlerHost::WorkerMain(void* parameter) {
                 self->HideWindow();
                 self->Unload();
             }
+            if (!self->handler && HasThreadFactories()) {
+                factory_idle_due = std::chrono::steady_clock::now() +
+                    std::chrono::milliseconds(FactoryIdleReleaseMs());
+            } else {
+                factory_idle_due.reset();
+            }
             open_due.reset();
             continue;
+        }
+
+        if (factory_idle_due && !self->handler && !open_due &&
+            std::chrono::steady_clock::now() >= *factory_idle_due) {
+            ClearThreadFactories();
+            factory_idle_due.reset();
         }
 
         DWORD timeout = INFINITE;
         if (open_due) {
             const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
                 *open_due - std::chrono::steady_clock::now()).count();
+            timeout = static_cast<DWORD>(std::clamp<int64_t>(remaining, 0, 1000));
+        } else if (factory_idle_due && !self->handler) {
+            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                *factory_idle_due - std::chrono::steady_clock::now()).count();
             timeout = static_cast<DWORD>(std::clamp<int64_t>(remaining, 0, 1000));
         }
         const DWORD wait = MsgWaitForMultipleObjectsEx(
@@ -1733,8 +1895,7 @@ DWORD WINAPI PreviewHandlerHost::WorkerMain(void* parameter) {
     if (self->hwnd) DestroyWindow(self->hwnd);
     self->hwnd = nullptr;
     self->state.store(State::Idle, std::memory_order_release);
-    g_factories_64.clear();
-    g_factories_32.clear();
+    ClearThreadFactories();
     CoUninitialize();
     return 0;
 }

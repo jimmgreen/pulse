@@ -12,6 +12,11 @@ namespace {
 FileOpsBackend Backend(AppState& owner, DirectoriesAdapter* directories = nullptr) {
     const HWND window = owner.hwnd;
     FileOpsBackend backend;
+    backend.can_observe = [](const CallerBinding& caller) {
+        const auto* manifest = PackageManifest(caller.Package().slot);
+        return manifest && std::find(manifest->resources.begin(), manifest->resources.end(), "operations.own") !=
+                           manifest->resources.end();
+    };
     backend.live = [window](const CallerBinding& caller) {
         return IsWindow(window) && caller.Owner().key == reinterpret_cast<uintptr_t>(window) && ValidateCallerBinding(caller);
     };

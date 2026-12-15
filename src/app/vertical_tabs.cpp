@@ -47,9 +47,16 @@ void ApplyVerticalTabs(AppState& s, ui::WindowViewModel& vm) {
         chrome.address_in_title = s.appPrefs.ui_address_in_title;
         chrome.command_row = s.appPrefs.ui_command_mode == 0;
         chrome.inline_commands = s.appPrefs.ui_command_mode == 1;
+        chrome.command_dock = std::clamp(s.appPrefs.ui_command_dock, 0, 1);
         chrome.toolbar_labels = s.appPrefs.ui_toolbar_labels;
         chrome.status_bar = s.appPrefs.ui_status_bar;
         chrome.sidebar_mode = std::clamp(s.appPrefs.ui_sidebar_mode, 0, 2);
+        chrome.sidebar_side = std::clamp(s.appPrefs.ui_sidebar_side, 0, 1);
+        chrome.sidebar_full = s.appPrefs.ui_sidebar_full;
+        chrome.panel_cards = s.appPrefs.ui_panel_cards;
+        chrome.address_title = s.appPrefs.ui_address_title;
+        chrome.details_dock = std::clamp(s.appPrefs.ui_details_dock, 0, 1);
+        chrome.extension_dock = std::clamp(s.appPrefs.ui_extension_dock, 0, 1);
         chrome.selection_float = s.appPrefs.ui_selection_float;
     }
     // 标题栏按钮 (everywhere, settings included).
@@ -69,14 +76,22 @@ void ApplyVerticalTabs(AppState& s, ui::WindowViewModel& vm) {
         chrome.tray_open = StagingShelfVisible(s) || s.trayView.open;
     }
     s.renderer.SetUiChrome(chrome);
-    // 精简侧边栏: places, favorites, this PC, network (and the tabs group);
-    // workspaces, saved searches and tags stay in the full sidebar.
-    if (!in_settings && s.appPrefs.ui_sidebar_lite) {
+    // Two bands: one pane, commands in the address row; split panes keep their titles.
+    // (BuildVm fills the pane slots after this, so ask the layout itself.)
+    const app::LayoutTab* live = LiveLayout(static_cast<const AppState&>(s));
+    s.renderer.SetPaneHeaderFolded(s.renderer.InlineCommands() && live && live->VisiblePanes().size() <= 1);
+    s.renderer.SetDetailsPanelHeight(static_cast<float>(s.appPrefs.details_bottom_height));
+    // Two bands (v7): 此电脑 reads 位置, drives sit on one row each with a small
+    // usage bar, and the recycle bin's size moves to its tooltip.
+    if (!in_settings && s.renderer.InlineCommands()) {
+        const std::wstring recycle = app::MakeRecyclePath();
         for (auto& group : vm.sidebar) {
-            const auto id = static_cast<app::SidebarSectionId>(group.id);
-            if (!group.tabs_section && (id == app::SidebarSectionId::Workspaces ||
-                id == app::SidebarSectionId::SavedSearches || id == app::SidebarSectionId::Tags))
-                group.hidden = true;
+            if (!group.tabs_section && static_cast<app::SidebarSectionId>(group.id) == app::SidebarSectionId::Drives)
+                group.header = l10n::Get(l10n::StringId::Location);
+            for (auto& item : group.items) {
+                if (item.is_drive) item.drive_compact = true;
+                if (item.path == recycle) item.detail.clear();
+            }
         }
     }
     s.renderer.SetSidebarCollapsed(s.appPrefs.sidebar_collapsed);
@@ -169,6 +184,12 @@ constexpr float kFloatPeekEdgeDip = 16.0f;
 
 bool SidebarFloats(const AppState& s) { return s.renderer.UiChrome().sidebar_mode == 1 && s.renderer.SidebarUndocked(); }
 
+// Distance of client x from the sidebar's own window edge: the left edge, or
+// the right one with 侧边栏位置 右侧. Edge strips and peek bounds use it.
+float FromSidebarEdge(const AppState& s, float x) {
+    return s.renderer.SidebarOnRight() ? static_cast<float>(s.compositor.Width()) - x : x;
+}
+
 bool PeekEligible(AppState& s) {
     const float width = static_cast<float>(s.compositor.Width());
     if (!s.appPrefs.sidebar_collapsed && !s.renderer.SidebarAutoCollapsed(width) && !SidebarFloats(s)) return false;
@@ -203,11 +224,11 @@ void UpdateSidebarPeek(AppState& s, int x, [[maybe_unused]] int y) {
         if (s.renderer.SidebarPeekPinned()) return;
         // Close once the pointer clears the overlay (the title-bar pin stays
         // reachable because it sits inside the overlay's width).
-        if (static_cast<float>(x) > s.renderer.SidebarFullWidth(w) + 12.0f * s.scale)
+        if (FromSidebarEdge(s, static_cast<float>(x)) > s.renderer.SidebarFullWidth(w) + 12.0f * s.scale)
             CloseSidebarPeek(s);
         return;
     }
-    const bool edge = SidebarFloats(s) && static_cast<float>(x) < kFloatPeekEdgeDip * s.scale &&
+    const bool edge = SidebarFloats(s) && FromSidebarEdge(s, static_cast<float>(x)) < kFloatPeekEdgeDip * s.scale &&
         static_cast<float>(y) >= s.renderer.SidebarRect(w, static_cast<float>(s.compositor.Height())).top;
     if (s.renderer.SetSidebarEdgeHot(edge)) InvalidateRect(s.hwnd, nullptr, FALSE);
     if (edge) {
@@ -233,7 +254,7 @@ void DragSidebarPeek(AppState& s, POINT client) {
     if (!SidebarFloats(s) || s.renderer.SidebarPeekPinned()) return;
     const float w = static_cast<float>(s.compositor.Width());
     const D2D1_RECT_F sb = s.renderer.SidebarRect(w, static_cast<float>(s.compositor.Height()));
-    const float x = static_cast<float>(client.x), y = static_cast<float>(client.y);
+    const float x = FromSidebarEdge(s, static_cast<float>(client.x)), y = static_cast<float>(client.y);
     if (s.renderer.SidebarPeek()) {
         if (x > s.renderer.SidebarFullWidth(w) + 12.0f * s.scale || y < sb.top - 12.0f * s.scale) CloseSidebarPeek(s);
         return;
@@ -254,7 +275,8 @@ bool TickSidebarPeek(AppState& s, ULONGLONG now) {
     GetCursorPos(&pt);
     ScreenToClient(s.hwnd, &pt);
     const float h = static_cast<float>(s.compositor.Height());
-    if (pt.x < 0 || static_cast<float>(pt.x) >= ui::kSidebarRailWidthDip * s.scale ||
+    const float from_edge = FromSidebarEdge(s, static_cast<float>(pt.x));
+    if (from_edge < 0.0f || from_edge >= ui::kSidebarRailWidthDip * s.scale ||
         static_cast<float>(pt.y) < s.renderer.SidebarRect(static_cast<float>(s.compositor.Width()), h).top) return false;
     s.renderer.SetSidebarPeek(true);
     return true;

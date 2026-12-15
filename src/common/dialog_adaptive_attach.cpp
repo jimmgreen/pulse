@@ -1,6 +1,9 @@
 #include "dialog_adaptive_attach.h"
 #include "json_value.h"
+#include "takeover_exclusions.h"
+#ifndef PULSE_DIALOG_ADAPTIVE_STORE_ONLY
 #include <tlhelp32.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -105,6 +108,7 @@ uint64_t LowerPathHash(const std::wstring& image_path) {
     return Fnv1a64(lower);
 }
 
+#ifndef PULSE_DIALOG_ADAPTIVE_STORE_ONLY
 bool ReadRemoteChecked(HANDLE process, uintptr_t base, size_t image_size, size_t rva, void* out, size_t count) noexcept {
     if (rva > image_size || count > image_size - rva || base > UINTPTR_MAX - rva - count) return false;
     SIZE_T copied = 0;
@@ -269,6 +273,8 @@ uint32_t ClassifyFrameworkModule(const std::wstring& lower_name) noexcept {
     return kMatchNone;
 }
 
+#endif // !PULSE_DIALOG_ADAPTIVE_STORE_ONLY
+
 bool IsExcludedWindowsAppsPackage(const std::wstring& image_path) noexcept {
     const auto p = StripExtendedPrefix(image_path);
     constexpr std::wstring_view kMarker = L"\\WindowsApps\\";
@@ -323,6 +329,9 @@ bool IsExcludedExecutable(const std::wstring& image_path,
         // rejected at token-binding time, while system/runtime/shell packages stay excluded.
         if (IsExcludedWindowsAppsPackage(image_path)) return true;
         if (ContainsCaseInsensitive(image_path, L"\\Windows Defender\\")) return true;
+        // Antivirus / endpoint protection: never attached, scanned or opened for writing.
+        if (takeover_exclusions::RequiresNativeDialogs(image_path) ||
+            takeover_exclusions::IsBuiltInSecuritySoftware(image_path)) return true;
 
         const auto name = BasenameLower(image_path);
         static constexpr std::wstring_view kExactExcluded[] = {
@@ -361,6 +370,7 @@ bool IsExcludedExecutable(const std::wstring& image_path,
     }
 }
 
+#ifndef PULSE_DIALOG_ADAPTIVE_STORE_ONLY
 DWORD ScanRemoteProcessForAdaptiveMatch(HANDLE process,
                                         DWORD pid,
                                         WORD expected_machine,
@@ -516,6 +526,54 @@ std::string ComputeBinaryFingerprintV2(const std::wstring& image_path) noexcept 
                         return buf;
                     }
                 }
+                // String fallback for zero fixed versions (packers, Go/Rust, etc.):
+                // ProductName/CompanyName/FileDescription/FileVersion strings are stable
+                // across same-version patches, unlike size+mtime. Only used when fixed
+                // versions are 0, so existing v2 keys for versioned binaries are unchanged.
+                {
+                    WORD* trans = nullptr;
+                    UINT trans_len = 0;
+                    if (VerQueryValueW(data.data(), L"\\VarFileInfo\\Translation", reinterpret_cast<void**>(&trans), &trans_len) &&
+                        trans && trans_len >= sizeof(WORD)) {
+                        const WORD lang = trans[0];
+                        const WORD cp = trans_len >= 4 ? trans[1] : 0x04b0;
+                        auto query = [&](const wchar_t* name) -> std::wstring {
+                            wchar_t sub[160]{};
+                            swprintf_s(sub, L"\\StringFileInfo\\%04x%04x\\%s", lang, cp, name);
+                            LPVOID val = nullptr;
+                            UINT val_len = 0;
+                            if (!VerQueryValueW(data.data(), sub, &val, &val_len) || !val || !val_len) return std::wstring{};
+                            const wchar_t* text = static_cast<const wchar_t*>(val);
+                            size_t max_chars = val_len / sizeof(wchar_t);
+                            if (max_chars > 512) max_chars = 512;
+                            size_t len = 0;
+                            while (len < max_chars && text[len]) ++len;
+                            std::wstring out(text, len);
+                            const size_t b = out.find_first_not_of(L" \t\r\n");
+                            const size_t e = out.find_last_not_of(L" \t\r\n");
+                            if (b == std::wstring::npos) return std::wstring{};
+                            return out.substr(b, e - b + 1);
+                        };
+                        std::wstring combined;
+                        for (const wchar_t* name : {L"ProductName", L"CompanyName", L"FileDescription", L"FileVersion"}) {
+                            std::wstring s = query(name);
+                            if (!s.empty()) {
+                                for (auto& ch : s) {
+                                    if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+                                }
+                                if (!combined.empty()) combined += L"|";
+                                combined += s;
+                            }
+                        }
+                        if (!combined.empty()) {
+                            char buf[80]{};
+                            std::snprintf(buf, sizeof(buf), "v2s-%016llx-%016llx",
+                                static_cast<unsigned long long>(LowerPathHash(image_path)),
+                                static_cast<unsigned long long>(Fnv1a64(combined)));
+                            return buf;
+                        }
+                    }
+                }
             }
         }
         return ComputeBinaryFingerprint(image_path);
@@ -523,6 +581,8 @@ std::string ComputeBinaryFingerprintV2(const std::wstring& image_path) noexcept 
         return {};
     }
 }
+
+#endif // !PULSE_DIALOG_ADAPTIVE_STORE_ONLY
 
 AdaptiveTargetStore::FileStamp AdaptiveTargetStore::Stamp(const std::filesystem::path& path) noexcept {
     WIN32_FILE_ATTRIBUTE_DATA data{};

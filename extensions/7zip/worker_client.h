@@ -2,6 +2,7 @@
 // controller for pulse_7zip_worker.exe.
 #pragma once
 #include "engine.h"
+#include "create_budget.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -26,16 +27,18 @@ private:
 
 struct WorkerLimits {
     size_t preview_memory_bytes = 512ull * 1024u * 1024u;
-    size_t task_memory_bytes = 2048ull * 1024u * 1024u;
+    size_t task_memory_bytes = create_budget::kDefaultBytes;
     uint32_t preview_hard_timeout_slack_ms = 2500u;
     uint32_t task_hard_timeout_ms = 0u;  // 0 = governed by Budget::max_duration_ms + cooperative cancel
     uint32_t cancel_grace_ms = 500u;
     bool allow_fault_injection = false;
+    bool adaptive_create_memory = true;
 };
 
 void ConfigureForTests(const WorkerLimits& limits) noexcept;
 void ResetForTests() noexcept;
 uint32_t WarmWorkerPidForTests() noexcept;
+uint64_t GrantedCreateBytesForTests() noexcept;
 
 enum class FaultKind {
     CrashAccessViolation,

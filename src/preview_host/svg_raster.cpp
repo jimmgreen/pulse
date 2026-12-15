@@ -15,6 +15,7 @@
 #include <objbase.h>
 #include <wrl/client.h>
 #include <xmllite.h>
+#include "preview_codec_utils.h"
 
 #include <algorithm>
 #include <cmath>
@@ -29,10 +30,6 @@ using Microsoft::WRL::ComPtr;
 namespace pulse::preview {
 namespace {
 
-// Refused above this size: the UI allows one second per request, and a
-// generated SVG can be orders of magnitude larger than a useful preview. There
-// is no way to interrupt Direct2D once it starts parsing.
-constexpr uint64_t kMaxSvgBytes = 8ull * 1024ull * 1024ull;
 // Viewport of the first parse, before the document's own size is known. It is
 // replaced by the intrinsic size right after, so it only has to be parseable.
 constexpr float kProbeEdge = 1024.0f;
@@ -74,24 +71,9 @@ void ResetStack() {
 using D3D11CreateDeviceFn = HRESULT(WINAPI*)(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE,
     UINT, const D3D_FEATURE_LEVEL*, UINT, UINT, ID3D11Device**,
     D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
-using D2D1CreateFactoryFn = HRESULT(WINAPI*)(D2D1_FACTORY_TYPE, REFIID,
-    const D2D1_FACTORY_OPTIONS*, void**);
-
 D3D11CreateDeviceFn D3D11CreateDeviceProc() {
-    static const D3D11CreateDeviceFn proc = [] {
-        const HMODULE module = LoadLibraryW(L"d3d11.dll");
-        return module ? reinterpret_cast<D3D11CreateDeviceFn>(
-            GetProcAddress(module, "D3D11CreateDevice")) : nullptr;
-    }();
-    return proc;
-}
-
-D2D1CreateFactoryFn D2D1CreateFactoryProc() {
-    static const D2D1CreateFactoryFn proc = [] {
-        const HMODULE module = LoadLibraryW(L"d2d1.dll");
-        return module ? reinterpret_cast<D2D1CreateFactoryFn>(
-            GetProcAddress(module, "D2D1CreateFactory")) : nullptr;
-    }();
+    static const D3D11CreateDeviceFn proc =
+        codec_utils::ResolveSystemDll<D3D11CreateDeviceFn>(L"d3d11.dll", "D3D11CreateDevice");
     return proc;
 }
 
@@ -126,7 +108,8 @@ bool EnsureStack() {
     ComPtr<IDXGIDevice> dxgi;
     if (FAILED(d3d.As(&dxgi))) return false;
 
-    const D2D1CreateFactoryFn create_factory = D2D1CreateFactoryProc();
+    const auto create_factory =
+        codec_utils::ResolveSystemDll<codec_utils::D2D1CreateFactoryFn>(L"d2d1.dll", "D2D1CreateFactory");
     if (!create_factory) return false;
     D2D1_FACTORY_OPTIONS options{};
     ComPtr<ID2D1Factory1> factory;
@@ -186,7 +169,8 @@ bool MakeStream(const std::vector<unsigned char>& bytes, ComPtr<IStream>& stream
     return SUCCEEDED(stream->Seek(origin, STREAM_SEEK_SET, nullptr));
 }
 
-// The document's own notion of its size: viewBox wins, then width/height.
+// Absolute width/height specify the viewport; viewBox is its coordinate system
+// and supplies the aspect ratio when no absolute viewport is given.
 // Percentage units are ignored because they resolve against a viewport that we
 // are choosing ourselves.
 bool IntrinsicSize(ID2D1SvgDocument* document, float& width, float& height) {
@@ -194,19 +178,6 @@ bool IntrinsicSize(ID2D1SvgDocument* document, float& width, float& height) {
     ComPtr<ID2D1SvgElement> root;
     document->GetRoot(&root);  // ID2D1SvgDocument::GetRoot returns void
     if (!root) return false;
-
-    // D2D1_SVG_LENGTH has an inline GetAttributeValue overload but
-    // D2D1_SVG_VIEWBOX does not, so the viewBox goes through the generic POD
-    // entry point with an explicit type and size.
-    D2D1_SVG_VIEWBOX viewbox{};
-    if (SUCCEEDED(root->GetAttributeValue(L"viewBox",
-            D2D1_SVG_ATTRIBUTE_POD_TYPE_VIEWBOX, &viewbox, sizeof(viewbox))) &&
-        viewbox.width > 0.0f && viewbox.height > 0.0f &&
-        viewbox.width < kMaxDeclaredEdge && viewbox.height < kMaxDeclaredEdge) {
-        width = viewbox.width;
-        height = viewbox.height;
-        return true;
-    }
 
     D2D1_SVG_LENGTH declared_width{};
     D2D1_SVG_LENGTH declared_height{};
@@ -221,15 +192,26 @@ bool IntrinsicSize(ID2D1SvgDocument* document, float& width, float& height) {
         height = declared_height.value;
         return true;
     }
+
+    // D2D1_SVG_LENGTH has an inline GetAttributeValue overload but
+    // D2D1_SVG_VIEWBOX does not, so the viewBox goes through the generic POD
+    // entry point with an explicit type and size.
+    D2D1_SVG_VIEWBOX viewbox{};
+    if (SUCCEEDED(root->GetAttributeValue(L"viewBox",
+            D2D1_SVG_ATTRIBUTE_POD_TYPE_VIEWBOX, &viewbox, sizeof(viewbox))) &&
+        viewbox.width > 0.0f && viewbox.height > 0.0f &&
+        viewbox.width < kMaxDeclaredEdge && viewbox.height < kMaxDeclaredEdge) {
+        width = viewbox.width;
+        height = viewbox.height;
+        return true;
+    }
     return false;
 }
 
 } // namespace
 
 bool IsSvgSupportedForDirect2D(const std::vector<unsigned char>& bytes, std::wstring& error) {
-    using CreateReader = HRESULT(WINAPI*)(REFIID, void**, IMalloc*);
-    static const HMODULE module = LoadLibraryExW(L"xmllite.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    static const auto create_reader = module ? reinterpret_cast<CreateReader>(GetProcAddress(module, "CreateXmlReader")) : nullptr;
+    const auto create_reader = codec_utils::CreateXmlReaderProc();
     const auto fail = [&error](std::wstring reason) { error = std::move(reason); return false; };
     if (bytes.size() > kMaxSvgBytes) return fail(L"svg-budget-exceeded");
     if (!create_reader) return fail(L"svg-validation-unavailable");
@@ -286,7 +268,12 @@ bool IsSvgSupportedForDirect2D(const std::vector<unsigned char>& bytes, std::wst
             if (key == L"xmlns" || (prefix && std::wstring_view(prefix) == L"xmlns")) continue;
             if (attr_uri && *attr_uri && !(key == L"href" && std::wstring_view(attr_uri) == L"http://www.w3.org/1999/xlink"))
                 return fail(L"svg-unsupported:attribute-namespace");
-            if (key == L"id" || (element == L"svg" && key == L"version")) continue;
+            // Accessibility and exporter annotations do not affect a static bitmap.
+            // A class alone has no styling effect: stylesheets and PIs are rejected separately.
+            if (key == L"id" || key == L"class" || key == L"role" || key == L"focusable" ||
+                key == L"tabindex" || key == L"t" || key == L"p-id" ||
+                key.starts_with(L"aria-") || key.starts_with(L"data-") ||
+                (element == L"svg" && key == L"version")) continue;
             if (contains(presentation, key)) {
                 if (unsafe_value(value)) return fail(L"svg-unsupported:attribute:" + std::wstring(key));
                 continue;
@@ -322,7 +309,24 @@ bool RasterizeSvgFile(const std::wstring& path, UINT max_edge,
                       std::vector<unsigned char>& pixels,
                       UINT& width, UINT& height, UINT& stride,
                       UINT& source_width, UINT& source_height,
-                      std::wstring* error) {
+                      std::wstring* error, bool render_at_target) {
+    std::vector<unsigned char> bytes;
+    bool limited = false;
+    if (!ReadWholeFile(path, bytes, limited)) {
+        pixels.clear();
+        width = height = stride = source_width = source_height = 0;
+        if (error) *error = limited ? L"svg-budget-exceeded" : L"svg-unreadable";
+        return false;
+    }
+    return RasterizeSvgBytes(bytes, max_edge, pixels, width, height, stride,
+                             source_width, source_height, error, render_at_target);
+}
+
+bool RasterizeSvgBytes(const std::vector<unsigned char>& bytes, UINT max_edge,
+                       std::vector<unsigned char>& pixels,
+                       UINT& width, UINT& height, UINT& stride,
+                       UINT& source_width, UINT& source_height,
+                       std::wstring* error, bool render_at_target) {
     const auto fail = [error](const wchar_t* text) {
         if (error) *error = text;
         return false;
@@ -331,9 +335,6 @@ bool RasterizeSvgFile(const std::wstring& path, UINT max_edge,
     width = height = stride = source_width = source_height = 0;
     if (max_edge == 0) max_edge = static_cast<UINT>(kProbeEdge);
 
-    std::vector<unsigned char> bytes;
-    bool limited = false;
-    if (!ReadWholeFile(path, bytes, limited)) return fail(limited ? L"svg-budget-exceeded" : L"svg-unreadable");
     std::wstring validation_error;
     if (!IsSvgSupportedForDirect2D(bytes, validation_error)) {
         if (error) *error = std::move(validation_error);
@@ -363,7 +364,7 @@ bool RasterizeSvgFile(const std::wstring& path, UINT max_edge,
     }
 
     const float longest = (std::max)(document_width, document_height);
-    const float scale = longest > static_cast<float>(max_edge)
+    const float scale = render_at_target || longest > static_cast<float>(max_edge)
         ? static_cast<float>(max_edge) / longest : 1.0f;
     const UINT out_width = (std::max)(1u, static_cast<UINT>(document_width * scale + 0.5f));
     const UINT out_height = (std::max)(1u, static_cast<UINT>(document_height * scale + 0.5f));

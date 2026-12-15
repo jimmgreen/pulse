@@ -1,7 +1,11 @@
 #pragma once
 #include "quick_preview_sizing.h"
 #include "preview_resource_budget.h"
+#include "../common/preview_extensions.h"
+#include "../common/raw_container.h"
+#include <cwctype>
 #include <condition_variable>
+#include <cwchar>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -88,6 +92,14 @@ private:
             const wchar_t root[4] = {path[0], L':', L'\\', 0};
             if (GetDriveTypeW(root) == DRIVE_REMOTE) return;
         }
+        if (const auto* ext = std::wcsrchr(result.path.c_str(), L'.'); ext && ext[1] != L'\0') {
+            std::wstring lower_ext(ext);
+            for (wchar_t& ch : lower_ext) ch = static_cast<wchar_t>(std::towlower(ch));
+            if (preview::IsFamilyExtension(preview::PreviewFamily::Raw, lower_ext)) {
+                raw_container::ProbeRawDimensionsFile(result.path, result.width, result.height);
+                return;
+            }
+        }
         HANDLE file = CreateFileW(result.path.c_str(), GENERIC_READ,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
             FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
@@ -96,7 +108,10 @@ private:
         DWORD read = 0;
         const BOOL ok = ReadFile(file, head, sizeof(head), &read, nullptr);
         CloseHandle(file);
-        if (ok) ProbeImageSize(head, read, result.width, result.height);
+        if (!ok) return;
+        const auto* ext = std::wcsrchr(result.path.c_str(), L'.');
+        const bool tiff = ext && (_wcsicmp(ext, L".tif") == 0 || _wcsicmp(ext, L".tiff") == 0);
+        ProbeImageSize(head, read, result.width, result.height, tiff);
     }
     Probe probe_;
     std::shared_ptr<State> state_;

@@ -250,6 +250,28 @@ int RunSelectionIdentityTests() {
         return state.selected >= 0 && static_cast<size_t>(state.selected) < state.rows.size()
             ? state.rows[static_cast<size_t>(state.selected)].path : std::wstring{};
     };
+    {
+        State state;
+        state.content_mode = true;
+        state.collapsed.push_back(L"semantic-related");
+        state.merged_rows.resize(2);
+        for (auto& row : state.merged_rows) row.cls = pulse::app::GlobalSearchRowClass::Content;
+        state.merged_rows[0].name = L"answer.txt";
+        state.merged_rows[1].name = L"suggestion.txt";
+        state.merged_rows[1].related = true;
+        state.Arrange();
+        check(state.rows.size() == 1 && state.rows.front().name == L"answer.txt" &&
+              state.groups.size() == 2 && state.groups.back().foldable && state.groups.back().count == 0,
+              "semantic suggestions stay out of the default selection");
+        state.merged_rows.erase(state.merged_rows.begin());
+        state.Arrange();
+        check(state.rows.empty() && state.groups.size() == 1 && state.groups.front().total == 1,
+              "a suggestion-only result retains its collapsed header");
+        state.collapsed.clear();
+        state.Arrange();
+        check(state.rows.size() == 1 && state.rows.front().related && state.groups.size() == 1 &&
+              state.groups.front().count == 1, "expanded semantic group restores rows exactly once");
+    }
     for (bool network_first : {false, true}) {
         State state;
         state.AcceptFilenames(network_first, state.generation, results({L"b.txt", L"c.txt"}));
@@ -553,14 +575,14 @@ bool Capture(pulse::GlobalSearchWindowTestPeer::State& state, const std::wstring
     return SUCCEEDED(result);
 }
 
-int RunProviderStatusRender(const std::filesystem::path& parent) {
+int RunProviderStatusRender(const std::filesystem::path& parent, bool related = false) {
     using State = pulse::GlobalSearchWindowTestPeer::State;
     using SetAwareness = BOOL(WINAPI*)(DPI_AWARENESS_CONTEXT);
     const auto set_awareness = reinterpret_cast<SetAwareness>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext"));
     if (set_awareness) set_awareness(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (FAILED(initialized)) return 2;
-    pulse::l10n::Initialize(GetModuleHandleW(nullptr), L"en-US");
+    pulse::l10n::Initialize(GetModuleHandleW(nullptr), related ? L"zh-CN" : L"en-US");
     const auto output = parent / (L"provider-status-" + std::to_wstring(GetCurrentProcessId()) +
                                   L"-" + std::to_wstring(GetTickCount64()));
     std::error_code directory_error;
@@ -595,6 +617,33 @@ int RunProviderStatusRender(const std::filesystem::path& parent) {
         state.query = L"report";
         state.Layout();
         state.ApplyAppearance();
+        if (related) {
+            state.content_mode = true;
+            state.raw_query = state.query = L"语义:远程办公";
+            SetWindowTextW(state.edit, state.raw_query.c_str());
+            state.merged_rows.resize(1);
+            auto& row = state.merged_rows.front();
+            row.cls = pulse::app::GlobalSearchRowClass::Content;
+            row.name = L"工作手册.txt";
+            row.path = (output / row.name).wstring();
+            row.snippet = L"远程接入企业网络出现故障时，检查客户端的认证证书。";
+            row.related = true;
+            state.total = 1;
+            state.collapsed.push_back(L"semantic-related");
+            state.Arrange();
+            state.BuildLayout();
+            for (bool open : {false, true}) {
+                const auto name = std::wstring(open ? L"open-" : L"folded-") +
+                    (dark ? L"dark-" : L"light-") + (scale == 1.0f ? L"100.png" : L"150.png");
+                check(Capture(state, (output / name).wstring()), "paint related group");
+                check(state.rows.size() == (open ? 1u : 0u) &&
+                      std::any_of(state.hot.begin(), state.hot.end(), [](const auto& h) {
+                          return h.kind == State::HotGroupHeader;
+                      }), "folded and expanded headers are actionable");
+                if (!open) state.ToggleGroup(0);
+            }
+            continue;
+        }
         auto text_fits = [&](float width, float height, float size) {
             Microsoft::WRL::ComPtr<IDWriteTextFormat> format;
             Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
@@ -929,6 +978,8 @@ int wmain(int argc, wchar_t** argv) {
     if (argc > 1 && std::wstring_view(argv[1]) == L"--open-routing") return RunOpenRoutingTests();
     if (argc > 1 && std::wstring_view(argv[1]) == L"--selection-identity") return RunSelectionIdentityTests();
     if (argc > 1 && std::wstring_view(argv[1]) == L"--reopen-state") return RunReopenStateTests();
+    if (argc > 2 && std::wstring_view(argv[1]) == L"--related-render")
+        return RunProviderStatusRender(argv[2], true);
     if (argc > 1 && std::wstring_view(argv[1]) == L"--provider-status-render")
         return RunProviderStatusRender(argc > 2 ? argv[2] : L"bench_data/global-search-provider-status");
     using SetAwareness = BOOL(WINAPI*)(DPI_AWARENESS_CONTEXT);
@@ -1140,6 +1191,224 @@ int wmain(int argc, wchar_t** argv) {
     check(!window.Visible() && state.generation != generation && state.contents.CurrentGeneration() == 0, "Escape hides and invalidates/cancels content generation");
     check(GetTickCount64() - started < 250, "Hide does not join search worker");
     check(window.Show(nullptr, true, 1, output.wstring()), "Show resumes after cancellation");
+    {
+        // Global Search OLE drag-out payload, normalization, drive safety cap, and activation guard.
+        check(pulse::app::NormalizeGlobalSearchDragPath(L"\\\\?\\C:\\Work\\report.pdf") == L"C:\\Work\\report.pdf",
+              "NormalizeGlobalSearchDragPath strips extended drive prefix");
+        check(pulse::app::NormalizeGlobalSearchDragPath(L"\\\\?\\D:") == L"D:\\" &&
+              pulse::app::NormalizeGlobalSearchDragPath(L"d:") == L"d:\\",
+              "NormalizeGlobalSearchDragPath converts bare drive prefix to root");
+        check(pulse::app::NormalizeGlobalSearchDragPath(L"\\\\?\\UNC\\srv\\share\\a.txt") == L"\\\\srv\\share\\a.txt",
+              "NormalizeGlobalSearchDragPath normalizes UNC extended prefix");
+
+        std::vector<pulse::app::GlobalSearchDragRowView> drows{
+            {L"\\\\?\\C:\\Work\\alpha.txt", L"", false},
+            {L"C:\\Work\\beta.txt", L"", false},
+            {L"pulse:recent\\virtual", L"", false},
+            {L"C:\\Apps\\Tool.exe", L"", true},
+            {L"C:\\Recycled\\gone.txt", L"C:\\$Recycle.Bin\\R1", false},
+            {L"\\\\?\\D:", L"", false},
+        };
+        const std::vector<std::wstring> marked{L"C:\\Work\\ALPHA.txt", L"C:\\Work\\beta.txt", L"pulse:skip"};
+        const auto single_unmarked = pulse::app::BuildGlobalSearchDragPayload(drows, 1, {L"C:\\Work\\alpha.txt"}, false, false);
+        check(single_unmarked.paths.size() == 1 && single_unmarked.paths[0] == L"C:\\Work\\beta.txt" &&
+              single_unmarked.allowed_effects == (DROPEFFECT_COPY | DROPEFFECT_MOVE),
+              "Dragging unmarked row exports only that row with copy|move");
+        const auto multi_marked = pulse::app::BuildGlobalSearchDragPayload(drows, 0, marked, false, false);
+        check(multi_marked.paths.size() == 2 && multi_marked.paths[0] == L"C:\\Work\\ALPHA.txt" &&
+              multi_marked.paths[1] == L"C:\\Work\\beta.txt",
+              "Dragging marked row exports deduplicated normalized multi-selection");
+        const auto drive_drag = pulse::app::BuildGlobalSearchDragPayload(drows, 5, {}, false, false);
+        check(drive_drag.paths.size() == 1 && drive_drag.paths[0] == L"D:\\" &&
+              drive_drag.allowed_effects == DROPEFFECT_COPY,
+              "Dragging drive root enforces copy-only effect");
+        check(pulse::app::BuildGlobalSearchDragPayload(drows, 2, {}, false, false).paths.empty() &&
+              pulse::app::BuildGlobalSearchDragPayload(drows, 3, {}, false, false).paths.empty() &&
+              pulse::app::BuildGlobalSearchDragPayload(drows, 4, {}, false, false).paths.empty() &&
+              pulse::app::BuildGlobalSearchDragPayload(drows, 0, marked, true, false).paths.empty() &&
+              pulse::app::BuildGlobalSearchDragPayload(drows, 0, marked, false, true).paths.empty(),
+              "Virtual, app, recycle, command_mode, and stale states refuse drag payload");
+
+        // Live window threshold + ole_dragging activation-dismiss guard + post-drop hide vs cancel.
+        state.rows.clear();
+        {
+            pulse::GlobalSearchWindowTestPeer::State::Row r0{};
+            r0.name = L"drag.txt"; r0.path = L"\\\\?\\C:\\Temp\\drag.txt";
+            state.rows.push_back(std::move(r0));
+        }
+        state.total = 1; state.command_mode = false; state.stale = false;
+        state.BuildLayout();
+        state.Paint();
+        float row_x = 0, row_y = 0;
+        for (const auto& h : state.hot) {
+            if (h.kind == pulse::GlobalSearchWindowTestPeer::State::HotRow) {
+                row_x = (h.rect.left + h.rect.right) * 0.5f;
+                row_y = (h.rect.top + h.rect.bottom) * 0.5f;
+                break;
+            }
+        }
+        check(row_x > 0 && row_y > 0, "GlobalSearchWindow exposes clickable HotRow rect for drag");
+
+        bool launched_while_active = false;
+        bool deactivated_mid_drag_kept_visible = false;
+        std::vector<std::wstring> captured_paths;
+        DWORD captured_allowed = 0;
+        RECT wr{}; GetWindowRect(state.hwnd, &wr);
+        search_fixture_cursor_enabled = true;
+        search_fixture_cursor = {wr.right + 120, wr.top + 80}; // simulate drop outside onto 3rd-party app
+        state.drag_launcher = [&](const std::vector<std::wstring>& paths, DWORD allowed, bool) -> DWORD {
+            launched_while_active = state.ole_dragging;
+            captured_paths = paths;
+            captured_allowed = allowed;
+            // Simulate focus leaving to target app during DoDragDrop: popup must NOT prematurely hide mid-drag.
+            SendMessageW(state.hwnd, WM_ACTIVATE, WA_INACTIVE, 0);
+            SendMessageW(state.hwnd, WM_ACTIVATEAPP, FALSE, 0);
+            deactivated_mid_drag_kept_visible = window.Visible() && state.activation.Open();
+            return DROPEFFECT_COPY;
+        };
+        const LPARAM down_lp = MAKELPARAM(state.Px(row_x), state.Px(row_y));
+        const LPARAM move_lp = MAKELPARAM(state.Px(row_x) + GetSystemMetrics(SM_CXDRAG) + 8, state.Px(row_y));
+        SendMessageW(state.hwnd, WM_LBUTTONDOWN, MK_LBUTTON, down_lp);
+        SendMessageW(state.hwnd, WM_MOUSEMOVE, MK_LBUTTON, move_lp);
+        check(launched_while_active && deactivated_mid_drag_kept_visible &&
+              captured_paths.size() == 1 && captured_paths[0] == L"C:\\Temp\\drag.txt" &&
+              captured_allowed == (DROPEFFECT_COPY | DROPEFFECT_MOVE) &&
+              !state.ole_dragging && !window.Visible(),
+              "Drag threshold launches OLE drag, blocks mid-drag dismiss, and hides cleanly after external drop");
+
+        // Cancelled drag keeps popup open.
+        check(window.Show(nullptr, true, 1, output.wstring()), "Show reopens before cancelled-drag test");
+        state.rows.clear();
+        {
+            pulse::GlobalSearchWindowTestPeer::State::Row r0{};
+            r0.name = L"drag.txt"; r0.path = L"C:\\Temp\\drag.txt";
+            state.rows.push_back(std::move(r0));
+        }
+        state.total = 1; state.BuildLayout(); state.Paint();
+        state.drag_launcher = [&](const std::vector<std::wstring>&, DWORD, bool) -> DWORD {
+            return DROPEFFECT_NONE;
+        };
+        SendMessageW(state.hwnd, WM_LBUTTONDOWN, MK_LBUTTON, down_lp);
+        SendMessageW(state.hwnd, WM_MOUSEMOVE, MK_LBUTTON, move_lp);
+        check(window.Visible() && !state.ole_dragging, "Cancelled OLE drag keeps GlobalSearchWindow open cleanly");
+        state.drag_launcher = nullptr;
+        search_fixture_cursor_enabled = false;
+
+        // Alt+Space Liquid Glass 2D adaptive contrast over dark-left / bright-right split backdrop.
+        HWND dummy_owner = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 16, 16,
+            nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        check(dummy_owner != nullptr, "Created dummy dialog_glass host owner for split-backdrop test");
+        if (dummy_owner) {
+            struct SplitBackdropSession final : pulse::ui::dialog_glass::Session {
+                pulse::ui::dialog_glass::SampledGrid grid{};
+                bool CopySampledGrid(pulse::ui::dialog_glass::SampledGrid& out) const override {
+                    if (!grid.valid) return false;
+                    out = grid;
+                    return true;
+                }
+                bool Draw(pulse::ui::Compositor& dst, const D2D1_RECT_F& area, float draw_scale, bool, bool& light) override {
+                    auto* dc = dst.Dc();
+                    if (!dc) return false;
+                    const float s = std::max(1.0f, draw_scale);
+                    const float w_dip = std::max(1.0f, (area.right - area.left) / s);
+                    const float h_dip = std::max(1.0f, (area.bottom - area.top) / s);
+                    const float cw = w_dip / 16.0f;
+                    const float ch = h_dip / 16.0f;
+                    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> br;
+                    if (FAILED(dc->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 1), &br))) return false;
+                    for (int y = 0; y < 16; ++y) {
+                        const float yt = static_cast<float>(y) / 15.0f;
+                        for (int x = 0; x < 16; ++x) {
+                            int r = 0, g = 0, b = 0;
+                            if (x < 8) {
+                                // Dark olive top blending into dark charcoal bottom on left half.
+                                r = static_cast<int>(48.0f + (20.0f - 48.0f) * yt);
+                                g = static_cast<int>(64.0f + (24.0f - 64.0f) * yt);
+                                b = static_cast<int>(34.0f + (32.0f - 34.0f) * yt);
+                            } else if (x <= 10) {
+                                // Vibrant cyan transition column.
+                                r = 62; g = 158; b = 198;
+                            } else {
+                                // Bright frosted silver-white right side.
+                                r = 208; g = 222; b = 232;
+                            }
+                            grid.pixels[static_cast<size_t>(y) * 16u + static_cast<size_t>(x)] =
+                                (0xFFu << 24) | (static_cast<uint32_t>(r) << 16) |
+                                (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(b);
+                            br->SetColor(D2D1::ColorF(r / 255.0f, g / 255.0f, b / 255.0f, 1.0f));
+                            dc->FillRectangle(D2D1::RectF(x * cw, y * ch, (x + 1) * cw, (y + 1) * ch), br.Get());
+                        }
+                    }
+                    grid.sampled_rect = {0, 0, 1000, 600};
+                    grid.window_rect = {0, 0, 1000, 600};
+                    grid.generation = 1;
+                    grid.saturation = 1.0f;
+                    grid.glass_tint = D2D1::ColorF(0, 0, 0, 0);
+                    grid.frosted = true;
+                    grid.valid = true;
+                    // Deliberately pass dark-ink hint globally while left side is deep dark.
+                    light = false;
+                    return true;
+                }
+            };
+            pulse::ui::dialog_glass::hosts[dummy_owner] = {
+                nullptr,
+                [](void*) { return pulse::ui::dialog_glass::Policy::Optical; },
+                [](void*, HWND) -> std::unique_ptr<pulse::ui::dialog_glass::Session> {
+                    return std::make_unique<SplitBackdropSession>();
+                },
+                [](void*) { return true; }
+            };
+            check(window.Show(nullptr, true, 1.5f, output.wstring()), "Show reopens for Liquid Glass split-backdrop test");
+            state.scale = 1.5f;
+            SetWindowPos(state.hwnd, nullptr, 0, 0, state.Px(820), state.Px(520), SWP_NOMOVE | SWP_NOZORDER);
+            state.material_owner = dummy_owner;
+            state.effect = pulse::ui::WindowEffect::LiquidGlass;
+            state.system_glass_allowed = true;
+            state.showing_recent = true;
+            state.command_mode = false;
+            state.stale = false;
+            state.content_mode = false;
+            state.context.recent_queries = {L"aa[2022]xx", L"gemini.md", L"build_installer.bat"};
+            FILETIME ft{};
+            GetSystemTimeAsFileTime(&ft);
+            const uint64_t now_ft = (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+            state.rows.clear();
+            auto push_split_row = [&](std::wstring name, std::wstring path, bool dir, uint64_t sz) {
+                pulse::GlobalSearchWindowTestPeer::State::Row r{};
+                r.name = std::move(name);
+                r.path = std::move(path);
+                r.directory = dir;
+                r.mtime = now_ft;
+                r.size = sz;
+                state.rows.push_back(std::move(r));
+            };
+            push_split_row(L"theme_refactor_mockup_v3.html", L"C:\\Users\\SS\\Downloads\\theme_refactor_mockup_v3.html", false, 105472);
+            push_split_row(L"Downloads", L"C:\\Users\\SS\\Downloads", true, 0);
+            push_split_row(L"D:", L"\\\\?\\D:", true, 0);
+            push_split_row(L"pulse", L"\\\\?\\D:\\pulse", true, 0);
+            push_split_row(L"Pictures", L"C:\\Users\\SS\\Pictures", true, 0);
+            state.total = state.rows.size();
+            state.events.staged_paths = []() { return std::vector<std::wstring>{}; };
+            state.Layout();
+            state.BuildLayout();
+            for (int f = 0; f < 2; ++f) { state.Paint(); Pump(15); }
+            const auto left_side_res = state.adaptive_ink.ResolveText(
+                {24.0f, 140.0f, 160.0f, 170.0f}, {state.width, state.height},
+                pulse::ui::AdaptiveInkRole::Primary, state.Theme().accent, false, state.side_scrim_fill);
+            const auto right_meta_res = state.adaptive_ink.ResolveText(
+                {state.width - 120.0f, 260.0f, state.width - 20.0f, 290.0f}, {state.width, state.height},
+                pulse::ui::AdaptiveInkRole::Faint, state.Theme().accent, false);
+            const bool split_saved = state.compositor.SaveSnapshot((output / L"liquid-glass-split-adaptive.png").c_str());
+            check(state.adaptive_glass_active && left_side_res.light_ink && !right_meta_res.light_ink && split_saved,
+                  "Liquid Glass resolves opposite 2D polarity across split backdrop and captures PNG");
+            state.events.staged_paths = nullptr;
+            state.material_owner = nullptr;
+            pulse::ui::dialog_glass::Reset(state.hwnd);
+            pulse::ui::dialog_glass::RemoveOwner(dummy_owner);
+            DestroyWindow(dummy_owner);
+        }
+    }
     state.Cancel(); window.Shutdown();
     check(!window.Visible(), "Shutdown releases window");
     CoUninitialize();

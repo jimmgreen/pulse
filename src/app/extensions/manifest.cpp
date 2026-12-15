@@ -2,6 +2,8 @@
 #include "icon_registry.h"
 #include "manifest_schema.generated.h"
 #include "../../common/json_value.h"
+#include "../../ui/theme_look.h"
+#include "../../ui/theme_tokens.h"
 #include "../../../sdk/native/include/pulse/commands.h"
 
 #include <algorithm>
@@ -459,14 +461,684 @@ bool ParseContributedFileHandlers(const json::Value& handlers_val, Manifest& man
     return true;
 }
 
+constexpr size_t kMaxContributedLayouts = 8;
+constexpr size_t kMaxLayoutProfileBytes = 16384;
+constexpr size_t kMaxLayoutExtensions = 8;
+
+// layouts[].optionalExtensions: up to 8 distinct package ids, as manifest ids are written.
+bool ReadLayoutExtensions(const json::Value& value, std::vector<std::string>& out) {
+    if (!value.is_array() || value.size() > kMaxLayoutExtensions) return false;
+    for (size_t i = 0; i < value.size(); ++i) {
+        const json::Value& id = value.at(i);
+        if (!id.is_string() || id.as_string().empty() || id.as_string().size() > kMaxIdBytes) return false;
+        const std::string& text = id.as_string();
+        const bool well_formed = std::all_of(text.begin(), text.end(), [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                   c == '.' || c == '_' || c == '-';
+        });
+        if (!well_formed || std::find(out.begin(), out.end(), text) != out.end()) return false;
+        out.push_back(text);
+    }
+    return true;
+}
+
+// contributes.layouts: 1..8 of {id, name, profile}. The profile is a 界面方案
+// (pulseUiProfile 1, base zen / standard / pro); its other keys are clamped
+// by the host when it is applied, so only the shape and size are checked here.
+bool ParseContributedLayouts(const json::Value& layouts_val, Manifest& manifest, std::string& error) {
+    if (!layouts_val.is_array() || layouts_val.size() == 0 || layouts_val.size() > kMaxContributedLayouts) {
+        error = "contributes.layouts: expected an array of 1-8 layouts";
+        return false;
+    }
+    std::set<std::string> seen_ids;
+    for (size_t i = 0; i < layouts_val.size(); ++i) {
+        const auto& item = layouts_val.at(i);
+        const std::string at = "contributes.layouts[" + std::to_string(i) + "]: ";
+        if (!HasOnlyFields(item, {"id", "name", "profile", "optionalExtensions"}) || !item.find("profile")) {
+            error = at + "expected id, name and profile";
+            return false;
+        }
+        ManifestLayoutContribution layout;
+        if (!ReadId(item, layout.id) || !seen_ids.insert(layout.id).second) {
+            error = at + "invalid or duplicate layout id";
+            return false;
+        }
+        if (!ReadLocalizedOrPlain(item.find("name"), kMaxLabelBytes, false, layout.name)) {
+            error = at + "invalid name";
+            return false;
+        }
+        if (const json::Value* optional = item.find("optionalExtensions");
+            optional && !ReadLayoutExtensions(*optional, layout.optional_extensions)) {
+            error = at + "optionalExtensions: expected up to 8 distinct package ids";
+            return false;
+        }
+        const json::Value& profile = *item.find("profile");
+        int64_t version = 0;
+        const auto* version_v = profile.is_object() ? profile.find("pulseUiProfile") : nullptr;
+        const std::string base = profile.is_object() ? profile.get_string("base") : std::string();
+        if (!version_v || !version_v->get_int(version, 1, 1) || (base != "zen" && base != "standard" && base != "pro")) {
+            error = at + "profile needs pulseUiProfile 1 and base zen, standard or pro";
+            return false;
+        }
+        layout.profile = json::Serialize(profile);
+        if (layout.profile.size() > kMaxLayoutProfileBytes) {
+            error = at + "profile exceeds 16384 bytes";
+            return false;
+        }
+        manifest.layouts.push_back(std::move(layout));
+    }
+    return true;
+}
+
+constexpr size_t kMaxContributedStatusItems = 2;  // what pulse.statusbar lets one package add
+constexpr size_t kMaxStatusIconBytes = 96;
+
+// contributes.statusItems: 1..2 of {id, text, icon?, tooltip?}.
+bool ParseContributedStatusItems(const json::Value& items, Manifest& manifest, std::string& error) {
+    if (!items.is_array() || items.size() == 0 || items.size() > kMaxContributedStatusItems) {
+        error = "contributes.statusItems: expected an array of 1-2 items";
+        return false;
+    }
+    std::set<std::string> seen_ids;
+    for (size_t i = 0; i < items.size(); ++i) {
+        const auto& item = items.at(i);
+        const std::string at = "contributes.statusItems[" + std::to_string(i) + "]: ";
+        if (!HasOnlyFields(item, {"id", "text", "icon", "tooltip"}) || !item.find("text")) {
+            error = at + "expected id, text and optionally icon and tooltip";
+            return false;
+        }
+        ManifestStatusItemContribution status;
+        if (!ReadId(item, status.id) || !seen_ids.insert(status.id).second) {
+            error = at + "invalid or duplicate status item id";
+            return false;
+        }
+        if (!ReadLocalizedOrPlain(item.find("text"), kMaxLabelBytes, false, status.text) ||
+            !ReadLocalizedOrPlain(item.find("tooltip"), kMaxLabelBytes, true, status.tooltip)) {
+            error = at + "invalid text or tooltip";
+            return false;
+        }
+        if (const auto* icon = item.find("icon")) {
+            if (!icon->is_string() || icon->as_string().empty() || icon->as_string().size() > kMaxStatusIconBytes) {
+                error = at + "icon must be 1..96 bytes";
+                return false;
+            }
+            status.icon = icon->as_string();
+        }
+        manifest.status_items.push_back(std::move(status));
+    }
+    return true;
+}
+
+constexpr size_t kMaxContributedThemes = 8;
+
+// One look's colors: {token name: "#RRGGBB" | "#RRGGBBAA"}, known tokens only.
+bool ParseThemeColors(const json::Value& value, const std::string& at, std::vector<ManifestThemeColor>& out,
+                      std::string& error) {
+    if (!value.is_object() || value.size() > ui::kThemeTokenCount) {
+        error = at + "expected an object of theme tokens";
+        return false;
+    }
+    for (size_t i = 0; i < value.size(); ++i) {
+        const int token = ui::ThemeTokenIndex(value.keys()[i]);
+        uint32_t rgba = 0;
+        if (token < 0) {
+            error = at + "unknown theme token " + value.keys()[i];
+            return false;
+        }
+        if (!value.at(i).is_string() || !ui::ParseThemeColor(value.at(i).as_string(), rgba)) {
+            error = at + value.keys()[i] + " must be #RRGGBB or #RRGGBBAA";
+            return false;
+        }
+        for (const auto& kept : out)
+            if (kept.token == token) {
+                error = at + "duplicate theme token " + value.keys()[i];
+                return false;
+            }
+        out.push_back({static_cast<uint16_t>(token), rgba});
+    }
+    return true;
+}
+
+// Optional geometry metrics in DIPs at 100% scale.
+bool ParseThemeMetrics(const json::Value& value, const std::string& at, ManifestThemeMetrics& out,
+                       std::string& error) {
+    if (!HasOnlyFields(value, {"radiusWindow", "radiusControl", "radiusFlyout", "focusRing", "scrollbarWidth"})) {
+        error = at + "expected an object containing only radiusWindow, radiusControl, radiusFlyout, focusRing and scrollbarWidth";
+        return false;
+    }
+    const auto read_metric = [&](std::string_view key, float lo, float hi, std::optional<float>& dst) -> bool {
+        const auto* v = value.find(key);
+        if (!v) return true;
+        if (!v->is_number() || !std::isfinite(v->as_number()) ||
+            v->as_number() < static_cast<double>(lo) || v->as_number() > static_cast<double>(hi)) {
+            error = at + std::string(key) + " must be a number in [" +
+                    std::to_string(static_cast<int>(lo)) + ", " +
+                    std::to_string(static_cast<int>(hi)) + "]";
+            return false;
+        }
+        dst = static_cast<float>(v->as_number());
+        return true;
+    };
+    return read_metric("radiusWindow", ui::kThemeMetricRadiusWindowMin, ui::kThemeMetricRadiusWindowMax, out.radius_window) &&
+           read_metric("radiusControl", ui::kThemeMetricRadiusControlMin, ui::kThemeMetricRadiusControlMax, out.radius_control) &&
+           read_metric("radiusFlyout", ui::kThemeMetricRadiusFlyoutMin, ui::kThemeMetricRadiusFlyoutMax, out.radius_flyout) &&
+           read_metric("focusRing", ui::kThemeMetricFocusRingMin, ui::kThemeMetricFocusRingMax, out.focus_ring) &&
+           read_metric("scrollbarWidth", ui::kThemeMetricScrollbarWidthMin, ui::kThemeMetricScrollbarWidthMax, out.scrollbar_width);
+}
+
+constexpr size_t kMaxAssetPathSegments = 8;
+
+bool ParseThemeWallpaper(const json::Value& value, const std::string& at, ManifestThemeWallpaper& out,
+                         std::string& error) {
+    static constexpr std::string_view kWallpaperExts[] = {".png", ".jpg", ".jpeg", ".webp"};
+    if (value.is_string()) {
+        const auto& rel = value.as_string();
+        if (!IsSafePackageAssetRelPath(rel, kWallpaperExts)) {
+            error = at + "wallpaper must be a safe relative .png/.jpg/.jpeg/.webp path";
+            return false;
+        }
+        out.light = rel;
+        out.dark = rel;
+        return true;
+    }
+    if (!HasOnlyFields(value, {"light", "dark"})) {
+        error = at + "wallpaper must be a relative image path or an object containing only light and/or dark";
+        return false;
+    }
+    const auto* light_v = value.find("light");
+    const auto* dark_v = value.find("dark");
+    if (!light_v && !dark_v) {
+        error = at + "wallpaper object must set light and/or dark";
+        return false;
+    }
+    if (light_v) {
+        if (!light_v->is_string() || !IsSafePackageAssetRelPath(light_v->as_string(), kWallpaperExts)) {
+            error = at + "wallpaper.light must be a safe relative .png/.jpg/.jpeg/.webp path";
+            return false;
+        }
+        out.light = light_v->as_string();
+    }
+    if (dark_v) {
+        if (!dark_v->is_string() || !IsSafePackageAssetRelPath(dark_v->as_string(), kWallpaperExts)) {
+            error = at + "wallpaper.dark must be a safe relative .png/.jpg/.jpeg/.webp path";
+            return false;
+        }
+        out.dark = dark_v->as_string();
+    }
+    return true;
+}
+
+// material.glass: {style?, opacity?, thickness?, ior?, dispersion?, glare?, angle?, frost?, tint?}.
+bool ParseThemeGlass(const json::Value& value, const std::string& at, ManifestThemeGlass& out, std::string& error) {
+    if (!HasOnlyFields(value, {"style", "opacity", "thickness", "ior", "dispersion", "glare", "angle", "frost", "tint"})) {
+        error = at + "expected an object containing only style, opacity, thickness, ior, dispersion, glare, angle, frost and tint";
+        return false;
+    }
+    if (const auto* style = value.find("style")) {
+        const std::string& s = style->as_string();
+        if (s == "clear") out.style = ManifestGlassStyle::Clear;
+        else if (s == "balanced") out.style = ManifestGlassStyle::Balanced;
+        else if (s == "frosted") out.style = ManifestGlassStyle::Frosted;
+        else if (s == "prism") out.style = ManifestGlassStyle::Prism;
+        else {
+            error = at + "style must be clear, balanced, frosted or prism";
+            return false;
+        }
+    }
+    const auto read_int = [&](std::string_view key, int lo, int hi, std::optional<int>& dst) -> bool {
+        const auto* v = value.find(key);
+        if (!v) return true;
+        int64_t num = 0;
+        if (!v->get_int(num, lo, hi)) {
+            error = at + std::string(key) + " must be an integer in [" + std::to_string(lo) + ", " +
+                    std::to_string(hi) + "]";
+            return false;
+        }
+        dst = static_cast<int>(num);
+        return true;
+    };
+    if (!read_int("opacity", 0, 100, out.opacity) || !read_int("thickness", 6, 64, out.thickness) ||
+        !read_int("dispersion", 0, 50, out.dispersion) || !read_int("glare", 0, 120, out.glare) ||
+        !read_int("angle", -180, 180, out.angle) || !read_int("frost", 0, 100, out.frost))
+        return false;
+    if (const auto* ior = value.find("ior")) {
+        const double n = ior->as_number(0.0);
+        if (!ior->is_number() || !(n >= 1.05 && n <= 2.40)) {
+            error = at + "ior must be a number in [1.05, 2.40]";
+            return false;
+        }
+        out.ior = n;
+    }
+    if (const auto* tint = value.find("tint")) {
+        const auto color = [&](const json::Value& v, std::optional<uint32_t>& dst) {
+            uint32_t rgba = 0;
+            if (!v.is_string() || !ui::ParseThemeColor(v.as_string(), rgba)) return false;
+            dst = rgba;
+            return true;
+        };
+        bool ok = false;
+        if (tint->is_string()) {
+            ok = color(*tint, out.tint_light) && color(*tint, out.tint_dark);
+        } else if (HasOnlyFields(*tint, {"light", "dark"})) {
+            const auto* light = tint->find("light");
+            const auto* dark = tint->find("dark");
+            ok = (light || dark) && (!light || color(*light, out.tint_light)) && (!dark || color(*dark, out.tint_dark));
+        }
+        if (!ok) {
+            error = at + "tint must be #RRGGBB, #RRGGBBAA or {light?, dark?} of those";
+            return false;
+        }
+    }
+    return true;
+}
+
+bool ParseThemeMaterial(const json::Value& value, const std::string& at, ManifestThemeMaterial& out,
+                        std::string& error) {
+    if (!HasOnlyFields(value, {"effect", "panelTransparency", "wallpaperBlur", "frameTransparency", "glass"})) {
+        error = at + "expected an object containing only effect, panelTransparency, wallpaperBlur, frameTransparency and glass";
+        return false;
+    }
+    if (const auto* eff = value.find("effect")) {
+        if (!eff->is_string()) {
+            error = at + "effect must be none, acrylic-material, mica, mica-alt or liquid-glass";
+            return false;
+        }
+        const auto& s = eff->as_string();
+        if (s == "none") out.effect = ManifestMaterialEffect::None;
+        else if (s == "acrylic-material") out.effect = ManifestMaterialEffect::Acrylic;
+        else if (s == "mica") out.effect = ManifestMaterialEffect::Mica;
+        else if (s == "mica-alt") out.effect = ManifestMaterialEffect::MicaAlt;
+        else if (s == "liquid-glass") out.effect = ManifestMaterialEffect::LiquidGlass;
+        else {
+            error = at + "effect must be none, acrylic-material, mica, mica-alt or liquid-glass";
+            return false;
+        }
+    }
+    const auto read_int = [&](std::string_view key, int lo, int hi, std::optional<int>& dst) -> bool {
+        const auto* v = value.find(key);
+        if (!v) return true;
+        int64_t num = 0;
+        if (!v->get_int(num, lo, hi)) {
+            error = at + std::string(key) + " must be an integer in [" +
+                    std::to_string(lo) + ", " + std::to_string(hi) + "]";
+            return false;
+        }
+        dst = static_cast<int>(num);
+        return true;
+    };
+    if (const auto* glass = value.find("glass"); glass && !ParseThemeGlass(*glass, at + "glass: ", out.glass, error))
+        return false;
+    return read_int("panelTransparency", 0, 90, out.panel_transparency) &&
+           read_int("wallpaperBlur", 0, 40, out.wallpaper_blur) &&
+           read_int("frameTransparency", 0, 100, out.frame_transparency);
+}
+
+// The look 主题弹窗 › 微调 starts from: {contrast?, selection?, tabs?, icons?: {twoTone?, stroke?}}.
+bool ParseThemeAppearance(const json::Value& value, const std::string& at, ui::ThemeAppearance& out,
+                          std::string& error) {
+    if (!HasOnlyFields(value, {"contrast", "selection", "tabs", "icons"})) {
+        error = at + "expected an object containing only contrast, selection, tabs and icons";
+        return false;
+    }
+    const auto read_choice = [&](std::string_view key, std::initializer_list<std::string_view> names,
+                                 std::optional<int>& dst) -> bool {
+        const auto* v = value.find(key);
+        if (!v) return true;
+        int index = 0;
+        for (const auto name : names) {
+            if (v->is_string() && v->as_string() == name) {
+                dst = index;
+                return true;
+            }
+            ++index;
+        }
+        std::string list;
+        for (const auto name : names) list += (list.empty() ? "" : ", ") + std::string(name);
+        error = at + std::string(key) + " must be one of " + list;
+        return false;
+    };
+    if (!read_choice("contrast", {"soft", "standard", "high"}, out.contrast) ||
+        !read_choice("selection", {"bar", "fill", "outline"}, out.selection) ||
+        !read_choice("tabs", {"card", "line", "pill"}, out.tabs))
+        return false;
+    if (const auto* icons = value.find("icons")) {
+        if (!HasOnlyFields(*icons, {"twoTone", "stroke", "tones"})) {
+            error = at + "icons: expected an object containing only twoTone, stroke and tones";
+            return false;
+        }
+        if (const auto* tones = icons->find("tones")) {
+            bool only_known = tones->is_object() && tones->size() > 0;
+            for (size_t i = 0; only_known && i < tones->size(); ++i) {
+                const std::string& key = tones->keys()[i];
+                const auto* name = std::find_if(std::begin(ui::kLookToneNames), std::end(ui::kLookToneNames),
+                                                [&](const char* n) { return key == n; });
+                uint32_t rgba = 0;
+                const auto& color = tones->at(i);
+                if (name == std::end(ui::kLookToneNames) || !color.is_string() || color.as_string().size() != 7 ||
+                    !ui::ParseThemeColor(color.as_string(), rgba)) {
+                    only_known = false;
+                    break;
+                }
+                out.icon_tones[static_cast<size_t>(name - std::begin(ui::kLookToneNames)) + 1] =
+                    static_cast<int32_t>(rgba >> 8);
+            }
+            if (!only_known) {
+                error = at + "icons.tones: expected #RRGGBB colours for nav, clip, new, edit, danger, view or place";
+                return false;
+            }
+        }
+        if (const auto* two = icons->find("twoTone")) {
+            if (!two->is_bool()) {
+                error = at + "icons.twoTone must be true or false";
+                return false;
+            }
+            out.icon_two_tone = two->as_bool();
+        }
+        if (const auto* stroke = icons->find("stroke")) {
+            if (!stroke->is_number() || !std::isfinite(stroke->as_number()) ||
+                stroke->as_number() < 1.25 || stroke->as_number() > 2.25) {
+                error = at + "icons.stroke must be a number in [1.25, 2.25]";
+                return false;
+            }
+            out.icon_stroke = ui::NormalizeLookIconStroke(static_cast<int>(std::lround(stroke->as_number() * 100.0)));
+        }
+    }
+    return true;
+}
+
+// contributes.themes: 1..8 of {id, name, base?, accent?, accentDark?, variantNames?, light?, dark?, metrics?,
+// wallpaper?, material?, appearance?, layout?, iconTheme?}.
+// A layout or iconTheme reference must name one of the package's contributes.layouts / iconThemes.
+bool ParseContributedThemes(const json::Value& themes_val, Manifest& manifest, std::string& error) {
+    if (!themes_val.is_array() || themes_val.size() == 0 || themes_val.size() > kMaxContributedThemes) {
+        error = "contributes.themes: expected an array of 1-8 themes";
+        return false;
+    }
+    std::set<std::string> seen_ids;
+    for (size_t i = 0; i < themes_val.size(); ++i) {
+        const auto& item = themes_val.at(i);
+        const std::string at = "contributes.themes[" + std::to_string(i) + "]: ";
+        if (!HasOnlyFields(item, {"id", "name", "base", "accent", "accentDark", "variantNames", "light", "dark",
+                                  "metrics", "wallpaper", "material", "appearance", "layout", "iconTheme"})) {
+            error = at + "unexpected or malformed field";
+            return false;
+        }
+        ManifestThemeContribution theme;
+        if (!ReadId(item, theme.id) || !seen_ids.insert(theme.id).second) {
+            error = at + "invalid or duplicate theme id";
+            return false;
+        }
+        if (!ReadLocalizedOrPlain(item.find("name"), kMaxLabelBytes, false, theme.name)) {
+            error = at + "invalid name";
+            return false;
+        }
+        if (const auto* base = item.find("base")) {
+            const std::string value = base->is_string() ? base->as_string() : std::string();
+            if (value == "light") theme.base = ManifestThemeBase::Light;
+            else if (value == "dark") theme.base = ManifestThemeBase::Dark;
+            else if (value != "system") { error = at + "base must be system, light or dark"; return false; }
+        }
+        if (const auto* accent = item.find("accent")) {
+            uint32_t rgba = 0;
+            if (!accent->is_string() || accent->as_string().size() != 7 || !ui::ParseThemeColor(accent->as_string(), rgba)) {
+                error = at + "accent must be #RRGGBB";
+                return false;
+            }
+            theme.has_accent = true;
+            theme.accent_rgb = rgba >> 8;
+        }
+        if (const auto* accent_dark = item.find("accentDark")) {
+            uint32_t rgba = 0;
+            if (!accent_dark->is_string() || accent_dark->as_string().size() != 7 ||
+                !ui::ParseThemeColor(accent_dark->as_string(), rgba)) {
+                error = at + "accentDark must be #RRGGBB";
+                return false;
+            }
+            if (!theme.has_accent) {
+                error = at + "accentDark needs accent";
+                return false;
+            }
+            theme.has_accent_dark = true;
+            theme.accent_dark_rgb = rgba >> 8;
+        }
+        if (const auto* variants = item.find("variantNames")) {
+            if (!variants->is_object() || !HasOnlyFields(*variants, {"light", "dark"}) ||
+                !ReadLocalizedOrPlain(variants->find("light"), kMaxLabelBytes, false, theme.variant_light) ||
+                !ReadLocalizedOrPlain(variants->find("dark"), kMaxLabelBytes, false, theme.variant_dark) ||
+                theme.variant_light.zh.empty() || theme.variant_dark.zh.empty()) {
+                error = at + "variantNames must set both light and dark names";
+                return false;
+            }
+        }
+        if (const auto* light = item.find("light"); light && !ParseThemeColors(*light, at + "light: ", theme.light, error))
+            return false;
+        if (const auto* dark = item.find("dark"); dark && !ParseThemeColors(*dark, at + "dark: ", theme.dark, error))
+            return false;
+        if (const auto* metrics = item.find("metrics"); metrics && !ParseThemeMetrics(*metrics, at + "metrics: ", theme.metrics, error))
+            return false;
+        if (const auto* wallpaper = item.find("wallpaper"); wallpaper && !ParseThemeWallpaper(*wallpaper, at, theme.wallpaper, error))
+            return false;
+        if (const auto* material = item.find("material"); material && !ParseThemeMaterial(*material, at + "material: ", theme.material, error))
+            return false;
+        if (const auto* appearance = item.find("appearance");
+            appearance && !ParseThemeAppearance(*appearance, at + "appearance: ", theme.appearance, error))
+            return false;
+        if (const auto* layout = item.find("layout")) {
+            const bool known = layout->is_string() &&
+                std::any_of(manifest.layouts.begin(), manifest.layouts.end(),
+                            [&](const ManifestLayoutContribution& l) { return l.id == layout->as_string(); });
+            if (!known) {
+                error = at + "layout must name one of contributes.layouts";
+                return false;
+            }
+            theme.layout = layout->as_string();
+        }
+        if (const auto* icon_theme = item.find("iconTheme")) {
+            const bool known = icon_theme->is_string() &&
+                std::any_of(manifest.icon_themes.begin(), manifest.icon_themes.end(),
+                            [&](const ManifestIconThemeContribution& t) { return t.id == icon_theme->as_string(); });
+            if (!known) {
+                error = at + "iconTheme must name one of contributes.iconThemes";
+                return false;
+            }
+            theme.icon_theme = icon_theme->as_string();
+        }
+        if (!theme.has_accent && theme.light.empty() && theme.dark.empty() &&
+            !theme.metrics.Any() && !theme.wallpaper.Any() && !theme.material.Any() && !theme.appearance.Any()) {
+            error = at + "a theme sets an accent or colors for light or dark, or metrics, wallpaper, material or appearance";
+            return false;
+        }
+        manifest.themes.push_back(std::move(theme));
+    }
+    return true;
+}
+
+bool ParseIconThemeRef(const json::Value& value, const Manifest& manifest,
+                       const std::set<std::string>& declared_icons,
+                       const std::string& at, ManifestIconRef& out, std::string& error) {
+    static constexpr std::string_view kSvgExts[] = {".svg"};
+    if (!value.is_string()) {
+        error = at + "icon reference must be a string";
+        return false;
+    }
+    const auto& raw = value.as_string();
+    if (raw.empty() || raw.size() > kMaxAssetRelPathBytes) {
+        error = at + "icon reference must be 1..256 bytes";
+        return false;
+    }
+    if (raw.starts_with("icon:")) {
+        const std::string_view token = std::string_view(raw).substr(5);
+        uint32_t builtin = 0;
+        std::string custom;
+        if (!ResolveManifestIcon(manifest, declared_icons, token, builtin, custom)) {
+            error = at + "unknown icon reference (expected contributes.icons or built-in icon id)";
+            return false;
+        }
+        out = {};
+        if (!custom.empty()) {
+            out.kind = ManifestIconRefKind::CustomIcon;
+            out.custom_icon = std::move(custom);
+        } else {
+            out.kind = ManifestIconRefKind::BuiltinIcon;
+            out.builtin_icon = builtin;
+        }
+        return true;
+    }
+    if (!IsSafePackageAssetRelPath(raw, kSvgExts)) {
+        error = at + "icon asset path must be a safe relative .svg path or icon:<id>";
+        return false;
+    }
+    out = {};
+    out.kind = ManifestIconRefKind::SvgAsset;
+    out.svg_path = raw;
+    return true;
+}
+
+bool ValidIconThemeNameKey(std::string_view key) noexcept {
+    if (key.empty() || key.size() > 128) return false;
+    if (key == "." || key == "..") return false;
+    bool visible = false;
+    for (const unsigned char c : key) {
+        if (c < 0x20 || c == 0x7f) return false;
+        if (c == '/' || c == '\\' || c == ':' || c == '<' || c == '>' ||
+            c == '"' || c == '|' || c == '?' || c == '*') {
+            return false;
+        }
+        if (c != ' ') visible = true;
+    }
+    return visible;
+}
+
+bool ValidIconThemeExtensionKey(std::string_view ext) noexcept {
+    if (ext.size() < 2 || ext.size() > 32 || ext[0] != '.' || ext.back() == '.') return false;
+    if (ext.find("..") != std::string_view::npos) return false;
+    if (!((ext[1] >= 'a' && ext[1] <= 'z') || (ext[1] >= '0' && ext[1] <= '9'))) return false;
+    return std::all_of(ext.begin() + 1, ext.end(), [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+    });
+}
+
+bool ParseIconThemeMap(const json::Value& map_val, size_t max_entries, bool is_extension,
+                       const Manifest& manifest, const std::set<std::string>& declared_icons,
+                       const std::string& at, std::vector<ManifestIconThemeMapping>& out,
+                       std::string& error) {
+    if (!map_val.is_object() || map_val.size() > max_entries) {
+        error = at + "expected an object of at most " + std::to_string(max_entries) + " entries";
+        return false;
+    }
+    std::set<std::string> seen_lower;
+    out.reserve(map_val.size());
+    for (size_t i = 0; i < map_val.size(); ++i) {
+        const std::string& key = map_val.keys()[i];
+        if (is_extension) {
+            if (!ValidIconThemeExtensionKey(key)) {
+                error = at + "invalid lowercase dotted extension key '" + key + "'";
+                return false;
+            }
+        } else {
+            if (!ValidIconThemeNameKey(key)) {
+                error = at + "invalid file or folder name key";
+                return false;
+            }
+        }
+        const std::string lowered = LowerAscii(key);
+        if (!seen_lower.insert(lowered).second) {
+            error = at + "duplicate key (case-insensitive)";
+            return false;
+        }
+        ManifestIconRef ref;
+        if (!ParseIconThemeRef(map_val.at(i), manifest, declared_icons, at + key + ": ", ref, error)) {
+            return false;
+        }
+        out.push_back({lowered, std::move(ref)});
+    }
+    return true;
+}
+
+// contributes.iconThemes: 1..4 of {id, name, base?, defaultFile?, defaultFolder?,
+// defaultFolderOpen?, fileExtensions?, fileNames?, folderNames?}.
+bool ParseContributedIconThemes(const json::Value& themes_val, Manifest& manifest,
+                                const std::set<std::string>& declared_icons, std::string& error) {
+    if (!themes_val.is_array() || themes_val.size() == 0 || themes_val.size() > kMaxContributedIconThemes) {
+        error = "contributes.iconThemes: expected an array of 1-8 icon themes";
+        return false;
+    }
+    std::set<std::string> seen_ids;
+    for (size_t i = 0; i < themes_val.size(); ++i) {
+        const auto& item = themes_val.at(i);
+        const std::string at = "contributes.iconThemes[" + std::to_string(i) + "]: ";
+        if (!HasOnlyFields(item, {"id", "name", "base", "defaultFile", "defaultFolder", "defaultFolderOpen",
+                                  "fileExtensions", "fileNames", "folderNames"})) {
+            error = at + "unexpected or malformed field";
+            return false;
+        }
+        ManifestIconThemeContribution icon_theme;
+        if (!ReadId(item, icon_theme.id) || !seen_ids.insert(icon_theme.id).second) {
+            error = at + "invalid or duplicate icon theme id";
+            return false;
+        }
+        if (!ReadLocalizedOrPlain(item.find("name"), kMaxLabelBytes, false, icon_theme.name)) {
+            error = at + "invalid name";
+            return false;
+        }
+        if (const auto* base = item.find("base")) {
+            const std::string value = base->is_string() ? base->as_string() : std::string();
+            if (value == "replace") icon_theme.base = ManifestIconThemeBase::Replace;
+            else if (value != "fallback") {
+                error = at + "base must be fallback or replace";
+                return false;
+            }
+        }
+        if (const auto* v = item.find("defaultFile");
+            v && !ParseIconThemeRef(*v, manifest, declared_icons, at + "defaultFile: ", icon_theme.default_file, error))
+            return false;
+        if (const auto* v = item.find("defaultFolder");
+            v && !ParseIconThemeRef(*v, manifest, declared_icons, at + "defaultFolder: ", icon_theme.default_folder, error))
+            return false;
+        if (const auto* v = item.find("defaultFolderOpen");
+            v && !ParseIconThemeRef(*v, manifest, declared_icons, at + "defaultFolderOpen: ", icon_theme.default_folder_open, error))
+            return false;
+        if (const auto* v = item.find("fileExtensions");
+            v && !ParseIconThemeMap(*v, kMaxIconThemeFileExtensions, true, manifest, declared_icons,
+                                    at + "fileExtensions: ", icon_theme.file_extensions, error))
+            return false;
+        if (const auto* v = item.find("fileNames");
+            v && !ParseIconThemeMap(*v, kMaxIconThemeFileNames, false, manifest, declared_icons,
+                                    at + "fileNames: ", icon_theme.file_names, error))
+            return false;
+        if (const auto* v = item.find("folderNames");
+            v && !ParseIconThemeMap(*v, kMaxIconThemeFolderNames, false, manifest, declared_icons,
+                                    at + "folderNames: ", icon_theme.folder_names, error))
+            return false;
+        if (!icon_theme.HasAnyRule()) {
+            error = at + "icon theme must define at least one icon rule or default";
+            return false;
+        }
+        manifest.icon_themes.push_back(std::move(icon_theme));
+    }
+    return true;
+}
+
 bool ParseContributedCommands(const json::Value& contributes, Manifest& manifest,
                               std::set<std::string>& declared_icons, std::string& error) {
-    if (!HasOnlyFields(contributes, {"icons", "commands", "fileHandlers"})) {
-        error = "contributes: expected only icons, commands, and fileHandlers";
+    if (!HasOnlyFields(contributes, {"icons", "commands", "fileHandlers", "layouts", "themes", "iconThemes", "statusItems"})) {
+        error = "contributes: expected only icons, commands, fileHandlers, layouts, themes, iconThemes, and statusItems";
         return false;
+    }
+    if (const auto* status_val = contributes.find("statusItems")) {
+        if (!ParseContributedStatusItems(*status_val, manifest, error)) return false;
+    }
+    if (const auto* layouts_val = contributes.find("layouts")) {
+        if (!ParseContributedLayouts(*layouts_val, manifest, error)) return false;
     }
     if (const auto* icons_val = contributes.find("icons")) {
         if (!ParseContributedIcons(*icons_val, manifest, declared_icons, error)) return false;
+    }
+    if (const auto* icon_themes_val = contributes.find("iconThemes")) {  // after icons: may reference icon:<id>
+        if (!ParseContributedIconThemes(*icon_themes_val, manifest, declared_icons, error)) return false;
+    }
+    if (const auto* themes_val = contributes.find("themes")) {  // after layouts and iconThemes: may name one of each
+        if (!ParseContributedThemes(*themes_val, manifest, error)) return false;
     }
     if (const auto* handlers_val = contributes.find("fileHandlers")) {
         if (!ParseContributedFileHandlers(*handlers_val, manifest, error)) return false;
@@ -887,7 +1559,8 @@ bool ParseShowcase(const json::Value& value, Manifest& manifest,
     if (const auto* cat = value.find("category")) {
         if (!cat->is_string()) { error = "showcase.category: expected a string"; return false; }
         const auto& c = cat->as_string();
-        if (c != "archive" && c != "preview" && c != "search" && c != "ai" && c != "files" && c != "utility") {
+        if (c != "archive" && c != "preview" && c != "search" && c != "ai" && c != "files" && c != "utility" &&
+            c != "layout" && c != "theme") {
             error = "showcase.category: unknown category";
             return false;
         }
@@ -976,6 +1649,82 @@ bool IsForbiddenAssociationExtension(std::string_view ext) noexcept {
         ".hta", ".jar", ".appref-ms", ".scf", ".shs", ".shb", ".pulse-ext"
     };
     return std::find(std::begin(kForbidden), std::end(kForbidden), std::string_view(lower)) != std::end(kForbidden);
+}
+
+bool IsSafePackageAssetRelPath(std::string_view rel, std::span<const std::string_view> allowed_exts) noexcept {
+    if (rel.empty() || rel.size() > kMaxAssetRelPathBytes || allowed_exts.empty()) return false;
+    if (rel.front() == '/' || rel.back() == '/') return false;
+    if (rel.find("..") != std::string_view::npos || rel.find("//") != std::string_view::npos) return false;
+    for (const unsigned char c : rel) {
+        if (c < 0x20 || c == 0x7f) return false;
+        if (c == '\\' || c == ':' || c == '<' || c == '>' || c == '"' || c == '|' || c == '?' || c == '*') {
+            return false;
+        }
+    }
+    size_t pos = 0;
+    size_t segments = 0;
+    std::string_view last_segment;
+    while (pos < rel.size()) {
+        const size_t slash = rel.find('/', pos);
+        const std::string_view seg = slash == std::string_view::npos
+            ? rel.substr(pos)
+            : rel.substr(pos, slash - pos);
+        if (seg.empty() || seg.size() > 128 || ++segments > kMaxAssetPathSegments) return false;
+        if (seg == "." || seg == ".." || seg.front() == ' ' || seg.back() == ' ' || seg.back() == '.') {
+            return false;
+        }
+        std::string stem = LowerAscii(std::string(seg.substr(0, seg.find('.'))));
+        while (!stem.empty() && (stem.back() == ' ' || stem.back() == '.')) stem.pop_back();
+        if (stem.empty() || IsReservedWindowsStem(stem)) return false;
+        last_segment = seg;
+        if (slash == std::string_view::npos) break;
+        pos = slash + 1;
+    }
+    if (segments == 0 || last_segment.empty()) return false;
+    const std::string lowered_full = LowerAscii(std::string(rel));
+    if (lowered_full == "manifest.json" || lowered_full == "package.json" || lowered_full == "assets.sha256.json") {
+        return false;
+    }
+    const size_t dot = last_segment.rfind('.');
+    if (dot == std::string_view::npos || dot == 0 || dot + 1 >= last_segment.size()) return false;
+    const std::string ext = LowerAscii(std::string(last_segment.substr(dot)));
+    return std::any_of(allowed_exts.begin(), allowed_exts.end(), [&](std::string_view allowed) {
+        return ext == allowed;
+    });
+}
+
+bool IsSafePackageAssetRelPath(std::string_view rel, std::initializer_list<std::string_view> allowed_exts) noexcept {
+    return IsSafePackageAssetRelPath(rel, std::span<const std::string_view>(allowed_exts.begin(), allowed_exts.size()));
+}
+
+std::vector<ManifestAssetRef> CollectManifestAssetRefs(const Manifest& manifest) {
+    std::vector<ManifestAssetRef> out;
+    std::set<std::string> seen;
+    auto add = [&](const std::string& path, bool is_icon) {
+        if (path.empty()) return;
+        if (seen.insert(path).second) {
+            out.push_back({path, is_icon});
+        }
+    };
+    auto add_icon_ref = [&](const ManifestIconRef& ref) {
+        if (ref.kind == ManifestIconRefKind::SvgAsset) add(ref.svg_path, true);
+    };
+    for (const auto& icon_theme : manifest.icon_themes) {
+        add_icon_ref(icon_theme.default_file);
+        add_icon_ref(icon_theme.default_folder);
+        add_icon_ref(icon_theme.default_folder_open);
+        for (const auto& entry : icon_theme.file_extensions) add_icon_ref(entry.icon);
+        for (const auto& entry : icon_theme.file_names) add_icon_ref(entry.icon);
+        for (const auto& entry : icon_theme.folder_names) add_icon_ref(entry.icon);
+    }
+    for (const auto& theme : manifest.themes) {
+        add(theme.wallpaper.light, false);
+        add(theme.wallpaper.dark, false);
+    }
+    std::sort(out.begin(), out.end(), [](const ManifestAssetRef& a, const ManifestAssetRef& b) {
+        return a.path < b.path;
+    });
+    return out;
 }
 
 ManifestResult ParseManifest(std::string_view utf8) {

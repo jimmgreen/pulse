@@ -1,4 +1,4 @@
-﻿#include "../ops/elevated_transfer.h"
+#include "../ops/elevated_transfer.h"
 #include <shlobj.h>
 #include <shellapi.h>
 #include <aclapi.h>
@@ -8,7 +8,9 @@
 #include <iostream>
 
 namespace {
-bool CheckDeniedDirectoryProbe(const std::filesystem::path& directory) {
+template<class Check>
+bool WithDeniedDirectoryRights(const std::filesystem::path& directory, DWORD rights, Check check) {
+    if (!rights) return check();
     HANDLE token = nullptr;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
     DWORD bytes = 0;
@@ -32,7 +34,7 @@ bool CheckDeniedDirectoryProbe(const std::filesystem::path& directory) {
         }
     } restore{directory, descriptor, original};
     EXPLICIT_ACCESSW entry{};
-    entry.grfAccessPermissions = FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY;
+    entry.grfAccessPermissions = rights;
     entry.grfAccessMode = DENY_ACCESS;
     entry.grfInheritance = NO_INHERITANCE;
     entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
@@ -44,8 +46,61 @@ bool CheckDeniedDirectoryProbe(const std::filesystem::path& directory) {
         DACL_SECURITY_INFORMATION, nullptr, nullptr, denied, nullptr);
     LocalFree(denied);
     if (applied != ERROR_SUCCESS) return false;
-    return pulse::ops::TargetNeedsElevation(directory.wstring()) &&
-           pulse::ops::TargetNeedsElevation((directory / L"absent" / L"nested").wstring());
+    return check();
+}
+
+bool CopyAuthorizationProperties(const std::filesystem::path& source, const std::filesystem::path& target) {
+    namespace fs = std::filesystem;
+    using pulse::ops::NeedsShellTransfer;
+    std::vector<std::wstring> files, folders;
+    for (unsigned i = 0; i < 18; ++i) {
+        const auto file = source / (L"file-" + std::to_wstring(i));
+        { std::ofstream out(file); out << i; if (!out) return false; }
+        files.push_back(file.wstring());
+        const auto dir = source / (L"dir-" + std::to_wstring(i));
+        if (!fs::create_directory(dir)) return false;
+        folders.push_back(dir.wstring());
+        if (!fs::create_directory(target / dir.filename())) return false;
+    }
+    const auto absent = (target / L"absent").wstring();
+    const auto renamed = std::wstring(L"new-unmerged-folder");
+    unsigned scenarios = 0;
+    const DWORD masks[]{0, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY};
+    for (const DWORD denied : masks) {
+        if (!WithDeniedDirectoryRights(target, denied, [&] {
+            for (const size_t count : {1u, 15u, 16u, 18u}) {
+                const std::vector<std::wstring> selected(files.begin(), files.begin() + count);
+                const std::vector<std::wstring> merged(folders.begin(), folders.begin() + count);
+                auto mixed = selected;
+                mixed.back() = folders.front();
+                const auto needs = [&](const auto& from, const auto& where, DWORD expected, const auto& name) {
+                    ++scenarios;
+                    const bool required = (denied & expected) != 0;
+                    return NeedsShellTransfer(from, where, false, name) == required &&
+                        NeedsShellTransfer(from, where, true, name) == required;
+                };
+                const std::wstring no_rename;
+                if (!needs(selected, target.wstring(), FILE_ADD_FILE, no_rename) ||
+                    !needs(merged, target.wstring(), 0, no_rename) ||
+                    !needs(merged, target.wstring(), FILE_ADD_SUBDIRECTORY, renamed) ||
+                    !needs(mixed, target.wstring(), count > 1 ? FILE_ADD_FILE : 0, no_rename) ||
+                    !needs(selected, absent, FILE_ADD_SUBDIRECTORY, no_rename))
+                    return false;
+            }
+            return true;
+        })) {
+            std::cerr << "copy ACL property failed: denied=" << denied << " scenario=" << scenarios << '\n';
+            return false;
+        }
+    }
+    std::cout << "[INFO] copy and move ACL scenarios per operation=" << scenarios << '\n';
+    const bool protected_source = WithDeniedDirectoryRights(source, FILE_DELETE_CHILD, [&] {
+        return WithDeniedDirectoryRights(files.back(), DELETE, [&] {
+            return !NeedsShellTransfer(files, target.wstring(), false) &&
+                NeedsShellTransfer(files, target.wstring(), true);
+        });
+    });
+    return scenarios == 80 && protected_source && fs::is_empty(source / L"dir-0") && !fs::exists(absent);
 }
 }
 
@@ -71,7 +126,11 @@ int wmain() {
         std::filesystem::create_directories(moved);
         const auto denied = root / L"probe_only";
         std::filesystem::create_directories(denied);
-        check(CheckDeniedDirectoryProbe(denied), "read-only access probe detects denied directory and missing descendants");
+        check(WithDeniedDirectoryRights(denied, FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY, [&] {
+            return TargetNeedsElevation(denied.wstring()) &&
+                   TargetNeedsElevation((denied / L"absent" / L"nested").wstring());
+        }), "read-only access probe detects denied directory and missing descendants");
+        check(CopyAuthorizationProperties(source, denied), "copy and move access checks cover both endpoints, merges and batch boundaries");
         const auto file = source / L"sample.txt";
         { std::ofstream output(file); output << "shell transfer regression"; }
         check(!TargetNeedsElevation(copied.wstring()), "writable temporary destination probe");

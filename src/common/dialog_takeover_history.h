@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -16,6 +17,14 @@ enum class Action : uint32_t { None=0, RestartApplication=1, CheckIntegrationSet
     RetryDialog=3, UseNativeDialog=4, ExportDiagnostics=5 };
 enum class Certainty : uint32_t { Incomplete=0, Observed=1 };
 enum class Operation : uint32_t { Unknown=0, Open=1, Save=2 };
+struct RecordKey {
+    uint64_t app_image_id = 0;
+    Reason reason = Reason::Unknown;
+    Operation operation = Operation::Unknown;
+    uint64_t bridge_build = 0; // Mapped PE timestamp and SizeOfImage, zero when unavailable.
+    std::string component_version;
+    bool operator==(const RecordKey&) const = default;
+};
 struct Record {
     std::wstring app_basename;
     uint64_t app_image_id=0; // Revision-2 opaque application-path fingerprint, not binary attestation.
@@ -29,6 +38,15 @@ struct Record {
     bool resolved_by_success=false,later_success=false;
     std::string last_producer;
     uint64_t last_sequence=0;
+    uint64_t bridge_build = 0;
+    std::string component_version;
+    std::string failure_phase;
+    std::optional<uint32_t> hr;
+    RecordKey Key() const { return {app_image_id, reason, operation, bridge_build, component_version}; }
+    bool Matches(const RecordKey& key) const noexcept {
+        return app_image_id == key.app_image_id && reason == key.reason && operation == key.operation &&
+            bridge_build == key.bridge_build && component_version == key.component_version;
+    }
 };
 struct Cursor { std::string producer; uint64_t sequence=0; std::wstring last_utc; };
 struct Identity {
@@ -37,6 +55,7 @@ struct Identity {
     uint64_t creation_time=0,image_id=0;
     std::wstring basename;
     bool ambiguous=false;
+    uint64_t bridge_build = 0, bridge_sequence = 0;
 };
 struct History {
     std::vector<Record> records;
@@ -58,7 +77,7 @@ CollectionResult CollectTakeoverHistory(const std::wstring& runtime_root,
 // No implicit directory creation. The controller supplies its own state directory.
 DWORD LoadHistory(const std::wstring& state_directory,History&) noexcept;
 DWORD SaveHistory(const std::wstring& state_directory,const History&) noexcept;
-// Removes every record (all) or the one record of (app_image_id, reason). Cursors
-// stay, so events already read never return; later events start new records.
+// Keep read cursors. Legacy two-field requests only delete an unambiguous row.
+size_t ForgetRecord(History&, const RecordKey&) noexcept;
 size_t ForgetRecords(History&,bool all,uint64_t app_image_id=0,Reason reason=Reason::Unknown) noexcept;
 }

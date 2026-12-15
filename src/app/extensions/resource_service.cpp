@@ -43,9 +43,10 @@ bool Directory(const app::Tab* tab) {
         tab->current_path==tab->snapshot_path && !tab->current_path.empty() &&
         ((tab->current_path.size()>2 && tab->current_path[1]==L':') || tab->current_path.starts_with(L"\\\\"));
 }
+constexpr UINT kResourceComplete = WM_APP + 0x72;
 struct Pending {
     CallerBinding caller;
-    HWND owner=nullptr,window=nullptr;
+    HWND owner=nullptr,window=nullptr,wake_window=nullptr;
     std::atomic<bool> cancelled{false};
     std::mutex mutex;
     std::optional<json::Value> result;
@@ -56,11 +57,12 @@ struct Pending {
 std::unordered_map<HWND,std::shared_ptr<Pending>> pending;
 void Retire(const std::shared_ptr<Pending>& job) {
     job->cancelled=true;
+    {std::lock_guard lock(job->mutex);job->wake_window=nullptr;}
     const HWND window=std::exchange(job->window,nullptr);
     if(window){pending.erase(window);DestroyWindow(window);}
 }
 LRESULT CALLBACK PendingProcedure(HWND window,UINT message,WPARAM wparam,LPARAM lparam) {
-    if(message==WM_TIMER) {
+    if(message==kResourceComplete || message==WM_TIMER) {
         const auto found=pending.find(window);
         if(found==pending.end())return 0;
         const auto job=found->second;
@@ -95,6 +97,22 @@ ResourceService::Cancel ResourceService::Call(AppState& owner,const CallerLease&
     const auto finish=[&](json::Value result) {complete(std::move(result));};
     const auto request=ParseResourceRequest(input);
     if(!request){finish(ResourceFailure("invalid_request"));return {};}
+    if (request->operation == ResourceOperation::RenameUndoPrepare) {
+        const auto* manifest = PackageManifest(binding->Package().slot);
+        const auto has = [&](const char* capability) {
+            return manifest && std::find(manifest->resources.begin(), manifest->resources.end(), capability) !=
+                               manifest->resources.end();
+        };
+        if (!has("files.readCurrentDirectory") || !has("files.renameCurrentDirectory") || !has("operations.own")) {
+            finish(ResourceFailure("permission_denied"));
+            return {};
+        }
+        if (!Directory(ActiveTab(owner))) {
+            finish(ResourceFailure("unsupported_context"));
+            return {};
+        }
+        return RenameService::PrepareUndo(owner, lease, request->task, std::move(complete));
+    }
     if (request->operation == ResourceOperation::RenamePrepare || request->operation == ResourceOperation::RenameCommit) {
         return request->operation == ResourceOperation::RenamePrepare
             ? RenameService::Prepare(owner, lease, request->rename_items, std::move(complete))
@@ -175,10 +193,13 @@ ResourceService::Cancel ResourceService::Call(AppState& owner,const CallerLease&
     if(!RegisterClassW(&cls)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS){finish(ResourceFailure("unavailable"));return {};}
     job->window=CreateWindowExW(0,cls.lpszClassName,L"",0,0,0,0,0,HWND_MESSAGE,nullptr,cls.hInstance,nullptr);
     if(!job->window){finish(ResourceFailure("unavailable"));return {};}
+    {std::lock_guard lock(job->mutex);job->wake_window=job->window;}
     pending.emplace(job->window,job);
     if(!SetTimer(job->window,1,30,nullptr)){Retire(job);finish(ResourceFailure("unavailable"));return {};}
     job->complete=std::move(complete);
-    owner.worker.EnqueueIo([job,request=*request,isolated_root=std::move(isolated_root)] {
+    // Prioritize tiny local extension settings I/O ahead of bulk startup directory/sidebar jobs
+    // and wake the UI thread immediately via PostMessageW instead of waiting on a low-priority WM_TIMER.
+    const bool queued = owner.worker.EnqueuePriorityIo([job,request=*request,isolated_root=std::move(isolated_root)] {
         const auto authorized=[&]{return !job->cancelled && ValidateCallerBinding(job->caller);};
         json::Value result;
         try {
@@ -190,8 +211,13 @@ ResourceService::Cancel ResourceService::Call(AppState& owner,const CallerLease&
         } catch(...) {result=ResourceFailure("io_error");}
         // A diagnostic/menu cache failure must not alter the result of a committed save.
         try { if (job->caller.Package().id == "pulse.7zip") seven_zip_menu::Publish(result); } catch (...) {}
-        std::lock_guard lock(job->mutex);if(!job->cancelled)job->result=std::move(result);
+        std::lock_guard lock(job->mutex);
+        if(!job->cancelled) {
+            job->result=std::move(result);
+            if(job->wake_window)PostMessageW(job->wake_window,kResourceComplete,0,0);
+        }
     });
+    if(!queued){Retire(job);finish(ResourceFailure("unavailable"));return {};}
     return [job]{job->cancelled=true;};
 }
 void ResourceService::ReleaseOwner(uintptr_t owner) {

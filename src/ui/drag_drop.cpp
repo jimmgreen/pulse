@@ -3,6 +3,8 @@
 #include "../fs/fs_recycle.h"
 #include "../common/shell_id.h"
 #include "../common/rename_filename.h"
+#include "../common/archiver_temp.h"
+#include <utility>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -20,68 +22,213 @@ namespace pulse::ui {
 namespace {
 thread_local WindowDropTarget* g_wheel_target = nullptr;
 
-bool ReadVirtualDrop(IDataObject* obj, std::vector<std::wstring>& names, std::vector<FILEDESCRIPTORW>& files) {
-    if (!obj) return false;
-    const auto descriptor = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_FILEDESCRIPTORW));
-    const auto content = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_FILECONTENTS));
-    if (!descriptor || !content) return false;
-    FORMATETC format{descriptor, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
-    if (obj->QueryGetData(&format) != S_OK) return false;
+CLIPFORMAT FileDescriptorWFormat() {
+    static const CLIPFORMAT cf = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_FILEDESCRIPTORW));
+    return cf;
+}
 
-    struct Medium {
-        STGMEDIUM value{};
-        ~Medium() { ReleaseStgMedium(&value); }
-    } medium;
+CLIPFORMAT FileDescriptorAFormat() {
+    static const CLIPFORMAT cf = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_FILEDESCRIPTORA));
+    return cf;
+}
+
+CLIPFORMAT FileContentsFormat() {
+    static const CLIPFORMAT cf = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_FILECONTENTS));
+    return cf;
+}
+
+CLIPFORMAT UniformResourceLocatorWFormat() {
+    static const CLIPFORMAT cf = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(L"UniformResourceLocatorW"));
+    return cf;
+}
+
+CLIPFORMAT UniformResourceLocatorAFormat() {
+    static const CLIPFORMAT cf = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(L"UniformResourceLocator"));
+    return cf;
+}
+
+CLIPFORMAT HtmlFormat() {
+    static const CLIPFORMAT cf = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(L"HTML Format"));
+    return cf;
+}
+
+bool QueryHGlobalFormatExact(IDataObject* obj, CLIPFORMAT cf) {
+    if (!obj || !cf) return false;
+    FORMATETC fmt{cf, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    // Strictly require S_OK: zipfldr.dll returns S_FALSE (1) for unsupported
+    // CFSTR_FILEDESCRIPTORA, and SUCCEEDED(S_FALSE) would falsely report support.
+    return obj->QueryGetData(&fmt) == S_OK;
+}
+
+bool IsBrowserBookmarkSource(IDataObject* obj) {
+    return QueryHGlobalFormatExact(obj, UniformResourceLocatorWFormat()) ||
+           QueryHGlobalFormatExact(obj, UniformResourceLocatorAFormat()) ||
+           QueryHGlobalFormatExact(obj, HtmlFormat());
+}
+
+bool IsBrowserShortcutExtension(std::wstring_view relative_path) noexcept {
+    const size_t slash = relative_path.find_last_of(L"\\/");
+    const std::wstring_view leaf = (slash == std::wstring_view::npos)
+        ? relative_path : relative_path.substr(slash + 1);
+    const size_t dot = leaf.rfind(L'.');
+    if (dot == std::wstring_view::npos) return false;
+    const std::wstring_view ext = leaf.substr(dot);
+    auto eq_ci = [](std::wstring_view a, std::wstring_view b) noexcept {
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); ++i) {
+            const wchar_t ca = (a[i] >= L'A' && a[i] <= L'Z') ? static_cast<wchar_t>(a[i] + 32) : a[i];
+            const wchar_t cb = (b[i] >= L'A' && b[i] <= L'Z') ? static_cast<wchar_t>(b[i] + 32) : b[i];
+            if (ca != cb) return false;
+        }
+        return true;
+    };
+    return eq_ci(ext, L".url") || eq_ci(ext, L".lnk") || eq_ci(ext, L".website");
+}
+
+bool ProbeFileContents(IDataObject* obj, CLIPFORMAT content_cf, LONG index) {
+    if (!obj || !content_cf || index < 0) return false;
+    FORMATETC combined{content_cf, nullptr, DVASPECT_CONTENT, index,
+                       TYMED_ISTREAM | TYMED_HGLOBAL | TYMED_ISTORAGE};
+    if (obj->QueryGetData(&combined) == S_OK) return true;
+    constexpr DWORD kSingleTymeds[] = {TYMED_ISTREAM, TYMED_HGLOBAL, TYMED_ISTORAGE};
+    for (DWORD tymed : kSingleTymeds) {
+        FORMATETC single{content_cf, nullptr, DVASPECT_CONTENT, index, tymed};
+        if (obj->QueryGetData(&single) == S_OK) return true;
+    }
+    return false;
+}
+
+enum class DescriptorReadResult { kUnavailable, kInvalid, kOk };
+
+struct ScopedStgMedium {
+    STGMEDIUM value{};
+    ~ScopedStgMedium() { ReleaseStgMedium(&value); }
+};
+
+DescriptorReadResult ReadDescriptorListW(IDataObject* obj, bool browser_source,
+                                         std::vector<VirtualDropItem>& out) {
+    out.clear();
+    const CLIPFORMAT cf = FileDescriptorWFormat();
+    if (!QueryHGlobalFormatExact(obj, cf)) return DescriptorReadResult::kUnavailable;
+    FORMATETC format{cf, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    ScopedStgMedium medium;
     if (FAILED(obj->GetData(&format, &medium.value)) || medium.value.tymed != TYMED_HGLOBAL ||
-        !medium.value.hGlobal) return false;
+        !medium.value.hGlobal) {
+        return DescriptorReadResult::kUnavailable;
+    }
     constexpr size_t header = offsetof(FILEGROUPDESCRIPTORW, fgd);
-    const auto bytes = GlobalSize(medium.value.hGlobal);
-    if (bytes < header) return false;
+    const size_t bytes = GlobalSize(medium.value.hGlobal);
+    if (bytes < header) return DescriptorReadResult::kInvalid;
     struct Locked {
         HGLOBAL memory;
         const FILEGROUPDESCRIPTORW* group;
         ~Locked() { if (group) GlobalUnlock(memory); }
     } locked{medium.value.hGlobal, static_cast<const FILEGROUPDESCRIPTORW*>(GlobalLock(medium.value.hGlobal))};
-    if (!locked.group || locked.group->cItems == 0 || locked.group->cItems > 128 ||
-        locked.group->cItems > (bytes - header) / sizeof(FILEDESCRIPTORW)) return false;
+    if (!locked.group || locked.group->cItems == 0 || locked.group->cItems > kMaxVirtualDropItems ||
+        locked.group->cItems > (bytes - header) / sizeof(FILEDESCRIPTORW)) {
+        return DescriptorReadResult::kInvalid;
+    }
 
-    std::vector<std::wstring> labels;
-    std::vector<FILEDESCRIPTORW> descriptors;
-    labels.reserve(locked.group->cItems);
-    descriptors.reserve(locked.group->cItems);
+    out.reserve(locked.group->cItems);
     for (UINT i = 0; i < locked.group->cItems; ++i) {
         const auto& file = locked.group->fgd[i];
         const size_t length = wcsnlen_s(file.cFileName, std::size(file.cFileName));
-        if (length == std::size(file.cFileName) || length > 255 ||
-            ((file.dwFlags & FD_ATTRIBUTES) && (file.dwFileAttributes &
-                (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)))) return false;
-        std::wstring name(file.cFileName, length);
-        if (!IsRenameFilename(name)) return false;
-        // A browser can advertise a synthesized bookmark in the same format.
-        // Do not turn a web image drop into a shortcut operation.
-        const auto dot = name.rfind(L'.');
-        if (dot != std::wstring::npos && (_wcsicmp(name.c_str() + dot, L".url") == 0 ||
-            _wcsicmp(name.c_str() + dot, L".lnk") == 0 || _wcsicmp(name.c_str() + dot, L".website") == 0)) return false;
-        if (std::any_of(labels.begin(), labels.end(), [&](const auto& old) {
-            return CompareStringOrdinal(name.c_str(), -1, old.c_str(), -1, TRUE) == CSTR_EQUAL;
-        })) return false;
-        FORMATETC contents{content, nullptr, DVASPECT_CONTENT, static_cast<LONG>(i), TYMED_ISTREAM | TYMED_HGLOBAL};
-        if (obj->QueryGetData(&contents) != S_OK) return false;
-        FILEDESCRIPTORW snapshot{};
-        // These describe a regular file, not a link, directory or provider UI.
-        snapshot.dwFlags = (file.dwFlags & (FD_FILESIZE | FD_WRITESTIME)) | FD_ATTRIBUTES |
-                           static_cast<DWORD>(FD_UNICODE);
-        snapshot.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
-        snapshot.ftLastWriteTime = file.ftLastWriteTime;
-        snapshot.nFileSizeHigh = file.nFileSizeHigh;
-        snapshot.nFileSizeLow = file.nFileSizeLow;
-        std::copy_n(name.c_str(), length + 1, snapshot.cFileName);
-        labels.push_back(std::move(name));
-        descriptors.push_back(snapshot);
+        if (length == 0 || length == std::size(file.cFileName)) return DescriptorReadResult::kInvalid;
+        if ((file.dwFlags & FD_ATTRIBUTES) &&
+            (file.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE))) {
+            return DescriptorReadResult::kInvalid;
+        }
+        const std::wstring_view raw_name(file.cFileName, length);
+        const bool trailing_sep = raw_name.back() == L'\\' || raw_name.back() == L'/';
+        const bool is_dir = ((file.dwFlags & FD_ATTRIBUTES) &&
+                             (file.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) ||
+                            trailing_sep;
+        std::wstring relative = NormalizeVirtualRelativePath(raw_name, is_dir);
+        if (relative.empty()) return DescriptorReadResult::kInvalid;
+        if (!is_dir && browser_source && IsBrowserShortcutExtension(relative)) {
+            return DescriptorReadResult::kInvalid;
+        }
+
+        VirtualDropItem item{};
+        item.descriptor_index = static_cast<LONG>(i);
+        item.relative_path = std::move(relative);
+        item.is_dir = is_dir;
+        item.has_size = !is_dir && (file.dwFlags & FD_FILESIZE) != 0;
+        if (item.has_size) {
+            item.file_size = (static_cast<uint64_t>(file.nFileSizeHigh) << 32) |
+                             static_cast<uint64_t>(file.nFileSizeLow);
+        }
+        item.has_write_time = (file.dwFlags & FD_WRITESTIME) != 0;
+        if (item.has_write_time) item.last_write_time = file.ftLastWriteTime;
+        out.push_back(std::move(item));
     }
-    names.swap(labels);
-    files.swap(descriptors);
-    return true;
+    return DescriptorReadResult::kOk;
+}
+
+DescriptorReadResult ReadDescriptorListA(IDataObject* obj, bool browser_source,
+                                         std::vector<VirtualDropItem>& out) {
+    out.clear();
+    const CLIPFORMAT cf = FileDescriptorAFormat();
+    if (!QueryHGlobalFormatExact(obj, cf)) return DescriptorReadResult::kUnavailable;
+    FORMATETC format{cf, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    ScopedStgMedium medium;
+    if (FAILED(obj->GetData(&format, &medium.value)) || medium.value.tymed != TYMED_HGLOBAL ||
+        !medium.value.hGlobal) {
+        return DescriptorReadResult::kUnavailable;
+    }
+    constexpr size_t header = offsetof(FILEGROUPDESCRIPTORA, fgd);
+    const size_t bytes = GlobalSize(medium.value.hGlobal);
+    if (bytes < header) return DescriptorReadResult::kInvalid;
+    struct Locked {
+        HGLOBAL memory;
+        const FILEGROUPDESCRIPTORA* group;
+        ~Locked() { if (group) GlobalUnlock(memory); }
+    } locked{medium.value.hGlobal, static_cast<const FILEGROUPDESCRIPTORA*>(GlobalLock(medium.value.hGlobal))};
+    if (!locked.group || locked.group->cItems == 0 || locked.group->cItems > kMaxVirtualDropItems ||
+        locked.group->cItems > (bytes - header) / sizeof(FILEDESCRIPTORA)) {
+        return DescriptorReadResult::kInvalid;
+    }
+
+    out.reserve(locked.group->cItems);
+    for (UINT i = 0; i < locked.group->cItems; ++i) {
+        const auto& file = locked.group->fgd[i];
+        const size_t length = strnlen_s(file.cFileName, std::size(file.cFileName));
+        if (length == 0 || length == std::size(file.cFileName)) return DescriptorReadResult::kInvalid;
+        if ((file.dwFlags & FD_ATTRIBUTES) &&
+            (file.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE))) {
+            return DescriptorReadResult::kInvalid;
+        }
+        const int wide_len = MultiByteToWideChar(CP_ACP, 0, file.cFileName, static_cast<int>(length), nullptr, 0);
+        if (wide_len <= 0) return DescriptorReadResult::kInvalid;
+        std::wstring raw_name(static_cast<size_t>(wide_len), L'\0');
+        if (MultiByteToWideChar(CP_ACP, 0, file.cFileName, static_cast<int>(length),
+                                raw_name.data(), wide_len) != wide_len) {
+            return DescriptorReadResult::kInvalid;
+        }
+        const bool trailing_sep = raw_name.back() == L'\\' || raw_name.back() == L'/';
+        const bool is_dir = ((file.dwFlags & FD_ATTRIBUTES) &&
+                             (file.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) ||
+                            trailing_sep;
+        std::wstring relative = NormalizeVirtualRelativePath(raw_name, is_dir);
+        if (relative.empty()) return DescriptorReadResult::kInvalid;
+        if (!is_dir && browser_source && IsBrowserShortcutExtension(relative)) {
+            return DescriptorReadResult::kInvalid;
+        }
+
+        VirtualDropItem item{};
+        item.descriptor_index = static_cast<LONG>(i);
+        item.relative_path = std::move(relative);
+        item.is_dir = is_dir;
+        item.has_size = !is_dir && (file.dwFlags & FD_FILESIZE) != 0;
+        if (item.has_size) {
+            item.file_size = (static_cast<uint64_t>(file.nFileSizeHigh) << 32) |
+                             static_cast<uint64_t>(file.nFileSizeLow);
+        }
+        item.has_write_time = (file.dwFlags & FD_WRITESTIME) != 0;
+        if (item.has_write_time) item.last_write_time = file.ftLastWriteTime;
+        out.push_back(std::move(item));
+    }
+    return DescriptorReadResult::kOk;
 }
 
 UINT PreferredEffectFormat() {
@@ -117,14 +264,14 @@ UINT ShellIdListFormat() {
 DWORD ReadDwordFormat(IDataObject* obj, CLIPFORMAT format) {
     if (!obj) return 0;
     FORMATETC fmt{ format, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
-    STGMEDIUM medium{};
-    if (FAILED(obj->GetData(&fmt, &medium)) || !medium.hGlobal) return 0;
+    ScopedStgMedium medium;
+    if (FAILED(obj->GetData(&fmt, &medium.value)) || medium.value.tymed != TYMED_HGLOBAL ||
+        !medium.value.hGlobal || GlobalSize(medium.value.hGlobal) < sizeof(DWORD)) return 0;
     DWORD value = 0;
-    if (DWORD* p = static_cast<DWORD*>(GlobalLock(medium.hGlobal))) {
-        value = *p;
-        GlobalUnlock(medium.hGlobal);
+    if (const void* p = GlobalLock(medium.value.hGlobal)) {
+        std::memcpy(&value, p, sizeof(value));
+        GlobalUnlock(medium.value.hGlobal);
     }
-    ReleaseStgMedium(&medium);
     return value;
 }
 
@@ -290,26 +437,110 @@ std::wstring DropLaunchArguments(const std::vector<std::wstring>& sources) {
 // ---------------------------------------------------------------------------
 // IDataObject inspection
 // ---------------------------------------------------------------------------
-bool ExtractHDropPaths(IDataObject* obj, std::vector<std::wstring>& out) {
-    out.clear();
-    if (!obj) return false;
-    FORMATETC fmt{ CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
-    STGMEDIUM medium{};
-    if (FAILED(obj->GetData(&fmt, &medium)) || !medium.hGlobal) return false;
-    HDROP hdrop = static_cast<HDROP>(medium.hGlobal);
-    UINT count = DragQueryFileW(hdrop, 0xFFFFFFFF, nullptr, 0);
-    for (UINT i = 0; i < count; ++i) {
-        UINT len = DragQueryFileW(hdrop, i, nullptr, 0);
-        std::wstring path(static_cast<size_t>(len) + 1, L'\0');
-        const UINT copied = DragQueryFileW(hdrop, i, path.data(), len + 1);
-        if (copied != len) continue;
-        path.resize(len);
-        out.push_back(std::move(path));
+namespace {
+bool LooksLikeRepositoryUrl(std::wstring_view path) {
+    const size_t colon = path.find(L':');
+    if (colon <= 1 || colon == path.npos || colon + 1 >= path.size() ||
+        (path[colon + 1] != L'/' && path[colon + 1] != L'\\')) return false;
+    const auto ascii_alpha = [](wchar_t c) { return (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z'); };
+    if (!ascii_alpha(path[0])) return false;
+    for (size_t i = 1; i < colon; ++i) {
+        const wchar_t c = path[i];
+        if (!ascii_alpha(c) && !(c >= L'0' && c <= L'9') && c != L'+' && c != L'.' && c != L'-') return false;
     }
-    ReleaseStgMedium(&medium);
-    return !out.empty();
+    return true;
 }
 
+// Decode only the leaf for matching. Never resolve or open the URL.
+std::wstring RepositoryLeaf(std::wstring_view url) {
+    while (!url.empty() && (url.back() == L'/' || url.back() == L'\\')) url.remove_suffix(1);
+    const auto slash = url.find_last_of(LR"(/\)");
+    if (slash == url.npos || slash <= url.find(L':')) return {};
+    const auto leaf = url.substr(slash + 1);
+    std::wstring decoded;
+    const auto nibble = [](wchar_t c) -> int {
+        if (c >= L'0' && c <= L'9') return c - L'0';
+        if (c >= L'a' && c <= L'f') return c - L'a' + 10;
+        if (c >= L'A' && c <= L'F') return c - L'A' + 10;
+        return -1;
+    };
+    for (size_t i = 0; i < leaf.size();) {
+        if (leaf[i] != L'%') { decoded.push_back(leaf[i++]); continue; }
+        std::string utf8;
+        while (i < leaf.size() && leaf[i] == L'%') {
+            if (i + 2 >= leaf.size()) return {};
+            const auto h = nibble(leaf[i + 1]), l = nibble(leaf[i + 2]);
+            if (h < 0 || l < 0 || (!h && !l)) return {};
+            utf8.push_back(static_cast<char>((h << 4) | l));
+            i += 3;
+        }
+        const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+        if (n <= 0) return {};
+        const auto start = decoded.size();
+        decoded.resize(start + n);
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), static_cast<int>(utf8.size()), decoded.data() + start, n);
+    }
+    const auto safe = NormalizeVirtualRelativePath(decoded, false);
+    return safe == decoded && safe.find(L'\\') == safe.npos ? safe : std::wstring{};
+}
+
+enum class HdropKind { None, Empty, Paths, Urls, Invalid };
+HdropKind ReadHDrop(IDataObject* obj, std::vector<std::wstring>& out, STGMEDIUM* provider_lease = nullptr) {
+    out.clear();
+    if (!obj) return HdropKind::None;
+    FORMATETC fmt{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM medium{};
+    if (FAILED(obj->GetData(&fmt, &medium))) return HdropKind::None;
+    if (medium.tymed != TYMED_HGLOBAL || !medium.hGlobal) {
+        ReleaseStgMedium(&medium);
+        return HdropKind::None;
+    }
+    HDROP hdrop = static_cast<HDROP>(medium.hGlobal);
+    const UINT count = DragQueryFileW(hdrop, 0xFFFFFFFF, nullptr, 0);
+    HdropKind kind = HdropKind::Empty;
+    for (UINT i = 0; i < count; ++i) {
+        const UINT len = DragQueryFileW(hdrop, i, nullptr, 0);
+        std::wstring path(static_cast<size_t>(len) + 1, L'\0');
+        if (!len || DragQueryFileW(hdrop, i, path.data(), len + 1) != len) {
+            kind = HdropKind::Invalid;
+            break;
+        }
+        path.resize(len);
+        const auto entry = LooksLikeRepositoryUrl(path) ? HdropKind::Urls : HdropKind::Paths;
+        if (kind != HdropKind::Empty && kind != entry) {
+            kind = HdropKind::Invalid;
+            break;
+        }
+        kind = entry;
+        if (kind == HdropKind::Urls) path = RepositoryLeaf(path);
+        if (path.empty()) { kind = HdropKind::Invalid; break; }
+        out.push_back(std::move(path));
+    }
+    if (kind == HdropKind::Invalid) out.clear();
+    // pUnkForRelease can retire the actual VMware files.
+    if (kind == HdropKind::Paths && provider_lease && medium.pUnkForRelease &&
+        std::any_of(out.begin(), out.end(), common::IsVmwareTransferPath))
+        *provider_lease = medium;
+    else ReleaseStgMedium(&medium);
+    return kind;
+}
+
+bool RepositoryCopyAllowed(DWORD allowed, DWORD key_state) noexcept {
+    return (allowed & DROPEFFECT_COPY) && !(key_state & (MK_SHIFT | MK_ALT));
+}
+} // namespace
+
+bool ExtractHDropPaths(IDataObject* obj, std::vector<std::wstring>& out) {
+    if (ReadHDrop(obj, out) == HdropKind::Paths) return true;
+    out.clear();
+    return false;
+}
+
+bool ExtractHDropPaths(IDataObject* obj, std::vector<std::wstring>& out, STGMEDIUM& provider_lease) {
+    if (ReadHDrop(obj, out, &provider_lease) == HdropKind::Paths) return true;
+    out.clear();
+    return false;
+}
 bool IsShellItemId(const std::wstring& path) {
     return path.size() > 2 && path[0] == L':' && path[1] == L':';
 }
@@ -341,17 +572,75 @@ bool ExtractShellItemIds(IDataObject* obj, std::vector<std::wstring>& out) {
 }
 
 DWORD PreferredDropEffect(IDataObject* obj) {
-    if (!obj) return 0;
-    FORMATETC fmt{ (CLIPFORMAT)PreferredEffectFormat(), nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
-    STGMEDIUM medium{};
-    if (FAILED(obj->GetData(&fmt, &medium)) || !medium.hGlobal) return 0;
-    DWORD effect = 0;
-    if (DWORD* p = static_cast<DWORD*>(GlobalLock(medium.hGlobal))) {
-        effect = *p;
-        GlobalUnlock(medium.hGlobal);
+    return ReadDwordFormat(obj, static_cast<CLIPFORMAT>(PreferredEffectFormat()));
+}
+
+bool HasVirtualFileDropFormat(IDataObject* obj) {
+    if (!obj) return false;
+    return QueryHGlobalFormatExact(obj, FileDescriptorWFormat()) ||
+           QueryHGlobalFormatExact(obj, FileDescriptorAFormat());
+}
+
+bool VirtualDropMatchesPaths(const std::vector<std::wstring>& paths, const std::vector<VirtualDropItem>& items) {
+    if (paths.empty() || items.empty()) return false;
+    using Name = std::wstring_view;
+    std::vector<Name> leaves, roots;
+    for (const Name path : paths) {
+        const auto leaf = path.substr(path.find_last_of(L"\\/") + 1);
+        if (leaf.empty()) return false;
+        leaves.push_back(leaf);
     }
-    ReleaseStgMedium(&medium);
-    return effect;
+    for (const auto& item : items) {
+        const Name name = item.relative_path;
+        roots.push_back(name.substr(0, name.find(L'\\')));
+    }
+    const auto compare = [](Name a, Name b) {
+        return CompareStringOrdinal(a.data(), static_cast<int>(a.size()),
+                                    b.data(), static_cast<int>(b.size()), TRUE);
+    };
+    const auto less = [&](Name a, Name b) { return compare(a, b) == CSTR_LESS_THAN; };
+    const auto equal = [&](Name a, Name b) { return compare(a, b) == CSTR_EQUAL; };
+    std::sort(leaves.begin(), leaves.end(), less);
+    std::sort(roots.begin(), roots.end(), less);
+    roots.erase(std::unique(roots.begin(), roots.end(), equal), roots.end());
+    return leaves.size() == roots.size() && std::equal(leaves.begin(), leaves.end(), roots.begin(), equal);
+}
+
+static bool ReadVirtualFileDropInternal(IDataObject* obj, std::vector<VirtualDropItem>& items, bool verify_all) {
+    items.clear();
+    if (!obj) return false;
+    const CLIPFORMAT content_cf = FileContentsFormat();
+    if (!content_cf) return false;
+
+    const bool browser_source = IsBrowserBookmarkSource(obj);
+    std::vector<VirtualDropItem> parsed;
+    const DescriptorReadResult w_result = ReadDescriptorListW(obj, browser_source, parsed);
+    if (w_result == DescriptorReadResult::kInvalid) return false;
+    if (w_result == DescriptorReadResult::kUnavailable) {
+        if (ReadDescriptorListA(obj, browser_source, parsed) != DescriptorReadResult::kOk) {
+            return false;
+        }
+    }
+
+    if (!ValidateVirtualDropTree(parsed)) return false;
+
+    // Sample CFSTR_FILECONTENTS on up to 8 non-directory file items. Directory
+    // entries are skipped (zipfldr.dll rejects GetData on directories), and an
+    // all-empty-directory batch requires no FILECONTENTS probe.
+    constexpr size_t kMaxContentProbes = 8;
+    size_t probed = 0;
+    for (const auto& item : parsed) {
+        if (item.is_dir) continue;
+        if (!ProbeFileContents(obj, content_cf, item.descriptor_index)) return false;
+        if (++probed >= kMaxContentProbes && !verify_all) break;
+    }
+
+    items.swap(parsed);
+    return true;
+}
+
+bool ReadVirtualFileDrop(IDataObject* obj, std::vector<VirtualDropItem>& items) {
+    return ReadVirtualFileDropInternal(obj, items, false);
 }
 
 // ---------------------------------------------------------------------------
@@ -756,6 +1045,14 @@ DWORD DoFileDragDrop(const std::vector<std::wstring>& paths, DWORD allowed_effec
                      std::function<bool()> esc_consumed, const std::wstring& source_view, bool dark) {
     // Recycle rows name the original path, which may now belong to a new file.
     if (paths.empty() || fs::IsRecycleViewPath(source_view)) return DROPEFFECT_NONE;
+    // A foreign OLE target may implement MOVE as copy-and-delete itself.
+    // Phone sources have no verifiable filesystem identity for that protocol.
+    const bool shell_items = std::any_of(paths.begin(), paths.end(), IsShellItemId);
+    if (shell_items) {
+        if (!(allowed_effects & DROPEFFECT_COPY) ||
+            !std::all_of(paths.begin(), paths.end(), IsShellItemId)) return DROPEFFECT_NONE;
+        allowed_effects = DROPEFFECT_COPY;
+    }
 
     IDataObject* data = nullptr;
     FileDataObject* fallback = nullptr;
@@ -764,7 +1061,7 @@ DWORD DoFileDragDrop(const std::vector<std::wstring>& paths, DWORD allowed_effec
     // (CFSTR_SHELLIDLIST is still rendered lazily if an external shell target
     // asks for it). Shell item ids (phone/MTP) have no CF_HDROP form and still
     // build the shell IDataObject.
-    if (IsShellItemId(paths.front())) {
+    if (shell_items) {
         if (FAILED(CreateShellFilesDataObject(paths, &data)) || !data)
             return DROPEFFECT_NONE;
         WriteDwordFormat(data, (CLIPFORMAT)PreferredEffectFormat(), allowed_effects);
@@ -783,9 +1080,19 @@ DWORD DoFileDragDrop(const std::vector<std::wstring>& paths, DWORD allowed_effec
     // often answer LINK, and without it they show the no-drop cursor (#235).
     // Preferred DropEffect above keeps only the caller's copy/move, so drop
     // targets that pick a default (Explorer, Pulse) still copy or move.
-    const HRESULT drag_hr = ::DoDragDrop(data, source, allowed_effects | DROPEFFECT_LINK, &effect);
+    const DWORD offered = shell_items ? allowed_effects : allowed_effects | DROPEFFECT_LINK;
+    const HRESULT drag_hr = ::DoDragDrop(data, source, offered, &effect);
     g_active_drag_visual = nullptr;
-    if (effect == DROPEFFECT_NONE && drag_hr == DRAGDROP_S_DROP) {
+    if (shell_items) {
+        if (drag_hr == DRAGDROP_S_DROP && !source->Cancelled()) {
+            if (effect == DROPEFFECT_NONE)
+                effect = ReadDwordFormat(data, static_cast<CLIPFORMAT>(PerformedEffectFormat()));
+            if (effect != DROPEFFECT_COPY) effect = DROPEFFECT_NONE;
+        } else {
+            effect = DROPEFFECT_NONE;
+        }
+    }
+    if (!shell_items && effect == DROPEFFECT_NONE && drag_hr == DRAGDROP_S_DROP) {
         // Optimized move (Pulse, Explorer): the target moved the items itself
         // and reports NONE so that we do not delete them; it still moved.
         const DWORD logical = fallback ? fallback->LogicalEffect()
@@ -801,7 +1108,7 @@ DWORD DoFileDragDrop(const std::vector<std::wstring>& paths, DWORD allowed_effec
         visual->Finish(effect, !dropped);
         visual = nullptr;
     }
-    if (effect == DROPEFFECT_NONE) {
+    if (!shell_items && effect == DROPEFFECT_NONE) {
         if (fallback && fallback->PerformedEffect() != 0) {
             effect = fallback->PerformedEffect();
         } else if (!fallback) {
@@ -821,7 +1128,12 @@ DWORD DoFileDragDrop(const std::vector<std::wstring>& paths, DWORD allowed_effec
 WindowDropTarget::WindowDropTarget(HWND hwnd, DropTargetCallbacks cb)
     : hwnd_(hwnd), cb_(std::move(cb)) {}
 
-WindowDropTarget::~WindowDropTarget() { StopWheelHook(); StopScroll(); }
+WindowDropTarget::~WindowDropTarget() {
+    ReleaseStgMedium(&hover_hdrop_);
+    seven_zip_direct_.ClearAndDetach();
+    StopWheelHook();
+    StopScroll();
+}
 
 void WindowDropTarget::StartWheelHook() {
     if (wheel_hook_ || !IsWindow(hwnd_) || GetWindowThreadProcessId(hwnd_, nullptr) != GetCurrentThreadId()) return;
@@ -865,7 +1177,7 @@ void WindowDropTarget::StopScroll() {
 }
 
 void WindowDropTarget::TickScroll() {
-    if (!scrolling_ || sources_.empty() || !cb_.drag_scroll) return;
+    if (!scrolling_ || (sources_.empty() && !bandizip_fast_drop_) || !cb_.drag_scroll) return;
     POINT point{};
     if (!GetCursorPos(&point) || WindowFromPoint(point) != hwnd_) return;
     ScreenToClient(hwnd_, &point);
@@ -896,35 +1208,80 @@ POINT WindowDropTarget::ClientPoint(POINTL pt) const {
     return p;
 }
 
-DWORD WindowDropTarget::RouteDragOver(POINT pt, DWORD keys, DWORD allowed) const {
+DWORD WindowDropTarget::RouteDragOver(POINT pt, DWORD keys, DWORD allowed) {
+    if (bandizip_fast_drop_) {
+        allowed &= DROPEFFECT_COPY;
+        return allowed && cb_.bandizip_fast_drag_over
+            ? cb_.bandizip_fast_drag_over(pt, keys, allowed) & allowed
+            : DROPEFFECT_NONE;
+    }
     if (virtual_files_) {
+        if (repository_urls_ && !RepositoryCopyAllowed(allowed, keys)) return DROPEFFECT_NONE;
         allowed &= DROPEFFECT_COPY;
         return allowed && cb_.virtual_drag_over ? cb_.virtual_drag_over(sources_, pt, keys, allowed) & allowed
                                                 : DROPEFFECT_NONE;
     }
-    return allowed && cb_.drag_over ? cb_.drag_over(sources_, pt, keys, allowed, preferred_) & allowed
-                                    : DROPEFFECT_NONE;
+    DWORD result = allowed && cb_.drag_over
+        ? cb_.drag_over(sources_, pt, keys, allowed, preferred_) & allowed
+        : DROPEFFECT_NONE;
+    if (seven_zip_direct_.Active()) {
+        if (result != DROPEFFECT_NONE && (allowed & DROPEFFECT_COPY) && cb_.resolve_direct_drop_folder) {
+            const std::wstring direct_dir = cb_.resolve_direct_drop_folder(pt, keys, DROPEFFECT_COPY);
+            if (seven_zip_direct_.UpdateTarget(direct_dir)) {
+                result = DROPEFFECT_COPY;
+            }
+        } else {
+            seven_zip_direct_.UpdateTarget({});
+        }
+    }
+    return result;
 }
 
 HRESULT WindowDropTarget::DragEnter(IDataObject* obj, DWORD key_state, POINTL pt,
                                     DWORD* effect) {
     if (!effect) return E_POINTER;
+    seven_zip_direct_.ClearAndDetach();
     StopScroll();
     sources_.clear();
     StopWheelHook();
     preferred_ = 0;
     virtual_files_ = false;
+    repository_urls_ = false;
+    bandizip_fast_drop_ = false;
     const DWORD allowed = *effect & (DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
-    if (!ExtractHDropPaths(obj, sources_) && !ExtractShellItemIds(obj, sources_)) {
-        std::vector<FILEDESCRIPTORW> files;
+    ScopedStgMedium previous{std::exchange(hover_hdrop_, STGMEDIUM{})};
+    const auto kind = ReadHDrop(obj, sources_, &hover_hdrop_);
+    if (kind == HdropKind::Invalid) { *effect = DROPEFFECT_NONE; return S_OK; }
+    if (kind == HdropKind::Urls) {
+        // TortoiseSVN resolves repository descriptors on demand, potentially
+        // recursively over the network. Do not fetch them on pointer entry.
         if (!(allowed & DROPEFFECT_COPY) || !cb_.virtual_drag_over || !cb_.virtual_drop ||
-            !ReadVirtualDrop(obj, sources_, files)) {
+            !HasVirtualFileDropFormat(obj) || PreferredDropEffect(obj) == DROPEFFECT_LINK) {
+            sources_.clear();
             *effect = DROPEFFECT_NONE;
             return S_OK;
         }
+        repository_urls_ = true;
         virtual_files_ = true;
+    } else if (kind != HdropKind::Paths && !ExtractShellItemIds(obj, sources_)) {
+        std::vector<VirtualDropItem> virtual_items;
+        if ((allowed & DROPEFFECT_COPY) && cb_.virtual_drag_over && cb_.virtual_drop &&
+            ReadVirtualFileDrop(obj, virtual_items)) {
+            sources_.reserve(virtual_items.size());
+            for (const auto& item : virtual_items) sources_.push_back(item.relative_path);
+            virtual_files_ = true;
+        } else if (kind == HdropKind::Empty && (allowed & DROPEFFECT_COPY) &&
+                   cb_.bandizip_fast_drag_over && cb_.bandizip_fast_drop &&
+                   IsBandizipFastDropAvailable(cb_.bandizip_names)) {
+            bandizip_fast_drop_ = true;
+        } else {
+            *effect = DROPEFFECT_NONE;
+            return S_OK;
+        }
+    } else if (kind == HdropKind::Paths && cb_.resolve_direct_drop_folder) {
+        seven_zip_direct_.Attach(obj, sources_, cb_.seven_zip_formats);
     }
-    preferred_ = virtual_files_ ? DROPEFFECT_COPY : PreferredDropEffect(obj);
+    preferred_ = (virtual_files_ || bandizip_fast_drop_) ? DROPEFFECT_COPY : PreferredDropEffect(obj);
     allowed_ = allowed;
     if (allowed) StartWheelHook();
     keys_ = key_state;
@@ -936,7 +1293,7 @@ HRESULT WindowDropTarget::DragEnter(IDataObject* obj, DWORD key_state, POINTL pt
 
 HRESULT WindowDropTarget::DragOver(DWORD key_state, POINTL pt, DWORD* effect) {
     if (!effect) return E_POINTER;
-    if (sources_.empty()) {
+    if (sources_.empty() && !bandizip_fast_drop_) {
         *effect = DROPEFFECT_NONE;
         return S_OK;
     }
@@ -951,19 +1308,28 @@ HRESULT WindowDropTarget::DragOver(DWORD key_state, POINTL pt, DWORD* effect) {
 }
 
 HRESULT WindowDropTarget::DragLeave() {
+    ScopedStgMedium hover{std::exchange(hover_hdrop_, STGMEDIUM{})};
+    seven_zip_direct_.ClearAndDetach();
     StopWheelHook();
     StopScroll();
     sources_.clear();
     virtual_files_ = false;
+    repository_urls_ = false;
+    bandizip_fast_drop_ = false;
     preferred_ = 0;
     if (cb_.drag_leave) cb_.drag_leave();
     return S_OK;
 }
 
 HRESULT WindowDropTarget::Drop(IDataObject* obj, DWORD key_state, POINTL pt, DWORD* effect) {
+    ScopedStgMedium hover{std::exchange(hover_hdrop_, STGMEDIUM{})};
+    ScopedStgMedium drop_medium;
     StopWheelHook();
     StopScroll();
-    if (!effect) return E_POINTER;
+    if (!effect) {
+        seven_zip_direct_.ClearAndDetach();
+        return E_POINTER;
+    }
     const DWORD allowed = *effect & (DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
     std::vector<std::wstring> sources;
     if (!allowed) {
@@ -971,19 +1337,97 @@ HRESULT WindowDropTarget::Drop(IDataObject* obj, DWORD key_state, POINTL pt, DWO
         DragLeave();
         return S_OK;
     }
-    if (!ExtractHDropPaths(obj, sources) && !ExtractShellItemIds(obj, sources)) {
-        std::vector<FILEDESCRIPTORW> files;
-        if ((allowed & DROPEFFECT_COPY) && cb_.virtual_drop && ReadVirtualDrop(obj, sources, files))
-            *effect = cb_.virtual_drop(sources, std::move(files), obj, ClientPoint(pt), key_state, DROPEFFECT_COPY)
-                       & DROPEFFECT_COPY;
-        else
+    if (seven_zip_direct_.HasSentTarget() && (allowed & DROPEFFECT_COPY) &&
+        cb_.resolve_direct_drop_folder) {
+        const std::wstring final_dir =
+            cb_.resolve_direct_drop_folder(ClientPoint(pt), key_state, DROPEFFECT_COPY);
+        if (seven_zip_direct_.TryCommitDrop(obj, final_dir)) {
+            *effect = DROPEFFECT_COPY;
+            // seven_zip_direct_ is already detached without clearing L"", so
+            // DragLeave only resets UI drop feedback.
+            DragLeave();
+            return S_OK;
+        }
+    } else {
+        seven_zip_direct_.ClearAndDetach();
+    }
+    const auto kind = ReadHDrop(obj, sources, &drop_medium.value);
+    if (kind == HdropKind::Urls || kind == HdropKind::Invalid) {
+        *effect = DROPEFFECT_NONE;
+        std::vector<VirtualDropItem> items;
+        const auto point = ClientPoint(pt);
+        if (kind == HdropKind::Urls && RepositoryCopyAllowed(allowed, key_state) &&
+            cb_.virtual_drag_over && cb_.virtual_drop && HasVirtualFileDropFormat(obj) &&
+            PreferredDropEffect(obj) != DROPEFFECT_LINK &&
+            ReadVirtualFileDropInternal(obj, items, true) && VirtualDropMatchesPaths(sources, items)) {
+            const bool tortoise = QueryHGlobalFormatExact(obj, static_cast<CLIPFORMAT>(
+                RegisterClipboardFormatW(L"TSVN_SVNURL")));
+            std::vector<std::wstring> names;
+            names.reserve(items.size());
+            for (auto& item : items) {
+                if (tortoise) {
+                    // A repository export is a new local download. Do not
+                    // replace Windows' actual write time with the SVN revision
+                    // date, including the directory timestamps applied last.
+                    item.has_write_time = false;
+                    item.last_write_time = {};
+                    if (!item.is_dir) {
+                        item.rewind_stream = true;
+                        // TortoiseSVN uses FD_FILESIZE=0 for unknown lengths
+                        // (text export may change line endings).
+                        if (item.file_size == 0) item.has_size = false;
+                    }
+                }
+                names.push_back(item.relative_path);
+            }
+            if (cb_.virtual_drag_over(names, point, key_state, DROPEFFECT_COPY) == DROPEFFECT_COPY)
+                *effect = cb_.virtual_drop(names, std::move(items), obj, point, key_state, DROPEFFECT_COPY)
+                    & DROPEFFECT_COPY;
+        }
+        DragLeave();
+        return S_OK;
+    }
+    if (kind != HdropKind::Paths && !ExtractShellItemIds(obj, sources)) {
+        std::vector<VirtualDropItem> virtual_items;
+        if ((allowed & DROPEFFECT_COPY) && cb_.virtual_drop && ReadVirtualFileDrop(obj, virtual_items)) {
+            sources.reserve(virtual_items.size());
+            for (const auto& item : virtual_items) sources.push_back(item.relative_path);
+            *effect = cb_.virtual_drop(sources, std::move(virtual_items), obj, ClientPoint(pt),
+                                       key_state, DROPEFFECT_COPY) & DROPEFFECT_COPY;
+        } else if (kind == HdropKind::Empty && (allowed & DROPEFFECT_COPY) && cb_.bandizip_fast_drop &&
+                   IsBandizipFastDropAvailable(cb_.bandizip_names)) {
+            const std::wstring dest = cb_.bandizip_fast_drop(ClientPoint(pt), key_state, DROPEFFECT_COPY);
+            *effect = !dest.empty() && PublishBandizipFastDropPath(dest, cb_.bandizip_names)
+                ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+        } else {
             *effect = DROPEFFECT_NONE;
+        }
         DragLeave(); // reset feedback even when the worker rejected the request
         return S_OK;
     }
     // Read the preference from the dropped object itself rather than the
     // DragEnter cache: Drop is the call that decides whether originals move.
     const DWORD preferred = PreferredDropEffect(obj);
+    // A provider can offer both a retired temporary filename and valid content.
+    // Never substitute streams for a move, a link, or only part of a selection.
+    if ((allowed & DROPEFFECT_COPY) && !(key_state & (MK_SHIFT | MK_ALT)) &&
+        ((key_state & MK_CONTROL) || !(preferred & (DROPEFFECT_MOVE | DROPEFFECT_LINK))) &&
+        cb_.virtual_drop && cb_.virtual_drag_over && !sources.empty() &&
+        std::all_of(sources.begin(), sources.end(), common::IsVmwareTransferPath) &&
+        std::any_of(sources.begin(), sources.end(), common::IsPathMissingOnDisk)) {
+        std::vector<VirtualDropItem> items;
+        if (ReadVirtualFileDrop(obj, items) && VirtualDropMatchesPaths(sources, items)) {
+            std::vector<std::wstring> names;
+            for (const auto& item : items) names.push_back(item.relative_path);
+            const auto point = ClientPoint(pt);
+            if (cb_.virtual_drag_over(names, point, key_state, DROPEFFECT_COPY) == DROPEFFECT_COPY) {
+                *effect = cb_.virtual_drop(names, std::move(items), obj, point, key_state, DROPEFFECT_COPY)
+                    & DROPEFFECT_COPY;
+                DragLeave();
+                return S_OK;
+            }
+        }
+    }
     DWORD performed = cb_.drop ? cb_.drop(sources, ClientPoint(pt), key_state, allowed, preferred) & allowed
                                : DROPEFFECT_NONE;
     // Pulse never leaves deleting to the source: a move is queued as an ops
@@ -998,6 +1442,8 @@ HRESULT WindowDropTarget::Drop(IDataObject* obj, DWORD key_state, POINTL pt, DWO
     WriteDwordFormat(obj, (CLIPFORMAT)LogicalPerformedEffectFormat(), performed);
     sources_.clear();
     virtual_files_ = false;
+    repository_urls_ = false;
+    bandizip_fast_drop_ = false;
     return S_OK;
 }
 

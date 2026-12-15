@@ -1,5 +1,8 @@
 #include "../app/app_internal.h"
 #include "../app/app_input.h"
+#include "../app/context_menu.h"
+#include "../app/actions/action_args.h"
+#include "../app/session.h"
 #include "../app/single_instance_coordinator.h"
 #include "../ui/ui_renderer.h"
 #include <cstdio>
@@ -17,6 +20,9 @@ using H = ui::HitTestResult;
 int failed = 0, passed = 0, menus = 0;
 ULONGLONG started = 0;
 std::filesystem::path base, fixture;
+bool checkboxes = false;
+bool pin_checks = false;
+int pin_stage = 0;
 void Check(bool value, const char* label) {
     std::printf("[%s] %s\n", value ? "PASS" : "FAIL", label);
     std::fflush(stdout);
@@ -96,6 +102,172 @@ void Gesture(AppState& s, POINT point, int kind) {
     Input(s.hwnd, WM_LBUTTONUP, kind == 1 ? POINT{-20, -20} : point);
 }
 bool Activates(int kind) { return kind == 0 || kind == 2 || kind == 6; }
+void CheckItemBoxes(AppState& s) {
+    Home(s, 0);
+    auto* tab = ActiveTab(s);
+    if (!Ready(tab)) return;
+    s.appPrefs.item_checkboxes = true;
+    s.appPrefs.single_click_open = false;
+    s.appPrefs.hover_select = false;
+    s.renderer.SetItemClick(false, 0, true);
+    const auto bounds = D2D1::RectF(0, 0, static_cast<float>(s.compositor.Width()),
+        static_cast<float>(s.compositor.Height()));
+    const auto box = [&](int index) -> std::optional<POINT> {
+        const auto vm = BuildVm(s, false);
+        const auto& pane = vm.pane_slots.front().pane;
+        const auto cell = s.renderer.ItemRectInPane(pane, FocusedPaneRect(s), pane.ViewIndex(index));
+        const auto middle = static_cast<LONG>((cell.top + cell.bottom) * 0.5f);
+        Input(s.hwnd, WM_MOUSEMOVE, {static_cast<LONG>((cell.left + cell.right) * 0.5f), middle});
+        Frame(s);
+        const auto hovered = BuildVm(s, false);
+        const auto rect = s.renderer.ItemCheckRect(pane, cell, 0);
+        const bool details = pane.view_mode == ui::ViewMode::Details;
+        const LONG y = details ? middle : static_cast<LONG>((rect.top + rect.bottom) * 0.5f);
+        const LONG left = details ? static_cast<LONG>(cell.left) : static_cast<LONG>((rect.left + rect.right) * 0.5f);
+        const LONG right = details ? static_cast<LONG>(cell.left + 65 * s.scale) : left + 1;
+        for (LONG x = left; x < right; ++x) {
+            const auto hit = s.renderer.HitTest(hovered, bounds, static_cast<float>(x), static_cast<float>(y));
+            if (hit.region != H::RowCheck || hit.index != index) continue;
+            Input(s.hwnd, WM_MOUSEMOVE, {x, y});
+            return POINT{x, y};
+        }
+        return {};
+    };
+    using Mode = ui::ViewMode;
+    struct Case { Mode mode; bool wall; };
+    for (const auto [mode, wall] : {Case{Mode::Details, false}, Case{Mode::MediumIcons, false},
+             Case{Mode::LargeIcons, false}, Case{Mode::ExtraLargeIcons, false}, Case{Mode::LargeIcons, true}}) {
+        tab->wall = wall;
+        tab->view_mode = mode;
+        tab->icon_dip = 0;
+        tab->ClearSelection();
+        Frame(s);
+        std::printf("[CASE] view=%d wall=%d\n", static_cast<int>(mode), tab->wall);
+        const auto click = [&](int index, int gesture) {
+            const auto point = box(index);
+            if (!point) return false;
+            Gesture(s, *point, gesture);
+            return true;
+        };
+        Check(click(0, 0) && tab->SelectedCount() == 1 && tab->IsSelected(0), "first checkbox selects its item");
+        Check(click(1, 6) && tab->SelectedCount() == 2 && tab->IsSelected(0) && tab->IsSelected(1),
+            "second checkbox keeps the first without Ctrl");
+        Check(click(2, 1) && tab->SelectedCount() == 2 && !tab->IsSelected(2), "releasing outside cancels");
+        Check(click(2, 3) && tab->SelectedCount() == 2 && !tab->IsSelected(2), "losing capture cancels");
+        Check(click(0, 2) && tab->SelectedCount() == 1 && tab->IsSelected(1),
+            "moving out and back toggles only the original checkbox");
+        s.appPrefs.single_click_open = s.appPrefs.hover_select = true;
+        s.renderer.SetItemClick(true, 0, true);
+        const auto point = box(0);
+        if (point) Gesture(s, *point, 0);
+        const bool still_box = point && s.renderer.HitTest(BuildVm(s, false), bounds,
+            static_cast<float>(point->x), static_cast<float>(point->y)).region == H::RowCheck;
+        Check(still_box && tab->SelectedCount() == 2 && !TickHoverSelect(s, s.ctxHoverSince + 600),
+            "hover after clicking keeps both checks and the same hit target");
+        if (still_box) Gesture(s, *point, 0);
+        Check(still_box && tab->SelectedCount() == 1 && tab->IsSelected(1),
+            "second click without motion removes only that check in single-click mode");
+        s.appPrefs.single_click_open = s.appPrefs.hover_select = false;
+        s.renderer.SetItemClick(false, 0, true);
+    }
+}
+void CheckPinActions(AppState& s) {
+    auto& tabs = s.window_tabs;
+    OpenTabAt(s, fixture.wstring());
+    auto* first = tabs.items[tabs.active].get();
+    const auto command = [&](int cmd) {
+        return s.tabs.RunTabCommand(tabs, static_cast<int>(tabs.active), cmd);
+    };
+    Check(command(app::CmdTabPin) && tabs.items.front().get() == first &&
+          first->pinned && first->marker_from_pin && first->marker_rgb,
+          "pin command moves the active tab and assigns an automatic dot");
+    const auto automatic = first->marker_rgb;
+    Check(command(app::CmdTabPin) && !first->pinned && !first->marker_rgb && !first->marker_from_pin,
+          "unpin clears the automatic dot");
+    Check(command(app::CmdTabColorBase + 3) && command(app::CmdTabPin) && command(app::CmdTabPin) &&
+          !first->pinned && first->marker_rgb == app::TabController::Palette()[3],
+          "a manual dot chosen before pinning survives unpin");
+    command(app::CmdTabColorNone);
+    command(app::CmdTabPin);
+    int color = 0;
+    while (color < 8 && app::TabController::Palette()[color] != first->marker_rgb) ++color;
+    Check(automatic && color < 8 && command(app::CmdTabColorBase + color) &&
+          command(app::CmdTabPin) && !first->pinned && first->marker_rgb && !first->marker_from_pin,
+          "choosing the same color explicitly while pinned preserves it");
+    Check(command(app::CmdTabPin) && command(app::CmdTabColorNone) &&
+          command(app::CmdTabPin) && !first->marker_rgb && !first->marker_from_pin,
+          "removing a marker while pinned keeps the dot off");
+    auto args = json::Value::Object();
+    args.set("tab", static_cast<uint64_t>(tabs.active + 1));
+    const auto pin = app::actions::RunWithArgs(s, "tab.pin", args);
+    const auto original = first->marker_rgb;
+    args.set("tab", static_cast<uint64_t>(tabs.active + 1));
+    args.set("color", "blue");
+    const auto paint = app::actions::RunWithArgs(s, "tab.color", args);
+    Check(pin.ok && paint.ok && first->pinned && !first->marker_from_pin,
+          "color command replaces the pin marker");
+    if (paint.undo) paint.undo(s);
+    Check(first->marker_from_pin && first->marker_rgb == original,
+          "undo color restores automatic marker ownership");
+    if (pin.undo) pin.undo(s);
+    Check(!first->pinned && !first->marker_rgb && !first->marker_from_pin,
+          "undo pin after undo color leaves no marker");
+}
+void CheckPinRestart(AppState& s) {
+    const bool isolated = s.isolatedTest && s.isolatedTestPersist &&
+        std::filesystem::path(app::GetPulseDataDir()) == base / L"profile";
+    Check(isolated, "persistent pin test uses its own directory");
+    if (!isolated) return;
+    auto& tabs = s.window_tabs;
+    const auto a = (fixture / L"A_Alpha").wstring();
+    const auto b = (fixture / L"B_Beta").wstring();
+    const auto home = (fixture / L"C_Gamma").wstring();
+    const auto pin = [&](int i) { return s.tabs.RunTabCommand(tabs, i, app::CmdTabPin); };
+    auto check_saved = [&](size_t pins) {
+        // No message pump or close here: the pin itself must enqueue a snapshot.
+        const auto end = GetTickCount64() + 2000;
+        do {
+            app::SessionSnapshot parsed;
+            if (app::LoadSession(parsed) && parsed.layout_tabs.size() == tabs.items.size() &&
+                static_cast<size_t>(std::count_if(parsed.layout_tabs.begin(), parsed.layout_tabs.end(),
+                    [](const auto& tab) { return tab.pinned; })) == pins) return true;
+            Sleep(20);
+        } while (GetTickCount64() < end);
+        return false;
+    };
+    if (pin_stage == 1) {
+        s.appPrefs.startup_open = 0;
+        s.appPrefs.home_folder = home;
+        OpenTabAt(s, a);
+        Check(pin(static_cast<int>(tabs.active)) && check_saved(1), "first pin saved before autosave or shutdown");
+        OpenTabAt(s, b);
+        Check(s.tabs.RunTabCommand(tabs, static_cast<int>(tabs.active), app::CmdTabColorBase + 5) &&
+              pin(static_cast<int>(tabs.active)) && check_saved(2), "second, manually colored pin saved");
+    } else if (pin_stage == 2 || pin_stage == 3) {
+        const bool found = tabs.items.size() == 3 && tabs.items[0]->pinned && tabs.items[1]->pinned &&
+            tabs.items[0]->ActiveFolder()->current_path == fs::NormalizePath(a) &&
+            tabs.items[1]->ActiveFolder()->current_path == fs::NormalizePath(b) &&
+            tabs.items[0]->marker_from_pin && !tabs.items[1]->marker_from_pin && !tabs.items[2]->pinned;
+        Check(found, "restart restored pinned folders, order and marker origin");
+        if (!found) return;
+        if (pin_stage == 2) {
+            Check(s.appPrefs.startup_open == 0 && tabs.active == 1, "restore-last-tabs retains active tab");
+            s.appPrefs.startup_open = 1;
+            Check(s.appPrefs.Save(), "switch isolated profile to default-location startup");
+        } else {
+            Check(s.appPrefs.startup_open == 1 && tabs.active == 2 &&
+                  ActiveTab(s)->current_path == fs::NormalizePath(home),
+                  "fresh startup adds and selects home after the pins");
+            Check(pin(1) && pin(0) && check_saved(0) && tabs.items[0]->marker_rgb == 0 &&
+                  tabs.items[1]->marker_rgb == app::TabController::Palette()[5],
+                  "unpin after restart removes only the automatic dot and saves immediately");
+        }
+    } else {
+        Check(tabs.items.size() == 1 && !tabs.items.front()->pinned &&
+              ActiveTab(s)->current_path == fs::NormalizePath(home),
+              "unpin persists through another restart without stale tabs");
+    }
+}
 void CALLBACK CloseMenu(HWND, UINT, UINT_PTR, DWORD) {
     EnumThreadWindows(GetCurrentThreadId(), [](HWND hwnd, LPARAM) -> BOOL {
         wchar_t cls[100]{}; GetClassNameW(hwnd, cls, 100);
@@ -106,10 +278,13 @@ void CALLBACK CloseMenu(HWND, UINT, UINT_PTR, DWORD) {
     }, 0);
 }
 void Exercise(AppState& s) {
+    if (pin_stage) { CheckPinRestart(s); return; }
     Check(s.isolatedTest && !s.isolatedTestPersist, "real Pulse window uses isolated nonpersistent configuration");
     s.appPrefs.show_hints = false;
     s.renderer.SetRowActions(7);
     SetWindowPos(s.hwnd, nullptr, 20, 20, 1500, 850, SWP_NOZORDER | SWP_NOACTIVATE);
+    if (checkboxes) { CheckItemBoxes(s); return; }
+    if (pin_checks) { CheckPinActions(s); return; }
     ApplyLayoutPreset(s, app::LayoutPreset::TwoVertical);
     for (int pane = 0; pane < 2; ++pane) {
         FocusPane(s, PaneAtSlot(s, pane)); NavigateTo(s, fixture.wstring());
@@ -323,10 +498,34 @@ int wmain() {
     AddVectoredExceptionHandler(1, DiagnosticException);
     setvbuf(stdout, nullptr, _IONBF, 0);
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-    base = std::filesystem::current_path() / L"bench_data" / L"row-action-click-20261125" /
-           (L"run-" + std::to_wstring(GetCurrentProcessId()));
+    wchar_t output[MAX_PATH]{};
+    const DWORD length = GetEnvironmentVariableW(L"PULSE_TEST_ROW_CHECKS", output, MAX_PATH);
+    if (length >= MAX_PATH) return 2;
+    checkboxes = length != 0;
+    if (!checkboxes) {
+        const DWORD pins = GetEnvironmentVariableW(L"PULSE_TEST_ROW_PINS", output, MAX_PATH);
+        if (pins >= MAX_PATH) return 2;
+        pin_checks = pins != 0;
+    }
+    base = (checkboxes || pin_checks) ? std::filesystem::path(output) :
+        std::filesystem::current_path() / L"bench_data" / L"row-action-click-20261125";
+    if (pin_checks) {
+        wchar_t stage[4]{};
+        if (GetEnvironmentVariableW(L"PULSE_TEST_ROW_PIN_STAGE", stage, ARRAYSIZE(stage))) {
+            if (stage[0] < L'1' || stage[0] > L'4' || stage[1] || !base.is_absolute()) return 2;
+            pin_stage = stage[0] - L'0';
+            SetEnvironmentVariableW(L"PULSE_TEST_PERSIST", L"1");
+        }
+    }
+    if (!pin_stage) base /= L"run-" + std::to_wstring(GetCurrentProcessId());
     fixture = base / L"files";
-    for (const auto* name : {L"A_Alpha", L"B_Beta", L"C_Gamma"}) std::filesystem::create_directories(fixture / name);
+    if (checkboxes) {
+        std::filesystem::create_directories(fixture);
+        for (const auto* name : {L"jade.jpg", L"mist.jpg", L"violet.jpg"})
+            std::filesystem::copy_file(std::filesystem::path(L"assets/folder-cards") / name, fixture / name);
+    } else {
+        for (const auto* name : {L"A_Alpha", L"B_Beta", L"C_Gamma"}) std::filesystem::create_directories(fixture / name);
+    }
     std::filesystem::create_directories(base / L"profile");
     SetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", (base / L"profile").c_str());
     SetEnvironmentVariableW(L"LOCALAPPDATA", (base / L"profile").c_str());

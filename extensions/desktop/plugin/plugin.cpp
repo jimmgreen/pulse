@@ -23,10 +23,12 @@
 #include <pulse/workbench.h>
 
 #include "desktop_takeover_record.h"
+#include "host/host_single_instance.h"
 #include "ipc/assistant_availability.h"
 #include "ipc/desktop_ipc.h"
 #include "plugin/settings_page.h"
 #include "plugin/host_job.h"
+#include "../../../src/common/child_job.h"
 #include "plugin/preview_dispatch.h"
 
 #include <atomic>
@@ -76,12 +78,17 @@ std::wstring ResolveSiblingExecutablePath(const wchar_t* exe_name) {
     return dir;
 }
 
-// Turns Explorer's desktop icons back on after a host that hid them is gone. The plugin keeps zero static
-// USER32.dll imports, so the host executable does the window work: `pulse_desktop_host.exe --restore-icons`.
+// Turns Explorer's desktop icons back on, and brings back a taskbar hidden for the Dock, after the host that
+// took them is gone. The plugin keeps zero static USER32.dll imports, so the host executable does the window
+// work: `pulse_desktop_host.exe --restore-icons`.
 bool RecoverOrphanedTakeoverDynamic(bool extension_enabled) noexcept {
+    // Never restore native desktop icons behind another live replacement host's back.
+    if (host::IsActiveDesktopHostRunning()) return false;
+
     const desktop_takeover::TakeoverState st = desktop_takeover::ReadState();
-    if (!st.active) return false;
-    if (extension_enabled && desktop_takeover::detail::ProcessAlive(st.host_pid)) return false;
+    const bool taskbar_orphaned = desktop_takeover::TaskbarRecordOrphaned(desktop_takeover::ReadTaskbarRecord());
+    if (!st.active && !taskbar_orphaned) return false;
+    if (!taskbar_orphaned && extension_enabled && desktop_takeover::detail::ProcessAlive(st.host_pid)) return false;
 
     bool spawned = false;
     const std::wstring host_exe = ResolveSiblingExecutablePath(L"pulse_desktop_host.exe");
@@ -145,9 +152,10 @@ public:
     ~DesktopPluginInstance() { Destroy(); }
 
     PulseStatus RegisterEntryHooks() {
-        // Recover any orphaned desktop icon takeover left by a previous killed host session.
+        // Recover any orphaned desktop icon takeover left by a previous killed host session (only when that
+        // host is gone: a host of another running Pulse still owns the icons).
         if (!IsHeadlessTestMode()) {
-            RecoverOrphanedTakeoverDynamic(false);
+            RecoverOrphanedTakeoverDynamic(true);
         }
 
         if (host_.query_interface(host_.context, Sv(PULSE_DISPATCH_INTERFACE),
@@ -214,7 +222,12 @@ public:
             [this](std::string_view cmd) {
                 OnSettingsCommand(cmd);
             },
-            assistant_enabled);
+            assistant_enabled,
+            [this]() {
+                if (pipe_.IsConnected()) {
+                    pipe_.Send(ipc::MessageType::SettingsSync, ++next_req_id_, "{\"request_host_sync\":true}");
+                }
+            });
         if (page_st != PULSE_OK) {
             return page_st;
         }
@@ -394,6 +407,38 @@ private:
         if (commands_.register_command(commands_.context, &vd, &vcid) == PULSE_OK && vcid != 0) {
             registered_commands_.push_back({vcid, "desktop-set-video-wallpaper"});
         }
+
+        // Folder mapping (#24): right-click a folder in Pulse -> 「映射到桌面格子」 creates a desktop group that
+        // shows that folder's content; right-click the blank area of a folder -> the same for the folder shown.
+        struct MapSpec {
+            const char* id;
+            const char* title;
+            uint32_t kinds;
+            uint32_t min_sel;
+            uint32_t max_sel;
+        };
+        static constexpr MapSpec kMapSpecs[] = {
+            {"desktop-map-folder", "映射到桌面格子", PULSE_COMMAND_DIRECTORIES, 1, 1},
+            {"desktop-map-current-folder", "将此文件夹映射到桌面格子", PULSE_COMMAND_BACKGROUND, 0, 4096},
+        };
+        for (const auto& ms : kMapSpecs) {
+            PulseCommandDescriptor md{};
+            md.size = sizeof(md);
+            md.id = Sv(ms.id);
+            md.title = Sv(ms.title);
+            md.icon = PULSE_ICON_FOLDER;
+            md.kinds = ms.kinds;
+            md.min_selection = ms.min_sel;
+            md.max_selection = ms.max_sel;
+            md.invoke = &OnCommandInvoked;
+            md.user = this;
+            md.group = Sv("桌面整理");
+            md.icon_name = Sv("folder");
+            PulseCommandId mcid = 0;
+            if (commands_.register_command(commands_.context, &md, &mcid) == PULSE_OK && mcid != 0) {
+                registered_commands_.push_back({mcid, ms.id});
+            }
+        }
     }
 
     void UnregisterStaticCommands() noexcept {
@@ -416,6 +461,15 @@ private:
                             sel->entries[0].path.length > 0) {
                             const std::string path_utf8 = CopySv(sel->entries[0].path);
                             self->DispatchHostActionWithPath("set-video-wallpaper", path_utf8);
+                        }
+                    } else if (name == "desktop-map-folder") {
+                        if (sel && sel->entry_count == 1 && sel->entries && sel->entries[0].path.data &&
+                            sel->entries[0].path.length > 0) {
+                            self->DispatchHostActionWithPath("map-folder-to-new-group", CopySv(sel->entries[0].path));
+                        }
+                    } else if (name == "desktop-map-current-folder") {
+                        if (sel && sel->directory.data && sel->directory.length > 0) {
+                            self->DispatchHostActionWithPath("map-folder-to-new-group", CopySv(sel->directory));
                         }
                     } else {
                         self->DispatchHostAction(name);
@@ -581,23 +635,11 @@ private:
                       L"\"%ls\" --pipe \"%ls\" --parent-pid %lu",
                       host_exe.c_str(), pipe_name.c_str(), GetCurrentProcessId());
 
-        STARTUPINFOW si{};
-        si.cb = sizeof(si);
         PROCESS_INFORMATION pi{};
-        if (!CreateProcessW(host_exe.c_str(), cmdline, nullptr, nullptr, FALSE,
-                            CREATE_SUSPENDED | CREATE_NO_WINDOW,
-                            nullptr, nullptr, &si, &pi)) {
+        if (!pulse::process::CreateJobChild(job_handle_, host_exe.c_str(), cmdline,
+                                           CREATE_NO_WINDOW, nullptr, {}, {}, pi)) {
             pipe_.Stop();
             settings_page_.SetStatusText("无法启动桌面宿主进程");
-            return;
-        }
-
-        // Never run an unsupervised host after job assignment fails.
-        if (!AssignProcessToJobObject(job_handle_, pi.hProcess) || ResumeThread(pi.hThread) == DWORD(-1)) {
-            TerminateProcess(pi.hProcess, ERROR_PROCESS_ABORTED);
-            CloseHandle(pi.hThread);
-            CloseHandle(pi.hProcess);
-            pipe_.Stop();
             return;
         }
         CloseHandle(pi.hThread);
@@ -618,6 +660,7 @@ private:
     void StopHostProcess(bool graceful) noexcept {
         stopping_host_.store(true, std::memory_order_release);
         ++host_generation_;
+        settings_page_.ResetHostHandshake();
 
         if (process_wait_handle_) {
             UnregisterWaitEx(process_wait_handle_, INVALID_HANDLE_VALUE);
@@ -662,12 +705,24 @@ private:
         }
         StopHostProcess(false);
 
-        // Immediately ensure native desktop icons are visible if host crashed!
-        if (!IsHeadlessTestMode()) {
-            RecoverOrphanedTakeoverDynamic(false);
+        if (exit_code == desktop_takeover::kHostExitDesktopOwned) {
+            // Another live host (e.g. a second Pulse) already shows the desktop: never mount a second surface
+            // over it, and leave its icon takeover alone.
+            settings_page_.SetStatusText("另一个 Pulse 正在显示桌面整理，这里不再重复接管桌面");
+            return;
         }
 
-        if (exit_code == 0 || !settings_page_.Prefs().enabled) {
+        // Taken over by a newer host (single instance): it owns the desktop now; no restart.
+        if (exit_code == 0) {
+            return;
+        }
+
+        // Immediately ensure native desktop icons are visible if host crashed (the record names a dead host).
+        if (!IsHeadlessTestMode()) {
+            RecoverOrphanedTakeoverDynamic(true);
+        }
+
+        if (!settings_page_.Prefs().enabled) {
             return;
         }
 
@@ -747,8 +802,22 @@ private:
             if (json.find("\"paths\"") != std::string_view::npos) {
                 watched_desktop_paths_ = ParseJsonStringArray(json, "paths");
             }
+            {
+                std::string vname, vstatus;
+                const bool has_vname = ipc::JsonFindString(json, "video_name", vname);
+                const bool has_vstatus = ipc::JsonFindString(json, "video_status", vstatus);
+                if (has_vname || has_vstatus) {
+                    settings_page_.SetVideoWallpaperStatus(vname, vstatus);
+                }
+            }
             last_tag_sync_hash_ = 0;
-            pipe_.Send(ipc::MessageType::SettingsSync, ++next_req_id_, settings_page_.Prefs().ToJson());
+            // Never push compile-time default prefs before initial async settings_get finishes:
+            // OnHostHello() returns empty while loading, full prefs once loaded, or request_host_sync
+            // when extension-settings is missing/empty so host's desktop_layout_state.json survives.
+            const std::string sync_payload = settings_page_.OnHostHello();
+            if (!sync_payload.empty()) {
+                pipe_.Send(ipc::MessageType::SettingsSync, ++next_req_id_, sync_payload);
+            }
             SendCurrentAppearance();
             SendCurrentTraySnapshot();
             SyncTagsToDesktop(true);
@@ -772,16 +841,13 @@ private:
         }
 
         case ipc::MessageType::SettingsSync: {
-            DesktopPrefs updated = settings_page_.Prefs();
-            updated.ApplyJson(json);
-            updated.enabled = settings_page_.Prefs().enabled;
-            settings_page_.UpdateFromHostProcess(updated);
             std::string vname, vstatus;
             const bool has_vname = ipc::JsonFindString(json, "video_name", vname);
             const bool has_vstatus = ipc::JsonFindString(json, "video_status", vstatus);
             if (has_vname || has_vstatus) {
                 settings_page_.SetVideoWallpaperStatus(vname, vstatus);
             }
+            settings_page_.ApplySyncFromHost(json);
             break;
         }
 

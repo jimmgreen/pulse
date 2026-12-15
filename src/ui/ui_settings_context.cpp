@@ -1,5 +1,6 @@
 #include "ui_renderer.h"
 #include "ui_renderer_internal.h"
+#include "settings_page_ids.h"
 
 #include "../app/keymap.h"
 #include <algorithm>
@@ -121,6 +122,35 @@ void MainRenderer::DrawSettingsPulseMenu(const WindowViewModel& vm,const D2D1_RE
             painter_.DrawText(l10n::Get(l10n::StringId::WindowsAppCommands).c_str(),D2D1::RectF(r.left+36*s,r.top,r.right-28*s,r.bottom),
                               compositor_->TextFormat(),theme.text);
         }
+        // Three-way icon style: click the value to cycle 原本 -> 宽版 -> 窄版.
+        if(const auto r=l.context_icon_style_row;r.bottom>r.top) {
+            const bool hot=hot_hit(69);
+            if(hot) painter_.FillRoundedRect(r,6*s,theme.fill_hover);
+            const float mid=(r.top+r.bottom)*0.5f;
+            DrawIconText(r.left+10*s,mid-8*s,16*s,16*s,L"\xE8C8",L"",theme.text_secondary,0.75f);
+            static constexpr I kStyles[]={I::SettingsContextIconOriginal,I::SettingsContextIconWide,I::SettingsContextIconNarrow};
+            const int style=std::clamp(vm.settings_context_icon_style,0,2);
+            const auto value=D2D1::RectF(r.right-12*s-56*s,mid-11*s,r.right-12*s,mid+11*s);
+            painter_.FillRoundedRect(value,5*s,hot ? theme.fill_hover : theme.fill_input);
+            painter_.StrokeRoundedRect(value,5*s,theme.stroke_card,1);
+            painter_.DrawText(l10n::Get(kStyles[style]),value,compositor_->SmallFormat(),theme.text,
+                              fluent::HorizontalAlignment::Center);
+            painter_.DrawText(l10n::Get(I::SettingsContextLargeIcons),D2D1::RectF(r.left+36*s,r.top,value.left-8*s,r.bottom),
+                              compositor_->SmallFormat(),theme.text);
+        }
+    }
+
+    if (const auto r=l.context_open_with_mru_row;r.bottom>r.top) {
+        painter_.DrawText(l10n::Get(I::SettingsOpenWithMru),D2D1::RectF(r.left+10*s,r.top,r.right-10*s,r.top+29*s),
+                          compositor_->SmallFormat(),theme.text);
+        const int cap=vm.settings_open_with_mru;
+        const std::wstring value=cap<0 ? l10n::Get(I::ChangeAll) : cap==0 ? l10n::Get(I::Off) : std::to_wstring(cap);
+        fluent::ButtonSpec choice{};
+        choice.bounds=l.context_open_with_mru_choice;
+        choice.text=value;
+        choice.drop_down=true;
+        choice.state.hovered=IsHovered(vm,HitTestResult::SettingsDropdown,kSettingsDropdownOpenWithMru);
+        painter_.DrawButton(choice);
     }
 
     // ---- middle card: head, presets, rows ----
@@ -137,7 +167,7 @@ void MainRenderer::DrawSettingsPulseMenu(const WindowViewModel& vm,const D2D1_RE
                                 std::to_wstring(total-off)+l10n::Get(l10n::StringId::Shown).c_str()+std::to_wstring(off)+l10n::Get(l10n::StringId::Hidden_3).c_str();
         painter_.DrawText(keys,D2D1::RectF(h.left+24*s+title_w,h.top,l.pulse_restore.left-8*s,h.bottom),compositor_->SmallFormat(),theme.text_secondary);
         // 恢复默认: the page's quiet head button, live once something changed.
-        bool any=vm.settings_builtin_hidden!=0;
+        bool any=vm.settings_builtin_hidden!=0 || vm.settings_layout_custom;
         for(int i=0;i<static_cast<int>(app::BuiltinMenuSurface::Count);++i) any|=PulseMenuOrderCustom(vm,static_cast<app::BuiltinMenuSurface>(i));
         const auto& r=l.pulse_restore;
         if(any && hot_hit(67)) painter_.FillRoundedRect(r,6*s,theme.fill_hover);
@@ -148,8 +178,9 @@ void MainRenderer::DrawSettingsPulseMenu(const WindowViewModel& vm,const D2D1_RE
         hline(card_rc.left,card_rc.right,h.bottom,theme.stroke_divider);
     }
     {
-        // Presets as filter chips; 自定义 only reports a hand-made mix.
-        const auto active=app::BuiltinMenuPresetFor(vm.settings_builtin_hidden);
+        // Presets as filter chips (精简 / 标准 / 完整: which rows stay on the
+        // first level, the rest go to 「更多」); 自定义 reports a hand-made mix.
+        const int active=vm.settings_layout_custom ? 3 : std::clamp(vm.settings_menu_layout,0,2);
         static constexpr I kPresetName[]={I::ContextPresetSlim,I::ContextPresetStandard,I::ContextPresetFull,I::ContextPresetCustom};
         const auto& first=l.pulse_preset[0];
         painter_.DrawText(l10n::Get(l10n::StringId::Preset).c_str(),D2D1::RectF(card_rc.left+12*s,first.top,first.left,first.bottom),
@@ -212,6 +243,13 @@ void MainRenderer::DrawSettingsPulseMenu(const WindowViewModel& vm,const D2D1_RE
             painter_.DrawBadge(spec);
             badge_right-=w+6*s;
         };
+        // Where a shown row sits in the folded menu: 第一层 or 「更多」.
+        // Clicking the row walks 第一层 → 更多 → 隐藏.
+        if(hit>=0 && on && vm.settings_context_tab!=2 && row.item!=app::BuiltinMenuItem::Properties &&
+           row.item!=app::BuiltinMenuItem::FolderProperties && row.item!=app::BuiltinMenuItem::Undo) {
+            const bool in_more=(vm.settings_builtin_more & app::BuiltinMenuBit(row.item))!=0;
+            badge(l10n::Get(in_more ? I::CtxMenuMore : I::CtxMenuPlaceTop),in_more ? fluent::BadgeKind::Neutral : fluent::BadgeKind::Accent);
+        }
         if(row.shortcut && *row.shortcut) {
             const std::wstring key=app::ShownShortcut(row.shortcut);  // the user's key
             if(!key.empty()) badge(key,fluent::BadgeKind::Keycap);

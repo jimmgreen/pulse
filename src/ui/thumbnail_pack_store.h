@@ -10,7 +10,9 @@
 #include <cstring>
 #include <filesystem>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -26,17 +28,13 @@ public:
         MicroThumbData thumb;
     };
 
-    MicroThumbPack() {
-        InitializeSRWLock(&io_lock_);
-        InitializeSRWLock(&index_lock_);
-    }
-
+    MicroThumbPack() = default;
     ~MicroThumbPack() { Close(); }
 
     MicroThumbPack(const MicroThumbPack&) = delete;
     MicroThumbPack& operator=(const MicroThumbPack&) = delete;
 
-    static uint64_t IdentityHash(const std::wstring& path) noexcept {
+    static uint64_t IdentityHash(std::wstring_view path) noexcept {
         uint64_t hash = 14695981039346656037ull;
         for (wchar_t ch : path) {
             if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch + (L'a' - L'A'));
@@ -55,8 +53,10 @@ public:
         return hash;
     }
 
-    bool Open(const std::filesystem::path& root_dir, bool read_only) {
+    bool Open(const std::filesystem::path& root_dir, bool read_only, bool* defer_compaction = nullptr) {
         std::lock_guard wlock(write_mutex_);
+        std::unique_lock state(state_mutex_);
+        if (defer_compaction) *defer_compaction = false;
         CloseLocked();
         if (root_dir.empty()) return false;
 
@@ -67,21 +67,33 @@ public:
 
         if (!OpenHandlesLocked()) return false;
         ScanExistingLocked();
+        state.unlock();
         if (!read_only_ && write_offset_ > kSoftMaxPackBytes) {
-            CompactLocked();
+            if (defer_compaction) *defer_compaction = true;
+            else CompactLocked();
         }
+        return read_handle_ != INVALID_HANDLE_VALUE;
+    }
+
+    bool Compact() {
+        std::lock_guard wlock(write_mutex_);
+        if (!read_only_ && write_offset_ > kSoftMaxPackBytes) CompactLocked();
         return read_handle_ != INVALID_HANDLE_VALUE;
     }
 
     void Close() noexcept {
         std::lock_guard wlock(write_mutex_);
+        std::unique_lock state(state_mutex_);
         CloseLocked();
     }
 
     bool Clear() noexcept {
         std::lock_guard wlock(write_mutex_);
         const auto path = pack_path_;
+        std::unique_lock state(state_mutex_);
         CloseLocked();
+        decltype(index_){}.swap(index_);
+        state.unlock();
         if (path.empty()) return true;
         std::error_code ec;
         std::filesystem::remove(path, ec);
@@ -90,29 +102,20 @@ public:
 
     bool Contains(uint64_t identity_hash, int64_t mtime, uint64_t file_size) const noexcept {
         if (!identity_hash) return false;
-        AcquireSRWLockShared(&index_lock_);
+        std::shared_lock state(state_mutex_);
         const auto it = index_.find(identity_hash);
-        const bool match = it != index_.end() && it->second.mtime == mtime && it->second.file_size == file_size;
-        ReleaseSRWLockShared(&index_lock_);
-        return match;
+        return it != index_.end() && it->second.mtime == mtime && it->second.file_size == file_size;
     }
 
     bool Read(uint64_t identity_hash, int64_t mtime, uint64_t file_size, MicroThumbData& out) const {
-        if (!identity_hash) return false;
-        Entry entry{};
-        AcquireSRWLockShared(&index_lock_);
+        // An offset and the handle it addresses must belong to the same pack.
+        std::shared_lock state(state_mutex_);
         const auto it = index_.find(identity_hash);
-        const bool found = it != index_.end() && it->second.mtime == mtime && it->second.file_size == file_size;
-        if (found) entry = it->second;
-        ReleaseSRWLockShared(&index_lock_);
-        if (!found || entry.block_bytes == 0) return false;
-
+        if (it == index_.end()) return false;
+        const Entry& entry = it->second;
+        if (entry.mtime != mtime || entry.file_size != file_size || !entry.block_bytes) return false;
         std::vector<uint8_t> blocks(entry.block_bytes);
-        AcquireSRWLockShared(&io_lock_);
-        const bool ok = read_handle_ != INVALID_HANDLE_VALUE &&
-            ReadPositional(read_handle_, entry.offset, blocks.data(), entry.block_bytes);
-        ReleaseSRWLockShared(&io_lock_);
-        if (!ok) return false;
+        if (!ReadPositional(read_handle_, entry.offset, blocks.data(), entry.block_bytes)) return false;
 
         out.width = entry.width;
         out.height = entry.height;
@@ -126,14 +129,14 @@ public:
     }
 
     size_t AppendBatch(const std::vector<PendingRecord>& records) {
-        if (records.empty() || read_only_) return 0;
+        if (records.empty()) return 0;
         std::lock_guard wlock(write_mutex_);
         if (write_handle_ == INVALID_HANDLE_VALUE || write_offset_ >= kHardMaxPackBytes) return 0;
 
         uint64_t cursor = write_offset_;
         if (cursor < sizeof(PackFileHeader)) {
             PackFileHeader fh{};
-            if (!WritePositionalLocked(0, &fh, sizeof(fh))) return 0;
+            if (!WritePositional(write_handle_, 0, &fh, sizeof(fh))) return 0;
             cursor = sizeof(PackFileHeader);
             write_offset_ = cursor;
         }
@@ -179,47 +182,34 @@ public:
             std::memcpy(buffer.data() + hdr_pos + sizeof(PackRecordHeader),
                         rec.thumb.blocks.data(), hdr.block_bytes);
 
-            Entry e{};
-            e.offset = cursor + hdr_pos + sizeof(PackRecordHeader);
-            e.mtime = rec.mtime;
-            e.file_size = rec.file_size;
-            e.source_width = rec.thumb.source_width;
-            e.source_height = rec.thumb.source_height;
-            e.width = rec.thumb.width;
-            e.height = rec.thumb.height;
-            e.content_width = rec.thumb.content_width;
-            e.content_height = rec.thumb.content_height;
-            e.block_bytes = hdr.block_bytes;
-            e.format = rec.thumb.format;
-            staged.push_back({rec.identity_hash, e});
+            staged.push_back({rec.identity_hash, EntryFromHeader(hdr, cursor + hdr_pos)});
         }
 
         if (buffer.empty()) return 0;
-        if (!WritePositionalLocked(cursor, buffer.data(), buffer.size())) return 0;
+        if (!WritePositional(write_handle_, cursor, buffer.data(), buffer.size())) return 0;
         write_offset_ = cursor + buffer.size();
 
-        AcquireSRWLockExclusive(&index_lock_);
-        for (const auto& s : staged) {
-            index_[s.identity_hash] = s.entry;
-        }
-        ReleaseSRWLockExclusive(&index_lock_);
+        std::unique_lock state(state_mutex_);
+        for (const auto& s : staged) index_[s.identity_hash] = s.entry;
         return staged.size();
     }
 
     size_t EntryCount() const noexcept {
-        AcquireSRWLockShared(&index_lock_);
-        const size_t n = index_.size();
-        ReleaseSRWLockShared(&index_lock_);
-        return n;
+        std::shared_lock state(state_mutex_);
+        return index_.size();
     }
 
-    uint64_t FileBytes() const noexcept { return write_offset_; }
+    uint64_t FileBytes() const noexcept {
+        std::lock_guard wlock(write_mutex_);
+        return write_offset_;
+    }
 
 private:
     static constexpr uint64_t kFileMagic = 0x314B504F5243494Dull;  // "MICROPK1"
     // Version 1 may contain vertically inverted top-down Shell DIBs.
     static constexpr uint32_t kFileVersion = 2u;
     static constexpr uint32_t kRecordMagic = 0x4345524Du;          // "MREC"
+    static constexpr size_t kChunkBytes = 256u << 10;
     static constexpr uint64_t kSoftMaxPackBytes = 64ull << 20;
     static constexpr uint64_t kHardMaxPackBytes = 96ull << 20;
 
@@ -262,6 +252,11 @@ private:
         uint8_t format = 0;
     };
 
+    static Entry EntryFromHeader(const PackRecordHeader& header, uint64_t pos) noexcept {
+        return {pos + sizeof(header), header.mtime, header.file_size, header.source_width, header.source_height,
+                header.width, header.height, header.content_width, header.content_height, header.block_bytes, header.format};
+    }
+
     struct ThreadIoEvent {
         HANDLE handle = nullptr;
         ThreadIoEvent() noexcept : handle(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
@@ -275,28 +270,19 @@ private:
         return ev.handle;
     }
 
-    static bool IsValidHeader(const PackRecordHeader& hdr) noexcept {
-        if (hdr.magic != kRecordMagic || hdr.identity_hash == 0) return false;
-        if (hdr.width < 4u || hdr.width > kMicroThumbMaxEdge || (hdr.width & 3u) != 0) return false;
-        if (hdr.height < 4u || hdr.height > kMicroThumbMaxEdge || (hdr.height & 3u) != 0) return false;
-        if (hdr.content_width == 0 || hdr.content_width > hdr.width) return false;
-        if (hdr.content_height == 0 || hdr.content_height > hdr.height) return false;
-        if (hdr.format != kMicroThumbFormatBc1 && hdr.format != kMicroThumbFormatBc3) return false;
-        const uint32_t block_size = hdr.format == kMicroThumbFormatBc3 ? 16u : 8u;
-        const uint32_t expected = (uint32_t(hdr.width) / 4u) * (uint32_t(hdr.height) / 4u) * block_size;
-        return hdr.block_bytes == expected;
+    template<typename Image>
+    static bool ValidBlocks(const Image& image, size_t bytes) noexcept {
+        if (image.width < 4u || image.width > kMicroThumbMaxEdge || (image.width & 3u) != 0) return false;
+        if (image.height < 4u || image.height > kMicroThumbMaxEdge || (image.height & 3u) != 0) return false;
+        if (!image.content_width || image.content_width > image.width ||
+            !image.content_height || image.content_height > image.height) return false;
+        if (image.format != kMicroThumbFormatBc1 && image.format != kMicroThumbFormatBc3) return false;
+        const size_t block_size = image.format == kMicroThumbFormatBc3 ? 16u : 8u;
+        return bytes == (image.width / 4u) * (image.height / 4u) * block_size;
     }
 
     static bool IsValidRecord(const PendingRecord& rec) noexcept {
-        if (rec.identity_hash == 0) return false;
-        if (rec.thumb.width < 4u || rec.thumb.width > kMicroThumbMaxEdge || (rec.thumb.width & 3u) != 0) return false;
-        if (rec.thumb.height < 4u || rec.thumb.height > kMicroThumbMaxEdge || (rec.thumb.height & 3u) != 0) return false;
-        if (rec.thumb.content_width == 0 || rec.thumb.content_width > rec.thumb.width) return false;
-        if (rec.thumb.content_height == 0 || rec.thumb.content_height > rec.thumb.height) return false;
-        if (rec.thumb.format != kMicroThumbFormatBc1 && rec.thumb.format != kMicroThumbFormatBc3) return false;
-        const uint32_t block_size = rec.thumb.format == kMicroThumbFormatBc3 ? 16u : 8u;
-        const size_t expected = size_t(rec.thumb.width / 4u) * (rec.thumb.height / 4u) * block_size;
-        return rec.thumb.blocks.size() == expected;
+        return rec.identity_hash && ValidBlocks(rec.thumb, rec.thumb.blocks.size());
     }
 
     static bool ReadPositional(HANDLE handle, uint64_t offset, void* dst, size_t bytes) noexcept {
@@ -326,41 +312,25 @@ private:
         return true;
     }
 
-    bool WritePositionalLocked(uint64_t offset, const void* src, size_t bytes) noexcept {
+    static bool WritePositional(HANDLE handle, uint64_t offset, const void* src, size_t bytes) noexcept {
         HANDLE ev = ThreadEventHandle();
-        if (!ev) return false;
-        AcquireSRWLockShared(&io_lock_);
-        const HANDLE wh = write_handle_;
-        bool ok_all = wh != INVALID_HANDLE_VALUE;
+        if (!ev || handle == INVALID_HANDLE_VALUE) return false;
         size_t done = 0;
-        while (ok_all && done < bytes) {
+        while (done < bytes) {
             const uint64_t pos = offset + done;
             const DWORD want = static_cast<DWORD>((std::min<size_t>)(bytes - done, 1u << 20));
             ResetEvent(ev);
             OVERLAPPED ov{};
-            ov.Offset = static_cast<DWORD>(pos & 0xFFFFFFFFull);
-            ov.OffsetHigh = static_cast<DWORD>((pos >> 32) & 0xFFFFFFFFull);
+            ov.Offset = static_cast<DWORD>(pos);
+            ov.OffsetHigh = static_cast<DWORD>(pos >> 32);
             ov.hEvent = ev;
             DWORD wrote = 0;
-            BOOL ok = WriteFile(wh, static_cast<const uint8_t*>(src) + done, want, &wrote, &ov);
-            if (!ok) {
-                const DWORD err = GetLastError();
-                if (err == ERROR_IO_PENDING) {
-                    ok = GetOverlappedResult(wh, &ov, &wrote, TRUE);
-                }
-                if (!ok) {
-                    ok_all = false;
-                    break;
-                }
-            }
-            if (wrote == 0) {
-                ok_all = false;
-                break;
-            }
+            if (!WriteFile(handle, static_cast<const uint8_t*>(src) + done, want, &wrote, &ov) &&
+                (GetLastError() != ERROR_IO_PENDING || !GetOverlappedResult(handle, &ov, &wrote, TRUE))) return false;
+            if (!wrote) return false;
             done += wrote;
         }
-        ReleaseSRWLockShared(&io_lock_);
-        return ok_all;
+        return true;
     }
 
     bool OpenHandlesLocked() noexcept {
@@ -378,30 +348,21 @@ private:
                 return false;
             }
         }
-        AcquireSRWLockExclusive(&io_lock_);
         read_handle_ = rh;
         write_handle_ = wh;
-        ReleaseSRWLockExclusive(&io_lock_);
         return true;
     }
 
     void CloseLocked() noexcept {
         CloseHandlesOnlyLocked();
-        AcquireSRWLockExclusive(&index_lock_);
         index_.clear();
-        ReleaseSRWLockExclusive(&index_lock_);
         write_offset_ = 0;
     }
 
     void CloseHandlesOnlyLocked() noexcept {
-        AcquireSRWLockExclusive(&io_lock_);
-        const HANDLE rh = read_handle_;
-        const HANDLE wh = write_handle_;
-        read_handle_ = INVALID_HANDLE_VALUE;
-        write_handle_ = INVALID_HANDLE_VALUE;
-        ReleaseSRWLockExclusive(&io_lock_);
-        if (wh != INVALID_HANDLE_VALUE) CloseHandle(wh);
-        if (rh != INVALID_HANDLE_VALUE) CloseHandle(rh);
+        if (write_handle_ != INVALID_HANDLE_VALUE) CloseHandle(write_handle_);
+        if (read_handle_ != INVALID_HANDLE_VALUE) CloseHandle(read_handle_);
+        write_handle_ = read_handle_ = INVALID_HANDLE_VALUE;
     }
 
     void ScanExistingLocked() {
@@ -419,184 +380,98 @@ private:
             return;
         }
 
-        // Stream linearly in 256 KiB chunks so opening 10k+ records finishes in milliseconds.
-        constexpr size_t kChunkBytes = 256u << 10;
-        std::vector<uint8_t> chunk;
-        uint64_t pos = sizeof(PackFileHeader);
-        uint64_t last_good = sizeof(PackFileHeader);
-        std::unordered_map<uint64_t, Entry> parsed;
-        parsed.reserve(4096);
-
-        while (pos + sizeof(PackRecordHeader) <= total_size) {
-            const size_t to_read = static_cast<size_t>((std::min<uint64_t>)(total_size - pos, kChunkBytes));
-            chunk.resize(to_read);
-            if (!ReadPositional(read_handle_, pos, chunk.data(), to_read)) break;
-
-            size_t cursor = 0;
-            bool stopped = false;
-            bool need_next_chunk = false;
-            while (cursor + sizeof(PackRecordHeader) <= chunk.size()) {
-                PackRecordHeader hdr{};
-                std::memcpy(&hdr, chunk.data() + cursor, sizeof(hdr));
-                if (!IsValidHeader(hdr)) {
-                    stopped = true;
-                    break;
-                }
-                const uint64_t rec_total = sizeof(PackRecordHeader) + uint64_t(hdr.block_bytes);
-                if (pos + cursor + rec_total > total_size) {
-                    stopped = true;
-                    break;
-                }
-                Entry e{};
-                e.offset = pos + cursor + sizeof(PackRecordHeader);
-                e.mtime = hdr.mtime;
-                e.file_size = hdr.file_size;
-                e.source_width = hdr.source_width;
-                e.source_height = hdr.source_height;
-                e.width = hdr.width;
-                e.height = hdr.height;
-                e.content_width = hdr.content_width;
-                e.content_height = hdr.content_height;
-                e.block_bytes = hdr.block_bytes;
-                e.format = hdr.format;
-                parsed[hdr.identity_hash] = e;
-
-                last_good = pos + cursor + rec_total;
-                if (cursor + rec_total <= chunk.size()) {
-                    cursor += static_cast<size_t>(rec_total);
-                } else {
-                    need_next_chunk = true;
-                    break;
-                }
+        // Only the header must fit in this chunk. A payload may straddle its end.
+        std::vector<uint8_t> chunk(static_cast<size_t>((std::min<uint64_t>)(total_size, kChunkBytes)));
+        index_.reserve(static_cast<size_t>((std::min<uint64_t>)(total_size / 2048, 4096)));
+        write_offset_ = sizeof(PackFileHeader);
+        while (write_offset_ + sizeof(PackRecordHeader) <= total_size) {
+            const auto start = write_offset_;
+            const size_t bytes = static_cast<size_t>((std::min<uint64_t>)(total_size - start, chunk.size()));
+            if (!ReadPositional(read_handle_, start, chunk.data(), bytes)) break;
+            while (write_offset_ + sizeof(PackRecordHeader) <= start + bytes) {
+                PackRecordHeader header{};
+                std::memcpy(&header, chunk.data() + (write_offset_ - start), sizeof(header));
+                const auto end = write_offset_ + sizeof(header) + header.block_bytes;
+                if (header.magic != kRecordMagic || !header.identity_hash || end > total_size ||
+                    !ValidBlocks(header, header.block_bytes)) return;
+                index_[header.identity_hash] = EntryFromHeader(header, write_offset_);
+                write_offset_ = end;
             }
-            if (stopped) break;
-            if (!need_next_chunk && pos == last_good) break;
-            pos = last_good;
         }
-
-        AcquireSRWLockExclusive(&index_lock_);
-        index_ = std::move(parsed);
-        ReleaseSRWLockExclusive(&index_lock_);
-        write_offset_ = last_good;
     }
 
     void CompactLocked() {
-        if (read_handle_ == INVALID_HANDLE_VALUE || write_handle_ == INVALID_HANDLE_VALUE) return;
-        std::vector<std::pair<uint64_t, Entry>> items;
-        AcquireSRWLockShared(&index_lock_);
-        items.reserve(index_.size());
-        for (const auto& kv : index_) items.push_back(kv);
-        ReleaseSRWLockShared(&index_lock_);
-        std::sort(items.begin(), items.end(), [](const auto& a, const auto& b) {
-            return a.second.offset > b.second.offset;
+        if (read_handle_ == INVALID_HANDLE_VALUE || write_handle_ == INVALID_HANDLE_VALUE || index_.empty()) return;
+        // Only the writer can change the index. Keep pointers instead of duplicating
+        // all entries, and copy the most recent records in original append order.
+        std::vector<Entry*> entries;
+        entries.reserve(index_.size());
+        for (auto& [hash, entry] : index_) entries.push_back(&entry);
+        std::sort(entries.begin(), entries.end(), [](const Entry* a, const Entry* b) {
+            return a->offset > b->offset;
         });
-
-        const auto tmp_path = pack_path_.wstring() + L".compact.tmp";
-        HANDLE th = CreateFileW(tmp_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, nullptr);
-        if (th == INVALID_HANDLE_VALUE) return;
-
-        HANDLE ev = ThreadEventHandle();
-        auto write_tmp = [&](uint64_t off, const void* ptr, size_t n) -> bool {
-            if (!ev) return false;
-            size_t d = 0;
-            while (d < n) {
-                const uint64_t p = off + d;
-                const DWORD w = static_cast<DWORD>((std::min<size_t>)(n - d, 1u << 20));
-                OVERLAPPED ov{};
-                ov.Offset = static_cast<DWORD>(p & 0xFFFFFFFFull);
-                ov.OffsetHigh = static_cast<DWORD>((p >> 32) & 0xFFFFFFFFull);
-                ov.hEvent = ev;
-                DWORD wrote = 0;
-                BOOL ok = WriteFile(th, static_cast<const uint8_t*>(ptr) + d, w, &wrote, &ov);
-                if (!ok) {
-                    if (GetLastError() == ERROR_IO_PENDING) ok = GetOverlappedResult(th, &ov, &wrote, TRUE);
-                    if (!ok || !wrote) return false;
-                }
-                d += wrote;
-            }
-            return true;
-        };
-
-        PackFileHeader fh{};
-        std::vector<uint8_t> out_buf;
-        out_buf.reserve(512u << 10);
-        out_buf.resize(sizeof(fh));
-        std::memcpy(out_buf.data(), &fh, sizeof(fh));
-
-        uint64_t file_offset = 0;
-        uint64_t kept_bytes = sizeof(fh);
         constexpr uint64_t kKeepBudget = 40ull << 20;
-        std::unordered_map<uint64_t, Entry> new_index;
-        new_index.reserve(items.size());
-        std::vector<uint8_t> read_buf;
-        bool write_ok = true;
-
-        for (const auto& [hash, old_entry] : items) {
-            if (kept_bytes + sizeof(PackRecordHeader) + old_entry.block_bytes > kKeepBudget) break;
-            read_buf.resize(old_entry.block_bytes);
-            if (!ReadPositional(read_handle_, old_entry.offset, read_buf.data(), old_entry.block_bytes)) {
-                continue;
-            }
-            PackRecordHeader hdr{};
-            hdr.magic = kRecordMagic;
-            hdr.block_bytes = old_entry.block_bytes;
-            hdr.identity_hash = hash;
-            hdr.mtime = old_entry.mtime;
-            hdr.file_size = old_entry.file_size;
-            hdr.source_width = old_entry.source_width;
-            hdr.source_height = old_entry.source_height;
-            hdr.width = old_entry.width;
-            hdr.height = old_entry.height;
-            hdr.content_width = old_entry.content_width;
-            hdr.content_height = old_entry.content_height;
-            hdr.format = old_entry.format;
-
-            const uint64_t rec_start = file_offset + out_buf.size();
-            const size_t pos = out_buf.size();
-            out_buf.resize(pos + sizeof(hdr) + read_buf.size());
-            std::memcpy(out_buf.data() + pos, &hdr, sizeof(hdr));
-            std::memcpy(out_buf.data() + pos + sizeof(hdr), read_buf.data(), read_buf.size());
-
-            Entry ne = old_entry;
-            ne.offset = rec_start + sizeof(hdr);
-            new_index[hash] = ne;
-            kept_bytes += sizeof(hdr) + read_buf.size();
-
-            if (out_buf.size() >= (256u << 10)) {
-                if (!write_tmp(file_offset, out_buf.data(), out_buf.size())) {
-                    write_ok = false;
-                    break;
-                }
-                file_offset += out_buf.size();
-                out_buf.clear();
-            }
+        uint64_t kept = sizeof(PackFileHeader);
+        size_t count = 0;
+        for (const auto* entry : entries) {
+            kept += sizeof(PackRecordHeader) + entry->block_bytes;
+            if (kept > kKeepBudget) break;
+            ++count;
         }
-        if (write_ok && !out_buf.empty()) {
-            if (!write_tmp(file_offset, out_buf.data(), out_buf.size())) write_ok = false;
-            else file_offset += out_buf.size();
+        if (!count) return;
+        entries.resize(count);
+        std::reverse(entries.begin(), entries.end());
+
+        std::vector<uint8_t> chunk(kChunkBytes);
+        const auto tmp = pack_path_.wstring() + L".compact.tmp";
+        HANDLE file = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                  FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return;
+        PackFileHeader header{};
+        bool ok = WritePositional(file, 0, &header, sizeof(header));
+        uint64_t dest = sizeof(header);
+        // One read per chunk, closing holes left by superseded records in place.
+        for (size_t i = 0; ok && i < entries.size();) {
+            const uint64_t start = entries[i]->offset - sizeof(PackRecordHeader);
+            const size_t bytes = static_cast<size_t>((std::min<uint64_t>)(chunk.size(), write_offset_ - start));
+            ok = ReadPositional(read_handle_, start, chunk.data(), bytes);
+            if (!ok) break;
+            size_t used = 0;
+            while (i < entries.size() && entries[i]->offset + entries[i]->block_bytes <= start + bytes) {
+                const Entry& entry = *entries[i++];
+                const size_t length = sizeof(PackRecordHeader) + entry.block_bytes;
+                const size_t from = static_cast<size_t>(entry.offset - sizeof(PackRecordHeader) - start);
+                if (used != from) std::memmove(chunk.data() + used, chunk.data() + from, length);
+                used += length;
+            }
+            ok = used && WritePositional(file, dest, chunk.data(), used);
+            dest += used;
         }
-        CloseHandle(th);
-        std::error_code ec;
-        if (write_ok) {
+        CloseHandle(file);
+        if (ok) {
+            // Do not invalidate any published offsets until replacement succeeds.
+            std::unique_lock state(state_mutex_);
             CloseHandlesOnlyLocked();
-            if (MoveFileExW(tmp_path.c_str(), pack_path_.c_str(), MOVEFILE_REPLACE_EXISTING) &&
-                OpenHandlesLocked()) {
-                AcquireSRWLockExclusive(&index_lock_);
-                index_ = std::move(new_index);
-                ReleaseSRWLockExclusive(&index_lock_);
-                write_offset_ = file_offset;
+            if (MoveFileExW(tmp.c_str(), pack_path_.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+                const uint64_t first = entries.front()->offset;
+                std::erase_if(index_, [first](const auto& item) { return item.second.offset < first; });
+                uint64_t offset = sizeof(header);
+                for (auto* entry : entries) {
+                    entry->offset = offset + sizeof(PackRecordHeader);
+                    offset = entry->offset + entry->block_bytes;
+                }
+                write_offset_ = dest;
+                OpenHandlesLocked();
                 return;
             }
             OpenHandlesLocked();
         }
-        std::filesystem::remove(tmp_path, ec);
+        DeleteFileW(tmp.c_str());
     }
 
     std::filesystem::path pack_path_;
     bool read_only_ = false;
-    mutable SRWLOCK io_lock_{};
-    mutable SRWLOCK index_lock_{};
+    mutable std::shared_mutex state_mutex_;
     mutable std::mutex write_mutex_;
     HANDLE read_handle_ = INVALID_HANDLE_VALUE;
     HANDLE write_handle_ = INVALID_HANDLE_VALUE;

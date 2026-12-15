@@ -1,5 +1,6 @@
 #include "context_menu_controller.h"
 #include "ctx_session_lease.h"
+#include "menu_usage.h"
 #include "../common/context_diagnostics.h"
 #include "../common/localization.h"
 
@@ -8,6 +9,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cwctype>
+#include <iterator>
 #include <unordered_set>
 #include <windows.h>
 
@@ -36,6 +38,24 @@ bool SameComCommand(const ops::ShellMenuItem& cached, const ops::ShellMenuItem& 
         return false;
     if (!cached.verb.empty() || !live.verb.empty()) return cached.verb == live.verb;
     return cached.text == live.text;
+}
+
+// Cached IDs are synthetic. Only one enabled command in the same handler and
+// submenu can consume a click. Never ask the host to guess by label or verb.
+uint32_t ArchiveRoute(const std::vector<ops::ShellMenuItem>& items,
+                      const ops::ShellMenuItem& leaf, const std::wstring& parent) {
+    const auto parents = ParentKeys(items);
+    uint32_t found = 0;
+    for (size_t i = 0; i < items.size(); ++i) {
+        const auto& item = items[i];
+        if (!item.id || (item.id >= ContextMenuController::kPredictedIdFirst &&
+                         item.id <= ContextMenuController::kPredictedIdLast)) continue;
+        if (parents[i] != parent || !SameComCommand(leaf, item) || leaf.text != item.text ||
+            (leaf.clsid.empty() && leaf.handler != item.handler)) continue;
+        if (found || !item.enabled) return 0;
+        found = item.id;
+    }
+    return found;
 }
 
 // A partial answer laid over rows painted from the cache: matched rows take
@@ -136,6 +156,7 @@ ui::FluentMenuItem ShellDisplayEntry(const ShellMenuEntry& entry) {
     ui::FluentMenuItem row;
     row.command = entry.command;
     row.text = entry.text;
+    if (entry.node_configurable) row.placement_key = entry.node_key;
     row.mnemonic = entry.mnemonic;
     row.enabled = entry.enabled;
     row.icon = entry.icon;
@@ -185,23 +206,24 @@ std::vector<ui::FluentMenuItem> ReconcileCtxDisplay(
     };
     std::vector<std::wstring> fresh_keys;
     fresh_keys.reserve(fresh.size());
-    for (const auto& row : fresh) fresh_keys.push_back(lower(row.text));
-    std::vector<char> used(fresh.size(), 0);
+    for (const auto& row : fresh) fresh_keys.push_back(row.placement_key.empty() ? lower(row.text) : row.placement_key);
+    const size_t missing = shown.size();
+    std::vector<size_t> shown_at(fresh.size(), missing);
     CtxReconcileStats result;
     std::vector<ui::FluentMenuItem> out = shown;
     for (size_t i = 0; i < out.size(); ++i) {
         const bool separator = shown[i].separator_after;
-        const std::wstring key = lower(shown[i].text);
+        const std::wstring key = shown[i].placement_key.empty() ? lower(shown[i].text) : shown[i].placement_key;
         size_t match = fresh.size();
         if (!key.empty()) {
             for (size_t j = 0; j < fresh.size(); ++j) {
-                if (!used[j] && fresh_keys[j] == key) { match = j; break; }
+                if (shown_at[j] == missing && fresh_keys[j] == key) { match = j; break; }
             }
         }
         if (match < fresh.size()) {
-            used[match] = 1;
+            shown_at[match] = i;
             out[i] = fresh[match];
-        } else if (!key.empty()) {
+        } else if (!key.empty() && out[i].command != CmdSettingsContextMenu) {
             // Predicted, but this selection does not have it: keep the place.
             out[i].enabled = false;
             for (auto& child : out[i].children) child.enabled = false;
@@ -209,18 +231,34 @@ std::vector<ui::FluentMenuItem> ReconcileCtxDisplay(
         }
         out[i].separator_after = separator;
     }
-    const size_t shown_count = out.size();
-    for (size_t j = 0; j < fresh.size(); ++j) {
-        if (used[j] || fresh[j].text.empty()) continue;
-        if (!append_late) {
-            ++result.withheld;
-            continue;
+    // Preserve existing siblings' relative order. Put new commands before
+    // the next already-visible row in the canonical display, not after the
+    // settings footer. The backward minimum keeps late siblings ordered even
+    // if an earlier partial response froze two existing rows in reverse.
+    std::vector<size_t> insert_before(fresh.size(), missing);
+    // A cold menu may exchange the standalone settings footer for a More
+    // submenu with its own Settings. Keep the visible footer as an anchor.
+    size_t anchor = !shown.empty() && shown.back().command == CmdSettingsContextMenu ? missing - 1 : missing;
+    for (size_t j = fresh.size(); j-- > 0;) {
+        if (shown_at[j] != missing) anchor = (std::min)(anchor, shown_at[j]);
+        else if (!fresh[j].text.empty()) {
+            if (append_late) {
+                insert_before[j] = anchor;
+                ++result.late;
+            } else ++result.withheld;
         }
-        ui::FluentMenuItem row = fresh[j];
-        row.separator_after = false;
-        if (result.late == 0 && shown_count > 0) out[shown_count - 1].separator_after = true;
-        out.push_back(std::move(row));
-        ++result.late;
+    }
+    if (result.late) {
+        std::vector<std::vector<size_t>> slots(out.size() + 1);
+        for (size_t j = 0; j < fresh.size(); ++j)
+            if (shown_at[j] == missing && !fresh[j].text.empty()) slots[insert_before[j]].push_back(j);
+        std::vector<ui::FluentMenuItem> merged;
+        merged.reserve(out.size() + result.late);
+        for (size_t i = 0; i <= out.size(); ++i) {
+            for (size_t j : slots[i]) merged.push_back(fresh[j]);
+            if (i < out.size()) merged.push_back(std::move(out[i]));
+        }
+        out = std::move(merged);
     }
     context_diagnostics::Batch diagnostic(L"reconcile");
     diagnostic.Number(L"greyed", result.greyed);
@@ -444,6 +482,12 @@ void ContextMenuController::StartQuery(
         return;
     }
     Close();
+    const auto now = GetTickCount64();
+    std::erase_if(archive_clicks_, [&](const auto& entry) {
+        if (now - entry.second.since <= kDrainMs) return false;
+        if (operations_.close) operations_.close(entry.first);
+        return true;
+    });
     if (draining_.token != 0 && draining_.token != token_ &&
         GetTickCount64() - draining_.since > kDrainMs) {
         if (operations_.close) operations_.close(draining_.token);
@@ -557,13 +601,47 @@ std::vector<ui::FluentMenuItem> ContextMenuController::BuildDisplay(
     // Compose already discovers identities. A default display needs only the
     // legacy filtering/grouping; do not allocate the same node keys twice.
     // Read choices on every build so a new hide/order takes effect immediately.
-    AppendShellSection(display, ApplyExplorerPrefsImpl(prefs, entries, HasNodeChoices(prefs)));
-    ui::FluentMenuItem manage;
-    manage.command = CmdSettingsContextMenu;
-    manage.text = pulse::l10n::Get(pulse::l10n::StringId::ManageContext);
-    manage.glyph = L"\xE713";
-    if (!display.empty()) display.back().separator_after = true;
-    display.push_back(std::move(manage));
+    const size_t shell_begin = display.size();
+    const auto shell_entries = ApplyExplorerPrefsImpl(prefs, entries, HasNodeChoices(prefs));
+    AppendShellSection(display, shell_entries);
+    std::vector<FoldShellInfo> shell;
+    shell.reserve(shell_entries.size());
+    for (const auto& entry : shell_entries) {
+        FoldShellInfo info;
+        info.text = entry.text;
+        info.node_key = entry.node_key;
+        info.group = ShellRowGroup(entry.verb, entry.clsid, entry.source_identity);
+        const std::wstring verb = ipc::ToLowerVerb(entry.verb);
+        info.open_with = verb == L"openas" ||
+            _wcsicmp(entry.clsid.c_str(), L"{09799AFB-AD67-11d1-ABCD-00C04FC30936}") == 0 ||
+            entry.text.rfind(L"\x6253\x5F00\x65B9\x5F0F", 0) == 0 ||   // 打开方式
+            entry.text.rfind(L"\x6253\x958B\x65B9\x5F0F", 0) == 0 ||   // 打開方式
+            _wcsnicmp(entry.text.c_str(), L"Open with", 9) == 0;
+        shell.push_back(std::move(info));
+    }
+    // Folded menu: the shape follows the placements frozen at the open; the
+    // live prefs only change row states. The manage row lands in 「更多」, or
+    // last when nothing folds.
+    FoldContext fold;
+    fold.layout = fold_layout_valid_ ? &fold_layout_ : &prefs;
+    fold.live = &prefs;
+    fold.surface = background_ ? BuiltinMenuSurface::Background : BuiltinMenuSurface::Item;
+    fold.recent = fold_recent_;
+    fold.uses = [](const std::wstring& key) { return MenuUsage::Instance().Count(key); };
+    fold.pending = !AnswersComplete() || deferred_base_items_pending_;
+    display = FoldContextMenu(std::move(display), shell_begin, shell, fold, fold_);
+    // A title-based preference is imported only after the fold has found an
+    // exact, unambiguous live row for it. Future files need only the stable ID.
+    for (size_t slot = 0; slot < fold_.pin_keys.size(); ++slot) {
+        const auto& key = fold_.pin_keys[slot];
+        const auto& legacy = fold_.pin_legacy_keys[slot];
+        if (legacy.empty() || prefs.RowPlacement(key) != MenuPlacement::Default) continue;
+        const auto old = prefs.RowPlacement(legacy);
+        if (old == MenuPlacement::Default) continue;
+        prefs.SetRowPlacement(key, old);
+        prefs.SetRowPlacement(legacy, MenuPlacement::Default);
+        prefs_changed = true;
+    }
     for (const auto& row : display) {
         diagnostic.Row(row.enabled ? L"candidate-enabled" : L"candidate-disabled", row.text);
         for (const auto& child : row.children) diagnostic.Row(child.enabled ? L"candidate-child-enabled" : L"candidate-child-disabled", child.text);
@@ -591,6 +669,12 @@ bool ContextMenuController::MayGrowAfterOpen() const {
 std::vector<ui::FluentMenuItem> ContextMenuController::BuildOpenDisplay(
     ContextMenuPrefs& prefs, const std::vector<ui::FluentMenuItem>& base_items,
     bool& prefs_changed) {
+    fold_layout_ = ContextMenuPrefs{};
+    fold_layout_.persist = false;
+    fold_layout_.menu_layout = prefs.menu_layout;
+    fold_layout_.row_place = prefs.row_place;
+    fold_layout_valid_ = true;
+    fold_recent_ = MenuUsage::Instance().Recent(8, MenuUsage::Today());
     auto display = BuildDisplay(prefs, base_items, prefs_changed);
     reconcile_stats_ = {};
     pending_stats_ = {};
@@ -601,10 +685,26 @@ std::vector<ui::FluentMenuItem> ContextMenuController::BuildOpenDisplay(
 }
 
 std::vector<ui::FluentMenuItem> ContextMenuController::ReconcileDisplay(
-    ContextMenuPrefs& prefs, bool& prefs_changed, uint64_t now) {
+    ContextMenuPrefs& prefs, bool& prefs_changed, uint64_t now, bool allow_growth, bool explicit_reflow) {
     if (shown_.empty()) return {};  // not a menu BuildOpenDisplay made
     const auto fresh = BuildDisplay(prefs, base_items_, prefs_changed);
-    auto out = ReconcileCtxDisplay(shown_, fresh, &pending_stats_);
+    if (explicit_reflow) {
+        const auto captions = [](const auto& rows) {
+            std::vector<std::wstring> keys;
+            for (const auto& row : rows) if (row.placement_key.starts_with(L"native-caption:"))
+                keys.push_back(row.placement_key);
+            return keys;
+        };
+        if (captions(shown_) != captions(fresh)) {
+            // A full block needs a canonical reflow, including removing its
+            // old caption/More copy rather than greying either out.
+            pending_stats_ = {};
+            return fresh;
+        }
+    }
+    const auto shown = ShownWithPinnedHere(fresh);
+    if (!allow_growth) return ReconcileCtxDisplay(shown, fresh, &pending_stats_, false);
+    auto out = ReconcileCtxDisplay(shown, fresh, &pending_stats_);
     if (pending_stats_.late == 0 || AnswersComplete()) {
         late_since_ = 0;
         return out;
@@ -616,7 +716,84 @@ std::vector<ui::FluentMenuItem> ContextMenuController::ReconcileDisplay(
     }
     // More answers are coming: patch the shown rows, keep the late ones for
     // a single growth step.
-    return ReconcileCtxDisplay(shown_, fresh, &pending_stats_, false);
+    return ReconcileCtxDisplay(shown, fresh, &pending_stats_, false);
+}
+
+// Apply explicit moves in both directions without disturbing unrelated rows.
+// Newly pinned rows take their fresh places; unpinned rows leave at once. Every other
+// row stays where it is (ReconcileCtxDisplay maps the fresh contents).
+std::vector<ui::FluentMenuItem> ContextMenuController::ShownWithPinnedHere(
+    const std::vector<ui::FluentMenuItem>& fresh) const {
+    std::vector<ui::FluentMenuItem> shown = shown_;
+    if (!fold_layout_valid_) return shown;
+    // The key of a row pinned from 「更多」 (folded at the open), else null.
+    const auto moved_key = [&](const ui::FluentMenuItem& row) -> const std::wstring* {
+        if (!IsCtxPinCommand(row.context_command)) return nullptr;
+        const size_t slot = CtxPinSlot(row.context_command);
+        if (slot >= fold_.pin_keys.size()) return nullptr;
+        const std::wstring& key = fold_.pin_keys[slot];
+        const bool folded = FoldEffectivePlacement(fold_layout_, key, fold_.pin_groups[slot],
+                                                   fold_.pin_open_with[slot] != 0, fold_.pin_legacy_keys[slot]) == MenuPlacement::More;
+        return folded ? &key : nullptr;
+    };
+    const auto lower = [](const std::wstring& text) {
+        std::wstring out = text;
+        for (auto& c : out) c = static_cast<wchar_t>(std::towlower(c));
+        return out;
+    };
+    bool returned_to_more = false;
+    for (size_t i = shown.size(); i-- > 0;) {
+        const std::wstring* key = moved_key(shown[i]);
+        if (!key || fold_.here.contains(*key)) continue;
+        if (shown[i].separator_after && i > 0) shown[i - 1].separator_after = true;
+        shown.erase(shown.begin() + static_cast<std::ptrdiff_t>(i));
+        returned_to_more = true;
+    }
+    const auto find_shown = [&](const ui::FluentMenuItem& row) {
+        const std::wstring want = lower(row.text);
+        for (size_t i = 0; i < shown.size(); ++i) {
+            if (!row.placement_key.empty()) {
+                if (shown[i].placement_key == row.placement_key) return i;
+            } else if (shown[i].placement_key.empty() && !shown[i].text.empty() && lower(shown[i].text) == want) return i;
+        }
+        return shown.size();
+    };
+    if (returned_to_more) {
+        const auto is_more = [](const ui::FluentMenuItem& row) { return row.placement_key == L"pulse:context-more"; };
+        const auto more = std::find_if(fresh.begin(), fresh.end(), is_more);
+        if (more != fresh.end() && std::none_of(shown.begin(), shown.end(), is_more)) {
+            // In an unfolded menu the very first unpin creates More. Insert it
+            // now, not with late provider rows; its footer replaces root Settings.
+            std::erase_if(shown, [](const auto& row) { return row.placement_key == L"pulse:context-settings"; });
+            size_t before = shown.size();
+            for (auto it = std::next(more); it != fresh.end(); ++it) {
+                before = find_shown(*it);
+                if (before < shown.size()) break;
+            }
+            if (before > 0) shown[before - 1].separator_after = true;
+            shown.insert(shown.begin() + static_cast<std::ptrdiff_t>(before), *more);
+        }
+    }
+    for (size_t j = 0; j < fresh.size(); ++j) {
+        const std::wstring* key = moved_key(fresh[j]);
+        if (!key || !fold_.here.contains(*key) || fresh[j].text.empty()) continue;
+        if (find_shown(fresh[j]) < shown.size()) continue;
+        size_t before = shown.size();
+        for (size_t k = j; k-- > 0 && before == shown.size();)
+            if (!fresh[k].text.empty()) before = find_shown(fresh[k]);
+        if (before < shown.size()) {
+            shown[before].separator_after = fresh[j - 1].separator_after;
+            ++before;
+        } else {
+            // The first canonical row has no preceding anchor.
+            for (size_t k = j + 1; k < fresh.size(); ++k) {
+                before = find_shown(fresh[k]);
+                if (before < shown.size()) break;
+            }
+        }
+        shown.insert(shown.begin() + static_cast<std::ptrdiff_t>(before), fresh[j]);
+    }
+    return shown;
 }
 
 bool ContextMenuController::TryReplaceBaseFlyout(const std::wstring& text,
@@ -689,12 +866,55 @@ bool ContextMenuController::ExecuteShellCommand(
         };
         if (!capture_snapshot(menu_com_items_))
             capture_snapshot(com_items_);
-        if (!com_ready_ && wait_until_ready) wait_until_ready();
-        const uint32_t live = has_snapshot ? ResolveLiveComId(snapshot, snap_parent) : 0;
+        if (token_ && has_snapshot && clicked >= kPredictedIdFirst && clicked <= kPredictedIdLast &&
+            (ipc::IsArchiveProvider(snapshot.clsid, snapshot.handler) ||
+             ipc::IsArchiveCommand(snap_parent, snapshot.verb, snapshot.text))) {
+            if (snapshot.enabled && !snapshot.has_children && operations_.invoke &&
+                query_cache_generation_ == cache_generation_) {
+                if (const auto route = ArchiveRoute(com_items_, snapshot, snap_parent)) {
+                    operations_.invoke(token_, route, {}, {});
+                    token_ = 0;
+                } else if (!com_ready_) {
+                    archive_clicks_.emplace(token_, ArchiveClick{
+                        std::move(snapshot), std::move(snap_parent), GetTickCount64() });
+                    token_ = 0;
+                }
+            }
+            Close();
+            if (refresh_folder) refresh_folder();
+            return true;
+        }
+        // A partial host answer already carries a stable wire route for each
+        // completed handler. Do not block input waiting for unrelated handlers
+        // when this exact, non-predicted leaf can already be dispatched.
+        uint32_t exact_partial_id = 0;
+        if (!com_ready_ && token_ && has_snapshot && snapshot.enabled &&
+            !snapshot.has_children && snapshot.id != 0 &&
+            !(snapshot.id >= kPredictedIdFirst && snapshot.id <= kPredictedIdLast)) {
+            const auto parents = ParentKeys(com_items_);
+            for (size_t i = 0; i < com_items_.size(); ++i) {
+                const auto& item = com_items_[i];
+                if (item.id == snapshot.id && item.enabled && !item.has_children &&
+                    item.clsid == snapshot.clsid && parents[i] == snap_parent &&
+                    item.child == snapshot.child && item.depth == snapshot.depth &&
+                    item.text == snapshot.text && item.verb == snapshot.verb) {
+                    exact_partial_id = item.id;
+                    break;
+                }
+            }
+        }
+        if (exact_partial_id == 0 && !com_ready_ && wait_until_ready) wait_until_ready();
+        const uint32_t live = exact_partial_id != 0 ? exact_partial_id :
+                              has_snapshot ? ResolveLiveComId(snapshot, snap_parent) : 0;
         // A recycled session-local ID cannot stand in for a missing action.
         if (token_ && (live != 0 ||
                        (!com_ready_ && (!snapshot.text.empty() || !snapshot.verb.empty())))) {
-            if (operations_.invoke) operations_.invoke(token_, live, snapshot.verb, snapshot.text);
+            if (operations_.invoke) {
+                // A live partial wire route is scoped to this host session.
+                // If it disappeared, never let the host guess by label/verb.
+                if (exact_partial_id != 0) operations_.invoke(token_, live, {}, {});
+                else operations_.invoke(token_, live, snapshot.verb, snapshot.text);
+            }
             token_ = 0;
         }
         Close();
@@ -857,6 +1077,10 @@ bool ContextMenuController::CompleteStaticVerbs(const std::wstring& extension,
 
 void ContextMenuController::InvalidateCaches() {
     ++cache_generation_;
+    if (operations_.close) {
+        for (const auto& entry : archive_clicks_) operations_.close(entry.first);
+    }
+    archive_clicks_.clear();
     if (draining_.token != 0 && operations_.close) operations_.close(draining_.token);
     draining_ = {};
     static_cache_.clear();
@@ -1023,6 +1247,19 @@ ContextMenuController::QueryCompletion ContextMenuController::CompleteComQuery(
     uint32_t token, std::vector<ops::ShellMenuItem> items, uint64_t completed_at,
     bool partial, std::vector<ops::ShellMenuHandlerStatus> handlers) {
     QueryCompletion result;
+    if (const auto pending = archive_clicks_.find(token); pending != archive_clicks_.end()) {
+        const auto& click = pending->second;
+        const bool expired = completed_at > click.since && completed_at - click.since > kDrainMs;
+        const auto id = expired ? 0 : ArchiveRoute(items, click.leaf, click.parent);
+        if (id || expired || !partial) {
+            archive_clicks_.erase(pending);
+            if (id && operations_.invoke) operations_.invoke(token, id, {}, {});
+            else if (partial && operations_.close) operations_.close(token);
+        }
+        // This answer is not for the visible menu. The caller closes a
+        // rejected final answer; a queued invoke consumes its token first.
+        return result;
+    }
     if (token != 0 && token == draining_.token && token != token_) {
         if (!partial) {
             if (draining_.generation == cache_generation_)
@@ -1322,10 +1559,90 @@ void ContextMenuController::OpenMenu(std::vector<ui::FluentMenuItem> base_items)
     menu_static_verbs_ = static_verbs_;
     display_snapshot_valid_ = true;
     menu_open_ = true;
+    fold_ = {};
+    fold_layout_valid_ = false;
+}
+
+bool ContextMenuController::PinState(const ContextMenuPrefs& prefs, int command, std::wstring& text,
+                                     bool& now_top) const {
+    if (!IsCtxPinCommand(command)) return false;
+    const size_t slot = CtxPinSlot(command);
+    if (slot >= fold_.pin_keys.size()) return false;
+    text = fold_.pin_texts[slot];
+    now_top = FoldEffectivePlacement(prefs, fold_.pin_keys[slot], fold_.pin_groups[slot],
+                                     fold_.pin_open_with[slot] != 0, fold_.pin_legacy_keys[slot]) == MenuPlacement::Top;
+    return true;
+}
+
+bool ContextMenuController::TogglePin(ContextMenuPrefs& prefs, int command, std::wstring& text, bool& now_top) {
+    bool was_top = false;
+    if (!PinState(prefs, command, text, was_top)) return false;
+    const size_t slot = CtxPinSlot(command);
+    const std::wstring& key = fold_.pin_keys[slot];
+    fold_.hidden_now.erase(key);
+    const bool default_top = FoldDefaultTop(key, fold_.pin_groups[slot], fold_.pin_open_with[slot] != 0,
+                                            prefs.menu_layout);
+    now_top = !was_top;
+    if (now_top) {
+        if (CtxPinFromMore(command)) fold_.here.insert(key);
+    } else {
+        fold_.here.erase(key);
+        // Explicitly unpinning also changes the current menu's frozen shape.
+        // Without this, a row present on open cannot move until reopening.
+        if (fold_layout_valid_) fold_layout_.SetRowPlacement(key, MenuPlacement::More);
+    }
+    const auto& legacy_key = fold_.pin_legacy_keys[slot];
+    if (!legacy_key.empty()) prefs.SetRowPlacement(legacy_key, MenuPlacement::Default);
+    // Leave a stable override even if it equals the preset: another title's
+    // old pin should not resurrect an explicitly unpinned command.
+    const bool stable = key.starts_with(L"native:") || key.starts_with(L"native-group:") || key.starts_with(L"n:");
+    prefs.SetRowPlacement(key, !stable && now_top == default_top ? MenuPlacement::Default
+                  : now_top ? MenuPlacement::Top : MenuPlacement::More);
+    return true;
+}
+
+bool ContextMenuController::HidePinRow(ContextMenuPrefs& prefs, int command, std::wstring& text) {
+    bool top = false;
+    if (!PinState(prefs, command, text, top)) return false;
+    const size_t slot = CtxPinSlot(command);
+    const std::wstring& key = fold_.pin_keys[slot];
+    BuiltinMenuItem builtin = BuiltinMenuItem::Count;
+    if (key.rfind(L"b:", 0) == 0) {
+        for (int i = 0; i < kBuiltinMenuItemCount; ++i)
+            if (BuiltinMenuKey(static_cast<BuiltinMenuItem>(i)) == std::wstring_view(key).substr(2))
+                builtin = static_cast<BuiltinMenuItem>(i);
+    }
+    if (builtin != BuiltinMenuItem::Count) prefs.SetBuiltinVisible(builtin, false);
+    else prefs.SetRowPlacement(key, MenuPlacement::Hidden);
+    fold_.hidden_now.insert(key);
+    fold_.here.erase(key);
+    return true;
+}
+
+std::wstring ContextMenuController::UsageKeyForCommand(int command) const {
+    if (command == 0 || IsCtxPinCommand(command)) return {};
+    const auto it = fold_.command_keys.find(command);
+    return it == fold_.command_keys.end() ? std::wstring{} : it->second;
+}
+
+void ContextMenuController::RecordUsage(int command) const {
+    const std::wstring key = UsageKeyForCommand(command);
+    if (!key.empty()) MenuUsage::Instance().Record(key);
 }
 
 void ContextMenuController::DeferBaseItems(std::function<std::vector<ui::FluentMenuItem>()> resolve) {
     deferred_base_items_ = std::move(resolve);
+}
+
+void InsertNativeContextRows(std::vector<ui::FluentMenuItem>& items,
+                             std::vector<ui::FluentMenuItem> rows) {
+    if (rows.empty()) return;
+    auto at = std::find_if(items.begin(), items.end(), [](const auto& row) { return row.command == CmdCopyPath; });
+    if (at == items.end())
+        at = std::find_if(items.begin(), items.end(), [](const auto& row) { return row.command == CmdProperties; });
+    if (at != items.begin()) std::prev(at)->separator_after = true;
+    if (at != items.end()) rows.back().separator_after = true;
+    items.insert(at, std::make_move_iterator(rows.begin()), std::make_move_iterator(rows.end()));
 }
 
 bool ContextMenuController::AppendDeferredBaseItems() {
@@ -1335,8 +1652,7 @@ bool ContextMenuController::AppendDeferredBaseItems() {
         deferred_base_items_ = {};
         auto rows = resolve();
         if (!rows.empty()) {
-            if (!base_items_.empty()) base_items_.back().separator_after = true;
-            for (auto& row : rows) base_items_.push_back(std::move(row));
+            InsertNativeContextRows(base_items_, std::move(rows));
             deferred_base_items_pending_ = true;
         }
     }

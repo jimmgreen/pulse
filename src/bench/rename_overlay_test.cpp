@@ -82,19 +82,11 @@ struct RenameOverlayTest {
             vm.groups = groups;
             const auto view = D2D1::RectF(0, 0, w, h);
             const auto field = r.RenameFieldRect(vm, view, 0);
-            const float pad = 10.0f * scale;
             const float hint_w = std::min(std::max(field.right - field.left, 220.0f * scale), w - 8.0f * scale);
-            ComPtr<IDWriteTextLayout> text;
-            if (FAILED(c.DwriteFactory()->CreateTextLayout(vm.rename_hint.c_str(), static_cast<UINT32>(vm.rename_hint.size()),
-                c.SmallFormat(), hint_w - 2 * pad, 1.0e6f, &text))) return 2;
-            text->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-            text->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-            const DWRITE_TRIMMING untrimmed{DWRITE_TRIMMING_GRANULARITY_NONE, 0, 0};
-            text->SetTrimming(&untrimmed, nullptr);
-            DWRITE_TEXT_METRICS metrics{}; if (FAILED(text->GetMetrics(&metrics))) return 2;
             const float left = std::clamp((field.left + field.right - hint_w) * .5f, 4 * scale, std::max(4 * scale, w - 4 * scale - hint_w));
-            const float top = field.bottom + 6 * scale, bottom = top + std::ceil(metrics.height) + 14 * scale;
             c.Dc()->BeginDraw(); c.Dc()->Clear(theme.bg); r.painter_.BeginFrame(theme);
+            // The note is an InfoNote: its height comes from the shared painter.
+            const float top = field.bottom + 6 * scale, bottom = top + r.painter_.InfoNoteHeight(vm.rename_hint, hint_w);
             r.DrawList(vm, 0, 0, w, h, theme);
             if (FAILED(c.Dc()->EndDraw())) return 2;
             const auto actual = Read(c.Dc(), bitmap.get());

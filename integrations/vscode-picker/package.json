@@ -1,0 +1,16 @@
+{
+  "name": "pulse-local-picker", "publisher": "pulse-local", "version": "0.1.0",
+  "displayName": "Pulse Local Picker", "description": "Explicit Pulse file and folder commands for local Windows workspaces.",
+  "engines": {"vscode": "^1.85.0"}, "main": "./extension.js", "extensionKind": ["ui"],
+  "activationEvents": ["onCommand:pulsePicker.openFiles", "onCommand:pulsePicker.openFolder"],
+  "capabilities": {"virtualWorkspaces": false, "untrustedWorkspaces": {"supported": true}},
+  "contributes": {
+    "commands": [
+      {"command": "pulsePicker.openFiles", "title": "Pulse: Open Local Files..."},
+      {"command": "pulsePicker.openFolder", "title": "Pulse: Open Local Folder in New Window..."}
+    ],
+    "configuration": {"title": "Pulse Local Picker", "properties": {
+      "pulsePicker.runtime": {"type": "string", "default": "", "scope": "application", "description": "Absolute path to your trusted local Pulse runtime (pulse.exe). Workspace settings are not used."}
+    }}
+  }
+}

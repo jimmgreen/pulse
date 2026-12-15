@@ -16,6 +16,8 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -54,7 +56,8 @@ enum class KeyAction : uint8_t {
     PermanentDelete, Properties, ContextMenu, ToggleTag, ClearTags, TagPanel,
     SelectAll, InvertSelection, SelectPattern,
     Search, CommandBar, Project, Filter, AdvancedSearch,
-    NewTab, CloseTab, NextTab, TabNumber, Layout, ViewMode, NextPane, MarkTarget, CopyToTarget,
+    NewTab, CloseTab, NextTab, PreviousTabInOrder, NextTabInOrder, TabNumber,
+    Layout, ViewMode, NextPane, MarkTarget, CopyToTarget,
     MoveToTarget, Sidebar, FavoritesBar, Maximize,
     NewWindow, CloseWindow, TabToWindow, ReopenClosed, SwitchWindow, Overview, MergeWindows,
     AiAssistant, AiHistory, ShortcutHelp, OpenSettings,
@@ -106,6 +109,24 @@ std::wstring ModsDisplay(uint8_t mods);               // "Ctrl+Alt"
 KeyChord CurrentChord(UINT vk);
 bool IsModifierKey(UINT vk) noexcept;
 
+// Canonical prefs key for an extension command shortcut: "ext:<pkg>:<cmd>".
+// Accepts "ext:<pkg>:<cmd>" or "native:<pkg>:<cmd>"; returns empty if invalid.
+std::string NormalizeExtensionShortcutKey(std::string_view identity);
+
+struct ExtensionShortcutInfo {
+    std::string key;           // canonical "ext:<pkg>:<cmd>"
+    std::string identity;      // "native:<pkg>:<cmd>"
+    std::string package_id;    // "<pkg>"
+    std::wstring title;        // localized command title
+    std::wstring group;        // localized package display name
+    KeyChord default_chord{};  // empty if command declares no default shortcut
+    friend bool operator==(const ExtensionShortcutInfo&, const ExtensionShortcutInfo&) = default;
+};
+
+using ExtensionShortcutProvider = std::vector<ExtensionShortcutInfo> (*)(HWND owner);
+void SetExtensionShortcutProvider(ExtensionShortcutProvider provider) noexcept;
+std::vector<ExtensionShortcutInfo> RegisteredExtensionShortcuts(HWND owner = nullptr);
+
 class Keymap {
 public:
     Keymap();
@@ -122,6 +143,15 @@ public:
     KeyChord GlobalHotkey() const noexcept { return global_; }
     bool GlobalHotkeyEnabled() const noexcept { return global_enabled_; }
 
+    // Extension command shortcut overrides ("ext:<pkg>:<cmd>=Ctrl+Shift+K",
+    // empty chord = explicitly unbound). Accepts "ext:..." or "native:...".
+    std::optional<KeyChord> ExtensionOverride(std::string_view identity) const;
+    void SetExtensionOverride(std::string_view identity, KeyChord chord);
+    void ResetExtensionOverride(std::string_view identity);
+    KeyChord EffectiveExtensionChord(std::string_view identity, KeyChord default_chord) const;
+    bool IsExtensionDefault(std::string_view identity, KeyChord default_chord) const;
+    const std::map<std::string, KeyChord>& ExtensionOverrides() const noexcept { return ext_overrides_; }
+
     void Reset(KeyAction action);
     void ResetAll();
     bool IsDefault(KeyAction action) const;
@@ -137,10 +167,14 @@ public:
         KeyAction action = KeyAction::Count;
         int digit = -1;        // range actions: the digit
         bool reverse = false;  // shift_reverses action reached with Shift
-        bool found() const noexcept { return action != KeyAction::Count; }
+        std::string ext_key;   // canonical "ext:<pkg>:<cmd>" when owned by an extension command
+        std::wstring ext_name; // localized label when owned by an extension command
+        bool is_extension() const noexcept { return !ext_key.empty(); }
+        bool found() const noexcept { return action != KeyAction::Count || !ext_key.empty(); }
+        std::wstring display_name() const;
     };
-    // Which action `chord` reaches now; `except` is skipped. Fixed keys count.
-    Owner Find(KeyChord chord, KeyAction except = KeyAction::Count) const;
+    // Which action or extension command `chord` reaches now; `except` / `except_ext` are skipped.
+    Owner Find(KeyChord chord, KeyAction except = KeyAction::Count, std::string_view except_ext = {}) const;
 
     struct Translation {
         enum Kind : uint8_t { Pass, Rewrite, Swallow } kind = Pass;
@@ -153,6 +187,7 @@ public:
 private:
     std::array<std::vector<KeyChord>, kKeyActionCount> bind_{};
     std::array<uint8_t, kKeyActionCount> range_mods_{};
+    std::map<std::string, KeyChord> ext_overrides_{};
     KeyChord global_{};
     bool global_enabled_ = false;
 };
@@ -220,6 +255,9 @@ bool IsTextEditChord(KeyChord chord) noexcept;
 
 // Recording a key for `action` (Normal or Global).
 ChordVerdict CheckChord(const Keymap& keymap, KeyAction action, KeyChord chord, const ShortcutEnv& env);
+// Recording a key for an extension command (`ext_key`: "ext:<pkg>:<cmd>" or "native:<pkg>:<cmd>").
+ChordVerdict CheckExtensionChord(const Keymap& keymap, std::string_view ext_key, KeyChord current,
+                                 KeyChord chord, const ShortcutEnv& env);
 
 struct RangeDigitStatus {
     KeyChord chord{};
@@ -247,6 +285,9 @@ std::vector<BindingIssue> CollectIssues(const Keymap& keymap, const ShortcutEnv&
 // Up to `count` free chords for `action` near its default key.
 std::vector<KeyChord> SuggestChords(const Keymap& keymap, KeyAction action, const ShortcutEnv& env,
                                     size_t count = 3);
+std::vector<KeyChord> SuggestExtensionChords(const Keymap& keymap, std::string_view ext_key,
+                                             KeyChord current, KeyChord default_chord,
+                                             const ShortcutEnv& env, size_t count = 3);
 
 // Chords worth probing: every key in effect, the defaults and the suggestion
 // candidates. Pulse's own global hotkey is left out (it is ours).

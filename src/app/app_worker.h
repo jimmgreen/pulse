@@ -85,6 +85,10 @@ public:
     void Start(ResultCallback cb);
     void Stop();
     void CancelGeneration(uint64_t generation);
+    uint64_t LastIssuedGeneration() {
+        std::lock_guard lock(mutex_);
+        return global_gen_;
+    }
 
     // Enqueue a refresh for path. Returns the generation assigned.
     // `folders` defaults to Settings > Folders first; a tab passes its own.
@@ -103,6 +107,7 @@ public:
                        FolderSortMode folders = DefaultFolderSortMode());
 
     bool EnqueueIo(std::function<void()> task);
+    bool EnqueuePriorityIo(std::function<void()> task);
     void EnqueueSerialIo(std::function<void()> task);
 
 private:

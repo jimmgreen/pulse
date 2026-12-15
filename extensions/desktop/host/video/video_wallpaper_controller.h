@@ -24,7 +24,6 @@
 #include <functional>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace pulse::desktop::video {
@@ -69,6 +68,7 @@ public:
     void SetFillMode(VideoFillMode fill);
     void SetGlassLiveRate(uint8_t rate_mode);
     void SetGlassConsumers(bool desktop_glass_active, bool overlay_active) noexcept;
+    void SetExternalGlassIpcEnabled(bool enabled) noexcept { external_glass_ipc_enabled_ = enabled; }
     void SetIconTakeoverActive(bool active);
     void ConfirmHeavyOptimize();
     void CancelOptimize();
@@ -157,7 +157,11 @@ private:
     void ApplyPauseStep(const PauseStepResult& tr);
     void NotifyUiChanged();
     void NotifyPersistedChanged();
-    void JoinProbeThread() noexcept;
+    uint64_t InvalidateProbes();
+    using ProbeTask = std::function<void(VideoProbeJob&)>;
+    void QueueProbe(ProbeTask probe);
+    static void CALLBACK RunProbes(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK);
+    void WaitForProbes() noexcept;
 
     HWND notify_hwnd_ = nullptr;
     UINT notify_msg_ = 0;
@@ -167,6 +171,7 @@ private:
     WallpaperCacheManager cache_;
     VideoWallpaperPlayer player_;
     bool player_started_ = false;
+    bool external_glass_ipc_enabled_ = false;
     TranscodeManager transcoder_;
     VideoPauseStateMachine pause_sm_;
 
@@ -201,7 +206,11 @@ private:
     uint64_t next_job_id_ = 1;
 
     std::atomic<uint64_t> generation_{0};
-    std::thread probe_thread_;
+    std::mutex probe_mutex_;
+    ProbeTask pending_probe_;
+    RecentVideoPosters recent_posters_;
+    PTP_WORK probe_work_ = nullptr;
+    bool probe_running_ = false;
 
     std::mutex ev_mtx_;
     VideoUiMailbox<UiEvent> ev_mailbox_;

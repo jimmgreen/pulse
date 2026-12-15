@@ -9,6 +9,7 @@
 // 添加文件夹… on the left and 完成 on the right.
 // Row: grip dots, check box (pins: checked and disabled, they always show),
 // 20-DIP icon, label, dimmed folder path, remove button for pins.
+#include "popup_foreground.h"
 #include "quick_access_editor.h"
 
 #include "../common/windows_compat.h"
@@ -83,6 +84,7 @@ struct Hit {
 
 // Per-key text measurements; the scale does not change while the panel is open.
 struct RowText {
+    std::wstring label;
     float label_w = 0.0f;
     std::wstring detail;   // the path, shortened from the left to fit
     float detail_w = 0.0f;
@@ -92,6 +94,7 @@ struct State {
     HWND hwnd = nullptr;
     HWND owner = nullptr;
     Compositor* compositor = nullptr;
+    PopupForeground foreground;
     float scale = 1.0f;
     bool dark = true;
     Theme theme{};
@@ -256,18 +259,30 @@ float TextRight(const State& s, const D2D1_RECT_F& row, bool builtin) {
     return builtin ? row.right - Px(s, 10.0f) : RemoveRect(s, row).left - Px(s, 6.0f);
 }
 
-const RowText& TextFor(State& s, const QuickAccessEditorRow& item, const D2D1_RECT_F& row) {
-    auto found = s.text_cache.find(item.key);
+float LeadBadgeWidth(const State& s) {
+    if (!s.text || s.text->lead_badge.empty()) return 0.0f;
+    return MeasureWidth(s, s.text->lead_badge, s.compositor->SmallFormat()) + Px(s, 12.0f);
+}
+
+const RowText& TextFor(State& s, const QuickAccessEditorRow& item, const D2D1_RECT_F& row,
+                       bool lead = false) {
+    const std::wstring cache_key = lead ? item.key + L"\n" : item.key;
+    auto found = s.text_cache.find(cache_key);
     if (found != s.text_cache.end()) return found->second;
     RowText measured;
-    measured.label_w = MeasureWidth(s, item.label, s.compositor->TextFormat());
+    // Reserve the default-save badge before measuring a long library folder name.
+    const float label_room = TextRight(s, row, item.builtin) - TextLeft(s, row) -
+        (lead ? LeadBadgeWidth(s) + Px(s, 8.0f) : 0.0f);
+    measured.label = FitTail(s, item.label, s.compositor->TextFormat(), label_room);
+    measured.label_w = MeasureWidth(s, measured.label, s.compositor->TextFormat());
     if (!item.detail.empty()) {
         const float room = TextRight(s, row, item.builtin) - TextLeft(s, row) -
-                           measured.label_w - Px(s, 10.0f);
+                           measured.label_w - Px(s, 10.0f) -
+                           (lead ? LeadBadgeWidth(s) + Px(s, 6.0f) : 0.0f);
         measured.detail = FitTail(s, item.detail, s.compositor->SmallFormat(), room);
         measured.detail_w = MeasureWidth(s, measured.detail, s.compositor->SmallFormat());
     }
-    return s.text_cache.emplace(item.key, std::move(measured)).first->second;
+    return s.text_cache.emplace(cache_key, std::move(measured)).first->second;
 }
 
 // The color Fluent icon the sidebar draws for the same row (桌面, 下载, 图片…);
@@ -282,7 +297,7 @@ bool DrawRowArtwork(State& s, ID2D1DeviceContext* dc, const std::wstring& glyph,
     auto it = s.artwork.find(id);
     if (it == s.artwork.end()) {
         ComPtr<ID2D1SvgDocument> document;
-        LoadFluentSvg(dc5.get(), id, document);
+        LoadFluentSvg(dc5.get(), id, document, nullptr, &s.theme.accent);
         it = s.artwork.emplace(id, std::move(document)).first;
     }
     return it->second.get() && DrawFluentSvgFitted(dc5.get(), it->second.get(), box, opacity);
@@ -339,18 +354,29 @@ void DrawRow(State& s, ID2D1DeviceContext* dc, size_t index, const D2D1_RECT_F& 
     if (!DrawRowArtwork(s, dc, item.glyph, icon_box, dim ? 0.45f : 1.0f))
         s.painter.DrawGlyph(item.glyph, icon_box, icon);
 
-    const RowText& measured = TextFor(s, item, row);
+    const bool lead = index == 0 && s.text && !s.text->lead_badge.empty();
+    const RowText& measured = TextFor(s, item, row, lead);
     const float left = TextLeft(s, row);
     const float right = TextRight(s, row, item.builtin);
     const D2D1_COLOR_F background = s.theme.surface_flyout;
     dc->PushAxisAlignedClip(D2D1::RectF(left, row.top, right, row.bottom),
                             D2D1_ANTIALIAS_MODE_ALIASED);
-    s.painter.DrawText(item.label,
+    s.painter.DrawText(measured.label,
                        D2D1::RectF(left, row.top, left + measured.label_w + Px(s, 4.0f), row.bottom),
                        s.compositor->TextFormat(), dim ? s.theme.text_secondary : s.theme.text,
                        fluent::HorizontalAlignment::Left, background);
+    float lead_w = 0.0f;
+    if (lead) {
+        lead_w = LeadBadgeWidth(s);
+        const float bx = left + measured.label_w + Px(s, 8.0f);
+        const D2D1_RECT_F badge = D2D1::RectF(bx, cy - Px(s, 9.0f), bx + lead_w, cy + Px(s, 9.0f));
+        s.painter.FillRoundedRect(badge, Px(s, 4.0f), WithAlpha(s.theme.accent, s.dark ? 0.22f : 0.12f));
+        s.painter.DrawText(s.text->lead_badge, badge, s.compositor->SmallFormat(), s.theme.accent,
+                           fluent::HorizontalAlignment::Center, background);
+        lead_w += Px(s, 6.0f);
+    }
     if (!measured.detail.empty()) {
-        const float dx = left + measured.label_w + Px(s, 10.0f);
+        const float dx = left + measured.label_w + Px(s, 10.0f) + lead_w;
         s.painter.DrawText(measured.detail,
                            D2D1::RectF(dx, row.top, dx + measured.detail_w + Px(s, 4.0f), row.bottom),
                            s.compositor->SmallFormat(), s.theme.text_secondary,
@@ -387,6 +413,7 @@ void DrawPanelButton(State& s, const D2D1_RECT_F& bounds, std::wstring_view labe
 }
 
 bool Render(State& s) {
+    s.foreground.Recover(s.hwnd, s.scale);
     ID2D1DeviceContext* dc = s.compositor ? s.compositor->Dc() : nullptr;
     if (!dc || !s.text || !s.rows || s.win_w <= 0 || s.win_h <= 0) return false;
     const D2D1_SIZE_U size{ static_cast<UINT32>(s.win_w), static_cast<UINT32>(s.win_h) };
@@ -425,13 +452,19 @@ bool Render(State& s) {
         }
     }
 
+    const bool panel_dark = s.dark;
+    bool light = panel_dark;
+    const bool optical = s.hwnd && !IsHighContrast() && dialog_glass::Draw(
+        *s.compositor, card, s.scale, panel_dark, light, nullptr, s.hwnd, radius);
+    struct RestoreTheme { Theme& target; Theme saved; ~RestoreTheme() { target = saved; } } restore{s.theme,s.theme};
+    if (optical) s.theme = MakeTheme(light, s.theme.accent);
     if (!s.painter.BeginFrame(s.theme, IsHighContrast())) {
         dc->EndDraw();
         dc->SetTextAntialiasMode(old_text_aa);
         dc->SetTarget(old_target.get());
         return false;
     }
-    s.painter.DrawMenuSurface(card);
+    s.painter.DrawMenuSurface(card, optical);
 
     const D2D1_COLOR_F background = s.theme.surface_flyout;
     s.painter.DrawText(s.text->title, s.r_title, s.compositor->TextFormat(), s.theme.text,
@@ -471,6 +504,10 @@ bool Render(State& s) {
     dc->SetTextAntialiasMode(old_text_aa);
     dc->SetTarget(old_target.get());
     if (FAILED(hr)) return false;
+    if (s.foreground.Get()) {
+        s.foreground.SetFrame(bmp.get(), card, radius);
+        return true;
+    }
 
     const auto cpu_props = D2D1::BitmapProperties1(
         D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
@@ -515,6 +552,11 @@ bool Render(State& s) {
 }
 
 void Present(State& s, BYTE alpha, int dy) {
+    if (s.foreground.Get()) {
+        s.foreground.Present(s.hwnd, s.base_x, s.base_y + dy, s.win_w, s.win_h, alpha);
+        s.present_dy = dy;
+        return;
+    }
     if (!s.dib || !s.bits) return;
     HGDIOBJ old = SelectObject(s.mem_dc, s.dib);
     POINT dst{ s.base_x, s.base_y + dy };
@@ -641,6 +683,13 @@ LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (!s) return DefWindowProcW(hwnd, msg, wp, lp);
     switch (msg) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        BeginPaint(hwnd, &ps);
+        EndPaint(hwnd, &ps);
+        if (s && dialog_glass::Mode(hwnd) == dialog_glass::Policy::Optical) Repaint(*s);
+        return 0;
+    }
     case WM_ERASEBKGND:
         return 1;
     case WM_LBUTTONDOWN: {
@@ -720,7 +769,14 @@ LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (press.part == Part::Remove && press == hit) {
             RemoveRow(*s, hit.row);
         } else if (press.part == Part::Reset && hit.part == Part::Reset) {
-            ResetQuickAccessEditorRows(*s->rows);
+            if (!s->text->reset_rows.empty()) {
+                *s->rows = s->text->reset_rows;
+                s->focus_row = (std::min)(s->focus_row, static_cast<int>(s->rows->size()) - 1);
+                s->hot = {};
+                Layout(*s);  // the row count may change, and the window with it
+            } else {
+                ResetQuickAccessEditorRows(*s->rows);
+            }
             s->scroll = 0.0f;
         } else if (press.part == Part::Add && hit.part == Part::Add) {
             Finish(*s, QuickAccessEditorResult::AddFolder);
@@ -830,9 +886,14 @@ QuickAccessEditorResult QuickAccessEditorPopup::Edit(HWND owner, Compositor* com
     s.painter.SetScale(s.scale);
     Layout(s);
 
-    s.hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW, kClassName, L"", WS_POPUP,
-                             0, 0, s.win_w, s.win_h, owner, nullptr,
-                             GetModuleHandleW(nullptr), &s);
+    s.hwnd = s.foreground.Open(owner, s.scale, [&](DWORD ex) {
+        return CreateWindowExW(ex | WS_EX_TOOLWINDOW, kClassName, L"", WS_POPUP,
+                               0, 0, s.win_w, s.win_h, owner, nullptr, GetModuleHandleW(nullptr), &s);
+    });
+    if (auto* foreground = s.foreground.Get()) {
+        s.compositor = foreground;
+        s.painter.SetCompositor(foreground);
+    }
     if (!s.hwnd) return QuickAccessEditorResult::Cancelled;
 
     // Anchor at the menu point; the shadow margin sits outside the card.
@@ -868,6 +929,9 @@ QuickAccessEditorResult QuickAccessEditorPopup::Edit(HWND owner, Compositor* com
         ShowWindow(s.hwnd, SW_SHOW);
         SetForegroundWindow(s.hwnd);
     }
+    // The animation presents the pre-show DIB; only a visible window can
+    // legitimately sample its owner. Register the first real source frame now.
+    if (dialog_glass::Mode(s.hwnd) == dialog_glass::Policy::Optical) Repaint(s);
     SetFocus(s.hwnd);
 
     MSG msg{};
@@ -883,6 +947,7 @@ QuickAccessEditorResult QuickAccessEditorPopup::Edit(HWND owner, Compositor* com
 
     const QuickAccessEditorResult result = s.result;
     if (result == QuickAccessEditorResult::Cancelled) rows = original;
+    dialog_glass::Reset(s.hwnd);
     DestroyWindow(s.hwnd);
     DestroySurface(s);
     s.painter.SetCompositor(nullptr);

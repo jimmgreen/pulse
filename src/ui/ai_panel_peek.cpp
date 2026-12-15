@@ -14,6 +14,7 @@
 #include "FluentTokens.h"
 #include "ui_compositor.h"
 #include "ui_motion.h"
+#include "window_glass_theme.h"
 
 #include <algorithm>
 #include <cmath>
@@ -37,7 +38,7 @@ float Bezier(float x1, float y1, float x2, float y2, float t) {
 }  // namespace
 
 void AiPanelView::DrawPeek(Compositor* compositor, const AiPanelViewModel& vm, const Theme& theme,
-                           const D2D1_RECT_F& chip, float scale, uint64_t now_ms) {
+                           const D2D1_RECT_F& chip, float scale, uint64_t now_ms, const FlyoutPlatePainter& glass) {
     ID2D1DeviceContext* dc = compositor ? compositor->Dc() : nullptr;
     const bool want = vm.peek.on && chip.right > chip.left;
     if (want != peek_target_) {
@@ -57,7 +58,7 @@ void AiPanelView::DrawPeek(Compositor* compositor, const AiPanelViewModel& vm, c
     }
     EnsureFormats(compositor, scale);
     if (!formats_.body13b || !EnsureBrush(dc)) return;
-    const Palette pal = AiPanelPalette(theme, vm.dark);
+    Palette pal = AiPanelPalette(theme, vm.dark);
     const float s = scale;
     Ctx c{compositor, dc, brush_, s};
 
@@ -97,7 +98,9 @@ void AiPanelView::DrawPeek(Compositor* compositor, const AiPanelViewModel& vm, c
     // --shadow: 0 22 60 (.20), 0 3 10 (.08).
     c.Shadow(box, radius, 48.0f * s, 20.0f * s, pal.shadow);
     c.Shadow(box, radius, 8.0f * s, 3.0f * s, Alpha(pal.shadow, 0.4f));
-    c.Fill(box, radius, pal.card);
+    auto surface = theme;
+    if (glass && glass(box, radius, surface, 1.0f)) pal = AiPanelPalette(surface, ThemeIsDark(surface));
+    else c.Fill(box, radius, pal.card);
     c.Stroke(box, radius, pal.line);
     // ::after: a 10 px square turned 45°, left 26, bottom -6, card with the
     // line on its outer edges.

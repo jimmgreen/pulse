@@ -52,6 +52,7 @@ if(TARGET pulse_crash_reporter)
         "${PULSE_NATIVE_ROOT}/src/app/extensions/native/worker_budget.cpp"
         "${PULSE_NATIVE_ROOT}/src/app/extensions/native/tasks_adapter.cpp"
         "${PULSE_NATIVE_ROOT}/src/app/extensions/native/commands_adapter.cpp"
+        "${PULSE_NATIVE_ROOT}/src/app/extensions/native/context_menu_hook.cpp"
         "${PULSE_NATIVE_ROOT}/src/app/extensions/native/crash_guard.cpp")
     target_include_directories(pulse_native_runtime_overhaul_test PRIVATE "${PULSE_NATIVE_ROOT}/sdk/native/include")
     target_compile_features(pulse_native_runtime_overhaul_test PRIVATE cxx_std_20)
@@ -64,6 +65,7 @@ endif()
 add_executable(pulse_native_commands_test
     "${PULSE_NATIVE_ROOT}/src/bench/native_sdk/commands_test.cpp"
     "${PULSE_NATIVE_ROOT}/src/app/extensions/native/commands_adapter.cpp"
+    "${PULSE_NATIVE_ROOT}/src/app/extensions/native/context_menu_hook.cpp"
     "${PULSE_NATIVE_ROOT}/src/app/extensions/native/icons_adapter.cpp")
 target_include_directories(pulse_native_commands_test PRIVATE "${PULSE_NATIVE_ROOT}/sdk/native/include")
 target_compile_features(pulse_native_commands_test PRIVATE cxx_std_20)
@@ -97,6 +99,7 @@ add_executable(pulse_command_projection_cache_test
     "${PULSE_NATIVE_ROOT}/src/bench/native_sdk/command_projection_cache_test.cpp"
     "${PULSE_NATIVE_ROOT}/src/app/extensions/command_projection_cache.cpp"
     "${PULSE_NATIVE_ROOT}/src/app/extensions/native/commands_adapter.cpp"
+    "${PULSE_NATIVE_ROOT}/src/app/extensions/native/context_menu_hook.cpp"
     "${PULSE_NATIVE_ROOT}/src/app/extensions/native/icons_adapter.cpp"
     "${PULSE_NATIVE_ROOT}/src/common/json_value.cpp"
     "${PULSE_NATIVE_ROOT}/extensions/7zip/text.cpp")
@@ -240,8 +243,44 @@ if(MSVC)
         /NODEFAULTLIB:gdi32.lib
         /NODEFAULTLIB:shell32.lib)
 endif()
+add_executable(pulse_decorators_test
+    "${PULSE_NATIVE_ROOT}/src/bench/native_sdk/decorators_test.cpp"
+    "${PULSE_NATIVE_ROOT}/src/app/extensions/decorator_registry.cpp"
+    "${PULSE_NATIVE_ROOT}/src/app/extensions/native/decorators_adapter.cpp"
+    "${PULSE_NATIVE_ROOT}/src/app/extension_decorators_ui.cpp"
+    "${PULSE_NATIVE_ROOT}/src/app/extensions/native/diagnostics_adapter.cpp")
+target_include_directories(pulse_decorators_test PRIVATE "${PULSE_NATIVE_ROOT}/sdk/native/include")
+target_compile_features(pulse_decorators_test PRIVATE cxx_std_20)
+target_compile_definitions(pulse_decorators_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(pulse_decorators_test PRIVATE kernel32)
+if(MSVC)
+    target_compile_options(pulse_decorators_test PRIVATE /W4 /WX /permissive- /utf-8 /EHsc)
+    target_link_options(pulse_decorators_test PRIVATE
+        /NODEFAULTLIB:user32.lib
+        /NODEFAULTLIB:gdi32.lib
+        /NODEFAULTLIB:shell32.lib)
+endif()
+add_executable(pulse_sidebar_test
+    "${PULSE_NATIVE_ROOT}/src/bench/native_sdk/sidebar_test.cpp"
+    "${PULSE_NATIVE_ROOT}/src/app/extensions/sidebar_registry.cpp"
+    "${PULSE_NATIVE_ROOT}/src/app/extensions/native/sidebar_adapter.cpp"
+    "${PULSE_NATIVE_ROOT}/src/app/extensions/native/dock_container.cpp"
+    "${PULSE_NATIVE_ROOT}/src/app/extensions/native/diagnostics_adapter.cpp")
+target_include_directories(pulse_sidebar_test PRIVATE "${PULSE_NATIVE_ROOT}/sdk/native/include")
+target_compile_features(pulse_sidebar_test PRIVATE cxx_std_20)
+target_compile_definitions(pulse_sidebar_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(pulse_sidebar_test PRIVATE kernel32)
+if(MSVC)
+    target_compile_options(pulse_sidebar_test PRIVATE /W4 /WX /permissive- /utf-8 /EHsc)
+    target_link_options(pulse_sidebar_test PRIVATE
+        /NODEFAULTLIB:user32.lib
+        /NODEFAULTLIB:gdi32.lib
+        /NODEFAULTLIB:shell32.lib)
+endif()
 set(CMAKE_CXX_STANDARD_LIBRARIES "${_pulse_ui_svc_saved_cxx_std_libs}")
 unset(_pulse_ui_svc_saved_cxx_std_libs)
+
+set_source_files_properties("${PULSE_NATIVE_ROOT}/third_party/md4c/md4c.c" PROPERTIES COMPILE_OPTIONS "/W0")
 
 add_executable(pulse_native_previews_test
     "${PULSE_NATIVE_ROOT}/src/bench/native_sdk/previews_test.cpp"
@@ -249,10 +288,15 @@ add_executable(pulse_native_previews_test
     "${PULSE_NATIVE_ROOT}/src/app/extensions/native/previews_adapter.cpp"
     "${PULSE_NATIVE_ROOT}/src/app/extensions/native/ui_model.cpp"
     "${PULSE_NATIVE_ROOT}/src/app/extensions/ui_tree.cpp"
+    "${PULSE_NATIVE_ROOT}/src/preview_host/markdown_document.cpp"
+    "${PULSE_NATIVE_ROOT}/third_party/md4c/md4c.c"
     "${PULSE_NATIVE_ROOT}/src/common/json_value.cpp")
 target_compile_features(pulse_native_previews_test PRIVATE cxx_std_20)
-target_compile_definitions(pulse_native_previews_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_compile_options(pulse_native_previews_test PRIVATE /W4 /permissive- /utf-8)
+target_compile_definitions(pulse_native_previews_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX MD4C_USE_UTF16)
+target_compile_options(pulse_native_previews_test PRIVATE
+    $<$<COMPILE_LANGUAGE:CXX>:/W4>
+    $<$<COMPILE_LANGUAGE:CXX>:/permissive->
+    /utf-8)
 target_link_libraries(pulse_native_previews_test PRIVATE user32 shlwapi)
 
 add_executable(pulse_native_preview_thumbnails_test
@@ -261,12 +305,74 @@ add_executable(pulse_native_preview_thumbnails_test
     "${PULSE_NATIVE_ROOT}/src/app/extensions/native/previews_adapter.cpp"
     "${PULSE_NATIVE_ROOT}/src/app/extensions/native/ui_model.cpp"
     "${PULSE_NATIVE_ROOT}/src/app/extensions/ui_tree.cpp"
+    "${PULSE_NATIVE_ROOT}/src/preview_host/markdown_document.cpp"
+    "${PULSE_NATIVE_ROOT}/third_party/md4c/md4c.c"
     "${PULSE_NATIVE_ROOT}/src/common/json_value.cpp")
 target_include_directories(pulse_native_preview_thumbnails_test PRIVATE "${PULSE_NATIVE_ROOT}/sdk/native/include")
 target_compile_features(pulse_native_preview_thumbnails_test PRIVATE cxx_std_20)
-target_compile_definitions(pulse_native_preview_thumbnails_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_compile_options(pulse_native_preview_thumbnails_test PRIVATE /W4 /permissive- /utf-8 /EHsc)
+target_compile_definitions(pulse_native_preview_thumbnails_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX MD4C_USE_UTF16)
+target_compile_options(pulse_native_preview_thumbnails_test PRIVATE
+    $<$<COMPILE_LANGUAGE:CXX>:/W4>
+    $<$<COMPILE_LANGUAGE:CXX>:/permissive->
+    $<$<COMPILE_LANGUAGE:CXX>:/EHsc>
+    /utf-8)
 target_link_libraries(pulse_native_preview_thumbnails_test PRIVATE user32 shlwapi)
+
+# Loaded only by tools/extensions/test_native_view_selection.py in an isolated host.
+add_library(pulse_native_file_writer_probe SHARED EXCLUDE_FROM_ALL
+    "${PULSE_NATIVE_ROOT}/src/bench/native_sdk/file_writer_probe.cpp")
+target_include_directories(pulse_native_file_writer_probe PRIVATE "${PULSE_NATIVE_ROOT}/sdk/native/include")
+target_compile_features(pulse_native_file_writer_probe PRIVATE cxx_std_20)
+target_compile_definitions(pulse_native_file_writer_probe PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(pulse_native_file_writer_probe PRIVATE /W4 /WX /permissive- /utf-8)
+target_link_libraries(pulse_native_file_writer_probe PRIVATE user32 shell32)
+
+add_library(pulse_native_rename_batch_probe SHARED EXCLUDE_FROM_ALL
+    "${PULSE_NATIVE_ROOT}/src/bench/native_sdk/rename_batch_probe.cpp")
+target_include_directories(pulse_native_rename_batch_probe PRIVATE "${PULSE_NATIVE_ROOT}/sdk/native/include")
+target_compile_features(pulse_native_rename_batch_probe PRIVATE cxx_std_20)
+target_compile_definitions(pulse_native_rename_batch_probe PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(pulse_native_rename_batch_probe PRIVATE /W4 /WX /permissive- /utf-8)
+target_link_libraries(pulse_native_rename_batch_probe PRIVATE user32 shell32)
+
+add_library(pulse_native_operation_queue_probe SHARED EXCLUDE_FROM_ALL
+    "${PULSE_NATIVE_ROOT}/src/bench/native_sdk/operation_queue_probe.cpp")
+target_include_directories(pulse_native_operation_queue_probe PRIVATE "${PULSE_NATIVE_ROOT}/sdk/native/include")
+target_compile_features(pulse_native_operation_queue_probe PRIVATE cxx_std_20)
+target_compile_definitions(pulse_native_operation_queue_probe PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(pulse_native_operation_queue_probe PRIVATE /W4 /WX /permissive- /utf-8)
+target_link_libraries(pulse_native_operation_queue_probe PRIVATE user32 shell32)
+
+add_executable(pulse_native_rename_batch_test EXCLUDE_FROM_ALL
+    "${PULSE_NATIVE_ROOT}/src/bench/native_sdk/rename_batch_test.cpp")
+target_include_directories(pulse_native_rename_batch_test PRIVATE "${PULSE_NATIVE_ROOT}/sdk/native/include")
+target_compile_features(pulse_native_rename_batch_test PRIVATE cxx_std_20)
+target_compile_definitions(pulse_native_rename_batch_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(pulse_native_rename_batch_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_link_libraries(pulse_native_rename_batch_test PRIVATE user32 shell32)
+
+add_library(pulse_native_actions_view_probe SHARED EXCLUDE_FROM_ALL
+    "${PULSE_NATIVE_ROOT}/src/bench/native_sdk/actions_view_probe.cpp")
+target_include_directories(pulse_native_actions_view_probe PRIVATE "${PULSE_NATIVE_ROOT}/sdk/native/include")
+target_compile_features(pulse_native_actions_view_probe PRIVATE cxx_std_20)
+target_compile_options(pulse_native_actions_view_probe PRIVATE /W4 /WX /permissive- /utf-8)
+
+# Exercise the same pane filtering, grouping and selection model as the host.
+if(TARGET pulse_selection_caps_test)
+    get_target_property(_actions_model_sources pulse_selection_caps_test SOURCES)
+    list(FILTER _actions_model_sources EXCLUDE REGEX "selection_caps_test[.]cpp$")
+    get_target_property(_actions_model_libs pulse_selection_caps_test LINK_LIBRARIES)
+    add_executable(pulse_native_actions_view_test EXCLUDE_FROM_ALL
+        src/bench/native_sdk/actions_view_test.cpp
+        src/app/extensions/native/actions_adapter.cpp
+        src/app/extensions/native/diagnostics_adapter.cpp
+        src/app/extensions/authorization.cpp src/common/json_value.cpp
+        src/fs/device_path.cpp ${_actions_model_sources})
+    target_include_directories(pulse_native_actions_view_test PRIVATE
+        "${PULSE_NATIVE_ROOT}/sdk/native/include" "${CMAKE_BINARY_DIR}/generated")
+    target_link_libraries(pulse_native_actions_view_test PRIVATE ${_actions_model_libs} bcrypt)
+    target_compile_options(pulse_native_actions_view_test PRIVATE /W4 /permissive- /utf-8)
+endif()
 
 # pulse::sdk::App against an in-process fake host (no Pulse sources), plus a header
 # generated from app_strings.tsv by tools/extensions/native_strings.py.
@@ -307,7 +413,8 @@ target_compile_options(pulse_native_staging_test PRIVATE /W4 /permissive- /utf-8
 add_executable(pulse_native_settings_pages_test
     src/bench/native_sdk/settings_pages_test.cpp
     src/app/extensions/native/settings_pages_adapter.cpp
-    src/app/extensions/native/ui_adapter.cpp src/app/extensions/native/ui_data_adapter.cpp
+    src/app/extensions/native/panel_drop.cpp
+    src/app/extensions/native/ui_adapter.cpp src/app/extensions/native/dock_container.cpp src/app/extensions/native/ui_data_adapter.cpp
     src/app/extensions/native/ui_model.cpp
     ${PULSE_EXTENSION_PANEL_RENDER_SOURCES}
     src/app/extensions/ui_tree.cpp src/common/json_value.cpp)
@@ -315,8 +422,33 @@ target_compile_features(pulse_native_settings_pages_test PRIVATE cxx_std_20)
 target_compile_definitions(pulse_native_settings_pages_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(pulse_native_settings_pages_test PRIVATE /W4 /permissive- /utf-8)
 target_link_libraries(pulse_native_settings_pages_test PRIVATE
-    d3d11 d2d1 dwrite dxgi dcomp dwmapi shcore ole32 oleacc oleaut32 windowscodecs comctl32 pulse_localization)
+    d3d11 d2d1 dwrite dxgi dcomp dwmapi shcore ole32 oleacc oleaut32 shell32 uuid windowscodecs comctl32 pulse_localization)
 # The hosted controls use Common Controls v6 exports.
 target_link_options(pulse_native_settings_pages_test PRIVATE
     "/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'")
 pulse_enable_lumatext(pulse_native_settings_pages_test)
+
+foreach(_role IN ITEMS provider requester)
+    add_library(pulse_native_messaging_${_role} SHARED EXCLUDE_FROM_ALL
+        "${PULSE_NATIVE_ROOT}/src/bench/native_sdk/messaging_probe.cpp")
+    target_include_directories(pulse_native_messaging_${_role} PRIVATE "${PULSE_NATIVE_ROOT}/sdk/native/include")
+    target_compile_features(pulse_native_messaging_${_role} PRIVATE cxx_std_20)
+    target_compile_options(pulse_native_messaging_${_role} PRIVATE /W4 /WX /permissive- /utf-8)
+endforeach()
+target_compile_definitions(pulse_native_messaging_provider PRIVATE PULSE_TEST_MESSAGING_PROVIDER)
+
+add_executable(pulse_native_messaging_test EXCLUDE_FROM_ALL
+    src/bench/native_sdk/messaging_test.cpp src/app/extensions/native/messaging_adapter.cpp
+    src/app/extensions/authorization.cpp)
+target_link_libraries(pulse_native_messaging_test PRIVATE bcrypt)
+add_executable(pulse_native_panel_drop_test EXCLUDE_FROM_ALL
+    src/bench/native_sdk/panel_drop_test.cpp src/app/extensions/native/panel_drop.cpp)
+target_link_libraries(pulse_native_panel_drop_test PRIVATE ole32 user32 shell32 uuid)
+add_executable(pulse_native_file_writer_test EXCLUDE_FROM_ALL
+    src/bench/native_sdk/file_writer_test.cpp src/app/extensions/native/staging_adapter.cpp)
+foreach(_test IN ITEMS pulse_native_messaging_test pulse_native_panel_drop_test pulse_native_file_writer_test)
+    target_include_directories(${_test} PRIVATE "${PULSE_NATIVE_ROOT}/sdk/native/include")
+    target_compile_features(${_test} PRIVATE cxx_std_20)
+    target_compile_definitions(${_test} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_compile_options(${_test} PRIVATE /W4 /permissive- /utf-8)
+endforeach()

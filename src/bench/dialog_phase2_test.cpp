@@ -362,6 +362,13 @@ int wmain(int argc, wchar_t** argv) {
         check(broker::EvaluateProcessPolicy(ok_x64).verdict == broker::AdmissionVerdict::Eligible,
               "Standard x64 GUI app admitted");
 
+        auto taskmgr = make_base(); taskmgr.basename = L"TaskMgr.EXE";
+        check(broker::EvaluateProcessPolicy(taskmgr).verdict == broker::AdmissionVerdict::SkipBuiltInExcluded,
+              "Windows Task Manager rejected by case-insensitive built-in exclusion");
+        taskmgr.basename = L"TaskMgrHelper.exe";
+        check(broker::EvaluateProcessPolicy(taskmgr).verdict == broker::AdmissionVerdict::Eligible,
+              "Task Manager exclusion does not match similar basenames");
+
         auto ok_x86 = make_base();
         ok_x86.machine = IMAGE_FILE_MACHINE_I386;
         ok_x86.basename = L"LegacyApp32.exe";

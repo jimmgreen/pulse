@@ -71,8 +71,9 @@ bool VerifyFakeInvoke() {
 }
 } // namespace
 int wmain(int argc, wchar_t **argv) {
-    if (argc != 2) {
-        std::fwprintf(stderr, L"Usage: isolated_start_pin_test <existing folder>\n");
+    const bool check_idle = argc == 3 && wcscmp(argv[2], L"--idle") == 0;
+    if (argc != 2 && !check_idle) {
+        std::fwprintf(stderr, L"Usage: isolated_start_pin_test <existing folder> [--idle]\n");
         return 2;
     }
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -212,6 +213,27 @@ int wmain(int argc, wchar_t **argv) {
         std::printf("[%s] cancelled child never reused\n", pass ? "PASS" : "FAIL");
         if (!pass)
             ++failed;
+    }
+    if (check_idle) {
+        const auto idle = Children();
+        HANDLE child = idle.size() == 1 ? OpenProcess(SYNCHRONIZE, FALSE, *idle.begin()) : nullptr;
+        const bool exited = child && WaitForSingleObject(child, 35000) == WAIT_OBJECT_0;
+        if (child) CloseHandle(child);
+        std::printf("[%s] released child exits after idle timeout\n", exited ? "PASS" : "FAIL");
+        if (!exited) ++failed;
+        pulse::shell::IsolatedStartPinSession session;
+        std::vector<pulse::shell::CtxItemOut> items;
+        const HRESULT hr = session.Query({argv[1]}, nullptr, 1, 0x7fff, CMF_NORMAL, nullptr, items);
+        const bool restarted = SUCCEEDED(hr) && Children().size() == 1 && Children() != idle;
+        std::printf("[%s] new query restarts expired child\n", restarted ? "PASS" : "FAIL");
+        if (!restarted) ++failed;
+        const auto active = Children();
+        HANDLE menu = active.size() == 1 ? OpenProcess(SYNCHRONIZE, FALSE, *active.begin()) : nullptr;
+        const bool retained = menu && WaitForSingleObject(menu, 31500) == WAIT_TIMEOUT &&
+                              session.Invoke(UINT_MAX) == E_INVALIDARG;
+        if (menu) CloseHandle(menu);
+        std::printf("[%s] open menu still responds after idle deadline\n", retained ? "PASS" : "FAIL");
+        if (!retained) ++failed;
     }
     CoUninitialize();
     return failed ? 1 : 0;

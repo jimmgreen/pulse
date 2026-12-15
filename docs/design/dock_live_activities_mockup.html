@@ -1,0 +1,1101 @@
+<!doctype html>
+<html lang="zh-CN" data-glass="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dock 实况提醒</title>
+<style>
+:root{
+  --ui:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;
+  --disp:"Segoe UI Variable Display","Segoe UI","Microsoft YaHei UI",sans-serif;
+  --mono:"Cascadia Mono","Consolas",monospace;
+  --red:#FF3B30; --orange:#FF9F0A; --green:#30D158; --blue:#0A84FF;
+
+  /* glass: light (default) */
+  --dock-bg:linear-gradient(180deg,rgba(255,255,255,.46),rgba(255,255,255,.24));
+  --dock-bd:rgba(255,255,255,.62);
+  --dock-hi:rgba(255,255,255,.9);
+  --dock-sh:0 18px 50px rgba(28,38,90,.22),0 2px 8px rgba(0,0,0,.08);
+  --card-bg:rgba(250,250,253,.76);
+  --card-bd:rgba(255,255,255,.78);
+  --card-ol:rgba(20,24,40,.08);
+  --ink:#1c1c1e; --ink2:#6c6c72; --ink3:#a0a0a8;
+  --line:rgba(20,20,30,.08);
+  --fill:rgba(20,20,40,.06); --fill2:rgba(20,20,40,.1);
+  --run:rgba(28,28,34,.72);
+  --sys:rgba(255,255,255,.22);
+  --card-solid:#fff;
+}
+html[data-glass="dark"]{
+  --dock-bg:linear-gradient(180deg,rgba(60,60,72,.46),rgba(30,30,38,.38));
+  --dock-bd:rgba(255,255,255,.16);
+  --dock-hi:rgba(255,255,255,.22);
+  --dock-sh:0 18px 50px rgba(0,0,0,.45),0 2px 8px rgba(0,0,0,.3);
+  --card-bg:rgba(40,40,48,.72);
+  --card-bd:rgba(255,255,255,.14);
+  --card-ol:rgba(0,0,0,.4);
+  --ink:#f5f5f7; --ink2:#a6a6ae; --ink3:#6e6e76;
+  --line:rgba(255,255,255,.08);
+  --fill:rgba(255,255,255,.08); --fill2:rgba(255,255,255,.14);
+  --run:rgba(255,255,255,.78);
+  --sys:rgba(255,255,255,.07);
+  --card-solid:rgba(255,255,255,.16);
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{font-family:var(--ui);background:#0f0f11;color:#e8e8ea;overflow:hidden;-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;cursor:pointer}
+
+/* ================= mockup chrome (not part of Pulse) ================= */
+.bar{position:fixed;inset:0 0 auto 0;height:52px;display:flex;align-items:center;gap:16px;padding:0 16px;
+  background:rgba(16,16,18,.92);backdrop-filter:blur(20px);border-bottom:1px solid rgba(255,255,255,.07);z-index:50;
+  font-size:12.5px;color:#c9c9cc;overflow-x:auto;white-space:nowrap;scrollbar-width:none}
+.bar .brand{display:flex;align-items:center;gap:9px;color:#fff;font-weight:600;font-size:13.5px}
+.bar .brand i{width:22px;height:22px;border-radius:7px;background:linear-gradient(135deg,#3A8BFF,#22C1E8);display:grid;place-items:center}
+.bar .brand small{color:#7c7c84;font-weight:400;font-size:12px}
+.seg{display:inline-flex;background:rgba(255,255,255,.07);border-radius:8px;padding:2px;gap:2px}
+.seg button{border:0;background:transparent;padding:5px 11px;border-radius:6px;color:#bdbdc2;font-size:12px}
+.seg button.on{background:rgba(255,255,255,.16);color:#fff}
+.grp{display:flex;align-items:center;gap:6px}
+.grp>span{color:#7c7c84}
+.sim{border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.04);border-radius:7px;padding:5px 10px;font-size:12px;color:#d7d7db}
+.sim:hover{background:rgba(255,255,255,.1)}
+.sim b{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;vertical-align:1px}
+.bar .sp{flex:1}
+.tog{display:flex;align-items:center;gap:8px;border:0;background:none;color:#c9c9cc;font-size:12px;padding:4px}
+.tog s{width:30px;height:18px;border-radius:9px;background:rgba(255,255,255,.18);position:relative;transition:.2s}
+.tog s::after{content:"";position:absolute;left:2px;top:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:.2s}
+.tog.on s{background:#0A84FF}.tog.on s::after{left:14px}
+
+main{position:absolute;inset:52px 0 0 0;display:flex}
+.view{display:none;flex:1;min-width:0}
+.view.on{display:flex}
+#stage{position:relative;flex:1;min-width:0;overflow:hidden}
+
+/* ================= desktop ================= */
+.desk{position:absolute;left:50%;top:50%;width:1600px;height:960px;overflow:hidden;border-radius:10px;
+  box-shadow:0 30px 80px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.06);transform-origin:center;user-select:none}
+.wall{position:absolute;inset:0;transition:opacity .5s}
+.wall.day{background:
+  radial-gradient(900px 620px at 12% 8%,#9FD0FF 0%,transparent 62%),
+  radial-gradient(900px 700px at 92% 12%,#FFC2D4 0%,transparent 58%),
+  radial-gradient(1100px 800px at 60% 108%,#8C9BFF 0%,transparent 62%),
+  linear-gradient(162deg,#BCD8FF 0%,#EAD9F6 52%,#A6B8F7 100%)}
+.wall.night{opacity:0;background:
+  radial-gradient(900px 620px at 15% 12%,#2A4A9A 0%,transparent 62%),
+  radial-gradient(900px 700px at 88% 18%,#6B2F78 0%,transparent 58%),
+  radial-gradient(1100px 800px at 55% 110%,#173E68 0%,transparent 62%),
+  linear-gradient(162deg,#0E1433 0%,#22183F 52%,#0B1A33 100%)}
+html[data-glass="dark"] .wall.night{opacity:1}
+.wall svg{position:absolute;inset:0;width:100%;height:100%}
+
+/* desktop files */
+.dfiles{position:absolute;right:34px;top:30px;display:flex;flex-direction:column;gap:18px;align-items:center}
+.dfile{width:92px;display:flex;flex-direction:column;align-items:center;gap:6px;padding:6px 4px;border-radius:8px;cursor:grab;touch-action:none}
+.dfile:hover{background:rgba(255,255,255,.18)}
+.dfile span{font-size:12px;line-height:1.3;color:#fff;text-align:center;text-shadow:0 1px 3px rgba(0,0,0,.45);word-break:break-all}
+.fi{width:46px;height:56px;border-radius:5px;position:relative;background:#fff;box-shadow:0 3px 10px rgba(0,0,0,.2)}
+.fi::before{content:"";position:absolute;right:0;top:0;border-style:solid;border-width:0 13px 13px 0;border-color:transparent rgba(0,0,0,.08) rgba(0,0,0,.14) transparent;border-radius:0 5px 0 3px}
+.fi b{position:absolute;left:5px;right:5px;bottom:7px;height:15px;border-radius:3px;font:700 8.5px/15px var(--ui);color:#fff;text-align:center;letter-spacing:.04em}
+.fi.img{background:linear-gradient(160deg,#9AD7FF,#5A8DEE)}
+.fi.img::after{content:"";position:absolute;left:7px;right:7px;bottom:22px;height:16px;background:linear-gradient(135deg,transparent 45%,rgba(255,255,255,.85) 46% 60%,transparent 61%),radial-gradient(circle at 78% 20%,#FFE58A 4px,transparent 5px)}
+.ghost{position:absolute;z-index:80;pointer-events:none;opacity:.9;transform:translate(-50%,-50%) scale(1.04) rotate(-3deg);filter:drop-shadow(0 12px 18px rgba(0,0,0,.3))}
+.ghost.back{transition:all .28s cubic-bezier(.3,.7,.3,1);opacity:0}
+
+/* ================= dock ================= */
+.dock{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);width:max-content;height:70px;display:flex;align-items:flex-end;padding:0 8px 0 8px;
+  border-radius:24px;background:var(--dock-bg);backdrop-filter:blur(26px) saturate(1.9);-webkit-backdrop-filter:blur(26px) saturate(1.9);
+  border:1px solid var(--dock-bd);box-shadow:inset 0 1px 0 var(--dock-hi),inset 0 -1px 0 rgba(255,255,255,.08),var(--dock-sh);z-index:20}
+.dock::after{content:"";position:absolute;inset:1px 1px auto 1px;height:46%;border-radius:23px 23px 40% 40%/23px 23px 12px 12px;
+  background:linear-gradient(180deg,rgba(255,255,255,.28),transparent);pointer-events:none}
+html[data-glass="dark"] .dock::after{background:linear-gradient(180deg,rgba(255,255,255,.08),transparent)}
+.di{position:relative;height:70px;width:64px;display:flex;align-items:flex-end;justify-content:center;padding-bottom:9px;flex:none}
+.di.hl::before{content:"";position:absolute;left:50%;bottom:-6px;width:36px;height:3px;border-radius:2px;margin-left:-18px;background:#0A84FF;box-shadow:0 0 10px #0A84FF}
+.sep{width:1px;height:46px;margin:0 6px 12px;background:linear-gradient(180deg,transparent,rgba(255,255,255,.55) 30%,rgba(255,255,255,.55) 70%,transparent);flex:none;align-self:flex-end}
+html[data-glass="dark"] .sep{background:linear-gradient(180deg,transparent,rgba(255,255,255,.2) 30%,rgba(255,255,255,.2) 70%,transparent)}
+
+/* icon (shared by dock and spec sheet; sizes in em/% so it scales) */
+.ic{position:relative;flex:none;--sz:52px}
+.app-ic{position:absolute;inset:0;border-radius:23%;overflow:hidden;
+  box-shadow:0 .12em .5em rgba(0,0,0,.22),inset 0 0 0 .5px rgba(255,255,255,.35)}
+.app-ic::after{content:"";position:absolute;inset:0;border-radius:inherit;background:linear-gradient(180deg,rgba(255,255,255,.22),transparent 45%);pointer-events:none}
+.app-ic.bare{box-shadow:none;overflow:visible}.app-ic.bare::after{display:none}
+.app-ic svg{position:absolute;inset:0;width:100%;height:100%}
+.ic:active .app-ic,.ic:active .cover{filter:brightness(.82)}
+
+.badge{position:absolute;top:-.38em;right:-.5em;min-width:1.62em;height:1.62em;padding:0 .46em;border-radius:.81em;display:none;
+  background:linear-gradient(180deg,#FF6257,#F2271C);color:#fff;font:600 1em/1.62em var(--ui);text-align:center;letter-spacing:-.01em;
+  box-shadow:0 .12em .35em rgba(170,0,0,.35),0 0 0 .1em rgba(255,255,255,.7);z-index:3;font-variant-numeric:tabular-nums}
+.badge.on{display:block}
+.badge.dot{min-width:0;width:.92em;height:.92em;padding:0;top:-.12em;right:-.12em}
+.badge.muted{background:linear-gradient(180deg,#B4B8C0,#8C9099);box-shadow:0 .1em .3em rgba(0,0,0,.2),0 0 0 .1em rgba(255,255,255,.6)}
+.badge.pop{animation:pop .42s cubic-bezier(.3,1.6,.5,1)}
+@keyframes pop{0%{transform:scale(.2)}100%{transform:scale(1)}}
+
+.ic.attn::before{content:"";position:absolute;inset:-.42em;border-radius:29%;border:.15em solid var(--acc);z-index:-1;pointer-events:none;
+  box-shadow:0 0 1.1em var(--acc),inset 0 0 .7em color-mix(in srgb,var(--acc) 55%,transparent);animation:breathe 1.7s ease-in-out infinite}
+@keyframes breathe{0%,100%{opacity:.22;transform:scale(.96)}50%{opacity:1;transform:scale(1.03)}}
+.ic.bounce{animation:bounce .9s cubic-bezier(.3,0,.4,1)}
+.ic.bounce.loop{animation:bounce .9s cubic-bezier(.3,0,.4,1) infinite;animation-delay:1.2s}
+@keyframes bounce{0%,100%{transform:translateY(0)}22%{transform:translateY(calc(var(--sz)*-.52))}44%{transform:translateY(0)}62%{transform:translateY(calc(var(--sz)*-.2))}78%{transform:translateY(0)}}
+.ic.spring .app-ic{animation:spring .3s ease-in-out 2}
+@keyframes spring{50%{filter:brightness(1.35);transform:scale(.9)}}
+
+.ind{position:absolute;top:-.22em;left:-.22em;width:.78em;height:.78em;border-radius:50%;display:none;z-index:3;
+  box-shadow:0 0 0 .12em rgba(255,255,255,.9),0 0 .7em currentColor}
+.ind.on{display:block}
+.ind.mic{background:var(--orange);color:var(--orange)}
+.ind.cam{background:var(--green);color:var(--green)}
+.ind.cam.second{left:.82em}
+
+.ring{position:absolute;inset:-.34em;width:calc(100% + .68em);height:calc(100% + .68em);overflow:visible;display:none;pointer-events:none}
+.ring.on{display:block}
+.ring rect{fill:none;stroke-width:2.2;vector-effect:non-scaling-stroke}
+.ring .trk{stroke:rgba(255,255,255,.55)}
+html[data-glass="dark"] .ring .trk{stroke:rgba(255,255,255,.18)}
+.ring .prg{stroke:var(--acc);stroke-linecap:round;filter:drop-shadow(0 0 2px color-mix(in srgb,var(--acc) 70%,transparent));transition:stroke-dasharray .25s linear}
+
+.cover{position:absolute;inset:0;border-radius:23%;overflow:hidden;box-shadow:0 .12em .5em rgba(0,0,0,.25),inset 0 0 0 .5px rgba(255,255,255,.3);transition:filter .3s}
+.cover::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(255,255,255,.2),transparent 40%)}
+.cover.paused{filter:saturate(.6) brightness(.9)}
+.mlogo{position:absolute;right:-.3em;bottom:-.3em;width:42%;height:42%;z-index:2;border-radius:28%;box-shadow:0 0 0 .12em rgba(255,255,255,.92),0 .1em .3em rgba(0,0,0,.25)}
+.mlogo .app-ic{box-shadow:none}
+
+.dlbar{position:absolute;left:13%;right:13%;bottom:11%;height:.5em;border-radius:1em;display:none;overflow:hidden;z-index:2;
+  background:rgba(10,30,60,.32);box-shadow:inset 0 0 0 .5px rgba(255,255,255,.35)}
+.dlbar.on{display:block}
+.dlbar i{display:block;height:100%;width:0;border-radius:1em;background:#fff;transition:width .3s}
+
+.run{position:absolute;left:50%;bottom:2px;transform:translateX(-50%);height:6px;display:none;align-items:flex-end;gap:2px;color:var(--run)}
+.run.dot,.run.eq{display:flex}
+.run i{display:none;width:2.5px;border-radius:2px;background:currentColor}
+.run.dot i:first-child{display:block;width:4px;height:4px;border-radius:50%}
+.run.eq{height:8px;bottom:0}
+.run.eq i{display:block;height:3px;animation:eq .8s ease-in-out infinite alternate}
+.run.eq i:nth-child(2){animation-duration:.6s;animation-delay:-.3s}
+.run.eq i:nth-child(3){animation-duration:.95s;animation-delay:-.5s}
+.run.eq.still i{animation:none;height:3px}
+@keyframes eq{0%{height:2px}100%{height:8px}}
+
+/* system capsule */
+.sys{display:flex;align-items:center;gap:2px;height:50px;margin:0 2px 10px 6px;padding:0 6px;border-radius:16px;background:var(--sys);
+  box-shadow:inset 0 0 0 .5px rgba(255,255,255,.3);color:var(--ink);flex:none}
+.sb{position:relative;height:38px;min-width:34px;border:0;background:transparent;border-radius:11px;display:grid;place-items:center;padding:0 6px;color:var(--ink)}
+.sb:hover{background:var(--fill2)}
+.sb svg{width:18px;height:18px;display:block}
+.sb.ime{font-size:14px;font-weight:600}
+.sb.clock{display:flex;flex-direction:column;align-items:flex-end;justify-content:center;line-height:1.15;font-size:12.5px;font-variant-numeric:tabular-nums;padding:0 8px}
+.sb.clock small{font-size:10.5px;color:var(--ink2)}
+.sb.focus.on{background:color-mix(in srgb,#7D5CFF 22%,transparent);color:#7D5CFF}
+html[data-glass="dark"] .sb.focus.on{color:#B9A6FF}
+.sb .fcount{position:absolute;top:2px;right:1px;min-width:15px;height:15px;border-radius:8px;background:#7D5CFF;color:#fff;font:600 9.5px/15px var(--ui);padding:0 4px;display:none}
+.sb.focus.on .fcount.on{display:block}
+
+/* ================= floating surfaces ================= */
+.glass{background:var(--card-bg);backdrop-filter:blur(40px) saturate(1.9);-webkit-backdrop-filter:blur(40px) saturate(1.9);
+  border:1px solid var(--card-bd);box-shadow:0 0 0 .5px var(--card-ol),0 26px 60px rgba(10,16,50,.28),0 4px 14px rgba(0,0,0,.1);color:var(--ink)}
+html[data-glass="dark"] .glass{box-shadow:0 0 0 .5px var(--card-ol),0 26px 60px rgba(0,0,0,.55),0 4px 14px rgba(0,0,0,.3)}
+.tip{position:absolute;z-index:40;padding:5px 11px;border-radius:9px;font-size:12.5px;white-space:nowrap;pointer-events:none;opacity:0;transform:translateY(4px);transition:opacity .14s,transform .14s}
+.tip.on{opacity:1;transform:none}
+
+.card{position:absolute;z-index:45;border-radius:18px;padding:14px;opacity:0;pointer-events:none;
+  transform:translateY(8px) scale(.965);transform-origin:50% 100%;transition:opacity .18s,transform .24s cubic-bezier(.2,.9,.3,1.15)}
+.card.on{opacity:1;pointer-events:auto;transform:none}
+.ch{display:flex;align-items:center;gap:10px}
+.cic{position:relative;width:30px;height:30px;flex:none;font-size:7px}
+.ct{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.ct b{font-size:13.5px;font-weight:600}
+.ct span{font-size:11.5px;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chip{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 9px;border-radius:11px;font-size:11.5px;font-weight:600;background:var(--fill);color:var(--ink2);white-space:nowrap}
+.chip.red{background:color-mix(in srgb,var(--red) 14%,transparent);color:#E5281D}
+html[data-glass="dark"] .chip.red{color:#FF6B61}
+.chip.orange{background:color-mix(in srgb,var(--orange) 16%,transparent);color:#C66F00}
+html[data-glass="dark"] .chip.orange{color:#FFB547}
+.chip.violet{background:color-mix(in srgb,#7D5CFF 15%,transparent);color:#6A48F0}
+.chip i{width:6px;height:6px;border-radius:50%;background:currentColor}
+.thumbs{display:flex;gap:10px;margin:12px 0 12px}
+.thumb{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;cursor:pointer}
+.thumb .tw{height:132px;border-radius:10px;overflow:hidden;box-shadow:0 0 0 .5px var(--line),0 4px 14px rgba(0,0,0,.12);transition:transform .15s}
+.thumb:hover .tw{transform:translateY(-2px);box-shadow:0 0 0 2px var(--acc),0 6px 18px rgba(0,0,0,.16)}
+.thumb span{font-size:11.5px;color:var(--ink2);text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.acts{display:flex;gap:6px}
+.btn{height:30px;padding:0 12px;border-radius:9px;border:0;background:var(--fill);color:var(--ink);font-size:12.5px;white-space:nowrap;display:inline-flex;align-items:center;gap:6px;transition:background .12s}
+.btn:hover{background:var(--fill2)}
+.btn.pri{background:var(--acc);color:#fff;font-weight:600}
+.btn.pri:hover{filter:brightness(1.06)}
+.btn.on{background:color-mix(in srgb,#7D5CFF 16%,transparent);color:#6A48F0}
+html[data-glass="dark"] .btn.on{color:#B9A6FF}
+.btn svg{width:14px;height:14px}
+.foot{margin-top:11px;padding-top:10px;border-top:1px solid var(--line);font-size:11.5px;color:var(--ink2);display:flex;align-items:center;gap:7px}
+.foot svg{width:14px;height:14px;flex:none;opacity:.8}
+
+/* mini chat window thumbnail (shapes only: Pulse never shows message text it cannot read) */
+.mc{display:flex;height:100%;background:#F5F6F8}
+html[data-glass="dark"] .mc{background:#26272B}
+.mc-side{width:9%;background:#2E3036;display:flex;flex-direction:column;align-items:center;gap:7%;padding-top:10%}
+.mc-side i{width:46%;aspect-ratio:1;border-radius:30%;background:rgba(255,255,255,.22)}
+.mc-side i:first-child{background:var(--acc)}
+.mc-list{width:31%;background:#ECEDF0;padding:6% 5%;display:flex;flex-direction:column;gap:8%}
+html[data-glass="dark"] .mc-list{background:#202125}
+.mc-list div{display:flex;gap:6%;align-items:center}
+.mc-list s{width:20%;aspect-ratio:1;border-radius:22%;flex:none}
+.mc-list u{flex:1;height:5px;border-radius:3px;background:rgba(0,0,0,.12)}
+html[data-glass="dark"] .mc-list u{background:rgba(255,255,255,.12)}
+.mc-list div.sel{background:rgba(0,0,0,.06);border-radius:4px;margin:0 -4%;padding:0 4%}
+.mc-main{flex:1;display:flex;flex-direction:column;gap:7%;padding:8% 7%}
+.mc-main .b{height:12%;border-radius:5px;background:#fff;width:58%;box-shadow:0 1px 1px rgba(0,0,0,.04)}
+html[data-glass="dark"] .mc-main .b{background:#3A3B41}
+.mc-main .b.r{align-self:flex-end;width:46%;background:color-mix(in srgb,var(--acc) 70%,#fff)}
+.mc-main .b.s{width:36%}
+.mc-main .in{margin-top:auto;height:16%;border-radius:5px;background:rgba(0,0,0,.05)}
+
+/* music card */
+.mu{width:340px}
+.mu-top{display:flex;gap:13px;align-items:center}
+.mu-art{width:76px;height:76px;border-radius:13px;flex:none;position:relative;overflow:hidden;box-shadow:0 8px 20px rgba(0,0,0,.25)}
+.mu-meta{flex:1;min-width:0}
+.mu-meta b{display:block;font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:var(--disp)}
+.mu-meta span{display:block;font-size:12.5px;color:var(--ink2);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mu-src{display:flex;gap:6px;margin-top:8px}
+.mu-src .chip{height:20px;font-weight:500;font-size:11px;padding:0 8px}
+.scrub{margin:16px 0 4px;height:16px;display:flex;align-items:center;cursor:pointer;position:relative}
+.scrub .tr{flex:1;height:5px;border-radius:3px;background:var(--fill2);overflow:hidden;transition:height .12s}
+.scrub:hover .tr{height:7px}
+.scrub .fl{height:100%;background:var(--ink);border-radius:3px;width:0}
+.times{display:flex;justify-content:space-between;font-size:11px;color:var(--ink2);font-variant-numeric:tabular-nums}
+.ctrls{display:flex;align-items:center;justify-content:space-between;margin:8px 4px 10px}
+.cb{width:38px;height:38px;border-radius:50%;border:0;background:transparent;display:grid;place-items:center;color:var(--ink);transition:background .12s,transform .1s}
+.cb:hover{background:var(--fill)}
+.cb:active{transform:scale(.92)}
+.cb svg{width:20px;height:20px}
+.cb.sm svg{width:16px;height:16px}
+.cb.sm{color:var(--ink2)}
+.cb.sm.on{color:var(--acc)}
+.cb.big{width:52px;height:52px;background:var(--ink);color:var(--card-solid,#fff)}
+html[data-glass="dark"] .cb.big{color:#1c1c1e}
+.cb.big:hover{background:var(--ink)}
+.cb.big svg{width:24px;height:24px}
+.vol{display:flex;align-items:center;gap:10px;color:var(--ink2)}
+.vol svg{width:16px;height:16px;flex:none}
+.vol .tr{flex:1;height:5px;border-radius:3px;background:var(--fill2);position:relative;cursor:pointer}
+.vol .fl{position:absolute;left:0;top:0;bottom:0;border-radius:3px;background:var(--ink2)}
+.vol .kn{position:absolute;top:50%;width:16px;height:16px;margin:-8px 0 0 -8px;border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.3),0 0 0 .5px rgba(0,0,0,.1)}
+.vol em{font-style:normal;font-size:11px;width:30px;text-align:right;font-variant-numeric:tabular-nums}
+
+/* downloads + meeting */
+.dl-row{display:flex;gap:10px;align-items:center;padding:8px 6px;border-radius:10px}
+.dl-row:hover{background:var(--fill)}
+.dl-row .fi{width:28px;height:34px;flex:none;border-radius:4px}
+.dl-row .fi b{font-size:6px;line-height:9px;height:9px;bottom:4px;left:3px;right:3px}
+.dl-row .fi::before{border-width:0 8px 8px 0}
+.dl-row div{flex:1;min-width:0}
+.dl-row b{display:block;font-size:12.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dl-row .pb{height:4px;border-radius:2px;background:var(--fill2);margin:5px 0 4px;overflow:hidden}
+.dl-row .pb i{display:block;height:100%;border-radius:2px;background:var(--blue);transition:width .3s}
+.dl-row span{font-size:11px;color:var(--ink2);font-variant-numeric:tabular-nums}
+.meet-st{display:flex;flex-direction:column;gap:6px;margin:12px 0}
+.meet-st div{display:flex;align-items:center;justify-content:space-between;padding:9px 11px;border-radius:11px;background:var(--fill);font-size:12.5px}
+.meet-st div span{display:flex;align-items:center;gap:8px}
+.meet-st i{width:8px;height:8px;border-radius:50%;background:var(--ink3)}
+.meet-st i.mic{background:var(--orange);box-shadow:0 0 8px var(--orange)}
+.meet-st i.cam{background:var(--green);box-shadow:0 0 8px var(--green)}
+.meet-st em{font-style:normal;color:var(--ink2);font-variant-numeric:tabular-nums}
+
+/* new-message pill, HUD, toast, context menu */
+.npill{position:absolute;z-index:44;height:30px;padding:0 13px 0 9px;border-radius:15px;display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:500;white-space:nowrap;
+  pointer-events:none;animation:npill 2.6s cubic-bezier(.2,.9,.3,1.1) forwards}
+.npill .cic{width:18px;height:18px;font-size:4px}
+@keyframes npill{0%{opacity:0;transform:translate(-50%,14px) scale(.8)}12%{opacity:1;transform:translate(-50%,0) scale(1)}82%{opacity:1;transform:translate(-50%,0)}100%{opacity:0;transform:translate(-50%,-8px)}}
+.hud{position:absolute;z-index:46;height:34px;padding:0 14px;border-radius:17px;display:flex;align-items:center;gap:10px;font-size:12px;font-weight:600;
+  background:rgba(28,28,32,.78);backdrop-filter:blur(30px);color:#fff;pointer-events:none;opacity:0;transform:translate(-50%,6px);transition:opacity .15s,transform .2s;white-space:nowrap}
+.hud.on{opacity:1;transform:translate(-50%,0)}
+.hud svg{width:16px;height:16px}
+.hud .tr{width:96px;height:5px;border-radius:3px;background:rgba(255,255,255,.22);overflow:hidden}
+.hud .tr i{display:block;height:100%;background:#fff;transition:width .1s}
+.hud em{font-style:normal;width:30px;text-align:right;font-variant-numeric:tabular-nums}
+.toast{position:absolute;left:50%;top:26px;z-index:60;padding:10px 16px;border-radius:14px;font-size:13px;display:flex;align-items:center;gap:10px;
+  opacity:0;transform:translate(-50%,-10px);transition:opacity .2s,transform .3s cubic-bezier(.2,.9,.3,1.15);pointer-events:none;max-width:760px}
+.toast.on{opacity:1;transform:translate(-50%,0)}
+.toast svg{width:18px;height:18px;flex:none}
+.menu{position:absolute;z-index:70;min-width:200px;padding:6px;border-radius:13px;font-size:13px;opacity:0;pointer-events:none;transform:scale(.97);transform-origin:50% 100%;transition:opacity .12s,transform .16s}
+.menu.on{opacity:1;pointer-events:auto;transform:none}
+.menu .mi{display:flex;align-items:center;justify-content:space-between;gap:16px;height:30px;padding:0 10px;border-radius:7px;cursor:default}
+.menu .mi:hover{background:var(--blue);color:#fff}
+.menu .mi:hover small{color:rgba(255,255,255,.8)}
+.menu .mi small{color:var(--ink3);font-size:11.5px}
+.menu .ms{height:1px;margin:5px 8px;background:var(--line)}
+.menu .mh{padding:6px 10px 4px;font-size:11px;color:var(--ink3);font-weight:600}
+
+/* mock app window */
+.win{position:absolute;left:50%;top:120px;width:720px;height:500px;margin-left:-360px;border-radius:12px;overflow:hidden;z-index:30;display:flex;flex-direction:column;
+  background:#F5F6F8;box-shadow:0 0 0 .5px rgba(0,0,0,.2),0 30px 80px rgba(10,16,50,.35);opacity:0;pointer-events:none;transform:translateY(30px) scale(.94);transition:opacity .2s,transform .32s cubic-bezier(.2,.9,.3,1.1)}
+html[data-glass="dark"] .win{background:#26272B}
+.win.on{opacity:1;pointer-events:auto;transform:none}
+.win-tb{height:36px;display:flex;align-items:center;gap:8px;padding:0 0 0 12px;background:#2E3036;color:#e8e8ea;font-size:12px;flex:none}
+.win-tb .cic{width:18px;height:18px;font-size:4px}
+.win-tb .sp{flex:1}
+.win-tb .demo{color:#8e8e96;font-size:11px;margin-right:6px}
+.win-tb button{width:44px;height:36px;border:0;background:none;color:#ddd;font-size:14px}
+.win-tb button:hover{background:#E81123;color:#fff}
+.win .mc{flex:1;position:relative}
+.win .mc-side{width:56px;gap:22px;padding-top:22px}
+.win .mc-side i{width:26px}
+.win .mc-list{width:210px;padding:16px 12px;gap:14px}
+.win .mc-list div{padding:6px 8px;border-radius:6px;margin:0}
+.win .mc-list s{width:32px;border-radius:7px}
+.win .mc-list u{height:7px}
+.win .mc-main{padding:0;gap:0}
+.win .chat-h{height:48px;display:flex;align-items:center;padding:0 20px;font-size:14px;font-weight:600;color:var(--ink-win,#1c1c1e);border-bottom:1px solid rgba(0,0,0,.06)}
+html[data-glass="dark"] .win .chat-h{color:#eee;border-color:rgba(255,255,255,.06)}
+.win .chat-b{flex:1;padding:18px 20px;display:flex;flex-direction:column;gap:14px;overflow:hidden}
+.win .chat-b .b{height:34px;flex:none}
+.win .chat-in{height:96px;border-top:1px solid rgba(0,0,0,.06);background:rgba(255,255,255,.5)}
+html[data-glass="dark"] .win .chat-in{background:rgba(255,255,255,.03);border-color:rgba(255,255,255,.06)}
+.fbub{align-self:flex-end;display:flex;gap:12px;align-items:center;width:250px;padding:12px;border-radius:8px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.06);animation:pop .4s cubic-bezier(.3,1.5,.5,1)}
+html[data-glass="dark"] .fbub{background:#3A3B41;color:#eee}
+.fbub div{flex:1;min-width:0;font-size:13px}
+.fbub div span{display:block;font-size:11px;color:#8e8e96;margin-top:3px}
+.fbub .fi{width:34px;height:42px;flex:none}
+.dropzone{position:absolute;inset:8px;border-radius:12px;border:2px dashed var(--acc);background:color-mix(in srgb,var(--acc) 10%,transparent);display:none;place-items:center;
+  font-size:15px;font-weight:600;color:var(--acc);z-index:5}
+.dropzone.on{display:grid}
+.dropzone.hot{background:color-mix(in srgb,var(--acc) 20%,transparent)}
+
+/* annotation pins */
+.pin{position:absolute;z-index:42;width:22px;height:22px;margin-left:-11px;border-radius:50%;background:#0A84FF;color:#fff;font:700 11.5px/22px var(--ui);text-align:center;
+  box-shadow:0 0 0 3px rgba(10,132,255,.28),0 4px 10px rgba(0,0,0,.25);transition:opacity .2s;cursor:pointer}
+.pin::after{content:"";position:absolute;left:50%;top:22px;width:1.5px;height:10px;margin-left:-.75px;background:#0A84FF}
+.pins.hide .pin{opacity:0;pointer-events:none}
+
+/* ================= annotation panel ================= */
+.panel{width:388px;flex:none;border-left:1px solid rgba(255,255,255,.07);background:#141416;overflow-y:auto;padding:20px 18px 40px;scrollbar-width:thin;scrollbar-color:#333 transparent}
+.panel.off{display:none}
+.panel h2{font:600 17px/1.3 var(--disp);color:#fff;margin:0 0 6px}
+.panel>p{font-size:12.5px;line-height:1.65;color:#9a9aa2;margin:0 0 16px}
+.legend{display:flex;gap:12px;margin-bottom:14px;font-size:11.5px;color:#9a9aa2}
+.legend span{display:flex;align-items:center;gap:5px}
+.tag{display:inline-flex;align-items:center;height:19px;padding:0 7px;border-radius:5px;font-size:11px;font-weight:600}
+.tag.have{background:rgba(48,209,88,.14);color:#4CDB75}
+.tag.new{background:rgba(10,132,255,.16);color:#5AB0FF}
+.tag.lim{background:rgba(255,159,10,.15);color:#FFB547}
+.feat{display:flex;gap:12px;padding:13px 12px;border-radius:12px;margin:0 -6px 2px;transition:background .15s}
+.feat:hover{background:rgba(255,255,255,.045)}
+.feat .n{width:22px;height:22px;flex:none;border-radius:50%;background:#0A84FF;color:#fff;font:700 11.5px/22px var(--ui);text-align:center;margin-top:1px}
+.feat .n.sub{background:rgba(10,132,255,.22);color:#5AB0FF}
+.feat h3{margin:0;font-size:13.5px;font-weight:600;color:#f2f2f4;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.feat p{margin:5px 0 7px;font-size:12.5px;line-height:1.62;color:#a4a4ac}
+.feat .src{font:11px/1.55 var(--mono);color:#7d7d86;background:rgba(255,255,255,.035);border-radius:6px;padding:6px 8px;margin-bottom:7px}
+.feat .lim-n{font-size:12px;line-height:1.55;color:#d6a65a;margin:0 0 7px}
+.feat .try{border:0;background:rgba(10,132,255,.14);color:#5AB0FF;font-size:11.5px;font-weight:600;padding:4px 10px;border-radius:6px}
+.feat .try:hover{background:rgba(10,132,255,.24)}
+.panel h4{margin:22px 0 8px;font-size:12px;color:#7c7c84;font-weight:600;letter-spacing:.04em}
+.kbd{width:100%;border-collapse:collapse;font-size:12px}
+.kbd td{padding:7px 4px;border-top:1px solid rgba(255,255,255,.05);color:#b0b0b8;vertical-align:top}
+.kbd td:first-child{color:#f2f2f4;white-space:nowrap;padding-right:12px}
+
+/* ================= spec sheet ================= */
+#v-spec{overflow-y:auto;background:#101012}
+.spec{max-width:1240px;margin:0 auto;padding:34px 28px 80px}
+.spec>h1{font:600 26px/1.2 var(--disp);color:#fff;margin:0 0 8px}
+.spec>p{color:#9a9aa2;font-size:13.5px;line-height:1.7;margin:0 0 28px;max-width:820px}
+.sgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(520px,1fr));gap:16px}
+.sc{border-radius:16px;overflow:hidden;background:#18181b;border:1px solid rgba(255,255,255,.06)}
+.sc.wide{grid-column:1/-1}
+.sc-h{padding:14px 16px 0;display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.sc-h b{font-size:14px;color:#f2f2f4;font-weight:600}
+.sc-h span{font-size:11.5px;color:#7c7c84}
+.sc-b{margin:12px;border-radius:12px;position:relative;overflow:hidden;padding:40px 18px 18px;min-height:150px;display:flex;flex-wrap:nowrap;gap:8px;justify-content:space-around;align-items:flex-end}
+.sc-b .wallmini{position:absolute;inset:0}
+.sc-b .strip{position:absolute;left:10px;right:10px;bottom:60px;height:78px;border-radius:20px;background:var(--dock-bg);backdrop-filter:blur(20px) saturate(1.8);border:1px solid var(--dock-bd);box-shadow:inset 0 1px 0 var(--dock-hi),0 8px 24px rgba(0,0,0,.12)}
+.cell{position:relative;display:flex;flex-direction:column;align-items:center;gap:20px;z-index:1;min-width:74px}
+.cell .sic{position:relative;height:var(--h,70px);display:flex;align-items:flex-end;justify-content:center;padding-bottom:9px}
+.cell label{font-size:11.5px;font-weight:600;color:var(--ink);text-align:center;line-height:1.35;white-space:nowrap}
+.cell label small{display:block;color:var(--ink2);font-size:10.5px;font-weight:400}
+.sc-n{padding:0 16px 14px;font-size:12px;line-height:1.6;color:#8e8e96}
+.replay{position:absolute;right:12px;top:10px;z-index:2;border:0;background:rgba(0,0,0,.3);color:#fff;font-size:11px;padding:4px 9px;border-radius:6px;backdrop-filter:blur(10px)}
+.anat{display:grid;grid-template-columns:1fr 1fr;gap:24px;padding:4px 16px 18px;align-items:start}
+.anat .card{position:relative;opacity:1;transform:none;pointer-events:auto}
+.anat ol{margin:0;padding-left:18px;color:#b0b0b8;font-size:12.5px;line-height:1.8}
+.anat ol b{color:#f2f2f4;font-weight:600}
+.anat-wrap{position:relative;border-radius:12px;overflow:hidden;padding:24px;display:flex;justify-content:center}
+/* tray, battery, peripherals */
+.tdot{position:absolute;width:8px;height:8px;border-radius:50%;background:linear-gradient(180deg,#FF6257,#F2271C);box-shadow:0 0 0 1.5px rgba(255,255,255,.92);display:none;z-index:2;pointer-events:none}
+.tdot.on{display:block}
+.tdot.muted{background:#9EA3AC}
+.sb .tdot{top:5px;right:4px}
+.sb.tray{min-width:34px;padding:0 6px}
+.tic{position:relative;display:block;width:22px;height:22px;font-size:5px}
+.tic .app-ic{border-radius:24%}
+.sb.tray.attn::before,.sb.ovf.attn::before,.ovi.attn::before{content:"";position:absolute;inset:4px 3px;border-radius:11px;pointer-events:none;
+  background:radial-gradient(circle,color-mix(in srgb,var(--acc) 50%,transparent) 0,transparent 72%);animation:trayglow 1.4s ease-in-out infinite}
+.sb.tray.attn .tic,.ovi.attn .tic,.sb.ovf.attn svg{animation:traybeat 1.4s ease-in-out infinite}
+@keyframes trayglow{0%,100%{opacity:.15}50%{opacity:1}}
+@keyframes traybeat{0%,100%{transform:scale(1)}50%{transform:scale(1.1)}}
+.sb.ovf{min-width:26px;padding:0 4px}
+.sb.ovf svg{width:14px;height:14px}
+.sdiv{width:1px;height:22px;background:var(--line);margin:0 3px;flex:none}
+.sb.bat{display:flex;align-items:center;gap:5px;font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}
+.sb.bat svg{width:25px;height:16px}
+.sb.bat.low span{color:#E5281D}
+html[data-glass="dark"] .sb.bat.low span{color:#FF6B61}
+.hidw{display:flex;align-items:center;gap:12px;margin:12px 0;padding:14px;border-radius:12px;background:var(--fill);font-size:12.5px}
+.hidw .cic{width:36px;height:36px;font-size:8px;opacity:.85}
+.hidw small{display:block;color:var(--ink2);font-size:11.5px;margin-top:2px}
+.ovh{display:flex;align-items:center;gap:8px;padding:8px 10px;margin-bottom:8px;border-radius:10px;background:color-mix(in srgb,var(--red) 10%,transparent);color:#D92A1F;font-size:12.5px;font-weight:600}
+html[data-glass="dark"] .ovh{color:#FF6B61}
+.ovh svg{width:15px;height:15px;flex:none}
+.ovgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+.ovi{position:relative;height:46px;border:0;border-radius:10px;background:transparent;display:grid;place-items:center}
+.ovi:hover{background:var(--fill)}
+.ovi .tic{width:24px;height:24px}
+.ovi .tdot{top:7px;right:12px}
+.bh{display:flex;justify-content:space-between;align-items:center}
+.bh b{display:block;font:600 34px/1 var(--disp);letter-spacing:-.02em}
+.bh b small{font-size:18px;margin-left:1px;font-weight:500}
+.bh span{display:block;font-size:12px;color:var(--ink2);margin-top:7px}
+.bh-g svg{width:58px;height:36px;color:var(--ink);display:block}
+.bbar{height:6px;border-radius:3px;background:var(--fill2);margin:14px 0 12px;overflow:hidden}
+.bbar i{display:block;height:100%;border-radius:3px;transition:width .4s}
+.seg3{display:flex;background:var(--fill);border-radius:10px;padding:3px;gap:3px;margin-bottom:14px}
+.seg3 button{flex:1;height:28px;border:0;border-radius:8px;background:transparent;font-size:12.5px;color:var(--ink2)}
+.seg3 button.on{background:var(--card-solid);color:var(--ink);box-shadow:0 1px 3px rgba(0,0,0,.12);font-weight:600}
+.sect{font-size:11.5px;font-weight:600;color:var(--ink2);margin:0 2px 8px}
+.pgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.pg{display:flex;flex-direction:column;align-items:center;gap:3px;min-width:0}
+.pgr{position:relative;width:52px;height:52px}
+.pgr>svg{width:100%;height:100%;transform:rotate(-90deg);display:block}
+.pgr circle{fill:none;stroke-width:4;stroke-linecap:round}
+.pgr .t{stroke:var(--fill2)}
+.pgr .t.unk{stroke-dasharray:3 4}
+.pgr span{position:absolute;inset:0;display:grid;place-items:center;color:var(--ink2)}
+.pgr span svg{width:20px;height:20px}
+.pgr .bolt{position:absolute;right:-3px;top:-3px;width:18px;height:18px;border-radius:50%;background:#30D158;color:#fff;display:grid;place-items:center;box-shadow:0 0 0 2px var(--card-solid)}
+.pgr .bolt svg{width:11px;height:11px}
+.pg b{font-size:12.5px;font-variant-numeric:tabular-nums;color:var(--ink)}
+.pg.low b{color:#E5281D}
+html[data-glass="dark"] .pg.low b{color:#FF6B61}
+.pg small{font-size:10.5px;color:var(--ink2);max-width:76px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dv{display:flex;align-items:center;gap:10px;padding:8px 6px;border-radius:10px}
+.dv:hover{background:var(--fill)}
+.dvg{width:32px;height:32px;border-radius:50%;background:var(--fill);display:grid;place-items:center;color:var(--ink);flex:none}
+.dvg svg{width:17px;height:17px}
+.dv>div{flex:1;min-width:0}
+.dv b{display:block;font-size:12.5px;font-weight:500}
+.dv>div span{font-size:11px;color:var(--ink2)}
+.dvb{display:flex;align-items:center;gap:7px;flex:none}
+.dvb i{width:26px;height:12px;border-radius:3.5px;border:1.3px solid color-mix(in srgb,var(--ink) 40%,transparent);padding:1.5px;display:block}
+.dvb i s{display:block;height:100%;border-radius:1.5px;background:var(--ink)}
+.dvb.low i s{background:#FF3B30}
+.dvb em{font-style:normal;font-size:12px;font-variant-numeric:tabular-nums;color:var(--ink);min-width:30px;text-align:right}
+.dvb.low em{color:#E5281D}
+.dvb em.unk{color:var(--ink3);font-size:11.5px}
+.sw{width:34px;height:20px;border-radius:10px;background:#30D158;position:relative;flex:none}
+.sw::after{content:"";position:absolute;top:2px;right:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.2)}
+html.shot *,html.shot *::before,html.shot *::after{animation:none!important;transition:none!important}
+@media (max-width:900px){.panel{display:none}.anat{grid-template-columns:1fr}.sgrid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+
+<div class="bar">
+  <div class="brand"><i><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13h4l3-7 4 12 3-5h4"/></svg></i>Dock 实况提醒<small>效果图 · 桌面整理插件</small></div>
+  <div class="seg" id="segView"><button class="on" data-v="demo">交互演示</button><button data-v="spec">状态规范</button></div>
+  <div class="seg" id="segGlass"><button class="on" data-g="light">浅色玻璃</button><button data-g="dark">深色玻璃</button></div>
+  <div class="grp"><span>模拟</span>
+    <button class="sim" data-sim="wechat"><b style="background:#07C160"></b>微信新消息</button>
+    <button class="sim" data-sim="qq"><b style="background:#12B7F5"></b>QQ（托盘）</button>
+    <button class="sim" data-sim="wxwork"><b style="background:#2471F0"></b>企业微信（折叠区）</button>
+    <button class="sim" data-sim="mail"><b style="background:#1A73E8"></b>新邮件</button>
+    <button class="sim" data-sim="dl"><b style="background:#0A84FF"></b>开始下载</button>
+    <button class="sim" data-sim="mic"><b style="background:#FF9F0A"></b>开/关麦</button>
+    <button class="sim" data-sim="low"><b style="background:#FF3B30"></b>低电量</button>
+    <button class="sim" data-sim="chg"><b style="background:#30D158"></b>插/拔电源</button>
+    <button class="sim" data-sim="mouse"><b style="background:#8E8E93"></b>鼠标没电</button>
+  </div>
+  <div class="sp"></div>
+  <button class="tog on" id="togNotes"><s></s>说明面板</button>
+</div>
+
+<main>
+  <section class="view on" id="v-demo">
+    <div id="stage">
+      <div class="desk" id="desk">
+        <div class="wall day"></div>
+        <div class="wall night"></div>
+        <div class="wall"><svg viewBox="0 0 1600 960" preserveAspectRatio="none">
+          <defs><filter id="bl"><feGaussianBlur stdDeviation="28"/></filter></defs>
+          <path d="M-40 620 C 260 520 460 700 760 610 S 1300 470 1660 560 L1660 1000 L-40 1000Z" fill="rgba(255,255,255,.16)" filter="url(#bl)"/>
+          <path d="M-40 720 C 300 640 560 800 880 720 S 1360 640 1660 700 L1660 1000 L-40 1000Z" fill="rgba(255,255,255,.12)" filter="url(#bl)"/>
+          <path d="M-40 260 C 300 180 600 330 900 250 S 1400 150 1660 220" stroke="rgba(255,255,255,.18)" stroke-width="60" fill="none" filter="url(#bl)"/>
+        </svg></div>
+
+        <div class="dfiles">
+          <div class="dfile" data-name="截图 2026-12-04.png" data-size="2.4 MB"><div class="fi img"><b style="background:#2F7BEA">PNG</b></div><span>截图 2026-12-04.png</span></div>
+          <div class="dfile" data-name="季度方案.docx" data-size="836 KB"><div class="fi"><b style="background:#2B66D9">DOCX</b></div><span>季度方案.docx</span></div>
+          <div class="dfile" data-name="报价单.xlsx" data-size="112 KB"><div class="fi"><b style="background:#1F8A4C">XLSX</b></div><span>报价单.xlsx</span></div>
+        </div>
+
+        <div class="win" id="win"></div>
+        <div class="pins" id="pins"></div>
+        <div class="dock" id="dock"></div>
+        <div class="tip glass" id="tip"></div>
+        <div class="card glass" id="card"></div>
+        <div class="hud" id="hud"></div>
+        <div class="menu glass" id="menu"></div>
+        <div class="toast glass" id="toast"></div>
+      </div>
+    </div>
+
+    <aside class="panel" id="panel">
+      <h2>让 Dock 自己告诉你发生了什么</h2>
+      <p>聊天、音乐、会议、下载这几类应用，状态直接显示在 Dock 图标上，常用操作在图标上就能完成，不用再切到窗口。<br>每一项都标了数据来源和能做到的程度，拿不到的数据不硬凑。</p>
+      <div class="legend"><span><i class="tag have">已有基础</i></span><span><i class="tag new">新增</i></span><span><i class="tag lim">受限</i></span></div>
+      <div id="feats"></div>
+      <h4>操作速查</h4>
+      <table class="kbd">
+        <tr><td>悬停 0.3 秒</td><td>弹出速览卡（消息 / 正在播放 / 会议 / 下载）</td></tr>
+        <tr><td>单击</td><td>打开窗口，同时熄灭这个应用的提醒</td></tr>
+        <tr><td>右键</td><td>稍后提醒、免打扰、播放控制、从 Dock 移除</td></tr>
+        <tr><td>音乐图标 · 滚轮</td><td>只调这个应用的音量，每格 5%</td></tr>
+        <tr><td>音乐图标 · 中键</td><td>播放 / 暂停</td></tr>
+        <tr><td>拖文件到聊天图标</td><td>停 0.6 秒唤起聊天窗口，松手发送</td></tr>
+        <tr><td>悬停电池 / 蓝牙</td><td>剩余时间、电源模式、耳机鼠标键盘的电量</td></tr>
+        <tr><td>Esc</td><td>关闭卡片和菜单</td></tr>
+      </table>
+    </aside>
+  </section>
+
+  <section class="view" id="v-spec"><div class="spec" id="spec"></div></section>
+</main>
+
+<script>
+const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
+const P=new URLSearchParams(location.search);
+const DW=1600, DH=960, BASE=52, MAXS=1.58, SIG=BASE*1.3;
+let S=1;
+
+/* ---------------- icons ---------------- */
+const WK=['周日','周一','周二','周三','周四','周五','周六'];
+const ICON={
+  pulse:{bg:'linear-gradient(150deg,#47A0FF,#1FC3E6)',svg:`<svg viewBox="0 0 100 100"><path d="M20 34a6 6 0 0 1 6-6h15l7 7h26a6 6 0 0 1 6 6v27a6 6 0 0 1-6 6H26a6 6 0 0 1-6-6z" fill="#fff" opacity=".96"/><path d="M29 55h11l5-11 8 21 5-10h13" stroke="#1E8DF2" stroke-width="4.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>`},
+  edge:{bg:'radial-gradient(circle at 30% 78%,#3FD3B0 0,#18A0E8 45%,#0B4FA8 100%)',svg:`<svg viewBox="0 0 100 100"><path d="M24 60c-1-19 13-34 31-34 15 0 25 9 25 20 0 8-6 13-14 13-6 0-10-3-10-3 4-1 6-4 6-8 0-7-7-12-16-12-12 0-20 10-20 23 0 15 12 26 28 26 9 0 16-3 21-8" fill="none" stroke="#fff" stroke-width="7.5" stroke-linecap="round" opacity=".96"/></svg>`},
+  wechat:{bg:'linear-gradient(160deg,#41D876,#07B451)',svg:`<svg viewBox="0 0 100 100"><path d="M42 24c-14 0-25 9-25 21 0 7 4 13 10 17l-3 9 10-5c3 1 5 1 8 1 1 0 2 0 3-.1C44 64 44 62 44 60c0-12 11-21 25-21h1C68 30 56 24 42 24z" fill="#fff"/><circle cx="34" cy="40" r="3.4" fill="#07B451"/><circle cx="50" cy="40" r="3.4" fill="#07B451"/><path d="M69 42c-12 0-21 8-21 18s9 18 21 18c2 0 4 0 6-1l8 4-2-7c5-3 9-8 9-14 0-10-9-18-21-18z" fill="#fff"/><circle cx="62" cy="57" r="2.8" fill="#07B451"/><circle cx="76" cy="57" r="2.8" fill="#07B451"/></svg>`},
+  qq:{bg:'linear-gradient(160deg,#5BCBFF,#1A97EE)',svg:`<svg viewBox="0 0 100 100"><ellipse cx="50" cy="52" rx="20" ry="25" fill="#16181d"/><ellipse cx="50" cy="60" rx="13.5" ry="15" fill="#fff"/><circle cx="43.5" cy="41" r="4.6" fill="#fff"/><circle cx="56.5" cy="41" r="4.6" fill="#fff"/><circle cx="44.5" cy="41.5" r="2.2" fill="#16181d"/><circle cx="55.5" cy="41.5" r="2.2" fill="#16181d"/><ellipse cx="50" cy="49" rx="6" ry="3.2" fill="#FFB300"/><path d="M33 62c10 5 24 5 34 0l1 5c-11 5-25 5-36 0z" fill="#E8372E"/><path d="M60 66l4 11-7-1z" fill="#E8372E"/><ellipse cx="41" cy="77" rx="8" ry="3.6" fill="#FFB300"/><ellipse cx="59" cy="77" rx="8" ry="3.6" fill="#FFB300"/></svg>`},
+  mail:{bg:'linear-gradient(160deg,#5BAEFF,#1A6FE0)',svg:`<svg viewBox="0 0 100 100"><rect x="20" y="30" width="60" height="42" rx="8" fill="#fff"/><path d="M23 35l27 20 27-20" stroke="#1A6FE0" stroke-width="4.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>`},
+  cloudmusic:{bg:'linear-gradient(160deg,#FF5A5A,#D90F1E)',svg:`<svg viewBox="0 0 100 100"><path d="M57 27c-8-3-15 1-14 9l6 23" stroke="#fff" stroke-width="6" fill="none" stroke-linecap="round"/><path d="M37 36c-9 4-14 12-12 22 2 11 13 18 24 16 11-1 19-10 18-20-1-8-8-13-15-12-7 1-11 7-9 13" stroke="#fff" stroke-width="6" fill="none" stroke-linecap="round"/></svg>`},
+  meeting:{bg:'linear-gradient(160deg,#4C8DFF,#1D55F0)',svg:`<svg viewBox="0 0 100 100"><rect x="20" y="33" width="40" height="34" rx="10" fill="#fff"/><path d="M63 45l16-9v28l-16-9z" fill="#fff" stroke="#fff" stroke-width="3" stroke-linejoin="round"/><circle cx="40" cy="50" r="6" fill="#2F6BFF"/></svg>`},
+  code:{bg:'linear-gradient(160deg,#36A2F4,#0B63C6)',svg:`<svg viewBox="0 0 100 100"><path d="M37 33L21 50l16 17M63 33l16 17-16 17M56 27L44 73" stroke="#fff" stroke-width="6.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>`},
+  cal:{bg:'#fff',svg:()=>{const d=new Date();return `<svg viewBox="0 0 100 100"><text x="50" y="31" text-anchor="middle" font-size="16" font-weight="600" fill="#FF3B30" font-family="Microsoft YaHei UI,Segoe UI">${WK[d.getDay()]}</text><text x="50" y="80" text-anchor="middle" font-size="50" font-weight="300" fill="#1c1c1e" font-family="Segoe UI Variable Display,Segoe UI">${d.getDate()}</text></svg>`}},
+  settings:{bg:'linear-gradient(160deg,#B2B7C0,#6E747F)',svg:`<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="27" fill="none" stroke="#ECEEF2" stroke-width="9" stroke-dasharray="7.07 7.07"/><circle cx="50" cy="50" r="20" fill="none" stroke="#ECEEF2" stroke-width="11"/><circle cx="50" cy="50" r="7" fill="#8A9099"/></svg>`},
+  ding:{bg:'linear-gradient(160deg,#45A0FF,#1162F5)',svg:`<svg viewBox="0 0 100 100"><path d="M26 28c17 7 32 9 48 7-3 8-9 13-17 15l8 3-19 19 4-13-10-1c4-2 7-5 9-8-11-2-18-9-23-22z" fill="#fff"/></svg>`},
+  onedrive:{bg:'linear-gradient(160deg,#47A7F2,#0F6CBD)',svg:`<svg viewBox="0 0 100 100"><path d="M30 68h42a13 13 0 0 0 1-26 19 19 0 0 0-36-4 15 15 0 0 0-7 30z" fill="#fff"/></svg>`},
+  steam:{bg:'linear-gradient(160deg,#33516C,#16202D)',svg:`<svg viewBox="0 0 100 100"><circle cx="61" cy="40" r="12" fill="none" stroke="#fff" stroke-width="6"/><circle cx="38" cy="64" r="9" fill="#fff"/><path d="M20 57l18 7 15-16" stroke="#fff" stroke-width="6" fill="none" stroke-linecap="round"/></svg>`},
+  nvidia:{bg:'linear-gradient(160deg,#8AD13A,#4F9A17)',svg:`<svg viewBox="0 0 100 100"><path d="M18 52c11-14 25-21 42-21 8 0 15 2 21 5v32c-6 3-13 5-21 5-17 0-31-7-42-21z" fill="#fff"/><circle cx="58" cy="52" r="10" fill="#4F9A17"/></svg>`},
+  downloads:{bare:true,svg:`<svg viewBox="0 0 100 100"><path d="M8 26a6 6 0 0 1 6-6h22l7 7h43a6 6 0 0 1 6 6v8H8z" fill="#7FC4FB"/><rect x="8" y="33" width="84" height="53" rx="7" fill="#4AA3EE"/><path d="M50 45v22M40 58l10 10 10-10" stroke="#1F6FC4" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round" opacity=".55"/></svg>`},
+  trash:{bare:true,svg:`<svg viewBox="0 0 100 100"><path d="M22 22h56l-5 64a6 6 0 0 1-6 5H33a6 6 0 0 1-6-5z" fill="rgba(255,255,255,.5)" stroke="rgba(255,255,255,.95)" stroke-width="2"/><path d="M38 32l2 50M50 32v50M62 32l-2 50" stroke="rgba(80,90,110,.28)" stroke-width="2.5"/><rect x="18" y="16" width="64" height="9" rx="4.5" fill="rgba(255,255,255,.85)"/><path d="M33 23l8-11 10 7M55 22l12-8 4 9" stroke="#fff" stroke-width="5" fill="#E9EEF7" stroke-linejoin="round"/></svg>`},
+};
+ICON.wxwork={bg:'linear-gradient(160deg,#4DA3FF,#2471F0)',svg:ICON.wechat.svg.replace(/#07B451/g,'#2471F0')};
+function appIcon(k){const i=ICON[k];const s=typeof i.svg==='function'?i.svg():i.svg;return `<div class="app-ic ${i.bare?'bare':''}" style="background:${i.bg||'none'}">${s}</div>`}
+const ringSVG=()=>`<svg class="ring" viewBox="0 0 100 100" preserveAspectRatio="none"><rect class="trk" x="1" y="1" width="98" height="98" rx="27" pathLength="100"/><rect class="prg" x="1" y="1" width="98" height="98" rx="27" pathLength="100" stroke-dasharray="0 100"/></svg>`;
+const G={
+  play:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/></svg>',
+  pause:'<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4.2" height="14" rx="1.3"/><rect x="13.8" y="5" width="4.2" height="14" rx="1.3"/></svg>',
+  next:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 6.6v10.8a1 1 0 0 0 1.5.8l7.8-5.4a1 1 0 0 0 0-1.6L5.5 5.8A1 1 0 0 0 4 6.6zM12 6.6v10.8a1 1 0 0 0 1.5.8l7.8-5.4a1 1 0 0 0 0-1.6l-7.8-5.4a1 1 0 0 0-1.5.8z"/></svg>',
+  prev:'<svg viewBox="0 0 24 24" fill="currentColor" style="transform:scaleX(-1)"><path d="M4 6.6v10.8a1 1 0 0 0 1.5.8l7.8-5.4a1 1 0 0 0 0-1.6L5.5 5.8A1 1 0 0 0 4 6.6zM12 6.6v10.8a1 1 0 0 0 1.5.8l7.8-5.4a1 1 0 0 0 0-1.6l-7.8-5.4a1 1 0 0 0-1.5.8z"/></svg>',
+  shuffle:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h3.5c2 0 3.2.9 4.3 2.6l2.4 4.8c1.1 1.7 2.3 2.6 4.3 2.6H21M3 17h3.5c1.4 0 2.4-.4 3.2-1.2M14.3 8.2C15.1 7.4 16.1 7 17.5 7H21M18 4l3 3-3 3M18 14l3 3-3 3"/></svg>',
+  repeat:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2l3 3-3 3M4 11V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3M20 13v2a4 4 0 0 1-4 4H4"/></svg>',
+  spk:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H3v6h3l5 4z" fill="currentColor"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>',
+  spk0:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H3v6h3l5 4z" fill="currentColor"/></svg>',
+  moon:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M20.4 14.6A8.5 8.5 0 0 1 9.4 3.6a8.5 8.5 0 1 0 11 11z"/></svg>',
+  wifi:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M2.5 9a14 14 0 0 1 19 0M5.8 12.6a9 9 0 0 1 12.4 0M9.2 16.1a4 4 0 0 1 5.6 0"/><circle cx="12" cy="19.4" r="1.4" fill="currentColor" stroke="none"/></svg>',
+  bat:'<svg viewBox="0 0 26 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="7" width="19" height="10" rx="3"/><rect x="4" y="9" width="12" height="6" rx="1.4" fill="currentColor" stroke="none"/><path d="M23.5 10.5v3" stroke-linecap="round" stroke-width="2"/></svg>',
+  clock:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  bell:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>',
+  bellOff:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8.7 3A6 6 0 0 1 18 8c0 2.8.6 4.7 1.3 6M17 17H3s3-2 3-9c0-.8.1-1.5.4-2.2M10.3 21a1.94 1.94 0 0 0 3.4 0M2 2l20 20"/></svg>',
+  open:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
+  drag:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11V5.5a1.5 1.5 0 0 1 3 0V10M12 9.5a1.5 1.5 0 0 1 3 0V11M15 10.5a1.5 1.5 0 0 1 3 0V15a6 6 0 0 1-6 6h-1a6 6 0 0 1-5-2.7L3.5 14a1.5 1.5 0 0 1 2.5-1.6L9 15"/></svg>',
+  info:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>',
+  check:'<svg viewBox="0 0 24 24" fill="none" stroke="#30D158" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10" fill="#30D158" stroke="none"/><path d="M7.5 12.5l3 3 6-6.5" stroke="#fff"/></svg>',
+  headph:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4" height="6" rx="1.5" fill="currentColor"/><rect x="17" y="14" width="4" height="6" rx="1.5" fill="currentColor"/></svg>',
+  chev:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"/></svg>',
+  bt:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7l10 10-5 4V3l5 4L7 17"/></svg>',
+  mouse:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="6.5" y="3" width="11" height="18" rx="5.5"/><path d="M12 7v3"/></svg>',
+  kbd:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="2" y="6" width="20" height="12" rx="2.5"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7.5 14h9"/></svg>',
+  pad:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 8h10a4 4 0 0 1 4 4.5l-.6 3.6a2.4 2.4 0 0 1-4.2 1.1L14.5 15h-5l-1.7 2.2a2.4 2.4 0 0 1-4.2-1.1L3 12.5A4 4 0 0 1 7 8z"/><path d="M8 11v3M6.5 12.5h3"/></svg>',
+  bolt:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M13.5 2L4 14h7l-1.5 8L19 10h-7z"/></svg>',
+};
+
+/* ---------------- model ---------------- */
+const apps=[
+  {id:'pulse',name:'Pulse',icon:'pulse',running:true},
+  {id:'edge',name:'Microsoft Edge',icon:'edge',running:true},
+  {id:'wechat',name:'微信',icon:'wechat',acc:'#07C160',running:true,im:true,unread:-1,attention:true,since:Date.now()-3*60e3,chats:['文件传输助手','产品小组','设计评审','妈妈']},
+  {id:'qq',name:'QQ',icon:'qq',acc:'#12B7F5',tray:true,hiddenWin:true,running:true,im:true,unread:-1,attention:true,since:Date.now()-60e3,chats:['我的手机','老同学群','项目通知','小林']},
+  {id:'mail',name:'邮件（网页应用）',short:'邮件',icon:'mail',acc:'#1A73E8',running:true,im:true,countable:true,unread:12,attention:false,since:Date.now()-26*60e3,chats:['收件箱','已加星标','已发送','草稿']},
+  {id:'music',name:'网易云音乐',icon:'cloudmusic',acc:'#F0303C',running:true,media:true},
+  {id:'meeting',name:'腾讯会议',icon:'meeting',acc:'#2F6BFF',running:true,mic:true,cam:false,micSince:Date.now()-(12*60+41)*1e3},
+  {id:'code',name:'Visual Studio Code',icon:'code',running:true},
+  {id:'cal',name:'日历',icon:'cal'},
+  {id:'settings',name:'设置',icon:'settings'},
+  {sep:true},
+  {id:'dl',name:'下载',icon:'downloads',acc:'#0A84FF',stack:true,unread:0},
+  {id:'trash',name:'回收站',icon:'trash'},
+  {id:'ding',name:'钉钉',icon:'ding',acc:'#1677FF',tray:true,hiddenWin:true,im:true,unread:0,attention:false,chats:['工作通知','项目群','审批','考勤打卡']},
+  {id:'wxwork',name:'企业微信',icon:'wxwork',acc:'#2471F0',ovf:true,hiddenWin:true,im:true,unread:0,attention:false,chats:['部门群','客户咨询','日程提醒','同事']},
+  {id:'onedrive',name:'OneDrive · 已同步',icon:'onedrive',ovf:true},
+  {id:'steam',name:'Steam',icon:'steam',ovf:true},
+  {id:'nvidia',name:'NVIDIA 设置',icon:'nvidia',ovf:true},
+  {id:'cmtray',name:'网易云音乐',icon:'cloudmusic',ovf:true},
+];
+const TRAY=['ding','qq','wechat'];
+const dockApps=()=>apps.filter(a=>!a.sep&&!a.tray&&!a.ovf);
+const SYS={bat:{id:'bat',name:'电池',sys:'bat',acc:'#30D158'},bt:{id:'bt',name:'蓝牙设备',sys:'bt',acc:'#0A84FF'},ovf:{id:'ovf',name:'更多托盘图标',sys:'ovf',acc:'#0A84FF'}};
+const sys={pct:72,chg:false,mode:1,remain:252,full:0,low:20,vol:48,lowWarned:false};
+const devs=[{n:'AirPods Pro',k:'headph',p:80},{n:'MX Master 3S',k:'mouse',p:38},{n:'K380 键盘',k:'kbd',p:61},{n:'Xbox 无线控制器',k:'pad',p:-1}];
+const byId=id=>apps.find(a=>a.id===id);
+const tracks=[
+  {t:'晚风告白',a:'林屿',al:'海边的十二月',d:236,c:['#FFB38A','#F06292','#5C6BC0','#22276B']},
+  {t:'Neon Tide',a:'Aster Lane',al:'Afterglow',d:198,c:['#7CFFE4','#40C4FF','#7C4DFF','#141640']},
+  {t:'山海之间',a:'陈雾',al:'远行',d:262,c:['#FFE28A','#B5DD7E','#26A69A','#123333']},
+];
+const media={i:0,pos:83,playing:true,vol:64,shuffle:false,repeat:false};
+const dls=[
+  {name:'Pulse-Setup-2.6.0.exe',ext:'EXE',col:'#5E6AD2',size:86.4,got:31,speed:11.8,done:false},
+  {name:'设计稿-终版.zip',ext:'ZIP',col:'#C9852B',size:212,got:212,done:true,at:Date.now()-14*60e3},
+];
+const st={focus:false,focusLog:{},glass:'light'};
+
+function coverBG(tr){const c=tr.c;return `radial-gradient(circle at 70% 28%,${c[0]} 0 13%,transparent 14%),radial-gradient(circle at 24% 78%,${c[1]},transparent 56%),radial-gradient(ellipse at 80% 90%,${c[2]},transparent 60%),linear-gradient(150deg,${c[2]},${c[3]})`}
+const fmt=s=>{s=Math.max(0,Math.floor(s));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+const ago=t=>{const m=Math.round((Date.now()-t)/60e3);return m<1?'刚刚':m<60?m+' 分钟前':Math.floor(m/60)+' 小时前'};
+const hm=t=>{const d=new Date(t);return d.getHours()+':'+String(d.getMinutes()).padStart(2,'0')};
+
+/* ---------------- dock build ---------------- */
+const desk=$('#desk'), dock=$('#dock');
+function buildDock(){
+  let h='';
+  for(const a of apps){
+    if(a.tray||a.ovf)continue;
+    if(a.sep){h+='<div class="sep"></div>';continue}
+    const face=a.media?`<div class="cover"></div><div class="mlogo">${appIcon('cloudmusic')}</div>`:appIcon(a.icon);
+    h+=`<div class="di" data-id="${a.id}" style="--acc:${a.acc||'#0A84FF'}"><div class="ic">${face}${ringSVG()}<b class="badge"></b><i class="ind mic"></i><i class="ind cam"></i><div class="dlbar"><i></i></div></div><div class="run"><i></i><i></i><i></i></div></div>`;
+  }
+  h+=`<div class="sys">
+    ${TRAY.map(id=>{const a=byId(id);return `<button class="sb tray" data-id="${id}" style="--acc:${a.acc}"><span class="tic">${appIcon(a.icon)}</span><i class="tdot"></i></button>`}).join('')}
+    <button class="sb ovf" id="ovfBtn" style="--acc:#2471F0">${G.chev}<i class="tdot"></i></button>
+    <span class="sdiv"></span>
+    <button class="sb focus" id="focusBtn" data-tip="专注模式">${G.moon}<span class="fcount"></span></button>
+    <button class="sb ime" data-tip="微软拼音">中</button>
+    <button class="sb" data-tip="Wi-Fi · Pulse-5G">${G.wifi}</button>
+    <button class="sb" id="volBtn" data-tip="">${G.headph}</button>
+    <button class="sb" id="btBtn">${G.bt}<i class="tdot"></i></button>
+    <button class="sb bat" id="batBtn"></button>
+    <button class="sb clock" id="clock"></button></div>`;
+  dock.innerHTML=h;
+  for(const a of apps){if(a.sep)continue;
+    if(a.tray){a.tb=$(`.sb.tray[data-id="${a.id}"]`,dock);a.ic=$('.tic',a.tb)}
+    else if(a.ovf){a.tb=$('#ovfBtn',dock);a.ic=a.tb}
+    else{a.el=$(`.di[data-id="${a.id}"]`,dock);a.ic=$('.ic',a.el);a.s=1;applySize(a)}
+    update(a)}
+  updateSys();
+}
+function update(a){
+  if(!a.el){updateTray(a);return}
+  const b=$('.badge',a.ic), muted=st.focus||(a.mutedUntil&&a.mutedUntil>Date.now());
+  const had=b.classList.contains('on'), was=b.textContent;
+  const n=a.unread||0;
+  b.className='badge';
+  if(n!==0){b.classList.add('on');
+    if(st.focus){b.classList.add('dot','muted');b.textContent=''}
+    else{if(n<0){b.classList.add('dot');b.textContent=''}else b.textContent=n>99?'99+':n; if(muted)b.classList.add('muted')}
+    if(!had||was!==b.textContent){void b.offsetWidth;b.classList.add('pop')}
+  }
+  a.ic.classList.toggle('attn',!!a.attention&&!muted);
+  $('.ind.mic',a.ic).classList.toggle('on',!!a.mic);
+  const cam=$('.ind.cam',a.ic);cam.classList.toggle('on',!!a.cam);cam.classList.toggle('second',!!(a.mic&&a.cam));
+  const run=$('.run',a.el);run.className='run';
+  if(a.running){ if(a.media){run.classList.add('eq');if(!media.playing)run.classList.add('still')} else run.classList.add('dot')}
+  const ring=$('.ring',a.ic);
+  if(a.media){ring.classList.add('on');const tr=tracks[media.i];$('.prg',ring).setAttribute('stroke-dasharray',`${(media.pos/tr.d*100).toFixed(2)} 100`);
+    const cv=$('.cover',a.ic);cv.style.background=coverBG(tr);cv.classList.toggle('paused',!media.playing)}
+  if(a.stack){const act=dls.find(d=>!d.done);const bar=$('.dlbar',a.ic);bar.classList.toggle('on',!!act);if(act)$('i',bar).style.width=(act.got/act.size*100)+'%'}
+  updateTray(a);
+}
+function updateTray(a){
+  const muted=st.focus||(a.mutedUntil&&a.mutedUntil>Date.now());
+  const b=$(`.sb.tray[data-id="${a.id}"]`,dock);
+  if(b){const d=$('.tdot',b);d.classList.toggle('on',!!a.unread);d.classList.toggle('muted',!!muted);
+    b.classList.toggle('attn',!!a.attention&&!muted&&!a.el)} // also on the Dock: the Dock icon carries the glow, the tray only a dot
+  if(a.ovf){const ov=$('#ovfBtn',dock),o=apps.filter(x=>x.ovf),mu=x=>x.mutedUntil&&x.mutedUntil>Date.now();const d=$('.tdot',ov);
+    d.classList.toggle('on',o.some(x=>x.unread));d.classList.toggle('muted',st.focus||o.every(x=>!x.unread||mu(x)));
+    ov.classList.toggle('attn',!st.focus&&o.some(x=>x.attention&&!mu(x)))}
+}
+function updateAll(){apps.forEach(a=>!a.sep&&update(a));updateFocusBtn();updateSys()}
+
+/* ---------------- geometry & magnification ---------------- */
+let rest=[], hovering=false, mx=-1e4;
+function local(r){const d=desk.getBoundingClientRect();return {x:(r.left-d.left)/S,y:(r.top-d.top)/S,w:r.width/S,h:r.height/S}}
+function measureRest(){rest=dockApps().map(a=>{const r=local(a.el.getBoundingClientRect());return r.x+r.w/2})}
+function applySize(a){const z=BASE*a.s;a.el.style.width=(z+12)+'px';a.ic.style.width=a.ic.style.height=z+'px';a.ic.style.fontSize=(z*.23)+'px';a.ic.style.setProperty('--sz',z+'px')}
+function fit(){const sg=$('#stage');const w=sg.clientWidth-36,h=sg.clientHeight-36;S=Math.max(.2,Math.min(w/DW,h/DH));desk.style.transform=`translate(-50%,-50%) scale(${S})`}
+dock.addEventListener('mouseenter',()=>{hovering=true});
+dock.addEventListener('mouseleave',()=>{hovering=false});
+window.addEventListener('pointermove',e=>{const d=desk.getBoundingClientRect();mx=(e.clientX-d.left)/S;my=(e.clientY-d.top)/S;if(drag)dragMove(e)});
+let my=0;
+const freeze=()=>card.classList.contains('on')||menu.classList.contains('on');
+function frame(){
+  const list=dockApps();
+  list.forEach((a,i)=>{
+    const t=(hovering&&!freeze())||(drag&&drag.live&&my>DH-150)?1+(MAXS-1)*Math.exp(-((mx-rest[i])**2)/(2*SIG*SIG)):1;
+    const ns=a.s+(t-a.s)*.24;
+    if(Math.abs(ns-a.s)>.0005){a.s=ns;applySize(a)}
+  });
+  place();
+  requestAnimationFrame(frame);
+}
+
+/* ---------------- floating surfaces ---------------- */
+const tip=$('#tip'), card=$('#card'), hud=$('#hud'), menu=$('#menu'), toastEl=$('#toast');
+let cardFor=null, tipFor=null, hudFor=null, menuFor=null, openT=0, closeT=0, hudT=0, cardAnchor=null, menuAnchor=null;
+function pinEl(k){const m={focus:'#focusBtn',bat:'#batBtn',bt:'#btBtn',ovf:'#ovfBtn'};return m[k]?$(m[k]):byId(k).ic}
+function anchor(el){return local(el.getBoundingClientRect())}
+function place(){
+  if(tipFor){const r=anchor(tipFor);tip.style.left=(r.x+r.w/2-tip.offsetWidth/2)+'px';tip.style.top=(r.y-tip.offsetHeight-12)+'px'}
+  if(cardFor){const r=anchor(cardAnchor);const w=card.offsetWidth,h=card.offsetHeight;
+    card.style.left=Math.min(DW-w-16,Math.max(16,r.x+r.w/2-w/2))+'px';card.style.top=(r.y-h-16)+'px';
+    card.style.transformOrigin=`${r.x+r.w/2-parseFloat(card.style.left)}px 100%`}
+  if(hudFor){const r=anchor(hudFor.ic);hud.style.left=(r.x+r.w/2)+'px';hud.style.top=(r.y-48)+'px'}
+  if(menuFor){const r=anchor(menuAnchor);const w=menu.offsetWidth,h=menu.offsetHeight;menu.style.left=Math.min(DW-w-12,Math.max(12,r.x+r.w/2-w/2))+'px';menu.style.top=(r.y-h-14)+'px'}
+  if(notesOn){const hide=hovering||cardFor||menuFor;$('#pins').classList.toggle('hide',!!hide);
+    for(const p of $$('.pin')){const t=pinEl(p.dataset.t);const r=anchor(t);p.style.left=(r.x+r.w/2+(+p.dataset.dx||0))+'px';p.style.top=(r.y-44)+'px'}}
+}
+function showTip(el,text){tip.textContent=text;tipFor=el;place();tip.classList.add('on')}
+function hideTip(){tip.classList.remove('on');tipFor=null}
+const hasCard=a=>a.im||a.media||a.mic!==undefined||a.stack||!!a.sys;
+function openCard(a,el){
+  hideTip();closeMenu();cardFor=a;cardAnchor=el||a.ic;card.style.setProperty('--acc',a.acc||'#0A84FF');
+  card.className='card glass';card.innerHTML=cardHTML(a);
+  if(a.media){bindMusic();updMusic()}
+  bindCard(a);place();requestAnimationFrame(()=>card.classList.add('on'));
+}
+const cardHTML=a=>a.sys?sysCard(a.sys):a.im?imCard(a):a.media?musicCard():a.stack?dlCard():meetCard(a);
+function closeCard(){card.classList.remove('on');if(cardFor&&cardFor.stack&&cardFor.unread>0){cardFor.unread=0;update(cardFor)}cardFor=null;cardAnchor=null}
+function refreshCard(){if(!cardFor)return;if(cardFor.media){updMusic();return}const a=cardFor;card.innerHTML=cardHTML(a);bindCard(a)}
+card.addEventListener('mouseenter',()=>clearTimeout(closeT));
+card.addEventListener('mouseleave',()=>{closeT=setTimeout(closeCard,300)});
+
+function imCard(a){
+  const muted=a.mutedUntil&&a.mutedUntil>Date.now();
+  let status,chip='';
+  if(a.unread>0){status=`${a.unread} 封未读 · 来自窗口标题`;chip=`<span class="chip red">${a.unread>99?'99+':a.unread} 未读</span>`}
+  else if(a.unread<0){status=a.since?`有新消息 · ${ago(a.since)}开始提醒`:'有新消息';chip='<span class="chip red"><i></i>新消息</span>'}
+  else status='没有新提醒';
+  if(muted){status=`免打扰中，${hm(a.mutedUntil)} 恢复`;chip='<span class="chip">'+G.bellOff.replace('<svg','<svg width="12" height="12"')+'免打扰</span>'}
+  if(st.focus&&a.unread)chip='<span class="chip violet">专注中</span>';
+  if(a.snoozed)status='稍后提醒 · 8 秒后再次亮起（演示，实际 15 分钟）';
+  const wins=a.id==='mail'?[['收件箱 (12) - 邮件',0]]:a.id==='wechat'?[['微信',0],['产品小组',1]]:[['QQ',0]];
+  return `<div style="width:${wins.length>1&&!a.hiddenWin?360:300}px">
+    <div class="ch"><div class="cic">${appIcon(a.icon)}</div><div class="ct"><b>${a.short||a.name}</b><span>${status}</span></div>${chip}</div>
+    ${a.hiddenWin?`<div class="hidw"><div class="cic">${appIcon(a.icon)}</div><span>窗口在后台运行<small>关到托盘的窗口没有画面可显示，打开后才能看到</small></span></div>`:`<div class="thumbs">${wins.map(([t,k])=>`<div class="thumb" data-act="open">${'<div class="tw">'+miniChat(k)+'</div>'}<span>${t}</span></div>`).join('')}</div>`}
+    <div class="acts"><button class="btn pri" data-act="open">${G.open}打开</button>
+      ${a.attention||a.snoozed?`<button class="btn" data-act="snooze">${G.clock}稍后提醒</button>`:''}
+      <button class="btn ${muted?'on':''}" data-act="mute">${muted?G.bell+'恢复提醒':G.bellOff+'免打扰 1 小时'}</button></div>
+    ${a.id==='mail'?`<div class="foot">${G.info}条数读自窗口标题里的 “(12)”。微信、QQ 不提供条数，只显示圆点。</div>`:`<div class="foot">${G.drag}把文件拖到图标上停一下，聊天窗口会自己出来</div>`}
+  </div>`;
+}
+function miniChat(k){const cols=['#F6A45B','#7A8CFF','#E57CA6','#58C4B0'];return `<div class="mc"><div class="mc-side"><i></i><i></i><i></i><i></i></div><div class="mc-list">${cols.map((c,i)=>`<div class="${i===k?'sel':''}"><s style="background:${c}"></s><u></u></div>`).join('')}</div><div class="mc-main"><div class="b"></div><div class="b r"></div><div class="b s"></div><div class="b r s"></div><div class="in"></div></div></div>`}
+function musicCard(){
+  return `<div class="mu">
+    <div class="mu-top"><div class="mu-art" id="muArt"></div><div class="mu-meta"><b id="muT"></b><span id="muA"></span>
+      <div class="mu-src"><span class="chip"><span style="width:12px;height:12px;position:relative;font-size:3px;display:inline-block;flex:none">${appIcon('cloudmusic')}</span>网易云音乐</span><span class="chip">${G.headph.replace('<svg','<svg width="12" height="12"')}AirPods Pro</span></div></div></div>
+    <div class="scrub" id="muScrub"><div class="tr"><div class="fl" id="muFill"></div></div></div>
+    <div class="times"><span id="muPos"></span><span id="muDur"></span></div>
+    <div class="ctrls"><button class="cb sm" id="muShuf" title="随机播放">${G.shuffle}</button><button class="cb" id="muPrev" title="上一首">${G.prev}</button><button class="cb big" id="muPlay"></button><button class="cb" id="muNext" title="下一首">${G.next}</button><button class="cb sm" id="muRep" title="单曲循环">${G.repeat}</button></div>
+    <div class="vol"><span id="muSpk">${G.spk0}</span><div class="tr" id="muVol"><div class="fl"></div><div class="kn"></div></div><em id="muVolN"></em></div>
+    <div class="foot">${G.info}音量只影响网易云音乐 · 图标上滚轮调音量、中键暂停</div></div>`;
+}
+function updMusic(){
+  const a=byId('music');update(a);if(!cardFor||!cardFor.media)return;const tr=tracks[media.i];
+  $('#muArt').style.background=coverBG(tr);$('#muT').textContent=tr.t;$('#muA').textContent=tr.a+' — '+tr.al;
+  $('#muFill').style.width=(media.pos/tr.d*100)+'%';$('#muPos').textContent=fmt(media.pos);$('#muDur').textContent='-'+fmt(tr.d-media.pos);
+  $('#muPlay').innerHTML=media.playing?G.pause:G.play;$('#muShuf').classList.toggle('on',media.shuffle);$('#muRep').classList.toggle('on',media.repeat);
+  $('#muVol .fl').style.width=media.vol+'%';$('#muVol .kn').style.left=media.vol+'%';$('#muVolN').textContent=media.vol+'%';
+}
+function bindMusic(){
+  $('#muPlay').onclick=()=>togglePlay();$('#muNext').onclick=()=>skip(1);$('#muPrev').onclick=()=>skip(-1);
+  $('#muShuf').onclick=()=>{media.shuffle=!media.shuffle;updMusic()};$('#muRep').onclick=()=>{media.repeat=!media.repeat;updMusic()};
+  const slide=(el,fn)=>el.addEventListener('pointerdown',e=>{const go=ev=>{const r=el.getBoundingClientRect();fn(Math.min(1,Math.max(0,(ev.clientX-r.left)/r.width)))};go(e);
+    const up=()=>{window.removeEventListener('pointermove',go);window.removeEventListener('pointerup',up)};window.addEventListener('pointermove',go);window.addEventListener('pointerup',up)});
+  slide($('#muScrub'),f=>{media.pos=f*tracks[media.i].d;updMusic()});
+  slide($('#muVol'),f=>{media.vol=Math.round(f*100);updMusic()});
+}
+function togglePlay(){media.playing=!media.playing;updMusic()}
+function skip(d){if(d<0&&media.pos>3){media.pos=0}else{media.i=(media.i+d+tracks.length)%tracks.length;media.pos=0}updMusic();if(cardFor&&cardFor.media){const art=$('#muArt');art.animate([{transform:'scale(.9)',opacity:.4},{transform:'scale(1)',opacity:1}],{duration:320,easing:'cubic-bezier(.2,.9,.3,1.2)'})}}
+setInterval(()=>{if(!media.playing)return;media.pos+=.25;const d=tracks[media.i].d;if(media.pos>=d){if(media.repeat)media.pos=0;else{media.i=media.shuffle?Math.floor(Math.random()*tracks.length):(media.i+1)%tracks.length;media.pos=0}}updMusic()},250);
+
+function meetCard(a){const s=Math.floor((Date.now()-a.micSince)/1e3);
+  return `<div style="width:300px"><div class="ch"><div class="cic">${appIcon(a.icon)}</div><div class="ct"><b>${a.name}</b><span>${a.mic||a.cam?'会议进行中':'未在使用麦克风或摄像头'}</span></div>${a.mic?'<span class="chip orange"><i></i>麦克风</span>':''}</div>
+  <div class="meet-st"><div><span><i class="${a.mic?'mic':''}"></i>麦克风</span><em>${a.mic?'使用中 · '+fmt(s).padStart(5,'0'):'未使用'}</em></div><div><span><i class="${a.cam?'cam':''}"></i>摄像头</span><em>${a.cam?'使用中':'未使用'}</em></div></div>
+  <div class="acts"><button class="btn pri" data-act="front">${G.open}切到会议窗口</button></div>
+  <div class="foot">${G.info}只显示状态。静音请在会议里操作，Pulse 不替应用开关设备。</div></div>`}
+function dlCard(){const rows=dls.slice().reverse().map(d=>{const pct=Math.round(d.got/d.size*100);const left=d.done?0:Math.ceil((d.size-d.got)/d.speed);
+    return `<div class="dl-row"><div class="fi"><b style="background:${d.col}">${d.ext}</b></div><div><b>${d.name}</b>${d.done?'':`<div class="pb"><i style="width:${pct}%"></i></div>`}<span>${d.done?`${d.size} MB · ${ago(d.at)}完成`:`${pct}% · ${d.speed} MB/s · 还剩 ${left} 秒`}</span></div></div>`}).join('');
+  return `<div style="width:330px"><div class="ch" style="padding:0 6px 6px"><div class="ct"><b>下载</b><span>${dls.filter(d=>!d.done).length?dls.filter(d=>!d.done).length+' 项进行中':'全部完成'}</span></div></div>${rows}
+  <div class="acts" style="margin-top:8px"><button class="btn" style="flex:1;justify-content:center" data-act="folder">在 Pulse 中打开下载文件夹</button></div></div>`}
+function bindCard(a){for(const b of $$('[data-act]',card))b.onclick=()=>act(a,b.dataset.act);
+  for(const b of $$('[data-ov]',card))b.onclick=()=>{const x=byId(b.dataset.ov);if(x.im)openWin(x);else{closeCard();toast(`${G.open}已打开 ${x.name}`)}}}
+function act(a,what){
+  if(what.startsWith('mode')){sys.mode=+what.slice(4);refreshCard();return}
+  if(what==='open'){openWin(a)}
+  else if(what==='snooze'){a.attention=false;a.snoozed=true;update(a);refreshCard();toast(`${G.clock}${a.short||a.name}：稍后提醒`);
+    setTimeout(()=>{if(!a.snoozed)return;a.snoozed=false;a.attention=true;update(a);if(a.el)bounce(a);refreshCard()},8000)}
+  else if(what==='mute'){const on=a.mutedUntil&&a.mutedUntil>Date.now();a.mutedUntil=on?0:Date.now()+3600e3;update(a);refreshCard();
+    toast(on?`${G.bell}${a.short||a.name}：已恢复提醒`:`${G.bellOff}${a.short||a.name}：免打扰到 ${hm(a.mutedUntil)}，角标变灰，不闪不跳`)}
+  else if(what==='front'){closeCard();toast(`${G.open}已切到 腾讯会议`)}
+  else if(what==='folder'){closeCard();toast(`${G.open}已在 Pulse 中打开 下载`)}
+  else if(what==='clear'){a.attention=false;a.unread=0;a.since=0;update(a)}
+  else if(what==='play')togglePlay();else if(what==='next')skip(1);else if(what==='prev')skip(-1);
+  else if(what==='remove')toast(`${G.info}演示中不移除图标`);
+  else if(what==='launch')toast(`${G.open}已打开 ${a.name}`);
+}
+
+/* ---------------- tray / battery / peripherals ---------------- */
+const fmtMin=m=>m>=60?`${Math.floor(m/60)} 小时 ${m%60} 分`:`${m} 分钟`;
+function batSVG(p,c,low){const w=Math.max(1.6,15.6*p/100);const col=c?'#30D158':low?'#FF3B30':'currentColor';
+  return `<svg viewBox="0 0 26 16"><rect x="1" y="1.5" width="21" height="13" rx="4" fill="none" stroke="currentColor" stroke-opacity=".45" stroke-width="1.4"/><rect x="3.2" y="3.7" width="${w.toFixed(2)}" height="8.6" rx="2.2" fill="${col}"/><path d="M23.7 6.2v3.6" stroke="currentColor" stroke-opacity=".5" stroke-width="1.8" stroke-linecap="round"/>${c?'<path d="M12.9 2.4l-4.2 6.4h3.1l-1 4.8 4.4-6.6h-3.1z" fill="#fff" stroke="rgba(0,0,0,.4)" stroke-width=".6" stroke-linejoin="round"/>':''}</svg>`}
+function ring(d){const unk=d.p<0,low=!unk&&!d.chg&&d.p<=sys.low;const col=d.chg?'#30D158':low?'#FF3B30':'var(--ink)';const C=2*Math.PI*22;
+  return `<div class="pg ${low?'low':''}"><div class="pgr"><svg viewBox="0 0 52 52"><circle cx="26" cy="26" r="22" class="t ${unk?'unk':''}"/>${unk?'':`<circle cx="26" cy="26" r="22" style="stroke:${col}" stroke-dasharray="${(C*d.p/100).toFixed(1)} ${C.toFixed(1)}"/>`}</svg><span>${G[d.k]}</span>${d.chg?`<em class="bolt">${G.bolt}</em>`:''}</div><b>${unk?'—':d.p+'%'}</b><small>${d.n}</small></div>`}
+function batCard(){const low=!sys.chg&&sys.pct<=sys.low;const col=sys.chg?'#30D158':low?'#FF3B30':'var(--ink)';
+  const sub=sys.chg?(sys.pct>=100?'已充满 · 已接通电源':`正在充电 · 约 ${fmtMin(sys.full)}充满`):`使用电池 · 约剩 ${fmtMin(sys.remain)}`;
+  return `<div style="width:344px">
+    <div class="bh"><div><b style="color:${col}">${sys.pct}<small>%</small></b><span>${sub}</span></div><div class="bh-g">${batSVG(sys.pct,sys.chg,low)}</div></div>
+    <div class="bbar"><i style="width:${sys.pct}%;background:${col}"></i></div>
+    <div class="seg3">${['节能','平衡','性能'].map((t,i)=>`<button data-act="mode${i}" class="${sys.mode===i?'on':''}">${t}</button>`).join('')}</div>
+    <div class="sect">设备电量</div>
+    <div class="pgrid">${devs.map(ring).join('')}</div>
+    <div class="foot">${G.info}低于 ${sys.low}% 提醒一次。电量由设备通过蓝牙上报，用接收器连接的读不到。</div></div>`}
+function btCard(){return `<div style="width:324px"><div class="ch" style="margin-bottom:8px;padding:0 6px"><div class="ct"><b>蓝牙</b><span>${devs.length} 台设备已连接</span></div><span class="sw"></span></div>
+  ${devs.map(d=>{const unk=d.p<0,low=!unk&&d.p<=sys.low;return `<div class="dv"><span class="dvg">${G[d.k]}</span><div><b>${d.n}</b><span>已连接${d.k==='headph'?' · 正在播放声音':''}</span></div><div class="dvb ${low?'low':''}">${unk?'<em class="unk">电量未知</em>':`<i><s style="width:${d.p}%"></s></i><em>${d.p}%</em>`}</div></div>`}).join('')}
+  <div class="foot">${G.info}耳机只有一个总电量，Windows 不提供左右耳和充电盒的电量。</div></div>`}
+function sysCard(k){
+  if(k==='bat')return batCard();if(k==='bt')return btCard();
+  const o=apps.filter(x=>x.ovf).sort((x,y)=>(!!y.unread-!!x.unread));const hot=o.filter(x=>x.unread);
+  return `<div style="width:248px">${hot.length?`<div class="ovh">${G.bell}<span>${hot.map(x=>x.name).join('、')} 有新消息</span></div>`:''}
+    <div class="ovgrid">${o.map(x=>`<button class="ovi ${x.attention&&!st.focus?'attn':''}" data-ov="${x.id}" style="--acc:${x.acc||'#8E8E93'}" title="${x.name}"><span class="tic">${appIcon(x.icon)}</span><i class="tdot ${x.unread?'on':''} ${st.focus?'muted':''}"></i></button>`).join('')}</div>
+    <div class="foot">${G.info}有提醒的排在最前；拖到托盘区就能固定</div></div>`}
+function updateSys(){const low=!sys.chg&&sys.pct<=sys.low;const b=$('#batBtn');if(!b)return;
+  b.className='sb bat'+(low?' low':'');b.innerHTML=batSVG(sys.pct,sys.chg,low)+`<span>${sys.pct}%</span>`;
+  $('#btBtn .tdot').classList.toggle('on',devs.some(d=>d.p>=0&&d.p<=sys.low));
+  $('#volBtn').dataset.tip=`AirPods Pro · 音量 ${sys.vol}% · 电量 ${devs[0].p}%`}
+function setLow(){sys.chg=false;sys.pct=18;sys.remain=34;updateSys();refreshCard();
+  if(!sys.lowWarned){sys.lowWarned=true;toast(`${batSVG(18,false,true)}电池电量 18%，约剩 34 分钟，请接上电源`,3200)}else toast(`${G.info}低电量只提醒一次`)}
+function toggleCharge(){sys.chg=!sys.chg;if(sys.chg){sys.lowWarned=false;sys.full=Math.round((100-sys.pct)*1.3);toast(`${batSVG(sys.pct,true,false)}已接上电源，正在充电`)}
+  else{sys.remain=Math.round(sys.pct*3.5);toast(`${batSVG(sys.pct,false,sys.pct<=sys.low)}已拔掉电源，改用电池`)}updateSys();refreshCard()}
+setInterval(()=>{if(!sys.chg||sys.pct>=100)return;sys.pct++;sys.full=Math.round((100-sys.pct)*1.3);updateSys();if(cardFor===SYS.bat)refreshCard()},1200);
+function mouseLow(){const d=devs[1];d.p=d.p>sys.low?14:38;updateSys();refreshCard();
+  toast(d.p<=sys.low?`${G.mouse}<b>${d.n}</b> 电量 ${d.p}%，该充电了（只提醒一次）`:`${G.check}${d.n} 已充电，电量 ${d.p}%`,3000)}
+
+/* ---------------- events on dock items ---------------- */
+function hoverIn(a,el){clearTimeout(closeT);clearTimeout(openT);if(drag)return;
+  if(hasCard(a)){ if(cardFor&&(cardFor!==a||cardAnchor!==el))openCard(a,el); else if(!cardFor){showTip(el,a.name);openT=setTimeout(()=>openCard(a,el),320)} }
+  else{if(cardFor)closeCard();showTip(el,a.name)}}
+function hoverOut(){clearTimeout(openT);hideTip();if(cardFor)closeT=setTimeout(closeCard,300)}
+function bindDock(){
+  for(const a of dockApps()){const el=a.el;
+    el.addEventListener('mouseenter',()=>hoverIn(a,a.ic));
+    el.addEventListener('mouseleave',hoverOut);
+    el.addEventListener('click',e=>{if(e.button!==0)return;clearTimeout(openT);closeMenu();
+      if(a.im)openWin(a);else{closeCard();if(a.media)toast(`${G.open}已切到 网易云音乐`);else if(a.stack)openCard(a);else toast(`${G.open}已切到 ${a.name}`)}});
+    el.addEventListener('contextmenu',e=>{e.preventDefault();openMenu(a,a.ic)});
+    if(a.media){
+      el.addEventListener('mousedown',e=>{if(e.button===1)e.preventDefault()});
+      el.addEventListener('auxclick',e=>{if(e.button!==1)return;e.preventDefault();togglePlay();showHud(a,media.playing?'play':'pause')});
+      el.addEventListener('wheel',e=>{e.preventDefault();media.vol=Math.max(0,Math.min(100,media.vol+(e.deltaY<0?5:-5)));updMusic();showHud(a,'vol')},{passive:false});
+    }
+  }
+  for(const b of $$('.sb.tray',dock)){const a=byId(b.dataset.id);
+    b.addEventListener('mouseenter',()=>hoverIn(a,b));b.addEventListener('mouseleave',hoverOut);
+    b.addEventListener('click',()=>{clearTimeout(openT);openWin(a)});
+    b.addEventListener('contextmenu',e=>{e.preventDefault();openMenu(a,b)})}
+  for(const [id,sel] of [['ovf','#ovfBtn'],['bat','#batBtn'],['bt','#btBtn']]){const b=$(sel),a=SYS[id];
+    b.addEventListener('mouseenter',()=>hoverIn(a,b));b.addEventListener('mouseleave',hoverOut);
+    b.addEventListener('click',()=>{clearTimeout(openT);if(cardFor!==a)openCard(a,b)})}
+  for(const b of $$('.sys .sb[data-tip]',dock)){b.addEventListener('mouseenter',()=>showTip(b,b.id==='focusBtn'?(st.focus?'专注模式：开（点按退出并查看错过的提醒）':'专注模式：收起所有提醒'):b.dataset.tip));b.addEventListener('mouseleave',hideTip)}
+  $('#focusBtn').onclick=toggleFocus;
+}
+function showHud(a,kind){hudFor=a;clearTimeout(hudT);
+  hud.innerHTML=kind==='vol'?`${media.vol?G.spk:G.spk0}<div class="tr"><i style="width:${media.vol}%"></i></div><em>${media.vol}%</em>`:kind==='play'?`${G.play}继续播放`:`${G.pause}已暂停`;
+  hideTip();place();hud.classList.add('on');hudT=setTimeout(()=>{hud.classList.remove('on');hudFor=null},1000)}
+function bounce(a){a.ic.classList.remove('bounce');void a.ic.offsetWidth;a.ic.classList.add('bounce');setTimeout(()=>a.ic.classList.remove('bounce'),950)}
+function npill(a){const r=anchor(a.ic);const p=document.createElement('div');p.className='npill glass';p.style.left=(r.x+r.w/2)+'px';p.style.top=(r.y-58)+'px';
+  p.innerHTML=`<div class="cic">${appIcon(a.icon)}</div>${a.short||a.name} · ${a.countable?'新邮件':'有新消息'}`;desk.appendChild(p);setTimeout(()=>p.remove(),2700)}
+let toastT=0;
+function toast(html,ms=2600){toastEl.innerHTML=html;toastEl.classList.add('on');clearTimeout(toastT);toastT=setTimeout(()=>toastEl.classList.remove('on'),ms)}
+
+/* ---------------- context menu ---------------- */
+function openMenu(a,el){closeCard();hideTip();menuFor=a;menuAnchor=el||a.ic;let h='';
+  const it=(t,act,k='')=>`<div class="mi" data-act="${act}">${t}${k?`<small>${k}</small>`:''}</div>`;
+  if(a.im){const muted=a.mutedUntil&&a.mutedUntil>Date.now();
+    h=`<div class="mh">${a.short||a.name}</div>`+it('打开','open','单击')+'<div class="ms"></div>'+it('稍后提醒','snooze','15 分钟')+it(muted?'恢复提醒':'免打扰 1 小时','mute')+it('标为已处理','clear')+'<div class="ms"></div>'+it('从 Dock 移除','remove')}
+  else if(a.media){h=`<div class="mh">${tracks[media.i].t} — ${tracks[media.i].a}</div>`+it(media.playing?'暂停':'播放','play','中键')+it('下一首','next')+it('上一首','prev')+'<div class="ms"></div>'+it('打开 网易云音乐','launch')+it('从 Dock 移除','remove')}
+  else h=it('打开','launch')+'<div class="ms"></div>'+it('从 Dock 移除','remove');
+  menu.innerHTML=h;for(const m of $$('.mi',menu))m.onclick=()=>{closeMenu();act(a,m.dataset.act)};place();menu.classList.add('on')}
+function closeMenu(){menu.classList.remove('on');menuFor=null;menuAnchor=null}
+document.addEventListener('pointerdown',e=>{if(menuFor&&!menu.contains(e.target))closeMenu();if(winFor&&!$('#win').contains(e.target)&&!dock.contains(e.target)&&!card.contains(e.target)&&!e.target.closest('.dfile'))closeWin()});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeMenu();closeCard();closeWin()}});
+
+/* ---------------- simulations ---------------- */
+function newMsg(id){const a=byId(id);
+  if(a.countable)a.unread=Math.max(0,a.unread)+1+Math.floor(Math.random()*2);else a.unread=-1;
+  if(!a.since)a.since=Date.now();a.snoozed=false;
+  if(winFor===a){a.unread=0;a.since=0;update(a);return}
+  if(st.focus){st.focusLog[id]=(st.focusLog[id]||0)+1;update(a);updateFocusBtn();return}
+  a.attention=true;const muted=a.mutedUntil&&a.mutedUntil>Date.now();
+  update(a);if(!muted){if(a.el)bounce(a);npill(a)}refreshCard();
+}
+function toggleFocus(){
+  st.focus=!st.focus;
+  if(st.focus){toast(`${G.moon.replace('fill="currentColor"','fill="#7D5CFF"')}专注模式已开启：角标收成灰点，不发光、不弹跳`);st.focusLog={}}
+  else{const log=Object.entries(st.focusLog);
+    toast(log.length?`${G.bell}专注期间：`+log.map(([id,n])=>`<b>${byId(id).short||byId(id).name}</b> ${n} 次提醒`).join(' · '):`${G.check}专注期间没有新提醒`,3600);
+    log.forEach(([id])=>{const a=byId(id);a.attention=true;update(a)});}
+  updateAll();refreshCard();showTip($('#focusBtn'),st.focus?'专注模式：开（点按退出并查看错过的提醒）':'专注模式：收起所有提醒');setTimeout(hideTip,1400);
+}
+function updateFocusBtn(){const b=$('#focusBtn');b.classList.toggle('on',st.focus);const n=Object.values(st.focusLog).reduce((s,v)=>s+v,0);const c=$('.fcount',b);c.textContent=n;c.classList.toggle('on',n>0)}
+function startDownload(){
+  if(dls.some(d=>!d.done)){toast(`${G.info}已有下载在进行`);return}
+  const pool=[['会议纪要-1204.pdf','PDF','#D9473B',18.6,4.2],['素材包-v3.7z','7Z','#3E8E5A',146,14.5],['Pulse-Setup-2.6.0.exe','EXE','#5E6AD2',86.4,11.8]];
+  const p=pool[Math.floor(Math.random()*pool.length)];dls.push({name:p[0],ext:p[1],col:p[2],size:p[3],got:0,speed:p[4],done:false});update(byId('dl'));refreshCard()}
+setInterval(()=>{const d=dls.find(x=>!x.done);if(!d)return;d.speed=+(d.speed*(.9+Math.random()*.2)).toFixed(1);d.got=Math.min(d.size,d.got+d.speed*.5);
+  const a=byId('dl');if(d.got>=d.size){d.done=true;d.at=Date.now();a.unread=(cardFor===a?0:a.unread+1);if(!st.focus){bounce(a)}toast(`${G.check}<b>${d.name}</b> 下载完成`)}update(a);if(cardFor===a)refreshCard()},500);
+setInterval(()=>{if(cardFor&&cardFor.mic!==undefined)refreshCard();$('#clock').innerHTML=clockHTML()},1000);
+function clockHTML(){const d=new Date();return `${d.getHours()}:${String(d.getMinutes()).padStart(2,'0')}<small>${d.getMonth()+1}月${d.getDate()}日 ${WK[d.getDay()]}</small>`}
+
+/* ---------------- mock app window + drag-to-chat ---------------- */
+let winFor=null;
+function openWin(a,forDrop){
+  closeCard();winFor=a;const w=$('#win');w.style.setProperty('--acc',a.acc);
+  const chat=a.chats[0];
+  w.innerHTML=`<div class="win-tb"><div class="cic">${appIcon(a.icon)}</div>${a.short||a.name}<div class="sp"></div><span class="demo">示意窗口</span><button onclick="closeWin()">✕</button></div>
+   <div class="mc"><div class="mc-side"><i></i><i></i><i></i><i></i></div>
+   <div class="mc-list">${['#F6A45B','#7A8CFF','#E57CA6','#58C4B0'].map((c,i)=>`<div class="${i===0?'sel':''}"><s style="background:${c}"></s><u></u></div>`).join('')}</div>
+   <div class="mc-main"><div class="chat-h">${chat}</div><div class="chat-b" id="chatB"><div class="b"></div><div class="b r"></div><div class="b s"></div></div><div class="chat-in"></div></div>
+   <div class="dropzone" id="dz">松开发送到 “${chat}”</div></div>`;
+  w.classList.add('on');
+  if(a.attention||a.unread){a.attention=false;a.unread=0;a.since=0;a.snoozed=false;update(a);if(!forDrop)toast(`${G.check}已打开 ${a.short||a.name}，提醒已熄灭`)}
+  if(forDrop)$('#dz').classList.add('on');
+}
+function closeWin(){$('#win').classList.remove('on');winFor=null}
+let drag=null;
+for(const f of $$('.dfile'))f.addEventListener('pointerdown',e=>{if(e.button!==0)return;e.preventDefault();drag={src:f,x0:e.clientX,y0:e.clientY,live:false,spring:null,over:null}});
+function dragMove(e){
+  if(!drag.live){if(Math.hypot(e.clientX-drag.x0,e.clientY-drag.y0)<5)return;drag.live=true;closeCard();hideTip();
+    const g=drag.src.cloneNode(true);g.classList.add('ghost');g.style.width='92px';desk.appendChild(g);drag.g=g;drag.src.style.opacity=.4}
+  drag.g.style.left=mx+'px';drag.g.style.top=my+'px';
+  const hit=document.elementFromPoint(e.clientX,e.clientY);const di=hit&&(hit.closest('.di')||hit.closest('.sb.tray'));const a=di?byId(di.dataset.id):null;
+  if(a!==drag.over){drag.over=a;clearTimeout(drag.spring);hideTip();
+    if(a){showTip(di.classList.contains('di')?a.ic:di,a.im&&a.id!=='mail'?`停一下，打开 ${a.name} 聊天窗口`:a.stack||a.id==='trash'?`移到 ${a.name}`:`用 ${a.name} 打开`);
+      if(a.im&&a.id!=='mail')drag.spring=setTimeout(()=>{a.ic.classList.add('spring');setTimeout(()=>a.ic.classList.remove('spring'),650);openWin(a,true);hideTip()},600)}}
+  const dz=$('#dz');if(dz){const r=$('#win').getBoundingClientRect();dz.classList.toggle('hot',winFor&&e.clientX>r.left&&e.clientX<r.right&&e.clientY>r.top&&e.clientY<r.bottom)}
+}
+window.addEventListener('pointerup',e=>{if(!drag)return;const d=drag;drag=null;clearTimeout(d.spring);hideTip();d.src.style.opacity='';
+  if(!d.live)return;const dz=$('#dz');
+  if(dz&&dz.classList.contains('hot')){d.g.remove();dz.classList.remove('on');
+    const n=d.src.dataset.name,ext=$('b',d.src).textContent,col=$('b',d.src).style.background;
+    const b=document.createElement('div');b.className='fbub';b.innerHTML=`<div>${n}<span>${d.src.dataset.size}</span></div><div class="fi ${ext==='PNG'?'img':''}"><b style="background:${col}">${ext}</b></div>`;$('#chatB').appendChild(b);
+    toast(`${G.check}已发送 <b>${n}</b> 到 “${winFor.chats[0]}”（演示）`);return}
+  if(dz)dz.classList.remove('on');
+  if(d.over){d.g.remove();toast(d.over.stack||d.over.id==='trash'?`${G.check}已移到 ${d.over.name}（演示，未改动文件）`:`${G.open}用 ${d.over.name} 打开 ${d.src.dataset.name}（演示）`);return}
+  const r=local(d.src.getBoundingClientRect());d.g.classList.add('back');d.g.style.left=(r.x+r.w/2)+'px';d.g.style.top=(r.y+r.h/2)+'px';setTimeout(()=>d.g.remove(),300)});
+
+/* ---------------- notes panel ---------------- */
+const FEATS=[
+  {n:1,t:'未读角标',pin:'mail',tags:['have','new'],d:'有条数就显示数字，超过 99 显示 99+；拿不到条数时只显示一个红点。数字变化时轻轻弹一下。',src:'条数：窗口标题里的 “(N)”（DockBarItem::badge_count，已有）\n红点：HSHELL_FLASH（ShellAttentionTracker，已有）',lim:'微信、QQ 的窗口标题不带条数，只能显示红点，不做猜测。',demo:['新邮件',()=>newMsg('mail')]},
+  {n:2,t:'提醒光环 · 只跳一次',pin:'wechat',tags:['have','new'],d:'来消息时图标按应用主色呼吸发光，弹跳一次就停，不会一直跳；单击打开或窗口到前台后自动熄灭。',src:'ShellAttentionTracker::OnShellHook / Prune / ClearApp（已有）\n颜色：DockTrayApp::accent_argb',demo:['微信来消息',()=>newMsg('wechat')]},
+  {n:3,t:'消息速览卡',sub:'wechat',tags:['have','new'],d:'悬停 0.3 秒弹出：有没有新消息、从什么时候开始提醒、窗口实时缩略图，以及“打开 / 稍后提醒 / 免打扰 1 小时”。',src:'窗口缩略图：dock_window_preview（已有，DWM 缩略图）',lim:'卡片不显示消息正文和联系人，因为 Pulse 读不到；缩略图就是窗口本身的画面。',demo:['看微信卡片',()=>openCard(byId('wechat'))]},
+  {n:4,t:'拖文件到聊天图标',sub:'wechat',tags:['new'],d:'把文件拖到微信或 QQ 图标上停 0.6 秒，聊天窗口自动到前台，接着拖进去松手就能发送。',src:'OLE 拖放悬停计时 → AllowSetForegroundWindow + 激活窗口（ole_drag_drop.cpp 已有拖放基础）',demo:['试试：把右上角的文件拖到微信图标',()=>{const f=$('.dfile');f.animate([{transform:'scale(1)'},{transform:'scale(1.12)'},{transform:'scale(1)'}],{duration:500,iterations:2})}]},
+  {n:5,t:'正在播放',pin:'music',tags:['have','new'],d:'音乐应用图标换成当前专辑封面，外圈是播放进度，下面的律动条表示正在播放。悬停可切歌、拖进度条、调音量；暂停后封面变淡、律动条停下。',src:'系统媒体控制 SMTC：GlobalSystemMediaTransportControlsSessionManager（widget_live_extras 已接入，供小组件使用）',lim:'要求播放器接入系统媒体控制。网易云音乐、QQ 音乐、酷狗、Spotify、浏览器需要逐个实测。',demo:['看正在播放',()=>openCard(byId('music'))]},
+  {n:6,t:'滚轮调音量 · 中键暂停',sub:'music',tags:['new'],d:'在音乐图标上滚动滚轮，只调这个应用的音量，每格 5%；按中键播放或暂停，不用打开窗口。',src:'Core Audio 按进程的会话音量：IAudioSessionManager2 → ISimpleAudioVolume',demo:['显示音量提示',()=>{showHud(byId('music'),'vol')}]},
+  {n:7,t:'麦克风 / 摄像头指示',pin:'meeting',tags:['new','lim'],d:'应用正在用麦克风时图标左上角亮橙点，用摄像头时亮绿点，开会时一眼确认有没有开麦。',src:'HKCU\\…\\CapabilityAccessManager\\ConsentStore\\{microphone,webcam}\\NonPackaged：LastUsedTimeStop = 0 表示使用中',lim:'只显示状态，不替应用静音或关摄像头。',demo:['开/关麦',()=>toggleMic()]},
+  {n:8,t:'下载进度',pin:'dl',tags:['new','lim'],d:'下载文件夹图标上直接出现进度条；下载完成弹跳一次，角标显示新增几个，悬停能看到速度和剩余时间。',src:'监视下载文件夹：.crdownload / .part / .partial 文件大小变化（ReadDirectoryChangesW 后台线程）',lim:'只认识写进下载文件夹的文件；总大小拿不到时显示不确定进度。',demo:['开始下载',()=>startDownload()]},
+  {n:9,t:'专注模式',pin:'focus',tags:['new'],d:'系统区多一个月亮按钮。打开后所有角标收成灰点，不发光不弹跳；关掉时汇总专注期间谁找过你。',src:'Dock 内部状态，不改 Windows 的“请勿打扰”设置',demo:['开/关专注',()=>toggleFocus()]},
+  {n:10,t:'动态图标',pin:'cal',tags:['new'],d:'日历图标显示今天的星期和日期，过了零点自动更新。',src:'Dock 本地绘制，无需外部数据'},
+  {n:11,t:'托盘图标提醒',pin:'qq',tags:['have','new'],d:'托盘区的 QQ、钉钉来消息时，右上角亮红点，图标按主色轻轻闪动；悬停弹出和 Dock 一样的速览卡，单击打开窗口并熄灭提醒。',src:'现在：随 HSHELL_FLASH 一亮一灭，暗的半拍图标直接消失（liquid_dock_bar.cpp）\n改为：红点 + 轻闪，图标始终可见；数据仍用 sys_attention_keys',lim:'窗口关到托盘后没有画面，卡片显示“在后台运行”，不放缩略图。',demo:['QQ 来消息',()=>newMsg('qq')]},
+  {n:12,t:'折叠区也会提醒',pin:'ovf',tags:['have','new'],d:'藏在 ⌃ 里的应用来消息时，⌃ 亮红点并轻闪；展开后顶部写明是谁，有提醒的图标排在最前。',src:'现在：⌃ 上有一个橙色小点（已有）\n改为：红点 + 展开后的“谁找你”提示行',demo:['企业微信来消息',()=>newMsg('wxwork')]},
+  {n:13,t:'同一应用只在一处闪',sub:'wechat',tags:['new'],d:'微信同时在 Dock 和托盘区时，光环和弹跳只出现在 Dock 图标上，托盘图标只亮红点，不会两处一起闪。',src:'按 exe 路径匹配 DockBarItem 和 DockTrayApp',demo:['微信来消息',()=>newMsg('wechat')]},
+  {n:14,t:'电池',pin:'bat',tags:['have','new'],d:'图标里画出剩余电量，旁边显示百分比；低于 20% 变红并提醒一次，充电时变绿、带闪电。悬停可看剩余时间、切换电源模式。台式机没有电池时整格隐藏。',src:'GetSystemPowerStatus + PowrProf 电源模式（已有，DockSystemSnapshot）\n阈值：dock_panel_battery_low_pct（已有）',demo:['低电量',()=>setLow()]},
+  {n:15,t:'外设电量',pin:'bt',tags:['have','new','lim'],d:'耳机、鼠标、键盘、手柄的电量用圆环显示在电池卡片里，蓝牙卡片里是列表。有设备电量低时蓝牙图标亮红点并提醒一次；输出设备是耳机时，音量图标换成耳机，悬停能看到耳机电量。',src:'DockBluetoothDevice::battery_pct（已有，读取蓝牙设备上报的电量）',lim:'只有通过蓝牙上报电量的设备才有数字，用 USB 接收器的鼠标键盘、部分手柄显示“电量未知”；耳机只有一个总电量。',demo:['鼠标电量变低',()=>mouseLow()]},
+];
+function toggleMic(){const a=byId('meeting');a.mic=!a.mic;if(a.mic)a.micSince=Date.now();update(a);refreshCard();toast(a.mic?`<span style="width:9px;height:9px;border-radius:50%;background:#FF9F0A;box-shadow:0 0 8px #FF9F0A"></span>腾讯会议 正在使用麦克风`:`${G.check}腾讯会议 已停止使用麦克风`)}
+const TAGN={have:'已有基础',new:'新增',lim:'受限'};
+let notesOn=true;
+function buildNotes(){
+  $('#feats').innerHTML=FEATS.map((f,i)=>`<div class="feat" data-i="${i}"><div class="n ${f.pin?'':'sub'}">${f.n}</div><div style="flex:1;min-width:0">
+    <h3>${f.t}${f.tags.map(t=>`<span class="tag ${t}">${TAGN[t]}</span>`).join('')}</h3><p>${f.d}</p>
+    ${f.lim?`<div class="lim-n">⚠ ${f.lim}</div>`:''}<div class="src">${f.src.replace(/\n/g,'<br>')}</div>${f.demo?`<button class="try">${f.demo[0]}</button>`:''}</div></div>`).join('');
+  $$('.feat').forEach(el=>{const f=FEATS[+el.dataset.i];const k=f.pin||f.sub;
+    el.addEventListener('mouseenter',()=>{const a=byId(k);if(a&&a.el)a.el.classList.add('hl');else{const t=a&&a.tb?a.tb:pinEl(k);t.style.outline='2px solid #0A84FF';t.style.outlineOffset='1px'}});
+    el.addEventListener('mouseleave',()=>{$$('.di.hl').forEach(x=>x.classList.remove('hl'));$$('.sys .sb').forEach(x=>x.style.outline='')});
+    const b=$('.try',el);if(b)b.onclick=e=>{e.stopPropagation();f.demo[1]()}});
+  $('#pins').innerHTML=FEATS.filter(f=>f.pin).map(f=>`<div class="pin" data-t="${f.pin}">${f.n}</div>`).join('');
+  $$('.pin').forEach(p=>p.onclick=()=>{const f=FEATS.find(x=>x.pin===p.dataset.t);const el=$(`.feat[data-i="${FEATS.indexOf(f)}"]`);el.scrollIntoView({behavior:'smooth',block:'center'});el.animate([{background:'rgba(10,132,255,.2)'},{background:'transparent'}],{duration:1200})});
+}
+
+/* ---------------- spec sheet ---------------- */
+const WM_D='radial-gradient(260px 160px at 20% 10%,#9FD0FF,transparent 70%),radial-gradient(300px 200px at 90% 20%,#FFC2D4,transparent 65%),linear-gradient(162deg,#BCD8FF,#E3D3F5 55%,#A6B8F7)';
+const WM_N='radial-gradient(260px 160px at 20% 10%,#2A4A9A,transparent 70%),radial-gradient(300px 200px at 90% 20%,#6B2F78,transparent 65%),linear-gradient(162deg,#0E1433,#22183F 55%,#0B1A33)';
+function sic(kind,o={}){const z=o.sz||52;const muted=o.muted;
+  let badge='';if(o.badge!==undefined){const dot=o.badge<0||o.badge==='dot';badge=`<b class="badge on ${dot?'dot':''} ${muted?'muted':''}">${dot?'':o.badge}</b>`}
+  const face=o.cover!==undefined?`<div class="cover ${o.paused?'paused':''}" style="background:${coverBG(tracks[o.cover])}"></div><div class="mlogo">${appIcon('cloudmusic')}</div>`:appIcon(kind);
+  const ring=o.ring!==undefined?ringSVG().replace('class="ring"','class="ring on"').replace('stroke-dasharray="0 100"',`stroke-dasharray="${o.ring} 100"`):'';
+  const run=o.run?`<div class="run ${o.run==='still'?'eq still':o.run}"><i></i><i></i><i></i></div>`:'';
+  return `<div class="sic" style="--acc:${o.acc||'#0A84FF'};--h:${Math.max(70,z+18)}px"><div class="ic ${o.attn?'attn':''} ${o.cls||''}" style="width:${z}px;height:${z}px;font-size:${z*.23}px;--sz:${z}px">${face}${ring}${badge}${o.mic?'<i class="ind mic on"></i>':''}${o.cam?`<i class="ind cam on ${o.mic?'second':''}"></i>`:''}${o.dl!==undefined?`<div class="dlbar on"><i style="width:${o.dl}%"></i></div>`:''}</div>${run}</div>`}
+const trayCell=(icon,o,l,s)=>cell(`<div class="sic"><div class="sb tray ${o.attn?'attn':''}" style="--acc:${o.acc||'#0A84FF'};pointer-events:none"><span class="tic">${appIcon(icon)}</span><i class="tdot ${o.dot?'on':''} ${o.muted?'muted':''}"></i></div></div>`,l,s);
+const ovfCell=(l,s)=>cell(`<div class="sic"><div class="sb ovf attn" style="--acc:#2471F0;pointer-events:none">${G.chev}<i class="tdot on"></i></div></div>`,l,s);
+const batCell=(p,c,l,s)=>{const low=!c&&p<=20;return cell(`<div class="sic"><div class="sb bat ${low?'low':''}" style="pointer-events:none">${batSVG(p,c,low)}<span>${p}%</span></div></div>`,l,s)};
+const cell=(icon,label,sub='')=>`<div class="cell">${icon}<label>${label}<small>${sub||"&nbsp;"}</small></label></div>`;
+function scard(title,meta,cells,note,o={}){return `<div class="sc ${o.wide?'wide':''}"><div class="sc-h"><b>${title}</b><span>${meta}</span></div><div class="sc-b" style="${o.h?'min-height:'+o.h+'px':''}"><div class="wallmini" style="background:${st.glass==='dark'?WM_N:WM_D}"></div>${o.nostrip?'':'<div class="strip"></div>'}${o.replay?`<button class="replay" data-replay>重播弹跳</button>`:''}${cells}</div><div class="sc-n">${note}</div></div>`}
+function buildSpec(){
+  const W={acc:'#07C160'},Q={acc:'#12B7F5'},M={acc:'#1A73E8'},MU={acc:'#F0303C'};
+  const sampleCard=`<div class="card glass on" style="--acc:#07C160;position:relative">${imCard({...byId('wechat'),unread:-1,attention:true,since:Date.now()-3*60e3,mutedUntil:0,snoozed:false})}</div>`;
+  $('#spec').innerHTML=`<h1>状态规范</h1><p>同一个图标在不同状态下的样子。角标、光环、指示点都按图标尺寸等比缩放，三档图标尺寸（42 / 48 / 56）下位置一致；深浅两种玻璃共用一套颜色，只调整描边和阴影。</p>
+  <div class="sgrid">
+  ${scard('未读角标','右上角 · 红色 #F2271C',cell(sic('mail',{...M,badge:3}),'数字','1 – 99')+cell(sic('mail',{...M,badge:'99+'}),'超过 99','99+')+cell(sic('wechat',{...W,badge:-1}),'只有红点','拿不到条数')+cell(sic('mail',{...M,badge:12,muted:true}),'免打扰','灰色，不闪不跳')+cell(sic('wechat',{...W,badge:-1,muted:true}),'专注模式','收成灰点'),'条数仅来自窗口标题里的 “(N)”。数字变化时有 0.4 秒的回弹；从有到无直接消失，不做动画。')}
+  ${scard('提醒光环','按应用主色 · 1.7 秒呼吸',cell(sic('wechat',{...W,badge:-1,attn:true}),'微信','#07C160')+cell(sic('qq',{...Q,badge:-1,attn:true}),'QQ','#12B7F5')+cell(sic('mail',{...M,badge:5,attn:true}),'邮件','#1A73E8')+cell(sic('wechat',{...W,badge:-1,attn:true,cls:'bounce loop'}),'新消息弹跳','只跳一次'),'光环在窗口到前台、单击图标或标为已处理后熄灭。弹跳每条新提醒最多一次，同一次闪烁不会重复触发。',{replay:true})}
+  ${scard('正在播放','封面 + 进度环 + 律动条',cell(sic('',{...MU,cover:0,ring:36,run:'eq'}),'播放中','封面 · 进度 36%')+cell(sic('',{...MU,cover:1,ring:72,run:'still',paused:true}),'已暂停','封面变淡，律动条停下')+cell(sic('cloudmusic',{...MU,ring:18,run:'eq'}),'没有封面','用应用图标')+cell(sic('cloudmusic',{...MU,run:'dot'}),'没在播放','普通运行点'),'进度环沿图标外缘绘制，起点在左上圆角；右下角的小图标标明是哪个播放器。')}
+  ${scard('设备与进度','左上角指示点 · 底部进度条',cell(sic('meeting',{acc:'#2F6BFF',mic:true,run:'dot'}),'麦克风','橙色')+cell(sic('meeting',{acc:'#2F6BFF',cam:true,run:'dot'}),'摄像头','绿色')+cell(sic('meeting',{acc:'#2F6BFF',mic:true,cam:true,run:'dot'}),'都在用','并排')+cell(sic('downloads',{dl:64}),'下载中','64%')+cell(sic('downloads',{badge:2}),'下载完成','新增 2 个'),'橙色和绿色和系统隐私指示的含义一致。下载进度条只在有进行中的文件时出现。')}
+  ${scard('三档尺寸','角标与光环等比缩放',cell(sic('wechat',{...W,sz:42,badge:-1,attn:true,run:'dot'}),'小','42')+cell(sic('mail',{...M,sz:48,badge:12,run:'dot'}),'中','48')+cell(sic('',{...MU,sz:56,cover:2,ring:58,run:'eq'}),'大','56'),'角标高度 = 图标边长 × 0.37，光环外扩 = 边长 × 0.1。放大镜效果时一起放大。',{h:170})}
+  ${scard('托盘区提醒','红点 + 轻闪 · 图标 22',trayCell('qq',{acc:'#12B7F5'},'平时','')+trayCell('qq',{acc:'#12B7F5',dot:1,attn:1},'有新消息','红点 + 轻闪')+trayCell('wechat',{acc:'#07C160',dot:1},'也在 Dock 上','只亮红点')+trayCell('ding',{dot:1,muted:1},'免打扰 / 专注','灰点')+ovfCell('折叠区有消息','⌃ 亮红点'),'托盘图标只有 22 像素，不放数字，只用红点；轻闪放大 10%、周期 1.4 秒，图标一直可见，不再像系统那样一亮一灭。')}
+  ${scard('电池','≤ 20% 为低电量',batCell(100,false,'充满','')+batCell(72,false,'使用电池','电量画在图标里')+batCell(18,false,'低电量','变红，提醒一次')+batCell(46,true,'充电中','绿色 + 闪电'),'百分比可以在设置里关掉，只留图标。台式机没有电池时整格隐藏。')}
+  ${scard('外设电量','圆环 · 电池卡片和蓝牙卡片共用',[{n:'AirPods Pro',k:'headph',p:80},{n:'MX Master 3S',k:'mouse',p:15},{n:'K380 键盘',k:'kbd',p:61,chg:true},{n:'Xbox 无线控制器',k:'pad',p:-1}].map(d=>`<div class="cell">${ring(d)}</div>`).join(''),'低于 20% 变红，蓝牙图标同时亮红点；设备没上报电量时显示 “—” 和虚线圆环，不估算。',{nostrip:true})}
+  <div class="sc wide"><div class="sc-h"><b>消息速览卡</b><span>宽 300（单窗口）/ 360（双窗口）· 圆角 18 · 模糊 40</span></div>
+    <div class="anat"><div class="anat-wrap"><div class="wallmini" style="position:absolute;inset:0;background:${st.glass==='dark'?WM_N:WM_D}"></div>${sampleCard}</div>
+    <ol><li><b>标题行</b>：应用图标、名字、状态（“3 分钟前开始提醒”）、右侧状态标签。</li><li><b>窗口缩略图</b>：DWM 实时画面，多窗口并排，点击直接切到那个窗口。卡片本身不渲染任何消息文字。</li><li><b>操作</b>：主按钮“打开”用应用主色；“稍后提醒”只在正在提醒时出现；“免打扰”打开后按钮变紫，变为“恢复提醒”。</li><li><b>提示行</b>：一句话提示一个省事的用法，能做到什么就写什么。</li><li><b>出现与收起</b>：悬停 0.32 秒出现，离开 0.3 秒后收起；从一个图标滑到相邻图标时直接切换，不再等待。</li></ol></div></div>
+  </div>`;
+  const rb=$('[data-replay]');if(rb)rb.onclick=()=>{const ic=rb.parentElement.querySelector('.bounce');ic.classList.remove('bounce','loop');void ic.offsetWidth;ic.classList.add('bounce')};
+  $$('#spec .card [data-act]').forEach(b=>b.onclick=null);
+}
+
+/* ---------------- chrome ---------------- */
+$('#segView').onclick=e=>{const b=e.target.closest('button');if(!b)return;$$('#segView button').forEach(x=>x.classList.toggle('on',x===b));
+  $('#v-demo').classList.toggle('on',b.dataset.v==='demo');$('#v-spec').classList.toggle('on',b.dataset.v==='spec');if(b.dataset.v==='spec')buildSpec();else{fit();setTimeout(measureRest,0)}};
+$('#segGlass').onclick=e=>{const b=e.target.closest('button');if(!b)return;setGlass(b.dataset.g)};
+function setGlass(g){st.glass=g;document.documentElement.dataset.glass=g;$$('#segGlass button').forEach(x=>x.classList.toggle('on',x.dataset.g===g));if($('#v-spec').classList.contains('on'))buildSpec()}
+$$('.sim').forEach(b=>b.onclick=()=>{const s=b.dataset.sim;if(s==='dl')startDownload();else if(s==='mic')toggleMic();else if(s==='low')setLow();else if(s==='chg')toggleCharge();else if(s==='mouse')mouseLow();else newMsg(s)});
+$('#togNotes').onclick=()=>{notesOn=!notesOn;$('#togNotes').classList.toggle('on',notesOn);$('#panel').classList.toggle('off',!notesOn);$('#pins').style.display=notesOn?'':'none';fit();setTimeout(measureRest,0)};
+window.addEventListener('resize',()=>{fit();measureRest()});
+
+if(P.get('shot'))document.documentElement.classList.add('shot');
+buildDock();bindDock();buildNotes();$('#clock').innerHTML=clockHTML();
+if(P.get('notes')==='0')$('#togNotes').click();
+fit();
+requestAnimationFrame(()=>{measureRest();frame();
+  if(P.get('glass'))setGlass(P.get('glass'));
+  if(P.get('view')==='spec')$('#segView [data-v=spec]').click();
+  (P.get('sim')||'').split(',').filter(Boolean).forEach(x=>$(`.sim[data-sim="${x}"]`).click());
+  const o=P.get('open');if(o)setTimeout(()=>openCard(byId(o)||SYS[o],SYS[o]?pinEl(o):undefined),300);
+  if(P.get('focus'))toggleFocus();
+});
+</script>
+</body>
+</html>

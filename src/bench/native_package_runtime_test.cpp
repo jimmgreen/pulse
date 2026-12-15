@@ -127,17 +127,37 @@ int main() {
         AddMissingNative(isolated_store);
         result = Start({L"--test-instance"});
         status = ReadJson(isolated_store.parent_path() / "extension-startup-status.json");
-        check(!result.exit_requested && !PackageCount() && !PackageStoreMode() &&
-            status.get_string("status") == "disabled" && !status.get_string("error").empty(),
-            "missing enabled native DLL disables entire default transaction and records isolated diagnostic");
+        const auto* skipped = status.find("skippedPackages");
+        check(!result.exit_requested && PackageCount() == 1 && PackageManifest(0)->id == "isolated" && PackageStoreMode() &&
+            status.get_string("status") == "loaded" && skipped && skipped->size() == 1 &&
+            skipped->items()[0].get_string("id") == "native.fixture" && !skipped->items()[0].get_string("error").empty(),
+            "missing native DLL skips only that package during default discovery and records an isolated diagnostic");
+        const auto native_manifest_path = isolated_store / "versions" / (PackageRevision(NativeManifest()) + ".json");
+        const HANDLE held = CreateFileW(native_manifest_path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (held == INVALID_HANDLE_VALUE) throw std::runtime_error("Cannot pin isolated native manifest");
+        result = Start({L"--test-instance"});
+        CloseHandle(held);
+        status = ReadJson(isolated_store.parent_path() / "extension-startup-status.json");
+        skipped = status.find("skippedPackages");
+        check(!result.exit_requested && PackageCount() == 1 && PackageManifest(0)->id == "isolated" &&
+            skipped && skipped->size() == 1 && skipped->items()[0].get_string("error").find("Cannot read") != std::string::npos,
+            "an exclusively held manifest skips only the locked package on normal startup");
         result = Start({L"--test-instance", L"--extension-store", isolated_store.wstring()});
         check(result.exit_requested && result.exit_code == 2 && !PackageCount(),
             "explicit store still rejects missing enabled native DLL");
+        const auto invalid_policy = isolated_store / "signature-policy.json";
+        Write(invalid_policy, "{}");
+        result = Start({L"--test-instance"});
+        status = ReadJson(isolated_store.parent_path() / "extension-startup-status.json");
+        check(!result.exit_requested && !PackageCount() && !PackageStoreMode() &&
+            status.get_string("status") == "disabled" && status.get_string("error") == "invalid_signature_policy",
+            "invalid shared trust policy still disables the automatic store");
+        std::filesystem::remove(invalid_policy);
         Store(isolated_store, "isolated");
         result = Start({L"--test-instance"});
         status = ReadJson(isolated_store.parent_path() / "extension-startup-status.json");
         check(!result.exit_requested && PackageCount() == 1 && PackageManifest(0)->id == "isolated" &&
-            status.get_string("status") == "loaded" && status.get_string("error").empty(),
+            status.get_string("status") == "loaded" && status.get_string("error").empty() && !status.find("skippedPackages"),
             "repaired isolated store starts normally after rejected native transaction");
         Store(fixture.root / "explicit", "explicit");
         result = Start({L"--test-instance", L"--extension-store", (fixture.root / "explicit").wstring()});

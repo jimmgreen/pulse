@@ -80,7 +80,7 @@ Pulse 启动后会自动检查新版。从 1.0.51 起，点击更新提示或「
 
 使用 1.0.2 或更早版本的用户，请先从上方链接手动安装一次。自 1.0.3 起，普通版和 Windows 8.1 版分别接收适用的更新。
 
-Assets 中的 update-manifest*.json 是客户端使用的更新清单，content-*.lzms 是内容搜索增强包（Pulse 在首次使用内容搜索或重复文件查找时自动下载并校验），ai-*.lzms 是 AI 增强包（在「设置 → 增强包」安装后，Claude 等支持 MCP 的 AI 应用可以连接 Pulse），均无需手动下载。
+Assets 中的 update-manifest*.json 是客户端使用的更新清单，content-*.lzms 是内容搜索增强包（Pulse 在首次使用内容搜索或重复文件查找时自动下载并校验），ai-*.lzms 是 AI 增强包（在「设置 → 增强包」安装后，Claude 等支持 MCP 的 AI 应用可以连接 Pulse），git-*.lzms 是 Git 增强包（按需安装，需本机已安装 Git），均无需手动下载。
 
 ## 插件开发者（Native SDK）
 
@@ -102,10 +102,10 @@ $sdkReleaseAssets = @($sdkArchivePath, $sdkShaPath, $sdkCompatPath, $previewArch
 & gh release upload $tag --repo $repository "dist/$normal" "dist/$win81" `
     dist/update-manifest.json dist/update-manifest-win81.json @sdkReleaseAssets --clobber
 if ($LASTEXITCODE -ne 0) { throw 'Could not upload release assets; release remains a draft' }
-# Enhancement packs (content search, AI): exactly the assets the catalogs in
+# Enhancement packs: exactly the assets the catalogs in
 # both channels' pulse.exe name.
 $packAssets = @()
-foreach ($key in @('content', 'ai')) {
+foreach ($key in @('content', 'ai', 'dialog', 'git')) {
     foreach ($channel in @('windows', 'win81')) {
         $packDir = "dist/$key-pack-$channel"
         & "$PSScriptRoot/check_content_pack.ps1" -Key $key -PackDir $packDir

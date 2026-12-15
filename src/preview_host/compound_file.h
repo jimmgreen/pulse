@@ -141,7 +141,8 @@ public:
 
     // A stream directly under the root storage. Embedded objects keep their
     // own "WordDocument" streams in sub-storages; those must not match.
-    bool ReadStream(std::wstring_view name, size_t max_bytes, std::vector<uint8_t>& out) {
+    bool ReadStream(std::wstring_view name, size_t max_bytes, std::vector<uint8_t>& out,
+                    bool allow_truncate = false) {
         out.clear();
         std::vector<uint32_t> stack{entries_[0].child};
         size_t guard = 0;
@@ -152,8 +153,8 @@ public:
             const Entry& entry = entries_[id];
             if (entry.type == 2 && entry.name.size() == name.size() &&
                 _wcsnicmp(entry.name.c_str(), name.data(), name.size()) == 0) {
-                if (entry.size > max_bytes) return false;
-                const size_t size = static_cast<size_t>(entry.size);
+                if (!allow_truncate && entry.size > max_bytes) return false;
+                const size_t size = static_cast<size_t>((std::min<uint64_t>)(entry.size, max_bytes));
                 const bool mini = entry.size < cutoff_;
                 if (!ReadChain(mini ? minifat_ : fat_, entry.start, size, mini, out)) return false;
                 if (out.size() < size) return false;
@@ -162,6 +163,91 @@ public:
             }
             stack.push_back(entry.left);
             stack.push_back(entry.right);
+        }
+        return false;
+    }
+
+    // Retain only the root stream's sector map. A caller can reopen the same
+    // stamped file to fetch one member without keeping the file handle alive.
+    class StreamIndex {
+    public:
+        uint64_t Size() const { return size_; }
+
+        bool ReadRange(const File& file, uint64_t offset, size_t count, size_t limit,
+                       std::vector<uint8_t>& out, auto cancelled) const {
+            out.clear();
+            if (cancelled() || count > limit || offset > size_ || count > size_ - offset) return false;
+            std::vector<uint8_t> bytes(count);
+            if (!mini_.empty()) {
+                if (count) memcpy(bytes.data(), mini_.data() + static_cast<size_t>(offset), count);
+            } else {
+                for (size_t done = 0; done < count;) {
+                    if (cancelled()) return false;
+                    const size_t i = static_cast<size_t>(offset / unit_);
+                    const size_t skip = static_cast<size_t>(offset % unit_);
+                    if (i >= sectors_.size()) return false;
+                    size_t n = 1;
+                    while (i + n < sectors_.size() && n * unit_ < (64u << 10) &&
+                           n * unit_ - skip < count - done && sectors_[i + n] == sectors_[i] + n) ++n;
+                    const size_t take = (std::min)(n * unit_ - skip, count - done);
+                    const uint64_t physical = (uint64_t{sectors_[i]} + 1) * unit_ + skip;
+                    if (!file.ReadAt(physical, bytes.data() + done, take)) return false;
+                    done += take;
+                    offset += take;
+                }
+            }
+            out.swap(bytes);
+            return true;
+        }
+
+    private:
+        friend class CompoundFile;
+        uint64_t size_ = 0;
+        size_t unit_ = 0;
+        std::vector<uint32_t> sectors_;
+        std::vector<uint8_t> mini_;
+    };
+
+    bool IndexRootStream(std::wstring_view name, size_t max_bytes, StreamIndex& out, auto cancelled) const {
+        out = {};
+        if (entries_.empty() || cancelled()) return false;
+        std::vector<uint32_t> stack{entries_[0].child};
+        for (size_t guard = 0; !stack.empty() && guard < entries_.size() * 2; ++guard) {
+            const uint32_t id = stack.back();
+            stack.pop_back();
+            if (id >= entries_.size()) continue;
+            const auto& entry = entries_[id];
+            if (entry.type != 2 || entry.name.size() != name.size() ||
+                _wcsnicmp(entry.name.c_str(), name.data(), name.size()) != 0) {
+                stack.push_back(entry.left);
+                stack.push_back(entry.right);
+                continue;
+            }
+            if (!entry.size || entry.size > max_bytes || entry.size > file_.Size()) return false;
+            StreamIndex index;
+            index.size_ = entry.size;
+            index.unit_ = SectorSize();
+            const size_t size = static_cast<size_t>(entry.size);
+            if (size < cutoff_) {
+                if (size > 4096 || !ReadChain(minifat_, entry.start, size, true, index.mini_) ||
+                    index.mini_.size() < size) return false;
+                index.mini_.resize(size);
+            } else {
+                const size_t count = 1 + (size - 1) / index.unit_;
+                if (count > fat_.size()) return false;
+                index.sectors_.reserve(count);
+                uint32_t sector = entry.start;
+                for (size_t i = 0; i < count; ++i) {
+                    if (((i & 255) == 0 && cancelled()) || sector >= fat_.size() ||
+                        sector >= kCfbEndOfChain || uint64_t{sector} + 1 >= file_.Size() / index.unit_) return false;
+                    index.sectors_.push_back(sector);
+                    sector = fat_[sector];
+                }
+                // A cycle cannot terminate at the advertised stream size.
+                if (sector != 0xFFFFFFFEu) return false;
+            }
+            out = std::move(index);
+            return true;
         }
         return false;
     }

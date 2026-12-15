@@ -1,5 +1,6 @@
 #pragma once
 
+#include "theme_look.h"
 #include <d2d1_1.h>
 #include <algorithm>
 #include <array>
@@ -112,8 +113,8 @@ inline constexpr const wchar_t* kGlyphPlug = L"\xF5DB";  // AI 与 MCP / 外部�
 inline constexpr const wchar_t* kGlyphWinArrange = L"\xF5DC";  // 排列窗口: two windows side by side
 inline constexpr const wchar_t* kGlyphExtractSel = L"\xF5DD";  // 解压所选到…: picked items leave an archive
 inline constexpr const wchar_t* kGlyphTitleSettings = L"\xF5DE";   // 设置 (title button): two switches, on and off
-inline constexpr const wchar_t* kGlyphTitleTheme = L"\xF5DF";      // 切换主题 in light: the solid half on the right
-inline constexpr const wchar_t* kGlyphTitleThemeDark = L"\xF5E0";  // 切换主题 in dark: the solid half on the left
+inline constexpr const wchar_t* kGlyphTitleTheme = L"\xF5DF";      // 主题 (title button): a palette
+inline constexpr const wchar_t* kGlyphTitleThemeDark = L"\xF5E0";  // the same palette in the dark theme
 inline constexpr const wchar_t* kGlyphCapMinimize = L"\xF5E1";     // caption buttons: 13 of the 24 units, same weight
 inline constexpr const wchar_t* kGlyphCapMaximize = L"\xF5E2";
 inline constexpr const wchar_t* kGlyphCapRestore = L"\xF5E3";
@@ -620,7 +621,11 @@ inline ID2D1PathGeometry* BuildGeometry(ID2D1Factory* factory, Icon icon) noexce
     case Icon::Info: circle(12,12,9); dot(12,7.5f,1); line(12,11,12,17); break;
     case Icon::Home: path({{3,10},{12,3},{21,10}}); path({{5,9},{5,21},{10,21},{10,14},{14,14},{14,21},{19,21},{19,9}}); break;
     case Icon::Tray: path({{3,14},{6,5},{18,5},{21,14},{21,20},{3,20},{3,14},{8,14},{10,17},{14,17},{16,14},{21,14}}); break;
-    case Icon::Pin: path({{8,3},{16,3},{15,9},{19,13},{19,15},{5,15},{5,13},{9,9},{8,3}}); line(12,15,12,22); break;
+    case Icon::Pin:
+        begin(9.5f,3.5f); to(14.5f,3.5f); curve(15.33f,3.5f,16,4.17f,16,5); to(16,9.1f); to(8,9.1f); to(8,5);
+        curve(8,4.17f,8.67f,3.5f,9.5f,3.5f); end(true);
+        path({{8,9.1f},{5.65f,11.7f},{6.42f,13.5f},{17.58f,13.5f},{18.35f,11.7f},{16,9.1f}});
+        line(12,13.5f,12,20.5f); break;
     case Icon::Link:
     case Icon::CopyPath:   // 复制路径 keeps the chain link: two pages would read like 复制
         begin(9.5f,14.5f); curve(7.7f,12.7f,7.7f,10,9.5f,8.2f); to(13,4.7f);
@@ -1096,9 +1101,9 @@ inline constexpr DesignPart kDesignParts[] = {
     {"M5.5 4.75H18.5A2.25 2.25 0 0 1 20.75 7V17A2.25 2.25 0 0 1 18.5 19.25H5.5A2.25 2.25 0 0 1 3.25 17V7A2.25 2.25 0 0 1 5.5 4.75Z", 0},
     {"m7.25 9.5 2.75 2.5-2.75 2.5", 0},
     {"M12.5 15h4.25", kAccent},
-    {"M9.25 3.75h5.5", kAccent},
-    {"M10.25 3.75v5.5L7.5 12.5h9l-2.75-3.25v-5.5", kAccent},
-    {"M12 12.5v7.75", 0},
+    {"M9.5 3.5h5A1.5 1.5 0 0 1 16 5v4.1H8V5A1.5 1.5 0 0 1 9.5 3.5Z", kAccent},
+    {"M8 9.1l-2.35 2.6c-.6.66-.13 1.8.77 1.8h11.16c.9 0 1.37-1.14.77-1.8L16 9.1", kAccent},
+    {"M12 13.5v7", 0},
     {"M12 3.7 14.56 9.08 20.46 9.85 16.14 13.94 17.23 19.8 12 16.95 6.77 19.8 7.86 13.94 3.54 9.85 9.44 9.08Z", kAccent},
     {"M3.75 5.75v5.1c0 .53.21 1.04.59 1.41l7.4 7.4a2 2 0 0 0 2.82 0l5.1-5.1a2 2 0 0 0 0-2.82l-7.4-7.4a2 2 0 0 0-1.41-.59h-5.1a2 2 0 0 0-2 2Z", 0},
     {"M9.3 8A1.3 1.3 0 1 1 6.7 8A1.3 1.3 0 1 1 9.3 8Z", kAccent|kFill},
@@ -1279,12 +1284,13 @@ inline constexpr DesignPart kDesignParts[] = {
     {"M16.75 5.75a1.5 1.5 0 1 1 0 3a1.5 1.5 0 1 1 0-3Z", kAccent|kFill},
     {"M7.25 13.75h9.5a3 3 0 0 1 0 6h-9.5a3 3 0 0 1 0-6Z", 0},
     {"M7.25 15.5a1.25 1.25 0 1 1 0 2.5a1.25 1.25 0 1 1 0-2.5Z", 0},
-    // 337: TitleTheme - 切换主题 in light: ring + the solid right half
-    {"M12 4.25a7.75 7.75 0 1 1 0 15.5a7.75 7.75 0 1 1 0-15.5Z", 0},
-    {"M12 4.25a7.75 7.75 0 1 1 0 15.5Z", kAccent|kFill},
-    // 339: TitleThemeDark - 切换主题 in dark: ring + the solid left half
-    {"M12 4.25a7.75 7.75 0 1 1 0 15.5a7.75 7.75 0 1 1 0-15.5Z", 0},
-    {"M12 4.25a7.75 7.75 0 1 0 0 15.5Z", kAccent|kFill},
+    // 337: TitleTheme - 主题 (title button): a palette with a thumb notch, three paint dots
+    // in the accent (pulse_refined.html "palette" on the 24 grid)
+    {"M12 4.25a7.75 7.75 0 0 0 0 15.5c1.1 0 1.7-.7 1.7-1.55 0-1.1-.85-1.55-.85-2.5 0-.95.85-1.8 1.9-1.8h1.9A3.1 3.1 0 0 0 19.75 10.8c0-3.6-3.5-6.55-7.75-6.55Z", 0},
+    {"M8.4 9.7a1.1 1.1 0 1 1 0 2.2a1.1 1.1 0 1 1 0-2.2Z M11.4 6.6a1.1 1.1 0 1 1 0 2.2a1.1 1.1 0 1 1 0-2.2Z M15.35 7.3a1.1 1.1 0 1 1 0 2.2a1.1 1.1 0 1 1 0-2.2Z", kAccent|kFill},
+    // 339: TitleThemeDark - the same palette in the dark theme
+    {"M12 4.25a7.75 7.75 0 0 0 0 15.5c1.1 0 1.7-.7 1.7-1.55 0-1.1-.85-1.55-.85-2.5 0-.95.85-1.8 1.9-1.8h1.9A3.1 3.1 0 0 0 19.75 10.8c0-3.6-3.5-6.55-7.75-6.55Z", 0},
+    {"M8.4 9.7a1.1 1.1 0 1 1 0 2.2a1.1 1.1 0 1 1 0-2.2Z M11.4 6.6a1.1 1.1 0 1 1 0 2.2a1.1 1.1 0 1 1 0-2.2Z M15.35 7.3a1.1 1.1 0 1 1 0 2.2a1.1 1.1 0 1 1 0-2.2Z", kAccent|kFill},
     // 341: CapMinimize - caption: one 13-unit line
     {"M5.5 12h13", 0},
     // 342: CapMaximize - caption: a 13-unit rounded square
@@ -1398,8 +1404,8 @@ inline constexpr Design kDesigns[] = {
     {Icon::WinArrange, Tone::Nav, 327, 3, 330, 0},  // 排列窗口
     {Icon::ExtractSel, Tone::Place, 330, 3, 333, 0},  // 解压所选到…
     {Icon::TitleSettings, Tone::Nav, 333, 4, 337, 0},  // 设置 (title button)
-    {Icon::TitleTheme, Tone::Nav, 337, 2, 339, 0},  // 切换主题 (light)
-    {Icon::TitleThemeDark, Tone::Nav, 339, 2, 341, 0},  // 切换主题 (dark)
+    {Icon::TitleTheme, Tone::Nav, 337, 2, 339, 0},  // 主题: palette (light)
+    {Icon::TitleThemeDark, Tone::Nav, 339, 2, 341, 0},  // 主题: palette (dark)
     {Icon::CapMinimize, Tone::None, 341, 1, 342, 0},  // 最小化
     {Icon::CapMaximize, Tone::None, 342, 1, 343, 0},  // 最大化
     {Icon::CapRestore, Tone::None, 343, 2, 345, 0},  // 还原
@@ -1701,7 +1707,8 @@ inline bool DrawTwoTone(ID2D1RenderTarget* target, ID2D1Brush* brush, ID2D1Brush
     const GeometryCache::Layers* layers = design ? DesignLayersFor(target, *design) : nullptr;
     auto* geometry = layers ? nullptr : GeometryFor(target,icon);
     if (!layers && !geometry) return false;
-    if (!accent) accent = brush;
+    // 主题弹窗 › 微调 › 图标: 单色 draws the accent part in the ink too.
+    if (!accent || !CurrentLookIconTwoTone()) accent = brush;
     const float alpha = std::clamp(opacity,0.0f,1.0f);
     D2D1_MATRIX_3X2_F previous{};
     target->GetTransform(&previous);
@@ -1710,7 +1717,7 @@ inline bool DrawTwoTone(ID2D1RenderTarget* target, ID2D1Brush* brush, ID2D1Brush
     target->SetTransform(D2D1::Matrix3x2F::Scale(side/kCanvas,side/kCanvas) *
         D2D1::Matrix3x2F::Translation((bounds.left+bounds.right-side)*0.5f,
                                      (bounds.top+bounds.bottom-side)*0.5f) * previous);
-    const float line = width > 0.0f ? width : kStroke;
+    const float line = (width > 0.0f ? width : kStroke) * CurrentLookIconStrokeScale();
     if (layers) {
         const bool two_tone = accent != brush;
         const auto pass = [&](const std::array<ID2D1PathGeometry*,kDesignLayers>& set) {

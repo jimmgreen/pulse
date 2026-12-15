@@ -2,6 +2,8 @@
 #include "../../../common/json_value.h"
 #include "../../../ui/extension_panel.h"
 #include "diagnostics_adapter.h"
+#include "dock_container.h"
+#include "panel_drop.h"
 #include "ui_model.h"
 #include "ui_data_adapter.h"
 #include <algorithm>
@@ -14,8 +16,9 @@
 namespace pulse::extensions::native {
 namespace {
 std::atomic<uint64_t> next_identity{0};
+// Single-occupant host slots (WORKSPACE). Multi-panel dock placements
+// (SIDEBAR / SIDEBAR_RIGHT / BOTTOM) and legacy_sidebars live in DockContainer.
 std::map<std::pair<HWND, uint32_t>, const void *> mount_slots;
-std::set<HWND> legacy_sidebars;
 struct PauseData {
     UiDataAdapter &data;
     explicit PauseData(UiDataAdapter &value) : data(value) { data.Pause(true); }
@@ -59,6 +62,9 @@ struct UiAdapter::State : std::enable_shared_from_this<State> {
     ui::ExtensionPanel panel;
     std::unique_ptr<UiDataAdapter> data;
     uint64_t panel_id = 0;
+    std::string package_id;
+    std::wstring panel_title;
+    uint32_t tab_icon_id = 0;
     size_t callbacks = 0;
     std::set<std::string> buttons;
     PulseStatus Fail(PulseStatus status, std::string_view iface, std::string_view op,
@@ -92,21 +98,122 @@ struct UiAdapter::State : std::enable_shared_from_this<State> {
         uint64_t delivered_revision = 0;
     };
     std::map<uint64_t, MountSubscription> mount_subscriptions;
+    PanelDropTarget::Ptr drop_target;
     std::function<RECT(uint32_t)> host_bounds;
-    std::function<void(bool)> host_sidebar;
+    std::function<void(bool, int)> host_sidebar;
     PulseUiMountInfo mount_info{sizeof(PulseUiMountInfo), PULSE_UI_MOUNT_WINDOW, 0, 0, 96, 0, 0, 0, 0};
+    // Keep the requested dock when size forces a temporary owned window.
+    // An explicit WINDOW request (or closing the panel) clears the intent.
+    uint32_t requested_dock = PULSE_UI_MOUNT_WINDOW;
     bool mount_dispatching = false;
+    static bool IsDockPlacement(uint32_t placement) noexcept {
+        return placement == PULSE_UI_MOUNT_SIDEBAR ||
+               placement == PULSE_UI_MOUNT_SIDEBAR_RIGHT ||
+               placement == PULSE_UI_MOUNT_BOTTOM;
+    }
+    static int DockOverrideFor(uint32_t placement) noexcept {
+        if (placement == PULSE_UI_MOUNT_SIDEBAR_RIGHT) return 0;
+        if (placement == PULSE_UI_MOUNT_BOTTOM) return 1;
+        return -1;
+    }
+    uintptr_t OwnerKey() const noexcept { return DockOwnerKeyFromHandle(owner); }
+    RECT ContentBoundsForDock(uint32_t placement, size_t tab_count) const {
+        if (!host_bounds) return {};
+        const RECT outer = host_bounds(placement);
+        if (outer.right <= outer.left || outer.bottom <= outer.top) return {};
+        if (tab_count < 2) return outer;
+        const ui::ExtensionDockRectF outer_f{
+            static_cast<float>(outer.left), static_cast<float>(outer.top),
+            static_cast<float>(outer.right), static_cast<float>(outer.bottom)};
+        const auto geom = ui::ComputeExtensionDockGeometry(outer_f, tab_count, scale);
+        if (geom.content.Empty()) return {};
+        return {static_cast<LONG>(std::lround(geom.content.left)),
+                static_cast<LONG>(std::lround(geom.content.top)),
+                static_cast<LONG>(std::lround(geom.content.right)),
+                static_cast<LONG>(std::lround(geom.content.bottom))};
+    }
+    size_t ProjectedDockCount() const {
+        auto& dock = DockContainer::Instance();
+        const auto key = OwnerKey();
+        return dock.PanelCount(key) + (dock.Contains(key, panel_id) ? 0u : 1u);
+    }
     bool SlotAvailable(uint32_t placement) const {
         if (placement == PULSE_UI_MOUNT_WINDOW) return true;
-        if (placement == PULSE_UI_MOUNT_SIDEBAR && legacy_sidebars.contains(owner)) return false;
+        if (IsDockPlacement(placement)) {
+            return DockContainer::Instance().CanDock(OwnerKey(), panel_id);
+        }
         const auto found = mount_slots.find({owner, placement});
         return found == mount_slots.end() || found->second == this;
     }
-    void ReleaseMount() {
-        const auto found = mount_slots.find({owner, mount_info.placement});
-        if (found != mount_slots.end() && found->second == this) mount_slots.erase(found);
-        if (mount_info.placement == PULSE_UI_MOUNT_SIDEBAR && host_sidebar) host_sidebar(false);
+    void ReleaseMount(bool keep_sidebar_host = false) {
+        const uint32_t previous = mount_info.placement;
         mount_info.placement = PULSE_UI_MOUNT_WINDOW;
+        if (IsDockPlacement(previous)) {
+            if (!keep_sidebar_host) {
+                DockContainer::Instance().Remove(OwnerKey(), panel_id, false);
+            }
+        } else if (previous != PULSE_UI_MOUNT_WINDOW) {
+            const auto found = mount_slots.find({owner, previous});
+            if (found != mount_slots.end() && found->second == this) mount_slots.erase(found);
+        }
+    }
+    DockPanelEntry BuildDockEntry(uint32_t placement) {
+        DockPanelEntry entry;
+        entry.panel_id = panel_id;
+        entry.package_id = package_id;
+        entry.title = panel_title.empty() ? panel.Title() : panel_title;
+        entry.icon_id = tab_icon_id;
+        entry.placement = placement;
+        entry.dock_override = DockOverrideFor(placement);
+        auto weak = weak_from_this();
+        const uint64_t expected_id = panel_id;
+        entry.callbacks.on_activate = [weak, expected_id](bool tab_strip_hosted, bool dispatch_mount) {
+            auto self = weak.lock();
+            if (!self || !self->Panel(expected_id) || !IsDockPlacement(self->mount_info.placement)) return;
+            self->panel.SetDockTabHosted(tab_strip_hosted);
+            const size_t count = DockContainer::Instance().PanelCount(self->OwnerKey());
+            const RECT rect = self->ContentBoundsForDock(self->mount_info.placement, count);
+            if (rect.right <= rect.left || rect.bottom <= rect.top) {
+                self->Mount(PULSE_UI_MOUNT_WINDOW, true, false);
+                if (dispatch_mount) self->DispatchMount();
+                return;
+            }
+            self->panel.UpdateDocked(rect, self->dark, self->accent, self->scale);
+            self->panel.SetDockedVisible(true);
+            self->CaptureMount(dispatch_mount);
+            if (dispatch_mount) self->DispatchMount();
+        };
+        entry.callbacks.on_deactivate = [weak, expected_id]() {
+            auto self = weak.lock();
+            if (!self || !self->Panel(expected_id)) return;
+            self->panel.SetDockedVisible(false);
+            self->CaptureMount();
+        };
+        entry.callbacks.on_layout_changed = [weak, expected_id](bool tab_strip_hosted) {
+            auto self = weak.lock();
+            if (!self || !self->Panel(expected_id) || !IsDockPlacement(self->mount_info.placement)) return;
+            self->panel.SetDockTabHosted(tab_strip_hosted);
+            const size_t count = DockContainer::Instance().PanelCount(self->OwnerKey());
+            const RECT rect = self->ContentBoundsForDock(self->mount_info.placement, count);
+            if (rect.right <= rect.left || rect.bottom <= rect.top) {
+                self->Mount(PULSE_UI_MOUNT_WINDOW, true, false);
+                return;
+            }
+            self->panel.UpdateDocked(rect, self->dark, self->accent, self->scale);
+            self->CaptureMount();
+        };
+        entry.callbacks.on_request_close = [weak, expected_id]() {
+            auto self = weak.lock();
+            if (!self || !self->Panel(expected_id)) return;
+            self->Closed();
+            self->panel.Close();
+        };
+        entry.callbacks.on_host_visibility = [weak](bool visible, int dock_override) {
+            auto self = weak.lock();
+            if (!self || !self->host_sidebar) return;
+            self->host_sidebar(visible, dock_override);
+        };
+        return entry;
     }
     void CaptureMount(bool force = false) {
         if (!panel.IsOpen()) return;
@@ -127,33 +234,60 @@ struct UiAdapter::State : std::enable_shared_from_this<State> {
             ++info.revision;
         mount_info = info;
     }
-    PulseStatus Mount(uint32_t placement) {
+    PulseStatus Mount(uint32_t placement, bool allow_v2, bool remember_request = true) {
         if (embedded) return PULSE_ERROR_UNAVAILABLE;
-        if (placement > PULSE_UI_MOUNT_WORKSPACE) return PULSE_ERROR_ARGUMENT;
+        const uint32_t max_placement = allow_v2 ? PULSE_UI_MOUNT_BOTTOM : PULSE_UI_MOUNT_WORKSPACE;
+        if (placement > max_placement) return PULSE_ERROR_ARGUMENT;
         if (!SlotAvailable(placement)) return PULSE_ERROR_STATE;
         RECT bounds{};
         uint32_t actual = placement;
+        size_t projected_dock_count = 0;
         if (placement != PULSE_UI_MOUNT_WINDOW) {
             if (!host_bounds || !host_sidebar) return PULSE_ERROR_UNAVAILABLE;
-            bounds = host_bounds(placement);
+            if (IsDockPlacement(placement)) {
+                projected_dock_count = ProjectedDockCount();
+                bounds = ContentBoundsForDock(placement, projected_dock_count);
+            } else {
+                bounds = host_bounds(placement);
+            }
             if (bounds.right <= bounds.left || bounds.bottom <= bounds.top) actual = PULSE_UI_MOUNT_WINDOW;
         }
         const auto previous = mount_info.placement;
         const float move_scale = previous == PULSE_UI_MOUNT_WINDOW && actual == PULSE_UI_MOUNT_WINDOW
             ? panel.DpiScale() : scale;
+        const bool want_tab_hosted = IsDockPlacement(actual) && projected_dock_count >= 2;
+        const bool prev_tab_hosted = panel.IsDockTabHosted();
+        panel.SetDockTabHosted(want_tab_hosted);
         // Release the reservation after the HWND move succeeds. The host
         // callback only changes transient renderer state, never preferences.
-        if (!panel.Remount(owner, actual == PULSE_UI_MOUNT_WINDOW ? nullptr : &bounds, dark, accent, move_scale))
+        if (!panel.Remount(owner, actual == PULSE_UI_MOUNT_WINDOW ? nullptr : &bounds, dark, accent, move_scale)) {
+            panel.SetDockTabHosted(prev_tab_hosted);
             return PULSE_ERROR_STATE;
-        ReleaseMount();
-        mount_info.placement = actual;
-        if (actual != PULSE_UI_MOUNT_WINDOW) mount_slots[{owner, actual}] = this;
-        if (actual == PULSE_UI_MOUNT_SIDEBAR && host_sidebar) host_sidebar(true);
-        // Leaving this panel's sidebar expands the workspace rectangle.
-        if (actual == PULSE_UI_MOUNT_WORKSPACE && previous == PULSE_UI_MOUNT_SIDEBAR) {
-            bounds = host_bounds(actual);
-            panel.UpdateDocked(bounds, dark, accent, scale);
         }
+        const bool staying_docked = IsDockPlacement(previous) && IsDockPlacement(actual);
+        ReleaseMount(staying_docked);
+        mount_info.placement = actual;
+        if (IsDockPlacement(actual)) {
+            if (!DockContainer::Instance().DockOrActivate(OwnerKey(), BuildDockEntry(actual), false)) {
+                mount_info.placement = PULSE_UI_MOUNT_WINDOW;
+                panel.SetDockTabHosted(false);
+                panel.Remount(owner, nullptr, dark, accent, scale);
+                CaptureMount(true);
+                return PULSE_ERROR_STATE;
+            }
+        } else if (actual != PULSE_UI_MOUNT_WINDOW) {
+            mount_slots[{owner, actual}] = this;
+            panel.SetDockedVisible(true);
+            // Leaving this panel's dock may hide the dock and expand the workspace rectangle.
+            if (actual == PULSE_UI_MOUNT_WORKSPACE && IsDockPlacement(previous)) {
+                bounds = host_bounds(actual);
+                if (bounds.right > bounds.left && bounds.bottom > bounds.top) {
+                    panel.UpdateDocked(bounds, dark, accent, scale);
+                }
+            }
+        }
+        if (remember_request)
+            requested_dock = IsDockPlacement(placement) ? placement : PULSE_UI_MOUNT_WINDOW;
         CaptureMount(previous != actual || placement != actual);
         return PULSE_OK;
     }
@@ -239,9 +373,12 @@ struct UiAdapter::State : std::enable_shared_from_this<State> {
     bool Panel(uint64_t id) const { return Valid() && id && id == panel_id && panel.IsOpen(); }
     void Closed() {
         const bool notify_owner = embedded && panel_id != 0;
+        drop_target.reset();
         ReleaseMount();
         mount_subscriptions.clear();
+        requested_dock = PULSE_UI_MOUNT_WINDOW;
         panel_id = 0;
+        panel_title.clear();
         if (data)
             data->ResetBindings();
         subscriptions.clear();
@@ -291,7 +428,8 @@ struct UiAdapter::State : std::enable_shared_from_this<State> {
                             uint64_t *handle) {
         ui::ExtensionPanelSpec spec;
         spec.content_only = self.embedded;
-        spec.title = json::Wide(caption);
+        self.panel_title = json::Wide(caption);
+        spec.title = self.panel_title;
         spec.tree = std::move(tree);
         auto weak = self.weak_from_this();
         spec.tree_callbacks.on_command = [weak](const std::string &id) {
@@ -472,9 +610,26 @@ struct UiAdapter::State : std::enable_shared_from_this<State> {
             return (self.mount_subscriptions.erase(token) || state_removed || removed) ? PULSE_OK : PULSE_ERROR_STATE;
         });
     }
-    static PulseStatus PULSE_CALL MountSet(void *context, uint64_t panel, uint32_t placement) {
+    static PulseStatus PULSE_CALL MountSetV1(void *context, uint64_t panel, uint32_t placement) {
         return Guard(context, [&](State &self) -> PulseStatus {
-            return self.Panel(panel) ? self.Mount(placement) : PULSE_ERROR_STATE;
+            return self.Panel(panel) ? self.Mount(placement, false) : PULSE_ERROR_STATE;
+        });
+    }
+    static PulseStatus PULSE_CALL MountSetV2(void *context, uint64_t panel, uint32_t placement) {
+        return Guard(context, [&](State &self) -> PulseStatus {
+            return self.Panel(panel) ? self.Mount(placement, true) : PULSE_ERROR_STATE;
+        });
+    }
+    static PulseStatus PULSE_CALL MountSupportedPlacements(void *context, uint32_t *out_mask) {
+        if (out_mask) *out_mask = 0;
+        return Guard(context, [&](State &) -> PulseStatus {
+            if (!out_mask) return PULSE_ERROR_ARGUMENT;
+            *out_mask = (1u << PULSE_UI_MOUNT_WINDOW) |
+                        (1u << PULSE_UI_MOUNT_SIDEBAR) |
+                        (1u << PULSE_UI_MOUNT_WORKSPACE) |
+                        (1u << PULSE_UI_MOUNT_SIDEBAR_RIGHT) |
+                        (1u << PULSE_UI_MOUNT_BOTTOM);
+            return PULSE_OK;
         });
     }
     static PulseStatus PULSE_CALL MountGet(void *context, uint64_t panel, PulseUiMountInfo *info) {
@@ -503,6 +658,77 @@ struct UiAdapter::State : std::enable_shared_from_this<State> {
         return Guard(context, [&](State &self) -> PulseStatus {
             return self.mount_subscriptions.erase(token) ? PULSE_OK : PULSE_ERROR_STATE;
         });
+    }
+    PanelScale ScaleFor(uint64_t id) {
+        return [weak = weak_from_this(), id] {
+            const auto self = weak.lock();
+            return self && self->Panel(id) ? self->panel.DpiScale() : 0.0f;
+        };
+    }
+    static PulseStatus PULSE_CALL MountGetBounds(void *context, uint64_t panel, PulseUiPanelBounds *bounds) {
+        return Guard(context, [&](State &self) -> PulseStatus {
+            if (!self.Panel(panel)) return PULSE_ERROR_STATE;
+            if (self.embedded) return PULSE_ERROR_UNAVAILABLE;
+            return GetPanelBounds(self.panel.Hwnd(), self.panel.DpiScale(), bounds);
+        });
+    }
+    static PulseStatus PULSE_CALL MountSetWindowBounds(void *context, uint64_t panel, const PulseUiPanelBounds *bounds) {
+        return Guard(context, [&](State &self) -> PulseStatus {
+            if (!self.Panel(panel)) return PULSE_ERROR_STATE;
+            if (self.embedded) return PULSE_ERROR_UNAVAILABLE;
+            if (self.mount_info.placement != PULSE_UI_MOUNT_WINDOW) return PULSE_ERROR_STATE;
+            const auto result = SetPanelWindowBounds(self.panel.Hwnd(), self.ScaleFor(panel), bounds);
+            if (result == PULSE_OK) self.CaptureMount();
+            return result;
+        });
+    }
+    static PulseStatus PULSE_CALL MountActivate(void *context, uint64_t panel) {
+        return Guard(context, [&](State &self) -> PulseStatus {
+            if (!self.Panel(panel)) return PULSE_ERROR_STATE;
+            if (self.embedded) return PULSE_ERROR_UNAVAILABLE;
+            const HWND foreground = GetForegroundWindow();
+            if (!foreground || GetAncestor(foreground, GA_ROOTOWNER) != GetAncestor(self.owner, GA_ROOTOWNER))
+                return PULSE_ERROR_STATE;
+            if (IsDockPlacement(self.mount_info.placement) &&
+                !DockContainer::Instance().ActivatePanel(self.OwnerKey(), panel)) return PULSE_ERROR_STATE;
+            if (!self.Panel(panel) || !self.panel.IsVisible()) return PULSE_ERROR_STATE;
+            const HWND window = self.panel.Hwnd();
+            const HWND root = GetAncestor(window, GA_ROOT);
+            if (!IsWindowEnabled(root) || IsIconic(root)) return PULSE_ERROR_STATE;
+            if (GetActiveWindow() != root) SetActiveWindow(root);
+            if (!self.Panel(panel) || GetActiveWindow() != root) return PULSE_ERROR_STATE;
+            if (!IsChild(window, GetFocus())) SetFocus(window);
+            if (!self.Panel(panel)) return PULSE_ERROR_STATE;
+            self.CaptureMount();
+            return self.mount_info.focused ? PULSE_OK : PULSE_ERROR_STATE;
+        });
+    }
+    static PulseStatus PULSE_CALL RegisterDropTarget(void *context, uint64_t panel, const PulseUiDropRegion *region,
+                                                     PulseUiDropFn callback, void *user, uint64_t *token) {
+        if (token) *token = 0;
+        return Guard(context, [&](State &self) -> PulseStatus {
+            if (!self.Panel(panel)) return PULSE_ERROR_STATE;
+            if (self.embedded) return PULSE_ERROR_UNAVAILABLE;
+            if (!callback || !token) return PULSE_ERROR_ARGUMENT;
+            const auto listener = [weak = self.weak_from_this(), panel, callback, user](
+                                       const PulseUiDropEvent &event) -> uint32_t {
+                const auto state = weak.lock();
+                if (!state || !state->Panel(panel)) return PULSE_UI_DROP_NONE;
+                ++state->callbacks;
+                uint32_t effect = PULSE_UI_DROP_NONE;
+                try { effect = callback(user, panel, &event); } catch (...) {}
+                --state->callbacks;
+                return effect;
+            };
+            const uint64_t id = ++next_identity;
+            const auto result = PanelDropTarget::Register(self.drop_target, self.panel.Hwnd(), self.ScaleFor(panel),
+                                                          id, region, listener);
+            if (result == PULSE_OK) *token = id;
+            return result;
+        });
+    }
+    static PulseStatus PULSE_CALL UnregisterDropTarget(void *context, uint64_t token) {
+        return Guard(context, [&](State &self) { return PanelDropTarget::Unregister(self.drop_target, token); });
     }
     static PulseStatus PULSE_CALL Close(void *context, uint64_t panel) {
         return Guard(context, [&](State &self) -> PulseStatus {
@@ -544,6 +770,16 @@ UiAdapter::~UiAdapter() { Stop(); }
 void UiAdapter::SetDiagnostics(std::shared_ptr<DiagnosticsSink> sink) {
     if (state_) state_->diagnostics = std::move(sink);
 }
+void UiAdapter::SetPackageId(std::string package_id) {
+    if (state_) state_->package_id = std::move(package_id);
+}
+void UiAdapter::SetTabIcon(uint32_t icon_id) {
+    if (!state_) return;
+    state_->tab_icon_id = icon_id;
+    if (state_->Panel(state_->panel_id) && State::IsDockPlacement(state_->mount_info.placement)) {
+        DockContainer::Instance().UpdateIcon(state_->OwnerKey(), state_->panel_id, icon_id);
+    }
+}
 PulseStatus UiAdapter::QueryEvents(uint32_t version, void *table, uint32_t size) {
     if (version != PULSE_UI_EVENTS_VERSION_1 || size != sizeof(PulseUiEventsV1) || !table)
         return PULSE_ERROR_ABI;
@@ -571,16 +807,38 @@ PulseStatus UiAdapter::QueryData(uint32_t version, void *table, uint32_t size) {
     return state_->data->Query(version, table, size);
 }
 PulseStatus UiAdapter::QueryMount(uint32_t version, void *table, uint32_t size) {
-    if (version != PULSE_UI_MOUNT_VERSION_1 || size != sizeof(PulseUiMountV1) || !table)
-        return PULSE_ERROR_ABI;
-    if (!state_->Valid()) return PULSE_ERROR_STATE;
-    const PulseUiMountV1 value{sizeof(PulseUiMountV1), PULSE_UI_MOUNT_VERSION_1, state_.get(),
-        State::MountSet, State::MountGet, State::MountSubscribe, State::MountUnsubscribe};
-    std::memcpy(table, &value, sizeof(value));
-    return PULSE_OK;
+    if (!table) return PULSE_ERROR_ABI;
+    if (version == PULSE_UI_MOUNT_VERSION_1) {
+        if (size != sizeof(PulseUiMountV1)) return PULSE_ERROR_ABI;
+        if (!state_->Valid()) return PULSE_ERROR_STATE;
+        const PulseUiMountV1 value{sizeof(PulseUiMountV1), PULSE_UI_MOUNT_VERSION_1, state_.get(),
+            State::MountSetV1, State::MountGet, State::MountSubscribe, State::MountUnsubscribe};
+        std::memcpy(table, &value, sizeof(value));
+        return PULSE_OK;
+    }
+    if (version == PULSE_UI_MOUNT_VERSION_2) {
+        if (size != sizeof(PulseUiMountV2)) return PULSE_ERROR_ABI;
+        if (!state_->Valid()) return PULSE_ERROR_STATE;
+        const PulseUiMountV2 value{sizeof(PulseUiMountV2), PULSE_UI_MOUNT_VERSION_2, state_.get(),
+            State::MountSetV2, State::MountGet, State::MountSubscribe, State::MountUnsubscribe,
+            State::MountSupportedPlacements};
+        std::memcpy(table, &value, sizeof(value));
+        return PULSE_OK;
+    }
+    if (version == PULSE_UI_MOUNT_VERSION_3) {
+        if (size != sizeof(PulseUiMountV3)) return PULSE_ERROR_ABI;
+        if (!state_->Valid()) return PULSE_ERROR_STATE;
+        const PulseUiMountV3 value{sizeof(PulseUiMountV3), PULSE_UI_MOUNT_VERSION_3, state_.get(),
+            State::MountSetV2, State::MountGet, State::MountSubscribe, State::MountUnsubscribe,
+            State::MountSupportedPlacements, State::MountGetBounds, State::MountSetWindowBounds,
+            State::MountActivate, State::RegisterDropTarget, State::UnregisterDropTarget};
+        std::memcpy(table, &value, sizeof(value));
+        return PULSE_OK;
+    }
+    return PULSE_ERROR_ABI;
 }
 void UiAdapter::SyncHostLayout(HWND owner, bool dark, D2D1_COLOR_F accent, float scale,
-                              std::function<RECT(uint32_t)> bounds, std::function<void(bool)> sidebar) {
+                              std::function<RECT(uint32_t)> bounds, std::function<void(bool, int)> sidebar) {
     const auto state = state_;
     if (owner != state->owner || !state->Valid() || !std::isfinite(scale) || scale <= 0) return;
     state->host_bounds = std::move(bounds);
@@ -592,38 +850,83 @@ void UiAdapter::SyncHostLayout(HWND owner, bool dark, D2D1_COLOR_F accent, float
     const float appearance_scale = state->mount_info.placement == PULSE_UI_MOUNT_WINDOW
         ? state->panel.DpiScale() : state->scale;
     state->panel.UpdateAppearance(state->dark, state->accent, appearance_scale);
-    if (state->mount_info.placement != PULSE_UI_MOUNT_WINDOW) {
-        const auto rect = state->host_bounds(state->mount_info.placement);
-        if (rect.right <= rect.left || rect.bottom <= rect.top) state->Mount(PULSE_UI_MOUNT_WINDOW);
+    if (State::IsDockPlacement(state->mount_info.placement)) {
+        const size_t count = DockContainer::Instance().PanelCount(state->OwnerKey());
+        state->panel.SetDockTabHosted(count >= 2);
+        const auto rect = state->ContentBoundsForDock(state->mount_info.placement, count);
+        if (rect.right <= rect.left || rect.bottom <= rect.top) state->Mount(PULSE_UI_MOUNT_WINDOW, true, false);
         else state->panel.UpdateDocked(rect, state->dark, state->accent, state->scale);
+    } else if (state->mount_info.placement != PULSE_UI_MOUNT_WINDOW) {
+        const auto rect = state->host_bounds(state->mount_info.placement);
+        if (rect.right <= rect.left || rect.bottom <= rect.top) state->Mount(PULSE_UI_MOUNT_WINDOW, true, false);
+        else state->panel.UpdateDocked(rect, state->dark, state->accent, state->scale);
+    } else if (State::IsDockPlacement(state->requested_dock) && state->SlotAvailable(state->requested_dock)) {
+        const auto rect = state->ContentBoundsForDock(state->requested_dock, state->ProjectedDockCount());
+        if (rect.right > rect.left && rect.bottom > rect.top)
+            state->Mount(state->requested_dock, true, false);
     }
     state->CaptureMount();
     state->DispatchMount();
 }
 bool UiAdapter::IsSidebar() const {
-    return state_->Panel(state_->panel_id) && state_->mount_info.placement == PULSE_UI_MOUNT_SIDEBAR;
+    return state_->Panel(state_->panel_id) && State::IsDockPlacement(state_->mount_info.placement);
+}
+bool UiAdapter::IsActiveDockTab() const {
+    return IsSidebar() && DockContainer::Instance().IsActive(state_->OwnerKey(), state_->panel_id);
+}
+bool UiAdapter::ActivateInDock() {
+    return IsSidebar() && DockContainer::Instance().ActivatePanel(state_->OwnerKey(), state_->panel_id);
 }
 bool UiAdapter::IsWorkspace() const {
     return state_->Panel(state_->panel_id) && state_->mount_info.placement == PULSE_UI_MOUNT_WORKSPACE;
 }
-bool UiAdapter::SidebarOccupied(HWND owner) { return mount_slots.contains({owner, PULSE_UI_MOUNT_SIDEBAR}); }
+bool UiAdapter::SidebarOccupied(HWND owner) {
+    return DockContainer::Instance().Occupied(DockOwnerKeyFromHandle(owner));
+}
 void UiAdapter::SetLegacySidebar(HWND owner, bool occupied) {
-    if (occupied) legacy_sidebars.insert(owner);
-    else legacy_sidebars.erase(owner);
+    DockContainer::Instance().SetLegacySidebar(DockOwnerKeyFromHandle(owner), occupied);
+}
+ui::ExtensionDockView UiAdapter::DockView(HWND owner) {
+    return DockContainer::Instance().View(DockOwnerKeyFromHandle(owner));
+}
+bool UiAdapter::ActivateDockTab(HWND owner, size_t index) {
+    return DockContainer::Instance().ActivateTab(DockOwnerKeyFromHandle(owner), index);
+}
+bool UiAdapter::CloseDockTab(HWND owner, size_t index) {
+    return DockContainer::Instance().CloseTab(DockOwnerKeyFromHandle(owner), index);
 }
 bool UiAdapter::Embed() {
     if (GetCurrentThreadId() != state_->thread || state_->stopped || state_->panel.IsOpen()) return false;
     state_->embedded = true; return true;
 }
-bool UiAdapter::ShowEmbedded(RECT bounds, bool dark, D2D1_COLOR_F accent, float scale, D2D1_COLOR_F wash) {
+bool UiAdapter::ShowEmbedded(RECT bounds, bool dark, D2D1_COLOR_F accent, float scale, const ui::EmbeddedSurface& surface) {
     const auto self = state_;
     if (!self->embedded || !self->Panel(self->panel_id) || bounds.right <= bounds.left || bounds.bottom <= bounds.top ||
         !std::isfinite(scale) || scale <= 0) return false;
     self->dark = dark; self->accent = accent; self->scale = std::clamp(scale, 0.75f, 4.0f);
-    self->panel.SetEmbeddedWash(wash);
+    self->panel.SetEmbeddedSurface(surface);
     self->panel.UpdateDocked(bounds, dark, accent, self->scale);
     if (!(GetWindowLongPtrW(self->panel.Hwnd(), GWL_STYLE) & WS_VISIBLE)) ShowWindow(self->panel.Hwnd(), SW_SHOWNOACTIVATE);
     self->CaptureMount(); return true;
+}
+bool UiAdapter::MountEmbedded(RECT bounds, bool dark, D2D1_COLOR_F accent, float scale, const ui::EmbeddedSurface& surface) {
+    const auto self = state_;
+    if (!self->embedded || GetCurrentThreadId() != self->thread || !self->Panel(self->panel_id) ||
+        bounds.right <= bounds.left || bounds.bottom <= bounds.top || !std::isfinite(scale) || scale <= 0) return false;
+    self->dark = dark; self->accent = accent; self->scale = std::clamp(scale, 0.75f, 4.0f);
+    self->panel.SetEmbeddedSurface(surface);
+    return self->panel.MountDocked(bounds, dark, accent, self->scale);
+}
+void UiAdapter::SetEmbeddedSurface(const ui::EmbeddedSurface& surface) {
+    if (state_->embedded && GetCurrentThreadId() == state_->thread && state_->panel.IsOpen())
+        state_->panel.SetEmbeddedSurface(surface);
+}
+bool UiAdapter::IsEmbeddedScrolling() const noexcept {
+    return state_->embedded && GetCurrentThreadId() == state_->thread &&
+           state_->panel.IsOpen() && state_->panel.IsTreeScrolling();
+}
+void UiAdapter::ParkEmbedded() {
+    if (state_->embedded && GetCurrentThreadId() == state_->thread && state_->panel.IsOpen()) state_->panel.ParkDocked();
 }
 void UiAdapter::HideEmbedded() {
     if (state_->embedded && GetCurrentThreadId() == state_->thread && state_->panel.IsOpen() &&

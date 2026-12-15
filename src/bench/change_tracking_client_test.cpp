@@ -2,9 +2,126 @@
 // the wire decoder and bounded exchange without exposing test-only public APIs.
 #include "../index/change_tracking_client.cpp"
 #include <cstdio>
-int main(int argc, char**) {
+#include <filesystem>
+#include <fstream>
+#include <psapi.h>
+
+namespace {
+// A private pipe, private history, and no service/network discovery. The
+// simulated journal flag exercises the sleep handshake, not NTFS replay.
+int CheckIdle(bool journal, bool mixed = false, bool close_parked = false) {
+    using namespace pulse::index;
+    namespace fs = std::filesystem;
+    const auto token = std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
+    const auto lab = fs::absolute(fs::path("bench_data") / (L"tracking-" + token));
+    const auto root = lab / L"files", cache = lab / L"index";
+    fs::create_directories(root);
+    fs::create_directories(cache);
+    std::ofstream(root / "initial.txt") << "first";
+    std::ofstream(root / "remove.txt") << "delete";
+    wchar_t module[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, module, MAX_PATH);
+    const auto exe = fs::path(module).parent_path() / "Pulse.Index.exe";
+    const auto pipe = LR"(\\.\pipe\PulseIndex.Test.)" + token;
+    SetEnvironmentVariableW(L"PULSE_INDEX_TEST_JOURNAL", mixed ? L"2" : journal ? L"1" : nullptr);
+    std::atomic<HANDLE> host{};
+    std::atomic<unsigned> starts{};
+    auto wake = [&] {
+        if (host && WaitForSingleObject(host, 0) == WAIT_TIMEOUT) return;
+        std::wstring cmd = L"\"" + exe.wstring() + L"\" --test-host " + token +
+            L" \"" + root.wstring() + L"\" \"" + cache.wstring() + L"\"";
+        STARTUPINFOW si{sizeof(si)};
+        PROCESS_INFORMATION pi{};
+        if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                            nullptr, nullptr, &si, &pi)) return;
+        CloseHandle(pi.hThread);
+        if (auto previous = host.exchange(pi.hProcess)) CloseHandle(previous);
+        ++starts;
+    };
+    int failures = 0;
+    auto check = [&](bool ok, const char* name) {
+        std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", name);
+        std::fflush(stdout);
+        if (!ok) ++failures;
+    };
+    ChangeTrackingClient client;
+    client.Start(nullptr, 0, wake, pipe, root.wstring());
+    client.SetEnabled(true);
+    uint32_t id = 0;
+    auto query = [&](bool require_event) {
+        const auto deadline = GetTickCount64() + 7000;
+        do {
+            ChangeResponse result;
+            client.QueryDetailsAsync(root.wstring(), 0, 0, 200, ++id);
+            while (!client.TakeDetails(id, result) && GetTickCount64() < deadline) Sleep(10);
+            if ((result.state == ChangeState::Available || result.state == ChangeState::Gap) &&
+                (!require_event || std::any_of(result.records.begin(), result.records.end(),
+                    [](const auto& event) { return event.path.ends_with(L"observed.txt"); }))) return true;
+            Sleep(100);
+        } while (GetTickCount64() < deadline);
+        return false;
+    };
+    check(query(false) && starts == 1, "first observation wakes the isolated index once");
+    if (!host) return 2;
+    std::ofstream(root / "observed.txt") << "change";
+    check(query(true), "real folder notification is visible before idle");
+    const auto idle = GetTickCount64();
+    const bool exited = WaitForSingleObject(host, 22000) == WAIT_OBJECT_0;
+    PROCESS_MEMORY_COUNTERS_EX mem{sizeof(mem)};
+    if (!exited) GetProcessMemoryInfo(host, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&mem), sizeof(mem));
+    std::printf("[BENCH] idle_ms=%llu exited=%d private_commit=%zu working_set=%zu\n",
+        GetTickCount64() - idle, exited, mem.PrivateUsage, mem.WorkingSetSize);
+    check(exited == journal, journal ? "only acknowledged tracking remains: host exits" :
+                                      "directory notification backend stays live");
+    if (mixed && exited) {
+        std::ofstream(root / "offline.txt") << "offline";
+        fs::rename(root / "initial.txt", root / "renamed.txt");
+        fs::remove(root / "remove.txt");
+    }
+    if (exited) Sleep(11000);
+    check(starts == 1, "lease renewal alone never restarts a sleeping host");
+    if (close_parked) {
+        client.Stop();
+        check(starts == 2, "closing while parked wakes once to save outstanding events");
+        client.Start(nullptr, 0, wake, pipe, root.wstring());
+        client.SetEnabled(true);
+    }
+    const auto wake_tick = GetTickCount64();
+    check(query(true) && starts == (journal ? 2u : 1u), "history survives idle and the first real query succeeds");
+    std::printf("[BENCH] first_details_ms=%llu starts=%u\n", GetTickCount64() - wake_tick, starts.load());
+    if (mixed) {
+        ChangeResponse result;
+        client.QueryDetailsAsync(root.wstring(), 0, 0, 200, ++id);
+        const auto until = GetTickCount64() + 5000;
+        while (!client.TakeDetails(id, result) && GetTickCount64() < until) Sleep(10);
+        auto count = [&](const wchar_t* name, ChangeKind kind) {
+            return std::count_if(result.records.begin(), result.records.end(), [&](const auto& event) {
+                return event.path.ends_with(name) && event.kind == kind;
+            });
+        };
+        check(count(L"offline.txt", ChangeKind::Created) == 1, "create during standby is delivered once");
+        check(count(L"renamed.txt", ChangeKind::Renamed) == 1 &&
+              std::any_of(result.records.begin(), result.records.end(), [](const auto& event) {
+                  return event.path.ends_with(L"renamed.txt") && event.old_path.ends_with(L"initial.txt");
+              }), "standby rename keeps both paths");
+        check(count(L"remove.txt", ChangeKind::Deleted) == 1, "delete during standby reaches the owner");
+    }
+    client.SetEnabled(false);
+    client.Stop();
+    check(WaitForSingleObject(host, 23000) == WAIT_OBJECT_0, "last observer released: host exits");
+    CloseHandle(host);
+    if (!failures) fs::remove_all(lab);
+    return failures ? 1 : 0;
+}
+}
+
+int main(int argc, char** argv) {
     using namespace pulse;
     using namespace pulse::index;
+    if (argc == 2 && std::string_view(argv[1]) == "--idle") return CheckIdle(true);
+    if (argc == 2 && std::string_view(argv[1]) == "--mixed") return CheckIdle(true, true);
+    if (argc == 2 && std::string_view(argv[1]) == "--close-parked") return CheckIdle(true, true, true);
+    if (argc == 2 && std::string_view(argv[1]) == "--watch") return CheckIdle(false);
     if (argc > 1) {
         HANDLE pipe = INVALID_HANDLE_VALUE;
         bool leased = false;

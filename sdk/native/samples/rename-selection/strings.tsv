@@ -1,0 +1,9 @@
+key	zh-CN	zh-TW	en
+Number	按选区顺序编号…	依選取順序編號…	Number selected files…
+Undo	撤销上次编号…	復原上次編號…	Undo last numbering…
+Unavailable	无法生成预览，请检查当前目录、选区和文件名	無法產生預覽，請檢查目前資料夾、選取項目和檔名	Check the folder, selection and file names before trying again
+CannotUndo	请返回原目录，确认文件和原文件名可用	請返回原資料夾，確認檔案與原檔名可用	Check the files and original names in the original folder
+Busy	正在处理上一批文件	正在處理上一批檔案	The previous batch is still in progress
+Done	已完成编号	已完成編號	Numbering complete
+Restored	已恢复原文件名	已還原原檔名	Original names restored
+Incomplete	部分文件可能已改名，请检查当前目录	部分檔案可能已重新命名，請檢查目前資料夾	Some files may have changed. Check the folder

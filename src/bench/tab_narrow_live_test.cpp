@@ -113,6 +113,35 @@ int RunTabProbe(pulse::AppState& s, FILE* report) {
         s.renderer.ScrollTabStrip(crowded, width, x, 20 * dpi, 1000);
         after = ui::TitleLayoutTestAccess::Geometry(s.renderer, crowded, width);
         const bool start_arrows = arrows(after, false, true);
+
+        // A crowded strip already hides the brand name. Folding the sidebar
+        // must still give the mark's space to the tabs and their hit targets.
+        s.renderer.SetSidebarCollapsed(true, false);
+        const auto folded = ui::TitleLayoutTestAccess::Geometry(s.renderer, crowded, width);
+        const auto toggle = s.renderer.SidebarToggleRect(width);
+        const auto first = folded.ItemRect(crowded, 0);
+        const auto hit = s.renderer.HitTest(crowded, bounds, first.left + 8 * dpi, (first.top + first.bottom) * .5f);
+        auto grid = crowded;
+        grid.tab_layout = 1;
+        const auto rows = ui::TitleLayoutTestAccess::Geometry(s.renderer, grid, width);
+        const auto lead = rows.ItemRect(grid, 0);
+        const auto lead_hit = s.renderer.HitTest(grid, bounds, rows.x0 + 8 * dpi, (lead.top + lead.bottom) * .5f);
+        s.renderer.SetSidebarCollapsed(false, false);
+        const auto restored = ui::TitleLayoutTestAccess::Geometry(s.renderer, crowded, width);
+        const bool reflow = folded.overflow && folded.scroll == 0 && folded.view_left < after.view_left &&
+            toggle.right <= folded.view_left - folded.arrow_w &&
+            hit.region == ui::HitTestResult::Tab && hit.index == 0 &&
+            std::abs(restored.view_left - after.view_left) < .5f;
+        fprintf(report, "[%s] sidebar dpi=%.1f expanded=%.1f folded=%.1f restored=%.1f scroll=%.1f hit=%d/%d\n",
+                reflow ? "PASS" : "FAIL", dpi, after.view_left, folded.view_left, restored.view_left,
+                folded.scroll, int(hit.region), hit.index);
+        failures += !reflow;
+        const bool aligned = std::abs(lead.left - rows.x0) < .5f &&
+            lead_hit.region == ui::HitTestResult::Tab && lead_hit.index == 0;
+        fprintf(report, "[%s] folded grid dpi=%.1f origin=%.1f first=%.1f\n",
+                aligned ? "PASS" : "FAIL", dpi, rows.x0, lead.left);
+        failures += !aligned;
+
         s.renderer.ScrollTabStrip(crowded, width, x, 20 * dpi, -1);
         auto middle = ui::TitleLayoutTestAccess::Geometry(s.renderer, crowded, width);
         const bool middle_arrows = arrows(middle, true, true);

@@ -29,65 +29,18 @@ add_library(pulse_desktop_model STATIC
     host/model/tile_reorder.cpp
     host/model/rules_and_health.cpp
     host/model/undo_history.cpp
+    host/model/app_drawer_catalog.cpp
+    host/model/cn_calendar.cpp
     host/ai/desktop_ai_organizer.cpp
 )
+set_source_files_properties(host/model/app_drawer_catalog.cpp PROPERTIES COMPILE_OPTIONS "/WX")
 target_compile_features(pulse_desktop_model PUBLIC cxx_std_20)
 target_compile_options(pulse_desktop_model PRIVATE /W4 /permissive- /utf-8)
 target_compile_definitions(pulse_desktop_model PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_include_directories(pulse_desktop_model PUBLIC "${CMAKE_CURRENT_LIST_DIR}")
 target_link_libraries(pulse_desktop_model PUBLIC pulse_desktop_ipc advapi32 crypt32 winhttp shell32 ole32 shlwapi)
 
-# Build-time HLSL compilation for physical Liquid Glass D2D1 custom effect (ps_4_0).
-find_program(PULSE_FXC_EXECUTABLE NAMES fxc fxc.exe)
-if(NOT PULSE_FXC_EXECUTABLE AND DEFINED ENV{WindowsSdkDir} AND DEFINED ENV{WindowsSDKVersion})
-    file(TO_CMAKE_PATH "$ENV{WindowsSdkDir}/bin/$ENV{WindowsSDKVersion}/x64" _pulse_sdk_bin)
-    find_program(PULSE_FXC_EXECUTABLE NAMES fxc fxc.exe HINTS "${_pulse_sdk_bin}" NO_DEFAULT_PATH)
-endif()
-if(NOT PULSE_FXC_EXECUTABLE)
-    file(GLOB _pulse_fxc_glob "C:/Program Files (x86)/Windows Kits/10/bin/10.*/x64/fxc.exe")
-    if(_pulse_fxc_glob)
-        list(SORT _pulse_fxc_glob)
-        list(POP_BACK _pulse_fxc_glob PULSE_FXC_EXECUTABLE)
-    endif()
-endif()
-if(NOT PULSE_FXC_EXECUTABLE)
-    message(FATAL_ERROR "fxc.exe was not found in Windows SDK; required to compile tile_liquid_glass.hlsl")
-endif()
-
-find_path(PULSE_D2D_SHADER_INCLUDE_DIR NAMES d2d1effecthelpers.hlsli)
-if(NOT PULSE_D2D_SHADER_INCLUDE_DIR AND DEFINED ENV{WindowsSdkDir} AND DEFINED ENV{WindowsSDKVersion})
-    file(TO_CMAKE_PATH "$ENV{WindowsSdkDir}/Include/$ENV{WindowsSDKVersion}/um" _pulse_sdk_um)
-    find_path(PULSE_D2D_SHADER_INCLUDE_DIR NAMES d2d1effecthelpers.hlsli HINTS "${_pulse_sdk_um}" NO_DEFAULT_PATH)
-endif()
-if(NOT PULSE_D2D_SHADER_INCLUDE_DIR)
-    file(GLOB _pulse_hlsli_glob "C:/Program Files (x86)/Windows Kits/10/Include/10.*/um/d2d1effecthelpers.hlsli")
-    if(_pulse_hlsli_glob)
-        list(SORT _pulse_hlsli_glob)
-        list(POP_BACK _pulse_hlsli_glob _pulse_hlsli_file)
-        get_filename_component(PULSE_D2D_SHADER_INCLUDE_DIR "${_pulse_hlsli_file}" DIRECTORY)
-    endif()
-endif()
-if(NOT PULSE_D2D_SHADER_INCLUDE_DIR)
-    message(FATAL_ERROR "d2d1effecthelpers.hlsli was not found in Windows SDK Include/<ver>/um")
-endif()
-
-set(PULSE_GENERATED_SHADER_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
-set(PULSE_TILE_LIQUID_GLASS_SHADER_HEADER "${PULSE_GENERATED_SHADER_DIR}/tile_liquid_glass_ps.h")
-add_custom_command(
-    OUTPUT "${PULSE_TILE_LIQUID_GLASS_SHADER_HEADER}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${PULSE_GENERATED_SHADER_DIR}"
-    COMMAND "${PULSE_FXC_EXECUTABLE}" /nologo /T ps_4_0 /E main /O3 /WX /Qstrip_debug
-            /D D2D_FULL_SHADER /D D2D_ENTRY=main
-            /I "${PULSE_D2D_SHADER_INCLUDE_DIR}"
-            /I "${CMAKE_CURRENT_LIST_DIR}/host/render/shaders"
-            /Fh "${PULSE_TILE_LIQUID_GLASS_SHADER_HEADER}"
-            /Vn g_tile_liquid_glass_ps
-            "${CMAKE_CURRENT_LIST_DIR}/host/render/shaders/tile_liquid_glass.hlsl"
-    DEPENDS
-        "${CMAKE_CURRENT_LIST_DIR}/host/render/shaders/tile_liquid_glass.hlsl"
-    COMMENT "Compiling tile_liquid_glass.hlsl (ps_4_0) with fxc.exe"
-    VERBATIM
-)
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/PulseLiquidGlass.cmake")
 set(PULSE_MENU_FROST_SHADER_HEADERS)
 foreach(_stage IN ITEMS vs ps)
     if(_stage STREQUAL "vs")
@@ -107,20 +60,63 @@ foreach(_stage IN ITEMS vs ps)
     )
     list(APPEND PULSE_MENU_FROST_SHADER_HEADERS "${_header}")
 endforeach()
-add_custom_target(pulse_desktop_shaders DEPENDS "${PULSE_TILE_LIQUID_GLASS_SHADER_HEADER}" ${PULSE_MENU_FROST_SHADER_HEADERS})
+set(PULSE_GENIE_SHADER_HEADERS)
+foreach(_stage IN ITEMS vs ps)
+    if(_stage STREQUAL "vs")
+        set(_entry VSMain)
+    else()
+        set(_entry PSMain)
+    endif()
+    set(_header "${PULSE_GENERATED_SHADER_DIR}/dock_genie_${_stage}.h")
+    add_custom_command(
+        OUTPUT "${_header}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${PULSE_GENERATED_SHADER_DIR}"
+        COMMAND "${PULSE_FXC_EXECUTABLE}" /nologo /T ${_stage}_4_0 /E ${_entry} /O3 /WX /Gis /Qstrip_debug
+                /Fh "${_header}" /Vn g_dock_genie_${_stage}
+                "${CMAKE_CURRENT_LIST_DIR}/host/render/shaders/dock_genie.hlsl"
+        DEPENDS "${CMAKE_CURRENT_LIST_DIR}/host/render/shaders/dock_genie.hlsl"
+        VERBATIM
+    )
+    list(APPEND PULSE_GENIE_SHADER_HEADERS "${_header}")
+endforeach()
+add_custom_target(pulse_desktop_shaders DEPENDS "${PULSE_TILE_LIQUID_GLASS_SHADER_HEADER}" ${PULSE_MENU_FROST_SHADER_HEADERS} ${PULSE_GENIE_SHADER_HEADERS})
 
 # Desktop mount, lossless Shell COM snapshot/restore, 1/4-res wallpaper blur pyramid,
 # D3D11/D2D/DComp renderer, on-demand overlays, and OLE IDropTarget/IDropSource.
 add_library(pulse_desktop_mount_gfx STATIC
     host/desktop_mount.cpp
+    host/host_single_instance.cpp
     host/live_wallpaper_detector.cpp
     host/live/widget_live_extras.cpp
     host/live/dock_system_provider.cpp
+    host/live/system_power.cpp
+    host/stage/stage_model.cpp
+    host/stage/stage_windows.cpp
+    host/stage/stage_manager.cpp
+    host/stage/stage_strip_render.cpp
+    host/stage/stage_view.cpp
+    host/stage/stage_capture.cpp
+    host/live/shell_attention.cpp
+    host/live/attention_log.cpp
+    host/live/holiday_updater.cpp
+    host/live/dock_attention.cpp
+    host/live/dock_now_playing.cpp
+    host/live/app_volume.cpp
+    host/live/dock_displays.cpp
+    host/live/win_key.cpp
+    host/live/jump_list.cpp
+    host/live/toast_listener.cpp
+    host/live/chat_sources.cpp
+    host/live/app_processes.cpp
+    host/live/capability_usage.cpp
+    host/live/dock_device_use.cpp
+    host/live/dock_downloads.cpp
+    host/live/dock_focus.cpp
+    host/live/download_watch.cpp
     host/render/wallpaper_backdrop.cpp
     host/render/desktop_renderer.cpp
     host/render/desktop_text_renderer.cpp
     host/render/host_backdrop_layer.cpp
-    host/render/tile_liquid_glass.cpp
     host/render/live_wallpaper_source.cpp
     host/video/wallpaper_policy.cpp
     host/video/video_prober.cpp
@@ -129,12 +125,20 @@ add_library(pulse_desktop_mount_gfx STATIC
     host/video/video_wallpaper_controller.cpp
     host/render/vector_glyphs.cpp
     host/render/widget_painters.cpp
+    host/render/weather_icons.cpp
+    host/render/widget_symbols.cpp
     host/render/widget_faces.cpp
     host/render/dock_tile.cpp
     host/render/liquid_dock_bar.cpp
     host/render/dock_genie.cpp
     host/overlays/desktop_overlays.cpp
+    host/overlays/group_rule_editor.cpp
+    host/overlays/desktop_quick_access.cpp
+    host/overlays/app_drawer_scanner.cpp
+    host/overlays/app_catalog_disk_cache.cpp
+    host/overlays/dock_app_drawer.cpp
     host/overlays/dock_stack_popup.cpp
+    host/overlays/dock_name_tip.cpp
     host/overlays/dock_window_preview.cpp
     host/overlays/dock_system_panel.cpp
     host/overlays/desktop_menu_policy.cpp
@@ -143,7 +147,6 @@ add_library(pulse_desktop_mount_gfx STATIC
     host/overlays/lunar_calendar.cpp
     host/overlays/desktop_shared_menu.cpp
     host/overlays/ole_drag_drop.cpp
-    "${PULSE_TILE_LIQUID_GLASS_SHADER_HEADER}"
 )
 add_dependencies(pulse_desktop_mount_gfx pulse_desktop_shaders)
 target_sources(pulse_desktop_mount_gfx INTERFACE "${CMAKE_CURRENT_LIST_DIR}/host/desktop_strings.rc")
@@ -153,6 +156,7 @@ target_compile_definitions(pulse_desktop_mount_gfx PUBLIC UNICODE _UNICODE NOMIN
 target_include_directories(pulse_desktop_mount_gfx PUBLIC "${CMAKE_CURRENT_LIST_DIR}" "${PULSE_SDK_INCLUDE}")
 target_include_directories(pulse_desktop_mount_gfx PRIVATE "${PULSE_GENERATED_SHADER_DIR}")
 target_link_libraries(pulse_desktop_mount_gfx PUBLIC
+    pulse_liquid_glass
     pulse_desktop_model
     pulse_desktop_ipc
     windowsapp
@@ -246,6 +250,8 @@ target_link_libraries(pulse_desktop PRIVATE
 )
 
 # Out-of-process desktop host + unit tests.
+# Host tests also compile host_main.cpp and need ProgramShortcutDirectory.
+target_sources(pulse_desktop_mount_gfx PRIVATE "${PULSE_SHARED_SRC}/ops/shortcut_launch.cpp")
 add_executable(pulse_desktop_host
     host/host_main.cpp
     host/live/widget_data.cpp
@@ -264,6 +270,20 @@ target_link_libraries(pulse_desktop_host PRIVATE
     pdh
 )
 add_dependencies(pulse_desktop pulse_desktop_host)
+
+# Localized MSVC /showIncludes can leave Ninja with zero tracked headers.
+# Keep both sides of the DesktopGroup ABI in sync even in that case.
+if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
+    foreach(_target IN ITEMS pulse_desktop_model pulse_desktop_mount_gfx pulse_desktop_host pulse_desktop)
+        get_target_property(_sources ${_target} SOURCES)
+        foreach(_src IN LISTS _sources)
+            if(_src MATCHES "[.]cpp$" AND NOT _src MATCHES "^[$]<")
+                set_property(SOURCE "${_src}" APPEND PROPERTY OBJECT_DEPENDS
+                    "${CMAKE_CURRENT_SOURCE_DIR}/host/model/desktop_model.h")
+            endif()
+        endforeach()
+    endforeach()
+endif()
 
 # Standalone memory-capped background video wallpaper transcoder (Media Foundation only, zero FFmpeg).
 add_executable(pulse_wallpaper_transcoder
@@ -411,7 +431,21 @@ target_compile_definitions(pulse_desktop_tray_probe PRIVATE UNICODE _UNICODE NOM
 target_include_directories(pulse_desktop_tray_probe PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${PULSE_SDK_INCLUDE}")
 target_link_libraries(pulse_desktop_tray_probe PRIVATE pulse_desktop_model pulse_desktop_ipc windowsapp runtimeobject
     shlwapi shell32 ole32 oleaut32 uuid user32 gdi32 advapi32 psapi iphlpapi ws2_32 wlanapi powrprof imm32 comctl32
-    bthprops version)
+    bthprops version dwmapi)
+
+# Diagnostic: the Dock's grouping of this machine's windows against ResolveWindowApp (read-only).
+add_executable(pulse_desktop_dock_group_probe EXCLUDE_FROM_ALL tests/dock_group_probe.cpp)
+target_compile_features(pulse_desktop_dock_group_probe PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_dock_group_probe PRIVATE /W4 /permissive- /utf-8)
+target_link_libraries(pulse_desktop_dock_group_probe PRIVATE pulse_desktop_mount_gfx)
+
+# 台前调度 on the real desktop with fixture apps only (screenshots, flights frame by frame, the edge with injected
+# input). Run by hand: it shows windows and moves the cursor for about 20 seconds, then puts both back.
+add_executable(pulse_desktop_stage_live_check EXCLUDE_FROM_ALL tests/stage_live_check.cpp "${PULSE_SHARED_SRC}/common/localization.cpp")
+target_compile_features(pulse_desktop_stage_live_check PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_stage_live_check PRIVATE /W4 /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_stage_live_check PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_link_libraries(pulse_desktop_stage_live_check PRIVATE pulse_desktop_mount_gfx d3d11 dxgi windowscodecs)
 
 add_executable(pulse_desktop_edit_test tests/hosted_edit_test.cpp)
 target_compile_features(pulse_desktop_edit_test PRIVATE cxx_std_20)
@@ -450,6 +484,26 @@ target_compile_features(pulse_desktop_drag_render_bench PRIVATE cxx_std_20)
 target_compile_options(pulse_desktop_drag_render_bench PRIVATE /W4 /permissive- /utf-8)
 target_link_libraries(pulse_desktop_drag_render_bench PRIVATE pulse_desktop_mount_gfx)
 
+# Property tests: past bug fixes and invariants over generated inputs (pure code, fixed seeds).
+add_executable(pulse_desktop_property_test tests/property_test.cpp)
+target_compile_features(pulse_desktop_property_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_property_test PRIVATE /W4 /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_property_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_link_libraries(pulse_desktop_property_test PRIVATE pulse_desktop_mount_gfx pulse_desktop_model)
+
+# Liquid-glass GPU / CPU cost per frame on the hardware path, with a pixel dump for before/after checks.
+add_executable(pulse_desktop_glass_gpu_bench EXCLUDE_FROM_ALL tests/glass_gpu_bench.cpp)
+target_compile_features(pulse_desktop_glass_gpu_bench PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_glass_gpu_bench PRIVATE /W4 /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_glass_gpu_bench PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_link_libraries(pulse_desktop_glass_gpu_bench PRIVATE pulse_desktop_mount_gfx pulse_desktop_model d3d11 dxgi psapi)
+
+# Dock CPU cost per hover frame, pointer move and window event (p50 / p95 per call).
+add_executable(pulse_desktop_dock_frame_bench EXCLUDE_FROM_ALL tests/dock_frame_bench.cpp)
+target_compile_features(pulse_desktop_dock_frame_bench PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_dock_frame_bench PRIVATE /W4 /permissive- /utf-8)
+target_link_libraries(pulse_desktop_dock_frame_bench PRIVATE pulse_desktop_mount_gfx)
+
 add_executable(pulse_desktop_drag_pixels_test tests/drag_pixels_test.cpp)
 target_compile_features(pulse_desktop_drag_pixels_test PRIVATE cxx_std_20)
 target_compile_options(pulse_desktop_drag_pixels_test PRIVATE /W4 /permissive- /utf-8)
@@ -475,11 +529,32 @@ target_compile_features(pulse_desktop_menu_policy_test PRIVATE cxx_std_20)
 target_compile_options(pulse_desktop_menu_policy_test PRIVATE /W4 /permissive- /utf-8)
 target_link_libraries(pulse_desktop_menu_policy_test PRIVATE pulse_desktop_mount_gfx)
 
+# 台前调度: stage / strip rules and the strip's reveal gates (pure, no desktop needed).
+add_executable(pulse_desktop_stage_model_test tests/stage_model_test.cpp host/stage/stage_model.cpp)
+target_compile_features(pulse_desktop_stage_model_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_stage_model_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_include_directories(pulse_desktop_stage_model_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+
+# 台前调度 card layout and drawing, rendered offscreen to PNG (Direct2D on WARP, no window). It links the host's
+# graphics library so its text goes through the same DesktopTextRenderer (LumaText) as the live strip.
+add_executable(pulse_desktop_stage_strip_render_test tests/stage_strip_render_test.cpp)
+target_compile_features(pulse_desktop_stage_strip_render_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_stage_strip_render_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_stage_strip_render_test PRIVATE UNICODE _UNICODE)
+target_include_directories(pulse_desktop_stage_strip_render_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+target_link_libraries(pulse_desktop_stage_strip_render_test PRIVATE pulse_desktop_mount_gfx d3d11 dxgi d2d1 dwrite windowscodecs ole32 dxguid)
+
 add_executable(pulse_desktop_host_job_test tests/host_job_test.cpp)
 target_compile_features(pulse_desktop_host_job_test PRIVATE cxx_std_20)
 target_compile_options(pulse_desktop_host_job_test PRIVATE /W4 /permissive- /utf-8)
 target_include_directories(pulse_desktop_host_job_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
 target_link_libraries(pulse_desktop_host_job_test PRIVATE shell32)
+
+add_executable(pulse_desktop_taskbar_takeover_test tests/taskbar_takeover_test.cpp)
+target_compile_features(pulse_desktop_taskbar_takeover_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_taskbar_takeover_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_taskbar_takeover_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_taskbar_takeover_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
 
 add_executable(pulse_desktop_icon_label_test tests/icon_label_test.cpp)
 target_compile_features(pulse_desktop_icon_label_test PRIVATE cxx_std_20)
@@ -537,7 +612,21 @@ target_compile_features(pulse_desktop_group_menu_test PRIVATE cxx_std_20)
 target_compile_options(pulse_desktop_group_menu_test PRIVATE /W4 /WX /permissive- /utf-8)
 target_link_libraries(pulse_desktop_group_menu_test PRIVATE pulse_desktop_mount_gfx)
 
+# Explicit interactive check: actual DWM windows, not the headless stand-ins.
+set_property(SOURCE tests/flow_hover_smoke.cpp tests/preview_host_test.cpp tests/group_host_test.cpp tests/tile_drag_contract_test.cpp
+    APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/host/host_main.cpp")
+add_executable(pulse_desktop_flow_hover_smoke EXCLUDE_FROM_ALL tests/flow_hover_smoke.cpp host/live/widget_data.cpp)
+target_compile_features(pulse_desktop_flow_hover_smoke PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_flow_hover_smoke PRIVATE /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_flow_hover_smoke PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_flow_hover_smoke PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${PULSE_SDK_INCLUDE}")
+target_link_libraries(pulse_desktop_flow_hover_smoke PRIVATE pulse_desktop_mount_gfx pulse_desktop_model pulse_desktop_ipc winhttp iphlpapi pdh dwmapi)
+
 add_executable(pulse_desktop_group_host_test tests/group_host_test.cpp host/live/widget_data.cpp)
+add_executable(pulse_desktop_dock_front_fixture WIN32 EXCLUDE_FROM_ALL tests/dock_front_fixture.cpp)
+target_compile_features(pulse_desktop_dock_front_fixture PRIVATE cxx_std_20)
+target_compile_definitions(pulse_desktop_dock_front_fixture PRIVATE UNICODE _UNICODE)
+add_dependencies(pulse_desktop_group_host_test pulse_desktop_dock_front_fixture)
 target_compile_features(pulse_desktop_group_host_test PRIVATE cxx_std_20)
 target_compile_options(pulse_desktop_group_host_test PRIVATE /W4 /WX /permissive- /utf-8)
 target_compile_definitions(pulse_desktop_group_host_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -644,3 +733,142 @@ target_compile_features(pulse_desktop_menu_material_retry_test PRIVATE cxx_std_2
 target_compile_options(pulse_desktop_menu_material_retry_test PRIVATE /W4 /WX /permissive- /utf-8)
 target_include_directories(pulse_desktop_menu_material_retry_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../src")
 target_link_libraries(pulse_desktop_menu_material_retry_test PRIVATE pulse_desktop_mount_gfx)
+
+add_executable(pulse_desktop_download_watch_test tests/download_watch_test.cpp)
+target_compile_features(pulse_desktop_download_watch_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_download_watch_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_include_directories(pulse_desktop_download_watch_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${CMAKE_CURRENT_LIST_DIR}/../../src")
+target_link_libraries(pulse_desktop_download_watch_test PRIVATE pulse_desktop_mount_gfx)
+
+add_executable(pulse_desktop_genie_test tests/genie_perf_test.cpp)
+target_compile_features(pulse_desktop_genie_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_genie_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_genie_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_genie_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+target_link_libraries(pulse_desktop_genie_test PRIVATE pulse_desktop_mount_gfx psapi)
+
+add_executable(pulse_desktop_app_drawer_test tests/app_drawer_catalog_test.cpp)
+target_compile_features(pulse_desktop_app_drawer_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_app_drawer_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_app_drawer_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_app_drawer_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+target_link_libraries(pulse_desktop_app_drawer_test PRIVATE pulse_desktop_model)
+
+add_executable(pulse_desktop_app_drawer_ui_test tests/app_drawer_ui_test.cpp)
+target_compile_features(pulse_desktop_app_drawer_ui_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_app_drawer_ui_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_app_drawer_ui_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_app_drawer_ui_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+target_link_libraries(pulse_desktop_app_drawer_ui_test PRIVATE pulse_desktop_mount_gfx pulse_desktop_model)
+
+add_executable(pulse_desktop_jump_list_test tests/jump_list_test.cpp host/live/jump_list.cpp)
+target_compile_features(pulse_desktop_jump_list_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_jump_list_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_jump_list_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_jump_list_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+target_link_libraries(pulse_desktop_jump_list_test PRIVATE ole32 shell32 shlwapi propsys uuid)
+
+add_executable(pulse_desktop_attention_log_test tests/attention_log_test.cpp host/live/attention_log.cpp)
+target_compile_features(pulse_desktop_attention_log_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_attention_log_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_attention_log_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_attention_log_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+
+add_executable(pulse_desktop_chat_sources_test tests/chat_sources_test.cpp host/live/attention_log.cpp)
+target_compile_features(pulse_desktop_chat_sources_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_chat_sources_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_chat_sources_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_chat_sources_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+
+add_executable(pulse_desktop_app_volume_test tests/app_volume_test.cpp host/live/app_volume.cpp)
+target_compile_features(pulse_desktop_app_volume_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_app_volume_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_app_volume_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_app_volume_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+target_link_libraries(pulse_desktop_app_volume_test PRIVATE ole32 shlwapi version uuid)
+
+add_executable(pulse_desktop_app_processes_test tests/app_processes_test.cpp host/live/app_processes.cpp)
+target_compile_features(pulse_desktop_app_processes_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_app_processes_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_app_processes_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_app_processes_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+target_link_libraries(pulse_desktop_app_processes_test PRIVATE ole32 shell32 uuid)
+
+add_executable(pulse_desktop_dock_display_test tests/dock_display_test.cpp host/live/dock_displays.cpp)
+target_compile_features(pulse_desktop_dock_display_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_dock_display_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_dock_display_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_dock_display_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+target_link_libraries(pulse_desktop_dock_display_test PRIVATE user32)
+
+add_executable(pulse_desktop_win_key_test tests/win_key_test.cpp host/live/win_key.cpp)
+target_compile_features(pulse_desktop_win_key_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_win_key_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_win_key_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_win_key_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+target_link_libraries(pulse_desktop_win_key_test PRIVATE user32 advapi32)
+
+add_executable(pulse_desktop_toast_listener_test tests/toast_listener_test.cpp host/live/attention_log.cpp)
+target_compile_features(pulse_desktop_toast_listener_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_toast_listener_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_toast_listener_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_toast_listener_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+
+add_executable(pulse_desktop_holiday_updater_test tests/holiday_updater_test.cpp host/live/widget_data.cpp)
+target_compile_features(pulse_desktop_holiday_updater_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_holiday_updater_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_holiday_updater_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_holiday_updater_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+target_link_libraries(pulse_desktop_holiday_updater_test PRIVATE pulse_desktop_mount_gfx pulse_desktop_model pdh)
+
+add_executable(pulse_desktop_cn_calendar_test tests/cn_calendar_test.cpp)
+target_compile_features(pulse_desktop_cn_calendar_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_cn_calendar_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_cn_calendar_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_cn_calendar_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+target_link_libraries(pulse_desktop_cn_calendar_test PRIVATE pulse_desktop_mount_gfx pulse_desktop_model)
+
+add_executable(pulse_desktop_app_catalog_cache_test tests/app_catalog_cache_test.cpp)
+target_compile_features(pulse_desktop_app_catalog_cache_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_app_catalog_cache_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_app_catalog_cache_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_app_catalog_cache_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+target_link_libraries(pulse_desktop_app_catalog_cache_test PRIVATE pulse_desktop_mount_gfx pulse_desktop_model)
+
+add_executable(pulse_desktop_single_instance_test tests/single_instance_test.cpp)
+target_compile_features(pulse_desktop_single_instance_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_single_instance_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_single_instance_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_single_instance_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${PULSE_SDK_INCLUDE}")
+target_link_libraries(pulse_desktop_single_instance_test PRIVATE pulse_desktop_mount_gfx pulse_desktop_model pulse_desktop_ipc)
+add_dependencies(pulse_desktop_single_instance_test pulse_desktop_host)
+
+add_executable(pulse_desktop_dock_hover_layer_test tests/dock_hover_layer_test.cpp host/live/widget_data.cpp)
+target_compile_features(pulse_desktop_dock_hover_layer_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_dock_hover_layer_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_dock_hover_layer_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_dock_hover_layer_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${PULSE_SDK_INCLUDE}")
+target_link_libraries(pulse_desktop_dock_hover_layer_test PRIVATE pulse_desktop_mount_gfx pulse_desktop_model pulse_desktop_ipc winhttp iphlpapi pdh)
+
+# Standalone interaction probes share the actual desktop host libraries.
+function(pulse_desktop_interaction_test name)
+    add_executable(pulse_desktop_${name}_test EXCLUDE_FROM_ALL tests/${name}_test.cpp)
+    target_compile_options(pulse_desktop_${name}_test PRIVATE /W4 /permissive- /utf-8)
+    target_link_libraries(pulse_desktop_${name}_test PRIVATE pulse_desktop_mount_gfx)
+endfunction()
+pulse_desktop_interaction_test(directory_refresh)
+pulse_desktop_interaction_test(dock_stack_loader)
+pulse_desktop_interaction_test(group_rule_editor)
+pulse_desktop_interaction_test(desktop_profiles)
+pulse_desktop_interaction_test(quick_access)
+
+# Isolated probes compile the desktop session and call the same clock / drawing paths as the host.
+function(pulse_desktop_session_probe target source)
+    add_executable(${target} EXCLUDE_FROM_ALL tests/${source} host/live/widget_data.cpp)
+    target_compile_features(${target} PRIVATE cxx_std_20)
+    target_compile_options(${target} PRIVATE /W4 /WX /permissive- /utf-8)
+    target_compile_definitions(${target} PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_link_libraries(${target} PRIVATE pulse_desktop_mount_gfx pulse_desktop_model pulse_desktop_ipc winhttp iphlpapi pdh psapi)
+endfunction()
+pulse_desktop_session_probe(pulse_desktop_dock_motion_test dock_motion_test.cpp)
+pulse_desktop_session_probe(pulse_desktop_idle_bench desktop_idle_bench.cpp)

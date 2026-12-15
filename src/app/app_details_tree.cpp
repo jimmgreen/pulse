@@ -324,6 +324,17 @@ bool Rebuild(AppState& s, app::Tab& tab, DetailsTree& t, int key) {
     rows->view_of_source.assign(t.combined->size(), -1);
     for (size_t v = 0; v < b.map.size(); ++v)
         rows->view_of_source[static_cast<size_t>(b.map[v])] = static_cast<int>(v);
+    rows->ordinary_parent.resize(b.map.size(), -1);
+    std::vector<int> lineage;
+    for (size_t v = 0; v < b.map.size(); ++v) {
+        const auto& row = rows->rows[v];
+        lineage.resize(row.depth, -1);
+        if (!lineage.empty()) rows->ordinary_parent[v] = lineage.back();
+        const auto& entry = (*t.combined)[static_cast<size_t>(b.map[v])];
+        const bool ordinary = row.kind == ui::TreeRowKind::Entry && entry.is_dir &&
+            (entry.attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+        lineage.push_back(ordinary ? static_cast<int>(v) : -1);
+    }
     t.map = std::make_shared<const std::vector<int>>(std::move(b.map));
     t.rows = std::move(rows);
     t.placeholder = std::move(b.placeholder);
@@ -432,32 +443,27 @@ const ui::PaneViewModel& HitPane(AppState& s, const ui::WindowViewModel& vm,
     return vm.pane;
 }
 
-// Focus `src` once the rows are rebuilt (child indices move on a rebuild).
-void FocusAfterRebuild(app::Tab& tab, int src) {
-    DetailsTree& t = TreeOf(tab);
-    const auto* combined = tab.TreeEntries();
-    if (!combined || src < 0 || static_cast<size_t>(src) >= combined->size()) return;
-    if (static_cast<size_t>(src) < t.base_size) {
-        tab.SelectOnly(src);
-        return;
-    }
-    const std::wstring path = (*combined)[static_cast<size_t>(src)].full_path;
-    tab.ClearSelection();
-    t.stash_selected.assign(1, path);
-    t.stash_focus = path;
-}
-
-// Closing a folder: a selection inside it moves to the folder.
-void FocusFolderIfInside(app::Tab& tab, const ui::PaneViewModel& pane, int folder_view) {
-    const ui::DetailsTreeRow* folder = pane.tree->At(folder_view);
+void KeepVisibleSelectionOnCollapse(app::Tab& tab, const ui::PaneViewModel& pane, int folder_view) {
+    const auto* folder = pane.tree->At(folder_view);
     if (!folder) return;
-    const int focus = pane.ViewIndex(tab.selected_index);
-    if (focus <= folder_view) return;
-    for (int v = folder_view + 1; v <= focus; ++v) {
-        const ui::DetailsTreeRow* row = pane.tree->At(v);
-        if (!row || row->depth <= folder->depth) return;  // left the subtree
+    int end = folder_view + 1;
+    while (const auto* row = pane.tree->At(end)) {
+        if (row->depth <= folder->depth) break;
+        ++end;
     }
-    FocusAfterRebuild(tab, pane.SourceIndex(folder_view));
+    const auto hidden = [&](int source) {
+        const int view = pane.ViewIndex(source);
+        return view > folder_view && view < end;
+    };
+    auto selected = tab.SelectedIndices();
+    const int focus = tab.selected_index;
+    const int anchor = tab.selection_anchor;
+    if (std::erase_if(selected, hidden) == 0 && !hidden(focus) && !hidden(anchor)) return;
+    tab.SelectIndices(selected);
+    // The folder may take keyboard focus without becoming a file operation target.
+    if (hidden(focus)) tab.SetCaret(pane.SourceIndex(folder_view));
+    else if (tab.IsSelected(focus)) tab.selected_index = focus;
+    if (!hidden(anchor) && tab.IsSelected(anchor)) tab.selection_anchor = anchor;
 }
 
 void Toggle(AppState& s, app::Tab& tab, const ui::PaneViewModel& pane, int view, bool alt) {
@@ -465,7 +471,7 @@ void Toggle(AppState& s, app::Tab& tab, const ui::PaneViewModel& pane, int view,
     const int src = pane.SourceIndex(view);
     const std::wstring path = EntryFullPath(tab, src);
     if (!row || path.empty()) return;
-    if (row->expanded) FocusFolderIfInside(tab, pane, view);
+    if (row->expanded) KeepVisibleSelectionOnCollapse(tab, pane, view);
     if (alt) {
         if (row->expanded) CollapseRecursive(tab, path);
         else ExpandRecursive(tab, path);

@@ -9,6 +9,7 @@
 #include <atomic>
 #include <algorithm>
 #include <cstdio>
+#include <psapi.h>
 using namespace pulse;
 namespace {
 int failures=0;
@@ -19,8 +20,52 @@ bool WaitRow(const std::shared_ptr<index::ContentResultStore>& store,size_t i,in
     return false;
 }
 std::wstring Name(int i) { wchar_t name[40]{}; swprintf_s(name,L"f%05d.%s",i,i%2 ? L"txt":L"md"); return name; }
+int IdleDisplayPages() {
+    using Store = index::ContentResultStore;
+    auto store = std::make_shared<Store>(nullptr, 0);
+    constexpr size_t page = Store::kPageSize;
+    for (size_t p = 0; p < Store::kCachePages; ++p) {
+        std::vector<index::ContentHit> batch(page);
+        for (size_t j = 0; j < page; ++j) {
+            auto& hit = batch[j];
+            hit.file_id = p * page + j + 1;
+            hit.name = Name(static_cast<int>(hit.file_id));
+            hit.path = L"C:\\results\\" + hit.name;
+            hit.snippet.assign(2048, static_cast<wchar_t>(L'a' + p));
+        }
+        if (!store->Append(batch)) { Check(false, "initialize paged spool"); return 1; }
+    }
+    Store::Row row;
+    const auto read = [&](size_t i) {
+        return WaitRow(store, i, row) && row.file_id == i + 1 && row.entry.name == Name(static_cast<int>(i + 1)) &&
+            row.snippet == std::wstring(2048, static_cast<wchar_t>(L'a' + i / page));
+    };
+    for (size_t p = 0; p < Store::kCachePages; ++p)
+        Check(read(p * page), "scroll loads a complete row with its snippet");
+    Check(store->CachedRows() == page * Store::kCachePages, "scroll fills the normal display cache");
+    Check(read(2 * page - 1) && read(2 * page), "return to a viewport crossing two older pages");
+    const auto sample = [&] {
+        PROCESS_MEMORY_COUNTERS_EX memory{};
+        K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory), sizeof(memory));
+        printf("rows=%zu private=%zu working=%zu\n", store->CachedRows(), memory.PrivateUsage, memory.WorkingSetSize);
+        fflush(stdout);
+    };
+    const auto order = store->OrderRevision();
+    sample();
+    const auto until = GetTickCount64() + 35000;
+    while (store->CachedRows() > 2 * page && GetTickCount64() < until) Sleep(100);
+    sample();
+    Check(store->CachedRows() == 2 * page && !store->Ready(0), "idle releases distant pages");
+    Check(store->Ready(2 * page - 1) && store->Ready(2 * page) && read(2 * page - 1) && read(2 * page),
+          "both sides of the current viewport remain immediately available");
+    Check(read(0) && read(Store::kCachePages * page - 1), "evicted pages reload intact");
+    Check(store->OrderRevision() == order && store->Count() == page * Store::kCachePages && !store->Error(),
+          "idle trim preserves result order and membership");
+    return failures ? 1 : 0;
+}
 }
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--idle-display-pages") return IdleDisplayPages();
     if (argc == 2 && std::wstring_view(argv[1]) == L"--store-filter-metadata") {
         constexpr size_t count=12000, snippet_chars=512;
         auto store=std::make_shared<index::ContentResultStore>(nullptr,0);
@@ -103,6 +148,17 @@ int wmain(int argc, wchar_t** argv) {
             update.progress.done=done; update.progress.delta=delta; update.hits=std::move(hits);
             return session.Accept(std::move(update));
         };
+        // Real task scans send periodic progress. The first batch must still be
+        // visible immediately; only subsequent ordinary batches may coalesce.
+        auto deliverAndWaitForPublish=[&](std::vector<index::ContentHit> hits) {
+            auto update=deliver(std::move(hits));
+            const auto deadline=GetTickCount64()+2000;
+            while (!update && GetTickCount64()<deadline) {
+                Sleep(5);
+                update=deliver({});
+            }
+            return update;
+        };
         auto make=[](const wchar_t* name,uint64_t size,uint64_t id) {
             index::ContentHit hit{L"C:\\fixture\\"+std::wstring(name),name,L"3d3s matching body",size,0,1}; hit.file_id=id; return hit;
         };
@@ -112,7 +168,7 @@ int wmain(int argc, wchar_t** argv) {
             "task publishes cached first batch in requested order before completion");
         const auto selected_order = store->OrderRevision();
         auto doc=make(L"a.xls",10,0),code=make(L"m.cpp",30,0);
-        update=deliver({doc,code});
+        update=deliverAndWaitForPublish({doc,code});
         Check(update && !session.Done() && store->Count()==4 && store->Get(0,row) && row.entry.name==doc.name,
             "document and code batches merge into visible global order without blank cached page");
         std::promise<index::ContentResultStore::Selection> stale_selection;
@@ -120,7 +176,7 @@ int wmain(int argc, wchar_t** argv) {
         store->Resolve({0}, false, 2, [&](auto value) { stale_selection.set_value(std::move(value)); }, selected_order);
         Check(stale_result.get().error == ERROR_CANCELLED, "selection from previous order cannot resolve to an inserted file");
         auto duplicate=doc; duplicate.path=L"c:\\FIXTURE\\A.XLS";
-        update=deliver({duplicate,doc});
+        update=deliverAndWaitForPublish({duplicate,doc});
         Check(update && store->Count()==4 && store->RawCount()==4,"same Windows path across both sources is admitted only once");
         auto sequence=[&](const std::wstring& path) {
             sqlite3* db=nullptr; sqlite3_stmt* statement=nullptr; sqlite3_int64 seq=-1;
@@ -134,7 +190,7 @@ int wmain(int argc, wchar_t** argv) {
         const auto before=sequence(doc.path);
         store->SetSort(index::ContentResultSort::Size,true);
         auto deadline=GetTickCount64()+5000; while(store->Sorting() && GetTickCount64()<deadline) Sleep(1);
-        auto newest=make(L"c.cpp",60,0); update=deliver({newest});
+        auto newest=make(L"c.cpp",60,0); update=deliverAndWaitForPublish({newest});
         Check(update && store->Count()==5 && store->Get(0,row) && row.entry.name==newest.name,
             "later task batches honor newest user sort instead of original query order");
         doc.file_id=101; update=deliver({doc},false,true);
@@ -142,7 +198,7 @@ int wmain(int argc, wchar_t** argv) {
         update=deliver({},true,true);
         Check(update && store->Count()==5 && before>=0 && sequence(doc.path)==before && store->Get(4,row) && row.file_id==101,
             "temporary identity upgrades preserve spool sequence and visible row position");
-        auto old_cached=y;old_cached.file_id=0;update=deliver({old_cached});
+        auto old_cached=y;old_cached.file_id=0;update=deliverAndWaitForPublish({old_cached});
         Check(update && store->Count()==5 && store->Get(2,row) && row.file_id==12,
             "late temporary duplicate cannot downgrade a cached identity");
         std::promise<int> identity;auto found=identity.get_future();store->FindIdentity(101,[&](int value){identity.set_value(value);});
@@ -158,6 +214,28 @@ int wmain(int argc, wchar_t** argv) {
             "filtered stream updates only changed membership and retains current sort");
         Check(store->CachedRows()<=index::ContentResultStore::kCachePages*index::ContentResultStore::kPageSize,"mixed-source display cache stays bounded");
         auto tied=std::make_shared<index::ContentResultStore>(nullptr,0);
+        {
+            auto suggestions=std::make_shared<index::ContentResultStore>(nullptr,0);
+            auto main_hit=make(L"match.txt",1,0), weak=make(L"related.txt",2,0);
+            weak.group=index::kRelatedContentGroup;
+            Check(suggestions->StreamUpsert({main_hit,weak},request.sort,false) &&
+                suggestions->RelatedCount()==1 && suggestions->Count()==1 && suggestions->RawCount()==2,
+                "related files start collapsed and do not enter selection");
+            auto wait_filter=[&] {
+                const auto end=GetTickCount64()+5000;
+                while (suggestions->Filtering() && GetTickCount64()<end) Sleep(1);
+                return !suggestions->Filtering() && !suggestions->Error();
+            };
+            suggestions->ShowRelated(true,[](const fs::DirEntry& e){return e.size==2;});
+            Check(wait_filter() && suggestions->Count()==1 && WaitRow(suggestions,0,row) &&
+                row.entry.name==weak.name,"expansion respects the active filter");
+            suggestions->ShowRelated(false,{});
+            Check(wait_filter() && suggestions->Count()==1 && WaitRow(suggestions,0,row) &&
+                row.entry.name==main_hit.name,"collapse restores strong hits");
+            weak.group=0;
+            Check(suggestions->StreamUpsert({weak},request.sort,false) &&
+                !suggestions->RelatedCount() && suggestions->Count()==2,"promote without duplicating");
+        }
         auto temporary=make(L"first.xls",1,0),cached=make(L"second.txt",1,20);
         Check(tied->StreamUpsert({temporary,cached},index::ContentResultSort::Size,false) && WaitRow(tied,0,row) && row.entry.name==temporary.name,
             "equal sort keys retain first displayed task identity");

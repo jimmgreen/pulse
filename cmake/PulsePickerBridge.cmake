@@ -30,6 +30,22 @@ add_executable(pulse_picker_client_test src/bench/picker_client_test.cpp
     src/ipc/picker_client.cpp src/common/picker_owner_guard.cpp src/ipc/picker_transport.cpp src/ipc/picker_protocol.cpp)
 target_link_libraries(pulse_picker_client_test PRIVATE advapi32 bcrypt user32)
 
+# Opt-in adapters for a cooperating application's official plugin menu. No installer/registration changes.
+add_library(pulse_external_picker STATIC EXCLUDE_FROM_ALL integrations/native-picker/external_picker.cpp
+    src/ipc/picker_client.cpp src/common/picker_owner_guard.cpp src/ipc/picker_transport.cpp src/ipc/picker_protocol.cpp)
+target_link_libraries(pulse_external_picker PUBLIC advapi32 bcrypt user32 ole32)
+add_executable(pulse_picker_cli EXCLUDE_FROM_ALL integrations/picker-cli/main.cpp)
+set_target_properties(pulse_picker_cli PROPERTIES OUTPUT_NAME PulsePick)
+target_link_libraries(pulse_picker_cli PRIVATE pulse_external_picker shell32 uuid)
+# Optional, non-input desktop launcher for portable picker acceptance.
+add_executable(pulse_picker_matrix_desktop EXCLUDE_FROM_ALL tools/dialog_diagnostics/picker_matrix_desktop.cpp)
+set_target_properties(pulse_picker_matrix_desktop PROPERTIES OUTPUT_NAME PickerMatrixDesktop)
+target_link_libraries(pulse_picker_matrix_desktop PRIVATE user32)
+add_library(pulse_notepadpp_picker MODULE EXCLUDE_FROM_ALL
+    integrations/notepadpp/plugin.cpp integrations/notepadpp/PulsePickerNpp.def)
+set_target_properties(pulse_notepadpp_picker PROPERTIES OUTPUT_NAME PulsePickerNpp)
+target_link_libraries(pulse_notepadpp_picker PRIVATE pulse_external_picker shell32 uuid)
+
 add_executable(pulse_picker_shell_results_test src/bench/picker_shell_results_test.cpp
     src/shell_bridge/picker_shell_results.cpp src/ui/file_save_model.cpp)
 target_link_libraries(pulse_picker_shell_results_test PRIVATE shell32 ole32 uuid)

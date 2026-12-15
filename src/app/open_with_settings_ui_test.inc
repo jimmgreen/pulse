@@ -3,6 +3,26 @@ template<class Check>
 void RunOpenWithSettingsUiChecks(pulse::AppState& state, const std::filesystem::path& output, Check&& check) {
     using namespace pulse;
     using namespace pulse::app;
+    const auto original_language = l10n::preference();
+    const auto renderer_scale = state.scale;
+    for (const auto* locale : {L"zh-CN", L"zh-TW", L"en-US"}) {
+        l10n::SetLanguage(locale);
+        for (const float scale : {1.0f, 2.0f}) {
+            state.renderer.SetScale(scale);
+            ui::WindowViewModel vm;
+            vm.settings_open = true;
+            vm.settings_page = 2;
+            const float w = 760 * scale, h = 1080 * scale;
+            const auto choice = state.renderer.SettingsDropdownBounds(vm, ui::kSettingsDropdownOpenWithMru, w, h);
+            const auto hit = state.renderer.HitTest(vm, D2D1::RectF(0, 0, w, h),
+                (choice.left + choice.right) / 2, (choice.top + choice.bottom) / 2);
+            check(choice.right > choice.left && choice.bottom > choice.top && choice.bottom < h &&
+                hit.region == ui::HitTestResult::SettingsDropdown && hit.index == ui::kSettingsDropdownOpenWithMru,
+                "top-level Open with count is reachable in the narrow settings layout");
+        }
+    }
+    state.renderer.SetScale(renderer_scale);
+    l10n::SetLanguage(l10n::LanguageId(original_language));
     ContextMenuPrefs prefs; prefs.persist = false;
     ContextMenuController controller;
     controller.StartQuery(prefs, nullptr, {L"C:\\fixture\\sample.xlsx"}, false, L".xlsx", false, {}, {});

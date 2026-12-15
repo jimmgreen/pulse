@@ -297,6 +297,30 @@ int wmain() {
             check(count == 2 && presentation.ResetEdits() == S_OK, "group never becomes a stored property and cancel remains valid");
         }
     }
+    {
+        const auto rejected = [&](const PROPVARIANT& value) {
+            ComPtr<IPropertyStore> source;
+            if (PSCreateMemoryPropertyStore(IID_PPV_ARGS(&source)) != S_OK ||
+                source->SetValue(PKEY_Rating, value) != S_OK) return false;
+            FileDialogProperties properties;
+            return properties.SetStore(source.Get()) == E_NOTIMPL &&
+                properties.LastCaptureStatus().type == (VT_VECTOR | VT_VARIANT);
+        };
+        PROPVARIANT leaf{}; leaf.vt = VT_I4; leaf.lVal = 3;
+        PROPVARIANT inner{}; inner.vt = VT_VECTOR | VT_VARIANT; inner.capropvar = {1, &leaf};
+        PROPVARIANT outer{}; outer.vt = VT_VECTOR | VT_VARIANT; outer.capropvar = {1, &inner};
+        check(rejected(outer), "nested variant vectors exceed Office's scalar-only shape");
+        wchar_t too_long[32770];
+        std::fill_n(too_long, 32769, L'a'); too_long[32769] = 0;
+        leaf.vt = VT_LPWSTR; leaf.pwszVal = too_long;
+        outer.capropvar.pElems = &leaf;
+        check(rejected(outer), "variant members remain subject to the per-string limit");
+        std::wstring text(32768, L'b');
+        std::vector<PROPVARIANT> strings(9);
+        for (auto& entry : strings) { entry.vt = VT_LPWSTR; entry.pwszVal = text.data(); }
+        outer.capropvar = {static_cast<ULONG>(strings.size()), strings.data()};
+        check(rejected(outer), "nested string text consumes the same shared store-wide budget");
+    }
     CoUninitialize();
     return failures ? 1 : 0;
 }

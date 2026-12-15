@@ -32,7 +32,7 @@ bool Valid(const State& s) {
             if (CompareStringOrdinal(path.c_str(), -1, s.hidden_places[j].c_str(), -1, TRUE) == CSTR_EQUAL) return false;
     }
     auto finite = [](float v) { return std::isfinite(v); };
-    if (s.view_mode < 0 || s.view_mode > 7 || s.sort < 0 || s.sort > 3 || s.collapsed_mask > 511 ||
+    if (s.view_mode < 0 || s.view_mode > 7 || s.sort < 0 || s.sort > 3 || s.collapsed_mask >= (1u << kCollapseSlots) ||
         !finite(s.sidebar_width) || s.sidebar_width < 100 || s.sidebar_width > 1000 ||
         !finite(s.icon_dip) || s.icon_dip < 0 || s.icon_dip > 10000) return false;
     for (float v : s.column_widths) if (!finite(v) || v < 0 || v > 10000) return false;
@@ -40,7 +40,15 @@ bool Valid(const State& s) {
         std::abs(s.x) <= 100000 && std::abs(s.y) <= 100000 && s.width >= 100 && s.width <= 20000 &&
         s.height >= 100 && s.height <= 20000 && s.monitor[31] == 0;
 }
-std::wstring Identity() { return app_runtime_paths::StableEntryPath(); }
+SRWLOCK g_identity_lock = SRWLOCK_INIT;
+std::wstring g_identity_override;  // ScopedIdentity
+std::wstring Identity() {
+    std::wstring id;
+    AcquireSRWLockShared(&g_identity_lock);
+    try { id = g_identity_override; } catch (...) { }
+    ReleaseSRWLockShared(&g_identity_lock);
+    return id.empty() ? app_runtime_paths::StableEntryPath() : id;
+}
 std::wstring Value(const std::wstring& id, int mode) { return std::to_wstring(mode) + L":" + id; }
 struct MonitorSearch { const wchar_t* name; HMONITOR found = nullptr; };
 BOOL CALLBACK FindMonitor(HMONITOR m, HDC, LPRECT, LPARAM p) { auto& s = *reinterpret_cast<MonitorSearch*>(p); MONITORINFOEXW i{}; i.cbSize=sizeof(i); if (GetMonitorInfoW(m,&i) && wcscmp(i.szDevice,s.name)==0) s.found=m; return TRUE; }
@@ -227,6 +235,74 @@ bool SaveAppPinnedForIdentity(const std::wstring& root, const std::wstring& id, 
 }
 std::vector<std::wstring> LoadAppPinned() { return LoadAppPinnedForIdentity(kRoot, Identity()); }
 bool SaveAppPinned(const std::vector<std::wstring>& paths) { return SaveAppPinnedForIdentity(kRoot, Identity(), paths); }
+namespace {
+bool ValidGroupOrder(const std::vector<int>& ids) {
+    if (ids.size() > kMaxGroupOrder) return false;
+    for (size_t i = 0; i < ids.size(); ++i) {
+        if (ids[i] <= 0 || ids[i] > 0xFFFF) return false;
+        for (size_t j = 0; j < i; ++j) if (ids[j] == ids[i]) return false;
+    }
+    return true;
+}
+}
+std::vector<int> LoadGroupOrderForIdentity(const std::wstring& root, const std::wstring& id) {
+    std::vector<int> ids;
+    if (id.empty()) return ids;
+    const auto name = L"order:" + id;
+    int32_t data[kMaxGroupOrder]{};
+    DWORD size = sizeof(data);
+    if (RegGetValueW(HKEY_CURRENT_USER, root.c_str(), name.c_str(), RRF_RT_REG_BINARY, nullptr, data, &size) != ERROR_SUCCESS ||
+        size % sizeof(int32_t)) return ids;
+    ids.assign(data, data + size / sizeof(int32_t));
+    if (!ValidGroupOrder(ids)) ids.clear();
+    return ids;
+}
+bool SaveGroupOrderForIdentity(const std::wstring& root, const std::wstring& id, const std::vector<int>& ids) {
+    if (id.empty() || !ValidGroupOrder(ids)) return false;
+    HKEY key{};
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, root.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS) return false;
+    const auto name = L"order:" + id;
+    LSTATUS result;
+    if (ids.empty()) {
+        result = RegDeleteValueW(key, name.c_str());
+        if (result == ERROR_FILE_NOT_FOUND) result = ERROR_SUCCESS;
+    } else {
+        int32_t data[kMaxGroupOrder]{};
+        for (size_t i = 0; i < ids.size(); ++i) data[i] = static_cast<int32_t>(ids[i]);
+        result = RegSetValueExW(key, name.c_str(), 0, REG_BINARY, reinterpret_cast<const BYTE*>(data),
+                                static_cast<DWORD>(ids.size() * sizeof(int32_t)));
+    }
+    RegCloseKey(key);
+    return result == ERROR_SUCCESS;
+}
+namespace {
+std::wstring GroupOrderRoot() {
+    return GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", nullptr, 0) != 0 ? std::wstring(kTestGroupOrderRoot) : std::wstring(kRoot);
+}
+}
+std::vector<int> LoadGroupOrder() { return LoadGroupOrderForIdentity(GroupOrderRoot(), kSharedGroupOrderIdentity); }
+bool SaveGroupOrder(const std::vector<int>& ids) { return SaveGroupOrderForIdentity(GroupOrderRoot(), kSharedGroupOrderIdentity, ids); }
+ScopedIdentity::ScopedIdentity(std::wstring entry_path) {
+    if (entry_path.empty()) return;
+    AcquireSRWLockExclusive(&g_identity_lock);
+    previous_.swap(g_identity_override);
+    g_identity_override.swap(entry_path);
+    ReleaseSRWLockExclusive(&g_identity_lock);
+    active_ = true;
+}
+ScopedIdentity::~ScopedIdentity() {
+    if (!active_) return;
+    AcquireSRWLockExclusive(&g_identity_lock);
+    g_identity_override.swap(previous_);
+    ReleaseSRWLockExclusive(&g_identity_lock);
+}
+Store MakeStoreForIdentity(std::wstring identity) {
+    if (identity.empty()) return {};
+    return {
+        [identity](int mode, State& state) { return LoadForIdentity(kRoot, identity, mode, state); },
+        [identity](int mode, const State& state) { return SaveForIdentity(kRoot, identity, mode, state); }
+    };
+}
 bool Load(int mode,State& s) { return LoadForIdentity(kRoot,Identity(),mode,s); }
 bool Save(int mode,const State& s) { return SaveForIdentity(kRoot,Identity(),mode,s); }
 bool RestorePlacement(HWND window,HWND owner,const State& s) {

@@ -15,12 +15,17 @@
 namespace pulse::ui {
 struct FileOperationWindowTestAccess {
     static bool Indeterminate(FileOperationWindow& window) { return TransferIndeterminate(window.status_); }
+    static bool HasFailureBoard(const FileOperationWindow& window) { return window.board_.has_value(); }
     static bool EmptyingSubtitle(FileOperationWindow& window) { return TransferShowsEmptyingSubtitle(window.status_); }
     static void Press(FileOperationWindow& window, bool pressed) { window.pressed_ = pressed ? 1 : 0; }
     static HWND Handle(FileOperationWindow& window) { return window.hwnd_; }
     static void RenderFrame(FileOperationWindow& window) { window.Render(); }
     static void NoFlight(FileOperationWindow& window) { window.flight_animations_override_ = false; }
     static uint64_t Task(FileOperationWindow& window) { return window.status_.task_id; }
+    static bool TaskCount(FileOperationWindow& window, size_t expected) {
+        return window.other_task_count_ == expected && window.TaskStripHasMoreLine() &&
+            window.other_tasks_.size() == FileOperationWindow::kTaskExpandedRows + 1;
+    }
     static bool Active(FileOperationWindow& window) { return window.status_.active; }
     static ULONGLONG Deadline(FileOperationWindow& window) { return window.success_dismiss_at_; }
     static void ArmOldDeadline(FileOperationWindow& window, uint64_t task) {
@@ -149,6 +154,17 @@ int RecursiveEtaDisplayCases() {
         status.active = true; status.eta_detail.stage = ops::EtaStage::Range; status.eta_detail.lower_seconds = 0;
         value = ui::TransferAdvisoryEtaText(status, 1100, duration);
         Check(value && *value == l10n::Get(l10n::StringId::OpEtaUnknownTotal), "malformed ranges do not display zero seconds remaining");
+        auto copy = status;
+        copy.type = ops::OpType::Copy;
+        copy.eta_detail = {copy.task_id, 1000, 0, 0, 0, ops::EtaStage::Finishing};
+        copy.percent = 99.0f;
+        value = ui::TransferAdvisoryEtaText(copy, 1100, duration);
+        Check(value && *value == l10n::Get(l10n::StringId::OpEtaFinishing) &&
+              Access::EtaWidth(window, *value) <= 110 && !ui::TransferCanAutoClose(copy) &&
+              !ui::TransferHasChildWork(copy),
+              "directory copy finishing is visible, fits, and cannot auto-close");
+        copy.eta_detail.stage = ops::EtaStage::Learning;
+        Check(!ui::TransferAdvisoryEtaText(copy, 1100, duration), "copy keeps its existing workload ETA outside finishing");
     }
     std::printf("RECURSIVE_ETA_UI_RESULT failures=%d\n", failures);
     return failures ? 1 : 0;
@@ -299,6 +315,14 @@ int TaskHandoffCases() {
         window.SetOtherTasks({queued});
         Check(window.IsVisible() && Access::Deadline(window) == 0,
             "a queued deletion arriving in the task strip cancels an automatic success flight");
+        std::vector<ops::OpStatus> rows;
+        for (size_t i = 0; i <= ui::FileOperationWindow::kTaskExpandedRows; ++i) {
+            auto row = queued;
+            row.task_id = 1000 + i;
+            rows.push_back(std::move(row));
+        }
+        window.SetOtherTasks(rows, 2048 - rows.size());
+        Check(Access::TaskCount(window, 2048), "task strip includes waiting rows beyond the visible snapshot in its count");
         Access::ZoomPulse(window);
         Check(window.IsVisible() && reached == 0, "a cancelled success flight cannot later hide queued work");
         Access::ClosingForFixture(window, false); window.SetOtherTasks({queued});
@@ -343,14 +367,17 @@ int TaskHandoffCases() {
     std::printf("TASK_HANDOFF_RESULT failures=%d\n", failures);
     return failures ? 1 : 0;
 }
-int TerminalCases(const std::filesystem::path& output) {
+int TerminalCases(const std::filesystem::path& output, bool copy_stop_only) {
     using namespace pulse;
     using Access = ui::FileOperationWindowTestAccess;
     l10n::SetLanguage(L"zh-CN");
     if (!output.empty()) std::filesystem::create_directories(output);
     int dismissed = 0, skipped = 0, cancelled = 0;
-    uint64_t skip_task = 0, skip_token = 0;
+    uint64_t skip_task = 0, skip_token = 0, retried_task = 0;
+    bool has_copy_remainder = true;
     ui::FileOperationCallbacks callbacks;
+    callbacks.can_retry_copy_remainder = [&](uint64_t id) { return has_copy_remainder && id == 950; };
+    callbacks.retry_copy_remainder = [&](uint64_t id) { retried_task = id; has_copy_remainder = false; };
     callbacks.dismiss = [&] { ++dismissed; };
     callbacks.cancel = [&] { ++cancelled; };
     callbacks.skip_current = [&](uint64_t task, uint64_t token) { ++skipped; skip_task = task; skip_token = token; };
@@ -358,6 +385,44 @@ int TerminalCases(const std::filesystem::path& output) {
     Check(window.Create(nullptr, std::move(callbacks)), "create terminal-state window on isolated desktop");
     window.SetAutoClose(true);
     ops::OpStatus status;
+    if (copy_stop_only) {
+        status = {};
+        status.task_id = 950;
+        status.type = ops::OpType::Copy;
+        status.phase = ops::OpPhase::Failed;
+        status.last_error_hr = HRESULT_FROM_WIN32(ERROR_DISK_FULL);
+        status.last_error = L"磁盘空间不足";
+        status.total_items = 6;
+        status.completed_items = 3;
+        status.total_bytes = 16384;
+        status.transferred_bytes = 8192;
+        status.percent = 50.0f;
+        status.failed_items = 1;
+        status.failures.push_back({L"C:\\Fixture\\failed.bin", L"D:\\Fixture\\failed.bin", L"文件无法读取",
+                                   HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED)});
+        l10n::SetLanguage(L"zh-CN");
+        window.SetAutoClose(true);
+        window.SetTheme(false, ui::HexColor(0x6474C7));
+        window.Update(status);
+        window.Show(false);
+        Access::Size(window, 96);
+        Check(ui::TransferStoppedWithError(status) && !Access::HasFailureBoard(window) &&
+              !Access::Indeterminate(window) && window.IsVisible(),
+              "disk-full stop with an earlier item error cannot enter a retry board that implies full completion");
+        if (!output.empty()) {
+            ui::Compositor::SetFrameCopyEnabled(true);
+            Check(Access::Snapshot(window, output / L"copy-disk-full-confirmed-count.png"),
+                  "capture stopped copy with actual committed progress");
+            ui::Compositor::SetFrameCopyEnabled(false);
+        }
+        const POINT retry = Access::Button(window, 6);
+        Check(retry.x >= 0, "stopped native copy offers remaining-only retry");
+        Click(window, retry);
+        Check(retried_task == 950 && Access::Button(window, 6).x < 0,
+              "retry button routes the stopped task once, not the partial failure board");
+        Check(Access::Button(window, 4).x >= 0, "close remains available");
+        return failures ? 1 : 0;
+    }
     status.task_id = 901; status.type = ops::OpType::EmptyRecycle;
     status.active = true; status.phase = ops::OpPhase::Running;
     status.percent = -1; status.enumeration_complete = false;
@@ -431,6 +496,7 @@ int TerminalCases(const std::filesystem::path& output) {
         "skip dispatches the displayed item identity without cancelling the task");
     status.current_item_token = 0; window.Update(status);
     Check(Access::Button(window, 9).x < 0, "skip is disabled when no single item can be cancelled");
+
     return failures ? 1 : 0;
 }
 }
@@ -585,7 +651,7 @@ int wmain(int argc, wchar_t** argv) {
     using namespace pulse;
     using Access = ui::FileOperationWindowTestAccess;
     compat::EnableDpiAwareness();
-    if (argc > 1 && (std::wstring_view(argv[1]) == L"--recursive-eta" || std::wstring_view(argv[1]) == L"--terminal" || std::wstring_view(argv[1]) == L"--task-binding" || std::wstring_view(argv[1]) == L"--task-handoff" || std::wstring_view(argv[1]) == L"--diagnostics" || std::wstring_view(argv[1]) == L"--starvation")) {
+    if (argc > 1 && (std::wstring_view(argv[1]) == L"--recursive-eta" || std::wstring_view(argv[1]) == L"--terminal" || std::wstring_view(argv[1]) == L"--copy-stop-terminal" || std::wstring_view(argv[1]) == L"--task-binding" || std::wstring_view(argv[1]) == L"--task-handoff" || std::wstring_view(argv[1]) == L"--diagnostics" || std::wstring_view(argv[1]) == L"--starvation")) {
         const std::filesystem::path output = argc > 2 ? argv[2] : L"";
         const auto name = L"PulseTransferTerminal-" + std::to_wstring(GetCurrentProcessId());
         HDESK desktop = CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
@@ -599,7 +665,7 @@ int wmain(int argc, wchar_t** argv) {
                 std::wstring_view(argv[1]) == L"--task-handoff" ? TaskHandoffCases() :
                 std::wstring_view(argv[1]) == L"--starvation" ? PresentationStarvation() :
                 std::wstring_view(argv[1]) == L"--diagnostics" ? PresentationDiagnostics(output) :
-                std::wstring_view(argv[1]) == L"--task-binding" ? TaskBindingCases() : TerminalCases(output);
+                std::wstring_view(argv[1]) == L"--task-binding" ? TaskBindingCases() : TerminalCases(output, std::wstring_view(argv[1]) == L"--copy-stop-terminal");
             CoUninitialize();
         });
         worker.join(); CloseDesktop(desktop); return result;

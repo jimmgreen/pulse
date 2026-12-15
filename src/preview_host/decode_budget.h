@@ -2,6 +2,7 @@
 #include "../ipc/preview_protocol.h"
 #include <wincodec.h>
 #include <wrl/client.h>
+#include "preview_codec_utils.h"
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -143,6 +144,14 @@ inline uint64_t PngRowEstimate(const std::wstring& path, uint32_t edge) {
     if (!read || memcmp(header, "\x89PNG\r\n\x1a\n", 8) || memcmp(header + 12, "IHDR", 4) || header[28]) return 0;
     const uint64_t width = (uint32_t(header[16]) << 24) | (uint32_t(header[17]) << 16) |
         (uint32_t(header[18]) << 8) | header[19];
+    const uint64_t height = (uint32_t(header[20]) << 24) | (uint32_t(header[21]) << 16) |
+        (uint32_t(header[22]) << 8) | header[23];
+    if (!width || !height) return 0;
+    // A full-size document image (including a 4K slide) needs no downscaler.
+    // Keep the PNG ancillary allowance plus room for conversion and IPC copies.
+    // Charging a square resampling buffer here exceeds 1 GiB even for a 960 px source.
+    if (edge > 1024 && edge <= 4096 && width <= edge && height <= edge)
+        return (64ull << 20) + width * 64 + width * height * 32;
     // PNG pack's documented 64 MiB ancillary cap, zlib/filter rows and the
     // integer downscaler/output/IPC copies. File-backed input is not commit.
     return (64ull << 20) + width * 64 + uint64_t(edge) * edge * 64;
@@ -178,11 +187,11 @@ inline uint64_t PsdDecodeEstimate(const std::wstring& path, uint32_t edge) {
 inline void RequireUnknownImageMemory(const std::wstring& path, uint32_t edge, bool allow_png_rows = false) {
     if (!decode_budget_session) return;
     if (allow_png_rows) if (const auto rows = PngRowEstimate(path, edge)) { RequireDecodeMemory(rows); return; }
-    Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
+    IWICImagingFactory* const factory = codec_utils::SharedWicFactory();
     Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
     Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
     UINT w = 0, h = 0;
-    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) &&
+    if (factory &&
         SUCCEEDED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) &&
         SUCCEEDED(decoder->GetFrame(0, &frame)) && SUCCEEDED(frame->GetSize(&w, &h)) && w && h)
         RequireDecodeMemory(DecodeEstimate(uint64_t(w) * h, 20, edge));

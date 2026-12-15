@@ -7,6 +7,15 @@
 namespace pulse { struct AppState; namespace ui { struct WindowViewModel; } }
 namespace pulse::extensions::native {
 void SyncSettingsPagesHost(AppState& owner, const ui::WindowViewModel& vm);
+// Pushes the freshly rendered/captured EmbeddedSurface to only the currently visible
+// native settings panel(s) in the same frame (no Mount, no parked tabs).
+void SyncActiveSettingsSurface(AppState& owner);
+// True while a native extension settings page is visible on `owner` (not hiding/parked).
+bool NativeSettingsPageVisible(HWND owner);
+// True while the visible native extension settings page's tree is actively smooth-scrolling.
+bool NativeSettingsPageScrolling(HWND owner);
+// The owner presented a frame: views of a page it left move out now, over the frame that replaces them.
+void SettingsPagesFramePresented(HWND owner);
 void CloseSettingsPagesHost(HWND owner);
 // The store's 设置 button: show this runtime package's page the next time the
 // plugin settings page is synced (ignored if the package has no page).
@@ -34,4 +43,8 @@ std::vector<std::wstring> PackageSettingsExtraTabTitles(HWND owner, size_t packa
 // The header's tabs: 0 常用设置, 1 右键菜单.
 void SetFocusedSettingsMode(HWND owner, int mode);
 void SetFocusedSettingsPluginTab(HWND owner, int tab_index);
+// How far (px) the package header above the page has scrolled away with the page.
+float FocusedSettingsHeaderScroll(HWND owner);
+// The wheel over that header scrolls the page (and the header with it); false when no page takes it.
+bool ForwardSettingsHeaderWheel(HWND owner, WPARAM wparam, float scale, std::wstring_view page);
 }

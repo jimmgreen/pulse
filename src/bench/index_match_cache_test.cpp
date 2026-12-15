@@ -1,16 +1,26 @@
 #include "../index/index_engine.h"
+#include "../index/index_delta.h"
+#include "../index/index_path_builder.h"
+#include "../index/index_paths.h"
+#include <shlwapi.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <new>
+#include <numeric>
+#include <random>
 #include <string_view>
+#include <unordered_map>
 
 namespace {
 thread_local bool count_allocations = false;
 thread_local size_t allocation_calls = 0, allocation_bytes = 0;
+std::atomic<bool> measuring_scan{false};
+std::atomic<size_t> large_scan_bytes{0};
 int failures = 0;
 void Check(bool ok, const char* label) {
     std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", label);
@@ -59,10 +69,245 @@ struct EngineTestAccess {
         return false;
     }
     static void Cold(Engine& engine) { engine.InvalidateFilterLocked(); }
+    // Prepare once, then replay in fresh processes so creation of the base
+    // and buffering the WAL do not contribute to peak commit.
+    static int ReplayProfile(std::string_view mode) {
+        namespace fs = std::filesystem;
+        constexpr int files = 500000, first = files + 3, adds = 100000;
+        constexpr std::string_view cases[]{"empty", "sparse", "attrs", "growth", "saves"};
+        const auto root = fs::absolute(fs::path(L"bench_data") / L"replay-profile");
+        const auto file = (root / L"snapshot.bin").wstring();
+        SetMachineIndexScope(false);
+        Engine e;
+        if (mode == "prepare") {
+            if (!fs::create_directory(root) || !Fixture(e, file, files)) return 2;
+            for (auto key : cases) {
+                const auto dir = root / key;
+                if (!fs::create_directory(dir)) return 2;
+                SetActiveIndexDirectory(dir.wstring());
+                DeltaLog log;
+                if (!log.Open(DeltaFilePathForVolume(e.vols_.front().volume_id), e.built_unix_)) return 2;
+                if (key == "sparse" || key == "attrs") {
+                    const int stride = key == "sparse" ? 8000 : 2;
+                    for (int i = 0; i < files; i += stride)
+                        log.QueuePatch(i + (i < files / 2 ? 2 : 3), static_cast<uint8_t>(PatchBits::Attr),
+                                       0, 0, 123, (1ull << 44) + i, {});
+                } else if (key != "empty") {
+                    for (int i = 0; i < adds; ++i) {
+                        const auto name = key == "saves" ? L"recreated-file.txt" :
+                            L"added-file-" + std::to_wstring(i) + L".txt";
+                        log.QueueAdd(first + i, 1, 0, 100, i, name, i + 100);
+                        if (key == "saves" && i) log.QueueTomb(first + i - 1);
+                    }
+                }
+                if (key != "empty") log.QueueUsn(908, 9009);
+                if (!log.Flush()) return 2;
+            }
+            return 0;
+        }
+        if (std::find(std::begin(cases), std::end(cases), mode) == std::end(cases)) return 2;
+        SetActiveIndexDirectory((root / mode).wstring());
+        std::unique_ptr<Engine::MappedFile> mapped;
+        using Clock = std::chrono::steady_clock;
+        const auto start = Clock::now();
+        if (!e.MapIndexFile(file, mapped)) return 2;
+        std::unique_lock lock(e.mutex_);
+        e.AdoptMappedLocked(std::move(mapped));
+        const auto before = Clock::now();
+        if (!e.ReplayDeltasLocked()) return 2;
+        const auto end = Clock::now();
+        PROCESS_MEMORY_COUNTERS_EX mem{};
+        if (!K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&mem),
+                                      sizeof(mem))) return 2;
+        std::printf("map_us=%lld replay_us=%lld private=%zu peak=%zu ws=%zu buckets=%zu\n",
+            std::chrono::duration_cast<std::chrono::microseconds>(before - start).count(),
+            std::chrono::duration_cast<std::chrono::microseconds>(end - before).count(),
+            mem.PrivateUsage, mem.PeakPagefileUsage, mem.WorkingSetSize, e.child_map_.bucket_count());
+        const auto& volume = e.vols_.front();
+        if (mode != "empty" && (volume.next_usn != 9009 || volume.journal_id != 908)) return 1;
+        if (mode == "growth" || mode == "saves") {
+            const auto last = first + adds - 1;
+            const auto visible = mode == "growth" ? adds : 1;
+            return e.LiveCount() == first + adds && e.indexed_ == first + visible &&
+                e.AttrAt(last).size == adds - 1 && e.FindByFrnLocked(volume, 100 + adds - 1) == last &&
+                e.FindChildLiveLocked(1, mode == "saves" ? L"recreated-file.txt" : L"added-file-99999.txt") == last &&
+                e.IsTomb(first) == (mode == "saves") ? 0 : 1;
+        }
+        const auto expected = mode == "empty" ? 0u : mode == "sparse" ? 63u : files / 2;
+        return e.LiveCount() == first && e.changed_attrs_.size() == expected &&
+            (!expected || e.AttrAt(2).size == (1ull << 44)) ? 0 : 1;
+    }
+    static void AttributeReplay(Engine& e, const std::wstring& dir) {
+        SetMachineIndexScope(false);
+        SetActiveIndexDirectory(dir);
+        constexpr auto attr = static_cast<uint8_t>(PatchBits::Attr);
+        constexpr auto name = static_cast<uint8_t>(PatchBits::Name);
+        constexpr auto meta = static_cast<uint8_t>(PatchBits::Meta);
+        const Attr original = e.AttrAt(2);
+        const int32_t added = e.LiveCount();
+        const int32_t hidden = e.ResolvePathLocked(L"C:\\Hidden");
+        const std::wstring unmoved(e.NameOf(5));
+        const std::wstring deleted(e.NameOf(6));
+        {
+            DeltaLog log;
+            if (!log.Open(DeltaFilePathForVolume(e.vols_[0].volume_id), e.built_unix_)) {
+                Check(false, "open mapped fixture log");
+                return;
+            }
+            log.QueuePatch(2, attr, 0, 0, 800, 900, {});
+            log.QueuePatch(2, attr, 0, 0, original.mtime, original.size, {});
+            log.QueuePatch(3, attr, 0, 0, 42, 43, {});
+            log.QueuePatch(3, name, 0, 0, 0, 0, L"renamed.txt");
+            log.QueuePatch(4, attr, 0, 0, 51, 52, {});
+            log.QueuePatch(4, meta | name | attr, hidden, 0, 53, 54, L"moved.txt");
+            log.QueuePatch(5, attr, 0, 0, 0, UINT64_MAX, {});
+            log.QueueTomb(6);
+            log.QueueAdd(added, 1, 0, 70, 71, L"added.txt", 0);
+            log.QueuePatch(added, attr, 0, 0, 72, 73, {});
+            Check(log.Flush(), "persist mixed changes on a mapped snapshot");
+        }
+        if (!e.ReplayDeltasLocked()) { Check(false, "replay mixed attribute log"); return; }
+        Check(!e.changed_attrs_.Find(2) && e.AttrAt(2).size == original.size && e.AttrAt(2).mtime == original.mtime,
+              "replay discards restored values");
+        auto verify = [&](const std::wstring& path, uint32_t mtime, uint64_t size) {
+            const int32_t id = e.ResolvePathLocked(path);
+            return id >= 0 && e.AttrAt(id).mtime == mtime && e.AttrAt(id).size == size;
+        };
+        auto verify_all = [&] {
+            return verify(L"C:\\Allowed\\renamed.txt", 42, 43) && verify(L"C:\\Hidden\\moved.txt", 53, 54) &&
+                   verify(L"C:\\Allowed\\" + unmoved, 0, UINT64_MAX) && verify(L"C:\\Allowed\\added.txt", 72, 73) &&
+                   e.ResolvePathLocked(L"C:\\Allowed\\" + deleted) < 0;
+        };
+        Check(verify_all(), "rename, move, tombstone, add and 64-bit size retain replayed values");
+        e.CompactLocked();
+        Check(!e.changed_attrs_.CapacityBytes() && verify_all(), "compacting consumes changed attributes and releases old pages");
+    }
+    static void AttributeCycle(Engine& e, int files) {
+        using Clock = std::chrono::steady_clock;
+        constexpr uint64_t high = 1ull << 49;
+        auto mapped = [](const char* label, const void* view, size_t bytes) {
+            if (!view) return;
+            SYSTEM_INFO info{};
+            GetSystemInfo(&info);
+            std::array<PSAPI_WORKING_SET_EX_INFORMATION, 1024> batch{};
+            size_t resident = 0;
+            for (size_t offset = 0; offset < bytes;) {
+                size_t n = 0;
+                for (; n < batch.size() && offset < bytes; ++n, offset += info.dwPageSize)
+                    batch[n].VirtualAddress = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(view) + offset);
+                if (!K32QueryWorkingSetEx(GetCurrentProcess(), batch.data(), static_cast<DWORD>(n * sizeof(batch[0])))) {
+                    Check(false, "sample page residency for isolated index mappings");
+                    return;
+                }
+                for (size_t i = 0; i < n; ++i) if (batch[i].VirtualAttributes.Valid) resident += info.dwPageSize;
+            }
+            std::printf("mapping=%s bytes=%zu resident=%zu\n", label, bytes, resident);
+        };
+        auto update = [&](int i, bool restore) {
+            const int id = i + (i < files / 2 ? 2 : 3);
+            const auto original = e.map_->attrs[id];
+            const auto size = restore ? original.size : high + i;
+            const auto seconds = restore ? original.mtime : 1800000000u + i;
+            e.AddForTest(e.BuildPathLocked(id), {}, false, size, (11644473600ull + seconds) * 10000000);
+            const auto value = e.AttrAt(id);
+            return value.size == size && value.mtime == seconds;
+        };
+        auto sample = [&](const char* phase, int stride, int remaining) {
+            const auto start = Clock::now();
+            bool valid = true;
+            for (int i = 0; stride && i < files; i += stride) {
+                if (remaining && i % remaining == 0 && remaining != stride) continue;
+                valid &= update(i, remaining != stride);
+            }
+            const auto write_us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();
+            Check(valid && e.LiveCount() == files + 3, "attribute writes preserve mapped IDs and full values");
+            Query q;
+            q.needle = L"match"; q.rank = false; q.limit = 48;
+            const auto query_start = Clock::now();
+            const auto first = e.Search(q);
+            const auto first_us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - query_start).count();
+            Check(first.total == static_cast<size_t>(files) && first.hits.size() == 48, "file-name search preserves membership");
+            q.sort = ResultSort::Size; q.sort_desc = true;
+            const auto sort_start = Clock::now();
+            const auto sorted = e.Search(q);
+            const auto sort_us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - sort_start).count();
+            bool ordered = sorted.total == static_cast<size_t>(files) && sorted.hits.size() == 48;
+            for (size_t k = 0; k < sorted.hits.size(); ++k)
+                ordered &= remaining ? sorted.hits[k].size == high + files - (k + 1) * remaining : sorted.hits[k].size < high;
+            Check(ordered, "size order sees current attributes including restored and 49-bit values");
+            if (IndexDiagnosticsEnabled()) {
+                e.CaptureMemoryState();
+                Check(e.filename_timing_.Memory().retained.query_cache_bytes > 0, "diagnostics see hot query storage");
+                std::printf("hot=%s\n", e.filename_timing_.Memory().Json().c_str());
+            }
+            Check(Trim(e), "idle trim releases query caches");
+            if (IndexDiagnosticsEnabled()) {
+                e.CaptureMemoryState();
+                const auto& r = e.filename_timing_.Memory().retained;
+                const auto expected = remaining ? static_cast<size_t>(files / remaining) : 0;
+                Check(r.attribute_rows == expected && (r.attribute_capacity_bytes > 0) == (expected > 0) &&
+                      r.overlay_patches == 0 && r.aggregate_mapped_file_bytes > 0 && !r.query_cache_bytes &&
+                      r.containers_tick == r.query_cache_tick, "idle counters separate changed attributes from disposable caches");
+                std::printf("idle=%s\n", e.filename_timing_.Memory().Json().c_str());
+                mapped("index", e.map_->view, e.map_->size);
+                mapped("pinyin", e.pinyin_postings_.view, e.pinyin_postings_.view_bytes);
+            }
+            PROCESS_MEMORY_COUNTERS_EX mem{};
+            mem.cb = sizeof(mem);
+            Check(K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&mem),
+                                          sizeof(mem)) != 0, "read isolated private commit");
+            const auto wake = Clock::now();
+            const auto resumed = e.Search(q);
+            const auto wake_us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - wake).count();
+            bool same = resumed.total == sorted.total && resumed.hits.size() == sorted.hits.size();
+            for (size_t k = 0; same && k < sorted.hits.size(); ++k)
+                same = resumed.hits[k].path == sorted.hits[k].path && resumed.hits[k].size == sorted.hits[k].size &&
+                       resumed.hits[k].mtime == sorted.hits[k].mtime;
+            Check(same, "post-idle size page matches pre-idle values and paths");
+            if (IndexDiagnosticsEnabled()) {
+                q.needle = L"match size:>1000000";
+                q.sort = ResultSort::Mtime;
+                const auto filtered = e.Search(q);
+                bool current = filtered.total == (remaining ? static_cast<size_t>(files / remaining) : 0) &&
+                    filtered.hits.size() == (remaining ? q.limit : 0);
+                for (size_t k = 0; k < filtered.hits.size(); ++k) {
+                    const auto ordinal = files - (k + 1) * remaining;
+                    current &= filtered.hits[k].size == high + ordinal &&
+                        filtered.hits[k].mtime == (11644473600ull + 1800000000u + ordinal) * 10000000;
+                }
+                Check(current, "size filtering and mtime order follow current values through partial and full restoration");
+            }
+            std::printf("phase=%s private=%zu write_us=%lld name_us=%lld sort_us=%lld wake_us=%lld patches=%zu\n",
+                        phase, mem.PrivateUsage, write_us, first_us, sort_us, wake_us, e.patches_.size());
+        };
+        sample("base", 0, 0);
+        sample("changed", 2, 2);
+        sample("partial", 2, 16);
+        sample("restored", 16, 0);
+    }
+    static void PatchRows(Engine& engine, int files) {
+        for (int i = 0; i < files; i += 2) {
+            auto& p = engine.patches_[i + (i < files / 2 ? 2 : 3)];
+            p.has_attr = p.has_meta = true;
+            p.parent = i < files / 2 ? 1 : files / 2 + 2;
+            p.attr.size = (uint64_t{1} << 48) + (i * 71) % 211;
+            p.attr.mtime = 1800000000u + i % 173;
+        }
+        engine.InvalidateFilterLocked();
+    }
     static size_t CachedBytes(const Engine& engine) {
         return engine.cache_set_.ids.size() * sizeof(int32_t) + engine.cache_set_.bits.size() * sizeof(uint64_t);
     }
     static bool Dense(const Engine& engine) { return engine.cache_set_.dense; }
+    static int32_t Resolve(const Engine& engine, const std::wstring& path) {
+        return engine.ResolvePathLocked(path);
+    }
+    static bool Trim(Engine& engine) {
+        engine.last_search_tick_ = GetTickCount64() - 31000;
+        engine.TrimIdleMemory();
+        return !engine.cache_epoch_ && !engine.cache_set_.ids.capacity() && !engine.cache_set_.bits.capacity() &&
+               !engine.cache_order_.capacity() && !engine.cache_parents_.capacity();
+    }
     static void MoveFirstToHidden(Engine& engine, int hidden) {
         const auto node = engine.NodeAt(2);
         const std::wstring name(engine.NameOf(2));
@@ -120,6 +365,37 @@ void Regression(Engine& engine, int files) {
         }
     }
     Check(slices, "Index ascending/descending pages equal independent full-order slices including SIZE_MAX offset");
+    if (files > 16384 && slices) {
+        bool deep = true;
+        std::vector<size_t> order(full_result.hits.size());
+        // The generated names have a fixed-width increasing number. Every third
+        // name has a shorter Chinese suffix and ranks ahead of the longer ones.
+        for (auto sort : {ResultSort::Index, ResultSort::Size, ResultSort::Mtime}) {
+            std::iota(order.begin(), order.end(), size_t{0});
+            const auto key = [&](size_t i) {
+                if (sort == ResultSort::Index) return uint64_t(i % 3 != 0);
+                return sort == ResultSort::Size ? full_result.hits[i].size : full_result.hits[i].mtime;
+            };
+            std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return key(a) < key(b); });
+            for (bool reverse : {false, true}) {
+                if (reverse) std::reverse(order.begin(), order.end());
+                for (int pos : {8189, 8192, files / 2 - 4, files / 2 + 1, files - 44, files - 1}) {
+                    Query page = q;
+                    page.rank = sort == ResultSort::Index;
+                    page.sort = sort;
+                    page.sort_desc = reverse;
+                    page.offset = static_cast<size_t>(pos);
+                    SearchResult expected;
+                    expected.total = order.size();
+                    for (size_t i = page.offset; i < order.size() && expected.hits.size() < page.limit; ++i)
+                        expected.hits.push_back(full_result.hits[order[i]]);
+                    deep &= Same(engine.Search(page), expected);
+                }
+                if (sort == ResultSort::Index) break;
+            }
+        }
+        Check(deep, "deep pages equal stable independent ranks and numeric sorts on both sides of half");
+    }
     bool pages = true;
     for (auto sort : {ResultSort::Index, ResultSort::Name, ResultSort::Size, ResultSort::Mtime}) {
         for (bool descending : {false, true}) {
@@ -170,6 +446,9 @@ uint64_t Hash(const SearchResult& result) {
     for (const auto& hit : result.hits) for (wchar_t ch : hit.path) hash = (hash ^ ch) * 1099511628211ull;
     return hash;
 }
+#include "index_search_properties.inl"
+#include "index_result_properties.inl"
+
 void Performance(Engine& engine, int files) {
     for (const auto* mode : {"count", "index", "index_desc", "name", "rank"}) {
         Query q; q.needle = L"match"; q.rank = std::string_view(mode) == "rank";
@@ -199,6 +478,8 @@ void Performance(Engine& engine, int files) {
 }
 }
 void* operator new(size_t bytes) {
+    if (bytes >= 32768 && measuring_scan.load(std::memory_order_relaxed))
+        large_scan_bytes.fetch_add(bytes, std::memory_order_relaxed);
     if (count_allocations) { ++allocation_calls; allocation_bytes += bytes; }
     if (void* p = std::malloc(bytes ? bytes : 1)) return p;
     throw std::bad_alloc();
@@ -210,16 +491,37 @@ void operator delete(void* p, size_t) noexcept { std::free(p); }
 void operator delete[](void* p, size_t) noexcept { std::free(p); }
 int main(int argc, char** argv) {
     namespace fs = std::filesystem;
+    if (argc == 3 && std::string_view(argv[1]) == "--replay-profile")
+        return EngineTestAccess::ReplayProfile(argv[2]);
     const bool perf = argc > 1 && std::string_view(argv[1]) == "--perf";
+    const bool matrix = argc > 1 && std::string_view(argv[1]) == "--matrix";
+    const bool rows = argc > 1 && std::string_view(argv[1]) == "--rows";
+    const bool cycle = argc > 1 && std::string_view(argv[1]) == "--attribute-cycle";
+    const bool replay = argc > 1 && std::string_view(argv[1]) == "--attribute-replay";
+    if (argc > 1 && std::string_view(argv[1]) == "--properties") {
+        SearchProperties();
+        CheckPatchStorage();
+        std::printf("Failures: %d\n", failures);
+        return failures ? 1 : 0;
+    }
     const auto root = fs::absolute(fs::path(L"bench_data") /
         (L"match_cache_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64())));
     if (!fs::create_directory(root)) return 2;
-    for (int files : perf ? std::vector<int>{50000, 200000} : std::vector<int>{4096, 70000}) {
+    for (int files : replay ? std::vector<int>{4096} : cycle ? std::vector<int>{240000} :
+                     rows ? std::vector<int>{65536} : matrix ? std::vector<int>{262144} :
+                     perf ? std::vector<int>{50000, 200000} : std::vector<int>{4096, 70000}) {
         pulse::index::Engine engine;
+        const auto start = std::chrono::steady_clock::now();
         const bool ready = pulse::index::EngineTestAccess::Fixture(engine, (root / (std::to_wstring(files) + L".bin")).wstring(), files);
+        if (matrix) std::printf("files=%d build_map_pinyin_ms=%.3f\n", files,
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         Check(ready, "owned mapped index fixture ready with pinyin settled, no service");
         if (ready) {
-            if (perf) Performance(engine, files);
+            if (replay) EngineTestAccess::AttributeReplay(engine, root.wstring());
+            else if (cycle) EngineTestAccess::AttributeCycle(engine, files);
+            else if (rows) ResultPages(engine, files);
+            else if (matrix) MeasureSearch(engine, files);
+            else if (perf) Performance(engine, files);
             else Regression(engine, files);
         }
     }

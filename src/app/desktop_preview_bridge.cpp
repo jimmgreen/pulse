@@ -132,6 +132,19 @@ struct DesktopPreviewBridge::Impl {
 };
 DesktopPreviewBridge::DesktopPreviewBridge(HWND owner) : impl_(std::make_unique<Impl>(owner)) {}
 DesktopPreviewBridge::~DesktopPreviewBridge() = default;
+void DesktopPreviewBridge::SetOwner(HWND owner) {
+    if (owner) impl_->owner = owner;
+}
+bool DesktopPreviewBridge::ToggleExternal(const std::wstring& path, const RECT* origin) {
+    auto& s = *impl_;
+    if (s.preview && s.preview->visible() && s.session.path == path) {
+        s.preview->Close();
+        s.session.Reset();
+        s.shown = false;
+        return true;
+    }
+    return Request(path, 0, origin);
+}
 bool DesktopPreviewBridge::Request(const std::wstring& path, unsigned mode, const RECT* origin) {
     auto& s = *impl_; auto* app = IsWindow(s.owner) ? GetAppState(s.owner) : nullptr;
     if (!app || !s.dispatcher) return false;

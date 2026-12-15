@@ -9,6 +9,7 @@
 #include "../shell_bridge/dialog_application_identity.h"
 #include "../shell_bridge/runtime_auto_entry.h"
 #include "../shell_bridge/runtime_config.h"
+#include "../common/takeover_exclusions.h"
 #include <objbase.h>
 #include <sddl.h>
 #include <tlhelp32.h>
@@ -262,6 +263,8 @@ struct Engine {
     fs::path control_root;
     fs::path store_path;
     adaptive::AdaptiveTargetStore store;
+    // Security software and the user's 不接管 list (Settings); reread when the file changes.
+    takeover_exclusions::Watcher exclusions;
     std::wstring runtime_path;
     std::wstring windows_dir;
     uintptr_t user_attach_offset = 0;
@@ -311,7 +314,7 @@ struct Engine {
         binding::BindingV1 probe_bound{};
         if (binding::CaptureProcessWithHelperUser(process.value, GetCurrentProcess(), generation, probe_nonce, probe_bound) != ERROR_SUCCESS) return;
         const std::wstring image = ProcessImage(process.value);
-        if (image.empty() || adaptive::IsExcludedExecutable(image, windows_dir, options.installed_root)) return;
+        if (image.empty() || adaptive::IsExcludedExecutable(image, windows_dir, options.installed_root) || exclusions.Matches(image)) return;
         const std::string fp = adaptive::ComputeBinaryFingerprintV2(image);
         const std::string legacy_fp = adaptive::ComputeBinaryFingerprint(image);
         if (fp.empty() || store.IsBlocked(fp) || store.IsBlocked(legacy_fp)) return;
@@ -348,6 +351,16 @@ struct Engine {
             return ERROR_ALREADY_EXISTS;
         }
         if (retry != retries.end()) retry->second.next = GetTickCount64() + admin_rebind::kAutoRebindCooldownMs;
+
+        // Excluded programs get nothing beyond this limited query: no identity capture,
+        // no write-access open and no module scan (security software may refuse to
+        // start when another process even asks for that access).
+        if (const std::wstring early = ProcessImage(process.value); !early.empty() && exclusions.Excludes(early)) {
+            if (attempted.size() < 8192) attempted.insert(key);
+            Log("takeover_excluded", pid, ERROR_NOT_SUPPORTED, 0, created, 0,
+                pulse::shell_bridge::application_identity::ExecutableBasename(early));
+            return ERROR_NOT_SUPPORTED;
+        }
 
         GUID nonce{};
         if (FAILED(CoCreateGuid(&nonce))) return ERROR_GEN_FAILURE;
@@ -391,7 +404,11 @@ struct Engine {
             PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_QUERY_INFORMATION |
             PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION |
             PROCESS_CREATE_THREAD | SYNCHRONIZE, FALSE, pid));
-        if (!privileged) return Last();
+        if (!privileged) {
+            const DWORD open_error = Last();
+            Log("open_process_failed", pid, open_error, 0, created, 0, basename);
+            return open_error;
+        }
         FILETIME reopened{};
         if (!GetProcessTimes(privileged.value, &reopened, &exit, &kernel, &user) || CompareFileTime(&reopened, &created) != 0) {
             return ERROR_INVALID_DATA;
@@ -457,6 +474,7 @@ struct Engine {
             state.next = GetTickCount64() + admin_rebind::kAutoRebindCooldownMs;
             if ((error = StartRemote(*work, existing + diagnose_offset, &diagnostic, sizeof(diagnostic)))) {
                 retries.erase(key);
+                Log("probe_thread_failed", pid, error, 0, created, match_mask, basename);
                 return error;
             }
             work->phase = Work::Phase::Probe;
@@ -506,6 +524,7 @@ struct Engine {
             wcscpy_s(request->control, work->control.c_str());
             if ((error = StartRemote(*work, existing + user_attach_offset, request.get(), sizeof(*request)))) {
                 DisableSession(work->control);
+                Log("user_attach_begin_failed", pid, error, 0, created, match_mask, basename);
                 return error;
             }
             work->phase = Work::Phase::Attach;
@@ -521,6 +540,7 @@ struct Engine {
         }
         if ((error = StartRemote(*work, load, runtime_path.c_str(), (runtime_path.size() + 1) * sizeof(wchar_t)))) {
             DisableSession(work->control);
+            Log("user_load_thread_failed", pid, error, 0, created, match_mask, basename);
             return error;
         }
         retries[key].next = GetTickCount64() + admin_rebind::kAutoRebindCooldownMs;
@@ -752,6 +772,7 @@ DWORD Run(const Options& options) noexcept {
 
         engine.store_path = fs::path(options.data_dir) / L"dialog_adaptive_targets.json";
         (void)engine.store.Load(engine.store_path);
+        engine.exclusions.SetFile(takeover_exclusions::ListPath(options.data_dir));
 
         if (!engine.Enabled()) {
             engine.Log("user_disabled_exit");

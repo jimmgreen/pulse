@@ -8,6 +8,10 @@
 #include "app_ops_ui.h"
 #include "delete_preflight.h"
 #include "arrival_select.h"
+#include "hot_entry_data_dir.h"
+#include "../common/path_utils.h"
+#include <cmath>
+#include <iterator>
 #include "../ui/ui_renderer.h"
 #include <chrono>
 #include "context_menu.h"
@@ -594,4 +598,196 @@ bool RunOperationIntentUiTest() {
     fprintf(log, "failures=%d\n", failures); fclose(log);
     return failures == 0;
 }
+
+namespace pulse {
+
+bool RunRotationArrivalProbe(AppState& s, const wchar_t* report) {
+    namespace fsys = std::filesystem;
+    const auto& profile = VerifiedHotEntryDataDirectory();
+    const auto* initial = ActiveTab(s);
+    if (!s.isolatedTest || profile.empty()) return false;
+    const fsys::path fixture{pulse::path::StripExtendedPathPrefix(profile)};
+    std::ofstream log{fixture / L"rotation-arrival.txt"};
+    if (!log) return false;
+    const auto folder = fixture / L"files";
+    std::error_code directory_error;
+    if (!initial || !fsys::equivalent(initial->current_path, folder, directory_error) ||
+        fsys::path(report).filename() != L"rotation-arrival.txt") {
+        log << "[FAIL] isolated fixture guard: active=" << (initial != nullptr)
+            << " equivalent_error=" << directory_error.value() << '\n';
+        return false;
+    }
+    const auto watched_path = initial->current_path;
+    unsigned failures = 0;
+    const auto check = [&](bool ok, const char* name) {
+        log << (ok ? "[PASS] " : "[FAIL] ") << name << '\n' << std::flush;
+        failures += !ok;
+    };
+    const auto pump = [&] {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        ProcessPendingResults(s);
+        DrainDirNotifies(s);
+    };
+    const auto until = [&](auto predicate, DWORD timeout = 6000) {
+        const auto deadline = GetTickCount64() + timeout;
+        do {
+            pump();
+            if (predicate()) return true;
+            Sleep(12);
+        } while (GetTickCount64() < deadline);
+        return false;
+    };
+    const auto index = [&](std::wstring_view name) {
+        const auto* tab = ActiveTab(s);
+        if (!tab) return -1;
+        for (size_t i = 0; i < tab->EntryCount(); ++i)
+            if (tab->EntryAt(i).name == name) return static_cast<int>(i);
+        return -1;
+    };
+    const auto selected = [&](std::wstring_view name) {
+        const auto* tab = ActiveTab(s);
+        const int i = index(name);
+        return tab && i >= 0 && tab->selected_index == i && tab->SelectedCount() == 1;
+    };
+    const auto bytes = [](const fsys::path& path) {
+        std::ifstream file(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    constexpr auto target = L"image-100.jpg";
+    constexpr auto original_first = L"image-001.jpg";
+    constexpr auto temp = L"000000-rotation-temp.jpg";
+    constexpr auto result = L"new-shortcut-output.jpg";
+    const auto target_path = folder / target;
+    if (index(target) < 0 || index(original_first) != 0 || index(temp) >= 0 || index(result) >= 0 ||
+        ActiveTab(s)->EntryCount() < 140 || bytes(target_path).empty()) {
+        check(false, "owned sorted disposable image fixture");
+        return false;
+    }
+    const auto place = [&] {
+        auto* tab = ActiveTab(s);
+        const int i = index(target);
+        if (!tab || !s.pane || i < 0) return 0.0f;
+        tab->SelectOnly(i);
+        CenterResultInPane(s, *s.pane, *tab, i);
+        return tab->scroll_y;
+    };
+    const auto preserved = [&](float scroll) {
+        return selected(target) && std::abs(ActiveTab(s)->scroll_y - scroll) < 2.0f;
+    };
+    const auto settle_ui = [&](DWORD ms) {
+        const auto deadline = GetTickCount64() + ms;
+        do { pump(); Sleep(12); } while (GetTickCount64() < deadline);
+    };
+    const auto view = [&](bool wall) {
+        auto* tab = ActiveTab(s);
+        tab->view_mode = ui::ViewMode::LargeIcons;
+        tab->wall = wall;
+        InvalidateRect(s.hwnd, nullptr, FALSE);
+        // Photo-wall thumbnail ratios can correct the viewport after the mode switch.
+        settle_ui(900);
+    };
+    struct Churn {
+        float before = 0, after_add = 0, after_remove = 0;
+        bool arrived = false, removed = false, selected_after_add = false, selected_after_remove = false;
+    };
+    const auto churn = [&](bool wall, bool menu_dispatch) {
+        Churn row{};
+        row.before = place();
+        s.arrivalSelect = {};
+        if (menu_dispatch) {
+            ArmArrivalForShellVerb(s, wall ? L"ROTATE270" : L"rotate90");
+            check(s.arrivalSelect.dir.empty(), "rotation does not arm the shared shell-menu selection dispatcher");
+        }
+        const bool copied = CopyFileW(target_path.c_str(), (folder / temp).c_str(), TRUE) != FALSE;
+        if (copied) ApplyNotifyToVisible(s, watched_path, {FILE_ACTION_ADDED, temp, {}});
+        row.arrived = copied && until([&] { return index(temp) == 0; });
+        row.after_add = ActiveTab(s)->scroll_y;
+        row.selected_after_add = selected(target);
+        const bool removed = copied && DeleteFileW((folder / temp).c_str()) != FALSE;
+        if (removed) ApplyNotifyToVisible(s, watched_path, {FILE_ACTION_REMOVED, temp, {}});
+        row.removed = removed && until([&] { return index(temp) < 0; });
+        row.after_remove = ActiveTab(s)->scroll_y;
+        row.selected_after_remove = selected(target);
+        log << "[INFO] view=" << (wall ? "photo-wall" : "large-icons")
+            << " dispatch=" << (menu_dispatch ? "rotate" : "external-control")
+            << " scroll=" << row.before << " -> " << row.after_add << " -> " << row.after_remove
+            << " selected=" << row.selected_after_add << '/' << row.selected_after_remove << '\n' << std::flush;
+        return row;
+    };
+    for (const bool wall : {false, true}) {
+        view(wall);
+        const auto control = churn(wall, false);
+        check(control.before > 100 && control.arrived && control.removed &&
+              control.selected_after_add && control.selected_after_remove,
+              "external-control transient sibling preserves the live pane's selection");
+        settle_ui(450);
+        const auto rotate = churn(wall, true);
+        check(rotate.before > 100 && rotate.arrived && rotate.removed,
+              "real transient sibling arrives first and disappears in a scrolled pane");
+        // Compare to the same mutation without the menu, not to an independently
+        // changing photo-wall row height. A jump to the first row is never normal.
+        const auto consistent = [&](float control_after, float rotate_after) {
+            return rotate_after > 100 && std::abs((control_after - control.before) -
+                (rotate_after - rotate.before)) < 2.0f;
+        };
+        check(rotate.selected_after_add && consistent(control.after_add, rotate.after_add),
+              "rotation's transient sibling does not affect selection or scroll beyond the control");
+        check(rotate.selected_after_remove && consistent(control.after_remove, rotate.after_remove),
+              "after removal, rotating stays on the original file and matches the control viewport");
+    }
+    // The native tests come last so their changed JPEG orientation cannot
+    // perturb the controlled before/after photo-wall geometry.
+    for (const bool wall : {false, true}) {
+        view(wall);
+        s.arrivalSelect = {};
+        const float native_scroll = place();
+        const std::wstring native_verb = wall ? L"rotate270" : L"rotate90";
+        s.context_menu.StartQuery(s.ctxMenuPrefs, s.hwnd, {target_path.wstring()}, false, L".jpg",
+            false, [](const std::wstring& path) { return pulse::fs::NormalizePath(path); }, {});
+        const auto native_command = [&]() -> int {
+            for (const auto& row : s.context_menu.com_items())
+                if (row.id && row.enabled && !row.has_children &&
+                    _wcsicmp(row.verb.c_str(), native_verb.c_str()) == 0)
+                    return app::CmdShellComBase + static_cast<int>(row.id);
+            return 0;
+        };
+        until([&] { return s.context_menu.AnswersComplete(); }, 5500);
+        const int command = native_command();
+        if (command) {
+            const auto before = bytes(target_path);
+            check(HandleShellMenuCommand(s, command), "real Explorer menu command used Pulse's shell dispatch");
+            const bool changed = until([&] {
+                const auto after = bytes(target_path);
+                return !after.empty() && after != before;
+            });
+            log << "[INFO] native_verb=" << (wall ? "rotate270" : "rotate90")
+                << " bytes_changed=" << changed << '\n';
+            check(changed, "installed Windows handler changed the disposable JPEG");
+            settle_ui(500);
+            check(preserved(native_scroll), "native rotation preserves selected image and scroll");
+        } else {
+            log << "[SKIP] this Windows JPG menu did not surface the requested canonical rotation verb\n";
+            s.context_menu.Close();
+        }
+    }
+    s.arrivalSelect = {};
+    place();
+    ArmArrivalForShellVerb(s, L"link");
+    check(!s.arrivalSelect.dir.empty(), "a create-capable shell verb still arms arrival");
+    const bool created = CopyFileW(target_path.c_str(), (folder / result).c_str(), TRUE) != FALSE;
+    if (created) ApplyNotifyToVisible(s, watched_path, {FILE_ACTION_ADDED, result, {}});
+    check(created && until([&] { return index(result) >= 0; }) && selected(result),
+          "a real new file is still selected via the live listing");
+    s.arrivalSelect = {};
+    check(!ShellVerbMayCreate(L"rotate180"), "180-degree rotation is also in-place");
+    log << "failures=" << failures << '\n';
+    return failures == 0;
+}
+}
 #endif
+
+#include "column_strip_return_probe.inc"

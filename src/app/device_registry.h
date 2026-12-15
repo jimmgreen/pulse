@@ -47,7 +47,7 @@ public:
     // Any thread but the device thread (the worker pool): the rows of a
     // pulse:device: folder. A device root answers from the list (its
     // storages); anything below is listed on the device thread within
-    // 15 s. Polls `cancelled` while waiting and gives up on it.
+    // 15 s of starting its driver call. Polls `cancelled` while waiting.
     fs::DeviceError ListFolder(const std::wstring& path, std::vector<fs::DirEntry>& out,
                                const std::function<bool()>& cancelled);
     // Name and storage-level skip of a device seen in this session (it may
@@ -67,7 +67,7 @@ private:
     void ScheduleRefresh(uint32_t delay_ms);
     void RefreshOnWorker();
     void Publish(std::vector<fs::DeviceInfo> devices);
-    void RememberFolderIds(const std::wstring& folder, const std::wstring& folder_id,
+    bool RememberFolderIds(const std::wstring& folder, const std::wstring& folder_id,
                            const std::vector<fs::DirEntry>& rows);
 
     mutable std::mutex mutex_;
@@ -84,7 +84,6 @@ private:
     std::unordered_map<std::wstring, std::wstring> folder_ids_;
     uint64_t revision_ = 0;
     uint32_t locked_checks_ = 0;
-    std::unique_ptr<fs::DeviceSource> source_;  // device thread only
     PTP_TIMER timer_ = nullptr;
     fs::DeviceWorker worker_;
 };

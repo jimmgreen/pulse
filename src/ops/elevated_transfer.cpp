@@ -165,9 +165,14 @@ bool TargetNeedsElevation(const std::wstring& destination, DWORD required_access
     }
     return false;
 }
-bool NeedsShellTransfer(const std::vector<std::wstring>& sources,
-                        const std::wstring& destination, bool move, const std::wstring& target_name) {
+static bool TransferTargetNeedsElevation(const std::vector<std::wstring>& sources,
+                                          const std::wstring& destination, const std::wstring& target_name) {
     constexpr DWORD kAnyEntry = FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY;
+    // An actual grant of both rights covers every access mask the target
+    // classifier can request. On denial, missing path, or any uncertainty,
+    // retain the narrower source-dependent probe (e.g. add-file-only ACL).
+    if (sources.size() >= SourceListing::kMinSourcesPerFolder &&
+        ProbeAccess(destination, kAnyEntry) == ERROR_SUCCESS) return false;
     const SourceListing listing(sources);
     DWORD required_access = 0;
     for (const auto& source : sources) {
@@ -191,7 +196,12 @@ bool NeedsShellTransfer(const std::vector<std::wstring>& sources,
             required_access |= FILE_ADD_FILE;
         }
     }
-    if (required_access && TargetNeedsElevation(destination, required_access)) return true;
+    return required_access && TargetNeedsElevation(destination, required_access);
+}
+bool NeedsShellTransfer(const std::vector<std::wstring>& sources,
+                        const std::wstring& destination, bool move, const std::wstring& target_name) {
+    if (TransferTargetNeedsElevation(sources, destination, target_name)) return true;
+    // A writable destination says nothing about permission to remove a source.
     if (!move) return false;
     // A folder that lets this user delete its children lets any of them go,
     // whatever each child's own entry says. Asking the folder once spares an

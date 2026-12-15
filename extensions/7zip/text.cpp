@@ -8,6 +8,9 @@ namespace text {
 namespace {
 struct Row { Id id; const char* zh; const char* tw; const char* en; };
 constexpr Row kRows[] = {
+#define PULSE_ARCHIVE_STRING(name, zh, tw, en) {Id::name, zh, tw, en},
+#include "password_strings.inc"
+#undef PULSE_ARCHIVE_STRING
     {Id::CmdSmart, "智能解压", "智慧解壓縮", "Smart extract"},
     {Id::CmdFolder, "解压到同名文件夹", "解壓縮到同名資料夾", "Extract to folder"},
     {Id::CmdTo, "解压到…", "解壓縮到…", "Extract to…"},
@@ -207,7 +210,7 @@ constexpr Row kRows[] = {
     {Id::VfsUnavailable, "当前无法打开虚拟目录，请改用提取功能。", "目前無法開啟虛擬目錄，請改用解壓縮功能。", "Archive browsing is unavailable right now."},
     {Id::TakeSection, "接管压缩包", "接管壓縮檔", "Archive files"},
     {Id::TakeTitle, "接管压缩包", "接管壓縮檔", "Open archives with Pulse"},
-    {Id::TakeDesc, "双击压缩包直接用 Pulse 解压，压缩包换上按格式区分的图标。别的压缩软件正在打开的格式不动，点下面的格式可以单独开关。关掉时恢复原来的关联。", "按兩下壓縮檔直接用 Pulse 解壓，壓縮檔換上依格式區分的圖示。其他壓縮軟體正在開啟的格式不動，點下面的格式可以單獨開關。關閉時還原原來的關聯。", "Double-click an archive to extract it with Pulse, and give archives an icon for each format. Formats another archiver opens are left alone; click a format below to include or skip it. Turning this off restores the previous associations."},
+    {Id::TakeDesc, "双击压缩包由 Pulse 打开（方式见下方「双击压缩包时」），压缩包换上按格式区分的图标。别的压缩软件正在打开的格式不动，点下面的格式可以单独开关。关掉时恢复原来的关联。", "按兩下壓縮檔由 Pulse 開啟（方式見下方「按兩下壓縮檔時」），壓縮檔換上依格式區分的圖示。其他壓縮軟體正在開啟的格式不動，點下面的格式可以單獨開關。關閉時還原原來的關聯。", "Archives you double-click open with Pulse (choose how below), and give archives an icon for each format. Formats another archiver opens are left alone; click a format below to include or skip it. Turning this off restores the previous associations."},
     {Id::TakeBusy, "正在注册图标和关联，并通知资源管理器刷新图标…", "正在註冊圖示和關聯，並通知檔案總管重新整理圖示…", "Registering icons and associations, and asking File Explorer to refresh…"},
     {Id::TakeWinSettings, "在 Windows 里一次设好", "在 Windows 裡一次設好", "Set them all in Windows"},
     {Id::TakeConfirmEach, "逐个确认", "逐一確認", "Confirm one by one"},
@@ -216,7 +219,8 @@ constexpr Row kRows[] = {
     {Id::DblTitle, "双击压缩包时", "按兩下壓縮檔時", "When you double-click an archive"},
     {Id::DblDesc, "右键菜单里的命令不变", "右鍵選單裡的命令不變", "Context menu commands stay the same"},
     {Id::DblOpen, "在 Pulse 里打开", "在 Pulse 裡開啟", "Open in Pulse"},
-    {Id::DblOpenDesc, "先看里面有什么，不解压", "先看裡面有什麼，不解壓", "See what is inside without extracting"},
+    {Id::DblOpenDesc, "在所在文件夹选中并预览内容，不解压", "在所在資料夾選中並預覽內容，不解壓", "Select it in its folder and preview the contents"},
+    {Id::DblBrowseDesc, "像文件夹一样进入压缩包，里面的文件可直接打开", "像資料夾一樣進入壓縮檔，裡面的檔案可直接開啟", "Go inside like a folder and open files directly"},
     {Id::TakeStatusExtract, "Pulse 智能解压", "Pulse 智慧解壓", "Pulse smart extract"},
     {Id::TakeStatusOpen, "在 Pulse 中打开", "在 Pulse 中開啟", "Opens in Pulse"},
     {Id::TakeStatusOther, "现在由「{name}」打开", "現在由「{name}」開啟", "Opens with {name} now"},

@@ -54,7 +54,7 @@ inline void ResizePaneColumn(Tab& tab, const ui::PaneViewModel& view,
     if (view.is_search)
         tab.search_column_dividers = renderer.ResizeSearchColumnDivider(
             bounds, tab.search_column_dividers, divider, cursor_x);
-    else if (view.media_columns >= 1 && view.media_columns <= 3) {
+    else if (view.media_columns >= 1 && view.media_columns <= ui::kMediaProfileCount) {
         auto current = view;
         current.media_column_widths = tab.media_column_widths;
         current.details_column_dividers = tab.details_column_dividers;
@@ -63,7 +63,7 @@ inline void ResizePaneColumn(Tab& tab, const ui::PaneViewModel& view,
         tab.details_column_dividers = renderer.ResizeMediaDetailsColumnDivider(bounds, current, divider, cursor_x);
     } else
         tab.details_column_dividers = renderer.ResizeDetailsColumnDivider(
-            bounds, tab.details_column_dividers, divider, cursor_x, view.cloud_status_column);
+            bounds, tab.details_column_dividers, divider, cursor_x, renderer.StatusColumnFor(view));
 }
 
 inline void AutoFitPaneColumn(Tab& tab, const ui::PaneViewModel& view,
@@ -82,7 +82,7 @@ inline void AutoFitPaneColumn(Tab& tab, const ui::PaneViewModel& view,
             return;
         }
     }
-    if (!view.is_search && view.media_columns >= 1 && view.media_columns <= 3) {
+    if (!view.is_search && view.media_columns >= 1 && view.media_columns <= ui::kMediaProfileCount) {
         const auto layout = renderer.DetailsColumns(bounds, view);
         if (divider < 0 || divider >= layout.count - 1) return;
         for (int side : {divider, divider + 1}) {
@@ -96,6 +96,6 @@ inline void AutoFitPaneColumn(Tab& tab, const ui::PaneViewModel& view,
     }
     renderer.AutoFitColumnDivider(bounds, tab.details_column_dividers,
                                    view.is_search, tab.search_column_dividers, divider,
-                                   view.cloud_status_column);
+                                   renderer.StatusColumnFor(view));
 }
 }

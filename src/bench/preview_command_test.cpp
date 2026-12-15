@@ -66,6 +66,30 @@ int main() {
           "partial playable animation reports loaded and declared frame counts");
     check(PreviewNotice(L"offline-placeholder").empty(), "cloud placeholders show the download card, not a failure notice");
     check(!PreviewNotice(L"docx-reading").empty(), "DOCX reading limitations stay outside document text");
+    pulse::preview::Integrity office;
+    office.state = pulse::preview::IntegrityState::Partial;
+    office.reason = pulse::preview::IntegrityReason::ReadingConversion;
+    check(PreviewNotice(L"office-reading", {}, office).empty() && PreviewNotice({}, {}, office).empty() &&
+          !PreviewNotice(L"docx-reading", {}, office).empty(),
+          "Office reading mode never fabricates a size limit or removes the specific Word advisory");
+    auto rows = office;
+    rows.reason = pulse::preview::IntegrityReason::OnDemand;
+    rows.unit = pulse::preview::IntegrityUnit::Sheets;
+    rows.total = rows.loaded = 1;
+    check(PreviewNotice({}, {}, rows).empty(), "pending rows do not claim that the preview was clipped");
+    rows.total = 2;
+    check(!PreviewNotice({}, {}, rows).empty(), "additional worksheets keep their on-demand notice");
+    office.reason = pulse::preview::IntegrityReason::Limit;
+    const auto limited = PreviewNotice({}, {}, office);
+    office.reason = pulse::preview::IntegrityReason::ReadFailure;
+    office.loaded = 2;
+    office.total = 3;
+    const auto missing = PreviewNotice(L"office-reading", {}, office);
+    check(!limited.empty() && missing != limited && missing.find(L"2 / 3") != std::wstring::npos,
+          "actual Office limits and missing pages still give distinct notices");
+    check(!PreviewNotice(L"pdf-password").empty() && !PreviewNotice(L"pdf-load-failed").empty() &&
+          PreviewNotice(L"pdf-password") != PreviewNotice(L"pdf-load-failed"),
+          "PDF password and unreadable file have distinct actionable notices");
     check(!PreviewNotice(L"udf-preview-unavailable").empty() &&
           !PreviewNotice(L"compressed-stream-preview-read-failed").empty(), "archive failures have explicit notices");
     return failed ? 1 : 0;

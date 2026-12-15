@@ -296,14 +296,189 @@ bool Workbook(const fs::path& path, const std::string& date, const std::string& 
     });
 }
 }
+static void CheckTableBoundaries(const fs::path& root, const auto& check) {
+    using namespace pulse::preview;
+    uint32_t bytes = 0;
+    const std::string cells =
+        "<c r=\"A1\" s=\"1\"><v>0</v></c><c r=\"B1\" s=\"1\"><v>1</v></c>"
+        "<c r=\"C1\" s=\"1\"><v>59</v></c><c r=\"D1\" s=\"1\"><v>60</v></c>"
+        "<c r=\"E1\" s=\"1\"><v>61</v></c><c r=\"F1\" s=\"2\"><f>ignored</f><v>45000.5</v></c>"
+        "<c r=\"G1\"><v>45000</v></c>";
+    for (const std::string flag : {"", " date1904=\"0\"", " date1904=\"false\"", " date1904=\"1\"", " date1904=\"true\""}) {
+        const bool modern = flag.find("\"1\"") != std::string::npos || flag.find("\"true\"") != std::string::npos;
+        const auto file = root / L"dates.xlsx";
+        check(Workbook(file, flag, cells), "write private date workbook");
+        std::wstring payload;
+        const bool made = MakeXlsxTable(file.wstring(), payload, bytes);
+        const auto row = Fields(payload, L'R');
+        check(made && row.size() == 8 &&
+            row[1] == (modern ? L"1904-01-01" : L"1899-12-31") &&
+            row[2] == (modern ? L"1904-01-02" : L"1900-01-01") &&
+            row[3] == (modern ? L"1904-02-29" : L"1900-02-28") &&
+            row[4] == (modern ? L"1904-03-01" : L"1900-02-29") &&
+            row[5] == (modern ? L"1904-03-02" : L"1900-03-01"),
+            "workbook date system and early serial boundaries are honored");
+        check(row.size() == 8 && row[6] == (modern ? L"2027-03-16 12:00" : L"2023-03-15 12:00") &&
+            row[7] == L"45000", "cached numeric date/time uses workbook epoch while plain number stays numeric");
+        const auto first_row = row;
+        check(MakeXlsxTable(file.wstring(), payload, bytes, 1) && Fields(payload, L'R') == first_row,
+            "lazy sheet selection retains workbook date system");
+    }
+    for (size_t count : {size_t{1999}, size_t{2000}, size_t{2001}, size_t{32766}, size_t{32767}, size_t{32768}}) {
+        for (bool surrogate : {false, true}) {
+            std::wstring text(count - (surrogate ? 2 : 0), L'x');
+            std::string xml(count - (surrogate ? 2 : 0), 'x');
+            if (surrogate) { text += L"\U0001F600"; xml += "\xF0\x9F\x98\x80"; }
+            Bytes utf16{0xff, 0xfe};
+            for (wchar_t c : text) { utf16.push_back(static_cast<unsigned char>(c)); utf16.push_back(static_cast<unsigned char>(c >> 8)); }
+            const auto csv = root / L"clip.csv";
+            check(Write(csv, utf16), "write private UTF16 CSV boundary");
+            bool truncated = false; pulse::ipc::PreviewTextEncoding encoding{};
+            std::wstring payload;
+            const bool csv_ok = MakeCsvTable(csv.wstring(), L".csv", payload, bytes, truncated, encoding);
+            auto row = Fields(payload, L'R');
+            check(csv_ok && truncated == (count > 2000) && ValidUtf16(payload) &&
+                row.size() == 2 && (count > 2000 ? row[1].ends_with(L"\x2026") : row[1] == text),
+                "CSV exact cell boundary marks loss and never splits a surrogate pair");
+            for (bool shared : {false, true}) {
+                const auto xlsx = root / L"clip.xlsx";
+                const auto cell = shared ? "<c r=\"A1\" t=\"s\"><v>0</v></c>" :
+                    "<c r=\"A1\" t=\"inlineStr\"><is><t>" + xml + "</t></is></c>";
+                check(Workbook(xlsx, "", cell, xml) && MakeXlsxTable(xlsx.wstring(), payload, bytes),
+                    "read private inline/shared-string workbook");
+                const auto sheet = Fields(payload, L'S'); row = Fields(payload, L'R');
+                check(sheet.size() > 5 && sheet[5] == (count > 32767 ? L"1" : L"0") &&
+                    ValidUtf16(payload) && row.size() == 2 &&
+                    (count > 32767 ? row[1] == text.substr(0, surrogate ? 32766 : 32767) + L"\x2026" :
+                                     row[1] == text),
+                    "XLSX inline/shared cell preserves full Excel limit and clips on UTF16 boundaries");
+            }
+        }
+    }
+    {
+        // Parts named by relationships rather than by convention, cells
+        // without r, and formulas without a cached value (shared members too).
+        const auto file = root / L"renamed.xlsx";
+        const std::string kRel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+        const std::string sheet =
+            "<worksheet><sheetData>"
+            "<row r=\"1\"><c t=\"s\"><v>0</v></c><c t=\"s\"><v>1</v></c><c><v>2</v></c></row>"
+            "<row r=\"2\"><c r=\"A2\"><v>3</v></c><c r=\"B2\"><f t=\"shared\" ref=\"B2:B3\" si=\"0\">A2*2</f></c>"
+            "<c r=\"C2\"><f>SUM($A$2:A2)</f></c></row>"
+            "<row r=\"3\"><c r=\"A3\"><v>4</v></c><c r=\"B3\"><f t=\"shared\" si=\"0\"/></c></row>"
+            "</sheetData></worksheet>";
+        check(preview_fixture::Zip(file, {
+            {"_rels/.rels", "<Relationships><Relationship Id=\"rId1\" Type=\"" + kRel +
+                "officeDocument\" Target=\"book/main.xml\"/></Relationships>"},
+            {"book/main.xml", "<workbook xmlns:r=\"" + kRel.substr(0, kRel.size() - 1) + "\"><sheets><sheet name=\"Data\" r:id=\"rId1\"/></sheets></workbook>"},
+            {"book/_rels/main.xml.rels", "<Relationships><Relationship Id=\"rId1\" Type=\"" + kRel +
+                "worksheet\" Target=\"sheets/data.xml\"/><Relationship Id=\"rId2\" Type=\"" + kRel +
+                "sharedStrings\" Target=\"/book/strings.xml\"/></Relationships>"},
+            {"book/sheets/data.xml", sheet},
+            {"book/strings.xml", "<sst><si><t>Name</t></si><si><t>Total</t></si></sst>"}}),
+            "write private workbook with renamed parts");
+        std::wstring payload;
+        const bool made = MakeXlsxTable(file.wstring(), payload, bytes);
+        std::vector<std::vector<std::wstring>> rows;
+        for (size_t at = 0; (at = payload.find(L"\nR\t", at)) != std::wstring::npos; ++at)
+            rows.push_back(Fields(payload.substr(at + 1), L'R'));
+        check(made && rows.size() == 3 && rows[0].size() == 4 && rows[0][1] == L"Name" &&
+            rows[0][2] == L"Total" && rows[0][3] == L"2",
+            "XLSX parts follow relationships; cells without r take the next column");
+        check(rows.size() == 3 && rows[1].size() == 4 && rows[2].size() == 4 &&
+            rows[1][2] == L"=A2*2" && rows[1][3] == L"=SUM($A$2:A2)" && rows[2][2] == L"=A3*2",
+            "XLSX formulas without a cached value preserve their text, shared members shifted");
+        check(payload.find(L"\nV\t1\t1\t6\n") != std::wstring::npos &&
+              payload.find(L"\nV\t1\t2\t3\n") != std::wstring::npos &&
+              payload.find(L"\nV\t2\t1\t8\n") != std::wstring::npos,
+              "uncached shared members also provide calculated display values");
+        SheetModel model; std::wstring model_error;
+        check(ReadXlsxModel(file.wstring(), 4, 4, model, &model_error) && model.grid.size() == 4 &&
+            model.grid[0][0] == L"Name" && model.grid[0][1] == L"Total" &&
+            model.grid[1][1] == L"=A2*2" && model.grid[1][2] == L"=SUM($A$2:A2)" &&
+            model.grid[2][1] == L"=A3*2",
+            "sheet sketch follows renamed parts, cells without r and uncalculated formulas");
+        check(ShiftFormula(L"SUM($A$1:B2)*Sheet2!C3+\"A1\"&'Q1 data'!D4+LOG10(A1)+T[Col1]", 2, 1) ==
+                L"SUM($A$1:C4)*Sheet2!D5+\"A1\"&'Q1 data'!E6+LOG10(B3)+T[Col1]" &&
+            ShiftFormula(L"A1+$B$2", -1, 0) == L"#REF!+$B$2" &&
+            ResolvePartTarget("xl/workbook.xml", "../custom/./s.xml") == "custom/s.xml",
+            "shared formula references shift like Excel; part targets resolve");
+    }
+    const auto csv = root / L"source.csv";
+    { std::ofstream file(csv); for (int i = 0; i < 700; ++i) file << std::string(100, 'a') << '\n'; }
+    std::wstring payload; bool truncated = false; pulse::ipc::PreviewTextEncoding encoding{};
+    check(MakeCsvTable(csv.wstring(), L".csv", payload, bytes, truncated, encoding) && truncated,
+        "CSV source-view character cap also reports incomplete content");
+    const auto empty_csv = root / L"quoted-empty.csv";
+    const std::string empty_records = "name\r\n\"\"\r\n\r\nAda\r\n\"\"";
+    check(Write(empty_csv, Bytes(empty_records.begin(), empty_records.end())) &&
+        MakeCsvTable(empty_csv.wstring(), L".csv", payload, bytes, truncated, encoding) && !truncated &&
+        payload.find(L"\nR\tname\nR\t\nR\tAda\nR\t\nX\t") != std::wstring::npos,
+        "CSV keeps quoted empty records, including at EOF, but skips blank lines");
+}
+
 int wmain(int argc, wchar_t** argv) {
     using namespace pulse::preview;
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     int failures = 0;
     auto check = [&](bool ok, const char* text) { printf("[%s] %s\n", ok ? "PASS" : "FAIL", text); failures += !ok; return ok; };
+    // Use real, differently coloured GDI bitmaps; neither Explorer's cache nor
+    // a third-party file/handler is needed for a deterministic quality comparison.
+    const auto test_shell_quality = [&] {
+        const auto bitmap = [](UINT edge, unsigned char blue) -> HBITMAP {
+            BITMAPINFO info{}; auto& h = info.bmiHeader; h.biSize = sizeof(h);
+            h.biWidth = static_cast<LONG>(edge); h.biHeight = -static_cast<LONG>(edge / 2);
+            h.biPlanes = 1; h.biBitCount = 32; h.biCompression = BI_RGB;
+            void* bits = nullptr;
+            HBITMAP image = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+            if (image && bits) {
+                auto* px = static_cast<unsigned char*>(bits);
+                for (size_t i = 0; i < static_cast<size_t>(edge) * (edge / 2) * 4; i += 4) {
+                    px[i] = blue; px[i + 1] = px[i + 2] = 0; px[i + 3] = 255;
+                }
+            }
+            return image;
+        };
+        const auto low = static_cast<WTS_CACHEFLAGS>(WTS_LOWQUALITY | WTS_CACHED);
+        const auto run = [&](bool detail, WTS_CACHEFLAGS flags, UINT available, UINT calls_expected,
+                             UINT expected_edge, bool fresh, const char* label, UINT cached_edge = 64) {
+            const auto cache = bitmap(cached_edge, 0x16); UINT calls = 0, w = 0, h = 0, stride = 0;
+            std::vector<uint8_t> pixels;
+            const auto extract = [&](UINT edge, HBITMAP& image, WTS_ALPHATYPE& alpha) {
+                ++calls; if (edge != 512 || !available) return false;
+                image = bitmap(available, 0xaf); alpha = WTSAT_RGB; return image != nullptr;
+            };
+            const bool ok = cache && CopyCachedShellPreview(cache, WTSAT_RGB, flags, 512, detail, extract, pixels, w, h, stride);
+            check(ok && w == expected_edge && h == expected_edge / 2 && stride == w * 4 && !pixels.empty() &&
+                pixels[0] == (fresh ? 0xaf : 0x16) && calls == calls_expected, label);
+            if (cache) DeleteObject(cache);
+        };
+        run(true, low, 512, 1, 512, true, "low-quality cache upgrades to requested 512px provider image");
+        run(true, low, 192, 1, 192, true, "partial resolution improvement beats the cached 64px image");
+        run(true, low, 32, 1, 64, false, "smaller provider result does not replace a better cache entry");
+        run(true, low, 64, 1, 64, false, "identical low resolution keeps cached pixels");
+        run(true, low, 0, 1, 64, false, "unavailable provider preserves cached image");
+        run(true, low, 512, 1, 512, true, "target-sized fresh pixels replace a scaled LOWQUALITY entry", 512);
+        run(true, low, 512, 1, 768, false, "a smaller target-sized bitmap does not displace a larger cache entry", 768);
+        run(true, WTS_CACHED, 512, 0, 64, false, "cache not marked low quality does not call provider");
+        run(false, low, 512, 0, 64, false, "grid and cache-only hits never run provider");
+    };
+    if (argc == 1) test_shell_quality();
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--shell-thumbnail-quality") {
+        test_shell_quality(); CoUninitialize(); return failures ? 1 : 0;
+    }
     const auto parent = fs::absolute(L"bench_data"); fs::create_directories(parent);
     const auto root = parent / (L"preview-data-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
     if (!fs::create_directory(root)) return 1;
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--tables") {
+        CheckTableBoundaries(root, check);
+        std::error_code error;
+        if (root.parent_path() == parent && root.filename().wstring().starts_with(L"preview-data-"))
+            fs::remove_all(root, error);
+        check(!error && !fs::exists(root), "private table fixtures removed");
+        CoUninitialize();
+        return failures ? 1 : 0;
+    }
     if (argc >= 2 && std::wstring_view(argv[1]) == L"--psd-progressive") {
         const auto jpeg = JpegSolid(160, 120, 0, 255, 0);
         auto data = OpaquePsd(11648, 8736, jpeg, 160, 120);
@@ -523,112 +698,7 @@ int wmain(int argc, wchar_t** argv) {
             (swop ? pixels[0] > 150 && pixels[1] < 220 && pixels[2] < 80 : pixels[1] == 255),
             "CMYK PSD without a profile is converted as SWOP, not by subtracting ink");
     }
-    uint32_t bytes = 0;
-    const std::string cells =
-        "<c r=\"A1\" s=\"1\"><v>0</v></c><c r=\"B1\" s=\"1\"><v>1</v></c>"
-        "<c r=\"C1\" s=\"1\"><v>59</v></c><c r=\"D1\" s=\"1\"><v>60</v></c>"
-        "<c r=\"E1\" s=\"1\"><v>61</v></c><c r=\"F1\" s=\"2\"><f>ignored</f><v>45000.5</v></c>"
-        "<c r=\"G1\"><v>45000</v></c>";
-    for (const std::string flag : {"", " date1904=\"0\"", " date1904=\"false\"", " date1904=\"1\"", " date1904=\"true\""}) {
-        const bool modern = flag.find("\"1\"") != std::string::npos || flag.find("\"true\"") != std::string::npos;
-        const auto file = root / L"dates.xlsx";
-        check(Workbook(file, flag, cells), "write private date workbook");
-        std::wstring payload;
-        const bool made = MakeXlsxTable(file.wstring(), payload, bytes);
-        const auto row = Fields(payload, L'R');
-        check(made && row.size() == 8 &&
-            row[1] == (modern ? L"1904-01-01" : L"1899-12-31") &&
-            row[2] == (modern ? L"1904-01-02" : L"1900-01-01") &&
-            row[3] == (modern ? L"1904-02-29" : L"1900-02-28") &&
-            row[4] == (modern ? L"1904-03-01" : L"1900-02-29") &&
-            row[5] == (modern ? L"1904-03-02" : L"1900-03-01"),
-            "workbook date system and early serial boundaries are honored");
-        check(row.size() == 8 && row[6] == (modern ? L"2027-03-16 12:00" : L"2023-03-15 12:00") &&
-            row[7] == L"45000", "cached numeric date/time uses workbook epoch while plain number stays numeric");
-        const auto first_row = row;
-        check(MakeXlsxTable(file.wstring(), payload, bytes, 1) && Fields(payload, L'R') == first_row,
-            "lazy sheet selection retains workbook date system");
-    }
-    for (size_t count : {size_t{1999}, size_t{2000}, size_t{2001}}) {
-        for (bool surrogate : {false, true}) {
-            std::wstring text(count - (surrogate ? 2 : 0), L'x');
-            std::string xml(count - (surrogate ? 2 : 0), 'x');
-            if (surrogate) { text += L"\U0001F600"; xml += "\xF0\x9F\x98\x80"; }
-            Bytes utf16{0xff, 0xfe};
-            for (wchar_t c : text) { utf16.push_back(static_cast<unsigned char>(c)); utf16.push_back(static_cast<unsigned char>(c >> 8)); }
-            const auto csv = root / L"clip.csv";
-            check(Write(csv, utf16), "write private UTF16 CSV boundary");
-            bool truncated = false; pulse::ipc::PreviewTextEncoding encoding{};
-            std::wstring payload;
-            const bool csv_ok = MakeCsvTable(csv.wstring(), L".csv", payload, bytes, truncated, encoding);
-            auto row = Fields(payload, L'R');
-            check(csv_ok && truncated == (count > 2000) && ValidUtf16(payload) &&
-                row.size() == 2 && (count > 2000 ? row[1].ends_with(L"\x2026") : row[1] == text),
-                "CSV exact cell boundary marks loss and never splits a surrogate pair");
-            for (bool shared : {false, true}) {
-                const auto xlsx = root / L"clip.xlsx";
-                const auto cell = shared ? "<c r=\"A1\" t=\"s\"><v>0</v></c>" :
-                    "<c r=\"A1\" t=\"inlineStr\"><is><t>" + xml + "</t></is></c>";
-                check(Workbook(xlsx, "", cell, xml) && MakeXlsxTable(xlsx.wstring(), payload, bytes),
-                    "read private inline/shared-string workbook");
-                const auto sheet = Fields(payload, L'S'); row = Fields(payload, L'R');
-                check(sheet.size() > 5 && sheet[5] == (count > 2000 ? L"1" : L"0") &&
-                    ValidUtf16(payload) && row.size() == 2 &&
-                    (count > 2000 ? row[1].ends_with(L"\x2026") : row[1] == text),
-                    "XLSX inline/shared cell clipping propagates completeness and preserves UTF16");
-            }
-        }
-    }
-    {
-        // Parts named by relationships rather than by convention, cells
-        // without r, and formulas without a cached value (shared members too).
-        const auto file = root / L"renamed.xlsx";
-        const std::string kRel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
-        const std::string sheet =
-            "<worksheet><sheetData>"
-            "<row r=\"1\"><c t=\"s\"><v>0</v></c><c t=\"s\"><v>1</v></c><c><v>2</v></c></row>"
-            "<row r=\"2\"><c r=\"A2\"><v>3</v></c><c r=\"B2\"><f t=\"shared\" ref=\"B2:B3\" si=\"0\">A2*2</f></c>"
-            "<c r=\"C2\"><f>SUM($A$2:A2)</f></c></row>"
-            "<row r=\"3\"><c r=\"A3\"><v>4</v></c><c r=\"B3\"><f t=\"shared\" si=\"0\"/></c></row>"
-            "</sheetData></worksheet>";
-        check(preview_fixture::Zip(file, {
-            {"_rels/.rels", "<Relationships><Relationship Id=\"rId1\" Type=\"" + kRel +
-                "officeDocument\" Target=\"book/main.xml\"/></Relationships>"},
-            {"book/main.xml", "<workbook xmlns:r=\"" + kRel.substr(0, kRel.size() - 1) + "\"><sheets><sheet name=\"Data\" r:id=\"rId1\"/></sheets></workbook>"},
-            {"book/_rels/main.xml.rels", "<Relationships><Relationship Id=\"rId1\" Type=\"" + kRel +
-                "worksheet\" Target=\"sheets/data.xml\"/><Relationship Id=\"rId2\" Type=\"" + kRel +
-                "sharedStrings\" Target=\"/book/strings.xml\"/></Relationships>"},
-            {"book/sheets/data.xml", sheet},
-            {"book/strings.xml", "<sst><si><t>Name</t></si><si><t>Total</t></si></sst>"}}),
-            "write private workbook with renamed parts");
-        std::wstring payload;
-        const bool made = MakeXlsxTable(file.wstring(), payload, bytes);
-        std::vector<std::vector<std::wstring>> rows;
-        for (size_t at = 0; (at = payload.find(L"\nR\t", at)) != std::wstring::npos; ++at)
-            rows.push_back(Fields(payload.substr(at + 1), L'R'));
-        check(made && rows.size() == 3 && rows[0].size() == 4 && rows[0][1] == L"Name" &&
-            rows[0][2] == L"Total" && rows[0][3] == L"2",
-            "XLSX parts follow relationships; cells without r take the next column");
-        check(rows.size() == 3 && rows[1].size() == 4 && rows[2].size() == 4 &&
-            rows[1][2] == L"=A2*2" && rows[1][3] == L"=SUM($A$2:A2)" && rows[2][2] == L"=A3*2",
-            "XLSX formulas without a cached value show their text, shared members shifted");
-        SheetModel model; std::wstring model_error;
-        check(ReadXlsxModel(file.wstring(), 4, 4, model, &model_error) && model.grid.size() == 4 &&
-            model.grid[0][0] == L"Name" && model.grid[0][1] == L"Total" &&
-            model.grid[1][1] == L"=A2*2" && model.grid[1][2] == L"=SUM($A$2:A2)" &&
-            model.grid[2][1] == L"=A3*2",
-            "sheet sketch follows renamed parts, cells without r and uncalculated formulas");
-        check(ShiftFormula(L"SUM($A$1:B2)*Sheet2!C3+\"A1\"&'Q1 data'!D4+LOG10(A1)+T[Col1]", 2, 1) ==
-                L"SUM($A$1:C4)*Sheet2!D5+\"A1\"&'Q1 data'!E6+LOG10(B3)+T[Col1]" &&
-            ShiftFormula(L"A1+$B$2", -1, 0) == L"#REF!+$B$2" &&
-            ResolvePartTarget("xl/workbook.xml", "../custom/./s.xml") == "custom/s.xml",
-            "shared formula references shift like Excel; part targets resolve");
-    }
-    const auto csv = root / L"source.csv";
-    { std::ofstream file(csv); for (int i = 0; i < 700; ++i) file << std::string(100, 'a') << '\n'; }
-    std::wstring payload; bool truncated = false; pulse::ipc::PreviewTextEncoding encoding{};
-    check(MakeCsvTable(csv.wstring(), L".csv", payload, bytes, truncated, encoding) && truncated,
-        "CSV source-view character cap also reports incomplete content");
+    CheckTableBoundaries(root, check);
     std::error_code error;
     if (root.parent_path() == parent && root.filename().wstring().starts_with(L"preview-data-"))
         fs::remove_all(root, error);

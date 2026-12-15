@@ -75,7 +75,21 @@ typedef void(PULSE_CALL *PulseWorkbenchActionFn)(void* user, PulseNotificationId
    Optional notification action callbacks run at most once on the UI thread when
    the user clicks an action button while the session remains active; stopping
    the session invalidates pending action tokens. Keep action userdata valid
-   until plugin destroy if actions are supplied. */
+   until plugin destroy if actions are supplied.
+
+   reveal_path / reveal_path_from_rect target contract:
+   - Accepts valid UTF-8 absolute drive ("C:\\...") or UNC ("\\\\server\\share") paths.
+   - In PULSE_NAVIGATE_CURRENT_TAB (0) and PULSE_NAVIGATE_NEW_TAB (1) only, also
+     accepts the following controlled virtual URI allowlist (exact lowercase):
+       * "pulse:this-pc"            -> navigate to This PC (current or new tab)
+       * "pulse:settings:<page>"    -> open a non-sensitive host settings page
+         where <page> is one of:
+           general, search, layout, appearance, view, preview,
+           shortcuts, context-menu, extensions, about
+     Sensitive pages (e.g. AI/permissions/system integration) and unknown URIs
+     are rejected with PULSE_ERROR_ARGUMENT.
+   - Virtual URIs are rejected with PULSE_ERROR_ARGUMENT in
+     PULSE_NAVIGATE_REVEAL_ITEM (2) and preview modes 3..5. */
 typedef struct PulseWorkbenchV1 {
     uint32_t size, version;
     void* context;
@@ -120,7 +134,14 @@ typedef void(PULSE_CALL *PulseWorkbenchAppearanceFn)(void* user, const PulseHost
 
 /* Append-only V2 prefix extension of PulseWorkbenchV1: adds search-tab opening,
    path reveal with optional screen-space origin rectangle (bringing hidden-to-tray
-   host windows forward cleanly), and host theme/backdrop/accent observation. */
+   host windows forward cleanly), and host theme/backdrop/accent observation.
+
+   open_search query contract:
+   - Regular query text (or "pulse:search:<q>" / "search:<q>") reveals the host
+     window and opens a search tab for that query.
+   - "pulse:quick-search:<text>" opens the floating global Quick Search window
+     pre-filled with <text> without opening a tab or bringing the main window
+     forward; returns PULSE_ERROR_UNAVAILABLE when global quick search is unavailable. */
 typedef struct PulseWorkbenchV2 {
     uint32_t size, version;
     void* context;

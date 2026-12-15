@@ -169,21 +169,51 @@ ClipboardFileRead TryReadClipboardFiles(ClipboardData& out, uint32_t expected_se
     return ClipboardFileRead::Ready;
 }
 
+namespace {
+
+bool ReadPreferredCut(IDataObject* data) {
+    FORMATETC fmt{static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT)),
+                  nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM medium{};
+    bool cut = false;
+    if (SUCCEEDED(data->GetData(&fmt, &medium))) {
+        if (medium.tymed == TYMED_HGLOBAL && medium.hGlobal && GlobalSize(medium.hGlobal) >= sizeof(DWORD)) {
+            if (const auto* value = static_cast<const DWORD*>(GlobalLock(medium.hGlobal))) {
+                cut = PreferredEffectIsCut(*value);
+                GlobalUnlock(medium.hGlobal);
+            }
+        }
+        ReleaseStgMedium(&medium);
+    }
+    return cut;
+}
+
+} // namespace
+
 HRESULT PasteShellClipboardAtSequence(const std::wstring& dir, uint32_t expected_sequence,
                                      const std::atomic_bool* cancelled) {
-    const auto cancelled_now = [&] { return cancelled && cancelled->load(); };
     if (dir.empty()) return E_INVALIDARG;
-    if (cancelled_now()) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
-    if (GetClipboardSequenceNumber() != expected_sequence) return HRESULT_FROM_WIN32(ERROR_RETRY);
+    const auto ready = [&]() -> HRESULT {
+        if (cancelled && cancelled->load()) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        if (!expected_sequence || GetClipboardSequenceNumber() != expected_sequence)
+            return HRESULT_FROM_WIN32(ERROR_RETRY);
+        return S_OK;
+    };
+    HRESULT hr = ready();
+    if (FAILED(hr)) return hr;
     const HRESULT init = OleInitialize(nullptr);
     if (FAILED(init)) return init;
     struct Apartment { ~Apartment() { OleUninitialize(); } } apartment;
     IDataObject* data = nullptr;
-    HRESULT hr = OleGetClipboard(&data);
+    hr = OleGetClipboard(&data);
     if (FAILED(hr) || !data) return FAILED(hr) ? hr : E_FAIL;
     struct Source { IDataObject* value; ~Source() { value->Release(); } } source{data};
-    if (GetClipboardSequenceNumber() != expected_sequence) return HRESULT_FROM_WIN32(ERROR_RETRY);
-    if (cancelled_now()) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    if (FAILED(hr = ready())) return hr;
+    // Verified path lists use ReadClipboard/TryReadClipboardFiles. Here the
+    // source could be a phone folder. Do not ask an opaque provider to move
+    // (and delete) it, or silently convert an explicit cut into a copy.
+    if (ReadPreferredCut(data)) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+    if (FAILED(hr = ready())) return hr;
     IShellItem* folder = nullptr;
     hr = SHCreateItemFromParsingName(path::StripExtendedPathPrefix(dir).c_str(), nullptr,
                                     IID_PPV_ARGS(&folder));
@@ -193,57 +223,26 @@ HRESULT PasteShellClipboardAtSequence(const std::wstring& dir, uint32_t expected
     folder->Release();
     if (FAILED(hr) || !drop) return FAILED(hr) ? hr : E_NOINTERFACE;
     struct Target { IDropTarget* value; ~Target() { value->Release(); } } target{drop};
-    DWORD wanted = DROPEFFECT_COPY;
-    FORMATETC fmt{static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT)),
-                  nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
-    STGMEDIUM medium{};
-    if (SUCCEEDED(data->GetData(&fmt, &medium))) {
-        if (medium.tymed == TYMED_HGLOBAL && GlobalSize(medium.hGlobal) >= sizeof(DWORD)) {
-            if (const auto* value = static_cast<const DWORD*>(GlobalLock(medium.hGlobal))) {
-                if (PreferredEffectIsCut(*value)) wanted = DROPEFFECT_MOVE;
-                GlobalUnlock(medium.hGlobal);
-            }
-        }
-        ReleaseStgMedium(&medium);
-    }
-    if (cancelled_now()) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
-    const DWORD keys = MK_LBUTTON | (wanted == DROPEFFECT_MOVE ? MK_SHIFT : MK_CONTROL);
+    if (FAILED(hr = ready())) return hr;
+    constexpr DWORD keys = MK_LBUTTON | MK_CONTROL;
     POINTL point{};
-    DWORD effect = wanted;
+    DWORD effect = DROPEFFECT_COPY;
     hr = drop->DragEnter(data, keys, point, &effect);
     if (FAILED(hr)) return hr;
-    if (!(effect & wanted) || cancelled_now()) {
+    hr = ready();
+    if (FAILED(hr) || !(effect & DROPEFFECT_COPY)) {
         drop->DragLeave();
-        return HRESULT_FROM_WIN32(cancelled_now() ? ERROR_CANCELLED : ERROR_NOT_SUPPORTED);
+        return FAILED(hr) ? hr : HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
     }
-    effect = wanted;
+    effect = DROPEFFECT_COPY;
     hr = drop->Drop(data, keys, point, &effect);
-    if (SUCCEEDED(hr) && !(effect & wanted)) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    if (SUCCEEDED(hr) && !(effect & DROPEFFECT_COPY)) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
     return hr;
 }
 
 bool PasteShellClipboard(const std::wstring& dir) {
     return PasteShellClipboardAtSequence(dir, GetClipboardSequenceNumber()) == S_OK;
 }
-
-namespace {
-
-bool ReadPreferredCut(IDataObject* data) {
-    FORMATETC fmt{ static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT)),
-                   nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
-    STGMEDIUM medium{};
-    bool cut = false;
-    if (SUCCEEDED(data->GetData(&fmt, &medium))) {
-        if (const DWORD* preferred = static_cast<const DWORD*>(GlobalLock(medium.hGlobal))) {
-            cut = PreferredEffectIsCut(*preferred);
-            GlobalUnlock(medium.hGlobal);
-        }
-        ReleaseStgMedium(&medium);
-    }
-    return cut;
-}
-
-} // namespace
 
 bool WriteShellItemsClipboard(const std::vector<std::wstring>& shell_ids, bool cut) {
     if (shell_ids.empty()) return false;

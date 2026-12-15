@@ -102,6 +102,7 @@ std::wstring ToWin32LongPath(std::wstring_view path) {
 }
 
 VolumeFsTag FsTagFromName(std::wstring_view file_system) {
+    if (EqualsOrdinalIgnoreCase(file_system, L"ReFS")) return VolumeFsTag::ReFs;
     if (EqualsOrdinalIgnoreCase(file_system, L"FAT32")) return VolumeFsTag::Fat32;
     if (EqualsOrdinalIgnoreCase(file_system, L"EXFAT")) return VolumeFsTag::ExFat;
     if (EqualsOrdinalIgnoreCase(file_system, L"FAT") ||
@@ -115,6 +116,7 @@ VolumeFsTag FsTagFromName(std::wstring_view file_system) {
 std::wstring_view FsNameFromTag(VolumeFsTag tag, VolumeBackend backend) {
     switch (tag) {
     case VolumeFsTag::Fat32: return L"FAT32";
+    case VolumeFsTag::ReFs: return L"ReFS";
     case VolumeFsTag::ExFat: return L"exFAT";
     case VolumeFsTag::Fat: return L"FAT";
     case VolumeFsTag::UnknownOrNtfs:

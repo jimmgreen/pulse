@@ -95,6 +95,22 @@ void Replays() {
         return result.samples > 0 && result.estimates * 10 >= result.samples * 7 &&
             result.error / static_cast<double>((std::max)(size_t{1}, result.estimates)) <= maximum_mean;
     };
+    {
+        // Measured in Pulse (12-11): a folder with five 1 GB files copied first, then
+        // 20 folders of 150 small files (~0.6 ms each there). Closing each large file costs ~0.1 s; that
+        // must not become the forecast for the 3,000 small files still to come.
+        std::vector<Item> items;
+        items.push_back({0, 0.001, 0, true});
+        items.push_back({0, 0.001, 0, true});
+        for (unsigned i = 0; i < 5; ++i) items.push_back({1ull << 30, 0.10, 5.1});
+        for (unsigned d = 0; d < 20; ++d) {
+            items.push_back({0, 0.001, 0, true});
+            items.insert(items.end(), 150, {8192, 0.0006, 0.00004});
+        }
+        const auto big_first = Replay("large-then-small-files", items, 3, 25);
+        Check(accurate(big_first, 4.0) && big_first.worst <= 8.0,
+            "a large-file close cost is not extrapolated to thousands of small files");
+    }
     std::vector<Item> items(240, {8ull << 20, 0.01, 0.25});
     Check(accurate(Replay("large-files", items, 4), 2.5), "large-file ETA preserves useful coverage and low mean error");
     items.assign(3000, {0, 0.01, 0});
@@ -200,6 +216,114 @@ void NoisyTransitions() {
     Check(missing <= 1 && worst <= 12 && error / (samples - missing) <= 6,
         "an initial extreme outlier cannot block learning a subsequent stable slower rate");
 }
+void ParallelBatchTiming() {
+    // The same number of files takes two seconds per cycle. Alternating
+    // one-second bursts should not teach the model only the faster half.
+    for (const bool directories : {false, true}) {
+        TransferEtaEstimator model;
+        model.Reset(0);
+        constexpr uint64_t files = 16000, size = 4096;
+        const TransferWork total{files * size, files, directories ? 32ull : 0ull};
+        uint64_t copied = 0;
+        double error = 0, worst = 0;
+        unsigned estimates = 0;
+        for (uint64_t i = 1; i < 160; ++i) {
+            copied += ((i - 1) / 4) % 2 ? 60 : 140;
+            model.Observe(i * 250, {{copied * size, copied, directories ? copied / 1000 : 0}, total, true}, true);
+            if (i < 32 || !model.seconds()) continue;
+            const double delta = std::abs(static_cast<double>(model.seconds()) - (160 - i) * 0.25);
+            ++estimates;
+            error += delta;
+            worst = (std::max)(worst, delta);
+        }
+        Check(estimates == 128 && error / estimates < 1.0 && worst <= 4.0,
+            directories ? "file burst correction preserves independent directory costs" :
+                          "alternating parallel batches account for time in the slower half");
+    }
+}
+void SustainedRateChanges() {
+    // Both rates are within the old abrupt-change thresholds. Include ordinary
+    // callback jitter and check the time to adapt, not just the settled tail.
+    for (const bool bytes : {false, true}) {
+        for (const uint64_t step : {16ull, 36ull}) {
+            constexpr uint64_t unit = 1ull << 20;
+            const auto work = [bytes](uint64_t amount) -> TransferWork {
+                return bytes ? TransferWork{amount * unit, 0, 0} : TransferWork{0, amount, 0};
+            };
+            TransferEtaEstimator model;
+            model.Reset(0);
+            uint64_t done = 0;
+            const auto total = work(32 * 24 + 240 * step);
+            double error = 0, worst = 0;
+            unsigned known = 0, samples = 0;
+            for (uint64_t i = 1; i <= 64; ++i) {
+                done += i <= 32 ? 24 : (i % 2 ? step - 1 : step + 1);
+                model.Observe(i * 250, {work(done), total, true});
+                if (i < 44) continue;
+                ++samples;
+                if (!model.seconds()) continue;
+                const double delta = std::abs(static_cast<double>(model.seconds()) - (68.0 - i * 0.25));
+                ++known;
+                error += delta;
+                worst = (std::max)(worst, delta);
+            }
+            std::printf("ETA_STEP work=%s step=%llu samples=%u estimates=%u mae_s=%.3f max_error_s=%.3f\n",
+                bytes ? "bytes" : "items", static_cast<unsigned long long>(step), samples, known,
+                known ? error / known : -1.0, worst);
+            Check(known == samples && error <= samples * 1.5 && worst <= 3,
+                "a stable moderate rate change replaces the old throughput within three seconds");
+        }
+    }
+    TransferEtaEstimator model;
+    model.Reset(0);
+    TransferWorkProgress stream{{}, {0, 6000, 0}, true};
+    for (uint64_t tick = 250; tick <= 9500; tick += 250) {
+        stream.completed.files += tick <= 8000 ? 25 : 16;
+        model.Observe(tick, stream);
+    }
+    Check(model.seconds() >= 48 && model.seconds() <= 62,
+        "a brief moderate dip cannot become the speed for the rest of the selection");
+    ++stream.completed.files;
+    model.Observe(9550, stream);
+    model.Observe(9800, stream);
+    model.Observe(12550, stream);
+    Check(model.seconds() == 0, "duplicate polls between fits cannot postpone the stall deadline");
+}
+#ifdef _WIN32
+void RateCountdown() {
+    for (const bool items : {false, true}) {
+        pulse::ops::TransferRateEstimator rate;
+        if (items) rate.SetEtaFloor(0);
+        const uint64_t unit = items ? 1 : 1ull << 20;
+        rate.Reset(0, 0);
+        double error = 0, worst = 0;
+        unsigned samples = 0;
+        for (uint64_t i = 1; i < 400; ++i) {
+            rate.Observe(i * 100, i * unit, 400 * unit);
+            if (i < 120) continue;
+            const double delta = std::abs(static_cast<double>(rate.eta_seconds()) - (400 - i) / 10.0);
+            ++samples;
+            error += delta;
+            worst = (std::max)(worst, delta);
+        }
+        std::printf("ETA_RATE work=%s samples=%u mae_s=%.3f max_error_s=%.3f tail=%llu\n",
+            items ? "items" : "bytes", samples, error / samples, worst, rate.eta_seconds());
+        Check(rate.eta_seconds() == 1 && error / samples < 1.0 && worst <= 1.1,
+            "a steady rate counts down to the last second without accumulating smoothing lag");
+        rate.Observe(40000, 400 * unit, 400 * unit);
+        Check(rate.eta_seconds() == 0, "completion clears the rate countdown immediately");
+        rate.Reset(0, 0);
+        for (uint64_t i = 1; i <= 200; ++i) rate.Observe(i * 100, i * unit, 400 * unit);
+        rate.Observe(20100, 201 * unit, 211 * unit);
+        Check(rate.eta_seconds() == 1, "a smaller total takes effect without waiting for the next rate fit");
+        rate.Observe(24100, 201 * unit, 211 * unit);
+        Check(rate.eta_seconds() == 0 && rate.speed() == 0, "a stalled counter cannot retain the old ETA");
+        rate.Observe(25100, 202 * unit, 211 * unit);
+        rate.Observe(25000, 203 * unit, 211 * unit);
+        Check(rate.eta_seconds() == 0, "a backwards clock starts a fresh rate window");
+    }
+}
+#endif
 void EarlyObservations() {
     TransferEtaEstimator control, faster;
     control.Reset(0); faster.Reset(0);
@@ -887,8 +1011,10 @@ int main(int argc, char** argv) {
         return failures ? 1 : 0;
     }
     Replays(); Boundaries();
+    if (!legacy) { SustainedRateChanges(); ParallelBatchTiming(); }
     if (!legacy) { NoisyTransitions(); EarlyObservations(); TimeWeightedStartup(); StartupIntervalRecovery(); QueueStartupAndSlowdown(); ConcurrentStartupCost(); LargeCopyPhases(); LargeCopyConfidence(); ResidualRecovery(); }
 #ifdef _WIN32
+    if (!legacy) RateCountdown();
     if (!legacy) { NativeCounters(false, 1); NativeCounters(false, 4); NativeCounters(true, 4); }
 #endif
     std::printf("TRANSFER_ETA_RESULT mode=%s checks=%d failures=%d\n", legacy ? "legacy" : "workload", checks, failures);

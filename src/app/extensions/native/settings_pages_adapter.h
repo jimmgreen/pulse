@@ -27,8 +27,20 @@ public:
     std::vector<SettingsTabDescriptor> Tabs() const;
     SettingsPageStatus PageStatus(uint64_t page) const;
     bool HasSidePreview(uint64_t page) const;
-    bool Show(uint64_t page, RECT bounds, bool dark, D2D1_COLOR_F accent, float scale, D2D1_COLOR_F wash = {0, 0, 0, 0});
+    bool Show(uint64_t page, RECT bounds, bool dark, D2D1_COLOR_F accent, float scale, const ui::EmbeddedSurface& surface = {});
+    // Every tab's views shown parked at bounds and drawn; true when page's can move in (or it
+    // has none). Inactive tabs mount at parked_bounds (baseline, header_scroll == 0) only when
+    // mount_parked is true so header scrolling never resizes or renders parked tabs.
+    bool Mount(uint64_t page, RECT bounds, bool dark, D2D1_COLOR_F accent, float scale,
+               const ui::EmbeddedSurface& surface, const RECT* parked_bounds = nullptr,
+               bool mount_parked = true);
+    // Pushes an updated EmbeddedSurface to only the currently active visible tab + its split preview.
+    void UpdateActiveSurface(uint64_t page, const ui::EmbeddedSurface& surface);
+    // True while the active tab (or its split preview) is running its smooth-scroll pump.
+    bool IsActiveScrolling(uint64_t page) const noexcept;
     void Hide();
+    // Every shown view parked outside the owner (UiAdapter::ParkEmbedded); Show brings it back.
+    void Park();
     void Close();
     bool InCallback() const;
     UiAdapter& Ui();

@@ -2,6 +2,7 @@
 #include "shell_icons.h"
 #include "../common/path_utils.h"
 #include "../common/shell_id.h"
+#include "../fs/cloud_state.h"
 #include "../fs/drive_kind.h"
 
 #include <commoncontrols.h>
@@ -12,6 +13,8 @@
 #include <cwctype>
 #include <algorithm>
 #include <cmath>
+#include <mutex>
+#include <unordered_map>
 
 namespace pulse::ui {
 
@@ -29,6 +32,65 @@ std::wstring LowerExt(const std::wstring& name) {
     std::wstring ext = name.substr(dot);
     for (auto& c : ext) c = static_cast<wchar_t>(std::towlower(c));
     return ext;
+}
+
+// A file type whose icon comes from each file - DefaultIcon "%1" or a
+// ShellEx\IconHandler (广联达 .GBQ7 picks its icon from a header inside the
+// file) - has no meaningful per-extension icon. Answered from the registry once
+// per extension: a few key reads, then a map lookup per draw.
+std::mutex g_per_file_icon_mutex;
+std::unordered_map<std::wstring, bool> g_per_file_icon_types;
+
+bool ClassHasPerFileIcon(const std::wstring& cls) {
+    if (cls.empty()) return false;
+    wchar_t value[MAX_PATH]{};
+    DWORD bytes = sizeof(value) - sizeof(wchar_t);
+    if (RegGetValueW(HKEY_CLASSES_ROOT, (cls + L"\\DefaultIcon").c_str(), nullptr,
+                     RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, nullptr, value, &bytes) == ERROR_SUCCESS) {
+        const wchar_t* v = value;
+        while (*v == L' ' || *v == L'"') ++v;
+        if (v[0] == L'%' && v[1] == L'1') return true;
+    }
+    HKEY handler = nullptr;
+    if (RegOpenKeyExW(HKEY_CLASSES_ROOT, (cls + L"\\ShellEx\\IconHandler").c_str(), 0, KEY_QUERY_VALUE,
+                      &handler) == ERROR_SUCCESS) {
+        RegCloseKey(handler);
+        return true;
+    }
+    return false;
+}
+
+std::wstring RegistryDefaultString(HKEY root, const std::wstring& sub, const wchar_t* name) {
+    wchar_t value[256]{};
+    DWORD bytes = sizeof(value) - sizeof(wchar_t);
+    if (RegGetValueW(root, sub.c_str(), name, RRF_RT_REG_SZ, nullptr, value, &bytes) != ERROR_SUCCESS) return {};
+    return value;
+}
+
+bool HasPerFileIconType(const std::wstring& ext) {
+    if (ext.size() < 2) return false;
+    {
+        std::lock_guard lock(g_per_file_icon_mutex);
+        if (const auto found = g_per_file_icon_types.find(ext); found != g_per_file_icon_types.end())
+            return found->second;
+    }
+    // The type the user picked (UserChoice), the registered ProgID, then
+    // handlers on the extension itself and on SystemFileAssociations.
+    const std::wstring user_choice = RegistryDefaultString(HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\" + ext + L"\\UserChoice", L"ProgId");
+    const std::wstring progid = RegistryDefaultString(HKEY_CLASSES_ROOT, ext, nullptr);
+    const bool per_file = ClassHasPerFileIcon(user_choice) ||
+        (progid != user_choice && ClassHasPerFileIcon(progid)) || ClassHasPerFileIcon(ext) ||
+        ClassHasPerFileIcon(L"SystemFileAssociations\\" + ext);
+    std::lock_guard lock(g_per_file_icon_mutex);
+    if (g_per_file_icon_types.size() >= 1024) g_per_file_icon_types.clear();
+    g_per_file_icon_types[ext] = per_file;
+    return per_file;
+}
+
+void ForgetPerFileIconTypes() {
+    std::lock_guard lock(g_per_file_icon_mutex);
+    g_per_file_icon_types.clear();
 }
 
 // 网盘 program icons: a CLSID without a registered DefaultIcon would come
@@ -198,6 +260,7 @@ void ShellIconCache::Reset() {
 }
 
 void ShellIconCache::InvalidateAssociations() {
+    ForgetPerFileIconTypes();
     bitmaps_.clear();
     artwork_bounds_.clear();
     {
@@ -225,7 +288,9 @@ int ShellIconCache::ImageListId(float desired_pixels) noexcept {
 
 bool ShellIconCache::NeedsExactIcon(const std::wstring& name, bool is_dir,
                                     const std::wstring& path, DWORD attrs) {
-    if (path.empty()) return false;
+    // A path-based icon handler can open a cloud placeholder. Its registered
+    // type icon is resolved by extension, shared by all files of that type.
+    if (path.empty() || fs::IsCloudPlaceholder(attrs)) return false;
     // On spinning HDDs, avoid per-file SHGetFileInfoW + third-party overlay COM
     // handler queries for ordinary files/folders (which contend for the single
     // disk head). Still resolve per-file icon types, drive roots, shell
@@ -242,7 +307,9 @@ bool ShellIconCache::NeedsExactIcon(const std::wstring& name, bool is_dir,
                                         L".url", L".scr", L".msi", L".appref-ms", L".cpl"}) {
             if (ext == per_file) return true;
         }
-        return false;
+        // Types whose icon is drawn from the file itself (DefaultIcon "%1", an
+        // IconHandler) would otherwise stay on the blank generic icon.
+        return HasPerFileIconType(ext);
     }
     // Folder customizations and registered icon handlers are path-dependent.
     return true;

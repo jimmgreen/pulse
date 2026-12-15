@@ -8,12 +8,14 @@
 #include "../../tray_reveal.h"
 #include "../../../fs/fs_snapshot.h"
 #include "../../../ui/notification_toast.h"
+#include "../../../ui/settings_page_ids.h"
 #include "../../../ui/text_diff_window.h"
 #include "../../../ui/window_effect_support.h"
 #include "../../../common/localization.h"
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <string_view>
 
 namespace pulse::extensions::native {
 namespace {
@@ -41,7 +43,41 @@ uint32_t PackAccentArgb(const D2D1_COLOR_F& color) noexcept {
     return (a << 24) | (r << 16) | (g << 8) | b;
 }
 
+int ResolveAllowedSettingsPage(std::wstring_view page) noexcept {
+    if (page == L"general" || page == L"appearance") return 0;
+    if (page == L"search") return 1;
+    if (page == L"context-menu") return 2;
+    if (page == L"about") return 3;
+    if (page == L"preview") return 5;
+    if (page == L"shortcuts") return 7;
+    if (page == L"extensions") return 8;
+    if (page == L"view") return 9;
+    if (page == L"layout") return ui::kSettingsPageUiLayout;
+    return -1;
+}
+
 PulseStatus NavigateOrRevealNormalizedPath(AppState& app, const std::wstring& raw_path, uint32_t mode) {
+    if (raw_path == L"pulse:this-pc") {
+        if (mode == PULSE_NAVIGATE_CURRENT_TAB) {
+            NavigateTo(app, L"");
+            return PULSE_OK;
+        }
+        if (mode == PULSE_NAVIGATE_NEW_TAB) {
+            OpenTabAt(app, L"");
+            return PULSE_OK;
+        }
+        return PULSE_ERROR_ARGUMENT;
+    }
+    constexpr std::wstring_view kSettingsPrefix = L"pulse:settings:";
+    if (raw_path.starts_with(kSettingsPrefix)) {
+        if (mode != PULSE_NAVIGATE_CURRENT_TAB && mode != PULSE_NAVIGATE_NEW_TAB) {
+            return PULSE_ERROR_ARGUMENT;
+        }
+        const int page = ResolveAllowedSettingsPage(std::wstring_view(raw_path).substr(kSettingsPrefix.size()));
+        if (page < 0) return PULSE_ERROR_ARGUMENT;
+        OpenSettingsTab(app, page);
+        return PULSE_OK;
+    }
     const std::wstring normalized = fs::NormalizePath(raw_path);
     if (normalized.empty()) return PULSE_ERROR_ARGUMENT;
     if (mode == PULSE_NAVIGATE_CURRENT_TAB) {

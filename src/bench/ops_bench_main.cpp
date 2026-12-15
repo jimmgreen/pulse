@@ -3,9 +3,9 @@
 // --root (default: <exe dir>\opsbench); everything it creates is removed again.
 //
 //   pulse_ops_bench [--root DIR] [--files N] [--kb K] [--repeat R]
-//                   [--only copy,delete-multi,delete-tree,large,cross,recycle]
+//                   [--only copy,copy-scattered,move-scattered,delete-multi,delete-tree,large,cross,recycle]
 //                   [--cross DIR] [--large-mb M] [--recycle-files N]
-//                   [--diagnostics-root DIR outside --root] [--verify]
+//                   [--diagnostics-root DIR outside --root] [--verify] [--eta]
 //
 // "recycle" is opt-in: it sends a few files to the Recycle Bin, then undoes the
 // operation so the bin is left as it was. Machines with on-access scanners give
@@ -15,8 +15,10 @@
 #include "../common/runtime_log.h"
 #include <windows.h>
 #include <objbase.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <filesystem>
@@ -31,6 +33,7 @@ namespace fsys = std::filesystem;
 namespace {
 ops::OpsManager g_ops;
 bool g_failed = false;
+bool g_measure_eta = false;
 std::atomic<uint64_t> g_notifications{0};
 std::mutex g_ui_mutex;
 std::condition_variable g_ui_cv;
@@ -46,6 +49,7 @@ void UiThread() {
         if (g_ui_stop) return;
         g_ui_pending = false;
         lock.unlock();
+        g_ops.AcknowledgeNotify();
         (void)g_ops.Status();
     }
 }
@@ -71,16 +75,16 @@ bool WriteFixture(const std::wstring& path, const std::vector<char>& data) {
     return ok != FALSE;
 }
 
-// N files spread over ten folders, as a copied project tree would be.
-std::vector<std::wstring> MakeTree(const fsys::path& root, int files, int kb, bool flat) {
+// A project tree by default, or one file per folder for a search-result selection.
+std::vector<std::wstring> MakeTree(const fsys::path& root, int files, int kb, bool flat, int folders = 10) {
     std::vector<char> data(static_cast<size_t>(kb) * 1024);
     for (size_t i = 0; i < data.size(); ++i) data[i] = static_cast<char>('a' + i % 26);
     std::vector<std::wstring> made;
     made.reserve(static_cast<size_t>(files));
     fsys::create_directories(root);
     for (int i = 0; i < files; ++i) {
-        fsys::path folder = flat ? root : root / (L"d" + std::to_wstring(i % 10));
-        if (!flat && i < 10) fsys::create_directories(folder);
+        fsys::path folder = flat ? root : root / (L"d" + std::to_wstring(i % folders));
+        if (!flat && i < folders) fsys::create_directories(folder);
         const auto path = (folder / (L"f" + std::to_wstring(i) + L".bin")).wstring();
         if (!WriteFixture(path, data)) {
             fprintf(stderr, "[bench] could not create %ls (%lu)\n", path.c_str(), GetLastError());
@@ -97,6 +101,8 @@ void RemoveTree(const fsys::path& root) {
 }
 
 struct RunResult {
+    struct Estimate { double elapsed; uint64_t seconds, bytes, items; };
+    std::vector<Estimate> estimates;
     double seconds = 0.0;
     ops::OpStatus status;
     uint64_t notifications = 0;
@@ -115,6 +121,13 @@ RunResult Run(ops::OpRequest request) {
             if (finished.task_id == task) result.finished = true;
         if (result.finished) break;
         Sleep(1);
+        if (g_measure_eta && (result.estimates.empty() ||
+            Seconds(started) - result.estimates.back().elapsed >= 0.1)) {
+            const auto status = g_ops.Status();
+            if (status.task_id == task && status.active)
+                result.estimates.push_back({Seconds(started), status.eta_seconds, status.transferred_bytes,
+                                            status.completed_items});
+        }
         if (++polls % 500 == 0) {
             const auto now = g_ops.Status();
             fprintf(stderr, "[bench] t=%.0fs phase=%d auth=%d done=%llu/%llu item=%ls summary=%ls\n",
@@ -137,6 +150,24 @@ void Report(const char* name, const RunResult& run, double units, const char* un
            units, unit, run.seconds, run.seconds > 0 ? units / run.seconds : 0.0, unit,
            static_cast<unsigned long long>(run.notifications), ok ? "" : "  error=",
            ok ? L"" : run.status.last_error.c_str());
+    if (ok && g_measure_eta) {
+        size_t eligible = 0, estimates = 0;
+        double error = 0, worst = 0;
+        for (const auto& [elapsed, seconds, bytes, items] : run.estimates) {
+            printf("ETA_SAMPLE case=%s elapsed_s=%.3f bytes=%llu items=%llu remaining_s=%llu\n",
+                   name, elapsed, bytes, items, seconds);
+            if (elapsed < 3.0) continue; // the operation dialog hides the countdown during startup
+            ++eligible;
+            if (!seconds) continue;
+            ++estimates;
+            const double delta = std::abs(static_cast<double>(seconds) - (run.seconds - elapsed));
+            worst = (std::max)(worst, delta);
+            error += delta;
+        }
+        printf("ETA case=%s eligible=%zu estimates=%zu mae_s=%.3f max_error_s=%.3f\n", name,
+               eligible, estimates, estimates ? error / static_cast<double>(estimates) : -1.0,
+               estimates ? worst : -1.0);
+    }
 }
 
 std::wstring Arg(int argc, wchar_t** argv, const wchar_t* name, const std::wstring& fallback) {
@@ -187,8 +218,10 @@ int wmain(int argc, wchar_t** argv) {
             return 2;
         }
     }
-    for (int i = 1; i < argc; ++i)
+    for (int i = 1; i < argc; ++i) {
         if (_wcsicmp(argv[i], L"--verify") == 0) g_ops.SetVerifyCopies(true);
+        if (_wcsicmp(argv[i], L"--eta") == 0) g_measure_eta = true;
+    }
     RemoveTree(root);
     fsys::create_directories(root);
     std::thread ui(UiThread);
@@ -196,6 +229,30 @@ int wmain(int argc, wchar_t** argv) {
     printf("pulse_ops_bench root=%ls files=%d kb=%d repeat=%d\n", root.c_str(), files, kb, repeat);
 
     for (int pass = 0; pass < repeat; ++pass) {
+        for (bool move : {false, true}) {
+            if (only.empty() || !Wants(only, move ? L"move-scattered" : L"copy-scattered")) continue;
+            const auto source = root / L"scattered_src";
+            const auto target = root / L"scattered_dst";
+            const auto made = MakeTree(source, files, kb, false, files);
+            fsys::create_directories(target);
+            ops::OpRequest request;
+            request.type = move ? ops::OpType::Move : ops::OpType::Copy;
+            request.sources = made;
+            request.dest_dir = target.wstring();
+            Report(move ? "move-scattered" : "copy-scattered", Run(std::move(request)),
+                   static_cast<double>(made.size()), "files");
+            if (made.size() != static_cast<size_t>(files) ||
+                !std::all_of(made.begin(), made.end(), [&](const auto& path) {
+                    const auto output = target / fsys::path(path).filename();
+                    return fsys::exists(path) != move && fsys::is_regular_file(output) &&
+                        fsys::file_size(output) == static_cast<uintmax_t>(kb) * 1024;
+                })) {
+                fprintf(stderr, "[FAIL] scattered selection source or destination mismatch\n");
+                g_failed = true;
+            }
+            RemoveTree(source);
+            RemoveTree(target);
+        }
         if (Wants(only, L"copy")) {
             const auto source = root / L"copy_src";
             const auto target = root / L"copy_dst";
@@ -285,7 +342,12 @@ int wmain(int argc, wchar_t** argv) {
             request.type = ops::OpType::RealDelete;
             request.sources = MakeTree(folder, files, kb, true);
             const double count = static_cast<double>(request.sources.size());
+            if (request.sources.size() != static_cast<size_t>(files)) g_failed = true;
             Report("delete-multi", Run(request), count, "items");
+            if (!fsys::is_empty(folder)) {
+                fprintf(stderr, "[FAIL] delete-multi left files behind\n");
+                g_failed = true;
+            }
             RemoveTree(folder);
         }
         if (Wants(only, L"delete-tree")) {

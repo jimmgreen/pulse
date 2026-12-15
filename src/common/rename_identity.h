@@ -1,4 +1,5 @@
 #pragma once
+#include "path_utils.h"
 #include "rename_identity_types.h"
 #include <winternl.h>
 #include <filesystem>
@@ -23,12 +24,13 @@ inline DWORD Read(HANDLE handle, RenameFileIdentity& identity) {
 }
 }
 inline DWORD CaptureRenameIdentity(const std::wstring& source, RenameIdentity& identity) {
-    const auto parent = std::filesystem::path(source).parent_path().wstring();
+    const auto parent = path::ExtendForApi(std::filesystem::path(source).parent_path().wstring());
+    const auto api_source = path::ExtendForApi(source);
     rename_detail::Handle directory(CreateFileW(parent.c_str(), FILE_READ_ATTRIBUTES,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
         FILE_FLAG_BACKUP_SEMANTICS, nullptr));
     if (directory.value == INVALID_HANDLE_VALUE) return GetLastError();
-    rename_detail::Handle file(CreateFileW(source.c_str(), FILE_READ_ATTRIBUTES,
+    rename_detail::Handle file(CreateFileW(api_source.c_str(), FILE_READ_ATTRIBUTES,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
     if (file.value == INVALID_HANDLE_VALUE) return GetLastError();
@@ -38,11 +40,12 @@ inline DWORD CaptureRenameIdentity(const std::wstring& source, RenameIdentity& i
 // Keep both validated objects open without delete sharing until the rename ends.
 inline DWORD RenameIdentified(const std::wstring& source, const std::wstring& name,
                               const RenameIdentity& expected) {
-    const auto parent = std::filesystem::path(source).parent_path().wstring();
+    const auto parent = path::ExtendForApi(std::filesystem::path(source).parent_path().wstring());
+    const auto api_source = path::ExtendForApi(source);
     rename_detail::Handle directory(CreateFileW(parent.c_str(), FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY,
         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
     if (directory.value == INVALID_HANDLE_VALUE) return GetLastError();
-    rename_detail::Handle file(CreateFileW(source.c_str(), DELETE | FILE_READ_ATTRIBUTES,
+    rename_detail::Handle file(CreateFileW(api_source.c_str(), DELETE | FILE_READ_ATTRIBUTES,
         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
     if (file.value == INVALID_HANDLE_VALUE) return GetLastError();

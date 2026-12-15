@@ -9,6 +9,7 @@
 #include "../common/dialog_bundle.h"
 #include "../shell_bridge/runtime_auto_entry.h"
 #include "../shell_bridge/dialog_application_identity.h"
+#include "../common/takeover_exclusions.h"
 #include <map>
 #include <objbase.h>
 #include <sddl.h>
@@ -138,6 +139,8 @@ struct Engine {
     struct Retry { ULONGLONG next=0; unsigned count=0, unavailable=0; bool authorized=false; };
     std::map<Key,Retry> retries;
     std::map<DWORD,std::pair<FILETIME,std::wstring>> identities;
+    // Security software and the user's 不接管 list: never opened beyond the first query.
+    takeover_exclusions::Watcher exclusions;
     explicit Engine(const Options& input):options(input){}
     void Log(const char* stage,DWORD pid=0,DWORD error=0,DWORD entries=0,FILETIME created={})const noexcept {try{if(options.log){Event event{stage,pid,error,entries,created,0,{}};const auto found=identities.find(pid);if(found!=identities.end()){event.created=found->second.first;event.app_basename=pulse::shell_bridge::application_identity::ExecutableBasename(found->second.second);event.app_instance_id=pulse::shell_bridge::application_identity::ImageHash(found->second.second);}options.log(event);}}catch(...) {}}
     bool Enabled()const {return dialog_auto::IsEnabledFor(bundle.Directory()+L"\\"+dialog_auto::DllName);}
@@ -153,6 +156,7 @@ struct Engine {
         if(retry!=retries.end())retry->second.next=GetTickCount64()+kAutoRebindCooldownMs;
         // Fixed upper bound prevents unbounded memory growth on a hostile GUI churn.
         if(!attempted.contains(key)&&attempted.size()>=8192)return ERROR_TOO_MANY_NAMES;attempted.insert(key);
+        if(const auto early=Image(process.value);!early.empty()&&exclusions.Excludes(early)){identities[pid]={created,early};Log("excluded_image",pid,ERROR_NOT_SUPPORTED);return ERROR_NOT_SUPPORTED;}
         Log("discovered",pid,0,0,created);
         GUID nonce{};if(FAILED(CoCreateGuid(&nonce)))return ERROR_GEN_FAILURE;
         binding::BindingV1 bound{};DWORD error=binding::CaptureProcessWithHelper(process.value,GetCurrentProcess(),generation,nonce,bound);
@@ -284,7 +288,7 @@ DWORD CheckEligibility(const Eligibility& value) noexcept {
 std::wstring StatusBasename(DWORD session_id,WORD machine){return L"auto-helper-"+std::to_wstring(session_id)+L"-"+std::to_wstring(machine)+L".bin";}
 DWORD Run(const Options& options) noexcept {
     try {
-        Engine engine(options);DWORD error=dialog_bundle::ResolveInstalledBundleForMachine(options.installed_root,kMachine,engine.bundle);if(error){engine.Log("bundle_rejected",0,error);return error;}
+        Engine engine(options);engine.exclusions.SetFile(takeover_exclusions::ListPath(options.data_dir));DWORD error=dialog_bundle::ResolveInstalledBundleForMachine(options.installed_root,kMachine,engine.bundle);if(error){engine.Log("bundle_rejected",0,error);return error;}
         if((error=dialog_admin::VerifyAdminLaunchLocation(options.installed_root,engine.bundle.Directory(),engine.bundle.Host(),kMachine)))return error;
         std::wstring control;if((error=dialog_admin::AdminControlRoot(options.installed_root,true,control)))return error;engine.control_root=control;
         wchar_t own[32768]{},windows[32768]{};if(!GetModuleFileNameW(nullptr,own,32768)||!GetWindowsDirectoryW(windows,32768))return Last();engine.system_root=windows;

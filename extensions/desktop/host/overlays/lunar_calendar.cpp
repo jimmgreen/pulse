@@ -1,4 +1,5 @@
 #include "host/overlays/lunar_calendar.h"
+#include "host/model/cn_calendar.h"
 
 #include <windows.h>
 
@@ -13,7 +14,7 @@ using UErrorCode = int;
 using OpenFn = UCalendar* (__cdecl*)(const wchar_t* zone, int32_t len, const char* locale, int type, UErrorCode* status);
 using SetMillisFn = void(__cdecl*)(UCalendar* cal, double millis, UErrorCode* status);
 using GetFn = int32_t(__cdecl*)(const UCalendar* cal, int field, UErrorCode* status);
-constexpr int kMonth = 2, kDate = 5, kIsLeapMonth = 22;
+constexpr int kYear = 1, kMonth = 2, kDate = 5, kIsLeapMonth = 22;
 
 struct Icu {
     SetMillisFn set_millis = nullptr;
@@ -77,12 +78,24 @@ LunarDay LunarDate(int year, int month, int day) {
     const int m = icu.get(icu.chinese, kMonth, &status);
     const int d = icu.get(icu.chinese, kDate, &status);
     const int leap = icu.get(icu.chinese, kIsLeapMonth, &status);
+    const int cycle = icu.get(icu.chinese, kYear, &status);
     if (status > 0) return out;
     out.valid = true;
     out.month = m + 1;
     out.day = d;
     out.leap = leap != 0;
+    out.cycle_year = cycle >= 1 && cycle <= 60 ? cycle : 0;
     return out;
+}
+
+std::wstring LunarYearText(int year, int month, int day) {
+    const LunarDay l = LunarDate(year, month, day);
+    if (!l.valid || l.cycle_year == 0) return {};
+    static constexpr const wchar_t* kStem[10] = {L"甲", L"乙", L"丙", L"丁", L"戊", L"己", L"庚", L"辛", L"壬", L"癸"};
+    static constexpr const wchar_t* kBranch[12] = {L"子", L"丑", L"寅", L"卯", L"辰", L"巳", L"午", L"未", L"申", L"酉", L"戌", L"亥"};
+    static constexpr const wchar_t* kAnimal[12] = {L"鼠", L"牛", L"虎", L"兔", L"龙", L"蛇", L"马", L"羊", L"猴", L"鸡", L"狗", L"猪"};
+    const int i = l.cycle_year - 1;
+    return std::wstring(kStem[i % 10]) + kBranch[i % 12] + kAnimal[i % 12] + L"年";
 }
 
 std::wstring FestivalName(int year, int month, int day) {
@@ -119,6 +132,11 @@ std::wstring LunarCellLabel(int year, int month, int day, bool* festival) {
     if (!named.empty()) {
         if (festival) *festival = true;
         return named;
+    }
+    // 二十四节气 before the lunar day, as printed calendars do (清明 is a term, not in the festival list).
+    if (const int term = model::SolarTermOn({year, month, day}); term >= 0) {
+        if (festival) *festival = true;
+        return model::SolarTermName(term);
     }
     const LunarDay l = LunarDate(year, month, day);
     if (!l.valid) return {};

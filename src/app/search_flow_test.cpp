@@ -1,6 +1,15 @@
 #include "toolbar_tools.h"
+#include "../ui/in_frame_probe_sink.h"
+#include "../ui/picker_saved_toast.h"
+#include "../ui/color_picker.h"
+#include "../ui/tag_manager_panel.h"
+#include "../ui/quick_access_editor.h"
+#include <map>
+#include "../ui/glass_display_rate.h"
+#include "context_menu.h"
 #include "toolbar_view_order.h"
 #include "app_internal.h"
+#include "app_hosted_edit.h"
 #include "../ui/ui_renderer.h"
 #include "app_input.h"
 #include "app_runtime.h"
@@ -9,6 +18,7 @@
 #include "vertical_tabs.h"
 #include "../ui/toolbar_picker.h"
 #include "search_query.h"
+#include "content_size_notice.h"
 #include "../ui/address_search_layout.h"
 #include "../ui/toolbar_layout.h"
 #include "../ui/ui_renderer.h"
@@ -867,13 +877,142 @@ void CALLBACK DriveToolbarMenuDrag(HWND,UINT,UINT_PTR timer,DWORD) {
     else SendMessageW(menu,WM_LBUTTONUP,0,MAKELPARAM(x,y));
 }
 }
+#include "glass_flyout_probe.h"
+#include "glass_rate_probe.h"
+#include "remaining_glass_probe.h"
+#include "standalone_glass_probe.h"
+#include "live_flyout_probe.h"
+
 int RunToolbarInteractionTest(AppState& s, const wchar_t* output) {
+    if (GetEnvironmentVariableW(L"PULSE_TEST_REMAINING_GLASS", nullptr, 0)) return RunRemainingGlassProbe(s, output);
+    if (GetEnvironmentVariableW(L"PULSE_TEST_GLASS_RATE", nullptr, 0)) return RunGlassRateProbe(s, output);
+    if (GetEnvironmentVariableW(L"PULSE_TEST_STANDALONE_GLASS", nullptr, 0)) return RunStandaloneGlassProbe(s, output);
+    if (GetEnvironmentVariableW(L"PULSE_TEST_LIVE_FLYOUT", nullptr, 0)) return RunLiveFlyoutProbe(s, output);
+    if (GetEnvironmentVariableW(L"PULSE_TEST_GLASS_HISTORY_FOCUS", nullptr, 0)) return RunGlassHistoryFocusTest(s, output);
     std::ofstream log{std::filesystem::path(output)}; int failures=0;
     auto check=[&](bool ok,const char* what){log<<(ok?"[PASS] ":"[FAIL] ")<<what<<std::endl;if(!ok)++failures;};
     if (!s.isolatedTest) { check(false,"isolated instance required");return 1; }
     const auto prefs=s.appPrefs; const bool dark=s.darkMode;
     s.appPrefs.persist=false;
     s.appPrefs.folder_size_auto=true;
+    if (GetEnvironmentVariableW(L"PULSE_TEST_TOOLBAR_FOLDER_ACTIONS", nullptr, 0)) {
+        const auto folder = std::filesystem::path(output).parent_path() / L"folder-actions";
+        std::filesystem::create_directories(folder / L"alpha");
+        std::filesystem::create_directories(folder / L"beta");
+        std::ofstream(folder / L"one.txt") << "test";
+        NavigateTo(s, folder.wstring());
+        SetWindowPos(s.hwnd, nullptr, 0, 0, static_cast<int>(1760*s.scale), static_cast<int>(900*s.scale),
+                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        int a=-1,b=-1,f=-1;
+        app::Tab* tab=nullptr;
+        for (auto until = GetTickCount64()+10000; GetTickCount64()<until; Sleep(10)) {
+            MSG msg{};
+            while (PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+            tab=ActiveTab(s);
+            if (!tab || tab->loading) continue;
+            a=b=f=-1;
+            for (int i=0; i<static_cast<int>(tab->EntryCount()); ++i) {
+                const auto name=tab->EntryAt(i).name;
+                if (name==L"alpha") a=i; else if (name==L"beta") b=i; else if (name==L"one.txt") f=i;
+            }
+            if (std::min({a,b,f}) >= 0) break;
+        }
+        if (std::min({a,b,f}) < 0) {
+            if (tab) log << "path=" << std::filesystem::path(tab->current_path).string()
+                         << " loading=" << tab->loading << " rows=" << tab->EntryCount() << std::endl;
+            check(false,"enumerate both fixture folders and fixture file"); return 1;
+        }
+        s.appPrefs.toolbar_selection=app::DefaultToolbarSelection();
+        const auto toggle_both=[&](int page) {
+            static int clicks=0;
+            clicks=0;
+            const auto timer=SetTimer(nullptr,0,250,[](HWND,UINT,UINT_PTR tid,DWORD) {
+                POINT at{};
+                if (clicks < 2) {
+                    if (const auto w=ui::ProbeToolbarPicker(clicks ? L"dissolve_folder" : L"group_folder",&at,nullptr)) {
+                        const auto point=MAKELPARAM(at.x,at.y);
+                        SendMessageW(w,WM_LBUTTONDOWN,MK_LBUTTON,point);
+                        SendMessageW(w,WM_LBUTTONUP,0,point);
+                    }
+                    ++clicks;
+                } else { KillTimer(nullptr,tid); ui::CloseToolbarPicker(); }
+            });
+            ShowToolbarCustomize(s,page);
+            KillTimer(nullptr,timer);
+        };
+        toggle_both(1);
+        const auto checked=[&](std::wstring_view id) {
+            const auto& ids=s.appPrefs.toolbar_selection;
+            return std::find(ids.begin(),ids.end(),id)!=ids.end();
+        };
+        check(checked(L"group_folder") && checked(L"dissolve_folder"),"both actual picker tiles checked");
+        const auto visible=[&](int command) {
+            const auto vm=BuildVm(s,false);
+            const float w=static_cast<float>(s.compositor.Width()), h=static_cast<float>(s.compositor.Height());
+            const auto layout=s.renderer.ToolbarLayoutAt(w,s.renderer.NewButtonWidthPx(s.renderer.ToolbarCompact(w)),
+                                                        s.pane ? s.pane->filter_expand : 0.0f);
+            const int n=static_cast<int>(vm.selection_actions.size());
+            const auto chip=s.renderer.SelectionChipFloats() ? s.renderer.FloatingSelectionChip(w,h,vm.pane.selected_count,n)
+                : s.renderer.SelectionChipAt(layout,w,vm.pane.selected_count,n);
+            for (int i=0;i<n && i<ui::kSelChipMaxActions;++i) {
+                if (vm.selection_actions[i].command!=command) continue;
+                const auto r=chip.buttons[i];
+                const auto hit=s.renderer.HitTest(vm,{0,0,w,h},(r.left+r.right)/2,(r.top+r.bottom)/2);
+                return r.right>r.left && hit.region==ui::HitTestResult::ToolbarSelAction && hit.index==i;
+            }
+            return false;
+        };
+        tab->SelectOnly(a); tab->ToggleSelect(b); Render(s);
+        check(visible(app::CmdGroupIntoFolder),"two folders: group is visible and hit-testable");
+        check(visible(app::CmdDissolveFolder),"two folders: dissolve is visible and hit-testable");
+        check(s.compositor.SaveSnapshot((folder.parent_path()/L"selection.png").c_str()),"save rendered toolbar");
+        const int prior_mode=s.appPrefs.ui_command_mode;
+        const bool prior_float=s.appPrefs.ui_selection_float, prior_title=s.appPrefs.ui_address_in_title;
+        s.appPrefs.ui_command_mode=1;
+        s.appPrefs.ui_selection_float=true;
+        s.appPrefs.ui_address_in_title=false;
+        Render(s);
+        check(s.renderer.InlineCommands() && s.renderer.SelectionChipFloats() &&
+              visible(app::CmdGroupIntoFolder) && visible(app::CmdDissolveFolder),
+              "floating selection toolbar: both eligible buttons visible and hit-testable");
+        s.appPrefs.ui_command_mode=prior_mode;
+        s.appPrefs.ui_selection_float=prior_float;
+        s.appPrefs.ui_address_in_title=prior_title;
+        tab->SelectOnly(a); Render(s);
+        check(!visible(app::CmdGroupIntoFolder) && visible(app::CmdDissolveFolder),"one folder: only dissolve");
+        tab->ToggleSelect(f); Render(s);
+        check(visible(app::CmdGroupIntoFolder) && !visible(app::CmdDissolveFolder),"mixed selection: only group");
+        tab->SelectOnly(f); Render(s);
+        check(!visible(app::CmdGroupIntoFolder) && !visible(app::CmdDissolveFolder),"one file: neither action");
+        s.appPrefs.toolbar_selection=app::DefaultToolbarSelection();
+        tab->SelectOnly(a); tab->ToggleSelect(b); Render(s);
+        check(!visible(app::CmdGroupIntoFolder) && !visible(app::CmdDissolveFolder),"unchecked: neither action");
+        s.appPrefs.toolbar_tools.clear();
+        toggle_both(0);
+        const std::vector<std::wstring> wanted{L"group_folder",L"dissolve_folder"};
+        check(s.appPrefs.toolbar_tools==wanted,"both actual fixed-toolbar picker tiles enabled in order");
+        const auto pins=[&](bool group,bool dissolve) {
+            const auto vm=BuildVm(s,false);
+            const auto& pins=vm.toolbar_pins;
+            log << "pin commands:";
+            for (const auto& pin : pins) log << ' ' << pin.command << ':' << pin.visible << ':' << pin.enabled;
+            log << std::endl;
+            const auto count=[&](int cmd) { return std::count_if(pins.begin(),pins.end(),[&](const auto& pin){return pin.command==cmd;}); };
+            return count(app::CmdGroupIntoFolder)==1 && count(app::CmdDissolveFolder)==1 && pins.size()>=2 && pins[0].command==app::CmdGroupIntoFolder && pins[1].command==app::CmdDissolveFolder &&
+                   pins[0].visible && pins[1].visible && pins[0].enabled==group && pins[1].enabled==dissolve;
+        };
+        tab->ClearSelection(); Render(s);
+        check(pins(false,false),"fixed toolbar: both pins remain, disabled without selection");
+        tab->SelectOnly(a); Render(s);
+        check(pins(false,true),"fixed toolbar: one ordinary folder enables dissolve");
+        tab->ToggleSelect(b); Render(s);
+        check(pins(true,true),"fixed toolbar: two ordinary folders enable both pins");
+        tab->SelectOnly(f); tab->ToggleSelect(a); Render(s);
+        check(pins(true,false),"fixed toolbar: mixed selection disables dissolve");
+        s.appPrefs=prefs;
+        log<<"failures="<<failures<<std::endl;
+        return failures ? 1 : 0;
+    }
     if (GetEnvironmentVariableW(L"PULSE_TEST_TOOLBAR_LAYOUT_ONLY", nullptr, 0)) {
         ToolbarInteractionProbe probe;
         probe.state = &s;
@@ -1291,14 +1430,15 @@ static int RunAddressContextMenuTest(AppState& s, const wchar_t* output) {
     {
         HideAddressEditor(s, false);
         const auto bar_items = BuildAddressBarContextMenu(s);
-        check(bar_items.size() == 3 &&
+        check(bar_items.size() == 4 &&
               bar_items[0].enabled &&
               bar_items[1].command == app::CmdCopyPath && bar_items[1].enabled &&
-              bar_items[2].command == app::CmdPaste,
-              "non-editing address bar menu has Edit address, Copy path, and Paste");
+              bar_items[2].command == app::CmdPaste &&
+              bar_items[3].command == app::CmdRefresh && bar_items[3].enabled,
+              "non-editing address bar menu has Edit address, Copy path, Paste and Refresh");
         if (tab) tab->current_path.clear();
         const auto root_items = BuildAddressBarContextMenu(s);
-        check(root_items.size() == 3 && !root_items[1].enabled,
+        check(root_items.size() == 4 && !root_items[1].enabled,
               "Copy path is disabled on This PC where clipboard path is empty");
         if (tab) tab->current_path = L"C:\\Users\\Public";
         Render(s);
@@ -1429,7 +1569,62 @@ static int RunAddressContextMenuTest(AppState& s, const wchar_t* output) {
     return failures ? 1 : 0;
 }
 
+// Deliver production updates to a real pane without starting a crawler or reading user files.
+int RunContentSizeLimitUiTest(AppState& s, const wchar_t* output) {
+    std::ofstream log{std::filesystem::path(output)};
+    int failures = 0;
+    const auto check = [&](bool ok, const char* label) {
+        log << (ok ? "[PASS] " : "[FAIL] ") << label << std::endl;
+        if (!ok) ++failures;
+    };
+    s.contentSearch.Stop();
+    s.appPrefs.persist = false;
+    auto* tab = ActiveTab(s);
+    *tab = app::Tab{};
+    app::AdvancedSearchSpec spec;
+    spec.content = L"search-size-qa";
+    tab->current_path = app::MakeSearchPath(app::CompileSearchQuery(spec));
+    uint64_t gen = 70001;
+    const auto begin = [&] {
+        tab->pending_generation = tab->search_live_generation = ++gen;
+        tab->search_content_active = true;
+        tab->search_total = 0;
+        tab->search_entries = std::make_shared<std::vector<fs::DirEntry>>();
+        tab->SetSnapshot(tab->search_entries);
+        tab->content_scan_error = 0;
+    };
+    const auto emit = [&](uint64_t skipped, bool hit, DWORD error, bool delta = false) {
+        index::ContentSearchUpdate u;
+        u.progress.generation = gen; u.progress.done = true; u.progress.delta = delta;
+        u.progress.skipped_oversize_files = skipped; u.progress.error = error;
+        if (hit) u.hits.push_back({L"C:\\fixture\\found.txt", L"found.txt", L"search-size-qa", 10, 0, 1});
+        ApplyContentSearchUpdate(s, std::move(u));
+    };
+    begin(); emit(2, false, 0);
+    auto vm = BuildVm(s, false);
+    check(tab->banner_title == l10n::Get(l10n::StringId::ContentSizeLimitTitle) &&
+          tab->banner_message == app::ContentSizeLimitNotice(2) && !tab->loading &&
+          vm.pane.search_retaining_results, "zero hits with skipped files has coverage warning, not a complete empty state");
+    emit(0, false, 0, true);
+    check(tab->banner_message == app::ContentSizeLimitNotice(2), "live delta does not erase original scan warning");
+    begin(); emit(0, false, 0);
+    vm = BuildVm(s, false);
+    check(tab->banner_title.empty() && tab->banner_message.empty() && !vm.pane.search_retaining_results,
+          "next complete no-match generation removes the old warning");
+    begin(); emit(1, true, 0);
+    vm = BuildVm(s, false);
+    check(tab->EntryCount() == 1 && tab->selected_index == 0 && !vm.pane.search_retaining_results &&
+          tab->banner_message == app::ContentSizeLimitNotice(1), "usable selected hit survives size warning");
+    begin(); emit(3, false, ERROR_ACCESS_DENIED);
+    check(tab->banner_title == l10n::Get(l10n::StringId::SearchIncomplete) &&
+          tab->banner_message.find(app::ContentSizeLimitNotice(3)) != std::wstring::npos,
+          "read error keeps priority while reporting skipped count");
+    log << "failures=" << failures << std::endl;
+    return failures ? 1 : 0;
+}
+
 int RunSearchFlowTest(AppState& s, const wchar_t* output) {
+    if (GetEnvironmentVariableW(L"PULSE_TEST_CONTENT_SIZE_LIMIT", nullptr, 0)) return RunContentSizeLimitUiTest(s, output);
     if (GetEnvironmentVariableW(L"PULSE_TEST_ADDRESS_CONTEXT_MENU", nullptr, 0)) return RunAddressContextMenuTest(s, output);
     if (GetEnvironmentVariableW(L"PULSE_TEST_TOOLBAR_INTERACTION_ONLY", nullptr, 0)) return RunToolbarInteractionTest(s, output);
     if (GetEnvironmentVariableW(L"PULSE_TEST_TOOLBAR_LAYOUT", nullptr, 0)) return RunToolbarLayoutTest(s, output);

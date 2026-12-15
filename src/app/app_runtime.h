@@ -42,6 +42,11 @@ inline app::LayoutPreset& LayoutOf(AppState& s) {
     return LiveLayout(s).layout;
 }
 
+inline app::LayoutPreset LayoutOf(const AppState& s) {
+    const app::LayoutTab* tab = LiveLayout(s);
+    return tab ? tab->layout : app::LayoutPreset::Single;
+}
+
 // The preset a pinned workspace keeps for the active tab, which knows no
 // free split tree: a custom one (M7k) as the preset with as many panes.
 inline app::LayoutPreset WorkspaceLayoutOf(AppState& s) {
@@ -142,11 +147,14 @@ bool TrayEffectiveMove(const AppState& s);
 std::shared_ptr<const std::unordered_set<uint64_t>> StagedHashes(AppState& s);
 ui::WindowViewModel BuildVm(AppState& s, bool probe_details = true);
 std::wstring TooltipForHover(AppState& s);
+// How long the pointer rests before TooltipForHover shows: a wide sidebar row
+// already reads its name, so its path waits longer than an icon-only control.
+ULONGLONG HoverTooltipDelayMs(const AppState& s);
 // Records what the pointer is over. Both mouse-move paths (client and frame)
 // must call this, or a hover field silently stops updating.
 void ApplyHoverTarget(AppState& s, const ui::HitTestResult& hit);
 std::wstring EntryFullPath(const app::Tab& tab, int index);
-std::vector<std::wstring> SelectedFullPaths(const app::Tab& tab);
+std::vector<std::wstring> SelectedFullPaths(const app::Tab& tab, bool recursive_operation = false);
 // Phone folders (pulse:device:): their file commands are Explorer's own verbs,
 // run by the shell host on the rows' shell ids (DirEntry::shell_id).
 bool IsDeviceTab(const app::Tab* tab);
@@ -185,4 +193,7 @@ void LayoutSettingsSearch(AppState&);
 void SyncSettingsSearch(AppState&);
 void FillSettingsSearchVm(AppState&, ui::WindowViewModel&);
 void OpenSettingsSearchResult(AppState&, int);
+// Opens the settings page a row is on (by its title), scrolled to it with its row flashed, as a
+// search result does. False when no settings row has that title.
+bool OpenSettingsDestination(AppState&, l10n::StringId title);
 }

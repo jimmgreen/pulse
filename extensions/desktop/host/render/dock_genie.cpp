@@ -1,303 +1,198 @@
-// dock_genie.cpp - Direct3D 11 + DirectComposition Genie & Scale minimize/restore animator
-// ported cleanly from reference demo/genie_animator.cpp + WacOS genio.cpp.
+// dock_genie.cpp - Direct3D 11 + DirectComposition Genie & Scale minimize/restore animator.
+// Pure GPU single-pass vertex warp (precompiled FXC shaders, zero CPU vertex rebuilds),
+// SSE2 1-pass capture downscaling, dedicated VSync-locked render thread (immune to host UI
+// stalls and dual-clock collisions), and strict zero-retention transient VRAM cleanup.
 #include "host/render/dock_genie.h"
 
-#include <d3d11_1.h>
-#include <d3dcompiler.h>
+#include "dock_genie_ps.h"
+#include "dock_genie_vs.h"
+
+#include <d3d11_4.h>
 #include <dcomp.h>
 #include <dwmapi.h>
 #include <dxgi1_3.h>
+#include <emmintrin.h>
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
+#include <mutex>
+#include <string_view>
+#include <thread>
 
 namespace pulse::desktop::render {
 namespace {
 
 using Microsoft::WRL::ComPtr;
 
-constexpr float kPi = 3.14159265358979323846f;
 constexpr int kMeshCols = 32;
-constexpr int kMeshRows = 96; // dense rows: the funnel walls stay smooth curves, not facets
+constexpr int kMeshRows = 96; // dense along funnel axis for smooth curved walls on all edges
 
-struct GenieVertex {
-    float x, y;
-    float u, v;
-    float alpha;
-    float sheen;
+struct alignas(16) GenieShaderParams {
+    float win_rect[4];    // x0, y0, x1, y1 in canvas px
+    float dock_rect[4];   // dx0, dy0, dx1, dy1 in canvas px
+    float canvas_tex[4];  // inv_cw, inv_ch, tex_w, tex_h
+    float anim_params[4]; // progress [0..1], corner_rad_tex_px, style (0=Genie,1=Scale), dock_edge
 };
-
-constexpr const char* kGenieShaderSrc = R"HLSL(
-struct VSIn {
-    float2 pos   : POSITION;
-    float2 uv    : TEXCOORD0;
-    float  alpha : TEXCOORD1;
-    float  sheen : TEXCOORD2;
-};
-struct PSIn {
-    float4 pos   : SV_POSITION;
-    float2 uv    : TEXCOORD0;
-    float  alpha : TEXCOORD1;
-    float  sheen : TEXCOORD2;
-};
-
-PSIn VSMain(VSIn i) {
-    PSIn o;
-    o.pos = float4(i.pos, 0.0f, 1.0f);
-    o.uv = i.uv;
-    o.alpha = i.alpha;
-    o.sheen = i.sheen;
-    return o;
-}
-
-Texture2D tex0 : register(t0);
-SamplerState samp0 : register(s0);
-
-// `sheen` carries the window's corner radius as a fraction of its width, so the corners stay
-// round (the Windows 11 radius) at any aspect ratio instead of stretching with the uv square.
-float4 PSMain(PSIn i) : SV_TARGET {
-    float4 c = tex0.Sample(samp0, i.uv);
-    float tw, th;
-    tex0.GetDimensions(tw, th);
-    const float2 size = float2(tw, th);
-    const float rad = max(0.5f, i.sheen * tw);
-    const float2 d = abs(i.uv - 0.5f) * size;
-    const float2 q = max(d - (size * 0.5f - rad), 0.0f);
-    const float dist = length(q) - rad;
-    const float aa = max(fwidth(dist), 0.75f);
-    const float corner = saturate(0.5f - dist / aa);
-    const float a = c.a * i.alpha * corner;
-    return float4(c.rgb * i.alpha * corner, a);
-}
-)HLSL";
+static_assert(sizeof(GenieShaderParams) == 64, "GenieShaderParams must stay 16-byte aligned (64 B)");
 
 inline float Clamp01(float v) noexcept { return std::clamp(v, 0.0f, 1.0f); }
 
-inline float SmoothStep(float a, float b, float x) noexcept {
-    const float t = Clamp01((x - a) / std::max(1e-5f, b - a));
-    return t * t * (3.0f - 2.0f * t);
-}
-
-inline float EaseInOutCubic(float t) noexcept {
-    t = Clamp01(t);
-    return (t < 0.5f) ? (4.0f * t * t * t) : (1.0f - std::pow(-2.0f * t + 2.0f, 3.0f) * 0.5f);
-}
-
-inline float EaseOutCubic(float t) noexcept {
-    t = Clamp01(t);
-    const float u = 1.0f - t;
-    return 1.0f - u * u * u;
-}
-
-inline float Lerp(float a, float b, float t) noexcept { return a + (b - a) * t; }
-
-// Cubic in, quadratic out (value and speed continuous at 0.5): the window gathers speed down the
-// funnel and lands in the icon without the long cubic tail that parked it on the icon at the end.
-inline float EaseInCubicOutQuad(float t) noexcept {
-    t = Clamp01(t);
-    if (t < 0.5f) return 3.2f * t * t * t;
-    const float u = 1.0f - t;
-    return 1.0f - 2.4f * u * u;
-}
-
-// The last stretch: once the window is icon sized it is drawn in, a slight shrink about the
-// icon's centre while it fades, so it reads as absorbed rather than switched off.
-void AbsorbIntoIcon(std::vector<GenieVertex>& verts, float cx_ndc, float cy_ndc, float p) noexcept {
-    const float s = SmoothStep(0.84f, 1.0f, p);
-    if (s <= 0.0f) return;
-    const float k = 1.0f - 0.32f * s;
-    for (auto& v : verts) {
-        v.x = cx_ndc + (v.x - cx_ndc) * k;
-        v.y = cy_ndc + (v.y - cy_ndc) * k;
-    }
-}
-
-void BuildDeformedMesh(const RECT& canvas_rect,
-                       const RECT& win_rect,
-                       const RECT& dock_rect,
-                       float progress,
-                       DockMinimizeEffect style,
-                       std::vector<GenieVertex>& out_verts,
-                       uint8_t dock_edge = 0) {
-    const float cw = static_cast<float>(std::max(1L, canvas_rect.right - canvas_rect.left));
-    const float ch = static_cast<float>(std::max(1L, canvas_rect.bottom - canvas_rect.top));
-
-    const float x0 = static_cast<float>(win_rect.left - canvas_rect.left);
-    const float y0 = static_cast<float>(win_rect.top - canvas_rect.top);
-    const float x1 = static_cast<float>(win_rect.right - canvas_rect.left);
-    const float y1 = static_cast<float>(win_rect.bottom - canvas_rect.top);
-
-    const float dx0 = static_cast<float>(dock_rect.left - canvas_rect.left);
-    const float dy0 = static_cast<float>(dock_rect.top - canvas_rect.top);
-    const float dx1 = static_cast<float>(dock_rect.right - canvas_rect.left);
-    const float dy1 = static_cast<float>(dock_rect.bottom - canvas_rect.top);
-
-    const float p = Clamp01(progress);
-    const float fade_out = 1.0f - SmoothStep(0.88f, 1.0f, p);
-    // Windows 11 window corners (8 px at 100%), as a fraction of the window width for the shader.
-    const float corner_px = 8.0f * static_cast<float>(std::max(96u, GetDpiForSystem())) / 96.0f;
-    const float corner_k = corner_px / std::max(16.0f, x1 - x0);
-    const float icon_cx_ndc = (((dx0 + dx1) * 0.5f) / cw) * 2.0f - 1.0f;
-    const float icon_cy_ndc = 1.0f - (((dy0 + dy1) * 0.5f) / ch) * 2.0f;
-
-    out_verts.resize(static_cast<size_t>((kMeshRows + 1) * (kMeshCols + 1)));
-
-    if (style == DockMinimizeEffect::Scale) {
-        const float e = EaseInCubicOutQuad(SmoothStep(0.0f, 0.94f, p));
-        const float l = Lerp(x0, dx0, e);
-        const float r = Lerp(x1, dx1, e);
-        const float t = Lerp(y0, dy0, e);
-        const float b = Lerp(y1, dy1, e);
-
-        for (int row = 0; row <= kMeshRows; ++row) {
-            const float v = static_cast<float>(row) / static_cast<float>(kMeshRows);
-            const float py = Lerp(t, b, v);
-            const float ndc_y = 1.0f - (py / ch) * 2.0f;
-            for (int col = 0; col <= kMeshCols; ++col) {
-                const float u = static_cast<float>(col) / static_cast<float>(kMeshCols);
-                const float px = Lerp(l, r, u);
-                const float ndc_x = (px / cw) * 2.0f - 1.0f;
-                out_verts[static_cast<size_t>(row * (kMeshCols + 1) + col)] = {
-                    ndc_x, ndc_y, u, v, fade_out, corner_k
-                };
-            }
-        }
-        AbsorbIntoIcon(out_verts, icon_cx_ndc, icon_cy_ndc, p);
-        return;
-    }
-
-    // Authentic macOS Genie curved funnel deformation along Bottom (0), Left (1), or Right (2) edge.
-    // Phase 1 (to ~0.42) pulls the near edge into the funnel; the far edge then slides through it
-    // and reaches the icon at ~0.94, leaving only the short absorb + fade, never a parked window.
-    const float pinch = SmoothStep(0.0f, 0.42f, p);
-    const float near_slide = EaseOutCubic(SmoothStep(0.0f, 0.62f, p));
-    const float far_slide = EaseInCubicOutQuad(Clamp01((p - 0.16f) / 0.78f));
-
-    if (dock_edge == 1 || dock_edge == 2) {
-        const bool to_left = (dock_edge == 1);
-        const float cur_left_x = Lerp(x0, dx0, to_left ? near_slide : far_slide);
-        const float cur_right_x = Lerp(x1, dx1, to_left ? far_slide : near_slide);
-        const float funnel_far_x = to_left ? x1 : x0;
-        const float funnel_near_x = to_left ? std::min(funnel_far_x - 16.0f, dx0)
-                                            : std::max(funnel_far_x + 16.0f, dx1);
-        const float inv_span = 1.0f / std::max(16.0f, std::fabs(funnel_near_x - funnel_far_x));
-
-        for (int col = 0; col <= kMeshCols; ++col) {
-            const float u = static_cast<float>(col) / static_cast<float>(kMeshCols);
-            const float px = Lerp(cur_left_x, cur_right_x, u);
-            const float ndc_x = (px / cw) * 2.0f - 1.0f;
-
-            const float h = Clamp01((to_left ? (funnel_far_x - px) : (px - funnel_far_x)) * inv_span);
-            const float s_raw = 0.5f * (1.0f - std::cos(kPi * h));
-            const float s_curve = std::pow(s_raw, 1.15f);
-            const float wall_t = Clamp01(pinch * s_curve + far_slide * 0.12f * (1.0f - s_curve));
-
-            const float top_y = Lerp(y0, dy0, wall_t);
-            const float bot_y = Lerp(y1, dy1, wall_t);
-            for (int row = 0; row <= kMeshRows; ++row) {
-                const float v = static_cast<float>(row) / static_cast<float>(kMeshRows);
-                const float py = Lerp(top_y, bot_y, v);
-                const float ndc_y = 1.0f - (py / ch) * 2.0f;
-                out_verts[static_cast<size_t>(row * (kMeshCols + 1) + col)] = {
-                    ndc_x, ndc_y, u, v, fade_out, corner_k
-                };
-            }
-        }
-        AbsorbIntoIcon(out_verts, icon_cx_ndc, icon_cy_ndc, p);
-        return;
-    }
-
-    const float cur_top_y = Lerp(y0, dy0, far_slide);
-    const float cur_bot_y = Lerp(y1, dy1, near_slide);
-
-    const float funnel_start_y = y0;
-    const float funnel_end_y = std::max(funnel_start_y + 16.0f, dy1);
-    const float inv_funnel_span = 1.0f / (funnel_end_y - funnel_start_y);
-
-    for (int row = 0; row <= kMeshRows; ++row) {
-        const float v = static_cast<float>(row) / static_cast<float>(kMeshRows);
-        const float py = Lerp(cur_top_y, cur_bot_y, v);
-        const float ndc_y = 1.0f - (py / ch) * 2.0f;
-
-        const float h = Clamp01((py - funnel_start_y) * inv_funnel_span);
-        const float s_raw = 0.5f * (1.0f - std::cos(kPi * h));
-        const float s_curve = std::pow(s_raw, 1.15f);
-        const float wall_t = Clamp01(pinch * s_curve + far_slide * 0.12f * (1.0f - s_curve));
-
-        const float left_x = Lerp(x0, dx0, wall_t);
-        const float right_x = Lerp(x1, dx1, wall_t);
-
-        for (int col = 0; col <= kMeshCols; ++col) {
-            const float u = static_cast<float>(col) / static_cast<float>(kMeshCols);
-            const float px = Lerp(left_x, right_x, u);
-            const float ndc_x = (px / cw) * 2.0f - 1.0f;
-            out_verts[static_cast<size_t>(row * (kMeshCols + 1) + col)] = {
-                ndc_x, ndc_y, u, v, fade_out, corner_k
-            };
-        }
-    }
-    AbsorbIntoIcon(out_verts, icon_cx_ndc, icon_cy_ndc, p);
-}
-
-bool HasNonBlackPixels(const std::vector<uint32_t>& px, int w, int h) noexcept {
-    if (px.empty() || w < 4 || h < 4) return false;
+bool HasNonBlackPixelsStrided(const uint32_t* base, int stride, int w, int h) noexcept {
+    if (!base || stride < w || w < 4 || h < 4) return false;
     int non_zero = 0;
     for (int gy = 1; gy <= 5; ++gy) {
+        const uint32_t* row = base + static_cast<size_t>((h * gy) / 6) * static_cast<size_t>(stride);
         for (int gx = 1; gx <= 5; ++gx) {
-            const int x = (w * gx) / 6;
-            const int y = (h * gy) / 6;
-            const uint32_t c = px[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)];
+            const uint32_t c = row[(w * gx) / 6];
             if ((c & 0x00FFFFFFu) != 0) ++non_zero;
         }
     }
     return non_zero >= 2;
 }
 
-void DownscaleSnapshotIfNeeded(DockWindowSnapshot& snap, int max_long_edge) {
-    const int long_edge = std::max(snap.width, snap.height);
-    if (long_edge <= max_long_edge || max_long_edge < 32) return;
-
-    const double scale = static_cast<double>(max_long_edge) / static_cast<double>(long_edge);
-    const int nw = std::max(4, static_cast<int>(std::lround(snap.width * scale)));
-    const int nh = std::max(4, static_cast<int>(std::lround(snap.height * scale)));
-    std::vector<uint32_t> dst(static_cast<size_t>(nw) * static_cast<size_t>(nh));
-
-    for (int y = 0; y < nh; ++y) {
-        const float sy = (static_cast<float>(y) + 0.5f) * static_cast<float>(snap.height) / static_cast<float>(nh) - 0.5f;
-        const int y0 = std::clamp(static_cast<int>(std::floor(sy)), 0, snap.height - 1);
-        const int y1 = std::min(snap.height - 1, y0 + 1);
-        const float fy = Clamp01(sy - static_cast<float>(y0));
-        for (int x = 0; x < nw; ++x) {
-            const float sx = (static_cast<float>(x) + 0.5f) * static_cast<float>(snap.width) / static_cast<float>(nw) - 0.5f;
-            const int x0 = std::clamp(static_cast<int>(std::floor(sx)), 0, snap.width - 1);
-            const int x1 = std::min(snap.width - 1, x0 + 1);
-            const float fx = Clamp01(sx - static_cast<float>(x0));
-
-            auto sample = [&](int xx, int yy) noexcept {
-                return snap.pixels[static_cast<size_t>(yy) * static_cast<size_t>(snap.width) + static_cast<size_t>(xx)];
-            };
-            const uint32_t c00 = sample(x0, y0), c10 = sample(x1, y0);
-            const uint32_t c01 = sample(x0, y1), c11 = sample(x1, y1);
-            uint32_t out = 0;
-            for (int shift = 0; shift < 32; shift += 8) {
-                const float v00 = static_cast<float>((c00 >> shift) & 0xFFu);
-                const float v10 = static_cast<float>((c10 >> shift) & 0xFFu);
-                const float v01 = static_cast<float>((c01 >> shift) & 0xFFu);
-                const float v11 = static_cast<float>((c11 >> shift) & 0xFFu);
-                const float top = v00 + (v10 - v00) * fx;
-                const float bot = v01 + (v11 - v01) * fx;
-                const uint32_t v = static_cast<uint32_t>(std::clamp<int>(
-                    static_cast<int>(std::lround(top + (bot - top) * fy)), 0, 255));
-                out |= (v << shift);
-            }
-            dst[static_cast<size_t>(y) * static_cast<size_t>(nw) + static_cast<size_t>(x)] = out;
+void CopyOpaqueSSE2(const uint32_t* src, int src_stride, uint32_t* dst, int w, int h) noexcept {
+    const __m128i alpha_mask = _mm_set1_epi32(static_cast<int>(0xFF000000u));
+    for (int y = 0; y < h; ++y) {
+        const uint32_t* srow = src + static_cast<size_t>(y) * static_cast<size_t>(src_stride);
+        uint32_t* drow = dst + static_cast<size_t>(y) * static_cast<size_t>(w);
+        int x = 0;
+        for (; x + 3 < w; x += 4) {
+            const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(srow + x));
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(drow + x), _mm_or_si128(v, alpha_mask));
+        }
+        for (; x < w; ++x) {
+            drow[x] = srow[x] | 0xFF000000u;
         }
     }
-    snap.width = nw;
-    snap.height = nh;
-    snap.pixels = std::move(dst);
+}
+
+// Single-pass 7-bit fixed-point SSE2 bilinear downscale directly from DIB memory into out_snap,
+// setting opaque alpha in-register without allocating any full-resolution intermediate buffer.
+void DownscaleBilinearOpaqueSSE2(const uint32_t* src,
+                                 int src_stride,
+                                 int cw,
+                                 int ch,
+                                 uint32_t* dst,
+                                 int nw,
+                                 int nh) {
+    std::vector<int> x0_lut(static_cast<size_t>(nw));
+    std::vector<int> x1_lut(static_cast<size_t>(nw));
+    std::vector<uint16_t> fx_lut(static_cast<size_t>(nw));
+
+    const float sx_scale = static_cast<float>(cw) / static_cast<float>(nw);
+    const float sy_scale = static_cast<float>(ch) / static_cast<float>(nh);
+    for (int x = 0; x < nw; ++x) {
+        const float sx = (static_cast<float>(x) + 0.5f) * sx_scale - 0.5f;
+        const int x0 = std::clamp(static_cast<int>(std::floor(sx)), 0, cw - 1);
+        x0_lut[static_cast<size_t>(x)] = x0;
+        x1_lut[static_cast<size_t>(x)] = std::min(cw - 1, x0 + 1);
+        fx_lut[static_cast<size_t>(x)] = static_cast<uint16_t>(Clamp01(sx - static_cast<float>(x0)) * 128.0f + 0.5f);
+    }
+
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i c128 = _mm_set1_epi16(128);
+    const __m128i c64 = _mm_set1_epi16(64);
+    const __m128i alpha_mask = _mm_set1_epi32(static_cast<int>(0xFF000000u));
+
+    for (int y = 0; y < nh; ++y) {
+        const float sy = (static_cast<float>(y) + 0.5f) * sy_scale - 0.5f;
+        const int y0 = std::clamp(static_cast<int>(std::floor(sy)), 0, ch - 1);
+        const int y1 = std::min(ch - 1, y0 + 1);
+        const uint16_t fy = static_cast<uint16_t>(Clamp01(sy - static_cast<float>(y0)) * 128.0f + 0.5f);
+        const __m128i vfy = _mm_set1_epi16(static_cast<short>(fy));
+        const __m128i vify = _mm_sub_epi16(c128, vfy);
+
+        const uint32_t* r0 = src + static_cast<size_t>(y0) * static_cast<size_t>(src_stride);
+        const uint32_t* r1 = src + static_cast<size_t>(y1) * static_cast<size_t>(src_stride);
+        uint32_t* dr = dst + static_cast<size_t>(y) * static_cast<size_t>(nw);
+
+        int x = 0;
+        for (; x + 1 < nw; x += 2) {
+            const size_t ux = static_cast<size_t>(x);
+            const int ax0 = x0_lut[ux];
+            const int ax1 = x1_lut[ux];
+            const int bx0 = x0_lut[ux + 1];
+            const int bx1 = x1_lut[ux + 1];
+
+            const __m128i p00 = _mm_unpacklo_epi8(
+                _mm_set_epi32(0, 0, static_cast<int>(r0[bx0]), static_cast<int>(r0[ax0])), zero);
+            const __m128i p10 = _mm_unpacklo_epi8(
+                _mm_set_epi32(0, 0, static_cast<int>(r0[bx1]), static_cast<int>(r0[ax1])), zero);
+            const __m128i p01 = _mm_unpacklo_epi8(
+                _mm_set_epi32(0, 0, static_cast<int>(r1[bx0]), static_cast<int>(r1[ax0])), zero);
+            const __m128i p11 = _mm_unpacklo_epi8(
+                _mm_set_epi32(0, 0, static_cast<int>(r1[bx1]), static_cast<int>(r1[ax1])), zero);
+
+            const short fa = static_cast<short>(fx_lut[ux]);
+            const short fb = static_cast<short>(fx_lut[ux + 1]);
+            const __m128i vfx = _mm_set_epi16(fb, fb, fb, fb, fa, fa, fa, fa);
+            const __m128i vifx = _mm_sub_epi16(c128, vfx);
+
+            const __m128i top = _mm_srli_epi16(
+                _mm_add_epi16(_mm_add_epi16(_mm_mullo_epi16(p00, vifx), _mm_mullo_epi16(p10, vfx)), c64), 7);
+            const __m128i bot = _mm_srli_epi16(
+                _mm_add_epi16(_mm_add_epi16(_mm_mullo_epi16(p01, vifx), _mm_mullo_epi16(p11, vfx)), c64), 7);
+            const __m128i res = _mm_srli_epi16(
+                _mm_add_epi16(_mm_add_epi16(_mm_mullo_epi16(top, vify), _mm_mullo_epi16(bot, vfy)), c64), 7);
+
+            const __m128i packed = _mm_or_si128(_mm_packus_epi16(res, zero), alpha_mask);
+            _mm_storel_epi64(reinterpret_cast<__m128i*>(dr + x), packed);
+        }
+        for (; x < nw; ++x) {
+            const size_t ux = static_cast<size_t>(x);
+            const int x0 = x0_lut[ux];
+            const int x1 = x1_lut[ux];
+            const uint32_t fx = fx_lut[ux];
+            const uint32_t ifx = 128u - fx;
+            const uint32_t ify = 128u - fy;
+            const uint32_t c00 = r0[x0], c10 = r0[x1], c01 = r1[x0], c11 = r1[x1];
+            const uint32_t rb0 = (((c00 & 0x00FF00FFu) * ifx + (c10 & 0x00FF00FFu) * fx + 0x00400040u) >> 7) & 0x00FF00FFu;
+            const uint32_t g0 = (((c00 & 0x0000FF00u) * ifx + (c10 & 0x0000FF00u) * fx + 0x00004000u) >> 7) & 0x0000FF00u;
+            const uint32_t rb1 = (((c01 & 0x00FF00FFu) * ifx + (c11 & 0x00FF00FFu) * fx + 0x00400040u) >> 7) & 0x00FF00FFu;
+            const uint32_t g1 = (((c01 & 0x0000FF00u) * ifx + (c11 & 0x0000FF00u) * fx + 0x00004000u) >> 7) & 0x0000FF00u;
+            const uint32_t rb = ((rb0 * ify + rb1 * fy + 0x00400040u) >> 7) & 0x00FF00FFu;
+            const uint32_t g = ((g0 * ify + g1 * fy + 0x00004000u) >> 7) & 0x0000FF00u;
+            dr[x] = 0xFF000000u | rb | g;
+        }
+    }
+}
+
+bool ExtractCroppedSnapshot(const uint32_t* src_base,
+                            int src_stride,
+                            int cw,
+                            int ch,
+                            const RECT& screen_rect,
+                            int max_long_edge,
+                            DockWindowSnapshot& out_snap) {
+    if (!HasNonBlackPixelsStrided(src_base, src_stride, cw, ch)) {
+        out_snap = {};
+        return false;
+    }
+
+    int nw = cw;
+    int nh = ch;
+    const int long_edge = std::max(cw, ch);
+    const bool need_downscale = (long_edge > max_long_edge && max_long_edge >= 32);
+    if (need_downscale) {
+        const double scale = static_cast<double>(max_long_edge) / static_cast<double>(long_edge);
+        nw = std::max(4, static_cast<int>(std::lround(cw * scale)));
+        nh = std::max(4, static_cast<int>(std::lround(ch * scale)));
+    }
+
+    out_snap.width = nw;
+    out_snap.height = nh;
+    out_snap.screen_rect = screen_rect;
+    out_snap.pixels.resize(static_cast<size_t>(nw) * static_cast<size_t>(nh));
+
+    if (need_downscale) {
+        DownscaleBilinearOpaqueSSE2(src_base, src_stride, cw, ch, out_snap.pixels.data(), nw, nh);
+    } else {
+        CopyOpaqueSSE2(src_base, src_stride, out_snap.pixels.data(), nw, nh);
+    }
+    return true;
 }
 
 double NowGenieMs() noexcept {
@@ -313,13 +208,88 @@ double NowGenieMs() noexcept {
         : static_cast<double>(GetTickCount64());
 }
 
-bool IsWindowUnobstructedOnScreen(HWND target, const RECT& ext, HWND ignore_above_hwnd) noexcept {
+// Queries the exact display refresh period (ms) for the monitor hosting `win_rect`, combining
+// EnumDisplaySettingsW (per-monitor Hz) with DwmGetCompositionTimingInfo (sub-us fractional Hz).
+double QueryMonitorFramePeriodMs(const RECT& win_rect) noexcept {
+    double mon_hz = 0.0;
+    HMONITOR hmon = MonitorFromRect(&win_rect, MONITOR_DEFAULTTONEAREST);
+    if (hmon) {
+        MONITORINFOEXW mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(hmon, &mi)) {
+            DEVMODEW dm{};
+            dm.dmSize = sizeof(dm);
+            if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) &&
+                dm.dmDisplayFrequency >= 30 && dm.dmDisplayFrequency <= 1000) {
+                mon_hz = static_cast<double>(dm.dmDisplayFrequency);
+            }
+        }
+    }
+
+    double dwm_period_ms = 0.0;
+    DWM_TIMING_INFO dti{};
+    dti.cbSize = sizeof(dti);
+    if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &dti))) {
+        LARGE_INTEGER freq{};
+        QueryPerformanceFrequency(&freq);
+        if (freq.QuadPart > 0 && dti.qpcRefreshPeriod > 0) {
+            dwm_period_ms = static_cast<double>(dti.qpcRefreshPeriod) * 1000.0 / static_cast<double>(freq.QuadPart);
+        } else if (dti.rateRefresh.uiNumerator > 0 && dti.rateRefresh.uiDenominator > 0) {
+            dwm_period_ms = 1000.0 * static_cast<double>(dti.rateRefresh.uiDenominator) /
+                            static_cast<double>(dti.rateRefresh.uiNumerator);
+        }
+    }
+
+    return ResolveGenieFramePeriodMs(mon_hz, dwm_period_ms);
+}
+
+bool EqualsIgnoreCase(std::wstring_view a, std::wstring_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    if (a.empty()) return true;
+    return CompareStringOrdinal(a.data(), static_cast<int>(a.size()),
+                                b.data(), static_cast<int>(b.size()), TRUE) == CSTR_EQUAL;
+}
+
+bool IsTooltipWindowClass(std::wstring_view class_name) noexcept {
+    return EqualsIgnoreCase(class_name, L"tooltips_class32");
+}
+
+bool IsTargetInModalMenuOrMoveSize(HWND hwnd) noexcept {
+    DWORD target_pid = 0;
+    const DWORD target_tid = GetWindowThreadProcessId(hwnd, &target_pid);
+    if (target_tid != 0) {
+        GUITHREADINFO gti{sizeof(gti)};
+        if (GetGUIThreadInfo(target_tid, &gti) && IsGuiThreadInModalMenuOrMoveSize(gti.flags)) {
+            return true;
+        }
+    }
+    GUITHREADINFO fg_gti{sizeof(fg_gti)};
+    if (GetGUIThreadInfo(0, &fg_gti) && IsGuiThreadInModalMenuOrMoveSize(fg_gti.flags) && target_pid != 0) {
+        auto same_pid = [target_pid](HWND w) noexcept -> bool {
+            if (!w || !IsWindow(w)) return false;
+            DWORD pid = 0;
+            GetWindowThreadProcessId(w, &pid);
+            return pid == target_pid;
+        };
+        if (fg_gti.hwndActive == hwnd || same_pid(fg_gti.hwndActive) || same_pid(fg_gti.hwndMenuOwner)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+struct ScreenOcclusion {
+    bool unobstructed = true;
+    bool covered_by_menu = false;
+};
+
+ScreenOcclusion InspectWindowOcclusionOnScreen(HWND target, const RECT& ext, HWND ignore_above_hwnd) noexcept {
     const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
     const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
     const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
     const int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
     if (ext.left < vx || ext.top < vy || ext.right > vx + vw || ext.bottom > vy + vh) {
-        return false;
+        return {false, false};
     }
 
     const DWORD self_pid = GetCurrentProcessId();
@@ -351,14 +321,71 @@ bool IsWindowUnobstructedOnScreen(HWND target, const RECT& ext, HWND ignore_abov
         RECT inter{};
         if (IntersectRect(&inter, &ext, &wext)) {
             if ((inter.right - inter.left) > 12 && (inter.bottom - inter.top) > 12) {
-                return false;
+                wchar_t cls[64]{};
+                const int cls_len = GetClassNameW(w, cls, ARRAYSIZE(cls));
+                if (cls_len > 0) {
+                    const std::wstring_view cls_view(cls, static_cast<size_t>(cls_len));
+                    if (IsPopupMenuWindowClass(cls_view)) {
+                        return {false, true};
+                    }
+                    if (IsTooltipWindowClass(cls_view)) {
+                        continue;
+                    }
+                }
+                return {false, false};
             }
         }
     }
-    return true;
+    return {true, false};
 }
 
 } // namespace
+
+bool IsGuiThreadInModalMenuOrMoveSize(DWORD gui_flags) noexcept {
+    constexpr DWORD kModalFlags =
+        GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE | GUI_INMOVESIZE;
+    return (gui_flags & kModalFlags) != 0;
+}
+
+bool IsPopupMenuWindowClass(std::wstring_view class_name) noexcept {
+    return EqualsIgnoreCase(class_name, L"#32768") ||
+           EqualsIgnoreCase(class_name, L"DropDown");
+}
+
+double ResolveGenieFramePeriodMs(double mon_hz, double dwm_period_ms) noexcept {
+    constexpr double kDefaultHz = 60.0;
+    const bool mon_valid = std::isfinite(mon_hz) && mon_hz >= kGenieMinRefreshHz && mon_hz <= 1000.0;
+    const double raw_mon_hz = mon_valid ? mon_hz : 0.0;
+    const double clamped_mon_hz = mon_valid ? std::clamp(mon_hz, kGenieMinRefreshHz, kGenieMaxRefreshHz) : 0.0;
+
+    if (std::isfinite(dwm_period_ms) && dwm_period_ms >= 1.5 && dwm_period_ms <= 34.0) {
+        const double dwm_hz = 1000.0 / dwm_period_ms;
+        // Tolerate fractional crystals (e.g. 59.94 vs 59/60, 479.52 vs 480) while preserving
+        // per-monitor Hz on mixed-refresh multi-monitor setups (e.g. 60Hz primary + 240/360/480Hz secondary)
+        // and distinguishing 48Hz vs 50Hz power-saving panels.
+        const double match_tol_hz = std::max(1.5, raw_mon_hz * 0.015);
+        if (raw_mon_hz <= 0.0 || std::fabs(dwm_hz - raw_mon_hz) <= match_tol_hz) {
+            return std::clamp(dwm_period_ms, kGenieMinFramePeriodMs, kGenieMaxFramePeriodMs);
+        }
+    }
+
+    const double target_hz = (clamped_mon_hz > 0.0) ? clamped_mon_hz : kDefaultHz;
+    return 1000.0 / target_hz;
+}
+
+double AdvanceGenieNextTickMs(double prev_target_ms, double present_done_ms, double period_ms) noexcept {
+    const double p = std::clamp(
+        (std::isfinite(period_ms) && period_ms > 0.0) ? period_ms : (1000.0 / 60.0),
+        kGenieMinFramePeriodMs, kGenieMaxFramePeriodMs);
+    const double phase_next = prev_target_ms + p;
+    // Anchor to post-Present `present_done_ms + p` whenever a cold GPU Present hiccup or OS wake
+    // stall leaves less than half a frame period before the next beat so two frames never collide
+    // back-to-back inside the same scanout interval (dbl = 0 even on cold start).
+    if (!std::isfinite(phase_next) || phase_next < present_done_ms + p * 0.5) {
+        return present_done_ms + p;
+    }
+    return phase_next;
+}
 
 bool CaptureWindowSnapshotForDock(HWND hwnd,
                                   DockWindowSnapshot& out_snap,
@@ -379,8 +406,15 @@ bool CaptureWindowSnapshotForDock(HWND hwnd,
     if (full_w < 8 || full_h < 8 || vis_w < 8 || vis_h < 8) return false;
     if (full_w > 8192 || full_h > 8192) return false;
 
-    const bool unobstructed = IsWindowUnobstructedOnScreen(hwnd, ext, ignore_above_hwnd);
-    if (mode == WindowCaptureMode::PassiveScreenOnly && !unobstructed) {
+    if (IsTargetInModalMenuOrMoveSize(hwnd)) {
+        return false;
+    }
+
+    const ScreenOcclusion occ = InspectWindowOcclusionOnScreen(hwnd, ext, ignore_above_hwnd);
+    if (occ.covered_by_menu) {
+        return false;
+    }
+    if (mode == WindowCaptureMode::PassiveScreenOnly && !occ.unobstructed) {
         return false;
     }
 
@@ -402,26 +436,17 @@ bool CaptureWindowSnapshotForDock(HWND hwnd,
         const BOOL ok = BitBlt(mem_dc, 0, 0, vis_w, vis_h, scr_dc, ext.left, ext.top, SRCCOPY);
         bool valid = false;
         if (ok) {
-            out_snap.width = vis_w;
-            out_snap.height = vis_h;
-            out_snap.screen_rect = ext;
-            out_snap.pixels.resize(static_cast<size_t>(vis_w) * static_cast<size_t>(vis_h));
-            const auto* src = static_cast<const uint32_t*>(bits);
-            for (size_t i = 0; i < out_snap.pixels.size(); ++i) {
-                out_snap.pixels[i] = src[i] | 0xFF000000u;
-            }
-            valid = HasNonBlackPixels(out_snap.pixels, vis_w, vis_h);
-            if (!valid) out_snap = {};
+            valid = ExtractCroppedSnapshot(static_cast<const uint32_t*>(bits), vis_w, vis_w, vis_h,
+                                           ext, max_long_edge, out_snap);
         }
         SelectObject(mem_dc, old_obj);
         DeleteObject(dib);
         DeleteDC(mem_dc);
         ReleaseDC(nullptr, scr_dc);
-        if (valid) DownscaleSnapshotIfNeeded(out_snap, max_long_edge);
         return valid;
     };
 
-    if (unobstructed && capture_passive_screen()) {
+    if (occ.unobstructed && capture_passive_screen()) {
         return true;
     }
     if (mode == WindowCaptureMode::PassiveScreenOnly) {
@@ -432,6 +457,17 @@ bool CaptureWindowSnapshotForDock(HWND hwnd,
     if (IsHungAppWindow(hwnd)) {
         return false;
     }
+    const DWORD target_tid = GetWindowThreadProcessId(hwnd, nullptr);
+    if (target_tid != 0 && target_tid != GetCurrentThreadId()) {
+        DWORD_PTR probe_res = 0;
+        if (SendMessageTimeoutW(hwnd, WM_NULL, 0, 0,
+                                SMTO_ABORTIFHUNG | SMTO_BLOCK, 50, &probe_res) == 0) {
+            return false;
+        }
+        if (IsTargetInModalMenuOrMoveSize(hwnd)) {
+            return false;
+        }
+    }
 
     // Fallback when target is occluded behind another window (only during explicit minimize requests).
     HDC scr_dc = GetDC(nullptr);
@@ -439,7 +475,7 @@ bool CaptureWindowSnapshotForDock(HWND hwnd,
     BITMAPINFO bi{};
     bi.bmiHeader = {sizeof(BITMAPINFOHEADER), full_w, -full_h, 1, 32, BI_RGB};
     void* bits = nullptr;
-    HBITMAP dib = CreateDIBSection(mem_dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    HBITMAP dib = mem_dc ? CreateDIBSection(mem_dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
     if (!dib || !bits) {
         if (dib) DeleteObject(dib);
         if (mem_dc) DeleteDC(mem_dc);
@@ -448,48 +484,28 @@ bool CaptureWindowSnapshotForDock(HWND hwnd,
     }
 
     HGDIOBJ old_obj = SelectObject(mem_dc, dib);
-    std::memset(bits, 0, static_cast<size_t>(full_w) * static_cast<size_t>(full_h) * 4);
-
     constexpr UINT kPwRenderFullContent = 0x00000002u;
     const BOOL ok = PrintWindow(hwnd, mem_dc, kPwRenderFullContent);
-    std::vector<uint32_t> raw(static_cast<size_t>(full_w) * static_cast<size_t>(full_h));
-    std::memcpy(raw.data(), bits, raw.size() * 4);
+
+    bool valid = false;
+    if (ok) {
+        const int off_x = std::clamp(static_cast<int>(ext.left - wr.left), 0, full_w - 1);
+        const int off_y = std::clamp(static_cast<int>(ext.top - wr.top), 0, full_h - 1);
+        const int cw = std::min(vis_w, full_w - off_x);
+        const int ch = std::min(vis_h, full_h - off_y);
+        if (cw >= 8 && ch >= 8) {
+            const uint32_t* crop_base = static_cast<const uint32_t*>(bits) +
+                                        static_cast<size_t>(off_y) * static_cast<size_t>(full_w) +
+                                        static_cast<size_t>(off_x);
+            valid = ExtractCroppedSnapshot(crop_base, full_w, cw, ch, ext, max_long_edge, out_snap);
+        }
+    }
 
     SelectObject(mem_dc, old_obj);
     DeleteObject(dib);
     DeleteDC(mem_dc);
     ReleaseDC(nullptr, scr_dc);
-
-    if (!ok || !HasNonBlackPixels(raw, full_w, full_h)) {
-        return false;
-    }
-
-    const int off_x = std::clamp(static_cast<int>(ext.left - wr.left), 0, full_w - 1);
-    const int off_y = std::clamp(static_cast<int>(ext.top - wr.top), 0, full_h - 1);
-    const int cw = std::min(vis_w, full_w - off_x);
-    const int ch = std::min(vis_h, full_h - off_y);
-    if (cw < 8 || ch < 8) return false;
-
-    out_snap.width = cw;
-    out_snap.height = ch;
-    out_snap.screen_rect = ext;
-    out_snap.pixels.resize(static_cast<size_t>(cw) * static_cast<size_t>(ch));
-
-    for (int y = 0; y < ch; ++y) {
-        const uint32_t* src_row = raw.data() + static_cast<size_t>(off_y + y) * static_cast<size_t>(full_w) + off_x;
-        uint32_t* dst_row = out_snap.pixels.data() + static_cast<size_t>(y) * static_cast<size_t>(cw);
-        for (int x = 0; x < cw; ++x) {
-            dst_row[x] = src_row[x] | 0xFF000000u;
-        }
-    }
-
-    if (!HasNonBlackPixels(out_snap.pixels, out_snap.width, out_snap.height)) {
-        out_snap = {};
-        return false;
-    }
-
-    DownscaleSnapshotIfNeeded(out_snap, max_long_edge);
-    return true;
+    return valid;
 }
 
 struct DockGenieAnimator::Impl {
@@ -498,6 +514,7 @@ struct DockGenieAnimator::Impl {
 
     ComPtr<ID3D11Device> d3d_dev;
     ComPtr<ID3D11DeviceContext> d3d_ctx;
+    ComPtr<IDXGIDevice3> dxgi_dev3;
     ComPtr<IDXGIFactory2> dxgi_fac;
     ComPtr<IDCompositionDevice> dcomp_dev;
     ComPtr<IDCompositionTarget> dcomp_target;
@@ -505,25 +522,42 @@ struct DockGenieAnimator::Impl {
 
     ComPtr<ID3D11VertexShader> vs;
     ComPtr<ID3D11PixelShader> ps;
-    ComPtr<ID3D11InputLayout> layout;
+    ComPtr<ID3D11Buffer> cb;
     ComPtr<ID3D11SamplerState> sampler;
     ComPtr<ID3D11BlendState> blend;
     ComPtr<ID3D11RasterizerState> rast;
-    ComPtr<ID3D11Buffer> vb;
     ComPtr<ID3D11Buffer> ib;
     UINT index_count = 0;
 
-    // Transient per-animation GPU buffers (freed immediately on finish -> 0 MB idle VRAM)
+    // Transient per-animation GPU buffers (freed + Flushed + DXGI-Trimmed immediately on finish).
     ComPtr<IDXGISwapChain1> swap_chain;
     ComPtr<ID3D11RenderTargetView> rtv;
     ComPtr<ID3D11ShaderResourceView> snap_srv;
     int swap_w = 0;
     int swap_h = 0;
+    int snap_w = 0;
+    int snap_h = 0;
+
+    // Dedicated QPC high-resolution paced animation thread (zero CPU when idle; isolates Genie
+    // from host UI bursts and DwmFlush IPC jitter).
+    std::thread worker_thread;
+    HANDLE wake_event = nullptr;
+    HANDLE idle_event = nullptr;
+    HANDLE cancel_event = nullptr;
+    HANDLE pace_timer = nullptr;
+    std::atomic<bool> worker_stop{false};
+    std::atomic<bool> cancel_requested{false};
+    std::atomic<bool> worker_finished{false};
+    std::atomic<uint32_t> anim_generation{0};
+
+    mutable std::mutex telemetry_mu;
+    DockGenieTelemetry last_telemetry;
 
     bool active = false;
     bool reverse = false;
     bool settling_restore = false;
     bool watchdog_armed = false;
+    bool settle_timer_armed = false;
     double settle_start_ms = 0.0;
     bool os_anim_suppressed = false;
     BOOL saved_os_min_anim = FALSE;
@@ -534,10 +568,15 @@ struct DockGenieAnimator::Impl {
     RECT dock_rect{};
     double start_ms = 0.0;
     double duration_ms = 420.0;
+    double frame_period_ms = 1000.0 / 60.0;
+    double test_frame_period_override_ms = 0.0;
+    float corner_px = 8.0f;
     std::function<void()> on_complete;
 
     static constexpr double kRestoreSettleMs = 120.0;
+    static constexpr UINT kMsgGenieWorkerDone = WM_APP + 0x51;
     static constexpr UINT_PTR kTimerGenieWatchdog = 0x5D77;
+    static constexpr UINT_PTR kTimerRestoreSettle = 0x5D78;
 
     static LRESULT CALLBACK OverlayWndProc(HWND h, UINT m, WPARAM w, LPARAM l) noexcept {
         if (m == WM_NCCREATE) {
@@ -547,10 +586,25 @@ struct DockGenieAnimator::Impl {
             }
             return DefWindowProcW(h, m, w, l);
         }
-        if (m == WM_TIMER && w == kTimerGenieWatchdog) {
-            auto* self = reinterpret_cast<Impl*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+        auto* self = reinterpret_cast<Impl*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+        if (m == kMsgGenieWorkerDone) {
+            if (self && static_cast<uint32_t>(w) == self->anim_generation.load(std::memory_order_acquire)) {
+                self->FinishAnimationOnUiThread(NowGenieMs());
+            }
+            return 0;
+        }
+        if (m == WM_TIMER && w == kTimerRestoreSettle) {
             if (self) {
-                self->TickAnim(NowGenieMs());
+                self->CompleteRestoreSettle();
+            } else {
+                KillTimer(h, kTimerRestoreSettle);
+                ShowWindow(h, SW_HIDE);
+            }
+            return 0;
+        }
+        if (m == WM_TIMER && w == kTimerGenieWatchdog) {
+            if (self) {
+                self->ForceCompleteAnim();
             } else {
                 KillTimer(h, kTimerGenieWatchdog);
                 ShowWindow(h, SW_HIDE);
@@ -585,17 +639,143 @@ struct DockGenieAnimator::Impl {
         os_anim_suppressed = false;
     }
 
-    void DisarmWatchdog() noexcept {
-        if (watchdog_armed && overlay_hwnd && IsWindow(overlay_hwnd)) {
-            KillTimer(overlay_hwnd, kTimerGenieWatchdog);
+    void DisarmTimers() noexcept {
+        if (overlay_hwnd && IsWindow(overlay_hwnd)) {
+            if (watchdog_armed) KillTimer(overlay_hwnd, kTimerGenieWatchdog);
+            if (settle_timer_armed) KillTimer(overlay_hwnd, kTimerRestoreSettle);
         }
         watchdog_armed = false;
+        settle_timer_armed = false;
+    }
+
+    void WaitUntilMs(double target_ms, double period_ms) noexcept {
+        const double wake_eps_ms = std::min(0.25, std::max(0.08, period_ms * 0.06));
+        for (;;) {
+            const double wait_ms = target_ms - NowGenieMs();
+            if (wait_ms <= wake_eps_ms) return;
+            if (cancel_requested.load(std::memory_order_acquire) ||
+                worker_stop.load(std::memory_order_acquire)) {
+                return;
+            }
+            if (pace_timer) {
+                LARGE_INTEGER due{};
+                due.QuadPart = -static_cast<LONGLONG>(wait_ms * 10000.0);
+                if (SetWaitableTimerEx(pace_timer, &due, 0, nullptr, nullptr, nullptr, 0)) {
+                    HANDLE waits[2] = {cancel_event, pace_timer};
+                    const DWORD res = WaitForMultipleObjects(2, waits, FALSE, static_cast<DWORD>(wait_ms + 32.0));
+                    if (res == WAIT_OBJECT_0) return;
+                    continue;
+                }
+            }
+            if (WaitForSingleObject(cancel_event, static_cast<DWORD>(std::max(1.0, std::floor(wait_ms)))) == WAIT_OBJECT_0) {
+                return;
+            }
+        }
+    }
+
+    bool EnsureWorkerStarted() {
+        if (worker_thread.joinable()) return true;
+        worker_stop.store(false, std::memory_order_release);
+        cancel_requested.store(false, std::memory_order_release);
+        worker_finished.store(false, std::memory_order_release);
+        wake_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        idle_event = CreateEventW(nullptr, TRUE, TRUE, nullptr);
+        cancel_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        pace_timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        if (!pace_timer) {
+            pace_timer = CreateWaitableTimerW(nullptr, TRUE, nullptr);
+        }
+        if (!wake_event || !idle_event || !cancel_event) {
+            if (wake_event) { CloseHandle(wake_event); wake_event = nullptr; }
+            if (idle_event) { CloseHandle(idle_event); idle_event = nullptr; }
+            if (cancel_event) { CloseHandle(cancel_event); cancel_event = nullptr; }
+            if (pace_timer) { CloseHandle(pace_timer); pace_timer = nullptr; }
+            return false;
+        }
+        worker_thread = std::thread([this]() { WorkerMain(); });
+        return true;
+    }
+
+    void StopWorkerJobAndWait() noexcept {
+        cancel_requested.store(true, std::memory_order_release);
+        if (cancel_event) SetEvent(cancel_event);
+        if (idle_event) {
+            WaitForSingleObject(idle_event, INFINITE);
+        }
+    }
+
+    void ShutdownWorker() noexcept {
+        if (worker_thread.joinable()) {
+            cancel_requested.store(true, std::memory_order_release);
+            worker_stop.store(true, std::memory_order_release);
+            if (cancel_event) SetEvent(cancel_event);
+            if (wake_event) SetEvent(wake_event);
+            worker_thread.join();
+        }
+        if (pace_timer) { CloseHandle(pace_timer); pace_timer = nullptr; }
+        if (cancel_event) { CloseHandle(cancel_event); cancel_event = nullptr; }
+        if (idle_event) { CloseHandle(idle_event); idle_event = nullptr; }
+        if (wake_event) { CloseHandle(wake_event); wake_event = nullptr; }
+    }
+
+    void WorkerMain() noexcept {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        while (!worker_stop.load(std::memory_order_acquire)) {
+            WaitForSingleObject(wake_event, INFINITE);
+            if (worker_stop.load(std::memory_order_acquire)) {
+                SetEvent(idle_event);
+                break;
+            }
+
+            const uint32_t my_gen = anim_generation.load(std::memory_order_acquire);
+            const double period = std::clamp(frame_period_ms, kGenieMinFramePeriodMs, kGenieMaxFramePeriodMs);
+            double next_tick_ms = start_ms + period;
+
+            while (!cancel_requested.load(std::memory_order_acquire) &&
+                   !worker_stop.load(std::memory_order_acquire)) {
+                WaitUntilMs(next_tick_ms, period);
+                if (cancel_requested.load(std::memory_order_acquire) ||
+                    worker_stop.load(std::memory_order_acquire)) {
+                    break;
+                }
+
+                const double t0 = NowGenieMs();
+                const float norm_t = Clamp01(static_cast<float>((t0 - start_ms) / duration_ms));
+                const float raw_t = reverse ? Clamp01(0.02f + 0.98f * norm_t) : norm_t;
+                const float p = reverse ? (1.0f - raw_t) : raw_t;
+
+                DrawMeshToRtv(rtv.Get(), swap_w, swap_h, canvas_rect, win_rect, dock_rect,
+                              snap_srv.Get(), snap_w, snap_h, p, style, dock_edge, corner_px);
+                if (swap_chain) {
+                    swap_chain->Present(0, 0);
+                }
+                const double t1 = NowGenieMs();
+                next_tick_ms = AdvanceGenieNextTickMs(next_tick_ms, t1, period);
+
+                {
+                    std::lock_guard<std::mutex> lk(telemetry_mu);
+                    last_telemetry.present_timestamps_ms.push_back(t1);
+                    last_telemetry.draw_present_ms.push_back(t1 - t0);
+                    last_telemetry.anim_duration_ms = t1 - start_ms;
+                }
+
+                if (norm_t >= 1.0f) {
+                    worker_finished.store(true, std::memory_order_release);
+                    if (overlay_hwnd && IsWindow(overlay_hwnd)) {
+                        PostMessageW(overlay_hwnd, kMsgGenieWorkerDone, static_cast<WPARAM>(my_gen), 0);
+                    }
+                    break;
+                }
+            }
+            SetEvent(idle_event);
+        }
     }
 
     ~Impl() { Shutdown(); }
 
     void ReleaseTransient() noexcept {
-        DisarmWatchdog();
+        StopWorkerJobAndWait();
+        DisarmTimers();
         if (dcomp_visual) {
             dcomp_visual->SetContent(nullptr);
             D2D_MATRIX_3X2_F ident{};
@@ -604,28 +784,85 @@ struct DockGenieAnimator::Impl {
             dcomp_visual->SetTransform(ident);
             if (dcomp_dev) dcomp_dev->Commit();
         }
+        // Unbind all pipeline references (especially the swapchain backbuffer RTV!) BEFORE resetting
+        // COM pointers, then Flush + DXGI Trim so transient GPU surfaces are reclaimed immediately.
+        if (d3d_ctx) {
+            d3d_ctx->ClearState();
+            d3d_ctx->Flush();
+        }
         rtv.Reset();
         swap_chain.Reset();
         snap_srv.Reset();
         swap_w = 0;
         swap_h = 0;
+        snap_w = 0;
+        snap_h = 0;
+        if (d3d_ctx) {
+            d3d_ctx->Flush();
+        }
+        if (dxgi_dev3) {
+            dxgi_dev3->Trim();
+        }
         if (overlay_hwnd && IsWindow(overlay_hwnd)) {
             ShowWindow(overlay_hwnd, SW_HIDE);
         }
     }
 
+    void CompleteRestoreSettle() noexcept {
+        if (!settling_restore) return;
+        active = false;
+        settling_restore = false;
+        ReleaseTransient();
+        RestoreOsMinAnimate();
+    }
+
+    void FinishAnimationOnUiThread(double now_ms) noexcept {
+        if (!active || settling_restore) return;
+        StopWorkerJobAndWait();
+        worker_finished.store(false, std::memory_order_release);
+
+        auto done = std::move(on_complete);
+        if (reverse) {
+            // Suppress OS restore fly-in strictly during the restore invocation and immediately
+            // restore SPI_SETANIMATION afterward so the global OS setting can never leak.
+            SuppressOsMinAnimate();
+            if (done) done();
+            RestoreOsMinAnimate();
+            if (overlay_hwnd && IsWindow(overlay_hwnd)) {
+                SetWindowPos(overlay_hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                if (watchdog_armed) {
+                    KillTimer(overlay_hwnd, kTimerGenieWatchdog);
+                    watchdog_armed = false;
+                }
+                settle_timer_armed = (SetTimer(overlay_hwnd, kTimerRestoreSettle,
+                                               static_cast<UINT>(kRestoreSettleMs), nullptr) != 0);
+            }
+            settling_restore = true;
+            settle_start_ms = now_ms;
+            return;
+        }
+
+        active = false;
+        ReleaseTransient();
+        RestoreOsMinAnimate();
+        if (done) done();
+    }
+
     void ForceCompleteAnim() noexcept {
+        StopWorkerJobAndWait();
+        worker_finished.store(false, std::memory_order_release);
         if (!active) {
             ReleaseTransient();
             RestoreOsMinAnimate();
             return;
         }
-        auto cb = std::move(on_complete);
+        auto done_cb = std::move(on_complete);
         active = false;
         settling_restore = false;
         ReleaseTransient();
         RestoreOsMinAnimate();
-        if (cb) cb();
+        if (done_cb) done_cb();
     }
 
     bool InitD3D() {
@@ -641,8 +878,14 @@ struct DockGenieAnimator::Impl {
         }
         if (FAILED(hr) || !d3d_dev || !d3d_ctx) return false;
 
+        ComPtr<ID3D11Multithread> mt;
+        if (SUCCEEDED(d3d_ctx.As(&mt)) && mt) {
+            mt->SetMultithreadProtected(TRUE);
+        }
+
         ComPtr<IDXGIDevice> dxgi_dev;
         if (SUCCEEDED(d3d_dev.As(&dxgi_dev)) && dxgi_dev) {
+            dxgi_dev.As(&dxgi_dev3);
             ComPtr<IDXGIAdapter> ad;
             if (SUCCEEDED(dxgi_dev->GetAdapter(&ad)) && ad) {
                 ad->GetParent(IID_PPV_ARGS(&dxgi_fac));
@@ -651,28 +894,19 @@ struct DockGenieAnimator::Impl {
         }
         if (!dxgi_fac) return false;
 
-        ComPtr<ID3DBlob> vs_blob;
-        ComPtr<ID3DBlob> ps_blob;
-        if (FAILED(D3DCompile(kGenieShaderSrc, std::strlen(kGenieShaderSrc), nullptr, nullptr, nullptr,
-                              "VSMain", "vs_4_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &vs_blob, nullptr))) {
-            return false;
-        }
-        if (FAILED(D3DCompile(kGenieShaderSrc, std::strlen(kGenieShaderSrc), nullptr, nullptr, nullptr,
-                              "PSMain", "ps_4_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &ps_blob, nullptr))) {
+        if (FAILED(d3d_dev->CreateVertexShader(g_dock_genie_vs, sizeof(g_dock_genie_vs), nullptr, &vs)) ||
+            FAILED(d3d_dev->CreatePixelShader(g_dock_genie_ps, sizeof(g_dock_genie_ps), nullptr, &ps)) ||
+            !vs || !ps) {
             return false;
         }
 
-        d3d_dev->CreateVertexShader(vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), nullptr, &vs);
-        d3d_dev->CreatePixelShader(ps_blob->GetBufferPointer(), ps_blob->GetBufferSize(), nullptr, &ps);
-
-        constexpr D3D11_INPUT_ELEMENT_DESC kElems[4] = {
-            {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
-            {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0},
-            {"TEXCOORD", 1, DXGI_FORMAT_R32_FLOAT, 0, 16, D3D11_INPUT_PER_VERTEX_DATA, 0},
-            {"TEXCOORD", 2, DXGI_FORMAT_R32_FLOAT, 0, 20, D3D11_INPUT_PER_VERTEX_DATA, 0},
-        };
-        d3d_dev->CreateInputLayout(kElems, 4, vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), &layout);
-        if (!vs || !ps || !layout) return false;
+        D3D11_BUFFER_DESC cbd{};
+        cbd.ByteWidth = sizeof(GenieShaderParams);
+        cbd.Usage = D3D11_USAGE_DEFAULT;
+        cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        if (FAILED(d3d_dev->CreateBuffer(&cbd, nullptr, &cb)) || !cb) {
+            return false;
+        }
 
         D3D11_SAMPLER_DESC sd{};
         sd.Filter = D3D11_FILTER_ANISOTROPIC;
@@ -682,7 +916,7 @@ struct DockGenieAnimator::Impl {
         sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
         sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
         sd.MinLOD = 0.0f;
-        sd.MaxLOD = D3D11_FLOAT32_MAX; // a zeroed MaxLOD pinned sampling to mip 0 (shimmer when small)
+        sd.MaxLOD = D3D11_FLOAT32_MAX;
         d3d_dev->CreateSamplerState(&sd, &sampler);
 
         D3D11_BLEND_DESC bd{};
@@ -701,14 +935,6 @@ struct DockGenieAnimator::Impl {
         rd.CullMode = D3D11_CULL_NONE;
         rd.DepthClipEnable = FALSE;
         d3d_dev->CreateRasterizerState(&rd, &rast);
-
-        const UINT vert_count = static_cast<UINT>((kMeshRows + 1) * (kMeshCols + 1));
-        D3D11_BUFFER_DESC vbd{};
-        vbd.ByteWidth = vert_count * sizeof(GenieVertex);
-        vbd.Usage = D3D11_USAGE_DYNAMIC;
-        vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
-        vbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        d3d_dev->CreateBuffer(&vbd, nullptr, &vb);
 
         std::vector<uint16_t> indices;
         indices.reserve(static_cast<size_t>(kMeshRows * kMeshCols * 6));
@@ -730,7 +956,7 @@ struct DockGenieAnimator::Impl {
         const D3D11_SUBRESOURCE_DATA isd{indices.data(), 0, 0};
         d3d_dev->CreateBuffer(&ibd, &isd, &ib);
 
-        return vb && ib;
+        return ib != nullptr;
     }
 
     bool InitOverlayWindow(HINSTANCE hi) {
@@ -764,8 +990,7 @@ struct DockGenieAnimator::Impl {
 
     ComPtr<ID3D11ShaderResourceView> UploadSnapshotTexture(const DockWindowSnapshot& snap) {
         if (!d3d_dev || !snap.Valid()) return {};
-        // A full mip chain: the window shrinks to a ~48 px icon, and sampling a 1400 px snapshot at
-        // that size without mips aliases into sparkle and crawling text on the way into the Dock.
+        // Full mip chain keeps minified icon frames crisp without shimmer/aliasing.
         if (d3d_ctx) {
             D3D11_TEXTURE2D_DESC md{};
             md.Width = static_cast<UINT>(snap.width);
@@ -805,45 +1030,67 @@ struct DockGenieAnimator::Impl {
     }
 
     void DrawMeshToRtv(ID3D11RenderTargetView* target_rtv,
-                       int w,
-                       int h,
+                       int rt_w,
+                       int rt_h,
                        const RECT& c_rect,
                        const RECT& w_rect,
                        const RECT& d_rect,
                        ID3D11ShaderResourceView* srv,
+                       int tex_w,
+                       int tex_h,
                        float progress,
                        DockMinimizeEffect st,
-                       uint8_t edge = 0) {
-        if (!d3d_ctx || !target_rtv || !srv) return;
+                       uint8_t edge,
+                       float win_corner_px) {
+        if (!d3d_ctx || !target_rtv || !srv || !cb) return;
 
-        std::vector<GenieVertex> verts;
-        BuildDeformedMesh(c_rect, w_rect, d_rect, progress, st, verts, edge);
+        const float cw = static_cast<float>(std::max(1L, c_rect.right - c_rect.left));
+        const float ch = static_cast<float>(std::max(1L, c_rect.bottom - c_rect.top));
+        const float x0 = static_cast<float>(w_rect.left - c_rect.left);
+        const float y0 = static_cast<float>(w_rect.top - c_rect.top);
+        const float x1 = static_cast<float>(w_rect.right - c_rect.left);
+        const float y1 = static_cast<float>(w_rect.bottom - c_rect.top);
+        const float tw = static_cast<float>(std::max(1, tex_w));
+        const float th = static_cast<float>(std::max(1, tex_h));
 
-        D3D11_MAPPED_SUBRESOURCE ms{};
-        if (SUCCEEDED(d3d_ctx->Map(vb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
-            std::memcpy(ms.pData, verts.data(), verts.size() * sizeof(GenieVertex));
-            d3d_ctx->Unmap(vb.Get(), 0);
-        }
+        GenieShaderParams gp{};
+        gp.win_rect[0] = x0;
+        gp.win_rect[1] = y0;
+        gp.win_rect[2] = x1;
+        gp.win_rect[3] = y1;
+        gp.dock_rect[0] = static_cast<float>(d_rect.left - c_rect.left);
+        gp.dock_rect[1] = static_cast<float>(d_rect.top - c_rect.top);
+        gp.dock_rect[2] = static_cast<float>(d_rect.right - c_rect.left);
+        gp.dock_rect[3] = static_cast<float>(d_rect.bottom - c_rect.top);
+        gp.canvas_tex[0] = 1.0f / cw;
+        gp.canvas_tex[1] = 1.0f / ch;
+        gp.canvas_tex[2] = tw;
+        gp.canvas_tex[3] = th;
+        gp.anim_params[0] = Clamp01(progress);
+        gp.anim_params[1] = std::max(0.5f, (win_corner_px / std::max(16.0f, x1 - x0)) * tw);
+        gp.anim_params[2] = (st == DockMinimizeEffect::Scale) ? 1.0f : 0.0f;
+        gp.anim_params[3] = static_cast<float>(edge);
+
+        d3d_ctx->UpdateSubresource(cb.Get(), 0, nullptr, &gp, 0, 0);
 
         constexpr float kClear[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         d3d_ctx->OMSetRenderTargets(1, &target_rtv, nullptr);
         d3d_ctx->ClearRenderTargetView(target_rtv, kClear);
 
-        const D3D11_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h), 0.0f, 1.0f};
+        const D3D11_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(rt_w), static_cast<float>(rt_h), 0.0f, 1.0f};
         d3d_ctx->RSSetViewports(1, &vp);
         d3d_ctx->RSSetState(rast.Get());
         d3d_ctx->OMSetBlendState(blend.Get(), nullptr, 0xFFFFFFFFu);
 
-        d3d_ctx->IASetInputLayout(layout.Get());
-        const UINT stride = sizeof(GenieVertex);
-        const UINT offset = 0;
-        ID3D11Buffer* vb_raw = vb.Get();
-        d3d_ctx->IASetVertexBuffers(0, 1, &vb_raw, &stride, &offset);
+        d3d_ctx->IASetInputLayout(nullptr);
         d3d_ctx->IASetIndexBuffer(ib.Get(), DXGI_FORMAT_R16_UINT, 0);
         d3d_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
+        ID3D11Buffer* cb_raw = cb.Get();
         d3d_ctx->VSSetShader(vs.Get(), nullptr, 0);
+        d3d_ctx->VSSetConstantBuffers(0, 1, &cb_raw);
         d3d_ctx->PSSetShader(ps.Get(), nullptr, 0);
+        d3d_ctx->PSSetConstantBuffers(0, 1, &cb_raw);
         d3d_ctx->PSSetShaderResources(0, 1, &srv);
         ID3D11SamplerState* samp_raw = sampler.Get();
         d3d_ctx->PSSetSamplers(0, 1, &samp_raw);
@@ -852,6 +1099,8 @@ struct DockGenieAnimator::Impl {
 
         ID3D11ShaderResourceView* null_srv = nullptr;
         d3d_ctx->PSSetShaderResources(0, 1, &null_srv);
+        ID3D11RenderTargetView* null_rtv = nullptr;
+        d3d_ctx->OMSetRenderTargets(1, &null_rtv, nullptr);
     }
 
     bool StartAnim(const DockWindowSnapshot& snap,
@@ -868,6 +1117,10 @@ struct DockGenieAnimator::Impl {
         if (active) {
             ForceCompleteAnim();
         }
+        if (!EnsureWorkerStarted()) {
+            return false;
+        }
+        StopWorkerJobAndWait();
 
         UnionRect(&canvas_rect, &w_rect, &d_rect);
         InflateRect(&canvas_rect, 6, 6);
@@ -876,8 +1129,7 @@ struct DockGenieAnimator::Impl {
         canvas_rect.right = canvas_rect.left + cw;
         canvas_rect.bottom = canvas_rect.top + ch;
 
-        // Cap transient swapchain long edge to 1920 px (snapshots are already <= 1280 px) and scale
-        // via DComp visual transform: cuts 4K transient VRAM from ~64 MB down to <= 16 MB.
+        // Cap transient swapchain long edge to 1920 px and scale via DComp visual transform.
         constexpr int kMaxSwapEdge = 1920;
         int sw = cw;
         int sh = ch;
@@ -897,8 +1149,10 @@ struct DockGenieAnimator::Impl {
         scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
         scd.SampleDesc.Count = 1;
         scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        scd.BufferCount = 2;
-        scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+        // Triple-buffered FLIP_DISCARD mailbox: 1 buffer on-screen in DWM, 1 queued for next scanout,
+        // and 1 always free so Present(0, 0) never blocks on DWM VBlank phase jitter (~0 MB idle VRAM).
+        scd.BufferCount = 3;
+        scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
         scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
         scd.Scaling = DXGI_SCALING_STRETCH;
 
@@ -918,6 +1172,8 @@ struct DockGenieAnimator::Impl {
 
         swap_w = sw;
         swap_h = sh;
+        snap_w = snap.width;
+        snap_h = snap.height;
         win_rect = w_rect;
         dock_rect = d_rect;
         reverse = rev;
@@ -925,13 +1181,23 @@ struct DockGenieAnimator::Impl {
         settle_start_ms = 0.0;
         style = st;
         dock_edge = edge;
+        corner_px = 8.0f * static_cast<float>(std::max(96u, GetDpiForSystem())) / 96.0f;
         duration_ms = (st == DockMinimizeEffect::Genie) ? 470.0 : 340.0;
-        start_ms = NowGenieMs();
+        frame_period_ms = (test_frame_period_override_ms > 0.0)
+            ? std::clamp(test_frame_period_override_ms, kGenieMinFramePeriodMs, kGenieMaxFramePeriodMs)
+            : QueryMonitorFramePeriodMs(w_rect);
         on_complete = std::move(cb_done);
         active = true;
 
-        SetWindowPos(overlay_hwnd, HWND_TOPMOST, canvas_rect.left, canvas_rect.top, cw, ch,
-                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        // Draw & Present Frame 0 BEFORE committing DComp + showing overlay so the very first
+        // composited frame already carries the crisp window (zero blank flash on hide handoff).
+        const float p0 = reverse ? 0.98f : 0.0f;
+        const double f0_t0 = NowGenieMs();
+        DrawMeshToRtv(rtv.Get(), swap_w, swap_h, canvas_rect, win_rect, dock_rect,
+                      snap_srv.Get(), snap_w, snap_h, p0, style, dock_edge, corner_px);
+        swap_chain->Present(0, 0);
+        const double f0_t1 = NowGenieMs();
+
         dcomp_visual->SetContent(swap_chain.Get());
         D2D_MATRIX_3X2_F scale_mat{};
         scale_mat._11 = static_cast<float>(cw) / static_cast<float>(sw);
@@ -940,13 +1206,36 @@ struct DockGenieAnimator::Impl {
         dcomp_visual->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR);
         dcomp_dev->Commit();
 
-        // Arm an independent Win32 fallback timer directly on overlay_hwnd so the animation and its
-        // completion callback ALWAYS finish cleanly even if the host VSync clock pauses or suspends.
-        watchdog_armed = (SetTimer(overlay_hwnd, kTimerGenieWatchdog, 20, nullptr) != 0);
+        SetWindowPos(overlay_hwnd, HWND_TOPMOST, canvas_rect.left, canvas_rect.top, cw, ch,
+                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
 
-        const float p0 = reverse ? 0.96f : 0.0f;
-        DrawMeshToRtv(rtv.Get(), swap_w, swap_h, canvas_rect, win_rect, dock_rect, snap_srv.Get(), p0, style, dock_edge);
-        swap_chain->Present(0, 0);
+        // Anchor animation start clock right after Frame 0 presentation so Frame 1 begins smoothly.
+        start_ms = f0_t1;
+        {
+            const size_t est_frames = static_cast<size_t>(
+                std::ceil(duration_ms / std::max(kGenieMinFramePeriodMs, frame_period_ms))) + 8u;
+            std::lock_guard<std::mutex> lk(telemetry_mu);
+            last_telemetry.present_timestamps_ms.clear();
+            last_telemetry.draw_present_ms.clear();
+            last_telemetry.present_timestamps_ms.reserve(est_frames);
+            last_telemetry.draw_present_ms.reserve(est_frames);
+            last_telemetry.present_timestamps_ms.push_back(f0_t1);
+            last_telemetry.draw_present_ms.push_back(f0_t1 - f0_t0);
+            last_telemetry.anim_duration_ms = 0.0;
+            last_telemetry.frame_period_ms = frame_period_ms;
+        }
+
+        // Safety-only watchdog (fires only if worker/OS somehow stalls well past duration_ms).
+        // Never fires during normal playback -> zero dual-clock collision with VSync thread.
+        const UINT safety_ms = static_cast<UINT>(duration_ms + 450.0);
+        watchdog_armed = (SetTimer(overlay_hwnd, kTimerGenieWatchdog, safety_ms, nullptr) != 0);
+
+        anim_generation.fetch_add(1, std::memory_order_acq_rel);
+        cancel_requested.store(false, std::memory_order_release);
+        worker_finished.store(false, std::memory_order_release);
+        if (cancel_event) ResetEvent(cancel_event);
+        ResetEvent(idle_event);
+        SetEvent(wake_event);
         return true;
     }
 
@@ -958,42 +1247,14 @@ struct DockGenieAnimator::Impl {
         }
         if (settling_restore) {
             if ((now_ms - settle_start_ms) >= kRestoreSettleMs) {
-                active = false;
-                settling_restore = false;
-                ReleaseTransient();
-                RestoreOsMinAnimate();
+                CompleteRestoreSettle();
                 return false;
             }
             return true;
         }
-
-        const float raw_t = Clamp01(static_cast<float>((now_ms - start_ms) / duration_ms));
-        const float p = reverse ? (1.0f - raw_t) : raw_t;
-
-        DrawMeshToRtv(rtv.Get(), swap_w, swap_h, canvas_rect, win_rect, dock_rect, snap_srv.Get(), p, style, dock_edge);
-        if (swap_chain) swap_chain->Present(0, 0);
-
-        if (raw_t >= 1.0f) {
-            auto done = std::move(on_complete);
-            if (reverse) {
-                // Suppress OS restore fly-in strictly during the restore invocation and immediately
-                // restore SPI_SETANIMATION afterward so the global OS setting can never leak.
-                SuppressOsMinAnimate();
-                if (done) done();
-                RestoreOsMinAnimate();
-                if (overlay_hwnd && IsWindow(overlay_hwnd)) {
-                    SetWindowPos(overlay_hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                }
-                settling_restore = true;
-                settle_start_ms = now_ms;
-                return true;
-            }
-            active = false;
-            ReleaseTransient();
-            RestoreOsMinAnimate();
-            if (done) done();
-            return false;
+        if (worker_finished.load(std::memory_order_acquire)) {
+            FinishAnimationOnUiThread(now_ms);
+            return active;
         }
         return true;
     }
@@ -1002,6 +1263,7 @@ struct DockGenieAnimator::Impl {
         active = false;
         settling_restore = false;
         on_complete = nullptr;
+        ShutdownWorker();
         ReleaseTransient();
         RestoreOsMinAnimate();
         dcomp_visual.Reset();
@@ -1013,14 +1275,14 @@ struct DockGenieAnimator::Impl {
             overlay_hwnd = nullptr;
         }
         ib.Reset();
-        vb.Reset();
         rast.Reset();
         blend.Reset();
         sampler.Reset();
-        layout.Reset();
+        cb.Reset();
         ps.Reset();
         vs.Reset();
         dxgi_fac.Reset();
+        dxgi_dev3.Reset();
         d3d_ctx.Reset();
         d3d_dev.Reset();
     }
@@ -1047,6 +1309,16 @@ void DockGenieAnimator::ForceComplete() noexcept { impl_->ForceCompleteAnim(); }
 bool DockGenieAnimator::IsActive() const noexcept { return impl_->active; }
 HWND DockGenieAnimator::OverlayHandle() const noexcept { return impl_->overlay_hwnd; }
 
+DockGenieTelemetry DockGenieAnimator::LastTelemetry() const {
+    std::lock_guard<std::mutex> lk(impl_->telemetry_mu);
+    return impl_->last_telemetry;
+}
+
+void DockGenieAnimator::SetFramePeriodOverrideMsForTest(double period_ms) noexcept {
+    impl_->test_frame_period_override_ms =
+        (std::isfinite(period_ms) && period_ms > 0.0) ? period_ms : 0.0;
+}
+
 bool DockGenieAnimator::RenderPreviewFrame(const DockWindowSnapshot& snap,
                                            int canvas_w,
                                            int canvas_h,
@@ -1057,6 +1329,7 @@ bool DockGenieAnimator::RenderPreviewFrame(const DockWindowSnapshot& snap,
                                            std::vector<uint32_t>& out_bgra,
                                            uint8_t dock_edge) {
     if (!impl_->InitD3D() || !snap.Valid() || canvas_w < 4 || canvas_h < 4) return false;
+    impl_->StopWorkerJobAndWait();
     auto srv = impl_->UploadSnapshotTexture(snap);
     if (!srv) return false;
 
@@ -1078,7 +1351,9 @@ bool DockGenieAnimator::RenderPreviewFrame(const DockWindowSnapshot& snap,
     }
 
     const RECT c_rect{0, 0, canvas_w, canvas_h};
-    impl_->DrawMeshToRtv(rt_view.Get(), canvas_w, canvas_h, c_rect, win_rect, dock_rect, srv.Get(), progress, style, dock_edge);
+    const float cpx = 8.0f * static_cast<float>(std::max(96u, GetDpiForSystem())) / 96.0f;
+    impl_->DrawMeshToRtv(rt_view.Get(), canvas_w, canvas_h, c_rect, win_rect, dock_rect,
+                         srv.Get(), snap.width, snap.height, progress, style, dock_edge, cpx);
 
     td.Usage = D3D11_USAGE_STAGING;
     td.BindFlags = 0;
@@ -1097,6 +1372,8 @@ bool DockGenieAnimator::RenderPreviewFrame(const DockWindowSnapshot& snap,
                     static_cast<size_t>(canvas_w) * 4);
     }
     impl_->d3d_ctx->Unmap(staging.Get(), 0);
+    impl_->d3d_ctx->ClearState();
+    impl_->d3d_ctx->Flush();
     return true;
 }
 

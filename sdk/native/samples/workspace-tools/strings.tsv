@@ -1,0 +1,12 @@
+key	zh-CN	zh-TW	en
+Counts	查看各窗格项目数	檢視各窗格項目數	Count items in each pane
+Visible	各窗格可见项目数	各窗格可見項目數	Visible items by pane
+Csv	切换 CSV 筛选	切換 CSV 篩選	Toggle CSV filter
+Group	按文件大小区间分组	依檔案大小區間分組	Group by size range
+Column	大小区间	大小區間	Size range
+Empty	空文件	空白檔案	Empty
+Small	不超过 1 MiB	不超過 1 MiB	Up to 1 MiB
+Large	超过 1 MiB	超過 1 MiB	Over 1 MiB
+ClearFirst	请先清除现有筛选	請先清除現有篩選	Clear the current filter first
+Unavailable	当前列表不可用，请重试	目前清單無法使用，請再試一次	View unavailable, try again
+ShowColumn	请在详情视图中显示大小区间列	請在詳細資料檢視中顯示大小區間欄	Show the Size range column in Details

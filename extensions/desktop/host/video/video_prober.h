@@ -12,15 +12,19 @@
 #include <dxgicommon.h>
 
 #include "host/video/video_color_space.h"
+#include "host/video/video_decode_format_policy.h"
 #include "host/video/video_wallpaper_types.h"
 #include "host/video/wallpaper_policy.h"
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <functional>
 #include <wrl/client.h>
 
 namespace pulse::desktop::video {
+
+bool PreferNv12ForVideo(const std::wstring& path, REFGUID native_subtype, UINT32 profile);
 
 // Queries local GPU memory, iGPU status, and installed Media Foundation HEVC/H.264 codecs.
 GpuCapabilities ProbeGpuCapabilities(ID3D11Device* existing_device = nullptr);
@@ -71,15 +75,43 @@ public:
     bool ExtractPoster(const std::wstring& path, const std::wstring& destination,
                        uint32_t max_w, uint32_t max_h, uint32_t* accent = nullptr);
     void Reset() noexcept;
+    bool IsCancelled() const;
     bool HasDevice() const noexcept { return !!device_; }
     uint32_t DeviceCreationAttempts() const noexcept { return device_creation_attempts_; }
 
 private:
-    bool IsCancelled() const;
     Cancelled cancelled_;
+    PosterCpuTimes cpu_start_;
+    std::wstring device_reader_path_;
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
     uint32_t device_creation_attempts_ = 0;
     bool closed_ = false;
+};
+
+// Accessed only by the controller's serial probe worker. Keep metadata for
+// the three recent wallpapers, never decoded frames or open file handles.
+class RecentVideoPosters {
+public:
+    bool GetOrExtract(VideoProbeJob& job, const VideoProbeInfo& source,
+                      const std::wstring& destination, uint32_t& accent);
+
+private:
+    struct FileStamp {
+        uint32_t volume = 0;
+        uint64_t id = 0;
+        uint64_t size = 0;
+        uint64_t written = 0;
+        int64_t changed = 0;
+        bool operator==(const FileStamp&) const noexcept = default;
+    };
+    struct Entry {
+        std::wstring destination;
+        FileStamp source;
+        FileStamp poster;
+        uint32_t accent = 0;
+    };
+    static FileStamp Stamp(const std::wstring& path) noexcept;
+    std::array<Entry, 3> entries_{};
 };
 
 } // namespace pulse::desktop::video

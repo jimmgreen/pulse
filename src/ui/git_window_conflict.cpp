@@ -110,7 +110,6 @@ struct ConflictColors {
     D2D1_COLOR_F theirs_ink;
     D2D1_COLOR_F base_tint;
     D2D1_COLOR_F ok_ink;
-    D2D1_COLOR_F warn_bg;
     D2D1_COLOR_F warn_ink;
 };
 
@@ -126,7 +125,6 @@ ConflictColors MakeConflictColors(bool dark) {
         c.theirs_ink = D2D1::ColorF(0x60A5FA);
         c.base_tint = D2D1::ColorF(0xFFFFFF, 0.05f);
         c.ok_ink = D2D1::ColorF(0x3DD68C);
-        c.warn_bg = D2D1::ColorF(0xF5B941, 0.14f);
         c.warn_ink = D2D1::ColorF(0xF5B941);
     } else {
         c.panel = D2D1::ColorF(0xF5F6F9);
@@ -138,7 +136,6 @@ ConflictColors MakeConflictColors(bool dark) {
         c.theirs_ink = D2D1::ColorF(0x1D4ED8);
         c.base_tint = D2D1::ColorF(0x000000, 0.03f);
         c.ok_ink = D2D1::ColorF(0x188045);
-        c.warn_bg = D2D1::ColorF(0xC77D02, 0.10f);
         c.warn_ink = D2D1::ColorF(0x9E6000);
     }
     return c;
@@ -834,12 +831,15 @@ void GitWindow::RenderConflict(ID2D1DeviceContext* dc, const Theme& theme, bool 
     const D2D1_RECT_F hint_rc = D2D1::RectF(bx, view_top + y - cf_body_scroll_, bx + bw,
                                             view_top + y - cf_body_scroll_ + 42.0f * s);
     if (painter_ok) {
-        painter_.FillRoundedRect(hint_rc, 6.0f * s, cc.warn_bg);
-        painter_.StrokeRoundedRect(hint_rc, 6.0f * s, WithAlpha(cc.warn_ink, 0.35f), line_w);
+        const std::wstring hint_text = cf_sel_path_ + L"  ·  " + hint_t;
+        fluent::InfoNoteSpec note{};
+        note.bounds = hint_rc;
+        note.kind = fluent::InfoBarKind::Warning;
+        note.text = hint_text;
+        note.single_line = true;
+        note.backdrop = cc.body;
+        painter_.DrawInfoNote(note);
     }
-    text_at(fit(cf_sel_path_ + L"  ·  " + hint_t, bw - 24.0f * s, small_.get()),
-            D2D1::RectF(hint_rc.left + 12.0f * s, hint_rc.top, hint_rc.right - 12.0f * s, hint_rc.bottom),
-            small_.get(), theme.text);
     y += 54.0f * s;
 
     if (cf_file_is_image_ || cf_file_is_binary_) {

@@ -29,6 +29,7 @@ FIXED_FILES = (
     'schemas/extensions/store.schema.json',
     'schemas/extensions/action-exposure-policy.json',
     'docs/native-packages.md',
+    'docs/extensions-themes.md',
     'sdk/native/api-catalog.json',
     'sdk/native/samples/archive/plugin.cpp',
     'sdk/native/ui-model.schema.json',
@@ -42,6 +43,7 @@ FIXED_FILES = (
     'schemas/extensions/resource-response.schema.json',
     'schemas/extensions/resource-request.schema.json',
     'schemas/extensions/manifest.schema.json',
+    'schemas/extensions/layout-profile.schema.json',
     'sdk/typescript/index.d.ts',
     'sdk/typescript/manifest.generated.d.ts',
     'sdk/typescript/api.generated.d.ts',
@@ -191,11 +193,19 @@ def root_readme(quickstart):
     return (introduction + re.sub(r'\[([^\]]+)\]\(([^)]+)\)', relocate, quickstart.decode('utf-8-sig'))).encode('utf-8')
 
 
+def theme_examples(root):
+    """The theme and layout packs docs/extensions-themes.md points at: manifests and their SVG icons."""
+    return {path.relative_to(root).as_posix(): regular_bytes(path, 65536)
+            for path in sorted((root / 'examples/themes').rglob('*'))
+            if path.suffix in ('.json', '.svg') and path.is_file()}
+
+
 def collect(root, preview):
     files = {name: regular_bytes(root / name) for name in FIXED_FILES}
     for name in template_catalog.names(root / 'examples/native'):
         relative = 'examples/native/' + name + '/manifest.json'
         files[relative] = regular_bytes(root / relative, 65536)
+    files.update(theme_examples(root))
     files['pulse-ext.cmd'] = LAUNCHER
     files['README.md'] = root_readme(files['docs/extensions-sdk-quickstart.md'])
     files['bin/Pulse.ExtensionPreview.exe'] = regular_bytes(preview)

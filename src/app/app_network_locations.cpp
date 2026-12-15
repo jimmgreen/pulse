@@ -18,6 +18,7 @@ struct NetworkLocationLoad {
     DWORD error = 0; // UI thread only
     app::NetworkDiscoveryState discovery = app::NetworkDiscoveryState::Unknown; // UI thread only
     std::vector<app::NetworkLocation> items; // UI thread only
+    std::wstring local_folder; // UI thread only; verified by the scan
     std::vector<app::MappedNetworkDrive> drives; // UI thread only
 };
 
@@ -173,6 +174,7 @@ void ApplyNetworkLocations(AppState& state) {
         load->error = load->result.error;
         load->discovery = load->result.discovery;
         if (!load->error) load->items = app::MergeNetworkLocations({}, load->result.items);
+        load->local_folder = std::move(load->result.local_folder);
         load->drives = std::move(load->drives_result);
     }
     state.sidebar.system_networks.clear();
@@ -193,6 +195,16 @@ void ApplyNetworkLocations(AppState& state) {
 
 void CancelNetworkLocations(AppState& state) {
     if (state.networkLocations) state.networkLocations->cancelled = true;
+}
+
+app::NetworkSidebarMenu SidebarNetworkPlaceMenu(const AppState& state, const std::wstring& path) {
+    static const std::vector<app::NetworkLocation> empty;
+    const auto& imported = state.networkLocations ? state.networkLocations->items : empty;
+    return app::PlanNetworkSidebarMenu(state.places.FindNetwork(path) >= 0, path, imported);
+}
+
+std::wstring SystemNetworkLocationsFolder(const AppState& state) {
+    return state.networkLocations ? state.networkLocations->local_folder : std::wstring{};
 }
 
 bool OpenSystemNetworkShortcut(AppState& state, const std::wstring& path) {

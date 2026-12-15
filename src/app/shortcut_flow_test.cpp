@@ -2,7 +2,10 @@
 #include "../ui/ui_renderer.h"
 #include "app_input.h"
 #include "app_hosted_edit.h"
+#include "hot_entry_data_dir.h"
 #include "keymap.h"
+#include "keymap_input.h"
+#include "window_factory.h"
 #include "shortcut_page.h"
 #include "shortcut_settings.h"
 #include "context_menu.h"
@@ -41,8 +44,9 @@ LPARAM KeyLparam(UINT vk, bool alt) {
 
 }  // namespace
 
-#ifdef PULSE_WITH_SELFTEST
 void Render(pulse::AppState&);
+
+#ifdef PULSE_WITH_SELFTEST
 
 // Settings > 快捷键 (page 7) driven like a user: clicks go through the page's
 // click handler (and one real hit test), keys through the window procedure.
@@ -301,6 +305,204 @@ int RunShortcutPageTest(AppState& s, const wchar_t* output) {
 }
 
 #endif
+
+
+int RunTabNavigationShortcutTest(AppState& s, const wchar_t* output) {
+    FILE* log = nullptr;
+    if (!s.isolatedTest || _wfopen_s(&log, output, L"w") || !log) return 2;
+    int failures = 0;
+    auto check = [&](bool ok, const char* label) {
+        std::fprintf(log, "[%s] %s\n", ok ? "PASS" : "FAIL", label);
+        failures += !ok;
+    };
+    using A = app::KeyAction;
+    constexpr A previous = A::PreviousTabInOrder, next = A::NextTabInOrder;
+    constexpr auto ctrl = app::kKeyCtrl, shift = app::kKeyShift;
+    constexpr app::KeyChord left{ctrl, VK_PRIOR}, right{0, VK_F9};
+    auto is_bound = [](const app::Keymap& map, A action, app::KeyChord chord) {
+        return map.Bindings(action) == std::vector<app::KeyChord>{chord};
+    };
+    BYTE saved_keys[256]{};
+    GetKeyboardState(saved_keys);
+    auto press = [&](app::KeyChord chord, HWND hwnd) {
+        app::ModifierOverride modifiers(chord.mods);
+        SendMessageW(hwnd, app::KeyMessageFor(chord), chord.vk, KeyLparam(chord.vk, chord.mods & app::kKeyAlt));
+    };
+    auto key = [&](app::KeyChord chord) { press(chord, s.hwnd); };
+    const auto& map = app::ActiveKeymap();
+    const auto is_unbound = [&] { return map.Bindings(previous).empty() && map.Bindings(next).empty(); };
+    if (GetEnvironmentVariableW(L"PULSE_TEST_TAB_NAVIGATION_RELOAD", nullptr, 0)) {
+        check(is_bound(map, previous, left) && is_bound(map, next, right), "both chords reload at startup");
+        NewTab(s, std::filesystem::path(output).parent_path().wstring());
+        const auto* current = s.window_tabs.Active();
+        key(left);
+        check(current && s.window_tabs.Active() && s.window_tabs.Active() != current,
+              "a binding loaded from app.json switches tabs");
+        std::fclose(log);
+        return failures ? 1 : 0;
+    }
+    check(is_unbound() && is_bound(map, A::NextTab, {ctrl, VK_TAB}),
+          "new actions default to unbound and Ctrl+Tab keeps its binding");
+
+    OpenSettingsTab(s, 7);
+    SetFocus(s.hwnd);
+    auto click = [&](int index) { ShortcutsAction(s, index); };
+    auto view = [&]() { return BuildVm(s, false).settings_shortcuts; };
+    auto search = [&](A action) {
+        click(ui::kScSearchClear);
+        click(ui::kScSearch);
+        for (const wchar_t* c = app::ActionName(action); *c; ++c) SendMessageW(s.hwnd, WM_CHAR, *c, 1);
+        const auto v = view();
+        return v && v->groups.size() == 1 &&
+            v->groups.front().title == l10n::Get(l10n::StringId::TabsAndLayout) &&
+            v->groups.front().rows.size() == 1 &&
+            v->groups.front().rows.front().action == static_cast<int>(action);
+    };
+    check(search(previous), "shortcut search finds Previous Tab in Tabs and Layout");
+    check(search(next), "shortcut search finds Next Tab in Tabs and Layout");
+    click(ui::kScSearchClear);
+    const auto slot = [](A action, int i) { return ui::kScKeyBase + static_cast<int>(action) * 4 + i; };
+    click(slot(next, 3));  // reveal both rows before capturing their default state
+    click(ui::kScPopClose);
+    Render(s);
+    check(s.compositor.SaveSnapshot((std::filesystem::path(output).parent_path() / L"tab-shortcuts.png").c_str()),
+          "settings screenshot captured");
+    const auto settings_vm = BuildVm(s, false);
+    const auto bounds = D2D1::RectF(0, 0, static_cast<float>(s.compositor.Width()),
+                                   static_cast<float>(s.compositor.Height()));
+    bool clicked_add = false;
+    for (int y = 0; y < static_cast<int>(bounds.bottom) && !clicked_add; y += 8) {
+        for (int x = static_cast<int>(bounds.right * 0.8f); x < static_cast<int>(bounds.right); x += 8) {
+            const auto hit = s.renderer.HitTest(settings_vm, bounds, static_cast<float>(x), static_cast<float>(y));
+            if (hit.region != ui::HitTestResult::SettingsShortcuts || hit.index != slot(previous, 3)) continue;
+            SendMessageW(s.hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
+            SendMessageW(s.hwnd, WM_LBUTTONUP, 0, MAKELPARAM(x, y));
+            clicked_add = true;
+            break;
+        }
+    }
+    const auto recorder = view();
+    check(clicked_add && recorder && recorder->pop.kind == ui::ShortcutPopView::Record &&
+          recorder->pop.action == static_cast<int>(previous), "the visible add button opens the recorder");
+    key({ctrl, VK_TAB});
+    const auto conflict = view();
+    check(conflict && conflict->pop.level == 2 && conflict->pop.can_save &&
+          conflict->pop.verdict.find(app::ActionName(A::NextTab)) != std::wstring::npos,
+          "the recorder detects a conflict with the original Ctrl+Tab action");
+    key({0, VK_F8});
+    key({0, VK_RETURN});
+    check(is_bound(map, previous, {0, VK_F8}), "the recorder binds Previous Tab");
+    click(slot(previous, 0));
+    click(ui::kScPopRecord);
+    key(left);
+    key({0, VK_RETURN});
+    check(is_bound(map, previous, left), "the recorder changes the existing binding");
+    click(slot(next, 3));
+    key(right);
+    key({0, VK_RETURN});
+    check(is_bound(map, next, right), "the recorder binds Next Tab independently");
+
+    click(slot(next, 0));
+    click(ui::kScPopRemove);
+    check(map.Bindings(next).empty() && is_bound(map, previous, left), "clearing Next Tab keeps Previous Tab");
+    click(slot(previous, 0));
+    click(ui::kScPopReset);
+    check(is_unbound() && is_bound(map, A::NextTab, {ctrl, VK_TAB}), "restore default clears the custom binding");
+    click(slot(previous, 3));
+    key(left);
+    key({0, VK_RETURN});
+    click(slot(next, 3));
+    key(right);
+    key({0, VK_RETURN});
+    if (!VerifiedHotEntryDataDirectory().empty()) {
+        auto fixture_prefs = s.appPrefs;
+        fixture_prefs.persist = true;
+        check(fixture_prefs.Save(), "bound chords save through AppPrefs to isolated app.json");
+    }
+
+    CloseSettings(s);
+    const std::wstring fixture = std::filesystem::path(output).parent_path().wstring();
+    const auto* first = s.window_tabs.Active();
+    key(left);
+    key(right);
+    check(s.window_tabs.items.size() == 1 && first && s.window_tabs.Active() == first,
+          "each shortcut is a no-op with one tab");
+    key({ctrl, 'T'});
+    const auto* second = s.window_tabs.Active();
+    key(left);
+    const bool previous_ok = s.window_tabs.Active() == first;
+    key(right);
+    check(previous_ok && first != second && s.window_tabs.Active() == second,
+          "two tabs switch in both directions after Ctrl+T");
+    NewTab(s, fixture);
+    const auto* third = s.window_tabs.Active();
+    key(right);
+    const bool next_wraps = s.window_tabs.Active() == first;
+    key(left);
+    const bool previous_wraps = s.window_tabs.Active() == third;
+    key(left);
+    check(next_wraps && previous_wraps && s.window_tabs.Active() == second,
+          "both directions wrap and consecutive presses follow the strip");
+    check(!s.tabMru.IsOpen() && !s.tabMru.order.empty() && s.tabMru.order.front() == second &&
+          GetFocus() == s.hwnd, "normal keyboard activation updates focus and MRU without showing its panel");
+
+    const auto vm = BuildVm(s, false);
+    D2D1_RECT_F from{}, to{};
+    const float width = static_cast<float>(s.compositor.Width());
+    bool dragged = false;
+    if (s.renderer.TabItemRect(vm, width, 2, &from) && s.renderer.TabItemRect(vm, width, 0, &to)) {
+        const int x = static_cast<int>((from.left + from.right) / 2);
+        const int y = static_cast<int>((from.top + from.bottom) / 2);
+        const int end = static_cast<int>(to.left + 4);
+        BYTE buttons[256]{};
+        buttons[VK_LBUTTON] = 0x80;
+        SetKeyboardState(buttons);
+        SendMessageW(s.hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
+        for (int step = 1; step <= 20; ++step)
+            SendMessageW(s.hwnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(x + (end - x) * step / 20, y));
+        SetKeyboardState(saved_keys);
+        SendMessageW(s.hwnd, WM_LBUTTONUP, 0, MAKELPARAM(end, y));
+        dragged = s.window_tabs.items.front().get() == third && s.window_tabs.Active() == third;
+    }
+    check(dragged, "the real tab strip drag moves the last tab to the front");
+    key(right);
+    check(s.window_tabs.Active() == first, "Next Tab follows the order committed by the drag");
+    key({ctrl, VK_TAB});
+    const bool old_next = s.window_tabs.Active() == second;
+    key({static_cast<uint8_t>(ctrl | shift), VK_TAB});
+    check(old_next && s.window_tabs.Active() == first && !s.tabMru.IsOpen(),
+          "Ctrl+Tab and Ctrl+Shift+Tab retain the upstream behavior");
+    key({ctrl, 'W'});
+    const auto* after_close = s.window_tabs.Active();
+    key(right);
+    check(s.window_tabs.items.size() == 2 && s.window_tabs.Active() && s.window_tabs.Active() != after_close,
+          "navigation still switches tabs after Ctrl+W");
+    const size_t saved_active = s.window_tabs.active;
+    const size_t invalid_active = s.window_tabs.items.size();
+    s.window_tabs.active = invalid_active;
+    key(left);
+    key(right);
+    check(s.window_tabs.active == invalid_active, "both actions leave an invalid active tab alone");
+    s.window_tabs.active = saved_active;
+
+    HWND other_hwnd = OpenPulseWindow(s, WindowInit{fixture});
+    if (auto* other = GetAppState(other_hwnd)) {
+        NewTab(*other, fixture);
+        const auto* other_current = other->window_tabs.Active();
+        const auto* current = s.window_tabs.Active();
+        press(left, other_hwnd);
+        check(other->window_tabs.Active() && other->window_tabs.Active() != other_current &&
+              s.window_tabs.Active() == current, "the same shortcut only switches tabs in its target window");
+        DestroyWindow(other_hwnd);
+    } else {
+        check(false, "second window opens for the isolation check");
+    }
+    SetKeyboardState(saved_keys);
+    std::fprintf(log, "failures=%d\n", failures);
+    std::fclose(log);
+    return failures ? 1 : 0;
+}
+
 
 int RunLayoutShortcutTest(AppState& s, const wchar_t* output) {
     FILE* log = nullptr;

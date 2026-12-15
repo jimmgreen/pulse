@@ -277,8 +277,41 @@ void TestDiagnosticsAndModelErrors() {
     Check(diag_adapter.Query(PULSE_DIAGNOSTICS_VERSION_1, &guarded.table, sizeof(guarded)) == PULSE_OK &&
               guarded.canary == 0xA11CE5A11CE5ULL,
           "pulse.diagnostics V1 query preserves trailing canary");
-    Check(diag_adapter.Query(2, &guarded.table, sizeof(guarded.table)) == PULSE_ERROR_ABI,
-          "pulse.diagnostics rejects unknown version with PULSE_ERROR_ABI");
+    Check(diag_adapter.Query(PULSE_DIAGNOSTICS_VERSION_2, &guarded.table, sizeof(guarded.table)) == PULSE_ERROR_ARGUMENT &&
+              diag_adapter.Query(3, &guarded.table, sizeof(guarded.table)) == PULSE_ERROR_ABI,
+          "pulse.diagnostics rejects undersized V2 with PULSE_ERROR_ARGUMENT and unknown version with PULSE_ERROR_ABI");
+
+    // V2 structured runtime logging from a worker thread without overwriting last_error.
+    {
+        std::vector<std::tuple<uint32_t, std::string, std::string, std::string>> captured_logs;
+        std::mutex log_mu;
+        DiagnosticsAdapter v2_diag(
+            sink, [&]() { return alive; }, "com.test.diag",
+            [&](const DiagnosticsLogRecord& rec) {
+                std::lock_guard lock(log_mu);
+                captured_logs.emplace_back(rec.level, std::string(rec.package_id),
+                                           std::string(rec.category), std::string(rec.message));
+            });
+        PulseDiagnosticsV2 v2{};
+        Check(v2_diag.Query(PULSE_DIAGNOSTICS_VERSION_2, &v2, sizeof(v2)) == PULSE_OK && v2.log != nullptr,
+              "pulse.diagnostics V2 query returns log function");
+        DiagnosticsClient v2_client(v2);
+        PulseStatus worker_st = PULSE_ERROR_STATE;
+        std::thread([&]() { worker_st = v2_client.LogWarn("net.sync", "retry scheduled"); }).join();
+        Check(worker_st == PULSE_OK && captured_logs.size() == 1 &&
+                  std::get<0>(captured_logs[0]) == PULSE_LOG_WARN &&
+                  std::get<1>(captured_logs[0]) == "com.test.diag" &&
+                  std::get<2>(captured_logs[0]) == "net.sync" &&
+                  std::get<3>(captured_logs[0]) == "retry scheduled",
+              "pulse.diagnostics V2 log succeeds from any thread and delivers record");
+        Check(v2_client.Log(99u, "cat", "msg") == PULSE_ERROR_ARGUMENT &&
+                  v2_client.LogInfo("bad cat!", "msg") == PULSE_ERROR_ARGUMENT &&
+                  v2_client.LogInfo("cat", "") == PULSE_ERROR_ARGUMENT,
+              "pulse.diagnostics V2 log validates level, category, and non-empty message");
+        v2_diag.Close();
+        Check(v2_client.LogInfo("cat", "after close") == PULSE_ERROR_STATE,
+              "pulse.diagnostics V2 log fails with PULSE_ERROR_STATE after Close");
+    }
 
     DiagnosticsClient client(guarded.table);
     Diagnostic initial{};
@@ -723,6 +756,20 @@ void TestWorkbenchNotificationsAndNavigation() {
               wb_rt.last_reveal_path == L"C:\\Data\\report.pdf" &&
               wb_rt.last_reveal_mode == PULSE_NAVIGATE_REVEAL_ITEM,
           "reveal_path forwards validated local path and mode");
+
+    // Controlled virtual URI navigation whitelist (pulse:this-pc and safe settings pages).
+    Check(client.RevealPath("pulse:this-pc", PULSE_NAVIGATE_CURRENT_TAB) == PULSE_OK &&
+              wb_rt.last_reveal_path == L"pulse:this-pc" &&
+              wb_rt.last_reveal_mode == PULSE_NAVIGATE_CURRENT_TAB,
+          "reveal_path allows pulse:this-pc in CURRENT_TAB mode");
+    Check(client.RevealPath("pulse:settings:general", PULSE_NAVIGATE_NEW_TAB) == PULSE_OK &&
+              wb_rt.last_reveal_path == L"pulse:settings:general" &&
+              wb_rt.last_reveal_mode == PULSE_NAVIGATE_NEW_TAB,
+          "reveal_path allows safe pulse:settings:general in NEW_TAB mode");
+    Check(client.RevealPath("pulse:settings:ai", PULSE_NAVIGATE_CURRENT_TAB) == PULSE_ERROR_ARGUMENT &&
+              client.RevealPath("pulse:this-pc", PULSE_NAVIGATE_REVEAL_ITEM) == PULSE_ERROR_ARGUMENT &&
+              client.RevealPath("pulse:unknown:page", PULSE_NAVIGATE_CURRENT_TAB) == PULSE_ERROR_ARGUMENT,
+          "reveal_path rejects sensitive settings pages, unknown virtual URIs, and REVEAL_ITEM for virtual URIs");
 
     Check(client.ShowTextDiff("C:\\Data\\a.txt", "C:\\Data\\b.txt") == PULSE_OK &&
               wb_rt.last_diff_left == L"C:\\Data\\a.txt" &&

@@ -1,4 +1,5 @@
 #pragma once
+#include <string>
 
 namespace pulse::app {
 // Called after OLE/localization initialization, before main application state.
@@ -11,10 +12,7 @@ int RunPickerHostMode(const wchar_t* pipe_name, const wchar_t* parent_pid, const
 // retires when interception no longer points at its bundle (or another
 // standby of this bundle is already idle).
 int RunPickerStandbyMode();
-// From the main app: start a standby for the registered interception bundle
-// when the pulse.exe route is on and none is idle. Worker thread; no waiting.
-// Not called at startup yet: measured warm and cold hosts reach a ready dialog
-// in the same time, because the dialog's WM_CREATE (220-400 ms) dominates
-// (docs/dialog-out-of-process-plan-20261107.md, stage 4b).
-void SeedPickerStandbyAsync();
+// Worker only. The main process serves V2 requests on its own picker STA.
+bool IsCurrentWarmPickerHost(const std::wstring& executable);
+void SeedPickerStandby(bool isolated_test = false) noexcept;
 }

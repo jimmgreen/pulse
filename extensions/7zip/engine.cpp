@@ -1,6 +1,8 @@
 #include "archive_paths.h"
+#include "create_budget.h"
 #include "engine.h"
 #include "sevenzip_com.h"
+#include "extract_plan.h"
 #include <bcrypt.h>
 #include <winioctl.h>
 #include <algorithm>
@@ -164,6 +166,8 @@ class BudgetTracker {
     std::wstring last_disk_dir_;
     uint64_t since_disk_check_ = 0;
     bool disk_checked_ = false;
+    std::atomic<uint64_t> shortfall_{0};
+    std::atomic<bool> disk_unknown_{false};
 public:
     Budget budget;
     explicit BudgetTracker(const Budget& value) : budget(value) {}
@@ -196,11 +200,13 @@ public:
         }
         ULARGE_INTEGER available{};
         if (!GetDiskFreeSpaceExW(LongPath(dir).c_str(), &available, nullptr, nullptr)) {
+            disk_unknown_.store(true);
             Trip(LimitReason::DiskSpace);
             return false;
         }
         if (available.QuadPart < budget.min_free_disk_bytes ||
             available.QuadPart - budget.min_free_disk_bytes < needed) {
+            shortfall_.store(SaturatingAdd(budget.min_free_disk_bytes, needed) - available.QuadPart);
             Trip(LimitReason::DiskSpace);
             return false;
         }
@@ -234,7 +240,9 @@ public:
 
     std::string ErrorMessage() const {
         switch (Reason()) {
-        case LimitReason::DiskSpace: return "Insufficient free disk space";
+        case LimitReason::DiskSpace:
+            if (disk_unknown_.load()) return "Cannot query free disk space";
+            return "Insufficient free disk space: " + std::to_string(shortfall_.load());
         case LimitReason::Duration: return "Archive operation timed out";
         case LimitReason::Entries: return "Archive has too many entries";
         case LimitReason::Paths: return "Archive entry paths exceed memory budget";
@@ -588,7 +596,7 @@ private:
         for (int attempt = 0; attempt < 100 && path_.empty(); ++attempt) {
             auto candidate = root / (L".PulseZip-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
                                                std::to_wstring(GetTickCount64()) + L"-" + std::to_wstring(attempt));
-            if (CreateDirectoryW(candidate.c_str(), nullptr)) path_ = candidate;
+            if (CreateDirectoryW(LongPath(candidate.wstring()).c_str(), nullptr)) path_ = candidate;
             else if ((error = GetLastError()) != ERROR_ALREADY_EXISTS) break;
         }
         return error;
@@ -683,6 +691,17 @@ Status OpenFile(const fs::path& path, const Cancelled& cancelled, PasswordState&
         if (!tracker.CheckTime()) return Status::LimitReached;
         auto archive = Create(*handler);
         if (!archive) continue;
+        if (tracker.budget.zip_code_page && handler->lower == L"zip") {
+            ISetProperties* raw = nullptr;
+            if (archive->QueryInterface(kIID_SetProperties, reinterpret_cast<void**>(&raw)) != S_OK || !raw)
+                return Status::Unsupported;
+            std::unique_ptr<ISetProperties, ComRelease<ISetProperties>> props(raw);
+            const wchar_t* key = L"cp";
+            PROPVARIANT page{};
+            page.vt = VT_UI4;
+            page.ulVal = tracker.budget.zip_code_page;
+            if (props->SetProperties(&key, &page, 1) != S_OK) return Status::Unsupported;
+        }
         if (stream->Seek(0, FILE_BEGIN, nullptr) != S_OK) return Status::IoError;
         std::unique_ptr<OpenCallback, ComRelease<OpenCallback>> callback(new OpenCallback(path, cancelled, password, tracker));
         const UInt64 scan = 1u << 20;
@@ -1330,6 +1349,28 @@ std::string LoadErrorMessage() {
     return "7z.dll load failed (Win32 error " + std::to_string(dyn::LoadError()) + ")";
 }
 
+std::string ArchiveIoError(const char* operation, DWORD code) {
+    return std::string(operation) + " (Win32 error " + std::to_string(code) + ")";
+}
+
+// Read the limit actually enforced on this worker. This keeps the existing
+// request format and does not let archive metadata choose the job limit.
+uint64_t EncoderBudget() noexcept {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION job{};
+    uint64_t bytes = create_budget::kDefaultBytes;
+    if (QueryInformationJobObject(nullptr, JobObjectExtendedLimitInformation, &job, sizeof(job), nullptr)) {
+        const auto flags = job.BasicLimitInformation.LimitFlags;
+        if (flags & JOB_OBJECT_LIMIT_PROCESS_MEMORY) bytes = job.ProcessMemoryLimit;
+        if (flags & JOB_OBJECT_LIMIT_JOB_MEMORY) bytes = std::min<uint64_t>(bytes, job.JobMemoryLimit);
+    }
+    // Enumerating a large directory may have taken a while. Recheck physical
+    // headroom before allocating the LZMA2 dictionaries.
+    MEMORYSTATUSEX mem{};
+    mem.dwLength = sizeof(mem);
+    if (GlobalMemoryStatusEx(&mem)) bytes = std::min<uint64_t>(bytes, mem.ullAvailPhys / 2);
+    return bytes;
+}
+
 // One archive of `handler_name` from `items` into `target` (or volumes of it).
 Status Write(const std::wstring& handler_name, const std::vector<Item>& items, uint64_t total, std::vector<Prop> props,
              const std::wstring& password, const std::wstring& target, uint64_t volume, std::vector<std::wstring>& outputs,
@@ -1364,14 +1405,25 @@ Status Write(const std::wstring& handler_name, const std::vector<Item>& items, u
         outputs.insert(outputs.end(), out->names.begin(), out->names.end());
     } else {
         HANDLE file = CreateFileW(LongPath(target).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file == INVALID_HANDLE_VALUE) { error = "cannot create the archive file"; return Status::IoError; }
+        if (file == INVALID_HANDLE_VALUE) {
+            error = ArchiveIoError("CreateFileW(archive, CREATE_NEW)", GetLastError());
+            return Status::IoError;
+        }
         std::unique_ptr<FileOut, ComRelease<FileOut>> out(new FileOut(file, cancelled));
         updated = archive->UpdateItems(out.get(), static_cast<UInt32>(items.size()), callback.get());
         closed = out->Close();
         outputs.push_back(target);
     }
     if (IsCancelled(cancelled)) return Status::Cancelled;
-    if (updated != S_OK || !closed) { error = "writing the archive failed"; return Status::IoError; }
+    if (updated != S_OK) {
+        char detail[80]{};
+        std::snprintf(detail, sizeof(detail), "7-Zip UpdateItems (HRESULT 0x%08lX)", static_cast<unsigned long>(updated));
+        error = detail;
+        if (updated == E_OUTOFMEMORY || updated == HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY) ||
+            updated == HRESULT_FROM_WIN32(ERROR_COMMITMENT_LIMIT)) return Status::WorkerMemoryLimit;
+        return Status::IoError;
+    }
+    if (!closed) { error = "FlushFileBuffers(archive) failed"; return Status::IoError; }
     return Status::Ok;
 }
 
@@ -1686,6 +1738,8 @@ std::optional<ExtractResult> ExtractZipRust(const std::wstring& path, const std:
         }
         plan.push_back({i, std::move(entry)});
     }
+    if (!plan::CheckTargets(plan, [](const Planned& item, size_t) { return &item.entry; }, cancelled, result, Narrow))
+        return result;
     std::error_code ec;
     if (!fs::is_directory(destination, ec) || !fs::is_empty(destination, ec)) {
         result.status = Status::InvalidInput;
@@ -2022,8 +2076,18 @@ std::optional<ExtractResult> ExtractTarRust(const std::wstring& path, const std:
 ExtractResult ExtractFiltered(const std::wstring& path, const std::wstring& destination, bool test_only,
                               const Selection* selection, const Cancelled& cancelled, const Report& report,
                               const AskPassword& ask, const Budget& budget) {
+    ExtractResult result;
+    if (IsCancelled(cancelled)) {
+        result.status = Status::Cancelled;
+        return result;
+    }
+    if (const auto missing = plan::MissingPart(LongPath(path), [&] { return IsCancelled(cancelled); }); !missing.empty()) {
+        result.status = Status::InvalidInput;
+        result.error = "Missing archive volume: " + Narrow(missing);
+        return result;
+    }
 #if PULSE_HAS_RUST_ARCHIVE
-    if (!test_only && budget.max_duration_ms == 0) {
+    if (!test_only && budget.max_duration_ms == 0 && !budget.zip_code_page) {
         try {
             if (RustTarCandidate(path, budget)) {
                 if (auto rust = ExtractTarRust(path, destination, selection, cancelled, report, budget)) return std::move(*rust);
@@ -2036,7 +2100,6 @@ ExtractResult ExtractFiltered(const std::wstring& path, const std::wstring& dest
         }
     }
 #endif
-    ExtractResult result;
     if (!dyn::IsLoaded()) {
         result.status = Status::IoError;
         result.error = LoadErrorMessage();
@@ -2112,19 +2175,30 @@ ExtractResult ExtractFiltered(const std::wstring& path, const std::wstring& dest
                 result.error = "The archive contains an unsafe path: " + Narrow(entry.path);
                 return result;
             }
-            if (!entry.dir) total = SaturatingAdd(total, entry.size);
+            if (!entry.dir) {
+                total = SaturatingAdd(total, entry.size);
+                if (!test_only && (entry.size > budget.max_single_bytes || total > budget.max_total_bytes)) {
+                    tracker.Trip(LimitReason::Size);
+                    result.status = Status::LimitReached;
+                    result.error = tracker.ErrorMessage();
+                    return result;
+                }
+            }
             entries.push_back(std::move(entry));
             wanted.push_back(true);
             ++items;
         }
         if (!test_only) {
+            if (!plan::CheckTargets(entries, [&](const Entry& entry, size_t i) {
+                    return wanted[i] ? &entry : nullptr;
+                }, cancelled, result, Narrow)) return result;
             std::error_code ec;
             if (!fs::is_directory(destination, ec) || !fs::is_empty(destination, ec)) {
                 result.status = Status::InvalidInput;
                 result.error = "Destination must be an existing empty folder";
                 return result;
             }
-            if (!tracker.CheckDisk(destination, 0, true)) {
+            if (!tracker.CheckDisk(destination, total, true)) {
                 result.status = Status::LimitReached;
                 result.error = tracker.ErrorMessage();
                 return result;
@@ -2171,7 +2245,15 @@ ExtractResult ExtractFiltered(const std::wstring& path, const std::wstring& dest
         callback->FinishDirs();
         result.files = callback->files;
         result.bytes = test_only ? total : callback->Written();
-        if (callback->wrong_password) { result.status = Status::WrongPassword; result.error = StatusText(result.status); return result; }
+        if (callback->wrong_password) {
+            // A selection may have written public files before an encrypted one
+            // failed. VFS retries must start with the original empty staging dir.
+            callback.reset();
+            if (selection && !test_only) ClearDirectoryContents(destination);
+            result.status = Status::WrongPassword;
+            result.error = StatusText(result.status);
+            return result;
+        }
         if (extracted != S_OK || callback->failed || callback->worst != kOpOk) {
             result.status = Status::InvalidArchive;
             result.error = callback->worst == kOpUnsupportedMethod ? "The archive uses a compression method 7-Zip does not support"
@@ -2598,9 +2680,30 @@ bool SerialReads(const std::vector<Item>& items) {
     return false;
 }
 
+// A reader can briefly hold the completed temp file without FILE_SHARE_DELETE.
+// Retry only the rename, never the encoder or an existing destination.
+DWORD PublishArchive(const std::wstring& temp, const std::wstring& target, const Cancelled& cancelled) {
+    const auto from = LongPath(temp);
+    const auto to = LongPath(target);
+    DWORD failure = ERROR_SUCCESS;
+    for (DWORD delay : {0u, 16u, 32u, 64u, 128u, 256u}) {
+        while (delay) {
+            if (IsCancelled(cancelled)) return ERROR_CANCELLED;
+            const DWORD slice = std::min<DWORD>(delay, 16);
+            Sleep(slice);
+            delay -= slice;
+        }
+        if (IsCancelled(cancelled)) return ERROR_CANCELLED;
+        if (MoveFileExW(from.c_str(), to.c_str(), 0)) return ERROR_SUCCESS;
+        failure = GetLastError();
+        if (failure != ERROR_SHARING_VIOLATION && failure != ERROR_LOCK_VIOLATION) break;
+    }
+    return failure;
+}
+
 // Writes `items` to `target` (which must not exist, as 7-Zip's CREATE_NEW
-// requires): the Rust engine writes a hidden temporary beside it that then
-// takes the name without replacing anything. `tar`: a .tar (level 0) or a
+// requires): the Rust engine writes to a short name in a private, same-volume
+// temporary directory, then takes the destination name without replacing it. `tar`: a .tar (level 0) or a
 // .tar.gz instead of a ZIP. The tar is GNU style as 7-Zip writes it (UTF-8
 // names, long-name records); the gzip is one member deflated in pieces on
 // every core (pigz's way) where 7-Zip writes a temporary .tar first and then
@@ -2608,8 +2711,13 @@ bool SerialReads(const std::vector<Item>& items) {
 Status WriteZipRust(const std::vector<Item>& items, uint64_t total, unsigned level, const std::wstring& target,
                     std::vector<std::wstring>& outputs, std::string& error, const Cancelled& cancelled, const Report& report,
                     bool tar = false) {
-    if (GetFileAttributesW(LongPath(target).c_str()) != INVALID_FILE_ATTRIBUTES) { error = "cannot create the archive file"; return Status::IoError; }
-    const std::wstring temp = target + L".pulse-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".tmp";
+    if (GetFileAttributesW(LongPath(target).c_str()) != INVALID_FILE_ATTRIBUTES) {
+        error = ArchiveIoError("archive already exists", ERROR_FILE_EXISTS);
+        return Status::IoError;
+    }
+    // Appending a suffix to the target can exceed the filesystem's component limit.
+    TempFolder staging;
+    const std::wstring temp = (staging.Create(fs::path(target).parent_path()) / L"archive.tmp").wstring();
     std::vector<std::wstring> paths(items.size()), names(items.size());
     std::vector<PulseZipEntry> entries(items.size());
     for (size_t i = 0; i < items.size(); ++i) {
@@ -2666,13 +2774,15 @@ Status WriteZipRust(const std::vector<Item>& items, uint64_t total, unsigned lev
         SetFileAttributesW(LongPath(temp).c_str(), FILE_ATTRIBUTE_NORMAL);
         DeleteFileW(LongPath(temp).c_str());
         if (outcome.status == ERROR_CANCELLED || IsCancelled(cancelled)) return Status::Cancelled;
-        error = outcome.failed_entry < items.size() ? "cannot read " + Narrow(items[outcome.failed_entry].path) : "writing the archive failed";
+        error = ArchiveIoError(tar ? "pulse_tar_create" : "pulse_zip_create", outcome.status);
+        if (outcome.failed_entry < items.size()) error += " cannot read " + Narrow(items[outcome.failed_entry].path);
         return Status::IoError;
     }
     SetFileAttributesW(LongPath(temp).c_str(), FILE_ATTRIBUTE_NORMAL);
-    if (!MoveFileExW(LongPath(temp).c_str(), LongPath(target).c_str(), 0)) {
+    if (const DWORD failure = PublishArchive(temp, target, cancelled); failure != ERROR_SUCCESS) {
         DeleteFileW(LongPath(temp).c_str());
-        error = "cannot create the archive file";
+        if (failure == ERROR_CANCELLED) return Status::Cancelled;
+        error = ArchiveIoError("MoveFileExW(publish archive)", failure);
         return Status::IoError;
     }
     outputs.push_back(target);
@@ -2723,15 +2833,18 @@ CreateResult Create(const std::vector<std::wstring>& sources, const std::wstring
             ~WipePassword() { if (!ref.empty()) SecureZeroMemory(ref.data(), ref.size() * sizeof(wchar_t)); }
         } wipe_password{password};
         switch (options.format) {
-        case Format::SevenZip:
+        case Format::SevenZip: {
             props.push_back(Uint(L"x", options.level));
             props.push_back(Flag(L"s", options.solid && options.level > 0));
-            props.push_back(Flag(L"mt", true));
+            const auto plan = create_budget::Plan(options.level, std::thread::hardware_concurrency(), total, EncoderBudget());
+            props.push_back(Uint(L"mt", plan.threads));
+            if (plan.limit_dictionary) props.push_back(Text(L"0d", L"128m"));
             if (!options.password.empty()) {
                 password = options.password;
                 props.push_back(Flag(L"he", options.encrypt_names));
             }
             break;
+        }
         case Format::Zip:
             props.push_back(Uint(L"x", options.level));
             props.push_back(Flag(L"mt", true));

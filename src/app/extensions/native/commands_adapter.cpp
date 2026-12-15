@@ -1,4 +1,5 @@
 #include "commands_adapter.h"
+#include "context_menu_hook.h"
 #include "crash_guard.h"
 #include "../icon_registry.h"
 #include "../../../../sdk/native/include/pulse/icons.h"
@@ -108,6 +109,8 @@ struct CommandsAdapter::State : std::enable_shared_from_this<State> {
     std::function<void()> on_changed;
     DWORD thread = GetCurrentThreadId();
     bool closed = false, active = false;
+    PulseMenuProviderHandle menu_provider = 0;
+    std::shared_ptr<std::atomic<uint32_t>> active_hook_calls = std::make_shared<std::atomic<uint32_t>>(0);
     std::map<int, Command> commands;
     std::shared_ptr<const Selection> cached_selection;
     uint64_t cached_revision = 0;
@@ -131,7 +134,7 @@ struct CommandsAdapter::State : std::enable_shared_from_this<State> {
         return result;
     }
     static bool Matches(const Command& command, const Selection& selected) {
-        if ((command.info.flags & PULSE_COMMAND_HIDDEN) != 0) return false;
+        if ((command.info.flags & (PULSE_COMMAND_HIDDEN | PULSE_COMMAND_DISABLED)) != 0) return false;
         if (!selected.valid || selected.entries.size() < command.minimum || selected.entries.size() > command.maximum) return false;
         if (selected.entries.empty()) {
             return command.extensions.empty() || command.exclude || (command.kinds & PULSE_COMMAND_BACKGROUND) != 0;
@@ -204,7 +207,7 @@ struct CommandsAdapter::State : std::enable_shared_from_this<State> {
         command.info.modifiers = source->modifiers;
         command.info.package = package;
         if (has_v2) {
-            if (source->flags & ~static_cast<uint32_t>(PULSE_COMMAND_ALL_FLAGS)) return PULSE_ERROR_ARGUMENT;
+            if (source->flags & ~static_cast<uint32_t>(PULSE_COMMAND_EXTENDED_FLAGS)) return PULSE_ERROR_ARGUMENT;
             command.detail = CopyOptional(source->detail, 160);
             command.info.group = CopyOptional(source->group, 32);
             command.info.flags = source->flags;
@@ -306,7 +309,7 @@ struct CommandsAdapter::State : std::enable_shared_from_this<State> {
     }
     static PulseStatus PULSE_CALL SetCommandFlags(void* context, PulseCommandId id, uint32_t flags) {
         auto* self = static_cast<State*>(context);
-        if (!self || id < kFirst || id >= kLast || (flags & ~static_cast<uint32_t>(PULSE_COMMAND_ALL_FLAGS)) != 0)
+        if (!self || id < kFirst || id >= kLast || (flags & ~static_cast<uint32_t>(PULSE_COMMAND_EXTENDED_FLAGS)) != 0)
             return PULSE_ERROR_ARGUMENT;
         if (!self->Ready()) return PULSE_ERROR_STATE;
         const auto it = self->commands.find(static_cast<int>(id));
@@ -326,7 +329,63 @@ struct CommandsAdapter::State : std::enable_shared_from_this<State> {
         if (self->on_changed) self->on_changed();
         return PULSE_OK;
     }
-    void Close() { closed = true; on_changed = nullptr; cached_selection.reset(); for (const auto& [id, command] : commands) { (void)command; registry.erase(id); } commands.clear(); }
+    static PulseStatus PULSE_CALL RegisterMenuProvider(void* context, const PulseMenuProviderDesc* desc,
+                                                       PulseMenuProviderHandle* out_handle) {
+        if (out_handle) *out_handle = 0;
+        try {
+            auto* self = static_cast<State*>(context);
+            if (!self || !desc || !out_handle) return PULSE_ERROR_ARGUMENT;
+            if (desc->size < sizeof(PulseMenuProviderDesc) || desc->reserved != 0 || !desc->query) {
+                return PULSE_ERROR_ARGUMENT;
+            }
+            if (!self->Ready()) return PULSE_ERROR_STATE;
+            if (self->menu_provider != 0) return PULSE_ERROR_STATE;
+            MenuProviderRegistration reg;
+            reg.owner = self->owner;
+            reg.owner_thread = self->thread;
+            reg.package_id = self->package;
+            reg.query = desc->query;
+            reg.user = desc->user;
+            std::weak_ptr<State> weak = self->shared_from_this();
+            reg.alive = [weak]() {
+                const auto locked = weak.lock();
+                return locked && !locked->closed && (!locked->live || locked->live());
+            };
+            reg.session_active_calls = self->active_hook_calls;
+            PulseMenuProviderHandle handle = 0;
+            const PulseStatus st = ContextMenuHookRegistry::Instance().RegisterProvider(std::move(reg), handle);
+            if (st != PULSE_OK) return st;
+            self->menu_provider = handle;
+            *out_handle = handle;
+            return PULSE_OK;
+        } catch (...) {
+            return PULSE_ERROR_STATE;
+        }
+    }
+    static PulseStatus PULSE_CALL UnregisterMenuProvider(void* context, PulseMenuProviderHandle handle) {
+        auto* self = static_cast<State*>(context);
+        if (!self || handle == 0) return PULSE_ERROR_ARGUMENT;
+        if (GetCurrentThreadId() != self->thread || self->closed) return PULSE_ERROR_STATE;
+        if (self->menu_provider != handle) return PULSE_ERROR_ARGUMENT;
+        self->menu_provider = 0;
+        ContextMenuHookRegistry::Instance().UnregisterProvider(handle, true);
+        return PULSE_OK;
+    }
+    void Close() {
+        closed = true;
+        on_changed = nullptr;
+        cached_selection.reset();
+        if (menu_provider != 0) {
+            const PulseMenuProviderHandle handle = menu_provider;
+            menu_provider = 0;
+            ContextMenuHookRegistry::Instance().UnregisterProvider(handle, false);
+        }
+        for (const auto& [id, command] : commands) {
+            (void)command;
+            registry.erase(id);
+        }
+        commands.clear();
+    }
 };
 CommandsAdapter::CommandsAdapter(HWND owner, std::string package, PulseContextV1 context, std::function<bool()> live)
     : state_(std::make_shared<State>(owner, std::move(package), context, std::move(live))) {}
@@ -361,7 +420,10 @@ std::vector<ProjectedCommand> CommandsAdapter::ExportProjection() const {
     return out;
 }
 void CommandsAdapter::Close() noexcept { state_->Close(); }
-bool CommandsAdapter::CallbackActive() const noexcept { return state_->active; }
+bool CommandsAdapter::CallbackActive() const noexcept {
+    return state_->active ||
+           (state_->active_hook_calls && state_->active_hook_calls->load(std::memory_order_acquire) > 0);
+}
 PulseStatus CommandsAdapter::Query(uint32_t version, void* out, uint32_t size) const noexcept {
     if (version == PULSE_COMMANDS_VERSION_1) {
         if (!out || size < sizeof(PulseCommandsV1)) return PULSE_ERROR_ARGUMENT;
@@ -373,6 +435,14 @@ PulseStatus CommandsAdapter::Query(uint32_t version, void* out, uint32_t size) c
         if (!out || size < sizeof(PulseCommandsV2)) return PULSE_ERROR_ARGUMENT;
         const PulseCommandsV2 table{sizeof(table), PULSE_COMMANDS_VERSION_2, state_.get(),
                                     State::Register, State::Unregister, State::UpdateCommand, State::SetCommandFlags};
+        std::memcpy(out, &table, sizeof(table));
+        return PULSE_OK;
+    }
+    if (version == PULSE_COMMANDS_VERSION_3) {
+        if (!out || size < sizeof(PulseCommandsV3)) return PULSE_ERROR_ARGUMENT;
+        const PulseCommandsV3 table{sizeof(table), PULSE_COMMANDS_VERSION_3, state_.get(),
+                                    State::Register, State::Unregister, State::UpdateCommand, State::SetCommandFlags,
+                                    State::RegisterMenuProvider, State::UnregisterMenuProvider};
         std::memcpy(out, &table, sizeof(table));
         return PULSE_OK;
     }
@@ -536,9 +606,12 @@ std::optional<StaticCommandTarget> CommandsAdapter::LookupStaticToken(HWND owner
     return found->second.target;
 }
 void CommandsAdapter::ClearStaticOwner(HWND owner) {
-    std::lock_guard lock(static_mutex);
-    std::erase_if(static_tokens_by_key, [owner](const auto& item) { return item.first.owner == owner; });
-    std::erase_if(static_entries_by_token, [owner](const auto& item) { return item.second.owner == owner; });
+    {
+        std::lock_guard lock(static_mutex);
+        std::erase_if(static_tokens_by_key, [owner](const auto& item) { return item.first.owner == owner; });
+        std::erase_if(static_entries_by_token, [owner](const auto& item) { return item.second.owner == owner; });
+    }
+    ContextMenuHookRegistry::Instance().ClearOwnerEphemeral(owner);
 }
 std::string CommandsAdapter::Identity(HWND owner, int token) {
     const auto found = State::registry.find(token);
@@ -549,9 +622,15 @@ std::string CommandsAdapter::Identity(HWND owner, int token) {
         return item == state->commands.end() ? std::string{} : item->second.info.identity;
     }
     if (const auto target = LookupStaticToken(owner, token)) return target->identity;
+    if (token >= kFirstDynamicMenuToken && token <= kLastDynamicMenuToken) {
+        return ContextMenuHookRegistry::Instance().Identity(owner, token);
+    }
     return {};
 }
 bool CommandsAdapter::Invoke(HWND owner, int token) {
+    if (token >= kFirstDynamicMenuToken && token <= kLastDynamicMenuToken) {
+        return ContextMenuHookRegistry::Instance().InvokeDynamic(owner, token);
+    }
     if (token < kFirst || token >= kLast) return false;
     const auto found = State::registry.find(token);
     if (found == State::registry.end()) return true;

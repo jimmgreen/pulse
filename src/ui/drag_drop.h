@@ -11,6 +11,9 @@
 // the Explorer-compatible modifier semantics (same volume => move,
 // cross volume => copy, Ctrl => copy, Shift => move) without a GUI.
 #pragma once
+#include "bandizip_fast_drop.h"
+#include "seven_zip_target_drop.h"
+#include "../common/virtual_drop_item.h"
 #include <windows.h>
 #include <objidl.h>
 #include <shlobj.h>
@@ -59,12 +62,23 @@ std::wstring DropLaunchArguments(const std::vector<std::wstring>& sources);
 // IDataObject inspection (drop-in side).
 // ---------------------------------------------------------------------------
 bool ExtractHDropPaths(IDataObject* obj, std::vector<std::wstring>& out);
+// provider_lease must be empty. Release it only after staging the returned paths.
+bool ExtractHDropPaths(IDataObject* obj, std::vector<std::wstring>& out, STGMEDIUM& provider_lease);
 // Items with no filesystem path (a phone's files): their "::{CLSID}\..."
 // parsing names, only when every item is one. False for anything else.
 bool ExtractShellItemIds(IDataObject* obj, std::vector<std::wstring>& out);
 // A "::{CLSID}\..." parsing name: a shell item with no filesystem path.
 bool IsShellItemId(const std::wstring& path);
 DWORD PreferredDropEffect(IDataObject* obj); // 0 when absent
+// Pure QueryGetData probe (strict == S_OK, never calls GetData) for
+// CFSTR_FILEDESCRIPTORW or CFSTR_FILEDESCRIPTORA.
+bool HasVirtualFileDropFormat(IDataObject* obj);
+// Reads CFSTR_FILEDESCRIPTORW (falling back to CFSTR_FILEDESCRIPTORA),
+// validates relative paths/tree invariants/browser-bookmark guard, and probes
+// CFSTR_FILECONTENTS on up to 8 non-directory items.
+// Compares the complete selection with the roots of an already validated descriptor tree.
+bool VirtualDropMatchesPaths(const std::vector<std::wstring>& paths, const std::vector<VirtualDropItem>& items);
+bool ReadVirtualFileDrop(IDataObject* obj, std::vector<VirtualDropItem>& items);
 
 // ---------------------------------------------------------------------------
 // Drag-out objects.
@@ -197,12 +211,23 @@ struct DropTargetCallbacks {
     // Same arguments as drag_over. Returns one allowed performed effect, or NONE.
     std::function<DWORD(const std::vector<std::wstring>& sources, POINT pt,
                         DWORD key_state, DWORD allowed, DWORD preferred)> drop;
-    // Flat virtual files carry names for hit testing and a validated descriptor
-    // snapshot for the copy. The source stays an OLE data object, not paths.
+    // Virtual files & directories (zipfldr, Outlook, etc.) carry validated
+    // relative paths and descriptors; the source stays an OLE IDataObject.
     std::function<DWORD(const std::vector<std::wstring>& names, POINT pt,
                         DWORD key_state, DWORD allowed)> virtual_drag_over;
-    std::function<DWORD(const std::vector<std::wstring>& names, std::vector<FILEDESCRIPTORW> files,
+    std::function<DWORD(const std::vector<std::wstring>& names, std::vector<VirtualDropItem> items,
                         IDataObject* data, POINT pt, DWORD key_state, DWORD allowed)> virtual_drop;
+    // Bandizip Fast Drag & Drop (0-file CF_HDROP + shared memory): no source
+    // paths exist yet; callbacks resolve a physical destination folder (empty =>
+    // reject), and WindowDropTarget publishes it to Bandizip's mapping on Drop.
+    std::function<DWORD(POINT pt, DWORD key_state, DWORD allowed)> bandizip_fast_drag_over;
+    std::function<std::wstring(POINT pt, DWORD key_state, DWORD allowed)> bandizip_fast_drop;
+    BandizipFastDropNames bandizip_names;
+    // Optional physical target-folder resolver for 7-Zip / NanaZip direct
+    // SetTargetFolder extraction (no 259-char limit; empty => fall back to
+    // standard CF_HDROP handling for non-physical targets like shelf/VFS/pins).
+    std::function<std::wstring(POINT pt, DWORD key_state, DWORD allowed)> resolve_direct_drop_folder;
+    SevenZipTargetFormatNames seven_zip_formats;
 };
 
 class WindowDropTarget final : public IDropTarget {
@@ -222,7 +247,7 @@ public:
 
 private:
     POINT ClientPoint(POINTL pt) const;
-    DWORD RouteDragOver(POINT pt, DWORD key_state, DWORD allowed) const;
+    DWORD RouteDragOver(POINT pt, DWORD key_state, DWORD allowed);
     void StopScroll();
     void StartWheelHook();
     void StopWheelHook();
@@ -234,6 +259,10 @@ private:
     DWORD keys_ = 0;
     bool scrolling_ = false;
     bool virtual_files_ = false;
+    bool repository_urls_ = false;
+    bool bandizip_fast_drop_ = false;
+    STGMEDIUM hover_hdrop_{}; // Pins transient provider-owned paths between DragEnter and Drop.
+    SevenZipDirectDropSession seven_zip_direct_;
 
     LONG ref_ = 1;
     HWND hwnd_ = nullptr;

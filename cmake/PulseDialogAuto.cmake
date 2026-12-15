@@ -1,13 +1,16 @@
 # Current-user standard COM dialog entry; no injection or machine-wide registration.
 if(CMAKE_SIZEOF_VOID_P EQUAL 8 OR CMAKE_SIZEOF_VOID_P EQUAL 4)
-    add_library(pulse_dialog_auto_registration STATIC src/common/dialog_auto_registration.cpp src/common/dialog_auto_transaction.cpp src/common/dialog_auto_repair.cpp)
+    add_library(pulse_dialog_auto_registration STATIC src/common/dialog_auto_registration.cpp src/common/dialog_auto_transaction.cpp src/common/dialog_auto_repair.cpp src/common/dialog_legacy_delivery.cpp)
     add_executable(pulse_dialog_registration_mutex_test EXCLUDE_FROM_ALL src/bench/dialog_registration_mutex_test.cpp)
     target_link_libraries(pulse_dialog_registration_mutex_test PRIVATE advapi32)
     add_executable(pulse_dialog_auto_transaction_test EXCLUDE_FROM_ALL src/bench/dialog_auto_transaction_test.cpp)
     target_link_libraries(pulse_dialog_auto_transaction_test PRIVATE pulse_dialog_auto_registration)
-    add_executable(pulse_dialog_auto_repair_test EXCLUDE_FROM_ALL src/bench/dialog_auto_repair_test.cpp)
+    add_executable(pulse_dialog_auto_repair_test EXCLUDE_FROM_ALL src/bench/dialog_auto_repair_test.cpp
+        src/bench/dialog_auto_delivery_registry_fixture.cpp)
     target_link_libraries(pulse_dialog_auto_repair_test PRIVATE pulse_dialog_auto_registration)
-    target_link_libraries(pulse_dialog_auto_registration PUBLIC advapi32 pulse_runtime_log)
+    add_executable(pulse_dialog_auto_desktop_hive_test EXCLUDE_FROM_ALL src/bench/dialog_auto_desktop_hive_test.cpp)
+    target_link_libraries(pulse_dialog_auto_desktop_hive_test PRIVATE pulse_dialog_auto_registration pulse_dialog_bridge_paths)
+    target_link_libraries(pulse_dialog_auto_registration PUBLIC advapi32 pulse_runtime_log PRIVATE pulse_dialog_bridge_paths)
     target_link_libraries(pulse PRIVATE pulse_dialog_auto_registration)
     target_link_libraries(pulse_dialog_management_controller_test PRIVATE pulse_dialog_auto_registration)
     add_executable(pulse_dialog_auto_control src/dialog_launcher/auto_main.cpp)
@@ -35,7 +38,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8 OR CMAKE_SIZEOF_VOID_P EQUAL 4)
         src/app/open_request_pipe.cpp ${_auto_def})
     set_target_properties(pulse_dialog_auto PROPERTIES OUTPUT_NAME ${_auto_name})
     target_link_libraries(pulse_dialog_auto PRIVATE pulse_detours pulse_dialog_sink_hooks pulse_dialog_bridge_state pulse_dialog_auto_registration pulse_runtime_log pulse_dialog_admin_trust pulse_dialog_bundle
-        shell32 ole32 uuid advapi32 bcrypt user32 propsys comctl32)
+        shell32 ole32 uuid advapi32 bcrypt user32 propsys)
 
     # Phase 1: Fixed-path thin Stub DLL (zero UI/shell32/user32 imports) + versioned Core DLL.
     if(CMAKE_SIZEOF_VOID_P EQUAL 8)
@@ -59,13 +62,13 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8 OR CMAKE_SIZEOF_VOID_P EQUAL 4)
         src/app/open_request_pipe.cpp ${_core_def})
     set_target_properties(pulse_dialog_core PROPERTIES OUTPUT_NAME ${_core_name})
     target_link_libraries(pulse_dialog_core PRIVATE pulse_detours pulse_dialog_sink_hooks pulse_dialog_bridge_state pulse_dialog_auto_registration pulse_runtime_log pulse_dialog_admin_trust pulse_dialog_bundle
-        shell32 ole32 uuid advapi32 bcrypt user32 propsys comctl32)
+        shell32 ole32 uuid advapi32 bcrypt user32 propsys)
 
     add_executable(pulse_file_dialog_auto_server_test EXCLUDE_FROM_ALL
         src/bench/file_dialog_auto_server_test.cpp src/shell_bridge/direct_reveal_hook.cpp
         src/app/open_request_pipe.cpp ${_auto_sources})
     target_link_libraries(pulse_file_dialog_auto_server_test PRIVATE pulse_detours pulse_dialog_sink_hooks pulse_dialog_bridge_state pulse_runtime_log pulse_dialog_admin_trust pulse_dialog_bundle
-        shell32 ole32 uuid advapi32 bcrypt user32 propsys comctl32)
+        shell32 ole32 uuid advapi32 bcrypt user32 propsys)
     add_executable(pulse_file_dialog_diagnostic_test EXCLUDE_FROM_ALL src/bench/file_dialog_diagnostic_test.cpp)
     add_executable(pulse_file_dialog_generation_test EXCLUDE_FROM_ALL src/bench/file_dialog_generation_test.cpp)
     target_link_libraries(pulse_file_dialog_generation_test PRIVATE pulse_dialog_bundle ole32)

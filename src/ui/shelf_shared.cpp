@@ -20,6 +20,42 @@ D2D1_COLOR_F AlphaOf(D2D1_COLOR_F c, float a) {
     return c;
 }
 
+// OKLab (Ottosson 2020): perceptual lightness for the accent-family tones.
+struct OkLab {
+    float L, a, b;
+};
+float SrgbToLinear(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
+float LinearToSrgb(float c) {
+    c = std::clamp(c, 0.0f, 1.0f);
+    return c <= 0.0031308f ? 12.92f * c : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
+}
+OkLab ToOkLab(const D2D1_COLOR_F& c) {
+    const float r = SrgbToLinear(c.r), g = SrgbToLinear(c.g), b = SrgbToLinear(c.b);
+    const float l = std::cbrt(0.4122214708f * r + 0.5363325363f * g + 0.0514459929f * b);
+    const float m = std::cbrt(0.2119034982f * r + 0.6806995451f * g + 0.1073969566f * b);
+    const float s = std::cbrt(0.0883024619f * r + 0.2817188376f * g + 0.6299787005f * b);
+    return {0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s,
+            1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s,
+            0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s};
+}
+// Hue and lightness kept; chroma shrinks until the colour fits sRGB.
+D2D1_COLOR_F FromOkLch(float L, float C, float h, float alpha) {
+    float r = 0.0f, g = 0.0f, b = 0.0f;
+    for (int i = 0; i < 24; ++i, C *= 0.92f) {
+        const float A = C * std::cos(h), Bv = C * std::sin(h);
+        const float l = L + 0.3963377774f * A + 0.2158037573f * Bv;
+        const float m = L - 0.1055613458f * A - 0.0638541728f * Bv;
+        const float s = L - 0.0894841775f * A - 1.2914855480f * Bv;
+        const float l3 = l * l * l, m3 = m * m * m, s3 = s * s * s;
+        r = 4.0767416621f * l3 - 3.3077115913f * m3 + 0.2309699292f * s3;
+        g = -1.2684380046f * l3 + 2.6097574011f * m3 - 0.3413193965f * s3;
+        b = -0.0041960863f * l3 - 0.7034186147f * m3 + 1.7076147010f * s3;
+        constexpr float e = 1e-4f;
+        if (std::min({r, g, b}) >= -e && std::max({r, g, b}) <= 1.0f + e) break;
+    }
+    return D2D1::ColorF(LinearToSrgb(r), LinearToSrgb(g), LinearToSrgb(b), alpha);
+}
+
 float Clamp01(float v) { return std::clamp(v, 0.0f, 1.0f); }
 float EaseOutCubic(float t) { t = Clamp01(t); const float u = 1.0f - t; return 1.0f - u * u * u; }
 float EaseOutBack(float t) {
@@ -121,6 +157,8 @@ bool IsImageFileName(const std::wstring& name) {
 
 ShelfColors MakeShelfColors(bool dark, bool hc, const Theme& theme) {
     ShelfColors p{};
+    p.dark = dark;
+    p.hc = hc;
     p.acc = theme.accent;
     p.acc.a = 1.0f;
     p.acc2 = dark ? MixColor(p.acc, Rgba(0xFFFFFF), 0.28f) : p.acc;
@@ -128,7 +166,7 @@ ShelfColors MakeShelfColors(bool dark, bool hc, const Theme& theme) {
     p.move_soft = Rgba(dark ? 0xE08A48 : 0xD9772F, dark ? 0.22f : 0.16f);
     p.warn = Rgba(dark ? 0xF2A93B : 0xE09A2B);
     p.ok = Rgba(0x2AA05A);
-    p.danger = Rgba(dark ? 0xFF8A7A : 0xC42B1C);
+    p.danger = DangerInk(dark, Rgba(0xFF8A7A));  // a theme pack's danger, else the shelf's
     p.on_acc = Rgba(0xFFFFFF);
     p.folder = Rgba(0xF5B942);
     p.paper = Rgba(0xF6F7F9);
@@ -187,6 +225,44 @@ ShelfColors MakeShelfColors(bool dark, bool hc, const Theme& theme) {
         p.div = Rgba(0x000000, 0.07f);
     }
     return p;
+}
+
+D2D1_COLOR_F ShelfAccentAlt(const D2D1_COLOR_F& acc) {
+    const OkLab o = ToOkLab(acc);
+    const float chroma = std::hypot(o.a, o.b);
+    if (chroma < 0.02f) return acc;  // grey: no hue to turn
+    const float h = std::atan2(o.b, o.a);
+    float deg = h * 57.2957795f;
+    if (deg < 0.0f) deg += 360.0f;
+    // Red / orange / yellow turn towards magenta, everything else towards violet.
+    const float turn = (deg < 100.0f || deg > 350.0f) ? -24.0f : 24.0f;
+    return FromOkLch(std::min(0.95f, o.L + 0.03f), chroma, h + turn * 0.0174532925f, acc.a);
+}
+
+D2D1_COLOR_F ShelfClampLightness(const D2D1_COLOR_F& c, float min_l, float max_l) {
+    const OkLab o = ToOkLab(c);
+    const float L = std::clamp(o.L, min_l, max_l);
+    if (std::abs(L - o.L) < 1e-4f) return c;
+    return FromOkLch(L, std::hypot(o.a, o.b), std::atan2(o.b, o.a), c.a);
+}
+
+ShelfReleaseTones ShelfReleaseToneFor(const D2D1_COLOR_F& acc, int copy_count, int move_count, float mode_t) {
+    D2D1_COLOR_F base = acc;
+    base.a = 1.0f;
+    const D2D1_COLOR_F alt = ShelfAccentAlt(base);
+    ShelfReleaseTones t;
+    if (copy_count > 0 && move_count > 0) {
+        const float ratio = static_cast<float>(copy_count) / static_cast<float>(copy_count + move_count);
+        t.a = base;
+        t.b = alt;
+        t.s0 = std::clamp(ratio - 0.20f, 0.0f, 1.0f);
+        t.s1 = std::clamp(ratio + 0.20f, 0.0f, 1.0f);
+        return t;
+    }
+    const float m = move_count > 0 ? 1.0f : Clamp01(mode_t);
+    t.a = MixColor(base, alt, 0.55f * m);
+    t.b = MixColor(base, alt, 0.45f + 0.55f * m);
+    return t;
 }
 
 void DrawShelfGlyph(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br,
@@ -618,25 +694,32 @@ void DrawShelfReleaseButton(ID2D1DeviceContext* dc, Compositor* comp,
     const bool all_move = m > 0 && c == 0;
     const bool mixed = c > 0 && m > 0;
 
-    // Soft under-glow
-    const D2D1_COLOR_F glow_base = all_move ? p.move : p.acc;
-    for (int l = 0; l < 3; ++l) {
-        const float off = (3.0f + 1.5f * static_cast<float>(l)) * scale;
-        const float inset = (4.0f - 1.0f * static_cast<float>(l)) * scale;
-        dc->FillRoundedRectangle(D2D1::RoundedRect(
-            D2D1::RectF(sp.left + inset, sp.top + off, sp.right - inset, sp.bottom + off), r, r),
-            B(AlphaOf(glow_base, (usable ? 0.16f : 0.05f) * (1.0f - 0.3f * static_cast<float>(l)))));
-    }
+    // Accent family: two tones of the accent, copy leaning on the accent, move
+    // on the turned tone, a mixed batch split at its copy share. The fill fades
+    // a little left to right so the shelf glass shows through; OKLab lightness
+    // is capped so the white label reads on light accents too. High contrast
+    // keeps the solid system accent.
+    const ShelfReleaseTones tones = ShelfReleaseToneFor(p.acc, c, m, mixed || all_move ? 0.0f : d.mode_t);
+    const float cap = p.dark ? 0.60f : 0.56f;
+    const D2D1_COLOR_F ta = p.hc ? p.acc : ShelfClampLightness(tones.a, 0.0f, cap);
+    const D2D1_COLOR_F tb = p.hc ? p.acc : ShelfClampLightness(tones.b, 0.0f, cap);
+    const float dim = usable ? 1.0f : 0.5f;
+    const float a_hi = (p.hc ? 1.0f : (p.dark ? 0.84f : 0.90f)) * dim;
+    const float a_lo = (p.hc ? 1.0f : (p.dark ? 0.66f : 0.72f)) * dim;
 
-    const float btn_alpha = usable ? 1.0f : 0.48f;
-    if (mixed) {
-        const float ratio = static_cast<float>(c) / static_cast<float>(total);
-        const float s0 = std::clamp(ratio - 0.18f, 0.0f, 1.0f);
-        const float s1 = std::clamp(ratio + 0.18f, 0.0f, 1.0f);
-        D2D1_GRADIENT_STOP stops[2] = {
-            {s0, AlphaOf(p.acc, btn_alpha)},
-            {s1, AlphaOf(p.move, btn_alpha)},
-        };
+    // Soft under-glow in the blend of both tones.
+    const D2D1_COLOR_F glow_base = MixColor(ta, tb, 0.5f);
+    if (!p.hc)
+        for (int l = 0; l < 3; ++l) {
+            const float off = (3.0f + 1.5f * static_cast<float>(l)) * scale;
+            const float inset = (4.0f - 1.0f * static_cast<float>(l)) * scale;
+            dc->FillRoundedRectangle(D2D1::RoundedRect(
+                D2D1::RectF(sp.left + inset, sp.top + off, sp.right - inset, sp.bottom + off), r, r),
+                B(AlphaOf(glow_base, (usable ? 0.14f : 0.04f) * (1.0f - 0.3f * static_cast<float>(l)))));
+        }
+
+    {
+        const D2D1_GRADIENT_STOP stops[2] = {{tones.s0, AlphaOf(ta, a_hi)}, {tones.s1, AlphaOf(tb, a_lo)}};
         ShelfPtr<ID2D1GradientStopCollection> sc;
         ShelfPtr<ID2D1LinearGradientBrush> gb;
         if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 2, &sc)) && sc &&
@@ -646,24 +729,31 @@ void DrawShelfReleaseButton(ID2D1DeviceContext* dc, Compositor* comp,
                 sc.Get(), &gb)) && gb) {
             dc->FillRoundedRectangle(D2D1::RoundedRect(sp, r, r), gb.Get());
         } else {
-            dc->FillRoundedRectangle(D2D1::RoundedRect(sp, r, r), B(AlphaOf(p.acc, btn_alpha)));
+            dc->FillRoundedRectangle(D2D1::RoundedRect(sp, r, r), B(AlphaOf(glow_base, (a_hi + a_lo) * 0.5f)));
         }
-    } else {
-        const D2D1_COLOR_F base = MixColor(p.acc, p.move, all_move ? 1.0f : d.mode_t);
-        dc->FillRoundedRectangle(D2D1::RoundedRect(sp, r, r), B(AlphaOf(base, btn_alpha)));
     }
 
-    // Top specular highlight
-    dc->DrawLine(D2D1::Point2F(sp.left + r * 0.6f, sp.top + 0.5f * scale),
-                 D2D1::Point2F(sp.right - r * 0.6f, sp.top + 0.5f * scale),
-                 B(Rgba(0xFFFFFF, 0.15f)), 1.0f * scale);
-
-    // Clipped hover segments
+    // Clipped sheen (white, top half) and hover segments.
     ShelfPtr<ID2D1Factory> factory;
     dc->GetFactory(&factory);
     ShelfPtr<ID2D1RoundedRectangleGeometry> clip;
     if (factory) factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(sp, r, r), &clip);
     if (clip) dc->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), clip.Get()), nullptr);
+    if (!p.hc) {
+        const float mid = (sp.top + sp.bottom) * 0.5f;
+        const D2D1_GRADIENT_STOP sheen[2] = {{0.0f, Rgba(0xFFFFFF, p.dark ? 0.12f : 0.16f)},
+                                             {1.0f, Rgba(0xFFFFFF, 0.0f)}};
+        ShelfPtr<ID2D1GradientStopCollection> sc;
+        ShelfPtr<ID2D1LinearGradientBrush> gb;
+        if (SUCCEEDED(dc->CreateGradientStopCollection(sheen, 2, &sc)) && sc &&
+            SUCCEEDED(dc->CreateLinearGradientBrush(
+                D2D1::LinearGradientBrushProperties(D2D1::Point2F(sp.left, sp.top), D2D1::Point2F(sp.left, mid)),
+                sc.Get(), &gb)) && gb)
+            dc->FillRectangle(D2D1::RectF(sp.left, sp.top, sp.right, mid), gb.Get());
+        dc->DrawLine(D2D1::Point2F(sp.left + r * 0.6f, sp.top + 0.5f * scale),
+                     D2D1::Point2F(sp.right - r * 0.6f, sp.top + 0.5f * scale),
+                     B(Rgba(0xFFFFFF, 0.18f)), 1.0f * scale);
+    }
     if (usable && hot_go) dc->FillRectangle(go_rc, B(Rgba(0xFFFFFF, 0.13f)));
     if (hot_dd) dc->FillRectangle(dd_rc, B(Rgba(0xFFFFFF, 0.13f)));
     if (clip) dc->PopLayer();

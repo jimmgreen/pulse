@@ -1,0 +1,136 @@
+{
+  "apiVersion": 1,
+  "id": "com.example.finder-style",
+  "name": "Oat",
+  "showcase": {
+    "version": "1.1.0",
+    "category": "theme",
+    "summary": {
+      "zh": "暖米色配色，附带侧栏通顶、一行标题栏的布局",
+      "en": "A warm beige palette with a full-height sidebar and a one-row title bar"
+    }
+  },
+  "contributes": {
+    "layouts": [
+      {
+        "id": "one-row",
+        "name": {
+          "zh": "侧栏通顶 · 一行标题栏",
+          "en": "Full sidebar · one-row title bar"
+        },
+        "profile": {
+          "pulseUiProfile": 1,
+          "base": "pro",
+          "ui_sidebar_full": true,
+          "sidebar_width": 210,
+          "ui_tabs": false,
+          "ui_address_in_title": true,
+          "ui_commands": 2,
+          "ui_status_bar": false,
+          "ui_selection_float": true,
+          "ui_radius": 8,
+          "ui_spacing": 8,
+          "ui_title_buttons": "layout,settings,|,theme,-win,-ai",
+          "default_view": "icons",
+          "tray_hide_when_empty": true,
+          "sidebar_hidden": 37,
+          "list_mtime_other_views": false,
+          "list_icon_folder_size": false
+        }
+      }
+    ],
+    "themes": [
+      {
+        "id": "finder-style",
+        "name": {
+          "zh": "燕麦",
+          "en": "Oat"
+        },
+        "base": "light",
+        "accent": "#B4562E",
+        "light": {
+          "background": "#EFE8DC",
+          "text": "#3B3226",
+          "textSecondary": "#7B6F5F",
+          "textDisabled": "#A89D8E",
+          "fillHover": "#785A320F",
+          "fillPressed": "#785A321A",
+          "fillSelected": "#B4562E17",
+          "fillSelectedInactive": "#785A3214",
+          "listSelectedStart": "#B4562E29",
+          "listSelectedEnd": "#B4562E06",
+          "listSelectedOutline": "#B4562E",
+          "fillInput": "#FFFDF8EB",
+          "fillInputHover": "#FFFDF8",
+          "fillInputFocus": "#FFFFFF",
+          "strokeCard": "#E4D9C8",
+          "strokeDivider": "#ECE4D6",
+          "strokeInputBottom": "#C2B096",
+          "surfaceTitle": "#EFE8DC",
+          "surfaceSheet": "#F8F4EC",
+          "surfaceCard": "#FFFDF8",
+          "surfaceFlyout": "#FFFDF8",
+          "danger": "#B23A2A",
+          "iconFolder": "#CC9A52",
+          "iconFile": "#9C8C76",
+          "scrollbarThumb": "#7B6F5F52",
+          "headerBackground": "#FBF8F2",
+          "tabBackground": "#EFE8DC",
+          "tabActiveBackground": "#F8F4EC",
+          "statusBackground": "#F8F4EC",
+          "addressBackground": "#FFFDF8",
+          "surfacePaneInactive": "#0000009C",
+          "fillInputDisabled": "#F3EDE3",
+          "accentHover": "#C2633A",
+          "accentPressed": "#9A4826",
+          "accentText": "#FFFDF8",
+          "success": "#437A35",
+          "warning": "#A0631A",
+          "info": "#44708F"
+        },
+        "metrics": {
+          "radiusWindow": 16,
+          "radiusControl": 10,
+          "radiusFlyout": 16
+        },
+        "appearance": {
+          "contrast": "soft",
+          "selection": "fill",
+          "tabs": "pill",
+          "icons": {
+            "twoTone": true,
+            "stroke": 2,
+            "tones": {
+              "nav": "#B4562E",
+              "clip": "#8C6A4A",
+              "new": "#4E8A3E",
+              "edit": "#C07A1E",
+              "danger": "#B23A2A",
+              "view": "#7A5C9E",
+              "place": "#C7860A"
+            }
+          }
+        },
+        "layout": "one-row",
+        "iconTheme": "files"
+      }
+    ],
+    "iconThemes": [
+      {
+        "id": "files",
+        "name": {
+          "zh": "牛皮纸文件夹",
+          "en": "Kraft folders"
+        },
+        "base": "fallback",
+        "defaultFolder": "icons/folder.svg",
+        "defaultFile": "icons/file.svg",
+        "fileExtensions": {
+          ".md": "icons/md.svg",
+          ".html": "icons/html.svg",
+          ".htm": "icons/html.svg"
+        }
+      }
+    ]
+  }
+}

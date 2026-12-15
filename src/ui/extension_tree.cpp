@@ -1,3 +1,4 @@
+#include "local_menu_glass_link.h"
 #include <set>
 #include "../app/extensions/ui_continuous_slider.h"
 #include <initguid.h>
@@ -16,8 +17,10 @@
 #include "fluent_menu.h"
 #include "typography.h"
 #include "ui_motion.h"
+#include "window_helpers.h"
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <commctrl.h>
@@ -46,6 +49,23 @@ std::string ReadText(HWND window) {
     return result;
 }
 } // namespace
+namespace {
+std::map<HWND, ExtensionTreeScrollChain>& ScrollChains() {
+    static std::map<HWND, ExtensionTreeScrollChain> chains;
+    return chains;
+}
+const ExtensionTreeScrollChain* ScrollChainFor(HWND tree) {
+    if (!tree) return nullptr;
+    const auto& chains = ScrollChains();
+    if (chains.empty()) return nullptr;
+    const auto it = chains.find(GetAncestor(tree, GA_ROOT));
+    return it == chains.end() || !it->second ? nullptr : &it->second;
+}
+}
+void SetExtensionTreeScrollChain(HWND root, ExtensionTreeScrollChain chain) {
+    if (chain) ScrollChains()[root] = std::move(chain);
+    else ScrollChains().erase(root);
+}
 struct ExtensionTreeView::Impl {
     enum class LayoutKind { Full, Scroll, Refresh };
     struct Item {
@@ -80,6 +100,11 @@ struct ExtensionTreeView::Impl {
     ExtensionTreePaintStats paint_stats;
     bool transparent_background = false;
     D2D1_COLOR_F background_wash{0, 0, 0, 0};
+    std::optional<Theme> theme_override;
+    std::shared_ptr<const EmbeddedBackdrop> backdrop;
+    POINT backdrop_panel_origin{};
+    ComPtr<ID2D1Bitmap> backdrop_bitmap;
+    uint64_t backdrop_bitmap_generation = 0;
     bool ready = false;
     bool render_failed = false;
     bool refreshing_sources = false;
@@ -98,11 +123,12 @@ struct ExtensionTreeView::Impl {
                    static_cast<BYTE>(std::clamp(color.g, 0.0f, 1.0f) * 255),
                    static_cast<BYTE>(std::clamp(color.b, 0.0f, 1.0f) * 255));
     }
-    int scroll = 0, total = 0;
+    int scroll = 0, total = 0, last_layout_w = 0;
     app::FramePump scroll_pump;
     float scroll_remaining = 0, outer_scroll_position = 0;
+    float scroll_time_left_ms = 0;
     POINT scroll_point{};
-    ULONGLONG scroll_tick = 0;
+    std::chrono::steady_clock::time_point scroll_tick{};
     static constexpr UINT ScrollFrameMessage = WM_APP + 0x353;
     unsigned generation = 0, refreshed_generation = 0;
     std::map<std::string, std::shared_ptr<ExtensionDataController>> sources;
@@ -567,9 +593,11 @@ struct ExtensionTreeView::Impl {
                 return;
             }
         }
+        menu->SetScale(scale);
         menu->SetTheme(dark, accent);
         RECT rect{};
         GetWindowRect(window, &rect);
+        local_menu_glass::Configure(*menu, compositor, !transparent_background);
         auto active_menu = menu;
         int chosen = active_menu->TrackDropdown(rect, std::move(choices));
         if (generation != revision || !host)
@@ -594,7 +622,9 @@ struct ExtensionTreeView::Impl {
                 return;
             }
         }
+        menu->SetScale(scale);
         menu->SetTheme(dark, accent);
+        local_menu_glass::Configure(*menu, compositor, !transparent_background);
         auto active_menu = menu;
         RECT anchor{};
         GetWindowRect(window, &anchor);
@@ -747,6 +777,8 @@ struct ExtensionTreeView::Impl {
             return false;
         if (compositor.NeedsRecovery()) {
             // Recovery can reuse the DC address; release factory-bound Painter resources first.
+            backdrop_bitmap.reset();
+            backdrop_bitmap_generation = 0;
             painter.SetCompositor(nullptr);
             if (!compositor.Recover())
                 return false;
@@ -787,6 +819,37 @@ struct ExtensionTreeView::Impl {
         dc->BeginDraw();
         if (partial) dc->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
         dc->Clear(transparent_background && !high_contrast ? background_wash : theme.bg);
+        if (transparent_background && !high_contrast && backdrop && backdrop->HasContent() &&
+            backdrop->area.right > backdrop->area.left && backdrop->area.bottom > backdrop->area.top) {
+            const auto& b = *backdrop;
+            const UINT bw = static_cast<UINT>(b.area.right - b.area.left), bh = static_cast<UINT>(b.area.bottom - b.area.top);
+            ID2D1Bitmap* src = nullptr;
+            if (b.CanDrawOn(compositor.D2DDevice())) {
+                src = b.bitmap.Get();
+                if (backdrop_bitmap.get()) { backdrop_bitmap.reset(); backdrop_bitmap_generation = 0; }
+            } else if (!b.pixels.empty()) {
+                if (!backdrop_bitmap.get() || backdrop_bitmap_generation != b.generation) {
+                    backdrop_bitmap.reset();
+                    const auto props = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+                    if (SUCCEEDED(dc->CreateBitmap(D2D1::SizeU(bw, bh), b.pixels.data(), bw * 4, props, &backdrop_bitmap)))
+                        backdrop_bitmap_generation = b.generation;
+                }
+                src = backdrop_bitmap.get();
+            }
+            if (src) {
+                const auto ssz = src->GetPixelSize();
+                const UINT dw = (std::min)(bw, ssz.width), dh = (std::min)(bh, ssz.height);
+                if (dw && dh) {
+                    POINT offset{};  // the tree's place in its panel
+                    MapWindowPoints(host, GetParent(host), &offset, 1);
+                    const float x = static_cast<float>(b.area.left - backdrop_panel_origin.x - offset.x);
+                    const float y = static_cast<float>(b.area.top - backdrop_panel_origin.y - offset.y);
+                    const D2D1_RECT_F src_rc = D2D1::RectF(0.0f, 0.0f, static_cast<float>(dw), static_cast<float>(dh));
+                    dc->DrawBitmap(src, D2D1::RectF(x, y, x + static_cast<float>(dw), y + static_cast<float>(dh)), 1.0f,
+                                   D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &src_rc);
+                }
+            }
+        }
         painter.BeginFrame(theme, high_contrast);
         bool successful = true;
         for (const auto &item : items) {
@@ -896,6 +959,9 @@ struct ExtensionTreeView::Impl {
             if (message == WM_LBUTTONDOWN || message == WM_KILLFOCUS || message == WM_KEYDOWN)
                 InvalidateRect(self->host, nullptr, FALSE);
         }
+        // At the window's edge the top-level window resizes, even over a control.
+        if (message == WM_NCHITTEST && InRootResizeBorder(window, lparam))
+            return HTTRANSPARENT;
         // Native tabs hit-test their own label widths, not our equal-width painted segments.
         if (message == WM_NCHITTEST && item &&
             (item->node->type == UiNodeType::Tabs || item->node->type == UiNodeType::Segmented))
@@ -1272,6 +1338,8 @@ struct ExtensionTreeView::Impl {
         }
         if (!self)
             return DefWindowProcW(window, message, wparam, lparam);
+        if (message == WM_NCHITTEST && InRootResizeBorder(window, lparam))
+            return HTTRANSPARENT;
         auto lifetime = self->owner->impl_;
         if (message == WM_NCDESTROY) {
             app::PartialDamageMap().erase(window);
@@ -1308,14 +1376,26 @@ struct ExtensionTreeView::Impl {
         }
         if (message == ScrollFrameMessage) {
             self->scroll_pump.FrameConsumed();
-            const auto now = GetTickCount64();
-            const auto elapsed = std::min<ULONGLONG>(50, now - self->scroll_tick);
+            const auto now = std::chrono::steady_clock::now();
+            const float elapsed_ms = std::clamp(
+                std::chrono::duration<float, std::milli>(now - self->scroll_tick).count(),
+                1.0f, 50.0f);
             self->scroll_tick = now;
-            const float delta = std::abs(self->scroll_remaining) <= 0.35f ? self->scroll_remaining :
-                self->scroll_remaining * (1.0f - std::exp(-static_cast<float>(elapsed) / 28.0f));
+            // A finite quadratic ease-out spreads a notch over the whole animation. Keep
+            // the same clock when the header reaches its limit and the body takes over.
+            const float left = self->scroll_time_left_ms;
+            const float next = std::max(0.0f, left - elapsed_ms);
+            const float ratio = left > 0.0f ? next / left : 0.0f;
+            const float delta = self->scroll_remaining * (1.0f - ratio * ratio);
+            self->scroll_time_left_ms = next;
             self->scroll_remaining -= delta;
-            self->ApplyScrollDelta(delta);
-            if (std::abs(self->scroll_remaining) <= 0.01f) self->scroll_pump.Disarm();
+            if (!self->ApplyScrollDelta(delta) && delta != 0.0f) {
+                self->scroll_remaining = 0.0f;
+            }
+            if (std::abs(self->scroll_remaining) <= 0.01f) {
+                self->scroll_remaining = 0.0f;
+                self->scroll_pump.Disarm();
+            }
             return 0;
         }
         if (message == WM_TIMER && wparam == TooltipTimer) {
@@ -1406,9 +1486,11 @@ struct ExtensionTreeView::Impl {
             return 0;
         }
         if (message == WM_SIZE) {
+            const int nw = LOWORD(lparam), nh = HIWORD(lparam);
+            const bool height_only = self->last_layout_w > 0 && nw == self->last_layout_w && nh > 0;
             if (self->ready)
-                self->compositor.Resize(LOWORD(lparam), HIWORD(lparam));
-            self->Layout();
+                self->compositor.Resize(nw, nh);
+            self->Layout(height_only ? LayoutKind::Scroll : LayoutKind::Full);
             return 0;
         }
         if (message == WM_SETFOCUS) {
@@ -1420,12 +1502,16 @@ struct ExtensionTreeView::Impl {
         if (message == WM_MOUSEWHEEL) {
             POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
             ScreenToClient(window, &point);
-            if (!self->scroll_pump.Armed()) {
+            const int wheel = GET_WHEEL_DELTA_WPARAM(wparam);
+            if (!wheel) return 0;
+            const float delta = -static_cast<float>(wheel) / WHEEL_DELTA * 48.0f * self->scale;
+            const bool reversed = self->scroll_remaining * delta < 0.0f;
+            if (reversed) self->scroll_remaining = 0;
+            if (!self->scroll_pump.Armed() || reversed) {
                 self->outer_scroll_position = static_cast<float>(self->scroll);
-                self->scroll_tick = GetTickCount64();
+                self->scroll_tick = std::chrono::steady_clock::now();
             }
             self->scroll_point = point;
-            const float delta = static_cast<float>(-GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA * 48;
             if (!motion::SystemAnimationsEnabled()) {
                 self->scroll_pump.Disarm();
                 const float pending = self->scroll_remaining;
@@ -1436,6 +1522,8 @@ struct ExtensionTreeView::Impl {
             if (!self->scroll_pump.Running()) self->scroll_pump.Start(window, ScrollFrameMessage);
             if (self->scroll_pump.Running()) {
                 self->scroll_remaining += delta;
+                // High-resolution wheel packets already arrive as a stream.
+                self->scroll_time_left_ms = std::abs(wheel) < WHEEL_DELTA ? 64.0f : 150.0f;
                 self->scroll_pump.Arm();
             } else self->ApplyScrollDelta(delta);
             return 0;
@@ -1731,15 +1819,89 @@ struct ExtensionTreeView::Impl {
             for (const auto &child : node.children)
                 Build(child);
     }
-    void ApplyScrollDelta(float delta) {
-        if (!layout.ScrollAt(static_cast<float>(scroll_point.x), static_cast<float>(scroll_point.y), delta)) {
-            RECT client{};
-            GetClientRect(host, &client);
-            outer_scroll_position = std::clamp(outer_scroll_position + delta, 0.0f,
-                static_cast<float>(std::max(0, total - static_cast<int>(client.bottom))));
-            scroll = static_cast<int>(std::lround(outer_scroll_position));
+    // Scrolls nested inner viewports first; otherwise chains page scrolling cohesively with the
+    // host header: down collapses the header before advancing the page (root ScrollView or outer
+    // scroll), and up returns the page to offset 0 before expanding the header back down.
+    // Returns true if a nested viewport, header chain, or page made scroll progress.
+    bool ApplyScrollDelta(float delta) {
+        if (delta == 0.0f) return false;
+        if (layout.ScrollNestedAt(static_cast<float>(scroll_point.x), static_cast<float>(scroll_point.y), delta)) {
+            Layout(LayoutKind::Scroll);
+            return true;
         }
-        Layout(LayoutKind::Scroll);
+        const auto* chain = ScrollChainFor(host);
+        bool chain_moved = false;
+        bool page_moved = false;
+        bool page_progressed = false;
+
+        if (layout.HasRootScrollView()) {
+            if (delta > 0.0f) {
+                if (chain) {
+                    const float taken = (*chain)(host, delta, true);
+                    chain_moved = taken != 0.0f;
+                    delta = (std::max)(0.0f, delta - taken);
+                    if (!host) return chain_moved;
+                }
+                if (delta > 1e-4f) {
+                    const float consumed = layout.ScrollRoot(delta);
+                    page_moved = consumed != 0.0f;
+                    page_progressed = page_moved;
+                }
+            } else {
+                const float consumed = layout.ScrollRoot(delta);
+                page_moved = consumed != 0.0f;
+                page_progressed = page_moved;
+                const float leftover = delta - consumed;
+                if (chain && layout.RootScrollOffset() <= 0.0f && leftover < -1e-4f) {
+                    const float taken = (*chain)(host, leftover, true);
+                    chain_moved = taken != 0.0f;
+                    if (!host) return chain_moved || page_progressed;
+                }
+            }
+        } else {
+            if (delta > 0.0f) {
+                if (chain) {
+                    const float taken = (*chain)(host, delta, true);
+                    chain_moved = taken != 0.0f;
+                    delta = (std::max)(0.0f, delta - taken);
+                    if (!host) return chain_moved;
+                }
+                if (delta > 1e-4f) {
+                    RECT client{};
+                    GetClientRect(host, &client);
+                    const float max_scroll = static_cast<float>(std::max(0, total - static_cast<int>(client.bottom)));
+                    const float prev_pos = std::clamp(outer_scroll_position, 0.0f, max_scroll);
+                    const float next_pos = std::clamp(prev_pos + delta, 0.0f, max_scroll);
+                    const int next_scroll = static_cast<int>(std::lround(next_pos));
+                    page_progressed = next_pos != prev_pos;
+                    page_moved = next_scroll != scroll;
+                    outer_scroll_position = next_pos;
+                    scroll = next_scroll;
+                }
+            } else {
+                RECT client{};
+                GetClientRect(host, &client);
+                const float max_scroll = static_cast<float>(std::max(0, total - static_cast<int>(client.bottom)));
+                const float prev_pos = std::clamp(outer_scroll_position, 0.0f, max_scroll);
+                const float next_pos = std::clamp(prev_pos + delta, 0.0f, max_scroll);
+                const float consumed = next_pos - prev_pos;
+                const int next_scroll = static_cast<int>(std::lround(next_pos));
+                page_progressed = consumed != 0.0f;
+                page_moved = next_scroll != scroll;
+                outer_scroll_position = next_pos;
+                scroll = next_scroll;
+                const float leftover = delta - consumed;
+                if (chain && next_pos <= 0.0f && leftover < -1e-4f) {
+                    const float taken = (*chain)(host, leftover, true);
+                    chain_moved = taken != 0.0f;
+                    if (!host) return chain_moved || page_progressed;
+                }
+            }
+        }
+
+        if (page_moved)
+            Layout(LayoutKind::Scroll);
+        return chain_moved || page_progressed;
     }
     void Layout(LayoutKind kind = LayoutKind::Full) {
         if (!host)
@@ -1797,6 +1959,20 @@ struct ExtensionTreeView::Impl {
                 : typography::MeasureAdvance(compositor.DwriteFactory(),
                                              painter.RampFormat(fluent::Painter::TextRamp::Body), text);
             return advance + (16.0f + (node.glyph.empty() ? 0.0f : 22.0f) + (node.separator ? 18.0f : 0.0f) + 4.0f) * scale;
+        };
+        options.min_content_width = [&](const UiNode &node) {
+            if (!ready || node.type != UiNodeType::Segmented || node.options.empty())
+                return 0.0f;
+            // Equal cells, each wide enough for the longest label in the chosen (semibold) or plain
+            // face, plus DrawTrackSegment's 6 px insets and some air: a max_width never cuts a label.
+            float widest = 0.0f;
+            for (const auto &option : node.options) {
+                const auto text = Wide(option);
+                if (text.empty()) continue;
+                for (const auto ramp : {fluent::Painter::TextRamp::Section, fluent::Painter::TextRamp::Body})
+                    widest = (std::max)(widest, typography::MeasureAdvance(compositor.DwriteFactory(), painter.RampFormat(ramp), text));
+            }
+            return widest <= 0.0f ? 0.0f : (widest + 24.0f * scale) * static_cast<float>(node.options.size());
         };
         options.chip_width = [&](const UiNode &node) {
             if (!ready) return 0.0f;
@@ -1914,9 +2090,11 @@ struct ExtensionTreeView::Impl {
         int clamped = std::clamp(scroll, 0, std::max(0, total - static_cast<int>(client.bottom)));
         if (clamped != scroll) {
             scroll = clamped;
-            layout.Arrange(tree.root, viewport, static_cast<float>(scroll), scale, options, false,
+            outer_scroll_position = static_cast<float>(scroll);
+            layout.Arrange(tree.root, viewport, static_cast<float>(scroll), scale, options, scroll_only,
                                          static_cast<float>(kExtensionTreeContentInset));
         }
+        last_layout_w = client.right;
         if (!window_placements.empty()) {
             constexpr UINT flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW | SWP_NOCOPYBITS;
             HDWP batch = BeginDeferWindowPos(static_cast<int>(window_placements.size()));
@@ -1964,6 +2142,7 @@ bool ExtensionTreeView::Create(HWND parent, const extensions::UiTree &tree, Exte
     ++self.state_revision;
     self.callbacks = std::move(callbacks);
     self.scroll = 0;
+    self.last_layout_w = 0;
     self.bar_drag = false;
     self.bar_hot = false;
     self.build_failed = false;
@@ -1983,6 +2162,8 @@ bool ExtensionTreeView::Create(HWND parent, const extensions::UiTree &tree, Exte
     INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_WIN95_CLASSES};
     InitCommonControlsEx(&controls);
     self.compositor.SetCompositionAboveChildren(true);
+    self.compositor.SetSyncInterval(0);
+    self.compositor.SetGrowOnlyHeight(true);
     if (!self.compositor.Init(self.host)) {
         Close();
         return false;
@@ -2018,6 +2199,9 @@ void ExtensionTreeView::Close() {
         self.menu.reset();
     }
     self.ready = false;
+    self.last_layout_w = 0;
+    self.backdrop_bitmap.reset();
+    self.backdrop_bitmap_generation = 0;
     self.scroll_pump.Stop();
     self.scroll_remaining = 0;
     if (GetCapture() == self.host)
@@ -2032,6 +2216,7 @@ void ExtensionTreeView::Close() {
     self.items.clear();
     self.nodes.clear();
     self.layout.Reset();
+    self.last_layout_w = 0;
     self.nested_drag = nullptr;
     self.state.clear();
     if (self.font)
@@ -2045,9 +2230,15 @@ void ExtensionTreeView::Close() {
     self.edit_brush = nullptr;
 }
 void ExtensionTreeView::SetBounds(RECT bounds) {
-    if (impl_->host)
-        MoveWindow(impl_->host, bounds.left, bounds.top, std::max(0L, bounds.right - bounds.left),
-                   std::max(0L, bounds.bottom - bounds.top), TRUE);
+    if (!impl_->host) return;
+    RECT cur{};
+    GetWindowRect(impl_->host, &cur);
+    MapWindowPoints(nullptr, GetParent(impl_->host), reinterpret_cast<POINT*>(&cur), 2);
+    if (EqualRect(&cur, &bounds)) return;
+    SetWindowPos(impl_->host, nullptr, bounds.left, bounds.top,
+                 std::max(0L, bounds.right - bounds.left),
+                 std::max(0L, bounds.bottom - bounds.top),
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
 }
 void ExtensionTreeView::SetTheme(bool dark, D2D1_COLOR_F accent, float scale) {
     auto &self = *impl_;
@@ -2062,7 +2253,7 @@ void ExtensionTreeView::SetTheme(bool dark, D2D1_COLOR_F accent, float scale) {
         self.accent.a == accent.a)
         return;
     self.accent = accent;
-    self.theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark, accent);
+    self.theme = high_contrast ? MakeHighContrastTheme() : self.theme_override ? *self.theme_override : MakeTheme(dark, accent);
     if (self.ready) {
         self.compositor.RecreateTextFormats(scale);
         self.painter.SetScale(scale);
@@ -2087,6 +2278,7 @@ void ExtensionTreeView::SetTheme(bool dark, D2D1_COLOR_F accent, float scale) {
     }
     if (old)
         DeleteObject(old);
+    self.last_layout_w = 0;
     self.Layout();
 }
 void ExtensionTreeView::Refresh() {
@@ -2171,11 +2363,37 @@ void ExtensionTreeView::Refresh() {
     self.RefreshSources();
 }
 HWND ExtensionTreeView::Hwnd() const { return impl_->host; }
-void ExtensionTreeView::SetBackgroundWash(D2D1_COLOR_F wash) {
+void ExtensionTreeView::SetBackgroundWash(D2D1_COLOR_F wash, bool invalidate) {
     auto &w = impl_->background_wash;
     if (w.r == wash.r && w.g == wash.g && w.b == wash.b && w.a == wash.a) return;
     w = wash;
-    if (impl_->transparent_background && impl_->host) InvalidateRect(impl_->host, nullptr, FALSE);
+    if (invalidate && impl_->transparent_background && impl_->host) InvalidateRect(impl_->host, nullptr, FALSE);
+}
+void ExtensionTreeView::SetThemeOverride(const std::optional<Theme>& theme, bool invalidate) {
+    auto &self = *impl_;
+    if (SameTheme(self.theme_override, theme)) return;
+    self.theme_override = theme;
+    if (!self.font) return;  // SetTheme has not run: it picks the override up
+    if (!self.high_contrast) self.theme = theme ? *theme : MakeTheme(self.dark, self.accent);
+    if (self.brush) DeleteObject(self.brush);
+    self.brush = CreateSolidBrush(self.Background());
+    if (invalidate) {
+        for (auto &item : self.items) {
+            if ((item.node->type == UiNodeType::TextInput || item.node->type == UiNodeType::CommandSearch) &&
+                item.visible && item.bounds.bottom > item.clip.top && item.bounds.top < item.clip.bottom &&
+                item.bounds.right > item.clip.left && item.bounds.left < item.clip.right)
+                InvalidateRect(item.window, nullptr, FALSE);
+        }
+        if (self.host) InvalidateRect(self.host, nullptr, FALSE);
+    }
+}
+void ExtensionTreeView::SetEmbeddedBackdrop(std::shared_ptr<const EmbeddedBackdrop> backdrop, POINT panel_origin, bool invalidate) {
+    auto &self = *impl_;
+    if (self.backdrop == backdrop && self.backdrop_panel_origin.x == panel_origin.x &&
+        self.backdrop_panel_origin.y == panel_origin.y) return;
+    self.backdrop = std::move(backdrop);
+    self.backdrop_panel_origin = panel_origin;
+    if (invalidate && self.transparent_background && self.host) InvalidateRect(self.host, nullptr, FALSE);
 }
 void ExtensionTreeView::SetTransparentBackground(bool transparent) {
     if (impl_->transparent_background == transparent) return;
@@ -2334,6 +2552,7 @@ bool ExtensionTreeView::UpdateTree(const extensions::UiTree &replacement) {
     self.items = std::move(kept);
     self.nodes.clear();
     self.layout.Reset();
+    self.last_layout_w = 0;
     self.nested_drag = nullptr;
     self.state = std::move(next_state);
     self.validation_errors.clear();
@@ -2533,12 +2752,22 @@ bool ExtensionTreeView::CopyPresentedPixels(std::vector<uint32_t> &bgra, UINT &w
     auto *frame = impl_->compositor.FrameCopy();
     auto *dc = impl_->compositor.Dc();
     if (!frame || !dc) return false;
-    const auto size = frame->GetPixelSize();
+    const auto full_size = frame->GetPixelSize();
+    const D2D1_SIZE_U size{
+        impl_->compositor.Width() > 0
+            ? (std::min)(full_size.width, static_cast<UINT32>(impl_->compositor.Width()))
+            : full_size.width,
+        impl_->compositor.Height() > 0
+            ? (std::min)(full_size.height, static_cast<UINT32>(impl_->compositor.Height()))
+            : full_size.height};
+    if (!size.width || !size.height) return false;
     ComPtr<ID2D1Bitmap1> readable;
     const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
         frame->GetPixelFormat(), 96, 96);
+    const D2D1_POINT_2U origin{0u, 0u};
+    const D2D1_RECT_U src{0u, 0u, size.width, size.height};
     if (FAILED(dc->CreateBitmap(size, nullptr, 0, &properties, &readable)) ||
-        FAILED(readable->CopyFromBitmap(nullptr, frame, nullptr))) return false;
+        FAILED(readable->CopyFromBitmap(&origin, frame, &src))) return false;
     bgra.resize(static_cast<size_t>(size.width) * size.height);
     D2D1_MAPPED_RECT mapped{};
     if (FAILED(readable->Map(D2D1_MAP_OPTIONS_READ, &mapped))) { bgra.clear(); return false; }
@@ -2549,6 +2778,15 @@ bool ExtensionTreeView::CopyPresentedPixels(std::vector<uint32_t> &bgra, UINT &w
     readable->Unmap();
     width = size.width; height = size.height;
     return true;
+}
+bool ExtensionTreeView::RenderVisible() {
+    auto lifetime = impl_;
+    const bool ok = lifetime->ready && lifetime->Render() && lifetime->compositor.LastPresent() == S_OK;
+    if (ok && lifetime->host) ValidateRect(lifetime->host, nullptr);
+    return ok;
+}
+bool ExtensionTreeView::IsScrolling() const noexcept {
+    return impl_ && (impl_->scroll_pump.Armed() || std::abs(impl_->scroll_remaining) > 0.01f);
 }
 bool ExtensionTreeView::PaintTo(HDC target, int x, int y) {
     auto lifetime = impl_;
@@ -2561,12 +2799,23 @@ bool ExtensionTreeView::PaintTo(HDC target, int x, int y) {
     auto *frame = self.compositor.HeldFrame();
     if (!frame)
         return false;
-    auto size = frame->GetPixelSize();
+    const auto full_size = frame->GetPixelSize();
+    const D2D1_SIZE_U size{
+        self.compositor.Width() > 0
+            ? (std::min)(full_size.width, static_cast<UINT32>(self.compositor.Width()))
+            : full_size.width,
+        self.compositor.Height() > 0
+            ? (std::min)(full_size.height, static_cast<UINT32>(self.compositor.Height()))
+            : full_size.height};
+    if (!size.width || !size.height)
+        return false;
     ComPtr<ID2D1Bitmap1> readable;
     auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
                                               frame->GetPixelFormat(), 96, 96);
+    const D2D1_POINT_2U origin{0u, 0u};
+    const D2D1_RECT_U src{0u, 0u, size.width, size.height};
     if (FAILED(self.compositor.Dc()->CreateBitmap(size, nullptr, 0, &properties, &readable)) ||
-        FAILED(readable->CopyFromBitmap(nullptr, frame, nullptr)))
+        FAILED(readable->CopyFromBitmap(&origin, frame, &src)))
         return false;
     D2D1_MAPPED_RECT mapped{};
     if (FAILED(readable->Map(D2D1_MAP_OPTIONS_READ, &mapped)))

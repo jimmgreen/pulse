@@ -93,6 +93,37 @@ void PumpClient(index::ContentSearchClient& client, int polls,
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--text-boundaries") {
+        index::ContentSearchRequest q;
+        q.match_mode = index::ContentMatchMode::Phrase;
+        q.whole_word = true;
+        q.needle = L"季度报告";
+        auto matches = [&](std::wstring_view body) {
+            return index::MatchCachedContent(body, q) != std::wstring_view::npos;
+        };
+        Check(matches(L"标题：《季度报告》，已归档"), L"full-width punctuation delimits whole words");
+        Check(matches(L"附件\u3000季度报告\u00a0附件"), L"Unicode spaces delimit whole words");
+        Check(!matches(L"季度报告书") && !matches(L"本季度报告"), L"neighbouring Han letters still block a whole-word hit");
+        q.needle = L"cafe";
+        Check(!matches(L"cafe\u0301") && !matches(L"cafeteria"), L"combining marks and letters do not split words");
+        q.needle = L"附件";
+        q.excluded_needles = {L"季度报告"};
+        Check(!matches(L"附件 《季度报告》"), L"excluded whole words use identical boundaries");
+        auto snippet = [](const std::wstring& body, std::wstring_view needle) {
+            return index::MakeCachedContentHit(L"fixture.txt", body.size(), 0, body, body.find(needle));
+        };
+        const std::wstring long_line = std::wstring(320, L'x') + L"ENDMARK";
+        const auto end = snippet(L"intro\n" + long_line + L"\r\nNEXT_LINE_PRIVATE", L"ENDMARK");
+        Check(end.line == 2 && end.snippet.ends_with(L"ENDMARK"), L"long line preview stops at its own CRLF");
+        const std::wstring emoji = L"\U0001f642";
+        const auto left = snippet(std::wstring(80, L'x') + emoji + std::wstring(79, L'y') + L"ENDMARK" + std::wstring(200, L'z'), L"ENDMARK");
+        const auto right = snippet(L"BEGIN" + std::wstring(234, L'x') + emoji + std::wstring(20, L'z'), L"BEGIN");
+        Check(!left.snippet.empty() && !(left.snippet.front() >= 0xdc00 && left.snippet.front() <= 0xdfff) &&
+              !right.snippet.empty() && !(right.snippet.back() >= 0xd800 && right.snippet.back() <= 0xdbff),
+              L"clipped previews do not split a surrogate pair at either end");
+        wprintf(L"passed=%d failed=%d\n", passed, failed);
+        return failed ? 1 : 0;
+    }
     const bool fixture_only = argc > 1 && std::wstring_view(argv[1]) == L"--fixture-only";
     namespace fs = std::filesystem;
     const std::wstring root = FixtureRoot();

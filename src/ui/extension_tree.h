@@ -1,6 +1,7 @@
 #pragma once
 #include "../app/extensions/ui_tree.h"
 #include "extension_data_controller.h"
+#include "embedded_surface.h"
 #include <d2d1.h>
 #include <functional>
 #include <memory>
@@ -28,6 +29,11 @@ struct ExtensionTreePaintStats {
     uint64_t partial_frames = 0;
     uint64_t drawn_items = 0;
 };
+// A tree inside `root` hands its outer scrolling to the chain first (down) or last (up): the
+// chain returns how much of `delta` (px) it takes, and only records it when `apply` is set.
+// The plugin settings page uses it so the package header above scrolls away with the page.
+using ExtensionTreeScrollChain = std::function<float(HWND tree, float delta, bool apply)>;
+void SetExtensionTreeScrollChain(HWND root, ExtensionTreeScrollChain chain);
 class ExtensionTreeView {
   public:
     ExtensionTreeView();
@@ -39,7 +45,12 @@ class ExtensionTreeView {
     // Leave the background unpainted so the host page (Settings' Mica) shows between cards.
     void SetTransparentBackground(bool transparent);
     // With a transparent background: the host page's wash to clear with (straight alpha).
-    void SetBackgroundWash(D2D1_COLOR_F wash);
+    void SetBackgroundWash(D2D1_COLOR_F wash, bool invalidate = true);
+    // The host page's theme (see EmbeddedSurface) in place of the tree's own; nullopt: its own.
+    void SetThemeOverride(const std::optional<Theme>& theme, bool invalidate = true);
+    // The host window's glass under the embedding panel (EmbeddedBackdrop), drawn as the tree's
+    // background; panel_origin: the panel's place in the host when in place.
+    void SetEmbeddedBackdrop(std::shared_ptr<const EmbeddedBackdrop> backdrop, POINT panel_origin, bool invalidate = true);
     void Refresh();
     void Close();
     HWND Hwnd() const;
@@ -65,6 +76,10 @@ class ExtensionTreeView {
     extensions::UiTree SnapshotTree() const;
     void CopySnapshotViewState(const ExtensionTreeView &source);
     bool PaintTo(HDC target, int x, int y);
+    // Draws now; true when DWM took the frame (false while hidden).
+    bool RenderVisible();
+    // True while the smooth-scroll pump has remaining animation work.
+    bool IsScrolling() const noexcept;
     ExtensionTreePaintStats PaintStats() const;
     std::optional<D2D1_RECT_F> NodeBounds(const std::string &id) const;
     // Reads the last submitted frame, only when Compositor frame copying is enabled.

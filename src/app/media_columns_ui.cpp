@@ -1,9 +1,11 @@
 #include "media_columns_ui.h"
+#include "browser_media.h"
 #include "media_folder.h"
 #include "media_props.h"
 #include "app_state.h"
 #include "app_runtime.h"
 #include "entry_group.h"
+#include "folder_view_prefs.h"
 #include "entry_sort.h"
 #include "../common/localization.h"
 #include "../common/string_ids.h"
@@ -15,77 +17,23 @@
 
 namespace pulse::app {
 
-// What a tab's media columns were worked out from (Tab::media_state).
-struct MediaColumnsState {
-    fs::SnapshotPtr snapshot;
-    std::wstring prefix;   // the folder, ending in a backslash
-    media::Kind kind = media::Kind::None;
-};
-
 namespace {
 
 std::atomic<bool> g_enabled{true};
+MediaViews g_views; // UI thread only
 
-uint64_t Ticks(const FILETIME& t) noexcept {
-    return (static_cast<uint64_t>(t.dwHighDateTime) << 32) | t.dwLowDateTime;
+bool NeedsValues(const Tab& tab, const MediaColumnsState& state) {
+    return state.kind != media::Kind::None && (g_views.Get(state.key, static_cast<int>(state.kind)).fields != 0 ||
+        IsMediaGroup(GroupByFromInt(tab.EffectiveGroup())) || ui::IsMediaSortColumn(tab.sort_column));
 }
 
-std::wstring Prefix(const std::wstring& folder) {
-    return !folder.empty() && folder.back() == L'\\' ? folder : folder + L"\\";
-}
-
-// Local folders only: on a share every read would cross the network.
-bool Eligible(const std::wstring& path) {
-    if (path.empty() || fs::IsVirtualPath(path) || fs::IsUncPath(path)) return false;
-    return !path.starts_with(L"\\\\") || (path.starts_with(L"\\\\?\\") && !path.starts_with(L"\\\\?\\UNC\\"));
-}
+using browser_media::Eligible;
+using browser_media::Prefix;
+using browser_media::Ticks;
 
 std::shared_ptr<const MediaColumnsState> Build(const Tab& tab) {
-    auto state = std::make_shared<MediaColumnsState>();
-    state->snapshot = tab.snapshot;
-    media::Tally tally;
-    for (const fs::DirEntry& e : *tab.snapshot) tally.Add(e.name, e.is_dir);
-    state->kind = media::Classify(tally);
-    if (state->kind == media::Kind::None) { media::Cancel(&tab); return state; }
-    state->prefix = Prefix(tab.current_path);
-    std::vector<media::Job> jobs;
-    for (const fs::DirEntry& e : *tab.snapshot) {
-        if (e.is_dir) continue;
-        const media::Kind kind = media::KindOfName(e.name);
-        if (kind == media::Kind::None) continue;
-        media::Job job;
-        job.path = state->prefix + e.name;
-        job.mtime = Ticks(e.mtime);
-        job.size = e.size;
-        job.attrs = e.attrs;
-        job.kind = kind;
-        jobs.push_back(std::move(job));
-    }
-    media::Request(&tab, std::move(jobs));
-    return state;
-}
-
-std::wstring Cell(const MediaColumnsState& state, int source, ui::SortColumn column) {
-    if (!state.snapshot || source < 0 || static_cast<size_t>(source) >= state.snapshot->size()) return {};
-    const fs::DirEntry& e = (*state.snapshot)[static_cast<size_t>(source)];
-    if (e.is_dir) return {};
-    const auto props = media::Find(state.prefix + e.name, Ticks(e.mtime), e.size);
-    if (!props) return {};
-    switch (column) {
-    case ui::SortColumn::MediaTaken: {
-        if (!props->taken) return {};
-        FILETIME ft{static_cast<DWORD>(props->taken & 0xFFFFFFFFu), static_cast<DWORD>(props->taken >> 32)};
-        return format::LocalFileTime(ft);
-    }
-    case ui::SortColumn::MediaDims: return media::FormatDimensions(props->width, props->height);
-    case ui::SortColumn::MediaCamera: return props->camera;
-    case ui::SortColumn::MediaTitle: return props->title;
-    case ui::SortColumn::MediaArtist: return props->artist;
-    case ui::SortColumn::MediaAlbum: return props->album;
-    case ui::SortColumn::MediaDuration: return media::FormatDuration(props->duration);
-    case ui::SortColumn::MediaFps: return media::FormatFrameRate(props->fps_milli);
-    default: return {};
-    }
+    return browser_media::Build(&tab, tab.snapshot, tab.current_path, g_views,
+        IsMediaGroup(GroupByFromInt(tab.EffectiveGroup())) || ui::IsMediaSortColumn(tab.sort_column));
 }
 
 void Decorate(const Tab& tab, ui::PaneViewModel& out) {
@@ -102,55 +50,22 @@ void Decorate(const Tab& tab, ui::PaneViewModel& out) {
         }
         return;
     }
-    if (tab.media_snapshot != tab.snapshot || !tab.media_state) {
+    if (tab.media_snapshot != tab.snapshot || !tab.media_state ||
+        tab.media_state->path != tab.current_path ||
+        tab.media_state->profile_override != g_views.Override(tab.media_state->key) ||
+        tab.media_state->reading != NeedsValues(tab, *tab.media_state)) {
         tab.media_snapshot = tab.snapshot;
         tab.media_state = Build(tab);
     }
     const std::shared_ptr<const MediaColumnsState>& state = tab.media_state;
     if (state->kind == media::Kind::None) return;
-    out.media_columns = static_cast<uint8_t>(state->kind);
-    out.media_cell = [state](int source, ui::SortColumn column) { return Cell(*state, source, column); };
+    browser_media::Decorate(out, state, g_views);
 }
 
 void SortKeys(const std::wstring& folder, const std::vector<fs::DirEntry>& entries, ui::SortColumn column,
               std::vector<MediaSortKey>& keys) {
-    keys.clear();
-    if (!g_enabled.load(std::memory_order_relaxed)) return;   // names, as the header shows
-    keys.assign(entries.size(), MediaSortKey{});
-    const std::wstring prefix = Prefix(folder);
-    std::wstring path;
-    for (size_t i = 0; i < entries.size(); ++i) {
-        const fs::DirEntry& e = entries[i];
-        if (e.is_dir) continue;
-        path = prefix;
-        path += e.name;
-        const auto props = media::Find(path, Ticks(e.mtime), e.size);
-        if (!props) continue;
-        MediaSortKey& key = keys[i];
-        switch (column) {
-        case ui::SortColumn::MediaTaken: key.number = props->taken; key.known = key.number != 0; break;
-        case ui::SortColumn::MediaDims:
-            key.number = uint64_t{props->width} * props->height;
-            key.known = key.number != 0;
-            break;
-        case ui::SortColumn::MediaCamera: key.text = props->camera; key.known = !key.text.empty(); break;
-        case ui::SortColumn::MediaTitle: key.text = props->title; key.known = !key.text.empty(); break;
-        case ui::SortColumn::MediaArtist:
-            // Then by album and track, so each album plays in order.
-            key.text = props->artist + L'\x1F' + props->album;
-            key.number = props->track;
-            key.known = !props->artist.empty();
-            break;
-        case ui::SortColumn::MediaAlbum:
-            key.text = props->album;
-            key.number = props->track;
-            key.known = !key.text.empty();
-            break;
-        case ui::SortColumn::MediaDuration: key.number = props->duration; key.known = key.number != 0; break;
-        case ui::SortColumn::MediaFps: key.number = props->fps_milli; key.known = key.number != 0; break;
-        default: break;
-        }
-    }
+    if (g_enabled.load(std::memory_order_relaxed)) browser_media::SortKeys(folder, entries, column, keys);
+    else keys.clear();
 }
 
 // Group titles run as Explorer sorts names: case-insensitive, digits as numbers.
@@ -237,16 +152,29 @@ void InstallMediaColumns() {
     SetMediaGroupSource(&MediaGroups);
 }
 
-void SetMediaColumnsEnabled(bool on) noexcept { g_enabled.store(on, std::memory_order_relaxed); }
+void SetMediaColumnsEnabled(bool on, const MediaViews& views) {
+    g_views = views;
+    g_enabled.store(on, std::memory_order_relaxed);
+}
+
+bool SupportsMediaColumns(const Tab& tab) {
+    return !tab.content_results && !tab.loading && tab.snapshot && Eligible(tab.current_path);
+}
+
+int MediaOverride(const Tab& tab) {
+    if (tab.media_state && tab.media_state->path == tab.current_path)
+        return g_views.Override(tab.media_state->key);
+    return g_views.Override(FolderPrefKey(tab.current_path));
+}
 
 int MediaFolderKindFor(const Tab& tab) {
     if (!g_enabled.load(std::memory_order_relaxed) || tab.content_results || tab.loading || !tab.snapshot ||
         !Eligible(tab.current_path))
         return 0;
-    if (tab.media_state && tab.media_snapshot == tab.snapshot) return static_cast<int>(tab.media_state->kind);
-    media::Tally tally;
-    for (const fs::DirEntry& e : *tab.snapshot) tally.Add(e.name, e.is_dir);
-    return static_cast<int>(media::Classify(tally));
+    if (const int profile = MediaOverride(tab)) return std::max(0, profile);
+    if (tab.media_state && tab.media_snapshot == tab.snapshot && !tab.media_state->profile_override)
+        return static_cast<int>(tab.media_state->kind);
+    return static_cast<int>(browser_media::Classify(*tab.snapshot));
 }
 
 }  // namespace pulse::app
@@ -278,7 +206,7 @@ bool ResortForMediaProps(AppState& s) {
             tab->media_snapshot = tab->snapshot;
             tab->media_state = app::Build(*tab);
         }
-        if ((tab->sort_column < ui::SortColumn::MediaTaken && !grouped) || !tab->snapshot || tab->loading ||
+        if ((!ui::IsMediaSortColumn(tab->sort_column) && !grouped) || !tab->snapshot || tab->loading ||
             tab->pending_generation != 0 || tab->content_results || tab->search_content_active ||
             !tab->media_state || tab->media_state->kind == app::media::Kind::None ||
             tab->snapshot_path != tab->current_path || !tab->held_renames.empty() ||

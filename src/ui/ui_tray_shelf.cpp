@@ -1,15 +1,21 @@
 // ui_tray_shelf.cpp — staging tray shelf.
 //
-// The tray panel shows one of three layers, swapped with a short cross-fade
-// while the panel height springs to the new layer:
-//   strip  (40 dip)  empty tray: icon, 暂存区, "拖入文件，或 Ctrl Shift S"
-//   drop   (112 dip) files dragged over the window: 复制暂存 | 移动暂存
-//   shelf  (150 dip) fan of the newest items, the release split button that
-//                    names its target, ZIP / rename, 送到 chips
+// Sidebar v3 ("一个暂存区，两种形态"): the sidebar holds the compact form of
+// the shelf, the Floating Shelf the full one; both read the same tray. The
+// panel (5 dip padding) shows one widget, cross-faded while its height springs:
+//   hidden (0)       empty tray, the default; a drag or a Ctrl+C offer shows it
+//   strip  (32 dip)  "拖到这里暂存  Ctrl Shift S" (setting: keep the hint strip)
+//   drop   (~98)     files dragged over the window: 复制暂存 | 移动暂存, then
+//                    the other shelves and ＋ 新架 as chips
+//   card   (88 dip)  stack + count + sources + ✕, the release button + ▾;
+//                    expand / tear off show on hover
+//   floated (32 dip) "{shelf} · 正在桌面上浮动" + dock; also the dock target
 // Geometry lives in TrayShelfGeometry (ui_renderer_internal.h), shared with
 // the hit test.
 #include "ui_renderer.h"
 #include "ui_renderer_internal.h"
+#include "shelf_shared.h"
+#include "window_glass_theme.h"
 #include "../common/localization.h"
 #include "../common/text_format.h"
 #include "typography.h"
@@ -66,15 +72,17 @@ struct ShelfPalette {
     D2D1_COLOR_F folder;
 };
 
-ShelfPalette MakeShelfPalette(bool dark, bool hc, const Theme& theme) {
+ShelfPalette MakeShelfPalette(bool dark, bool hc, const Theme& theme, bool glass = false,
+                              bool compact_strip = false) {
     ShelfPalette p{};
-    p.acc = theme.accent;
+    glass = glass && !hc;
+    p.acc = glass ? GlassPrimaryCtaFill(theme.accent, false, false, true, dark) : theme.accent;
     p.acc.a = 1.0f;
-    p.acc2 = Mix(p.acc, Rgba(0xFFFFFF), dark ? 0.30f : 0.0f);
+    p.acc2 = glass ? GlassAccentInk(theme.accent, dark) : Mix(p.acc, Rgba(0xFFFFFF), dark ? 0.30f : 0.0f);
     p.move = Rgba(0xD9772F);
     p.move2 = Rgba(0xE08A48);
     p.warn = Rgba(0xF2A93B);
-    p.on_acc = Rgba(0xFFFFFF);
+    p.on_acc = glass ? AutoAccentText(p.acc) : Rgba(0xFFFFFF);
     p.folder = Rgba(0xF5B942);
     if (hc) {
         p.tray = theme.surface_flyout;
@@ -87,6 +95,21 @@ ShelfPalette MakeShelfPalette(bool dark, bool hc, const Theme& theme) {
         p.chip_hot = theme.fill_selected;
         p.ib_hot = theme.fill_hover;
         p.kbd = theme.fill_hover;
+        return p;
+    }
+    if (glass) {
+        p.tray = compact_strip
+            ? (dark ? Rgba(0x0E131D, 0.26f) : Rgba(0xFFFFFF, 0.32f))
+            : (dark ? Rgba(0x0E131D, 0.42f) : Rgba(0xFFFFFF, 0.48f));
+        p.edge = theme.stroke_card;
+        p.strong = theme.text;
+        p.text = theme.text;
+        p.sub = theme.text_secondary;
+        p.faint = theme.text_secondary;
+        p.chip = theme.fill_hover;
+        p.chip_hot = theme.fill_selected;
+        p.ib_hot = theme.fill_hover;
+        p.kbd = dark ? Rgba(0xFFFFFF, 0.10f) : Rgba(0x060A12, 0.07f);
         return p;
     }
     if (dark) {
@@ -116,7 +139,8 @@ ShelfPalette MakeShelfPalette(bool dark, bool hc, const Theme& theme) {
 }
 
 // Small vector icons from the prototype (16x16 viewBox).
-enum class ShelfIcon { Tray, Up, Down, Zip, Rename, More, Copy, Move, Clip, Check, Close };
+enum class ShelfIcon { Tray, Up, Down, Zip, Rename, More, Copy, Move, Clip, Check, Close,
+                       DockIn, Popout, List, Into };
 
 void DrawShelfIcon(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, ShelfIcon icon,
                    const D2D1_RECT_F& box, float px /* drawn edge in pixels */) {
@@ -201,34 +225,85 @@ void DrawShelfIcon(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, ShelfIcon i
         rrect(3.5f, 3.0f, 9.0f, 11.0f, 1.6f, 1.5f);
         poly({{6.0f, 3.0f}, {6.0f, 2.0f}, {10.0f, 2.0f}, {10.0f, 3.0f}}, false, 1.5f);
         break;
+    case ShelfIcon::DockIn:  // 收回侧栏
+        rrect(2.5f, 2.5f, 11.0f, 11.0f, 1.5f, 1.4f);
+        line(6.0f, 2.5f, 6.0f, 13.5f, 1.4f);
+        poly({{11.0f, 6.6f}, {8.8f, 8.8f}, {11.0f, 11.0f}}, false, 1.4f);
+        line(12.4f, 8.8f, 8.8f, 8.8f, 1.4f);
+        break;
+    case ShelfIcon::Popout:  // 撕下成浮动架
+        poly({{9.0f, 2.5f}, {13.5f, 2.5f}, {13.5f, 7.0f}}, false, 1.4f);
+        line(13.5f, 2.5f, 8.0f, 8.0f, 1.4f);
+        poly({{12.0f, 9.5f}, {12.0f, 13.5f}, {3.0f, 13.5f}, {3.0f, 4.5f}, {7.0f, 4.5f}}, false, 1.4f);
+        break;
+    case ShelfIcon::List:  // 展开
+        line(5.5f, 4.0f, 13.5f, 4.0f, 1.4f);
+        line(5.5f, 8.0f, 13.5f, 8.0f, 1.4f);
+        line(5.5f, 12.0f, 13.5f, 12.0f, 1.4f);
+        for (float y : {4.0f, 8.0f, 12.0f})
+            dc->FillEllipse(D2D1::Ellipse(P(2.8f, y), 0.9f * k, 0.9f * k), br);
+        break;
+    case ShelfIcon::Into:  // 放进当前文件夹
+        line(8.0f, 2.5f, 8.0f, 9.5f, 1.4f);
+        poly({{5.0f, 6.8f}, {8.0f, 9.8f}, {11.0f, 6.8f}}, false, 1.4f);
+        poly({{2.5f, 10.0f}, {2.5f, 13.5f}, {13.5f, 13.5f}, {13.5f, 10.0f}}, false, 1.4f);
+        break;
     }
 }
 
 // Text in a box: one line, end ellipsis, centered vertically.
 void ShelfText(Compositor* compositor, IDWriteTextFormat* fmt,
                ID2D1SolidColorBrush* br, const std::wstring& text, const D2D1_RECT_F& rc,
-               DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING) {
+               DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING,
+               bool glass = false, float glass_veil = 0.0f, float scale = 1.0f) {
     const float w = rc.right - rc.left, h = rc.bottom - rc.top;
     if (!compositor || !compositor->Dc()) return;
     IDWriteFactory2* factory = compositor->DwriteFactory();
     if (!factory || !fmt || text.empty() || w <= 1.0f || h <= 1.0f) return;
     auto foreground = br->GetColor();
     foreground.a *= br->GetOpacity();
+    ComPtr<IDWriteTextLayout> layout;
+    if (glass && !IsHighContrast() && foreground.a >= 0.35f) {
+        const bool light_ink = GlassPerceivedLuma(foreground) > 0.55f;
+        const auto prot = MakeGlassTextProtection(light_ink, glass_veil, true);
+        if (prot.active) {
+            D2D1_COLOR_F sh = prot.color;
+            sh.a *= std::clamp(foreground.a, 0.0f, 1.0f);
+            if (sh.a >= 0.015f &&
+                SUCCEEDED(factory->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), fmt, w, h,
+                                                    &layout)) && layout.get()) {
+                layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                layout->SetTextAlignment(align);
+                layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+                ComPtr<IDWriteInlineObject> ellipsis;
+                factory->CreateEllipsisTrimmingSign(layout.get(), &ellipsis);
+                layout->SetTrimming(&trimming, ellipsis.get());
+                ComPtr<ID2D1SolidColorBrush> sh_br;
+                if (SUCCEEDED(compositor->Dc()->CreateSolidColorBrush(sh, &sh_br)) && sh_br.get()) {
+                    compositor->Dc()->DrawTextLayout(
+                        D2D1::Point2F(rc.left, rc.top + prot.offset_y_dip * scale),
+                        layout.get(), sh_br.get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
+            }
+        }
+    }
     if (!IsHighContrast() && compositor->DrawLumaText(text, fmt, rc, foreground,
             D2D1::ColorF(0, 0.0f), align)) {
         return;
     }
-    ComPtr<IDWriteTextLayout> layout;
-    if (FAILED(factory->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), fmt, w, h,
-                                         &layout)) || !layout.get())
-        return;
-    layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-    layout->SetTextAlignment(align);
-    layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
-    ComPtr<IDWriteInlineObject> ellipsis;
-    factory->CreateEllipsisTrimmingSign(layout.get(), &ellipsis);
-    layout->SetTrimming(&trimming, ellipsis.get());
+    if (!layout.get()) {
+        if (FAILED(factory->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), fmt, w, h,
+                                             &layout)) || !layout.get())
+            return;
+        layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        layout->SetTextAlignment(align);
+        layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+        ComPtr<IDWriteInlineObject> ellipsis;
+        factory->CreateEllipsisTrimmingSign(layout.get(), &ellipsis);
+        layout->SetTrimming(&trimming, ellipsis.get());
+    }
     compositor->DrawTextLayout(D2D1::Point2F(rc.left, rc.top), layout.get(), br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
@@ -276,39 +351,18 @@ void MainRenderer::DrawTrayShelf(const WindowViewModel& vm, const D2D1_RECT_F& r
     if (!compositor_ || !compositor_->Dc()) return;
     ID2D1DeviceContext* dc = compositor_->Dc();
     const TrayDeckView& d = vm.tray_deck;
-    const ShelfPalette p = MakeShelfPalette(vm.dark, IsHighContrast(), theme);
     const float s = scale_;
     tray_panel_rc_ = rc;
     const float panel_h = rc.bottom - rc.top;
-    const float radius = std::min(12.0f * s, panel_h * 0.5f);
 
-    // Over a window material or wallpaper the card is glass like the sidebar
-    // it sits in: a soft share of the card opacity, enough for its edge and
-    // text, instead of a solid block. Badge rings keep the solid tray colour.
-    D2D1_COLOR_F panel = p.tray;
-    if (!IsHighContrast() && card_alpha_ < 0.999f) panel.a = std::clamp(card_alpha_ * 0.55f, 0.18f, 0.90f);
-    ComPtr<ID2D1SolidColorBrush> br;
-    dc->CreateSolidColorBrush(panel, &br);
-    if (!br.get()) return;
-    // A hiding empty tray fades out over its last 40 dip.
-    const bool fading = d.hide_empty && panel_h < 40.0f * s;
+    // Sidebar v3: no panel card; each widget (strip, drop layer, compact
+    // card) draws its own surface inside the 5 dip padding. A hiding empty
+    // tray fades out over its last 42 dip; the springing height clips.
+    const bool fading = d.hide_empty && panel_h < 42.0f * s;
     if (fading)
         dc->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            D2D1::IdentityMatrix(), Clamp01(panel_h / (40.0f * s))), nullptr);
-    dc->FillRoundedRectangle(D2D1::RoundedRect(rc, radius, radius), br.get());
-    // Drop target: the edge brightens while files hover the tray itself.
-    const D2D1_COLOR_F edge = vm.tray_drop ? Alpha(p.acc2, 0.75f) : p.edge;
-    br->SetColor(edge);
-    dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(rc.left + 0.5f, rc.top + 0.5f,
-        rc.right - 0.5f, rc.bottom - 0.5f), radius - 0.5f, radius - 0.5f), br.get(), 1.0f);
-
-    ComPtr<ID2D1Factory> factory;
-    dc->GetFactory(&factory);
-    ComPtr<ID2D1RoundedRectangleGeometry> clip;
-    if (factory.get())
-        factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(rc, radius, radius), &clip);
-    if (clip.get())
-        dc->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), clip.get()), nullptr);
+            D2D1::IdentityMatrix(), Clamp01(panel_h / (42.0f * s))), nullptr);
+    dc->PushAxisAlignedClip(rc, D2D1_ANTIALIAS_MODE_ALIASED);
 
     D2D1_MATRIX_3X2_F old;
     dc->GetTransform(&old);
@@ -341,7 +395,7 @@ void MainRenderer::DrawTrayShelf(const WindowViewModel& vm, const D2D1_RECT_F& r
             dc->SetTransform(old);
         }
     }
-    if (clip.get()) dc->PopLayer();
+    dc->PopAxisAlignedClip();
     if (fading) dc->PopLayer();
 }
 
@@ -350,7 +404,11 @@ void MainRenderer::DrawTrayShelfLayer(const WindowViewModel& vm, int stage, cons
     ID2D1DeviceContext* dc = compositor_->Dc();
     IDWriteFactory2* dw = compositor_->DwriteFactory();
     const TrayDeckView& d = vm.tray_deck;
-    const ShelfPalette p = MakeShelfPalette(vm.dark, IsHighContrast(), theme);
+    const bool dark = ThemeIsDark(theme);
+    const bool hc = IsHighContrast();
+    const bool glass = painter_.GlassMode() && !hc;
+    const bool strip_stage = stage == static_cast<int>(TrayStage::Strip);
+    const ShelfPalette p = MakeShelfPalette(dark, hc, theme, glass, strip_stage);
     const float s = scale_;
     const TrayShelfGeom g = TrayShelfGeometry(d, rc, s,
         [this](const std::wstring& t, bool compact_text) { return ShelfMeasure(t, compact_text); });
@@ -365,344 +423,403 @@ void MainRenderer::DrawTrayShelfLayer(const WindowViewModel& vm, int stage, cons
     auto hot = [&](TrayShelfHit h, int sub = -1) {
         return IsHovered(vm, HitTestResult::TrayShelf, static_cast<int>(h), sub);
     };
+    auto inset = [](const D2D1_RECT_F& r, float k) {
+        return D2D1::RectF(r.left + k, r.top + k, r.right - k, r.bottom - k);
+    };
+    auto center = [](const D2D1_RECT_F& r) {
+        return D2D1::Point2F((r.left + r.right) * 0.5f, (r.top + r.bottom) * 0.5f);
+    };
     D2D1_MATRIX_3X2_F old;
     dc->GetTransform(&old);
 
+    // Sidebar v3 palette: every widget sits on the panel colour (glass over a
+    // window material, like the sidebar), neutral hairlines, soft tints.
+    D2D1_COLOR_F surface = p.tray;
+    if (!glass && !hc && card_alpha_ < 0.999f) surface.a = std::clamp(card_alpha_ * 0.55f, 0.18f, 0.90f);
+    const D2D1_COLOR_F line = hc ? p.edge : (dark ? Rgba(0xFFFFFF, 0.14f) : Rgba(0x000000, 0.14f));
+    const D2D1_COLOR_F line2 = hc ? p.edge : (dark ? Rgba(0xFFFFFF, 0.08f) : Rgba(0x000000, 0.08f));
+    const D2D1_COLOR_F acc_soft = Alpha(p.acc, dark ? 0.20f : 0.11f);
+    const D2D1_COLOR_F mv_soft = Alpha(p.move, dark ? 0.20f : 0.12f);
+    ComPtr<ID2D1Factory> factory;
+    dc->GetFactory(&factory);
+    ComPtr<ID2D1StrokeStyle> dash;
+    if (factory.get()) {
+        const float dashes[] = {3.0f, 2.5f};
+        factory->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_FLAT,
+            D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_LINE_JOIN_ROUND, 10.0f,
+            D2D1_DASH_STYLE_CUSTOM, 0.0f), dashes, 2, &dash);
+    }
+
+    // ------------------------------------------------- floated / dock strip
     if (stage == static_cast<int>(TrayStage::Floated) || stage == static_cast<int>(TrayStage::Dock)) {
-        const bool dock = stage == static_cast<int>(TrayStage::Dock);
-        const D2D1_RECT_F body = D2D1::RectF(rc.left + 10.0f * s, rc.top + 7.0f * s,
-                                            rc.right - 10.0f * s, rc.bottom - 7.0f * s);
-        if (body.bottom <= body.top + 12.0f * s) return;
-        fill(body, 8.0f * s, Alpha(p.acc, dock || hot(TrayShelfHit::Dock) ? 0.24f : 0.10f));
-        dc->DrawRoundedRectangle(D2D1::RoundedRect(body, 8.0f * s, 8.0f * s), B(Alpha(p.acc2, 0.38f)), s);
-        ShelfText(compositor_, ShelfFormat(0), B(p.acc2),
-            l10n::Get(dock ? StringId::ShelfDockDropMsg : StringId::ShelfDockTip),
-            D2D1::RectF(body.left + 8.0f * s, body.top + 3.0f * s, body.right - 8.0f * s,
-                        body.top + 24.0f * s));
-        if (!dock) ShelfText(compositor_, ShelfFormat(1), B(p.sub),
-            Fill(l10n::Get(StringId::ShelfFloatedStatusFormat), L"{n}", std::to_wstring(d.total_count)),
-            D2D1::RectF(body.left + 8.0f * s, body.top + 25.0f * s, body.right - 8.0f * s, body.bottom));
+        const bool docking = stage == static_cast<int>(TrayStage::Dock);
+        const bool button_hot = hot(TrayShelfHit::Dock);
+        const D2D1_RECT_F box = g.strip_box;
+        const float r = 8.0f * s;
+        fill(box, r, docking ? acc_soft : surface);
+        if (docking)
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(inset(box, 0.5f * s), r, r), B(p.acc2), s);
+        else
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(inset(box, 0.5f * s), r, r), B(line), s, dash.get());
+        dc->FillEllipse(D2D1::Ellipse(center(g.float_dot), 3.5f * s, 3.5f * s),
+                        B(D2D1::ColorF(d.active_shelf_color)));
+        const std::wstring name = d.active_shelf_name.empty() ? l10n::Get(StringId::TrayShelfTitle)
+                                                              : d.active_shelf_name;
+        ShelfText(compositor_, ShelfFormat(4), B(docking ? p.acc2 : p.sub),
+                  Fill(l10n::Get(StringId::ShelfFloatedNameFormat), L"{name}", name), g.float_text);
+        if (button_hot && !docking) fill(g.float_dock, 6.0f * s, p.ib_hot);
+        DrawShelfIcon(dc, B(docking || button_hot ? p.acc2 : p.faint), ShelfIcon::DockIn, g.float_dock, 13.0f * s);
         return;
     }
 
-    if (!d.active_shelf_name.empty() && (stage == static_cast<int>(TrayStage::Shelf) ||
-        (stage == static_cast<int>(TrayStage::Strip) && d.clip_count == 0))) {
-        if (hot(TrayShelfHit::ShelfSwitch)) fill(g.shelf_switch, 6.0f * s, Alpha(p.acc, 0.12f));
-        const float cy = (g.shelf_header.top + g.shelf_header.bottom) * 0.5f;
-        dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(g.shelf_switch.left + 8.0f * s, cy), 3.5f * s, 3.5f * s),
-                        B(D2D1::ColorF(d.active_shelf_color)));
-        const D2D1_RECT_F title = D2D1::RectF(g.shelf_switch.left + 17.0f * s, g.shelf_switch.top,
-                                             g.shelf_switch.right - 20.0f * s, g.shelf_switch.bottom);
-        ShelfText(compositor_, ShelfFormat(0), B(p.text), d.active_shelf_name, title);
-        DrawShelfIcon(dc, B(p.sub), ShelfIcon::Down, D2D1::RectF(title.right, title.top,
-                      g.shelf_switch.right, title.bottom), 12.0f * s);
-        if (hot(TrayShelfHit::Popout)) fill(g.shelf_popout, 6.0f * s, Alpha(p.acc, 0.16f));
-        ShelfText(compositor_, ShelfFormat(0), B(p.acc2), L"\u2197", g.shelf_popout, DWRITE_TEXT_ALIGNMENT_CENTER);
-        if (stage == static_cast<int>(TrayStage::Strip)) return;
-    }
-
-    if (stage == static_cast<int>(TrayStage::Strip)) {
-        DrawShelfIcon(dc, B(p.acc2), ShelfIcon::Tray, g.strip_icon, 16.0f * s);
-        ShelfText(compositor_, ShelfFormat(0), B(p.acc2), l10n::Get(StringId::TrayShelfTitle), g.strip_title);
-        ShelfText(compositor_, ShelfFormat(1), B(p.faint),
-                  l10n::Get(g.strip_hint_short ? StringId::TrayStripHintShort : StringId::TrayStripHint),
-                  g.strip_hint);
+    // ------------------------------------------------------- hint strip
+    if (strip_stage) {
+        const D2D1_RECT_F box = g.strip_box;
+        const float r = 8.0f * s;
+        fill(box, r, surface);
+        if (glass && !vm.tray_drop) DrawGlassCapsuleSpecularRim(dc, box, r, s, dark, true);
+        dc->DrawRoundedRectangle(D2D1::RoundedRect(inset(box, 0.5f * s), r, r), B(line), s, dash.get());
+        DrawShelfIcon(dc, B(p.faint), ShelfIcon::Tray, g.strip_icon, 15.0f * s);
+        ShelfText(compositor_, ShelfFormat(4), B(p.faint), l10n::Get(StringId::TrayStripDropHere),
+                  g.strip_hint, DWRITE_TEXT_ALIGNMENT_LEADING, glass, painter_.GlassVeilAlpha(), s);
         if (g.strip_kbd.right > g.strip_kbd.left) {
             fill(g.strip_kbd, 4.0f * s, p.kbd);
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(inset(g.strip_kbd, 0.5f * s), 4.0f * s, 4.0f * s),
+                                     B(line2), s);
             ShelfText(compositor_, ShelfFormat(6), B(p.sub), l10n::Get(StringId::TrayStripKbd), g.strip_kbd,
-                      DWRITE_TEXT_ALIGNMENT_CENTER);
+                      DWRITE_TEXT_ALIGNMENT_CENTER, glass, painter_.GlassVeilAlpha(), s);
         }
         if (d.clip_count > 0 && g.strip_clip.right > g.strip_clip.left)
             DrawShelfClip(vm, g.strip_clip, false, theme);
         return;
     }
 
+    // ------------------------------------------------------- drop layer
     if (stage == static_cast<int>(TrayStage::Drop)) {
-        ComPtr<ID2D1Factory> factory;
-        dc->GetFactory(&factory);
-        ComPtr<ID2D1StrokeStyle> dash;
-        if (factory.get()) {
-            const float dashes[] = {3.0f, 2.5f};
-            factory->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_FLAT,
-                D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND, 10.0f,
-                D2D1_DASH_STYLE_CUSTOM, 0.0f), dashes, 2, &dash);
-        }
+        const bool on_chip = d.drop_hover_target == 2 || d.drop_hover_target >= 10;
+        const float mt = Clamp01(d.mode_t);
+        const D2D1_COLOR_F tint = Mix(p.acc2, p.move2, mt);
+        const D2D1_RECT_F box = g.drop_box;
+        const float r = 9.0f * s;
+        fill(box, r, Mix(acc_soft, mv_soft, mt));
+        dc->DrawRoundedRectangle(D2D1::RoundedRect(inset(box, 0.75f * s), r, r), B(Alpha(tint, 0.58f)),
+                                 1.5f * s, dash.get());
+        // Halves: left 复制暂存 (默认), right 移动暂存 (或按住 Shift).
+        dc->DrawLine(D2D1::Point2F(g.half[1].left, g.half[1].top + 9.0f * s),
+                     D2D1::Point2F(g.half[1].left, g.half[1].bottom - 7.0f * s), B(Alpha(tint, 0.40f)), s, dash.get());
         for (int i = 0; i < 2; ++i) {
             const bool mv = i == 1;
-            // mode_t follows the active half while dragging (0 copy, 1 move).
-            const float on = mv ? Clamp01(d.mode_t) : 1.0f - Clamp01(d.mode_t);
+            const float on = on_chip ? 0.0f : (mv ? mt : 1.0f - mt);
             const D2D1_RECT_F h = g.half[i];
-            const float cx = (h.left + h.right) * 0.5f, cy = (h.top + h.bottom) * 0.5f;
-            const float sc = 1.0f + 0.035f * EaseOutBack(on);
-            dc->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc, D2D1::Point2F(cx, cy)) * old);
-            const D2D1_COLOR_F on_fill = mv ? Rgba(0xD9772F, 0.20f) : Alpha(p.acc, 0.22f);
-            const D2D1_COLOR_F on_edge = mv ? p.move2 : p.acc2;
-            const D2D1_COLOR_F off_edge = Alpha(p.acc2, 0.28f);
-            const float r = 10.0f * s;
-            const D2D1_RECT_F inset = D2D1::RectF(h.left + 0.75f * s, h.top + 0.75f * s,
-                                                  h.right - 0.75f * s, h.bottom - 0.75f * s);
-            if (on > 0.01f) fill(h, r, Alpha(on_fill, on));
-            if (on < 0.99f)
-                dc->DrawRoundedRectangle(D2D1::RoundedRect(inset, r, r), B(Alpha(off_edge, 1.0f - on)),
-                                         1.5f * s, dash.get());
             if (on > 0.01f)
-                dc->DrawRoundedRectangle(D2D1::RoundedRect(inset, r, r), B(Alpha(on_edge, on)), 1.5f * s);
-            const D2D1_COLOR_F icon_c = Mix(p.sub, mv ? Rgba(0xFFC89E) : Rgba(0xC6CEFF), on);
-            const D2D1_COLOR_F b_c = Mix(p.text, vm.dark ? Rgba(0xFFFFFF) : p.strong, on);
-            const float block = 20.0f * s + 5.0f * s + 17.0f * s + 5.0f * s + 14.0f * s;
+                fill(D2D1::RectF(h.left + 4.0f * s, h.top + 4.0f * s, h.right - 4.0f * s, h.bottom - 3.0f * s),
+                     7.0f * s, Alpha(mv ? p.move : p.acc, (dark ? 0.16f : 0.10f) * on));
+            const D2D1_COLOR_F ink = Mix(Alpha(tint, 0.72f), tint, on);
+            const float cx = (h.left + h.right) * 0.5f, cy = (h.top + h.bottom) * 0.5f;
+            const float block = 15.0f * s + 3.0f * s + 16.0f * s + 1.0f * s + 13.0f * s;
             float y = cy - block * 0.5f;
-            DrawShelfIcon(dc, B(icon_c), mv ? ShelfIcon::Move : ShelfIcon::Copy,
-                          D2D1::RectF(cx - 10.0f * s, y, cx + 10.0f * s, y + 20.0f * s), 20.0f * s);
-            y += 25.0f * s;
-            ShelfText(compositor_, ShelfFormat(0), B(b_c),
+            DrawShelfIcon(dc, B(ink), mv ? ShelfIcon::Move : ShelfIcon::Copy,
+                          D2D1::RectF(cx - 8.0f * s, y, cx + 8.0f * s, y + 15.0f * s), 15.0f * s);
+            y += 18.0f * s;
+            ShelfText(compositor_, ShelfFormat(0), B(ink),
                       l10n::Get(mv ? StringId::TrayDropMoveTitle : StringId::TrayDropCopyTitle),
-                      D2D1::RectF(h.left + 4.0f * s, y, h.right - 4.0f * s, y + 17.0f * s),
+                      D2D1::RectF(h.left + 3.0f * s, y, h.right - 3.0f * s, y + 16.0f * s),
                       DWRITE_TEXT_ALIGNMENT_CENTER);
-            y += 22.0f * s;
-            ShelfText(compositor_, ShelfFormat(4), B(p.faint),
+            y += 17.0f * s;
+            ShelfText(compositor_, ShelfFormat(6), B(p.faint),
                       l10n::Get(mv ? StringId::TrayDropOrShift : StringId::TrayDropDefault),
-                      D2D1::RectF(h.left + 4.0f * s, y, h.right - 4.0f * s, y + 14.0f * s),
+                      D2D1::RectF(h.left + 3.0f * s, y, h.right - 3.0f * s, y + 13.0f * s),
                       DWRITE_TEXT_ALIGNMENT_CENTER);
-            dc->SetTransform(old);
+        }
+        // Shelf chips: drop straight into another shelf, or a new one.
+        if (!g.drop_chips.empty()) {
+            const float y = g.drop_chip_row.top;
+            dc->DrawLine(D2D1::Point2F(box.left + 1.5f * s, y), D2D1::Point2F(box.right - 1.5f * s, y),
+                         B(Alpha(tint, 0.30f)), s, dash.get());
+            for (size_t k = 0; k < g.drop_chips.size(); ++k) {
+                const D2D1_RECT_F c = g.drop_chips[k];
+                const int target = g.drop_chip_target[k];
+                const bool chip_hot = d.drop_hover_target == target;
+                const float cr = (c.bottom - c.top) * 0.5f;
+                fill(c, cr, chip_hot ? acc_soft : surface);
+                dc->DrawRoundedRectangle(D2D1::RoundedRect(inset(c, 0.5f * s), cr, cr),
+                                         B(chip_hot ? p.acc2 : line), s);
+                float tx = c.left + 7.0f * s;
+                std::wstring label = l10n::Get(StringId::ShelfDropNewChip);
+                if (target >= 10 && static_cast<size_t>(target - 10) < d.shelves.size()) {
+                    const TrayShelfChipView& shelf = d.shelves[static_cast<size_t>(target - 10)];
+                    const float dy = (c.top + c.bottom) * 0.5f;
+                    dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(c.left + 8.0f * s, dy), 3.0f * s, 3.0f * s),
+                                    B(D2D1::ColorF(shelf.color_rgb)));
+                    tx = c.left + 15.0f * s;
+                    label = shelf.name;
+                }
+                ShelfText(compositor_, ShelfFormat(6), B(chip_hot ? p.acc2 : p.text), label,
+                          D2D1::RectF(tx, c.top, c.right - 6.0f * s, c.bottom));
+            }
         }
         return;
     }
 
     if (stage == static_cast<int>(TrayStage::Open)) {
+        // Only without a Floating Shelf (it hosts the expanded view otherwise).
+        fill(rc, 12.0f * s, surface);
+        dc->DrawRoundedRectangle(D2D1::RoundedRect(inset(rc, 0.5f), 12.0f * s, 12.0f * s), B(p.edge), 1.0f);
         DrawTrayOpen(vm, rc, theme);
         return;
     }
 
-    // ---------------------------------------------------------------- shelf
+    // ------------------------------------------------------ compact card
     if (d.clip_count > 0 && g.clip_row.right > g.clip_row.left) DrawShelfClip(vm, g.clip_row, true, theme);
-    // r1: fan.
+    const D2D1_RECT_F card = g.card;
+    const float cr = 11.0f * s;
+    const bool card_hot = IsHovered(vm, HitTestResult::TrayShelf);
+    if (!hc) {
+        // 0 1px 2px + 0 4px 14px -8px.
+        for (int l = 0; l < 3; ++l) {
+            const float k = static_cast<float>(l);
+            fill(D2D1::RectF(card.left + (5.0f - 2.0f * k) * s, card.top + (3.0f + k) * s,
+                             card.right - (5.0f - 2.0f * k) * s, card.bottom + (1.5f + 1.2f * k) * s),
+                 cr, Rgba(0x000000, (dark ? 0.12f : 0.035f) * (1.0f - 0.3f * k)));
+        }
+    }
+    fill(card, cr, surface);
+    dc->DrawRoundedRectangle(D2D1::RoundedRect(inset(card, 0.5f), cr, cr), B(line2), 1.0f);
+    if (glass && !vm.tray_drop)
+        DrawGlassCapsuleSpecularRim(dc, card, cr, s, dark, true);
+    else if (!glass && !hc && !dark)
+        dc->DrawLine(D2D1::Point2F(card.left + cr, card.top + 1.0f), D2D1::Point2F(card.right - cr, card.top + 1.0f),
+                     B(Rgba(0xFFFFFF, 0.6f)), 1.0f);
+
+    const int live = std::max(0, d.total_count - d.stale_count);
+    // Row 1: stack of the newest three (24x30 sheets fanned from the bottom
+    // centre, -12 / 0 / +11 degrees, a little wider on hover) + count badge.
     {
         const D2D1_RECT_F f = g.fan;
         const float b = Clamp01(d.bump);
         float bump = 0.0f;
         if (b > 0.0f && b < 1.0f) bump = b < 0.3f ? EaseOutCubic(b / 0.3f) : 1.0f - EaseOutCubic((b - 0.3f) / 0.7f);
-        const float bs = 1.0f + 0.16f * bump;
-        const D2D1_MATRIX_3X2_F fan_m = D2D1::Matrix3x2F::Scale(bs, bs,
-            D2D1::Point2F((f.left + f.right) * 0.5f, (f.top + f.bottom) * 0.5f)) *
-            D2D1::Matrix3x2F::Translation(0.0f, -3.0f * s * bump) * old;
+        const float bs = 1.0f + 0.12f * bump;
+        const D2D1_MATRIX_3X2_F fan_m = D2D1::Matrix3x2F::Scale(bs, bs, center(f)) *
+            D2D1::Matrix3x2F::Translation(0.0f, -2.0f * s * bump) * old;
         const int n = static_cast<int>(d.fan.size());
-        const float dw_ = 26.0f * s, dh = 33.0f * s;
         const float spread = EaseOutBack(d.fan_spread);
+        const float dim = d.dragging_out ? 0.4f : 1.0f;
         for (int k = 0; k < n; ++k) {
             const TrayCardView& c = d.fan[static_cast<size_t>(k)];
-            float r = static_cast<float>(k - (n - 1)) * 9.0f;
-            float tx = r * 0.7f;
-            if (n >= 2 && k == 0) {  // :nth-child(1) spreads left
-                tx += (-10.0f - tx) * spread;
-                r += (-14.0f - r) * spread;
-            } else if (n == 3 && k == 2) {  // :nth-child(3) spreads right
-                tx += (10.0f - tx) * spread;
-                r += (12.0f - r) * spread;
-            }
-            const D2D1_RECT_F doc = D2D1::RectF(f.left + 12.0f * s, f.top + 3.0f * s,
-                                                f.left + 12.0f * s + dw_, f.top + 3.0f * s + dh);
-            const D2D1_POINT_2F center = D2D1::Point2F((doc.left + doc.right) * 0.5f, (doc.top + doc.bottom) * 0.5f);
-            dc->SetTransform(D2D1::Matrix3x2F::Rotation(r, center) *
-                             D2D1::Matrix3x2F::Translation(tx * s, 0.0f) * fan_m);
-            const float rr = (c.is_dir ? 3.0f : 4.0f) * s;
-            // Shadow: 0 3px 10px rgba(0,0,0,.4).
-            for (int l = 3; l >= 1; --l) {
-                const float grow = static_cast<float>(l) * 1.4f * s;
-                fill(D2D1::RectF(doc.left - grow, doc.top - grow + 3.0f * s, doc.right + grow,
-                                 doc.bottom + grow + 3.0f * s), rr + grow,
-                     Rgba(0x000000, (vm.dark ? 0.16f : 0.07f) * (1.0f - 0.25f * (l - 1))));
+            float rot = 0.0f, tx = 0.0f, ty = 0.0f;
+            if (n == 3 && k == 0) { rot = -12.0f - 5.0f * spread; tx = -7.0f - 3.0f * spread; ty = 1.0f; }
+            else if (n == 3 && k == 2) { rot = 11.0f + 5.0f * spread; tx = 7.0f + 3.0f * spread; ty = 1.0f; }
+            else if (n == 3) { ty = -2.0f * spread; }
+            else if (n == 2) { rot = k == 0 ? -7.0f : 7.0f; tx = k == 0 ? -4.0f : 4.0f; }
+            const D2D1_RECT_F doc = D2D1::RectF(f.left + 10.0f * s, f.top + 3.0f * s,
+                                                f.left + 34.0f * s, f.top + 33.0f * s);
+            const D2D1_POINT_2F pivot = D2D1::Point2F((doc.left + doc.right) * 0.5f, doc.bottom);
+            dc->SetTransform(D2D1::Matrix3x2F::Rotation(rot, pivot) *
+                             D2D1::Matrix3x2F::Translation(tx * s, ty * s) * fan_m);
+            const float rr = 4.0f * s;
+            for (int l = 2; l >= 1; --l) {
+                const float grow = static_cast<float>(l) * 1.0f * s;
+                fill(D2D1::RectF(doc.left - grow, doc.top - grow + 2.0f * s, doc.right + grow,
+                                 doc.bottom + grow + 2.0f * s), rr + grow,
+                     Rgba(0x000000, (dark ? 0.18f : 0.08f) * dim * (l == 1 ? 1.0f : 0.6f)));
             }
             if (c.is_dir) {
-                fill(doc, rr, Rgba(0xE8B64A));
-                fill(D2D1::RectF(doc.left, doc.top, doc.right, doc.top + dh * 0.45f), rr, Rgba(0xF0C35A));
-                fill(D2D1::RectF(doc.left + 2.0f * s, doc.top - 2.5f * s, doc.left + 11.0f * s, doc.top + 3.0f * s),
-                     2.0f * s, Rgba(0xE0A93A));
-            } else {
-                // Paper with a folded corner and a type strip (.doc).
+                fill(doc, rr, Alpha(Rgba(0xE0A93B), dim));
+                fill(D2D1::RectF(doc.left, doc.top, doc.right, doc.top + 13.0f * s), rr, Alpha(Rgba(0xEDBE5A), dim));
+                continue;
+            }
+            const std::wstring chip = TypeChipLabel(c.name, false);
+            bool drew = false;
+            if (!c.missing && dim >= 1.0f) {
                 fill(doc, rr, Rgba(0xF4F5F7));
-                fill(D2D1::RectF(doc.left, doc.top + dh * 0.5f, doc.right, doc.bottom), rr, Rgba(0xE6E8EC));
-                const D2D1_RECT_F art = D2D1::RectF(doc.left + 3.0f * s, doc.top + 3.0f * s,
-                                                    doc.right - 3.0f * s, doc.bottom - 16.0f * s);
-                bool drew = false;
-                if (!c.missing) {
-                    drew = thumbnail_cache_.Draw(dc, D2D1::RectF(doc.left + 1.0f * s, doc.top + 1.0f * s,
-                        doc.right - 1.0f * s, doc.bottom - 1.0f * s), c.path, c.attrs, 64, 0, 0, 0, 1.0f) ==
-                        PreviewDrawResult::Bitmap;
-                }
-                if (!drew) {
-                    const float icon = std::round(14.0f * s);
-                    if (ID2D1Bitmap* bitmap = icon_cache_.BitmapFor(c.missing ? L"" : c.path, c.name, false,
-                                                                    c.attrs, icon)) {
-                        const float ix = (art.left + art.right - icon) * 0.5f;
-                        const float iy = (art.top + art.bottom - icon) * 0.5f + 1.0f * s;
-                        const D2D1_RECT_F dest = D2D1::RectF(ix, iy, ix + icon, iy + icon);
-                        dc->DrawBitmap(bitmap, &dest, c.missing ? 0.45f : 1.0f,
-                                       D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, nullptr, nullptr);
+                drew = thumbnail_cache_.Draw(dc, inset(doc, 0.5f * s), c.path, c.attrs, 64, 0, 0, 0, 1.0f) ==
+                       PreviewDrawResult::Bitmap;
+            }
+            if (!drew) {
+                // .th: the type colour, lighter at the top; a folded corner;
+                // the top sheet names its type.
+                const D2D1_COLOR_F type_c = Rgba(c.content_kind ? 0x4A6FD0 : TypeChipRgb(chip));
+                fill(doc, rr, Alpha(type_c, dim));
+                fill(D2D1::RectF(doc.left, doc.top, doc.right, doc.top + 14.0f * s), rr,
+                     Alpha(Mix(type_c, Rgba(0xFFFFFF), 0.14f), dim));
+                if (k < n - 1) {
+                    for (int ln = 0; ln < 3; ++ln) {
+                        const float ly = doc.top + (11.0f + 3.6f * static_cast<float>(ln)) * s;
+                        fill(D2D1::RectF(doc.left + 5.0f * s, ly, doc.right - 7.0f * s, ly + 1.4f * s), 0.5f * s,
+                             Rgba(0xFFFFFF, 0.55f * dim));
                     }
-                    const std::wstring chip = TypeChipLabel(c.name, false);
-                    const D2D1_RECT_F strip = D2D1::RectF(doc.left + 3.0f * s, doc.bottom - 14.0f * s,
-                                                          doc.right - 3.0f * s, doc.bottom - 4.0f * s);
-                    fill(strip, 2.0f * s, Rgba(TypeChipRgb(chip)));
-                    // Folded corner.
-                    fill(D2D1::RectF(doc.right - 8.0f * s, doc.top, doc.right, doc.top + 8.0f * s), 2.0f * s,
-                         Rgba(0xC3C6CD));
-                    if (chip.size() <= 4) {
-                        ShelfText(compositor_, ShelfFormat(5), B(Rgba(0xFFFFFF)), chip,
-                                  D2D1::RectF(strip.left - 2.0f * s, strip.top - 1.0f * s, strip.right + 2.0f * s,
-                                              strip.bottom + 1.0f * s), DWRITE_TEXT_ALIGNMENT_CENTER);
-                    }
+                } else if (!chip.empty() && chip.size() <= 4) {
+                    ShelfText(compositor_, ShelfFormat(5), B(Rgba(0xFFFFFF, dim)), chip,
+                              D2D1::RectF(doc.left - 3.0f * s, doc.bottom - 14.0f * s, doc.right + 3.0f * s,
+                                          doc.bottom - 2.0f * s), DWRITE_TEXT_ALIGNMENT_CENTER);
                 }
             }
+            fill(D2D1::RectF(doc.right - 7.0f * s, doc.top, doc.right, doc.top + 7.0f * s), 2.0f * s,
+                 Alpha(dark ? Rgba(0xFFFFFF, 0.55f) : Rgba(0xFFFFFF, 0.75f), dim));
         }
         dc->SetTransform(fan_m);
-        // Count badge, ringed in the tray colour.
-        const std::wstring count = std::to_wstring(std::max(0, d.total_count - d.stale_count));
+        // Count badge: min 17 x 17, the text colour, ringed by the card.
+        const std::wstring count = std::to_wstring(live);
         const float tw = MeasureTextWidth(dw, ShelfFormat(5), count);
-        const float bw = std::max(20.0f * s, tw + 12.0f * s);
-        const D2D1_RECT_F badge = D2D1::RectF(f.right - bw, f.bottom - 20.0f * s, f.right, f.bottom);
-        const float ring = 2.5f * s;
+        const float bw = std::max(17.0f * s, tw + 8.0f * s);
+        const D2D1_RECT_F badge = D2D1::RectF(f.right + 4.0f * s - bw, f.top - 2.0f * s, f.right + 4.0f * s,
+                                              f.top + 15.0f * s);
+        const float ring = 2.0f * s;
+        D2D1_COLOR_F solid = p.tray;
+        solid.a = 1.0f;
         fill(D2D1::RectF(badge.left - ring, badge.top - ring, badge.right + ring, badge.bottom + ring),
-             10.0f * s + ring, p.tray);
-        fill(badge, 10.0f * s, Mix(p.acc, p.move, d.mode_t));
-        ShelfText(compositor_, ShelfFormat(5), B(p.on_acc), count, badge, DWRITE_TEXT_ALIGNMENT_CENTER);
+             8.5f * s + ring, solid);
+        fill(badge, 8.5f * s, p.strong);
+        ShelfText(compositor_, ShelfFormat(5), B(solid), count, badge, DWRITE_TEXT_ALIGNMENT_CENTER);
         dc->SetTransform(old);
     }
-    // r1: meta.
+    // Row 1: meta. "N 项 [↦ M 移动] · 片段" / sources or "⚠ N 项已被移动或删除".
     {
         const D2D1_RECT_F m = g.meta;
-        const float y = m.top + 4.0f * s;
-        const std::wstring count = Fill(l10n::Get(StringId::TrayItemsFormat), L"{n}", std::to_wstring(std::max(0, d.total_count - d.stale_count)));
-        const float cw = std::min(m.right - m.left, MeasureTextWidth(dw, ShelfFormat(3), count) + 1.0f);
-        ShelfText(compositor_, ShelfFormat(3), B(p.strong), count, D2D1::RectF(m.left, y, m.left + cw, y + 20.0f * s));
-        if (d.total_size > 0)
-            ShelfText(compositor_, ShelfFormat(1), B(p.sub), pulse::format::ByteSize(d.total_size, true),
-                      D2D1::RectF(m.left + cw + 6.0f * s, y + 1.0f * s, m.right, y + 20.0f * s));
-        const D2D1_RECT_F line_b = D2D1::RectF(m.left, y + 21.0f * s, m.right, y + 37.0f * s);
+        const float right = card_hot ? g.meta_right_hot : m.right;
+        const float y1 = m.top + 1.0f * s;
+        const std::wstring count = Fill(l10n::Get(StringId::TrayItemsFormat), L"{n}", std::to_wstring(live));
+        const float cw = std::min(right - m.left, MeasureTextWidth(dw, ShelfFormat(0), count) + 1.0f);
+        ShelfText(compositor_, ShelfFormat(0), B(p.strong), count, D2D1::RectF(m.left, y1, m.left + cw, y1 + 18.0f * s));
+        float x = m.left + cw;
+        if (d.staged_move_count > 0) {
+            const std::wstring tag = Fill(l10n::Get(StringId::TrayMoveTagFormat), L"{n}",
+                                          std::to_wstring(d.staged_move_count));
+            const float w = 4.0f * s + 9.0f * s + 3.0f * s + MeasureTextWidth(dw, ShelfFormat(5), tag) + 6.0f * s;
+            if (x + 6.0f * s + w <= right) {
+                const D2D1_RECT_F t = D2D1::RectF(x + 6.0f * s, y1 + 1.0f * s, x + 6.0f * s + w, y1 + 17.0f * s);
+                // The move tag wears the release button's turned accent tone.
+                const D2D1_COLOR_F alt = ShelfAccentAlt(p.acc);
+                const D2D1_COLOR_F tag_ink = hc ? p.strong : ShelfClampLightness(alt, dark ? 0.78f : 0.0f,
+                                                                                 dark ? 1.0f : 0.55f);
+                fill(t, 8.0f * s, hc ? p.ib_hot : Alpha(alt, dark ? 0.22f : 0.12f));
+                DrawShelfIcon(dc, B(tag_ink), ShelfIcon::Move,
+                              D2D1::RectF(t.left + 4.0f * s, t.top, t.left + 13.0f * s, t.bottom), 9.0f * s);
+                ShelfText(compositor_, ShelfFormat(5), B(tag_ink), tag,
+                          D2D1::RectF(t.left + 16.0f * s, t.top, t.right, t.bottom));
+                x = t.right;
+            }
+        }
+        if (d.snippet_count > 0 && x < right) {
+            ShelfText(compositor_, ShelfFormat(4), B(p.sub),
+                      L" \u00B7 " + l10n::Get(StringId::ShelfFilterSnippets),
+                      D2D1::RectF(x + 1.0f * s, y1, right, y1 + 18.0f * s));
+        }
+        const D2D1_RECT_F l2 = D2D1::RectF(m.left, y1 + 19.0f * s, right, y1 + 35.0f * s);
         if (d.stale_count > 0)
             ShelfText(compositor_, ShelfFormat(4), B(p.warn),
-                      Fill(l10n::Get(StringId::TrayStaleFormat), L"{n}", std::to_wstring(d.stale_count)), line_b);
+                      Fill(l10n::Get(StringId::TrayStaleFormat), L"{n}", std::to_wstring(d.stale_count)), l2);
         else
-            ShelfText(compositor_, ShelfFormat(4), B(p.faint), d.sources_text, line_b);
+            ShelfText(compositor_, ShelfFormat(4), B(p.faint), d.sources_text, l2);
     }
-    auto icon_button = [&](const D2D1_RECT_F& r, ShelfIcon icon, bool is_hot, float px) {
-        if (is_hot) fill(r, 8.0f * s, p.ib_hot);
-        DrawShelfIcon(dc, B(is_hot ? p.strong : p.sub), icon, r, px);
+    // Row 1: actions. Expand / tear off show while the card is hovered; ✕ always.
+    auto xb = [&](const D2D1_RECT_F& r, ShelfIcon icon, bool is_hot, float px, bool danger) {
+        if (is_hot) fill(r, 6.0f * s, p.ib_hot);
+        DrawShelfIcon(dc, B(is_hot ? (danger && !hc ? Rgba(0xD9534F) : p.strong) : p.faint), icon, r, px);
     };
-    if (g.has_expand) icon_button(g.expand, ShelfIcon::Up, hot(TrayShelfHit::Expand), 14.0f * s);
-    icon_button(g.more, ShelfIcon::More, hot(TrayShelfHit::More), 16.0f * s);
+    if (card_hot) {
+        xb(g.expand, ShelfIcon::List, hot(TrayShelfHit::Expand), 12.0f * s, false);
+        xb(g.popout, ShelfIcon::Popout, hot(TrayShelfHit::Popout), 13.0f * s, false);
+    }
+    xb(g.clear, ShelfIcon::Close, hot(TrayShelfHit::Clear), 12.0f * s, true);
 
-    // r2: split button.
+    // Row 2: release split button. A soft two-tone accent wash (the Floating
+    // Shelf's tones at low opacity: accent -> turned accent, leaning on the
+    // turned tone while moving) names its target: 复制到「X」 / 移动到「X」;
+    // ▾ is its right segment. Text keeps an accent ink tuned for contrast.
     {
         const D2D1_RECT_F sp = g.split;
-        const float r = 9.0f * s;
+        const float r = 8.0f * s;
         const bool usable = !d.target.empty();
-        const D2D1_COLOR_F base = Mix(p.acc, p.move, d.mode_t);
-        // 0 4px 14px -6px glow under the button.
-        for (int l = 0; l < 3; ++l) {
-            const float off = (3.0f + 1.5f * static_cast<float>(l)) * s;
-            const float inset = (4.0f - 1.0f * static_cast<float>(l)) * s;
-            fill(D2D1::RectF(sp.left + inset, sp.top + off, sp.right - inset, sp.bottom + off), r,
-                 Alpha(base, (usable ? 0.16f : 0.06f) * (1.0f - 0.3f * static_cast<float>(l))));
-        }
-        fill(sp, r, usable ? base : Alpha(base, 0.45f));
-        // inset 0 1px 0 rgba(255,255,255,.14).
-        dc->DrawLine(D2D1::Point2F(sp.left + r * 0.6f, sp.top + 0.5f * s),
-                     D2D1::Point2F(sp.right - r * 0.6f, sp.top + 0.5f * s), B(Rgba(0xFFFFFF, 0.14f)), 1.0f * s);
-        ComPtr<ID2D1Factory> factory;
-        dc->GetFactory(&factory);
+        const ShelfReleaseTones tones = ShelfReleaseToneFor(p.acc, 0, 0, d.mode_t);
+        const D2D1_COLOR_F base = tones.a;
+        const D2D1_COLOR_F ink = Alpha(hc ? p.acc2 : ShelfClampLightness(p.acc, dark ? 0.80f : 0.0f,
+                                                                         dark ? 1.0f : 0.52f),
+                                       usable ? 1.0f : 0.6f);
+        const D2D1_COLOR_F glyph = hc ? ink : Alpha(ShelfClampLightness(tones.b, dark ? 0.78f : 0.0f,
+                                                                        dark ? 1.0f : 0.55f), ink.a);
+        const float wash = usable ? 1.0f : 0.55f;
+        ComPtr<ID2D1GradientStopCollection> stops;
+        ComPtr<ID2D1LinearGradientBrush> grad;
+        const D2D1_GRADIENT_STOP gs[2] = {{0.0f, Alpha(tones.a, (hc ? 0.30f : (dark ? 0.30f : 0.17f)) * wash)},
+                                          {1.0f, Alpha(tones.b, (hc ? 0.30f : (dark ? 0.14f : 0.08f)) * wash)}};
+        if (SUCCEEDED(dc->CreateGradientStopCollection(gs, 2, &stops)) && stops.get() &&
+            SUCCEEDED(dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(
+                D2D1::Point2F(sp.left, sp.top), D2D1::Point2F(sp.right, sp.bottom)), stops.get(), &grad)) &&
+            grad.get())
+            dc->FillRoundedRectangle(D2D1::RoundedRect(sp, r, r), grad.get());
+        else
+            fill(sp, r, Alpha(base, 0.11f * wash));
+        if (!hc)  // hairline that keeps the wash defined on glass
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(inset(sp, 0.5f * s), r - 0.5f * s, r - 0.5f * s),
+                                     B(Alpha(base, (dark ? 0.22f : 0.12f) * wash)), 1.0f * s);
         ComPtr<ID2D1RoundedRectangleGeometry> clip;
         if (factory.get()) factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(sp, r, r), &clip);
         if (clip.get()) dc->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), clip.get()), nullptr);
-        if (usable && hot(TrayShelfHit::Release)) fill(g.go, 0.0f, Rgba(0xFFFFFF, 0.12f));
-        if (hot(TrayShelfHit::ReleaseMenu)) fill(g.dd, 0.0f, Rgba(0xFFFFFF, 0.12f));
+        if (usable && hot(TrayShelfHit::Release)) fill(g.go, 0.0f, Alpha(base, 0.10f));
+        if (hot(TrayShelfHit::ReleaseMenu)) fill(g.dd, 0.0f, Alpha(tones.b, 0.10f));
         if (clip.get()) dc->PopLayer();
-        dc->DrawLine(D2D1::Point2F(g.dd.left, g.dd.top), D2D1::Point2F(g.dd.left, g.dd.bottom),
-                     B(Rgba(0xFFFFFF, 0.22f)), 1.0f);
-        DrawShelfIcon(dc, B(p.on_acc), ShelfIcon::Down, g.dd, 14.0f * s);
-        if (!d.zipping) {
-            std::wstring label = usable
-                ? Fill(l10n::Get(d.move_mode ? StringId::TrayMoveToFormat : StringId::TrayCopyToFormat),
-                       L"{name}", d.target)
-                : l10n::Get(StringId::TrayNoTarget);
-            const float lt = Clamp01(d.label_t);
-            const float e = EaseOutBack(lt);
-            const D2D1_RECT_F lr = D2D1::RectF(g.go.left + 8.0f * s, g.go.top + 6.0f * s * (1.0f - e),
-                                               g.go.right - 8.0f * s, g.go.bottom + 6.0f * s * (1.0f - e));
-            ShelfText(compositor_, ShelfFormat(2), B(Alpha(p.on_acc, (usable ? 1.0f : 0.75f) * EaseOutCubic(lt))),
-                      label, lr, DWRITE_TEXT_ALIGNMENT_CENTER);
+        dc->DrawLine(D2D1::Point2F(g.dd.left, g.dd.top + 9.0f * s), D2D1::Point2F(g.dd.left, g.dd.bottom - 9.0f * s),
+                     B(Alpha(ink, 0.22f)), 1.0f);
+        DrawShelfIcon(dc, B(ink), ShelfIcon::Down, g.dd, 11.0f * s);
+        const D2D1_RECT_F icon = D2D1::RectF(g.go.left + 10.0f * s, sp.top, g.go.left + 23.0f * s, sp.bottom);
+        if (d.zipping) {
+            const D2D1_POINT_2F c = center(icon);
+            dc->DrawEllipse(D2D1::Ellipse(c, 5.5f * s, 5.5f * s), B(Alpha(ink, 0.25f)), 1.6f * s);
+            const float prog = Clamp01(d.zip_progress);
+            if (prog > 0.005f) {
+                const float a = -1.5707963f + 6.2831853f * std::min(prog, 0.999f);
+                ComPtr<ID2D1PathGeometry> arc;
+                if (factory.get()) factory->CreatePathGeometry(&arc);
+                ComPtr<ID2D1GeometrySink> sink;
+                if (arc.get() && SUCCEEDED(arc->Open(&sink)) && sink.get()) {
+                    sink->BeginFigure(D2D1::Point2F(c.x, c.y - 5.5f * s), D2D1_FIGURE_BEGIN_HOLLOW);
+                    sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(c.x + 5.5f * s * std::cos(a), c.y + 5.5f * s * std::sin(a)),
+                        D2D1::SizeF(5.5f * s, 5.5f * s), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                        prog > 0.5f ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
+                    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                    sink->Close();
+                    dc->DrawGeometry(arc.get(), B(ink), 1.6f * s);
+                }
+            }
+        } else {
+            DrawShelfIcon(dc, B(glyph), d.move_mode ? ShelfIcon::Move : ShelfIcon::Into, icon, 13.0f * s);
         }
+        // "N 同名" pill at the end of the main segment.
+        float label_right = g.go.right - 6.0f * s;
         if (d.conflicts > 0 && usable) {
             const std::wstring c = Fill(l10n::Get(StringId::TrayConflictsFormat), L"{n}", std::to_wstring(d.conflicts));
             const float cw = MeasureTextWidth(dw, ShelfFormat(5), c) + 12.0f * s;
-            const D2D1_RECT_F cb = D2D1::RectF(sp.right + 5.0f * s - cw, sp.top - 8.0f * s, sp.right + 5.0f * s,
-                                               sp.top + 8.0f * s);
-            const float ring = 2.5f * s;
-            fill(D2D1::RectF(cb.left - ring, cb.top - ring, cb.right + ring, cb.bottom + ring), 8.0f * s + ring, p.tray);
+            const D2D1_RECT_F cb = D2D1::RectF(g.dd.left - 5.0f * s - cw, sp.top + 7.0f * s, g.dd.left - 5.0f * s,
+                                               sp.bottom - 7.0f * s);
             fill(cb, 8.0f * s, p.warn);
             ShelfText(compositor_, ShelfFormat(5), B(Rgba(0x2A1800)), c, cb, DWRITE_TEXT_ALIGNMENT_CENTER);
+            label_right = cb.left - 4.0f * s;
         }
-    }
-    // r2: ZIP (ring while compressing) and rename.
-    if (d.zipping) {
-        const D2D1_POINT_2F c = D2D1::Point2F((g.zip.left + g.zip.right) * 0.5f, (g.zip.top + g.zip.bottom) * 0.5f);
-        const float rad = 6.0f * s, sw = 1.9f * s;
-        dc->DrawEllipse(D2D1::Ellipse(c, rad, rad), B(vm.dark ? Rgba(0xFFFFFF, 0.15f) : Rgba(0x000000, 0.12f)), sw);
-        const float prog = Clamp01(d.zip_progress);
-        ComPtr<ID2D1Factory> factory;
-        dc->GetFactory(&factory);
-        ComPtr<ID2D1PathGeometry> arc;
-        if (factory.get() && prog > 0.005f) factory->CreatePathGeometry(&arc);
-        if (arc.get()) {
-            ComPtr<ID2D1GeometrySink> sink;
-            arc->Open(&sink);
-            const float a0 = -3.14159265f * 0.5f;
-            const float a1 = a0 + 2.0f * 3.14159265f * std::min(prog, 0.999f);
-            sink->BeginFigure(D2D1::Point2F(c.x + rad * std::cos(a0), c.y + rad * std::sin(a0)), D2D1_FIGURE_BEGIN_HOLLOW);
-            sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(c.x + rad * std::cos(a1), c.y + rad * std::sin(a1)),
-                D2D1::SizeF(rad, rad), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                prog > 0.5f ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
-            sink->EndFigure(D2D1_FIGURE_END_OPEN);
-            sink->Close();
-            ComPtr<ID2D1StrokeStyle> cap;
-            factory->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND),
-                                       nullptr, 0, &cap);
-            dc->DrawGeometry(arc.get(), B(vm.dark ? Rgba(0xA7B2FF) : p.acc), sw, cap.get());
+        // Label: the verb in the regular weight, the folder name bold.
+        const std::wstring label = usable
+            ? Fill(l10n::Get(d.move_mode ? StringId::TrayMoveToFormat : StringId::TrayCopyToFormat), L"{name}", d.target)
+            : l10n::Get(StringId::TrayNoTarget);
+        const float lt = Clamp01(d.label_t);
+        const float rise = 5.0f * s * (1.0f - EaseOutBack(lt));
+        const D2D1_RECT_F lr = D2D1::RectF(icon.right + 7.0f * s, sp.top + rise, label_right, sp.bottom + rise);
+        ComPtr<IDWriteTextLayout> layout;
+        if (dw && lr.right - lr.left > 4.0f &&
+            SUCCEEDED(dw->CreateTextLayout(label.c_str(), static_cast<UINT32>(label.size()), ShelfFormat(1),
+                                           lr.right - lr.left, lr.bottom - lr.top, &layout)) && layout.get()) {
+            layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            if (const size_t at = usable ? label.find(d.target) : std::wstring::npos; at != std::wstring::npos)
+                layout->SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                      {static_cast<UINT32>(at), static_cast<UINT32>(d.target.size())});
+            DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+            ComPtr<IDWriteInlineObject> ellipsis;
+            dw->CreateEllipsisTrimmingSign(layout.get(), &ellipsis);
+            layout->SetTrimming(&trimming, ellipsis.get());
+            compositor_->DrawTextLayout(D2D1::Point2F(lr.left, lr.top), layout.get(),
+                                        B(Alpha(ink, EaseOutCubic(lt))), D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
-    } else {
-        icon_button(g.zip, ShelfIcon::Zip, hot(TrayShelfHit::Zip), 16.0f * s);
-    }
-    icon_button(g.rename, ShelfIcon::Rename, hot(TrayShelfHit::Rename), 16.0f * s);
-
-    // r3: 送到 + chips + ＋.
-    ShelfText(compositor_, ShelfFormat(4), B(p.faint), l10n::Get(StringId::TraySendTo), g.send_label);
-    for (size_t i = 0; i < g.chips.size(); ++i) {
-        const D2D1_RECT_F c = g.chips[i];
-        const int dest = g.chip_dest[i];
-        const bool is_hot = hot(TrayShelfHit::Chip, dest);
-        D2D1_COLOR_F bg = is_hot ? p.chip_hot : p.chip;
-        float sc = 1.0f;
-        if (d.flash_chip == dest && d.flash_t < 1.0f) {
-            const float t = EaseOutCubic(d.flash_t);
-            bg = Mix(Alpha(p.acc2, 0.7f), bg, t);
-            sc = 1.08f - 0.08f * t;
-        }
-        dc->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc,
-            D2D1::Point2F((c.left + c.right) * 0.5f, (c.top + c.bottom) * 0.5f)) * old);
-        fill(c, 13.0f * s, bg);
-        // Yellow folder (.fo): body 13x10 with a small tab.
-        const float fx = c.left + 8.0f * s, fy = (c.top + c.bottom) * 0.5f - 4.0f * s;
-        fill(D2D1::RectF(fx, fy - 1.5f * s, fx + 6.0f * s, fy + 2.0f * s), 1.2f * s, Mix(p.folder, Rgba(0xC88A1E), 0.25f));
-        fill(D2D1::RectF(fx, fy, fx + 13.0f * s, fy + 10.0f * s), 2.0f * s, p.folder);
-        ShelfText(compositor_, ShelfFormat(1), B(is_hot ? (vm.dark ? Rgba(0xFFFFFF) : p.strong) : p.text),
-                  d.dests[static_cast<size_t>(dest)].label,
-                  D2D1::RectF(fx + 13.0f * s + 6.0f * s, c.top, c.right - 10.0f * s, c.bottom));
-        dc->SetTransform(old);
-    }
-    {
-        const bool is_hot = hot(TrayShelfHit::Pick);
-        fill(g.pick, 13.0f * s, is_hot ? p.chip_hot : p.chip);
-        ShelfText(compositor_, ShelfFormat(1), B(is_hot ? p.strong : p.sub), L"\xFF0B", g.pick,
-                  DWRITE_TEXT_ALIGNMENT_CENTER);
     }
 }
 
@@ -711,7 +828,8 @@ void MainRenderer::DrawShelfClip(const WindowViewModel& vm, const D2D1_RECT_F& r
     ID2D1DeviceContext* dc = compositor_->Dc();
     IDWriteFactory2* dw = compositor_->DwriteFactory();
     const TrayDeckView& d = vm.tray_deck;
-    const ShelfPalette p = MakeShelfPalette(vm.dark, IsHighContrast(), theme);
+    const bool dark = ThemeIsDark(theme);
+    const ShelfPalette p = MakeShelfPalette(dark, IsHighContrast(), theme, painter_.GlassMode());
     const float s = scale_;
     ComPtr<ID2D1SolidColorBrush> br;
     dc->CreateSolidColorBrush(p.acc, &br);
@@ -735,7 +853,7 @@ void MainRenderer::DrawShelfClip(const WindowViewModel& vm, const D2D1_RECT_F& r
     const float radius = row ? 8.0f * s : (rc.bottom - rc.top) * 0.5f;
     const float a = row ? (hot ? 0.30f : 0.16f) : (hot ? 0.38f : 0.24f);
     dc->FillRoundedRectangle(D2D1::RoundedRect(rc, radius, radius), B(Alpha(p.acc, a)));
-    const D2D1_COLOR_F ink = vm.dark ? Rgba(0xC6CEFF) : Mix(p.acc, Rgba(0x000000), 0.2f);
+    const D2D1_COLOR_F ink = dark ? Rgba(0xC6CEFF) : Mix(p.acc, Rgba(0x000000), 0.2f);
     const D2D1_RECT_F ib = D2D1::RectF(rc.left + 10.0f * s, cy - 6.5f * s, rc.left + 23.0f * s, cy + 6.5f * s);
     DrawShelfIcon(dc, B(ink), ShelfIcon::Clip, ib, 13.0f * s);
     const std::wstring n = std::to_wstring(d.clip_count);
@@ -749,7 +867,7 @@ void MainRenderer::DrawShelfClip(const WindowViewModel& vm, const D2D1_RECT_F& r
                                            rc.right - 10.0f * s, rc.bottom);
         ShelfText(compositor_, ShelfFormat(8), B(ink), Fill(l10n::Get(StringId::TrayClipRow), L"{n}", n),
                   D2D1::RectF(ib.right + 7.0f * s, rc.top, tr.left - 6.0f * s, rc.bottom));
-        ShelfText(compositor_, ShelfFormat(8), B(vm.dark ? Rgba(0xFFFFFF) : p.strong), take, tr,
+        ShelfText(compositor_, ShelfFormat(8), B(dark ? Rgba(0xFFFFFF) : p.strong), take, tr,
                   DWRITE_TEXT_ALIGNMENT_TRAILING);
     }
     if (layered) {
@@ -762,7 +880,8 @@ void MainRenderer::DrawTrayOpen(const WindowViewModel& vm, const D2D1_RECT_F& rc
     ID2D1DeviceContext* dc = compositor_->Dc();
     IDWriteFactory2* dw = compositor_->DwriteFactory();
     const TrayDeckView& d = vm.tray_deck;
-    const ShelfPalette p = MakeShelfPalette(vm.dark, IsHighContrast(), theme);
+    const bool dark = ThemeIsDark(theme);
+    const ShelfPalette p = MakeShelfPalette(dark, IsHighContrast(), theme, painter_.GlassMode());
     const float s = scale_;
     const TrayOpenGeom g = TrayOpenGeometry(d, rc, s,
         [this](const std::wstring& t, bool compact_text) { return ShelfMeasure(t, compact_text); });
@@ -794,9 +913,9 @@ void MainRenderer::DrawTrayOpen(const WindowViewModel& vm, const D2D1_RECT_F& rc
         const int f = g.filter_id[i];
         const bool on = d.filter == f;
         const bool h = hot(TrayShelfHit::Filter, f);
-        fill(g.filters[i], 12.0f * s, on ? Alpha(p.acc, vm.dark ? 0.26f : 0.18f) : (h ? p.ib_hot : p.chip));
+        fill(g.filters[i], 12.0f * s, on ? Alpha(p.acc, dark ? 0.26f : 0.18f) : (h ? p.ib_hot : p.chip));
         const std::wstring label = l10n::Get(names[f]) + L" " + std::to_wstring(d.filter_counts[f]);
-        ShelfText(compositor_, ShelfFormat(on ? 7 : 4), B(on ? (vm.dark ? Rgba(0xE2E6FF) : p.acc) : p.sub), label,
+        ShelfText(compositor_, ShelfFormat(on ? 7 : 4), B(on ? (dark ? Rgba(0xE2E6FF) : p.acc) : p.sub), label,
                   g.filters[i], DWRITE_TEXT_ALIGNMENT_CENTER);
     }
 
@@ -834,7 +953,7 @@ void MainRenderer::DrawTrayOpen(const WindowViewModel& vm, const D2D1_RECT_F& rc
         }
         if (rr.bottom - rr.top > 1.0f) {
             const bool h = hot(TrayShelfHit::Row, static_cast<int>(i));
-            if (row.checked) fill(rr, 8.0f * s, Alpha(p.acc, vm.dark ? 0.24f : 0.14f));
+            if (row.checked) fill(rr, 8.0f * s, Alpha(p.acc, dark ? 0.24f : 0.14f));
             else if (h) fill(rr, 8.0f * s, p.ib_hot);
             const float cy = (rr.top + rr.bottom) * 0.5f;
             // .ck 16, r5: inset ring, or filled with a check (scale 1.08).
@@ -847,7 +966,7 @@ void MainRenderer::DrawTrayOpen(const WindowViewModel& vm, const D2D1_RECT_F& rc
                 const D2D1_RECT_F in_box = D2D1::RectF(box.left + 0.75f * s, box.top + 0.75f * s,
                                                        box.right - 0.75f * s, box.bottom - 0.75f * s);
                 dc->DrawRoundedRectangle(D2D1::RoundedRect(in_box, 4.25f * s, 4.25f * s),
-                                         B(vm.dark ? Rgba(0xFFFFFF, 0.2f) : Rgba(0x000000, 0.25f)), 1.5f * s);
+                                         B(dark ? Rgba(0xFFFFFF, 0.2f) : Rgba(0x000000, 0.25f)), 1.5f * s);
             }
             // Icon 16, gap 9.
             const float ix = rr.left + 8.0f * s + 16.0f * s + 9.0f * s;
@@ -862,7 +981,7 @@ void MainRenderer::DrawTrayOpen(const WindowViewModel& vm, const D2D1_RECT_F& rc
             }
             const float sw = row.size.empty() ? 0.0f : MeasureTextWidth(dw, ShelfFormat(4), row.size) + 2.0f * s;
             const D2D1_RECT_F sr = D2D1::RectF(rr.right - 8.0f * s - sw, rr.top, rr.right - 8.0f * s, rr.bottom);
-            ShelfText(compositor_, ShelfFormat(10), B(row.exists ? (vm.dark ? Rgba(0xDFE3F0) : p.text) : p.faint), row.name,
+            ShelfText(compositor_, ShelfFormat(10), B(row.exists ? (dark ? Rgba(0xDFE3F0) : p.text) : p.faint), row.name,
                       D2D1::RectF(ix + icon + 9.0f * s, rr.top, sr.left - 9.0f * s, rr.bottom));
             if (sw > 0.0f) ShelfText(compositor_, ShelfFormat(4), B(p.faint), row.size, sr, DWRITE_TEXT_ALIGNMENT_TRAILING);
         }
@@ -873,13 +992,13 @@ void MainRenderer::DrawTrayOpen(const WindowViewModel& vm, const D2D1_RECT_F& rc
 
     // .of: top rule, selection line, split button.
     dc->DrawLine(D2D1::Point2F(g.footer.left, g.footer.top + 0.5f), D2D1::Point2F(g.footer.right, g.footer.top + 0.5f),
-                 B(vm.dark ? Rgba(0xFFFFFF, 0.06f) : Rgba(0x000000, 0.07f)), 1.0f);
+                 B(dark ? Rgba(0xFFFFFF, 0.06f) : Rgba(0x000000, 0.07f)), 1.0f);
     if (d.checked > 0) {
         std::wstring prefix = Fill(l10n::Get(StringId::TraySelectedFormat), L"{n}", std::to_wstring(d.checked));
         prefix += L" \u00B7 ";
         ShelfText(compositor_, ShelfFormat(4), B(p.sub), prefix,
                   D2D1::RectF(g.selinfo.left, g.selinfo.top, g.none_link.left + 1.0f * s, g.selinfo.bottom));
-        ShelfText(compositor_, ShelfFormat(7), B(hot(TrayShelfHit::SelNone) ? p.strong : (vm.dark ? Rgba(0xAAB5F5) : p.acc)),
+        ShelfText(compositor_, ShelfFormat(7), B(hot(TrayShelfHit::SelNone) ? p.strong : (dark ? Rgba(0xAAB5F5) : p.acc)),
                   l10n::Get(StringId::Cancel), D2D1::RectF(g.none_link.left, g.selinfo.top, g.none_link.right + 4.0f * s,
                   g.selinfo.bottom));
     } else {
@@ -888,21 +1007,41 @@ void MainRenderer::DrawTrayOpen(const WindowViewModel& vm, const D2D1_RECT_F& rc
     }
     if (d.checked == 2) {
         fill(g.cmp, 9.0f * s, Alpha(p.acc, (hot(TrayShelfHit::Compare) || d.cmp_shown) ? 0.5f : 0.3f));
-        ShelfText(compositor_, ShelfFormat(4), B(vm.dark ? Rgba(0xFFFFFF) : p.strong), l10n::Get(StringId::TrayCompareThese),
+        ShelfText(compositor_, ShelfFormat(4), B(dark ? Rgba(0xFFFFFF) : p.strong), l10n::Get(StringId::TrayCompareThese),
                   g.cmp, DWRITE_TEXT_ALIGNMENT_CENTER);
     }
     {
         const D2D1_RECT_F sp = g.split;
         const float r = 9.0f * s;
         const bool usable = !d.target.empty() && d.target_count > 0;
-        const D2D1_COLOR_F base = Mix(p.acc, p.move, d.mode_t);
+        // Same accent family as the Floating Shelf's release button.
+        const bool open_hc = IsHighContrast();
+        const ShelfReleaseTones tones = ShelfReleaseToneFor(p.acc, 0, 0, d.mode_t);
+        const float cap = dark ? 0.60f : 0.56f;
+        const D2D1_COLOR_F ta = open_hc ? p.acc : ShelfClampLightness(tones.a, 0.0f, cap);
+        const D2D1_COLOR_F tb = open_hc ? p.acc : ShelfClampLightness(tones.b, 0.0f, cap);
+        const D2D1_COLOR_F base = Mix(ta, tb, 0.5f);
         for (int l = 0; l < 3; ++l) {
             const float off = (3.0f + 1.5f * static_cast<float>(l)) * s;
             const float inset = (4.0f - 1.0f * static_cast<float>(l)) * s;
             fill(D2D1::RectF(sp.left + inset, sp.top + off, sp.right - inset, sp.bottom + off), r,
-                 Alpha(base, (usable ? 0.16f : 0.06f) * (1.0f - 0.3f * static_cast<float>(l))));
+                 Alpha(base, (usable ? 0.14f : 0.05f) * (1.0f - 0.3f * static_cast<float>(l))));
         }
-        fill(sp, r, usable ? base : Alpha(base, 0.45f));
+        {
+            const float dim = usable ? 1.0f : 0.5f;
+            const D2D1_GRADIENT_STOP gs[2] = {
+                {0.0f, Alpha(ta, (open_hc ? 1.0f : (dark ? 0.84f : 0.90f)) * dim)},
+                {1.0f, Alpha(tb, (open_hc ? 1.0f : (dark ? 0.66f : 0.72f)) * dim)}};
+            ComPtr<ID2D1GradientStopCollection> stops;
+            ComPtr<ID2D1LinearGradientBrush> grad;
+            if (SUCCEEDED(dc->CreateGradientStopCollection(gs, 2, &stops)) && stops.get() &&
+                SUCCEEDED(dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(
+                    D2D1::Point2F(sp.left, sp.top), D2D1::Point2F(sp.right, sp.top)), stops.get(), &grad)) &&
+                grad.get())
+                dc->FillRoundedRectangle(D2D1::RoundedRect(sp, r, r), grad.get());
+            else
+                fill(sp, r, usable ? base : Alpha(base, 0.45f));
+        }
         dc->DrawLine(D2D1::Point2F(sp.left + r * 0.6f, sp.top + 0.5f * s),
                      D2D1::Point2F(sp.right - r * 0.6f, sp.top + 0.5f * s), B(Rgba(0xFFFFFF, 0.14f)), 1.0f * s);
         dc->PushAxisAlignedClip(sp, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -941,12 +1080,12 @@ void MainRenderer::DrawTrayCompareCard(const WindowViewModel& vm, const Theme& t
     const TrayDeckView& d = vm.tray_deck;
     if (!d.cmp_shown || !compositor_ || !compositor_->Dc() || tray_panel_rc_.bottom <= tray_panel_rc_.top) return;
     ID2D1DeviceContext* dc = compositor_->Dc();
-    const ShelfPalette p = MakeShelfPalette(vm.dark, IsHighContrast(), theme);
+    bool dark = ThemeIsDark(theme);
     const float s = scale_;
     D2D1_SIZE_F target = dc->GetSize();
     const TrayCardGeom g = TrayCompareCardGeometry(tray_panel_rc_, s, target.width);
     ComPtr<ID2D1SolidColorBrush> br;
-    dc->CreateSolidColorBrush(p.text, &br);
+    dc->CreateSolidColorBrush(theme.text, &br);
     if (!br.get()) return;
     auto B = [&](const D2D1_COLOR_F& c) { br->SetColor(c); return br.get(); };
     auto fill = [&](const D2D1_RECT_F& r, float radius, const D2D1_COLOR_F& c) {
@@ -971,19 +1110,23 @@ void MainRenderer::DrawTrayCompareCard(const WindowViewModel& vm, const Theme& t
     for (int l = 0; l < 6; ++l) {
         const float grow = (2.0f + 5.0f * static_cast<float>(l)) * s;
         fill(D2D1::RectF(g.box.left - grow + 10.0f * s, g.box.top - grow + 24.0f * s, g.box.right + grow - 10.0f * s,
-                         g.box.bottom + grow + 24.0f * s), r + grow, Rgba(0x000000, (vm.dark ? 0.11f : 0.04f)));
+                         g.box.bottom + grow + 24.0f * s), r + grow, Rgba(0x000000, (dark ? 0.11f : 0.04f)));
     }
-    fill(g.box, r, vm.dark ? Rgba(0x1D222E) : Rgba(0xFFFFFF));
+    auto surface = theme;
+    const bool optical = DrawInFrameFlyout(g.box, r, surface);
+    if (optical) dark = ThemeIsDark(surface);
+    else fill(g.box, r, IsHighContrast() ? theme.surface_flyout : (dark ? Rgba(0x1D222E) : Rgba(0xFFFFFF)));
+    const ShelfPalette p = MakeShelfPalette(dark, IsHighContrast(), surface, optical || painter_.GlassMode());
     dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(g.box.left + 0.5f, g.box.top + 0.5f, g.box.right - 0.5f,
-        g.box.bottom - 0.5f), r, r), B(vm.dark ? Rgba(0xFFFFFF, 0.08f) : Rgba(0x000000, 0.10f)), 1.0f);
+        g.box.bottom - 0.5f), r, r), B(dark ? Rgba(0xFFFFFF, 0.08f) : Rgba(0x000000, 0.10f)), 1.0f);
     const TrayCompareView& cv = d.compare;
     ShelfText(compositor_, ShelfFormat(0), B(p.strong), L"\u21C4 " + l10n::Get(StringId::TrayCompareTwo), g.title);
     if (hot(TrayShelfHit::CardClose)) fill(g.close, 6.0f * s, p.ib_hot);
     DrawShelfIcon(dc, B(p.sub), ShelfIcon::Close, g.close, 14.0f * s);
-    const D2D1_COLOR_F key = vm.dark ? Rgba(0x7D869E) : p.faint;
-    const D2D1_COLOR_F val = vm.dark ? Rgba(0xDFE3F0) : p.text;
-    const D2D1_COLOR_F newer = vm.dark ? Rgba(0x7EE0A8) : Rgba(0x1F9D57);
-    const D2D1_COLOR_F diff = vm.dark ? Rgba(0xFFCF8A) : Rgba(0xB8730E);
+    const D2D1_COLOR_F key = optical || IsHighContrast() ? p.sub : dark ? Rgba(0x7D869E) : p.faint;
+    const D2D1_COLOR_F val = optical || IsHighContrast() ? p.text : dark ? Rgba(0xDFE3F0) : p.text;
+    const D2D1_COLOR_F newer = dark ? Rgba(0x7EE0A8) : Rgba(0x1F9D57);
+    const D2D1_COLOR_F diff = dark ? Rgba(0xFFCF8A) : Rgba(0xB8730E);
     auto cell = [&](int row, int col) {
         const float h = (row == 0 ? 20.0f : 18.0f) * s;
         const float y = g.row_y[row];
@@ -1003,7 +1146,7 @@ void MainRenderer::DrawTrayCompareCard(const WindowViewModel& vm, const Theme& t
     }
     // .res: the content verdict (clickable while it can do something).
     std::wstring res;
-    D2D1_COLOR_F bg = Alpha(p.acc, 0.14f), ink = vm.dark ? Rgba(0xC6CEFF) : p.acc;
+    D2D1_COLOR_F bg = Alpha(p.acc, 0.14f), ink = dark ? Rgba(0xC6CEFF) : p.acc;
     switch (cv.content) {
     case 0: res = l10n::Get(StringId::TrayCmpCheck); break;
     case 1: res = l10n::Get(StringId::TrayCmpChecking); break;

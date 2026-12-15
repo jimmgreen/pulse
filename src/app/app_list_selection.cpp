@@ -1,4 +1,5 @@
 #include "app_list_selection.h"
+#include "../ui/browser_selection.h"
 #include "app_input.h"
 #include "app_navigation.h"
 #include "app_details_tree.h"
@@ -134,8 +135,7 @@ void StopMarqueeAutoScroll(AppState& s) {
 
 // Requests the next frame: on the display clock when the pump runs.
 void RequestMarqueeFrame(AppState& s) {
-    if (s.framePump.Running()) s.framePump.Arm();
-    else if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+    RequestInteractiveDragFrame(s, false);
 }
 } // namespace
 
@@ -211,16 +211,15 @@ void HandleListRowClick(AppState& s, int index, bool ctrl, bool shift) {
     app::Tab* tab = ActiveTab(s);
     if (!tab) return;
     s.listSelection.ClearDeferred();
-    if (shift) {
-        const int focus = tab->FocusIndex();
-        const int anchor = tab->selection_anchor >= 0 ? tab->selection_anchor
-            : (focus >= 0 ? focus : index);
+    const auto gesture = ui::browser::Gesture(true, ctrl, shift);
+    if (gesture == ui::browser::Selection::Range || gesture == ui::browser::Selection::AddRange) {
+        const int anchor = ui::browser::RangeAnchor(tab->selection_anchor, tab->FocusIndex(), index);
         ui::PaneViewModel view;
         app::FillPaneViewModel(view, *s.pane, &s.places);
         // Ctrl+Shift adds the range to what is already selected (Explorer).
-        if (ctrl) tab->AddRange(anchor, index, &view);
+        if (gesture == ui::browser::Selection::AddRange) tab->AddRange(anchor, index, &view);
         else tab->SelectRange(anchor, index, &view);
-    } else if (ctrl) {
+    } else if (gesture == ui::browser::Selection::Toggle) {
         // A selected item remains part of the drag payload. Only a completed
         // Ctrl-click (without a drag) removes it from the selection.
         if (tab->IsSelected(index)) {

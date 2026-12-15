@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <string>
 #include "plugin/host_job.h"
+#include "../../../src/common/child_job.h"
 
 std::wstring Image() { wchar_t p[32768]{}; GetModuleFileNameW(nullptr,p,32768); return p; }
 int wmain(int argc, wchar_t** argv) {
@@ -33,9 +34,9 @@ int wmain(int argc, wchar_t** argv) {
     bool ok=baseline ? SetInformationJobObject(job,JobObjectExtendedLimitInformation,&limits,sizeof(limits))!=FALSE
                      : pulse::desktop::plugin::ConfigureHostJob(job);
     const auto image=Image(); auto cmd=L"\""+image+L"\" --host "+name;
-    STARTUPINFOW start{}; start.cb=sizeof(start); PROCESS_INFORMATION host{};
-    ok=ok && CreateProcessW(image.c_str(),cmd.data(),nullptr,nullptr,FALSE,CREATE_SUSPENDED|CREATE_NO_WINDOW,nullptr,nullptr,&start,&host);
-    ok=ok && AssignProcessToJobObject(job,host.hProcess) && ResumeThread(host.hThread)!=DWORD(-1);
+    PROCESS_INFORMATION host{};
+    ok = ok && pulse::process::CreateJobChild(job, image.c_str(), cmd.data(), CREATE_NO_WINDOW,
+                                             nullptr, {}, {}, host);
     ok=ok && WaitForSingleObject(ready,10000)==WAIT_OBJECT_0 && pid && *pid;
     DWORD host_exit=0; if(host.hProcess)GetExitCodeProcess(host.hProcess,&host_exit);
     std::printf("launch_ok=%d child_pid=%lu host_exit=%lu error=%lu\n",ok,pid?*pid:0,host_exit,GetLastError());

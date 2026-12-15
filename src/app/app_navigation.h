@@ -72,6 +72,7 @@ void RevalidateVisibleFolders(AppState& s);
 // history, then re-lists in the background.
 void FollowMovedFolder(AppState& s, const std::wstring& from, const std::wstring& to);
 void RefreshActiveTab(AppState& s, RefreshReason reason = RefreshReason::Explicit);
+void RefreshFolderFromUser(AppState& s);
 // A BitLocker unlock prompt finished: reload the tabs on that drive and This PC.
 void ApplyBitLockerUnlock(AppState& s, const std::wstring& root, bool unlocked);
 // A share logon (StartNetworkConnect) ended: reload its folders, or say why not.
@@ -157,7 +158,7 @@ bool ShowsFolder(AppState& s, const std::wstring& path);
 // instead of duplicating it.
 void OpenFolderTab(AppState& s, const std::wstring& path);
 // Selects `name` in `tab` now when listed, else once its listing lands.
-void SelectNameInTab(AppState& s, app::Tab& tab, const std::wstring& name);
+void SelectNameInTab(AppState& s, app::Tab& tab, const std::wstring& name, bool direct_reveal = false);
 float TabFlashAmount(const AppState& s, const app::LayoutTab* key);
 // Publishes the tag catalog for tag grouping; true when it changed.
 bool SyncTagGroups(AppState& s);

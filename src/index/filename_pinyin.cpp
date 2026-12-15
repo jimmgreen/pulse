@@ -13,6 +13,15 @@ struct PinyinRange { char32_t begin, end; const uint16_t* table; };
 #undef F
 namespace pulse::index {
 namespace {
+// CollectMatchesLocked can require non-Latin pairs to occur literally only
+// while every transliterated character comes from this alphabet.
+static_assert([] {
+    for (auto reading : pinyin::pinyins)
+        for (char c : reading)
+            if (c < 'a' || c > 'z') return false;
+    return true;
+}());
+
 char32_t ReadCharacter(std::wstring_view text, size_t pos, size_t& width) {
     char32_t c = text[pos];
     width = 1;

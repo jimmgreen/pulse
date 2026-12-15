@@ -2,6 +2,9 @@
 #include "../common/windows_compat.h"
 #include "ui_renderer.h"
 #include "ui_renderer_internal.h"
+#include "settings_page_ids.h"
+#include "settings_scene_art.h"
+#include "window_glass_theme.h"
 #include "store_icons.h"
 #include "ui_layout_icons.h"
 #include "../common/localization.h"
@@ -23,6 +26,38 @@
 namespace pulse::ui {
 
 namespace {
+// Bounds are shared with the backdrop and input; keep the mask through the scrollbar
+// draw and the early return for search results. Flat settings need no extra layer.
+class SettingsContentClip {
+public:
+    SettingsContentClip(ID2D1DeviceContext* dc, const SettingsLayout& layout) : dc_(dc) {
+        if (layout.content_radius <= 0.0f) return;
+        const auto mask = layout.ContentMask();
+        ComPtr<ID2D1Factory> factory;
+        dc->GetFactory(&factory);
+        if (factory.get() && SUCCEEDED(factory->CreateRoundedRectangleGeometry(mask, &geometry_))) {
+            dc->PushLayer(D2D1::LayerParameters1(mask.rect, geometry_.get()), nullptr);
+        } else {
+            // On allocation failure prefer losing a little padding to painting over the rim.
+            auto safe = mask.rect;
+            safe.left += mask.radiusX;
+            safe.right -= mask.radiusX;
+            dc->PushAxisAlignedClip(safe, D2D1_ANTIALIAS_MODE_ALIASED);
+            fallback_ = true;
+        }
+    }
+    ~SettingsContentClip() {
+        if (geometry_.get()) dc_->PopLayer();
+        else if (fallback_) dc_->PopAxisAlignedClip();
+    }
+    SettingsContentClip(const SettingsContentClip&) = delete;
+    SettingsContentClip& operator=(const SettingsContentClip&) = delete;
+private:
+    ID2D1DeviceContext* dc_;
+    ComPtr<ID2D1RoundedRectangleGeometry> geometry_;
+    bool fallback_ = false;
+};
+
 // The shared scrollbar over the content's right edge (thin at rest, full
 // width with its track under the pointer); drawing and dragging share it.
 fluent::ScrollbarSpec SettingsScrollbar(const SettingsLayout& lay, float scale, const WindowViewModel& vm) {
@@ -37,34 +72,114 @@ fluent::ScrollbarSpec SettingsScrollbar(const SettingsLayout& lay, float scale, 
 }
 } // namespace
 
-void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme) {
+void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& base_theme) {
     ID2D1DeviceContext* dc = compositor_->Dc();
     const SettingsLayout lay = MakeSettingsLayout(vm, rect, scale_, title_bar_height_,
                                                   status_height_, &painter_);
-    D2D1_COLOR_F nav_bg = theme.tab_bg;
-    if (vm.backdrop_enabled) {
-        // Follows 侧边栏与标题栏: as before at 10, solid at 0, gone at 100.
-        nav_bg.a = vm.dark ? 0.62f : 0.70f;
-        const int v = std::clamp(vm.frame_transparency, 0, 100);
-        nav_bg.a = v <= 10 ? nav_bg.a + (1.0f - nav_bg.a) * static_cast<float>(10 - v) / 10.0f
-                           : nav_bg.a * static_cast<float>(100 - v) / 90.0f;
+    const bool glass_mode = glass_backdrop_active_ && !IsHighContrast();
+    // In Liquid Glass mode, the Settings left nav sits directly on the unified
+    // ultra-clear L0 shell (using 12 vertical bands for split-backdrop legibility),
+    // while the settings content pane uses preset-adaptive L2 crystal glass.
+    constexpr int kNavBands = 12;
+    struct NavBand {
+        Theme theme{};
+        float veil = 0.0f;
+        bool dark = false;
+    };
+    std::array<NavBand, kNavBands> nav_bands{};
+    const bool nav_per_band = glass_mode && lay.nav.bottom > lay.nav.top + 8.0f;
+    Theme nav_theme = base_theme;
+    Theme content_theme = base_theme;
+    std::optional<Theme> stable_embedded_theme;
+    float nav_veil = 0.0f;
+    float content_veil = 0.0f;
+    if (glass_mode) {
+        const auto nav_m = glass_luma_grid_.SampleZonePx(
+            lay.nav, rect, vm.dark, GlassZoneId::SidebarCard);
+        nav_theme = MakeGlassZoneTheme(base_theme, nav_m, true, GlassZoneRole::Chrome);
+        nav_veil = nav_m.recommended_veil_alpha;
+        if (nav_per_band) {
+            const float bh = (lay.nav.bottom - lay.nav.top) / static_cast<float>(kNavBands);
+            for (int b = 0; b < kNavBands; ++b) {
+                const D2D1_RECT_F brc = D2D1::RectF(
+                    lay.nav.left, lay.nav.top + static_cast<float>(b) * bh,
+                    lay.nav.right, lay.nav.top + static_cast<float>(b + 1) * bh);
+                const auto bm = glass_luma_grid_.SampleZonePx(
+                    brc, rect, vm.dark, static_cast<int>(GlassZoneId::CustomBase) + 16 + b);
+                auto& bd = nav_bands[static_cast<size_t>(b)];
+                bd.theme = MakeGlassZoneTheme(base_theme, bm, true, GlassZoneRole::Chrome);
+                bd.veil = bm.recommended_veil_alpha;
+                bd.dark = bm.light_ink;
+            }
+        }
+        const auto content_m = glass_luma_grid_.SampleZonePx(
+            lay.content, rect, vm.dark, GlassZoneId::SettingsPage);
+        content_theme = MakeGlassZoneTheme(base_theme, content_m, true, GlassZoneRole::SettingsPage);
+        // Quantize continuous EMA luma/veil drift for embedded plugin child HWNDs so live video
+        // wallpaper does not thrash SetEmbeddedSurface / SetThemeOverride at 60 Hz.
+        stable_embedded_theme = MakeGlassZoneTheme(
+            base_theme, StabilizeEmbeddedGlassMetrics(content_m), true, GlassZoneRole::SettingsPage);
+        content_veil = content_m.recommended_veil_alpha;
+        ApplyZoneSurface(nav_theme, true, nav_veil);
     }
-    MakeBrush(dc, nav_bg, brFillHover_);
-    FillRect(dc, brFillHover_.get(), lay.nav.left, lay.nav.top,
-             lay.nav.right - lay.nav.left, lay.nav.bottom - lay.nav.top);
-    FillRect(dc, brStrokeDivider_.get(), lay.nav.right - 1.0f, lay.nav.top, 1.0f,
-             lay.nav.bottom - lay.nav.top);
+    // A plugin's page docked in the content pane uses the pane's glass theme, as this page's own
+    // cards and controls do (ExtensionPanel::SetEmbeddedSurface).
+    embedded_theme_ = stable_embedded_theme;
+    struct SettingsZoneRestore {
+        MainRenderer* self;
+        const Theme* restore;
+        bool active;
+        ~SettingsZoneRestore() {
+            if (active) self->ApplyZoneSurface(*restore, false, 0.0f);
+        }
+    } settings_zone_restore{this, &base_theme, glass_mode};
+
+    bool nav_dark = ThemeIsDark(nav_theme);
+    const bool dark_ui = ThemeIsDark(content_theme);
+    if (!glass_mode) {
+        D2D1_COLOR_F nav_bg = nav_theme.tab_bg;
+        if (vm.backdrop_enabled) {
+            // Follows 侧边栏与标题栏: as before at 10, solid at 0, gone at 100.
+            nav_bg.a = nav_dark ? 0.62f : 0.70f;
+            const int v = std::clamp(vm.frame_transparency, 0, 100);
+            nav_bg.a = v <= 10 ? nav_bg.a + (1.0f - nav_bg.a) * static_cast<float>(10 - v) / 10.0f
+                               : nav_bg.a * static_cast<float>(100 - v) / 90.0f;
+        }
+        MakeBrush(dc, nav_bg, brFillHover_);
+        FillRect(dc, brFillHover_.get(), lay.nav.left, lay.nav.top,
+                 lay.nav.right - lay.nav.left, lay.nav.bottom - lay.nav.top);
+        FillRect(dc, brStrokeDivider_.get(), lay.nav.right - 1.0f, lay.nav.top, 1.0f,
+                 lay.nav.bottom - lay.nav.top);
+    }
+    Theme theme = nav_theme;
+    int active_nav_band = -1;
+    auto apply_nav_band = [&](const D2D1_RECT_F& item_rc) {
+        if (!nav_per_band) return;
+        const float cy = (item_rc.top + item_rc.bottom) * 0.5f;
+        const float t = std::clamp((cy - lay.nav.top) / (std::max)(1.0f, lay.nav.bottom - lay.nav.top), 0.0f, 0.9999f);
+        const int b = std::clamp(static_cast<int>(t * static_cast<float>(kNavBands)), 0, kNavBands - 1);
+        if (b == active_nav_band) return;
+        active_nav_band = b;
+        const auto& bd = nav_bands[static_cast<size_t>(b)];
+        theme = bd.theme;
+        nav_dark = bd.dark;
+        ApplyZoneSurface(theme, true, bd.veil);
+    };
 
     const bool compact_nav = lay.nav.right - lay.nav.left < 100*scale_;
-    const auto search_hint = l10n::Get(l10n::StringId::SettingsFind);
+    apply_nav_band(lay.search_box);
+    const bool main_search = SettingsHubPage(vm.settings_page);
+    const auto search_hint = l10n::Get(vm.settings_hub.mode == HubMode::Edit ? l10n::StringId::SettingsHubCustomizeFind :
+        main_search && lay.search_box.right - lay.search_box.left >= 500 * scale_ ?
+        l10n::StringId::SettingsHubSearchHint : l10n::StringId::SettingsFind);
     fluent::TextFieldSpec search;
     search.bounds = lay.search_box;
     search.leading_glyph = kIconSearch;
     search.compact_leading_glyph = true;
     search.text = vm.settings_search_query;
     search.placeholder = search_hint;
-    search.suppress_text = compact_nav || vm.settings_search_edit_visible;
-    search.hosted_edit = vm.settings_search_edit_visible;
+    search.suppress_text = (compact_nav && !main_search) || vm.settings_search_edit_visible;
+    search.hosted_edit = vm.settings_search_edit_visible && !painter_.GlassMode();
     search.state.focused = vm.settings_search_edit_visible;
     search.state.hovered = IsHovered(vm, HitTestResult::SettingsFind);
     if (lay.search_clear.right > lay.search_clear.left) search.trailing_width = 30.0f;
@@ -75,17 +190,21 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             IsHovered(vm, HitTestResult::SettingsSearchClear) ? theme.fill_hover : kTransparent,
             L"\xE711", L"", theme.text_secondary, true, true, 0.65f);
     }
-    if (compact_nav && !vm.settings_search_edit_visible && !vm.settings_search_query.empty()) {
+    if (compact_nav && !main_search && !vm.settings_search_edit_visible && !vm.settings_search_query.empty()) {
         MakeBrush(dc, theme.accent, brAccent_);
         dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(lay.search_box.right-7*scale_, lay.search_box.top+7*scale_), 3*scale_, 3*scale_), brAccent_.get());
     }
+    apply_nav_band(lay.nav_row[3]);
     MakeBrush(dc, theme.stroke_divider, brStrokeDivider_);
     FillRect(dc, brStrokeDivider_.get(), lay.nav.left+16*scale_, lay.nav_row[3].top-12*scale_,
         lay.nav.right-lay.nav.left-32*scale_, 1);
     // A low window lists 关于 with the other rows; the version line gives way.
-    if (!compact_nav && lay.nav_row[3].bottom + 4*scale_ <= lay.nav.bottom-40*scale_) painter_.DrawText(L"Pulse " + vm.settings_version,
-        D2D1::RectF(lay.nav.left+20*scale_,lay.nav.bottom-40*scale_,lay.nav.right-12*scale_,lay.nav.bottom-16*scale_),
-        compositor_->SmallFormat(),theme.text_secondary);
+    if (!compact_nav && lay.nav_row[3].bottom + 4*scale_ <= lay.nav.bottom-40*scale_) {
+        const D2D1_RECT_F ver_rc = D2D1::RectF(lay.nav.left+20*scale_,lay.nav.bottom-40*scale_,lay.nav.right-12*scale_,lay.nav.bottom-16*scale_);
+        apply_nav_band(ver_rc);
+        painter_.DrawText(L"Pulse " + vm.settings_version, ver_rc,
+            compositor_->SmallFormat(),theme.text_secondary);
+    }
 
     static constexpr pulse::l10n::StringId kNav[] = {
         pulse::l10n::StringId::SettingsGeneral,
@@ -105,6 +224,9 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         pulse::l10n::StringId::AsstPageTitle,
         pulse::l10n::StringId::NativeExtensionSettingsTitle,
         pulse::l10n::StringId::SettingsPageUiLayout,
+        pulse::l10n::StringId::SettingsHubHome,
+        pulse::l10n::StringId::SettingsHubRecent,
+        pulse::l10n::StringId::SettingsHubChanged,
     };
     static_assert(std::size(kNav) == kSettingsNavCount);
     static constexpr const wchar_t* kNavIcon[] = {
@@ -122,6 +244,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         L"\xF5C2",  // AI 助手 (sparkle, as the status bar chip)
         L"\xE713",  // Plugin settings (sub-page)
         L"\xF5C5",  // 界面布局 (UiLayout, as the 界面 title button)
+        L"\xE80F", L"\xE81C", L"\xE9E9",
     };
     static_assert(std::size(kNavIcon) == kSettingsNavCount);
     // Page 5 (快速预览) has no string-table entry; see pack_text. Page 2 is
@@ -143,10 +266,15 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         static_assert(std::size(kGroups) == kSettingsNavGroups);
         for (int g = 0; g < kSettingsNavGroups; ++g) {
             const auto& head = lay.nav_group_label[g];
-            if (head.bottom > head.top)
+            if (head.bottom > head.top) {
+                apply_nav_band(head);
                 painter_.DrawText(pulse::l10n::Get(kGroups[g]), head, compositor_->SmallFormat(), theme.text_secondary);
+            }
             const auto& sep = lay.nav_separator[g];
-            if (sep.right > sep.left) FillRect(dc, brStrokeDivider_.get(), sep.left, sep.top, sep.right - sep.left, 1);
+            if (sep.right > sep.left) {
+                apply_nav_band(sep);
+                FillRect(dc, brStrokeDivider_.get(), sep.left, sep.top, sep.right - sep.left, 1);
+            }
         }
     }
     // Sub-pages keep their parent selected: 系统右键菜单 (6) under 右键菜单,
@@ -165,6 +293,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         if (hovered_row >= 0) {
             const D2D1_RECT_F rc = settings_nav_hover_.Update(
                 1, hovered_row, lay.nav_row[hovered_row], motion_frame_, now, 120);
+            apply_nav_band(rc);
             MakeBrush(dc, theme.fill_hover, brFillSelected_);
             FillRoundedRect(dc, brFillSelected_.get(), rc.left, rc.top,
                             rc.right - rc.left, rc.bottom - rc.top, 6.0f * scale_);
@@ -173,9 +302,13 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             lay.nav_row[nav_page].bottom > lay.nav_row[nav_page].top) {
             const D2D1_RECT_F rc = settings_nav_pill_.Update(
                 1, nav_page, lay.nav_row[nav_page], motion_frame_, now, 200);
+            apply_nav_band(rc);
             MakeBrush(dc, theme.fill_selected, brFillSelected_);
             FillRoundedRect(dc, brFillSelected_.get(), rc.left, rc.top,
                             rc.right - rc.left, rc.bottom - rc.top, 6.0f * scale_);
+            if (glass_mode) {
+                DrawGlassCapsuleSpecularRim(dc, rc, 6.0f * scale_, scale_, nav_dark, false);
+            }
             MakeBrush(dc, theme.accent, brFillSelected_);
             const float bar_h = (std::min)(20.0f * scale_, (rc.bottom - rc.top) * 0.45f);
             FillRoundedRect(dc, brFillSelected_.get(), rc.left, (rc.top + rc.bottom - bar_h) * 0.5f, 3*scale_, bar_h, 1.5f*scale_);
@@ -188,6 +321,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         const bool active = nav_page == i;
         const auto& rc = lay.nav_row[i];
         if (rc.bottom <= rc.top || rc.right <= rc.left) continue;
+        apply_nav_band(rc);
         const bool matched = vm.settings_search_query.empty() || std::any_of(vm.settings_search_results.begin(), vm.settings_search_results.end(), [i](const auto& result) {
             const int mapped = result.page == 6 ? 2 : (result.page == kSettingsPageAi || result.page == kSettingsPageNativeExtensions) ? 8 : result.page;
             return mapped == i;
@@ -212,7 +346,8 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             case 3: g = UilG(CI::Info); break;
             default: break;
             }
-            const auto color = !matched ? theme.text_disabled : active ? theme.accent : theme.text_secondary;
+            const auto active_accent = glass_mode ? GlassAccentInk(theme.accent, nav_dark) : theme.accent;
+            const auto color = !matched ? theme.text_disabled : active ? active_accent : theme.text_secondary;
             if (g.s[0]) {
                 const float cx = rc.left + (compact_nav ? 13.0f : 12.0f) * scale_ + 11.0f * scale_, cy = (rc.top + rc.bottom) * 0.5f;
                 DrawUilIcon(g.s[1], D2D1::RectF(cx - 9.0f * scale_, cy - 9.0f * scale_, cx + 9.0f * scale_, cy + 9.0f * scale_), color, color);
@@ -220,17 +355,32 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                      kNavIcon[i], L"*", color, 0.85f);
         }
         MakeBrush(dc, matched ? theme.text : theme.text_disabled, brText_);
-        if (!compact_nav) DrawTextRect(dc, compositor_->TextFormat(), brText_.get(), nav_label(i),
-                     rc.left + 42.0f * scale_, rc.top, rc.right - rc.left - (vm.settings_search_query.empty() ? 48.0f : 72.0f) * scale_,
-                     rc.bottom - rc.top);
+        if (!compact_nav) {
+            const bool counter = (i == 7 && vm.settings_shortcut_issues > 0) || (i == 8 && vm.settings_pack_updates > 0) ||
+                                 (i == kSettingsChanged && vm.settings_hub.changed);
+            const bool is_new = (i == kSettingsPageAssistant && vm.settings_assistant_new) || i == kSettingsPageUiLayout;
+            const int badge_count = i == 7 ? vm.settings_shortcut_issues : i == 8 ? vm.settings_pack_updates : vm.settings_hub.changed;
+            const float trailing = !vm.settings_search_query.empty() ? 28.0f : is_new ? 60.0f :
+                counter ? (badge_count > 9 ? 41.0f : 32.0f) : 6.0f;
+            const auto title = nav_label(i);
+            const float width = rc.right - rc.left - (42.0f + trailing) * scale_;
+            auto* format = MeasureTextWidth(compositor_->DwriteFactory(), compositor_->TextFormat(), title) > width ?
+                compositor_->SmallFormat() : compositor_->TextFormat();
+            DrawTextRect(dc, format, brText_.get(), title, rc.left + 42.0f * scale_, rc.top, width, rc.bottom - rc.top);
+        }
         if (!vm.settings_search_query.empty()) {
             const auto count = std::count_if(vm.settings_search_results.begin(), vm.settings_search_results.end(), [i](const auto& result) {
                 const int mapped = result.page == 6 ? 2 : (result.page == kSettingsPageAi || result.page == kSettingsPageNativeExtensions) ? 8 : result.page;
                 return mapped == i;
             });
-            if (count > 0) painter_.DrawText(std::to_wstring(count),
+            if (count > 0 && !compact_nav) painter_.DrawText(std::to_wstring(count),
                 D2D1::RectF(rc.right-26*scale_, rc.top, rc.right-4*scale_, rc.bottom), compositor_->SmallFormat(), theme.accent);
             continue;
+        }
+        if (i == kSettingsChanged && vm.settings_hub.changed && !compact_nav) {
+            painter_.DrawText(std::to_wstring(vm.settings_hub.changed),
+                D2D1::RectF(rc.right-38*scale_,rc.top,rc.right-10*scale_,rc.bottom), compositor_->SmallFormat(),
+                theme.text_secondary,fluent::HorizontalAlignment::Right);
         }
         // 快捷键: a red count of the keys that may not work (taken / IME);
         // 增强包: an accent count of the packs with a newer release.
@@ -242,7 +392,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                 ? D2D1::RectF(rc.left + 26.0f * scale_, rc.top + 4.0f * scale_, rc.left + 26.0f * scale_ + bw, rc.top + 20.0f * scale_)
                 : D2D1::RectF(rc.right - 10.0f * scale_ - bw, mid - 9.0f * scale_, rc.right - 10.0f * scale_, mid + 9.0f * scale_);
             painter_.FillRoundedRect(badge, (badge.bottom - badge.top) * 0.5f, i == 8 ? theme.accent
-                                     : vm.dark ? D2D1::ColorF(0xE6716B) : D2D1::ColorF(0xC2413A));
+                                     : nav_dark ? D2D1::ColorF(0xE6716B) : D2D1::ColorF(0xC2413A));
             painter_.DrawText(count, badge, compositor_->SmallFormat(), D2D1::ColorF(0xFFFFFF),
                               fluent::HorizontalAlignment::Center);
         }
@@ -259,7 +409,48 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             painter_.DrawBadge(spec);
         }
     }
+    if (glass_mode) {
+        theme = content_theme;
+        ApplyZoneSurface(theme, true, content_veil);
+    }
 
+    auto draw_search_match = [&](const std::wstring& title, const D2D1_RECT_F& bounds,
+                                 IDWriteTextFormat* format, D2D1_COLOR_F color, D2D1_COLOR_F accent) {
+        if (bounds.right <= bounds.left || title.empty()) return;
+        ComPtr<IDWriteTextLayout> matched_title;
+        if (FAILED(compositor_->DwriteFactory()->CreateTextLayout(title.c_str(), static_cast<UINT32>(title.size()),
+                format, bounds.right-bounds.left, bounds.bottom-bounds.top, &matched_title))) {
+            painter_.DrawText(title, bounds, format, color);
+            return;
+        }
+        matched_title->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        matched_title->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        matched_title->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        std::wstring folded = title, query = vm.settings_search_query;
+        std::transform(folded.begin(), folded.end(), folded.begin(), towlower);
+        std::transform(query.begin(), query.end(), query.begin(), towlower);
+        MakeBrush(dc, accent, brAccent_);
+        for (size_t start = 0; start < query.size();) {
+            while (start < query.size() && iswspace(query[start])) ++start;
+            size_t end = start;
+            while (end < query.size() && !iswspace(query[end])) ++end;
+            const auto token = query.substr(start, end-start);
+            if (!token.empty()) {
+                for (size_t pos = folded.find(token); pos != std::wstring::npos; pos = folded.find(token, pos+token.size())) {
+                    const DWRITE_TEXT_RANGE range{static_cast<UINT32>(pos), static_cast<UINT32>(token.size())};
+                    matched_title->SetDrawingEffect(brAccent_.get(), range);
+                    matched_title->SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, range);
+                }
+            }
+            start = end;
+        }
+        MakeBrush(dc, color, brText_);
+        compositor_->DrawTextLayout(D2D1::Point2F(bounds.left, bounds.top), matched_title.get(),
+                                    brText_.get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    };
+#include "settings_discovery_draw.inc"
+
+    SettingsContentClip content_clip(dc, lay);
     if (!vm.settings_search_query.empty()) {
         dc->PushAxisAlignedClip(lay.content, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         painter_.DrawText(l10n::Get(l10n::StringId::SettingsFind) + L" · " + std::to_wstring(vm.settings_search_results.size()),
@@ -280,30 +471,8 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             if (bounds.bottom < lay.content.top || bounds.top > lay.content.bottom) continue;
             MakeBrush(dc, static_cast<int>(i) == vm.settings_search_selected ? WithAlpha(theme.accent, 0.14f) : theme.surface_card, brFillInput_);
             dc->FillRoundedRectangle(D2D1::RoundedRect(bounds, 8*scale_, 8*scale_), brFillInput_.get());
-            ComPtr<IDWriteTextLayout> matched_title;
-            const float text_width = (std::max)(1.0f, bounds.right-bounds.left-28*scale_);
-            if (SUCCEEDED(compositor_->DwriteFactory()->CreateTextLayout(result.title.c_str(), static_cast<UINT32>(result.title.size()),
-                compositor_->TextFormat(), text_width, 28*scale_, &matched_title))) {
-                matched_title->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-                std::wstring folded = result.title, query = vm.settings_search_query;
-                std::transform(folded.begin(), folded.end(), folded.begin(), towlower);
-                std::transform(query.begin(), query.end(), query.begin(), towlower);
-                MakeBrush(dc, theme.accent, brAccent_);
-                for (size_t start = 0; start < query.size();) {
-                    while (start < query.size() && iswspace(query[start])) ++start;
-                    size_t end = start;
-                    while (end < query.size() && !iswspace(query[end])) ++end;
-                    const auto token = query.substr(start, end-start);
-                    if (!token.empty()) for (size_t pos = folded.find(token); pos != std::wstring::npos; pos = folded.find(token, pos+token.size())) {
-                        const DWRITE_TEXT_RANGE range{static_cast<UINT32>(pos), static_cast<UINT32>(token.size())};
-                        matched_title->SetDrawingEffect(brAccent_.get(), range);
-                        matched_title->SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, range);
-                    }
-                    start = end;
-                }
-                MakeBrush(dc, theme.text, brText_);
-                compositor_->DrawTextLayout(D2D1::Point2F(bounds.left+14*scale_, bounds.top+6*scale_), matched_title.get(), brText_.get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            }
+            draw_search_match(result.title, D2D1::RectF(bounds.left+14*scale_, bounds.top+6*scale_,
+                              bounds.right-14*scale_,bounds.top+34*scale_), compositor_->TextFormat(), theme.text, theme.accent);
             painter_.DrawText(result.category, D2D1::RectF(bounds.left+14*scale_, bounds.top+34*scale_, bounds.right-14*scale_, bounds.bottom-6*scale_), compositor_->SmallFormat(), theme.text_secondary);
         }
         dc->PopAxisAlignedClip();
@@ -365,7 +534,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             MakeBrush(dc, theme.fill_hover, brFillHover_);
             FillRoundedRect(dc, brFillHover_.get(), crumb.left, crumb.top, crumb.right - crumb.left, crumb.bottom - crumb.top, 5*scale_);
         }
-        const D2D1_COLOR_F link = vm.dark ? MixColor(theme.accent, HexColor(0xFFFFFF), 0.3f) : theme.accent;
+        const D2D1_COLOR_F link = dark_ui ? GlassAccentInk(theme.accent, true) : theme.accent;
         DrawStoreIcon(dc, StoreIcon::ChevronLeft, D2D1::RectF(crumb.left + 4*scale_, crumb.top + 6*scale_, crumb.left + 18*scale_, crumb.bottom - 6*scale_), link);
         painter_.DrawText(l10n::Get(l10n::StringId::StoreTitle), D2D1::RectF(crumb.left + 22*scale_, crumb.top, crumb.right, crumb.bottom),
                           compositor_->TextFormat(), link);
@@ -1020,7 +1189,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                     D2D1::RoundedRect(D2D1::RectF(card.left + 1.0f, card.top + 1.0f, card.right - 1.0f, card.bottom - 1.0f),
                                       7.0f * scale_, 7.0f * scale_), &clip);
                 if (clip.get()) dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), clip.get()), nullptr);
-                MakeBrush(dc, WithAlpha(theme.text, vm.dark ? 0.035f : 0.024f), brFillHover_);
+                MakeBrush(dc, WithAlpha(theme.text, dark_ui ? 0.045f : 0.028f), brFillHover_);
                 dc->FillRectangle(D2D1::RectF(card.left, reset.top, card.right, card.bottom), brFillHover_.get());
                 if (clip.get()) dc->PopLayer();
             }
@@ -1187,7 +1356,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                     fluent::BadgeSpec spec{};
                     spec.bounds = D2D1::RectF(x, y, x + bw, y + badge_h);
                     spec.text = label;
-                    StyleReleaseBadge(spec, tag, vm.dark, painter_.HighContrast());
+                    StyleReleaseBadge(spec, tag, dark_ui, painter_.HighContrast());
                     painter_.DrawBadge(spec);
                     return bw;
                 };
@@ -1459,10 +1628,18 @@ D2D1_RECT_F MainRenderer::NativeSettingsRect(float window_w, float window_h, con
     return MakeSettingsLayout(vm, D2D1::RectF(0, 0, window_w, window_h), scale_,
         title_bar_height_, status_height_, &painter_).native_settings_content;
 }
+float MainRenderer::NativeSettingsHeaderScrollMax(float window_w, float window_h, const WindowViewModel& vm) const {
+    if (vm.settings_page != kSettingsPageNativeExtensions || !vm.settings_search_query.empty()) return 0.0f;
+    return MakeSettingsLayout(vm, D2D1::RectF(0, 0, window_w, window_h), scale_,
+        title_bar_height_, status_height_, &painter_).native_header_scroll_max;
+}
 
 D2D1_RECT_F MainRenderer::SettingsDropdownBounds(const WindowViewModel& vm, int index, float window_w, float window_h) const {
     const auto l=MakeSettingsLayout(vm,D2D1::RectF(0,0,window_w,window_h),scale_,title_bar_height_,status_height_,&painter_);
     if(index==13) return l.double_click_interval_choice;
+    if(index==14) return l.theme_pack_choice;
+    if(index==15) return l.icon_theme_choice;
+    if(index==kSettingsDropdownOpenWithMru) return l.context_open_with_mru_choice;
     if(index>=10 && index<=12) return l.integration_choice[index-10];
     if(index==3) return l.assistant.model_choice;
     if(index==4) return l.assistant.voice_service;
@@ -1491,6 +1668,27 @@ float MainRenderer::SettingsDestinationOffset(const WindowViewModel& vm, int set
     D2D1_RECT_F target{};
     switch(static_cast<I>(setting_id)) {
     case I::SettingsTheme: target=l.theme_row;break;
+    case I::SettingsThemePack: target=l.theme_pack_card;break;
+    case I::SettingsIconTheme: target=l.icon_theme_card;break;
+    case I::SettingsNameHighlight: target=l.name_highlight_card.bottom > l.name_highlight_card.top ? l.name_highlight_card : l.click_open_card;break;
+    case I::SettingsHoverSelect: target=l.hover_select_row.bottom > l.hover_select_row.top ? l.hover_select_row : l.click_open_card;break;
+    case I::IntegrationMaster: target=l.default_manager_row;break;
+    case I::SettingsChangeDays: target=l.change_days_row;break;
+    case I::ListMtimeFade: target=vm.settings_mtime.style ? l.mtime_toggle_row[0] : l.mtime_style_card;break;
+    case I::ListMtimeBold: target=vm.settings_mtime.style ? l.mtime_toggle_row[1] : l.mtime_style_card;break;
+    case I::ListMtimeTree: target=vm.settings_mtime.style ? l.mtime_toggle_row[2] : l.mtime_style_card;break;
+    case I::ListMtimeOtherViews: target=vm.settings_mtime.style ? l.mtime_toggle_row[3] : l.mtime_style_card;break;
+    case I::ListMtimeFlash: target=vm.settings_mtime.style ? l.mtime_toggle_row[4] : l.mtime_style_card;break;
+    case I::PreviewTrigger: target=l.trigger_row;break;
+    case I::HoverDelay: target=l.hover_delay_row.bottom > l.hover_delay_row.top ? l.hover_delay_row : l.trigger_row;break;
+    case I::CardSize: target=l.hover_size_row.bottom > l.hover_size_row.top ? l.hover_size_row : l.trigger_row;break;
+    case I::HoldPreviewTitle: target=l.hold_row;break;
+    case I::PreviewSizeTitle: target=l.preview_size_row;break;
+    case I::PreviewRememberSize: target=l.preview_remember_row;break;
+    case I::PreviewSpaceTitle: target=l.space_row;break;
+    case I::PreviewLoopTitle: target=l.loop_row;break;
+    case I::UilSizeSidebar: target=l.uil_size_card[0];break;
+    case I::UilSizeSearch: target=l.uil_size_card[2];break;
     case I::SettingsThemeColor: target=l.accent_card;break;
     case I::SettingsWindowEffect: target=l.effect_card;break;
     case I::MenuAcrylic: target=l.menu_acrylic_row;break;
@@ -1518,6 +1716,9 @@ float MainRenderer::SettingsDestinationOffset(const WindowViewModel& vm, int set
     case I::SettingsCloseLastTab: target=l.close_last_tab_row;break;
     case I::SettingsCloseTabDoubleClick: target=l.close_tab_double_click_row;break;
     case I::SettingsSidebarNewTab: target=l.sidebar_new_tab_row;break;
+    case I::SettingsDimInactivePanes: target=l.dim_inactive_panes_row;break;
+    case I::SettingsContextLargeIcons: target=l.context_icon_style_row;break;
+    case I::SettingsOpenWithMru: target=l.context_open_with_mru_row;break;
     case I::SettingsConfirmDelete: target=l.confirm_delete_row;break;
     case I::SettingsOpenFolders: target=l.integration_cover[0];break;
     case I::SettingsRowHeight: target=l.density_card;break;
@@ -1573,7 +1774,8 @@ float MainRenderer::SettingsDestinationOffset(const WindowViewModel& vm, int set
     case I::SettingsHints: target=l.hints_row;break;
     case I::SettingsHintsReset: target=l.hints_reset_row;break;
     case I::SettingsTransfer: target=l.transfer_card;break;
-    case I::SettingsDoubleClickInterval: target=l.double_click_interval_card;break;
+    case I::SettingsDoubleClickInterval: target=l.double_click_interval_card.bottom > l.double_click_interval_card.top ?
+        l.double_click_interval_card : l.click_open_card;break;
     case I::SettingsBlankClickBack: target=l.blank_click_row;break;
     case I::SettingsWinE: target=l.integration_cover[2];break;
     case I::SettingsThisPc: target=l.integration_cover[1];break;
@@ -1607,7 +1809,7 @@ float MainRenderer::SettingsDestinationOffset(const WindowViewModel& vm, int set
     case I::LayoutTglTabs: target=l.uil_toggle_row[0];break;
     case I::LayoutRowAddress: target=l.uil_seg_card[2];break;
     case I::LayoutRowCommands: target=l.uil_seg_card[1];break;
-    case I::UilToolbarLabels: target=l.uil_toggle_row[8];break;
+    case I::UilToolbarLabels: target=l.uil_labels_card;break;
     case I::LayoutTglStatus: target=l.uil_toggle_row[3];break;
     case I::UilView: target=l.uil_seg_card[4];break;
     case I::UilSecTitle: target=l.uil_tb_count>0 ? l.uil_tb_row[0] : l.uil_tb_actions;break;

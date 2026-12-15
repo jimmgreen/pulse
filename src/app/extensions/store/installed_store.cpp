@@ -46,10 +46,12 @@ struct InstalledStoreService::Impl {
     void Reset(InstalledStorePhase phase) {
         const auto generation = snapshot.generation + 1;
         const auto restart = snapshot.pending_restart;
-        // Keep last immutable rows visible while preparing/committing a command.
+        const bool installed_current = snapshot.installed_current;
+        // Keep the last confirmed rows visible while reading or changing the registry.
         auto installed = snapshot.installed;
         snapshot = {}; snapshot.generation = generation; snapshot.phase = phase;
         snapshot.pending_restart = restart; snapshot.installed = std::move(installed);
+        snapshot.installed_current = installed_current;
     }
     uint64_t Submit(Request request) {
         uint64_t generation;
@@ -57,7 +59,11 @@ struct InstalledStoreService::Impl {
             std::lock_guard lock(mutex);
             if (stopping) return snapshot.generation;
             CancelWork(); Reset(request.command == Command::Refresh ? InstalledStorePhase::Loading : InstalledStorePhase::Preparing);
-            if (request.command == Command::Refresh) snapshot.installed.reset();
+            if (snapshot.installed && snapshot.installed->root != request.root.lexically_normal()) {
+                snapshot.installed.reset();
+                snapshot.installed_current = false;
+            }
+            if (request.command == Command::Refresh) snapshot.installed_current = false;
             generation = request.generation = snapshot.generation;
             pending = std::move(request);
         }
@@ -119,7 +125,8 @@ struct InstalledStoreService::Impl {
                         } else out.phase = InstalledStorePhase::Ready;
                         if (read && !request.cancel->load()) {
                             InstalledSnapshot installed;
-                            if (operations.read(request.root, installed, out.error)) out.installed = std::make_shared<const InstalledSnapshot>(std::move(installed));
+                            out.installed_current = operations.read(request.root, installed, out.error);
+                            if (out.installed_current) out.installed = std::make_shared<const InstalledSnapshot>(std::move(installed));
                             else out.phase = InstalledStorePhase::Failed;
                         }
                     }
@@ -159,6 +166,7 @@ bool InstalledStoreService::Confirm(uint64_t generation, StoreChangeConsent cons
         auto request = std::move(*impl_->ready); impl_->ready.reset();
         request.command = Impl::Command::Commit; request.consent = consent;
         impl_->pending = std::move(request); impl_->snapshot.phase = InstalledStorePhase::Committing;
+        impl_->snapshot.installed_current = false;
     }
     impl_->wake.notify_one(); impl_->changed.notify_all(); return true;
 }

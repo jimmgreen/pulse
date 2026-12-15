@@ -1,0 +1,1487 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Pulse 打开 / 另存为对话框 · 新版设计稿</title>
+<style>
+:root {
+  --bg: #EEF0EF; --win: #F7F8F7; --pane: #FFFFFF; --side: #F3F4F3; --card: #FFFFFF;
+  --stroke: #E1E4E2; --stroke2: #D2D6D4; --text: #1B1F1D; --text2: #5E6662; --text3: #8A928E;
+  --accent: #527D70; --accent-fg: #3F6B5E; --on-accent: #FFFFFF;
+  --sel: rgba(82,125,112,.10); --sel-line: rgba(82,125,112,.42); --hover: rgba(0,0,0,.035);
+  --ok: #1F7A4D; --ok-bg: #E3F4EA; --warn: #9A5B00; --warn-bg: #FFF4DE; --bad: #B4262A; --bad-bg: #FDE7E7;
+  --shadow: 0 18px 50px rgba(20,30,25,.18), 0 2px 8px rgba(20,30,25,.08);
+  --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+}
+:root[data-theme="dark"] {
+  --bg: #161A18; --win: #202523; --pane: #1A1E1C; --side: #1E2321; --card: #262B29;
+  --stroke: #313835; --stroke2: #3C4440; --text: #E8ECEA; --text2: #A8B1AD; --text3: #7D8682;
+  --accent: #6E9C8E; --accent-fg: #93C2B3; --on-accent: #0E1F1A;
+  --sel: rgba(110,156,142,.17); --sel-line: rgba(147,194,179,.5); --hover: rgba(255,255,255,.045);
+  --ok: #5FD39A; --ok-bg: rgba(95,211,154,.12); --warn: #F2B85B; --warn-bg: rgba(242,184,91,.12); --bad: #FF8A8A; --bad-bg: rgba(255,138,138,.12);
+  --shadow: 0 18px 50px rgba(0,0,0,.5), 0 2px 8px rgba(0,0,0,.3);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.45 var(--font); }
+button { font: inherit; color: inherit; }
+svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+svg.i.s { width: 14px; height: 14px; }
+svg.i.l { width: 20px; height: 20px; }
+
+/* ---------- page chrome ---------- */
+.top { position: sticky; top: 0; z-index: 9; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 12px 24px; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--stroke); }
+.top h1 { font-size: 15px; margin: 0 12px 0 0; font-weight: 600; }
+.seg { display: inline-flex; padding: 2px; border: 1px solid var(--stroke); border-radius: 8px; background: var(--card); }
+.seg button { border: 0; background: none; padding: 5px 12px; border-radius: 6px; cursor: pointer; color: var(--text2); }
+.seg button[aria-pressed="true"] { background: var(--sel); color: var(--accent-fg); font-weight: 600; }
+.top .sp { flex: 1; }
+.stage { display: flex; flex-direction: column; align-items: center; padding: 28px 24px 12px; }
+
+/* ---------- window ---------- */
+.win { width: 1120px; height: 720px; background: var(--win); border: 1px solid var(--stroke2); border-radius: 10px; box-shadow: var(--shadow); display: grid; grid-template-rows: 40px 48px auto minmax(0,1fr) auto; grid-template-columns: minmax(0,1fr); overflow: hidden; position: relative; }
+.title { display: flex; align-items: center; gap: 10px; padding: 0 0 0 14px; }
+.appmark { width: 18px; height: 18px; border-radius: 4px; background: linear-gradient(135deg,#31A8FF,#0B5CAD); color: #fff; font: 700 9px/18px var(--font); text-align: center; }
+.title .t { font-weight: 600; }
+.title .t small { font-weight: 400; color: var(--text2); margin-left: 6px; }
+.title .sp { flex: 1; }
+.title .x { width: 46px; height: 40px; display: grid; place-items: center; color: var(--text2); }
+
+.bar { display: flex; align-items: center; gap: 6px; padding: 0 12px; }
+.ib { width: 32px; height: 32px; display: grid; place-items: center; border: 0; background: none; border-radius: 6px; color: var(--text2); cursor: pointer; }
+.ib:hover { background: var(--hover); }
+.ib[disabled] { opacity: .4; }
+.addr { flex: 1; height: 32px; display: flex; align-items: center; gap: 2px; padding: 0 6px 0 10px; background: var(--card); border: 1px solid var(--stroke); border-radius: 6px; min-width: 0; }
+.crumb { padding: 3px 6px; border-radius: 4px; white-space: nowrap; color: var(--text); cursor: pointer; }
+.crumb:hover { background: var(--hover); }
+.crumb.last { font-weight: 600; }
+.sep { color: var(--text3); }
+.addr .hint { margin-left: auto; color: var(--text3); font-size: 12px; white-space: nowrap; display: flex; gap: 6px; align-items: center; }
+.kc { display: inline-block; padding: 0 5px; min-width: 18px; text-align: center; border: 1px solid var(--stroke2); border-bottom-width: 2px; border-radius: 4px; font: 11px/16px var(--font); color: var(--text2); background: var(--card); }
+.search { width: 250px; height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 10px; background: var(--card); border: 1px solid var(--stroke); border-radius: 6px; color: var(--text3); }
+.search.focus { border-bottom: 2px solid var(--accent); color: var(--text); }
+.search input { border: 0; outline: 0; background: none; flex: 1; font: inherit; color: var(--text); min-width: 0; }
+
+/* the "go to" strip: replaces the recent-thumbnail band */
+.goto { display: flex; align-items: center; gap: 6px; padding: 0 12px 8px; overflow: hidden; }
+#heads { position: relative; }
+.goto.more { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 72px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 72px), transparent); }
+.gnext { position: absolute; right: 10px; top: 0; width: 28px; height: 28px; border-radius: 14px; border: 1px solid var(--stroke); background: var(--card); display: grid; place-items: center; color: var(--text2); cursor: pointer; }
+.goto .cap { color: var(--text3); font-size: 12px; margin-right: 2px; white-space: nowrap; }
+.chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 1px solid var(--stroke); border-radius: 14px; background: var(--card); white-space: nowrap; cursor: pointer; font-size: 12.5px; }
+.chip:hover { border-color: var(--stroke2); background: color-mix(in srgb, var(--card) 92%, var(--accent)); }
+.chip .q { color: var(--text3); }
+.chip.on { background: var(--sel); border-color: var(--sel-line); color: var(--accent-fg); }
+.chip.hot { border-color: var(--sel-line); }
+.chip .dot { width: 6px; height: 6px; border-radius: 3px; background: var(--accent); }
+.chip .kc { margin-left: 2px; }
+.vsep { width: 1px; height: 18px; background: var(--stroke); margin: 0 4px; flex: none; }
+
+/* ---------- body ---------- */
+.body { display: grid; grid-template-columns: 208px 1fr 292px; min-height: 0; border-top: 1px solid var(--stroke); }
+.body.nopreview { grid-template-columns: 208px 1fr; }
+.side { background: var(--side); padding: 10px 8px; overflow: auto; border-right: 1px solid var(--stroke); }
+.sg { margin-bottom: 10px; }
+.sg h4 { margin: 4px 8px 4px; font-size: 11.5px; font-weight: 600; color: var(--text3); display: flex; align-items: center; justify-content: space-between; }
+.si { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border-radius: 6px; cursor: pointer; white-space: nowrap; overflow: hidden; }
+.si:hover { background: var(--hover); }
+.si.on { background: var(--sel); color: var(--accent-fg); font-weight: 600; position: relative; }
+.si.on::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 2px; background: var(--accent); }
+.si .n { margin-left: auto; color: var(--text3); font-size: 11.5px; font-weight: 400; }
+.drive { display: block; height: auto; padding: 6px 8px; }
+.drive .r { display: flex; align-items: center; gap: 8px; }
+.meter { height: 4px; border-radius: 2px; background: var(--stroke); margin: 5px 0 0 24px; overflow: hidden; }
+.meter i { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
+.drive small { display: block; margin-left: 24px; color: var(--text3); font-size: 11px; }
+
+.main { display: grid; grid-template-rows: auto minmax(0,1fr); min-width: 0; min-height: 0; background: var(--pane); }
+.filters { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--stroke); flex-wrap: nowrap; overflow: hidden; white-space: nowrap; }
+.filters > * { flex: none; }
+.ib.sm { width: 28px; height: 26px; position: relative; }
+.ib.sync .dot { position: absolute; right: 4px; top: 4px; width: 5px; height: 5px; border-radius: 3px; background: var(--accent); }
+.fchip { height: 26px; padding: 0 10px; display: inline-flex; align-items: center; gap: 6px; border-radius: 13px; border: 1px solid var(--stroke); background: var(--pane); font-size: 12px; cursor: pointer; color: var(--text2); }
+.fchip.on { background: var(--sel); border-color: var(--sel-line); color: var(--accent-fg); font-weight: 600; }
+.fchip .c { color: var(--text3); font-weight: 400; }
+.filters .sp { flex: 1; }
+.viewseg { display: inline-flex; border: 1px solid var(--stroke); border-radius: 6px; overflow: hidden; }
+.viewseg button { border: 0; background: none; width: 30px; height: 26px; display: grid; place-items: center; color: var(--text2); cursor: pointer; }
+.viewseg button.on { background: var(--sel); color: var(--accent-fg); }
+
+.list { overflow: auto; position: relative; min-height: 0; padding-bottom: 6px; }
+.thead, .row { display: grid; grid-template-columns: 30px minmax(220px,1fr) 128px 86px 96px; align-items: center; padding: 0 12px; }
+.thead { position: sticky; top: 0; z-index: 1; height: 30px; background: var(--pane); color: var(--text3); font-size: 12px; border-bottom: 1px solid var(--stroke); }
+.thead span.sorted { color: var(--text); font-weight: 600; }
+.grp { padding: 10px 12px 4px 42px; font-size: 11.5px; font-weight: 600; color: var(--text3); }
+.row { height: 34px; border-radius: 6px; margin: 0 6px; padding: 0 6px; cursor: default; }
+.row:hover { background: var(--hover); }
+.row.sel { background: var(--sel); box-shadow: inset 0 0 0 1px var(--sel-line); }
+.row.dim { opacity: .42; }
+.row .nm { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.row .nm b { font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .m { color: var(--text2); font-size: 12px; white-space: nowrap; }
+.ft { width: 20px; height: 20px; border-radius: 4px; display: grid; place-items: center; font: 700 7.5px/1 var(--font); color: #fff; }
+.ft.folder { background: none; }
+.tag { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 9px; font-size: 11px; background: var(--sel); color: var(--accent-fg); white-space: nowrap; flex: none; }
+.tag.warn { background: var(--warn-bg); color: var(--warn); }
+.tag.new { background: var(--ok-bg); color: var(--ok); }
+mark { background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; border-radius: 2px; padding: 0 1px; }
+
+/* preview pane */
+.prev { border-left: 1px solid var(--stroke); background: var(--side); padding: 14px; overflow: auto; display: flex; flex-direction: column; gap: 12px; }
+.pv { height: 176px; border-radius: 8px; overflow: hidden; border: 1px solid var(--stroke); position: relative; background: var(--card); }
+.pv .badge { position: absolute; left: 8px; bottom: 8px; background: rgba(0,0,0,.55); color: #fff; font-size: 11px; padding: 1px 7px; border-radius: 9px; }
+.pname { font-weight: 600; font-size: 14px; word-break: break-all; }
+.psub { color: var(--text2); font-size: 12px; margin-top: 2px; }
+.kv { display: grid; grid-template-columns: 64px 1fr; gap: 5px 10px; font-size: 12px; }
+.kv dt { color: var(--text3); }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
+.pact { display: flex; gap: 6px; flex-wrap: wrap; }
+.btn { height: 30px; padding: 0 12px; border: 1px solid var(--stroke2); border-radius: 6px; background: var(--card); cursor: pointer; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.btn:hover { background: color-mix(in srgb, var(--card) 94%, var(--text)); }
+.btn.s { height: 26px; padding: 0 9px; font-size: 12px; }
+.btn.pri { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.btn.pri:hover { filter: brightness(1.06); }
+.btn.pri[disabled] { opacity: .45; cursor: default; filter: none; }
+.btn.ghost { border-color: transparent; background: none; color: var(--accent-fg); }
+.arch { border: 1px solid var(--stroke); border-radius: 8px; background: var(--card); padding: 6px 0; font-size: 12px; }
+.arch div { display: flex; align-items: center; gap: 8px; padding: 3px 10px; }
+.arch div span:last-child { margin-left: auto; color: var(--text3); }
+.ptext { border: 1px solid var(--stroke); border-radius: 8px; background: var(--card); padding: 10px; font: 11.5px/1.55 Consolas, "Cascadia Mono", monospace; color: var(--text2); white-space: pre; overflow: hidden; height: 176px; }
+
+/* footer */
+.foot { border-top: 1px solid var(--stroke); padding: 10px 14px 12px; display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; background: var(--win); }
+.frow { display: flex; align-items: center; gap: 10px; }
+.flabel { width: 56px; color: var(--text2); flex: none; }
+.field { flex: 1; height: 32px; display: flex; align-items: center; gap: 6px; padding: 0 10px; background: var(--card); border: 1px solid var(--stroke); border-radius: 6px; min-width: 0; }
+.field.focus { border-bottom: 2px solid var(--accent); }
+.field input { border: 0; outline: 0; background: none; flex: 1; font: inherit; color: var(--text); min-width: 0; }
+.field .ext { color: var(--text3); }
+.dd { height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 10px; background: var(--card); border: 1px solid var(--stroke); border-radius: 6px; white-space: nowrap; cursor: pointer; }
+.dd .q { color: var(--text3); }
+.basket { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; overflow: hidden; }
+.bchip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 4px 0 6px; border-radius: 6px; background: var(--card); border: 1px solid var(--stroke); font-size: 12px; white-space: nowrap; }
+.bchip .x { width: 18px; height: 18px; display: grid; place-items: center; border-radius: 4px; color: var(--text3); cursor: pointer; }
+.bchip .x:hover { background: var(--hover); color: var(--text); }
+.status { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text2); min-width: 0; }
+.status.ok { color: var(--ok); }
+.status.warn { color: var(--warn); }
+.status.bad { color: var(--bad); }
+.status .muted { color: var(--text3); }
+.toggle { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; white-space: nowrap; color: var(--text2); font-size: 12.5px; }
+.cb { width: 16px; height: 16px; border-radius: 4px; border: 1px solid var(--stroke2); display: grid; place-items: center; background: var(--card); }
+.cb.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.sugg { display: flex; align-items: center; gap: 6px; margin-left: 66px; flex-wrap: wrap; }
+.sugg .cap { color: var(--text3); font-size: 12px; }
+.sg-chip { height: 24px; padding: 0 9px; border-radius: 12px; border: 1px dashed var(--stroke2); background: none; font-size: 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; color: var(--text2); }
+.sg-chip:hover { border-style: solid; border-color: var(--sel-line); color: var(--accent-fg); background: var(--sel); }
+.fmt { display: inline-flex; border: 1px solid var(--stroke); border-radius: 6px; overflow: hidden; background: var(--card); }
+.fmt button { border: 0; background: none; height: 30px; padding: 0 12px; cursor: pointer; color: var(--text2); border-right: 1px solid var(--stroke); }
+.fmt button:last-child { border-right: 0; }
+.fmt button.on { background: var(--sel); color: var(--accent-fg); font-weight: 600; }
+.fmtnote { font-size: 12px; color: var(--text3); }
+.banner { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 8px; background: var(--warn-bg); color: var(--warn); font-size: 12.5px; }
+.banner b { color: var(--text); font-weight: 600; }
+.banner .sp { flex: 1; }
+.banner.okb { background: var(--ok-bg); color: var(--ok); }
+.frow .sp { flex: 1; }
+
+/* jump popup (type-to-go in the address bar) */
+.pop { position: absolute; left: 96px; top: 84px; width: 560px; background: var(--card); border: 1px solid var(--stroke2); border-radius: 8px; box-shadow: var(--shadow); padding: 6px; z-index: 4; display: none; }
+.pop.show { display: block; }
+.pop .h { font-size: 11.5px; color: var(--text3); padding: 6px 10px 4px; font-weight: 600; }
+.pop .it { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 6px; }
+.pop .it.on { background: var(--sel); }
+.pop .it .p { color: var(--text3); font-size: 12px; }
+.pop .it .kc { margin-left: auto; }
+.pop .tip { border-top: 1px solid var(--stroke); margin-top: 6px; padding: 7px 10px 3px; font-size: 11.5px; color: var(--text3); display: flex; gap: 14px; }
+
+/* notes */
+.notes { max-width: 1120px; margin: 8px auto 60px; padding: 0 24px; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.note { background: var(--card); border: 1px solid var(--stroke); border-radius: 10px; padding: 14px 16px; }
+.note h3 { margin: 0 0 8px; font-size: 14px; display: flex; gap: 8px; align-items: center; }
+.note ul { margin: 0; padding-left: 18px; }
+.note li { margin: 4px 0; color: var(--text2); }
+.note li b { color: var(--text); font-weight: 600; }
+.note.wide { grid-column: 1 / -1; }
+.pri-tag { font-size: 11px; padding: 1px 7px; border-radius: 9px; background: var(--sel); color: var(--accent-fg); font-weight: 600; }
+table.cmp { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+table.cmp th, table.cmp td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--stroke); vertical-align: top; }
+table.cmp th { color: var(--text3); font-weight: 600; font-size: 12px; }
+table.cmp td:first-child { white-space: nowrap; font-weight: 600; }
+/* format control: few formats inline, many behind 更多, *.* as 任意格式 */
+.fmt button.more { color: var(--text2); }
+.fmt button.more.open { background: var(--hover); }
+.fmt button.any { display: inline-flex; align-items: center; gap: 5px; border-left: 1px solid var(--stroke2); }
+.fmt button.any.on svg { color: var(--accent-fg); }
+.fmt-static { height: 32px; display: inline-flex; align-items: center; gap: 6px; padding: 0 12px; border: 1px solid var(--stroke); border-radius: 6px; background: var(--card); white-space: nowrap; }
+.fmt-static .q, .sortinfo .q { color: var(--text3); font-weight: 400; }
+.fchip.zero { color: var(--text3); }
+.fnote { font-size: 12px; color: var(--text3); white-space: nowrap; }
+.sortinfo { color: var(--text2); gap: 6px; }
+.sortinfo .q { margin-left: 2px; font-size: 11.5px; }
+.grp { display: flex; align-items: center; gap: 10px; }
+.grp .gl { flex: 1; height: 1px; background: var(--stroke); margin-right: 6px; }
+.empty { display: grid; justify-items: center; gap: 4px; padding: 56px 0; color: var(--text2); }
+.empty .q { color: var(--text3); font-size: 12px; }
+.fpop { position: absolute; width: 380px; background: var(--card); border: 1px solid var(--stroke2); border-radius: 8px; box-shadow: var(--shadow); padding: 6px; z-index: 6; display: none; }
+.fpop.show { display: block; }
+.fpop .fsearch { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; margin-bottom: 4px; border: 1px solid var(--stroke); border-bottom: 2px solid var(--accent); border-radius: 6px; color: var(--text3); }
+.fpop .fsearch input { border: 0; outline: 0; background: none; flex: 1; font: inherit; color: var(--text); min-width: 0; }
+.fpop .frows { max-height: 300px; overflow: auto; }
+.fpop .frow2 { display: grid; grid-template-columns: 18px minmax(0,1fr) auto auto; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border-radius: 6px; cursor: pointer; }
+.fpop .frow2:hover { background: var(--hover); }
+.fpop .frow2.on { background: var(--sel); }
+.fpop .frow2 .ck { color: var(--accent-fg); display: grid; place-items: center; }
+.fpop .frow2 .fl { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fpop .frow2 .fl b { font-weight: 600; }
+.fpop .frow2 .fl .q, .fpop .frow2 .fe { color: var(--text3); font-size: 12px; }
+.fpop .frow2 .fe { white-space: nowrap; max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+.fpop .frow2 .fc { color: var(--text3); font-size: 11.5px; min-width: 18px; text-align: right; }
+.fpop .fempty { padding: 18px 10px; color: var(--text3); text-align: center; }
+.fpop .tip { border-top: 1px solid var(--stroke); margin-top: 6px; padding: 7px 8px 3px; font-size: 11.5px; color: var(--text3); display: flex; gap: 14px; }
+.hidden { display: none !important; }
+
+/* ---------- 来自 Pulse: the main window's selection and the staging tray ---------- */
+.pband { display: flex; align-items: center; gap: 8px; padding: 0 12px 8px; overflow: hidden; white-space: nowrap; }
+.pband > * { flex: none; }
+.pband .logo { width: 18px; height: 18px; display: block; }
+.pgrp { display: inline-flex; align-items: center; gap: 4px; height: 34px; padding: 0 4px 0 10px; border: 1px solid var(--stroke); border-radius: 8px; background: var(--card); }
+.pgrp .gt { font-size: 12px; color: var(--text2); margin-right: 4px; }
+.pgrp .gt .q { color: var(--text3); }
+.pf { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px 0 4px; border-radius: 6px; cursor: pointer; font-size: 12.5px; }
+.pf:hover { background: var(--hover); }
+.pf.on { background: var(--sel); box-shadow: inset 0 0 0 1px var(--sel-line); color: var(--accent-fg); }
+.pf.no { opacity: .42; cursor: default; }
+.pf.no:hover { background: none; }
+.pf .ft { width: 18px; height: 18px; font-size: 7px; }
+.pf.more { color: var(--text3); padding: 0 8px; }
+.pgrp .btn.s { margin-left: 4px; }
+.bchip .tray { color: var(--accent-fg); }
+.foot .flabel.n { width: auto; white-space: nowrap; flex: none; }
+.basket { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); }
+
+/* ---------- drag in from Pulse ---------- */
+#dragfx { position: absolute; inset: 0; pointer-events: none; z-index: 6; }
+.dropzone { position: absolute; border: 2px dashed var(--accent); border-radius: 8px; background: color-mix(in srgb, var(--accent) 7%, transparent); display: grid; place-items: center; }
+.dropzone .dz { display: grid; justify-items: center; gap: 4px; color: var(--accent-fg); font-weight: 600; background: var(--card); padding: 14px 22px; border-radius: 10px; box-shadow: var(--shadow); }
+.dropzone .dz small { color: var(--text2); font-weight: 400; font-size: 12px; }
+.row.drop { background: var(--sel); box-shadow: inset 0 0 0 2px var(--accent); }
+.dghost { position: absolute; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.dghost .cur { position: absolute; left: -2px; top: -2px; z-index: 1; }
+.dghost .gimg { width: 72px; height: 48px; margin: 14px 0 0 12px; border-radius: 6px; opacity: .88; box-shadow: 0 6px 18px rgba(0,0,0,.25); background: linear-gradient(135deg,#1D3B35,#3E7466 55%,#E9B872); }
+.dghost .gbadge { margin-left: 12px; display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 12px; background: var(--accent); color: var(--on-accent); font-size: 12px; font-weight: 600; white-space: nowrap; box-shadow: 0 2px 8px rgba(0,0,0,.18); }
+.dghost .gbadge.copy { background: var(--card); color: var(--text); border: 1px solid var(--stroke2); font-weight: 400; }
+.dghost .ghint { margin-left: 14px; font-size: 11.5px; color: var(--text2); background: var(--card); border-radius: 4px; padding: 0 4px; }
+.cmenu { position: absolute; width: 236px; background: var(--card); border: 1px solid var(--stroke2); border-radius: 8px; box-shadow: var(--shadow); padding: 4px; pointer-events: auto; }
+.cmenu .mi { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: 5px; font-size: 13px; }
+.cmenu .mi.def { font-weight: 600; background: var(--hover); }
+.cmenu .mi .k { margin-left: auto; color: var(--text3); font-size: 12px; font-weight: 400; }
+.cmenu .msep { height: 1px; background: var(--stroke); margin: 4px 6px; }
+.crumb.arc { display: inline-flex; align-items: center; gap: 5px; }
+
+/* ---------- toast (mouse actions in this mockup) ---------- */
+.toast { position: absolute; left: 50%; bottom: 128px; transform: translateX(-50%); background: var(--text); color: var(--win); padding: 7px 14px; border-radius: 8px; font-size: 12.5px; opacity: 0; transition: opacity .18s; pointer-events: none; z-index: 8; white-space: nowrap; }
+.toast.show { opacity: .94; }
+
+/* ---------- after saving: how Pulse picks the file up ---------- */
+.after { width: 1120px; display: grid; gap: 14px; }
+.after .ahead { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-radius: 10px; background: var(--ok-bg); color: var(--ok); }
+.after .ahead b { color: var(--text); }
+.acards { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.acard { background: var(--card); border: 1px solid var(--stroke); border-radius: 10px; padding: 14px 16px; display: grid; gap: 12px; align-content: start; }
+.acard .ah { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.acard ul { margin: 0; padding-left: 18px; }
+.acard li { margin: 3px 0; color: var(--text2); }
+.acard li b { color: var(--text); font-weight: 600; }
+.mini { background: var(--win); border: 1px solid var(--stroke2); border-radius: 8px; overflow: hidden; }
+.mini .mh { height: 36px; display: flex; align-items: center; gap: 4px; padding: 0 10px; border-bottom: 1px solid var(--stroke); }
+.mini .mh img { width: 16px; height: 16px; margin-right: 6px; }
+.mini .mtab { height: 26px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border-radius: 6px; font-size: 12px; color: var(--text2); }
+.mini .mtab.on { background: var(--pane); color: var(--text); font-weight: 600; box-shadow: 0 0 0 1px var(--stroke); }
+.mini .mlist { background: var(--pane); padding: 4px 0 6px; }
+.mini .mrow { display: grid; grid-template-columns: 28px minmax(0,1fr) 92px 64px; align-items: center; height: 30px; margin: 0 6px; padding: 0 6px; border-radius: 6px; font-size: 12.5px; }
+.mini .mrow .m { color: var(--text2); font-size: 12px; white-space: nowrap; }
+.mini .mrow.sel { background: var(--sel); box-shadow: inset 0 0 0 1px var(--sel-line); }
+.mini .mrow .nm { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
+.desk { position: relative; height: 216px; border-radius: 8px; overflow: hidden; border: 1px solid var(--stroke2); background: linear-gradient(160deg, color-mix(in srgb, var(--accent) 30%, var(--bg)), var(--bg) 70%); }
+.desk .task { position: absolute; left: 0; right: 0; bottom: 0; height: 30px; background: color-mix(in srgb, var(--win) 85%, transparent); border-top: 1px solid var(--stroke); }
+.ntoast { position: absolute; right: 12px; bottom: 42px; width: 330px; background: var(--card); border: 1px solid var(--stroke2); border-radius: 8px; box-shadow: var(--shadow); padding: 12px 14px; display: grid; gap: 4px; }
+.ntoast .nh { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text3); }
+.ntoast .nh img { width: 14px; height: 14px; }
+.ntoast .nt { font-weight: 600; }
+.ntoast .ns { color: var(--text2); font-size: 12px; }
+.ntoast .na { display: flex; gap: 6px; margin-top: 6px; }
+.st-done { font-size: 11px; padding: 1px 7px; border-radius: 9px; background: var(--hover); color: var(--text3); font-weight: 600; white-space: nowrap; }
+/* ---------- 暂存托盘 in the sidebar (docked, as in the main window) ---------- */
+#traysg { border-radius: 8px; padding-bottom: 2px; }
+#traysg h4 .tact { font-weight: 600; color: var(--accent-fg); cursor: pointer; }
+#traysg h4 .tn2 { color: var(--text3); font-weight: 400; margin-left: 4px; }
+.si.ti .tname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.si.ti .ft { width: 18px; height: 18px; font-size: 6.5px; flex: none; }
+.si.ti .cb { width: 14px; height: 14px; flex: none; }
+.si.ti.no { opacity: .42; cursor: default; }
+.si.ti.no:hover { background: none; }
+.si.ti.pick { background: var(--sel); color: var(--accent-fg); }
+.si.tmore { color: var(--text3); font-size: 12px; }
+.si.tsave { color: var(--accent-fg); }
+.thumbt { width: 18px; height: 18px; border-radius: 4px; flex: none; position: relative; overflow: hidden; background: linear-gradient(135deg,#B9C7C1,#7E968C); }
+.thumbt.shot { background: #DDE3E8; }
+.thumbt.shot::before { content: ""; position: absolute; left: 2px; right: 2px; top: 2px; height: 3px; border-radius: 1px; background: #8A9AA8; }
+.thumbt.shot::after { content: ""; position: absolute; left: 2px; top: 7px; width: 9px; height: 8px; border-radius: 1px; background: #AFC0CC; }
+.thumbt.web { background: linear-gradient(135deg,#F2C6A0,#C46A4A 60%,#5B3A48); }
+#traysg.drop { outline: 2px dashed var(--accent); outline-offset: 1px; background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.tdrop { margin: 2px 6px 4px; height: 30px; display: flex; align-items: center; justify-content: center; gap: 6px; border-radius: 6px; color: var(--accent-fg); font-weight: 600; font-size: 12px; background: var(--card); border: 1px solid var(--sel-line); }
+.shakehint { position: absolute; display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 12px; background: var(--card); border: 1px solid var(--stroke2); color: var(--text2); font-size: 12px; white-space: nowrap; box-shadow: 0 2px 8px rgba(0,0,0,.1); }
+.dghost .gimg.echo { position: absolute; top: 0; opacity: .22; box-shadow: none; }
+.st-new { font-size: 11px; padding: 1px 7px; border-radius: 9px; background: var(--ok-bg); color: var(--ok); font-weight: 600; white-space: nowrap; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="i-back" viewBox="0 0 16 16"><path d="M10 3 5 8l5 5"/></symbol>
+    <symbol id="i-fwd" viewBox="0 0 16 16"><path d="m6 3 5 5-5 5"/></symbol>
+    <symbol id="i-up" viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5V5h-2.5"/></symbol>
+    <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2"/><path d="m10.2 10.2 3.3 3.3"/></symbol>
+    <symbol id="i-x" viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 16 16"><path d="M1.8 4.2c0-.8.6-1.4 1.4-1.4h3l1.4 1.5h5.2c.8 0 1.4.6 1.4 1.4v6.1c0 .8-.6 1.4-1.4 1.4H3.2c-.8 0-1.4-.6-1.4-1.4z"/></symbol>
+    <symbol id="i-star" viewBox="0 0 16 16"><path d="m8 2.2 1.8 3.7 4 .6-2.9 2.8.7 4L8 11.4l-3.6 1.9.7-4L2.2 6.5l4-.6z"/></symbol>
+    <symbol id="i-down" viewBox="0 0 16 16"><path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10"/></symbol>
+    <symbol id="i-desk" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="8" rx="1.2"/><path d="M6 14h4M8 11v3"/></symbol>
+    <symbol id="i-doc" viewBox="0 0 16 16"><path d="M4 1.8h5.2L12.5 5v8.2c0 .6-.4 1-1 1h-7.5c-.6 0-1-.4-1-1V2.8c0-.6.4-1 1-1z"/><path d="M9 2v3.2h3.3"/></symbol>
+    <symbol id="i-img" viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="11" rx="1.5"/><circle cx="6" cy="6.3" r="1.2"/><path d="m2.5 12 3.8-3.6 2.6 2.4 1.8-1.6 2.8 2.6"/></symbol>
+    <symbol id="i-drive" viewBox="0 0 16 16"><rect x="1.8" y="4" width="12.4" height="8" rx="1.5"/><path d="M4.5 9.5h2"/><circle cx="11.5" cy="9.5" r=".5"/></symbol>
+    <symbol id="i-clip" viewBox="0 0 16 16"><rect x="3.5" y="2.8" width="9" height="11.2" rx="1.3"/><path d="M6 2.8V2h4v.8M6 7h4M6 9.6h4"/></symbol>
+    <symbol id="i-tab" viewBox="0 0 16 16"><rect x="1.8" y="3" width="12.4" height="10" rx="1.4"/><path d="M1.8 6h5V3"/></symbol>
+    <symbol id="i-win" viewBox="0 0 16 16"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.4"/><path d="M1.8 5.6h12.4"/></symbol>
+    <symbol id="i-hist" viewBox="0 0 16 16"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9M2.5 2.5v2.6h2.6M8 5v3.2l2.2 1.4"/></symbol>
+    <symbol id="i-list" viewBox="0 0 16 16"><path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.1M2.5 8h.1M2.5 12h.1"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 16 16"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></symbol>
+    <symbol id="i-pane" viewBox="0 0 16 16"><rect x="1.8" y="2.5" width="12.4" height="11" rx="1.4"/><path d="M10 2.5v11"/></symbol>
+    <symbol id="i-check" viewBox="0 0 16 16"><path d="m3.5 8.3 2.8 2.8 6.2-6.4"/></symbol>
+    <symbol id="i-warn" viewBox="0 0 16 16"><path d="M8 2.2 14.3 13H1.7z"/><path d="M8 6.5v3M8 11.3v.1"/></symbol>
+    <symbol id="i-info" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M8 7.3v3.6M8 5.2v.1"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5" y="5" width="8.5" height="8.5" rx="1.3"/><path d="M11 5V3.8c0-.7-.6-1.3-1.3-1.3H3.8c-.7 0-1.3.6-1.3 1.3v5.9c0 .7.6 1.3 1.3 1.3H5"/></symbol>
+    <symbol id="i-open" viewBox="0 0 16 16"><path d="M9 2.5h4.5V7M13.5 2.5 7.5 8.5M11.5 9.5v3c0 .6-.4 1-1 1h-7c-.6 0-1-.4-1-1v-7c0-.6.4-1 1-1h3"/></symbol>
+    <symbol id="i-box" viewBox="0 0 16 16"><path d="m8 1.8 5.6 3v6.4L8 14.2 2.4 11.2V4.8z"/><path d="M2.6 4.9 8 7.8l5.4-2.9M8 7.8v6.2"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 16 16"><path d="M9.8 2 14 6.2l-1.6.6-2.4 2.4-.3 3L6.8 9.3 3 13M6.8 9.3 3.8 6.3l3-.3 2.4-2.4z"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+    <symbol id="i-newf" viewBox="0 0 16 16"><path d="M1.8 4.2c0-.8.6-1.4 1.4-1.4h3l1.4 1.5h5.2c.8 0 1.4.6 1.4 1.4v6.1c0 .8-.6 1.4-1.4 1.4H3.2c-.8 0-1.4-.6-1.4-1.4z"/><path d="M8 7v4M6 9h4"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 16 16"><path d="M4.5 12.5a3 3 0 0 1-.3-6A4 4 0 0 1 12 6.2a2.9 2.9 0 0 1 .3 6.3z"/></symbol>
+    <symbol id="i-sort" viewBox="0 0 16 16"><path d="M5 3v10M2.5 10.5 5 13l2.5-2.5M11 13V3M8.5 5.5 11 3l2.5 2.5"/></symbol>
+    <symbol id="i-asterisk" viewBox="0 0 16 16"><path d="M8 3v10M3.7 5.5l8.6 5M3.7 10.5l8.6-5"/></symbol>
+    <symbol id="i-tray" viewBox="0 0 16 16"><path d="M2 9.5h3.2l1.3 2h3l1.3-2H14M2 9.5 4 4h8l2 5.5V13H2z"/></symbol>
+    <symbol id="i-git" viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.6"/><circle cx="4.5" cy="12" r="1.6"/><circle cx="11.5" cy="6.5" r="1.6"/><path d="M4.5 5.6v4.8M11.5 8.1c0 2-2.5 2.4-6 3"/></symbol>
+  </defs>
+</svg>
+
+<div class="top">
+  <h1>Pulse 打开 / 另存为 · 新版设计稿</h1>
+  <div class="seg" id="modes">
+    <button data-s="open" aria-pressed="true">打开</button>
+    <button data-s="multi">打开 · 多选</button>
+    <button data-s="jump">打开 · 打字跳转</button>
+    <button data-s="pulse">打开 · 来自 Pulse</button>
+    <button data-s="drag">打开 · 从 Pulse 拖入</button>
+    <button data-s="zip">打开 · 压缩包内</button>
+    <button data-s="shake">打开 · 摇一摇收进托盘</button>
+    <button data-s="save">另存为</button>
+    <button data-s="clash">另存为 · 重名</button>
+    <button data-s="savetray">另存为 · 存到暂存托盘</button>
+    <button data-s="saved">另存为 · 保存后</button>
+  </div>
+  <div class="seg hidden" id="dz" title="拖到哪里">
+    <button data-dz="blank" aria-pressed="true">拖到空白处</button>
+    <button data-dz="folder">拖到文件夹上</button>
+    <button data-dz="right">右键拖入</button>
+  </div>
+  <div class="seg" id="scen" title="程序传入的文件类型">
+    <button data-sc="ps4" aria-pressed="true">4 种格式</button>
+    <button data-sc="ps23">23 种格式</button>
+    <button data-sc="note">文本 + *.*</button>
+    <button data-sc="any">只有 *.*</button>
+  </div>
+  <span class="sp"></span>
+  <div class="seg" id="theme">
+    <button data-t="light" aria-pressed="true">浅色</button>
+    <button data-t="dark">深色</button>
+  </div>
+</div>
+
+<div class="stage">
+<div class="win" id="win">
+  <!-- title -->
+  <div class="title">
+    <span class="appmark" id="appmark">Ps</span>
+    <span class="t" id="wtitle">打开<small>Photoshop</small></span>
+    <span class="sp"></span>
+    <span class="x"><svg class="i"><use href="#i-x"/></svg></span>
+  </div>
+
+  <!-- address / search -->
+  <div class="bar">
+    <button class="ib"><svg class="i"><use href="#i-back"/></svg></button>
+    <button class="ib" disabled><svg class="i"><use href="#i-fwd"/></svg></button>
+    <button class="ib"><svg class="i"><use href="#i-up"/></svg></button>
+    <div class="addr" id="addr">
+      <svg class="i s" style="color:var(--text3)"><use href="#i-drive"/></svg>
+      <span class="crumb">D:</span><span class="sep">›</span>
+      <span class="crumb">项目</span><span class="sep">›</span>
+      <span class="crumb">品牌升级 2026</span><span class="sep">›</span>
+      <span class="crumb last" id="leaf">设计稿-v3</span>
+      <span class="hint">打字跳转 <span class="kc">Ctrl</span><span class="kc">L</span></span>
+    </div>
+    <div class="search" id="search">
+      <svg class="i s"><use href="#i-search"/></svg>
+      <input id="q" placeholder="在 设计稿-v3 中筛选" autocomplete="off">
+      <span class="kc">Ctrl F</span>
+    </div>
+  </div>
+
+  <!-- go-to strip -->
+  <div id="heads"><div class="goto" id="goto"></div><div class="pband hidden" id="pband"></div></div>
+
+  <!-- body -->
+  <div class="body" id="body">
+    <aside class="side">
+      <div class="sg" id="traysg"></div>
+      <div class="sg">
+        <h4 id="apphead">Photoshop 常用 <svg class="i s" title="固定到本程序"><use href="#i-pin"/></svg></h4>
+        <div class="si on"><svg class="i"><use href="#i-folder"/></svg>设计稿-v3<span class="n">12</span></div>
+        <div class="si"><svg class="i"><use href="#i-folder"/></svg>素材库</div>
+        <div class="si"><svg class="i"><use href="#i-folder"/></svg>导出</div>
+      </div>
+      <div class="sg">
+        <h4>位置</h4>
+        <div class="si"><svg class="i"><use href="#i-down"/></svg>下载</div>
+        <div class="si"><svg class="i"><use href="#i-desk"/></svg>桌面</div>
+        <div class="si"><svg class="i"><use href="#i-doc"/></svg>文档</div>
+        <div class="si"><svg class="i"><use href="#i-img"/></svg>图片</div>
+        <div class="si"><svg class="i"><use href="#i-cloud"/></svg>OneDrive</div>
+      </div>
+      <div class="sg">
+        <h4>此电脑</h4>
+        <div class="si drive"><div class="r"><svg class="i"><use href="#i-drive"/></svg>系统 (C:)</div><div class="meter"><i style="width:78%"></i></div><small>剩余 52 GB / 237 GB</small></div>
+        <div class="si drive"><div class="r"><svg class="i"><use href="#i-drive"/></svg>数据 (D:)</div><div class="meter"><i style="width:42%"></i></div><small>剩余 212 GB / 465 GB</small></div>
+        <div class="si"><svg class="i"><use href="#i-box"/></svg>NAS · 共享<span class="n">网络</span></div>
+      </div>
+    </aside>
+
+    <section class="main">
+      <div class="filters" id="filters"></div>
+      <div class="list" id="list"></div>
+    </section>
+
+    <aside class="prev" id="prev"></aside>
+  </div>
+
+  <!-- footer -->
+  <div class="foot" id="foot"></div>
+
+  <!-- format list (更多) -->
+  <div class="fpop" id="fmtpop"></div>
+
+  <!-- jump popup -->
+  <div class="pop" id="pop">
+    <div class="h">文件夹 · 3 个匹配　<span style="font-weight:400">拼音首字母 / 路径片段都能找</span></div>
+    <div class="it on"><svg class="i"><use href="#i-folder"/></svg><div><div><mark>导出</mark>-社媒尺寸</div><div class="p">D:\项目\品牌升级 2026\</div></div><span class="kc">Enter</span></div>
+    <div class="it"><svg class="i"><use href="#i-folder"/></svg><div><div><mark>导出</mark></div><div class="p">D:\项目\品牌升级 2026\设计稿-v3\ · Photoshop 上次保存到这里</div></div></div>
+    <div class="it"><svg class="i"><use href="#i-folder"/></svg><div><div>2025 年<mark>导出</mark>归档</div><div class="p">E:\归档\</div></div></div>
+    <div class="h">文件 · 2 个匹配</div>
+    <div class="it"><svg class="i"><use href="#i-img"/></svg><div><div>banner-<mark>导出</mark>-1080.png</div><div class="p">…\导出-社媒尺寸\ · 打开所在文件夹并选中</div></div></div>
+    <div class="it"><svg class="i"><use href="#i-img"/></svg><div><div>logo-<mark>导出</mark>.svg</div><div class="p">…\素材库\</div></div></div>
+    <div class="tip"><span><span class="kc">↑↓</span> 选择</span><span><span class="kc">Enter</span> 进入</span><span><span class="kc">Tab</span> 补全路径</span><span><span class="kc">Esc</span> 返回</span></div>
+  </div>
+  <div id="dragfx"></div>
+  <div class="toast" id="toast"></div>
+</div>
+
+<!-- after saving (the dialog is gone; Pulse takes over) -->
+<div class="after hidden" id="after">
+  <div class="ahead"><svg class="i"><use href="#i-check"/></svg><span>Photoshop 已保存 <b>banner-v4.png</b> 到 D:\项目\品牌升级 2026\设计稿-v3 · 对话框已关闭，下一步通常是去 Pulse 里发送或检查它</span></div>
+  <div class="acards">
+    <div class="acard">
+      <div class="ah"><span class="pri-tag">情况 A</span>Pulse 有标签正显示这个文件夹</div>
+      <div class="mini">
+        <div class="mh"><img src="assets/pulse-logo.svg" alt=""><span class="mtab">下载</span><span class="mtab on">设计稿-v3</span><span class="mtab">素材库</span></div>
+        <div class="mlist">
+          <div class="mrow sel"><span class="ft" style="background:#2E9E6A">PNG</span><span class="nm">banner-v4.png <span class="st-new">新</span></span><span class="m">今天 11:52</span><span class="m">2.6 MB</span></div>
+          <div class="mrow"><span class="ft" style="background:#1473E6">PSD</span><span class="nm">banner-v3.psd</span><span class="m">今天 11:42</span><span class="m">84.2 MB</span></div>
+          <div class="mrow"><span class="ft" style="background:#2E9E6A">PNG</span><span class="nm">banner-v3.png</span><span class="m">今天 11:40</span><span class="m">2.4 MB</span></div>
+          <div class="mrow"><span class="ft" style="background:#2E9E6A">PNG</span><span class="nm">hero-手机版.png</span><span class="m">今天 09:05</span><span class="m">1.1 MB</span></div>
+        </div>
+      </div>
+      <ul>
+        <li>选中新文件并滚到能看见的位置；<b>不切换标签、不激活 Pulse 窗口</b>，不打断还在用的 Photoshop</li>
+        <li>那个标签里已经有选中项、正在重命名或拖动时<b>不改选择</b>，只给新文件加「新」标记</li>
+        <li>不需要开关：只改一个已经打开着这个文件夹的标签，不会弹出任何东西</li>
+      </ul>
+    </div>
+    <div class="acard">
+      <div class="ah"><span class="pri-tag">情况 B</span>没有标签显示这个文件夹</div>
+      <div class="desk">
+        <div class="ntoast">
+          <div class="nh"><img src="assets/pulse-logo.svg" alt="">Pulse</div>
+          <div class="nt">已保存 banner-v4.png</div>
+          <div class="ns">设计稿-v3 · 2.6 MB · 来自 Photoshop</div>
+          <div class="na"><span class="btn s pri"><svg class="i s"><use href="#i-open"/></svg>在 Pulse 中显示</span><span class="btn s"><svg class="i s"><use href="#i-copy"/></svg>复制路径</span></div>
+        </div>
+        <div class="task"></div>
+      </div>
+      <ul>
+        <li>只在勾选了「保存后 · 在 Pulse 中显示」时出现（另存为预览栏里的开关，<b>按程序记住</b>）</li>
+        <li>点「在 Pulse 中显示」：新标签页打开这个文件夹并选中文件；Pulse 在托盘里时把窗口带回来</li>
+        <li>等程序把文件写完（大小不再变化）再提示，不定位到写了一半的文件</li>
+      </ul>
+    </div>
+  </div>
+</div>
+</div>
+
+<div class="notes">
+  <div class="note wide">
+    <h3><span class="pri-tag">本轮</span>和 Pulse 联动：按真实场景</h3>
+    <table class="cmp">
+      <tr><th style="width:150px">场景</th><th>现在</th><th>新设计</th><th style="width:230px">为什么</th></tr>
+      <tr><td>上传、发送<br><span style="font-weight:400;color:var(--text3)">网页上传、微信、邮件附件</span></td><td>文件已经在 Pulse 里选好了，对话框里还得重新找一遍；「已打开的文件夹」只能带到文件夹</td><td><b>「Pulse 主窗口里选中的」</b>一行（顶部切到「打开 · 来自 Pulse」）：点一下或 <span class="kc">Alt 0</span> 直接交给程序，不用切换文件夹。程序打不开时这一行不出现。暂存托盘在侧栏顶部（见下一节）</td><td>省掉的是「第二次找文件」，这是对话框里最费时间的一步</td></tr>
+      <tr><td>从 Pulse 拖文件进对话框</td><td>会被<b>复制到对话框当前文件夹</b>，多出一份副本</td><td><b>拖到列表空白处 = 使用这个文件</b>；拖到文件夹那一行才复制或移动（和主窗口拖放一致）；<b>右键拖入</b>松开后弹菜单（顶部切到「打开 · 从 Pulse 拖入」）</td><td>在对话框里拖文件进来，本意是「用它」；现在的行为会悄悄制造副本</td></tr>
+      <tr><td>多选和暂存托盘</td><td>对话框有自己的「篮子」，Pulse 有暂存托盘，两套概念</td><td>不再叫篮子：底部只是<b>「已选」</b>，管这一次对话框；<b>暂存托盘</b>管以后，停在侧栏顶部。托盘里的项勾选即加入已选，<b>「全部加入」</b>一次加完；对话框里点选的文件不写回托盘；打开后可选「从暂存托盘移出」</td><td>一个管这一次，一个管以后，不重复</td></tr>
+      <tr><td>导出、另存为之后</td><td>还得回 Pulse 再找刚保存的文件</td><td>（顶部切到「另存为 · 保存后」）已有标签显示这个文件夹：<b>直接选中新文件</b>，不抢焦点；没有：按开关托盘提示，点一下打开</td><td>保存之后的下一步多半在 Pulse 里：发送、检查、整理</td></tr>
+      <tr><td>文件在压缩包里</td><td>先切回 Pulse 解压，再回对话框找</td><td>双击 zip <b>直接进入</b>（顶部切到「打开 · 压缩包内」）；压缩包像文件夹一样显示，程序的类型过滤不会把它藏起来，里面的文件再按类型过滤；选中的文件先解压到临时文件夹再交给程序，压缩包不改动；复用 Pulse 的 7-Zip</td><td>原生对话框做不到；Pulse 已有压缩包浏览</td></tr>
+      <tr><td>选择文件夹</td><td>目标文件夹通常就开在 Pulse 里，「已打开的文件夹」<span class="kc">Alt 1-9</span> 一步到达</td><td><b>不新增</b></td><td>已经够快，不硬加</td></tr>
+    </table>
+  </div>
+  <div class="note wide">
+    <h3><span class="pri-tag">本轮</span>暂存托盘融入对话框</h3>
+    <table class="cmp">
+      <tr><th style="width:170px">做法</th><th>细节</th><th style="width:250px">真实场景</th></tr>
+      <tr><td>停在侧栏顶部</td><td>和主窗口里停靠在侧栏的暂存托盘同一个位置、同一个名字。程序能打开的排在前面，最多先显示 5 项；打不开的收进「另外 N 项 · Photoshop 打不开」，点开能看。托盘空着时这一组不出现</td><td>在 Pulse 里攒好的文件，到任何程序的对话框里都在老地方</td></tr>
+      <tr><td><b>截图、网页图片、文字、链接也能选</b></td><td>托盘本来就会把粘贴的截图、拖进来的网页图片存成 .png / .jpg，文字存成 .txt，链接存成 .url，放在 %LOCALAPPDATA%\Pulse\shelf。对话框把它们当普通文件交给程序，侧栏里图片显示成小缩略图</td><td>截图后在托盘里 Ctrl+V，到网页上传或微信的对话框里点一下就选中。现在截图只在剪贴板里，原生对话框选不到</td></tr>
+      <tr><td>摇一摇收进托盘</td><td>在对话框列表里拖着文件左右摇一摇，侧栏的暂存托盘亮起接收，松开就放进去（顶部切到「打开 · 摇一摇收进托盘」）。只有这种明确的拖放才写入托盘，单纯点选不写</td><td>翻文件夹时顺手留下几个，下次在别的程序里直接用</td></tr>
+      <tr><td>另存为：存到暂存托盘</td><td>侧栏里多一个「存到暂存托盘」（顶部切到「另存为 · 存到暂存托盘」）。文件存进托盘目录、出现在托盘最前面；明确提示<b>临时存放</b>：从托盘移除时文件会一起删除，要长期保留就在托盘里释放到文件夹</td><td>导出只是为了马上发出去，不想先决定放在哪</td></tr>
+      <tr><td>用完移出</td><td>打开后可选「从暂存托盘移出」，按程序记住</td><td>发出去的文件不再占着托盘</td></tr>
+      <tr><td>不做</td><td>托盘的「释放到当前文件夹」不接到对话框</td><td>对话框里没有这个需求</td></tr>
+    </table>
+    <p style="margin:10px 0 0;color:var(--text3);font-size:12px">界面里的名字以 catalog 为准：「暂存托盘」（StagingTray）、「暂存到托盘」（DropStage）。</p>
+  </div>
+  <div class="note wide">
+    <h3>鼠标操作：跟 Pulse 主窗口一个习惯</h3>
+    <table class="cmp">
+      <tr><th style="width:190px">操作</th><th>效果</th><th style="width:250px">状态</th></tr>
+      <tr><td>鼠标侧键</td><td>后退 / 前进</td><td>已有</td></tr>
+      <tr><td>双击列表空白处</td><td>后退，没有历史时回到上一级；跟随 Pulse 设置（可设为「不操作」）</td><td>已有</td></tr>
+      <tr><td>Ctrl + 滚轮</td><td>缩放图标</td><td>已有</td></tr>
+      <tr><td>列表视图里滚轮</td><td>横向滚动（列横着排）；横向滚轮、拖动底部滚动条、框选到边缘都会横向滚</td><td>已有（上一轮刚做）</td></tr>
+      <tr><td><b>中键点文件夹</b></td><td>在 Pulse 新标签页打开（列表、侧栏、「已打开的文件夹」都行），对话框留着不动</td><td>新增 · 主窗口里「中键点文件夹 = 在新标签页打开」，同一个手势</td></tr>
+      <tr><td><b>中键点文件</b></td><td>在 Pulse 中显示：打开所在文件夹并选中，方便先在 Pulse 里看、改名、解压</td><td>新增</td></tr>
+      <tr><td><b>右键拖入</b></td><td>松开后弹菜单：使用此文件 / 复制到 / 移动到 / 取消</td><td>新增 · 和 Windows 右键拖放习惯一致</td></tr>
+      <tr><td>拖到文件夹那一行</td><td>复制或移动（按住 Shift 改为移动）</td><td>保留，只是不再是拖入的默认行为</td></tr>
+    </table>
+    <p style="margin:10px 0 0;color:var(--text3);font-size:12px">这份设计稿里可以直接试：中键点列表里的文件夹或文件、侧栏（含暂存托盘）和「已打开的文件夹」；双击列表空白处；鼠标侧键。会在窗口下方提示将发生什么。</p>
+  </div>
+  <div class="note wide">
+    <h3>用词：让普通用户一看就懂</h3>
+    <table class="cmp">
+      <tr><th style="width:170px">位置</th><th>原来</th><th>现在</th><th style="width:250px">说明</th></tr>
+      <tr><td>地址栏下方那一行</td><td>去往</td><td><b>已打开的文件夹</b></td><td>直接说里面是什么；真实对话框改 catalog 的 PickerGoTo（7800）三列，id 不变，英文 Open folders</td></tr>
+      <tr><td>来自 Pulse 的项</td><td>Pulse</td><td><b>Pulse 标签页</b></td><td rowspan="3">说清楚这个文件夹是从哪里来的</td></tr>
+      <tr><td>来自资源管理器的项</td><td>资源管理器</td><td><b>资源管理器窗口</b></td></tr>
+      <tr><td>上次位置</td><td>Photoshop 上次打开</td><td><b>Photoshop 上次打开的位置</b>，用分隔线和前面隔开</td></tr>
+      <tr><td>多选</td><td>多选篮</td><td><b>已选</b></td><td>「篮子」是我们自己的比喻，用户不需要学</td></tr>
+      <tr><td>Pulse 选中</td><td>Pulse 选中</td><td><b>Pulse 主窗口里选中的</b></td><td>说明是哪个窗口</td></tr>
+    </table>
+  </div>
+  <div class="note wide">
+    <h3>这一版改了什么</h3>
+    <table class="cmp">
+      <tr><th style="width:150px">位置</th><th>旧版</th><th>新版</th><th style="width:240px">为什么</th></tr>
+      <tr><td>地址栏下方</td><td>「已打开」文件夹条 + 172 DIP 的「最近文件」缩略图卡片</td><td>一行 28 DIP 的<b>「已打开的文件夹」</b>：已打开的文件夹（Alt 1-9）、本程序上次的位置；另存为再加原文件位置、仓库根目录</td><td>同一个文件很少会反复选。省下约 140 DIP，多显示 4 行文件。这一行只放能一步到达的<b>文件夹</b>，不读剪贴板、不扫下载文件夹</td></tr>
+      <tr><td>文件列表上方</td><td>无</td><td><b>筛选条</b>：按类型（来自程序的过滤器，带数量；多了收进「更多」；只有 *.* 时按文件夹里实际有的类型分）、按时间（今天、本周）、<b>只看新文件</b>，右侧是排序分组、视图和预览</td><td>文件夹里文件多时，按类型和日期筛选比滚动快</td></tr>
+      <tr><td>列表</td><td>普通列表</td><td><b>排序和分组跟主界面一致</b>：读取 Pulse 对这个文件夹记住的排序、分组（没记过就用「应用到所有文件夹」的默认，再没有就用下载等文件夹的内置默认），分组标题与主界面相同（文件夹 / 今天 / 昨天 / 上周 / 本月早些时候…）；图片多一列<b>尺寸</b>；新文件带「新」标记；另存为时<b>同名系列</b>高亮，不匹配的类型变淡</td><td>同一个文件夹在主界面和对话框里看到的顺序一样，不用重新找</td></tr>
+      <tr><td>右侧</td><td>无</td><td><b>预览栏</b>（空格键开关）：图片、PDF 首页、文本前几行、<b>压缩包目录</b>（7-Zip），加上元数据和「复制路径」「在 Pulse 中显示」</td><td>不打开文件就能确认是不是要找的那个</td></tr>
+      <tr><td>底部 · 打开</td><td>文件名 + 类型</td><td>多选时底部是<b>「已选」</b>：换文件夹继续选不会丢，可逐个移除，显示数量和总大小；想留到以后用的放进暂存托盘</td><td>原生对话框做不到跨文件夹多选</td></tr>
+      <tr><td>底部 · 另存为</td><td>文件名 + 类型 + 保存后才弹出的覆盖提示</td><td><b>命名建议</b>（版本号 +1、加日期、原名）、<b>格式分段按钮</b>（规则见下）、<b>边输入边检查</b>（重名、非法字符、路径过长、空间、只读、云端未同步）、保存后动作</td><td>问题在点「保存」之前就能看到，冲突不再靠弹窗处理</td></tr>
+    </table>
+  </div>
+  <div class="note wide">
+    <h3>格式分段按钮：格式多少都能用</h3>
+    <table class="cmp">
+      <tr><th style="width:150px">程序传入</th><th>显示</th><th style="width:300px">细节</th></tr>
+      <tr><td>1 种</td><td>不做按钮，只显示一个静态标签「PNG .png」</td><td>只有一个选项时分段按钮没有意义</td></tr>
+      <tr><td>2–5 种</td><td>全部平铺成分段按钮（顶部切到「4 种格式」）</td><td>按程序给的顺序，不重排</td></tr>
+      <tr><td>6 种以上</td><td>4 个分段 + <b>「更多 N ▾」</b>：当前格式、本程序最近用过的格式优先留在外面，按程序顺序排列；「更多」弹出可搜索列表（输入 tif、.jp2、Targa 都能找到），带扩展名（顶部切到「23 种格式」）</td><td>从「更多」选过的格式会留在外面，下次不用再找；按钮宽度不够时按宽度减少，不压缩文字</td></tr>
+      <tr><td>含 *.*</td><td>最右单独一段 <b>「✱ 任意格式」</b>，和具体格式用分隔线隔开（顶部切到「文本 + *.*」）</td><td>选中后文件名框不再补扩展名，按输入的扩展名保存；没有扩展名时提示但不拦</td></tr>
+      <tr><td>只有 *.*</td><td>静态标签「任意格式 · 按输入的扩展名」（顶部切到「只有 *.*」）</td><td>打开时，筛选条改用 Pulse 自己的类型（图片 / 文档 / 压缩包 / 其他）按文件夹内容分，只影响显示，返回给程序的类型不变</td></tr>
+      <tr><td>标签怎么取</td><td colspan="2">程序给的名字够短就用（PNG、JPEG、WebP、TIFF、JPEG 2000），否则用第一个扩展名（「Photoshop PDF」→ PDF、「大型文档格式」→ PSB）；三个「EPS」这样重名的，改用程序原来的名字区分。一个格式有多个扩展名时，文件名框后缀显示第一个（.jpg），悬停看全部，输入 .jpeg 也认</td></tr>
+      <tr><td>输入扩展名</td><td colspan="2">在文件名里打 <b>.webp</b> 等其他格式的扩展名，分段按钮自动切到对应格式，状态行说明「按输入的 .webp 改用 WebP」；已选「任意格式」时不切换。说明文字只给认得的格式写（PNG、JPG、WebP、PSD…），其他格式显示程序原名和扩展名，不编造</td></tr>
+    </table>
+  </div>
+  <div class="note">
+    <h3><span class="pri-tag">P0</span> 先做（复用现有能力）</h3>
+    <ul>
+      <li><b>去掉最近缩略图带，改成「已打开的文件夹」一行</b>：复用现有已打开文件夹条（`open_folders`）和上次位置（`last_location`）</li>
+      <li><b>排序、分组同步主界面</b>：对话框读取 Pulse 的文件夹排序 / 分组记录，换文件夹时重新取；分组用主界面同一套规则和标题</li>
+      <li><b>格式分段按钮</b>：按上面的规则，替代原来的类型下拉框（另存为）</li>
+      <li><b>边输入边检查</b>：重名和非法字符用当前目录的后台列表快照判断，不访问磁盘</li>
+      <li><b>重名横幅内联</b>：现有 overwrite 横幅提前到输入时显示</li>
+      <li><b>命名建议</b>：纯字符串处理（v3→v4、_2026-11-24、去掉「副本」）</li>
+    </ul>
+  </div>
+  <div class="note">
+    <h3><span class="pri-tag">P1</span> 接着做</h3>
+    <ul>
+      <li><b>预览栏</b>：复用空格预览和预览侧边栏的隔离预览宿主；压缩包目录复用 7-Zip VFS</li>
+      <li><b>筛选条</b>：类型来自程序传入的过滤器；时间和「新」用列表已有的修改时间</li>
+      <li><b>多选「已选」</b>：只在程序允许多选时出现；返回给程序的仍然是普通路径列表</li>
+      <li><b>本程序常用位置</b>：按程序记住，可固定，替代原来的「最近」</li>
+    </ul>
+  </div>
+  <div class="note">
+    <h3><span class="pri-tag">P2</span> 可选</h3>
+    <ul>
+      <li><b>保存位置建议</b>：原文件所在目录、Git 仓库根目录、当前 Pulse 标签</li>
+      <li><b>保存后动作</b>：见上方「和 Pulse 联动」· 导出、另存为之后</li>
+      <li><b>磁盘与云端提示</b>：目标盘剩余空间；OneDrive 占位文件提示「仅在线」</li>
+      <li><b>直接从压缩包里打开</b>：见上方「和 Pulse 联动」· 文件在压缩包里</li>
+    </ul>
+  </div>
+  <div class="note">
+    <h3>边界</h3>
+    <ul>
+      <li>程序自己加的控件（编码、只读、选项菜单）照旧放在底部工具位，不虚构</li>
+      <li>所有检查只用后台快照，UI 线程不做同步 IO；没有数据时不显示，不猜</li>
+      <li>不读剪贴板，不扫描下载文件夹；「已打开的文件夹」只放文件夹；截图要先由用户放进暂存托盘</li>
+      <li>窄窗口（&lt; 760 DIP）时预览栏自动收起，「已打开的文件夹」可横向滚动，筛选条折叠成一个「筛选」按钮</li>
+    </ul>
+  </div>
+</div>
+
+<script>
+const $ = (s, r = document) => r.querySelector(s);
+const ic = (id, cls = '') => `<svg class="i ${cls}"><use href="#i-${id}"/></svg>`;
+const kc = k => `<span class="kc">${k}</span>`;
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const COLORS = { psd: '#1473E6', png: '#2E9E6A', jpg: '#D9822B', webp: '#7A5AF8', svg: '#E0A100', pdf: '#D64545', zip: '#8B55DB', txt: '#6E7C91', ai: '#F08A24', docx: '#6A78A8', url: '#4F8A99' };
+// Tray pictures show as a tiny thumbnail, everything else as its type tile.
+const tile = it => it.k === 'pic' ? `<span class="thumbt shot"></span>` : it.k === 'web' ? `<span class="thumbt web"></span>` : ft(it.e);
+const ft = (e) => e === 'dir' ? `<span class="ft folder" style="color:#D9A520">${ic('folder', 'l')}</span>` : `<span class="ft" style="background:${COLORS[e] || '#6E7C91'}">${esc(e.slice(0, 4).toUpperCase())}</span>`;
+
+// Sorted and grouped the way the main window shows this folder:
+// 修改日期 descending, grouped by 修改日期 (folders kept in their own group).
+const FILES = [
+  { g: '文件夹', n: '导出', e: 'dir', t: '今天 10:12', s: '', d: '' },
+  { g: '今天', n: 'banner-v3.psd', e: 'psd', t: '今天 11:42', s: '84.2 MB', d: '3840×1600', isnew: true },
+  { g: '今天', n: 'banner-v3.png', e: 'png', t: '今天 11:40', s: '2.4 MB', d: '1920×800', isnew: true },
+  { g: '今天', n: 'hero-手机版.png', e: 'png', t: '今天 09:05', s: '1.1 MB', d: '1080×1920' },
+  { g: '昨天', n: 'banner-v2.psd', e: 'psd', t: '昨天 18:20', s: '79.8 MB', d: '3840×1600' },
+  { g: '昨天', n: 'banner-v2.png', e: 'png', t: '昨天 18:19', s: '2.2 MB', d: '1920×800' },
+  { g: '昨天', n: '配色方案.ai', e: 'ai', t: '昨天 14:02', s: '6.4 MB', d: '' },
+  { g: '上周', n: '素材包-第二批.zip', e: 'zip', t: '11月22日 21:30', s: '148 MB', d: '' },
+  { g: '本月早些时候', n: 'banner-v1.psd', e: 'psd', t: '11月14日 16:08', s: '71.0 MB', d: '3840×1600' },
+  { g: '本月早些时候', n: '文案-终稿.txt', e: 'txt', t: '11月12日 10:31', s: '6 KB', d: '' },
+  { g: '本月早些时候', n: '品牌规范.pdf', e: 'pdf', t: '11月10日 09:47', s: '12.8 MB', d: '24 页' },
+  { g: '本月早些时候', n: 'logo-横版.svg', e: 'svg', t: '11月08日 15:20', s: '18 KB', d: '1200×400' },
+];
+
+// Inside 素材包-第二批.zip (Pulse's 7-Zip listing).
+const ZIPFILES = [
+  { g: '文件夹', n: '图标', e: 'dir', t: '11月22日 21:10', s: '', d: '' },
+  { g: '文件夹', n: '插画', e: 'dir', t: '11月22日 21:08', s: '', d: '' },
+  { g: '上周', n: 'hero-bg-4k.png', e: 'png', t: '11月22日 21:02', s: '18.4 MB', d: '3840×2160' },
+  { g: '上周', n: 'hero-bg-手机.png', e: 'png', t: '11月22日 20:58', s: '6.1 MB', d: '1080×1920' },
+  { g: '上周', n: 'pattern-tile.svg', e: 'svg', t: '11月22日 20:47', s: '42 KB', d: '512×512' },
+  { g: '上周', n: '授权说明.txt', e: 'txt', t: '11月22日 20:40', s: '2 KB', d: '' },
+];
+// What Pulse holds right now: the main window's selection (another folder) and the staging tray.
+const PULSE_SEL = { folder: '导出-社媒尺寸', path: 'D:\\项目\\品牌升级 2026\\导出-社媒尺寸', items: [
+  { n: 'banner-1080.png', e: 'png', s: '1.6 MB', d: '1080×1080', t: '今天 11:30' },
+  { n: 'banner-1080@2x.png', e: 'png', s: '4.9 MB', d: '2160×2160', t: '今天 11:30' },
+] };
+// The staging tray: files plus content it already turned into files in
+// %LOCALAPPDATA%\Pulse\shelf (pasted screenshots, web images, text, links).
+const TRAYDIR = 'C:\\Users\\Lin\\AppData\\Local\\Pulse\\shelf';
+const SHELF = [
+  { n: '截图 2026-11-25 104215.png', e: 'png', k: 'pic', s: '412 KB', d: '1280×720', t: '今天 10:42', from: '截图 · Ctrl+V 放入', path: TRAYDIR },
+  { n: 'icon-set@2x.png', e: 'png', k: 'file', s: '640 KB', d: '1024×1024', t: '11月20日 14:12', from: '素材库', path: 'D:\\项目\\品牌升级 2026\\素材库' },
+  { n: 'hero-参考图.jpg', e: 'jpg', k: 'web', s: '286 KB', d: '1600×1200', t: '今天 09:51', from: '网页图片 · dribbble.com', path: TRAYDIR },
+  { n: '配色方案.ai', e: 'ai', k: 'file', s: '6.4 MB', d: '', t: '昨天 14:02', from: '设计稿-v3', path: 'D:\\项目\\品牌升级 2026\\设计稿-v3' },
+  { n: '合同-签字版.pdf', e: 'pdf', k: 'file', s: '1.2 MB', d: '3 页', t: '11月21日 16:40', from: '下载', path: 'C:\\Users\\Lin\\Downloads' },
+  { n: '首页文案.txt', e: 'txt', k: 'text', s: '1 KB', d: '', t: '今天 10:05', from: '网页文字 · notion.so', path: TRAYDIR },
+  { n: 'Figma 设计稿.url', e: 'url', k: 'link', s: '1 KB', d: '', t: '今天 10:06', from: '链接 · figma.com', path: TRAYDIR },
+  { n: '会议纪要.docx', e: 'docx', k: 'file', s: '48 KB', d: '', t: '11月19日 10:05', from: '文档', path: 'C:\\Users\\Lin\\Documents' },
+];
+const KIND = { pic: '截图', web: '网页图片', text: '文字', link: '链接', file: '文件' };
+
+// ---------- file type filters as programs pass them (label + pattern) ----------
+const F = (l, p) => ({ l, p, exts: p.split(';').map(x => x.trim().replace(/^\*\.?/, '').toLowerCase()).map(x => x === '*' || x === '' ? '*' : x) });
+const PS_SAVE_ALL = [
+  F('Photoshop (*.PSD;*.PDD;*.PSDT)', '*.PSD;*.PDD;*.PSDT'), F('大型文档格式 (*.PSB)', '*.PSB'), F('BMP (*.BMP;*.RLE;*.DIB)', '*.BMP;*.RLE;*.DIB'),
+  F('Dicom (*.DCM;*.DC3;*.DIC)', '*.DCM;*.DC3;*.DIC'), F('Photoshop EPS (*.EPS)', '*.EPS'), F('Photoshop DCS 1.0 (*.EPS)', '*.EPS'),
+  F('Photoshop DCS 2.0 (*.EPS)', '*.EPS'), F('GIF (*.GIF)', '*.GIF'), F('IFF 格式 (*.IFF;*.TDI)', '*.IFF;*.TDI'),
+  F('JPEG (*.JPG;*.JPEG;*.JPE)', '*.JPG;*.JPEG;*.JPE'), F('JPEG 2000 (*.JPF;*.JPX;*.JP2;*.J2C;*.J2K;*.JPC)', '*.JPF;*.JPX;*.JP2;*.J2C;*.J2K;*.JPC'),
+  F('JPEG 立体 (*.JPS)', '*.JPS'), F('多图片格式 (*.MPO)', '*.MPO'), F('PCX (*.PCX)', '*.PCX'), F('Photoshop PDF (*.PDF;*.PDP)', '*.PDF;*.PDP'),
+  F('Photoshop Raw (*.RAW)', '*.RAW'), F('Pixar (*.PXR)', '*.PXR'), F('PNG (*.PNG;*.PNS)', '*.PNG;*.PNS'),
+  F('Portable Bit Map (*.PBM;*.PGM;*.PPM;*.PNM;*.PFM;*.PAM)', '*.PBM;*.PGM;*.PPM;*.PNM;*.PFM;*.PAM'), F('Scitex CT (*.SCT)', '*.SCT'),
+  F('Targa (*.TGA;*.VDA;*.ICB;*.VST)', '*.TGA;*.VDA;*.ICB;*.VST'), F('TIFF (*.TIF;*.TIFF)', '*.TIF;*.TIFF'), F('WebP (*.WEBP)', '*.WEBP'),
+];
+const PS_OPEN_ALL = [F('所有格式 (*.*)', '*.*'), F('Photoshop (*.PSD;*.PDD;*.PSDT)', '*.PSD;*.PDD;*.PSDT'), F('Photoshop PDF (*.PDF;*.PDP)', '*.PDF;*.PDP'),
+  ...PS_SAVE_ALL.filter(f => !/^Photoshop( PDF)? \(/.test(f.l)), F('Illustrator (*.AI)', '*.AI'), F('SVG (*.SVG)', '*.SVG')];
+const SCEN = {
+  ps4: { app: 'Photoshop', name: 'banner-v4', fmt: 0, recent: [],
+    save: [F('PNG (*.png)', '*.png'), F('JPEG (*.jpg;*.jpeg;*.jpe)', '*.jpg;*.jpeg;*.jpe'), F('WebP (*.webp)', '*.webp'), F('Photoshop (*.psd;*.pdd;*.psdt)', '*.psd;*.pdd;*.psdt')],
+    open: [F('所有支持的格式', '*.psd;*.png;*.jpg;*.jpeg;*.webp;*.pdf;*.ai'), F('Photoshop (*.psd;*.pdd;*.psdt)', '*.psd;*.pdd;*.psdt'), F('PNG (*.png)', '*.png'), F('JPEG (*.jpg;*.jpeg;*.jpe)', '*.jpg;*.jpeg;*.jpe'), F('Photoshop PDF (*.pdf;*.pdp)', '*.pdf;*.pdp')] },
+  ps23: { app: 'Photoshop', name: 'banner-v4', fmt: 17, recent: [17, 9, 0, 22],
+    save: PS_SAVE_ALL, open: PS_OPEN_ALL },
+  note: { app: '记事本', name: '文案-v2', fmt: 0, recent: [],
+    save: [F('文本文档 (*.txt)', '*.txt'), F('所有文件 (*.*)', '*.*')],
+    open: [F('文本文档 (*.txt)', '*.txt'), F('所有文件 (*.*)', '*.*')] },
+  any: { app: 'Blender', name: 'banner-场景.blend', fmt: 0, recent: [],
+    save: [F('所有文件 (*.*)', '*.*')], open: [F('所有文件 (*.*)', '*.*')] },
+};
+const isAnyF = f => f.exts[0] === '*';
+const stripPat = l => l.replace(/\s*\([^()]*\)\s*$/, '').trim();
+// Short segment labels: the program's own name when it is already short (PNG, JPEG,
+// WebP, TIFF, JPEG 2000), else the first extension; names that collide (three "EPS")
+// fall back to the program's label so each segment stays distinguishable.
+function shortLabels(list) {
+  const raw = list.map(f => {
+    if (isAnyF(f)) return '任意格式';
+    const s = stripPat(f.l);
+    if (s && /^[A-Za-z0-9 .]{1,9}$/.test(s)) return s;
+    return f.exts[0].toUpperCase();
+  });
+  return raw.map((r, i) => raw.filter(x => x === r).length > 1 ? stripPat(list[i].l) : r);
+}
+// Open-mode chips have more room: short CJK labels stay ("所有支持的格式", "文本文档").
+function chipLabels(list) {
+  const base = shortLabels(list);
+  return list.map((f, i) => {
+    if (isAnyF(f)) return '所有文件';
+    const s = stripPat(f.l);
+    return s && s.length <= 8 && !/^[A-Za-z]/.test(s) ? s : base[i];
+  });
+}
+const DESC = { png: '无损 · 支持透明，适合界面和图标', jpg: '有损 · 体积小，适合照片', webp: '体积最小 · 网页用', psd: '保留图层，可继续编辑', psb: '超过 2 GB 或 30 万像素的大文档', txt: '纯文本' };
+const CATS = [['image', '图片', ['png', 'jpg', 'jpeg', 'psd', 'svg', 'ai', 'webp', 'gif']], ['doc', '文档', ['pdf', 'txt', 'docx', 'md']], ['archive', '压缩包', ['zip', '7z', 'rar']]];
+
+let S = 'open', sc = 'ps4', sel = 'banner-v3.png', typeF = 0, timeF = '', newOnly = false, q = '', preview = true;
+let pulsePick = '', dragZone = 'blank', trayRemove = true, trayOpen = false;
+let basket = [
+  { n: 'banner-v3.png', from: '设计稿-v3', s: '2.4 MB' },
+  { n: 'hero-手机版.png', from: '设计稿-v3', s: '1.1 MB' },
+  { n: 'icon-set@2x.png', from: '素材库', s: '640 KB', shelf: true },
+];
+let saveName = 'banner-v4', fmt = 0, recentFmt = [], more = '', moreQ = '', moreSel = 0, switchedBy = '';
+let EXISTING = new Set(FILES.map(f => f.n.toLowerCase()));
+const isSave = () => S === 'save' || S === 'clash' || S === 'saved' || S === 'savetray';
+const toTray = () => S === 'savetray';
+const data = () => S === 'zip' ? ZIPFILES : toTray() ? SHELF.map(x => ({ ...x, g: '暂存托盘里已有' })) : FILES;
+const saveDir = () => toTray() ? '暂存托盘' : 'D:\\项目\\品牌升级 2026\\设计稿-v3';
+const app = () => SCEN[sc].app;
+// The open filter in effect decides what Pulse's items can be handed over.
+const accepts = e => { const flt = OP()[typeof typeF === 'number' ? typeF : 0] || OP()[0]; return isAnyF(flt) || flt.exts.includes(e === 'jpeg' ? 'jpg' : e); };
+const pulseByKey = k => k[0] === 's' ? { ...PULSE_SEL.items[+k.slice(1)], path: PULSE_SEL.path, from: PULSE_SEL.folder } : SHELF[+k.slice(1)];
+const pulseItem = () => pulsePick ? pulseByKey(pulsePick) : null;
+const SV = () => SCEN[sc].save;
+const OP = () => SCEN[sc].open;
+const cur = () => SV()[fmt];
+const curAny = () => isAnyF(cur());
+const typedExt = () => { const m = saveName.match(/\.([A-Za-z0-9]{1,8})$/); return m ? m[1].toLowerCase() : ''; };
+const stem = () => typedExt() ? saveName.slice(0, -(typedExt().length + 1)) : saveName;
+const keepsTyped = () => curAny() || (typedExt() && cur().exts.includes(typedExt()));
+const fullName = () => keepsTyped() ? saveName : `${saveName}.${cur().exts[0]}`;
+const withStem = n => typedExt() && keepsTyped() ? `${n}.${typedExt()}` : n;
+const matchF = (f, flt) => isAnyF(flt) || flt.exts.includes(f.e === 'jpeg' ? 'jpg' : f.e);
+const count = flt => data().filter(f => f.e !== 'dir' && matchF(f, flt)).length;
+
+// ---------- 已打开的文件夹: folders one click away (no clipboard, no downloads) ----------
+function gotoStrip() {
+  const save = isSave(), a = app();
+  const parts = [`<span class="cap">已打开的文件夹</span>`];
+  parts.push(`<span class="chip on" title="Pulse 里正打开着的标签页">${ic('tab', 's')}设计稿-v3 <span class="q">Pulse 标签页</span>${kc('Alt 1')}</span>`);
+  parts.push(`<span class="chip" title="正打开着的资源管理器窗口">${ic('win', 's')}素材库 <span class="q">资源管理器窗口</span>${kc('Alt 2')}</span>`);
+  parts.push(`<span class="vsep"></span>`);
+  parts.push(`<span class="chip">${ic('hist', 's')}${save ? '导出' : '素材库'} <span class="q">${a} 上次${save ? '保存' : '打开'}的位置</span>${kc('Alt 3')}</span>`);
+  if (save) {
+    parts.push(`<span class="vsep"></span>`);
+    parts.push(`<span class="chip hot">${ic('doc', 's')}原文件位置 <span class="q">banner-v3.psd 所在</span></span>`);
+    parts.push(`<span class="chip">${ic('git', 's')}仓库根目录 <span class="q">brand-site</span></span>`);
+  }
+  $('#goto').innerHTML = parts.join('');
+  // Too many to fit: fade the end and offer the same › scroll button as the real strip.
+  const g = $('#goto');
+  $('#heads .gnext')?.remove();
+  const over = g.scrollWidth > g.clientWidth + 1;
+  g.classList.toggle('more', over);
+  if (over) g.insertAdjacentHTML('afterend', '<span class="gnext" title="向右滚动（也可以用横向滚轮）">' + ic('fwd', 's') + '</span>');
+}
+
+// ---------- 来自 Pulse: only what Pulse already holds; hidden when both are empty ----------
+function pulseBand() {
+  const el = $('#pband');
+  const on = (S === 'pulse' || S === 'multi') && PULSE_SEL.items.some(it => accepts(it.e));
+  el.classList.toggle('hidden', !on);
+  if (!on) { el.innerHTML = ''; return; }
+  const multi = S === 'multi';
+  const chip = (it, key) => {
+    const good = accepts(it.e);
+    const picked = multi ? basket.some(b => b.n === it.n) : pulsePick === key;
+    const tip = good ? `${PULSE_SEL.path}\\${it.n}` : `${app()} 不接受 .${it.e}`;
+    return `<span class="pf ${picked ? 'on' : ''} ${good ? '' : 'no'}" ${good ? `data-pp="${key}"` : ''} title="${esc(tip)}">${ft(it.e)}${esc(it.n)}</span>`;
+  };
+  el.innerHTML = `<img class="logo" src="assets/pulse-logo.svg" alt="" title="来自 Pulse">
+    <span class="pgrp" title="Pulse 主窗口当前选中 · ${PULSE_SEL.folder}"><span class="gt">Pulse 主窗口里选中的 <span class="q">· ${PULSE_SEL.folder}</span></span>${PULSE_SEL.items.map((it, i) => chip(it, 's' + i)).join('')}<span class="btn s ${multi ? '' : 'pri'}" data-pall="sel">${multi ? '全部加入' : '使用'} ${kc('Alt 0')}</span></span>`;
+}
+
+// ---------- 暂存托盘, docked at the top of the sidebar like in the main window ----------
+function traySide() {
+  const el = $('#traysg');
+  el.classList.toggle('drop', S === 'shake');
+  const head = (extra = '') => `<h4><span>暂存托盘<span class="tn2">${SHELF.length}</span></span>${extra}</h4>`;
+  if (isSave()) {
+    // Saving: the tray is a place to put the file for now, not a list to pick from.
+    el.innerHTML = head() + `<div class="si tsave ${toTray() ? 'on' : ''}" data-savetray="1" title="先存进暂存托盘，之后拖进聊天窗口，或在托盘里释放到文件夹">${ic('tray')}存到暂存托盘</div>`;
+    return;
+  }
+  const multi = S === 'multi';
+  const order = SHELF.map((_, i) => i).sort((a, b) => accepts(SHELF[b].e) - accepts(SHELF[a].e));
+  const okCount = SHELF.filter(x => accepts(x.e)).length;
+  const shown = trayOpen ? order : order.slice(0, Math.min(5, okCount));
+  const rest = order.length - shown.length;
+  let h = head(multi ? `<span class="tact" data-pall="shelf">全部加入 ${okCount}</span>` : '');
+  if (S === 'shake') h += `<div class="tdrop">${ic('tray', 's')}松开放进暂存托盘</div>`;
+  for (const i of shown) {
+    const it = SHELF[i], good = accepts(it.e), key = 'h' + i;
+    const picked = multi ? basket.some(b => b.n === it.n) : pulsePick === key;
+    const tip = good ? `${KIND[it.k]} · ${it.from}` : `${app()} 打不开 .${it.e}`;
+    h += `<div class="si ti ${picked && !multi ? 'pick' : ''} ${good ? '' : 'no'}" ${good ? `data-pp="${key}"` : ''} title="${esc(tip)}">`
+      + (multi ? `<span class="cb ${picked ? 'on' : ''}">${picked ? ic('check', 's') : ''}</span>` : '')
+      + `${tile(it)}<span class="tname">${esc(it.n)}</span></div>`;
+  }
+  if (rest > 0) h += `<div class="si tmore" data-trayx="1">${ic('plus', 's')}另外 ${rest} 项 · ${esc(app())} 打不开</div>`;
+  else if (trayOpen) h += `<div class="si tmore" data-trayx="1">收起</div>`;
+  el.innerHTML = h;
+}
+
+// ---------- drag in from Pulse: blank = use it, folder row = copy/move, right drag = ask ----------
+const ghost = (x, y, badge) => `<div class="dghost" style="left:${x}px;top:${y}px"><svg class="cur" viewBox="0 0 12 18" width="12" height="18"><path d="M1 1v14l3.6-3.4L7 17l2.4-1-2.4-5.2H12z" fill="#fff" stroke="#000" stroke-width="1"/></svg><div class="gimg"></div>${badge}</div>`;
+function dragFx() {
+  const fx = $('#dragfx');
+  if (S !== 'drag' && S !== 'shake') { fx.innerHTML = ''; return; }
+  const w = $('#win').getBoundingClientRect(), l = $('#list').getBoundingClientRect();
+  const L = l.left - w.left, T = l.top - w.top;
+  let h = '';
+  if (S === 'shake') {
+    const row = document.querySelector('#list .row.sel') || document.querySelector('#list .row:not(.dim)');
+    const dropEl = document.querySelector('#traysg .tdrop');
+    if (!row || !dropEl) { fx.innerHTML = ''; return; }
+    const src = row.getBoundingClientRect(), drop = dropEl.getBoundingClientRect();
+    h += `<span class="shakehint" style="left:${src.left - w.left + 200}px;top:${src.top - w.top + 5}px">↔ 拖着左右摇一摇，左侧暂存托盘就准备好接收</span>`;
+    const gx = drop.right - w.left - 18, gy = drop.top - w.top + 12;
+    h += `<div class="dghost" style="left:${gx}px;top:${gy}px"><svg class="cur" viewBox="0 0 12 18" width="12" height="18"><path d="M1 1v14l3.6-3.4L7 17l2.4-1-2.4-5.2H12z" fill="#fff" stroke="#000" stroke-width="1"/></svg><div class="gimg"></div><span class="gbadge">${ic('tray', 's')}暂存到托盘</span></div>`;
+    fx.innerHTML = h;
+    return;
+  }
+  if (dragZone === 'blank') {
+    h += `<div class="dropzone" style="left:${L + 6}px;top:${T + 6}px;width:${l.width - 12}px;height:${l.height - 12}px"><div class="dz">${ic('check', 'l')}<div>松开即使用 banner-1080.png</div><small>来自 Pulse · 导出-社媒尺寸 · 直接交给 ${app()}，不会复制到这里</small></div></div>`;
+    h += ghost(L + l.width * 0.64, T + l.height * 0.72, `<span class="gbadge">${ic('check', 's')}使用此文件</span>`);
+  } else if (dragZone === 'folder') {
+    const row = document.querySelector('#list .row[data-n="导出"]');
+    if (row) {
+      const r = row.getBoundingClientRect();
+      h += ghost(r.left - w.left + 150, r.top - w.top + 14, `<span class="gbadge copy">${ic('copy', 's')}复制到 导出</span><span class="ghint">按住 Shift 改为移动</span>`);
+    }
+  } else {
+    const x = L + l.width * 0.42, y = T + l.height * 0.34;
+    h += `<div class="cmenu" style="left:${x}px;top:${y}px">
+      <div class="mi def">${ic('check', 's')}使用此文件<span class="k">交给 ${app()}</span></div>
+      <div class="msep"></div>
+      <div class="mi">${ic('copy', 's')}复制到 设计稿-v3</div>
+      <div class="mi">${ic('fwd', 's')}移动到 设计稿-v3</div>
+      <div class="msep"></div>
+      <div class="mi">取消<span class="k">Esc</span></div></div>`;
+  }
+  fx.innerHTML = h;
+}
+
+// ---------- filter bar: type chips adapt to how many filters the program passed ----------
+function openChips() {
+  const MAXCHIP = preview ? 2 : 4; // program types shown inline; real dialog: by measured width, never wrapping
+  const list = OP(), labels = chipLabels(list);
+  const regular = list.map((_, i) => i).filter(i => !isAnyF(list[i]));
+  const any = list.findIndex(isAnyF);
+  // Only *.*: the program says nothing about types, so Pulse offers its own
+  // categories from what is actually in this folder (a view filter only).
+  if (!regular.length) {
+    const files = FILES.filter(f => f.e !== 'dir');
+    const chips = [[0, '全部', files.length]];
+    for (const [k, l, ex] of CATS) { const c = files.filter(f => ex.includes(f.e)).length; if (c) chips.push(['c:' + k, l, c]); }
+    const other = files.filter(f => !CATS.some(([, , ex]) => ex.includes(f.e))).length;
+    if (other) chips.push(['c:other', '其他', other]);
+    return { chips, more: [], note: '程序没有限定类型（*.*），按文件夹里实际有的类型分；只影响显示' };
+  }
+  // Filters with matches here first (program order), empty ones after; the
+  // current one always stays visible; the rest go behind 更多.
+  const withHits = regular.filter(i => i === 0 || count(list[i]) > 0);
+  const empty = regular.filter(i => !withHits.includes(i));
+  const order = [...withHits, ...empty];
+  const room = MAXCHIP;
+  let shown = order.slice(0, room);
+  if (typeof typeF === 'number' && !shown.includes(typeF) && typeF !== any) shown = [...shown.slice(0, -1), typeF];
+  const rest = order.filter(i => !shown.includes(i));
+  const chips = shown.map(i => [i, labels[i], count(list[i])]);
+  if (any >= 0) chips.push([any, labels[any], count(list[any])]);
+  return { chips, more: rest, note: '' };
+}
+
+function filtersBar() {
+  const save = isSave();
+  let h = '';
+  if (save) {
+    const total = FILES.filter(f => f.e !== 'dir').length;
+    h += `<span class="fchip ${typeF === 'all' ? 'on' : ''}" data-type="all">全部文件 <span class="c">${total}</span></span>`;
+    if (!curAny()) h += `<span class="fchip ${typeF === 'same' ? 'on' : ''}" data-type="same">同格式 ${esc(shortLabels(SV())[fmt])} <span class="c">${count(cur())}</span></span>`;
+  } else {
+    const { chips, more: rest, note } = openChips();
+    h += chips.map(([k, l, c]) => `<span class="fchip ${typeF === k ? 'on' : ''} ${c === 0 ? 'zero' : ''}" data-type="${k}" title="${esc(note || (typeof k === 'number' ? OP()[k].l : l))}">${note && k === 0 ? ic('asterisk', 's') : ''}${esc(l)} <span class="c">${c}</span></span>`).join('');
+    if (rest.length) h += `<span class="fchip ${more === 'open' ? 'on' : ''}" data-more="open">更多 ${rest.length} ▾</span>`;
+  }
+  h += `<span class="vsep"></span>`;
+  // Time and 新文件 share one chip so the bar never wraps.
+  const tl = newOnly ? '新文件' : timeF;
+  h += `<span class="fchip ${tl ? 'on' : ''}" data-more="time">${ic(newOnly ? 'star' : 'hist', 's')}${tl || '时间'} ▾</span>`;
+  h += `<span class="sp"></span>`;
+  h += `<button class="ib sm sync" title="排序：修改日期 ↓ · 分组：修改日期&#10;与 Pulse 主界面里这个文件夹相同">${ic('sort', 's')}<span class="dot"></span></button>`;
+  h += `<button class="ib sm" title="新建文件夹 (Ctrl+Shift+N)">${ic('newf', 's')}</button>`;
+  h += `<span class="viewseg"><button class="on" title="详细信息">${ic('list', 's')}</button><button title="大图标">${ic('grid', 's')}</button><button class="${preview ? 'on' : ''}" id="tp" title="预览栏 (空格)">${ic('pane', 's')}</button></span>`;
+  $('#filters').innerHTML = h;
+}
+
+function visible(f) {
+  if (f.e === 'dir') return !q && !newOnly && !timeF;
+  // Archives open like folders, so the program's type filter does not hide them.
+  const container = f.e === 'zip' && !isSave();
+  if (isSave()) {
+    if (typeF === 'same' && !curAny() && !matchF(f, cur())) return false;
+  } else if (typeof typeF === 'number') {
+    if (!container && !matchF(f, OP()[typeF])) return false;
+  } else if (String(typeF).startsWith('c:')) {
+    const k = typeF.slice(2);
+    const cat = CATS.find(c => c[0] === k);
+    if (cat ? !cat[2].includes(f.e) : CATS.some(([, , ex]) => ex.includes(f.e))) return false;
+  }
+  if (timeF === '今天' && f.g !== '今天') return false;
+  if (timeF === '本周' && !['今天', '昨天'].includes(f.g)) return false;
+  if (newOnly && !f.isnew) return false;
+  if (q && !f.n.toLowerCase().includes(q.toLowerCase())) return false;
+  return true;
+}
+
+function listView() {
+  const save = isSave();
+  const base = stem().toLowerCase().replace(/[-_ ]?v\d+$/, '');
+  let h = `<div class="thead"><span></span><span>名称</span><span class="sorted">修改日期 ↓</span><span>尺寸</span><span style="text-align:right">大小</span></div>`;
+  let g = '';
+  const inBasket = n => basket.some(b => b.n === n);
+  for (const f of data()) {
+    if (!visible(f)) continue;
+    if (f.g !== g) { g = f.g; h += `<div class="grp">${g}<span class="gl"></span></div>`; }
+    let name = esc(f.n);
+    if (q) name = name.replace(new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'), m => `<mark>${m}</mark>`);
+    const tags = [];
+    if (f.isnew && !save) tags.push(`<span class="tag new">新</span>`);
+    if (toTray() && f.k && f.k !== 'file') tags.push(`<span class="tag">${KIND[f.k]}</span>`);
+    let dim = false, isSel = false;
+    if (save) {
+      const fb = f.n.toLowerCase().replace(/\.[^.]+$/, '').replace(/[-_ ]?v\d+$/, '');
+      if (f.e !== 'dir' && !curAny() && !matchF(f, cur())) dim = true;
+      if (f.e !== 'dir' && fb === base) tags.push(`<span class="tag">同名系列</span>`);
+      if (f.n.toLowerCase() === fullName().toLowerCase()) { tags.push(`<span class="tag warn">将被替换</span>`); isSel = true; }
+    } else if (S === 'multi') {
+      isSel = inBasket(f.n);
+    } else {
+      isSel = f.n === sel && !pulsePick;
+    }
+    if (S === 'shake' && f.n === 'banner-v2.png') isSel = true;
+    const drop = S === 'drag' && dragZone === 'folder' && f.n === '导出';
+    h += `<div class="row ${isSel ? 'sel' : ''} ${dim ? 'dim' : ''} ${drop ? 'drop' : ''}" data-n="${esc(f.n)}">
+      <span>${ft(f.e)}</span>
+      <span class="nm"><b>${name}</b>${tags.join('')}</span>
+      <span class="m">${f.t}</span><span class="m">${f.d}</span><span class="m" style="text-align:right">${f.s}</span></div>`;
+  }
+  if (!h.includes('class="row')) h += `<div class="empty">${ic('search', 'l')}<div>这个文件夹里没有符合条件的文件</div><div class="q">换一个类型或清除筛选</div></div>`;
+  $('#list').innerHTML = h;
+}
+
+function art(f) {
+  if (!f) return '';
+  if (f.e === 'zip') return `<div class="arch">
+      <div>${ic('folder', 's')}图标/<span>86 项</span></div>
+      <div>${ic('folder', 's')}插画/<span>24 项</span></div>
+      <div>${ic('img', 's')}hero-bg-4k.png<span>18.4 MB</span></div>
+      <div>${ic('img', 's')}pattern-tile.svg<span>42 KB</span></div>
+      <div>${ic('doc', 's')}授权说明.txt<span>2 KB</span></div>
+      <div style="color:var(--text3)">共 113 项 · 解压后 312 MB · 7-Zip</div></div>`;
+  if (f.k === 'pic') return `<div class="pv"><svg viewBox="0 0 300 176" width="100%" height="100%"><rect width="300" height="176" fill="#E9EDF0"/><rect x="14" y="12" width="272" height="18" rx="3" fill="#C9D2D9"/><rect x="14" y="40" width="88" height="124" rx="4" fill="#D6DDE3"/><rect x="112" y="40" width="174" height="60" rx="4" fill="#FFFFFF"/><rect x="124" y="54" width="110" height="8" rx="4" fill="#AFC0CC"/><rect x="124" y="70" width="140" height="8" rx="4" fill="#D6DDE3"/><rect x="112" y="108" width="84" height="56" rx="4" fill="#FFFFFF"/><rect x="202" y="108" width="84" height="56" rx="4" fill="#FFFFFF"/></svg><span class="badge">截图 · ${f.d}</span></div>`;
+  if (f.k === 'web') return `<div class="pv" style="background:linear-gradient(135deg,#F2C6A0,#C46A4A 60%,#5B3A48)"><span class="badge">网页图片 · ${f.d}</span></div>`;
+  if (f.e === 'url') return `<div class="ptext" style="white-space:normal">[InternetShortcut]<br>URL=https://www.figma.com/file/…/品牌升级-2026</div>`;
+  if (['pdf', 'ai', 'docx'].includes(f.e)) return `<div class="pv" style="display:grid;place-items:center;background:var(--card)"><div style="width:96px;height:128px;border:1px solid var(--stroke2);border-radius:4px;background:var(--pane);display:grid;place-items:center;box-shadow:0 2px 8px rgba(0,0,0,.08)">${ft(f.e)}</div><span class="badge">${f.d || f.e.toUpperCase()}</span></div>`;
+  if (f.e === 'txt') return `<div class="ptext">品牌升级 2026 · 首页横幅文案
+主标题：让每一次打开都更快一步
+副标题：Pulse 2.0 现已发布
+按钮：立即体验
+
+备注：
+- 中文主标题不超过 12 字
+- 英文版本见 文案-en.txt</div>`;
+  const portrait = f.d && f.d.startsWith('1080×1920');
+  return `<div class="pv" style="${portrait ? 'width:110px;margin:0 auto;height:176px' : ''}">
+    <svg viewBox="0 0 300 176" preserveAspectRatio="xMidYMid slice" width="100%" height="100%">
+      <defs><linearGradient id="g1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1D3B35"/><stop offset=".55" stop-color="#3E7466"/><stop offset="1" stop-color="#E9B872"/></linearGradient></defs>
+      <rect width="300" height="176" fill="url(#g1)"/>
+      <circle cx="232" cy="52" r="26" fill="#F6D9A4" opacity=".9"/>
+      <path d="M0 140 70 92l44 30 52-46 70 52 64-30v78H0z" fill="#16302A" opacity=".85"/>
+      <text x="22" y="56" fill="#fff" font-size="20" font-weight="700" font-family="Microsoft YaHei UI, sans-serif">让每一次打开</text>
+      <text x="22" y="82" fill="#fff" font-size="20" font-weight="700" font-family="Microsoft YaHei UI, sans-serif">都更快一步</text>
+      <rect x="22" y="96" width="70" height="20" rx="10" fill="#E9B872"/>
+    </svg>
+    <span class="badge">${f.d || f.e.toUpperCase()}</span></div>`;
+}
+
+function previewPane() {
+  const body = $('#body');
+  const show = preview && S !== 'multi';
+  body.classList.toggle('nopreview', !show);
+  $('#prev').classList.toggle('hidden', !show);
+  if (!show) return;
+  if (isSave()) {
+    const exists = EXISTING.has(fullName().toLowerCase());
+    if (toTray()) {
+      $('#prev').innerHTML = `
+      <div style="font-weight:600">先放进暂存托盘</div>
+      <div class="kv">
+        <dt>位置</dt><dd>暂存托盘（${esc(TRAYDIR.replace('C:\\Users\\Lin', '%USERPROFILE%'))}）</dd>
+        <dt>托盘里</dt><dd>已有 ${SHELF.length} 项，保存后排在最前</dd>
+        <dt>磁盘</dt><dd>系统 (C:) 剩余 52 GB</dd>
+      </div>
+      <div class="banner">${ic('info')}<span><b>临时存放</b>：从托盘移除时，这个文件会一起删除。要长期保留，之后在托盘里「释放」到文件夹</span></div>
+      <div style="font-weight:600;margin-top:4px">之后可以</div>
+      <div class="kv" style="grid-template-columns:1fr">
+        <dd>· 从托盘直接拖进微信、网页、邮件</dd>
+        <dd>· 在别的程序的打开对话框里，左侧暂存托盘点一下就选中</dd>
+        <dd>· 在 Pulse 里释放到任意文件夹（复制或移动）</dd>
+      </div>`;
+      return;
+    }
+    $('#prev').innerHTML = `
+      <div style="font-weight:600">保存到这里</div>
+      <div class="kv">
+        <dt>文件夹</dt><dd>D:\\项目\\品牌升级 2026\\设计稿-v3</dd>
+        <dt>同名系列</dt><dd>banner-v1 · v2 · v3（最新：v3，今天 11:40）</dd>
+        <dt>磁盘</dt><dd>数据 (D:) 剩余 212 GB</dd>
+        <dt>权限</dt><dd style="color:var(--ok)">可写入</dd>
+        <dt>同步</dt><dd>本地磁盘，不同步</dd>
+      </div>
+      ${exists ? `<div class="banner" style="flex-wrap:wrap">${ic('warn')}<span><b>${esc(fullName())}</b> 已存在（2.4 MB，今天 11:40）</span></div>` : `<div class="banner okb">${ic('check')}<span>没有同名文件，可以直接保存</span></div>`}
+      <div style="font-weight:600;margin-top:4px">保存后</div>
+      <label class="toggle"><span class="cb on">${ic('check', 's')}</span>在 Pulse 中显示</label>
+      <label class="toggle"><span class="cb"></span>复制完整路径</label>`;
+    return;
+  }
+  const f = pulseItem() || data().find(x => x.n === sel) || (S === 'drag' ? { ...PULSE_SEL.items[0], path: PULSE_SEL.path } : FILES[2]);
+  const kind = { psd: 'Photoshop 文档', png: 'PNG 图像', jpg: 'JPEG 图像', zip: '压缩包', txt: '文本文档', pdf: 'PDF 文档', ai: 'Illustrator 文档', svg: 'SVG 矢量图', docx: 'Word 文档', url: '网址快捷方式' }[f.e] || '文件夹';
+  const where = f.path ? f.path.replace(/^D:\\项目/, '…') : S === 'zip' ? '…\\设计稿-v3\\素材包-第二批.zip' : '…\\品牌升级 2026\\设计稿-v3';
+  $('#prev').innerHTML = `${art(f)}
+    <div><div class="pname">${esc(f.n)}</div><div class="psub">${kind} · ${f.s || '—'}</div></div>
+    <dl class="kv">
+      ${f.d ? `<dt>${f.e === 'pdf' ? '页数' : '尺寸'}</dt><dd>${f.d}</dd>` : ''}
+      <dt>修改</dt><dd>${f.t}</dd>
+      <dt>位置</dt><dd>${esc(where)}</dd>
+      ${f.e === 'png' ? '<dt>色彩</dt><dd>sRGB · 带透明通道</dd>' : ''}
+      ${f.e === 'zip' ? '<dt>内容</dt><dd>双击进入，直接选择其中的文件</dd>' : ''}
+      ${S === 'zip' && f.e !== 'dir' ? '<dt>打开时</dt><dd>先解压到临时文件夹，压缩包不改动</dd>' : ''}
+      ${pulseItem() ? `<dt>来自</dt><dd>${pulsePick[0] === 's' ? 'Pulse 主窗口选中' : `暂存托盘 · ${esc(pulseItem().from)}`}</dd>` : ''}
+      ${pulseItem() && pulseItem().path === TRAYDIR ? '<dt>文件</dt><dd>托盘已把它存成文件，可直接交给程序</dd>' : ''}
+    </dl>
+    <div class="pact">
+      <span class="btn s">${ic('copy', 's')}复制路径</span>
+      <span class="btn s">${ic('open', 's')}在 Pulse 中显示</span>
+      ${f.e === 'zip' ? `<span class="btn s">${ic('box', 's')}进入压缩包</span>` : ''}
+    </div>
+    <div style="margin-top:auto;color:var(--text3);font-size:11.5px">${kc('空格')} 开关预览　${kc('Ctrl C')} 复制路径</div>`;
+}
+
+function validateName() {
+  const full = fullName();
+  if (!stem().trim()) return { cls: 'bad', icon: 'warn', text: '请输入文件名', block: true };
+  if (/[\\/:*?"<>|]/.test(saveName)) return { cls: 'bad', icon: 'warn', text: '文件名不能包含 \\ / : * ? " < > |', block: true };
+  if (EXISTING.has(full.toLowerCase())) return { cls: 'warn', icon: 'warn', text: '同名文件已存在：在上方选一种处理方式，或者直接改文件名', clash: true };
+  if (curAny() && !typedExt()) return { cls: 'warn', icon: 'info', text: `没有扩展名 · 会按「${esc(full)}」原样保存，之后可能不知道用什么程序打开` };
+  const lead = switchedBy ? `按输入的 .${esc(switchedBy)} 改用 ${esc(shortLabels(SV())[fmt])} · ` : '可以保存 · ';
+  if (toTray()) return { cls: 'ok', icon: 'tray', text: `可以保存 · 存进暂存托盘：<span class="muted">${esc(full)}（临时存放）</span>` };
+  return { cls: 'ok', icon: 'check', text: `${lead}<span class="muted">${saveDir()}\\${esc(full)}</span>` };
+}
+function nextFree() {
+  for (let i = 2; i < 99; i++) { const n = withStem(`${stem()} (${i})`); if (!EXISTING.has((keepsTyped() ? n : `${n}.${cur().exts[0]}`).toLowerCase())) return n; }
+  return withStem(stem() + ' (2)');
+}
+function suggestions() {
+  const st = stem(), m = st.match(/^(.*?)([-_ ]?v)(\d+)$/i), out = [];
+  if (m) out.push([withStem(`${m[1]}${m[2]}${+m[3] + 1}`), '版本 +1']);
+  const d = '2026-11-24';
+  if (!st.includes(d)) out.push([withStem(`${st.replace(/_\d{4}-\d{2}-\d{2}$/, '')}_${d}`), '加日期']);
+  if (sc.startsWith('ps')) out.push(['banner-v3', '原文件名']);
+  return out.filter(([n], i, a) => n !== saveName && a.findIndex(x => x[0] === n) === i);
+}
+
+// ---------- format control: segments for few formats, 更多 for many, 任意格式 for *.* ----------
+const MAXSEG = 5;
+function formatSegments() {
+  const list = SV(), labels = shortLabels(list);
+  const any = list.findIndex(isAnyF);
+  const regular = list.map((_, i) => i).filter(i => i !== any);
+  let shown = regular, rest = [];
+  if (regular.length > MAXSEG) {
+    // Current first, then the formats this program saved last, then program order;
+    // shown back in program order so segments do not jump around.
+    shown = [];
+    for (const i of [fmt, ...recentFmt, ...SCEN[sc].recent, ...regular])
+      if (i !== any && !shown.includes(i) && shown.length < MAXSEG - 1) shown.push(i);
+    shown.sort((a, b) => a - b);
+    rest = regular.filter(i => !shown.includes(i));
+  }
+  return { list, labels, any, shown, rest };
+}
+function formatControl() {
+  const { list, labels, any, shown, rest } = formatSegments();
+  if (list.length === 1) {
+    const f = list[0];
+    return `<div class="fmt-static" title="${esc(f.l)}">${isAnyF(f) ? '任意格式 <span class="q">· 按输入的扩展名</span>' : `${esc(labels[0])} <span class="q">${f.exts.map(e => '.' + e).join(' ')}</span>`}</div>`;
+  }
+  let h = `<div class="fmt" id="fmt">`;
+  h += shown.map(i => `<button data-f="${i}" class="${fmt === i ? 'on' : ''}" title="${esc(list[i].l)}">${esc(labels[i])}</button>`).join('');
+  if (rest.length) h += `<button data-more="save" class="more ${more === 'save' ? 'open' : ''}" title="另外 ${rest.length} 种格式">更多 ${rest.length} ▾</button>`;
+  if (any >= 0) h += `<button data-f="${any}" class="any ${fmt === any ? 'on' : ''}" title="${esc(list[any].l)}">${ic('asterisk', 's')}任意格式</button>`;
+  return h + `</div>`;
+}
+function formatNote() {
+  const f = cur();
+  if (isAnyF(f)) return '按文件名里的扩展名保存';
+  const d = DESC[f.exts[0] === 'jpeg' ? 'jpg' : f.exts[0]];
+  const exts = f.exts.map(e => '.' + e).join(' ');
+  return d ? `${d}${f.exts.length > 1 ? ` · ${exts}` : ''}` : `${esc(stripPat(f.l))} · ${exts}`;
+}
+
+// The 更多 list: every format the program passed, searchable, with its extensions.
+function morePopup() {
+  const pop = $('#fmtpop');
+  if (!more) { pop.classList.remove('show'); return; }
+  if (more === 'time') {
+    const opts = [['', '不限'], ['今天', '今天'], ['本周', '本周']];
+    let h = `<div class="frows">` + opts.map(([k, l]) => `<div class="frow2 ${!newOnly && timeF === k ? 'cur' : ''}" data-tsel="${k}"><span class="ck">${!newOnly && timeF === k ? ic('check', 's') : ''}</span><span class="fl">${l}</span><span></span><span></span></div>`).join('');
+    if (!isSave()) h += `<div class="frow2 ${newOnly ? 'cur' : ''}" data-tsel="new"><span class="ck">${newOnly ? ic('check', 's') : ''}</span><span class="fl">只看新文件 <span class="q">上次打开以后新出现的</span></span><span></span><span class="fc">2</span></div>`;
+    pop.innerHTML = h + `</div>`;
+    pop.classList.add('show'); pop.style.width = '240px';
+    const w = $('#win').getBoundingClientRect(), r = document.querySelector('[data-more="time"]').getBoundingClientRect();
+    pop.style.left = (r.left - w.left) + 'px'; pop.style.bottom = ''; pop.style.top = (r.bottom - w.top + 6) + 'px';
+    return;
+  }
+  pop.style.width = '';
+  const save = more === 'save';
+  const list = save ? SV() : OP();
+  const labels = save ? shortLabels(list) : chipLabels(list);
+  const ql = moreQ.trim().toLowerCase().replace(/^\*?\./, '');
+  const rows = list.map((f, i) => i).filter(i => !isAnyF(list[i]) && (!ql || list[i].l.toLowerCase().includes(ql) || list[i].exts.some(e => e.startsWith(ql))));
+  moreSel = Math.min(moreSel, Math.max(0, rows.length - 1));
+  const curIdx = save ? fmt : typeF;
+  let h = `<div class="fsearch">${ic('search', 's')}<input id="mq" placeholder="输入格式名或扩展名，如 tif" value="${esc(moreQ)}" autocomplete="off"></div><div class="frows">`;
+  if (!rows.length) h += `<div class="fempty">没有匹配「${esc(moreQ)}」的格式</div>`;
+  rows.forEach((i, k) => {
+    const f = list[i];
+    const c = save ? '' : `<span class="fc">${count(f)}</span>`;
+    h += `<div class="frow2 ${k === moreSel ? 'on' : ''} ${curIdx === i ? 'cur' : ''}" data-pick="${i}">
+      <span class="ck">${curIdx === i ? ic('check', 's') : ''}</span>
+      <span class="fl"><b>${esc(labels[i])}</b>${stripPat(f.l) !== labels[i] ? `<span class="q"> ${esc(stripPat(f.l))}</span>` : ''}</span>
+      <span class="fe">${f.exts.map(e => '.' + e).join(' ')}</span>${c}</div>`;
+  });
+  h += `</div><div class="tip"><span>${kc('↑↓')} 选择</span><span>${kc('Enter')} 使用</span><span>${kc('Esc')} 关闭</span><span style="margin-left:auto">共 ${list.filter(f => !isAnyF(f)).length} 种 · 来自 ${SCEN[sc].app}</span></div>`;
+  pop.innerHTML = h;
+  pop.classList.add('show');
+  const anchor = document.querySelector(`[data-more="${more}"]`);
+  if (anchor) {
+    const w = $('#win').getBoundingClientRect(), r = anchor.getBoundingClientRect();
+    const left = Math.min(Math.max(8, r.right - w.left - 380), w.width - 388);
+    pop.style.left = left + 'px';
+    if (save) { pop.style.top = ''; pop.style.bottom = (w.bottom - r.top + 6) + 'px'; }
+    else { pop.style.bottom = ''; pop.style.top = (r.bottom - w.top + 6) + 'px'; }
+  }
+  const mq = $('#mq');
+  mq.focus(); mq.setSelectionRange(mq.value.length, mq.value.length);
+  mq.oninput = e => { moreQ = e.target.value; moreSel = 0; morePopup(); };
+  mq.onkeydown = e => {
+    const n = $('#fmtpop').querySelectorAll('[data-pick]');
+    if (e.key === 'ArrowDown') { moreSel = Math.min(moreSel + 1, n.length - 1); e.preventDefault(); morePopup(); }
+    else if (e.key === 'ArrowUp') { moreSel = Math.max(moreSel - 1, 0); e.preventDefault(); morePopup(); }
+    else if (e.key === 'Enter' && n[moreSel]) { pick(+n[moreSel].dataset.pick); }
+    else if (e.key === 'Escape') { more = ''; render(); }
+  };
+}
+function pick(i) {
+  if (more === 'save') { fmt = i; switchedBy = ''; if (!recentFmt.includes(i)) recentFmt.unshift(i); }
+  else typeF = i;
+  more = ''; moreQ = ''; moreSel = 0; render();
+}
+
+function footer() {
+  const f = $('#foot');
+  if (isSave()) {
+    const v = validateName();
+    const sug = suggestions();
+    const showExt = !keepsTyped();
+    const e0 = cur().exts;
+    f.innerHTML = `
+      ${v.clash ? `<div class="banner">${ic('warn')}<span><b>${esc(fullName())}</b> 已存在 · 2.4 MB · 今天 11:40</span><span class="sp"></span>
+        <span class="btn s" data-act="free">另存为 ${esc(nextFree())}${showExt ? '.' + e0[0] : ''}</span>
+        ${sug[0] ? `<span class="btn s" data-act="bump">改成 ${esc(sug[0][0])}</span>` : ''}
+        <span class="btn s" data-act="replace" style="color:var(--bad)">替换</span></div>` : ''}
+      <div class="frow">
+        <span class="flabel">文件名</span>
+        <div class="field focus"><input id="nm" value="${esc(saveName)}" spellcheck="false">${showExt ? `<span class="ext" title="${e0.map(e => '.' + e).join(' ')}">.${e0[0]}</span>` : ''}</div>
+        ${formatControl()}
+      </div>
+      <div class="sugg">${sug.length ? `<span class="cap">建议</span>${sug.map(([n, why]) => `<span class="sg-chip" data-sg="${esc(n)}">${esc(n)}<span style="color:var(--text3)">· ${why}</span></span>`).join('')}` : ''}<span class="sp" style="flex:1"></span>${SV().length > 1 ? `<span class="fmtnote">${formatNote()}</span>` : ''}</div>
+      <div class="frow">
+        <span class="status ${v.cls}">${ic(v.icon, 's')}<span>${v.text}</span></span>
+        <span class="sp"></span>
+        ${sc.startsWith('ps') ? `<span class="btn s ghost">程序选项：嵌入颜色配置文件 ▾</span>` : sc === 'note' ? `<span class="btn s ghost">编码：UTF-8 ▾</span>` : ''}
+        <button class="btn" id="cancel">取消</button>
+        <button class="btn pri" ${v.block || v.clash ? 'disabled' : ''}>保存</button>
+      </div>`;
+    const inp = $('#nm');
+    inp.addEventListener('input', e => {
+      saveName = e.target.value;
+      // A typed extension that belongs to another format switches the segment
+      // (not when the program passed *.* and it is chosen: then the name is kept).
+      const t = typedExt();
+      switchedBy = '';
+      if (t && !curAny() && !cur().exts.includes(t)) {
+        const j = SV().findIndex(x => !isAnyF(x) && x.exts.includes(t));
+        if (j >= 0) { fmt = j; switchedBy = t; if (!recentFmt.includes(j)) recentFmt.unshift(j); }
+      }
+      const pos = e.target.selectionStart; render(); const n = $('#nm'); n.focus(); n.setSelectionRange(pos, pos);
+    });
+    return;
+  }
+  const filterText = () => {
+    const list = OP();
+    const k = typeof typeF === 'number' ? typeF : list.findIndex(isAnyF);
+    const flt = list[k >= 0 ? k : 0];
+    const pat = flt.exts.slice(0, 3).map(e => e === '*' ? '*.*' : '*.' + e).join('; ') + (flt.exts.length > 3 ? '…' : '');
+    return `${esc(stripPat(flt.l) || flt.l)} <span class="q">(${pat})</span>`;
+  };
+  if (S === 'multi') {
+    f.innerHTML = `
+      <div class="frow">
+        <span class="flabel n">已选 ${basket.length} 个</span>
+        <div class="basket">${basket.map((b, i) => `<span class="bchip">${ft(b.n.split('.').pop())}${esc(b.n)}<span style="color:var(--text3)">${b.shelf ? '<span class="tray">暂存托盘</span>' : b.from}</span><span class="x" data-rm="${i}">${ic('x', 's')}</span></span>`).join('')}</div>
+        <span class="btn s ghost" data-act="clear">清空</span>
+      </div>
+      <div class="frow">
+        <span class="status">${ic('info', 's')}<span>来自 ${new Set(basket.map(b => b.from)).size} 个位置 · 共 4.1 MB · 换文件夹继续选，已选的不会丢 · 想留到下次用，拖进左侧暂存托盘</span></span>
+        <span class="sp"></span>
+        ${basket.some(b => b.shelf) ? `<label class="toggle" data-act="tray"><span class="cb ${trayRemove ? 'on' : ''}">${trayRemove ? ic('check', 's') : ''}</span>打开后从暂存托盘移出</label>` : ''}
+        <div class="dd">${filterText()} ▾</div>
+        <button class="btn">取消</button>
+        <button class="btn pri" ${basket.length ? '' : 'disabled'}>打开 ${basket.length} 个文件</button>
+      </div>`;
+    return;
+  }
+  const fsel = data().find(x => x.n === sel), pk = pulseItem();
+  const value = pk ? `${pk.path}\\${pk.n}` : fsel ? fsel.n : '';
+  let status = `${ic('info', 's')}<span>可以直接粘贴完整路径，或从 Pulse 拖入文件</span>`, scls = '';
+  if (pk) { scls = 'ok'; status = `${ic('check', 's')}<span>${pulsePick[0] === 's' ? '来自 Pulse 主窗口选中' : pk.k === 'pic' ? '来自暂存托盘 · 截图已存成 PNG' : pk.k === 'web' ? '来自暂存托盘 · 网页图片已存成文件' : '来自暂存托盘'} · 直接交给 ${app()}，不用切换文件夹</span>`; }
+  else if (S === 'shake') status = `${ic('tray', 's')}<span>和主窗口同一个手势：拖着文件左右摇一摇，松开在左侧暂存托盘里 · 放进托盘的文件，下次在任何程序的对话框里都能直接选</span>`;
+  else if (S === 'pulse') {
+    const first = PULSE_SEL.items.find(it => accepts(it.e));
+    status = first ? `${ic('info', 's')}<span>Pulse 里选中了 ${PULSE_SEL.items.length} 个文件 · ${kc('Alt 0')} 使用 ${first.n}，或点上方任意一个</span>`
+      : `${ic('info', 's')}<span>Pulse 选中的文件和暂存托盘里没有 ${app()} 能打开的，所以「来自 Pulse」这一行不出现</span>`;
+  }
+  else if (S === 'drag') status = dragZone === 'blank' ? `${ic('info', 's')}<span>正在从 Pulse 拖入 · 松开就选中并交给 ${app()} · 拖到文件夹那一行上才复制或移动</span>`
+    : dragZone === 'folder' ? `${ic('info', 's')}<span>松开：复制到「导出」，和主窗口拖放一样 · 按住 Shift 改为移动</span>`
+    : `${ic('info', 's')}<span>右键拖入：松开后选择怎么处理</span>`;
+  else if (S === 'zip' && fsel && fsel.e !== 'dir') status = `${ic('box', 's')}<span>压缩包内 · 打开时先把 ${esc(fsel.n)}（${fsel.s}）解压到临时文件夹再交给 ${app()} · 压缩包不改动</span>`;
+  f.innerHTML = `
+    <div class="frow">
+      <span class="flabel">文件名</span>
+      <div class="field"><input value="${esc(value)}" spellcheck="false"></div>
+      <div class="dd">${filterText()} ▾</div>
+    </div>
+    <div class="frow">
+      <span class="status ${scls}">${status}</span>
+      <span class="sp"></span>
+      <label class="toggle"><span class="cb"></span>以只读方式打开</label>
+      <button class="btn">取消</button>
+      <button class="btn pri">打开</button>
+    </div>`;
+}
+
+function render() {
+  const save = isSave(), app = SCEN[sc].app;
+  $('#wtitle').innerHTML = (save ? '另存为' : '打开') + `<small>${app}</small>`;
+  $('#appmark').textContent = app === 'Photoshop' ? 'Ps' : app === '记事本' ? '记' : 'B';
+  $('#appmark').style.background = app === 'Photoshop' ? '' : app === '记事本' ? 'linear-gradient(135deg,#6FB1E8,#2D6FB6)' : 'linear-gradient(135deg,#F5A441,#D76B10)';
+  $('#apphead').firstChild.textContent = `${app} 常用 `;
+  $('#pop').classList.toggle('show', S === 'jump');
+  const crumbs = `${ic('drive', 's')}<span class="crumb">D:</span><span class="sep">›</span><span class="crumb">项目</span><span class="sep">›</span><span class="crumb">品牌升级 2026</span><span class="sep">›</span>`;
+  $('#addr').innerHTML = S === 'jump'
+    ? `${ic('search', 's')}<span style="padding-left:4px">导出</span><span style="border-left:1.5px solid var(--text);height:16px;margin-left:1px"></span><span class="hint">文件夹和文件都能跳 · ${kc('Enter')}</span>`
+    : toTray()
+    ? `${ic('tray', 's')}<span class="crumb last" style="padding-left:6px">暂存托盘</span><span class="hint">临时存放 · 之后再决定放哪</span>`
+    : S === 'zip'
+    ? `${crumbs}<span class="crumb" data-up="1" title="回到 设计稿-v3">设计稿-v3</span><span class="sep">›</span><span class="crumb last arc">${ic('box', 's')}素材包-第二批.zip</span><span class="hint">压缩包内 · 7-Zip</span>`
+    : `${crumbs}<span class="crumb last">设计稿-v3</span><span class="hint">打字跳转 ${kc('Ctrl')}${kc('L')}</span>`;
+  $('#addr').classList.toggle('focus', S === 'jump');
+  $('#q').placeholder = S === 'zip' ? '在 素材包-第二批.zip 中筛选' : '在 设计稿-v3 中筛选';
+  $('#dz').classList.toggle('hidden', S !== 'drag');
+  $('#win').classList.toggle('hidden', S === 'saved');
+  $('#after').classList.toggle('hidden', S !== 'saved');
+  gotoStrip(); pulseBand(); traySide(); filtersBar(); listView(); previewPane(); footer(); morePopup(); dragFx();
+}
+
+function setScenario(next) {
+  sc = next;
+  document.querySelectorAll('#scen button').forEach(b => b.setAttribute('aria-pressed', b.dataset.sc === sc));
+  fmt = SCEN[sc].fmt; recentFmt = []; saveName = SCEN[sc].name; typeF = isSave() ? 'all' : 0; more = ''; switchedBy = '';
+  EXISTING = new Set(FILES.map(f => f.n.toLowerCase()));
+}
+
+document.addEventListener('click', e => {
+  if (more && !e.target.closest('#fmtpop,[data-more]')) { more = ''; render(); }
+  const t = e.target.closest('[data-s],[data-t],[data-sc],[data-type],[data-time],[data-new],[data-more],[data-pick],[data-tsel],#tp,.row,[data-sg],[data-f],[data-act],[data-rm],[data-dz],[data-pp],[data-pall],[data-up],[data-trayx],[data-savetray]');
+  if (!t) return;
+  if (t.dataset.dz) { dragZone = t.dataset.dz; document.querySelectorAll('#dz button').forEach(b => b.setAttribute('aria-pressed', b === t)); render(); return; }
+  if (t.dataset.up) { document.querySelector('#modes [data-s="open"]').click(); return; }
+  if (t.dataset.trayx) { trayOpen = !trayOpen; render(); return; }
+  if (t.dataset.savetray) { document.querySelector(`#modes [data-s="${toTray() ? 'save' : 'savetray'}"]`).click(); return; }
+  if (t.dataset.pp) {
+    const it = pulseByKey(t.dataset.pp);
+    if (S === 'multi') {
+      const i = basket.findIndex(b => b.n === it.n);
+      if (i >= 0) basket.splice(i, 1); else basket.push({ n: it.n, from: it.from, s: it.s, shelf: t.dataset.pp[0] === 'h' });
+    } else pulsePick = pulsePick === t.dataset.pp ? '' : t.dataset.pp;
+    render(); return;
+  }
+  if (t.dataset.pall) { usePulse(t.dataset.pall); return; }
+  if (t.dataset.s) {
+    S = t.dataset.s;
+    document.querySelectorAll('#modes button').forEach(b => b.setAttribute('aria-pressed', b === t));
+    timeF = ''; newOnly = false; q = ''; $('#q').value = '';
+    pulsePick = ''; trayOpen = false; sel = S === 'zip' ? 'hero-bg-4k.png' : S === 'drag' ? '' : S === 'shake' ? 'banner-v2.png' : 'banner-v3.png';
+    setScenario(sc);
+    if (toTray()) EXISTING = new Set(SHELF.map(x => x.n.toLowerCase()));
+    if (S === 'clash') saveName = sc === 'note' ? '文案-终稿' : sc === 'any' ? 'banner-v3.png' : 'banner-v3';
+    render(); return;
+  }
+  if (t.dataset.t) { document.documentElement.dataset.theme = t.dataset.t; document.querySelectorAll('#theme button').forEach(b => b.setAttribute('aria-pressed', b === t)); return; }
+  if (t.dataset.sc) { setScenario(t.dataset.sc); render(); return; }
+  if (t.dataset.more) { more = more === t.dataset.more ? '' : t.dataset.more; moreQ = ''; moreSel = 0; render(); return; }
+  if (t.dataset.pick) { pick(+t.dataset.pick); return; }
+  if (t.dataset.tsel !== undefined) { const v = t.dataset.tsel; newOnly = v === 'new'; timeF = v === 'new' ? '' : v; more = ''; render(); return; }
+  if (t.dataset.type) { const v = t.dataset.type; typeF = /^\d+$/.test(v) ? +v : v; render(); return; }
+  if (t.dataset.time) { timeF = timeF === t.dataset.time ? '' : t.dataset.time; render(); return; }
+  if (t.dataset.new) { newOnly = !newOnly; render(); return; }
+  if (t.id === 'tp') { preview = !preview; render(); return; }
+  if (t.dataset.sg) { saveName = t.dataset.sg; switchedBy = ''; render(); return; }
+  if (t.dataset.f) { fmt = +t.dataset.f; switchedBy = ''; if (typedExt() && !curAny() && !cur().exts.includes(typedExt())) saveName = stem(); render(); return; }
+  if (t.dataset.rm) { basket.splice(+t.dataset.rm, 1); render(); return; }
+  if (t.dataset.act) {
+    if (t.dataset.act === 'free') saveName = nextFree();
+    if (t.dataset.act === 'bump' && suggestions()[0]) saveName = suggestions()[0][0];
+    if (t.dataset.act === 'replace') { EXISTING.delete(fullName().toLowerCase()); }
+    if (t.dataset.act === 'clear') basket = [];
+    if (t.dataset.act === 'tray') trayRemove = !trayRemove;
+    render(); return;
+  }
+  if (t.classList.contains('row')) {
+    const n = t.dataset.n, f = FILES.find(x => x.n === n);
+    if (!f || f.e === 'dir') return;
+    if (S === 'multi') {
+      const i = basket.findIndex(b => b.n === n);
+      if (i >= 0) basket.splice(i, 1); else basket.push({ n, from: '设计稿-v3', s: f.s });
+    } else if (isSave()) {
+      const j = SV().findIndex(x => !isAnyF(x) && matchF(f, x));
+      if (curAny()) saveName = n;
+      else { saveName = n.replace(/\.[^.]+$/, ''); if (j >= 0) fmt = j; }
+      switchedBy = '';
+    } else { sel = n; pulsePick = ''; }
+    render();
+  }
+});
+
+// 使用 / 全部加入 / Alt 0
+function usePulse(which) {
+  if (S === 'multi') {
+    const src = which === 'sel' ? PULSE_SEL.items.map(it => ({ ...it, from: PULSE_SEL.folder })) : SHELF.map(it => ({ ...it, shelf: true }));
+    for (const it of src) if (accepts(it.e) && !basket.some(b => b.n === it.n)) basket.push({ n: it.n, from: it.from, s: it.s, shelf: !!it.shelf });
+    render(); return;
+  }
+  if (S !== 'pulse') return;
+  const i = PULSE_SEL.items.findIndex(it => accepts(it.e));
+  if (i < 0) return;
+  pulsePick = 's' + i; render();
+  toast(`交给 ${app()}：${PULSE_SEL.items[i].n}`);
+}
+
+// ---------- mouse: the same habits as Pulse's main window ----------
+let toastT = 0;
+function toast(m, stay) { const t = $('#toast'); t.textContent = m; t.classList.add('show'); clearTimeout(toastT); if (!stay) toastT = setTimeout(() => t.classList.remove('show'), 2400); }
+const labelOf = el => { for (const n of el.childNodes) if (n.nodeType === 3 && n.textContent.trim()) return n.textContent.trim(); return el.textContent.trim(); };
+document.addEventListener('mousedown', e => { if (e.button === 1 && e.target.closest('#win')) e.preventDefault(); });
+document.addEventListener('auxclick', e => {
+  if (e.button !== 1) return;
+  const r = e.target.closest('#win .row, #win .si, #win .chip, #win .pf, #win .crumb');
+  if (!r) return;
+  e.preventDefault();
+  let name = '', folder = true;
+  if (r.classList.contains('row')) { const f = data().find(x => x.n === r.dataset.n); if (!f) return; name = f.n; folder = f.e === 'dir'; }
+  else if (r.classList.contains('pf') || r.classList.contains('ti')) { if (!r.dataset.pp) return; name = pulseByKey(r.dataset.pp).n; folder = false; }
+  else if (r.classList.contains('tmore') || r.classList.contains('tsave')) return;
+  else name = labelOf(r);
+  toast(folder ? `中键 · 已在 Pulse 新标签页打开「${name}」，对话框不动` : `中键 · 已在 Pulse 中显示「${name}」`);
+});
+document.addEventListener('mouseup', e => {
+  if (!e.target.closest('#win') || (e.button !== 3 && e.button !== 4)) return;
+  e.preventDefault();
+  toast(e.button === 3 ? '侧键 · 后退' : '侧键 · 前进');
+});
+$('#list').addEventListener('dblclick', e => {
+  const row = e.target.closest('.row');
+  if (!row) { toast('双击列表空白处 · 后退，没有历史时回到上一级（跟随 Pulse 设置）'); return; }
+  if (row.dataset.n === '素材包-第二批.zip' && S !== 'zip') {
+    S = 'zip'; document.querySelectorAll('#modes button').forEach(b => b.setAttribute('aria-pressed', b.dataset.s === 'zip'));
+    sel = 'hero-bg-4k.png'; pulsePick = ''; render();
+  }
+});
+$('#q').addEventListener('input', e => { q = e.target.value; listView(); });
+$('#q').addEventListener('focus', () => $('#search').classList.add('focus'));
+$('#q').addEventListener('blur', () => $('#search').classList.remove('focus'));
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && more) { more = ''; render(); return; }
+  if (e.altKey && e.key === '0') { e.preventDefault(); usePulse('sel'); return; }
+  if (e.key === ' ' && document.activeElement.tagName !== 'INPUT') { e.preventDefault(); preview = !preview; render(); }
+});
+const P = new URLSearchParams(location.search);
+if (P.get('theme')) document.querySelector(`#theme [data-t="${P.get('theme')}"]`)?.click();
+if (P.get('sc') && SCEN[P.get('sc')]) setScenario(P.get('sc'));
+if (P.get('s')) { const b = document.querySelector(`#modes [data-s="${P.get('s')}"]`); if (b) b.click(); }
+if (P.get('type')) { const v = P.get('type'); typeF = /^\d+$/.test(v) ? +v : v; }
+if (P.get('name') !== null && P.get('name') !== undefined && P.has('name')) saveName = P.get('name');
+if (P.get('more')) { more = P.get('more'); moreQ = P.get('mq') || ''; }
+if (P.get('dz')) document.querySelector(`#dz [data-dz="${P.get('dz')}"]`)?.click();
+if (P.get('pp')) pulsePick = P.get('pp');
+if (P.get('add')) usePulse(P.get('add'));
+render();
+if (P.get('toast')) toast(P.get('toast'), true);
+</script>
+</body>
+</html>

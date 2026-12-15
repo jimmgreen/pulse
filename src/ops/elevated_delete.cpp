@@ -1,4 +1,5 @@
 #include "elevated_delete.h"
+#include "interactive_links.h"
 #include "../common/path_utils.h"
 #include <shobjidl.h>
 #include <shlobj.h>
@@ -140,12 +141,31 @@ struct RecycleCache::State {
     std::unordered_map<std::wstring, uint64_t> native_bins_max_bytes;
     std::unordered_set<std::wstring> protected_payloads_upper;
     uint64_t native_recycled_count = 0;
+    uint64_t batch_started = native_recycle::QuotaClock();
     // Folders that lost a natively recycled item and have not been told yet.
     RecycledParents notify_parents;
     ULONGLONG notify_last = 0;
 };
 RecycleCache::RecycleCache() : state_(std::make_unique<State>()) {}
 RecycleCache::~RecycleCache() = default;
+
+namespace {
+native_recycle::detail::QuotaProtection OwnQuotaProtection(std::unordered_set<std::wstring>&& paths) noexcept {
+    try { return std::make_shared<const std::unordered_set<std::wstring>>(std::move(paths)); }
+    catch (...) { return {}; }
+}
+bool ScheduleRecycleQuota(const std::wstring& bin, uint64_t max_bytes, uint64_t batch_started,
+                          const native_recycle::detail::QuotaProtection& protected_paths) noexcept {
+    if (!protected_paths) return false;
+    try {
+        return native_recycle::ScheduleQuotaCompactionOwned(bin, max_bytes, batch_started, protected_paths,
+            [bin, max_bytes] {
+                const auto policy = QueryRecyclePolicy(bin);
+                return !policy.volume_error && policy.available && policy.limits.max_bytes == max_bytes;
+            });
+    } catch (...) { return false; }
+}
+} // namespace
 
 RecycleBatchQuotaSummary FlushRecycleCache(RecycleCache& cache) {
     RecycleBatchQuotaSummary summary;
@@ -157,19 +177,17 @@ RecycleBatchQuotaSummary FlushRecycleCache(RecycleCache& cache) {
     summary.notify_ms = GetTickCount64() - notify_started;
     state.notify_last = 0;
     const ULONGLONG started = GetTickCount64();
+    auto protected_paths = OwnQuotaProtection(std::move(state.protected_payloads_upper));
     for (const auto& [bin_dir, max_bytes] : state.native_bins_max_bytes) {
         if (max_bytes == 0) continue;
-        uint64_t used = 0;
-        uint64_t victim_bytes = 0;
-        const uint32_t queued = native_recycle::QueueQuotaCompaction(
-            bin_dir, max_bytes, state.protected_payloads_upper, used, victim_bytes);
-        summary.bin_used_bytes += used;
-        summary.bin_max_bytes = (std::max)(summary.bin_max_bytes, max_bytes);
-        summary.victims_queued += queued;
-        summary.victim_bytes += victim_bytes;
+        if (ScheduleRecycleQuota(bin_dir, max_bytes, state.batch_started, protected_paths))
+            ++summary.queued_bins;
+        else
+            ++summary.not_queued_bins; // do not do a synchronous fallback scan
     }
-    summary.quota_check_ms = GetTickCount64() - started;
+    summary.quota_enqueue_ms = GetTickCount64() - started;
     state.native_recycled_count = 0;
+    state.batch_started = native_recycle::QuotaClock();
     state.native_bins_max_bytes.clear();
     state.protected_payloads_upper.clear();
     return summary;
@@ -475,7 +493,9 @@ RecycleBinLimits ReadRecycleBinLimits(const std::wstring& path, DWORD* volume_er
 
 RecyclePolicy QueryRecyclePolicy(const std::wstring& path) {
     RecyclePolicy policy;
-    if (path::StripExtendedPathPrefix(path).starts_with(L"\\\\")) return policy;
+    // A local volume GUID path keeps its \\?\ prefix: query its actual volume,
+    // rather than classifying it as a share and offering permanent deletion.
+    if (!IsVolumeGuidPath(path) && path::StripExtendedPathPrefix(path).starts_with(L"\\\\")) return policy;
     std::vector<wchar_t> root(32768);
     if (!GetVolumePathNameW(LongPath(path).c_str(), root.data(), static_cast<DWORD>(root.size()))) {
         policy.volume_error = GetLastError();
@@ -490,12 +510,13 @@ RecyclePolicy QueryRecyclePolicy(const std::wstring& path) {
 }
 
 HRESULT CheckRecycleFits(const std::wstring& path, const RecycleBinLimits& limits, std::atomic<bool>& cancel,
-                         bool measure_folders) {
+                         bool measure_folders, const WIN32_FILE_ATTRIBUTE_DATA* advisory_attributes) {
     if (cancel.load(std::memory_order_relaxed)) return kCancelled;
     if (limits.disabled) return COPYENGINE_E_RECYCLE_BIN_NOT_FOUND;
     if (!limits.max_bytes || (limits.used_bytes && limits.max_bytes >= limits.used_bytes)) return S_OK;
     WIN32_FILE_ATTRIBUTE_DATA data{};
-    if (!GetFileAttributesExW(LongPath(path).c_str(), GetFileExInfoStandard, &data)) return S_OK;  // the recycle reports it
+    if (!measure_folders && advisory_attributes) data = *advisory_attributes;
+    else if (!GetFileAttributesExW(LongPath(path).c_str(), GetFileExInfoStandard, &data)) return S_OK;  // the recycle reports it
     uint64_t bytes = 0;
     if (!(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
         bytes = (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
@@ -520,6 +541,7 @@ ShellTransferResult DeleteWithCurrentToken(const std::vector<std::wstring>& sour
     std::unordered_map<std::wstring, uint64_t> local_native_bins;
     std::unordered_set<std::wstring> local_protected_upper;
     uint64_t local_native_count = 0;
+    const uint64_t local_batch_started = native_recycle::QuotaClock();
     RecycledParents local_parents;
     for (const auto& source : sources) {
         if (cancel.load()) { result.hr = kCancelled; result.cancelled = true; break; }
@@ -581,7 +603,7 @@ ShellTransferResult DeleteWithCurrentToken(const std::vector<std::wstring>& sour
                 native = native_recycle::RecycleItemNative(
                     source, native_limit, cancel,
                     hooks ? hooks->on_scan : native_recycle::ScanProgressFn{},
-                    false, {}, cached_bin);
+                    false, {}, cached_bin, hooks ? hooks->bound_source : nullptr, hooks ? hooks->pair : nullptr);
                 native.metrics.bin_max_bytes = limits.max_bytes;
                 native_stage.End(native.handled ? native.hr : S_FALSE);
             }
@@ -589,14 +611,7 @@ ShellTransferResult DeleteWithCurrentToken(const std::vector<std::wstring>& sour
                 try { hooks->on_native_metrics(native.metrics); } catch (...) {}
             }
             if (native.handled) {
-                result.hr = native.hr;
-                result.cancelled = native.cancelled || cancel.load() || result.hr == kCancelled;
-                if (result.cancelled && SUCCEEDED(result.hr)) result.hr = kCancelled;
-                if (native.mutated) result.mutated = true;
-                if (SUCCEEDED(result.hr)) {
-                    result.sources.push_back(source);
-                    if (!native.recycled_payload.empty())
-                        result.destinations.push_back(native.recycled_payload);
+                if (RecordNativeRecycle(native, cancel.load(), source, result)) {
                     if (cache) {
                         auto& state = cache->state();
                         if (!native.bin_dir.empty()) {
@@ -634,6 +649,10 @@ ShellTransferResult DeleteWithCurrentToken(const std::vector<std::wstring>& sour
                 break;
             }
 
+            if (hooks && hooks->bound_source) {
+                result.hr = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+                break; // No path-based fallback for a bound duplicate.
+            }
             // Fallback path (uninitialized $Recycle.Bin, OneDrive/reparse root,
             // cross-volume mount point): preserve full Shell compatibility.
             // The bin's size limit: an item larger than the bin would be
@@ -695,10 +714,10 @@ ShellTransferResult DeleteWithCurrentToken(const std::vector<std::wstring>& sour
     if (!cache && local_native_count > 0) {
         NotifyRecycledParents(local_parents);
         pulse::recycle_empty::NotifyShell();
+        auto protected_paths = OwnQuotaProtection(std::move(local_protected_upper));
         for (const auto& [bin_dir, max_bytes] : local_native_bins) {
             if (max_bytes == 0) continue;
-            uint64_t used = 0, victim_bytes = 0;
-            (void)native_recycle::QueueQuotaCompaction(bin_dir, max_bytes, local_protected_upper, used, victim_bytes);
+            (void)ScheduleRecycleQuota(bin_dir, max_bytes, local_batch_started, protected_paths);
         }
     }
     if (FAILED(result.hr) && !result.cancelled && result.error.empty()) result.error = ErrorText(result.hr);

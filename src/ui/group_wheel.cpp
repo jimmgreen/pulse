@@ -1,6 +1,9 @@
 #include "group_wheel.h"
+#include "group_wheel_placement.h"
+#include <wrl/client.h>
 #include "FluentTokens.h"
 #include "fluent_components.h"
+#include "high_contrast_state.h"
 #include "snack_style.h"
 #include "command_icons.h"
 #include "typography.h"
@@ -89,13 +92,7 @@ void GroupWheel::Open(GroupWheelData data, const D2D1_RECT_F& anchor, const D2D1
     data_ = std::move(data);
     scale_ = scale;
     animate_ = animate;
-    const float s = scale_;
-    const float w = std::max(360.0f * s, std::min(480.0f * s, (client.right - client.left) - 24.0f * s));
-    const float top = anchor.bottom + 6.0f * s;
-    const float h = std::max(232.0f * s, std::min(312.0f * s, client.bottom - top - 12.0f * s));
-    const float left = std::clamp(anchor.left, client.left + 12.0f * s,
-                                  std::max(client.left + 12.0f * s, client.right - w - 12.0f * s));
-    panel_ = D2D1::RectF(left, top, left + w, top + h);
+    panel_ = PlaceGroupWheel(anchor, client, scale_);
     apply_all_rect_ = {};
     apply_all_hot_ = false;
     cancel_rect_ = ok_rect_ = {};
@@ -323,7 +320,12 @@ void GroupWheel::ReleaseFormats() {
 void GroupWheel::EnsureFormats(IDWriteFactory* dwrite, IDWriteTextFormat* base) {
     // Text follows Settings > Interface font size; the cache key carries it too.
     const float text_scale = scale_ * typography::UiFontScale();
-    if (f_name_ && std::abs(format_scale_ - text_scale) < 0.001f) return;
+    if (f_name_ && f_small_ && f_head_ && f_seg_ &&
+        std::abs(format_scale_ - text_scale) < 0.001f) {
+        wchar_t saved[LOCALE_NAME_MAX_LENGTH]{};
+        if (SUCCEEDED(f_name_->GetLocaleName(saved, LOCALE_NAME_MAX_LENGTH)) &&
+            wcscmp(saved, typography::LocaleName()) == 0) return;
+    }
     GwRelease(f_name_);
     GwRelease(f_small_);
     GwRelease(f_head_);
@@ -336,10 +338,22 @@ void GroupWheel::EnsureFormats(IDWriteFactory* dwrite, IDWriteTextFormat* base) 
         base->GetFontFamilyName(family, 128);
         base->GetLocaleName(locale, LOCALE_NAME_MAX_LENGTH);
     }
+    Microsoft::WRL::ComPtr<IDWriteFactory2> factory;
+    dwrite->QueryInterface(IID_PPV_ARGS(factory.GetAddressOf()));
     auto make = [&](const wchar_t* fam, float size, DWRITE_FONT_WEIGHT weight, IDWriteTextFormat** out) {
-        if (FAILED(dwrite->CreateTextFormat(fam, nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
-                                            DWRITE_FONT_STRETCH_NORMAL, size * text_scale, locale, out)) || !*out)
+        // Match main UI fonts and CJK fallback, including the chosen UI language.
+        if (factory.Get()) {
+            const auto role = wcscmp(fam, L"Consolas") == 0 ? typography::FontRole::Monospace : typography::FontRole::Text;
+            typography::CreateTextFormat(factory.Get(), {role, size * scale_, weight}, out);
+        } else {
+            dwrite->CreateTextFormat(fam, nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL, size * text_scale, locale, out);
+        }
+        // Missing wheel-specific fonts must not make every label disappear.
+        if (!*out) {
+            if (base) { base->AddRef(); *out = base; }
             return;
+        }
         (*out)->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         (*out)->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
@@ -349,9 +363,9 @@ void GroupWheel::EnsureFormats(IDWriteFactory* dwrite, IDWriteTextFormat* base) 
     make(family, 12.0f, DWRITE_FONT_WEIGHT_NORMAL, &f_small_);
     make(family, 12.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, &f_head_);
     make(L"Consolas", 11.5f, DWRITE_FONT_WEIGHT_NORMAL, &f_kbd_);
-    if (f_kbd_) f_kbd_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    if (f_kbd_ && f_kbd_ != base) f_kbd_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
     make(family, 11.5f, DWRITE_FONT_WEIGHT_NORMAL, &f_seg_);
-    if (f_seg_) f_seg_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    if (f_seg_ && f_seg_ != base) f_seg_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
 }
 
 void GroupWheel::DrawRow(ID2D1DeviceContext* dc, const Theme& theme, int index, float alpha) {
@@ -378,7 +392,8 @@ void GroupWheel::DrawRow(ID2D1DeviceContext* dc, const Theme& theme, int index, 
 
     const auto& o = data_.options[static_cast<size_t>(index)];
     const bool cur = index == CentreIndex();
-    const float left = drum.left + 24.0f * s, right = drum.right - 24.0f * s;
+    const float inset = std::min(24.0f * s, (drum.right - drum.left) * 0.11f);
+    const float left = drum.left + inset, right = drum.right - inset;
     // Icon badge.
     const D2D1_RECT_F badge = D2D1::RectF(left, -16.0f * s, left + 32.0f * s, 16.0f * s);
     g_ink.Fill(badge, 8.0f * s, GwAlpha(theme.text, 0.06f * op));
@@ -391,9 +406,11 @@ void GroupWheel::DrawRow(ID2D1DeviceContext* dc, const Theme& theme, int index, 
     // The pointer on the centre card: the pill says a click applies (both pickers).
     const bool go = cur && hover_step_ == 0 && !dragging_ && std::abs(p_ - t_) < 0.05f &&
                     !data_.click_apply_text.empty();
-    const std::wstring pill_text = go ? data_.click_apply_text
+    std::wstring pill_text = go ? data_.click_apply_text
                                  : data_.sort_controls ? std::wstring() : o.pill;
     const float pill_w = g_ink.Measure(f_small_, pill_text) + 16.0f * s;
+    // The optional hint cannot consume the primary label's space.
+    if (right - left - pill_w < 98.0f * s) pill_text.clear();
     const D2D1_RECT_F pill = D2D1::RectF(right - pill_w, -10.0f * s, right, 10.0f * s);
     if (!pill_text.empty()) {
         g_ink.Fill(pill, 10.0f * s, go ? GwAlpha(theme.accent, op)
@@ -493,7 +510,8 @@ void GroupWheel::DrawFooter(ID2D1DeviceContext* dc, fluent::Painter* painter) {
 }
 
 void GroupWheel::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTextFormat* base_format,
-                      const Theme& theme, fluent::Painter* painter) {
+                      const Theme& base_theme, fluent::Painter* painter, const FlyoutPlatePainter& plate) {
+    Theme theme = base_theme;
     if (!dc || !dwrite || !Visible() || data_.options.empty()) return;
     const float a = animate_ ? fade_value_ : 1.0f;
     if (a <= 0.001f) return;
@@ -511,11 +529,12 @@ void GroupWheel::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTex
     // Flyout shadow, as CSS 0 6px 18px + 0 1px 3px: Gaussian, so it fades out
     // instead of ending in a band; dark themes need it darker to show at all.
     const float radius = 14.0f * s;
+    const bool optical = plate && plate(panel_, radius, theme, a);
     const bool dark = theme.bg.r + theme.bg.g + theme.bg.b < 1.5f;
-    DrawElevationShadow(dc, panel_, radius, 9.0f * s, 6.0f * s, D2D1::ColorF(0, 0, 0, dark ? 0.38f : 0.10f), a);
-    DrawElevationShadow(dc, panel_, radius, 1.5f * s, 1.0f * s, D2D1::ColorF(0, 0, 0, dark ? 0.30f : 0.06f), a);
+    if (!optical) DrawElevationShadow(dc, panel_, radius, 9.0f * s, 6.0f * s, D2D1::ColorF(0, 0, 0, dark ? 0.38f : 0.10f), a);
+    if (!optical) DrawElevationShadow(dc, panel_, radius, 1.5f * s, 1.0f * s, D2D1::ColorF(0, 0, 0, dark ? 0.30f : 0.06f), a);
     const D2D1_COLOR_F surface = GwOpaque(theme.surface_flyout, theme.bg);
-    g_ink.Fill(panel_, radius, GwAlpha(surface, a));
+    if (!optical) g_ink.Fill(panel_, radius, GwAlpha(surface, a));
     g_ink.Stroke(panel_, radius, GwAlpha(theme.stroke_card, a), std::max(1.0f, s));
 
     // Drum: highlight card at the centre, rows back to front.
@@ -620,7 +639,16 @@ void GroupWheel::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTex
         dc->PopAxisAlignedClip();
     }
     if (data_.sort_controls) DrawControls(theme, a);
-    DrawFooter(dc, painter);
+    // The shared painter was used by other surfaces earlier in the frame.
+    // Bind the footer to this flyout's palette, not their temporary themes.
+    if (painter && painter->BeginFrame(theme, IsHighContrast())) {
+        painter->SetGlassMode(optical);
+        DrawFooter(dc, painter);
+        painter->BeginFrame(base_theme, IsHighContrast());
+        painter->SetGlassMode(false);
+    } else {
+        DrawFooter(dc, nullptr);
+    }
 
     dc->SetTransform(base);
     g_ink = Ink{};
@@ -635,7 +663,8 @@ float GroupWheel::ControlsHeight() const noexcept {
 D2D1_RECT_F GroupWheel::SegmentRect(int k, int i) const noexcept {
     const float s = scale_;
     const D2D1_RECT_F drum = DrumRect();
-    const float x0 = drum.right + 22.0f * s, x1 = panel_.right - 22.0f * s;
+    const float inset = std::min(22.0f * s, (panel_.right - drum.right) * 0.12f);
+    const float x0 = drum.right + inset, x1 = panel_.right - inset;
     const float top = panel_.bottom - (kFooterDip + 4.0f) * s - 88.0f * s + (k == 0 ? 16.0f : 64.0f) * s;
     const D2D1_RECT_F bar = D2D1::RectF(x0, top, x1, top + 24.0f * s);
     if (i < 0) return bar;

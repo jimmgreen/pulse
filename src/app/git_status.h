@@ -1,6 +1,6 @@
 #pragma once
 // In-app Git: the working-tree state of a repository (branch, ahead/behind,
-// changed paths) read from `git status --porcelain=v2`, and a small runner for
+// changed paths), and the host interface to the optional runner for
 // git commands. Nothing here touches the UI; git_ui.cpp drives it.
 #include "../ui/git_mark.h"
 #include <windows.h>
@@ -29,8 +29,12 @@ struct GitRepoStatus {
     std::unordered_set<std::wstring> untracked_dirs;
 };
 
-// Parses `git status --porcelain=v2 --branch -z`. False when the text has no
-// branch header (not status output).
+// The installed module owns the status command, parser and repository discovery.
+// Failed reads leave the caller's snapshot untouched.
+bool ReadGitPackStatus(const std::wstring& root, DWORD timeout_ms, GitRepoStatus& status);
+std::wstring FindGitRoot(const std::wstring& path);
+
+// Engine-only entry for the Git pack and its directly linked parser tests.
 bool ParseGitStatusV2(std::string_view out, GitRepoStatus& status);
 ui::GitMark StrongerGitMark(ui::GitMark a, ui::GitMark b);
 // The mark of a row whose root-relative lowercase path is `rel`.
@@ -44,7 +48,7 @@ std::wstring GitBadgeText(const GitRepoStatus& status);
 std::wstring GitLowerPath(std::wstring path);
 
 struct GitRunResult {
-    bool started = false;       // false: git.exe was not found / could not start
+    bool started = false;       // false: pack unavailable or git.exe could not start
     bool timed_out = false;
     DWORD exit_code = 0;
     std::string out;            // stdout, or stdout+stderr when merged
@@ -56,9 +60,10 @@ GitRunResult RunGit(const std::wstring& cwd, const std::wstring& args, DWORD tim
 std::wstring GitUtf8ToWide(std::string_view text);
 
 // Latest status per repository root (UI thread only); null before the first
-// answer. `revision` bumps on every stored answer.
+// answer. `revision` bumps on every stored answer or cache clear.
 std::shared_ptr<const GitRepoStatus> GitStatusFor(const std::wstring& root);
 void StoreGitStatus(std::shared_ptr<const GitRepoStatus> status);
+void ClearGitStatusCache();
 uint64_t GitStatusRevision();
 
 }  // namespace pulse::app

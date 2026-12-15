@@ -7,17 +7,52 @@ import template_catalog
 
 
 class GenerationTests(unittest.TestCase):
+    def test_discovery_preserves_manifest_constraints(self):
+        schema = read_json(SCHEMA)
+        description = describe(schema)
+        self.assertTrue(description["manifestSchemaPath"].endswith("/" + SCHEMA.name))
+        self.assertEqual(schema, read_json(SCHEMA))
+
+        def compare(original, compact):
+            if isinstance(original, dict):
+                self.assertEqual(set(original) - set(compact),
+                                 {"description"} if isinstance(original.get("description"), str) else set())
+                for key in compact:
+                    compare(original[key], compact[key])
+            elif isinstance(original, list):
+                self.assertEqual(len(original), len(compact))
+                for a, b in zip(original, compact):
+                    compare(a, b)
+            else:
+                self.assertEqual(original, compact)
+
+        compare(schema, description["manifestSchema"])
+        from generate_sdk import discovery_schema
+        literal = {"const": {"description": "required value"}}
+        self.assertEqual(discovery_schema(literal), literal)
+
     def test_native_manifest_contract(self):
         schema = read_json(SCHEMA)
-        self.assertEqual(set(schema["properties"]), {"apiVersion", "id", "name", "resources", "native", "contributes"})
+        self.assertEqual(set(schema["properties"]), {"apiVersion", "id", "name", "resources", "native", "activation", "contributes", "showcase"})
         self.assertEqual(schema["required"], ["apiVersion", "id", "name"])
         self.assertFalse(schema["additionalProperties"])
         outputs = generate(schema)
-        manifest_decl = next(line for line in outputs[TYPES].splitlines() if line.startswith("export interface ExtensionManifest "))
+        types_text = outputs[TYPES]
+        manifest_decl = next(line for line in types_text.splitlines() if line.startswith("export interface ExtensionManifest "))
         for field in ("commands", "toolbar", "palette", "workflows", "runtime", "panel"):
             self.assertNotIn(field + "?:", manifest_decl)
         self.assertIn("native?: NativePackage", manifest_decl)
+        self.assertIn("activation?: \"onDemand\" | \"startup\"", manifest_decl)
         self.assertIn("contributes?: ManifestContributions", manifest_decl)
+        self.assertIn("showcase?: ManifestShowcase", manifest_decl)
+        command_decl = next(line for line in types_text.splitlines() if line.startswith("export interface CommandContribution "))
+        self.assertIn("toolbar?: boolean", command_decl)
+        contribs_decl = next(line for line in types_text.splitlines() if line.startswith("export interface ManifestContributions "))
+        self.assertIn("fileHandlers?: FileHandlerContribution[]", contribs_decl)
+        self.assertIn("export interface FileHandlerContribution ", types_text)
+        showcase_decl = next(line for line in types_text.splitlines() if line.startswith("export interface ManifestShowcase "))
+        self.assertIn("quickSettings?: ShowcaseQuickSettings", showcase_decl)
+        self.assertIn("export interface ShowcaseQuickSettings ", types_text)
         # Native header contracts are embedded for host/author compatibility checks.
         # Bound the discovery envelope separately from those public contracts.
         chunks = re.findall(r'R"pulse_api\((.*?)\)pulse_api"', outputs[API_HEADER], re.DOTALL)
@@ -65,7 +100,7 @@ class GenerationTests(unittest.TestCase):
     def test_native_templates_have_no_legacy_fields(self):
         allowed = set(read_json(SCHEMA)["properties"])
         templates = template_catalog.all_templates()
-        self.assertEqual(len(templates), 9)
+        self.assertEqual(len(templates), 11)
         for value in templates.values():
             self.assertFalse(set(value) - allowed)
 

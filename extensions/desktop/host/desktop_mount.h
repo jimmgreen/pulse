@@ -22,6 +22,9 @@
 
 namespace pulse::desktop::mount {
 
+// Window class of the desktop surface (the layer kept above Explorer's desktop host).
+inline constexpr wchar_t kSurfaceWindowClass[] = L"PulseDesktopSurfaceWindow";
+
 enum class DesktopHierarchyMode : uint8_t {
     NotFound = 0,
     ClassicWorkerW = 1,
@@ -63,6 +66,7 @@ DesktopHierarchyInfo ProbeDesktopHierarchy() noexcept;
 std::vector<model::MonitorWorkArea> QueryMonitorWorkAreas();
 std::wstring DefaultSnapshotFilePath();
 std::wstring DefaultLayoutStateFilePath();
+void MountLog(const char* fmt, ...) noexcept;
 
 // Captures and restores Explorer desktop icon coordinates via CLSID_ShellWindows -> IFolderView2.
 bool CaptureNativeIconSnapshot(NativeIconSnapshot& out_snapshot, HRESULT* out_hr = nullptr);
@@ -80,7 +84,8 @@ std::vector<model::DesktopItem> EnumerateDesktopItems(const NativeIconSnapshot* 
 std::vector<model::DesktopItem> EnumerateDirectoryItems(
     const std::wstring& dir_path,
     const std::string& owner_group_id,
-    size_t max_items = 500);
+    size_t max_items = SIZE_MAX,
+    DWORD* error = nullptr, const std::atomic_bool* cancelled = nullptr);
 
 struct MiniFolderItem {
     std::wstring path;
@@ -110,7 +115,7 @@ DriveSpaceStats QueryDriveSpaceStats(const std::wstring& root_path) noexcept;
 // Watches FOLDERID_Desktop and FOLDERID_PublicDesktop asynchronously via ReadDirectoryChangesW.
 class DesktopFolderWatcher {
 public:
-    using ChangeCallback = std::function<void()>;
+    using ChangeCallback = std::function<void(const std::vector<std::wstring>&)>;
 
     DesktopFolderWatcher() = default;
     ~DesktopFolderWatcher();
@@ -134,6 +139,8 @@ struct MountHostCallbacks {
     std::function<void(const model::RectI& bounds, uint32_t dpi)> on_geometry_changed;
     std::function<void()> on_wallpaper_changed;
     std::function<void()> on_explorer_restarted;
+    // Include a strip reserved by the host itself, without reclaiming other AppBars.
+    std::function<void(const RECT&, RECT&)> include_host_strip;
 };
 
 class DesktopMountHost {
@@ -148,7 +155,7 @@ public:
                MountHostCallbacks callbacks,
                const wchar_t* takeover_reg_key = desktop_takeover::kDefaultRecordKey);
 
-    void Unmount(bool restore_icon_positions) noexcept;
+    void Unmount(bool restore_icons) noexcept;
 
     HWND Hwnd() const noexcept { return hwnd_; }
     bool IsMounted() const noexcept { return mounted_; }
@@ -175,6 +182,7 @@ public:
     const NativeIconSnapshot& InitialSnapshot() const noexcept { return initial_snapshot_; }
 
 private:
+    friend struct DesktopMountTestAccess;
     static LRESULT CALLBACK StaticWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) noexcept;
     LRESULT HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) noexcept;
     void ComputeBounds();

@@ -12,7 +12,7 @@ namespace fs = std::filesystem;
 namespace {
 using CopyApi = HRESULT (WINAPI*)(PCWSTR, PCWSTR, COPYFILE2_EXTENDED_PARAMETERS*);
 CopyApi real_copy = nullptr;
-enum class Fault { Retry, DiskFull, AccessDenied, Replaced, CleanupBlocked, RetryAfterStop };
+enum class Fault { Retry, DiskFull, AccessDenied, Replaced, CleanupBlocked, RetryAfterCancel };
 Fault fault = Fault::Retry;
 std::wstring isolated_prefix;
 unsigned calls = 0;
@@ -41,8 +41,8 @@ COPYFILE2_MESSAGE_ACTION CALLBACK InterruptAfterPartial(const COPYFILE2_MESSAGE*
         const auto& chunk = message->Info.ChunkFinished;
         if (chunk.uliTotalBytesTransferred.QuadPart > 0 && chunk.uliTotalBytesTransferred.QuadPart < chunk.uliTotalFileSize.QuadPart) {
             partial_seen = true;
-            // PAUSE preserves resumable partial output; STOP exercises API cleanup.
-            return fault == Fault::RetryAfterStop ? COPYFILE2_PROGRESS_STOP : COPYFILE2_PROGRESS_PAUSE;
+            // PAUSE preserves resumable partial output; CANCEL exercises API cleanup.
+            return fault == Fault::RetryAfterCancel ? COPYFILE2_PROGRESS_CANCEL : COPYFILE2_PROGRESS_PAUSE;
         }
     }
     return COPYFILE2_PROGRESS_CONTINUE;
@@ -62,7 +62,7 @@ HRESULT WINAPI InjectedCopy(PCWSTR source, PCWSTR destination, COPYFILE2_EXTENDE
     output_probe_error = output_retained ? ERROR_SUCCESS : GetLastError();
     const bool absent = !output_retained &&
         (output_probe_error == ERROR_FILE_NOT_FOUND || output_probe_error == ERROR_PATH_NOT_FOUND);
-    const bool expected_state = fault == Fault::RetryAfterStop ? absent : output_retained;
+    const bool expected_state = fault == Fault::RetryAfterCancel ? absent : output_retained;
     if (!partial_seen || SUCCEEDED(partial_api_result) || !expected_state) {
         setup_error = ERROR_INVALID_DATA; return E_UNEXPECTED;
     }
@@ -108,7 +108,7 @@ int wmain() {
     SHA256VerificationWorker verifier;
     std::atomic<bool> never_cancel{false};
     unsigned scenario = 0;
-    for (const Fault mode : {Fault::Retry, Fault::DiskFull, Fault::AccessDenied, Fault::Replaced, Fault::CleanupBlocked, Fault::RetryAfterStop}) {
+    for (const Fault mode : {Fault::Retry, Fault::DiskFull, Fault::AccessDenied, Fault::Replaced, Fault::CleanupBlocked, Fault::RetryAfterCancel}) {
         fault = mode; calls = 0; call_flags = {}; partial_seen = false; setup_error = 0;
         output_retained = false; output_probe_error = ERROR_SUCCESS; partial_api_result = S_OK;
         const auto staged = (root / (L"stage" + std::to_wstring(scenario))).wstring();
@@ -119,7 +119,7 @@ int wmain() {
             SmallCopyPool pool(1, cancel, pause, mutex, cv);
             SmallCopyJob job{0, source, staged, FILE_ATTRIBUTE_NORMAL, false, file_bytes};
             job.verify = true; job.staged = true;
-            job.unbuffered = mode == Fault::Retry || mode == Fault::RetryAfterStop || mode == Fault::Replaced || mode == Fault::CleanupBlocked;
+            job.unbuffered = mode == Fault::Retry || mode == Fault::RetryAfterCancel || mode == Fault::Replaced || mode == Fault::CleanupBlocked;
             pool.Submit(std::move(job));
             const auto deadline = GetTickCount64() + 30000;
             while (pool.Outstanding() && GetTickCount64() < deadline) {
@@ -129,12 +129,12 @@ int wmain() {
             if (pool.Outstanding()) pool.Stop();
         }
         printf("[SIMULATED] case=%u calls=%u partial=%d action=%s api_hr=0x%08lx retained=%d probe_error=%lu setup_error=%lu\n",
-            scenario, calls, partial_seen ? 1 : 0, mode == Fault::RetryAfterStop ? "STOP" : "PAUSE",
+            scenario, calls, partial_seen ? 1 : 0, mode == Fault::RetryAfterCancel ? "CANCEL" : "PAUSE",
             static_cast<unsigned long>(partial_api_result), output_retained ? 1 : 0, output_probe_error, setup_error);
-        if (mode == Fault::RetryAfterStop) {
+        if (mode == Fault::RetryAfterCancel) {
             Check(partial_seen && FAILED(partial_api_result) && !output_retained &&
                 (output_probe_error == ERROR_FILE_NOT_FOUND || output_probe_error == ERROR_PATH_NOT_FOUND),
-                "STOP automatically removes partial output before INVALID_PARAMETER fallback");
+                "CANCEL removes partial output before INVALID_PARAMETER fallback");
         } else {
             Check(partial_seen && FAILED(partial_api_result) && output_retained && !output_probe_error,
                 "PAUSE retains actual partial output before fault injection and cleanup");
@@ -142,7 +142,7 @@ int wmain() {
         Check(results.size() == 1 && partial_seen && !setup_error, "real callback reached partial write before simulated error");
         if (results.size() != 1) { if (held_output != INVALID_HANDLE_VALUE) { CloseHandle(held_output); held_output = INVALID_HANDLE_VALUE; } continue; }
         const auto& result = results.front();
-        if (mode == Fault::Retry || mode == Fault::RetryAfterStop) {
+        if (mode == Fault::Retry || mode == Fault::RetryAfterCancel) {
             Check(calls == 2 && result.buffered_retry && result.buffering_fallback_error == HRESULT_FROM_WIN32(ERROR_INVALID_PARAMETER) &&
                 (call_flags[0] & COPY_FILE_NO_BUFFERING) && call_flags[1] == (call_flags[0] & ~COPY_FILE_NO_BUFFERING) &&
                 (call_flags[1] & COPY_FILE_COPY_SYMLINK), "NB fallback removes only NO_BUFFERING and retains symlink flag");

@@ -441,7 +441,10 @@ int main(int argc, char** argv) {
         Check(suggested_none.FromJson(LR"({"toolbar_tools":[]})") && suggested_none.toolbar_suggested.empty(),
               "TOOLBAR-17 prefs without toolbar_suggested start empty");
         AppPrefs chip_none; chip_none.persist=false;
-        Check(chip_none.FromJson(LR"({"toolbar_selection":[]})") && chip_none.toolbar_selection.empty(), "TOOLBAR-07 an emptied chip list stays empty");
+        Check(chip_none.FromJson(LR"({"toolbar_selection":[],"selection_chip_cap":5})") && chip_none.toolbar_selection.empty(), "TOOLBAR-07 an emptied chip list stays empty");
+        AppPrefs chip_old; chip_old.persist=false;
+        Check(chip_old.FromJson(LR"({"toolbar_selection":["tags"]})") && chip_old.toolbar_selection==Tools{L"tags",L"pin_to"} &&
+              chip_old.selection_chip_cap==5, "TOOLBAR-18 1.0.62 prefs keep the pin-to slot as the last chip action");
         AppPrefs v1; v1.persist=false;
         Check(v1.FromJson(LR"({"toolbar_tools":["zebra","details"]})") &&
               v1.toolbar_tools==Tools{L"cut",L"copy",L"paste",L"rename",L"delete",L"zebra",L"details",L"split",L"columns"},
@@ -536,7 +539,7 @@ int main(int argc, char** argv) {
         {   // Interface layout: installer defaults on first run, legacy profiles stay pro.
             AppPrefs fresh, legacy, picked, kept;
             Check(fresh.ui_mode == L"pro" && pulse::app::UiLayoutDiff(fresh).empty(),
-                  "UIMODE-01 a profile without installer choice is pro, matching its defaults");
+                  "UIMODE-01 AppPrefs defaults are the pro preset (what a profile saved before modes reads as)");
             Check(legacy.FromJson(LR"({"theme_mode":2})") && legacy.ui_mode == L"pro",
                   "UIMODE-02 a profile saved before ui_mode reads as pro (unchanged interface)");
             AppPrefs again;
@@ -558,6 +561,19 @@ int main(int argc, char** argv) {
             AppPrefs none;
             Check(!none.ApplySetupDefaults((dir / L"missing.ini").wstring()) && none.ui_mode == L"pro" && none.theme_mode == -1 && none.accent_rgb.empty(),
                   "UIMODE-09 a missing ini changes nothing");
+            AppPrefs bare;
+            bare.ApplyFirstRunLayout((dir / L"missing.ini").wstring());
+            Check(bare.ui_mode == L"standard" && bare.ui_command_mode == 1 && bare.ui_selection_float &&
+                  pulse::app::UiLayoutDiff(bare).empty(),
+                  "UIMODE-10 a new profile without installer choice starts with the two bands (标准)");
+            AppPrefs no_exe;
+            no_exe.ApplyFirstRunLayout({});
+            Check(no_exe.ui_mode == L"standard" && no_exe.ui_command_mode == 1, "UIMODE-11 no installer folder: also 标准");
+            Check(pulse::WriteUtf8FileAtomic(ini, L"[ui]\r\nmode=pro\r\n"), "UIMODE-12 write pro fixture");
+            AppPrefs chose_pro;
+            chose_pro.ApplyFirstRunLayout(ini);
+            Check(chose_pro.ui_mode == L"pro" && chose_pro.ui_command_mode == 0 && pulse::app::UiLayoutDiff(chose_pro).empty(),
+                  "UIMODE-13 an installer choice of 工作台 is kept");
             std::filesystem::remove(ini);
         }
         {   // Layout presets (ui_layout.h): 工作台 is today's defaults; presets write every option.
@@ -572,7 +588,7 @@ int main(int argc, char** argv) {
             Check(zen.ui_mode == L"zen" && zen.ui_sidebar_mode == 1 && zen.ui_sidebar_lite && !zen.ui_show_tabs &&
                   zen.ui_address_in_title && zen.ui_command_mode == 2 && !zen.ui_status_bar && zen.tray_hide_when_empty &&
                   zen.ui_selection_float && zen.row_height == 40 && !zen.list_zebra_rows && !zen.list_thumbnail_badges &&
-                  zen.ui_rounded && zen.details_columns == pulse::app::kDetailsColumnsMinimal,
+                  zen.ui_radius == 4 && zen.details_columns == pulse::app::kDetailsColumnsMinimal,
                   "UILAYOUT-02 zen preset writes the window structure, density, zebra, ref1 columns/badges/radius");
             Check(zen.folder_views.Default() == ui::ViewMode::MediumIcons && !zen.folder_views.Find(L"C:\\Photos"),
                   "UILAYOUT-03 a preset's view applies to all folders, remembered ones included");
@@ -606,6 +622,206 @@ int main(int argc, char** argv) {
                   "UILAYOUT-10 visible title buttons skip hidden ones and stray dividers");
             Check(pulse::app::FormatTitleButtons(pulse::app::ParseTitleButtons(L"win,layout,settings,|,theme,-ai")) ==
                   L"win,layout,settings,|,theme,-ai", "UILAYOUT-11 the pro title buttons are already normal");
+            // 侧边栏位置: left by default, a layout option like the others.
+            AppPrefs side;
+            Check(side.ui_sidebar_side == 0 && side.FromJson(L"{}") && side.ui_sidebar_side == 0,
+                  "UILAYOUT-12 the sidebar stays on the left in fresh and old profiles");
+            side.ui_sidebar_side = 1;
+            Check(pulse::app::UiLayoutDiff(side) == std::vector<UiLayoutKey>{UiLayoutKey::SidebarSide},
+                  "UILAYOUT-13 a right-side sidebar reads as one changed option");
+            AppPrefs side_again;
+            Check(side_again.FromJson(side.ToJson()) && side_again.ui_sidebar_side == 1,
+                  "UILAYOUT-14 the sidebar side round trips through app.json");
+            Check(side_again.FromJson(LR"({"ui_sidebar_side":5})") && side_again.ui_sidebar_side == 1 &&
+                  side_again.FromJson(LR"({"ui_sidebar_side":-3})") && side_again.ui_sidebar_side == 0,
+                  "UILAYOUT-15 an out-of-range sidebar side clamps");
+            pulse::app::ApplyUiPreset(side, L"pro");
+            Check(side.ui_sidebar_side == 0, "UILAYOUT-16 picking a preset puts the sidebar back on the left");
+            // 详情窗格位置: right by default; the bottom dock's dragged height is not a layout option.
+            AppPrefs dock;
+            Check(dock.ui_details_dock == 0 && dock.details_bottom_height == 240 && dock.FromJson(L"{}") &&
+                  dock.ui_details_dock == 0 && dock.details_bottom_height == 240,
+                  "UILAYOUT-17 the details pane stays on the right in fresh and old profiles");
+            dock.ui_details_dock = 1;
+            dock.details_bottom_height = 320;
+            Check(pulse::app::UiLayoutDiff(dock) == std::vector<UiLayoutKey>{UiLayoutKey::DetailsDock},
+                  "UILAYOUT-18 a bottom details dock reads as one changed option, its height as none");
+            AppPrefs dock_again;
+            Check(dock_again.FromJson(dock.ToJson()) && dock_again.ui_details_dock == 1 &&
+                  dock_again.details_bottom_height == 320,
+                  "UILAYOUT-19 the details dock and its height round trip through app.json");
+            Check(dock_again.FromJson(LR"({"ui_details_dock":7,"details_bottom_height":20})") &&
+                  dock_again.ui_details_dock == 1 && dock_again.details_bottom_height == 140,
+                  "UILAYOUT-20 an out-of-range details dock and height clamp");
+            pulse::app::ApplyUiPreset(dock, L"pro");
+            Check(dock.ui_details_dock == 0 && dock.details_bottom_height == 320,
+                  "UILAYOUT-21 a preset puts the details pane back on the right and keeps the dragged height");
+            AppPrefs ext;
+            Check(ext.ui_extension_dock == 0 && ext.FromJson(L"{}") && ext.ui_extension_dock == 0,
+                  "UILAYOUT-22 the extension panel stays on the right in fresh and old profiles");
+            ext.ui_extension_dock = 1;
+            AppPrefs ext_again;
+            Check(pulse::app::UiLayoutDiff(ext) == std::vector<UiLayoutKey>{UiLayoutKey::ExtensionDock} &&
+                  ext_again.FromJson(ext.ToJson()) && ext_again.ui_extension_dock == 1,
+                  "UILAYOUT-23 a bottom extension dock is one changed option and round trips");
+            Check(ext_again.FromJson(LR"({"ui_extension_dock":9})") && ext_again.ui_extension_dock == 1,
+                  "UILAYOUT-24 an out-of-range extension dock clamps");
+            pulse::app::ApplyUiPreset(ext, L"pro");
+            Check(ext.ui_extension_dock == 0, "UILAYOUT-25 a preset puts the extension panel back on the right");
+            AppPrefs cmd;
+            Check(cmd.ui_command_dock == 0 && cmd.FromJson(L"{}") && cmd.ui_command_dock == 0,
+                  "UILAYOUT-26 the command row stays under the address row in fresh and old profiles");
+            cmd.ui_command_dock = 1;
+            AppPrefs cmd_again;
+            Check(pulse::app::UiLayoutDiff(cmd) == std::vector<UiLayoutKey>{UiLayoutKey::CommandDock} &&
+                  cmd_again.FromJson(cmd.ToJson()) && cmd_again.ui_command_dock == 1 && cmd_again.ui_command_mode == 0,
+                  "UILAYOUT-27 a bottom command row is one changed option and round trips");
+            Check(cmd_again.FromJson(LR"({"ui_command_dock":7})") && cmd_again.ui_command_dock == 1,
+                  "UILAYOUT-28 an out-of-range command row place clamps");
+            pulse::app::ApplyUiPreset(cmd, L"pro");
+            Check(cmd.ui_command_dock == 0, "UILAYOUT-29 a preset puts the command row back at the top");
+            AppPrefs size;
+            AppPrefs size_again;
+            Check(size.ui_search_width == 0 && size.FromJson(L"{}") && size.ui_search_width == 0,
+                  "UILAYOUT-30 the search box width is automatic in fresh and old profiles");
+            size.ui_search_width = 200;
+            Check(size_again.FromJson(size.ToJson()) && size_again.ui_search_width == 200 &&
+                  pulse::app::UiLayoutDiff(size).empty(),
+                  "UILAYOUT-31 a chosen search box width round trips and is not a layout option");
+            Check(size_again.FromJson(LR"({"ui_search_width":999})") && size_again.ui_search_width == 360 &&
+                  size_again.FromJson(LR"({"ui_search_width":133})") && size_again.ui_search_width == 0,
+                  "UILAYOUT-32 an out-of-range search box width clamps; below the narrowest it is automatic");
+            // 侧边栏通顶: off by default, a layout option like the others.
+            AppPrefs full;
+            AppPrefs full_again;
+            Check(!full.ui_sidebar_full && full.FromJson(L"{}") && !full.ui_sidebar_full,
+                  "UILAYOUT-33 the sidebar sits under the rows in fresh and old profiles");
+            full.ui_sidebar_full = true;
+            Check(pulse::app::UiLayoutDiff(full) == std::vector<UiLayoutKey>{UiLayoutKey::SidebarFull} &&
+                  full_again.FromJson(full.ToJson()) && full_again.ui_sidebar_full,
+                  "UILAYOUT-34 a full-height sidebar is one changed option and round trips");
+            full.ui_sidebar_mode = 2;
+            const bool full_hidden_quiet = pulse::app::UiLayoutDiff(full) == std::vector<UiLayoutKey>{UiLayoutKey::Sidebar};
+            pulse::app::ApplyUiPreset(full, L"zen");
+            const bool full_zen_quiet = pulse::app::UiLayoutDiff(full).empty();
+            full.ui_sidebar_full = true;
+            pulse::app::ApplyUiPreset(full, L"pro");
+            Check(full_hidden_quiet && full_zen_quiet && !full.ui_sidebar_full,
+                  "UILAYOUT-35 without a docked sidebar it is not counted; a preset puts the sidebar back under the rows");
+            // 面板做成卡片: off by default, one changed option, round trips; a preset turns it off.
+            AppPrefs cards;
+            AppPrefs cards_again;
+            Check(!cards.ui_panel_cards && cards.FromJson(L"{}") && !cards.ui_panel_cards,
+                  "UILAYOUT-44 panels share one sheet in fresh and old profiles");
+            cards.ui_panel_cards = true;
+            Check(pulse::app::UiLayoutDiff(cards) == std::vector<UiLayoutKey>{UiLayoutKey::PanelCards} &&
+                  cards_again.FromJson(cards.ToJson()) && cards_again.ui_panel_cards,
+                  "UILAYOUT-45 panel cards are one changed option and round trip");
+            pulse::app::ApplyUiPreset(cards, L"standard");
+            Check(!cards.ui_panel_cards, "UILAYOUT-46 choosing a starting point puts the panels back on one sheet");
+            // 标题式地址栏: off by default, one changed option, round trips; a preset turns it off.
+            AppPrefs titled;
+            AppPrefs titled_again;
+            Check(!titled.ui_address_title && titled.FromJson(L"{}") && !titled.ui_address_title,
+                  "UILAYOUT-47 the address is a field in fresh and old profiles");
+            titled.ui_address_title = true;
+            Check(pulse::app::UiLayoutDiff(titled) == std::vector<UiLayoutKey>{UiLayoutKey::AddressTitle} &&
+                  titled_again.FromJson(titled.ToJson()) && titled_again.ui_address_title,
+                  "UILAYOUT-48 the title-style address is one changed option and round trips");
+            pulse::app::ApplyUiPreset(titled, L"zen");
+            Check(!titled.ui_address_title, "UILAYOUT-49 choosing a starting point puts the address field back");
+            // 圆角 and 间距 (编辑布局 › 尺寸).
+            AppPrefs shape;
+            AppPrefs shape_again;
+            Check(shape.ui_radius == 0 && shape.ui_spacing == 4 && shape.FromJson(L"{}") && shape.ui_radius == 0 &&
+                  shape.ui_spacing == 4 && shape_again.FromJson(LR"({"ui_rounded":true})") && shape_again.ui_radius == 4,
+                  "UILAYOUT-36 standard corners and a 4 DIP gap in fresh profiles; an old 大圆角 reads as +4");
+            shape.ui_radius = 8;
+            shape.ui_spacing = 0;
+            const bool shape_one = pulse::app::UiLayoutDiff(shape) == std::vector<UiLayoutKey>{UiLayoutKey::Rounded};
+            Check(shape_one && shape_again.FromJson(shape.ToJson()) && shape_again.ui_radius == 8 && shape_again.ui_spacing == 0 &&
+                  shape.ToJson().find(L"\"ui_rounded\":true") != std::wstring::npos,
+                  "UILAYOUT-37 corners are one changed option, the gap none; both round trip and an older Pulse sees 大圆角");
+            Check(shape_again.FromJson(LR"({"ui_radius":30,"ui_spacing":-3})") && shape_again.ui_radius == 12 &&
+                  shape_again.ui_spacing == 0 && shape_again.FromJson(LR"({"ui_radius":5,"ui_spacing":5})") &&
+                  shape_again.ui_radius == 4 && shape_again.ui_spacing == 6,
+                  "UILAYOUT-38 out-of-range corners and gaps clamp and snap to their steps");
+            // 工具栏行高.
+            AppPrefs bar;
+            AppPrefs bar_again;
+            Check(bar.ui_bar_height == 44 && bar.FromJson(L"{}") && bar.ui_bar_height == 44,
+                  "UILAYOUT-39 the toolbar rows are 44 DIP in fresh and old profiles");
+            bar.ui_bar_height = 36;
+            Check(bar_again.FromJson(bar.ToJson()) && bar_again.ui_bar_height == 36 && pulse::app::UiLayoutDiff(bar).empty() &&
+                  bar_again.FromJson(LR"({"ui_bar_height":99})") && bar_again.ui_bar_height == 52 &&
+                  bar_again.FromJson(LR"({"ui_bar_height":47})") && bar_again.ui_bar_height == 48,
+                  "UILAYOUT-40 a toolbar row height round trips, is not a layout option, clamps and snaps");
+            // 状态栏项目 (备用区 · 状态栏).
+            AppPrefs items;
+            AppPrefs items_again;
+            Check(items.ui_status_items == L"ai,count,git,sel,undo" && items.FromJson(L"{}") &&
+                  items.ui_status_items == L"ai,count,git,sel,undo" && pulse::app::UiLayoutDiff(items).empty(),
+                  "UILAYOUT-41 every status bar item is shown in fresh and old profiles");
+            items.ui_status_items = L"-git,ai,-undo";
+            const bool items_one = pulse::app::UiLayoutDiff(items) == std::vector<UiLayoutKey>{UiLayoutKey::StatusItems};
+            Check(items_one && items_again.FromJson(items.ToJson()) && items_again.ui_status_items == L"ai,count,-git,sel,-undo" &&
+                  items_again.FromJson(LR"({"ui_status_items":"bogus,-sel,-sel, count ,-ai"})") &&
+                  items_again.ui_status_items == L"-ai,count,git,-sel,undo",
+                  "UILAYOUT-42 hidden status items are one changed option and round trip in the bar's order; unknown ids go");
+            pulse::app::ApplyUiPreset(items, L"pro");
+            Check(items.ui_status_items == L"ai,count,git,sel,undo" && pulse::app::UiLayoutDiff(items).empty(),
+                  "UILAYOUT-43 a starting point shows every status bar item again");
+            // 主题包: Pulse's own colors unless a theme is chosen; not a layout option.
+            AppPrefs theme;
+            AppPrefs theme_again;
+            Check(theme.ui_theme.empty() && theme.FromJson(L"{}") && theme.ui_theme.empty(),
+                  "THEME-01 fresh and old profiles use Pulse's own colors");
+            theme.ui_theme = L"com.example.graphite/main";
+            Check(theme_again.FromJson(theme.ToJson()) && theme_again.ui_theme == L"com.example.graphite/main" &&
+                      pulse::app::UiLayoutDiff(theme).empty(),
+                  "THEME-02 a chosen theme round trips and is not a layout option");
+            Check(theme_again.FromJson(LR"({"ui_theme":"no-slash"})") && theme_again.ui_theme.empty() &&
+                      theme_again.FromJson(LR"({"ui_theme":3})") && theme_again.ui_theme.empty(),
+                  "THEME-03 a malformed theme key falls back to Pulse's own colors");
+            pulse::app::ApplyUiPreset(theme, L"zen");
+            Check(theme.ui_theme == L"com.example.graphite/main", "THEME-04 a starting point keeps the chosen theme");
+            // 主题弹窗 › 微调: 对比度 / 选中样式 / 标签页 / 图标 (-1 = the theme pack's look).
+            AppPrefs look;
+            AppPrefs look_again;
+            Check(look.FromJson(L"{}") && look.ui_contrast == -1 && look.ui_selection_style == -1 && look.ui_tab_style == -1 &&
+                      look.ui_icon_two_tone == -1 && look.ui_icon_stroke == -1,
+                  "LOOK-01 fresh and old profiles follow the theme pack's look");
+            look.ui_contrast = 2;
+            look.ui_selection_style = 2;
+            look.ui_tab_style = 1;
+            look.ui_icon_two_tone = 0;
+            look.ui_icon_stroke = 225;
+            Check(look_again.FromJson(look.ToJson()) && look_again.ui_contrast == 2 && look_again.ui_selection_style == 2 &&
+                      look_again.ui_tab_style == 1 && look_again.ui_icon_two_tone == 0 && look_again.ui_icon_stroke == 225 &&
+                      pulse::app::UiLayoutDiff(look).empty(),
+                  "LOOK-02 tuned look values round trip and are not a layout option");
+            Check(look_again.FromJson(LR"({"ui_contrast":9,"ui_selection_style":-3,"ui_tab_style":2,"ui_icon_two_tone":true,"ui_icon_stroke":190})") &&
+                      look_again.ui_contrast == -1 && look_again.ui_selection_style == -1 && look_again.ui_tab_style == 2 &&
+                      look_again.ui_icon_two_tone == -1 && look_again.ui_icon_stroke == 200,
+                  "LOOK-03 out-of-range look values follow the pack again; the line width snaps to a 0.25 step");
+            // 界面 panel (v6): the layout's base and the saved layouts.
+            AppPrefs base;
+            AppPrefs base_again;
+            Check(base.ui_layout_source.empty() && base.ui_saved_layouts.empty() && base.FromJson(L"{}") &&
+                      base.ui_layout_source.empty() && base.ui_saved_layouts.empty(),
+                  "LAYOUTSRC-01 fresh and old profiles measure from the starting point");
+            base.ui_saved_layouts = {LR"({"pulseUiProfile": 1, "name": "我的布局 1", "base": "pro"})"};
+            base.ui_layout_source = L"saved:0";
+            Check(base_again.FromJson(base.ToJson()) && base_again.ui_saved_layouts == base.ui_saved_layouts &&
+                      base_again.ui_layout_source == L"saved:0",
+                  "LAYOUTSRC-02 saved layouts and the base round trip");
+            Check(base_again.FromJson(LR"({"ui_layout_source":"saved:3","ui_saved_layouts":["{\"pulseUiProfile\": 1}","not a profile"]})") &&
+                      base_again.ui_saved_layouts.size() == 1 && base_again.ui_layout_source.empty() &&
+                      base_again.FromJson(LR"({"ui_layout_source":"bogus"})") && base_again.ui_layout_source.empty(),
+                  "LAYOUTSRC-03 a base naming a missing or unknown layout falls back to the starting point");
+            pulse::app::ApplyUiPreset(base, L"zen");
+            Check(base.ui_layout_source.empty() && base.ui_saved_layouts.size() == 1,
+                  "LAYOUTSRC-04 a starting point becomes the base again and keeps the saved layouts");
         }
         // #58-7b: picture folders without a saved view open in Large icons.
         using pulse::app::IsPictureName;

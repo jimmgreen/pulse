@@ -33,6 +33,8 @@ struct FileOperationCallbacks {
     // Partial failure: re-queue failed items (OpsManager::RetryFailedItems)
     // and open the destination folder.
     std::function<std::vector<ops::OpsManager::RetrySpawn>(uint64_t, const std::vector<size_t>&)> retry_failed;
+    std::function<bool(uint64_t)> can_retry_copy_remainder;
+    std::function<void(uint64_t)> retry_copy_remainder;
     std::function<void(const std::wstring&)> open_folder;
     std::function<void(const std::wstring&)> open_native_folder;
     std::function<void(uint64_t)> locate_results;
@@ -59,6 +61,7 @@ struct TransferFailureView {
     bool native_handoff = false;
     bool on = false;
     bool can_retry = false;   // a listed item can be retried
+    bool can_retry_copy_remainder = false;
     bool can_open = false;    // the destination folder is known
 };
 
@@ -84,10 +87,9 @@ public:
     void SetTaskStart(uint64_t task_id, std::chrono::steady_clock::time_point started);
     // A successful live task stays visible briefly; explicit summaries can opt out.
     void SetAutoClose(bool on);
-    // The other operations running or queued beside the shown one (the app
-    // passes OpsManager::ActiveStatuses(true) minus status.task_id). They are
-    // listed above the footer, each with its progress, pause and cancel.
-    void SetOtherTasks(std::vector<ops::OpStatus> tasks);
+    // Include every running task and enough queued rows for the expanded strip.
+    static constexpr size_t kTaskExpandedRows = 8;
+    void SetOtherTasks(std::vector<ops::OpStatus> tasks, size_t omitted_queued = 0);
 
 private:
     friend struct FileOperationWindowTestAccess;
@@ -118,12 +120,15 @@ private:
     bool SampleGraph(ULONGLONG now);
     bool NeedsContinuousAnimation() const;
     void SyncRenderTimer();
+    void InvalidateProgress();
+    bool progress_paint_pending_ = false;
     void FlushPaintStats();
     TransferFailureView FailureView() const;
 public:
     // A retry started from the failed-items list: its outcome is shown in the
     // list (no separate locked-item prompt).
     bool TracksRetry(uint64_t task_id) const;
+    uint64_t FailureBoardTaskId() const { return board_ ? board_->task_id : 0; }
 private:
     size_t VisibleFailureRows() const;
     float FailureBlockDip() const;
@@ -174,6 +179,7 @@ private:
     uint64_t pending_locate_task_ = 0;
     bool closing_ = false;
     bool opening_ = false;
+    bool rendering_ = false;
     // When the running zoom ends. WM_TIMER only arrives once the queue is
     // empty, and the main window's frame pump keeps it busy while a task
     // runs, so Update (every UI tick) also ends a zoom that is due.
@@ -236,6 +242,7 @@ private:
     // Other-operations strip: the tasks as listed (needing a choice first,
     // then running, then queued), and its rows' geometry in DIPs.
     std::vector<ops::OpStatus> other_tasks_;
+    size_t other_task_count_ = 0;
     size_t TaskStripRows() const;
     bool TaskStripHasMoreLine() const;
     D2D1_RECT_F TaskMoreLine() const;  // DIPs
@@ -266,6 +273,7 @@ ConflictDialogResult ShowFileConflictDialog(HWND owner,
 
 // Permanent delete confirmation.
 struct PermanentDeleteInfo {
+    std::vector<ops::receipt::Version> metadata; // preflight, in display order
     std::vector<std::wstring> paths;
     bool no_recycle_bin = false; // meant for the bin, but these items have none
     // Why there is no bin for them: the location has none, the bin is turned

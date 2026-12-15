@@ -50,6 +50,7 @@ int wmain(int argc, wchar_t** argv) {
     const std::wstring query = L"content:pulserealtime";
     tab.current_path = app::MakeSearchPath(query);
     s.index.Start(nullptr,0,0,pipe_name);
+    s.index.RefreshVolumesAsync();
     index::ContentIndexConfig config; config.roots = {{root.wstring()}};
     config.shared_scope = true;
     if (filter != L"filename" && filter != L"dedup") {
@@ -201,9 +202,23 @@ int wmain(int argc, wchar_t** argv) {
     }
     s.contentSearch.Stop(); DestroyWindow(s.hwnd); s.hwnd = nullptr;
     s.index.Stop();
-    HANDLE control = CreateFileW(pipe_name.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,0,nullptr);
-    if(control!=INVALID_HANDLE_VALUE) { const auto header=index::MakeIndexHdr(index::REQ_IDX_TEST_SHUTDOWN,0,0); DWORD written=0; WriteFile(control,&header,sizeof(header),&written,nullptr); CloseHandle(control); }
-    if(WaitForSingleObject(host.hProcess,5000)!=WAIT_OBJECT_0) { check(false,"test filename host shuts down cleanly"); diagnose("shutdown-timeout"); TerminateProcess(host.hProcess,ERROR_CANCELLED); WaitForSingleObject(host.hProcess,5000); }
+    // Keep the peer open through shutdown. Closing immediately after WriteFile
+    // can race the server's initial status write and discard the control frame.
+    HANDLE control = CreateFileW(pipe_name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                                 OPEN_EXISTING, 0, nullptr);
+    const auto header = index::MakeIndexHdr(index::REQ_IDX_TEST_SHUTDOWN, 0, 0);
+    DWORD written = 0;
+    check(control != INVALID_HANDLE_VALUE && WriteFile(control, &header, sizeof(header), &written, nullptr)
+          && written == sizeof(header), "shutdown control frame sent");
+    const bool stopped = WaitForSingleObject(host.hProcess, 5000) == WAIT_OBJECT_0;
+    if (control != INVALID_HANDLE_VALUE) CloseHandle(control);
+    DWORD code = 1;
+    check(stopped && GetExitCodeProcess(host.hProcess, &code) && code == 0, "test filename host shuts down cleanly");
+    if (!stopped) {
+        diagnose("shutdown-timeout");
+        TerminateProcess(host.hProcess, ERROR_CANCELLED);
+        WaitForSingleObject(host.hProcess, 5000);
+    }
     CloseHandle(host.hProcess);
     std::wcout << L"[INFO] report: " << (base / L"latency.csv").wstring() << std::endl;
     return failures ? 1 : 0;

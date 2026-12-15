@@ -26,7 +26,11 @@ int main() {
     state.collapsed_mask = 511;
     check(Valid(state), "all nine sidebar collapse bits are accepted");
     state.collapsed_mask = 1u << 9;
-    check(!Valid(state), "unknown tenth collapse bit is rejected");
+    check(Valid(state), "cloud tenth collapse bit is accepted");
+    state.collapsed_mask = 1023;
+    check(Valid(state), "all ten sidebar collapse bits are accepted");
+    state.collapsed_mask = 1u << 10;
+    check(!Valid(state), "unknown eleventh collapse bit is rejected");
     state.collapsed_mask = 0xffffffffu;
     check(!Valid(state), "unknown high collapse bits are rejected");
 

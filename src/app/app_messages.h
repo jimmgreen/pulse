@@ -89,6 +89,7 @@ constexpr UINT WM_LAN_DISCOVERY = WM_APP + 113;  // host: a LAN device look fini
 constexpr UINT WM_NETWORK_MAP_DONE = WM_APP + 114;  // window: 连接服务器's drive mapping finished (NetworkMapResult*)
 constexpr UINT WM_UI_KICK = WM_APP + 115;  // a background producer has results: run the kTimerUi tick now
 constexpr UINT WM_COMMAND_PALETTE = WM_APP + 116;  // the address editor got ">": open the command palette
+constexpr UINT WM_DUP_RECYCLE_READY = WM_APP + 167;  // duplicate preflight complete, wParam session id
 constexpr UINT WM_RECYCLE_REFUSED = WM_APP + 117;  // window: a recycle left items the bin would not keep (AppState::recycleRefused)
 constexpr UINT WM_DOUBLE_CTRL = WM_APP + 118;  // two Ctrl taps anywhere: toggle the quick search popup
 constexpr UINT WM_DIALOG_JUMP_CONTEXT = WM_APP + 119;  // the dialog jump bar wants the open folders
@@ -132,3 +133,9 @@ constexpr UINT WM_PLUGIN_THUMBNAILS = WM_APP + 150;
 // The open thread could not open something (OpsManager::TakeOpenFailures):
 // shown in a Pulse dialog outside the ops notification.
 constexpr UINT WM_OPEN_FAILED = WM_APP + 152;
+// 应用主题包's 试用 (theme_pack_apply.h): wParam 0 保留, 1 恢复 / the 15 seconds ran out.
+constexpr UINT WM_THEME_TRIAL = WM_APP + 163;
+constexpr UINT WM_HOVER_ARCHIVE_COMMAND = WM_APP + 164;
+constexpr UINT WM_HOVER_ARCHIVE_KEY = WM_APP + 165;
+constexpr UINT WM_GLOBAL_SPACE_PREVIEW = WM_APP + 166;
+constexpr UINT WM_SELCHIP_UNDO = WM_APP + 168;  // the selection chip snack: undo its last change  // global Spacebar Quick Look trigger from Explorer/Desktop/Dialogs/Everything

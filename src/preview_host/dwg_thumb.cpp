@@ -12,6 +12,7 @@
 #include <shlwapi.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#include "preview_codec_utils.h"
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -49,10 +50,8 @@ bool DecodeWithWic(const std::vector<unsigned char>& encoded, UINT max_edge,
     ComPtr<IStream> stream;
     stream.Attach(SHCreateMemStream(encoded.data(), static_cast<UINT>(encoded.size())));
     if (!stream) return false;
-    ComPtr<IWICImagingFactory> factory;
-    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                                IID_PPV_ARGS(&factory))))
-        return false;
+    IWICImagingFactory* factory = codec_utils::SharedWicFactory();
+    if (!factory) return false;
     ComPtr<IWICBitmapDecoder> decoder;
     if (FAILED(factory->CreateDecoderFromStream(stream.Get(), nullptr,
             WICDecodeMetadataCacheOnDemand, &decoder)))
@@ -198,6 +197,10 @@ bool ExtractDwgThumbnail(const std::wstring& path, UINT max_edge,
         return false;
     }
     return true;
+}
+
+void ReleaseDwgWicFactory() noexcept {
+    codec_utils::ReleaseSharedWicFactory();
 }
 
 } // namespace pulse::preview

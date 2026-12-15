@@ -1,12 +1,125 @@
 #include "host/model/group_tabs.h"
 #include "host/model/drag_damage.h"
 #include "host/group_interaction.h"
+#include "host/model/select_all_scope.h"
+#include <set>
 #include <cstdio>
 #include <unordered_map>
 using namespace pulse::desktop::model;
 int main() {
     int failures=0;
     auto check=[&](bool ok,const char* name){std::printf("[%s] %s\n",ok?"PASS":"FAIL",name);failures+=!ok;};
+    {
+        DesktopModelState rules;
+        rules.settings.organize_enabled = true;
+        DesktopGroup base;
+        base.id = "base";
+        base.rule.extensions = {L".pdf"};
+        DesktopGroup target;
+        target.id = "target";
+        DesktopGroup fallback;
+        fallback.id = "other";
+        fallback.rule.fallback_catch_all = true;
+        fallback.rule.priority = 99;
+        DesktopGroup mapped;
+        mapped.id = "mapped";
+        mapped.mapped_folder_path = L"C:\\fixture";
+        mapped.rule = base.rule;
+        mapped.rule.priority = 99;
+        rules.groups = {fallback, mapped, base, target};
+        GroupRule proposed;
+        proposed.extensions = {L".pdf", L".docx"};
+        proposed.name_prefixes = {L"计划", L"Report"};
+        proposed.name_contains = {L"2026", L"rev"};
+        proposed.name_suffixes = {L"-final", L"-OK.pdf"};
+        proposed.name_excludes = {L"draft", L"副本"};
+        proposed.tag_id = L"red";
+        proposed.modified_within_days = 3;
+        proposed.priority = 80;
+        constexpr int64_t now = 1'800'000'000'000;
+        DesktopItem file;
+        file.name = L"REPORT-2026-FINAL.pdf";
+        file.path = L"C:\\fixture\\" + file.name;
+        file.modified_unix_ms = now;
+        file.tag_id = L"RED";
+        check(ItemMatchesRule(file, proposed, now), "editor combines stem suffix, type, prefix, contains, tag and date");
+        file.name = L"计划-rev-ok.PDF";
+        check(ItemMatchesRule(file, proposed, now), "alternatives match the full filename including extension");
+        file.name = L"Report-dRaFt-2026-FINAL.pdf";
+        check(!ItemMatchesRule(file, proposed, now), "case-insensitive exclusion vetoes positive conditions");
+        file.name = L"计划-2026-副本-final.pdf";
+        check(!ItemMatchesRule(file, proposed, now), "exclusion list supports non-Latin alternatives");
+        file.name = L"Report-2026-final-b.pdf";
+        check(!ItemMatchesRule(file, proposed, now), "stem suffix must end at the stem boundary");
+        file.name = L"Report-2026-final.pdf";
+        check(!ItemMatchesRule(file, proposed, now + 4 * 86400000LL), "existing date constraint still applies");
+        GroupRule only;
+        only.priority = 90;
+        check(!ItemMatchesRule(file, only, now), "priority alone leaves a manual group manual");
+        only.name_excludes = {L"draft"};
+        check(ItemMatchesRule(file, only, now), "exclusion-only rule accepts non-excluded files");
+        rules.items.push_back(file);
+        file.pinned_group_id = "base";
+        rules.items.push_back(file);
+        file.pinned_group_id.clear();
+        file.force_loose = true;
+        rules.items.push_back(file);
+        file.force_loose = false;
+        file.in_apps_tile = true;
+        rules.items.push_back(file);
+        file.in_apps_tile = false;
+        file.mapped_owner_group_id = "mapped";
+        rules.items.push_back(file);
+        file.mapped_owner_group_id.clear();
+        file.hidden_by_mapped_group = true;
+        rules.items.push_back(file);
+        file.hidden_by_mapped_group = false;
+        file.pinned_group_id = "target";
+        file.name = L"untouched.txt";
+        rules.items.push_back(file);
+        const auto preview = PreviewGroupRule(rules, 3, proposed, now);
+        check(preview.assigned == 2 && preview.conflicts == 1 && preview.manual == 3 &&
+              preview.items.size() == 4 && preview.items.front().conflict == 2 &&
+              preview.items.front().destination == 3 && rules.groups[3].rule == GroupRule{},
+              "preview counts pins, loose and competing groups without mutating the model");
+        check(PreviewGroupRule(rules, 1, proposed, now).items.empty() &&
+              PreviewGroupRule(rules, 9, proposed, now).items.empty(), "mapped or missing groups cannot claim files");
+        UndoHistory history;
+        history.Push(rules, L"rule");
+        rules.groups[3].rule = proposed;
+        const auto membership = ComputeGroupViews(rules, now);
+        check(membership[3].member_item_indices.size() == preview.assigned &&
+              membership[1].member_item_indices == std::vector<size_t>{4} &&
+              membership[2].member_item_indices == std::vector<size_t>{1},
+              "production group membership follows preview, ignoring mapped and manual overrides");
+        bool destinations_match = true;
+        for (const auto& row : preview.items) {
+            destinations_match &= ClassifyItemToGroup(rules.items[row.item_index], rules.groups, now) == row.destination;
+        }
+        check(destinations_match, "every preview destination matches production classification");
+        check(history.Undo(rules) && rules.groups[3].rule == GroupRule{} &&
+              history.Redo(rules) && rules.groups[3].rule == proposed, "undo and redo restore all advanced criteria");
+        DesktopModelState restored;
+        check(DeserializeModelStateJson(SerializeModelStateJson(rules), restored) &&
+              restored.groups.size() == 4 && restored.groups[3].rule == proposed, "rule JSON preserves priority and lists");
+        const auto removed = PreviewGroupRule(rules, 3, GroupRule{}, now);
+        check(removed.assigned == 1 && removed.items.size() == 2 && removed.items[0].destination == 2 &&
+              !removed.items[0].conflict, "preview shows departures and keeps pins when clearing a rule");
+        rules.groups[3].rule.priority = 0;
+        check(ClassifyItemToGroup(rules.items.front(), rules.groups, now) == 2,
+              "equal priorities retain original order and a fallback never outranks a direct match");
+        const auto lower = PreviewGroupRule(rules, 3, rules.groups[3].rule, now);
+        check(lower.assigned == 1 && lower.conflicts == 1 && !lower.items.empty() &&
+              lower.items.front().destination == 2 && lower.items.front().conflict == 2,
+              "losing a tie shows the winning group while counting only the retained pin");
+        const auto fallback_preview = PreviewGroupRule(rules, 0, fallback.rule, now);
+        check(fallback_preview.conflicts == 0 && fallback_preview.assigned == 0,
+              "a fallback is not reported as competing against direct matches or manual overrides");
+        check(DeserializeModelStateJson(R"({"groups":[{"id":"old","rule":{"extensions":[".pdf"]}}]})", restored) &&
+              restored.groups.size() == 1 && restored.groups[0].rule == base.rule, "legacy rules retain default behavior");
+        check(!DeserializeModelStateJson(R"({"groups":[{"id":"bad","rule":{"name_suffixes":[123]}}]})", restored),
+              "non-string criteria fail model decoding");
+    }
     DesktopModelState state;
     state.settings.organize_enabled=true;
     for(int i=0;i<3;++i){DesktopGroup g;g.id="g"+std::to_string(i);g.x=24+i*400;g.y=32;g.cols=3;g.visible_rows=3;g.rule.extensions={i==0?L".txt":i==1?L".png":L".pdf"};state.groups.push_back(g);}
@@ -237,6 +350,23 @@ int main() {
               "hover shows a rolled-up card's contents without changing its saved state");
         hs.Reset();hs.Force("docs");
         check(hs.Expanded()=="docs"&&ComputeGroupViews(fs,0,nullptr,hs.Expanded())[0].temporarily_expanded,"筛选 opens a rolled-up card at once");
+    }
+    {   // Ctrl+A selects inside one card only.
+        DesktopModelState ss;
+        ss.settings.organize_enabled=true;
+        for(int i=0;i<2;++i){DesktopGroup g;g.id="s"+std::to_string(i);g.x=24+i*400;g.y=32;g.cols=3;g.visible_rows=3;g.rule.extensions={i==0?L".txt":L".png"};ss.groups.push_back(g);}
+        for(int i=0;i<9;++i){DesktopItem it;it.name=L"Sel"+std::to_wstring(i);it.path=L"C:\\fixture\\"+it.name;it.extension=i%3==0?L".txt":i%3==1?L".png":L".pdf";it.loose_pos={600+i*90,500};ss.items.push_back(it);}
+        ss.items[8].in_apps_tile=true;
+        const auto sv=ComputeGroupViews(ss,0);
+        const auto names=[&](const std::vector<size_t>& v){std::set<std::wstring> out;for(const size_t i:v)out.insert(ss.items[i].name);return out;};
+        check(names(SelectAllScopeItems(ss,sv,"s0"))==std::set<std::wstring>{L"Sel0",L"Sel3",L"Sel6"},"select all in a card takes only that card");
+        check(names(SelectAllScopeItems(ss,sv,"s1"))==std::set<std::wstring>{L"Sel1",L"Sel4",L"Sel7"},"select all in another card leaves the first alone");
+        check(names(SelectAllScopeItems(ss,sv,""))==std::set<std::wstring>{L"Sel2",L"Sel5"},"select all on the desktop takes loose icons but no card or apps tile");
+        check(SelectAllScopeGroup(ss,sv,L"c:\\FIXTURE\\sel3",{})=="s0","the focused file decides the card");
+        check(SelectAllScopeGroup(ss,sv,L"C:\\fixture\\Sel2","s1").empty(),"a selected loose file keeps select all on the desktop");
+        check(SelectAllScopeGroup(ss,sv,{},"s1")=="s1","without a selection the card under the pointer is used");
+        ss.settings.organize_enabled=false;
+        check(SelectAllScopeGroup(ss,sv,L"C:\\fixture\\Sel3","s0").empty()&&names(SelectAllScopeItems(ss,sv,"s0")).size()==8,"without organizing every desktop icon but the apps tile is selected");
     }
     return failures?1:0;
 }

@@ -6,6 +6,9 @@
 #include "open_routing.h"
 #include "external_open_dispatch.h"
 #include "shell_window_sync.h"
+#include "shell_select_delivery.h"
+#include <commctrl.h>
+#include <shlobj.h>
 #include "global_search_controller.h"
 #include "global_search_routing_test_support.h"
 #include "app_runtime.h"
@@ -1545,8 +1548,228 @@ __declspec(noinline) static int RunWindowManagementFullTest(AppState &original, 
     std::fclose(log.file);
     return log.failed ? 1 : 0;
 }
+// Use the real WndProc and swap chain on a non-input test desktop. This
+// counts requested damage/renders, not physical input or display cadence.
+static void CheckMoveDamage(AppState& state, Report& log) {
+    HWND hwnd = state.hwnd;
+    MONITORINFO mi{sizeof(mi)};
+    const auto monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    if (!GetMonitorInfoW(monitor, &mi)) { log.Check(false, "monitor work area"); return; }
+    if (IsZoomed(hwnd) || IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    const int x = mi.rcWork.left + 20, y = mi.rcWork.top + 20;
+    constexpr UINT flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    SetWindowPos(hwnd, nullptr, x, y, 800, 560, flags);
+    // Measure translation of an existing surface, not lazy device creation.
+    const auto before_warm = state.lastFrameTime;
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    const bool rendered = state.lastFrameTime != before_warm;
+    const bool ready = state.compositor.UpdateTextRenderingParams(monitor);
+    std::fprintf(log.file, "[WARM] initial_paint=%d monitor_params_ready=%d\n", int(rendered), int(ready));
+    log.Check(rendered && ready, "real client painted with monitor parameters before steady-state moves");
+    RECT client{};
+    GetClientRect(hwnd, &client);
+    log.Check(IsWindowVisible(hwnd) && client.right > 64 && client.bottom > 64, "visible test client");
+    // A freshly opened file view can still get asynchronous paints. Process
+    // normal messages until its render counter is quiet, with a bounded wait.
+    auto last_frame = state.lastFrameTime;
+    const ULONGLONG start = GetTickCount64();
+    ULONGLONG quiet_since = start;
+    while (GetTickCount64() - quiet_since < 200 && GetTickCount64() - start < 5000) {
+        MSG msg{};
+        for (int n = 0; n < 64 && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE); ++n) {
+            if (msg.message == WM_QUIT) { PostQuitMessage(static_cast<int>(msg.wParam)); log.Check(false, "unexpected quit"); return; }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        UpdateWindow(hwnd);
+        if (last_frame != state.lastFrameTime) {
+            last_frame = state.lastFrameTime;
+            quiet_since = GetTickCount64();
+        }
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT);
+    }
+    log.Check(GetTickCount64() - quiet_since >= 200, "startup paints settled before sampling");
+    int full = 0, render = 0;
+    constexpr int moves = 96;
+    for (int i = 0; i < moves; ++i) {
+        ValidateRect(hwnd, nullptr);
+        const auto before = state.lastFrameTime;
+        SendMessageW(hwnd, WM_MOVE, 0, MAKELPARAM(x, y));
+        RECT dirty{};
+        if (GetUpdateRect(hwnd, &dirty, FALSE) && EqualRect(&client, &dirty)) ++full;
+        UpdateWindow(hwnd);
+        if (before != state.lastFrameTime) ++render;
+    }
+    std::fprintf(log.file, "[WM_MOVE] messages=%d full_damage=%d renders=%d\n", moves, full, render);
+    log.Check(full == 0 && render == 0, "pure move notification leaves a clean surface alone");
+
+    RECT local_damage{16, 16, 48, 48}, pending{};
+    ValidateRect(hwnd, nullptr);
+    InvalidateRect(hwnd, &local_damage, FALSE);
+    SendMessageW(hwnd, WM_MOVE, 0, MAKELPARAM(x, y));
+    log.Check(GetUpdateRect(hwnd, &pending, FALSE) && EqualRect(&local_damage, &pending),
+              "move preserves existing damage without discarding or expanding it");
+    UpdateWindow(hwnd);
+
+    int translated = 0, move_damage = 0, move_render = 0;
+    for (int i = 0; i < moves; ++i) {
+        ValidateRect(hwnd, nullptr);
+        const auto before = state.lastFrameTime;
+        RECT old{}, next{};
+        GetWindowRect(hwnd, &old);
+        const BOOL moved = SetWindowPos(hwnd, nullptr, x + 2 + (i % 24), y + (i % 5), 0, 0, flags | SWP_NOSIZE);
+        GetWindowRect(hwnd, &next);
+        translated += moved && !EqualRect(&old, &next) && MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) == monitor;
+        move_damage += GetUpdateRect(hwnd, &pending, FALSE) && EqualRect(&client, &pending);
+        UpdateWindow(hwnd);
+        move_render += before != state.lastFrameTime;
+    }
+    std::fprintf(log.file, "[TRANSLATE] steps=%d same_monitor_moves=%d full_damage=%d renders=%d\n",
+                 moves, translated, move_damage, move_render);
+    log.Check(translated == moves, "real top-level window positions changed without resizing");
+    log.Check(move_damage == 0 && move_render == 0, "same-monitor window translation reuses existing surface");
+
+    RECT frame{};
+    GetWindowRect(hwnd, &frame);
+    ValidateRect(hwnd, nullptr);
+    SetWindowPos(hwnd, nullptr, 0, 0, frame.right-frame.left+32, frame.bottom-frame.top+24, flags | SWP_NOMOVE);
+    GetClientRect(hwnd, &client);
+    log.Check(GetUpdateRect(hwnd, &pending, FALSE) && EqualRect(&client, &pending),
+              "real resize still invalidates the new client");
+    const auto before_resize = state.lastFrameTime;
+    UpdateWindow(hwnd);
+    log.Check(state.lastFrameTime != before_resize, "real resize actually renders");
+
+    struct Monitors {
+        HMONITOR current, other;
+        static BOOL CALLBACK Visit(HMONITOR candidate, HDC, LPRECT, LPARAM data) {
+            auto& m = *reinterpret_cast<Monitors*>(data);
+            if (candidate != m.current) m.other = candidate;
+            return !m.other;
+        }
+    } monitors{monitor, nullptr};
+    EnumDisplayMonitors(nullptr, nullptr, Monitors::Visit, reinterpret_cast<LPARAM>(&monitors));
+    MONITORINFO other{sizeof(other)};
+    if (monitors.other && GetMonitorInfoW(monitors.other, &other)) {
+        ValidateRect(hwnd, nullptr);
+        SetWindowPos(hwnd, nullptr, other.rcWork.left+8, other.rcWork.top+8, 0, 0, flags | SWP_NOSIZE);
+        GetClientRect(hwnd, &client);
+        log.Check(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) == monitors.other &&
+                  GetUpdateRect(hwnd, &pending, FALSE) && EqualRect(&client, &pending),
+                  "cross-monitor move requests a full repaint");
+        UpdateWindow(hwnd);
+    } else std::fprintf(log.file, "[SKIP] second display not exposed on this desktop\n");
+
+    GetWindowRect(hwnd, &frame);
+    ValidateRect(hwnd, nullptr);
+    const UINT dpi = state.scale < 1.4f ? 144 : 96;
+    SendMessageW(hwnd, WM_DPICHANGED, MAKEWPARAM(dpi, dpi), reinterpret_cast<LPARAM>(&frame));
+    GetClientRect(hwnd, &client);
+    log.Check(state.scale == static_cast<float>(dpi) / 96.0f &&
+              GetUpdateRect(hwnd, &pending, FALSE) && EqualRect(&client, &pending),
+              "injected DPI-change message updates scale and requests full damage");
+    UpdateWindow(hwnd);
+}
+
 int RunWindowManagementTest(AppState& original, const std::wstring& report_path) {
-    if (GetEnvironmentVariableW(L"PULSE_TEST_PICKER_OPEN_ONLY", nullptr, 0)) {
+    if (GetEnvironmentVariableW(L"PULSE_TEST_SHELL_SELECT_ONLY", nullptr, 0)) {
+        Report log;
+        if (_wfopen_s(&log.file, report_path.c_str(), L"wb") != 0 || !log.file) return 2;
+        wchar_t directory[32768]{};
+        const DWORD length = GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", directory, ARRAYSIZE(directory));
+        if (!original.isolatedTest || !length || length >= ARRAYSIZE(directory) ||
+            !std::filesystem::path(directory).is_absolute() ||
+            GetEnvironmentVariableW(L"PULSE_TEST_SHELL_WINDOWS", nullptr, 0)) {
+            log.Check(false, "requires isolated profile and no real shell integration");
+        } else {
+            auto& s = original;
+            const auto folder = std::filesystem::path(directory) / L"shell target";
+            std::filesystem::create_directories(folder);
+            const auto file = folder / L"chosen.txt";
+            FILE* fixture = nullptr;
+            _wfopen_s(&fixture, file.c_str(), L"wb");
+            if (fixture) std::fclose(fixture);
+            log.Check(fixture != nullptr, "isolated shell target exists");
+            OpenTabAt(s, folder.wstring());
+            auto* const pane = s.pane;
+            const auto key = ShellPaneKey(*pane, s.hwnd);
+            OpenSettingsTab(s, 0);
+            auto* const previous = s.window_tabs.Active();
+            auto dispatch = [&] {
+                auto request = std::make_unique<app::ShellSelectRequest>();
+                request->key = key;
+                request->path = file.wstring();
+                request->flags = SVSI_SELECT | SVSI_DESELECTOTHERS;
+                const bool posted = SUCCEEDED(app::PostShellSelect(s.hwnd, WM_SHELL_SELECT, std::move(request)));
+                MSG message{};
+                const bool received = posted && PeekMessageW(&message, s.hwnd, WM_SHELL_SELECT,
+                                                            WM_SHELL_SELECT, PM_REMOVE);
+                if (received) DispatchMessageW(&message);
+                log.Check(received, "real shell selection message delivered to Pulse window");
+            };
+            s.appPrefs.startup_open = 0;
+            ShowWindow(s.hwnd, SW_HIDE);
+            s.shell_windows_published.clear();
+            dispatch();
+            log.Check(!IsWindowVisible(s.hwnd) && s.window_tabs.Active() == previous,
+                      "revoked shell selection cannot reveal window or change active tab");
+            OpenSettingsTab(s, 0);
+            ShowWindow(s.hwnd, SW_HIDE);
+            struct FirstShow { AppState* state; app::Pane* target; bool seen = false, prepared = false, need_selection = true; };
+            FirstShow first{&s, pane};
+            auto observe = +[](HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, UINT_PTR, DWORD_PTR ref) -> LRESULT {
+                auto& record = *reinterpret_cast<FirstShow*>(ref);
+                if (msg == WM_SHOWWINDOW && wparam && !record.seen) {
+                    record.seen = true;
+                    const auto* tab = ActiveTab(*record.state);
+                    record.prepared = record.state->pane == record.target && tab &&
+                        (!record.need_selection || tab->pending_selected_name == L"chosen.txt" ||
+                         (!SelectedFullPaths(*tab).empty() &&
+                          std::filesystem::path(SelectedFullPaths(*tab).front()).filename() == L"chosen.txt"));
+                }
+                return DefSubclassProc(hwnd, msg, wparam, lparam);
+            };
+            log.Check(SetWindowSubclass(s.hwnd, observe, 1, reinterpret_cast<DWORD_PTR>(&first)) != FALSE,
+                      "first native show is observed");
+            s.shell_windows_published.push_back({key, folder.wstring(), s.hwnd});
+            dispatch();
+            log.Check(first.seen && first.prepared, "first show already has requested pane and selection");
+            if (first.prepared) {
+                OpenSettingsTab(s, 0);
+                ShowWindow(s.hwnd, SW_HIDE);
+                s.appPrefs.startup_open = 1;
+                s.hidden_to_tray = true;
+                s.shell_windows_published = {{key, folder.wstring(), s.hwnd}};
+                dispatch();
+                log.Check(IsWindowVisible(s.hwnd) && s.pane == pane && !s.hidden_to_tray,
+                          "targeted tray restore keeps shell pane despite fresh-start preference");
+            }
+            s.shell_windows_published.clear();
+            OpenSettingsTab(s, 0);
+            ShowWindow(s.hwnd, SW_HIDE);
+            s.appPrefs.startup_open = 0;
+            first = {&s, pane, false, false, false};
+            OpenFolderInNewTab(s, folder.wstring(), false);
+            log.Check(first.seen && first.prepared, "plain folder opens on requested pane before first show");
+            RemoveWindowSubclass(s.hwnd, observe, 1);
+        }
+        std::fprintf(log.file, "Failures: %d\n", log.failed);
+        std::fclose(log.file);
+        return log.failed ? 1 : 0;
+    }
+    if (GetEnvironmentVariableW(L"PULSE_TEST_MOVE_DAMAGE_ONLY", nullptr, 0)) {
+        Report log;
+        if (_wfopen_s(&log.file, report_path.c_str(), L"wb") != 0 || !log.file) return 2;
+        if (original.isolatedTest && GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", nullptr, 0))
+            CheckMoveDamage(original, log);
+        else log.Check(false, "move probe requires an isolated instance");
+        std::fprintf(log.file, "Failures: %d\n", log.failed);
+        std::fclose(log.file);
+        return log.failed ? 1 : 0;
+    }
+    const bool direct_reveal_probe = GetEnvironmentVariableW(L"PULSE_TEST_REVEAL_REFRESH_ONLY", nullptr, 0) != 0;
+    if (direct_reveal_probe || GetEnvironmentVariableW(L"PULSE_TEST_PICKER_OPEN_ONLY", nullptr, 0)) {
         Report log;
         if (_wfopen_s(&log.file, report_path.c_str(), L"wb") != 0 || !log.file) return 2;
         wchar_t directory[32768]{};
@@ -1580,6 +1803,43 @@ int RunWindowManagementTest(AppState& original, const std::wstring& report_path)
             const int before_policy = original.appPrefs.external_open;
             const bool before_shot = original.shot.active;
             original.shot.active = false;
+            if (direct_reveal_probe) {
+                original.appPrefs.external_open = 1;
+                for (int pass = 0; pass < 4; ++pass) {
+                    // Fresh fixture process, then an unrelated open tab, then reuse.
+                    const auto parent = root / (pass == 0 ? L"cold Assets" : L"unseen Path") / L"Assets";
+                    std::filesystem::create_directories(parent);
+                    const auto chosen = parent / (pass == 3 ? L"ZZ freshly built.prefab" : L"Z chosen.prefab");
+                    for (const auto& f : {parent / L"A.prefab", chosen, parent / L"Z chosen.prefab.meta"}) {
+                        FILE* fp = _wfopen(f.c_str(), L"wb");
+                        if (fp) { std::fputs("synthetic asset",fp); std::fclose(fp); }
+                        log.Check(fp != nullptr, "fixture created without touching any user project");
+                    }
+                    const auto folder = fs::NormalizePath(parent.wstring());
+                    const auto target = fs::NormalizePath(chosen.wstring());
+                    log.Check(ShowsFolder(original,folder) == (pass >= 2),
+                        "target directory is absent before first call and present for warm control");
+                    if (pass == 3) {
+                        auto* existing = ActiveTab(original);
+                        log.Check(existing && existing->snapshot && std::none_of(existing->snapshot->begin(),existing->snapshot->end(),
+                            [&](const fs::DirEntry& entry) { return entry.name == chosen.filename().wstring(); }),
+                            "warm tab's stale snapshot does not yet contain the new target");
+                    }
+                    const auto result = OpenExternalFolder(original,chosen.wstring(),true);
+                    log.Check(result.status == ExternalOpenStatus::Dispatched && result.target == &original,
+                        "one real reveal receiver dispatch is accepted");
+                    RefreshPath(original,folder,RefreshReason::Background);
+                    RefreshPath(original,folder,RefreshReason::FileChange);
+                    const bool loaded = pump([&] {
+                        auto* tab = ActiveTab(original);
+                        return tab && tab->current_path == folder && !tab->loading && !tab->pending_generation && tab->snapshot;
+                    });
+                    auto* tab = ActiveTab(original);
+                    const auto selected = tab ? SelectedFullPaths(*tab) : std::vector<std::wstring>{};
+                    log.Check(loaded && selected.size() == 1 && selected.front() == target,
+                        "one dispatch selects the precise .prefab (not .meta) after replacement enumerations");
+                }
+            } else
             for (int policy = 0; fixture && policy != 3; ++policy) {
                 original.appPrefs.external_open = policy;
                 for (const bool select_file : {false, false, true}) {

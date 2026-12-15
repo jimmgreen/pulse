@@ -1,4 +1,6 @@
 #include "extension_store_ui.h"
+#include "git_pack_ui.h"
+#include "extension_settings_target.h"
 #include "extension_store_item_state.h"
 #include "extension_store_permissions.h"
 #include "extension_store_review.h"
@@ -12,10 +14,12 @@
 #include "extensions/store/install_service.h"
 #include "extensions/native/settings_pages_host.h"
 #include "extension_store_quick.h"
+#include "extension_store_featured.h"
 #include "extension_store_actions.h"
 #include "extension_store_edits.h"
 #include "extension_developer_mode.h"
 #include "app_navigation.h"
+#include "app_runtime.h"
 #include "../ui/settings_page_ids.h"
 #include "../ui/ui_view_model.h"
 #include "../ui/form_dialog.h"
@@ -32,6 +36,7 @@ namespace pulse {
 namespace {
 // Catalog icon/category fallback for the official archive extension (not a UI surface).
 constexpr char kSevenZipExtensionId[] = "pulse.7zip";
+constexpr char kThemeCollectionId[] = "pulse.themes.official";
 using Id = l10n::StringId;
 namespace store = extensions::store;
 using Phase = store::InstallServicePhase;
@@ -114,7 +119,7 @@ public:
             installer = std::make_unique<store::InstallService>(store::InstallServiceConfig{root, PULSE_VERSION_STRING_A, PULSE_SDK_PREVIEW});
             management = std::make_unique<ExtensionManagementUi>(root);
         }
-        catalog.Refresh(cache);
+        RefreshCatalog();
     }
     void Stop() { dialog.Destroy(); catalog.Stop(); if (installer) installer->Stop(); if (management) management->Stop(); }
     ~ExtensionStoreController() { Stop(); } // AppCore teardown, after the window loop.
@@ -122,6 +127,18 @@ public:
     std::unique_ptr<store::InstallService> installer;
     std::unique_ptr<ExtensionManagementUi> management;
     uint64_t refreshed_installation = 0;
+    // Catalog freshness (GetTickCount64 ticks, 0 = none). TickExtensionStoreUi records each
+    // finished fetch once and schedules the automatic retries; nothing retries off screen.
+    struct CatalogFreshness {
+        uint64_t recorded_generation = 0; // the fetch whose outcome is counted below
+        uint64_t attempt_at = 0, success_at = 0, retry_at = 0;
+        int failures = 0;                 // consecutive fetches that fell back to the cache or failed
+    } freshness;
+    void RefreshCatalog() {
+        freshness.attempt_at = GetTickCount64();
+        freshness.retry_at = 0;
+        catalog.Refresh(cache);
+    }
     uint64_t logged_install_generation = 0;
     Phase logged_install_phase = Phase::Idle;
     std::filesystem::path root, cache;
@@ -181,6 +198,7 @@ public:
         }
         if (decl.id == kSevenZipExtensionId) { tile = ui::StoreIcon::Box; tile_color = 0x527D70; }
         else if (decl.id == "pulse.desktop") { tile = ui::StoreIcon::Pc; tile_color = 0x3F6AD8; }
+        else if (decl.id == kThemeCollectionId) { tile = ui::StoreIcon::Palette; tile_color = 0xC75F76; }
         spec.subject_tile_icon = static_cast<int>(tile);
         spec.subject_tile_color = tile_color;
         std::wstring detail_line;
@@ -285,11 +303,16 @@ public:
 };
 }
 namespace {
-// The running, enabled package of a catalog extension, or -1.
+using app::PackageSettingsTarget;
+PackageSettingsTarget SettingsTargetOf(size_t package) {
+    const auto* manifest = extensions::PackageManifest(package);
+    return manifest ? app::PackageSettingsTargetFor(*manifest) : PackageSettingsTarget::None;
+}
+// The running, enabled package of a catalog extension that has settings to open, or -1.
 int SettingsPackage(const std::string& id) {
     for (size_t p = 0; p < extensions::PackageCount() && p < 10000; ++p)
         if (const auto* manifest = extensions::PackageManifest(p); manifest && manifest->id == id && extensions::PackageEnabled(p))
-            return static_cast<int>(p);
+            return SettingsTargetOf(p) == PackageSettingsTarget::None ? -1 : static_cast<int>(p);
     return -1;
 }
 const extensions::Manifest* PackageManifestById(const std::string& id) {
@@ -349,6 +372,78 @@ std::shared_ptr<app::ExtensionStoreController> Controller(AppState& s) {
     return s.core.extension_store;
 }
 }
+namespace {
+constexpr uint64_t kCatalogReopenStaleMs = 30ull * 60 * 1000; // reopening re-checks a catalog older than this
+constexpr uint64_t kCatalogReopenGapMs = 15000;               // flipping pages never re-fetches faster
+// Backoff after consecutive failures: 30 s, 2 min, then every 10 min while the page stays open.
+uint64_t CatalogRetryDelay(int failures) {
+    return failures <= 1 ? 30000ull : failures == 2 ? 120000ull : 600000ull;
+}
+std::wstring WithValue(std::wstring text, std::wstring_view key, const std::wstring& value) {
+    const auto at = text.find(key);
+    if (at != std::wstring::npos) text.replace(at, key.size(), value);
+    return text;
+}
+std::wstring CatalogAgeText(uint64_t minutes) {
+    const uint64_t hours = minutes / 60;
+    if (hours < 1) return Text(Id::StoreCatalogAgeUnderHour);
+    if (hours < 2) return Text(Id::StoreCatalogAgeHour);
+    if (hours < 48) return WithValue(Text(Id::StoreCatalogAgeHours), L"{n}", std::to_wstring(hours));
+    return WithValue(Text(Id::StoreCatalogAgeDays), L"{n}", std::to_wstring(hours / 24));
+}
+// Seconds within the last minute, whole minutes (rounded up) before that: the text changes rarely.
+uint64_t RetryCountdown(uint64_t remaining_ms, bool& minutes) {
+    const uint64_t seconds = (remaining_ms + 999) / 1000;
+    minutes = seconds > 60;
+    return minutes ? (seconds + 59) / 60 : (std::max)(seconds, 1ull);
+}
+bool StorePageVisible(AppState& s) {
+    if (!s.hwnd || !IsWindowVisible(s.hwnd) || IsIconic(s.hwnd)) return false;
+    app::Tab* tab = ActiveTab(s);
+    std::wstring kind, rest;
+    return tab && app::ParsePulsePath(tab->current_path, &kind, &rest) && kind == L"settings" &&
+        app::SettingsController::PageFromName(rest) == 8;
+}
+// The catalog banner: silent for a routine check, progress while a shown notice re-checks,
+// and, when the store cannot be reached, how old the shown catalog is plus the next retry.
+void FillCatalogNotice(const app::ExtensionStoreController& controller, const store::CatalogServiceSnapshot& catalog,
+    ui::ExtensionStoreView& view) {
+    using Notice = ui::ExtensionStoreView::NoticeKind;
+    using CS = store::CatalogServiceState;
+    const auto& result = *catalog.result;
+    const auto& fresh = controller.freshness;
+    const bool stale = result.stale_offline || result.expired;
+    if (catalog.state == CS::Loading) {
+        if (stale || fresh.failures > 0) {
+            view.notice = Text(Id::StoreCatalogUpdating);
+            view.notice_kind = Notice::Information;
+        }
+        return;
+    }
+    if (catalog.state != CS::Offline && catalog.state != CS::Failed) {
+        // Reached the store (or the check was cancelled), but the catalog itself is old.
+        if (stale) {
+            view.notice = Text(result.expired ? Id::StoreCatalogExpired : Id::StoreCatalogStaleOffline);
+            view.notice_kind = Notice::Warning;
+            view.notice_refresh = true;
+        }
+        return;
+    }
+    const auto now = GetTickCount64();
+    const uint64_t age_minutes = result.offline ? result.cache_age_hours * 60
+        : fresh.success_at && now > fresh.success_at ? (now - fresh.success_at) / 60000 : 0;
+    std::wstring text = WithValue(Text(Id::StoreCatalogUnreachable), L"{age}", CatalogAgeText(age_minutes));
+    if (fresh.retry_at > now) {
+        bool minutes = false;
+        const auto n = RetryCountdown(fresh.retry_at - now, minutes);
+        text += L"\n" + WithValue(Text(minutes ? Id::StoreCatalogRetryMinutes : Id::StoreCatalogRetrySeconds),
+            L"{n}", std::to_wstring(n));
+    } else if (fresh.retry_at) text += L"\n" + Text(Id::StoreCatalogRetrySoon);
+    view.notice = std::move(text);
+    view.notice_kind = stale ? Notice::Warning : Notice::Information;
+    view.notice_refresh = true;
+}
+}
 void FillExtensionStoreView(AppState& s, ui::WindowViewModel& vm) {
     vm.settings_store_browse = s.settings_store_browse;
     vm.settings_store_installed = s.settings_store_installed;
@@ -357,6 +452,7 @@ void FillExtensionStoreView(AppState& s, ui::WindowViewModel& vm) {
     s.store_view_generation = catalog.revision;
     auto& view = vm.settings_store_view;
     view = {};
+    FillGitPackView(view.git_pack);
     using State = ui::ExtensionStoreView::State;
     switch (catalog.state) {
     case store::CatalogServiceState::Loading: view.state = catalog.result ? State::Online : State::Loading; break;
@@ -366,6 +462,7 @@ void FillExtensionStoreView(AppState& s, ui::WindowViewModel& vm) {
     case store::CatalogServiceState::Cancelled: view.state = catalog.result ? State::Online : State::Idle; break;
     default: view.state = State::Idle; break;
     }
+    view.catalog_refreshing = catalog.state == store::CatalogServiceState::Loading && catalog.result != nullptr;
     store::InstallServiceSnapshot installation;
     if (controller->installer) installation = controller->installer->GetSnapshot();
     view.pending_restart = installation.pending_restart;
@@ -394,9 +491,12 @@ void FillExtensionStoreView(AppState& s, ui::WindowViewModel& vm) {
             view.notice = Text(Id::Installed);
             view.notice_kind = Notice::Success;
         }
-    } else if (catalog.result && (catalog.result->expired || catalog.result->stale_offline)) {
-        view.notice = Text(catalog.result->expired ? Id::StoreCatalogExpired : Id::StoreCatalogStaleOffline);
-        view.notice_kind = Notice::Warning;
+    } else if (catalog.result) FillCatalogNotice(*controller, catalog, view);
+    if (controller->management && !view.installed_current && !view.installed_busy &&
+        (view.notice.empty() || (!view.installed_error.empty() && view.notice_kind == Notice::Success))) {
+        view.notice = Text(view.installed_loading ? Id::StoreInstalledLoading : Id::StoreInstalledFailed);
+        view.notice_kind = view.installed_loading ? Notice::Information : Notice::Warning;
+        view.notice_refresh = !view.installed_loading;
     }
     // Match immutable manifest identity, never assume the latest release is installed. A package the
     // catalog does not list (a local or test build) names the version its signed manifest records,
@@ -440,15 +540,18 @@ void FillExtensionStoreView(AppState& s, ui::WindowViewModel& vm) {
         if (extension.id == kSevenZipExtensionId) { item.icon = ui::StoreIcon::Box; item.icon_color = 0x527D70; }
         // 桌面整理: a desktop (monitor), not the generic extension piece the catalog entry carries.
         if (extension.id == "pulse.desktop") { item.icon = ui::StoreIcon::Pc; item.icon_color = 0x3F6AD8; }
+        // 主题合集: its own product tile, not the catalog entry's picture glyph.
+        if (extension.id == kThemeCollectionId) { item.icon = ui::StoreIcon::Palette; item.icon_color = 0xC75F76; }
         for (const auto& publisher : catalog.result->catalog.publishers)
             if (publisher.id == extension.publisher) { item.publisher = json::Wide(publisher.name); item.official = publisher.official; break; }
         if (extension.versions.empty()) { EnrichItemFromManifest(s, item); view.items.push_back(std::move(item)); continue; }
         const auto& release = extension.versions.front();
         item.version = json::Wide(release.version);
         item.size = SizeText(release.package.size);
-        item.button_label = Text(Id::DownloadAndInstall);
+        if (view.installed_current) item.button_label = Text(Id::DownloadAndInstall);
         const bool compatible = store::IsReleaseCompatible(release, PULSE_VERSION_STRING_A, PULSE_SDK_PREVIEW);
-        item.action_enabled = controller->installer && !view.busy && compatible && view.state==State::Online;
+        item.action_enabled = view.installed_current && controller->installer && !view.busy &&
+            compatible && view.state == State::Online;
         if (!compatible) item.status = Text(Id::ExtensionStoreIncompatible);
         else if (!controller->installer) item.status = Text(Id::ExtensionStoreUnavailable);
         for (size_t idx = 0; idx < view.installed.size(); ++idx) {
@@ -462,6 +565,12 @@ void FillExtensionStoreView(AppState& s, ui::WindowViewModel& vm) {
             item.installed_index = static_cast<int>(idx);
             // Its loaded, enabled package may provide a settings page (opened from 设置).
             if (installed.enabled) item.settings_package = SettingsPackage(extension.id);
+            if (!view.installed_current) {
+                item.button_label = Text(Id::Installed);
+                item.version = installed.version;
+                item.size.clear();
+                break;
+            }
             // The catalog's newest release is what is installed: nothing to download.
             const bool known_revision = std::any_of(extension.versions.begin(), extension.versions.end(),
                 [&](const auto& candidate) { return candidate.manifest_sha256 == installed.revision; });
@@ -490,6 +599,7 @@ void FillExtensionStoreView(AppState& s, ui::WindowViewModel& vm) {
         item.icon = ui::StoreIcon::Puzzle;
         if (id == kSevenZipExtensionId) { item.category=L"archive";item.icon=ui::StoreIcon::Box; }
         else if (id == "pulse.desktop") { item.icon=ui::StoreIcon::Pc;item.icon_color=0x3F6AD8; }
+        else if (id == kThemeCollectionId) { item.category=L"theme";item.icon=ui::StoreIcon::Palette;item.icon_color=0xC75F76; }
         if (installed.enabled) item.settings_package=SettingsPackage(id);
         EnrichItemFromManifest(s, item);
         if (!item.official && item.summary.empty()) item.summary = installed.publisher;
@@ -503,6 +613,7 @@ void FillExtensionStoreView(AppState& s, ui::WindowViewModel& vm) {
     // Every package, 7-Zip included, uses the manifest quick settings card and the
     // shared detail/settings pages; the store has no per-extension surfaces.
     FillGenericQuickCards(s, view);
+    FillStoreFeatured(s, view);
     if (view.detail) {
         if (!s.store_detail_id.empty()) {
             for (size_t i = 0; i < view.items.size(); ++i) {
@@ -614,8 +725,26 @@ std::vector<std::string> DeveloperTakenIds(AppState& s) {
             ids.push_back(manifest->id);
     return ids;
 }
+bool PackageHasPluginSettings(size_t package) {
+    return SettingsTargetOf(package) == PackageSettingsTarget::PluginPage;
+}
+bool OpenPackageSettings(AppState& s, size_t package) {
+    switch (SettingsTargetOf(package)) {
+    case PackageSettingsTarget::PluginPage:
+        // Opening a package's settings starts on its first tab (常用设置).
+        extensions::native::RequestSettingsPagesPackage(s.hwnd, package);
+        OpenSettingsTab(s, ui::kSettingsPageNativeExtensions);
+        InvalidateRect(s.hwnd, nullptr, FALSE);
+        return true;
+    case PackageSettingsTarget::ThemePacks: return OpenSettingsDestination(s, Id::SettingsThemePack);
+    case PackageSettingsTarget::IconThemes: return OpenSettingsDestination(s, Id::SettingsIconTheme);
+    case PackageSettingsTarget::None: break;
+    }
+    return false;
+}
 bool ExtensionStoreAction(AppState& s, int action) {
     using Action = ui::PackAction;
+    if (GitPackAction(s, action)) return true;
     if (action == static_cast<int>(Action::StoreRestartNow)) {
         const auto controller = Controller(s);
         const auto phase = controller->installer ? controller->installer->GetSnapshot().phase : Phase::Idle;
@@ -669,34 +798,35 @@ bool ExtensionStoreAction(AppState& s, int action) {
     }
     if (ExtensionStoreDetailAction(s, action)) return true;
     if (action >= static_cast<int>(Action::StoreItemSettingsBase) && action < static_cast<int>(Action::StoreItemSettingsBase) + 10000) {
-        // 设置 on a card: the plugin settings page, opened on that package. The view
-        // as last built names the package; a stale index just opens the page.
+        // 设置 on a card: what that package's settings are (OpenPackageSettings). The view as last
+        // built names the package; a stale index just opens the plugin settings page.
         const auto index = static_cast<size_t>(action - static_cast<int>(Action::StoreItemSettingsBase));
         const auto catalog = Controller(s)->catalog.GetSnapshot();
-        if (catalog.revision == s.store_view_generation && catalog.result && index < catalog.result->catalog.extensions.size()) {
-            const int package = SettingsPackage(catalog.result->catalog.extensions[index].id);
-            if (package >= 0) extensions::native::RequestSettingsPagesPackage(s.hwnd, static_cast<size_t>(package));
-        }
+        int package = -1;
+        if (catalog.revision == s.store_view_generation && catalog.result && index < catalog.result->catalog.extensions.size())
+            package = SettingsPackage(catalog.result->catalog.extensions[index].id);
         const size_t catalog_count=catalog.result ? catalog.result->catalog.extensions.size() : 0;
         if(catalog.revision==s.store_view_generation && index>=catalog_count) {
             ui::WindowViewModel current;
             FillExtensionStoreView(s,current);
-            if(index<current.settings_store_view.items.size()) {
-                const auto& item=current.settings_store_view.items[index];
-                if(item.settings_package>=0)
-                    extensions::native::RequestSettingsPagesPackage(s.hwnd,static_cast<size_t>(item.settings_package));
-            }
+            if(index<current.settings_store_view.items.size()) package=current.settings_store_view.items[index].settings_package;
         }
-        OpenSettingsTab(s, ui::kSettingsPageNativeExtensions);
+        if (package < 0 || !OpenPackageSettings(s, static_cast<size_t>(package)))
+            OpenSettingsTab(s, ui::kSettingsPageNativeExtensions);
         return true;
     }
-    if (action == static_cast<int>(Action::StoreBrowse) || action == static_cast<int>(Action::StoreManage) || action == static_cast<int>(Action::StoreInstalled)) {
+    const bool themes = action == static_cast<int>(Action::StoreBrowseThemes);
+    if (themes || action == static_cast<int>(Action::StoreBrowse) || action == static_cast<int>(Action::StoreManage) || action == static_cast<int>(Action::StoreInstalled)) {
         s.store_detail = false;
         s.store_detail_id.clear();
-        s.settings_store_browse = action == static_cast<int>(Action::StoreBrowse);
+        s.settings_store_browse = themes || action == static_cast<int>(Action::StoreBrowse);
+        if (themes) {
+            s.store_category = ui::ExtensionStoreView::kThemesCategory;
+            s.store_search.clear();
+        }
         s.settings_store_installed = action == static_cast<int>(Action::StoreInstalled);
         // From the plugin settings page (its "‹ 扩展商店"), go back to the store itself.
-        if (s.settings.page() != 8) OpenSettingsTab(s, 8);
+        if (themes || s.settings.page() != 8) OpenSettingsTab(s, 8);
         s.settings.SetScroll(0, 0); InvalidateRect(s.hwnd, nullptr, FALSE); return true;
     }
     if (action != static_cast<int>(Action::StoreRefresh) && action != static_cast<int>(Action::StoreCancel) && action != static_cast<int>(Action::InstalledRefresh) && action < static_cast<int>(Action::StoreItemBase)) return false;
@@ -704,8 +834,11 @@ bool ExtensionStoreAction(AppState& s, int action) {
     const auto install_phase = controller->installer ? controller->installer->GetSnapshot().phase : Phase::Idle;
     const bool installing = Busy(install_phase) || install_phase == Phase::AwaitingInstall || install_phase == Phase::AwaitingPublisherTrust;
     if (controller->management && controller->management->Action(s, action, installing)) { InvalidateRect(s.hwnd, nullptr, FALSE); return true; }
-    if (action == static_cast<int>(Action::StoreRefresh)) controller->catalog.Refresh(controller->cache);
-    else if (action == static_cast<int>(Action::StoreCancel)) {
+    if (action == static_cast<int>(Action::StoreRefresh)) {
+        controller->RefreshCatalog();
+        if (!installing && controller->management && !controller->management->Active())
+            controller->management->Refresh();
+    } else if (action == static_cast<int>(Action::StoreCancel)) {
         controller->dialog.Destroy();
         if (controller->installer) controller->installer->Cancel();
         if (controller->management) controller->management->Cancel();
@@ -729,6 +862,8 @@ bool ExtensionStoreAction(AppState& s, int action) {
     InvalidateRect(s.hwnd, nullptr, FALSE); return true;
 }
 void TickExtensionStoreUi(AppState& s) {
+    // The store can be closed while a download is running.
+    TickGitPackInstall(s);
     if (s.store_saved_at && GetTickCount64() - s.store_saved_at >= 1600) {
         s.store_saved_at = 0; InvalidateRect(s.hwnd, nullptr, FALSE);
     }
@@ -746,6 +881,50 @@ void TickExtensionStoreUi(AppState& s) {
             {{"diagnostic",json::Wide(diagnostic)}},{{"generation",catalog.generation},{"revision",catalog.revision},
             {"state",static_cast<uint64_t>(catalog.state)}},diagnostics::runtime::Level::Warning);
         InvalidateRect(s.hwnd, nullptr, FALSE);
+    }
+    {
+        // Count each finished fetch once; retry with backoff while the store page is on screen,
+        // and re-check when it is opened again after a failure or a long time.
+        using CS = store::CatalogServiceState;
+        auto& fresh = controller->freshness;
+        const auto now = GetTickCount64();
+        const bool loading = catalog.state == CS::Loading;
+        if (!loading && catalog.generation != fresh.recorded_generation) {
+            fresh.recorded_generation = catalog.generation;
+            if (catalog.state == CS::Online) {
+                fresh.failures = 0; fresh.success_at = now; fresh.retry_at = 0;
+            } else if (catalog.state == CS::Offline || catalog.state == CS::Failed) {
+                ++fresh.failures;
+                fresh.retry_at = now + CatalogRetryDelay(fresh.failures);
+            } else fresh.retry_at = 0; // Cancelled by the user, or stopped: never retried behind their back.
+        }
+        const bool visible = StorePageVisible(s);
+        const bool opened = visible && !s.store_catalog_visible;
+        s.store_catalog_visible = visible;
+        TickStoreFeatured(s);  // 发现's 精选 banner: its next slide, or hold
+        const bool installing = Busy(installation.phase) || installation.phase == Phase::AwaitingInstall ||
+            installation.phase == Phase::AwaitingPublisherTrust || (controller->management && controller->management->Active());
+        if (visible && !loading && !installing) {
+            const bool due = fresh.retry_at && now >= fresh.retry_at;
+            const bool reopen = opened && now - fresh.attempt_at >= kCatalogReopenGapMs &&
+                (fresh.failures > 0 || (fresh.success_at && now - fresh.success_at >= kCatalogReopenStaleMs));
+            if (due || reopen) {
+                diagnostics::runtime::TextEvent("extension_catalog_retry", {{"reason", std::wstring(due ? L"backoff" : L"reopen")}},
+                    {{"failures", static_cast<uint64_t>(fresh.failures)}});
+                controller->RefreshCatalog();
+                InvalidateRect(s.hwnd, nullptr, FALSE);
+            }
+        }
+        // Repaint only when the shown countdown changes (each second in the last minute, else each minute).
+        uint64_t shown = 0;
+        if (visible && !loading && fresh.retry_at > now) {
+            bool minutes = false;
+            shown = RetryCountdown(fresh.retry_at - now, minutes) + (minutes ? 1000000ull : 0ull);
+        }
+        if (shown != s.store_retry_shown) {
+            s.store_retry_shown = shown;
+            if (visible) InvalidateRect(s.hwnd, nullptr, FALSE);
+        }
     }
     if (controller->installer &&
         installation.generation != 0 &&

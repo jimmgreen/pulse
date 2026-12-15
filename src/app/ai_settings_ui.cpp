@@ -4,6 +4,7 @@
 #include "ai_confirm.h"
 #include "ai_pack.h"
 #include "ai_pack_ui.h"
+#include "git_pack.h"
 #include "ai_service.h"
 #include "ai_settings.h"
 #include "ai_status.h"
@@ -119,13 +120,19 @@ void Reread() { Cache().read_at = 0; }
 namespace A = app::actions;
 
 // AI 应用可以做的事: how many actions each group has (the inventory by McpGroupOf).
-const std::array<size_t, A::kMcpGroupCount>& GroupCounts() {
-    static const std::array<size_t, A::kMcpGroupCount> counts = [] {
-        std::array<size_t, A::kMcpGroupCount> c{};
-        for (const A::ActionEntry& e : A::kActions) ++c[static_cast<size_t>(A::McpGroupOf(e.id))];
+// Cache both projections, not the pack state: installation and removal are live.
+using Counts = std::array<size_t, A::kMcpGroupCount>;
+const Counts& GroupCounts(bool git_available) {
+    static const auto counts = [] {
+        std::array<Counts, 2> c{};
+        for (const A::ActionEntry& e : A::kActions) {
+            const auto group = static_cast<size_t>(A::McpGroupOf(e.id));
+            ++c[1][group];
+            if (!e.id.starts_with("git.")) ++c[0][group];
+        }
         return c;
     }();
-    return counts;
+    return counts[git_available ? 1 : 0];
 }
 
 void FillGroups(const ai::Settings& settings, ui::AiPageView& view) {
@@ -144,14 +151,21 @@ void FillGroups(const ai::Settings& settings, ui::AiPageView& view) {
         {G::External, I::AiMcpGroupExternal, I::AiMcpDescExternal, Tag::AsksOutside, L"\xF5DB"},  // Plug
         {G::Locked, I::AiMcpGroupLocked, I::AiMcpDescLocked, Tag::None, L"\xE72E"},
     };
+    const bool git_available = app::GitPackReady();
+    const auto& counts = GroupCounts(git_available);
     for (const auto& r : rows) {
         ui::AiGroupRowView row;
         row.group = static_cast<int>(r.group);
         row.icon = r.icon;
         row.title = Text(r.title);
-        const std::wstring n = std::to_wstring(GroupCounts()[static_cast<size_t>(r.group)]);
+        const std::wstring n = std::to_wstring(counts[static_cast<size_t>(r.group)]);
         row.count = Fill(Text(r.group == G::View ? I::AiMcpCountFirst : I::AiMcpCount), L"{n}", n);
-        row.desc = Text(r.desc);
+        // The existing localized external-effects paragraph advertises Git.
+        // Use the actual command labels without it; keep the asks-each-time badge.
+        row.desc = r.group == G::External && !git_available
+            ? Text(I::NativeExtMenuCommandsTitle) + L" · " + Text(I::ContextOpenWith) + L" · " +
+              Text(I::CloudKeepOnDevice) + L" / " + Text(I::CloudFreeUpSpace) + L" · " + Text(I::Eject)
+            : Text(r.desc);
         row.tag = r.tag;
         row.locked = r.group == G::Locked;
         row.on = !row.locked && ai::McpAllows(settings, A::McpGroupKey(r.group));

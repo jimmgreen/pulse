@@ -37,17 +37,36 @@ inline bool ApplyDirectoryMetadata(const std::wstring& destination, const FILETI
         ok = false;
         error = ERROR_DIRECTORY;
     }
-    if (ok && !SetFileTime(handle, &created, &accessed, &modified)) {
-        ok = false;
-        error = GetLastError();
-    }
     if (ok) {
-        FILE_BASIC_INFO basic{}; // Zero timestamps leave the times just written unchanged.
+        const auto ticks = [](const FILETIME& time) {
+            LARGE_INTEGER value{};
+            value.LowPart = time.dwLowDateTime;
+            value.HighPart = static_cast<LONG>(time.dwHighDateTime);
+            return value;
+        };
+        FILE_BASIC_INFO basic{};
+        basic.CreationTime = ticks(created);
+        basic.LastAccessTime = ticks(accessed);
+        basic.LastWriteTime = ticks(modified);
         basic.FileAttributes = attributes & ~(FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY);
         if (!basic.FileAttributes) basic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
-        if (!SetFileInformationByHandle(handle, FileBasicInfo, &basic, sizeof(basic))) {
-            ok = false;
-            error = GetLastError();
+        // One basic-information write on common local filesystems. Retain
+        // the old sequence when a provider refuses the combined request or
+        // the input contains a special negative SetFileTime value.
+        if (basic.CreationTime.QuadPart < 0 || basic.LastAccessTime.QuadPart < 0 || basic.LastWriteTime.QuadPart < 0 ||
+            !SetFileInformationByHandle(handle, FileBasicInfo, &basic, sizeof(basic))) {
+            if (!SetFileTime(handle, &created, &accessed, &modified)) {
+                ok = false;
+                error = GetLastError();
+            } else {
+                const DWORD file_attributes = basic.FileAttributes;
+                basic = {};
+                basic.FileAttributes = file_attributes;
+                if (!SetFileInformationByHandle(handle, FileBasicInfo, &basic, sizeof(basic))) {
+                    ok = false;
+                    error = GetLastError();
+                }
+            }
         }
     }
     CloseHandle(handle);

@@ -13,10 +13,22 @@
 #include <vector>
 
 #include "FluentTokens.h"
+#include "picker_marquee.h"
 
 namespace pulse::ui {
 
 class Compositor;
+
+// The grid paints in physical pixels. Keep its small cache tiers and round
+// larger HiDPI tiles up in 128 px steps, bounded by the archive decoder's cap.
+inline constexpr uint32_t ArchiveTilePixelSize(float edge) noexcept {
+    if (edge <= 96.0f) return 96;
+    if (edge <= 128.0f) return 128;
+    for (uint32_t tier = 256; tier < 1024; tier += 128) {
+        if (edge <= static_cast<float>(tier)) return tier;
+    }
+    return 1024;
+}
 
 class ArchivePreview {
     friend struct PreviewBufferLifetimeTest;
@@ -46,16 +58,20 @@ public:
     // The thumbnail size slider drags through the same calls.
     void EndScrollbarDrag() noexcept { scrollbar_drag_ = false; slider_drag_ = false; }
     bool DraggingScrollbar() const noexcept { return scrollbar_drag_ || slider_drag_; }
-    bool Click(float x, float y);
+    bool Click(float x, float y, bool ctrl = false, bool shift = false);
+    bool DoubleClick(float x, float y);
+    bool BoxSelecting() const noexcept { return box_.pending || box_.active; }
+    bool MoveBox(float x, float y);
+    bool CanDragSelection() const noexcept { return !folder_ && pressed_ >= 0 && selection_.contains(pressed_); }
     // Select the hit row without expanding it; blank space clears selection.
     bool SelectAt(float x, float y);
     bool SelectedIsDirectory() const;
     bool Hover(float x, float y);
     bool Leave();
-    bool Key(UINT vk);
+    bool Key(UINT vk, bool ctrl = false, bool shift = false);
     bool SetFilter(const std::wstring& query);
     bool Contains(float x, float y) const noexcept;
-    bool HasSelection() const noexcept { return selected_ >= 0; }
+    bool HasSelection() const noexcept { return !selection_.empty(); }
     std::wstring StateNote() const;
     // Footer facts: "ZIP archive", "7 files", "unpacked 29.1 KB", size;
     // folders: files, folders, total.
@@ -65,10 +81,19 @@ public:
     uint32_t FilterHits() const noexcept { return filter_hits_; }
     // Quick Look folder contents (payload format DIR, folder_listing.h).
     bool IsFolderListing() const noexcept { return parsed_ && folder_; }
+    struct Entry {
+        std::wstring path;
+        bool dir;
+        uint64_t unpacked;
+    };
+    size_t SelectionCount() const noexcept { return selection_.size(); }
+    // In display order. Recursive actions need only the outermost selected
+    // nodes; copying member names can request every explicitly selected row.
+    std::vector<Entry> SelectedEntries(bool omit_descendants = true) const;
     // Selected row as a path relative to the listed folder; empty if none.
     std::wstring SelectedPath() const;
 
-    // Thumbnail view: one folder's items as tiles, entered with a click and
+    // Thumbnail view: one folder's items as tiles, entered by activating a folder and
     // left with the back button or Backspace, instead of the tree. The
     // list/thumbnail toggle sits in the header; the last choice holds for the
     // next archive this process previews.
@@ -104,10 +129,10 @@ public:
     // The sort button was clicked: the host shows its menu under `anchor`.
     bool TakeSortMenuRequest(D2D1_RECT_F* anchor);
 
-    // Mouse release after Click: a pressed folder opens (thumbnails) or
-    // toggles (tree) only now, so it can be dragged out instead.
+    // Finish a marquee or deferred collapse of a selected group. DIR listings
+    // keep their existing single-click folder navigation.
     bool Release(float x, float y);
-    void CancelPress() noexcept { pending_ = -1; }
+    void CancelPress() noexcept;
     // The selected entry for a drag-out: its path inside the archive and its
     // unpacked bytes (a folder counts everything below it).
     bool DragItem(std::wstring* member, uint64_t* bytes) const;
@@ -175,7 +200,15 @@ private:
     bool CanGoUp() const noexcept;
     bool GridUp();
     bool EnterGridFolder(int index);
-    bool GridKey(UINT vk);
+    int RowOf(int node) const noexcept;
+    int PrimaryNode() const noexcept;
+    void SelectOne(int node);
+    void SelectRange(int first, int last);
+    void ApplyRow(int row, bool ctrl, bool shift, bool focus_only);
+    bool ActivateFolder(int node);
+    D2D1_RECT_F ItemRect(int row) const;
+    bool AtChevron(int row, float x) const noexcept;
+    void DrawSelectionOverlay(ID2D1DeviceContext* dc, const Theme& theme);
     void SortNodes();
     bool NodeLess(int a, int b) const;
     float DrawSortChip(ID2D1DeviceContext* dc, float right, float cy, const Theme& theme);
@@ -230,7 +263,11 @@ private:
     float scrollbar_press_ = 0.0f;
     float scrollbar_start_ = 0.0f;
     int hover_ = -1;       // index into visible_
-    int selected_ = -1;    // index into visible_
+    std::vector<int> row_by_node_;
+    std::unordered_set<int> selection_; // stable indices into nodes_, never visible rows
+    int focus_ = -1;
+    int anchor_ = -1;
+    PickerMarquee box_;
     D2D1_RECT_F tree_rect_{};
     D2D1_RECT_F view_rect_{};
     bool large_ = false;
@@ -248,7 +285,8 @@ private:
     bool slider_drag_ = false;
     bool slider_hover_ = false;
     int drop_hover_ = -1;           // visible row a drop would go into
-    int pending_ = -1;              // folder pressed: opens / toggles on release
+    int pressed_ = -1;              // pressed node, not a row
+    bool collapse_on_release_ = false;
     bool sort_menu_request_ = false;
 
     // Device resources

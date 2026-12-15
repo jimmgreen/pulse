@@ -21,6 +21,7 @@ struct FileOpsBackend {
         PulseDirectoryId, PulseFileOperationRequestId*)> submit_directory_tree;
     std::function<PulseStatus(const CallerBinding&, PulseFileOperationRequestId, uint32_t,
         char*, uint32_t, PulseFileOperationItem*)> get_item;
+    std::function<bool(const CallerBinding&)> can_observe;
 };
 class FileOpsAdapter final {
 public:
@@ -34,7 +35,12 @@ public:
     PulseFileOpsV2 TableV2() const noexcept;
     PulseFileOpsV3 TableV3() const noexcept;
     PulseFileOpsV4 TableV4() const noexcept;
+    PulseFileOpsV5 TableV5() const noexcept;
     PulseStatus Query(uint32_t version, void* out_table, uint32_t out_size) const noexcept;
+    void SetWake(std::function<void()> wake);
+    bool HasSubscriptions() const noexcept;
+    void Poll() noexcept;
+    bool CallbackActive() const noexcept;
     PulseStatus Close() noexcept;
     struct Impl;
 private:

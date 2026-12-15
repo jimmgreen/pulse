@@ -522,6 +522,36 @@ int RunContentProgressUiTest(int argc, char** argv) {
             frame(running, nullptr);   // reset the finish edge for the next theme
         }
     }
+    {   // 状态栏项目 (app/status_items.h): an item switched off gets no room and no hit target.
+        s.scale=1.0f; s.compositor.RecreateTextFormats(1.0f); s.renderer.SetScale(1.0f);
+        const auto rect=D2D1::RectF(0,0,1100,720);
+        auto vm=app::BuildWindowViewModel(*s.pane,s.sidebar,true,false,false,&s.places);
+        vm.status.query_active=false; vm.status.query_cancellable=false; vm.status.task_is_update=false;
+        vm.status.task_text.clear(); vm.status.task_progress=-1.0f; vm.status.hint_text.clear(); vm.status.performance_text.clear();
+        vm.status.status_text=L"12 个项目"; vm.status.git_text=L"Git main"; vm.status.selection_text=L"已选择 2 项";
+        vm.status.ai_state=ui::StatusAiState::Idle; vm.status.ai_label=L"AI";
+        const auto metrics_of=[&](uint32_t hidden) {
+            vm.status.hidden_items=hidden;
+            return ui::MakeStatusBarMetrics(vm,rect,1.0f,24.0f,s.compositor.DwriteFactory(),s.compositor.SmallFormat());
+        };
+        const auto wide=[](const D2D1_RECT_F& r) { return r.right>r.left; };
+        const auto all=metrics_of(0);
+        const bool all_shown=wide(all.ai_chip) && wide(all.status_label) && wide(all.git_chip) &&
+                             wide(all.selection_label) && wide(all.undo_chip);
+        const auto none=metrics_of(ui::kStatusHideAi|ui::kStatusHideCount|ui::kStatusHideGit|ui::kStatusHideSelection|ui::kStatusHideUndo);
+        const bool none_shown=!wide(none.ai_chip) && !wide(none.status_label) && !wide(none.git_chip) &&
+                              !wide(none.selection_label) && !wide(none.undo_chip) && !wide(none.undo_button);
+        const float mid_y=(all.git_chip.top+all.git_chip.bottom)/2;
+        const bool no_hits=
+            ui::StatusBarHitRegion(vm,rect,(all.git_chip.left+all.git_chip.right)/2,mid_y,1.0f,24.0f,&s.compositor)==ui::HitTestResult::StatusBar &&
+            ui::StatusBarHitRegion(vm,rect,(all.undo_button.left+all.undo_button.right)/2,mid_y,1.0f,24.0f,&s.compositor)==ui::HitTestResult::StatusBar &&
+            ui::StatusBarHitRegion(vm,rect,(all.ai_chip.left+all.ai_chip.right)/2,mid_y,1.0f,24.0f,&s.compositor)==ui::HitTestResult::StatusBar;
+        const auto no_git=metrics_of(ui::kStatusHideGit);
+        const bool close_up=!wide(no_git.git_chip) && wide(no_git.selection_label) && no_git.selection_label.left<all.selection_label.left &&
+                            wide(no_git.status_label) && wide(no_git.undo_chip);
+        check(all_shown && none_shown && no_hits && close_up,
+              "status items switched off get no room and no hit target; the others close up");
+    }
     s.renderer.SetCompositor(nullptr); s.compositor.Shutdown(); DestroyWindow(s.hwnd); s.hwnd=nullptr;
     CoUninitialize(); return failures ? 1:0;
 }

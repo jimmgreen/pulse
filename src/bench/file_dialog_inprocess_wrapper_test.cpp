@@ -1167,7 +1167,15 @@ void OpenTrace(const std::wstring& folder, unsigned variant = 0) {
     if (state.client_places) {
         const auto remembered = services.client_state->Read(client);
         Check(state.cancel_before_accept ? !remembered : remembered == folder, "accepted folder persisted while cancellation does not write client state");
-        Check(RegDeleteTreeW(HKEY_CURRENT_USER, state_root.c_str()) == ERROR_SUCCESS || state.cancel_before_accept, "remove isolated client state fixture");
+        // QQ (multi-file Open, options 0x1A48) calls ClearClientData right after
+        // Show and stops before GetResults when it fails. The native mirror never
+        // ran Show, so only Pulse's own history decides the result.
+        const HRESULT cleared = open->ClearClientData();
+        std::printf("OPEN_CLEAR hr=0x%08lX cancel=%d\n", static_cast<unsigned long>(cleared), state.cancel_before_accept ? 1 : 0);
+        Check(cleared == S_OK && !services.client_state->Read(client),
+            "ClearClientData after a Pulse-shown Open succeeds and clears Pulse history");
+        const LSTATUS removed = RegDeleteTreeW(HKEY_CURRENT_USER, state_root.c_str());
+        Check(removed == ERROR_SUCCESS || removed == ERROR_FILE_NOT_FOUND, "remove isolated client state fixture");
     }
     if (state.cancel_before_accept) Check(shown == HRESULT_FROM_WIN32(ERROR_CANCELLED) && native_calls == 0, "cancel caller-validation dialog without native replay");
     else if ((variant >= 1 && variant <= 3) || variant == 6 || variant == 7) {
@@ -1185,6 +1193,26 @@ void OpenTrace(const std::wstring& folder, unsigned variant = 0) {
     Check(custom->GetSelectedControlItem(1, &selected) == S_OK && selected == 5, "selected item persists in native mirror after Show");
     if (results) { ComPtr<IShellItem> second; PWSTR actual = nullptr; results->GetItemAt(1, &second); if (second) second->GetDisplayName(SIGDN_FILESYSPATH, &actual);
         Check(actual && state.second == actual, "second result exact identity path preserved"); CoTaskMemFree(actual); }
+    // QQ reads a Send File selection through the shell browser service, never through
+    // GetResults: the accepted files must be reachable on that same native path.
+    ComPtr<IServiceProvider> dialog_services;
+    ComPtr<IShellBrowser> shell_browser;
+    ComPtr<IShellView> shell_browser_view;
+    ComPtr<IFolderView2> shell_folder_view;
+    Check(open.As(&dialog_services) == S_OK && dialog_services &&
+        dialog_services->QueryService(SID_STopLevelBrowser, IID_PPV_ARGS(&shell_browser)) == S_OK && shell_browser,
+        "accepted Open exposes the top-level shell browser");
+    Check(shell_browser && shell_browser->QueryActiveShellView(&shell_browser_view) == S_OK && shell_browser_view &&
+        shell_browser_view.As(&shell_folder_view) == S_OK && shell_folder_view,
+        "accepted Open browser view exposes IFolderView2");
+    ComPtr<IShellItemArray> browsed_selection; DWORD browsed_count = 0;
+    Check(shell_folder_view && shell_folder_view->Items(SVGIO_SELECTION, IID_PPV_ARGS(&browsed_selection)) == S_OK &&
+        browsed_selection && browsed_selection->GetCount(&browsed_count) == S_OK && browsed_count == 2,
+        "accepted Open selection is readable through the shell browser");
+    ComPtr<IShellItemArray> browsed_fallback;
+    Check(shell_folder_view && shell_folder_view->GetSelection(TRUE, &browsed_fallback) == S_OK && browsed_fallback &&
+        browsed_fallback->GetCount(&browsed_count) == S_OK && browsed_count == 2,
+        "file selection never reports the browsed folder as a result");
     }
     Check(std::filesystem::current_path() == cwd_before, "COM Open preserves caller CWD with or without explicit NOCHANGEDIR");
     open->Unadvise(sink_state.cookie); open.Reset(); custom.Reset(); sink.Reset();
@@ -1221,14 +1249,52 @@ void DefaultFolderTrace(const std::wstring& folder, unsigned variant) {
     Check(RemoveDirectoryW(remembered_folder.c_str())!=FALSE,"remove owned remembered folder");
 }
 
+class MetadataIndexStore final : public IPropertyStore {
+public:
+    MetadataIndexStore(IPropertyStore* source, DWORD position) : source_(source), position_(position) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (iid != IID_IUnknown && iid != IID_IPropertyStore) return E_NOINTERFACE;
+        *out = static_cast<IPropertyStore*>(this);
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs_; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const auto remaining = --refs_;
+        if (!remaining) delete this;
+        return remaining;
+    }
+    HRESULT STDMETHODCALLTYPE GetCount(DWORD* count) override { return source_->GetCount(count); }
+    HRESULT STDMETHODCALLTYPE GetAt(DWORD i, PROPERTYKEY* key) override {
+        return source_->GetAt(i == 17 ? position_ : i == position_ ? 17 : i, key);
+    }
+    HRESULT STDMETHODCALLTYPE GetValue(REFPROPERTYKEY key, PROPVARIANT* value) override { return source_->GetValue(key, value); }
+    HRESULT STDMETHODCALLTYPE SetValue(REFPROPERTYKEY key, REFPROPVARIANT value) override { return source_->SetValue(key, value); }
+    HRESULT STDMETHODCALLTYPE Commit() override { return source_->Commit(); }
+private:
+    ULONG refs_ = 1;
+    ComPtr<IPropertyStore> source_;
+    DWORD position_;
+};
 void MetadataTrace(const std::wstring& folder,unsigned variant) {
-    Script state;script=&state;state.metadata=true;state.metadata_full=variant==6;state.metadata_cancel=variant==1 || variant==5 || variant==8 || variant==11;state.save_as_metadata=variant>=9 && variant<=11;state.metadata_caller=variant>=3;state.save=true;state.folder=folder;state.file=folder+L"\\new-metadata.txt";
+    Script state;script=&state;state.metadata=true;state.metadata_full=variant==6 || variant>=12;state.metadata_cancel=variant==1 || variant==5 || variant==8 || variant==11 || variant==13;state.save_as_metadata=variant>=9 && variant<=11;state.metadata_caller=variant>=3;state.save=true;state.folder=folder;state.file=folder+L"\\new-metadata.txt";
     auto provider=std::make_shared<FileDialogInprocessProvider>();provider->module_lifetime=std::make_shared<int>(1);provider->allow_unverified_proof=true;
     auto& api=provider->api;api.size=sizeof(api);api.version=2;api.Initialize=Initialize;api.ValidateConfig=Validate;api.Show=Show;api.Query=Query;api.GetWindow=Window;api.Close=Close;api.Shutdown=Shutdown;api.UpdateControl=UpdateControl;
     api.implemented_features=variant==2?0u:PULSE_PICKER_UI_V2_FEATURE_PROPERTIES | (variant==6?(PULSE_PICKER_UI_V2_FEATURE_CUSTOM_RADIO|PULSE_PICKER_UI_V2_FEATURE_CUSTOM_CHECK|PULSE_PICKER_UI_V2_FEATURE_CUSTOM_EDIT|PULSE_PICKER_UI_V2_FEATURE_FILESYSTEM_PLACES|PULSE_PICKER_UI_V2_FEATURE_COMPUTER_PLACE|PULSE_PICKER_UI_V2_FEATURE_CUSTOM_LABELS):0u) | (variant>=3?PULSE_PICKER_UI_V2_FEATURE_SAVE_SKIP_ACCESS:0u);
     unsigned native_calls=0;FileDialogBridgeServices services;services.save_access_policy=AccessPolicy::LocalSaveV1;services.inprocess_provider=provider;
     services.validation_verified=[](const ContractDecision& d){return RuntimeLocalSaveContractCertified(d);};services.show_native=[&](IFileDialog*,HWND){++native_calls;return E_UNEXPECTED;};
     services.on_native_reason=[](const char* reason,const IID*){std::printf("METADATA_DIAGNOSTIC %s\n",reason);};
+    struct ScratchHistory {
+        std::wstring root;
+        ~ScratchHistory() { if (!root.empty()) RegDeleteTreeW(HKEY_CURRENT_USER, root.c_str()); }
+    } history;
+    if (variant >= 12) {
+        history.root = LR"(Software\PulseTestFixtures\WordMetadata-)" + std::to_wstring(GetCurrentProcessId()) +
+            L"-" + std::to_wstring(GetTickCount64()) + L"-" + std::to_wstring(variant);
+        services.client_state = std::make_shared<FileDialogClientState>(L"word-metadata-fixture", history.root);
+    }
     ComPtr<IFileSaveDialog> save;Check(CreatePulseFileDialog(DialogFactory::Save,services,IID_PPV_ARGS(&save))==S_OK,"create metadata Save wrapper");if(!save)return;
     ComPtr<IPropertyStore> store;Check(PSCreateMemoryPropertyStore(IID_PPV_ARGS(&store))==S_OK,"create owned memory property store");if(!store)return;
     PROPVARIANT title{},keywords{};PropVariantInit(&title);PropVariantInit(&keywords);const wchar_t* initial_keywords[]={L"initial tag"};
@@ -1252,14 +1318,64 @@ void MetadataTrace(const std::wstring& folder,unsigned variant) {
         extra = {}; extra.vt = VT_BLOB; extra.blob.cbSize = sizeof(thumbnail); extra.blob.pBlobData = thumbnail;
         Check(store->SetValue(key, extra) == S_OK, "seed opaque document thumbnail");
     }
+    // Word presented 36 properties; position 17 is an Office heading/count
+    // vector, followed by the narrow-string DocumentParts vector.
+    PROPERTYKEY headings = PKEY_Rating; headings.pid = 21017;
+    PROPERTYKEY parts = PKEY_Rating; parts.pid = 21018;
+    if (variant >= 12) {
+        const auto fillers = [&](unsigned begin, unsigned end) {
+            bool ok = true;
+            for (unsigned i = begin; i < end; ++i) {
+                PROPERTYKEY key = PKEY_Rating; key.pid = 22000 + i;
+                PROPVARIANT entry{}; entry.vt = VT_UI4; entry.ulVal = i;
+                ok = store->SetValue(key, entry) == S_OK && ok;
+            }
+            return ok;
+        };
+        char narrow_heading[] = "Section";
+        wchar_t wide_heading[] = L"Document";
+        std::vector<PROPVARIANT> entries(variant == 14 ? 129 : 4);
+        entries[0].vt = VT_LPSTR; entries[0].pszVal = narrow_heading;
+        entries[1].vt = VT_I4; entries[1].lVal = 1;
+        entries[2].vt = VT_LPWSTR; entries[2].pwszVal = wide_heading;
+        entries[3].vt = VT_I4; entries[3].lVal = 2;
+        PROPVARIANT vector{}; vector.vt = VT_VECTOR | VT_VARIANT;
+        vector.capropvar = {static_cast<ULONG>(entries.size()), entries.data()};
+        char part_title[] = {'t', static_cast<char>(0xE9), 0};
+        char* titles[]{part_title};
+        PROPVARIANT titles_vector{}; titles_vector.vt = VT_VECTOR | VT_LPSTR;
+        titles_vector.calpstr = {1, titles};
+        DWORD count = 0;
+        Check(fillers(0, 15) && store->SetValue(headings, vector) == S_OK &&
+            store->SetValue(parts, titles_vector) == S_OK && fillers(15, 32) && store->Commit() == S_OK &&
+            store->GetCount(&count) == S_OK && count == 36,
+            "Word-shaped store: 36 props and original ANSI title list");
+        DWORD index = count;
+        for (DWORD i = 0; i < count; ++i) {
+            PROPERTYKEY key{};
+            if (store->GetAt(i, &key) == S_OK && IsEqualPropertyKey(key, headings)) { index = i; break; }
+        }
+        if (index < count) {
+            ComPtr<IPropertyStore> ordered;
+            ordered.Attach(new MetadataIndexStore(store.Get(), index));
+            store = std::move(ordered);
+        }
+        PROPERTYKEY seventeenth{};
+        Check(index < count && store->GetAt(17, &seventeenth) == S_OK && IsEqualPropertyKey(seventeenth, headings),
+            "Word-shaped store enumerates HeadingPairs at exactly index 17");
+        // Use a unique test-only history namespace for this caller.
+        GUID id{}; CoCreateGuid(&id);
+        Check(save->SetClientGuid(id) == S_OK, "Word-shaped flow supplies its native client GUID");
+    }
     ComPtr<IPropertySystem> system;CoCreateInstance(__uuidof(PropertySystem),nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&system));ComPtr<IPropertyDescriptionList> list;
-    Check(system && system->GetPropertyDescriptionListFromString(variant==6?L"prop:System.Author;System.Keywords;System.Title;System.Subject;System.Document.Manager;System.Company;System.Category;System.Comment":L"prop:System.Title;System.Keywords",IID_PPV_ARGS(&list))==S_OK,"resolve requested metadata descriptions");if(!list)return;
+    Check(system && system->GetPropertyDescriptionListFromString(state.metadata_full?L"prop:System.Author;System.Keywords;System.Title;System.Subject;System.Document.Manager;System.Company;System.Category;System.Comment":L"prop:System.Title;System.Keywords",IID_PPV_ARGS(&list))==S_OK,"resolve requested metadata descriptions");if(!list)return;
     ComPtr<IShellItem> save_source;
     if (state.save_as_metadata) {
         Check(SHCreateItemFromParsingName((folder + L"\\owned.txt").c_str(), nullptr, IID_PPV_ARGS(&save_source)) == S_OK, "owned SaveAsItem metadata source");
         if (variant == 9) Check(save->SetSaveAsItem(save_source.Get()) == S_OK, "SaveAsItem before metadata setters");
     }
     Check(save->SetProperties(store.Get())==S_OK && save->SetCollectedProperties(list.Get(),FALSE)==S_OK,"native store and collected properties accepted");
+    if (variant >= 12) store.Reset(); // caller releases its store before Show
     if (state.save_as_metadata) {
         if (variant != 9) Check(save->SetSaveAsItem(save_source.Get()) == S_OK, "SaveAsItem after metadata setters");
         ComPtr<IPropertyStore> before;
@@ -1283,9 +1399,28 @@ void MetadataTrace(const std::wstring& folder,unsigned variant) {
     }
     SinkState observed;observed.expected=state.file;ComPtr<IFileDialogEvents> sink;sink.Attach(new Sink(observed));save->Advise(sink.Get(),&observed.cookie);
     const auto shown=save->Show(nullptr);ComPtr<IPropertyStore> result;
-    if(variant==2)Check(shown==E_UNEXPECTED && native_calls==1 && !state.initialized,"missing metadata feature falls back before UI initialization");
-    else if(variant==1 || variant==5 || variant==8 || variant==11)Check(shown==HRESULT_FROM_WIN32(ERROR_CANCELLED) && !native_calls && FAILED(save->GetProperties(&result)) && !result,"cancel never returns edited metadata as accepted result");
+    if(variant==2 || variant==14)Check(shown==E_UNEXPECTED && native_calls==1 && !state.initialized, variant==14 ? "oversized vector falls back before pickup without losing native setter results" : "missing metadata feature falls back before UI initialization");
+    else if(variant==1 || variant==5 || variant==8 || variant==11 || variant==13)Check(shown==HRESULT_FROM_WIN32(ERROR_CANCELLED) && !native_calls && FAILED(save->GetProperties(&result)) && !result,"cancel never returns edited metadata as accepted result");
     else {Check(shown==S_OK && !native_calls && save->GetProperties(&result)==S_OK,"accepted Save exposes metadata snapshot");CheckMetadata(result.Get());}
+    if (variant == 12 && result) {
+        PROPVARIANT out{};
+        bool exact = result->GetValue(headings, &out) == S_OK && out.vt == (VT_VECTOR | VT_VARIANT) &&
+            out.capropvar.cElems == 4 && out.capropvar.pElems;
+        if (exact) {
+            const auto* v = out.capropvar.pElems;
+            exact = v[0].vt == VT_LPSTR && v[0].pszVal && strcmp(v[0].pszVal, "Section") == 0 &&
+                v[1].vt == VT_I4 && v[1].lVal == 1 &&
+                v[2].vt == VT_LPWSTR && v[2].pwszVal && wcscmp(v[2].pwszVal, L"Document") == 0 &&
+                v[3].vt == VT_I4 && v[3].lVal == 2;
+        }
+        Check(exact, "accepted Word-shaped save retains exact mixed order, types and values after caller releases its store");
+        PropVariantClear(&out);
+        Check(result->GetValue(parts, &out) == S_OK && out.vt == (VT_VECTOR | VT_LPSTR) &&
+            out.calpstr.cElems == 1 && out.calpstr.pElems[0][0] == 't' &&
+            static_cast<unsigned char>(out.calpstr.pElems[0][1]) == 0xE9 &&
+            out.calpstr.pElems[0][2] == 0, "accepted Word-shaped save preserves narrow bytes without re-encoding");
+        PropVariantClear(&out);
+    }
     if (variant == 7 && result) {
         PROPERTYKEY key = PKEY_Rating; key.pid = 11000;
         PROPVARIANT retained{}; result->GetValue(key, &retained);
@@ -1817,6 +1952,61 @@ void ProminentGroup(const std::wstring& folder) {
         Check(open->Show(nullptr)==HRESULT_FROM_WIN32(ERROR_CANCELLED)&&native_calls==(variant?1u:0u)&&state.shown==(variant?0u:1u),"prominence needs provider capability and preserves prior unsupported gate");
     }
 }
+// The exported Save trace includes the setters and one subscription, but not
+// the visual-group cursor. Vary that cursor without changing the save policy.
+void SaveVisualGroupTrace(const std::wstring& folder) {
+    enum class Layout { Plain, Closed, OpenEmpty, OpenChild, Denied, InvalidNested };
+    for (auto layout : {Layout::Plain, Layout::Closed, Layout::OpenEmpty, Layout::OpenChild,
+                        Layout::Denied, Layout::InvalidNested}) {
+        const bool child = layout != Layout::Plain && layout != Layout::OpenEmpty;
+        const bool expected_ui = layout != Layout::Denied && layout != Layout::InvalidNested;
+        Script state; script = &state; state.folder = folder; state.file = folder + L"\\not-written.magics";
+        state.real_world_save = true; state.cancel_before_accept = true; state.custom = child;
+        auto provider = std::make_shared<FileDialogInprocessProvider>();
+        provider->module_lifetime = std::make_shared<int>(1); provider->allow_unverified_proof = true;
+        auto& api = provider->api; api.size = sizeof(api); api.version = 2;
+        api.implemented_features = PULSE_PICKER_UI_V2_FEATURE_SAVE_NATIVE_DEFAULTS;
+        api.Initialize = Initialize; api.ValidateConfig = Validate; api.Show = Show; api.Query = Query;
+        api.GetWindow = Window; api.Close = Close; api.Shutdown = Shutdown; api.UpdateControl = UpdateControl;
+        FileDialogBridgeServices services; services.inprocess_provider = provider;
+        services.save_access_policy = AccessPolicy::LocalSaveV1;
+        unsigned validations = 0, native_calls = 0;
+        services.validation_verified = [&](const ContractDecision& decision) {
+            ++validations;
+            return layout != Layout::Denied && RuntimeLocalSaveContractCertified(decision);
+        };
+        services.show_native = [&](IFileDialog*, HWND) { ++native_calls; return HRESULT_FROM_WIN32(ERROR_CANCELLED); };
+        ComPtr<IFileSaveDialog> save;
+        if (CreateIsolatedDialog(DialogFactory::Save, services, IID_PPV_ARGS(&save)) == S_OK && save) {
+            ComPtr<IFileDialogCustomize> custom; ComPtr<IShellItem> initial;
+            if (save.As(&custom) != S_OK || !custom ||
+                SHCreateItemFromParsingName(folder.c_str(), nullptr, IID_PPV_ARGS(&initial)) != S_OK || !initial) {
+                Check(false, "obtain Save controls and isolated fixture folder"); continue;
+            }
+            const COMDLG_FILTERSPEC filters[] = {{L"Project",L"*.magics"},{L"Sample",L"*.sample"},
+                {L"STL",L"*.stl"},{L"Example",L"*.examplex"}};
+            Check(save->SetDefaultExtension(L"magics") == S_OK && save->SetFileTypes(4, filters) == S_OK &&
+                save->SetFileTypeIndex(1) == S_OK && save->SetFileName(L"") == S_OK &&
+                save->SetFolder(initial.Get()) == S_OK && save->SetOptions(FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM) == S_OK,
+                "Save trace: default extension, four filters, empty draft, folder and options 0x42");
+            if (layout != Layout::Plain) Check(custom->StartVisualGroup(71, L"Options") == S_OK, "start native visual group");
+            if (child) Check(custom->AddPushButton(72, L"Action") == S_OK, "attach child with native parent");
+            if (layout == Layout::Closed) Check(custom->EndVisualGroup() == S_OK, "close group before Show");
+            if (layout == Layout::InvalidNested) Check(FAILED(custom->StartVisualGroup(73, L"Invalid")), "native rejects nested group");
+            SinkState observer; ComPtr<IFileDialogEvents> sink; sink.Attach(new Sink(observer));
+            Check(save->Advise(sink.Get(), &observer.cookie) == S_OK, "retain file dialog events subscription");
+            const auto hr = save->Show(nullptr);
+            std::printf("SAVE_GROUP layout=%u native=%u picker=%u validations=%u\n",
+                static_cast<unsigned>(layout), native_calls, state.shown, validations);
+            Check(hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) && state.shown == (expected_ui ? 1u : 0u) &&
+                native_calls == (expected_ui ? 0u : 1u) && ((validations != 0) == (layout != Layout::InvalidNested)),
+                "representable Save layout selects picker once; policy refusal and invalid nesting stay native");
+            if (layout == Layout::OpenEmpty || layout == Layout::OpenChild)
+                Check(custom->EndVisualGroup() == S_OK, "Show does not synthesize EndVisualGroup for the caller");
+            Check(save->Unadvise(observer.cookie) == S_OK, "release caller subscription normally");
+        } else Check(false, "create isolated Save dialog");
+    }
+}
 void RealWorldCompatRegression(const std::wstring& folder) {
     // 1. Illustrator Save pattern: optional absent-control SetCheckButtonState + SetControlState
     //    returning E_INVALIDARG, plus Save without FOS_OVERWRITEPROMPT (0x8848).
@@ -2168,7 +2358,8 @@ int wmain(int argc, wchar_t** argv) {
     const bool real_values = argc == 3 && std::wstring_view(argv[1]) == L"--value-controls-real-config";
     const bool large_combo = (argc == 2 || argc == 3) && std::wstring_view(argv[1]) == L"--large-combo-contract";
     const bool ae_filters = argc == 3 && std::wstring_view(argv[1]) == L"--ae-filter-contract";
-    if (real_metadata || real_values || real_default || real_separators || real_cancel || (large_combo && argc == 3) || ae_filters) {
+    const bool save_group = (argc == 2 || argc == 3) && std::wstring_view(argv[1]) == L"--save-visual-group";
+    if (real_metadata || real_values || real_default || real_separators || real_cancel || (large_combo && argc == 3) || ae_filters || (save_group && argc == 3)) {
         HMODULE module = std::filesystem::path(argv[2]).is_absolute() ? LoadLibraryExW(argv[2], nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32) : nullptr;
         using GetApi = HRESULT (WINAPI*)(uint32_t, uint32_t, PulsePickerUiV2Api*);
         const auto get = module ? reinterpret_cast<GetApi>(GetProcAddress(module, "PulsePickerUiGetApiV2")) : nullptr;
@@ -2196,6 +2387,7 @@ int wmain(int argc, wchar_t** argv) {
     else if (argc == 2 && std::wstring_view(argv[1]) == L"--prominent-controls") { ProminentControls(root.wstring()); }
     else if (argc == 2 && std::wstring_view(argv[1]) == L"--save-no-test-create") { SaveNoTestCreate(root.wstring()); }
     else if (argc == 2 && std::wstring_view(argv[1]) == L"--prominent-group") { ProminentGroup(root.wstring()); }
+    else if (save_group) { SaveVisualGroupTrace(root.wstring()); }
     else if (argc == 2 && std::wstring_view(argv[1]) == L"--real-world-compat") { RealWorldCompatRegression(root.wstring()); }
     else if (argc == 2 && std::wstring_view(argv[1]) == L"--open-missing") { OpenMissing(root.wstring()); }
     else if (argc == 2 && std::wstring_view(argv[1]) == L"--pre-ui-fallback") { PreUiFallback(root.wstring()); }
@@ -2213,6 +2405,7 @@ int wmain(int argc, wchar_t** argv) {
     else if (real_default) { for(unsigned variant=0;variant<3;++variant)DefaultFolderTrace(root.wstring(),variant); }
     else if (real_metadata) { for(unsigned variant=0;variant<7;++variant)MetadataTrace(root.wstring(),variant); }
     else if (real_values) { ValueControlsTrace(root.wstring(),false); ValueControlsTrace(root.wstring(),true); }
+    else if (argc == 2 && std::wstring_view(argv[1]) == L"--word-metadata") { for (unsigned variant=12; variant<=14; ++variant) MetadataTrace(root.wstring(), variant); }
     else if (argc == 2 && std::wstring_view(argv[1]) == L"--rich-metadata") { MetadataTrace(root.wstring(), 7); MetadataTrace(root.wstring(), 8); }
     else if (argc == 2 && std::wstring_view(argv[1]) == L"--save-as-metadata") { for (unsigned variant = 9; variant <= 11; ++variant) MetadataTrace(root.wstring(), variant); }
     else if (argc == 2 && std::wstring_view(argv[1]) == L"--metadata-contract") { for(unsigned variant=0;variant<6;++variant)MetadataTrace(root.wstring(),variant); }

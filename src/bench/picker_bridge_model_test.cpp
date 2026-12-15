@@ -11,6 +11,24 @@ void Check(bool ok, const char* label) {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--computer-open") {
+        using namespace pulse;
+        namespace wire = ipc::picker;
+        wire::Message request;
+        request.request_id[0] = 1;
+        wire::Request body;
+        body.operation = wire::Operation::OpenFiles;
+        body.required_capabilities = wire::Open | wire::LocalOpenAccessV1 | wire::MultiSelect;
+        body.options = wire::ValidateLocalOpenAccessV1 | wire::AllowMultiSelect;
+        body.initial_directory = u"pulse:computer";
+        request.body = body;
+        const auto prepared = app::PreparePickerBridge(request);
+        const auto* spec = std::get_if<ui::FolderPickerSpec>(&prepared);
+        Check(spec && spec->mode == ui::PickerMode::File && spec->initial_path == L"pulse:computer" &&
+            spec->validate_local_open_access_v1 && !spec->skip_access_validation && spec->allow_multiselect,
+            "This PC starts a validated multi-select Open without changing access policy");
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--project-filters") {
         using namespace pulse;
         namespace wire = ipc::picker;

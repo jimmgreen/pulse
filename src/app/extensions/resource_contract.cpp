@@ -29,8 +29,11 @@ std::optional<ResourceRequest> ParseResourceRequest(const json::Value& input) {
     } else if (request.name == "files.stat") {
         request.operation=ResourceOperation::Stat;
         if (!Only(input,{"op","entry"}) || !Text(input,"entry",request.entry,64,true)) return std::nullopt;
-    } else if (request.name == "operations.get" || request.name == "operations.cancel") {
-        request.operation=request.name=="operations.get" ? ResourceOperation::TaskGet : ResourceOperation::TaskCancel;
+    } else if (request.name == "operations.get" || request.name == "operations.cancel" ||
+               request.name == "files.prepareUndoRename") {
+        request.operation = request.name == "operations.get" ? ResourceOperation::TaskGet :
+                            request.name == "operations.cancel" ? ResourceOperation::TaskCancel :
+                            ResourceOperation::RenameUndoPrepare;
         std::string id;
         if (!Only(input,{"op","taskId"}) || !Text(input,"taskId",id,20,true)) return std::nullopt;
         auto parsed=std::from_chars(id.data(),id.data()+id.size(),request.task);

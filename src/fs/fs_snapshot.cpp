@@ -1,6 +1,8 @@
 // fs_snapshot.cpp
 #include "fs_snapshot.h"
 #include "fs_enum.h"
+#include "drive_presence.h"
+#include <algorithm>
 
 namespace pulse::fs {
 
@@ -62,28 +64,31 @@ size_t SnapshotStore::SnapshotBytes(const std::wstring& key, const SnapshotPtr& 
     size_t bytes = sizeof(std::vector<DirEntry>) + snapshot->capacity() * sizeof(DirEntry);
     for (const auto& entry : *snapshot) {
         bytes += StringHeapBytes(entry.name);
-        if (entry.extra_) {
-            const auto& extra = entry.extra_.Get();
-            bytes += sizeof(DirEntryExtra) + StringHeapBytes(extra.full_path) +
-                StringHeapBytes(extra.recycle_path) + StringHeapBytes(extra.change_type_text) +
-                StringHeapBytes(extra.change_old_path) + StringHeapBytes(extra.link_target) +
-                StringHeapBytes(extra.link_destination) + StringHeapBytes(extra.shell_id);
+        if (!entry.extra_) continue;
+        const auto& extra = entry.extra_.Get();
+        bytes += sizeof(DirEntryExtra) + StringHeapBytes(extra.full_path);
+        if (extra.history) {
+            const auto& history = extra.history.Get();
+            bytes += sizeof(history) + StringHeapBytes(history.recycle_path) +
+                StringHeapBytes(history.change_type_text) + StringHeapBytes(history.change_old_path);
+        }
+        if (extra.shell) {
+            const auto& shell = extra.shell.Get();
+            bytes += sizeof(shell) + StringHeapBytes(shell.link_target) + StringHeapBytes(shell.link_destination) +
+                StringHeapBytes(shell.drive_fs) + StringHeapBytes(shell.shell_id);
         }
     }
     return bytes;
 }
 
-void SnapshotStore::EvictToBudget(const std::wstring* protected_key) {
-    while (byte_capacity_ && resident_bytes_ > byte_capacity_ && !lru_.empty()) {
-        auto oldest = std::prev(lru_.end());
-        if (protected_key && *oldest == *protected_key) {
-            if (oldest == lru_.begin()) break;
-            --oldest;
-        }
-        auto it = map_.find(*oldest);
-        if (it != map_.end()) Evict(it);
-        else lru_.erase(oldest);
+SnapshotStore::Entry& SnapshotStore::FindOrCreate(const std::wstring& key) {
+    auto [it, inserted] = map_.try_emplace(key);
+    if (inserted) {
+        if (map_.size() > capacity_) EvictOldest();
+        lru_.push_front(key);
+        it->second.lru_it = lru_.begin();
     }
+    return it->second;
 }
 
 void SnapshotStore::NoteStale(const std::wstring& key) {
@@ -110,32 +115,13 @@ SnapshotPtr SnapshotStore::GetOrStart(const std::wstring& path, uint64_t& out_ge
     if (out_identity) *out_identity = {};
     if (!path.empty() && key.empty()) { out_generation = 0; return nullptr; }
     std::lock_guard<std::mutex> lock(mutex_);
-    auto it = map_.find(key);
-    if (it != map_.end()) {
-        if (out_identity) *out_identity = it->second.identity;
-        // Move to front of LRU.
-        lru_.splice(lru_.begin(), lru_, it->second.lru_it);
-        if (!it->second.dirty && it->second.snapshot) {
-            out_generation = it->second.generation;
-            return it->second.snapshot;
-        }
-        it->second.dirty = false;
-        stale_.erase(key);
-        out_generation = it->second.generation;
-        return nullptr;
-    }
-
-    // Evict if needed.
-    while (map_.size() >= capacity_ && !lru_.empty()) EvictOldest();
+    auto& entry = FindOrCreate(key);
+    if (out_identity) *out_identity = entry.identity;
+    out_generation = entry.generation;
+    lru_.splice(lru_.begin(), lru_, entry.lru_it);
+    if (!entry.dirty && entry.snapshot) return entry.snapshot;
+    entry.dirty = false;
     stale_.erase(key);  // the caller lists it now
-
-    Entry e;
-    e.generation = 0;
-    e.dirty = false;
-    lru_.push_front(key);
-    e.lru_it = lru_.begin();
-    map_[key] = std::move(e);
-    out_generation = 0;
     return nullptr;
 }
 
@@ -166,74 +152,38 @@ bool SnapshotStore::IsDirty(const std::wstring& path) const {
 
 void SnapshotStore::Update(const std::wstring& path, uint64_t generation,
                            SnapshotPtr snapshot, DirectoryIdentity identity, uint64_t listed_at) {
-    std::wstring key = NormalizePath(path);
-    if (!path.empty() && key.empty()) return;
-    // Snapshots are immutable; count large directories before taking the UI-facing lock.
-    const size_t bytes = SnapshotBytes(key, snapshot);
-    std::lock_guard<std::mutex> lock(mutex_);
-    auto it = map_.find(key);
-    if (it == map_.end()) {
-        while (map_.size() >= capacity_ && !lru_.empty()) EvictOldest();
-        stale_.erase(key);
-        Entry e;
-        e.generation = generation;
-        e.dirty = false;
-        e.snapshot = std::move(snapshot);
-        e.identity = identity;
-        e.listed_at = listed_at;
-        e.bytes = bytes;
-        resident_bytes_ += e.bytes;
-        lru_.push_front(key);
-        e.lru_it = lru_.begin();
-        map_[key] = std::move(e);
-        EvictToBudget(&key);
-        return;
-    }
-    if (generation < it->second.generation && it->second.snapshot) return;
-    stale_.erase(key);
-    resident_bytes_ -= (std::min)(resident_bytes_, it->second.bytes);
-    it->second.snapshot = std::move(snapshot);
-    it->second.identity = identity;
-    it->second.bytes = bytes;
-    resident_bytes_ += it->second.bytes;
-    it->second.generation = generation;
-    it->second.listed_at = listed_at;
-    it->second.dirty = false;
-    lru_.splice(lru_.begin(), lru_, it->second.lru_it);
-    EvictToBudget(&key);
+    Publish(path, std::move(snapshot), generation, identity, listed_at);
 }
 
 uint64_t SnapshotStore::Put(const std::wstring& path, SnapshotPtr snapshot) {
-    std::wstring key = NormalizePath(path);
+    return Publish(path, std::move(snapshot), std::nullopt);
+}
+
+uint64_t SnapshotStore::Publish(const std::wstring& path, SnapshotPtr snapshot, std::optional<uint64_t> generation,
+                                DirectoryIdentity identity, uint64_t listed_at) {
+    const std::wstring key = NormalizePath(path);
     if (!path.empty() && key.empty()) return 0;
     // Snapshots are immutable; count large directories before taking the UI-facing lock.
     const size_t bytes = SnapshotBytes(key, snapshot);
     std::lock_guard<std::mutex> lock(mutex_);
-    auto it = map_.find(key);
-    if (it == map_.end()) {
-        while (map_.size() >= capacity_ && !lru_.empty()) EvictOldest();
-        stale_.erase(key);
-        Entry e;
-        e.generation = 0;
-        e.dirty = false;
-        e.snapshot = std::move(snapshot);
-        e.bytes = bytes;
-        resident_bytes_ += e.bytes;
-        lru_.push_front(key);
-        e.lru_it = lru_.begin();
-        map_[key] = std::move(e);
-        EvictToBudget(&key);
-        return 0;
+    auto& entry = FindOrCreate(key);
+    if (generation && *generation < entry.generation && entry.snapshot) return entry.generation;
+    lru_.splice(lru_.begin(), lru_, entry.lru_it);
+    resident_bytes_ -= (std::min)(resident_bytes_, entry.bytes);
+    // A live patch keeps the last worker's generation and directory identity.
+    if (generation) {
+        entry.generation = *generation;
+        entry.identity = identity;
+        entry.listed_at = listed_at;
     }
     stale_.erase(key);
-    resident_bytes_ -= (std::min)(resident_bytes_, it->second.bytes);
-    it->second.snapshot = std::move(snapshot);
-    it->second.bytes = bytes;
-    resident_bytes_ += it->second.bytes;
-    it->second.dirty = false;
-    lru_.splice(lru_.begin(), lru_, it->second.lru_it);
-    EvictToBudget(&key);
-    return it->second.generation;
+    entry.snapshot = std::move(snapshot);
+    entry.bytes = bytes;
+    resident_bytes_ += bytes;
+    entry.dirty = false;
+    // Keep the newly published listing even if it alone exceeds the budget.
+    while (byte_capacity_ && resident_bytes_ > byte_capacity_ && lru_.size() > 1) EvictOldest();
+    return entry.generation;
 }
 
 void SnapshotStore::MarkDirty(const std::wstring& path) {
@@ -280,6 +230,30 @@ bool SnapshotStore::TakeArmMissed(const std::wstring& path, uint64_t listed_at) 
     const bool missed = listed_at == 0 || listed_at < it->second.arm_pending;
     it->second.arm_pending = 0;
     return missed;
+}
+
+void SnapshotStore::DiscardVolumeSnapshots(DWORD mask, uint64_t through_generation) {
+    if (!mask) return;
+    std::lock_guard lock(mutex_);
+    for (size_t i = 0; i < removed_through_.size(); ++i)
+        if (mask & (1ul << i)) removed_through_[i] = (std::max)(removed_through_[i], through_generation);
+    const auto discard = [mask](const std::wstring& key) { return key.empty() || (mask & DriveLetterBit(key)); };
+    for (auto it = map_.begin(); it != map_.end();) {
+        if (!discard(it->first)) { ++it; continue; }
+        resident_bytes_ -= it->second.bytes;
+        lru_.erase(it->second.lru_it);
+        it = map_.erase(it);
+    }
+    std::erase_if(stale_, discard);
+}
+
+bool SnapshotStore::IsRemovedVolumeResult(const std::wstring& path, uint64_t generation) const {
+    const wchar_t drive = DriveLetterOf(path);
+    if (!drive && !path.empty()) return false;
+    std::lock_guard lock(mutex_);
+    const auto cutoff = drive ? removed_through_[drive - L'A'] :
+        *std::max_element(removed_through_.begin(), removed_through_.end());
+    return cutoff && generation <= cutoff;
 }
 
 size_t SnapshotStore::EntryCount() const {

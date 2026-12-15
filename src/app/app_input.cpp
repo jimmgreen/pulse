@@ -1,6 +1,11 @@
 #include "../ui/settings_page_ids.h"
+#include "../ui/browser_viewport.h"
+#include "../ui/browser_selection.h"
+#include "extensions/native/settings_pages_host.h"
 #include "extensions/native/command_contributions.h"
 #include "pane_layout_controls.h"
+#include "pane_layout.h"
+#include "theme_panel_host.h"
 #include "../ui/view_zoom.h"
 #include "../ui/details_tree_drop.h"
 #include "file_click_controller.h"
@@ -103,6 +108,7 @@
 #include <unordered_set>
 #include <utility>
 #include "extensions/statusbar_registry.h"
+#include "extension_status_items.h"
 
 using namespace pulse;
 
@@ -123,8 +129,10 @@ namespace {
 // Target cells already match hit geometry during view feedback. Input ends
 // only the contained artwork settle; it never reinterprets a travelling row.
 void FinishContentMotionForInput(AppState* state) {
-    if (state && state->renderer.FinishContentMotion() && state->hwnd)
-        RedrawWindow(state->hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    if (state && state->renderer.FinishContentMotion() && state->hwnd) {
+        state->uiDirty = true;
+        InvalidateRect(state->hwnd, nullptr, FALSE);
+    }
 }
 
 constexpr int kTabListClose = 100000;   // + tab index + 1: the row's × (trailing_command)
@@ -132,6 +140,7 @@ constexpr int kTabListNewTab = 200000;  // 新建标签
 constexpr int kTabListRestore = 200001; // 恢复关闭的标签 (Ctrl+Shift+T)
 constexpr int kTabListCloseOthers = 200002; // 关闭其他标签
 constexpr int kTabListTip = 200003;     // 标签多: 设置 › 界面布局
+constexpr int kTabListSettings = 200004;
 
 // The folder holding a tab's folder, for telling same-named tabs apart.
 std::wstring TabListParent(const AppState& state, size_t index) {
@@ -228,6 +237,12 @@ std::vector<ui::FluentMenuItem> BuildTitleTabOverflowItems(AppState& state) {
         others.shortcut = L"Ctrl+Alt+W";
         others.enabled = closable > 0;
         items.push_back(std::move(others));
+        items.back().separator_after = true;
+        ui::FluentMenuItem settings;
+        settings.command = kTabListSettings;
+        settings.text = l10n::Get(l10n::StringId::SettingsHubTabSettings);
+        settings.glyph = L"\xE713";
+        items.push_back(std::move(settings));
         if (open > 8) {
             // Many tabs (mockup .tip): where to give them a row of their own.
             items.back().separator_after = true;
@@ -270,7 +285,7 @@ void PressTitleButton(AppState& state, ui::HitTestResult::Region region) {
         }
         InvalidateRect(state.hwnd, nullptr, FALSE);
     }
-    else if (region == ui::HitTestResult::TitleLayoutButton) {
+    else if (region == ui::HitTestResult::TitleLayoutButton || region == ui::HitTestResult::ThemeToggle) {
         POINT cursor{};
         GetCursorPos(&cursor);
         POINT top{0, static_cast<LONG>(state.renderer.TitleBarHeight() + 4.0f * state.scale)};
@@ -280,7 +295,9 @@ void PressTitleButton(AppState& state, ui::HitTestResult::Region region) {
         POINT right{client.right - static_cast<LONG>(8.0f * state.scale), 0};
         ClientToScreen(state.hwnd, &right);
         POINT anchor{(std::min)(cursor.x + static_cast<LONG>(60.0f * state.scale), right.x), top.y};
-        ToggleLayoutPanel(state, &anchor);
+        // 主题 (concept v6): the theme flyout, at the same place as 界面's.
+        if (region == ui::HitTestResult::ThemeToggle) ToggleThemePanel(state, &anchor);
+        else ToggleLayoutPanel(state, &anchor);
     }
 }
 int TitleButtonKindOf(ui::HitTestResult::Region region) {
@@ -398,6 +415,7 @@ void ShowTitleTabOverflow(AppState& state, POINT anchor, const RECT* button) {
     if (filter) state.menu->SetFilterMinWidth(340.0f);  // mockup .tlist width, not the palette's 440
     const int command = filter ? state.menu->TrackPopup(anchor, filter(L""), filter)
                                : state.menu->TrackPopup(anchor, std::move(items));
+    if (command == kTabListSettings) { OpenSettingsDestination(state, l10n::StringId::SettingsTabLayout); return; }
     if (command == kTabListNewTab) { OpenNewTab(state); return; }
     if (command == kTabListRestore) { ReopenLastClosed(state); InvalidateRect(state.hwnd, nullptr, FALSE); return; }
     if (command == kTabListTip) { OpenSettingsTab(state, ui::kSettingsPageUiLayout); InvalidateRect(state.hwnd, nullptr, FALSE); return; }
@@ -480,13 +498,13 @@ bool UpdateSplitterDrag(AppState& s, int mx, int my) {
     }
     app::SplitContainer* node = s.splitterNodes[static_cast<size_t>(s.splitterDragIndex)];
     if (!node) return true;
-    app::ApplySplitRatio(*node, s.splitterParentBounds, 8.0f * s.scale,
+    app::ApplySplitRatio(*node, s.splitterParentBounds, app::SplitGapPx(s.scale),
                          static_cast<float>(mx), static_cast<float>(my));
     // Motion 4b: the divider holds at thirds and the middle within 12 px,
     // unless the panes' minimum sizes keep it from getting there.
     s.splitterSnap = 0.0f;
     {
-        const float gap = 8.0f * s.scale;
+        const float gap = app::SplitGapPx(s.scale);
         const D2D1_RECT_F& b = s.splitterParentBounds;
         const bool vertical = node->orientation == app::SplitOrientation::Vertical;
         const float span = (vertical ? b.right - b.left : b.bottom - b.top) - gap;
@@ -572,6 +590,9 @@ static void HandleTrayShelfPress(AppState& s, HWND hwnd, const ui::HitTestResult
     case ui::TrayShelfHit::Clip:
         TakeTrayClip(s);
         break;
+    case ui::TrayShelfHit::Clear:
+        ClearTrayWithUndo(s);  // the snack offers 撤销
+        break;
     case ui::TrayShelfHit::Expand:
         if (s.core.staging_shelf) {
             ShowStagingShelf(s, sp, true);
@@ -654,6 +675,10 @@ float MaxScrollForActivePane(AppState& s, ui::PaneViewModel* out) {
 void ClampScroll(AppState& s) {
     app::Tab* tab = ActiveTab(s);
     if (!tab) return;
+    // A worker can replace the root snapshot before the next paint rebuilds
+    // inline children. Clamping against root rows alone loses both offsets.
+    if (tab->tree && tab->tree->base != tab->snapshot && !tab->tree->visible_folders.empty())
+        SyncDetailsTrees(s);
     ui::PaneViewModel pane;
     const float maxScroll = MaxScrollForActivePane(s, &pane);
     tab->scroll_y = std::clamp(tab->scroll_y, 0.0f, maxScroll);
@@ -670,18 +695,11 @@ void EnsureRowVisible(AppState& s, app::Tab& tab, int index) {
     int viewRow = index;
     ui::PaneViewModel pane;
     MaxScrollForActivePane(s, &pane);
-    const D2D1_RECT_F list = s.renderer.PaneListRect(pane, FocusedPaneRect(s));
     if (pane.filter_map || !pane.filter_text.empty()) {
         viewRow = pane.ViewIndex(index);
         if (viewRow < 0) return;
     }
-    const D2D1_RECT_F item = s.renderer.ItemRectInPane(pane, FocusedPaneRect(s), viewRow);
-    // 滚动时固定上级: a row under the pinned folders is out of sight too.
-    const float top = s.renderer.StickyTreeRows(pane, list).Bottom();
-    if (item.top < top) tab.scroll_y += item.top - top;
-    else if (item.bottom > list.bottom) tab.scroll_y += item.bottom - list.bottom;
-    if (item.left < list.left) tab.scroll_x += item.left - list.left;
-    else if (item.right > list.right) tab.scroll_x += item.right - list.right;
+    ui::browser::RevealRow(s.renderer, pane, FocusedPaneRect(s), viewRow, tab.scroll_y, tab.scroll_x, true);
     ClampScroll(s);
 }
 
@@ -701,7 +719,7 @@ void MoveKeyboardFocus(AppState& s, app::Tab& tab, const ui::PaneViewModel& pane
         tab.SetCaret(index);
     } else if (ctrl) {
         const int focus = tab.FocusIndex();
-        const int anchor = tab.selection_anchor >= 0 ? tab.selection_anchor : (focus >= 0 ? focus : index);
+        const int anchor = ui::browser::RangeAnchor(tab.selection_anchor, focus, index);
         tab.AddRange(anchor, index, &pane);
         tab.SetCaret(index);
     } else {
@@ -864,6 +882,7 @@ bool TickHoverSelect(AppState& s, ULONGLONG now) {
     if (s.listSelection.PendingFile() || s.listSelection.PendingBand() || s.listSelection.BandActive() || s.renameIndex >= 0 || GetCapture() ||
         (GetKeyState(VK_LBUTTON) & 0x8000) != 0 || (GetKeyState(VK_RBUTTON) & 0x8000) != 0) return false;
     s.hoverSelectFired = s.ctxHoverSince;
+    if (s.hoverRegion == static_cast<int>(ui::HitTestResult::RowCheck)) return false;
     if (s.hwnd && GetForegroundWindow() != GetAncestor(s.hwnd, GA_ROOT)) return false;
     app::Pane* pane = s.hoverPaneIndex >= 0 ? PaneAtSlot(s, s.hoverPaneIndex) : s.pane;
     if (!pane || pane != s.pane) return false;
@@ -876,6 +895,7 @@ bool TickHoverSelect(AppState& s, ULONGLONG now) {
         tab->ToggleSelect(row);
         return true;
     }
+    if (s.appPrefs.item_checkboxes && tab->SelectedCount() > 1) return false;
     if (tab->SelectedCount() == 1 && tab->selected_index == row) return false;
     tab->SelectOnly(row);
     return true;
@@ -895,6 +915,10 @@ static bool HandleItemCheckPress(AppState& s, const ui::HitTestResult& hit) {
         return true;
     }
     if (hit.index < 0 || hit.index >= tab->CountBound()) return false;
+    // Keep the hover-only box under the pointer, including a second click without moving.
+    s.hoverRow = hit.index;
+    s.hoverSelectFired = s.ctxHoverSince;
+    if ((GetKeyState(VK_SHIFT) & 0x8000) == 0 && tab->InheritsTreeSelection(hit.index)) return false; // An inherited child cannot be excluded.
     if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) HandleListRowClick(s, hit.index, true, true);
     else tab->ToggleSelect(hit.index);
     return true;
@@ -1393,6 +1417,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             return 0;
         }
         if (AiAssistantMouseMove(*s, mx, my)) {   // Pulse 助手 owns its panel
+            s->uiDirty = true;
             if (s->hoverRegion != 0 || s->hoverRow >= 0 || !s->tooltipText.empty())
                 HandleMouseLeave(s, hwnd, WM_MOUSELEAVE, 0, 0);
             return 0;
@@ -1400,6 +1425,11 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         if (g_blank_deselect.armed && BlankDeselectMoved(g_blank_deselect.start, mx, my))
             g_blank_deselect = BlankDeselect{};   // a drag, not a click
         if (TryBlankWindowDrag(hwnd, wParam, mx, my)) return 0;  // blank chrome moves the window
+        if (SelectionChipDragging()) {
+            MoveSelectionChipDrag(*s, POINT{mx, my});
+            if (s->hoverRegion != 0 || !s->tooltipText.empty()) HandleMouseLeave(s, hwnd, WM_MOUSELEAVE, 0, 0);
+            return 0;
+        }
         if (ToolbarPinDragging()) {   // picker T3c: no hover plate or tooltip under the dragged pin
             MoveToolbarPinDrag(*s, POINT{mx, my});
             if (s->hoverRegion != 0 || !s->tooltipText.empty()) HandleMouseLeave(s, hwnd, WM_MOUSELEAVE, 0, 0);
@@ -1417,14 +1447,16 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         }
         s->hoverPoint = POINT{ mx, my };
         s->bloom_accent.SetPointer(static_cast<float>(mx), static_cast<float>(my), true);
-        if (static_cast<float>(my) >= s->renderer.TitleBarHeight() && s->renderer.ReleaseTabWidths())
+        if (static_cast<float>(my) >= s->renderer.TitleBarHeight() && s->renderer.ReleaseTabWidths()) {
+            s->uiDirty = true;
             InvalidateRect(hwnd, nullptr, FALSE);
+        }
         if (s->paneSizeDragging) {
             if (!(wParam & MK_LBUTTON)) {
                 EndPaneSizeDrag(*s);  // capture lost without WM_LBUTTONUP
             } else {
                 DragPaneSize(*s, mx);
-                InvalidateRect(hwnd, nullptr, FALSE);
+                RequestInteractiveDragFrame(*s, false);
                 return 0;
             }
         }
@@ -1438,7 +1470,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                                                      (float)s->compositor.Height());
                 if (s->settings.SliderValue(which,
                         s->renderer.SettingsSliderValueAt(vm, rect, which, (float)mx)))
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                    RequestInteractiveDragFrame(*s, false);
                 return 0;
             }
         }
@@ -1455,15 +1487,17 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         // 系统右键菜单 preview item held: follow the pointer.
         if (SysCtxPreviewDragMove(*s, mx, my, wParam)) return 0;
 
-        // Pulse menu preview row held on the 右键菜单 page: follow the pointer.
+        // Menu preview, title buttons and pinned settings use the same drag gesture.
         if (s->settings.menu_drag_item() >= 0) {
             if (!(wParam & MK_LBUTTON)) {
-                s->settings.EndMenuDrag(); // capture lost without WM_LBUTTONUP
+                if (s->settings.menu_drag_item() >= app::kPinnedSettingDragBase)
+                    app::EndPinnedSettingDrag(*s, false);
+                else s->settings.EndMenuDrag(); // capture lost without WM_LBUTTONUP
                 InvalidateRect(hwnd, nullptr, FALSE);
             } else {
                 const bool horizontal = s->settings.menu_drag_item() < kSettingsTitleDragBase && s->settings.ContextTab() == 2;
                 if (s->settings.MenuDragMove(static_cast<float>(horizontal ? mx : my)))
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                    RequestInteractiveDragFrame(*s, false);
                 // Captured: no WM_SETCURSOR arrives, so set the drag cursor here.
                 if (s->settings.menu_drag_live())
                     SetCursor(LoadCursorW(nullptr, horizontal ? IDC_SIZEWE : IDC_SIZENS));
@@ -1501,7 +1535,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 const float h = static_cast<float>(crc.bottom);
                 const D2D1_RECT_F sb = s->renderer.SidebarRect(w, h);
                 const D2D1_RECT_F trayRc = s->renderer.StagingTrayRect(BuildVm(*s), w, h);
-                if (static_cast<float>(mx) >= sb.right ||
+                if (static_cast<float>(mx) < sb.left || static_cast<float>(mx) >= sb.right ||
                     static_cast<float>(my) < trayRc.top - 16.0f * s->scale) {
                     ReleaseTrayDrag(*s, false);
                     if (GetCapture() == hwnd) ReleaseCapture();
@@ -1509,7 +1543,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     return 0;
                 }
             }
-            InvalidateRect(hwnd, nullptr, FALSE);
+            RequestInteractiveDragFrame(*s, false);
             return 0;
         }
 
@@ -1555,7 +1589,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 s->hoverControlIndex = s->columnResizeIndex;
                 s->hoverPaneIndex = s->columnResizePane;
                 if (s->renameIndex >= 0) LayoutRenameOverlay(*s);
-                InvalidateRect(hwnd, nullptr, FALSE);
+                RequestInteractiveDragFrame(*s, false);
             }
             return 0;
         }
@@ -1564,23 +1598,40 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             if ((GetKeyState(VK_LBUTTON) & 0x8000) == 0) {
                 s->detailsPanelResizing = false;
                 if (GetCapture() == hwnd) ReleaseCapture();
+                if (s->renderer.DetailsAtBottom()) s->appPrefs.Save();
+            } else if (s->renderer.DetailsAtBottom()) {
+                // Bottom dock: its bottom edge stays put, the top edge follows
+                // the pointer; the list keeps its minimum height.
+                const float window_w = static_cast<float>(s->compositor.Width());
+                const float window_h = static_cast<float>(s->compositor.Height());
+                const D2D1_RECT_F card = s->renderer.DetailsPanelRect(window_w, window_h);
+                const float height = std::clamp((card.bottom - static_cast<float>(my)) / s->scale,
+                    ui::kDetailsMinHeightDip, (std::max)(ui::kDetailsMinHeightDip, s->renderer.DetailsMaxHeightDip(window_w, window_h)));
+                s->appPrefs.details_bottom_height = static_cast<int>(std::lround(height));
+                s->renderer.SetDetailsPanelHeight(static_cast<float>(s->appPrefs.details_bottom_height));
+                RequestInteractiveDragFrame(*s, false);
             } else {
-                const float width = (static_cast<float>(s->compositor.Width())
-                    - s->renderer.Margin() - static_cast<float>(mx)) / s->scale;
+                const float window_w = static_cast<float>(s->compositor.Width());
+                const float width = (window_w - s->renderer.Margin() -
+                    s->renderer.SidebarTrailingInset(window_w) - static_cast<float>(mx)) / s->scale;
                 // Explorer-style limit: the window decides how far the splitter goes.
                 const float max_width = s->renderer.DetailsMaxWidthDip(
                     static_cast<float>(s->compositor.Width()));
                 s->detailsPanelWidth = std::clamp(width, ui::kDetailsMinWidthDip, max_width);
                 s->renderer.SetDetailsPanelWidth(s->detailsPanelWidth);
-                InvalidateRect(hwnd, nullptr, FALSE);
+                RequestInteractiveDragFrame(*s, false);
             }
             return 0;
         }
 
         if (s->splitterDragging) {
             if (UpdateSplitterDrag(*s, mx, my)) {
-                if (!s->splitterDragging && GetCapture() == hwnd) ReleaseCapture();
-                InvalidateRect(hwnd, nullptr, FALSE);
+                if (!s->splitterDragging) {
+                    if (GetCapture() == hwnd) ReleaseCapture();
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                } else {
+                    RequestInteractiveDragFrame(*s, false);
+                }
                 return 0;
             }
         }
@@ -1607,29 +1658,29 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                             dragVm, static_cast<float>(s->compositor.Width()),
                             static_cast<float>(s->compositor.Height()), track, thumb, maxScroll)) {
                         s->settings.SetScroll(dragV(), maxScroll);
-                        InvalidateRect(hwnd, nullptr, FALSE);
+                        RequestInteractiveDragFrame(*s, false);
                     }
                 } else if (s->scrollbarFavorites && s->renderer.SidebarFavoritesScrollbarGeometry(
                                dragVm, static_cast<float>(s->compositor.Width()),
                                static_cast<float>(s->compositor.Height()), track, thumb, maxScroll)) {
                     s->sidebarFavoritesScroll = dragV();
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                    RequestInteractiveDragFrame(*s, false);
                 } else if (s->scrollbarSidebar && !s->scrollbarFavorites && s->renderer.SidebarScrollbarGeometry(
                         dragVm, static_cast<float>(s->compositor.Width()),
                         static_cast<float>(s->compositor.Height()), track, thumb, maxScroll)) {
                     s->sidebarScroll = dragV();
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                    RequestInteractiveDragFrame(*s, false);
                 } else if (!s->scrollbarSidebar && s->scrollbarHorizontal &&
                     HorizontalScrollbarGeometry(*s, dragVm.pane, track, thumb, maxScroll)) {
                     tab->scroll_x = ui::fluent::ScrollbarDragOffset(track.left, track.right - track.left,
                         thumb.right - thumb.left, maxScroll, static_cast<float>(mx), s->scrollbarGrabOffset);
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                    RequestInteractiveDragFrame(*s, false);
                 } else if (!s->scrollbarSidebar && !s->scrollbarHorizontal &&
                            ScrollbarGeometry(*s, dragVm.pane, track, thumb, maxScroll)) {
                     tab->scroll_y = dragV();
                     s->scrollTargetY = tab->scroll_y;
                     MaybePrefetchSearchPage(*s);
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                    RequestInteractiveDragFrame(*s, false);
                 }
                 return 0;
             }
@@ -1675,7 +1726,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     break;
                 }
                 s->tabDragFloatLeft = static_cast<float>(mx) - 18.0f * s->scale;
-                InvalidateRect(hwnd, nullptr, FALSE);
+                RequestInteractiveDragFrame(*s, false);
                 return 0;
             }
         }
@@ -1750,7 +1801,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                                 }
                             }
                         }
-                        // Uniform pitch excludes group-chip offsets; rest
+                        // Slot pitch (the active tab) excludes group-chip offsets; rest
                         // rects come from TabItemRect where chips matter.
                         s->tabPitch = s->renderer.TabPitchPx(vm0, w0);
                         s->tabDragPressLeft = self.left;
@@ -1926,16 +1977,19 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                             }();
                             float adjRest = s->tabFlowLeft
                                 + static_cast<float>(siblingPos) * s->tabPitch;
+                            float adjW = s->tabSlotW;  // tabs fit their titles: the neighbor's own width
                             {
                                 ui::WindowViewModel vmNow = BuildVm(*s);
                                 D2D1_RECT_F adjRc{};
                                 if (s->renderer.TabItemRect(vmNow,
                                         static_cast<float>(s->compositor.Width()),
-                                        siblingPos, &adjRc))
+                                        siblingPos, &adjRc)) {
                                     adjRest = adjRc.left;
+                                    adjW = adjRc.right - adjRc.left;
+                                }
                             }
                             const float adjCenter = adjRest + adjOff * s->tabPitch
-                                + s->tabSlotW * 0.5f;
+                                + adjW * 0.5f;
                             if (dx < 0 && s->tabDragFloatLeft < adjCenter) blockShift = -1;
                             else if (dx > 0 && s->tabDragFloatLeft
                                      + s->tabDragSlots * s->tabSlotW > adjCenter)
@@ -1984,7 +2038,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                                     const float adjOff = off != s->tabOffsets.end()
                                         ? off->second : 0.0f;
                                     const float adjCenter = adjRc.left + adjOff * s->tabPitch
-                                        + s->tabSlotW * 0.5f;
+                                        + (adjRc.right - adjRc.left) * 0.5f;
                                     const bool crossed = dx < 0
                                         ? s->tabDragFloatLeft < adjCenter
                                         : s->tabDragFloatLeft + s->tabSlotW > adjCenter;
@@ -2173,16 +2227,19 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                                 // extrapolating from the pitch.
                                 float adjRest = s->tabFlowLeft
                                     + static_cast<float>(adj) * s->tabPitch;
+                                float adjW = s->tabSlotW;  // the neighbor's own width
                                 {
                                     ui::WindowViewModel vmNow = BuildVm(*s);
                                     D2D1_RECT_F adjRc{};
                                     if (s->renderer.TabItemRect(vmNow,
                                             static_cast<float>(s->compositor.Width()),
-                                            adj, &adjRc))
+                                            adj, &adjRc)) {
                                         adjRest = adjRc.left;
+                                        adjW = adjRc.right - adjRc.left;
+                                    }
                                 }
                                 const float adjCenter = adjRest + adjOff * s->tabPitch
-                                    + s->tabSlotW * 0.5f;
+                                    + adjW * 0.5f;
                                 if ((dx < 0 && s->tabDragFloatLeft < adjCenter) ||
                                     (dx > 0 && s->tabDragFloatLeft + s->tabSlotW > adjCenter))
                                     swapWith = adj;
@@ -2207,7 +2264,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                             }
                         }
                     }
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                    RequestInteractiveDragFrame(*s, false);
                     return 0;
                 }
             }
@@ -2224,12 +2281,14 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 FinishListBand(*s, POINT{mx, my});
                 if (GetCapture() == hwnd) ReleaseCapture();
             } else {
+                const bool was_active = s->listSelection.BandActive();
+                const bool moved = (s->listSelection.current.x != mx || s->listSelection.current.y != my);
                 s->listSelection.current = POINT{ mx, my };
                 if ((GetKeyState(VK_CONTROL) & 0x8000) != 0 ||
                     (GetKeyState(VK_SHIFT) & 0x8000) != 0 ||
                     (GetKeyState(VK_MENU) & 0x8000) != 0)
                     s->blankClickTab = nullptr;
-                if (!s->listSelection.BandActive() &&
+                if (!was_active &&
                     (std::abs(mx - s->listSelection.start.x) >= ListDragSlop(*s, SM_CXDRAG, false) ||
                      std::abs(my - s->listSelection.start.y) >= ListDragSlop(*s, SM_CYDRAG, false))) {
                     s->listSelection.ActivateBand();
@@ -2242,9 +2301,12 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     }
                 }
                 // Applied once per frame in Render (UpdateMarqueeFrame).
-                if (s->listSelection.BandActive()) s->listSelection.dirty = true;
+                const bool now_active = s->listSelection.BandActive();
+                if (now_active && (!was_active || moved)) s->listSelection.dirty = true;
                 UpdateMarqueeAutoScroll(*s);
-                InvalidateRect(hwnd, nullptr, FALSE);
+                if (now_active && (!was_active || moved)) {
+                    RequestInteractiveDragFrame(*s, /*marquee_only=*/was_active);
+                }
             }
             return 0;
         }
@@ -2323,7 +2385,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     if (PreviewShortcutCrossDrop(*s, source, s->starDragPath, target, {mx, my}) ||
                         source != ShortcutDragSource::FavoriteFolder ||
                         target.sidebar_section != static_cast<int>(app::SidebarSectionId::Starred)) {
-                        InvalidateRect(hwnd, nullptr, FALSE);
+                        RequestInteractiveDragFrame(*s, false);
                         return 0;
                     }
                     const app::StarredItem* item = s->places.FindStarred(target.path);
@@ -2348,7 +2410,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     } else {
                         s->dropSidebar = -1;
                     }
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                    RequestInteractiveDragFrame(*s, false);
                     return 0;
                 }
             }
@@ -2370,7 +2432,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 }
                 if (s->groupDragActive) {
                     UpdateSidebarGroupDrag(*s, my);
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                    RequestInteractiveDragFrame(*s, false);
                 }
             }
         }
@@ -2389,7 +2451,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 }
                 if (s->pinDragActive) {
                     UpdateSidebarPinDrag(*s, {mx, my});
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                    RequestInteractiveDragFrame(*s, false);
                 }
             }
         }
@@ -2397,11 +2459,26 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
         TrackMouseEvent(&tme);
 
-        ui::WindowViewModel vm = BuildVm(*s);
-        D2D1_RECT_F rect = D2D1::RectF(0, 0, (float)s->compositor.Width(), (float)s->compositor.Height());
-        ui::HitTestResult hit = s->renderer.HitTest(vm, rect, (float)mx, (float)my);
-        HoverPaneLayoutControls(*s, hit);
-        UpdatePaneHoverActivation(*s, vm, hit, POINT{mx,my}, wParam);
+        ui::HitTestResult hit;
+        const POINT pointer{mx, my};
+        bool multi_pane = false;
+        const bool hit_cached = !wParam && ConsumeCursorHit(hwnd, pointer, hit, &multi_pane, s->uiDirty);
+        if (!hit_cached) {
+            const auto vm = BuildVm(*s, false);
+            const auto rect = D2D1::RectF(0, 0, static_cast<float>(s->compositor.Width()),
+                                          static_cast<float>(s->compositor.Height()));
+            hit = s->renderer.HitTest(vm, rect, static_cast<float>(mx), static_cast<float>(my));
+            HoverPaneLayoutControls(*s, hit);
+            UpdatePaneHoverActivation(*s, vm, hit, pointer, wParam);
+        } else {
+            HoverPaneLayoutControls(*s, hit);
+            if (multi_pane && hit.pane_index >= 0 && PaneAtSlot(*s, hit.pane_index) != s->pane) {
+                const auto vm = BuildVm(*s, false);
+                UpdatePaneHoverActivation(*s, vm, hit, pointer, wParam);
+            } else {
+                CancelPaneHoverActivation(hwnd);
+            }
+        }
         const bool target_changed = static_cast<int>(hit.region) != s->hoverRegion ||
             hit.index != s->hoverControlIndex || hit.sub_index != s->hoverSubIndex ||
             hit.pane_index != s->hoverPaneIndex;
@@ -2409,22 +2486,13 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             RequestUncProbe(*s, hit.path);
         // A move from one row to another of the same details list repaints
         // those rows and the plate's path only (partial redraw).
-        const auto row_region = [](int region) {
-            using R = ui::HitTestResult;
-            switch (static_cast<R::Region>(region)) {
-            case R::Row: case R::RowStar: case R::RowTagDot: case R::RowFolderSize:
-            case R::RowNewTab: case R::ChangeBadge: case R::RowMore: case R::RowCheck:
-                return true;
-            default:
-                return false;
-            }
-        };
         const int prev_row = s->hoverRow, prev_pane = s->hoverPaneIndex, prev_region = s->hoverRegion;
         const int prev_crumb = s->breadcrumbHover;
         const bool prev_sidebar_hot = s->sidebarScrollbarHot;
         if (UpdatePointerHover(*s, hit, POINT{mx, my})) {
+            s->uiDirty = true;
             D2D1_RECT_F rows{};
-            if (row_region(prev_region) && row_region(s->hoverRegion) && prev_pane == s->hoverPaneIndex &&
+            if (ui::browser::RowRegion(prev_region) && ui::browser::RowRegion(s->hoverRegion) && prev_pane == s->hoverPaneIndex &&
                 prev_crumb == s->breadcrumbHover && prev_sidebar_hot == s->sidebarScrollbarHot &&
                 s->renderer.HoverRowDamage(prev_pane, prev_row, s->hoverRow, &rows))
                 app::InvalidatePartial(hwnd, app::DamagePixels(rows));
@@ -2592,6 +2660,11 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
             s->hoverControlIndex = hit.index;
             s->hoverSubIndex = hit.sub_index;
             s->hoverPaneIndex = hit.pane_index;
+        } else if (hit.region == ui::HitTestResult::ToolbarSelAction && BeginSelectionChipDrag(*s, hit.index, POINT{mx, my})) {
+            return 0;   // the chip's own actions: a click, or a drag that reorders them
+        } else if (hit.region == ui::HitTestResult::SettingsHub && ui::HubOperation(hit.index) == ui::HubAction::Drag) {
+            app::BeginPinnedSettingDrag(*s, ui::HubId(hit.index), static_cast<float>(my), static_cast<float>(hit.sub_index));
+            return 0;
         } else if (app::IsReleaseButton(hit)) {
             s->buttonPress.Begin(hit, ButtonContext(*s, hit));
             SetCapture(hwnd);
@@ -2700,6 +2773,7 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
         if (hit.region == ui::HitTestResult::PaneWallHint) {  // photo wall suggestion card
             if (hit.index == 1) WallHintSwitch(*s);
             else if (hit.index == 2) WallHintNever(*s);
+            else if (hit.index == 3) WallHintAuto(*s);
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
@@ -2798,8 +2872,8 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
             return 0;
         }
         if (hit.region == ui::HitTestResult::StatusBarExtension) {   // pulse.statusbar item
-            const auto items = ::pulse::extensions::statusbar::Registry::Instance().Visible();
-            if (hit.index >= 0 && static_cast<size_t>(hit.index) < items.size())
+            const auto items = ExtensionStatusItems(*s);  // as drawn (a declared placeholder has no click)
+            if (hit.index >= 0 && static_cast<size_t>(hit.index) < items.size() && items[static_cast<size_t>(hit.index)].handle != 0)
                 ::pulse::extensions::statusbar::Registry::Instance().Click(items[static_cast<size_t>(hit.index)].handle);
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
@@ -3034,8 +3108,7 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
         }
         if (hit.region == ui::HitTestResult::ThemeToggle || hit.region == ui::HitTestResult::TitleLayoutButton ||
             hit.region == ui::HitTestResult::TitleAiButton || hit.region == ui::HitTestResult::TitleTrayButton) {
-            if (hit.region == ui::HitTestResult::ThemeToggle) ToggleTheme(*s);
-            else PressTitleButton(*s, hit.region);
+            PressTitleButton(*s, hit.region);
             return 0;
         }
         if (hit.region == ui::HitTestResult::WindowManageButton) {
@@ -3060,7 +3133,7 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
             return 0;
         }
         if (hit.region == ui::HitTestResult::NavRefresh) {
-            RefreshActiveTab(*s);
+            RefreshFolderFromUser(*s);
             return 0;
         }
         if (hit.region == ui::HitTestResult::NewButton ||
@@ -3228,7 +3301,11 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
             hit.region == ui::HitTestResult::PaneSizeButton) {
             // Icons / photo wall buttons: the size used last in this tab (Medium
             // at first), as a grid or as a photo wall.
-            if (hit.region == ui::HitTestResult::PaneMediumIcons || hit.region == ui::HitTestResult::PaneWall)
+            const app::Tab* shown = ActiveTab(*s);
+            if (hit.region == ui::HitTestResult::PaneMediumIcons && s->renderer.PaneHeaderFolded() && shown &&
+                ui::IsZoomIconMode(shown->view_mode))
+                ShowViewDropdown(*s, 0);   // two bands: icons again opens every view and size
+            else if (hit.region == ui::HitTestResult::PaneMediumIcons || hit.region == ui::HitTestResult::PaneWall)
                 ShowIconWall(*s, hit.region == ui::HitTestResult::PaneWall);
             else PressPaneSize(*s, hwnd, hit, mx);
             return 0;
@@ -3354,8 +3431,7 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
         if (hit.region == ui::HitTestResult::ColumnHeader) {
             // Reorderable columns sort on release unless dragged (column_header_drag.h).
             if (!BeginColumnHeaderPress(*s, vm, hit, mx, my) &&
-                hit.sub_index != static_cast<int>(ui::MainRenderer::ColumnKind::Status) &&
-                !ui::MainRenderer::IsExtensionColumnValue(hit.sub_index))
+                hit.sub_index != static_cast<int>(ui::MainRenderer::ColumnKind::Status))
                 SortBy(*s, hit.column);
             return 0;
         }
@@ -3676,6 +3752,10 @@ LRESULT HandleLButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             EndToolbarPinDrag(*s, false);
             return 0;
         }
+        if (s && SelectionChipDragging()) {
+            EndSelectionChipDrag(*s, false);
+            return 0;
+        }
         if (s && FavoritesBarDragging()) {   // 收藏栏: a click opens, a drag reorders
             EndFavoritesBarDrag(*s, false, {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
             return 0;
@@ -3703,6 +3783,10 @@ LRESULT HandleLButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 return 0;
             }
             if (SysCtxPreviewDragEnd(*s, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam))) return 0;
+            if (s->settings.menu_drag_item() >= app::kPinnedSettingDragBase) {
+                app::EndPinnedSettingDrag(*s, true, static_cast<float>(GET_X_LPARAM(lParam)), static_cast<float>(GET_Y_LPARAM(lParam)));
+                return 0;
+            }
             if (s->settings.menu_drag_item() >= kSettingsTitleDragBase) {
                 // 标题栏按钮 row: drop where it floats, or a plain click shows / hides it.
                 const int row = s->settings.menu_drag_item() - kSettingsTitleDragBase;
@@ -4082,11 +4166,20 @@ LRESULT HandleLButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 }
 
 LRESULT HandleCaptureChanged(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-        if (s && reinterpret_cast<HWND>(lParam) != hwnd) CancelButtonPress(*s);
+        if (s && reinterpret_cast<HWND>(lParam) != hwnd && s->renderer.AiPanel().ScrollDragging()) {
+            s->renderer.AiPanel().EndScrollDrag();
+            s->aiAssistant.captured = false;
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        if (s && reinterpret_cast<HWND>(lParam) != hwnd) {
+            CancelButtonPress(*s);
+            app::EndPinnedSettingDrag(*s, false);
+        }
         (void)msg;
         (void)wParam;
         (void)lParam;
         if (s && ToolbarPinDragging() && reinterpret_cast<HWND>(lParam) != hwnd) EndToolbarPinDrag(*s, true);
+        if (s && SelectionChipDragging() && reinterpret_cast<HWND>(lParam) != hwnd) EndSelectionChipDrag(*s, true);
         if (s && FavoritesBarDragging() && reinterpret_cast<HWND>(lParam) != hwnd) EndFavoritesBarDrag(*s, true);
         if (s && reinterpret_cast<HWND>(lParam) != hwnd) CancelColumnHeaderPress(*s);
         if (s) {
@@ -4215,7 +4308,9 @@ LRESULT HandleRButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         ClientToScreen(hwnd, &sp);
         // Toolbar selection chip: the same Pulse item menu as a right-clicked row.
         if (hit.region == ui::HitTestResult::ToolbarSelAction) {
-            ShowItemContextMenu(*s, sp);
+            // 1.0.63: the chip's own menu (move, remove, 显示数量, 自定义选中区…);
+            // the item menu stays one click away under its More button.
+            ShowSelectionChipContextMenu(*s, sp, hit.index);
             return 0;
         }
         // Column view: a row of another column is selected like a click, then
@@ -4230,6 +4325,13 @@ LRESULT HandleRButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         if (HandleFavoritesBarContextMenu(*s, hit, sp)) return 0;   // 收藏栏
         if (hit.region == ui::HitTestResult::StatusBarAi) {   // ✦ AI: open, or its settings
             AiChipContextMenu(*s, sp);
+            return 0;
+        }
+        // The rest of the status bar (not the task pill or plugin items): which items it shows.
+        if (hit.region == ui::HitTestResult::StatusBar || hit.region == ui::HitTestResult::StatusBarGit ||
+            hit.region == ui::HitTestResult::StatusUndo || hit.region == ui::HitTestResult::StatusRedo ||
+            hit.region == ui::HitTestResult::StatusUndoHistory) {
+            ShowStatusBarMenu(*s, sp);
             return 0;
         }
         if (hit.region == ui::HitTestResult::ToolbarSort ||
@@ -4373,9 +4475,7 @@ LRESULT HandleRButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             shown = true;
         } else if (hit.region == ui::HitTestResult::SidebarItem &&
                    hit.sidebar_section == static_cast<int>(app::SidebarSectionId::Networks) &&
-                   s->places.FindNetwork(hit.path) >= 0) {
-            // Pinned network locations had no menu, so they could not be unpinned (#236).
-            ShowNetworkPlaceMenu(*s, hit.path, sp);
+                   ShowNetworkPlaceMenu(*s, hit.path, sp)) {
             shown = true;
         } else if (hit.region == ui::HitTestResult::SidebarItem &&
                    hit.sidebar_section == static_cast<int>(app::SidebarSectionId::Cloud)) {
@@ -4427,25 +4527,7 @@ LRESULT HandleRButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             // The Details header picks the shown columns, as in File Explorer.
             if (hit.region == ui::HitTestResult::ColumnHeader && hit.pane_index >= 0) {
                 s->context_menu.Close();
-                uint32_t visible = 0xFFFFFFFFu;
-                bool search = false;
-                std::vector<std::wstring> shown_extensions;
-                if (hit.pane_index < static_cast<int>(vm.pane_slots.size())) {
-                    const auto& slot = vm.pane_slots[static_cast<size_t>(hit.pane_index)];
-                    const auto columns = s->renderer.DetailsColumns(
-                        s->renderer.PaneBodyBounds(slot.pane, slot.rect), slot.pane);
-                    visible = 0;
-                    for (int i = 0; i < columns.count; ++i) {
-                        const auto kind = columns.kinds[static_cast<size_t>(i)];
-                        visible |= 1u << static_cast<uint32_t>(kind);
-                        const size_t ext = ui::MainRenderer::IsExtensionColumn(kind)
-                            ? ui::MainRenderer::ExtensionColumnIndex(kind) : SIZE_MAX;
-                        if (ext < slot.pane.extension_columns.size())
-                            shown_extensions.push_back(slot.pane.extension_columns[ext].key);
-                    }
-                    search = slot.pane.is_search;
-                }
-                ShowDetailsColumnMenu(*s, sp, visible, search, shown_extensions);
+                ShowPaneColumns(*s, sp, hit.pane_index, hit.sub_index);
                 shown = true;
             } else if (hit.pane_index >= 0 ||
                 (mx >= content.left && mx < content.right && my >= content.top && my < content.bottom)) {
@@ -4492,54 +4574,69 @@ LRESULT HandleMouseWheel(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         {
             // Mouse wheel over the horizontal tab strip: vertical wheel selects
             // tabs sequentially at any tab count; horizontal wheel pans an overflowing strip.
+            // Guard BuildVm behind TitleBarHeight so normal file-list wheels pay 0 extra BuildVm.
             POINT tp{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
             ScreenToClient(hwnd, &tp);
-            const ui::WindowViewModel stripVm = BuildVm(*s, false);
-            const float winW = static_cast<float>(s->compositor.Width());
-            if (msg == WM_MOUSEWHEEL &&
-                s->renderer.PointInTabStrip(stripVm, winW, static_cast<float>(tp.x), static_cast<float>(tp.y))) {
-                if ((GET_KEYSTATE_WPARAM(wParam) & MK_CONTROL) == 0 && !s->tabDragging) {
-                    const int steps = app::ConsumeTabWheelSteps(
-                        GET_WHEEL_DELTA_WPARAM(wParam), GetTickCount64(),
-                        s->tabWheelRemainder, s->tabWheelTick);
-                    if (const auto target = app::TabWheelTarget(s->window_tabs, -steps)) {
-                        if (s->renameIndex >= 0) HideRenameOverlay(*s, false);
-                        if (!s->tagRenameId.empty()) HideTagRenameOverlay(*s, false);
-                        if (s->filterEditing) HideFilterEditor(*s, true);
-                        HideAddressEditor(*s, false);
-                        SwitchTab(*s, *target);
-                        s->renderer.UpdateTabLayout(BuildVm(*s, false), winW);
-                        RefreshScrolledHover(*s);
-                        InvalidateRect(hwnd, nullptr, FALSE);
+            if (tp.y >= 0 && static_cast<float>(tp.y) < s->renderer.TitleBarHeight()) {
+                const ui::WindowViewModel stripVm = BuildVm(*s, false);
+                const float winW = static_cast<float>(s->compositor.Width());
+                if (msg == WM_MOUSEWHEEL &&
+                    s->renderer.PointInTabStrip(stripVm, winW, static_cast<float>(tp.x), static_cast<float>(tp.y))) {
+                    if ((GET_KEYSTATE_WPARAM(wParam) & MK_CONTROL) == 0 && !s->tabDragging) {
+                        const int steps = app::ConsumeTabWheelSteps(
+                            GET_WHEEL_DELTA_WPARAM(wParam), GetTickCount64(),
+                            s->tabWheelRemainder, s->tabWheelTick);
+                        if (const auto target = app::TabWheelTarget(s->window_tabs, -steps)) {
+                            if (s->renameIndex >= 0) HideRenameOverlay(*s, false);
+                            if (!s->tagRenameId.empty()) HideTagRenameOverlay(*s, false);
+                            if (s->filterEditing) HideFilterEditor(*s, true);
+                            HideAddressEditor(*s, false);
+                            SwitchTab(*s, *target);
+                            s->renderer.UpdateTabLayout(BuildVm(*s, false), winW);
+                            RefreshScrolledHover(*s);
+                            InvalidateRect(hwnd, nullptr, FALSE);
+                        }
                     }
+                    return 0;
                 }
-                return 0;
-            }
-            if (msg == WM_MOUSEHWHEEL &&
-                tp.y >= 0 && static_cast<float>(tp.y) < s->renderer.TitleBarHeight() &&
-                s->renderer.ScrollTabStrip(stripVm, winW,
-                    static_cast<float>(tp.x), static_cast<float>(tp.y),
-                    -static_cast<float>(GET_WHEEL_DELTA_WPARAM(wParam)) / static_cast<float>(WHEEL_DELTA))) {
-                InvalidateRect(hwnd, nullptr, FALSE);
-                return 0;
+                if (msg == WM_MOUSEHWHEEL &&
+                    s->renderer.ScrollTabStrip(stripVm, winW,
+                        static_cast<float>(tp.x), static_cast<float>(tp.y),
+                        -static_cast<float>(GET_WHEEL_DELTA_WPARAM(wParam)) / static_cast<float>(WHEEL_DELTA))) {
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
             }
         }
         if (msg == WM_MOUSEHWHEEL) return DefWindowProcW(hwnd, msg, wParam, lParam);
         s->blankClickTab = nullptr;
         CancelFileClick(*s);
-        if (IsSettingsTab(ActiveTab(*s))) {
+        if (const auto* settings_tab = ActiveTab(*s); IsSettingsTab(settings_tab)) {
             const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-            ui::WindowViewModel svm = BuildVm(*s);
+            // The mounted page already knows its scroll target. Building the entire settings
+            // model here would also sync the plugin panels again before the next animation frame.
+            std::wstring page;
+            const bool native_page = app::ParsePulsePath(settings_tab->current_path, nullptr, &page) &&
+                app::SettingsController::PageFromName(page) == ui::kSettingsPageNativeExtensions;
+            if (native_page && extensions::native::ForwardSettingsHeaderWheel(hwnd, wParam, s->scale, page))
+                return 0;
+            ui::WindowViewModel svm = BuildVm(*s, false);
+            // A pending tab/package switch may only have mounted the requested panel in BuildVm.
+            if (native_page && svm.native_settings_header.present &&
+                extensions::native::ForwardSettingsHeaderWheel(hwnd, wParam, s->scale, page))
+                return 0;
             const float max_scroll = s->renderer.SettingsMaxScroll(
                 svm, static_cast<float>(s->compositor.Width()),
                 static_cast<float>(s->compositor.Height()));
-            s->settings.ScrollBy(static_cast<float>(delta), s->scale, max_scroll);
-            InvalidateRect(hwnd, nullptr, FALSE);
+            const bool animate = ui::motion::SystemAnimationsEnabled();
+            s->settings.ScrollTowardBy(static_cast<float>(delta), s->scale, max_scroll, animate);
+            if (s->settings.scroll_animating() && s->framePump.Running()) s->framePump.Arm();
+            else InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
         POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
         ScreenToClient(hwnd, &pt);
-        ui::WindowViewModel wheelVm = BuildVm(*s);
+        ui::WindowViewModel wheelVm = BuildVm(*s, false);
         D2D1_RECT_F wheelRect = D2D1::RectF(0, 0, (float)s->compositor.Width(), (float)s->compositor.Height());
         ui::HitTestResult wheelHit = s->renderer.HitTest(wheelVm, wheelRect, (float)pt.x, (float)pt.y);
         if (HandleColumnStripWheel(*s, wheelVm, wheelHit, GET_WHEEL_DELTA_WPARAM(wParam))) {
@@ -4613,7 +4710,30 @@ LRESULT HandleMouseWheel(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         // A marquee belongs to the focused pane: the wheel scrolls it there.
         const bool marquee = s->listSelection.BandActive() || s->listSelection.PendingBand();
         if (wheelHit.pane_index >= 0 && !marquee) {
-            if (app::Pane* p = PaneAtSlot(*s, wheelHit.pane_index)) FocusPane(*s, p);
+            app::Pane* p = PaneAtSlot(*s, wheelHit.pane_index);
+            if (p && p != s->pane && GetForegroundWindow() != GetAncestor(hwnd, GA_ROOT)) {
+                // Windows can route a wheel to an inactive window. The shared
+                // animation and zoom commands target the keyboard-focused pane.
+                // Move only the hovered tab's viewport; don't commit its neighbor's editor.
+                auto* tab = p->ActiveTab();
+                if (!tab || static_cast<size_t>(wheelHit.pane_index) >= wheelVm.pane_slots.size() ||
+                    (GET_KEYSTATE_WPARAM(wParam) & MK_CONTROL) ||
+                    wheelHit.region == ui::HitTestResult::PaneSizeSlider) return 0;
+                const auto& slot = wheelVm.pane_slots[static_cast<size_t>(wheelHit.pane_index)];
+                const float notches = -static_cast<float>(GET_WHEEL_DELTA_WPARAM(wParam)) / WHEEL_DELTA;
+                if (tab->view_mode == ui::ViewMode::List) {
+                    const float max_x = s->renderer.MaxScrollXForPane(slot.pane, slot.rect);
+                    tab->scroll_x = std::clamp(tab->scroll_x + notches * ui::browser::kListWheelDip * s->scale, 0.0f, max_x);
+                } else {
+                    const float max_y = s->renderer.MaxScrollForPane(slot.pane, slot.rect) +
+                        s->renderer.ScrollPastEndForPane(slot.pane, slot.rect);
+                    const auto list = s->renderer.PaneListRect(slot.pane, slot.rect);
+                    tab->scroll_y = std::clamp(tab->scroll_y + notches * ui::browser::WheelDistance(s->renderer.RowHeight(), list), 0.0f, max_y);
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            FocusPane(*s, p);
         }
         int delta = GET_WHEEL_DELTA_WPARAM(wParam);
         app::Tab* wheelTab = ActiveTab(*s);
@@ -4632,20 +4752,11 @@ LRESULT HandleMouseWheel(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         }
         if (wheelTab && wheelTab->view_mode == ui::ViewMode::List) {
             StartSmoothScroll(*s,
-                -(static_cast<float>(delta) / WHEEL_DELTA) * 220.0f * s->scale, true);
+                -(static_cast<float>(delta) / WHEEL_DELTA) * ui::browser::kListWheelDip * s->scale, true);
             return 0;
         }
-        UINT wheelLines = 3;
-        SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &wheelLines, 0);
-        float distance = 0.0f;
-        if (wheelLines == WHEEL_PAGESCROLL) {
-            D2D1_RECT_F list = ListRect(*s);
-            distance = (list.bottom - list.top) * 0.9f;
-        } else {
-            distance = s->renderer.RowHeight() * static_cast<float>(wheelLines);
-        }
         StartSmoothScroll(*s,
-            -(static_cast<float>(delta) / static_cast<float>(WHEEL_DELTA)) * distance);
+            -(static_cast<float>(delta) / WHEEL_DELTA) * ui::browser::WheelDistance(s->renderer.RowHeight(), ListRect(*s)));
         return 0;
 }
 
@@ -4693,6 +4804,12 @@ void SwitchTabFromKeyboard(AppState& s, size_t index) {
     SwitchTab(s, index);
 }
 
+void SwitchAdjacentTabFromKeyboard(AppState& s, bool previous) {
+    const auto& tabs = s.window_tabs;
+    if (tabs.items.size() < 2 || !tabs.Active() || IsSettingsTab(ActiveTab(s))) return;
+    if (const auto target = app::TabShortcutTarget(tabs, previous)) SwitchTabFromKeyboard(s, *target);
+}
+
 LRESULT HandleKeyDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     return HandleKeyDown(s, hwnd, msg, wParam, lParam, PaneFocusCycle::Default);
 }
@@ -4706,6 +4823,7 @@ LRESULT HandleKeyDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         if (!s) return DefWindowProcW(hwnd, msg, wParam, lParam);
         CancelFileClick(*s);
         if (wParam == VK_ESCAPE && ToolbarPinDragging()) { EndToolbarPinDrag(*s, true); return 0; }
+        if (wParam == VK_ESCAPE && SelectionChipDragging()) { EndSelectionChipDrag(*s, true); return 0; }
         if (wParam == VK_ESCAPE && FavoritesBarDragging()) { EndFavoritesBarDrag(*s, true); return 0; }
         if (wParam == VK_ESCAPE && (s->starDragPending || s->starDragActive ||
                                    (!s->pinDragKey.empty() && (s->pinDragPending || s->pinDragActive)))) {
@@ -4727,7 +4845,11 @@ LRESULT HandleKeyDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             return 0;
         }
         if (wParam == VK_ESCAPE && s->settings.menu_drag_item() >= 0) {
-            // Esc puts a dragged Pulse menu preview row back.
+            // Esc cancels the gesture without dismissing the pin editor.
+            if (s->settings.menu_drag_item() >= app::kPinnedSettingDragBase) {
+                app::EndPinnedSettingDrag(*s, false);
+                return 0;
+            }
             s->settings.EndMenuDrag();
             if (GetCapture() == hwnd) ReleaseCapture();
             InvalidateRect(hwnd, nullptr, FALSE);
@@ -4770,6 +4892,19 @@ LRESULT HandleKeyDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         if (wParam == VK_ESCAPE && !ctrl && !alt && !shift && IsSettingsTab(tab) &&
             !s->addressSearching && !s->filterEditing && s->renameIndex < 0 &&
             (GetFocus() == hwnd || GetFocus() == nullptr)) {
+            if (s->settingsDiscovery.editing) {
+                ui::HitTestResult cancel;
+                cancel.region = ui::HitTestResult::SettingsHub;
+                cancel.index = ui::HubKey(ui::HubAction::Cancel);
+                HandleSettingsControl(*s, cancel);
+                return 0;
+            }
+            if (!s->settingsSearchQuery.empty()) {
+                if (s->hwndSettingsSearchEdit) SetWindowTextW(s->hwndSettingsSearchEdit, L"");
+                s->settingsSearchQuery.clear();
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
             CloseSettings(*s);
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
@@ -4816,8 +4951,9 @@ LRESULT HandleKeyDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             app::ExplorerShortcut(static_cast<UINT>(wParam), ctrl, shift, alt);
 
         if (app::IsTabShortcut(static_cast<UINT>(wParam), ctrl, shift, alt)) {
-            // Ctrl+Tab: recent tabs (step 7); strip order when there is no other recent tab.
-            if (!HandleTabMruKey(*s, shift)) switchToTab(app::TabShortcutTarget(s->window_tabs, shift));
+            // Ctrl+Tab: the next tab to the right in strip order (wrapping to the first),
+            // Ctrl+Shift+Tab the one to the left. Straight there, no recent-tabs popup.
+            switchToTab(app::TabShortcutTarget(s->window_tabs, shift));
         } else if (explorer.action != app::ExplorerKeyAction::None) {
             using A = app::ExplorerKeyAction;
             switch (explorer.action) {
@@ -4930,9 +5066,9 @@ LRESULT HandleKeyDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         } else if (ctrl && wParam == L'C') {
             CollectToTray(*s, false);
         } else if (ctrl && wParam == L'X') {
-            CollectToTray(*s, true);
+            DispatchMenuCommand(*s, app::CmdCut);
         } else if (ctrl && wParam == L'V') {
-            PasteIntoCurrent(*s);
+            DispatchMenuCommand(*s, app::CmdPaste);
         } else if (ctrl && !alt && ((!shift && wParam == L'Y') || (shift && wParam == L'Z'))) {
             s->ops.Redo();
             InvalidateRect(hwnd, nullptr, FALSE);
@@ -4955,10 +5091,18 @@ LRESULT HandleKeyDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             if (!HandleDetailsTreeKey(*s, vm.pane, VK_RETURN)) OpenSelected(*s);
         } else if (alt && wParam == VK_UP) {
             GoUp(*s);
+        } else if (alt && (wParam == VK_LEFT || wParam == VK_RIGHT) &&
+                   s->hoverRegion == static_cast<int>(ui::HitTestResult::ToolbarSelAction) && s->hoverControlIndex >= 0 &&
+                   s->hoverControlIndex < ui::kSelChipPin) {
+            // Alt+←/→ over one of the chip's actions moves it (as its menu's 左移 / 右移).
+            const int from = s->hoverControlIndex, to = from + (wParam == VK_LEFT ? -1 : 1);
+            if (to >= 0 && to < ui::kSelChipPin) ReorderSelectionChip(*s, from, to);
         } else if (alt && wParam == VK_LEFT) {
-            GoBack(*s);
+            if (IsSettingsTab(tab)) app::TravelSettings(*s, false);
+            else GoBack(*s);
         } else if (alt && wParam == VK_RIGHT) {
-            GoForward(*s);
+            if (IsSettingsTab(tab)) app::TravelSettings(*s, true);
+            else GoForward(*s);
         } else if (wParam == VK_F5) {
             DispatchMenuCommand(*s, app::CmdRefresh);
         } else if (wParam == VK_F1) {

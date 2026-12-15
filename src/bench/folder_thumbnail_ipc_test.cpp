@@ -94,8 +94,7 @@ bool WritePng(const fs::path& path, UINT width, UINT height, UINT stride, const 
            SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit());
 }
 
-bool Image(const fs::path& path, unsigned seed) {
-    constexpr UINT width = 120, height = 80;
+bool Image(const fs::path& path, unsigned seed, UINT width = 120, UINT height = 80) {
     Bytes pixels(width * height * 4);
     for (UINT y = 0; y < height; ++y) {
         for (UINT x = 0; x < width; ++x) {
@@ -208,6 +207,21 @@ int wmain(int argc, wchar_t** argv) {
                   name == std::wstring(L"empty") ? "empty folder keeps ordinary folder icon" :
                   name == std::wstring(L"nested") ? "folder artwork does not recurse" : "hidden and offline candidates skipped");
         }
+        fs::create_directories(root / L"portrait");
+        Check(Image(root / L"portrait" / L"cover.png", 3, 90, 160), "generate a 9:16 cover");
+        pulse_test::Result portrait, legacy, warm_portrait;
+        const auto card = ipc::kPreviewRequestFlagFolderCard;
+        const auto portrait_card = card | ipc::kPreviewRequestFlagFolderPortraitAtlas;
+        Check(Request(host, root/L"portrait", legacy, card) && Bitmap(legacy),
+              "old request gets the original square card");
+        Check(Request(host, root/L"portrait", portrait, portrait_card) &&
+              portrait.response.kind == ipc::PreviewContentKind::Bitmap &&
+              portrait.response.width == 256 && portrait.response.height == 255 &&
+              portrait.response.stride == 1024 && portrait.pixels.size() == 255 * 1024,
+              "negotiated portrait atlas crosses the production preview-host channel");
+        Check(Request(host, root/L"portrait", warm_portrait, portrait_card) &&
+              warm_portrait.response.height == 255 && warm_portrait.pixels == portrait.pixels,
+              "warm negotiated IPC keeps the original portrait atlas");
         Bytes previous;
         for (const auto* name : {L"one", L"two", L"three", L"documents", L"corrupt", L"many"}) {
             pulse_test::Result cold;

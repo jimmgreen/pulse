@@ -14,6 +14,7 @@
 namespace pulse::extensions::native {
 namespace {
 std::function<void(HWND)> confirm_observer, picker_observer;
+std::function<picker_layout::Store(const std::wstring&)> picker_layout_test_factory;
 std::string Utf8(const std::wstring& text) {
     const int count = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
     std::string result(static_cast<size_t>(count), '\0');
@@ -32,6 +33,9 @@ void Replace(std::wstring& text, const wchar_t* key, const std::wstring& value) 
 }
 void SetStagingConfirmObserver(std::function<void(HWND)> value) { confirm_observer = std::move(value); }
 void SetStagingPickerObserver(std::function<void(HWND)> value) { picker_observer = std::move(value); }
+void SetStagingPickerLayoutStoreForTest(std::function<picker_layout::Store(const std::wstring&)> factory) {
+    picker_layout_test_factory = std::move(factory);
+}
 StagingBackend MakeStagingBackend(HWND owner, CallerBinding caller) {
     StagingBackend backend;
     auto cancelled = std::make_shared<std::set<uint64_t>>();
@@ -132,6 +136,14 @@ StagingBackend MakeStagingBackend(HWND owner, CallerBinding caller) {
         app::ApplyPickerAppearanceToSpec(app::PickerAppearanceFromPrefs(app->appPrefs), spec);
         spec.initial_path = initial;
         const bool isolated = app->isolatedTest;
+        const auto package = Wide(caller.Package().id);
+        if (!package.empty()) {
+            spec.persist_layout = true;
+            const auto identity = L"extension-staging:" + package;
+            spec.layout_store = isolated
+                ? (picker_layout_test_factory ? picker_layout_test_factory(identity) : picker_layout::Store{})
+                : picker_layout::MakeStoreForIdentity(identity);
+        }
         spec.on_dialog_event = [isolated](HWND window, ui::PickerDialogEvent event, const ui::PickerDialogSnapshot&, const std::wstring&) {
             if (isolated && event == ui::PickerDialogEvent::Ready && picker_observer) picker_observer(window);
             return S_OK;

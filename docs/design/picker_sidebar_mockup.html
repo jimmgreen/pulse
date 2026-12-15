@@ -1,0 +1,629 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Pulse 对话框侧栏 · 重新设计</title>
+<style>
+:root {
+  --bg: #EEF0EF; --win: #F7F8F7; --pane: #FFFFFF; --side: #F3F4F3; --card: #FFFFFF;
+  --stroke: #E1E4E2; --stroke2: #D2D6D4; --text: #1B1F1D; --text2: #5E6662; --text3: #8A928E;
+  --accent: #527D70; --accent-fg: #3F6B5E; --on-accent: #FFFFFF;
+  --sel: rgba(82,125,112,.10); --sel-line: rgba(82,125,112,.42); --hover: rgba(0,0,0,.045);
+  --ok: #1F7A4D; --ok-bg: #E3F4EA; --warn: #9A5B00; --warn-bg: #FFF4DE; --bad: #B4262A; --bad-bg: #FDE7E7;
+  --shadow: 0 18px 50px rgba(20,30,25,.18), 0 2px 8px rgba(20,30,25,.08);
+  --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+}
+:root[data-theme="dark"] {
+  --bg: #161A18; --win: #202523; --pane: #1A1E1C; --side: #1E2321; --card: #262B29;
+  --stroke: #313835; --stroke2: #3C4440; --text: #E8ECEA; --text2: #A8B1AD; --text3: #7D8682;
+  --accent: #6E9C8E; --accent-fg: #93C2B3; --on-accent: #0E1F1A;
+  --sel: rgba(110,156,142,.17); --sel-line: rgba(147,194,179,.5); --hover: rgba(255,255,255,.055);
+  --ok: #5FD39A; --ok-bg: rgba(95,211,154,.12); --warn: #F2B85B; --warn-bg: rgba(242,184,91,.12); --bad: #FF8A8A; --bad-bg: rgba(255,138,138,.12);
+  --shadow: 0 18px 50px rgba(0,0,0,.5), 0 2px 8px rgba(0,0,0,.3);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.45 var(--font); }
+svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+svg.i.s { width: 14px; height: 14px; }
+.kc { display: inline-block; padding: 0 5px; min-width: 18px; text-align: center; border: 1px solid var(--stroke2); border-bottom-width: 2px; border-radius: 4px; font: 11px/16px var(--font); color: var(--text2); background: var(--card); }
+
+/* page chrome */
+.top { position: sticky; top: 0; z-index: 20; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 12px 24px; background: color-mix(in srgb, var(--bg) 90%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--stroke); }
+.top h1 { font-size: 15px; margin: 0 12px 0 0; font-weight: 600; }
+.seg { display: inline-flex; padding: 2px; border: 1px solid var(--stroke); border-radius: 8px; background: var(--card); }
+.seg button { border: 0; background: none; padding: 5px 12px; border-radius: 6px; cursor: pointer; color: var(--text2); font: inherit; }
+.seg button[aria-pressed="true"] { background: var(--sel); color: var(--accent-fg); font-weight: 600; }
+.top .sp { flex: 1; }
+.stage { display: flex; justify-content: center; align-items: flex-start; gap: 22px; padding: 26px 24px 10px; }
+.colcap { font-size: 12px; color: var(--text3); margin: 0 0 8px 2px; display: flex; gap: 8px; align-items: center; }
+.colcap b { color: var(--text); font-size: 13px; }
+.colcap .bad { color: var(--bad); }
+
+/* ---------- the "现在" column: today's sidebar, same data ---------- */
+.now { width: 250px; height: 700px; background: var(--side); border: 1px solid var(--stroke2); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; box-shadow: var(--shadow); }
+.now .scroll { flex: 1; overflow: auto; padding: 8px; position: relative; }
+.now h4 { margin: 10px 8px 4px; font-size: 12px; font-weight: 600; color: var(--text3); display: flex; justify-content: space-between; }
+.now .r { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border-radius: 6px; white-space: nowrap; overflow: hidden; }
+.now .r .n { margin-left: auto; font-size: 11px; color: var(--ok); background: var(--ok-bg); border-radius: 9px; padding: 0 7px; }
+.now .r.dup { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--bad) 55%, transparent); }
+.now .r.dup2 { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--warn) 60%, transparent); }
+.now .foot { padding: 8px 12px; border-top: 1px solid var(--stroke); font-size: 11.5px; color: var(--text2); background: var(--card); }
+.legend { display: flex; gap: 10px; flex-wrap: wrap; }
+.legend span { display: inline-flex; align-items: center; gap: 5px; }
+.legend i { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+
+/* ---------- dialog ---------- */
+.win { width: 1000px; height: 700px; background: var(--win); border: 1px solid var(--stroke2); border-radius: 10px; box-shadow: var(--shadow); display: grid; grid-template-rows: 40px 48px 36px minmax(0,1fr) 92px; grid-template-columns: minmax(0,1fr); overflow: hidden; position: relative; }
+.win.narrow { width: 720px; }
+.title { display: flex; align-items: center; gap: 10px; padding: 0 0 0 14px; }
+.appmark { width: 18px; height: 18px; border-radius: 4px; color: #fff; font: 700 9px/18px var(--font); text-align: center; }
+.title .t { font-weight: 600; }
+.title .t small { font-weight: 400; color: var(--text2); margin-left: 6px; }
+.title .sp { flex: 1; }
+.title .x { width: 46px; height: 40px; display: grid; place-items: center; color: var(--text2); }
+.bar { display: flex; align-items: center; gap: 6px; padding: 0 12px; }
+.ib { width: 32px; height: 32px; display: grid; place-items: center; border: 0; background: none; border-radius: 6px; color: var(--text2); }
+.addr { flex: 1; height: 32px; display: flex; align-items: center; gap: 2px; padding: 0 10px; background: var(--card); border: 1px solid var(--stroke); border-radius: 6px; min-width: 0; white-space: nowrap; overflow: hidden; }
+.crumb { padding: 3px 6px; border-radius: 4px; }
+.crumb.last { font-weight: 600; }
+.sep { color: var(--text3); }
+.strip { display: flex; align-items: center; gap: 6px; padding: 0 12px 6px; overflow: hidden; white-space: nowrap; }
+.strip .cap { color: var(--text3); font-size: 12px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 1px solid var(--stroke); border-radius: 14px; background: var(--card); font-size: 12.5px; }
+.chip .q { color: var(--text3); }
+.chip.on { background: var(--sel); border-color: var(--sel-line); color: var(--accent-fg); }
+.body { display: grid; grid-template-columns: 232px minmax(0,1fr); min-height: 0; border-top: 1px solid var(--stroke); }
+.win.narrow .body { grid-template-columns: 52px minmax(0,1fr); }
+
+/* ---------- the new sidebar ---------- */
+.side { background: var(--side); border-right: 1px solid var(--stroke); overflow: auto; padding: 6px 6px 10px; position: relative; display: flex; flex-direction: column; }
+.grp { margin-bottom: 6px; border-radius: 8px; }
+.gh { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px 0 8px; font-size: 12px; font-weight: 600; color: var(--text3); border-radius: 6px; cursor: default; user-select: none; }
+.gh:hover { background: var(--hover); }
+.gh .chev { width: 12px; height: 12px; transition: transform .15s; }
+.grp.closed .gh .chev { transform: rotate(-90deg); }
+.gh .cnt { font-weight: 400; color: var(--text3); }
+.gh .sp { flex: 1; }
+.gh .ga { font-weight: 600; color: var(--accent-fg); font-size: 11.5px; cursor: pointer; padding: 0 4px; border-radius: 4px; }
+.grp.closed .items { display: none; }
+.cap2 { margin: 0 8px 4px; font-size: 11.5px; color: var(--text3); line-height: 1.4; }
+.it { position: relative; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 6px 0 8px; border-radius: 6px; cursor: default; white-space: nowrap; }
+.it:hover, .it.hov { background: var(--hover); }
+.it.on { background: var(--sel); color: var(--accent-fg); font-weight: 600; }
+.it.on::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 2px; background: var(--accent); }
+.it.within::before { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 2px; border-radius: 1px; background: var(--sel-line); }
+.it.dim { opacity: .5; }
+.it .lb { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.it .hint { color: var(--text3); font-weight: 400; font-size: 12px; flex: none; }
+.it .sp { flex: 1; }
+.it .tg { flex: none; font-size: 11px; font-weight: 400; padding: 0 6px; height: 18px; line-height: 18px; border-radius: 9px; background: var(--hover); color: var(--text3); }
+.it .tg.acc { background: var(--sel); color: var(--accent-fg); }
+.it .tg.warn { background: var(--warn-bg); color: var(--warn); }
+.it .mk { flex: none; color: var(--text3); display: grid; place-items: center; }
+.it .acts { display: none; gap: 2px; flex: none; }
+.it:hover .acts, .it.hov .acts { display: flex; }
+.it:hover .tg.hide-on-hover, .it.hov .tg.hide-on-hover { display: none; }
+.ab { width: 22px; height: 22px; border-radius: 5px; display: grid; place-items: center; color: var(--text2); cursor: pointer; }
+.ab:hover { background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--text); }
+.it.indent { padding-left: 26px; }
+.meter { height: 3px; border-radius: 2px; background: var(--stroke); overflow: hidden; width: 54px; flex: none; }
+.meter i { display: block; height: 100%; background: var(--accent); }
+.meter.low i { background: var(--warn); }
+.ico { width: 18px; height: 18px; flex: none; display: grid; place-items: center; }
+.ws { width: 16px; height: 16px; border-radius: 4px; color: #fff; font: 700 9px/16px var(--font); text-align: center; flex: none; }
+.thumbt { width: 18px; height: 18px; border-radius: 4px; flex: none; background: #DDE3E8; position: relative; overflow: hidden; }
+.thumbt::before { content: ""; position: absolute; left: 2px; right: 2px; top: 2px; height: 3px; background: #8A9AA8; border-radius: 1px; }
+.thumbt::after { content: ""; position: absolute; left: 2px; top: 7px; width: 9px; height: 8px; background: #AFC0CC; border-radius: 1px; }
+.ft { width: 18px; height: 18px; border-radius: 4px; display: grid; place-items: center; font: 700 6.5px/1 var(--font); color: #fff; flex: none; }
+.undo { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border-radius: 6px; background: var(--card); border: 1px dashed var(--stroke2); color: var(--text2); font-size: 12px; white-space: nowrap; overflow: hidden; }
+.undo .ul { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.undo b { color: var(--accent-fg); cursor: pointer; margin-left: auto; font-weight: 600; flex: none; }
+.hiddenlink { margin-top: auto; padding: 8px 8px 2px; font-size: 12px; color: var(--text3); display: flex; gap: 6px; align-items: center; }
+.hiddenlink b { color: var(--accent-fg); font-weight: 600; cursor: pointer; }
+.grp.drop { outline: 2px dashed var(--accent); outline-offset: 1px; background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.dropslot { margin: 2px 6px 4px; height: 30px; display: flex; align-items: center; justify-content: center; gap: 6px; border-radius: 6px; color: var(--accent-fg); font-weight: 600; font-size: 12px; background: var(--card); border: 1px solid var(--sel-line); }
+.dropslot.hot { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+/* narrow: an icon rail, no clipped headers */
+.win.narrow .side { padding: 6px 4px; align-items: center; }
+.win.narrow .grp { margin-bottom: 0; width: 100%; }
+.win.narrow .gh, .win.narrow .cap2, .win.narrow .hiddenlink, .win.narrow .it .lb, .win.narrow .it .hint, .win.narrow .it .tg, .win.narrow .it .acts, .win.narrow .it .meter, .win.narrow .it .mk { display: none !important; }
+.win.narrow .grp + .grp { border-top: 1px solid var(--stroke); padding-top: 4px; margin-top: 4px; }
+.win.narrow .it { justify-content: center; padding: 0; width: 40px; height: 34px; margin: 1px auto; }
+.win.narrow .it .sp { display: none; }
+.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; padding: 2px 2px 4px; }
+.tl { position: relative; display: grid; justify-items: center; gap: 2px; padding: 6px 0 4px; border-radius: 6px; font-size: 11.5px; color: var(--text2); cursor: default; }
+.tl:hover, .tl.hov { background: var(--hover); }
+.tl.on { background: var(--sel); color: var(--accent-fg); font-weight: 600; }
+.tl .ico { width: 20px; height: 20px; }
+.win.narrow .tiles { grid-template-columns: 1fr; padding: 0; }
+.win.narrow .tl { width: 40px; height: 34px; margin: 1px auto; padding: 0; align-content: center; font-size: 0; }
+.railx { margin-top: auto; width: 40px; height: 30px; display: grid; place-items: center; border-radius: 6px; color: var(--text2); }
+
+/* tooltip, menus, toast */
+.tip { position: absolute; z-index: 30; background: var(--card); border: 1px solid var(--stroke2); box-shadow: 0 6px 20px rgba(0,0,0,.14); border-radius: 6px; padding: 6px 9px; font-size: 12px; color: var(--text); white-space: nowrap; pointer-events: none; }
+.tip small { display: block; color: var(--text3); font-size: 11.5px; }
+.menu { position: absolute; z-index: 31; width: 232px; background: var(--card); border: 1px solid var(--stroke2); border-radius: 8px; box-shadow: var(--shadow); padding: 4px; }
+.menu .mi { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: 5px; cursor: pointer; }
+.menu .mi:hover { background: var(--hover); }
+.menu .mi .k { margin-left: auto; color: var(--text3); font-size: 12px; }
+.menu .mi.dis { color: var(--text3); cursor: default; }
+.menu .msep { height: 1px; background: var(--stroke); margin: 4px 6px; }
+.menu .mh { padding: 6px 10px 4px; font-size: 11.5px; color: var(--text3); font-weight: 600; }
+.menu .ck { width: 14px; display: grid; place-items: center; color: var(--accent-fg); }
+.toast { position: absolute; left: 50%; bottom: 104px; transform: translateX(-50%); background: var(--text); color: var(--win); padding: 7px 14px; border-radius: 8px; font-size: 12.5px; opacity: 0; transition: opacity .18s; pointer-events: none; z-index: 32; white-space: nowrap; }
+.toast.show { opacity: .94; }
+.dghost { position: absolute; z-index: 29; pointer-events: none; }
+.dghost .cur { position: absolute; left: -2px; top: -2px; }
+.dghost .gb { margin: 16px 0 0 12px; display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 12px; background: var(--accent); color: var(--on-accent); font-size: 12px; font-weight: 600; white-space: nowrap; box-shadow: 0 2px 8px rgba(0,0,0,.18); }
+
+/* main list (context only) */
+.main { display: grid; grid-template-rows: 30px minmax(0,1fr); min-width: 0; background: var(--pane); }
+.thead, .row { display: grid; grid-template-columns: 28px minmax(0,1fr) 120px 90px; align-items: center; padding: 0 14px; }
+.thead { color: var(--text3); font-size: 12px; border-bottom: 1px solid var(--stroke); }
+.list { overflow: hidden; padding: 4px 6px; }
+.row { height: 32px; border-radius: 6px; }
+.row .m { color: var(--text2); font-size: 12px; }
+.row.drag { background: var(--sel); box-shadow: inset 0 0 0 1px var(--sel-line); }
+.foot { border-top: 1px solid var(--stroke); padding: 10px 14px; display: grid; gap: 8px; grid-template-columns: minmax(0,1fr); }
+.frow { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.field { flex: 1; height: 32px; display: flex; align-items: center; padding: 0 10px; background: var(--card); border: 1px solid var(--stroke); border-radius: 6px; min-width: 0; color: var(--text3); }
+.btn { height: 32px; padding: 0 16px; border: 1px solid var(--stroke2); border-radius: 6px; background: var(--card); display: inline-flex; align-items: center; white-space: nowrap; font: inherit; color: inherit; }
+.btn.pri { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.frow .sp { flex: 1; }
+.status { font-size: 12px; color: var(--text2); display: flex; gap: 6px; align-items: center; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* notes */
+.notes { max-width: 1272px; margin: 14px auto 60px; padding: 0 24px; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.note { background: var(--card); border: 1px solid var(--stroke); border-radius: 10px; padding: 14px 16px; }
+.note.wide { grid-column: 1 / -1; }
+.note h3 { margin: 0 0 8px; font-size: 14px; display: flex; gap: 8px; align-items: center; }
+.note ul { margin: 0; padding-left: 18px; }
+.note li { margin: 4px 0; color: var(--text2); }
+.note li b { color: var(--text); font-weight: 600; }
+.pri-tag { font-size: 11px; padding: 1px 7px; border-radius: 9px; background: var(--sel); color: var(--accent-fg); font-weight: 600; }
+.pri-tag.bad { background: var(--bad-bg); color: var(--bad); }
+table.cmp { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+table.cmp th, table.cmp td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--stroke); vertical-align: top; }
+table.cmp th { color: var(--text3); font-weight: 600; font-size: 12px; }
+table.cmp td:first-child { white-space: nowrap; font-weight: 600; }
+.hidden { display: none !important; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <linearGradient id="pfg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7C8DF7"/><stop offset="1" stop-color="#B38BF2"/></linearGradient>
+    <symbol id="pf" viewBox="0 0 20 20"><path d="M2 5.2C2 4.5 2.5 4 3.2 4h4.1l1.6 1.8h7.9c.7 0 1.2.5 1.2 1.2V15c0 .7-.5 1.2-1.2 1.2H3.2C2.5 16.2 2 15.7 2 15z" fill="#F4C34E"/><path d="M2.6 9c0-.7.5-1.2 1.2-1.2h13.6c.7 0 1.2.5 1.2 1.2l-.6 6c-.1.7-.6 1.2-1.3 1.2H3.2c-.7 0-1.1-.5-1.1-1.2z" fill="url(#pfg)"/></symbol>
+    <symbol id="i-chev" viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></symbol>
+    <symbol id="i-back" viewBox="0 0 16 16"><path d="M10 3 5 8l5 5"/></symbol>
+    <symbol id="i-fwd" viewBox="0 0 16 16"><path d="m6 3 5 5-5 5"/></symbol>
+    <symbol id="i-up" viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></symbol>
+    <symbol id="i-x" viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 16 16"><path d="M9.8 2 14 6.2l-1.6.6-2.4 2.4-.3 3L6.8 9.3 3 13M6.8 9.3 3.8 6.3l3-.3 2.4-2.4z"/></symbol>
+    <symbol id="i-star" viewBox="0 0 16 16"><path d="m8 2.2 1.8 3.7 4 .6-2.9 2.8.7 4L8 11.4l-3.6 1.9.7-4L2.2 6.5l4-.6z"/></symbol>
+    <symbol id="i-desk" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="8" rx="1.2"/><path d="M6 14h4M8 11v3"/></symbol>
+    <symbol id="i-down" viewBox="0 0 16 16"><path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10"/></symbol>
+    <symbol id="i-doc" viewBox="0 0 16 16"><path d="M4 1.8h5.2L12.5 5v8.2c0 .6-.4 1-1 1h-7.5c-.6 0-1-.4-1-1V2.8c0-.6.4-1 1-1z"/><path d="M9 2v3.2h3.3"/></symbol>
+    <symbol id="i-img" viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="11" rx="1.5"/><circle cx="6" cy="6.3" r="1.2"/><path d="m2.5 12 3.8-3.6 2.6 2.4 1.8-1.6 2.8 2.6"/></symbol>
+    <symbol id="i-drive" viewBox="0 0 16 16"><rect x="1.8" y="4" width="12.4" height="8" rx="1.5"/><path d="M4.5 9.5h2"/><circle cx="11.5" cy="9.5" r=".5"/></symbol>
+    <symbol id="i-net" viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="6.5" rx="1.3"/><path d="M8 9v2.5M3 13.5h10M8 11.5v2"/></symbol>
+    <symbol id="i-tray" viewBox="0 0 16 16"><path d="M2 9.5h3.2l1.3 2h3l1.3-2H14M2 9.5 4 4h8l2 5.5V13H2z"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5" y="5" width="8.5" height="8.5" rx="1.3"/><path d="M11 5V3.8c0-.7-.6-1.3-1.3-1.3H3.8c-.7 0-1.3.6-1.3 1.3v5.9c0 .7.6 1.3 1.3 1.3H5"/></symbol>
+    <symbol id="i-open" viewBox="0 0 16 16"><path d="M9 2.5h4.5V7M13.5 2.5 7.5 8.5M11.5 9.5v3c0 .6-.4 1-1 1h-7c-.6 0-1-.4-1-1v-7c0-.6.4-1 1-1h3"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 16 16"><path d="M1.8 8S4 3.8 8 3.8 14.2 8 14.2 8 12 12.2 8 12.2 1.8 8 1.8 8z"/><path d="M3 13 13 3"/></symbol>
+    <symbol id="i-check" viewBox="0 0 16 16"><path d="m3.5 8.3 2.8 2.8 6.2-6.4"/></symbol>
+    <symbol id="i-rail" viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="11" rx="1.4"/><path d="M6 2.5v11M9 6.5 11 8l-2 1.5"/></symbol>
+    <symbol id="i-hist" viewBox="0 0 16 16"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9M2.5 2.5v2.6h2.6M8 5v3.2l2.2 1.4"/></symbol>
+    <symbol id="i-tab" viewBox="0 0 16 16"><rect x="1.8" y="3" width="12.4" height="10" rx="1.4"/><path d="M1.8 6h5V3"/></symbol>
+    <symbol id="i-win" viewBox="0 0 16 16"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.4"/><path d="M1.8 5.6h12.4"/></symbol>
+  </defs>
+</svg>
+
+<div class="top">
+  <h1>Pulse 对话框侧栏 · 重新设计</h1>
+  <div class="seg" id="scen">
+    <button data-s="open" aria-pressed="true">打开 · Weixin</button>
+    <button data-s="save">另存为 · Photoshop</button>
+    <button data-s="first">第一次在这个程序里用</button>
+    <button data-s="drag">把文件夹拖到侧栏</button>
+    <button data-s="narrow">窄窗口</button>
+  </div>
+  <span class="sp"></span>
+  <div class="seg" id="theme"><button data-t="light" aria-pressed="true">浅色</button><button data-t="dark">深色</button></div>
+</div>
+
+<div class="stage">
+  <div>
+    <div class="colcap"><b>现在</b><span>同样的数据，按现在的代码顺序</span></div>
+    <div class="now">
+      <div class="scroll" id="now"></div>
+      <div class="foot">
+        <div id="nowsum"></div>
+        <div class="legend" style="margin-top:6px"><span><i style="box-shadow:inset 0 0 0 1.5px var(--bad)"></i>同一个文件夹又出现</span><span><i style="box-shadow:inset 0 0 0 1.5px var(--warn)"></i>名字一样，分不清</span></div>
+      </div>
+    </div>
+  </div>
+  <div>
+    <div class="colcap"><b>新设计</b><span id="capnew">可以直接试：悬停、右键、中键、点 ×、折叠分组</span></div>
+    <div class="win" id="win">
+      <div class="title"><span class="appmark" id="appmark"></span><span class="t" id="wtitle"></span><span class="sp"></span><span class="x"><svg class="i"><use href="#i-x"/></svg></span></div>
+      <div class="bar">
+        <button class="ib"><svg class="i"><use href="#i-back"/></svg></button>
+        <button class="ib"><svg class="i"><use href="#i-fwd"/></svg></button>
+        <button class="ib"><svg class="i"><use href="#i-up"/></svg></button>
+        <div class="addr" id="addr"></div>
+      </div>
+      <div class="strip" id="strip"></div>
+      <div class="body">
+        <aside class="side" id="side"></aside>
+        <section class="main">
+          <div class="thead"><span></span><span>名称</span><span>修改日期</span><span style="text-align:right">大小</span></div>
+          <div class="list" id="list"></div>
+        </section>
+      </div>
+      <div class="foot" id="foot"></div>
+      <div class="toast" id="toast"></div>
+      <div id="fx"></div>
+    </div>
+  </div>
+</div>
+
+<div class="notes">
+  <div class="note wide">
+    <h3><span class="pri-tag bad">现在的问题</span>从你的截图和代码里看到的</h3>
+    <table class="cmp">
+      <tr><th style="width:190px">问题</th><th>具体表现</th><th style="width:300px">用户的感受</th></tr>
+      <tr><td>分组太多</td><td>最多 9 组：暂存托盘、{程序} 常用、最近使用、程序提供的位置、收藏夹、工作区、快速访问、网络位置、此电脑。此电脑排在最后，常常要滚动才看得到磁盘</td><td>每次都要从上往下扫一遍，不知道该看哪一组</td></tr>
+      <tr><td>三组意思差不多</td><td>「常用」「最近使用」「快速访问」都在列「我常去的文件夹」</td><td>分不清区别，同一个文件夹在三组里各出现一次</td></tr>
+      <tr><td>同名分不清</td><td>只显示最后一级文件夹名；两个「打印文件夹」并排，悬停也不显示完整路径</td><td>只能点进去看了才知道是哪个</td></tr>
+      <tr><td>次数没有意义</td><td>「9 次」「7 次」是内部排序用的计数</td><td>占地方，看了也不知道要做什么</td></tr>
+      <tr><td>删不掉</td><td>右键只有「在此对话框隐藏」，连收藏夹里的同一个文件夹也一起藏了；记录还在继续累计</td><td>点错一次的文件夹一直赖在最上面</td></tr>
+      <tr><td>窄时标题被截断</td><td>侧栏变窄后只剩图标，标题截成「最近使」「快速访」（实际截图）</td><td>看起来像坏了</td></tr>
+    </table>
+  </div>
+  <div class="note wide">
+    <h3><span class="pri-tag">新设计</span>四组，按「这次最可能去哪」排</h3>
+    <table class="cmp">
+      <tr><th style="width:150px">分组</th><th>放什么</th><th style="width:300px">规则</th></tr>
+      <tr><td>{程序} 常用</td><td>这个程序里<b>固定</b>的文件夹在前，然后是用得最多的，最多 6 个。上次用的那个带「上次」；同时也在收藏夹里的带 ★</td><td>不显示次数。名字相同时后面加一级位置（「打印文件夹 · 桌面」「打印文件夹 · NAS」）。同一文件夹的不同写法（映射盘和共享地址、目录链接）合并成一个</td></tr>
+      <tr><td>暂存托盘</td><td>托盘里的文件（打开时）；另存为时是「存到暂存托盘」</td><td>托盘空着时整组不出现</td></tr>
+      <tr><td>收藏夹</td><td>Pulse 的工作区（带颜色）和收藏夹，包括收藏分组。原来的「工作区」并进来，Pulse 里固定的文件夹也归这里</td><td>已经在「常用」里出现的不再重复。空着时整组不出现</td></tr>
+      <tr><td>此电脑</td><td>桌面、下载、文档、图片 → 磁盘 → 网络位置。原来的「快速访问」「网络位置」并进来</td><td><b>固定地图，永远完整</b>，不因为在上面出现过就去掉。另存为时磁盘显示剩余空间；没连上的网络盘、只读的位置变淡并写明原因</td></tr>
+    </table>
+    <ul style="margin-top:10px">
+      <li><b>「最近使用」不再单独一组</b>：程序第一次用、还没有自己的记录时，「常用」先用你最近在 Pulse 里去过的文件夹补上，标「Pulse」（顶部切到「第一次在这个程序里用」）</li>
+      <li><b>「程序提供的位置」</b>只有程序真的给了才出现，放在「此电脑」上面；大多数程序不给</li>
+      <li><b>顶部「已打开的文件夹」</b>只放现在开着的（Pulse 标签页、资源管理器窗口）；「上次打开的位置」移到「常用」里的「上次」标记，不再两处出现</li>
+      <li><b>当前位置</b>：正在看的文件夹在侧栏里高亮；如果在某个侧栏文件夹的里面（比如工作区下面），那一项左边有一条细线，告诉你在哪个范围里</li>
+    </ul>
+  </div>
+  <div class="note">
+    <h3><span class="pri-tag">管理</span>不用进设置</h3>
+    <ul>
+      <li><b>悬停</b>：显示完整路径；「常用」里的项右侧出现 <b>固定</b> 和 <b>×</b></li>
+      <li><b>×（从常用中移除）</b>：删掉这个程序里的这条记录，原地留一行「撤销」5 秒；不影响收藏夹和其他程序</li>
+      <li><b>右键</b>：固定到本程序 / 从常用中移除 / 加入收藏夹 / 在 Pulse 新标签页打开 / 复制路径；「此电脑」「收藏夹」里的项才有「在此对话框隐藏」</li>
+      <li><b>右键分组标题</b>：折叠、隐藏这一组、勾选要显示的分组；隐藏过东西时侧栏底部出现「已隐藏 2 个位置 · 显示」</li>
+      <li><b>拖动</b>：把列表里的文件夹拖到「常用」= 固定到本程序，拖到「收藏夹」= 加入收藏夹，拖到「暂存托盘」= 暂存（顶部切到「把文件夹拖到侧栏」）</li>
+      <li><b>中键</b>：在 Pulse 新标签页打开，和主窗口一致</li>
+    </ul>
+  </div>
+  <div class="note">
+    <h3><span class="pri-tag">窄窗口</span>变成图标栏</h3>
+    <ul>
+      <li>窗口窄到放不下时，侧栏收成 52 DIP 的图标栏：<b>不显示标题</b>（不会再截成「最近使」），分组之间用细线隔开</li>
+      <li>悬停每个图标显示名字和位置；底部按钮临时展开整栏，盖在列表上，点别处收起</li>
+      <li>手动拖窄侧栏到 120 DIP 以下也直接切成图标栏，不出现半截文字</li>
+    </ul>
+    <h3 style="margin-top:14px"><span class="pri-tag">文字</span>catalog</h3>
+    <ul>
+      <li>沿用：{name} 常用、暂存托盘、收藏夹、此电脑、固定到本程序、从本程序取消固定、已固定、在此对话框隐藏、在新标签页打开、复制路径</li>
+      <li>新增：从常用中移除、上次、未连接、只读、已隐藏 {n} 个位置、显示的分组、隐藏这一组、第一次使用的说明、撤销提示</li>
+    </ul>
+  </div>
+</div>
+
+<script>
+const $ = (s, r = document) => r.querySelector(s);
+const ic = (id, cls = '') => `<svg class="i ${cls}"><use href="#i-${id}"/></svg>`;
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const folder = `<svg class="ico" viewBox="0 0 20 20"><use href="#pf"/></svg>`;
+const COLORS = { png: '#2E9E6A', pdf: '#D64545' };
+const ftile = e => `<span class="ft" style="background:${COLORS[e] || '#6E7C91'}">${e.toUpperCase()}</span>`;
+const sysIcon = { desk: ic('desk'), down: `<span class="ico" style="color:#2F7FD8">${ic('down')}</span>`, doc: ic('doc'), img: ic('img'), drive: ic('drive'), net: ic('net') };
+const iconOf = it => it.ws ? `<span class="ws" style="background:${it.ws}">${esc(it.label[0])}</span>` : it.tray ? (it.tray === 'pic' ? `<span class="thumbt"></span>` : ftile(it.tray)) : it.sys ? `<span class="ico">${sysIcon[it.sys]}</span>` : folder;
+
+// ---------- data: one machine, the same folders in both columns ----------
+const P = {
+  desk: 'C:\\Users\\Lin\\Desktop', printLocal: 'C:\\Users\\Lin\\Desktop\\打印文件夹', printNas: '\\\\NAS\\共享\\打印文件夹',
+  bills: 'D:\\财务\\报销单据', contract: 'D:\\财务\\合同扫描件', down: 'C:\\Users\\Lin\\Downloads', docs: 'C:\\Users\\Lin\\Documents', pics: 'C:\\Users\\Lin\\Pictures',
+  brand: 'D:\\项目\\品牌升级 2026', client: 'D:\\客户资料', design: 'D:\\项目\\品牌升级 2026\\设计稿-v3', assets: 'D:\\项目\\品牌升级 2026\\素材库', export: 'D:\\项目\\品牌升级 2026\\导出',
+  tax: 'D:\\财务\\2026 税务', invoices: 'D:\\财务\\发票', nas: '\\\\NAS\\共享', z: 'Z:\\', c: 'C:\\', d: 'D:\\', e: 'E:\\',
+};
+const SCEN = {
+  open: { app: 'Weixin', mark: ['W', 'linear-gradient(135deg,#3DD36F,#14A548)'], mode: '打开', cur: P.desk, crumbs: ['C:', 'Users', 'Lin', '桌面'],
+    common: [
+      { id: 'c1', label: '合同扫描件', path: P.contract, pinned: true },
+      { id: 'c2', label: '桌面', path: P.desk, last: true },
+      { id: 'c3', label: '打印文件夹', path: P.printLocal },
+      { id: 'c4', label: '打印文件夹', path: P.printNas },
+      { id: 'c5', label: '报销单据', path: P.bills, fav: true },
+    ] },
+  save: { app: 'Photoshop', mark: ['Ps', 'linear-gradient(135deg,#31A8FF,#0B5CAD)'], mode: '另存为', cur: P.design, crumbs: ['D:', '项目', '品牌升级 2026', '设计稿-v3'],
+    common: [
+      { id: 'c1', label: '导出', path: P.export, last: true },
+      { id: 'c2', label: '设计稿-v3', path: P.design, fav: true },
+      { id: 'c3', label: '素材库', path: P.assets, fav: true },
+    ] },
+  first: { app: '钉钉', mark: ['钉', 'linear-gradient(135deg,#3C8CFF,#1F5FD6)'], mode: '打开', cur: P.down, crumbs: ['C:', 'Users', 'Lin', '下载'], firstUse: true,
+    common: [
+      { id: 'c1', label: '下载', path: P.down, pulse: true },
+      { id: 'c2', label: '品牌升级 2026', path: P.brand, pulse: true },
+      { id: 'c3', label: '打印文件夹', path: P.printNas, pulse: true },
+    ] },
+};
+SCEN.drag = { ...SCEN.open };
+SCEN.narrow = { ...SCEN.open };
+const TRAY = [
+  { id: 't1', label: '截图 2026-11-26 101530.png', tray: 'pic', path: 'C:\\Users\\Lin\\AppData\\Local\\Pulse\\shelf' },
+  { id: 't2', label: '报价单-v2.pdf', tray: 'pdf', path: P.down },
+  { id: 't3', label: '合同-签字版.pdf', tray: 'pdf', path: P.contract },
+];
+const FAV = [
+  { id: 'f1', label: '品牌升级 2026', path: P.brand, ws: '#5B7FD8' },
+  { id: 'f2', label: '客户资料', path: P.client, ws: '#C9784B' },
+  { id: 'f3', label: '设计稿-v3', path: P.design },
+  { id: 'f4', label: '素材库', path: P.assets },
+  { id: 'f5', label: '报销单据', path: P.bills },
+  { id: 'fg', label: '财务', group: true, children: [{ id: 'f6', label: '2026 税务', path: P.tax }, { id: 'f7', label: '发票', path: P.invoices }] },
+];
+const PC = [
+  { id: 'p1', label: '桌面', path: P.desk, sys: 'desk' }, { id: 'p2', label: '下载', path: P.down, sys: 'down' },
+  { id: 'p3', label: '文档', path: P.docs, sys: 'doc' }, { id: 'p4', label: '图片', path: P.pics, sys: 'img' },
+  { sep: true },
+  { id: 'p5', label: '系统 (C:)', path: P.c, sys: 'drive', free: '剩余 52 GB', used: 78 },
+  { id: 'p6', label: '数据 (D:)', path: P.d, sys: 'drive', free: '剩余 212 GB', used: 54 },
+  { id: 'p7', label: '光盘 (E:)', path: P.e, sys: 'drive', ro: true },
+  { id: 'p8', label: 'NAS · 共享', path: P.nas, sys: 'net' },
+  { id: 'p9', label: '公司盘 (Z:)', path: P.z, sys: 'net', off: true },
+];
+const LIST = {
+  open: [['dir', '打印文件夹', '今天 09:12', ''], ['dir', '报价单', '昨天 18:40', ''], ['pdf', '会议纪要-1125.pdf', '昨天 16:02', '1.1 MB'], ['png', '截图 2026-11-25 1702.png', '昨天 17:02', '612 KB'], ['dir', '旧版合同', '11月20日', ''], ['pdf', '收据-出租车.pdf', '11月19日', '240 KB']],
+  save: [['dir', '导出', '今天 10:12', ''], ['psd', 'banner-v3.psd', '今天 11:42', '84.2 MB'], ['png', 'banner-v3.png', '今天 11:40', '2.4 MB'], ['psd', 'banner-v2.psd', '昨天 18:20', '79.8 MB']],
+  first: [['pdf', '报价单-v2.pdf', '今天 08:40', '880 KB'], ['png', '截图 2026-11-26 101530.png', '今天 10:15', '412 KB'], ['dir', '安装包', '11月22日', '']],
+};
+
+let S = 'open', removed = new Set(), undo = null, hiddenGroups = new Set(), closed = new Set(['fg']), hovId = '', menuAt = null, extraPinned = new Set(), unpinned = new Set();
+const sc = () => SCEN[S];
+const isSave = () => S === 'save';
+
+// ---------- "现在": today's order and its duplicates ----------
+function nowColumn() {
+  const app = sc().app, save = isSave();
+  const groups = [
+    ['暂存托盘', save ? [['存到暂存托盘', 'tray']] : TRAY.map(t => [t.label, 'tray:' + t.tray])],
+    [`${app} 常用`, isSave() ? [['导出', 'f', '6 次'], ['设计稿-v3', 'f', '4 次', 'dup'], ['素材库', 'f', '2 次', 'dup']]
+      : S === 'first' ? [] : [['合同扫描件', 'f', '已固定'], ['Desktop', 'f', '9 次'], ['打印文件夹', 'f', '7 次', 'dup2'], ['打印文件夹', 'f', '2 次', 'dup2'], ['报销单据', 'f', '3 次']]],
+    ['最近使用', [['下载', 'f'], ['打印文件夹', 'f', '', 'dup'], ['品牌升级 2026', 'f'], ['设计稿-v3', 'f', '', save ? 'dup' : ''], ['导出', 'f', '', save ? 'dup' : '']]],
+    ['收藏夹', [['设计稿-v3', 'f', '', save ? 'dup' : ''], ['素材库', 'f', '', save ? 'dup' : ''], ['报销单据', 'f', '', save ? '' : 'dup'], ['财务', 'f']]],
+    ['工作区', [['品牌升级 2026', 'ws', '', 'dup'], ['客户资料', 'ws']]],
+    ['快速访问', [['桌面', 'desk', '', save ? '' : 'dup'], ['下载', 'down', '', 'dup'], ['文档', 'doc'], ['图片', 'img'], ['音乐', 'f'], ['视频', 'f'], ['打印文件夹', 'f', '', 'dup']]],
+    ['网络位置', [['共享', 'net'], ['公司盘', 'net']]],
+    ['此电脑', [['系统 (C:)', 'drive'], ['数据 (D:)', 'drive'], ['光盘 (E:)', 'drive'], ['公司盘 (Z:)', 'net', '', 'dup']]],
+  ].filter(([, items]) => items.length);
+  let h = '', rows = 0, dup = 0;
+  for (const [name, items] of groups) {
+    h += `<h4><span>${esc(name)}</span>${ic('chev', 's')}</h4>`;
+    for (const [label, kind, badge = '', mark = ''] of items) {
+      rows++; if (mark) dup++;
+      const icon = kind.startsWith('tray:') ? (kind === 'tray:pic' ? `<span class="thumbt"></span>` : ftile('pdf')) : kind === 'tray' ? ic('tray') : kind === 'ws' ? `<span class="ws" style="background:#5B7FD8">${label[0]}</span>` : sysIcon[kind] ? `<span class="ico">${sysIcon[kind]}</span>` : folder;
+      h += `<div class="r ${mark}">${icon}<span>${esc(label)}</span>${badge ? `<span class="n" style="${badge === '已固定' ? 'color:var(--accent-fg);background:var(--sel)' : ''}">${badge}</span>` : ''}</div>`;
+    }
+  }
+  $('#now').innerHTML = h;
+  window.nowStats = { groups: groups.length, rows, dup };
+}
+
+// ---------- the new sidebar ----------
+const same = (a, b) => a && b && a.toLowerCase() === b.toLowerCase();
+const parentHint = p => { const parts = p.replace(/\\+$/, '').split('\\').filter(Boolean); const par = parts[parts.length - 2] || ''; return par === 'Desktop' ? '桌面' : p.startsWith('\\\\') ? parts[0] : par; };
+function commonItems() {
+  const list = sc().common.filter(x => !removed.has(x.id)).map(x => ({ ...x, pinned: (x.pinned || extraPinned.has(x.id)) && !unpinned.has(x.id) }));
+  list.sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+  // Same names get one level of location so they can be told apart.
+  for (const it of list) if (list.filter(o => o.label === it.label).length > 1) it.hint = parentHint(it.path);
+  return list.slice(0, 6);
+}
+function row(it, group) {
+  const on = same(it.path, sc().cur) && !rowOnTaken;
+  if (on) rowOnTaken = true;
+  const within = !on && it.path && sc().cur.toLowerCase().startsWith(it.path.toLowerCase().replace(/\\+$/, '') + '\\') && (it.ws || group === 'fav');
+  const cls = ['it', on ? 'on' : '', within ? 'within' : '', (it.off || it.ro) ? 'dim' : '', it.indent ? 'indent' : '', hovId === it.id ? 'hov' : ''].join(' ');
+  let tags = '';
+  if (it.last) tags += `<span class="tg acc hide-on-hover">${isSave() ? '上次保存' : '上次'}</span>`;
+  if (it.pulse) tags += `<span class="tg hide-on-hover">Pulse</span>`;
+  if (it.off) tags += `<span class="tg warn">未连接</span>`;
+  if (it.ro) tags += `<span class="tg">只读</span>`;
+  if (within) tags += `<span class="tg hide-on-hover">所在</span>`;
+  let marks = '';
+  if (it.pinned) marks += `<span class="mk hide-on-hover" title="已固定">${ic('pin', 's')}</span>`;
+  if (it.fav) marks += `<span class="mk" title="也在收藏夹里">${ic('star', 's')}</span>`;
+  let meter = '';
+  if (it.used && isSave()) meter = `<span class="meter ${it.used > 75 ? 'low' : ''}" title="${it.free}"><i style="width:${it.used}%"></i></span>`;
+  const acts = group === 'common' ? `<span class="acts"><span class="ab" data-act="pin" data-id="${it.id}" title="${it.pinned ? '从本程序取消固定' : '固定到本程序'}">${ic('pin', 's')}</span><span class="ab" data-act="rm" data-id="${it.id}" title="从常用中移除">${ic('x', 's')}</span></span>` : '';
+  return `<div class="${cls}" data-id="${it.id}" data-group="${group}">${iconOf(it)}<span class="lb">${esc(it.label)}</span>${it.hint ? `<span class="hint">· ${esc(it.hint)}</span>` : ''}<span class="sp"></span>${marks}${tags}${meter}${acts}</div>`;
+}
+let rowOnTaken = false;
+function sidebar() {
+  rowOnTaken = false;
+  const s = sc(), save = isSave(), drag = S === 'drag';
+  const shown = commonItems();
+  const inCommon = p => shown.some(x => same(x.path, p));
+  const group = (key, title, cnt, body, extra = '') => hiddenGroups.has(key) ? '' :
+    `<div class="grp ${closed.has(key) ? 'closed' : ''} ${drag && key !== 'pc' ? 'drop' : ''}" data-g="${key}"><div class="gh" data-gh="${key}"><svg class="i chev"><use href="#i-chev"/></svg><span>${esc(title)}</span>${cnt ? `<span class="cnt">${cnt}</span>` : ''}<span class="sp"></span>${extra}</div><div class="items">${body}</div></div>`;
+  let h = '';
+  // 1. this program's places
+  let body = '';
+  if (drag) body += `<div class="dropslot hot">${ic('pin', 's')}松开固定到 ${esc(s.app)} 常用</div>`;
+  if (s.firstUse) body += `<div class="cap2">还没在 ${esc(s.app)} 里选过位置，先列出你最近在 Pulse 里去过的</div>`;
+  for (const it of shown) {
+    if (undo && undo.before === it.id) body += undoRow();
+    body += row(it, 'common');
+  }
+  if (undo && !undo.before) body += undoRow();
+  h += group('common', `${s.app} 常用`, '', body);
+  // 2. staging tray
+  if (save) h += group('tray', '暂存托盘', String(TRAY.length), `<div class="it" data-id="ts">${ic('tray')}<span class="lb" style="color:var(--accent-fg);font-weight:600">存到暂存托盘</span></div>`);
+  else h += group('tray', '暂存托盘', String(TRAY.length), (drag ? `<div class="dropslot">${ic('tray', 's')}暂存到托盘</div>` : '') + TRAY.map(t => row(t, 'tray')).join(''));
+  // 3. favorites (workspaces first), without what 常用 already shows
+  body = drag ? `<div class="dropslot">${ic('star', 's')}加入收藏夹</div>` : '';
+  for (const f of FAV) {
+    if (f.group) {
+      const open = !closed.has(f.id);
+      body += `<div class="it" data-fold="${f.id}">${folder}<span class="lb">${esc(f.label)}</span><span class="sp"></span><span class="tg">${f.children.length}</span><svg class="i s" style="transform:rotate(${open ? 0 : -90}deg);color:var(--text3)"><use href="#i-chev"/></svg></div>`;
+      if (open) for (const c of f.children) body += row({ ...c, indent: true }, 'fav');
+      continue;
+    }
+    if (inCommon(f.path)) continue;
+    body += row(f, 'fav');
+  }
+  h += group('fav', '收藏夹', '', body);
+  // 4. this PC: a fixed map, always complete
+  // The four standard folders as one row of tiles: always in the same place, three rows saved.
+  const tiles = PC.filter(p => ['desk', 'down', 'doc', 'img'].includes(p.sys));
+  body = `<div class="tiles">${tiles.map(p => { const on = same(p.path, s.cur) && !rowOnTaken; if (on) rowOnTaken = true; return `<div class="tl ${on ? 'on' : ''} ${hovId === p.id ? 'hov' : ''}" data-id="${p.id}" data-group="pc">${iconOf(p)}<span class="lb">${esc(p.label)}</span></div>`; }).join('')}</div>`;
+  // An empty optical drive only matters when saving (it is read-only).
+  body += PC.filter(p => !p.sep && !tiles.includes(p) && (!p.ro || save)).map(p => row(p, 'pc')).join('');
+  h += group('pc', '此电脑', '', body);
+  if (hiddenGroups.size) h += `<div class="hiddenlink">${ic('eye', 's')}已隐藏 ${hiddenGroups.size} 组 · <b data-showhidden="1">显示</b></div>`;
+  if (S === 'narrow') h += `<div class="railx" title="展开侧栏">${ic('rail')}</div>`;
+  $('#side').innerHTML = h;
+}
+function undoRow() { return `<div class="undo" title="已从常用中移除「${esc(undo.label)}」"><span class="ul">已移除「${esc(undo.label)}」</span><b data-undo="1">撤销</b></div>`; }
+
+// ---------- dialog chrome ----------
+function chrome() {
+  const s = sc(), save = isSave();
+  $('#win').classList.toggle('narrow', S === 'narrow');
+  $('#appmark').textContent = s.mark[0]; $('#appmark').style.background = s.mark[1];
+  $('#wtitle').innerHTML = `${s.mode}<small>${s.app}</small>`;
+  $('#addr').innerHTML = s.crumbs.map((c, i) => `<span class="crumb ${i === s.crumbs.length - 1 ? 'last' : ''}">${esc(c)}</span>`).join('<span class="sep">›</span>');
+  $('#strip').innerHTML = `<span class="cap">已打开的文件夹</span><span class="chip ${save ? 'on' : ''}">${ic('tab', 's')}设计稿-v3 <span class="q">Pulse 标签页</span><span class="kc">Alt 1</span></span><span class="chip">${ic('win', 's')}报价单 <span class="q">资源管理器窗口</span><span class="kc">Alt 2</span></span>`;
+  const L = LIST[S === 'save' ? 'save' : S === 'first' ? 'first' : 'open'];
+  const tile = e => e === 'dir' ? folder : `<span class="ft" style="background:${{ pdf: '#D64545', png: '#2E9E6A', psd: '#1473E6' }[e]}">${e.toUpperCase()}</span>`;
+  $('#list').innerHTML = L.map(([e, n, t, s2]) => `<div class="row ${S === 'drag' && n === '报价单' ? 'drag' : ''}"><span>${tile(e)}</span><span>${esc(n)}</span><span class="m">${t}</span><span class="m" style="text-align:right">${s2}</span></div>`).join('');
+  $('#foot').innerHTML = `<div class="frow"><span style="color:var(--text2);width:56px;flex:none">${save ? '文件名' : '文件名'}</span><div class="field">${save ? 'banner-v4' : '输入文件名，或从上方选择'}</div><div class="btn" style="color:var(--text2)">${save ? 'PNG' : '所有文件 (*.*)'} ▾</div></div>
+    <div class="frow"><span class="status" id="status">${statusText()}</span><span class="sp"></span><button class="btn">取消</button><button class="btn pri">${save ? '保存' : '打开'}</button></div>`;
+}
+function statusText() {
+  if (S === 'drag') return `${ic('pin', 's')}拖到「${sc().app} 常用」= 固定到本程序 · 拖到「收藏夹」= 加入收藏夹 · 拖到「暂存托盘」= 暂存`;
+  if (S === 'narrow') return '窗口太窄：侧栏收成图标栏，悬停看名字';
+  if (S === 'first') return `${sc().app} 第一次打开对话框 · 选过之后「常用」就换成它自己的记录`;
+  if (isSave()) return '正在看的文件夹在侧栏里高亮；在工作区里面时，工作区左边有细线';
+  return '悬停「常用」里的一项：右边出现 固定 和 ×';
+}
+
+// ---------- tooltip, menus, drag ghost ----------
+function fx() {
+  let h = '';
+  const w = $('#win').getBoundingClientRect();
+  const findAll = id => { const c = commonItems().find(x => x.id === id); return c || [...TRAY, ...FAV, ...FAV.flatMap(f => f.children || []), ...PC].find(x => x.id === id); };
+  if (hovId) {
+    const el = document.querySelector(`#side [data-id="${hovId}"]`), it = findAll(hovId);
+    if (el && it) {
+      const r = el.getBoundingClientRect();
+      const left = S === 'narrow' ? r.right - w.left + 6 : r.left - w.left + 8, top = S === 'narrow' ? r.top - w.top : r.bottom - w.top + 4;
+      h += `<div class="tip" style="left:${left}px;top:${top}px">${esc(it.label)}${it.hint ? ' · ' + esc(it.hint) : ''}<small>${esc(it.path || '')}${it.free ? ' · ' + it.free : ''}${it.off ? ' · 未连接，点一下重新连接' : ''}</small></div>`;
+    }
+  }
+  if (menuAt) {
+    const { kind, id, x, y } = menuAt;
+    const it = id ? findAll(id) : null;
+    let m = '';
+    if (kind === 'item') {
+      const common = sc().common.some(c => c.id === id);
+      const pinned = common && commonItems().find(c => c.id === id)?.pinned;
+      if (common) m += `<div class="mi" data-mact="pin" data-id="${id}">${ic('pin', 's')}${pinned ? '从本程序取消固定' : '固定到本程序'}</div><div class="mi" data-mact="rm" data-id="${id}">${ic('x', 's')}从常用中移除</div><div class="msep"></div>`;
+      m += `<div class="mi">${ic('star', 's')}加入收藏夹</div><div class="mi">${ic('open', 's')}在 Pulse 新标签页打开<span class="k">中键</span></div><div class="mi">${ic('copy', 's')}复制路径</div>`;
+      if (!common) m += `<div class="msep"></div><div class="mi">${ic('eye', 's')}在此对话框隐藏</div>`;
+    } else {
+      m += `<div class="mi" data-mact="fold" data-g="${id}">${ic('chev', 's')}${closed.has(id) ? '展开' : '折叠'}</div><div class="mi" data-mact="hideg" data-g="${id}">${ic('eye', 's')}隐藏这一组</div><div class="msep"></div><div class="mh">显示的分组</div>`;
+      for (const [k, n] of [['common', `${sc().app} 常用`], ['tray', '暂存托盘'], ['fav', '收藏夹'], ['pc', '此电脑']])
+        m += `<div class="mi" data-mact="toggleg" data-g="${k}"><span class="ck">${hiddenGroups.has(k) ? '' : ic('check', 's')}</span>${n}</div>`;
+    }
+    h += `<div class="menu" style="left:${x}px;top:${y}px">${m}</div>`;
+  }
+  if (S === 'drag') {
+    const slot = document.querySelector('#side .dropslot.hot');
+    if (slot) {
+      const r = slot.getBoundingClientRect();
+      h += `<div class="dghost" style="left:${r.left - w.left + 150}px;top:${r.top - w.top + 14}px"><svg class="cur" viewBox="0 0 12 18" width="12" height="18"><path d="M1 1v14l3.6-3.4L7 17l2.4-1-2.4-5.2H12z" fill="#fff" stroke="#000" stroke-width="1"/></svg><span class="gb" style="background:var(--card);color:var(--text);border:1px solid var(--stroke2);font-weight:400">${folder}报价单</span></div>`;
+    }
+  }
+  $('#fx').innerHTML = h;
+}
+let toastT = 0;
+function toast(m, stay) { const t = $('#toast'); t.textContent = m; t.classList.add('show'); clearTimeout(toastT); if (!stay) toastT = setTimeout(() => t.classList.remove('show'), 2400); }
+
+// Measured, not estimated: how many visible heights each sidebar needs.
+function measure() {
+  const n = $('#now'), sd = $('#side');
+  const nowScreens = (n.scrollHeight / sd.clientHeight).toFixed(1), newScreens = (sd.scrollHeight / sd.clientHeight).toFixed(1);
+  const st = window.nowStats;
+  $('#nowsum').innerHTML = `<b style="color:var(--text)">${st.groups} 组 · ${st.rows} 行</b>，其中 <span style="color:var(--bad)">${st.dup} 行</span>重复或分不清；放进同样高的侧栏要 ${nowScreens} 屏`;
+  const groups = sd.querySelectorAll('.grp').length, rows = sd.querySelectorAll('.it, .tl').length;
+  $('#capnew').textContent = `${groups} 组 · ${rows} 项，${newScreens > 1 ? `${newScreens} 屏看完` : '一屏放下'} · 可以直接试：悬停、右键、中键、点 ×、折叠分组`;
+}
+function render() { nowColumn(); chrome(); sidebar(); fx(); measure(); }
+
+// ---------- events ----------
+document.addEventListener('click', e => {
+  const t = e.target;
+  if (menuAt && !t.closest('.menu')) { menuAt = null; fx(); }
+  const b = t.closest('[data-s],[data-t],[data-act],[data-undo],[data-mact],[data-gh],[data-fold],[data-showhidden]');
+  if (!b) return;
+  if (b.dataset.s) { S = b.dataset.s; removed.clear(); undo = null; hovId = ''; menuAt = null; extraPinned.clear(); unpinned.clear(); document.querySelectorAll('#scen button').forEach(x => x.setAttribute('aria-pressed', x === b)); render(); return; }
+  if (b.dataset.t) { document.documentElement.dataset.theme = b.dataset.t; document.querySelectorAll('#theme button').forEach(x => x.setAttribute('aria-pressed', x === b)); return; }
+  if (b.dataset.act || b.dataset.mact) {
+    const a = b.dataset.act || b.dataset.mact, id = b.dataset.id, g = b.dataset.g;
+    if (a === 'rm') { const list = commonItems(); const i = list.findIndex(x => x.id === id); const it = list[i]; removed.add(id); undo = { id, label: it.label + (it.hint ? ' · ' + it.hint : ''), before: list[i + 1]?.id }; clearTimeout(window.undoT); window.undoT = setTimeout(() => { undo = null; render(); }, 5000); }
+    if (a === 'pin') { const it = commonItems().find(x => x.id === id); if (it.pinned) { unpinned.add(id); extraPinned.delete(id); } else { extraPinned.add(id); unpinned.delete(id); } toast(it.pinned ? `已取消固定「${it.label}」` : `已固定到 ${sc().app} 常用`); }
+    if (a === 'fold') { closed.has(g) ? closed.delete(g) : closed.add(g); }
+    if (a === 'hideg') hiddenGroups.add(g);
+    if (a === 'toggleg') hiddenGroups.has(g) ? hiddenGroups.delete(g) : hiddenGroups.add(g);
+    menuAt = null; render(); return;
+  }
+  if (b.dataset.undo) { removed.delete(undo.id); undo = null; render(); return; }
+  if (b.dataset.gh) { const g = b.dataset.gh; closed.has(g) ? closed.delete(g) : closed.add(g); render(); return; }
+  if (b.dataset.fold) { const g = b.dataset.fold; closed.has(g) ? closed.delete(g) : closed.add(g); render(); return; }
+  if (b.dataset.showhidden) { hiddenGroups.clear(); toast('已显示所有隐藏的位置和分组'); render(); }
+});
+document.addEventListener('contextmenu', e => {
+  const it = e.target.closest('#side [data-group]'), gh = e.target.closest('#side .gh');
+  if (!it && !gh) return;
+  e.preventDefault();
+  const w = $('#win').getBoundingClientRect();
+  menuAt = it ? { kind: 'item', id: it.dataset.id, x: e.clientX - w.left, y: e.clientY - w.top } : { kind: 'group', id: gh.dataset.gh, x: e.clientX - w.left, y: e.clientY - w.top };
+  fx();
+});
+document.addEventListener('mousedown', e => { if (e.button === 1 && e.target.closest('#side')) e.preventDefault(); });
+document.addEventListener('auxclick', e => {
+  if (e.button !== 1) return;
+  const it = e.target.closest('#side [data-group]');
+  if (!it || it.dataset.group === 'tray') return;
+  e.preventDefault();
+  toast(`中键 · 已在 Pulse 新标签页打开「${it.querySelector('.lb').textContent}」`);
+});
+$('#side').addEventListener('mouseover', e => { const it = e.target.closest('[data-group]'); const id = it ? it.dataset.id : ''; if (id !== hovId) { hovId = id; document.querySelectorAll('#side .it.hov').forEach(x => x.classList.remove('hov')); fx(); } });
+$('#side').addEventListener('mouseleave', () => { hovId = ''; fx(); });
+
+const Q = new URLSearchParams(location.search);
+if (Q.get('theme')) document.querySelector(`#theme [data-t="${Q.get('theme')}"]`)?.click();
+if (Q.get('s')) document.querySelector(`#scen [data-s="${Q.get('s')}"]`)?.click();
+render();
+if (Q.get('hover')) { hovId = Q.get('hover'); sidebar(); fx(); }
+if (Q.get('rm')) { const b = document.createElement('span'); b.dataset.act = 'rm'; b.dataset.id = Q.get('rm'); document.body.appendChild(b); b.click(); clearTimeout(window.undoT); b.remove(); }
+if (Q.get('menu')) { const [kind, id, x, y] = Q.get('menu').split(','); menuAt = { kind, id, x: +x, y: +y }; fx(); }
+</script>
+</body>
+</html>

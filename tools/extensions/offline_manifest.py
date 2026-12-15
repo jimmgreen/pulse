@@ -53,7 +53,7 @@ REMOVED_DECLARATIVE_FIELDS: tuple[str, ...] = (
 ALLOWED_ROOT_FIELDS = frozenset({"apiVersion", "id", "name", "resources", "native", "activation", "contributes", "showcase"})
 ALLOWED_NATIVE_FIELDS = frozenset({"version", "architecture", "library", "sha256", "files"})
 ALLOWED_SIDECAR_FIELDS = frozenset({"path", "sha256"})
-ALLOWED_CONTRIBUTES_FIELDS = frozenset({"icons", "commands", "fileHandlers"})
+ALLOWED_CONTRIBUTES_FIELDS = frozenset({"icons", "commands", "fileHandlers", "layouts", "themes", "iconThemes"})
 ALLOWED_FILE_HANDLER_FIELDS = frozenset({
     "id", "displayName", "verbLabel", "extensions", "command",
     "action", "iconResource", "fallbackOnUnassociated",
@@ -68,7 +68,7 @@ ALLOWED_QUICK_ROW_FIELDS = frozenset({"title", "description", "controls"})
 ALLOWED_QUICK_CTRL_FIELDS = frozenset({
     "kind", "state", "command", "label", "width", "options", "disabledWhen", "disabledLabel",
 })
-SHOWCASE_CATEGORIES = frozenset({"archive", "preview", "search", "ai", "files", "utility"})
+SHOWCASE_CATEGORIES = frozenset({"archive", "preview", "search", "ai", "files", "utility", "layout", "theme"})
 FORBIDDEN_ASSOCIATION_EXTENSIONS = frozenset({
     ".exe", ".com", ".bat", ".cmd", ".msi", ".msp", ".mst", ".scr", ".pif",
     ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".ps1", ".psm1", ".psd1",
@@ -402,6 +402,467 @@ def _parse_shortcut_vk(key: object) -> int | None:
     return None
 
 
+MAX_CONTRIBUTED_LAYOUTS = 8
+MAX_LAYOUT_EXTENSIONS = 8
+MAX_LAYOUT_PROFILE_BYTES = 16384
+
+
+def _layouts_error(layouts: object) -> str:
+    """contributes.layouts, as manifest.cpp ParseContributedLayouts checks it."""
+    if not isinstance(layouts, list) or not 1 <= len(layouts) <= MAX_CONTRIBUTED_LAYOUTS:
+        return "contributes.layouts: expected an array of 1-8 layouts"
+    seen: set[str] = set()
+    for idx, item in enumerate(layouts):
+        if (not isinstance(item, dict) or not {"id", "name", "profile"} <= set(item.keys())
+                or not set(item.keys()) <= {"id", "name", "profile", "optionalExtensions"}):
+            return f"contributes.layouts[{idx}]: expected id, name and profile"
+        lid = item.get("id")
+        if not _valid_id(lid, MAX_ID_BYTES) or str(lid) in seen:
+            return f"contributes.layouts[{idx}]: invalid or duplicate layout id"
+        seen.add(str(lid))
+        if not _valid_localized_or_plain(item.get("name"), MAX_LABEL_BYTES, allow_empty=False):
+            return f"contributes.layouts[{idx}]: invalid name"
+        optional = item.get("optionalExtensions", [])
+        if (not isinstance(optional, list) or len(optional) > MAX_LAYOUT_EXTENSIONS
+                or not all(_valid_id(ext, MAX_ID_BYTES) for ext in optional) or len(set(optional)) != len(optional)):
+            return f"contributes.layouts[{idx}]: optionalExtensions: expected up to 8 distinct package ids"
+        profile = item.get("profile")
+        if (not isinstance(profile, dict) or profile.get("pulseUiProfile") != 1 or isinstance(profile.get("pulseUiProfile"), bool)
+                or profile.get("base") not in ("zen", "standard", "pro")):
+            return f"contributes.layouts[{idx}]: profile needs pulseUiProfile 1 and base zen, standard or pro"
+        if len(json.dumps(profile, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > MAX_LAYOUT_PROFILE_BYTES:
+            return f"contributes.layouts[{idx}]: profile exceeds 16384 bytes"
+    return ""
+
+
+MAX_CONTRIBUTED_THEMES = 8
+# The color tokens of src/ui/theme_tokens.h, in its order (test_offline_manifest_themes.py
+# checks the two lists match).
+THEME_TOKENS: tuple[str, ...] = (
+    "background", "text", "textSecondary", "textDisabled",
+    "fillHover", "fillPressed", "fillSelected", "fillSelectedInactive",
+    "listSelectedStart", "listSelectedEnd", "listSelectedOutline", "fillInput",
+    "fillInputHover", "fillInputFocus", "strokeCard", "strokeDivider",
+    "strokeInputBottom", "surfaceTitle", "surfaceSheet", "surfaceCard",
+    "surfaceFlyout", "danger", "iconFolder", "iconFile",
+    "scrollbarThumb", "headerBackground", "tabBackground", "tabActiveBackground",
+    "statusBackground", "addressBackground",
+    "surfacePaneInactive", "fillInputDisabled", "accentHover", "accentPressed",
+    "accentText", "success", "warning", "info",
+)
+THEME_METRIC_BOUNDS: dict[str, tuple[int, int]] = {
+    "radiusWindow": (0, 24),
+    "radiusControl": (0, 16),
+    "radiusFlyout": (0, 20),
+    "focusRing": (1, 4),
+    "scrollbarWidth": (2, 12),
+}
+THEME_MATERIAL_EFFECTS = frozenset({"none", "acrylic-material", "mica", "mica-alt", "liquid-glass"})
+THEME_GLASS_STYLES = ("clear", "balanced", "frosted", "prism")
+THEME_GLASS_INT_BOUNDS = {
+    "opacity": (0, 100), "thickness": (6, 64), "dispersion": (0, 50),
+    "glare": (0, 120), "angle": (-180, 180), "frost": (0, 100),
+}
+THEME_MATERIAL_INT_BOUNDS: dict[str, tuple[int, int]] = {
+    "panelTransparency": (0, 90),
+    "wallpaperBlur": (0, 40),
+    "frameTransparency": (0, 100),
+}
+MAX_CONTRIBUTED_ICON_THEMES = 8
+MAX_ICON_THEME_FILE_EXTENSIONS = 256
+MAX_ICON_THEME_FILE_NAMES = 128
+MAX_ICON_THEME_FOLDER_NAMES = 128
+MAX_ASSET_REL_PATH_BYTES = 256
+MAX_ASSET_PATH_SEGMENTS = 8
+ICON_ASSET_EXTENSIONS = frozenset({".svg"})
+WALLPAPER_ASSET_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+ALL_VISUAL_ASSET_EXTENSIONS = ICON_ASSET_EXTENSIONS | WALLPAPER_ASSET_EXTENSIONS
+_THEME_COLOR = re.compile(r"^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$")
+
+
+def _is_reserved_windows_stem(lower_stem: str) -> bool:
+    if lower_stem in ("con", "prn", "aux", "nul", "clock$", "conin$", "conout$"):
+        return True
+    return len(lower_stem) == 4 and lower_stem[:3] in ("com", "lpt") and "1" <= lower_stem[3] <= "9"
+
+
+def is_safe_asset_rel_path(value: object, allowed_exts: frozenset[str]) -> bool:
+    """Pure syntax check matching manifest.cpp IsSafePackageAssetRelPath."""
+    if not isinstance(value, str) or not allowed_exts:
+        return False
+    try:
+        encoded = value.encode("utf-8")
+    except UnicodeError:
+        return False
+    if not (1 <= len(encoded) <= MAX_ASSET_REL_PATH_BYTES):
+        return False
+    if value.startswith("/") or value.endswith("/") or ".." in value or "//" in value:
+        return False
+    for b in encoded:
+        if b < 0x20 or b == 0x7F:
+            return False
+    if any(ch in value for ch in '\\:<>"|?*'):
+        return False
+    segments = value.split("/")
+    if not (1 <= len(segments) <= MAX_ASSET_PATH_SEGMENTS):
+        return False
+    for seg in segments:
+        if not seg or len(seg.encode("utf-8")) > 128:
+            return False
+        if seg in (".", "..") or seg.startswith(" ") or seg.endswith(" ") or seg.endswith("."):
+            return False
+        stem = seg.split(".", 1)[0].lower().rstrip(" .")
+        if not stem or _is_reserved_windows_stem(stem):
+            return False
+    if value.lower() in ("manifest.json", "package.json", "assets.sha256.json"):
+        return False
+    last = segments[-1]
+    dot = last.rfind(".")
+    if dot <= 0 or dot + 1 >= len(last):
+        return False
+    return last[dot:].lower() in allowed_exts
+
+
+def collect_manifest_assets(manifest: dict) -> list[tuple[str, str]]:
+    """Collect sorted unique (relative_path, kind) pairs declared by themes and iconThemes."""
+    contributes = manifest.get("contributes") if isinstance(manifest, dict) else None
+    if not isinstance(contributes, dict):
+        return []
+    found: dict[str, str] = {}
+    for icon_theme in contributes.get("iconThemes") or []:
+        if not isinstance(icon_theme, dict):
+            continue
+        for key in ("defaultFile", "defaultFolder", "defaultFolderOpen"):
+            val = icon_theme.get(key)
+            if isinstance(val, str) and val and not val.startswith("icon:"):
+                found.setdefault(val, "icon")
+        for map_key in ("fileExtensions", "fileNames", "folderNames"):
+            mapping = icon_theme.get(map_key)
+            if isinstance(mapping, dict):
+                for val in mapping.values():
+                    if isinstance(val, str) and val and not val.startswith("icon:"):
+                        found.setdefault(val, "icon")
+    for theme in contributes.get("themes") or []:
+        if not isinstance(theme, dict):
+            continue
+        wp = theme.get("wallpaper")
+        if isinstance(wp, str) and wp:
+            found.setdefault(wp, "wallpaper")
+        elif isinstance(wp, dict):
+            for side in ("light", "dark"):
+                val = wp.get(side)
+                if isinstance(val, str) and val:
+                    found.setdefault(val, "wallpaper")
+    return sorted(found.items(), key=lambda pair: pair[0])
+
+
+def theme_token_names() -> tuple[str, ...]:
+    return THEME_TOKENS
+
+
+def _theme_colors_error(colors: object, at: str, tokens: frozenset[str]) -> str:
+    if not isinstance(colors, dict):
+        return at + "expected an object of theme tokens"
+    for name, value in colors.items():
+        if name not in tokens:
+            return at + "unknown theme token " + str(name)
+        if not isinstance(value, str) or not _THEME_COLOR.match(value):
+            return at + str(name) + " must be #RRGGBB or #RRGGBBAA"
+    return ""
+
+
+def _theme_metrics_error(metrics: object, at: str) -> str:
+    if not isinstance(metrics, dict) or not set(metrics.keys()) <= set(THEME_METRIC_BOUNDS.keys()):
+        return (
+            at
+            + "expected an object containing only radiusWindow, radiusControl, "
+            + "radiusFlyout, focusRing and scrollbarWidth"
+        )
+    for name, value in metrics.items():
+        lo, hi = THEME_METRIC_BOUNDS[name]
+        if not _is_strict_number(value, float(lo), float(hi)):
+            return f"{at}{name} must be a number in [{lo}, {hi}]"
+    return ""
+
+
+def _theme_wallpaper_error(wallpaper: object, at: str) -> str:
+    if isinstance(wallpaper, str):
+        if not is_safe_asset_rel_path(wallpaper, WALLPAPER_ASSET_EXTENSIONS):
+            return at + "wallpaper must be a safe relative .png/.jpg/.jpeg/.webp path"
+        return ""
+    if not isinstance(wallpaper, dict) or not set(wallpaper.keys()) <= {"light", "dark"}:
+        return at + "wallpaper must be a relative image path or an object containing only light and/or dark"
+    if not wallpaper:
+        return at + "wallpaper object must set light and/or dark"
+    for side in ("light", "dark"):
+        if side in wallpaper and not is_safe_asset_rel_path(wallpaper[side], WALLPAPER_ASSET_EXTENSIONS):
+            return f"{at}wallpaper.{side} must be a safe relative .png/.jpg/.jpeg/.webp path"
+    return ""
+
+
+def _theme_material_integer(value: object, lo: int, hi: int) -> bool:
+    # The host's JSON representation accepts 6 and 6.0, not booleans or fractional values.
+    return (type(value) in (int, float) and lo <= value <= hi and value == int(value))
+
+
+def _theme_glass_error(glass: object, at: str) -> str:
+    allowed = {"style", "ior", "tint", *THEME_GLASS_INT_BOUNDS}
+    if not isinstance(glass, dict) or not glass.keys() <= allowed:
+        return at + "expected only style, opacity, thickness, ior, dispersion, glare, angle, frost and tint"
+    if "style" in glass and glass["style"] not in THEME_GLASS_STYLES:
+        return at + "style must be clear, balanced, frosted or prism"
+    for name, (lo, hi) in THEME_GLASS_INT_BOUNDS.items():
+        if name in glass and not _theme_material_integer(glass[name], lo, hi):
+            return f"{at}{name} must be an integer in [{lo}, {hi}]"
+    if "ior" in glass:
+        n = glass["ior"]
+        if type(n) not in (int, float) or not 1.05 <= n <= 2.40:
+            return at + "ior must be a number in [1.05, 2.40]"
+    if "tint" in glass:
+        tint = glass["tint"]
+        if isinstance(tint, str):
+            valid = bool(_THEME_COLOR.fullmatch(tint))
+        else:
+            valid = (isinstance(tint, dict) and bool(tint) and tint.keys() <= {"light", "dark"}
+                     and all(isinstance(v, str) and _THEME_COLOR.fullmatch(v) for v in tint.values()))
+        if not valid:
+            return at + "tint must be #RRGGBB, #RRGGBBAA or {light?, dark?} of those"
+    return ""
+
+
+def _theme_material_error(material: object, at: str) -> str:
+    allowed = {"effect", "glass", *THEME_MATERIAL_INT_BOUNDS}
+    if not isinstance(material, dict) or not material.keys() <= allowed:
+        return at + "expected only effect, panelTransparency, wallpaperBlur, frameTransparency and glass"
+    if "effect" in material:
+        eff = material["effect"]
+        if not isinstance(eff, str) or eff not in THEME_MATERIAL_EFFECTS:
+            return at + "effect must be none, acrylic-material, mica, mica-alt or liquid-glass"
+    for name, (lo, hi) in THEME_MATERIAL_INT_BOUNDS.items():
+        if name in material and not _theme_material_integer(material[name], lo, hi):
+            return f"{at}{name} must be an integer in [{lo}, {hi}]"
+    if "glass" in material:
+        return _theme_glass_error(material["glass"], at + "glass: ")
+    return ""
+
+
+THEME_ICON_TONES = ("nav", "clip", "new", "edit", "danger", "view", "place")
+THEME_APPEARANCE_CHOICES: dict[str, tuple[str, ...]] = {
+    "contrast": ("soft", "standard", "high"),
+    "selection": ("bar", "fill", "outline"),
+    "tabs": ("card", "line", "pill"),
+}
+
+
+def _theme_appearance_error(appearance: object, at: str) -> str:
+    """contributes.themes[].appearance, as manifest.cpp ParseThemeAppearance checks it."""
+    if not isinstance(appearance, dict) or not set(appearance.keys()) <= {"contrast", "selection", "tabs", "icons"}:
+        return at + "expected an object containing only contrast, selection, tabs and icons"
+    for name, choices in THEME_APPEARANCE_CHOICES.items():
+        if name in appearance and (not isinstance(appearance[name], str) or appearance[name] not in choices):
+            return f"{at}{name} must be one of {', '.join(choices)}"
+    if "icons" in appearance:
+        icons = appearance["icons"]
+        if not isinstance(icons, dict) or not set(icons.keys()) <= {"twoTone", "stroke", "tones"}:
+            return at + "icons: expected an object containing only twoTone, stroke and tones"
+        if "tones" in icons:
+            tones = icons["tones"]
+            if (not isinstance(tones, dict) or not tones or not set(tones.keys()) <= set(THEME_ICON_TONES)
+                    or not all(isinstance(v, str) and re.match(r"^#[0-9A-Fa-f]{6}$", v) for v in tones.values())):
+                return at + "icons.tones: expected #RRGGBB colours for nav, clip, new, edit, danger, view or place"
+        if "twoTone" in icons and not isinstance(icons["twoTone"], bool):
+            return at + "icons.twoTone must be true or false"
+        if "stroke" in icons and not _is_strict_number(icons["stroke"], 1.25, 2.25):
+            return at + "icons.stroke must be a number in [1.25, 2.25]"
+    return ""
+
+
+def _themes_error(themes: object, layout_ids: set[str], icon_theme_ids: set[str] = frozenset()) -> str:
+    """contributes.themes, as manifest.cpp ParseContributedThemes checks it."""
+    if not isinstance(themes, list) or not 1 <= len(themes) <= MAX_CONTRIBUTED_THEMES:
+        return "contributes.themes: expected an array of 1-8 themes"
+    tokens = frozenset(theme_token_names())
+    seen: set[str] = set()
+    for idx, item in enumerate(themes):
+        at = f"contributes.themes[{idx}]: "
+        if not isinstance(item, dict) or not set(item.keys()) <= {
+            "id", "name", "base", "accent", "accentDark", "variantNames", "light", "dark", "metrics", "wallpaper",
+            "material", "appearance", "layout", "iconTheme",
+        }:
+            return at + "unexpected or malformed field"
+        tid = item.get("id")
+        if not _valid_id(tid, MAX_ID_BYTES) or str(tid) in seen:
+            return at + "invalid or duplicate theme id"
+        seen.add(str(tid))
+        if not _valid_localized_or_plain(item.get("name"), MAX_LABEL_BYTES, allow_empty=False):
+            return at + "invalid name"
+        if "base" in item and item["base"] not in ("system", "light", "dark"):
+            return at + "base must be system, light or dark"
+        if "accent" in item and (not isinstance(item["accent"], str) or not re.match(r"^#[0-9A-Fa-f]{6}$", item["accent"])):
+            return at + "accent must be #RRGGBB"
+        if "accentDark" in item:
+            if not isinstance(item["accentDark"], str) or not re.match(r"^#[0-9A-Fa-f]{6}$", item["accentDark"]):
+                return at + "accentDark must be #RRGGBB"
+            if "accent" not in item:
+                return at + "accentDark needs accent"
+        if "variantNames" in item:
+            variants = item["variantNames"]
+            if (not isinstance(variants, dict) or not set(variants.keys()) <= {"light", "dark"} or
+                    not all(look in variants and _valid_localized_or_plain(variants[look], MAX_LABEL_BYTES, allow_empty=False)
+                            for look in ("light", "dark"))):
+                return at + "variantNames must set both light and dark names"
+        for look in ("light", "dark"):
+            if look in item:
+                error = _theme_colors_error(item[look], at + look + ": ", tokens)
+                if error:
+                    return error
+        if "metrics" in item:
+            error = _theme_metrics_error(item["metrics"], at + "metrics: ")
+            if error:
+                return error
+        if "wallpaper" in item:
+            error = _theme_wallpaper_error(item["wallpaper"], at)
+            if error:
+                return error
+        if "material" in item:
+            error = _theme_material_error(item["material"], at + "material: ")
+            if error:
+                return error
+        if "appearance" in item:
+            error = _theme_appearance_error(item["appearance"], at + "appearance: ")
+            if error:
+                return error
+        if "layout" in item and (not isinstance(item["layout"], str) or item["layout"] not in layout_ids):
+            return at + "layout must name one of contributes.layouts"
+        if "iconTheme" in item and (not isinstance(item["iconTheme"], str) or item["iconTheme"] not in icon_theme_ids):
+            return at + "iconTheme must name one of contributes.iconThemes"
+        has_colors = bool(item.get("light")) or bool(item.get("dark"))
+        has_metrics = bool(item.get("metrics"))
+        has_wallpaper = "wallpaper" in item
+        material = item.get("material", {})
+        has_material = any(k != "glass" or v for k, v in material.items())
+        has_appearance = bool(item.get("appearance"))
+        if ("accent" not in item and not has_colors and not has_metrics and not has_wallpaper and not has_material
+                and not has_appearance):
+            return at + "a theme sets an accent or colors for light or dark, or metrics, wallpaper, material or appearance"
+    return ""
+
+
+def _valid_icon_theme_name_key(key: object) -> bool:
+    if not isinstance(key, str):
+        return False
+    encoded = key.encode("utf-8")
+    if not (1 <= len(encoded) <= 128) or key in (".", ".."):
+        return False
+    visible = False
+    for b in encoded:
+        if b < 0x20 or b == 0x7F:
+            return False
+        if b != 0x20:
+            visible = True
+    if not visible:
+        return False
+    return not any(ch in key for ch in '/\\:<>"|?*')
+
+
+def _valid_icon_theme_ext_key(ext: object) -> bool:
+    if not isinstance(ext, str):
+        return False
+    if not (2 <= len(ext.encode("utf-8")) <= 32) or not ext.startswith(".") or ext.endswith(".") or ".." in ext:
+        return False
+    if not (ext[1].isascii() and ext[1].isalnum() and not ext[1].isupper()):
+        return False
+    return bool(_EXT_RE.fullmatch(ext))
+
+
+def _icon_theme_ref_error(value: object, at: str, valid_icon_ref) -> str:
+    if not isinstance(value, str):
+        return at + "icon reference must be a string"
+    if not (1 <= len(value.encode("utf-8")) <= MAX_ASSET_REL_PATH_BYTES):
+        return at + "icon reference must be 1..256 bytes"
+    if value.startswith("icon:"):
+        token = value[5:]
+        if not valid_icon_ref(token):
+            return at + "unknown icon reference (expected contributes.icons or built-in icon id)"
+        return ""
+    if not is_safe_asset_rel_path(value, ICON_ASSET_EXTENSIONS):
+        return at + "icon asset path must be a safe relative .svg path or icon:<id>"
+    return ""
+
+
+def _icon_theme_map_error(mapping: object, max_entries: int, is_ext: bool, at: str, valid_icon_ref) -> str:
+    if not isinstance(mapping, dict) or len(mapping) > max_entries:
+        return f"{at}expected an object of at most {max_entries} entries"
+    seen_lower: set[str] = set()
+    for key, val in mapping.items():
+        if is_ext:
+            if not _valid_icon_theme_ext_key(key):
+                return f"{at}invalid lowercase dotted extension key '{key}'"
+        else:
+            if not _valid_icon_theme_name_key(key):
+                return at + "invalid file or folder name key"
+        lowered = key.lower() if key.isascii() else "".join(ch.lower() if "A" <= ch <= "Z" else ch for ch in key)
+        if lowered in seen_lower:
+            return at + "duplicate key (case-insensitive)"
+        seen_lower.add(lowered)
+        err = _icon_theme_ref_error(val, f"{at}{key}: ", valid_icon_ref)
+        if err:
+            return err
+    return ""
+
+
+def _icon_themes_error(icon_themes: object, valid_icon_ref) -> str:
+    """contributes.iconThemes, as manifest.cpp ParseContributedIconThemes checks it."""
+    if not isinstance(icon_themes, list) or not (1 <= len(icon_themes) <= MAX_CONTRIBUTED_ICON_THEMES):
+        return f"contributes.iconThemes: expected an array of 1-{MAX_CONTRIBUTED_ICON_THEMES} icon themes"
+    allowed = {
+        "id", "name", "base", "defaultFile", "defaultFolder", "defaultFolderOpen",
+        "fileExtensions", "fileNames", "folderNames",
+    }
+    seen_ids: set[str] = set()
+    for idx, item in enumerate(icon_themes):
+        at = f"contributes.iconThemes[{idx}]: "
+        if not isinstance(item, dict) or not set(item.keys()) <= allowed:
+            return at + "unexpected or malformed field"
+        iid = item.get("id")
+        if not _valid_id(iid, MAX_ID_BYTES) or str(iid) in seen_ids:
+            return at + "invalid or duplicate icon theme id"
+        seen_ids.add(str(iid))
+        if not _valid_localized_or_plain(item.get("name"), MAX_LABEL_BYTES, allow_empty=False):
+            return at + "invalid name"
+        if "base" in item and item["base"] not in ("fallback", "replace"):
+            return at + "base must be fallback or replace"
+        for ref_key in ("defaultFile", "defaultFolder", "defaultFolderOpen"):
+            if ref_key in item:
+                err = _icon_theme_ref_error(item[ref_key], f"{at}{ref_key}: ", valid_icon_ref)
+                if err:
+                    return err
+        if "fileExtensions" in item:
+            err = _icon_theme_map_error(
+                item["fileExtensions"], MAX_ICON_THEME_FILE_EXTENSIONS, True, at + "fileExtensions: ", valid_icon_ref
+            )
+            if err:
+                return err
+        if "fileNames" in item:
+            err = _icon_theme_map_error(
+                item["fileNames"], MAX_ICON_THEME_FILE_NAMES, False, at + "fileNames: ", valid_icon_ref
+            )
+            if err:
+                return err
+        if "folderNames" in item:
+            err = _icon_theme_map_error(
+                item["folderNames"], MAX_ICON_THEME_FOLDER_NAMES, False, at + "folderNames: ", valid_icon_ref
+            )
+            if err:
+                return err
+        has_any = any(
+            k in item for k in ("defaultFile", "defaultFolder", "defaultFolderOpen")
+        ) or any(bool(item.get(k)) for k in ("fileExtensions", "fileNames", "folderNames"))
+        if not has_any:
+            return at + "icon theme must define at least one icon rule or default"
+    return ""
+
+
 def validate_manifest_bytes(data: bytes, path_str: str = "<memory>") -> dict:
     if len(data) > MAX_MANIFEST_BYTES:
         return {
@@ -544,7 +1005,7 @@ def validate_manifest_bytes(data: bytes, path_str: str = "<memory>") -> dict:
         if not isinstance(contributes, dict) or not set(contributes.keys()).issubset(ALLOWED_CONTRIBUTES_FIELDS):
             return {
                 "valid": False,
-                "error": "contributes: expected only icons, commands, and fileHandlers",
+                "error": "contributes: expected only icons, commands, fileHandlers, layouts, themes, and iconThemes",
                 "code": "invalid_manifest",
                 "path": path_str,
             }
@@ -761,6 +1222,23 @@ def validate_manifest_bytes(data: bytes, path_str: str = "<memory>") -> dict:
                             "path": path_str,
                         }
                     seen_hexts.add(ext)
+
+        if "layouts" in contributes:
+            layout_error = _layouts_error(contributes["layouts"])
+            if layout_error:
+                return {"valid": False, "error": layout_error, "code": "invalid_manifest", "path": path_str}
+
+        if "iconThemes" in contributes:
+            icon_theme_error = _icon_themes_error(contributes["iconThemes"], _valid_manifest_icon_ref)
+            if icon_theme_error:
+                return {"valid": False, "error": icon_theme_error, "code": "invalid_manifest", "path": path_str}
+
+        if "themes" in contributes:  # after layouts and iconThemes: a theme may name one of each
+            layout_ids = {str(item.get("id")) for item in contributes.get("layouts") or [] if isinstance(item, dict)}
+            icon_theme_ids = {str(item.get("id")) for item in contributes.get("iconThemes") or [] if isinstance(item, dict)}
+            theme_error = _themes_error(contributes["themes"], layout_ids, icon_theme_ids)
+            if theme_error:
+                return {"valid": False, "error": theme_error, "code": "invalid_manifest", "path": path_str}
 
         if "commands" in contributes:
             commands = contributes["commands"]

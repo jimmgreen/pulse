@@ -1,5 +1,6 @@
 #include "sidebar_tag_drag.h"
 #include "../ui/ui_renderer.h"
+#include "../ui/browser_sidebar_tags.h"
 #include <algorithm>
 #include <utility>
 #include <vector>
@@ -86,34 +87,29 @@ bool UpdateSidebarTagDrag(AppState& s, int my) {
     return true;
 }
 
-void CommitSidebarTagDrag(AppState& s, const std::wstring& path, size_t insert_at) {
-    const int dragged = TagIndexForPath(s, path);
-    if (dragged < 0) return;
-    const ui::WindowViewModel vm = BuildVm(s, false);
+static bool MoveTagInSection(AppState& s, int dragged, const ui::SidebarGroup& section, size_t insert_at) {
     struct Row {
         app::TagId tag;      // empty for a group header
         std::wstring group;  // header: the group it opens
     };
     std::vector<Row> rows;
-    if (const int group = TagsGroupIndex(vm); group >= 0) {
-        for (const auto& item : vm.sidebar[static_cast<size_t>(group)].items) {
-            if (!IsReorderRow(item)) continue;
-            if (item.is_tag) {
-                const int index = TagIndexForPath(s, item.path);
-                if (index >= 0) rows.push_back({s.places.tags[static_cast<size_t>(index)].id, {}});
-            } else {
-                rows.push_back({{}, app::TagGroupIdFromPath(item.path)});
-            }
+    for (const auto& item : section.items) {
+        if (!IsReorderRow(item)) continue;
+        if (item.is_tag) {
+            const int index = TagIndexForPath(s, item.path);
+            if (index >= 0) rows.push_back({s.places.tags[static_cast<size_t>(index)].id, {}});
+        } else {
+            rows.push_back({{}, app::TagGroupIdFromPath(item.path)});
         }
     }
     const app::TagId dragged_id = s.places.tags[static_cast<size_t>(dragged)].id;
     const auto found = std::find_if(rows.begin(), rows.end(),
         [&](const Row& row) { return row.tag == dragged_id; });
-    if (found == rows.end()) return;
+    if (found == rows.end()) return false;
     const size_t from = static_cast<size_t>(found - rows.begin());
     size_t to = insert_at > from ? insert_at - 1 : insert_at;
     to = (std::min)(to, rows.size() - 1);
-    if (to == from) return;
+    if (to == from) return true;
     Row moved = std::move(*found);
     rows.erase(found);
     rows.insert(rows.begin() + static_cast<std::ptrdiff_t>(to), std::move(moved));
@@ -130,7 +126,7 @@ void CommitSidebarTagDrag(AppState& s, const std::wstring& path, size_t insert_a
     if (s.places.tag_sidebar_mode == app::TagSidebarMode::FavoritesAndGroups) {
         const bool favorite = s.places.tags[static_cast<size_t>(dragged)].favorite > 0;
         // Nine favorites already: the drop stays where it was.
-        if (target.favorites && !favorite && !s.places.SetTagFavorite(dragged_id, true)) return;
+        if (target.favorites && !favorite && !s.places.SetTagFavorite(dragged_id, true)) return false;
         if (!target.favorites && favorite) s.places.SetTagFavorite(dragged_id, false);
     }
     if (!target.favorites) s.places.SetTagGroup(dragged_id, target.group);
@@ -160,6 +156,33 @@ void CommitSidebarTagDrag(AppState& s, const std::wstring& path, size_t insert_a
         if (!placed[i]) reordered.push_back(tags[i]);
     s.places.tags = std::move(reordered);
     s.places.TagsReordered();
+    return true;
+}
+
+void CommitSidebarTagDrag(AppState& s, const std::wstring& path, size_t insert_at) {
+    const int dragged = TagIndexForPath(s, path);
+    if (dragged < 0) return;
+    const ui::WindowViewModel vm = BuildVm(s, false);
+    if (const int group = TagsGroupIndex(vm); group >= 0)
+        MoveTagInSection(s, dragged, vm.sidebar[static_cast<size_t>(group)], insert_at);
+}
+
+bool MoveSidebarTagRelative(AppState& s, const app::TagId& id, const std::wstring& anchor, bool after) {
+    const int dragged = s.places.FindTagIndex(id);
+    if (dragged < 0 || anchor == app::MakeTagPath(id)) return false;
+    // A picker may have expanded a group locally. Resolve the two stable
+    // identities against live membership instead of trusting its row numbers.
+    ui::SidebarGroup section;
+    std::unordered_set<std::wstring> expanded;
+    for (const auto& group : s.places.tag_groups) if (group.collapsed) expanded.insert(group.id);
+    ui::AppendBrowserTags(section, s.places, &expanded);
+    size_t at = 0;
+    for (const auto& item : section.items) {
+        if (!IsReorderRow(item)) continue;
+        if (item.path == anchor) return MoveTagInSection(s, dragged, section, at + (after ? 1u : 0u));
+        ++at;
+    }
+    return false;
 }
 
 }  // namespace pulse

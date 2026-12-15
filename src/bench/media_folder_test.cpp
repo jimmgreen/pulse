@@ -54,8 +54,13 @@ std::wstring Order(const std::vector<pulse::fs::DirEntry>& v) {
 
 void GroupTests() {
     using namespace pulse::app;
-    Check(GroupByFromInt(14) == GroupBy::MediaTier && GroupByFromInt(15) == GroupBy::None, "media group ids");
-    Check(IsMediaGroup(GroupBy::MediaMonth) && !IsMediaGroup(GroupBy::AiDup), "IsMediaGroup");
+    Check(GroupByFromInt(14) == GroupBy::MediaTier && GroupByFromInt(15) == GroupBy::Extension0 &&
+              GroupByFromInt(18) == GroupBy::Extension3 && GroupByFromInt(19) == GroupBy::None,
+          "media and extension group ids");
+    Check(IsMediaGroup(GroupBy::MediaMonth) && !IsMediaGroup(GroupBy::AiDup) &&
+              IsExtensionGroup(GroupBy::Extension0) && IsExtensionGroup(GroupBy::Extension3) &&
+              !IsExtensionGroup(GroupBy::MediaTier),
+          "IsMediaGroup and IsExtensionGroup");
     SetMediaGroupSource(&FakeGroups);
     std::vector<pulse::fs::DirEntry> files = {File(L"scan.png"), File(L"dec.jpg"), File(L"may_b.jpg"),
                                               File(L"old.jpg"), File(L"may_a.jpg")};
@@ -105,6 +110,12 @@ void GroupTests() {
 }  // namespace
 
 int main() {
+    Tally models;
+    for (const auto* name : {L"a.OBJ", L"b.stl", L"c.ply", L"d.OFF", L"e.txt"})
+        models.Add(name, false);
+    Check(Classify(models) == Kind::Model, "mixed model extensions select the model profile");
+    models.Add(L"ignored.obj", true);
+    Check(models.files == 5 && models.model == 4, "model-looking folder excluded");
     Check(KindOfName(L"IMG_0001.JPG") == Kind::Photo, "extension case does not matter");
     Check(KindOfName(L"a.heic") == Kind::Photo && KindOfName(L"b.CR3") == Kind::Photo, "heic and raw are photos");
     Check(KindOfName(L"a.flac") == Kind::Music && KindOfName(L"a.m4a") == Kind::Music, "music extensions");

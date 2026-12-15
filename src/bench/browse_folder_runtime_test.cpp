@@ -11,6 +11,7 @@
 #include <string_view>
 #include <thread>
 #include <fstream>
+#include <future>
 
 namespace {
 unsigned failures = 0, checks = 0, native_calls = 0, bridge_calls = 0, native_show = 0, ui_ready = 0;
@@ -132,8 +133,8 @@ int main(int argc, char** argv) {
     wchar_t wide[MAX_PATH] = L"unchanged"; char ansi[MAX_PATH] = "unchanged";
     BROWSEINFOW w{}; w.ulFlags = BIF_RETURNONLYFSDIRS; w.pszDisplayName = wide; w.iImage = -99; w.lpszTitle = L"Browse fixture";
     BROWSEINFOA a{}; a.ulFlags = w.ulFlags; a.pszDisplayName = ansi; a.iImage = -99; a.lpszTitle = "Browse fixture";
-    const std::array<UINT, 3> modes{BIF_RETURNONLYFSDIRS, BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
-        BIF_RETURNONLYFSDIRS | BIF_USENEWUI};
+    const std::array<UINT, 4> modes{BIF_RETURNONLYFSDIRS, BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
+        BIF_RETURNONLYFSDIRS | BIF_USENEWUI, BIF_RETURNONLYFSDIRS | BIF_EDITBOX};
     SHFILEINFOW expected{};
     if (!SHGetFileInfoW(fixture.c_str(), 0, &expected, sizeof(expected), SHGFI_DISPLAYNAME | SHGFI_SYSICONINDEX | SHGFI_SMALLICON)) return 2;
     std::string expected_ansi;
@@ -226,8 +227,8 @@ int main(int argc, char** argv) {
                 Check(!SHBrowseForFolderA(&a) && std::string(ansi) == "unchanged" && a.iImage == -99, "public A cancellation preserves output fields");
             }
             Check(native_calls == 0 && native_show == 0, "acceptance and cancellation never launch a second native dialog");
-            if (ui) Check(ui_ready == 12, "twelve public calls display the real Pulse folder picker");
-            else Check(bridge_calls == 12, "twelve public calls use the controlled folder bridge");
+            if (ui) Check(ui_ready == 16, "sixteen public calls display the real Pulse folder picker");
+            else Check(bridge_calls == 16, "sixteen public calls use the controlled folder bridge");
             w.ulFlags |= BIF_VALIDATE; a.ulFlags = w.ulFlags;
             w.lpfn = Callback; a.lpfn = Callback;
             SHBrowseForFolderW(&w); SHBrowseForFolderA(&a);
@@ -289,6 +290,42 @@ int main(int argc, char** argv) {
                 w.ulFlags = a.ulFlags = 0;
                 Check(Consume(SHBrowseForFolderW(&w)) && Consume(SHBrowseForFolderA(&a)) && native_calls == 16 && native_show == 0,
                     "default zero-flag SHBrowseForFolder (ulFlags == 0) routes through Pulse");
+
+                std::promise<HWND> owner_ready;
+                auto owner_result = owner_ready.get_future();
+                std::thread owner_thread([&] {
+                    MSG message{};
+                    PeekMessageW(&message, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+                    HWND owner = CreateWindowExW(0, L"STATIC", L"Browse owner fixture",
+                        WS_OVERLAPPED, 0, 0, 100, 100, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+                    owner_ready.set_value(owner);
+                    if (owner) {
+                        while (GetMessageW(&message, nullptr, 0, 0) > 0) DispatchMessageW(&message);
+                        DestroyWindow(owner);
+                    }
+                });
+                const HWND owner = owner_result.get();
+                const auto old_bridge = bridge_calls;
+                const auto old_native = native_calls;
+                Check(owner && GetWindowThreadProcessId(owner, nullptr) != GetCurrentThreadId(),
+                    "create isolated owner on another thread in this process");
+                if (owner) {
+                    w.hwndOwner = a.hwndOwner = owner;
+                    w.ulFlags = a.ulFlags = BIF_RETURNONLYFSDIRS | BIF_USENEWUI;
+                    Check(Consume(SHBrowseForFolderW(&w)) && Consume(SHBrowseForFolderA(&a)),
+                        "W/A simple folder selection succeeds with same-process cross-thread owner");
+                    cancelled = true;
+                    const bool cancel_w = SHBrowseForFolderW(&w) == nullptr;
+                    const bool cancel_a = SHBrowseForFolderA(&a) == nullptr;
+                    Check(cancel_w && cancel_a && native_calls == old_native && bridge_calls == old_bridge + 4,
+                        "same-process cross-thread cancellation remains terminal, with no native reopen");
+                    w.lpfn = a.lpfn = Callback;
+                    SHBrowseForFolderW(&w); SHBrowseForFolderA(&a);
+                    Check(native_calls == old_native + 2 && bridge_calls == old_bridge + 4,
+                        "cross-thread legacy callbacks retain the native folder dialog");
+                    PostThreadMessageW(GetWindowThreadProcessId(owner, nullptr), WM_QUIT, 0, 0);
+                }
+                owner_thread.join();
             }
 
             if (ui) {
@@ -331,9 +368,11 @@ int main(int argc, char** argv) {
             Check(detached == NO_ERROR, "detach public entry hooks restores original SHBrowse exports");
             std::ifstream log(root / L"runtime-dialog-shows.jsonl");
             const std::string records((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
-            const size_t shows = ui ? 16 : 20;
+            const size_t shows = ui ? 16 : 28;
+            const size_t cancellations = ui ? 6 : 10;
             Check(Count(records, "\"event\":\"dialog_show_begin\"") == shows && Count(records, "\"event\":\"dialog_show_terminal\"") == shows &&
-                Count(records, "\"terminal_status\":\"accepted\"") == shows - 6 && Count(records, "\"terminal_status\":\"cancelled\"") == 6,
+                Count(records, "\"terminal_status\":\"accepted\"") == shows - cancellations &&
+                Count(records, "\"terminal_status\":\"cancelled\"") == cancellations,
                 "structured Show records pair all requests with exact accepted or cancelled terminals");
             Check(Count(records, "\"entry_family\":\"SHBROWSE_W\"") == shows && Count(records, "\"entry_family\":\"SHBROWSE_A\"") == shows &&
                 Count(records, "\"ui_shown_known\":true") == (ui ? shows : 0u), "family identity and observed UI visibility remain exact");

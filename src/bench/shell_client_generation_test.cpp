@@ -4,6 +4,7 @@
 #include <fstream>
 #include <set>
 #include <chrono>
+#include <tlhelp32.h>
 
 namespace pulse::l10n {
 const wchar_t* Pick(const wchar_t*, const wchar_t* english) noexcept { return english; }
@@ -23,6 +24,10 @@ struct ShellClientTestAccess {
     static bool ChildCleared(ShellClient& client) {
         std::lock_guard lock(client.send_mutex_);
         return !client.child_started_ && !client.child_.hProcess && !client.child_.hThread;
+    }
+    static bool NoPending(ShellClient& client) {
+        std::lock_guard lock(client.pending_mutex_);
+        return client.pending_.empty();
     }
     static std::pair<std::weak_ptr<void>, HANDLE> Connection(ShellClient& client) {
         std::lock_guard lock(client.send_mutex_);
@@ -118,6 +123,49 @@ struct Results {
 void Command(const std::wstring& exe, const wchar_t* mode, const std::filesystem::path& marker) {
     shell_test_child_command = L"\"" + exe + L"\" --stub " + mode + L" \"" + marker.wstring() + L"\"";
 }
+int ShellChildren(DWORD parent) {
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return -1;
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    int count = 0;
+    for (BOOL ok = Process32FirstW(snapshot, &entry); ok; ok = Process32NextW(snapshot, &entry)) {
+        if (entry.th32ParentProcessID == parent && !_wcsicmp(entry.szExeFile, L"pulse_shell.exe")) ++count;
+    }
+    CloseHandle(snapshot);
+    return count;
+}
+
+int OnDemandHost() {
+    // PONG removes the pending entry directly. Only a failed ping calls done.
+    std::atomic<unsigned> errors{0};
+    ShellClient::Callbacks callbacks;
+    callbacks.done = [&](uint32_t, uint32_t, bool, const std::wstring&) { ++errors; };
+    auto client = ShellClientTestAccess::Make();
+    const auto ping = [&] {
+        return client->Ping() && Await([&] { return ShellClientTestAccess::NoPending(*client); }) &&
+               ShellClientTestAccess::Generation(*client) != 0 && errors.load() == 0;
+    };
+    client->Start(std::move(callbacks), ShellClient::StartMode::OnDemand);
+    Sleep(500);
+    Check(ShellClientTestAccess::ChildCleared(*client) && ShellChildren(GetCurrentProcessId()) == 0,
+          "idle startup launches no Shell host");
+    Check(ping(), "first request wakes the real Shell host");
+    const auto first = ShellClientTestAccess::Generation(*client);
+    const auto pid = ShellClientTestAccess::Process(*client);
+    Sleep(1000);
+    Check(pid && ShellChildren(GetCurrentProcessId()) == 1 && ShellChildren(pid) == 0,
+          "ordinary Shell traffic does not spawn the isolated Start pin helper");
+    Check(client->SuspendIfIdle(0) && Await([&] { return ShellChildren(GetCurrentProcessId()) == 0; }),
+          "idle Shell host exits");
+    client->WakeIfIdle();
+    Check(Await([&] { const auto g = ShellClientTestAccess::Generation(*client); return g && g != first; }) &&
+          ping(),
+          "menu hint reconnects and the next request completes");
+    client->Stop();
+    Check(ShellChildren(GetCurrentProcessId()) == 0, "Stop leaves no host behind");
+    return failures ? 1 : 0;
+}
 void Reconnect(const std::wstring& exe, const std::filesystem::path& root, bool send_failure) {
     Command(exe, send_failure ? L"sendfail" : L"abort", root / (send_failure ? L"sendfail" : L"abort"));
     auto client = ShellClientTestAccess::Make(); Results results;
@@ -155,6 +203,7 @@ void Reconnect(const std::wstring& exe, const std::filesystem::path& root, bool 
 }
 }
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--live") return OnDemandHost();
     if (argc == 5 && std::wstring_view(argv[1]) == L"--stub")
         return Stub(argv[2], argv[3], wcstoul(argv[4], nullptr, 10));
     wchar_t module[32768]{}; GetModuleFileNameW(nullptr, module, ARRAYSIZE(module));
@@ -181,7 +230,20 @@ int wmain(int argc, wchar_t** argv) {
         Check(Await([&] { return results.Completed(woke_id); }) && results.Once(woke_id) &&
             ShellClientTestAccess::Generation(*client) > gen_before_suspend,
             "new request after SuspendIfIdle immediately wakes host with fresh generation");
+        const auto before_warm = ShellClientTestAccess::Generation(*client);
+        Check(client->SuspendIfIdle(0), "can suspend again after a successful request");
+        client->WakeIfIdle();
+        Check(Await([&] { return ShellClientTestAccess::Generation(*client) > before_warm; }),
+              "idle hint reconnects through the reader before the next request");
+        const auto warmed = ShellClientTestAccess::Generation(*client);
+        client->WakeIfIdle();
+        const auto warm_id = client->CreateFolder(L"after-warmup", results.Reserve());
+        Check(Await([&] { return results.Completed(warm_id); }) && results.Once(warm_id) &&
+              ShellClientTestAccess::Generation(*client) == warmed && !client->SuspendIfIdle(60000),
+              "repeated hints preserve the warm pipe and the first command completes exactly once");
         client->Stop();
+        client->WakeIfIdle();
+        Check(ShellClientTestAccess::ChildCleared(*client), "idle hint cannot restart a stopped client");
     }
     Reconnect(module, root, false);
     Reconnect(module, root, true);

@@ -82,6 +82,15 @@ int main() {
         for(size_t i=0;i<100;++i)mostly_dark.colors[i]=i<5?Srgb{1,1,1}:Srgb{0.06f,0.08f,0.1f};
         check(near(SolveGlassVeilAlpha(mostly_dark,dark_veil,0xF0FFFFFFu,1.8f,0.30f,0.82f,0.6f),0.30f),
               "a few bright specks under ten percent do not fog the whole menu");
+        // For 100 samples, exactly nine failures still leave score[9] passing.
+        for (size_t i = 0; i < 100; ++i)
+            mostly_dark.colors[i] = i >= 91 ? Srgb{1,1,1} : Srgb{0.06f,0.08f,0.1f};
+        const auto solve_tail = [&] {
+            return SolveGlassVeilAlpha(mostly_dark, dark_veil, 0xFFFFFFFFu, 1.8f, 0.30f, 0.82f, 0.6f);
+        };
+        check(near(solve_tail(),0.30f), "nine late failing samples still meet the tenth-percentile target");
+        mostly_dark.colors[90] = {1,1,1};
+        check(solve_tail() > 0.30f, "the tenth late failing sample requires stronger contrast");
         check(near(SolveGlassVeilAlpha({},dark_veil,0xF0FFFFFFu,1.8f,0.30f,0.82f,0.6f),0.6f),"missing samples use the fallback veil");
     }
     std::printf("Text contrast: %d cases, %d failures\n",cases,failed);return failed?1:0;

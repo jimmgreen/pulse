@@ -467,8 +467,10 @@ bool RunThumbnailSheetRegression();
 
 #include "xls_native_test.inc"
 #include "office_native_test.inc"
+#include "preview_stream_cases.h"
 
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && wcscmp(argv[1], L"--stream-regression") == 0) return preview_stream_cases::Run();
     if (argc == 3 && wcscmp(argv[1], L"--office-fixtures") == 0) return WriteOfficeNativeFixtures(argv[2]);
     if (argc >= 3 && wcscmp(argv[1], L"--office-native") == 0) return RunOfficeNativeProbe(argc, argv);
     if (argc == 3 && wcscmp(argv[1], L"--xls-model") == 0) return RunXlsModelTest(argv);
@@ -567,7 +569,7 @@ int wmain(int argc, wchar_t** argv) {
     // Manual inspection: PULSE_PREVIEW_DUMP="a.7z;b.rar" writes each preview's
     // text (or its failure) to <file>.preview.txt as UTF-8, then exits.
     // PULSE_PREVIEW_DUMP_SIZE=<edge> requests that edge instead of 1024 (grid
-    // thumbnails are 256 and below).
+    // thumbnails are 256 and below). PULSE_PREVIEW_DUMP_RICH uses the Quick Look route.
     if (wchar_t dump[4096]{}; host_started &&
         GetEnvironmentVariableW(L"PULSE_PREVIEW_DUMP", dump, ARRAYSIZE(dump))) {
         std::wstring list = dump;
@@ -583,7 +585,10 @@ int wmain(int argc, wchar_t** argv) {
             wchar_t sizeText[16]{};
             const uint32_t edge = GetEnvironmentVariableW(L"PULSE_PREVIEW_DUMP_SIZE", sizeText, ARRAYSIZE(sizeText))
                 ? static_cast<uint32_t>(wcstoul(sizeText, nullptr, 10)) : 1024u;
-            const bool ok = host.Request(target, r, MAXDWORD, edge ? edge : 1024u);
+            const uint32_t flags = GetEnvironmentVariableW(L"PULSE_PREVIEW_DUMP_RICH", nullptr, 0)
+                ? ipc::kPreviewRequestFlagRichText : 0;
+            const bool ok = host.Request(target, r, MAXDWORD, edge ? edge : 1024u,
+                                         ipc::PreviewRequestKind::Content, flags);
             const double ms = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - t0).count();
             std::wstring body = L"ok=" + std::to_wstring(ok) + L" kind=" +

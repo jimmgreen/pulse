@@ -31,11 +31,38 @@ use std::sync::atomic::AtomicBool;
 
 pub use zip::{Entry, Options, Outcome};
 
-pub const ABI_VERSION: u32 = 6;
+pub const ABI_VERSION: u32 = 8;
 
 pub(crate) const ERROR_CANCELLED: u32 = 1223;
 pub(crate) const ERROR_INTERNAL_ERROR: u32 = 1359;
 pub(crate) const NO_ENTRY: u32 = u32::MAX;
+
+/// Decode a bounded zlib stream without allocating output based on compressed metadata.
+///
+/// # Safety
+/// The input and output must be valid disjoint buffers of the specified lengths.
+#[no_mangle]
+pub unsafe extern "C" fn pulse_zlib_decode_exact(
+    src: *const u8,
+    src_len: usize,
+    dst: *mut u8,
+    dst_len: usize,
+) -> u32 {
+    if src.is_null() || dst.is_null() || src_len == 0 || dst_len == 0 ||
+        src_len > isize::MAX as usize || dst_len > isize::MAX as usize {
+        return 0;
+    }
+    catch_unwind(|| {
+        let input = unsafe { std::slice::from_raw_parts(src, src_len) };
+        let output = unsafe { std::slice::from_raw_parts_mut(dst, dst_len) };
+        let mut decoder = flate2::Decompress::new(true);
+        let status = decoder.decompress(input, output, flate2::FlushDecompress::Finish);
+        u32::from(matches!(status, Ok(flate2::Status::StreamEnd))
+            && decoder.total_in() == src_len as u64
+            && decoder.total_out() == dst_len as u64)
+    })
+    .unwrap_or(0)
+}
 
 #[repr(C)]
 pub struct PulseZipEntry {
@@ -220,9 +247,14 @@ pub unsafe extern "C" fn pulse_unzip_count(archive: *const PulseUnzip) -> usize 
 pub unsafe extern "C" fn pulse_unzip_entry(archive: *const PulseUnzip, index: usize, out: *mut PulseUnzipEntry) -> u32 {
     let (Some(a), Some(out)) = (archive.as_ref(), out.as_mut()) else { return ERROR_INTERNAL_ERROR };
     let Some(m) = a.0.members.get(index) else { return 87 }; // ERROR_INVALID_PARAMETER
-    *out = PulseUnzipEntry {
-        name: m.name.as_ptr(),
-        name_len: m.name.len() as u32,
+    *out = unzip_entry(&m.name, &m.fields);
+    0
+}
+
+fn unzip_entry(name: &[u8], m: &unzip::MemberFields) -> PulseUnzipEntry {
+    PulseUnzipEntry {
+        name: name.as_ptr(),
+        name_len: name.len() as u32,
         flags: m.flags,
         method: m.method,
         made_by: m.made_by,
@@ -232,8 +264,56 @@ pub unsafe extern "C" fn pulse_unzip_entry(archive: *const PulseUnzip, index: us
         filetime: m.filetime,
         size: m.size,
         compressed: m.compressed,
-    };
-    0
+    }
+}
+
+pub const PULSE_UNZIP_VISIT_OK: u32 = 0;
+pub const PULSE_UNZIP_VISIT_MORE: u32 = 1;
+pub const PULSE_UNZIP_VISIT_STOP: u32 = 2;
+pub type PulseUnzipVisit = Option<unsafe extern "C" fn(*mut c_void, *const PulseUnzipEntry) -> u32>;
+
+/// Visits complete records from a caller-owned central-directory window.
+///
+/// # Safety
+/// `data` is readable for `length` bytes (null permitted for zero length).
+/// `consumed` points to writable, distinct storage. The synchronous callback
+/// must not unwind, mutate the input or retain the entry or its name.
+#[no_mangle]
+pub unsafe extern "C" fn pulse_unzip_visit_central(
+    data: *const u8,
+    length: usize,
+    max_entries: usize,
+    visit: PulseUnzipVisit,
+    context: *mut c_void,
+    consumed: *mut usize,
+) -> u32 {
+    let Some(consumed) = consumed.as_mut() else { return 87 };
+    *consumed = 0;
+    let Some(visit) = visit else { return 87 };
+    if length > isize::MAX as usize || (data.is_null() && length != 0) {
+        return 87;
+    }
+    let data = if length == 0 { &[][..] } else { std::slice::from_raw_parts(data, length) };
+    catch_unwind(AssertUnwindSafe(|| {
+        for _ in 0..max_entries {
+            if *consumed == length {
+                return PULSE_UNZIP_VISIT_OK;
+            }
+            match unzip::central_record(&data[*consumed..]) {
+                Ok(Some((entry, used))) => {
+                    let fields = unzip_entry(entry.name, &entry.fields);
+                    let keep_going = visit(context, &fields);
+                    *consumed += used;
+                    if keep_going == 0 {
+                        return PULSE_UNZIP_VISIT_STOP;
+                    }
+                }
+                Ok(None) => return PULSE_UNZIP_VISIT_MORE,
+                Err(code) => return code,
+            }
+        }
+        PULSE_UNZIP_VISIT_STOP
+    })).unwrap_or(ERROR_INTERNAL_ERROR)
 }
 
 /// Extracts each job's entry (a supported file entry) into its target,
@@ -286,6 +366,114 @@ pub unsafe extern "C" fn pulse_unzip_extract(
 pub unsafe extern "C" fn pulse_unzip_close(archive: *mut PulseUnzip) {
     if !archive.is_null() {
         drop(Box::from_raw(archive));
+    }
+}
+
+pub type PulseUnzipWrite = Option<unsafe extern "C" fn(*mut c_void, *const u8, usize) -> u32>;
+
+/// # Safety
+/// `archive` as for `pulse_unzip_count`; `write` is callable synchronously with `context`;
+/// `truncated` is null or valid for one write.
+#[no_mangle]
+pub unsafe extern "C" fn pulse_unzip_read_member(
+    archive: *const PulseUnzip,
+    index: usize,
+    max_bytes: usize,
+    allow_prefix: u32,
+    write: PulseUnzipWrite,
+    context: *mut c_void,
+    truncated: *mut u32,
+) -> u32 {
+    if let Some(slot) = truncated.as_mut() {
+        *slot = 0;
+    }
+    let (Some(a), Some(write)) = (archive.as_ref(), write) else { return 87 };
+    match catch_unwind(AssertUnwindSafe(|| {
+        a.0.read_member(index, max_bytes, allow_prefix != 0, |chunk| {
+            if chunk.is_empty() || write(context, chunk.as_ptr(), chunk.len()) != 0 {
+                Ok(())
+            } else {
+                Err(ERROR_CANCELLED)
+            }
+        })
+    })) {
+        Ok(Ok(is_truncated)) => {
+            if let Some(slot) = truncated.as_mut() {
+                *slot = if is_truncated { 1 } else { 0 };
+            }
+            0
+        }
+        Ok(Err(code)) => code,
+        Err(_) => ERROR_INTERNAL_ERROR,
+    }
+}
+
+pub struct PulseUnzipStream(unzip::MemberStream);
+
+/// # Safety
+/// `archive` as for `pulse_unzip_count`; `stream` is valid for one write.
+#[no_mangle]
+pub unsafe extern "C" fn pulse_unzip_stream_open(
+    archive: *const PulseUnzip,
+    index: usize,
+    stream: *mut *mut PulseUnzipStream,
+) -> u32 {
+    let Some(slot) = stream.as_mut() else { return 87 };
+    *slot = std::ptr::null_mut();
+    let Some(a) = archive.as_ref() else { return 87 };
+    match catch_unwind(AssertUnwindSafe(|| unzip::MemberStream::open(&a.0, index))) {
+        Ok(Ok(s)) => {
+            *slot = Box::into_raw(Box::new(PulseUnzipStream(s)));
+            0
+        }
+        Ok(Err(code)) => code,
+        Err(_) => ERROR_INTERNAL_ERROR,
+    }
+}
+
+/// # Safety
+/// `stream` is from `pulse_unzip_stream_open`; `buffer` is valid for `capacity` bytes;
+/// `bytes_read` is valid for one write.
+#[no_mangle]
+pub unsafe extern "C" fn pulse_unzip_stream_read(
+    stream: *mut PulseUnzipStream,
+    buffer: *mut u8,
+    capacity: usize,
+    bytes_read: *mut usize,
+) -> u32 {
+    let Some(out) = bytes_read.as_mut() else { return 87 };
+    *out = 0;
+    let Some(s) = stream.as_mut() else { return 87 };
+    if (buffer.is_null() && capacity != 0) || capacity > isize::MAX as usize {
+        return 87;
+    }
+    let slice = if capacity == 0 { &mut [][..] } else { std::slice::from_raw_parts_mut(buffer, capacity) };
+    match catch_unwind(AssertUnwindSafe(|| s.0.read(slice))) {
+        Ok(Ok(n)) => {
+            *out = n;
+            0
+        }
+        Ok(Err(code)) => code,
+        Err(_) => ERROR_INTERNAL_ERROR,
+    }
+}
+
+/// # Safety
+/// The caller must validate archive identity before resuming a paused stream.
+/// `stream` is null or an exclusively held live stream from `pulse_unzip_stream_open`.
+#[no_mangle]
+pub unsafe extern "C" fn pulse_unzip_stream_pause(stream: *mut PulseUnzipStream) {
+    if let Some(s) = stream.as_mut() {
+        s.0.pause();
+    }
+}
+
+/// # Safety
+/// `stream` is null or from `pulse_unzip_stream_open`, closed once.
+#[no_mangle]
+pub unsafe extern "C" fn pulse_unzip_stream_close(stream: *mut PulseUnzipStream) {
+    if !stream.is_null() {
+        drop(Box::from_raw(stream));
     }
 }
 

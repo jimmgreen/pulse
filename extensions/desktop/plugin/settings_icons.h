@@ -58,6 +58,9 @@ inline constexpr SettingsRowIcon kSettingsRowIcons[] = {
     // 鼠标悬停放大: a magnifier with a plus
     {"dock-mag", 0xFF2D55,
      "circle 10.5 10.5 5\nline 14.2 14.2 18.6 18.6\nline 10.5 8.4 10.5 12.6\nline 8.4 10.5 12.6 10.5"},
+    // 隐藏系统任务栏: a screen whose taskbar slides down out of it
+    {"dock-taskbar", 0x5E5CE6,
+     "rect 4.5 5 15 11.5 r=2\nline 7.5 13.2 16.5 13.2\npath d=\"M9.6 17 L12 19.2 L14.4 17\""},
     // 系统状态与托盘区: Wi-Fi waves
     {"dock-sys", 0x636366,
      "path d=\"M5.6 10.4 A9 9 0 0 1 18.4 10.4\"\npath d=\"M8.4 13.2 A5 5 0 0 1 15.6 13.2\"\ncircle 12 16.4 1.2 fill=#FFFFFF"},

@@ -5,6 +5,7 @@
 #include "extensions/native/command_contributions.h"
 #include "extensions/native/session.h"
 #include "extensions/native/settings_pages_adapter.h"
+#include "extensions/native/settings_pages_host.h"
 #include "extensions/runtime.h"
 #include "extension_store_ui.h"
 #include "seven_zip_store_probe.h"
@@ -18,6 +19,9 @@
 #include <fstream>
 #include <functional>
 #include <algorithm>
+#include "hosted_edit_glass_probe.h"
+#include "owned_dialog_glass_probe.h"
+#include "remaining_dialog_probe.h"
 
 int RunExtensionStoreOperationsTest(pulse::AppState&, const wchar_t*);
 
@@ -59,6 +63,78 @@ int RunExtensionStoreFlowTest(pulse::AppState& s, const wchar_t* output_dir) {
     std::error_code error;
     std::filesystem::create_directories(output, error);
     if (error) return 2;
+    if (GetEnvironmentVariableW(L"PULSE_TEST_STAGING_PICKER_LAYOUT", nullptr, 0)) return RunExtensionStoreOperationsTest(s, output_dir);
+    if (GetEnvironmentVariableW(L"PULSE_TEST_MORE_DIALOG_GLASS", nullptr, 0)) return RunRemainingDialogProbe(s, output);
+    if (GetEnvironmentVariableW(L"PULSE_TEST_OWNED_DIALOG_GLASS", nullptr, 0)) return RunOwnedDialogGlassProbe(s, output);
+    if (GetEnvironmentVariableW(L"PULSE_TEST_HOSTED_EDIT_COLORS", nullptr, 0)) return RunHostedEditGlassProbe(s, output);
+    if (GetEnvironmentVariableW(L"PULSE_TEST_STORE_EDIT_COLORS", nullptr, 0)) {
+        // --shot keeps a copy of the previous presented frame. These renders end
+        // before Present, so capture the current render target, not the startup frame.
+        ui::Compositor::SetFrameCopyEnabled(false);
+        std::ofstream log(output / L"colors.txt");
+        if (!log) return 2;
+        for (int n = 0; n < 6; ++n) {
+            const bool dark = n % 2 != 0, glass = n < 4;
+            s.darkMode = dark;
+            auto vm = BuildVm(s, false);
+            vm.dark = dark; vm.settings_open = true; vm.settings_page = 8;
+            vm.settings_store_browse = n < 2 || n >= 4; vm.settings_store_installed = !vm.settings_store_browse;
+            vm.settings_store_view.detail = false; vm.settings_search_query.clear(); vm.settings_scroll = 0;
+            vm.window_effect = glass ? ui::WindowEffect::LiquidGlass : ui::WindowEffect::None;
+            vm.window_glass.rate = 0;
+            vm.background_image = (output.parent_path() / (dark ? L"light.png" : L"dark.png")).wstring();
+            const auto theme = ui::MakeTheme(dark, s.accentColor);
+            auto draw = [&] {
+                auto* dc = s.compositor.Dc(); dc->BeginDraw(); dc->Clear(theme.bg);
+                s.renderer.Render(vm, D2D1::RectF(0, 0, static_cast<float>(s.compositor.Width()),
+                    static_cast<float>(s.compositor.Height())), theme);
+                return SUCCEEDED(dc->EndDraw());
+            };
+            auto save = [&](const wchar_t* name) {
+                return draw() && s.compositor.SaveSnapshot((output / (std::to_wstring(n) + L"-" + name + L".png")).c_str());
+            };
+            // Settle the material after changing wallpaper, without changing the
+            // rest of the page between the reference and the editable frame.
+            for (int frame = 0; frame < 18; ++frame) {
+                if (!draw()) return 3;
+                Sleep(32);
+            }
+            SyncStoreEdits(s, vm);
+            FindStoreEdit find{l10n::Get(I::StoreSearchHint)};
+            EnumChildWindows(s.hwnd, MatchStoreEdit, reinterpret_cast<LPARAM>(&find));
+            if (!find.result) return 4;
+            const auto edit = find.result;
+            SetWindowTextW(edit, L"");
+            SetFocus(s.hwnd);
+            if (!SetPropW(s.hwnd, L"Pulse.Probe.StoreSearchBackdrop", reinterpret_cast<HANDLE>(1))) return 5;
+            const bool got_reference = save(L"reference");
+            RemovePropW(s.hwnd, L"Pulse.Probe.StoreSearchBackdrop");
+            if (!got_reference || !save(L"idle")) return 5;
+            const auto field = s.renderer.SettingsStoreField(0);
+            RECT child{}; GetWindowRect(edit, &child); MapWindowPoints(nullptr, s.hwnd, reinterpret_cast<POINT*>(&child), 2);
+            POINT blank{child.right-6,(child.top+child.bottom)/2};
+            if (ChildWindowFromPointEx(s.hwnd, blank, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED) != edit) return 6;
+            SendMessageW(edit, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(child.right-child.left-6, (child.bottom-child.top)/2));
+            SendMessageW(edit, WM_LBUTTONUP, 0, MAKELPARAM(child.right-child.left-6, (child.bottom-child.top)/2));
+            if (GetFocus() != edit) return 7;
+            SendMessageW(edit, WM_CHAR, L'7', 0);
+            SendMessageW(edit, EM_SETSEL, 0, -1);
+            SendMessageW(edit, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"压缩 ZIP 7"));
+            if (s.store_search != L"压缩 ZIP 7" || !save(L"typed")) return 8;
+            SendMessageW(edit, EM_SETSEL, 0, -1);
+            if (!save(L"selected")) return 9;
+            SendMessageW(edit, WM_KEYDOWN, VK_ESCAPE, 0);
+            if (GetFocus() == edit || !save(L"blurred")) return 10;
+            D2D1_COLOR_F bg{}, fg{};
+            s.renderer.SettingsStoreEditColors(bg, fg);
+            log << n << ' ' << child.left << ' ' << child.top << ' ' << child.right << ' ' << child.bottom << ' '
+                << static_cast<int>(field.left) << ' ' << static_cast<int>(field.top) << ' '
+                << static_cast<int>(field.right) << ' ' << static_cast<int>(field.bottom) << ' ' << bg.a
+                << ' ' << s.compositor.CustomEditEnabled() << std::endl;
+            SetWindowTextW(edit, L"");
+        }
+        return 0;
+    }
     std::ofstream log(output / L"store-flow.log");
     if (!log) return 2;
     int failures = 0;
@@ -84,11 +160,70 @@ int RunExtensionStoreFlowTest(pulse::AppState& s, const wchar_t* output_dir) {
     auto action = [&](A base, int offset = 0) {
         return ExtensionStoreAction(s, static_cast<int>(base) + offset);
     };
+    if (GetEnvironmentVariableW(L"PULSE_TEST_STORE_THEMES", nullptr, 0)) {
+        s.settings_store_installed = true;
+        s.store_detail = true;
+        s.store_detail_id = "pulse.7zip";
+        s.store_search = L"stale search";
+        check(action(A::StoreBrowseThemes), "theme entry accepts the browse action");
+        const auto themes = read();
+        check(s.settings.page() == 8 && s.settings_store_browse && !s.settings_store_installed &&
+              !themes.detail && themes.search.empty() && themes.category == ui::ExtensionStoreView::kThemesCategory,
+              "theme entry opens the store and selects Themes without stale filters");
+        check(wait([](const auto& view) {
+            return std::any_of(view.items.begin(), view.items.end(), [](const auto& item) {
+                return item.id == "pulse.themes.official" && item.official && item.action_enabled &&
+                    std::find(item.tags.begin(), item.tags.end(), L"themes") != item.tags.end();
+            });
+        }, 35000), "verified live catalog offers the official collection for install");
+        return failures ? 1 : 0;
+    }
     // 7-Zip settings are the plugin's own SDK page; read and edit them there.
     using store_probe::SetSevenZipState;
     auto plugin_state = [&](const ui::ExtensionStoreView& view) { return store_probe::ReadSevenZip(s, view); };
     OpenSettingsTab(s, 8);
     action(A::StoreBrowse);
+    if (GetEnvironmentVariableW(L"PULSE_TEST_STORE_INSTALLED_REFRESH", nullptr, 0)) {
+        const auto theme = [](const ui::ExtensionStoreView& view) -> const ui::ExtensionStoreItem* {
+            const auto item = std::find_if(view.items.begin(), view.items.end(), [](const auto& entry) {
+                return entry.id == "pulse.themes.official" && !entry.releases.empty();
+            });
+            return item != view.items.end() ? &*item : nullptr;
+        };
+        const bool ready = wait([&](const auto& view) {
+            const auto* item = theme(view);
+            return view.installed_current && item && item->installed &&
+                std::any_of(view.items.begin(), view.items.end(), [](const auto& entry) { return !entry.installed && !entry.releases.empty(); });
+        }, 30000);
+        check(ready, "store has an installed theme and downloadable catalog entries");
+        if (!ready) return 1;
+        const auto registry = ExtensionStoreRoot(s) / L"registry.json";
+        const HANDLE held = CreateFileW(registry.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        check(held != INVALID_HANDLE_VALUE, "hold the isolated installed registry");
+        if (held == INVALID_HANDLE_VALUE) return 1;
+        action(A::InstalledRefresh);
+        const bool failed = wait([](const auto& view) {
+            return !view.installed_current && !view.installed_loading && !view.installed_error.empty();
+        });
+        const auto blocked = read();
+        CloseHandle(held);
+        const auto* installed_theme = theme(blocked);
+        check(failed && installed_theme && installed_theme->installed &&
+            installed_theme->button_label == l10n::Get(I::Installed) && !installed_theme->action_enabled,
+            "installed theme stays installed when the registry cannot be read");
+        check(std::none_of(blocked.items.begin(), blocked.items.end(), [](const auto& item) {
+            return item.action_enabled || item.button_label == l10n::Get(I::DownloadAndInstall);
+        }), "unknown install state offers no download or update action");
+        action(A::InstalledRefresh);
+        check(wait([&](const auto& view) {
+            const auto* item = theme(view);
+            return view.installed_current && view.installed_error.empty() && item && item->installed &&
+                std::any_of(view.items.begin(), view.items.end(), [](const auto& entry) {
+                    return !entry.installed && entry.button_label == l10n::Get(I::DownloadAndInstall);
+                });
+        }), "retry restores the install labels after the registry becomes readable");
+        return failures ? 1 : 0;
+    }
     const auto ready_started = GetTickCount64();
     const bool ready = wait([&](const auto& view) {
         const auto z = plugin_state(view);
@@ -179,10 +314,15 @@ int RunExtensionStoreFlowTest(pulse::AppState& s, const wchar_t* output_dir) {
         action(A::StoreDetailTabBase, tab);
         check(read().detail_tab == tab, "detail tab action updates view");
     }
-    for (int category = 0; category < 5; ++category) {
+    for (int category = 0; category < ui::ExtensionStoreView::kCategoryCount; ++category) {
         action(A::StoreChipBase, category);
         check(read().category == category, "category action updates view");
     }
+    s.store_search = L"stale search";
+    s.store_detail = true;
+    action(A::StoreBrowseThemes);
+    check(read().category == ui::ExtensionStoreView::kThemesCategory && read().search.empty() && !read().detail,
+          "browse themes opens the theme category without stale search or detail");
     s.store_detail = true;
     action(A::StoreDetailBack);
     check(!s.store_detail && !read().detail, "detail back returns to store");
@@ -229,6 +369,13 @@ int RunExtensionStoreFlowTest(pulse::AppState& s, const wchar_t* output_dir) {
         // opened exactly as a click on 7-Zip's store card does.
         const int item = plugin_state(read()).item;
         action(A::StoreItemDetailBase, item);
+        if (s.settings.page() != 8) {
+            // Installed with a settings page: the card opens that page on its first tab (常用设置);
+            // its 概览 tab leads on to the generic detail page.
+            check(extensions::native::FocusedSettings(s.hwnd).active_plugin_tab == 0 &&
+                  extensions::native::FocusedSettings(s.hwnd).mode == 0, "7-Zip store card opens its settings on 常用设置");
+            action(A::NativeTabBase, 2);
+        }
         check(read().detail && read().detail_item == item, "7-Zip store card opens its generic detail page");
         for (int tab : {0, 1}) {
             action(A::StoreDetailTabBase, tab);

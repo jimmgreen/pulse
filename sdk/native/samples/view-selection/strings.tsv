@@ -1,0 +1,8 @@
+key	zh-CN	zh-TW	en
+SameExtension	选中同扩展名的文件	選取相同副檔名的檔案	Select files with the same extension
+EmptyFiles	选中空文件	選取空白檔案	Select empty files
+MissingExtension	所选文件没有扩展名	所選檔案沒有副檔名	The selected file has no extension
+NoMatch	当前列表没有匹配的文件	目前清單中沒有符合的檔案	No matching files in this view
+Unavailable	当前视图或宿主不支持按条件选择	目前檢視或主程式不支援依條件選取	Selection by rule is unavailable in this view or host
+Retry	列表或选区已变化，请重试	清單或選取範圍已變更，請重試	The view or selection changed. Try again.
+Limit	匹配超过 4096 项，请先筛选列表	符合的項目超過 4096 個，請先篩選清單	More than 4,096 matches. Filter the list first.

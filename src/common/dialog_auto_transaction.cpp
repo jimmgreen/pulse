@@ -156,7 +156,7 @@ RegistrationChangeResult ExecuteRegistrationChange(const std::vector<Registratio
     RegistrationApi resolved;
     try {
         const bool any = api.inspect || api.enable || api.enable_if_unclaimed || api.disable_for ||
-            api.enable_if_disabled_for || api.enable_if_retired_disabled_for;
+            api.enable_if_disabled_for || api.enable_if_retired_disabled_for || api.rebind_active;
         if (any && !(api.inspect && api.enable && api.enable_if_unclaimed && api.disable_for)) {
             result.error = ERROR_INVALID_PARAMETER; return result;
         }

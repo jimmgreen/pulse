@@ -44,7 +44,9 @@ bool RawArguments(std::wstring_view command, std::vector<std::wstring_view>& out
             if (ch == L'"' && !(slashes % 2)) quoted = !quoted;
             slashes = ch == L'\\' ? slashes + 1 : 0;
         }
-        if (quoted) return false;
+        // A literal trailing backslash from a quoted folder template can
+        // escape the closing quote. Validate the exact operand below.
+        if (quoted && !command.substr(begin, at - begin).ends_with(L"\\\"")) return false;
         out.push_back(command.substr(begin, at - begin));
     }
     return true;
@@ -58,6 +60,38 @@ bool ValidPathText(std::wstring_view path) {
     for (const auto ch : path) if (ch < 32) return false;
     return true;
 }
+
+// Explorer switches may share one argument with the target, or be
+// separated by spaces. /root and other namespace-changing options cannot
+// be represented by a single folder or selection.
+enum class Switch { None, NewWindow, Explore, Select };
+Switch LeadingSwitch(std::wstring_view token) {
+    if (token.empty() || token.front() != L'/') return Switch::None;
+    const auto comma = token.find(L',');
+    const auto name = token.substr(0, comma);
+    if (name.size() == 2 && name.front() == L'/') {
+        if (name[1] == L'e' || name[1] == L'E') return Switch::Explore;
+        if (name[1] == L'n' || name[1] == L'N') return Switch::NewWindow;
+    }
+    if (name.size() == 7 && !_wcsnicmp(name.data(), L"/select", 7)) return Switch::Select;
+    return Switch::None;
+}
+
+struct Modifiers {
+    bool select = false, explore = false, new_window = false;
+    bool Take(Switch flag) {
+        if (select || (flag == Switch::Explore && explore) || (flag == Switch::NewWindow && new_window))
+            return false;
+        if (flag == Switch::Select) select = true;
+        if (flag == Switch::Explore) explore = true;
+        if (flag == Switch::NewWindow) new_window = true;
+        return true;
+    }
+};
+
+browse::Match ParseOperands(std::wstring_view command, int count, const wchar_t* const* args,
+                           const wchar_t* working_directory, browse::Request& out);
+browse::Match ResolveOperand(std::wstring value, bool select, const wchar_t* working_directory, browse::Request& out);
 }
 std::wstring Quote(std::wstring_view value) {
     std::wstring result = L"\"";
@@ -90,32 +124,95 @@ browse::Match Classify(const wchar_t* application, const wchar_t* command, DWORD
         !_wcsicmp(application, SystemExplorer().c_str()) ? Match::Unsupported : Match::Unrelated;
     const auto free_args = [](wchar_t** value) { LocalFree(value); };
     const std::unique_ptr<wchar_t*, decltype(free_args)> owned_args(args, free_args);
-    std::vector<std::wstring> values;
-    for (int i = 0; i < count; ++i) values.emplace_back(args[i]);
-    if (values.empty()) return Match::Unrelated;
-    const std::wstring image = application && *application ? application : values[0];
+    if (!count) return Match::Unrelated;
+    const wchar_t* image = application && *application ? application : args[0];
     // Basename matching is not identity: a cwd/PATH impostor stays untouched.
     const auto explorer = SystemExplorer();
-    if (explorer.empty() || _wcsicmp(image.c_str(), explorer.c_str())) return Match::Unrelated;
+    if (explorer.empty() || _wcsicmp(image, explorer.c_str())) return Match::Unrelated;
     // Explorer without a browsing operand can initialize the desktop shell.
-    if (values.size() == 1) return Match::Unrelated;
+    if (count == 1) return Match::Unrelated;
     if (flags & ~allowed) return Match::Unsupported;
-    std::vector<std::wstring_view> raw;
-    if (!RawArguments(command, raw) || raw.size() != values.size()) return Match::Unsupported;
-    bool select = false;
-    size_t operand = 1;
-    std::wstring value = values[1];
-    if (value.size() >= 8 && !_wcsnicmp(value.c_str(), L"/select,", 8)) {
-        select = true; value.erase(0, 8);
-        if (value.empty() && values.size() == 3) { operand = 2; value = values[2]; }
+    return ParseOperands(command, count, args, working_directory, out);
+}
+
+browse::Match ClassifyManagerArguments(std::wstring_view command, int argc,
+                                      const wchar_t* const* argv, browse::Request& out) {
+    out = {};
+    if (!argv || argc < 2 || !argv[1]) return browse::Match::Unrelated;
+    // A rooted Explorer tree cannot be represented by an ordinary open.
+    if (!_wcsnicmp(argv[1], L"/root,", 6) || (argc > 2 && !_wcsicmp(argv[1], L"/root")))
+        return browse::Match::Unsupported;
+    if (LeadingSwitch(argv[1]) == Switch::None && _wcsnicmp(argv[1], L"file:", 5))
+        return browse::Match::Unrelated;
+    return ParseOperands(command, argc, argv, nullptr, out);
+}
+
+browse::Match ClassifyShellParameters(std::wstring_view parameters, browse::Request& out) {
+    out = {};
+    Modifiers flags;
+    const auto end = parameters.find_last_not_of(L" \t");
+    if (end == parameters.npos) return browse::Match::Unsupported;
+    parameters = parameters.substr(0, end + 1);
+    for (;;) {
+        parameters.remove_prefix(parameters.find_first_not_of(L" \t"));
+        const auto word = parameters.substr(0, parameters.find_first_of(L" \t"));
+        const auto flag = LeadingSwitch(word);
+        if (flag == Switch::None) break;
+        if (!flags.Take(flag)) return browse::Match::Unsupported;
+        const auto comma = word.find(L',');
+        parameters.remove_prefix(comma == word.npos ? word.size() : comma + 1);
+        if (parameters.empty()) return browse::Match::Unsupported;
     }
-    if (values.size() != operand + 1 || value.empty()) return Match::Unsupported;
-    const bool combined = select && operand == 1;
-    const auto raw_operand = combined && raw[operand].size() >= 8 &&
-        !_wcsnicmp(raw[operand].data(), L"/select,", 8) ? raw[operand].substr(8) : raw[operand];
+    if (parameters.size() >= 2 && parameters.front() == L'"' && parameters.back() == L'"') {
+        parameters.remove_prefix(1);
+        parameters.remove_suffix(1);
+    } else if (parameters.find(L',') != parameters.npos || parameters.find(L" /") != parameters.npos) {
+        return browse::Match::Unsupported;
+    }
+    if (parameters.empty()) return browse::Match::Unsupported;
+    return ResolveOperand(std::wstring(parameters), flags.select, nullptr, out);
+}
+
+namespace {
+browse::Match ParseOperands(std::wstring_view command, int count, const wchar_t* const* args,
+                           const wchar_t* working_directory, browse::Request& out) {
+    using browse::Match;
+    std::vector<std::wstring_view> raw;
+    if (!RawArguments(command, raw) || raw.size() != static_cast<size_t>(count)) return Match::Unsupported;
+    Modifiers flags;
+    int operand = 1;
+    std::wstring_view token = args[operand];
+    auto raw_operand = raw[operand];
+    for (;;) {
+        const auto flag = LeadingSwitch(token);
+        if (flag == Switch::None) break;
+        if (!flags.Take(flag)) return Match::Unsupported;
+        const auto comma = token.find(L',');
+        if (comma != token.npos && comma + 1 < token.size()) {
+            // Keep the raw quotes on just the operand for comma validation.
+            if (raw_operand.starts_with(token.substr(0, comma + 1))) raw_operand.remove_prefix(comma + 1);
+            token.remove_prefix(comma + 1);
+        } else {
+            if (++operand >= count || !args[operand]) return Match::Unsupported;
+            token = args[operand];
+            raw_operand = raw[operand];
+        }
+    }
+    if (count != operand + 1 || token.empty()) return Match::Unsupported;
+    std::wstring value(token);
+    if (!flags.select && value.back() == L'"' && raw_operand.starts_with(L'"') && raw_operand.ends_with(L"\\\"")) {
+        value.back() = L'\\';
+        if (raw_operand.substr(1, raw_operand.size() - 2) != value) return Match::Unsupported;
+        return ResolveOperand(std::move(value), false, working_directory, out);
+    }
     // Commas are literal only inside a separately quoted path operand. Quoting
     // the entire /select,token does not disambiguate Explorer's comma grammar.
     if (value.find(L',') != value.npos && raw_operand != Quote(value)) return Match::Unsupported;
+    return ResolveOperand(std::move(value), flags.select, working_directory, out);
+}
+
+browse::Match ResolveOperand(std::wstring value, bool select, const wchar_t* working_directory, browse::Request& out) {
+    using browse::Match;
     if (value.front() == L'/' || value.front() == L'-' || value.starts_with(L"::") ||
         !_wcsnicmp(value.c_str(), L"shell:", 6)) return Match::Unsupported;
     bool url = false;
@@ -147,6 +244,7 @@ browse::Match Classify(const wchar_t* application, const wchar_t* command, DWORD
     out.intent = select ? browse::Intent::Reveal : browse::Intent::OpenFolder;
     out.path = std::move(value);
     return Match::Supported;
+}
 }
 bool Resolve(const wchar_t* application, const wchar_t* command, DWORD flags, Request& out) {
     out = {};

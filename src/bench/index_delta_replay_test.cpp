@@ -1,15 +1,122 @@
 #include "../index/index_engine.h"
 #include "../index/index_delta.h"
+#include "../index/index_hierarchy.h"
 #include "../index/index_paths.h"
+#include "../index/index_config.h"
+#include <psapi.h>
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <cstring>
+#include <winioctl.h>
 
 namespace pulse::index {
 struct EngineTestAccess {
+    static bool MergeProfile(std::string_view mode);
+    static bool HierarchyProperty() {
+        // All four-node graphs, including forward edges, deleted parents and
+        // cycles. The oracle walks each live ancestry independently.
+        std::array<Node, 4> nodes{};
+        constexpr int count = 4;
+        auto valid = [&] {
+            for (int i = 0; i < count; ++i) {
+                if (nodes[i].flags & Engine::kFlagDeleted) continue;
+                int current = i;
+                for (int hops = 0; ; ++hops) {
+                    if (hops == count) return false;
+                    const auto parent = nodes[current].parent;
+                    if (parent == -1) {
+                        if (!(nodes[current].flags & Engine::kFlagDir)) return false;
+                        break;
+                    }
+                    const auto flags = nodes[parent].flags;
+                    if (!(flags & Engine::kFlagDir) || (flags & Engine::kFlagDeleted)) return false;
+                    current = parent;
+                }
+            }
+            return true;
+        };
+        for (int code = 0; code < 20 * 20 * 20 * 20; ++code) {
+            int value = code;
+            for (auto& node : nodes) {
+                node.parent = value % 5 - 1;
+                value /= 5;
+                node.flags = static_cast<uint8_t>((value & 1 ? Engine::kFlagDir : 0) |
+                    (value & 2 ? Engine::kFlagDeleted : 0));
+                value /= 4;
+            }
+            if (ValidateIndexHierarchy(count, [&](int i) { return nodes[i]; }) != valid()) return false;
+        }
+        return true;
+    }
+    static bool WalkResume() {
+        namespace fs = std::filesystem;
+        const auto root = fs::absolute(fs::path("bench_data") /
+            ("walk-resume-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetTickCount64())));
+        const auto data = root / "files", cache = root / "cache";
+        fs::create_directories(data / "nested");
+        fs::create_directories(cache);
+        SetMachineIndexScope(false);
+        SetActiveIndexDirectory(cache.wstring());
+        VolumeInfo volume;
+        volume.mount_point = L"Z:\\";
+        volume.id = L"DRIVE:Z";
+        volume.file_system = L"FAT32";
+        volume.kind = VolumeKind::Removable;
+        volume.backend = VolumeBackend::DirectoryWalk;
+        volume.online = volume.enabled = volume.supported = true;
+        volume.serial = 123;
+        const auto item = data / "nested" / "original.txt";
+        std::ofstream(item) << "abc";
+        std::ofstream(data / "only.txt") << "abc";
+        Engine engine;
+        engine.running_ = true;
+        engine.test_walk_roots_[NormalizeVolumeId(volume.id)] = data.wstring();
+        const auto path = CacheFilePath();
+        if (!engine.IndexVolumeWalk(volume) ||
+            !engine.WriteIndexFile(path, engine.build_, engine.build_vols_, 123456) ||
+            !MoveFileExW((path + L".tmp").c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) ||
+            !engine.TryLoadCache()) {
+            std::cout << "[FAIL] build private removable-media snapshot\n";
+            return false;
+        }
+        bool ok = true;
+        auto check = [&](bool good, const char* label) {
+            std::cout << (good ? "[PASS] " : "[FAIL] ") << label << '\n';
+            ok &= good;
+        };
+        const auto stamp = fs::last_write_time(path);
+        const auto built = engine.built_unix_;
+        check(engine.IndexVolumeWalk(volume, true) && fs::last_write_time(path) == stamp &&
+              built == engine.built_unix_, "unchanged volume verifies without publishing a new base");
+        SetMachineIndexScope(true);
+        check(engine.ComputeTrackingWatchMask({volume}) == (1u << 25), "removable volume requires its own live watch");
+        ++volume.serial;
+        check(engine.ComputeTrackingWatchMask({volume}) == UINT32_MAX && !engine.IndexVolumeWalk(volume, true),
+              "same drive letter with a different serial cannot reuse the snapshot");
+        --volume.serial;
+        SetMachineIndexScope(false);
+        const auto old_time = fs::last_write_time(item);
+        std::ofstream(item) << "abcde";
+        fs::last_write_time(item, old_time);
+        check(!engine.IndexVolumeWalk(volume, true), "changed size with identical mtime requires rebuild");
+        std::ofstream(item) << "abc";
+        fs::last_write_time(item, old_time + std::chrono::seconds(5));
+        check(!engine.IndexVolumeWalk(volume, true), "changed mtime with identical size requires rebuild");
+        fs::last_write_time(item, old_time);
+        check(engine.IndexVolumeWalk(volume, true), "restored metadata verifies again");
+        fs::rename(data / "only.txt", data / "ONLY.txt");
+        check(!engine.IndexVolumeWalk(volume, true), "case-only rename requires rebuild");
+        fs::remove(data / "ONLY.txt");
+        check(!engine.IndexVolumeWalk(volume, true), "missing item requires rebuild");
+        engine.Stop();
+        SetActiveIndexDirectory({});
+        if (ok) fs::remove_all(root);
+        return ok;
+    }
     static bool NotifyRestart() {
         bool ok = true;
         auto check = [&](bool value, const char* label) {
@@ -119,11 +226,54 @@ struct EngineTestAccess {
             engine.vols_.push_back(std::move(volume));
         }
     }
+    static bool RenameReplayed(uint8_t fields) {
+        Engine engine;
+        Init(engine);
+        auto& v = engine.vols_[1];
+        {
+            DeltaLog log;
+            if (!log.Open(DeltaFilePathForVolume(v.volume_id), engine.built_unix_)) return false;
+            log.QueueAdd(2, 1, Engine::kFlagDir, 0, 0, L"pulse-replay-source", 110);
+            log.QueueAdd(3, 1, Engine::kFlagDir, 0, 0, L"pulse-replay-dest", 111);
+            log.QueueAdd(4, 2, 0, 10, 40, L"old.txt", 112);
+            if (fields) log.QueuePatch(4, fields, 2, 0, 11, 41, L"old.txt");
+            if (!log.Flush()) return false;
+        }
+        if (!engine.ReplayDeltasLocked() || engine.NameOf(4) != L"old.txt") return false;
+        auto rename = [&](uint64_t parent, const wchar_t* name) {
+            const auto len = static_cast<WORD>(wcslen(name) * sizeof(wchar_t));
+            std::vector<BYTE> bytes(sizeof(USN_RECORD_V2) + len);
+            auto* record = reinterpret_cast<USN_RECORD_V2*>(bytes.data());
+            record->RecordLength = static_cast<DWORD>(bytes.size());
+            record->MajorVersion = 2;
+            record->FileReferenceNumber = 112;
+            record->ParentFileReferenceNumber = parent;
+            record->Reason = USN_REASON_RENAME_NEW_NAME;
+            record->FileNameOffset = static_cast<WORD>(offsetof(USN_RECORD_V2, FileName));
+            record->FileNameLength = len;
+            memcpy(bytes.data() + record->FileNameOffset, name, len);
+            engine.ApplyUsnLocked(v, record);
+        };
+        auto matches = [&](const wchar_t* needle, const wchar_t* relative) {
+            Query q; q.needle = needle;
+            const auto hits = engine.Search(q);
+            return relative ? hits.total == 1 && hits.hits.size() == 1 && hits.hits[0].path.ends_with(relative)
+                            : hits.total == 0 && hits.hits.empty();
+        };
+        rename(110, L"new.txt");
+        if (!matches(L"new.txt", L"\\pulse-replay-source\\new.txt") || !matches(L"old.txt", nullptr)) return false;
+        rename(111, L"renamed-long.txt");
+        return matches(L"renamed-long.txt", L"\\pulse-replay-dest\\renamed-long.txt") &&
+               matches(L"new.txt", nullptr) && engine.NodeAt(4).parent == 3 &&
+               engine.FindChildLiveLocked(3, L"renamed-long.txt") == 4 &&
+               engine.FindChildLiveLocked(2, L"new.txt") < 0;
+    }
     static bool Run() {
         bool ok = true;
         auto check = [&](bool value, const char* name) {
             std::cout << (value ? "[PASS] " : "[FAIL] ") << name << '\n'; ok &= value;
         };
+        check(HierarchyProperty(), "all 160000 small parent graphs match independent ancestor walks");
         const auto root = std::filesystem::absolute(std::filesystem::path(L"bench_data") /
             (L"delta-replay-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64())));
         SetMachineIndexScope(false);
@@ -132,6 +282,10 @@ struct EngineTestAccess {
             std::filesystem::create_directories(directory);
             SetActiveIndexDirectory(directory.wstring());
         };
+        for (uint8_t mask = 0; mask < 8; ++mask) {
+            select((L"rename-replayed-" + std::to_wstring(mask)).c_str());
+            check(RenameReplayed(mask), "replayed additions accept subsequent equal-length rename and cross-folder move");
+        }
         for (bool reversed : {false, true}) {
             select(reversed ? L"reverse" : L"interleaved");
             {
@@ -161,6 +315,15 @@ struct EngineTestAccess {
                 const auto& d = engine.vols_[reversed ? 0 : 1];
                 check(engine.FindByFrnLocked(d, 100) == 2 && engine.FindByFrnLocked(d, 101) == 4 &&
                       d.journal_id == 92 && d.next_usn == 222, "volume FRN mapping and journal checkpoint survive replay");
+                check(d.frn_build.empty() && d.frn_new.size() == 2,
+                      "live file references have a single owner before compaction");
+                engine.CompactLocked();
+                const auto& compacted = engine.vols_[reversed ? 0 : 1];
+                const auto child = engine.FindByFrnLocked(compacted, 101);
+                check(child >= 0 && engine.NameOf(child) == L"child.txt" &&
+                      engine.NodeAt(child).parent == engine.FindByFrnLocked(compacted, 100) &&
+                      engine.AttrAt(child).size == 987 && compacted.frn_build.size() == 2,
+                      "compaction remaps interleaved file references and attributes exactly once");
             }
         }
         for (const auto* mode : {L"legacy", L"gap", L"duplicate", L"truncated", L"bad-parent"}) {
@@ -280,6 +443,7 @@ struct EngineTestAccess {
             check(replayed && engine.FindChildLiveLocked(0, L"the-real-index") == survivor &&
                   engine.FindByFrnLocked(engine.vols_[0], 10000 + kRecreated - 1) == survivor &&
                   engine.indexed_.load() == 3, "repeated-name replay keeps only the surviving node");
+            check(engine.child_map_.bucket_count() < 1024, "repeated saves do not retain a lookup table for deleted names");
             check(elapsed < 15000, "repeated-name replay is not quadratic in the WAL length");
         }
         {
@@ -340,8 +504,13 @@ struct EngineTestAccess {
         return ok;
     }
 };
+#include "index_merge_profile.inl"
 }
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--walk-resume")
+        return pulse::index::EngineTestAccess::WalkResume() ? 0 : 1;
+    if (argc == 3 && std::string_view(argv[1]) == "--merge-profile")
+        return pulse::index::EngineTestAccess::MergeProfile(argv[2]) ? 0 : 1;
     if (argc == 2 && std::string_view(argv[1]) == "--notify-restart-only")
         return pulse::index::EngineTestAccess::NotifyRestart() ? 0 : 1;
     return pulse::index::EngineTestAccess::Run() ? 0 : 1;

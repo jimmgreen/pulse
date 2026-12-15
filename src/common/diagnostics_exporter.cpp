@@ -62,10 +62,22 @@ struct FileRecord {
     uint64_t rejected_lines = 0;
 };
 
+struct FolderSelection {
+    std::wstring_view name;
+    size_t empty_skipped = 0;
+    size_t copied = 0;
+    size_t omitted_file_limit = 0;
+    size_t omitted_byte_limit = 0;
+    size_t failed = 0;
+    size_t rejected_unsafe = 0;
+    bool scanned = false;
+};
+
 struct ExportState {
     std::vector<FileRecord> records;
     uint64_t bytes = 0;
     size_t copied = 0;
+    std::array<FolderSelection, 3> folders{{{L"Runtime"}, {L"Perf"}, {L"Crashes"}}};
     bool ok = true;
 };
 
@@ -165,7 +177,9 @@ void RecordError(ExportState& state, std::wstring name, DWORD error, bool option
     if (!missing) state.ok = false;
 }
 
-void CopyArtifact(const std::wstring& source, const std::wstring& destination,
+enum class CopyResult { Copied, Empty, TooLarge, Failed };
+
+CopyResult CopyArtifact(const std::wstring& source, const std::wstring& destination,
                   std::wstring name, ExportState& state, bool optional = false, bool sanitize = false) {
     FileRecord record{std::move(name)};
     HANDLE input = CreateFileW(source.c_str(), GENERIC_READ,
@@ -173,7 +187,7 @@ void CopyArtifact(const std::wstring& source, const std::wstring& destination,
         FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (input == INVALID_HANDLE_VALUE) {
         RecordError(state, std::move(record.name), GetLastError(), optional);
-        return;
+        return CopyResult::Failed;
     }
     BY_HANDLE_FILE_INFORMATION info{};
     LARGE_INTEGER size{};
@@ -184,6 +198,10 @@ void CopyArtifact(const std::wstring& source, const std::wstring& destination,
     else if (size.QuadPart < 0 || static_cast<uint64_t>(size.QuadPart) > kMaxFileBytes ||
              static_cast<uint64_t>(size.QuadPart) > kMaxTotalBytes - state.bytes)
         record.error = ERROR_FILE_TOO_LARGE;
+    if (!record.error && size.QuadPart == 0) {
+        CloseHandle(input);
+        return CopyResult::Empty;
+    }
     HANDLE output = INVALID_HANDLE_VALUE;
     if (!record.error) {
         output = CreateFileW(destination.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
@@ -213,7 +231,8 @@ void CopyArtifact(const std::wstring& source, const std::wstring& destination,
     if (sanitize && !record.error) {
         const auto safe = SanitizeRuntime(runtime_text, record.rejected_lines);
         DWORD written = 0;
-        if (!WriteFile(output, safe.data(), static_cast<DWORD>(safe.size()), &written, nullptr) || written != safe.size())
+        if (safe.size() > kMaxFileBytes || safe.size() > kMaxTotalBytes - state.bytes) record.error = ERROR_FILE_TOO_LARGE;
+        else if (!WriteFile(output, safe.data(), static_cast<DWORD>(safe.size()), &written, nullptr) || written != safe.size())
             record.error = GetLastError() ? GetLastError() : ERROR_WRITE_FAULT;
         record.bytes = written;
     }
@@ -222,11 +241,33 @@ void CopyArtifact(const std::wstring& source, const std::wstring& destination,
     state.bytes += record.bytes;
     if (record.error) state.ok = false;
     else ++state.copied;
+    const auto result = !record.error ? CopyResult::Copied :
+        record.error == ERROR_FILE_TOO_LARGE ? CopyResult::TooLarge : CopyResult::Failed;
     state.records.push_back(std::move(record));
+    return result;
 }
 
-void CopyDirectoryArtifacts(const ExportOptions& options, std::wstring_view folder,
-                            bool runtime, ExportState& state, DirectoryLocks& locks) {
+struct Candidate {
+    std::wstring name;
+    FILETIME modified;
+    size_t folder;
+    unsigned rank; // current process, newest main log, newest in category, other
+};
+
+bool EarlierInExport(const Candidate& a, const Candidate& b) {
+    if (a.rank != b.rank) return a.rank < b.rank;
+    const LONG order = CompareFileTime(&a.modified, &b.modified);
+    if (order) return order > 0;
+    if (a.folder != b.folder) return a.folder < b.folder;
+    return a.name < b.name;
+}
+
+void CollectDirectory(const ExportOptions& options, size_t group, ExportState& state,
+                      DirectoryLocks& locks, std::vector<Candidate>& candidates) {
+    auto& stats = state.folders[group];
+    stats.scanned = true;
+    const auto folder = stats.name;
+    const bool runtime = group == 0;
     const std::wstring source = JoinPath(JoinPath(options.source_root, L"Diagnostics"), folder);
     const DWORD source_error = locks.Lock(source);
     if (source_error) {
@@ -250,39 +291,98 @@ void CopyDirectoryArtifacts(const ExportOptions& options, std::wstring_view fold
         if (error != ERROR_FILE_NOT_FOUND) RecordError(state, std::wstring(folder) + L"/", error);
         return;
     }
-    std::vector<WIN32_FIND_DATAW> recent;
-    bool omitted = false;
-    const auto newer = [](const WIN32_FIND_DATAW& left, const WIN32_FIND_DATAW& right) {
-        const LONG order = CompareFileTime(&left.ftLastWriteTime, &right.ftLastWriteTime);
-        return order != 0 ? order > 0 : wcscmp(left.cFileName, right.cFileName) < 0;
-    };
+    std::vector<Candidate> recent;
+    Candidate newest_main{};
+    const std::wstring pid_suffix = L"-" + std::to_wstring(GetCurrentProcessId());
+    size_t eligible = 0;
+    bool reported_large = false, reported_unsafe = false;
     do {
         const std::wstring_view name(data.cFileName);
         if (!(folder == L"Perf" ? IsPerfArtifact(name) :
               runtime ? IsRuntimeArtifact(name) : IsCrashArtifact(name, options.include_dumps)))
             continue;
-        // Keep selection bounded, but inspect every name so old files cannot crowd out new evidence.
-        const auto position = std::lower_bound(recent.begin(), recent.end(), data, newer);
-        recent.insert(position, data);
-        if (recent.size() > kMaxFiles) {
-            recent.pop_back();
-            omitted = true;
+        // Check the kind first: do not mistake a zero-size link for an empty log.
+        if (data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) {
+            if (!reported_unsafe) RecordError(state, std::wstring(folder) + L"/" + std::wstring(name), ERROR_ACCESS_DENIED);
+            reported_unsafe = true;
+            ++stats.rejected_unsafe;
+            continue;
+        }
+        const uint64_t length = (uint64_t(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+        if (length == 0) { ++stats.empty_skipped; continue; }
+        if (length > kMaxFileBytes) {
+            if (!reported_large) RecordError(state, std::wstring(folder) + L"/" + std::wstring(name), ERROR_FILE_TOO_LARGE);
+            reported_large = true;
+            ++stats.omitted_byte_limit;
+            continue;
+        }
+        auto stem = name;
+        if (stem.ends_with(L".1")) stem.remove_suffix(2);
+        if (runtime) {
+            stem.remove_suffix(6); // .jsonl (validated by IsRuntimeArtifact)
+            if (stem.ends_with(L".critical")) stem.remove_suffix(9);
+        } else if (group == 1) {
+            stem.remove_suffix(stem.ends_with(L".log") ? 4 : 5); // .log or .json
+        }
+        Candidate item{std::wstring(name), data.ftLastWriteTime, group,
+                       group < 2 && stem.ends_with(pid_suffix) ? 0u : 3u};
+        if (runtime && name.ends_with(L".jsonl") && !name.ends_with(L".critical.jsonl") &&
+            (stem.starts_with(L"app-") || stem.starts_with(L"index-service-")) &&
+            (newest_main.name.empty() || CompareFileTime(&item.modified, &newest_main.modified) > 0 ||
+             (CompareFileTime(&item.modified, &newest_main.modified) == 0 && item.name < newest_main.name))) {
+            newest_main = item;
+        }
+        ++eligible;
+        const auto position = std::lower_bound(recent.begin(), recent.end(), item, EarlierInExport);
+        if (recent.size() < kMaxFiles || position != recent.end()) {
+            recent.insert(position, std::move(item));
+            if (recent.size() > kMaxFiles) recent.pop_back();
         }
     } while (FindNextFileW(find, &data));
     const DWORD enumeration_error = GetLastError();
     FindClose(find);
     if (enumeration_error != ERROR_NO_MORE_FILES)
         RecordError(state, std::wstring(folder) + L"/", enumeration_error);
-    for (const auto& entry : recent) {
-        if (state.records.size() >= kMaxFiles) {
-            omitted = true;
-            break;
-        }
-        const std::wstring_view name(entry.cFileName);
-        CopyArtifact(JoinPath(source, name), JoinPath(destination, name),
-            std::wstring(folder) + L"/" + std::wstring(name), state, false, runtime && options.support_report);
+    if (!newest_main.name.empty()) {
+        auto slot = std::find_if(recent.begin(), recent.end(), [&](const Candidate& c) { return c.name == newest_main.name; });
+        if (slot != recent.end()) slot->rank = (std::min)(slot->rank, 1u);
+        else { newest_main.rank = 1; recent.push_back(std::move(newest_main)); }
     }
-    if (omitted) RecordError(state, std::wstring(folder) + L"/", ERROR_TOO_MANY_OPEN_FILES);
+    if (!recent.empty()) {
+        // The current process may be older than another helper's recent failure.
+        auto newest = std::max_element(recent.begin(), recent.end(), [](const Candidate& a, const Candidate& b) {
+            const LONG order = CompareFileTime(&a.modified, &b.modified);
+            return order ? order < 0 : a.name > b.name;
+        });
+        newest->rank = (std::min)(newest->rank, 2u);
+    }
+    stats.omitted_file_limit += eligible - recent.size();
+    for (auto& c : recent) candidates.push_back(std::move(c));
+}
+
+void CopySelected(const ExportOptions& options, ExportState& state, DirectoryLocks& locks) {
+    std::vector<Candidate> candidates;
+    CollectDirectory(options, 0, state, locks, candidates);
+    CollectDirectory(options, 1, state, locks, candidates);
+    if (!options.support_report || options.include_dumps) CollectDirectory(options, 2, state, locks, candidates);
+    std::sort(candidates.begin(), candidates.end(), EarlierInExport);
+    for (const auto& c : candidates) {
+        auto& s = state.folders[c.folder];
+        if (state.copied >= kMaxFiles) { ++s.omitted_file_limit; continue; }
+        const auto relative = JoinPath(s.name, c.name);
+        const auto result = CopyArtifact(JoinPath(JoinPath(options.source_root, L"Diagnostics"), relative),
+            JoinPath(options.destination, relative), std::wstring(s.name) + L"/" + c.name,
+            state, false, c.folder == 0 && options.support_report);
+        switch (result) {
+        case CopyResult::Copied: ++s.copied; break;
+        case CopyResult::Empty: ++s.empty_skipped; break; // rotated or truncated since enumeration
+        case CopyResult::TooLarge: ++s.omitted_byte_limit; break;
+        case CopyResult::Failed: ++s.failed; break;
+        }
+    }
+    for (const auto& s : state.folders) {
+        if (s.omitted_file_limit) state.ok = false;
+    }
 }
 
 std::string JsonString(std::wstring_view value) {
@@ -318,7 +418,21 @@ bool WriteManifest(const ExportOptions& options, const ExportState& state) {
         ",\n  \"copied_bytes\":" + std::to_string(state.bytes) +
         ",\n  \"max_files\":" + std::to_string(kMaxFiles) +
         ",\n  \"max_file_bytes\":" + std::to_string(kMaxFileBytes) +
-        ",\n  \"max_total_bytes\":" + std::to_string(kMaxTotalBytes) + ",\n  \"files\":[";
+        ",\n  \"max_total_bytes\":" + std::to_string(kMaxTotalBytes) + ",\n  \"selection\":{";
+    bool first_folder = true;
+    for (const auto& s : state.folders) {
+        if (!s.scanned) continue;
+        if (!first_folder) text += ',';
+        first_folder = false;
+        text += "\n    " + JsonString(s.name) + ":{\"empty_skipped\":" + std::to_string(s.empty_skipped) +
+            ",\"copied\":" + std::to_string(s.copied) +
+            ",\"omitted_nonempty\":" + std::to_string(s.omitted_file_limit + s.omitted_byte_limit + s.failed) +
+            ",\"omitted_file_limit\":" + std::to_string(s.omitted_file_limit) +
+            ",\"omitted_byte_limit\":" + std::to_string(s.omitted_byte_limit) +
+            ",\"failed\":" + std::to_string(s.failed) +
+            ",\"rejected_unsafe\":" + std::to_string(s.rejected_unsafe) + "}";
+    }
+    text += "\n  },\n  \"files\":[";
     bool first = true;
     for (const auto& record : state.records) {
         if (!first) text += ',';
@@ -366,10 +480,7 @@ bool Export(const ExportOptions& options, std::wstring* error) {
         CopyArtifact(JoinPath(options.source_root, name), JoinPath(options.destination, name),
             std::wstring(name), state, true);
     }
-    CopyDirectoryArtifacts(options, L"Runtime", true, state, locks);
-    CopyDirectoryArtifacts(options, L"Perf", false, state, locks);
-    if (!options.support_report || options.include_dumps)
-        CopyDirectoryArtifacts(options, L"Crashes", false, state, locks);
+    CopySelected(options, state, locks);
     if (!WriteManifest(options, state)) {
         SetError(error, l10n::Pick(L"无法写入诊断清单。", L"Could not write the diagnostics manifest."));
         return false;

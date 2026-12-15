@@ -1,8 +1,12 @@
 #include "git_branch_popup.h"
+#include "dialog_glass_link.h"
 
 #include "../app/git_terms.h"
 #include "../common/localization.h"
 #include "../common/windows_compat.h"
+#ifdef PULSE_GIT_PACK_UI
+#include "../common/git_pack_ui_abi.h"
+#endif
 #include "edit_host.h"
 #include "typography.h"
 #include "window_helpers.h"
@@ -74,6 +78,10 @@ GitBranchPopup::~GitBranchPopup() {
         DestroyWindow(hwnd_);
     }
     hwnd_ = nullptr;
+#ifdef PULSE_GIT_PACK_UI
+    // The last live instance releases the class before the DLL can unload.
+    UnregisterClassW(kBranchPopupClass, git_pack::UiInstance());
+#endif
     if (edit_font_) DeleteObject(edit_font_);
     if (edit_brush_) DeleteObject(edit_brush_);
 }
@@ -83,22 +91,28 @@ bool GitBranchPopup::IsOpen() const noexcept {
 }
 
 Theme GitBranchPopup::CurrentTheme() const {
-    return HighContrastOn() ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
+    return HighContrastOn() ? MakeHighContrastTheme() : MakeTheme(SurfaceDark(), accent_);
 }
 
 bool GitBranchPopup::EnsureWindow(HWND owner) {
     if (hwnd_) return true;
-    static bool registered = false;
-    HINSTANCE instance = GetModuleHandleW(nullptr);
-    if (!registered) {
+#ifdef PULSE_GIT_PACK_UI
+    const HINSTANCE instance = git_pack::UiInstance();
+#else
+    const HINSTANCE instance = GetModuleHandleW(nullptr);
+#endif
+    {
         WNDCLASSEXW wc{sizeof(wc)};
         wc.style = CS_DBLCLKS;
         wc.lpfnWndProc = &GitBranchPopup::WndProc;
         wc.hInstance = instance;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         wc.lpszClassName = kBranchPopupClass;
-        if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
-        registered = true;
+        if (!RegisterClassExW(&wc)) {
+            if (GetLastError() != ERROR_CLASS_ALREADY_EXISTS ||
+                !GetClassInfoExW(instance, kBranchPopupClass, &wc) || wc.lpfnWndProc != &GitBranchPopup::WndProc)
+                return false;
+        }
     }
     CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW, kBranchPopupClass, L"",
                     WS_POPUP | WS_CLIPCHILDREN, 0, 0, 100, 100, owner, nullptr, instance, this);
@@ -135,7 +149,7 @@ void GitBranchPopup::ApplyTheme() {
     const DWORD corner = 2 /* DWMWCP_ROUND */;
     DwmSetWindowAttribute(hwnd_, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corner, sizeof(corner));
     if (edit_brush_) DeleteObject(edit_brush_);
-    edit_brush_ = CreateSolidBrush(EditBackColor(dark_));
+    edit_brush_ = CreateSolidBrush(EditBackColor(SurfaceDark()));
     if (search_edit_) InvalidateRect(search_edit_, nullptr, TRUE);
 }
 
@@ -143,6 +157,7 @@ void GitBranchPopup::Show(HWND owner, const std::wstring& root, POINT anchor_scr
                           bool dark, D2D1_COLOR_F accent, bool plain_terms,
                           GitBranchPopupCallbacks callbacks) {
     owner_ = owner;
+    optical_ = false;
     root_ = root;
     anchor_pt_ = anchor_screen_pt;
     open_above_ = open_above;
@@ -447,8 +462,8 @@ void GitBranchPopup::LayoutEdit() {
     const int w = (std::max)(20, static_cast<int>(std::lround(search_rc_.right - search_rc_.left - 40.0f * scale_)));
     const int h = (std::max)(16, static_cast<int>(std::lround(search_rc_.bottom - search_rc_.top - 18.0f * scale_)));
     SetWindowPos(search_edit_, HWND_TOP, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    PresentChildEdit(compositor_, compositor_.TextFormat(), ColorFromRef(EditTextColor(dark_)),
-                     ColorFromRef(EditBackColor(dark_)), search_edit_);
+    PresentChildEdit(compositor_, compositor_.TextFormat(), ColorFromRef(EditTextColor(SurfaceDark())),
+                     ColorFromRef(EditBackColor(SurfaceDark())), search_edit_);
 }
 
 void GitBranchPopup::Layout() {
@@ -641,19 +656,28 @@ void GitBranchPopup::Render() {
 
     auto* dc = compositor_.Dc();
     const bool hc = HighContrastOn();
-    const Theme theme = CurrentTheme();
     const float s = scale_;
     const float w = static_cast<float>(compositor_.Width());
     const float h = static_cast<float>(compositor_.Height());
     const float line_w = (std::max)(1.0f, std::floor(s));
 
-    const D2D1_COLOR_F bg_fly = hc ? theme.bg : D2D1::ColorF(dark_ ? 0x2A2C33 : 0xFFFFFF);
-    const D2D1_COLOR_F bg_sub = hc ? theme.bg : D2D1::ColorF(dark_ ? 0x1D1F24 : 0xF5F6F9);
-    const D2D1_COLOR_F ok_fg = D2D1::ColorF(dark_ ? 0x3DD68C : 0x1F9D55);
-
     dc->BeginDraw();
     dc->SetTransform(D2D1::Matrix3x2F::Identity());
-    dc->Clear(bg_fly);
+    dc->Clear(D2D1::ColorF(0, 0.0f));
+    const bool previous_dark = SurfaceDark();
+    optical_ = !hc && dialog_glass::Draw(compositor_, {0,0,w,h}, s, dark_, sampled_dark_, owner_);
+    const bool ink_dark = SurfaceDark();
+    if (ink_dark != previous_dark) {
+        if (edit_brush_) DeleteObject(edit_brush_);
+        edit_brush_ = CreateSolidBrush(EditBackColor(ink_dark));
+        edit_cue_.clear();
+        if (search_edit_) InvalidateRect(search_edit_, nullptr, FALSE);
+    }
+    const Theme theme = CurrentTheme();
+    if (!optical_) dc->Clear(hc ? theme.bg : D2D1::ColorF(dark_ ? 0x2A2C33 : 0xFFFFFF));
+    const D2D1_COLOR_F bg_sub = optical_ ? theme.fill_hover :
+        hc ? theme.bg : D2D1::ColorF(dark_ ? 0x1D1F24 : 0xF5F6F9);
+    const D2D1_COLOR_F ok_fg = D2D1::ColorF(ink_dark ? 0x3DD68C : 0x1F9D55);
     if (!brush_.get()) dc->CreateSolidColorBrush(theme.text, &brush_);
     painter_.SetCompositor(&compositor_);
     painter_.SetScale(s);
@@ -696,7 +720,7 @@ void GitBranchPopup::Render() {
         fluent::TagSpec tag{};
         tag.bounds = D2D1::RectF(w - pad - pw, cur_rc_.top + 8.0f * s, w - pad, cur_rc_.top + 28.0f * s);
         tag.text = pill;
-        tag.color = D2D1::ColorF(dark_ ? 0xF5B941 : 0xC77D02);
+        tag.color = D2D1::ColorF(ink_dark ? 0xF5B941 : 0xC77D02);
         tag.bordered = false;
         painter_.DrawTag(tag);
     }
@@ -869,8 +893,8 @@ LRESULT CALLBACK GitBranchPopup::EditProc(HWND hwnd, UINT msg, WPARAM wparam, LP
                                           UINT_PTR, DWORD_PTR ref) {
     auto* self = reinterpret_cast<GitBranchPopup*>(ref);
     if (!self) return DefSubclassProc(hwnd, msg, wparam, lparam);
-    const D2D1_COLOR_F fore = ColorFromRef(EditTextColor(self->dark_));
-    const D2D1_COLOR_F back = ColorFromRef(EditBackColor(self->dark_));
+    const D2D1_COLOR_F fore = ColorFromRef(EditTextColor(self->SurfaceDark()));
+    const D2D1_COLOR_F back = ColorFromRef(EditBackColor(self->SurfaceDark()));
     IDWriteTextFormat* fmt = self->compositor_.TextFormat();
     switch (msg) {
     case WM_GETDLGCODE:
@@ -913,6 +937,9 @@ LRESULT CALLBACK GitBranchPopup::EditProc(HWND hwnd, UINT msg, WPARAM wparam, LP
 }
 
 LRESULT CALLBACK GitBranchPopup::WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+#ifdef PULSE_GIT_PACK_UI
+    git_pack::UiDispatch dispatch;
+#endif
     GitBranchPopup* self = nullptr;
     if (message == WM_NCCREATE) {
         auto* cs = reinterpret_cast<CREATESTRUCTW*>(lparam);
@@ -936,7 +963,7 @@ LRESULT GitBranchPopup::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam
         painter_.SetCompositor(&compositor_);
         painter_.SetScale(scale_);
         RecreateFormats();
-        edit_brush_ = CreateSolidBrush(EditBackColor(dark_));
+        edit_brush_ = CreateSolidBrush(EditBackColor(SurfaceDark()));
         CreateEdit();
         return 0;
     case WM_SIZE:
@@ -958,8 +985,8 @@ LRESULT GitBranchPopup::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam
     }
     case WM_CTLCOLOREDIT: {
         const HDC hdc = reinterpret_cast<HDC>(wparam);
-        SetTextColor(hdc, EditTextColor(dark_));
-        SetBkColor(hdc, EditBackColor(dark_));
+        SetTextColor(hdc, EditTextColor(SurfaceDark()));
+        SetBkColor(hdc, EditBackColor(SurfaceDark()));
         return reinterpret_cast<LRESULT>(EditBackBrush(edit_brush_));
     }
     case WM_COMMAND:

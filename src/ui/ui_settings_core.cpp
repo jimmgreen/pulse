@@ -1,6 +1,7 @@
 #include "../common/windows_compat.h"
 #include "ui_renderer.h"
 #include "ui_renderer_internal.h"
+#include "window_glass_theme.h"
 #include "tab_shape.h"
 #include "window_helpers.h"
 #include "ai_panel_icons.h"
@@ -47,6 +48,7 @@ bool UilGroupLook(l10n::StringId title, bool dark, D2D1_COLOR_F accent, D2D1_COL
     case I::UilSecCompare: hue = hex(0x6A4FD6, 0xAE9BFF); code = static_cast<wchar_t>(0x100 + static_cast<int>(command_icons::Icon::Compare)); return true;
     case I::UilSecWindow: hue = hex(0x6A4FD6, 0xAE9BFF); code = static_cast<wchar_t>(0x100 + static_cast<int>(command_icons::Icon::WindowParts)); return true;
     case I::UilSecList: hue = hex(0x18874F, 0x5ED29B); code = static_cast<wchar_t>(0x100 + static_cast<int>(command_icons::Icon::FileList)); return true;
+    case I::UilSecSize: hue = hex(0x0E7C86, 0x4FC8D2); code = static_cast<wchar_t>(0x100 + static_cast<int>(command_icons::Icon::Sliders)); return true;
     case I::UilSecToolbar: hue = hex(0xC2560F, 0xFF9B5E); code = static_cast<wchar_t>(UilIcon::Cmdbar); return true;
     case I::UilSecTitle: hue = hex(0xC7860A, 0xF3B744); code = static_cast<wchar_t>(0x100 + static_cast<int>(command_icons::Icon::TitleButtons)); return true;
     case I::UilSecProfile: hue = hex(0xC7860A, 0xF3B744); code = static_cast<wchar_t>(0x100 + static_cast<int>(command_icons::Icon::User)); return true;
@@ -101,9 +103,23 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
     };
     // General pages: a soft card that lets the window tint (and Mica/acrylic) through
     // instead of a flat white slab (chrome_surfaces_mockup.html, E); dark is soft already.
-    const float card_soft=IsGeneralSettingsPage(vm.settings_page) && !vm.dark && !IsHighContrast() ? 0.55f : 1.0f;
+    const bool dark_ui = ThemeIsDark(theme);
+    const bool glass_mode = painter_.GlassMode();
+    const float card_soft=IsGeneralSettingsPage(vm.settings_page) && !dark_ui && !IsHighContrast() ? 0.55f : 1.0f;
     auto draw_card=[&](D2D1_RECT_F r) {
         if(r.bottom<=r.top) return;
+        if (glass_mode) {
+            const float op_scale = std::clamp(
+                0.45f + 0.55f * (static_cast<float>(vm.window_glass.opacity) / 60.0f), 0.45f, 1.15f);
+            const D2D1_COLOR_F fill = dark_ui
+                ? D2D1::ColorF(0.055f, 0.072f, 0.110f, 0.20f * op_scale)
+                : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.18f * op_scale);
+            MakeBrush(dc, fill, brFillInput_);
+            MakeBrush(dc, theme.stroke_card, brStrokeCard_);
+            dc->FillRoundedRectangle(D2D1::RoundedRect(r, 8 * scale_, 8 * scale_), brFillInput_.get());
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(r, 8 * scale_, 8 * scale_), brStrokeCard_.get(), 1);
+            return;
+        }
         MakeBrush(dc,WithAlpha(theme.surface_card,card_alpha_*card_soft),brFillInput_); MakeBrush(dc,theme.stroke_card,brStrokeCard_);
         dc->FillRoundedRectangle(D2D1::RoundedRect(r,8*scale_,8*scale_),brFillInput_.get());
         dc->DrawRoundedRectangle(D2D1::RoundedRect(r,8*scale_,8*scale_),brStrokeCard_.get(),1);
@@ -206,11 +222,14 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             (vm.settings_expanded&(1u<<id)) ? L"\xE70D" : L"\xE76C",L"",theme.text_secondary,0.75f);
     };
     auto section=[&](int i,I title) { text(l10n::Get(title),lay.section[i]); };
-    auto segmented=[&](D2D1_RECT_F card,D2D1_RECT_F const* choices,const I* labels,const int* values,int current,H::Region hit,I title,I desc,int count=3,const wchar_t* icon=L"\xE8A4") {
+    auto segmented=[&](D2D1_RECT_F card,D2D1_RECT_F const* choices,const I* labels,const int* values,int current,H::Region hit,I title,I desc,int count=3,const wchar_t* icon=L"\xE8A4",unsigned disabled=0) {
         if(card.bottom<=card.top) return;
         const bool stacked=choices[0].left<card.left+100*scale_;
-        label(card,l10n::Get(title),title==desc ? L"" : l10n::Get(desc),icon,stacked ? card.right-16*scale_ : choices[0].left-12*scale_);
-        painter_.DrawSegmentedTrack(D2D1::RectF(choices[0].left,choices[0].top,choices[count-1].right,choices[count-1].bottom));
+        label(card,l10n::Get(title),title==desc ? L"" : l10n::Get(desc),icon,stacked ? card.right-16*scale_ : choices[0].left-12*scale_,title==I::GlassRate ? 53.0f : 21.0f);
+        const int columns = title==I::GlassRate && count==4 && choices[2].top>choices[0].top ? 2 : count;
+        for (int row=0; row<count; row+=columns)
+            painter_.DrawSegmentedTrack(D2D1::RectF(choices[row].left,choices[row].top,
+                choices[row+columns-1].right,choices[row+columns-1].bottom));
         for (int i = 0; i < count; ++i) {
             if (current != values[i]) continue;
             DrawSettingsSegmentPlate(static_cast<int>(hit), current, choices[i]);
@@ -218,22 +237,27 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         for(int i=0;i<count;++i) {
             fluent::SegmentedItemSpec item{};item.bounds=choices[i];item.text=l10n::Get(labels[i]);
             item.suppress_plate = current == values[i];
-            item.state.checked=current==values[i];item.state.hovered=IsHovered(vm,hit,i);
-            item.shared_track=true; item.position=i==0 ? fluent::SegmentPosition::First : i==count-1 ? fluent::SegmentPosition::Last : fluent::SegmentPosition::Middle;
+            item.state.enabled = (disabled & (1u << i)) == 0;
+            item.state.checked=current==values[i];item.state.hovered=item.state.enabled && IsHovered(vm,hit,hit==H::SettingsToggle ? values[i] : i);
+            item.shared_track=true; item.position=i%columns==0 ? fluent::SegmentPosition::First : i%columns==columns-1 ? fluent::SegmentPosition::Last : fluent::SegmentPosition::Middle;
             painter_.DrawSegmentedItem(item);
         }
     };
     // Continuous slider in the segment cells: accent fill, Fluent thumb, preset
     // ticks labelled with the former level names, value at the right.
+    // min_value shifts the track's left end (尺寸 sizes); value_text replaces the
+    // number at the right (自动).
     auto slider=[&](D2D1_RECT_F card,D2D1_RECT_F const* cells,int value,int max_value,const int* ticks,const I* tick_labels,
-                    H::Region hit,I title,I desc,const wchar_t* unit,const wchar_t* icon) {
+                    H::Region hit,I title,I desc,const wchar_t* unit,const wchar_t* icon,int min_value=0,
+                    const wchar_t* value_text=nullptr,float value_w=50.0f,int hover_id=-1) {
         if(card.bottom<=card.top) return;
         const bool stacked=cells[0].left<card.left+100*scale_;
         label(card,l10n::Get(title),l10n::Get(desc),icon,stacked ? card.right-16*scale_ : cells[0].left-12*scale_);
-        const auto g=SettingsSlider(cells,scale_);
-        const bool hot=vm.hover_region==static_cast<int>(hit);
+        const auto g=SettingsSlider(cells,scale_,value_w);
+        const bool hot=IsHovered(vm,hit,hover_id);
         const float span=(std::max)(1.0f,g.right-g.left);
-        const auto x_of=[&](int v){return g.left+span*std::clamp(static_cast<float>(v)/static_cast<float>(max_value),0.0f,1.0f);};
+        const float range=static_cast<float>((std::max)(1,max_value-min_value));
+        const auto x_of=[&](int v){return g.left+span*std::clamp(static_cast<float>(v-min_value)/range,0.0f,1.0f);};
         const float x=x_of(value);
         const float th=4*scale_;
         MakeBrush(dc,WithAlpha(theme.text,0.16f),brFillHover_);
@@ -244,25 +268,27 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             if(ticks[i]<0) continue;
             const float tx=x_of(ticks[i]);
             MakeBrush(dc,WithAlpha(theme.text_secondary,value==ticks[i] ? 0.9f : 0.55f),brTextSecondary_);
-            if(ticks[i]>0) dc->FillRectangle(D2D1::RectF(tx-0.5f*scale_,g.cy+5*scale_,tx+0.5f*scale_,g.cy+8*scale_),brTextSecondary_.get());
+            const bool at_start=ticks[i]<=min_value;
+            if(!at_start) dc->FillRectangle(D2D1::RectF(tx-0.5f*scale_,g.cy+5*scale_,tx+0.5f*scale_,g.cy+8*scale_),brTextSecondary_.get());
             // The ends align to the track's ends; the others centre on their tick.
             const bool at_end=ticks[i]>=max_value;
-            const auto lr=ticks[i]==0 ? D2D1::RectF(g.left-9*scale_,g.cy+8*scale_,g.left+60*scale_,g.cy+22*scale_)
+            const auto lr=at_start ? D2D1::RectF(g.left-9*scale_,g.cy+8*scale_,g.left+60*scale_,g.cy+22*scale_)
                          : at_end ? D2D1::RectF(g.right-60*scale_,g.cy+8*scale_,g.right+9*scale_,g.cy+22*scale_)
                                   : D2D1::RectF(tx-34*scale_,g.cy+8*scale_,tx+34*scale_,g.cy+22*scale_);
             painter_.DrawText(l10n::Get(tick_labels[i]),lr,compositor_->SmallFormat(),
                 value==ticks[i] ? theme.text : theme.text_secondary,
-                ticks[i]==0 ? fluent::HorizontalAlignment::Left : at_end ? fluent::HorizontalAlignment::Right
+                at_start ? fluent::HorizontalAlignment::Left : at_end ? fluent::HorizontalAlignment::Right
                                                                     : fluent::HorizontalAlignment::Center);
         }
-        MakeBrush(dc,WithAlpha(theme.surface_card,1.0f),brFillInput_);
+        MakeBrush(dc, glass_mode ? (dark_ui ? HexColor(0x28303D) : HexColor(0xFFFFFF))
+                                 : WithAlpha(theme.surface_card, 1.0f), brFillInput_);
         MakeBrush(dc,theme.stroke_card,brStrokeCard_);
         const float outer=9*scale_;
         dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x,g.cy),outer,outer),brFillInput_.get());
         dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x,g.cy),outer,outer),brStrokeCard_.get(),1);
         const float inner=(hot ? 6.0f : 5.0f)*scale_;
         dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x,g.cy),inner,inner),brAccent_.get());
-        painter_.DrawText(std::to_wstring(value)+unit,D2D1::RectF(g.right+10*scale_,g.cy-10*scale_,cells[2].right,g.cy+10*scale_),
+        painter_.DrawText(value_text ? std::wstring(value_text) : std::to_wstring(value)+unit,D2D1::RectF(g.right+10*scale_,g.cy-10*scale_,cells[2].right,g.cy+10*scale_),
             compositor_->TextFormat(),theme.text,fluent::HorizontalAlignment::Right);
     };
     if(IsGeneralSettingsPage(vm.settings_page)) {
@@ -278,14 +304,14 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                     MakeBrush(dc,theme.stroke_divider,brStrokeDivider_);
                     FillRect(dc,brStrokeDivider_.get(),lay.content.left+20*scale_,lay.section_rule[i],lay.content.right-lay.content.left-40*scale_,1);
                 }
-                auto hue=IsHighContrast() ? theme.text : vm.dark ? MixColor(hues[i%5],HexColor(0xFFFFFF),0.3f) : hues[i%5];
+                auto hue=IsHighContrast() ? theme.text : dark_ui ? MixColor(hues[i%5],HexColor(0xFFFFFF),0.3f) : hues[i%5];
                 wchar_t uil_code=0;
                 D2D1_COLOR_F uil_hue{};
                 const bool uil=page==kSettingsPageUiLayout &&
-                    UilGroupLook(lay.section_title[i],vm.dark,vm.dark ? MixColor(theme.accent,HexColor(0xFFFFFF),0.3f) : theme.accent,uil_hue,uil_code);
+                    UilGroupLook(lay.section_title[i],dark_ui,dark_ui ? MixColor(theme.accent,HexColor(0xFFFFFF),0.3f) : theme.accent,uil_hue,uil_code);
                 if(uil && !IsHighContrast()) hue=uil_hue;
                 const auto tile=lay.section_tile[i];
-                painter_.FillRoundedRect(tile,8*scale_,WithAlpha(hue,vm.dark ? 0.16f : 0.12f));
+                painter_.FillRoundedRect(tile,8*scale_,WithAlpha(hue,dark_ui ? 0.16f : 0.12f));
                 painter_.StrokeRoundedRect(tile,8*scale_,WithAlpha(hue,0.18f));
                 if(uil) DrawUilIcon(uil_code,D2D1::RectF(tile.left+7*scale_,tile.top+7*scale_,tile.right-7*scale_,tile.bottom-7*scale_),hue,hue);
                 else DrawStoreIcon(dc,SectionInfo(lay.section_title[i]).icon,
@@ -323,14 +349,11 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                     compositor_->HeaderFormat(),theme.text);
             }
             if(lay.section_title[i]==I::StartupDialogsTitle) {
-                const float title_width=MeasureTextWidth(compositor_->DwriteFactory(),compositor_->HeaderFormat(),l10n::Get(I::StartupDialogsTitle));
+                const float title_width=DialogSectionTitleWidth(*compositor_);
                 const auto experimental=l10n::Get(I::IntegrationExperimentalTag);
                 const float badge_width=painter_.MeasureBadgeWidth(experimental);
                 fluent::BadgeSpec badge{};badge.text=experimental;badge.kind=fluent::BadgeKind::Warning;
-                // Beside the title; in the side column, under it when the title fills the line.
-                const float bx=side && title_width+12*scale_+badge_width>name.right-name.left ? name.left : (side ? name.left : r.left)+title_width+12*scale_;
-                const float by=side ? (bx==name.left ? name.bottom+2*scale_ : name.top+1*scale_) : r.top+7*scale_;
-                badge.bounds=D2D1::RectF(bx,by,bx+badge_width,by+22*scale_);
+                badge.bounds=DialogSectionBadgeBounds(lay,i,title_width,badge_width,scale_);
                 painter_.DrawBadge(badge);
             }
         }
@@ -343,7 +366,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             ComPtr<ID2D1RoundedRectangleGeometry> clip;
             if(factory.get()) factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(card,8*scale_,8*scale_),&clip);
             if(clip.get()) dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(),clip.get()),nullptr);
-            MakeBrush(dc,WithAlpha(theme.text,vm.dark ? 0.035f : 0.024f),brFillHover_);
+            MakeBrush(dc,WithAlpha(theme.text,dark_ui ? 0.045f : 0.028f),brFillHover_);
             dc->FillRectangle(D2D1::RectF(band.left+1,band.top,band.right-1,band.bottom),brFillHover_.get());
             if(clip.get()) dc->PopLayer();
             MakeBrush(dc,WithAlpha(theme.text_secondary,0.32f),brTextSecondary_);
@@ -435,7 +458,8 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 MakeBrush(dc,WithAlpha(theme.text,0.12f),brStrokeCard_);
                 dc->DrawRoundedRectangle(track,brStrokeCard_.get(),1);
                 const float thumb_x=geom.left+(geom.right-geom.left)*std::clamp(static_cast<float>(hsl[i])/static_cast<float>(max_value),0.0f,1.0f);
-                MakeBrush(dc,WithAlpha(theme.surface_card,1.0f),brFillInput_);
+                MakeBrush(dc, glass_mode ? (dark_ui ? HexColor(0x28303D) : HexColor(0xFFFFFF))
+                                         : WithAlpha(theme.surface_card,1.0f), brFillInput_);
                 dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(thumb_x,cy),10*scale_,10*scale_),brFillInput_.get());
                 MakeBrush(dc,theme.stroke_card,brStrokeCard_);
                 dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(thumb_x,cy),10*scale_,10*scale_),brStrokeCard_.get(),1);
@@ -447,69 +471,151 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             }
         }
         
-        const I effects[]={I::EffectNone,I::EffectAcrylic,I::EffectMica,I::EffectMicaAlt};
+        const I effects[]={I::EffectNone,I::EffectAcrylic,I::EffectMica,I::EffectMicaAlt, I::EffectLiquidGlass};
         const I languages[]={I::LanguageSystem,I::LanguageZhCN,I::LanguageZhTW,I::LanguageEnUS};
         const auto dropdown=[&](D2D1_RECT_F r,D2D1_RECT_F c,I title,I desc,const std::wstring& value,int id) {
-            label(r,l10n::Get(title),l10n::Get(desc),id==0 ? L"\xE81E" : L"\xE775",c.left<r.left+100*scale_ ? r.right-16*scale_ : c.left-12*scale_);
+            label(r,l10n::Get(title),l10n::Get(desc),id==0 ? L"\xE81E" : id==14 ? L"\xE7B8" : id==15 ? L"\xE8B7" : L"\xE775",c.left<r.left+100*scale_ ? r.right-16*scale_ : c.left-12*scale_);
             fluent::ButtonSpec control{};
             control.bounds=c; control.text=value; control.drop_down=true;
             control.state.hovered=IsHovered(vm,H::SettingsDropdown,id);
             painter_.DrawButton(control);
         };
+        dropdown(lay.theme_pack_card,lay.theme_pack_choice,I::SettingsThemePack,I::SettingsThemePackDesc,vm.settings_theme_pack_label,14);
+        dropdown(lay.icon_theme_card,lay.icon_theme_choice,I::SettingsIconTheme,I::SettingsIconThemeDesc,vm.settings_icon_theme_label,15);
         label(lay.effect_card,l10n::Get(I::SettingsWindowEffect),l10n::Get(WindowEffectSupported(WindowEffect::Mica) ? I::SettingsWindowEffectDesc : I::EffectUnavailable),L"\xE81E",lay.effect_card.right-16*scale_);
+        const D2D1_COLOR_F raw_accent = (glass_mode && glass_base_theme_.accent.a > 0.01f) ? glass_base_theme_.accent : theme.accent;
+        const D2D1_COLOR_F raw_accent_text = (glass_mode && glass_base_theme_.accent_text.a > 0.01f) ? glass_base_theme_.accent_text : theme.accent_text;
         for(int i=0;i<kWindowEffectCount;++i) {
             const auto r=lay.effect_row[i];
-            auto preview=r;preview.bottom-=22*scale_;
+            auto preview=r;preview.bottom-=24*scale_;
             const bool enabled=WindowEffectSupported(static_cast<WindowEffect>(i));
             const bool selected=i==static_cast<int>(SupportedWindowEffect(vm.window_effect));
             const bool hovered=enabled && IsHovered(vm,H::SettingsEffect,i);
-            const float tint[]={0.0f,0.22f,0.065f,0.16f};
-            auto background=BlendOver(WithAlpha(theme.accent,tint[i]),theme.surface_title);
-            if(!enabled) background=BlendOver(WithAlpha(theme.surface_sheet,0.6f),background);
-            MakeBrush(dc,background,brFillHover_);
-            dc->FillRoundedRectangle(D2D1::RoundedRect(preview,6*scale_,6*scale_),brFillHover_.get());
-            // A small window silhouette explains the material, not a fake DWM surface.
-            dc->PushAxisAlignedClip(preview,D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            if(i==1 || i==3) {
-                MakeBrush(dc,WithAlpha(theme.accent,vm.dark ? 0.18f : 0.13f),brFillHover_);
-                dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(preview.right-18*scale_,preview.top+11*scale_),
-                    36*scale_,26*scale_),brFillHover_.get());
+            const float thumb_r = 8.0f * scale_;
+            if (!DrawWindowEffectThumb(preview, i, vm.dark, enabled, 8.0f, raw_accent, vm.window_glass)) {
+                MakeBrush(dc, theme.surface_title, brFillHover_);
+                dc->FillRoundedRectangle(D2D1::RoundedRect(preview, thumb_r, thumb_r), brFillHover_.get());
             }
-            const float inset=10*scale_;
-            auto window=D2D1::RectF(preview.left+inset,preview.top+9*scale_,preview.right-inset,preview.bottom-9*scale_);
-            const float plate_alpha=i==1 ? 0.48f : i==3 ? 0.72f : 0.96f;
-            MakeBrush(dc,WithAlpha(theme.surface_card,plate_alpha),brFillInput_);
-            dc->FillRoundedRectangle(D2D1::RoundedRect(window,3*scale_,3*scale_),brFillInput_.get());
-            MakeBrush(dc,WithAlpha(theme.text_secondary,0.30f),brTextSecondary_);
-            FillRoundedRect(dc,brTextSecondary_.get(),window.left+6*scale_,window.top+6*scale_,
-                (std::min)(18*scale_,(window.right-window.left)*0.18f),2*scale_,scale_);
-            MakeBrush(dc,WithAlpha(theme.accent,0.10f),brFillHover_);
-            FillRoundedRect(dc,brFillHover_.get(),window.right-22*scale_,window.top+5*scale_,
-                16*scale_,window.bottom-window.top-10*scale_,2*scale_);
-            dc->PopAxisAlignedClip();
-            MakeBrush(dc,selected ? theme.accent : hovered ? theme.text_secondary : theme.stroke_card,brStrokeCard_);
-            dc->DrawRoundedRectangle(D2D1::RoundedRect(preview,6*scale_,6*scale_),brStrokeCard_.get(),
-                selected ? 1.5f*scale_ : scale_);
+            const D2D1_COLOR_F accent_label = glass_mode ? GlassAccentInk(theme.accent, dark_ui) : theme.accent;
+            const D2D1_COLOR_F ring_col = selected ? accent_label
+                : hovered ? theme.text_secondary
+                : (dark_ui ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f) : theme.stroke_card);
+            const float ring_w = selected ? 2.0f * scale_ : hovered ? 1.25f * scale_ : scale_;
+            const float ring_in = selected ? 1.0f * scale_ : 0.5f * scale_;
+            const D2D1_RECT_F ring_rc = D2D1::RectF(
+                preview.left + ring_in, preview.top + ring_in,
+                preview.right - ring_in, preview.bottom - ring_in);
+            MakeBrush(dc, ring_col, brStrokeCard_);
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(ring_rc, (std::max)(0.0f, thumb_r - ring_in), (std::max)(0.0f, thumb_r - ring_in)),
+                brStrokeCard_.get(), ring_w);
             if(selected) {
-                const auto center=D2D1::Point2F(preview.right-9*scale_,preview.bottom-9*scale_);
-                MakeBrush(dc,theme.accent,brAccent_);
-                dc->FillEllipse(D2D1::Ellipse(center,7*scale_,7*scale_),brAccent_.get());
+                const auto center=D2D1::Point2F(preview.right-10*scale_,preview.bottom-10*scale_);
+                MakeBrush(dc, vm.dark ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.42f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.88f), brFillInput_);
+                dc->FillEllipse(D2D1::Ellipse(center, 8.5f * scale_, 8.5f * scale_), brFillInput_.get());
+                MakeBrush(dc, raw_accent, brAccent_);
+                dc->FillEllipse(D2D1::Ellipse(center,7.2f*scale_,7.2f*scale_),brAccent_.get());
                 DrawIconText(center.x-6*scale_,center.y-6*scale_,12*scale_,12*scale_,
-                    L"\xE73E",L"",theme.accent_text,0.6f);
+                    L"\xE73E",L"", raw_accent_text, 0.6f);
             }
-            painter_.DrawText(l10n::Get(effects[i]),D2D1::RectF(r.left,preview.bottom+3*scale_,r.right,r.bottom),
-                compositor_->SmallFormat(),!enabled ? theme.text_disabled : selected ? theme.accent : theme.text_secondary,
+            const D2D1_COLOR_F effect_label_ink = !enabled ? theme.text_disabled
+                : glass_mode
+                    ? (selected ? accent_label
+                                : (dark_ui ? HexColor(0xFFFFFF, 0.94f) : HexColor(0x0B1018, 0.92f)))
+                    : (selected ? accent_label : theme.text_secondary);
+            painter_.DrawText(l10n::Get(effects[i]),D2D1::RectF(r.left,preview.bottom+4*scale_,r.right,r.bottom),
+                compositor_->SmallFormat(),effect_label_ink,
                 fluent::HorizontalAlignment::Center);
         }
         
         {
             // 窗口效果 › 侧边栏与标题栏: only Acrylic / Mica have a frame to see through.
             const I frames[]={I::FrameLookSolid,I::FrameLookHalf,I::FrameLookClear};const int frame_ticks[]={0,50,100};
-            const bool no_material=vm.window_effect==WindowEffect::None || !vm.backdrop_enabled;
+            const bool no_material=vm.window_effect==WindowEffect::None ||
+                                   vm.window_effect==WindowEffect::LiquidGlass ||
+                                   !vm.backdrop_enabled;
             const bool frame_dim=dim_begin(no_material);
             slider(lay.frame_look_card,lay.frame_look_row,vm.frame_transparency,kFrameTransparencyMax,frame_ticks,frames,H::SettingsFrameLook,
                    I::SettingsFrameLook,no_material ? I::SettingsFrameLookOff : I::SettingsFrameLookDesc,L"%",L"\xE90C");
             dim_end(frame_dim);
+        }
+        if (vm.window_effect==WindowEffect::LiquidGlass) {
+            const auto& g=vm.window_glass;
+            const I styles[]={I::GlassDrop,I::GlassClassic,I::GlassMist,I::GlassPrism};
+            const auto source_label = sharp_underlay_active_ ? I::GlassSharpUnderlay :
+                (window_glass_ || !g.rate) ? I::GlassWallpaperSource : I::GlassSystemUnderlay;
+            const auto style_desc = g.custom ? l10n::Get(I::GlassCustom) + L" · " + l10n::Get(source_label)
+                                             : l10n::Get(source_label);
+            label(lay.glass_style,l10n::Get(I::GlassStyle),style_desc,L"\xE81E",lay.glass_style.right-16*scale_);
+            for(int i=0;i<4;++i) {
+                const auto tile=lay.glass_preset[i];
+                const bool selected=!g.custom && g.preset==kGlassPresetIds[i];
+                const bool hovered=IsHovered(vm,H::SettingsToggle,kGlassPresetHit+i);
+                const float card_r = 10.0f * scale_;
+                const float pad = 6.0f * scale_;
+                const auto preview = D2D1::RectF(
+                    tile.left + pad, tile.top + pad,
+                    tile.right - pad, (std::min)(tile.bottom - 24.0f * scale_, tile.top + pad + 64.0f * scale_));
+                D2D1_COLOR_F card_fill = glass_mode
+                    ? (dark_ui ? D2D1::ColorF(0.08f, 0.10f, 0.16f, hovered ? 0.56f : 0.42f)
+                               : D2D1::ColorF(1.00f, 1.00f, 1.00f, hovered ? 0.72f : 0.56f))
+                    : (hovered ? BlendOver(theme.fill_hover, theme.surface_card) : theme.surface_card);
+                if (selected) {
+                    card_fill = BlendOver(WithAlpha(raw_accent, dark_ui ? 0.14f : 0.08f), card_fill);
+                }
+                MakeBrush(dc, card_fill, brFillInput_);
+                dc->FillRoundedRectangle(D2D1::RoundedRect(tile, card_r, card_r), brFillInput_.get());
+                if (!DrawLiquidGlassStyleThumb(preview, i, vm.dark, 7.0f)) {
+                    MakeBrush(dc, theme.surface_title, brFillHover_);
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(preview, 7.0f * scale_, 7.0f * scale_), brFillHover_.get());
+                }
+                if (selected) {
+                    const auto center = D2D1::Point2F(preview.right - 9.0f * scale_, preview.bottom - 9.0f * scale_);
+                    MakeBrush(dc, vm.dark ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.42f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.88f), brFillInput_);
+                    dc->FillEllipse(D2D1::Ellipse(center, 7.8f * scale_, 7.8f * scale_), brFillInput_.get());
+                    MakeBrush(dc, raw_accent, brAccent_);
+                    dc->FillEllipse(D2D1::Ellipse(center, 6.5f * scale_, 6.5f * scale_), brAccent_.get());
+                    DrawIconText(center.x - 5.5f * scale_, center.y - 5.5f * scale_, 11.0f * scale_, 11.0f * scale_,
+                        L"\xE73E", L"", raw_accent_text, 0.56f);
+                }
+                const D2D1_COLOR_F accent_label = glass_mode ? GlassAccentInk(theme.accent, dark_ui) : theme.accent;
+                const float stroke_w = selected ? 2.0f * scale_ : hovered ? 1.25f * scale_ : scale_;
+                const float stroke_in = selected ? 1.0f * scale_ : 0.5f * scale_;
+                const D2D1_RECT_F card_stroke_rc = D2D1::RectF(
+                    tile.left + stroke_in, tile.top + stroke_in,
+                    tile.right - stroke_in, tile.bottom - stroke_in);
+                const D2D1_COLOR_F stroke_col = selected ? accent_label
+                    : hovered ? theme.text_secondary
+                    : (dark_ui ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f) : theme.stroke_card);
+                MakeBrush(dc, stroke_col, brStrokeCard_);
+                dc->DrawRoundedRectangle(D2D1::RoundedRect(card_stroke_rc, (std::max)(0.0f, card_r - stroke_in), (std::max)(0.0f, card_r - stroke_in)),
+                    brStrokeCard_.get(), stroke_w);
+                const D2D1_COLOR_F style_label_ink = selected ? accent_label
+                    : (glass_mode ? (dark_ui ? HexColor(0xFFFFFF, 0.94f) : HexColor(0x0B1018, 0.92f)) : theme.text);
+                painter_.DrawText(l10n::Get(styles[i]),
+                    D2D1::RectF(tile.left + 6.0f * scale_, preview.bottom + 4.0f * scale_, tile.right - 6.0f * scale_, tile.bottom - 3.0f * scale_),
+                    compositor_->SmallFormat(), style_label_ink, fluent::HorizontalAlignment::Center);
+            }
+            const I rates[]={I::GlassStatic,I::Glass30,I::Glass60,I::GlassRateAuto};
+            const int hits[]={kGlassRateHit,kGlassRateHit+1,kGlassRateHit+2,kGlassRateHit+3};
+            segmented(lay.glass_rate,lay.glass_rates,rates,hits,kGlassRateHit+(g.rate==0 ? 0 : g.rate==30 ? 1 : g.rate==60 ? 2 : 3),H::SettingsToggle,I::GlassRate,I::GlassRateDesc,4);
+            const I titles[]={I::GlassOpacity,I::GlassThickness,I::GlassIor,I::GlassDispersion,I::GlassGlare,I::GlassAngle,I::GlassFrost};
+            const int ticks[]={-1,-1,-1};
+            const wchar_t* units[]={L"%",L" DIP",L"",L"",L"%",L"\x00B0",L"%"};
+            for(int k=0;k<7;++k) {
+                const int v=GlassSliderValue(g,k);
+                wchar_t ior[12]{}; if(k==2) swprintf_s(ior,L"%.2f",g.ior);
+                slider(lay.glass_slider[k],lay.glass_cells[k],v,kGlassSliderMax[k],ticks,titles,H::SettingsToggle,
+                       titles[k],k ? I::GlassTuneDesc : I::GlassOpacityDesc,units[k],L"\xE9E9",kGlassSliderMin[k],k==2 ? ior : nullptr,65,kGlassSliderHit+k);
+            }
+            const I flags[]={I::GlassMenus,I::GlassPointer,I::GlassBattery,I::GlassSync};
+            const I desc[]={I::GlassMenusDesc,I::GlassPointerDesc,I::GlassBatteryDesc,I::GlassSyncDesc};
+            const bool checked[]={g.menus,g.pointer,g.battery};
+            for(int i=0;i<3;++i) toggle(lay.glass_switches[i],flags[i],desc[i],L"\xE713",checked[i],kGlassToggleHit+i);
+            const auto sync=lay.glass_switches[3];
+            label(sync,l10n::Get(flags[3]),l10n::Get(desc[3]),L"\xE895",sync.right-72*scale_,40.0f);
+            fluent::ControlState unavailable{}; unavailable.enabled=false;
+            painter_.DrawSwitch(D2D1::RectF(sync.right-60*scale_,sync.top+16*scale_,sync.right-16*scale_,sync.top+48*scale_),L"",unavailable);
+            disclosure(lay.glass_advanced,I::GlassAdvanced,I::GlassTuneDesc,L"\xE713",kGlassAdvancedBit,false);
         }
         toggle(lay.menu_acrylic_row,I::MenuAcrylic,I::MenuAcrylicDesc,L"\xE700",vm.settings_menu_acrylic,36);
         dropdown(lay.language_card,lay.language_choice,I::SettingsLanguage,I::SettingsLanguageDesc,l10n::Get(languages[vm.settings_language]),1);
@@ -577,7 +683,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             const wchar_t* glyphs[]={L"\xEC50",L"\xF101",L"\xEC57"};
             const bool attention=i==0 ? vm.settings_integration_state>=2 : i==1 && (vm.settings_dialog_conflict || vm.settings_dialog_failed);
             const bool on=i==0 ? vm.settings_integration_enabled : i==1 ? vm.settings_dialog_enabled : vm.settings_launch_on_startup;
-            const auto ink=attention ? D2D1::ColorF(vm.dark ? 0xF7D154 : 0x8A5500) : on ? theme.accent : theme.text_secondary;
+            const auto ink=attention ? D2D1::ColorF(dark_ui ? 0xF7D154 : 0x8A5500) : on ? theme.accent : theme.text_secondary;
             MakeBrush(dc,on || attention ? WithAlpha(ink,0.10f) : theme.fill_hover,brFillHover_);
             dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(r.left+16*scale_,r.top+19*scale_,r.left+50*scale_,r.top+53*scale_),9*scale_,9*scale_),brFillHover_.get());
             painter_.DrawGlyph(glyphs[i],D2D1::RectF(r.left+24*scale_,r.top+27*scale_,r.left+42*scale_,r.top+45*scale_),ink);
@@ -676,7 +782,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 state.checked=on;state.enabled=master_on;
                 state.hovered=master_on && IsHovered(vm,H::SettingsIntegration,action);
                 if(state.hovered) hover_fill(D2D1::RectF(r.left+40*scale_,r.top,r.right-6*scale_,r.bottom));
-                const bool extra=action==4 || action==9;
+                const bool extra=action==4;
                 const float x=r.left+54*scale_, text_left=r.left+(extra?54.0f:84.0f)*scale_;
                 if(extra) {
                     painter_.DrawSwitch(D2D1::RectF(r.right-60*scale_,r.top+12*scale_,r.right-16*scale_,r.top+44*scale_),L"",state);
@@ -701,8 +807,6 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 vm.settings_integration_recycle_bin,7,lay.recycle_bin_row.right-16*scale_);
             item(lay.explorer_windows_row,I::IntegrationExperimental,I::IntegrationExperimentalDesc,L"\xE8A7",
                 vm.settings_integration_experimental,4,lay.explorer_windows_row.right-16*scale_);
-            item(lay.folders_compat_row,I::IntegrationCompat,I::IntegrationCompatDesc,L"\xE90F",
-                vm.settings_integration_folders_compat,9,lay.folders_compat_row.right-16*scale_);
             if(lay.integration_hint.bottom>lay.integration_hint.top) {
                 const auto r=lay.integration_hint;
                 divider(D2D1::RectF(r.left,r.top-1,r.right,r.top-1));
@@ -770,13 +874,12 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 painter_.DrawWrappedCaption(l10n::Get(desc),D2D1::Point2F(row.left+54*scale_,row.top+35*scale_),right-row.left-54*scale_,theme.text_secondary);
             };
             const bool feedback_recording=vm.settings_dialog_feedback_recording;
-            action_label(lay.dialog_feedback_row,lay.dialog_feedback_button,I::DialogFeedbackTitle,
-                feedback_recording ? I::DialogFeedbackRecording : I::DialogFeedbackDesc,L"\xE8F2");
-            button(lay.dialog_feedback_button,l10n::Get(feedback_recording ? I::DialogFeedbackFinish : I::DialogFeedbackStart),
-                H::SettingsDialogManagement,18,true,available && !vm.settings_dialog_api_test_running);
-            action_label(lay.dialog_api_test_row,lay.dialog_api_test_button,I::DialogApiTestTitle,I::DialogApiTestDesc,L"\xE9D9");
-            button(lay.dialog_api_test_button,l10n::Get(I::DialogApiTestLaunch),H::SettingsDialogManagement,17,false,
-                available && !vm.settings_dialog_api_test_running && !feedback_recording);
+            if(lay.dialog_feedback_row.bottom>lay.dialog_feedback_row.top) {
+                action_label(lay.dialog_feedback_row,lay.dialog_feedback_button,I::DialogFeedbackTitle,
+                    feedback_recording ? I::DialogFeedbackRecording : I::DialogFeedbackDesc,L"\xE8F2");
+                button(lay.dialog_feedback_button,l10n::Get(feedback_recording ? I::DialogFeedbackFinish : I::DialogFeedbackStart),
+                    H::SettingsDialogManagement,18,true,available && !vm.settings_dialog_api_test_running);
+            }
             const bool clear_shown=lay.dialog_clear_button.right>lay.dialog_clear_button.left;
             action_label(lay.dialog_history_heading,clear_shown && lay.dialog_clear_button.left<lay.dialog_refresh_button.left ? lay.dialog_clear_button : lay.dialog_refresh_button,
                 I::DialogHistoryTitle,I::DialogHistoryDesc,L"\xE9D9");
@@ -800,8 +903,8 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             const D2D1_COLOR_F success=dark_theme ? HexColor(0x5FD4A0) : HexColor(0x0F7B4F);
             const auto measure_text=[&](std::wstring_view text){return typography::MeasureLine(compositor_,compositor_->TextFormat(),text);};
             const auto measure_small=[&](std::wstring_view text){return typography::MeasureLine(compositor_,compositor_->SmallFormat(),text);};
-            for(size_t i=0;i<lay.dialog_history_rows.size() && i<vm.settings_dialog_records.size();++i) {
-                const auto row=lay.dialog_history_rows[i];const auto& record=vm.settings_dialog_records[i];
+            // One record row: shared by the history and the 不接管的软件 list.
+            const auto draw_record=[&](const D2D1_RECT_F row,const auto& record,const D2D1_RECT_F remove,int hover_index) {
                 divider(D2D1::RectF(row.left,row.top,row.right,row.top));
                 const float top=row.top+R::kPad*scale_;
                 // Program icon: drawn 1:1 when the worker extracted it at this size.
@@ -816,10 +919,9 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                         theme.text_secondary,1.3f);
                 }
                 // Delete (or, for a paused program, retry): a subtle button at the far right of the name line.
-                const auto remove=i<lay.dialog_history_delete_buttons.size() ? lay.dialog_history_delete_buttons[i] : D2D1_RECT_F{};
                 const bool removable=remove.right>remove.left;
                 if(removable) {
-                    const bool hovered=available && IsHovered(vm,H::SettingsDialogManagement,100+static_cast<int>(i));
+                    const bool hovered=available && IsHovered(vm,H::SettingsDialogManagement,hover_index);
                     if(hovered) painter_.FillRoundedRect(remove,4*scale_,theme.fill_hover);
                     const float cx=(remove.left+remove.right)*0.5f,cy=(remove.top+remove.bottom)*0.5f,half=8*scale_;
                     DrawStoreIcon(compositor_->Dc(),record.retry ? StoreIcon::Refresh : StoreIcon::Trash,D2D1::RectF(cx-half,cy-half,cx+half,cy+half),
@@ -865,7 +967,16 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                     painter_.DrawWrappedCaption(record.later,D2D1::Point2F(text_left+R::kLaterIcon*scale_,note_top),
                         R::LaterTextWidth(row.right-row.left,scale_),success);
                 }
-            }
+            };
+            for(size_t i=0;i<lay.dialog_history_rows.size() && i<vm.settings_dialog_records.size();++i)
+                draw_record(lay.dialog_history_rows[i],vm.settings_dialog_records[i],
+                    i<lay.dialog_history_delete_buttons.size() ? lay.dialog_history_delete_buttons[i] : D2D1_RECT_F{},100+static_cast<int>(i));
+            // 不接管的软件: 添加软件 (19), then each program with its remove button (200+i).
+            action_label(lay.dialog_exclusions_row,lay.dialog_exclusions_add_button,I::DialogExclusionsTitle,I::DialogExclusionsDesc,L"\xEA18");
+            button(lay.dialog_exclusions_add_button,l10n::Get(I::DialogExclusionsAdd),H::SettingsDialogManagement,19,false,available);
+            for(size_t i=0;i<lay.dialog_exclusion_rows.size() && i<vm.settings_dialog_exclusions.size();++i)
+                draw_record(lay.dialog_exclusion_rows[i],vm.settings_dialog_exclusions[i],
+                    i<lay.dialog_exclusion_remove_buttons.size() ? lay.dialog_exclusion_remove_buttons[i] : D2D1_RECT_F{},200+static_cast<int>(i));
             action_label(lay.dialog_application_row,lay.dialog_export_button,I::StartupDiagnostics,I::StartupDiagnosticsDesc,L"\xE8A5");
             button(lay.dialog_export_button,l10n::Get(I::StartupDiagnosticsExport),H::SettingsDialogManagement,12,false,available);
             toggle(lay.dialog_jump_row,I::DialogJumpBar,I::DialogJumpBarDesc,L"\xE8E5",vm.settings_dialog_jump_bar,41);
@@ -925,7 +1036,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         for(int i=0;i<2;++i) {
             const auto r=lay.tab_active_style_choices[i];
             const bool selected=vm.tab_active_style==i;
-            const auto preview_accent=vm.dark ? MixColor(theme.accent,HexColor(0xFFFFFF),0.3f) : theme.accent;
+            const auto preview_accent=dark_ui ? MixColor(theme.accent,HexColor(0xFFFFFF),0.3f) : theme.accent;
             const bool hovered=IsHovered(vm,H::SettingsTabActiveStyle,i);
             const auto foreground=selected ? theme.text : theme.text_secondary;
             painter_.FillRoundedRect(r,8*scale_,hovered ? theme.fill_hover : theme.fill_input);
@@ -936,8 +1047,8 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             const float s=scale_;
             const auto ill=D2D1::RectF(r.left+9*s,r.top+9*s,r.right-9*s,r.top+67*s);
             const float strip_bottom=std::round(ill.top+31*s);
-            const auto strip_fill=vm.dark ? HexColor(0x1A1A1A) : HexColor(0xF1F3EE);
-            const auto sheet_fill=theme.surface_sheet;
+            const auto strip_fill=ThemePackColorOr("surfaceTitle",vm.dark,dark_ui ? HexColor(0x1A1A1A) : HexColor(0xF1F3EE));
+            const auto sheet_fill=glass_mode ? (dark_ui ? HexColor(0x262B35) : HexColor(0xFFFFFF)) : theme.surface_sheet;
             painter_.FillRoundedRect(ill,6*s,strip_fill);
             painter_.FillRoundedRect(D2D1::RectF(ill.left,strip_bottom,ill.right,ill.bottom),5*s,sheet_fill);
             MakeBrush(dc,sheet_fill,brFillSelected_);
@@ -980,7 +1091,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                         const float grow=static_cast<float>(k)*0.85f*s;
                         ChromeTabShape halo=shape;
                         halo.top_radius+=grow;
-                        MakeBrush(dc,vm.dark ? WithAlpha(HexColor(0x000000),0.12f)
+                        MakeBrush(dc,dark_ui ? WithAlpha(HexColor(0x000000),0.12f)
                                              : WithAlpha(HexColor(0x303B50),0.03f),brFillPressed_);
                         FillChromeTab(dc,brFillPressed_.get(),
                                       D2D1::RectF(active_rc.left-grow,active_rc.top-grow,active_rc.right+grow,active_rc.bottom),halo);
@@ -992,7 +1103,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 if(!IsHighContrast()) {
                     const float edge_w=(std::max)(1.0f,std::round(s));
                     if(i==1) {
-                        const D2D1_GRADIENT_STOP stops[]={{0.0f,WithAlpha(theme.accent,vm.dark ? 0.30f : 0.24f)},
+                        const D2D1_GRADIENT_STOP stops[]={{0.0f,WithAlpha(theme.accent,dark_ui ? 0.30f : 0.24f)},
                                                             {1.0f,WithAlpha(theme.accent,0.0f)}};
                         if(auto wash=vertical(stops,2); wash.get()) FillChromeTab(dc,wash.get(),active_rc,shape);
                         const D2D1_GRADIENT_STOP edge_stops[]={{0.0f,WithAlpha(theme.accent,0.55f)},
@@ -1000,16 +1111,16 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                                                                  {0.95f,WithAlpha(theme.accent,0.0f)}};
                         if(auto fade=vertical(edge_stops,3); fade.get()) StrokeChromeTabEdge(dc,fade.get(),active_rc,shape,edge_w);
                     } else {
-                        if(vm.dark) {
+                        if(dark_ui) {
                             const D2D1_GRADIENT_STOP stops[]={{0.0f,D2D1::ColorF(1.0f,1.0f,1.0f,0.05f)},
                                                                 {0.9f,D2D1::ColorF(1.0f,1.0f,1.0f,0.0f)}};
                             if(auto light=vertical(stops,2); light.get()) FillChromeTab(dc,light.get(),active_rc,shape);
                         }
-                        const D2D1_GRADIENT_STOP stops[]={{0.0f,WithAlpha(theme.accent,vm.dark ? 0.14f : 0.10f)},
+                        const D2D1_GRADIENT_STOP stops[]={{0.0f,WithAlpha(theme.accent,dark_ui ? 0.14f : 0.10f)},
                                                             {0.6f,WithAlpha(theme.accent,0.0f)}};
                         if(auto wash=vertical(stops,2); wash.get()) FillChromeTab(dc,wash.get(),active_rc,shape);
-                        const D2D1_COLOR_F edge=vm.dark ? HexColor(0xFFFFFF) : HexColor(0x303B50);
-                        const float edge_a=vm.dark ? 0.13f : 0.16f;
+                        const D2D1_COLOR_F edge=dark_ui ? HexColor(0xFFFFFF) : HexColor(0x303B50);
+                        const float edge_a=dark_ui ? 0.13f : 0.16f;
                         const D2D1_GRADIENT_STOP edge_stops[]={{0.0f,WithAlpha(edge,edge_a)},
                                                                  {0.55f,WithAlpha(edge,edge_a*0.85f)},
                                                                  {0.95f,WithAlpha(edge,0.0f)}};
@@ -1043,7 +1154,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             const auto r=lay.tab_layout_choices[i];
             const bool enabled=!vm.settings_vertical_tabs;
             const bool selected=vm.tab_layout==i;
-            const auto preview_accent=vm.dark ? MixColor(theme.accent,HexColor(0xFFFFFF),0.3f) : theme.accent;
+            const auto preview_accent=dark_ui ? MixColor(theme.accent,HexColor(0xFFFFFF),0.3f) : theme.accent;
             const bool hovered=enabled && IsHovered(vm,H::SettingsTabLayout,i);
             const auto foreground=enabled ? (selected ? theme.text : theme.text_secondary) : theme.text_disabled;
             painter_.FillRoundedRect(r,8*scale_,hovered ? theme.fill_hover : theme.fill_input);
@@ -1056,9 +1167,9 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             // underline real tabs have; faint rows of files under it.
             const auto ill=D2D1::RectF(r.left+9*scale_,r.top+9*scale_,r.right-9*scale_,r.top+63*scale_);
             const float s=scale_;
-            const auto strip_fill=vm.dark ? HexColor(0x1C1C1C) : HexColor(0xE9EDE6);
-            const auto content_fill=vm.dark ? HexColor(0x2B2B2B) : HexColor(0xFFFFFF);
-            const auto tab_fill=WithAlpha(theme.text,vm.dark ? 0.07f : 0.06f);
+            const auto strip_fill=ThemePackColorOr("tabBackground",vm.dark,dark_ui ? HexColor(0x1C1C1C) : HexColor(0xE9EDE6));
+            const auto content_fill=ThemePackColorOr("surfaceCard",vm.dark,dark_ui ? HexColor(0x2B2B2B) : HexColor(0xFFFFFF));
+            const auto tab_fill=WithAlpha(theme.text,dark_ui ? 0.07f : 0.06f);
             const auto ink=enabled ? theme.text_secondary : theme.text_disabled;
             const auto accent=enabled ? preview_accent : theme.text_disabled;
             const auto folder=enabled ? theme.icon_folder : theme.text_disabled;
@@ -1131,6 +1242,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         toggle(lay.close_tab_double_click_row,I::SettingsCloseTabDoubleClick,I::SettingsCloseTabDoubleClickDesc,L"\xEA39",vm.settings_close_tab_double_click,35);
         toggle(lay.sidebar_new_tab_row,I::SettingsSidebarNewTab,I::SettingsSidebarNewTabDesc,L"\xE8A7",vm.settings_sidebar_new_tab,85);
         toggle(lay.close_last_tab_row,I::SettingsCloseLastTab,I::SettingsCloseLastTabDesc,L"\xE89F",vm.settings_close_last_tab,26);
+        toggle(lay.dim_inactive_panes_row,I::SettingsDimInactivePanes,I::SettingsDimInactivePanesDesc,L"\xE7B3",vm.settings_dim_inactive_panes,93);
         }
         if(page==9) {
         const I density[]={I::SettingsDensityCompact,I::SettingsDensityStandard,I::SettingsDensityRoomy};const int heights[]={28,34,40};
@@ -1163,7 +1275,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         // Hidden + system entries: File Explorer keeps these behind a second option.
         toggle(lay.protected_files_row,I::SettingsShowProtected,I::SettingsShowProtectedDesc,L"\xEA18",vm.settings_show_protected_os_files,16);
         {
-            const I folder_sorts[]={I::FolderSortTop,I::FolderSortFollow,I::FolderSortMixed};const int folder_sort_values[]={0,1,2};
+            const I folder_sorts[]={I::SortWheelFolderTop,I::SortWheelFolderFollow,I::SortWheelFolderMixed};const int folder_sort_values[]={0,1,2};
             segmented(lay.folder_sort_card,lay.folder_sort_row,folder_sorts,folder_sort_values,vm.settings_folder_sort,H::SettingsFolderSort,I::SettingsFolderSort,I::SettingsFolderSortDesc,3,L"\xE8CB");
         }
         toggle(lay.list_style_row[0],I::ListSmartDate,I::ListSmartDateDesc,L"\xE787",vm.settings_list_smart_date,17);
@@ -1308,7 +1420,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             static constexpr const wchar_t* kModeKeys[]={L"Alt+Shift+1",L"Alt+Shift+2",L"Alt+Shift+3"};
             const int mode=std::clamp(vm.settings_uil_mode,0,2);
             const bool changed=!vm.settings_uil_diff.empty();
-            const D2D1_COLOR_F accent_fg=IsHighContrast() ? theme.text : vm.dark ? MixColor(theme.accent,HexColor(0xFFFFFF),0.3f) : theme.accent;
+            const D2D1_COLOR_F accent_fg=IsHighContrast() ? theme.text : dark_ui ? MixColor(theme.accent,HexColor(0xFFFFFF),0.3f) : theme.accent;
             auto with_mode=[&](I id) {
                 std::wstring t=l10n::Get(id);
                 if(const auto at=t.find(L"{mode}"); at!=std::wstring::npos) t.replace(at,6,l10n::Get(kModeNames[mode]));
@@ -1326,12 +1438,12 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 const auto c=lay.uil_card[i];
                 if(c.right<=c.left) continue;
                 const bool current=i==mode, hot=IsHovered(vm,H::SettingsUiLayout,i);
-                if(current) painter_.FillRoundedRect(c,8*scale_,WithAlpha(theme.accent,vm.dark ? 0.14f : 0.07f));
+                if(current) painter_.FillRoundedRect(c,8*scale_,WithAlpha(theme.accent,dark_ui ? 0.14f : 0.07f));
                 else if(hot) painter_.FillRoundedRect(c,8*scale_,theme.fill_hover);
                 if(current) painter_.StrokeRoundedRect(D2D1::RectF(c.left+1,c.top+1,c.right-1,c.bottom-1),8*scale_,WithAlpha(theme.accent,changed ? 0.5f : 1.0f),2.0f);
                 else painter_.StrokeRoundedRect(c,8*scale_,theme.stroke_card);
                 MakeBrush(dc,theme.accent,brFillHover_);
-                DrawLayoutMiniPreview(dc,brFillHover_.get(),lay.uil_preview[i],i,theme,vm.dark,scale_);
+                DrawLayoutMiniPreview(dc,brFillHover_.get(),lay.uil_preview[i],i,theme,dark_ui,scale_);
                 const auto pv=lay.uil_preview[i];
                 const bool beside=pv.right<c.right-120*scale_;
                 const float tl=beside ? pv.right+14*scale_ : c.left+12*scale_;
@@ -1370,7 +1482,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                         text(with_mode(I::UilCustomBased),D2D1::RectF(d.left+46*scale_,d.top+12*scale_,tr,d.top+36*scale_));
                         for(size_t k=0;k<lay.uil_chip.size() && k<vm.settings_uil_diff.size();++k) {
                             const auto c=lay.uil_chip[k];
-                            painter_.FillRoundedRect(c,12*scale_,WithAlpha(theme.accent,vm.dark ? 0.2f : 0.1f));
+                            painter_.FillRoundedRect(c,12*scale_,WithAlpha(theme.accent,dark_ui ? 0.2f : 0.1f));
                             painter_.DrawText(l10n::Get(static_cast<I>(vm.settings_uil_diff[k])),D2D1::RectF(c.left,c.top+3*scale_,c.right,c.bottom-3*scale_),
                                 compositor_->SmallFormat(),accent_fg,fluent::HorizontalAlignment::Center);
                         }
@@ -1395,10 +1507,27 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             static constexpr I kTabRowsLabels[]={I::TabRowsTwo,I::TabRowsThree,I::TabRowsFour};
             static constexpr int kRowValues[]={2,3,4};
             segmented(lay.uil_seg_card[0],lay.uil_seg[0],kSidebarLabels,kValues,seg[0],H::SettingsUiSidebar,I::LayoutRowSidebar,I::UilSidebarDesc,3,UilG(CI::Sidebar));
+            {
+                static constexpr I kSideLabels[]={I::UilSegLeft,I::UilSegRight};
+                const bool side_dim=dim_begin(seg[0]==2);  // a hidden sidebar has no side
+                segmented(lay.uil_side_card,lay.uil_side,kSideLabels,kValues,vm.settings_uil_side,H::SettingsUiSide,I::UilSidebarSide,I::UilSidebarSideDesc,2,UilG(CI::Sidebar));
+                dim_end(side_dim);
+                static constexpr I kFullLabels[]={I::LayoutSegOff,I::SetupOn};
+                const bool full_dim=dim_begin(seg[0]!=0);  // only a docked sidebar runs the full height
+                segmented(lay.uil_full_card,lay.uil_full,kFullLabels,kValues,vm.settings_uil_full,H::SettingsUiFull,I::UilSidebarFull,I::UilSidebarFullDesc,2,UilG(CI::Sidebar));
+                dim_end(full_dim);
+            }
             const bool lite_dim=dim_begin(seg[0]==2);
             segmented(lay.uil_lite_card,lay.uil_lite,kLiteLabels,kValues,on[1] ? 0 : 1,H::SettingsUiLite,I::UilSidebarContent,I::UilSidebarContentDesc,2,UilG(CI::Star));
             dim_end(lite_dim);
             segmented(lay.uil_tray_card,lay.uil_tray,kTrayLabels,kValues,on[4] ? 0 : 1,H::SettingsUiTray,I::UilTrayEntry,I::UilTrayEntryDesc,2,UilG(CI::Tray));
+            {
+                static constexpr I kDetailsDockLabels[]={I::UilSegRight,I::UilSegBottom};
+                segmented(lay.uil_details_card,lay.uil_details,kDetailsDockLabels,kValues,vm.settings_uil_details,H::SettingsUiDetails,I::UilDetailsDock,I::UilDetailsDockDesc,2,UilG(CI::Panel));
+                segmented(lay.uil_ext_card,lay.uil_ext,kDetailsDockLabels,kValues,vm.settings_uil_ext_dock,H::SettingsUiExtDock,I::UilExtDock,I::UilExtDockDesc,2,UilG(CI::Puzzle));
+                static constexpr I kCardsLabels[]={I::LayoutSegOff,I::SetupOn};
+                segmented(lay.uil_cards_card,lay.uil_cards,kCardsLabels,kValues,vm.settings_uil_cards,H::SettingsUiCards,I::UilPanelCards,I::UilPanelCardsDesc,2,UilG(CI::WindowParts));
+            }
             toggle(lay.uil_toggle_row[0],I::LayoutTglTabs,I::UilTabsDesc,UilG(CI::TabStrip),on[0],300);  // as the 界面 panel; Tabs is 排列方式's
             {
                 const bool tabs_dim=dim_begin(!on[0] || vm.settings_vertical_tabs);
@@ -1408,8 +1537,21 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 segmented(lay.uil_tabrows_card,lay.uil_tabrows,kTabRowsLabels,kRowValues,vm.tab_max_rows,H::SettingsTabRows,I::SettingsTabRows,I::SettingsTabRowsDesc,3,UilG(UilIcon::Rows));
                 dim_end(rows_dim);
             }
-            segmented(lay.uil_seg_card[2],lay.uil_seg[2],kAddressLabels,kValues,seg[2],H::SettingsUiAddress,I::LayoutRowAddress,I::UilAddressDesc,2,UilG(UilIcon::Addr));
+            segmented(lay.uil_seg_card[2],lay.uil_seg[2],kAddressLabels,kValues,seg[2],H::SettingsUiAddress,I::LayoutRowAddress,I::UilAddressDesc,2,UilG(UilIcon::Addr),
+                      vm.settings_vertical_tabs ? 0b11 : on[0] ? 0b10 : 0);
+            {
+                static constexpr I kAddrTitleLabels[]={I::LayoutSegOff,I::SetupOn};
+                const bool addr_title_dim=dim_begin(!vm.settings_uil_addr_title_on);  // a title only in the title bar, tabs off
+                segmented(lay.uil_addr_title_card,lay.uil_addr_title,kAddrTitleLabels,kValues,vm.settings_uil_addr_title,H::SettingsUiAddrTitle,I::UilAddressTitle,I::UilAddressTitleDesc,2,UilG(UilIcon::Addr));
+                dim_end(addr_title_dim);
+            }
             segmented(lay.uil_seg_card[1],lay.uil_seg[1],kCommandLabels,kValues,seg[1],H::SettingsUiCommands,I::LayoutRowCommands,I::UilCommandsDesc,3,UilG(UilIcon::Cmdbar));
+            {
+                static constexpr I kCmdDockLabels[]={I::LayoutSegTop,I::UilSegBottom};
+                const bool dock_dim=dim_begin(seg[1]!=0);  // only the full row has a place
+                segmented(lay.uil_cmd_card,lay.uil_cmd,kCmdDockLabels,kValues,vm.settings_uil_cmd_dock,H::SettingsUiCmdDock,I::UilCommandDock,I::UilCommandDockDesc,2,UilG(UilIcon::Cmdbar));
+                dim_end(dock_dim);
+            }
             const bool labels_dim=dim_begin(seg[1]!=0);
             segmented(lay.uil_labels_card,lay.uil_labels,kTextLabels,kValues,on[8] ? 0 : 1,H::SettingsUiLabels,I::UilToolbarLabels,I::UilToolbarLabelsDesc,2,UilG(CI::TextName));
             dim_end(labels_dim);
@@ -1420,11 +1562,33 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             segmented(lay.uil_seg_card[3],lay.uil_seg[3],kDensityLabels,kValues,seg[3],H::SettingsUiDensity,I::LayoutRowDensity,I::UilDensityDesc,3,UilG(CI::Compact));  // as 文件列表's 行高
             toggle(lay.uil_toggle_row[5],I::LayoutTglZebra,I::UilZebraDesc,UilG(CI::Zebra),on[5],305);  // as 文件列表's 斑马纹
             toggle(lay.uil_toggle_row[7],I::UilExtTitle,I::UilExtDesc,UilG(CI::FileExt),on[7],307);
+            // 尺寸: three sliders; 紧凑 / 标准 / 宽松 mark the row heights the 行距 row picks.
+            {
+                const I size_ticks[3][3]={{I::LayoutSegCompact,I::LayoutSegStandard,I::LayoutSegRoomy},
+                                          {I::LayoutSegCompact,I::LayoutSegStandard,I::LayoutSegRoomy},
+                                          {I::TextRenderAuto,I::LayoutSegStandard,I::LayoutSegRoomy}};
+                const int size_at[3][3]={{ui::kUiMetricMin[0],224,ui::kUiMetricMax[0]},{28,34,40},
+                                         {ui::kUiMetricMin[2],240,ui::kUiMetricMax[2]}};
+                const int size_value[3]={vm.settings_uil_sidebar_w,vm.settings_row_height,
+                                         vm.settings_uil_search_w>0 ? vm.settings_uil_search_w : ui::kUiMetricMin[2]};
+                static constexpr H::Region kSizeHits[3]={H::SettingsUiSidebarWidth,H::SettingsUiRowHeight,H::SettingsUiSearchWidth};
+                static constexpr I kSizeTitles[3]={I::UilSizeSidebar,I::SettingsRowHeight,I::UilSizeSearch};
+                static constexpr I kSizeDescs[3]={I::UilSizeSidebarDesc,I::UilSizeRowDesc,I::UilSizeSearchDesc};
+                const UilGlyph size_icons[3]={UilG(CI::Sidebar),UilG(CI::Compact),UilG(CI::Search)};
+                const std::wstring auto_text=l10n::Get(I::TextRenderAuto);
+                for(int k=0;k<3;++k) {
+                    const bool size_dim=dim_begin(k==0 && seg[0]==2);  // 侧边栏 隐藏
+                    slider(lay.uil_size_card[k],lay.uil_size_row[k],size_value[k],ui::kUiMetricMax[k],size_at[k],size_ticks[k],kSizeHits[k],
+                           kSizeTitles[k],kSizeDescs[k],L" px",size_icons[k],ui::kUiMetricMin[k],
+                           k==2 && vm.settings_uil_search_w<=0 ? auto_text.c_str() : nullptr,kUiMetricValueW);
+                    dim_end(size_dim);
+                }
+            }
             // 三套有什么不同: the current starting point's column tinted in the accent.
             if(lay.uil_cmp_card.bottom>lay.uil_cmp_card.top) {
                 const auto& X=lay.uil_cmp_x; const auto& Y=lay.uil_cmp_y;
                 const auto col=D2D1::RectF(X[1+mode]+2*scale_,Y[0],X[2+mode]-2*scale_,Y[12]);
-                painter_.FillRoundedRect(col,6*scale_,WithAlpha(theme.accent,vm.dark ? 0.16f : 0.08f));
+                painter_.FillRoundedRect(col,6*scale_,WithAlpha(theme.accent,dark_ui ? 0.16f : 0.08f));
                 static constexpr wchar_t kHeadIcon[]={static_cast<wchar_t>(0x100+static_cast<int>(command_icons::Icon::ModeZen)),static_cast<wchar_t>(0x100+static_cast<int>(command_icons::Icon::ModeStandard)),
                     static_cast<wchar_t>(0x100+static_cast<int>(command_icons::Icon::ModePro))};
                 for(int m=0;m<3;++m) {
@@ -1545,7 +1709,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             }
             if(lay.uil_tb_warn.bottom>lay.uil_tb_warn.top) {
                 const auto w=lay.uil_tb_warn;
-                const D2D1_COLOR_F warn=IsHighContrast() ? theme.text : HexColor(vm.dark ? 0xF3B744 : 0xC7860A);
+                const D2D1_COLOR_F warn=IsHighContrast() ? theme.text : HexColor(dark_ui ? 0xF3B744 : 0xC7860A);
                 painter_.DrawGlyph(L"\xE7BA",D2D1::RectF(w.left+18*scale_,w.top+16*scale_,w.left+36*scale_,w.top+34*scale_),warn);
                 painter_.DrawWrappedCaption(l10n::Get(I::UilTbWarn),D2D1::Point2F(w.left+54*scale_,w.top+14*scale_),w.right-w.left-70*scale_,theme.text);
             }

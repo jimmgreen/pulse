@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cwchar>
-#include <cwctype>
 #include <mutex>
 #include <condition_variable>
 #include <list>
@@ -49,13 +48,20 @@ TransferDeviceIdentity DirectUncTransferIdentity(const std::wstring& path) {
 TransferDeviceIdentityCache::TransferDeviceIdentityCache()
     : remote_budget_enabled_(TransferFeatureEnabled(L"PULSE_REMOTE_COPY_BUDGET")) {}
 
-namespace {
-std::wstring FoldedPath(const std::wstring& path) {
-    std::wstring folded = path;
-    for (auto& ch : folded) ch = static_cast<wchar_t>(towlower(ch));
-    return folded;
+std::wstring TransferDeviceIdentityCache::FileVolumeRoot(const std::wstring& path) {
+    // Search results often contain one file per folder. Seed their shared
+    // ancestor once; VolumeRootOf still checks every intervening component,
+    // including the file itself, before trusting that scheduling hint.
+    const auto file = path.find_last_of(L'\\');
+    if (file != std::wstring::npos && file > 2) {
+        const auto parent = path.find_last_of(L'\\', file - 1);
+        if (parent != std::wstring::npos && parent > 2) {
+            const auto ancestor = path.substr(0, parent);
+            if (!roots_.contains(ancestor)) VolumeRootOf(ancestor);
+        }
+    }
+    return VolumeRootOf(path);
 }
-}  // namespace
 
 // GetVolumePathNameW costs 0.5-1 ms per deep C: path, and a tree copy asks for
 // every new folder. A folder is on its parent's volume unless it is a reparse
@@ -66,32 +72,34 @@ std::wstring FoldedPath(const std::wstring& path) {
 std::wstring TransferDeviceIdentityCache::VolumeRootOf(const std::wstring& path) {
     constexpr size_t kMaxReusedLevels = 4;
     constexpr size_t kMaxCachedPaths = 4096;
-    const std::wstring folded = FoldedPath(path);
-    size_t end = folded.size();
+    size_t end = path.size();
     for (size_t level = 0; level <= kMaxReusedLevels && end > 0; ++level) {
-        const auto ancestor = roots_.find(folded.substr(0, end));
+        const auto ancestor = roots_.find(path.substr(0, end));
         if (ancestor != roots_.end()) {
             // The ancestor and every folder below it, down to the path itself:
             // contents share a folder's volume only if it is not a reparse point.
             bool plain = true;
-            for (size_t cut = folded.size();;) {
+            bool directory = false;
+            for (size_t cut = path.size();;) {
                 const DWORD attributes = GetFileAttributesW(path.substr(0, cut).c_str());
                 plain = attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_REPARSE_POINT);
+                if (cut == path.size()) directory = (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
                 if (!plain || cut == end) break;
-                cut = folded.find_last_of(L"\\/", cut - 1);
+                cut = path.find_last_of(L"\\/", cut - 1);
                 if (cut == std::wstring::npos || cut < end) { plain = false; break; }
             }
             if (plain) {
                 std::wstring root = ancestor->second;
-                if (end != folded.size()) {
+                // One-off leaves must not evict shared ancestors in a large selection.
+                if (directory && end != path.size()) {
                     if (roots_.size() >= kMaxCachedPaths) roots_.clear();
-                    roots_.emplace(folded, root);
+                    roots_.emplace(path, root);
                 }
                 return root;
             }
             break;
         }
-        const size_t separator = folded.find_last_of(L"\\/", end - 1);
+        const size_t separator = path.find_last_of(L"\\/", end - 1);
         if (separator == std::wstring::npos || separator + 1 >= end) break;
         end = separator;
     }
@@ -100,7 +108,7 @@ std::wstring TransferDeviceIdentityCache::VolumeRootOf(const std::wstring& path)
     if (!GetVolumePathNameW(path.c_str(), root.data(), static_cast<DWORD>(root.size()))) return {};
     root.resize(wcslen(root.c_str()));
     if (roots_.size() >= kMaxCachedPaths) roots_.clear();
-    roots_.insert_or_assign(folded, root);
+    roots_.insert_or_assign(path, root);
     return root;
 }
 

@@ -50,11 +50,12 @@ $testNames = @('pulse_rename_ops_test', 'pulse_child_edit_test', 'pulse_localiza
     'pulse_image_preview_integrity_test', 'pulse_udf_listing_test', 'pulse_preview_integrity_test',
     'pulse_change_tracking_memory_test', 'pulse_change_feed_memory_test', 'pulse_usn_packet_queue_test',
     'pulse_content_progress_ui_test', 'pulse_operation_presentation_test', 'pulse_column_strip_test', 'pulse_entry_sort_key_test',
-    'pulse_file_lock_test', 'pulse_dialogs_test',
-    # AI enhancement pack: catalog/install, JSON, broker, tools, MCP over real pipes.
-    'pulse_ai_pack_test', 'pulse_ai_json_test', 'pulse_ai_broker_test', 'pulse_ai_tools_test', 'pulse_ai_mcp_test')
+    'pulse_file_lock_test', 'pulse_dialogs_test', 'pulse_content_pack_test', 'pulse_git_pack_test',
+    # AI & Dialog enhancement packs: catalog/install, JSON, broker, tools, MCP over real pipes.
+    'pulse_ai_pack_test', 'pulse_dialog_pack_test', 'pulse_ai_json_test', 'pulse_ai_broker_test', 'pulse_ai_tools_test', 'pulse_ai_mcp_test')
 $testTargets = (@('pulse', 'pulse_index_engine_test', 'pulse_index_host_stress',
-    'pulse_preview_test', 'pulse_preview_handler_probe', 'pulse_playback_controls_test', 'pulse_ops_test') + $testNames) -join ' '
+    'pulse_preview_test', 'pulse_preview_handler_probe', 'pulse_playback_controls_test', 'pulse_ops_test',
+    'pulse_content_paging_test') + $testNames) -join ' '
 $testConfiguration = '-DPULSE_WITH_SELFTEST=ON -DPULSE_BUILD_PROGRESS_UI_TESTS=ON'
 if ($SkipTests) {
     Write-Output 'Quick release: reuse local test results; build production only and retain all payload/pack/compatibility checks.'
@@ -86,6 +87,8 @@ if (-not $SkipTests) {
         & (Join-Path $build "$testName.exe")
         if ($LASTEXITCODE -ne 0) { Record-ReleaseTestFailure "$testName failed" }
     }
+    & (Join-Path $build 'pulse_content_paging_test.exe') --task-stream
+    if ($LASTEXITCODE -ne 0) { Record-ReleaseTestFailure 'Mixed content stream ordering and stable selection regression failed' }
     & (Join-Path $build 'pulse_ops_test.exe') --update-shutdown
     if ($LASTEXITCODE -ne 0) { Record-ReleaseTestFailure 'Update shutdown and automatic wait regression failed' }
     & (Join-Path $build 'pulse_ops_test.exe') --delete-progress-only
@@ -149,18 +152,29 @@ if (-not $SkipTests) {
         }
     }
     Remove-Item Env:PULSE_SELFTEST_CASE
-    $liveLog = Join-Path $build 'content-live-selection.log'
-    $env:PULSE_TEST_SEARCH_FLOW = $liveLog
-    $env:PULSE_TEST_CONTENT_LIVE_SELECTION = '1'
-    $live = Start-Process -FilePath (Join-Path $build 'pulse.exe') -ArgumentList '--test-instance', '--shot',
-        (Join-Path $build 'content-live-selection.png'), $env:TEMP -WindowStyle Hidden -PassThru
-    $liveDone = $live.WaitForExit(60000)
-    if (-not $liveDone) { $live.Kill(); $live.WaitForExit() }
-    $live.Refresh()
-    Remove-Item Env:PULSE_TEST_SEARCH_FLOW, Env:PULSE_TEST_CONTENT_LIVE_SELECTION
-    if (-not $liveDone -or $live.ExitCode -ne 0) {
-        Get-Content $liveLog -ErrorAction SilentlyContinue
-        Record-ReleaseTestFailure 'Live content selection regression failed'
+    $contentUiCases = [ordered]@{
+        'content-live-selection' = 'PULSE_TEST_CONTENT_LIVE_SELECTION'
+        'content-size-limit' = 'PULSE_TEST_CONTENT_SIZE_LIMIT'
+    }
+    foreach ($case in $contentUiCases.GetEnumerator()) {
+        $flowLog = Join-Path $build "$($case.Key).log"
+        $flowFlag = "Env:$($case.Value)"
+        Remove-Item -LiteralPath $flowLog -ErrorAction SilentlyContinue
+        $env:PULSE_TEST_SEARCH_FLOW = $flowLog
+        Set-Item -LiteralPath $flowFlag -Value '1'
+        try {
+            $flow = Start-Process -FilePath (Join-Path $build 'pulse.exe') -ArgumentList '--test-instance', '--shot',
+                (Join-Path $build "$($case.Key).png"), $env:TEMP -WindowStyle Hidden -PassThru
+            $flowDone = $flow.WaitForExit(60000)
+            if (-not $flowDone) { $flow.Kill(); $flow.WaitForExit() }
+            $flow.Refresh()
+            if (-not $flowDone -or $flow.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $flowLog)) {
+                Get-Content -LiteralPath $flowLog -ErrorAction SilentlyContinue
+                Record-ReleaseTestFailure "Content UI regression $($case.Key) failed"
+            }
+        } finally {
+            Remove-Item -LiteralPath 'Env:PULSE_TEST_SEARCH_FLOW', $flowFlag
+        }
     }
     Remove-Item Env:PULSE_LUMATEXT
     if ($releaseTestFailures.Count -ne 0) {
@@ -172,6 +186,13 @@ if (-not $SkipTests) {
         Set-Content -LiteralPath $batch -Encoding ascii
     & $batch
     if ($LASTEXITCODE -ne 0) { throw 'Production compilation failed' }
+}
+# Exercise the final production host, not the preceding selftest build.
+if (-not $SkipTests) {
+    foreach ($mode in @('text', 'coverage', 'limits')) {
+        & python -I (Join-Path $PSScriptRoot 'probe_content_pack_ipc.py') --pack $build --mode $mode --repeat 1
+        if ($LASTEXITCODE -ne 0) { throw "Content pack IPC regression failed ($Channel, $mode)" }
+    }
 }
 & (Join-Path $repo 'scripts/check_release_payload.ps1') -BuildDir $build
 # Content enhancement pack assets of this channel, matching the catalog in pulse.exe.
@@ -186,6 +207,18 @@ $aiPack = Join-Path $build 'ai-pack'
 $aiDist = Join-Path $repo "dist/ai-pack-$Channel"
 New-Item -ItemType Directory -Path $aiDist -Force | Out-Null
 Copy-Item -Path (Join-Path $aiPack '*') -Destination $aiDist -Force
+# On-demand dialog takeover pack assets of this channel.
+$dialogPack = Join-Path $build 'dialog-pack'
+& (Join-Path $repo 'scripts/check_content_pack.ps1') -Key dialog -PackDir $dialogPack -BuildDir $build
+$dialogDist = Join-Path $repo "dist/dialog-pack-$Channel"
+New-Item -ItemType Directory -Path $dialogDist -Force | Out-Null
+Copy-Item -Path (Join-Path $dialogPack '*') -Destination $dialogDist -Force
+# Git business logic and windows must not leak into the host or picker.
+& python (Join-Path $PSScriptRoot 'check_git_pack_boundary.py') --build-dir $build
+if ($LASTEXITCODE -ne 0) { throw "Git enhancement pack separation failed ($Channel)" }
+# Verify and stage the production pack even on quick releases.
+& (Join-Path $repo 'scripts/check_content_pack.ps1') -Key git -PackDir (Join-Path $build 'git-pack') -BuildDir $build `
+    -HostPath (Join-Path $build 'pulse.exe') -ExpectedChannel $Channel -StageDir (Join-Path $repo "dist/git-pack-$Channel")
 $licenses = Join-Path $build 'licenses/LumaText'
 New-Item -ItemType Directory -Path $licenses -Force | Out-Null
 Copy-Item -Path (Join-Path $sdkRoot 'share/LumaText/licenses/*') -Destination $licenses -Force
@@ -248,3 +281,7 @@ if ($Channel -eq 'win81') {
 # Pulse setup: bootstrapper + xz payload (scripts/pack_setup.bat).
 & (Join-Path $repo 'scripts/pack_setup.bat') $build $Channel
 if ($LASTEXITCODE -ne 0) { throw 'Installer packaging failed' }
+$installerSuffix = if ($Channel -eq 'win81') { '-win81' } else { '' }
+$installerName = 'PulseSetup-{0}{1}.exe' -f (Get-Content (Join-Path $repo 'version.txt') -Raw).Trim(), $installerSuffix
+& python -B (Join-Path $repo 'scripts/check_git_pack_boundary.py') --build-dir $build --installer (Join-Path $repo "dist/$installerName")
+if ($LASTEXITCODE -ne 0) { throw "Setup contains a bundled Git pack or mismatched main program ($Channel)" }

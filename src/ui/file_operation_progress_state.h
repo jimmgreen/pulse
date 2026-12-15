@@ -3,10 +3,15 @@
 #include "../common/localization.h"
 
 namespace pulse::ui {
+inline bool TransferIsFinishingCopy(const ops::OpStatus& status) {
+    return !status.external && status.active && status.task_id != 0 && status.type == ops::OpType::Copy &&
+        status.eta_detail.task_id == status.task_id && status.eta_detail.stage == ops::EtaStage::Finishing;
+}
 inline bool TransferHasAdvisoryEta(const ops::OpStatus& status) {
     return !status.external && status.active && status.task_id != 0 &&
         status.eta_detail.task_id == status.task_id && status.eta_detail.stage != ops::EtaStage::Legacy &&
-        (status.type == ops::OpType::RealDelete || status.type == ops::OpType::RecycleDelete);
+        (status.type == ops::OpType::RealDelete || status.type == ops::OpType::RecycleDelete ||
+         TransferIsFinishingCopy(status));
 }
 inline ops::EtaStage TransferEtaStage(const ops::OpStatus& status, uint64_t now) {
     if (!TransferHasAdvisoryEta(status)) return ops::EtaStage::Legacy;
@@ -39,6 +44,10 @@ std::optional<std::wstring> TransferAdvisoryEtaText(const ops::OpStatus& status,
 inline bool TransferHasChildWork(const ops::OpStatus& status) {
     return TransferHasAdvisoryEta(status) && status.eta_detail.has_processed_items;
 }
+inline bool TransferStoppedWithError(const ops::OpStatus& status) {
+    return !status.external && !status.active && status.phase == ops::OpPhase::Failed &&
+        (status.type == ops::OpType::Copy || status.type == ops::OpType::Move) && FAILED(status.last_error_hr);
+}
 inline bool TransferTerminal(const ops::OpStatus& status) {
     return !status.active && (status.phase == ops::OpPhase::Completed || status.phase == ops::OpPhase::Failed);
 }
@@ -54,6 +63,27 @@ inline bool TransferNearDoneSuppressesAutoShow(const ops::OpStatus& status) {
     return status.type != ops::OpType::EmptyRecycle &&
         status.type != ops::OpType::RealDelete && status.type != ops::OpType::RecycleDelete &&
         (status.percent >= 90.0f || (status.external && status.percent >= 84.0f));
+}
+// Seconds the task still needs for the auto-show rule; a delete range counts its lower
+// bound. Negative while there is no estimate yet (scanning, learning, no speed).
+inline double TransferAutoShowRemainingSeconds(const ops::OpStatus& status, uint64_t now) {
+    if (TransferHasAdvisoryEta(status)) {
+        switch (TransferEtaStage(status, now)) {
+        case ops::EtaStage::Finishing: return 0.0;
+        case ops::EtaStage::Range:
+            return status.eta_detail.lower_seconds > 0 ? static_cast<double>(status.eta_detail.lower_seconds) : -1.0;
+        default: return -1.0;
+        }
+    }
+    if (status.external || TransferIndeterminate(status)) return -1.0;
+    if (status.eta_seconds > 0) return static_cast<double>(status.eta_seconds);
+    // The shown estimate waits for a steady rate; a rough one is enough to decide
+    // whether to open (it is checked again on every tick).
+    if (status.bytes_per_second > 0.0 && status.total_bytes > status.transferred_bytes)
+        return static_cast<double>(status.total_bytes - status.transferred_bytes) / status.bytes_per_second;
+    if (status.items_per_second > 0.0 && status.total_items > status.completed_items)
+        return static_cast<double>(status.total_items - status.completed_items) / status.items_per_second;
+    return -1.0;
 }
 inline bool TransferCanAutoClose(const ops::OpStatus& status) {
     return (!status.external || status.external_outcome == ops::ExternalOutcome::Completed) &&

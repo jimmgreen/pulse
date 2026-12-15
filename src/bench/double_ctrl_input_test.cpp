@@ -17,16 +17,22 @@
 namespace pulse {
 struct DoubleCtrlWatcherTestAccess {
     static ULONG_PTR Generation(const DoubleCtrlWatcher& watcher) { return watcher.generation_.load(); }
+    static bool Trigger(DoubleCtrlWatcher& watcher) {
+        return PostThreadMessageW(GetThreadId(watcher.thread_.native_handle()), WM_APP + 1,
+            Generation(watcher), 0) != FALSE;
+    }
+    static void Prime(DoubleCtrlWatcher& watcher, UINT key) { watcher.detector_.Prime(key); }
     static bool Released(const DoubleCtrlWatcher& watcher) {
         return !watcher.thread_.joinable() && !watcher.ready_ && !watcher.stop_;
     }
     static std::array<HANDLE, 3> Owned(DoubleCtrlWatcher& watcher) {
         return {watcher.ready_, watcher.stop_, watcher.thread_.joinable() ? watcher.thread_.native_handle() : nullptr};
     }
-    static void Key(DoubleCtrlWatcher& watcher, UINT key, bool down, DWORD flags = 0) {
+    static void Key(DoubleCtrlWatcher& watcher, UINT key, bool down, DWORD flags = 0, DWORD time = 0) {
         KBDLLHOOKSTRUCT event{};
         event.vkCode = key;
         event.flags = flags;
+        event.time = time;
         DoubleCtrlWatcher::current_ = &watcher;
         DoubleCtrlWatcher::KeyboardProc(HC_ACTION, down ? WM_KEYDOWN : WM_KEYUP,
             reinterpret_cast<LPARAM>(&event));
@@ -38,6 +44,17 @@ struct DoubleCtrlWatcherTestAccess {
         DoubleCtrlWatcher::current_ = &watcher;
         DoubleCtrlWatcher::MouseProc(HC_ACTION, message, reinterpret_cast<LPARAM>(&event));
         DoubleCtrlWatcher::current_ = nullptr;
+    }
+    static bool RenewRemovedHooks(DoubleCtrlWatcher& watcher) {
+        HHOOK keyboard = nullptr, mouse = nullptr;
+        if (!watcher.RenewHooks(keyboard, mouse)) return false;
+        const bool mouse_removed = UnhookWindowsHookEx(mouse) != FALSE;
+        const bool keyboard_removed = UnhookWindowsHookEx(keyboard) != FALSE;
+        if (!watcher.RenewHooks(keyboard, mouse)) return false;
+        const bool mouse_cleaned = UnhookWindowsHookEx(mouse) != FALSE;
+        const bool keyboard_cleaned = UnhookWindowsHookEx(keyboard) != FALSE;
+        return mouse_removed && keyboard_removed && mouse_cleaned && keyboard_cleaned &&
+            watcher.Running() && watcher.LastError() == ERROR_SUCCESS;
     }
 };
 }
@@ -140,7 +157,7 @@ bool OwnedClosed(const std::array<HANDLE, 3>& handles, HandleOwners& owners, int
     return closed;
 }
 #endif
-bool Tap(pulse::DoubleCtrlDetector& d, uint64_t at) {
+bool Tap(pulse::DoubleCtrlDetector& d, uint32_t at) {
     d.Key(true, true, at);
     return d.Key(true, false, at + 40);
 }
@@ -175,7 +192,7 @@ void Common() {
 void Physical() {
     using pulse::DoubleCtrlDetector;
     DoubleCtrlDetector d;
-    auto tap = [&](UINT key, uint64_t t) {
+    auto tap = [&](UINT key, uint32_t t) {
         d.PhysicalKey(key, true, t);
         return d.PhysicalKey(key, false, t + 40);
     };
@@ -192,6 +209,10 @@ void Physical() {
     Check(!tap(VK_LCONTROL, 0) && !tap(VK_LCONTROL, 100), "startup held Shift blocks taps");
     d.PhysicalKey(VK_LSHIFT, false, 160);
     Check(!tap(VK_LCONTROL, 200) && tap(VK_LCONTROL, 300), "released startup modifier permits fresh gesture");
+    d = {};
+    d.Prime(VK_LSHIFT);
+    d.PhysicalKey(VK_LSHIFT, false, 10, true);
+    Check(!tap(VK_LCONTROL, 20) && tap(VK_LCONTROL, 120), "injected release clears unclassified startup hold");
     d = {};
     d.Prime(VK_LCONTROL);
     d.PhysicalKey(VK_LCONTROL, false, 20);
@@ -224,6 +245,12 @@ void Physical() {
     d.PhysicalKey(VK_RCONTROL, false, 10);
     d.PhysicalKey(VK_LCONTROL, false, 40);
     Check(tap(VK_LCONTROL, 100), "unmatched opposite-side release cannot complete or cancel tap");
+    d = {};
+    Check(!tap(VK_LCONTROL, UINT32_MAX - 50) && tap(VK_LCONTROL, 30),
+          "a native timestamp wrap still recognizes a valid pair");
+    d = {};
+    d.PhysicalKey(VK_LCONTROL, true, 100);
+    Check(!d.Pending(100 + DoubleCtrlDetector::kHoldMs + 1), "an expired hold cannot defer hook renewal forever");
 }
 void Callbacks() {
     using Access = pulse::DoubleCtrlWatcherTestAccess;
@@ -272,6 +299,71 @@ void Callbacks() {
         tap(watcher);
         Check(count() == 1, "mouse movement does not spoil clean taps");
     }
+    {
+        pulse::DoubleCtrlWatcher watcher;
+        const auto tap_at = [&](DWORD t) {
+            Access::Key(watcher, VK_LCONTROL, true, 0, t);
+            Access::Key(watcher, VK_LCONTROL, false, 0, t + 40);
+        };
+        tap_at(10); tap_at(351);
+        Check(count() == 0, "hook callback uses input timestamps when delivery is backlogged");
+        tap_at(691);
+        Check(count() == 1, "backlogged callback accepts the exact native gap boundary");
+        int fired = 0;
+        for (DWORD i = 0; i < 10000; ++i) {
+            tap_at(2000 + 1000 * i);
+            tap_at(2100 + 1000 * i);
+            fired += count();
+        }
+        std::printf("clean_pairs=10000 triggered=%d\n", fired);
+        Check(fired == 10000, "one dispatch per clean pair through the real callback");
+    }
+    {
+        pulse::DoubleCtrlWatcher watcher;
+        Access::Key(watcher, VK_F24, true, 0, 100);
+        Access::Key(watcher, VK_LCONTROL, true, 0, 1000);
+        Access::Key(watcher, VK_LCONTROL, false, 0, 1040);
+        Access::Key(watcher, VK_LCONTROL, true, 0, 1100);
+        Access::Key(watcher, VK_LCONTROL, false, 0, 1140);
+        Check(count() == 1, "a missed blocker release is reconciled before the next clean pair");
+    }
+    const auto pair_at = [](pulse::DoubleCtrlWatcher& watcher, DWORD t) {
+        for (DWORD offset : {0u, 100u}) {
+            Access::Key(watcher, VK_LCONTROL, true, 0, t + offset);
+            Access::Key(watcher, VK_LCONTROL, false, 0, t + offset + 40);
+        }
+    };
+    for (const UINT key : {VK_F24, VK_RBUTTON, VK_LCONTROL}) {
+        pulse::DoubleCtrlWatcher watcher;
+        Access::Prime(watcher, key);
+        pair_at(watcher, 1000);
+        Check(count() == 1, "a missing release after hook startup or renewal does not eat a clean pair");
+    }
+    for (const DWORD flags : {DWORD{0}, DWORD{LLKHF_INJECTED}}) {
+        pulse::DoubleCtrlWatcher watcher;
+        Access::Key(watcher, VK_F24, true, flags, 100);
+        for (DWORD t = 200; t <= 900; t += 100) {
+            Access::Key(watcher, 'A', true, 0, t);
+            Access::Key(watcher, 'A', false, 0, t + 40);
+        }
+        pair_at(watcher, 1000);
+        Check(count() == 1, "unrelated typing cannot prolong a lost key release");
+    }
+    {
+        pulse::DoubleCtrlWatcher watcher;
+        Access::Key(watcher, VK_RCONTROL, true, 0, 0xfffffe00u);
+        pair_at(watcher, 0xffffff00u);
+        Check(count() == 0, "a recent overlapping Ctrl still blocks the pair");
+        pair_at(watcher, 100);
+        Check(count() == 1, "stale Ctrl recovers across tick wrap even with repeated attempts");
+    }
+    {
+        pulse::DoubleCtrlWatcher watcher;
+        Access::Key(watcher, VK_F24, true, 0, 100);
+        Access::Key(watcher, VK_F24, true, 0, 990);
+        pair_at(watcher, 1000);
+        Check(count() == 0, "a fresh repeat of a held key still blocks activation");
+    }
 }
 std::vector<RAWINPUTDEVICE> Registrations() {
     UINT count = 0;
@@ -290,6 +382,39 @@ bool Same(const std::vector<RAWINPUTDEVICE>& a, const std::vector<RAWINPUTDEVICE
             a[i].dwFlags != b[i].dwFlags || a[i].hwndTarget != b[i].hwndTarget) return false;
     return true;
 }
+void BusyTarget(pulse::DoubleCtrlWatcher& watcher, HWND target) {
+    // Only the current test thread's queue is filled. The production watcher
+    // dispatches to a message-only window owned by this thread.
+    constexpr UINT filler = WM_APP + 21, trigger = WM_APP + 20;
+    const auto dispatch = [&](DWORD busy_ms, bool restart) {
+        unsigned posted = 0;
+        while (posted < 100000 && PostMessageW(target, filler, 0, 0)) ++posted;
+        const bool full = posted && posted < 100000 && GetLastError() == ERROR_NOT_ENOUGH_QUOTA;
+        Check(full, "private test queue reached its message quota");
+        Check(pulse::DoubleCtrlWatcherTestAccess::Trigger(watcher), "hook thread receives the trigger while UI is busy");
+        Sleep(busy_ms);
+        if (restart) {
+            watcher.Stop();
+            watcher.Update(target, trigger, true, 300);
+        }
+        MSG msg{};
+        while (PeekMessageW(&msg, target, filler, filler, PM_REMOVE)) {}
+        int received = 0;
+        const auto until = GetTickCount64() + 300;
+        do {
+            while (PeekMessageW(&msg, target, trigger, trigger, PM_REMOVE)) {
+                Check(watcher.IsCurrentTrigger(msg.wParam), "delivered gesture belongs to the active listener");
+                ++received;
+            }
+            Sleep(5);
+        } while (GetTickCount64() < until);
+        std::printf("queue_fill=%u busy_ms=%lu restart=%d delivered=%d\n", posted, busy_ms, restart, received);
+        return received;
+    };
+    Check(dispatch(50, false) == 1, "one valid trigger survives transient target queue saturation");
+    Check(dispatch(400, false) == 0, "a prolonged UI stall cannot replay a stale trigger");
+    Check(dispatch(50, true) == 0, "stop and restart discard pending deliveries");
+}
 void Lifecycle(bool leak_fixture) {
     using Access = pulse::DoubleCtrlWatcherTestAccess;
     const HWND target = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
@@ -299,6 +424,10 @@ void Lifecycle(bool leak_fixture) {
     Check(RegisterRawInputDevices(sentinels, 2, sizeof(RAWINPUTDEVICE)) != FALSE,
         "test-only sentinel raw keyboard and mouse owners registered");
     const auto before = Registrations();
+    {
+        pulse::DoubleCtrlWatcher removed;
+        Check(Access::RenewRemovedHooks(removed), "renewal restores registrations after their handles are removed");
+    }
     pulse::DoubleCtrlWatcher watcher;
     HandleOwners owners;
     const auto startup_before = Snapshot();
@@ -311,7 +440,8 @@ void Lifecycle(bool leak_fixture) {
     Check(Same(before, Registrations()), "enabled watcher does not claim raw registrations");
     watcher.Update(target, WM_APP + 20, true, 300);
     Check(Access::Generation(watcher) == generation, "identical update does not restart listener");
-    PostMessageW(target, WM_APP + 20, generation, 0);
+    BusyTarget(watcher, target);
+    PostMessageW(target, WM_APP + 20, Access::Generation(watcher), 0);
     watcher.Update(target, WM_APP + 20, true, 400);
     MSG msg{};
     const bool queued = PeekMessageW(&msg, target, WM_APP + 20, WM_APP + 20, PM_REMOVE) != FALSE;

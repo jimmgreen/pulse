@@ -93,6 +93,7 @@ struct DirWatch::State {
     bool subtree_ = false;
     ChangeCallback callback_;
     std::mutex callback_mutex_;
+    HANDLE pending_read_ = nullptr; // borrowed manual-reset event, under callback_mutex_
     std::atomic<HANDLE> hDir_{INVALID_HANDLE_VALUE};
     HANDLE hStop_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     std::atomic<bool> running_{true};
@@ -198,6 +199,13 @@ bool DirWatch::Start(const std::wstring& path, ChangeCallback cb, bool subtree, 
 }
 
 bool DirWatch::Armed() const { return state_ && state_->armed_.load(); }
+
+bool DirWatch::CaughtUp() const {
+    if (!state_) return false;
+    std::lock_guard lock(state_->callback_mutex_);
+    return state_->armed_ && state_->pending_read_ &&
+        WaitForSingleObject(state_->pending_read_, 0) == WAIT_TIMEOUT;
+}
 
 void DirWatch::Stop() {
     (void)StopAsync();
@@ -473,6 +481,10 @@ void DirWatch::State::WorkerThread() {
             Notify(true, std::move(arm));
         }
         newly_armed = false;
+        if (pending_rename_old_.empty()) {
+            std::lock_guard lock(callback_mutex_);
+            pending_read_ = overlapped_.hEvent;
+        }
 
         bool replaced = false;
         bool stopped = false;
@@ -523,6 +535,10 @@ void DirWatch::State::WorkerThread() {
         DWORD transferred = 0;
         const BOOL got = GetOverlappedResult(directory, &overlapped_, &transferred, FALSE);
         const DWORD result_error = got ? ERROR_SUCCESS : GetLastError();
+        {
+            std::lock_guard lock(callback_mutex_);
+            pending_read_ = nullptr;
+        }
         CloseHandle(overlapped_.hEvent);
         overlapped_.hEvent = nullptr;
 

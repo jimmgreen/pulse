@@ -1,11 +1,15 @@
 // shell_window_sync.cpp — see shell_window_sync.h.
 #include "shell_window_sync.h"
+#include "shell_integration_policy.h"
+#include "location_foreground.h"
 #include "../common/shell_open_entry.h"
 #include "../common/display_path.h"
 #include "../common/localization.h"
 #include "direct_reveal_bootstrap.h"
 #include "../common/runtime_log.h"
 #include "explorer_takeover_probe.h"
+#include "explorer_takeover_targets.h"
+#include <unordered_set>
 
 #include "app_input.h"
 #include "app_navigation.h"
@@ -39,24 +43,27 @@ bool ShellIntegrationAllowed(const AppState& s, const wchar_t* variable) {
 
 bool ShellWindowsEnabled(const AppState& s) {
     if (s.isolatedTest) return ShellIntegrationAllowed(s, L"PULSE_TEST_SHELL_WINDOWS");
-    return ShellIntegrationAllowed(s, nullptr) && s.appPrefs.integration_enabled && s.appPrefs.open_folders_in_pulse;
+    return ShellIntegrationAllowed(s, nullptr) && app::ShellPolicyFor(s.appPrefs).direct_folders;
 }
 
-bool ExplorerTakeoverEnabled(const AppState& s) {
-    if (ExplorerTakeoverProbeRequested(s)) return ExplorerTakeoverProbeScope(s) != nullptr;
-    if (s.isolatedTest) return ShellIntegrationAllowed(s, L"PULSE_TEST_EXPLORER_TAKEOVER");
-    // Compatibility observes callers that bypass the direct folder verb.
-    return ShellIntegrationAllowed(s, nullptr) && s.appPrefs.integration_enabled &&
-           (s.appPrefs.take_over_explorer_windows || s.appPrefs.integration_folders_compat);
+app::ExplorerTakeoverTargets ExplorerTargets(const AppState& s) {
+    if (s.isolatedTest) {
+        const bool enabled = ExplorerTakeoverProbeRequested(s) ? ExplorerTakeoverProbeScope(s) != nullptr :
+            ShellIntegrationAllowed(s, L"PULSE_TEST_EXPLORER_TAKEOVER");
+        return {enabled, enabled, enabled};
+    }
+    if (!ShellIntegrationAllowed(s, nullptr)) return {};
+    const auto policy = app::ShellPolicyFor(s.appPrefs);
+    return {policy.observe_folders, policy.this_pc, policy.recycle_bin};
 }
 
 } // namespace
 
 void SyncExplorerTakeover(AppState& s) {
     s.single_instance.SetRevealEnabled(ShellWindowsEnabled(s) && !s.core.exiting);
-    app::ConfigureDirectRevealBootstrap(ShellWindowsEnabled(s) && !s.core.exiting);
+    app::ConfigureDirectRevealBootstrap(false);
     const bool win_e_enabled = ShellIntegrationAllowed(s, L"PULSE_TEST_WIN_E_HOTKEY") &&
-        s.appPrefs.integration_enabled && s.appPrefs.integration_win_e && s.appPrefs.take_over_win_e &&
+        app::ShellPolicyFor(s.appPrefs).win_e &&
         s.single_instance.OwnsEndpoint(ServiceWindow(s)) && !s.core.exiting;
     if (win_e_enabled && !s.core.win_e_hotkey)
         s.core.win_e_hotkey = std::make_unique<app::WinEHotkey>(s.single_instance, ServiceWindow(s), WM_OPEN_EXTERNAL);
@@ -67,29 +74,33 @@ void SyncExplorerTakeover(AppState& s) {
             {"phase", static_cast<uint64_t>(phase)}, {"code", code}, {"detail", detail}, {"elapsed_ms", elapsed}},
             phase == app::HandoffPhase::CloseFailed ? diagnostics::runtime::Level::Error : diagnostics::runtime::Level::Info);
     }, std::memory_order_release);
-    const bool enabled = ExplorerTakeoverEnabled(s);
+    const auto targets = ExplorerTargets(s);
+    const bool enabled = targets.Any();
     const uint64_t config = uint64_t(enabled) | (uint64_t(s.appPrefs.integration_enabled) << 1) |
-        (uint64_t(s.appPrefs.take_over_explorer_windows) << 2) | (uint64_t(s.appPrefs.integration_folders_compat) << 3) |
+        (uint64_t(s.appPrefs.take_over_explorer_windows) << 2) |
         (uint64_t(s.appPrefs.integration_this_pc) << 4) | (uint64_t(s.isolatedTest) << 5) |
-        (uint64_t(s.appPrefs.integration_folders) << 6) | (uint64_t(s.appPrefs.open_folders_in_pulse) << 7);
+        (uint64_t(s.appPrefs.integration_folders) << 6) | (uint64_t(s.appPrefs.open_folders_in_pulse) << 7) |
+        (uint64_t(s.appPrefs.integration_recycle_bin) << 8) | (uint64_t(s.appPrefs.take_over_this_pc) << 9) |
+        (uint64_t(s.appPrefs.take_over_recycle_bin) << 10);
     static uint64_t last_config = UINT64_MAX;
     const bool config_changed = last_config != config;
     last_config = config;
     if (config_changed)
         diagnostics::runtime::Event("explorer_takeover_config", {{"enabled", enabled},
             {"integration", s.appPrefs.integration_enabled}, {"takeover", s.appPrefs.take_over_explorer_windows},
-            {"compat", s.appPrefs.integration_folders_compat}, {"this_pc", s.appPrefs.integration_this_pc},
-            {"isolated", s.isolatedTest}, {"folders_requested", s.appPrefs.integration_folders},
-            {"folders_direct_desired", s.appPrefs.integration_enabled && s.appPrefs.integration_folders},
-            {"folders_direct_active", s.appPrefs.open_folders_in_pulse}});
+            {"this_pc", s.appPrefs.integration_this_pc},
+            {"recycle_bin", s.appPrefs.integration_recycle_bin}, {"isolated", s.isolatedTest}, {"folders_requested", s.appPrefs.integration_folders},
+            {"folders_direct_desired", app::ShellPolicyFor(s.appPrefs).folders},
+            {"folders_direct_active", s.appPrefs.open_folders_in_pulse},
+            {"this_pc_active", s.appPrefs.take_over_this_pc}, {"recycle_bin_active", s.appPrefs.take_over_recycle_bin}});
     if (enabled && !s.explorer_takeover) {
         // Requests reach the most recent window through the host.
-        s.explorer_takeover = std::make_unique<app::ExplorerWindowTakeover>(s.single_instance.CreateExplorerSubmissionPort(ServiceWindow(s), WM_OPEN_EXTERNAL), ExplorerTakeoverProbeScope(s));
+        s.explorer_takeover = std::make_unique<app::ExplorerWindowTakeover>(s.single_instance.CreateExplorerSubmissionPort(ServiceWindow(s), WM_OPEN_EXTERNAL), ExplorerTakeoverProbeScope(s), targets);
     } else if (!enabled && s.explorer_takeover) {
         s.explorer_takeover->Stop();
         s.explorer_takeover.reset();
     }
-    if (s.explorer_takeover) s.explorer_takeover->SetTakeThisPc(s.isolatedTest || s.appPrefs.integration_this_pc);
+    if (s.explorer_takeover) s.explorer_takeover->SetTargets(targets);
 }
 
 namespace {
@@ -105,12 +116,6 @@ void BringToFront(HWND hwnd) {
     SetForegroundWindow(hwnd);
     BringWindowToTop(hwnd);
     if (attached) AttachThreadInput(self, other, FALSE);
-}
-
-// A pane in a given window. The window is mixed in (M4b) so that a pane
-// moved to another window becomes a new shell entry with that window's HWND.
-uint64_t PaneKey(const app::Pane& pane, HWND window) {
-    return reinterpret_cast<uint64_t>(&pane) ^ (reinterpret_cast<uint64_t>(window) * 0x9E3779B97F4A7C15ull);
 }
 
 bool SameFolder(const std::wstring& a, const std::wstring& b) {
@@ -150,8 +155,9 @@ void SyncShellWindows(AppState& s) {
                 if (!tab) return;
                 // The fs layer's \\?\ paths mean nothing to the shell.
                 std::wstring folder = path::StripExtendedPathPrefix(tab->current_path);
-                if (app::IsShellWindowPath(folder))
-                    wanted.push_back({PaneKey(pane, window.hwnd), std::move(folder), window.hwnd});
+                // Explorer can reuse a registered This PC pane even after its desktop verb is restored.
+                if (app::IsShellWindowPath(folder, s.appPrefs.integration_this_pc))
+                    wanted.push_back({ShellPaneKey(pane, window.hwnd), std::move(folder), window.hwnd});
             });
         });
         // Windows are visited most recent first; a stable order keeps
@@ -178,6 +184,7 @@ void SyncShellWindows(AppState& s) {
 }
 
 void StopShellWindows(AppState& s) {
+    s.single_instance.SetRevealEnabled(false);
     s.core.win_e_hotkey.reset();
     if (s.explorer_takeover) s.explorer_takeover->Stop();
     s.explorer_takeover.reset();
@@ -187,12 +194,16 @@ void StopShellWindows(AppState& s) {
 }
 
 void HandleShellSelect(AppState& s, const app::ShellSelectRequest& request) {
+    // The COM view posts asynchronously. Integration may have been disabled
+    // (or the pane unpublished) since the shell found that view.
+    if (std::none_of(s.shell_windows_published.begin(), s.shell_windows_published.end(),
+        [&](const auto& entry) { return entry.key == request.key && entry.window == s.hwnd; })) return;
     size_t layout_index = 0;
     app::Pane* target = nullptr;
     for (size_t i = 0; i < s.window_tabs.items.size() && !target; ++i) {
         if (!s.window_tabs.items[i]) continue;
         for (auto& pane : s.window_tabs.items[i]->panes) {
-            if (pane && PaneKey(*pane, s.hwnd) == request.key) {
+            if (pane && ShellPaneKey(*pane, s.hwnd) == request.key) {
                 layout_index = i;
                 target = pane.get();
                 break;
@@ -204,7 +215,7 @@ void HandleShellSelect(AppState& s, const app::ShellSelectRequest& request) {
                            target ? 1 : 0);
     if (!target) return;   // pane closed after the shell looked it up
 
-    RevealWindow(s);
+    const auto origin = app::CaptureLocationActivation();
     if (layout_index != s.window_tabs.active) SwitchTab(s, layout_index);
     FocusPane(s, target);
     app::Tab* tab = ActiveTab(s);
@@ -213,19 +224,22 @@ void HandleShellSelect(AppState& s, const app::ShellSelectRequest& request) {
     std::wstring folder;
     std::wstring leaf;
     // This PC (drives) or a share root: showing the pane is all there is.
-    if (!app::SplitShellItemPath(request.path, folder, leaf) || tab->current_path.empty()) {
-        InvalidateRect(s.hwnd, nullptr, FALSE);
-        return;
+    if (app::SplitShellItemPath(request.path, folder, leaf) && !tab->current_path.empty()) {
+        if (!SameFolder(folder, tab->current_path)) {
+            NavigateTo(s, folder);
+            tab = ActiveTab(s);
+            if (!tab) return;
+        }
+        // SVSI_EDIT (rename) still only selects.
+        if (request.flags & SVSI_DESELECTOTHERS) SelectNameInTab(s, *tab, leaf);
+        else AddNameToSelection(s, *tab, leaf);
     }
-    if (!SameFolder(folder, tab->current_path)) {
-        NavigateTo(s, folder);
-        tab = ActiveTab(s);
-        if (!tab) return;
-    }
-    // SVSI_EDIT (rename) still only selects: Pulse never starts a rename
-    // on another program's behalf.
-    if (request.flags & SVSI_DESELECTOTHERS) SelectNameInTab(s, *tab, leaf);
-    else AddNameToSelection(s, *tab, leaf);
+    // This is a request for an existing pane, not a fresh launch from the
+    // tray. A fresh-start restore could discard the very pane being shown.
+    s.hidden_to_tray = false;
+    s.compositor.ForceFullFrame();
+    RevealWindow(s);
+    app::FinishLocationActivation(s.hwnd, origin);
     InvalidateRect(s.hwnd, nullptr, FALSE);
 }
 
@@ -252,7 +266,7 @@ ExternalOpenResult HandleExplorerTakeover(AppState& mru, const app::ExplorerOpen
         if (GetTickCount64() < until && path::EqualInsensitive(folder, path::FriendlyPathText(request.folder))) return {};
     const bool isolated_rollback_probe = mru.isolatedTest &&
         GetEnvironmentVariableW(L"PULSE_TEST_EXPLORER_ROLLBACK_ONLY", nullptr, 0) != 0;
-    if (!request.handoff || (!ExplorerTakeoverEnabled(mru) && !isolated_rollback_probe) ||
+    if (!request.handoff || (!ExplorerTargets(mru).Allows(request.folder) && !isolated_rollback_probe) ||
         GetTickCount64() >= request.handoff->deadline_tick ||
         request.handoff->state != app::HandoffState::Pending) return {};
     AppState* target = !ExternalOpenWindowBusy(mru) ? &mru : nullptr;
@@ -305,6 +319,35 @@ ExternalOpenResult HandleExplorerTakeover(AppState& mru, const app::ExplorerOpen
     return {ExternalOpenStatus::Dispatched, &s};
 }
 
+static std::wstring ExplorerItemKey(const app::Tab& tab, int index) {
+    const auto& entry = tab.EntryAt(index);
+    if (app::ExplorerNamespaceSelection(tab.current_path))
+        return app::ExplorerNamespaceItemKey(tab.current_path.empty() ? entry.full_path : entry.recycle_path);
+    return entry.name;
+}
+
+std::vector<std::wstring> ApplyExplorerListingSelection(app::Tab& tab) {
+    const auto& names = tab.explorer_handoff->names;
+    if (names.empty()) {
+        tab.ClearSelection();
+        return {};
+    }
+    if (app::ExplorerNamespaceSelection(tab.current_path)) {
+        const std::unordered_set<std::wstring> expected(names.begin(), names.end());
+        std::vector<int> indices;
+        for (int i = 0; static_cast<size_t>(i) < tab.EntryCount(); ++i) {
+            if (tab.EntryVisible(i) && expected.contains(ExplorerItemKey(tab, i))) indices.push_back(i);
+        }
+        tab.SelectIndices(indices);
+    }
+    std::vector<std::wstring> selected;
+    for (int index : tab.SelectedIndices()) {
+        if (index >= 0 && static_cast<size_t>(index) < tab.EntryCount() && tab.EntryVisible(index))
+            selected.push_back(ExplorerItemKey(tab, index));
+    }
+    return selected;
+}
+
 void CompleteExplorerNavigation(app::Tab& tab, uint64_t generation, bool success) {
     auto* lease = tab.explorer_handoff.get();
     if (!lease || lease->generation != generation) return;
@@ -315,14 +358,7 @@ void CompleteExplorerNavigation(app::Tab& tab, uint64_t generation, bool success
         tab.explorer_handoff.reset();
         return;
     }
-    std::vector<std::wstring> selected;
-    for (int index : tab.SelectedIndices()) {
-        if (index >= 0 && static_cast<size_t>(index) < tab.EntryCount())
-            selected.push_back(tab.EntryAt(index).name);
-    }
-    // Empty Explorer selections must remain empty, instead of the normal
-    // first-row selection used when a folder loads.
-    if (lease->names.empty()) { tab.ClearSelection(); selected.clear(); }
+    const auto selected = ApplyExplorerListingSelection(tab);
     const auto now = GetTickCount64();
     if (lease->RecordListing(tab.current_path, generation, true, selected, now))
         lease->Prepared(tab.current_path, tab.pending_generation, tab.applied_generation, selected, now);
@@ -339,7 +375,7 @@ bool ExplorerSelection(AppState& state, app::Tab& tab, std::vector<std::wstring>
             }
             return false;
         }
-        selected.push_back(tab.EntryAt(index).name);
+        selected.push_back(ExplorerItemKey(tab, index));
     }
     return true;
 }
@@ -375,7 +411,9 @@ void SettleExplorerTransactions(AppState& s) {
             BindCurrentLayout(s);
             // Bypass fresh-start deletion of existing tabs on tray restoration.
             s.hidden_to_tray = false;
+            const auto origin = app::CaptureLocationActivation();
             RevealWindow(s);
+            app::FinishLocationActivation(s.hwnd, origin);
             if (auto* tab = ActiveTab(s); tab && tab->selected_index >= 0)
                 EnsureRowVisible(s, *tab, tab->selected_index);
             InvalidateRect(s.hwnd, nullptr, FALSE);

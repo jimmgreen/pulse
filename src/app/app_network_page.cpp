@@ -498,7 +498,7 @@ bool HandleNetworkPageCommand(AppState& s, int cmd) {
         RefreshNetworkPages(s);
         return true;
     case app::CmdNetworkHiddenShares: HandleNetworkSettingToggle(s, 42); return true;
-    case app::CmdNetworkDiscoverySettings: OpenSettingsTab(s, 12); return true;
+    case app::CmdNetworkDiscoverySettings: OpenSettingsDestination(s, l10n::StringId::SettingsLanDiscovery); return true;
     // The Windows wizard creates a NetHood shortcut; the page re-reads them.
     case app::CmdAddNetworkPlace: RunCommandLine(s, L"rundll32.exe", L"shwebsvc.dll,AddNetPlaceRunDll"); return true;
     case app::CmdNetworkSharingSettings:

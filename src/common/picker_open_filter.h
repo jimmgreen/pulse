@@ -6,8 +6,22 @@ namespace pulse::picker_filter {
 // Path syntax remains outside it. Native
 // semicolon lists ignore empty segments, but an entirely empty list is rejected.
 // A pipe is literal (and cannot match a filesystem name), not a list separator.
+// One final star after a literal ASCII basename: Makefile*, Dockerfile*, etc.
+// It does not imply an extension or admit additional wildcard/path syntax.
 template<class Char>
-bool OpenPattern(std::basic_string_view<Char> pattern) {
+bool DotlessPrefixMask(std::basic_string_view<Char> part) {
+    if (part.size() < 2 || part.back() != Char('*')) return false;
+    for (Char c : part.substr(0, part.size() - 1)) {
+        if (!(c >= Char('A') && c <= Char('Z')) && !(c >= Char('a') && c <= Char('z')) &&
+            !(c >= Char('0') && c <= Char('9')) && c != Char('-') && c != Char('_')) return false;
+    }
+    return true;
+}
+
+enum class OpenMaskContext { FilterList, LegacyInitialName };
+
+template<class Char>
+bool OpenPattern(std::basic_string_view<Char> pattern, OpenMaskContext context = OpenMaskContext::FilterList) {
     bool valid_part = false;
     size_t start = 0;
     while (start < pattern.size()) {
@@ -21,12 +35,13 @@ bool OpenPattern(std::basic_string_view<Char> pattern) {
         const bool extension_mask = part.size() > 2 && part[0] == Char('*') && part[1] == Char('.');
         if (part.front() == Char(' ') || part.back() == Char(' ') || part.back() == Char('.')) return false;
         const auto dot = part.find(Char('.'));
+        const bool prefix_mask = context == OpenMaskContext::FilterList && dot == part.npos && DotlessPrefixMask(part);
         for (size_t i = 0; i < part.size(); ++i) {
             const Char c = part[i];
             if (c < Char(' ') || (extension_mask && c == Char(' ')) || c == Char('<') ||
                 c == Char('>') || c == Char(':') || c == Char('"') || c == Char('/') || c == Char('\\')) return false;
             if (!extension_mask && (c == Char('|') ||
-                (c == Char('*') && (dot == part.npos || i >= dot || part.find(Char('*')) != i)))) return false;
+                (c == Char('*') && !prefix_mask && (dot == part.npos || i >= dot || part.find(Char('*')) != i)))) return false;
         }
         valid_part = true;
         if (end == pattern.npos) return true;

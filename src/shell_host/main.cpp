@@ -1,6 +1,7 @@
 #include "context_working_directory.h"
 #include "host_log_batch.h"
 #include "recycle_restore_index.h"
+#include "../ops/shell_delete_result.h"
 #include "../common/recycle_restore.h"
 #include "../common/windows_compat.h"
 // main.cpp — pulse_shell.exe: windowless STA+COM shell-operation proxy.
@@ -16,6 +17,7 @@
 #include "../ipc/protocol.h"
 #include "../ipc/ctx_menu_util.h"
 #include "ctx_handlers.h"
+#include "archive_context.h"
 #include "isolated_start_pin.h"
 #include "start_pin_client.h"
 #include "packaged_ctx_handlers.h"
@@ -62,6 +64,7 @@ struct CtxInvokeMsg {
     uint32_t item_id = 0;
     std::wstring verb;
     std::wstring text;
+    bool archive = false;
 };
 
 void StartCtxSession(uint32_t session_id, const uint8_t* payload, size_t size);
@@ -249,7 +252,10 @@ public:
     IFACEMETHODIMP_(ULONG) Release() override { return 1; }
 
     IFACEMETHODIMP StartOperations() override { return CheckCancel(); }
-    IFACEMETHODIMP FinishOperations(HRESULT) override { return S_OK; }
+    IFACEMETHODIMP FinishOperations(HRESULT hr) override {
+        if (track_delete_ && hr != S_OK && SUCCEEDED(item_failure_)) item_failure_ = FAILED(hr) ? hr : E_FAIL;
+        return S_OK;
+    }
 
     IFACEMETHODIMP PreRenameItem(DWORD, IShellItem* psi, LPCWSTR new_name) override {
         if (new_name) RememberName(new_name);
@@ -295,8 +301,16 @@ public:
         return CheckCancel();
     }
     IFACEMETHODIMP PostDeleteItem(DWORD, IShellItem*, HRESULT hr, IShellItem*) override {
+        if (delete_root_) {
+            delete_root_->Post(hr);
+            return CheckCancel();
+        }
+        if (track_delete_ && hr != S_OK && SUCCEEDED(item_failure_)) {
+            item_failure_ = FAILED(hr) ? hr : HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
+            last_failed_item_ = current_item_;
+        }
         NoteItemResult(hr);
-        ++items_done_;
+        if (hr == S_OK) ++items_done_;
         MaybeReport(items_done_ == total_items_);
         return CheckCancel();
     }
@@ -321,6 +335,7 @@ public:
     const std::wstring& last_failed_item() const { return last_failed_item_; }
     HRESULT item_failure() const { return item_failure_; }
     void NoteSetupFailure(const std::wstring& src) { last_failed_item_ = src; }
+    void track_delete(pulse::ops::ShellDeleteResult* root = nullptr) { track_delete_ = true; delete_root_ = root; }
     void set_recycle_only(bool value) { recycle_only_ = value; }
     // A transfer reports the whole operation's work (UpdateProgress), which
     // covers the files inside folders too; item counts then grow past the
@@ -342,6 +357,8 @@ private:
         }
     }
     void RememberName(LPCWSTR name) { current_item_ = name ? name : L""; }
+    bool track_delete_ = false;
+    pulse::ops::ShellDeleteResult* delete_root_ = nullptr;
     bool recycle_only_ = false;
     bool work_progress_ = false;
     void NoteItemResult(HRESULT hr) {
@@ -351,13 +368,14 @@ private:
         }
     }
     void MaybeReport(bool force = false) {
+        if (delete_root_) return;
         // Throttle to ~20 updates/sec to keep the pipe quiet.
         auto now = GetTickCount64();
         if (!force && now - last_send_ < 50) return;
         last_send_ = now;
         float pct;
         if (work_progress_) {
-            pct = has_byte_progress_ ? byte_percent_ : 0.0f;
+            pct = has_byte_progress_ ? byte_percent_ : -1.0f;
             SendProgress(req_id_, pct, current_item_, items_done_, (std::max)(items_done_, total_items_));
             return;
         }
@@ -699,8 +717,10 @@ std::set<HWND> SnapshotThreadWindows(DWORD tid) {
     return windows;
 }
 
+constexpr DWORD kPostInvokeHiddenGraceMs = 3000;
+
 void PumpPostInvokeMessages(DWORD tid, const std::set<HWND>& windows_before,
-                            ULONGLONG hidden_grace_ms = 3000,
+                            ULONGLONG hidden_grace_ms = kPostInvokeHiddenGraceMs,
                             ULONGLONG quiet_ms = 250,
                             ULONGLONG max_quiet_total_ms = 1500) {
     const auto classify_new_windows = [&](bool& any_visible, bool& any_hidden_app) {
@@ -1243,6 +1263,9 @@ void ExecuteShellTransfer(const Request& req) {
     if (SUCCEEDED(hr))
         hr = CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&op));
     ProgressSink sink(req.id, create ? 1 : req.sources.size());
+    std::vector<pulse::ops::ShellDeleteResult> roots(remove ? req.sources.size() : 0);
+    std::vector<std::unique_ptr<ProgressSink>> receipts;
+    if (remove) sink.track_delete();
     sink.set_work_progress(true);
     DWORD sink_cookie = 0;
     if (SUCCEEDED(hr)) {
@@ -1251,7 +1274,10 @@ void ExecuteShellTransfer(const Request& req) {
         DWORD flags = FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_NOCONFIRMMKDIR;
         if (req.flags & STF_RENAME_ON_COLLISION) flags |= FOF_RENAMEONCOLLISION;
         hr = op->SetOperationFlags(flags);
-        if (SUCCEEDED(hr)) op->Advise(&sink, &sink_cookie);
+        if (SUCCEEDED(hr)) {
+            const HRESULT advised = op->Advise(&sink, &sink_cookie);
+            if (remove && advised != S_OK) hr = FAILED(advised) ? advised : E_UNEXPECTED;
+        }
     }
     bool setup_failed = FAILED(hr);
     if (SUCCEEDED(hr) && create) {
@@ -1270,7 +1296,12 @@ void ExecuteShellTransfer(const Request& req) {
             switch (req.op) {
             case STO_COPY: hr = op->CopyItem(item, dest, name, nullptr); break;
             case STO_MOVE: hr = op->MoveItem(item, dest, name, nullptr); break;
-            case STO_DELETE: hr = op->DeleteItem(item, nullptr); break;
+            case STO_DELETE:
+                receipts.push_back(std::make_unique<ProgressSink>(req.id, 1));
+                receipts.back()->track_delete(&roots[i]);
+                hr = op->DeleteItem(item, receipts.back().get());
+                if (SUCCEEDED(hr) && hr != S_OK) hr = E_FAIL;
+                break;
             default: hr = E_INVALIDARG; break;
             }
             item->Release();
@@ -1282,10 +1313,21 @@ void ExecuteShellTransfer(const Request& req) {
     if (SUCCEEDED(hr)) {
         hr = op->PerformOperations();
         BOOL aborted = FALSE;
-        op->GetAnyOperationsAborted(&aborted);
-        cancelled = g.cancel_id.load() == req.id || hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) ||
-                    (aborted && SUCCEEDED(hr) && SUCCEEDED(sink.item_failure()));
-        if (SUCCEEDED(hr) && FAILED(sink.item_failure())) hr = sink.item_failure();
+        const HRESULT query = op->GetAnyOperationsAborted(&aborted);
+        cancelled = g.cancel_id.load() == req.id;
+        if (remove) {
+            HRESULT item = sink.item_failure();
+            for (size_t i = 0; i < roots.size(); ++i) {
+                const HRESULT result = roots[i].Verify();
+                if (result == E_ABORT || result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) cancelled = true;
+                if (FAILED(result) && SUCCEEDED(item)) { item = result; sink.NoteSetupFailure(req.sources[i]); }
+            }
+            hr = pulse::ops::CheckShellDelete(hr, query, aborted, item, cancelled);
+        } else {
+            cancelled = cancelled || hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) ||
+                        (aborted && SUCCEEDED(hr) && SUCCEEDED(sink.item_failure()));
+            if (SUCCEEDED(hr) && FAILED(sink.item_failure())) hr = sink.item_failure();
+        }
     }
     if (op) {
         if (sink_cookie) op->Unadvise(sink_cookie);
@@ -1514,7 +1556,8 @@ std::map<uint32_t, CtxSlot> g_ctx_sessions;
 // leaves g_ctx_sessions before it joins its handler threads), and handler
 // threads given up on because QueryContextMenu never returned.
 int g_ctx_threads = 0;
-std::vector<HANDLE> g_abandoned_threads;
+struct HandlerWorker;
+std::vector<HandlerWorker*> g_abandoned_threads;
 
 // Test hook (#65): PULSE_SHELL_TEST_STUCK_HANDLER=<file name> adds, to menus
 // for that file only, a handler whose QueryContextMenu never returns, like a
@@ -1713,9 +1756,14 @@ HRESULT InvokeStartPinPaths(const std::vector<std::wstring>& paths, bool pin) {
 }
 
 void CtxInvoke(const CtxSessionData& d, IContextMenu* menu, UINT id_first,
-               uint32_t invoke_req_id, uint32_t item_id) {
+               uint32_t invoke_req_id, uint32_t item_id, std::atomic<uint32_t>* pending = nullptr) {
+    const auto reply = [&](HRESULT hr) {
+        if (!pending || pending->exchange(0) == invoke_req_id)
+            SendDone(invoke_req_id, hr, false, FAILED(hr) ? L"context menu invoke failed" : L"");
+    };
+    if (pending && pending->load() != invoke_req_id) return;
     if (!menu || item_id < id_first) {
-        SendDone(invoke_req_id, E_INVALIDARG, false, L"context menu invoke failed");
+        reply(E_INVALIDARG);
         return;
     }
     // 固定到任务栏: CTaskbandPin's own InvokeCommand refuses a non-Explorer
@@ -1726,7 +1774,7 @@ void CtxInvoke(const CtxSessionData& d, IContextMenu* menu, UINT id_first,
         pulse::shell::SafeGetCommandVerbW(menu, item_id - id_first, verb_buf, ARRAYSIZE(verb_buf))) {
         if (!_wcsicmp(verb_buf, L"PinToStartScreen") || !_wcsicmp(verb_buf, L"UnpinFromStartScreen")) {
             const HRESULT hr = InvokeStartPinPaths(d.paths, !_wcsicmp(verb_buf, L"PinToStartScreen"));
-            SendDone(invoke_req_id, hr, false, FAILED(hr) ? L"context menu invoke failed" : L"");
+            reply(hr);
             return;
         }
         HRESULT pin_hr = E_FAIL;
@@ -1738,8 +1786,7 @@ void CtxInvoke(const CtxSessionData& d, IContextMenu* menu, UINT id_first,
                                static_cast<unsigned long>(pin_hr));
                     HostLog(line);
                 }
-                SendDone(invoke_req_id, pin_hr, false,
-                         FAILED(pin_hr) ? L"context menu invoke failed" : L"");
+                reply(pin_hr);
                 return;
             }
             HostLog(L"taskbarpin: TaskbarPinManager unavailable, using InvokeCommand");
@@ -1771,6 +1818,7 @@ void CtxInvoke(const CtxSessionData& d, IContextMenu* menu, UINT id_first,
             valid_owner ? IsWindowEnabled(valid_owner) : 0);
         HostLog(line);
     }
+    if (pending && pending->load() != invoke_req_id) return;
     const HRESULT hr = pulse::shell::SafeInvokeCommand(menu, reinterpret_cast<CMINVOKECOMMANDINFO*>(&info));
     {
         wchar_t line[256]{};
@@ -1785,8 +1833,7 @@ void CtxInvoke(const CtxSessionData& d, IContextMenu* menu, UINT id_first,
                    item_id, id_first, item_id - id_first, static_cast<unsigned long>(hr));
         HostLog(line);
     }
-    SendDone(invoke_req_id, hr, false,
-             FAILED(hr) ? L"context menu invoke failed" : L"");
+    reply(hr);
     if (FAILED(hr)) return;
     // Keep the STA apartment and COM object alive while any modeless dialog,
     // hidden IPC window, or post-invoke message/timer callback completes.
@@ -1797,6 +1844,14 @@ bool SessionCloseRequested(uint32_t sid) {
     std::lock_guard<std::mutex> lock(g_ctx_mutex);
     auto it = g_ctx_sessions.find(sid);
     return it == g_ctx_sessions.end() || it->second.close_requested;
+}
+
+// 360ZipExt64 can corrupt the shared host heap. An STA or SEH boundary
+// cannot contain that damage. Reject before scheduling any COM activation.
+bool UnsafeSharedMenuHandler(const pulse::shell::CtxHandlerDesc& desc) {
+    constexpr CLSID zip = {0x9179176e,0xb763,0x3200,{0x85,0x00,0xbb,0x1b,0x90,0xb3,0xd5,0xde}};
+    return IsEqualCLSID(desc.clsid, zip) ||
+        _wcsicmp(desc.clsid_text.c_str(), L"{9179176e-b763-3200-8500-bb1b90b3d5de}") == 0;
 }
 
 struct HandlerWorker {
@@ -1824,6 +1879,9 @@ struct HandlerWorker {
     std::vector<uint32_t> wire_ids;
     std::vector<pulse::shell::SendToTarget> send_to;   // native 发送到 only
     bool wire_assigned = false;
+    bool selected = false; // coordinator only
+    bool watch_archive = false;
+    std::atomic<uint32_t> archive_request{0}; // coordinator timeout and worker reply compete once
     HANDLE done_event = nullptr;
     HANDLE exit_event = nullptr;
     HANDLE thread = nullptr;
@@ -1859,6 +1917,7 @@ DWORD HandlerWorkerThreadImpl(LPVOID param) {
 
     const ULONGLONG t0 = GetTickCount64();
     if (w->desc.clsid_text == kTestStuckHandler) Sleep(INFINITE);
+    pulse::shell::ArchiveOwner archive_owner;
     pulse::shell::CtxBind bind;
     if (IsNativeSendToClsid(w->desc.clsid_text)) {
         w->phase = 1;
@@ -1882,8 +1941,9 @@ DWORD HandlerWorkerThreadImpl(LPVOID param) {
             w->isolated_start_pin.reset();
         }
     } else if (pulse::shell::BindCtxSelection(w->paths, w->background, bind)) {
+        HWND owner = pulse::shell::ArchiveProvider(w->desc) ? archive_owner.Get() : w->owner;
         const HRESULT hr = pulse::shell::QueryOneHandler(
-            w->desc, bind, w->owner, w->id_first, w->id_last, w->qcm_flags, w->slot, &w->phase);
+            w->desc, bind, owner, w->id_first, w->id_last, w->qcm_flags, w->slot, &w->phase);
         ContextDiagnostic(w->session_id, L"handler=" + DiagnosticText(w->desc.clsid_text) +
             L" hr=" + std::to_wstring(static_cast<unsigned long>(hr)));
         DiagnosticRawRows(w->session_id, w->slot.hmenu, w->desc.clsid_text);
@@ -1909,7 +1969,7 @@ DWORD HandlerWorkerThreadImpl(LPVOID param) {
                 std::unique_ptr<CtxInvokeMsg> inv(
                     reinterpret_cast<CtxInvokeMsg*>(msg.lParam));
                 CtxSessionData d;
-                d.owner = w->owner;
+                d.owner = inv->archive ? archive_owner.Get() : w->owner;
                 d.paths = w->paths;
                 d.background = w->background;
                 if (IsNativeSendToClsid(w->desc.clsid_text))
@@ -1925,8 +1985,9 @@ DWORD HandlerWorkerThreadImpl(LPVOID param) {
                     }
                     SendDone(inv->invoke_req_id, hr, false,
                              FAILED(hr) ? L"context menu invoke failed" : L"");
-                } else if (w->slot.menu && inv->item_id >= w->id_first)
-                    CtxInvoke(d, w->slot.menu, w->id_first, inv->invoke_req_id, inv->item_id);
+                } else if (inv->archive || (w->slot.menu && inv->item_id >= w->id_first))
+                    CtxInvoke(d, w->slot.menu, w->id_first, inv->invoke_req_id, inv->item_id,
+                              inv->archive ? &w->archive_request : nullptr);
                 else
                     SendDone(inv->invoke_req_id, E_INVALIDARG, false,
                              L"context menu invoke failed");
@@ -1977,39 +2038,40 @@ bool StartHandlerWorker(HandlerWorker& worker, const HandlerWorkerApi& api = {})
 // ends. A thread cannot be stopped safely, so then it is given up on: its
 // worker leaks with it, and the host recycles itself once idle (#65).
 constexpr DWORD kHandlerJoinMs = 2000;
+constexpr DWORD kArchiveQuietMs = 30000;
 
-void JoinHandlerWorkers(std::vector<std::unique_ptr<HandlerWorker>>& workers) {
+void JoinHandlerWorkers(std::vector<std::unique_ptr<HandlerWorker>>& workers,
+                        DWORD archive_quiet_ms = kArchiveQuietMs) {
     for (auto& w : workers)
         if (w && w->exit_event) SetEvent(w->exit_event);
-    // Handlers that never answered first. One that did may be running a
-    // command the user picked (a dialog, say): that one is waited for.
+    // All unselected workers share one deadline, including those whose
+    // query succeeded but whose COM release never returns.
     const ULONGLONG deadline = GetTickCount64() + kHandlerJoinMs;
-    std::vector<HANDLE> abandoned;
+    const auto abandon = [](std::unique_ptr<HandlerWorker>& w, const wchar_t* stage) {
+        wchar_t line[256];
+        swprintf_s(line, L"context menu handler never returned: %.96ls stage=%ls session=%u",
+                   w->desc.clsid_text.c_str(), stage, w->session_id);
+        HostLog(line);
+        std::lock_guard<std::mutex> lock(g_ctx_mutex);
+        g_abandoned_threads.push_back(w.release()); // worker still owns its COM state and events
+    };
     for (auto& w : workers) {
-        if (!w || !w->thread || !w->done_event ||
-            WaitForSingleObject(w->done_event, 0) == WAIT_OBJECT_0) continue;
+        if (!w || !w->thread || w->selected) continue;
         const ULONGLONG now = GetTickCount64();
         const DWORD wait = now >= deadline ? 0 : static_cast<DWORD>(deadline - now);
-        if (WaitForSingleObject(w->thread, wait) == WAIT_OBJECT_0) continue;
-        wchar_t line[256];
-        swprintf_s(line, L"context menu handler never returned: %ls",
-                   w->desc.clsid_text.c_str());
-        HostLog(line);
-        abandoned.push_back(w->thread);
-        (void)w.release(); // the thread still uses it, events included
+        if (pulse::shell::WaitForHandler(w->thread, wait)) continue;
+        abandon(w, WaitForSingleObject(w->done_event, 0) == WAIT_OBJECT_0 ? L"release" : L"query");
     }
-    if (!abandoned.empty()) {
-        std::lock_guard<std::mutex> lock(g_ctx_mutex);
-        g_abandoned_threads.insert(g_abandoned_threads.end(), abandoned.begin(), abandoned.end());
-    }
-    for (auto& w : workers)
-        if (w && w->thread) WaitForSingleObject(w->thread, INFINITE);
     for (auto& w : workers) {
-        if (!w) continue;
-        if (w->done_event) CloseHandle(w->done_event);
-        if (w->exit_event) CloseHandle(w->exit_event);
-        if (w->thread) CloseHandle(w->thread);
-        w->done_event = w->exit_event = w->thread = nullptr;
+        if (!w || !w->thread || !w->selected) continue;
+        const bool joined = w->watch_archive
+            ? pulse::shell::WaitForArchive(w->thread, w->thread_id, w->archive_request,
+                                           archive_quiet_ms, kPostInvokeHiddenGraceMs + kHandlerJoinMs)
+            : pulse::shell::WaitForHandler(w->thread, INFINITE);
+        if (const auto pending = w->archive_request.exchange(0))
+            SendDone(pending, HRESULT_FROM_WIN32(joined ? ERROR_PROCESS_ABORTED : ERROR_TIMEOUT),
+                     false, L"context menu invoke failed");
+        if (!joined) abandon(w, L"invoke");
     }
     workers.clear();
 }
@@ -2022,6 +2084,7 @@ struct CtxSessionApi {
     decltype(&HostLog) log = HostLog;
     decltype(&SendCtxItems) send_items = SendCtxItems;
     HandlerWorkerApi worker;
+    DWORD archive_quiet_ms = kArchiveQuietMs;
 };
 
 DWORD CtxSessionThreadImpl(LPVOID param, const CtxSessionApi& api = {}) {
@@ -2117,10 +2180,9 @@ DWORD CtxSessionThreadImpl(LPVOID param, const CtxSessionApi& api = {}) {
     // Logged on its own so such a stall is not mistaken for the extensions.
     const uint32_t enumerate_ms = static_cast<uint32_t>(GetTickCount64() - started);
     if (enumerate_ms >= 300) {
-        wchar_t line[192];
-        swprintf_s(line, L"enumerate handlers %ums count=%zu path=%ls", enumerate_ms,
-                   handlers.size(), data->paths.front().c_str());
-        api.log(line);
+        const auto line = L"enumerate handlers " + std::to_wstring(enumerate_ms) +
+            L"ms count=" + std::to_wstring(handlers.size()) + L" path=" + data->paths.front();
+        api.log(line.c_str());
     }
     if (TestStuckHandlerFor(data->paths.front()) &&
         std::find(data->disabled_clsids.begin(), data->disabled_clsids.end(),
@@ -2143,6 +2205,20 @@ DWORD CtxSessionThreadImpl(LPVOID param, const CtxSessionApi& api = {}) {
             native.clsid_text = kNativeSendToClsid;
             handlers.insert(slot, std::move(native));
         }
+    }
+    // SendTo binds the full Explorer menu, which independently re-enumerates
+    // extensions, even those hidden in Pulse. Keep the native SendTo worker.
+    HKEY zip_key = nullptr;
+    const bool zip_registered = RegOpenKeyExW(HKEY_CLASSES_ROOT,
+        L"CLSID\\{9179176e-b763-3200-8500-bb1b90b3d5de}\\InprocServer32",
+        0, KEY_QUERY_VALUE, &zip_key) == ERROR_SUCCESS;
+    if (zip_key) RegCloseKey(zip_key);
+    const bool guarded = zip_registered || std::any_of(handlers.begin(), handlers.end(), UnsafeSharedMenuHandler);
+    if (guarded) {
+        handlers.erase(std::remove_if(handlers.begin(), handlers.end(), [](const auto& h) {
+            return UnsafeSharedMenuHandler(h) || IsSendToHandlerClsid(h.clsid_text);
+        }), handlers.end());
+        api.log(L"context menu: skipped incompatible 360Zip handler in shared host");
     }
     if (handlers.size() > MAXIMUM_WAIT_OBJECTS)
         handlers.resize(MAXIMUM_WAIT_OBJECTS);
@@ -2325,11 +2401,23 @@ DWORD CtxSessionThreadImpl(LPVOID param, const CtxSessionApi& api = {}) {
         // a few times, not once per worker.
         constexpr ULONGLONG kPartialGapMs = 60;
         bool sent_partial = false;
+        bool selected_partial = false;
         size_t partial_done = 0;
         ULONGLONG partial_at = 0;
         while (!all_workers_done() && !SessionCloseRequested(sid)) {
             pump_session_messages();
             if (SessionCloseRequested(sid)) break;
+            // A clicked row already published by this session has a stable
+            // wire route. Never wait for unrelated extensions or resolve a
+            // cached/predicted row against an incomplete menu.
+            if (sent_partial && pending_invoke &&
+                wire_routes.contains(pending_invoke->item_id) &&
+                std::any_of(items.begin(), items.end(), [&](const auto& row) {
+                    return row.id == pending_invoke->item_id && row.enabled && !row.has_children;
+                })) {
+                selected_partial = true;
+                break;
+            }
             const ULONGLONG elapsed = GetTickCount64() - handlers_started;
             if (elapsed >= kHandlerStuckMs) break;
             if (elapsed >= kFastBudgetMs) {
@@ -2362,13 +2450,15 @@ DWORD CtxSessionThreadImpl(LPVOID param, const CtxSessionApi& api = {}) {
                 const ULONGLONG since = GetTickCount64() - handlers_started - partial_at;
                 timeout = since >= kPartialGapMs ? 1 : static_cast<DWORD>(kPartialGapMs - since);
             }
-            MsgWaitForMultipleObjects(static_cast<DWORD>(waits.size()), waits.data(),
-                                      FALSE, timeout, QS_ALLINPUT);
+            // MsgWait reserves one wait slot for the STA's message queue.
+            const auto count = (std::min<DWORD>)(static_cast<DWORD>(waits.size()), MAXIMUM_WAIT_OBJECTS - 1);
+            MsgWaitForMultipleObjects(count, waits.data(), FALSE, timeout, QS_ALLINPUT);
         }
         pump_session_messages();
-        items = collect_items(statuses);
+        if (!selected_partial) items = collect_items(statuses);
     } else {
-        const HRESULT fallback_hr = api.fallback(*data, &fallback_menu, &fallback_hmenu, items);
+        // A composite fallback can silently reactivate the rejected extension.
+        const HRESULT fallback_hr = guarded ? S_FALSE : api.fallback(*data, &fallback_menu, &fallback_hmenu, items);
         ContextDiagnostic(sid, L"fallback hr=" + std::to_wstring(static_cast<unsigned long>(fallback_hr)));
     }
 
@@ -2378,10 +2468,9 @@ DWORD CtxSessionThreadImpl(LPVOID param, const CtxSessionApi& api = {}) {
                elapsed, items.size(), workers.size(), data->background ? 1 : 0);
     api.log(timing);
     if (elapsed >= 500) {
-        wchar_t slow[192];
-        swprintf_s(slow, L"slow handler %ums path=%ls", elapsed,
-                   data->paths.empty() ? L"" : data->paths.front().c_str());
-        api.log(slow);
+        const auto line = L"slow handler " + std::to_wstring(elapsed) +
+            L"ms path=" + data->paths.front();
+        api.log(line.c_str());
     }
     for (const auto& status : statuses) {
         if (status.elapsed_ms < 300) continue;
@@ -2411,14 +2500,22 @@ DWORD CtxSessionThreadImpl(LPVOID param, const CtxSessionApi& api = {}) {
             HandlerWorker* target = found != wire_routes.end() ? found->second.worker : nullptr;
             const uint32_t raw_id = found != wire_routes.end() ? found->second.raw_id : 0;
             if (target && target->thread_id && live != 0 && raw_id != 0) {
+                inv->archive = !IsNativeSendToClsid(target->desc.clsid_text) && !target->isolated_start_pin &&
+                    (pulse::shell::ArchiveProvider(target->desc) ||
+                     std::any_of(target->items.begin(), target->items.end(), [&](const auto& row) {
+                         return row.id == raw_id && pulse::shell::ArchiveRow(row);
+                     }));
+                target->watch_archive = inv->archive;
+                if (inv->archive) target->archive_request.store(inv->invoke_req_id);
                 inv->item_id = raw_id;
                 CtxInvokeMsg* raw = inv.release();
                 if (!PostThreadMessageW(target->thread_id, WM_CTX_INVOKE, 0,
                                         reinterpret_cast<LPARAM>(raw))) {
                     std::unique_ptr<CtxInvokeMsg> back(raw);
+                    target->archive_request.store(0);
                     SendDone(back->invoke_req_id, HRESULT_FROM_WIN32(GetLastError()),
                              false, L"context menu session not ready");
-                }
+                } else target->selected = true;
             } else {
                 SendDone(inv->invoke_req_id, E_INVALIDARG, false,
                          L"context menu invoke failed");
@@ -2467,7 +2564,7 @@ DWORD CtxSessionThreadImpl(LPVOID param, const CtxSessionApi& api = {}) {
         std::lock_guard<std::mutex> lock(g_ctx_mutex);
         g_ctx_sessions.erase(sid);
     }
-    JoinHandlerWorkers(workers);
+    JoinHandlerWorkers(workers, api.archive_quiet_ms);
     if (fallback_hmenu) DestroyMenu(fallback_hmenu);
     if (fallback_menu) fallback_menu->Release();
     CoUninitialize();
@@ -2612,7 +2709,6 @@ DWORD WINAPI ParentWatchdog(LPVOID param) {
 // cached in PackagedContextMenuVerbs() behind its own lock.
 DWORD WINAPI PackagedVerbsPrewarm(LPVOID) {
     const HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    pulse::shell::IsolatedStartPinSession::Prewarm();
     const ULONGLONG start = GetTickCount64();
     const size_t count = pulse::shell::PackagedContextMenuVerbs().size();
     wchar_t buf[96];
@@ -2630,9 +2726,9 @@ void MaybeRecycleHost() {
     if (g.requests_in_flight.load() != 0) return;
     std::lock_guard<std::mutex> lock(g_ctx_mutex); // keeps new sessions out
     auto& stuck = g_abandoned_threads;
-    stuck.erase(std::remove_if(stuck.begin(), stuck.end(), [](HANDLE thread) {
-        if (WaitForSingleObject(thread, 0) != WAIT_OBJECT_0) return false;
-        CloseHandle(thread); // it returned after all
+    stuck.erase(std::remove_if(stuck.begin(), stuck.end(), [](HandlerWorker* worker) {
+        if (WaitForSingleObject(worker->thread, 0) != WAIT_OBJECT_0) return false;
+        delete worker; // returned late; now its thread, events and state are safe to release
         return true;
     }), stuck.end());
     if (stuck.empty() || g_ctx_threads != 0 || !g_ctx_sessions.empty() ||

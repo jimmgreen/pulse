@@ -1,0 +1,127 @@
+{
+  "apiVersion": 1,
+  "id": "com.example.mist",
+  "name": "Morning Mist",
+  "showcase": {
+    "version": "1.1.0",
+    "category": "theme",
+    "summary": {
+      "zh": "晨雾般的浅蓝灰配色，附带通顶侧栏的安静布局",
+      "en": "A morning-mist light palette with a quiet full-height sidebar layout"
+    }
+  },
+  "contributes": {
+    "layouts": [
+      {
+        "id": "quiet",
+        "name": {
+          "zh": "通顶侧栏 · 安静",
+          "en": "Full sidebar · quiet"
+        },
+        "profile": {
+          "pulseUiProfile": 1,
+          "base": "pro",
+          "ui_sidebar_full": true,
+          "sidebar_width": 216,
+          "ui_radius": 4,
+          "ui_spacing": 6,
+          "row_height": 32,
+          "ui_title_buttons": "layout,settings,|,theme,-win,-ai",
+          "ui_status_items": "count,sel,git,-ai,-undo"
+        }
+      }
+    ],
+    "themes": [
+      {
+        "id": "mist",
+        "name": {
+          "zh": "晨雾",
+          "en": "Morning Mist"
+        },
+        "base": "light",
+        "accent": "#2F7D9B",
+        "light": {
+          "background": "#E9EFF2",
+          "text": "#1F2E37",
+          "textSecondary": "#586973",
+          "textDisabled": "#93A2AB",
+          "fillHover": "#2F6D850F",
+          "fillPressed": "#2F6D851A",
+          "fillSelected": "#2F7D9B1C",
+          "fillSelectedInactive": "#2F6D8516",
+          "listSelectedStart": "#2F7D9B2E",
+          "listSelectedEnd": "#2F7D9B08",
+          "listSelectedOutline": "#2F7D9B",
+          "fillInput": "#FFFFFFEB",
+          "fillInputHover": "#FFFFFF",
+          "fillInputFocus": "#FFFFFF",
+          "strokeCard": "#D6E1E6",
+          "strokeDivider": "#E2E9ED",
+          "strokeInputBottom": "#9DB2BC",
+          "surfaceTitle": "#E9EFF2",
+          "surfaceSheet": "#F3F6F8",
+          "surfaceCard": "#FFFFFF",
+          "surfaceFlyout": "#FFFFFF",
+          "danger": "#C2453B",
+          "iconFolder": "#D3AA5E",
+          "iconFile": "#7E96A5",
+          "scrollbarThumb": "#58697359",
+          "headerBackground": "#F6F9FA",
+          "tabBackground": "#E9EFF2",
+          "tabActiveBackground": "#F3F6F8",
+          "statusBackground": "#F3F6F8",
+          "addressBackground": "#FFFFFFEB",
+          "surfacePaneInactive": "#0000009C",
+          "fillInputDisabled": "#EEF3F5",
+          "accentHover": "#3B8DAC",
+          "accentPressed": "#286C86",
+          "accentText": "#FFFFFF",
+          "success": "#277A5D",
+          "warning": "#9E6420",
+          "info": "#2F7D9B"
+        },
+        "metrics": {
+          "radiusWindow": 12,
+          "radiusControl": 6,
+          "radiusFlyout": 12
+        },
+        "material": {
+          "effect": "liquid-glass",
+          "glass": {
+            "style": "balanced",
+            "opacity": 80,
+            "thickness": 26,
+            "ior": 1.42,
+            "dispersion": 4,
+            "glare": 80,
+            "angle": -50,
+            "frost": 40,
+            "tint": {
+              "light": "#CDE2EA9C",
+              "dark": "#18303AA8"
+            }
+          }
+        },
+        "appearance": {
+          "contrast": "soft",
+          "selection": "fill",
+          "tabs": "pill",
+          "icons": {
+            "twoTone": true,
+            "stroke": 1.5,
+            "tones": {
+              "nav": "#2F7D9B",
+              "clip": "#4F8FB0",
+              "new": "#2E8B6A",
+              "edit": "#B9772E",
+              "danger": "#C2453B",
+              "view": "#6B6BC6",
+              "place": "#C99A2E"
+            }
+          }
+        },
+        "layout": "quiet"
+      }
+    ]
+  }
+}

@@ -76,7 +76,9 @@ public:
 
     // (Re)starts the decoders at `position` (100 ns). When paused, only the
     // first frame is shown and the audio waits, ready to resume at once.
-    bool Start(int64_t position, float rate, SIZE box, bool playing);
+    // An interim drag decodes one exact video frame and leaves audio unopened.
+    bool Start(int64_t position, float rate, SIZE box, bool playing, bool single_frame = false,
+               bool keep_decode_size = false);
     bool SelectTracks(int audio, int subtitle); // applied by the next Start
     void SetPlaying(bool playing);
     void SetVolume(float volume, bool muted);
@@ -100,6 +102,9 @@ private:
     void Stop();
     void ReadVideo();
     void WriteAudio();
+    void TryHarvestPcm();
+    void HarvestPcmLocked(int slot);
+    uint64_t PcmPositionBytes();
     void CheckDecoderExit(ffmpeg::Process& process);
     void DrainError(ffmpeg::Process& process);
     int64_t Clock();
@@ -120,6 +125,7 @@ private:
     MMRESULT audio_device_error_ = MMSYSERR_NOERROR;
     std::function<void()> wake_;
     bool first_shown_ = false;
+    bool waiting_for_video_ = false; // Hold the audio/wall clock until the first handoff or empty video EOF.
     bool stepped_ = false;
     SIZE frame_size_{};
     double out_fps_ = 25.0;
@@ -149,6 +155,15 @@ private:
     HANDLE wave_event_ = nullptr;
     static constexpr int kWaveBuffers = 6;
     WAVEHDR headers_[kWaveBuffers]{};
+    // Protects publication/reuse of WAVEHDRs, never a WinMM or pipe call.
+    // Only submitted slots may be observed while the driver owns them.
+    std::mutex pcm_mutex_;
+    bool pcm_active_[kWaveBuffers]{};
+    std::atomic<uint64_t> submitted_pcm_{0}, completed_pcm_{0};
+    std::atomic<DWORD> completion_tick_{0};
+    uint64_t seen_pcm_ = 0, pcm_anchor_ = 0, pcm_position_ = 0;
+    DWORD pcm_tick_ = 0;
+    bool have_pcm_anchor_ = false;
     std::vector<uint8_t> wave_data_[kWaveBuffers];
     std::atomic<bool> audio_eof_{false};
     std::atomic<float> gain_{1.0f};

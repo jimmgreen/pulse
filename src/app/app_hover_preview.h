@@ -11,6 +11,7 @@ namespace ui { struct WindowViewModel; struct HoverPreviewView; }
 
 constexpr UINT_PTR kTimerHoverPreview = 0x4850;       // 'HP': the dwell before the card
 constexpr UINT_PTR kTimerHoverPreviewFrame = 0x4851;  // repaints while the card animates
+constexpr UINT_PTR kTimerHoverArchivePointer = 0x4853;  // child to another window
 constexpr UINT_PTR kTimerHoverPrefetch = 0x4852;      // the pointer settled: start decoding
 
 // The hovered row changed (app_hover.cpp): hides the card and starts the
@@ -18,7 +19,7 @@ constexpr UINT_PTR kTimerHoverPrefetch = 0x4852;      // the pointer settled: st
 void NoteHoverPreviewRow(AppState& s);
 // Hides the card and cancels a pending dwell.
 void HideHoverPreview(AppState& s);
-// The pointer (client px) is on a folder's card, or in the gap between it
+// The pointer (client px) is on an interactive card, or in the gap between it
 // and its row: the card keeps it, the rows under it get no hover.
 bool HoverPreviewHoldsPointer(AppState& s, POINT point);
 // Dwell timer, and dismissal on clicks, wheel, keys and focus loss. Returns

@@ -6,6 +6,7 @@
 #include <set>
 #include <fstream>
 #include <string>
+#include <thread>
 
 namespace fs = std::filesystem;
 namespace {
@@ -41,6 +42,111 @@ engine::AskPassword Answers(std::vector<std::wstring> answers, int* asked = null
 }
 
 static int Run();
+static void CheckArchiveOutputNames(const fs::path& root) {
+    const auto input = root / L"source.txt";
+    const auto out = root / L"output";
+    const std::string original(400 * 1024, 'a');
+    Write(input, original);
+    fs::create_directories(out);
+    for (const auto format : {engine::Format::Zip, engine::Format::TarGz}) {
+        engine::CreateOptions options;
+        options.format = format;
+        const auto extension = engine::FormatExtension(format);
+        for (const auto length : {size_t{12}, size_t{244}, size_t{255}}) {
+            const std::wstring name = std::wstring(length - extension.size(), L'a') + extension;
+            const auto output_path = fs::path(L"\\\\?\\" + (out / name).wstring());
+            const auto archive = engine::Create({input.wstring()}, out.wstring(), name, options, {}, {});
+            const auto contents = Read(output_path);
+            const std::string magic = format == engine::Format::Zip ? "PK\x03\x04" : "\x1f\x8b";
+            std::printf("  format=%d output_name_length=%zu status=%d error=%s\n",
+                        static_cast<int>(format), length, static_cast<int>(archive.status), archive.error.c_str());
+            Check(archive.status == engine::Status::Ok && archive.outputs.size() == 1 && contents.starts_with(magic),
+                  "valid archive name is accepted independently of the temporary name");
+            if (archive.status == engine::Status::Ok) {
+                const auto duplicate = engine::Create({input.wstring()}, out.wstring(), name, options, {}, {});
+                Check(duplicate.status != engine::Status::Ok && duplicate.outputs.empty() && Read(output_path) == contents,
+                      "duplicate archive creation does not overwrite the previous archive");
+            }
+        }
+    }
+    const auto unrelated = out / L".PulseZip-unrelated";
+    Write(unrelated / L"keep.txt", "must remain untouched");
+    const auto late = out / L"late.zip";
+    const std::string other = "created by another writer";
+    bool staged_beside_target = false;
+    engine::CreateOptions options;
+    options.format = engine::Format::Zip;
+    const auto collision = engine::Create({input.wstring()}, out.wstring(), late.filename().wstring(), options, {},
+        [&](const engine::Progress& progress) {
+            if (progress.completed_bytes == 0 || fs::exists(late)) return;
+            for (const auto& entry : fs::directory_iterator(out)) {
+                const auto leaf = entry.path().filename().wstring();
+                staged_beside_target |= entry.path() != unrelated &&
+                    (leaf.starts_with(L".PulseZip-") || leaf.starts_with(L"late.zip.pulse-"));
+            }
+            Write(late, other);
+        });
+    Check(staged_beside_target, "archive is staged beside its target before publication");
+    Check(collision.status != engine::Status::Ok && collision.outputs.empty() && Read(late) == other,
+          "late name collision does not replace existing data");
+    Check(std::distance(fs::directory_iterator(out), fs::directory_iterator()) == 8 &&
+          Read(unrelated / L"keep.txt") == "must remain untouched" && Read(input) == original,
+          "archive creation cleans only its own stage and preserves source bytes");
+    Check(collision.error.find("MoveFileExW") != std::string::npos && collision.error.find("Win32") != std::string::npos,
+          "late name collision reports the failed operation and Windows error");
+
+    // A scanner can read the staged ZIP but briefly deny sharing for rename.
+    const auto shared = root / L"sharing";
+    fs::create_directory(shared);
+    const auto lock_temp = [&]() -> HANDLE {
+        for (const auto& item : fs::directory_iterator(shared)) {
+            if (!item.path().filename().wstring().starts_with(L".PulseZip-")) continue;
+            return CreateFileW((item.path() / L"archive.tmp").c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               nullptr, OPEN_EXISTING, 0, nullptr);
+        }
+        return INVALID_HANDLE_VALUE;
+    };
+    std::jthread reader;
+    const auto saved = engine::Create({input.wstring()}, shared.wstring(), L"附件.zip", options, {},
+        [&](const engine::Progress& progress) {
+            if (!progress.completed_bytes || reader.joinable()) return;
+            HANDLE file = lock_temp();
+            if (file != INVALID_HANDLE_VALUE) reader = std::jthread([file] { Sleep(120); CloseHandle(file); });
+        });
+    Check(reader.joinable(), "a real read handle denies rename while the ZIP is being written");
+    if (reader.joinable()) reader.join();
+    std::printf("  shared status=%d detail=%s\n", static_cast<int>(saved.status), saved.error.c_str());
+    Check(saved.status == engine::Status::Ok && saved.outputs.size() == 1 &&
+          std::distance(fs::directory_iterator(shared), fs::directory_iterator()) == 1,
+          "short-lived sharing conflict publishes exactly one ZIP and leaves no temporary folder");
+    if (saved.status == engine::Status::Ok) {
+        const auto restored = root / L"restored";
+        fs::create_directory(restored);
+        const auto extracted = engine::Extract((shared / L"附件.zip").wstring(), restored.wstring(), false, {}, {}, {});
+        Check(extracted.status == engine::Status::Ok && Read(restored / input.filename()) == original,
+              "ZIP published after sharing conflict restores the original bytes");
+    }
+    HANDLE blocked = INVALID_HANDLE_VALUE;
+    ULONGLONG stop_at = 0;
+    const auto cancelled = engine::Create({input.wstring()}, shared.wstring(), L"cancel.zip", options,
+        [&] {
+            if (!stop_at || GetTickCount64() < stop_at) return false;
+            if (blocked != INVALID_HANDLE_VALUE) {
+                CloseHandle(blocked);
+                blocked = INVALID_HANDLE_VALUE;
+            }
+            return true;
+        }, [&](const engine::Progress& progress) {
+            if (!progress.completed_bytes || stop_at) return;
+            blocked = lock_temp();
+            if (blocked != INVALID_HANDLE_VALUE) stop_at = GetTickCount64() + 40;
+        });
+    if (blocked != INVALID_HANDLE_VALUE) CloseHandle(blocked);
+    Check(stop_at && cancelled.status == engine::Status::Cancelled && cancelled.outputs.empty() &&
+          !fs::exists(shared / L"cancel.zip") &&
+          std::distance(fs::directory_iterator(shared), fs::directory_iterator()) == 1,
+          "cancellation during publication retry leaves no partial archive or temp folder");
+}
 // --fixture DIR: sample archives for trying the extension in Pulse by hand.
 static int Fixture(const fs::path& dir) {
     const engine::Cancelled never = [] { return false; };
@@ -65,10 +171,85 @@ static int Fixture(const fs::path& dir) {
     std::printf("fixture written\n");
     return 0;
 }
+static void CheckExtractPlan(const fs::path& root) {
+    const auto src = root / L"src";
+    const auto out = root / L"out";
+    fs::create_directories(out);
+    Write(src / L"first", "one");
+    Write(src / L"spare", "two");
+    Write(src / L"other" / L"inside", "three");
+    engine::CreateOptions zip;
+    zip.format = engine::Format::Zip;
+    const auto made = engine::Create({(src / L"first").wstring(), (src / L"spare").wstring(), (src / L"other").wstring()},
+        out.wstring(), L"good.zip", zip, {}, {});
+    Check(made.status == engine::Status::Ok, "preflight fixture uses the real ZIP writer");
+    if (made.status != engine::Status::Ok) return;
+    const auto good = out / L"good.zip";
+    for (const auto* original : {"spare", "other"}) {
+        auto bytes = Read(good);
+        // Same length keeps local and central offsets intact.
+        for (size_t at = 0; (at = bytes.find(original, at)) != std::string::npos; at += 5)
+            bytes.replace(at, 5, "FIRST");
+        const auto collision = out / L"collision.zip";
+        Write(collision, bytes);
+        for (uint32_t page : {0u, 936u}) {
+            engine::Budget budget;
+            budget.zip_code_page = page;
+            auto dest = Fresh(root, L"dest");
+            auto result = engine::Extract(collision.wstring(), dest.wstring(), false, {}, {}, {}, budget);
+            Check(result.status == engine::Status::InvalidInput && result.error.starts_with("Conflicting archive paths: ") &&
+                  fs::is_empty(dest), "case-insensitive file/file and file/subtree conflicts fail before writes");
+            const std::wstring safe = *original == 's' ? L"other\\inside" : L"spare";
+            result = engine::ExtractSelected(collision.wstring(), {safe}, {}, dest.wstring(), {}, {}, {}, budget);
+            Check(result.status == engine::Status::Ok && Read(dest / safe) == (*original == 's' ? "three" : "two"),
+                  "conflicts outside the selection do not prevent extracting the chosen file");
+        }
+    }
+    for (uint32_t page : {0u, 936u}) {
+        auto dest = Fresh(root, L"disk");
+        engine::Budget budget;
+        budget.zip_code_page = page;
+        budget.min_free_disk_bytes = UINT64_MAX / 2;
+        const auto result = engine::Extract(good.wstring(), dest.wstring(), false, {}, {}, {}, budget);
+        Check(result.status == engine::Status::LimitReached && result.error.starts_with("Insufficient free disk space: ") &&
+              fs::is_empty(dest), "insufficient free disk space reports shortfall with no output");
+    }
+    for (bool rar : {false, true}) {
+        auto first = root / (rar ? L"示例.part01.rar" : L"示例.7z.001");
+        auto last = root / (rar ? L"示例.part03.rar" : L"示例.7z.003");
+        Write(first, "a");
+        Write(last, "b");
+        const auto cancelled = engine::Extract(first.wstring(), {}, true, [] { return true; }, {}, {});
+        Check(cancelled.status == engine::Status::Cancelled, "cancellation wins over missing volume diagnostics");
+        const auto gap = engine::Extract(first.wstring(), {}, true, {}, {}, {});
+        Check(gap.status == engine::Status::InvalidInput &&
+              gap.error == (rar ? "Missing archive volume: 示例.part02.rar" : "Missing archive volume: 示例.7z.002"),
+              "gaps in numbered sets preserve the width, name and extension");
+        Write(root / (rar ? L"示例.part02.rar" : L"示例.7z.002"), "c");
+        const auto complete = engine::Extract(first.wstring(), {}, true, {}, {}, {});
+        Check(!complete.error.starts_with("Missing archive volume: "), "a damaged set with no gap is not labelled incomplete");
+    }
+}
 int wmain(int argc, wchar_t** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc == 3 && std::wstring(argv[1]) == L"--fixture") return Fixture(argv[2]);
-    try { return Run(); } catch (const std::exception& e) { std::printf("exception: %s\n", e.what()); return 2; }
+    try {
+        if (argc == 2 && std::wstring_view(argv[1]) == L"--extract-plan") {
+            const auto root = fs::temp_directory_path() /
+                (L"pulse-extract-plan-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+            if (!fs::create_directory(root)) return 2;
+            CheckExtractPlan(root);
+            return failures ? 1 : 0;
+        }
+        if (argc == 2 && std::wstring_view(argv[1]) == L"--archive-output-names") {
+            const auto root = fs::temp_directory_path() /
+                (L"pulse-archive-names-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+            if (!fs::create_directory(root)) return 2;
+            CheckArchiveOutputNames(root);
+            return failures ? 1 : 0;
+        }
+        return Run();
+    } catch (const std::exception& e) { std::printf("exception: %s\n", e.what()); return 2; }
 }
 static int Run() {
     // Beside the executable: isolated from user files, and writable in sandboxed runs.
@@ -86,6 +267,8 @@ static int Run() {
     const engine::Cancelled never = [] { return false; };
     const engine::Report quiet = [](const engine::Progress&) {};
 
+    CheckArchiveOutputNames(root / L"output-names");
+    CheckExtractPlan(root / L"extract-plan");
     Check(!engine::SupportedFormats().empty(), "7z.dll lists its formats");
     Check(engine::ArchiveExtensions().size() <= 32, "context menu extension list fits the SDK limit");
 

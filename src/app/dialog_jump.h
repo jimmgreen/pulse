@@ -15,6 +15,7 @@
 // context request (which folders are open) when a dialog shows up.
 #pragma once
 #include <windows.h>
+#include "../ui/standalone_popup_surface.h"
 #include <d2d1.h>
 #include <atomic>
 #include <memory>
@@ -34,6 +35,7 @@ struct DialogJumpContext {
     std::vector<DialogJumpFolder> folders;  // most relevant first
     std::wstring current;                    // the active Pulse tab's folder
     bool dark = false;
+    ui::StandalonePopupPolicy glass;
     D2D1_COLOR_F accent{0.0f, 0.47f, 0.84f, 1.0f};
     bool pinyin = true;
     bool index = true;                       // search master switch on

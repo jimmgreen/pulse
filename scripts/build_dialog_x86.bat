@@ -27,5 +27,5 @@ cmake -S . -B "%PULSE_X86_DIR%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC
 cmake --build "%PULSE_X86_DIR%" --target pulse_dialog_stub pulse_dialog_core pulse_dialog_inject32 ^
     pulse_dialog_launcher pulse_dialog_auto pulse_dialog_auto_control ^
     pulse_file_dialog_ui_proof_runtime pulse_picker_ui_proof pulse_dialog_admin_auto ^
-    pulse_file_dialog_auto_entry_runtime || exit /b 1
+    pulse_file_dialog_auto_entry_runtime pulse_explorer_bridge || exit /b 1
 exit /b 0

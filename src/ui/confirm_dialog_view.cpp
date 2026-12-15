@@ -19,7 +19,7 @@ constexpr float kPad = 24.0f;
 // The same modal as the file-operation
 // dialogs. Headline at 18, the message under it, items in a bordered list of
 // 34-DIP rows, then a 64-DIP footer band with the buttons on the right.
-constexpr float kTitleBar = 40.0f;
+constexpr float kTitleBar = kDialogTitleBarHeight;
 constexpr float kRowH = 34.0f;
 constexpr float kButtonMinW = 80.0f;
 constexpr float kButtonGap = 8.0f;
@@ -242,7 +242,7 @@ ConfirmDialogLayout LayoutConfirmDialog(const ConfirmDialogSpec& spec,
     const float text_w = width - text_x - pad;
 
     l.title_bar = Dip(scale, kTitleBar);
-    l.close = D2D1::RectF(width - Dip(scale, 46.0f), 0.0f, width, Dip(scale, 36.0f));
+    l.close = D2D1::RectF(width - Dip(scale, kCaptionButtonWidth), 0.0f, width, l.title_bar);
     l.icon = D2D1::RectF(0, 0, 0, 0);
     // The headline keeps clear of the close button.
     float y = Dip(scale, 18.0f);
@@ -319,7 +319,7 @@ void DrawDialogParagraph(Compositor& compositor, IDWriteTextFormat* format,
     if (!factory || !dc || !format || text.empty()) return;
     const float width = bounds.right - bounds.left;
     const float height = std::max(bounds.bottom - bounds.top, 1.0f);
-    if (width <= 0.0f) return;
+    if (width <= 0.0f || bounds.bottom <= bounds.top) return;
     ComPtr<IDWriteTextLayout> layout;
     if (FAILED(factory->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()),
                                          format, width, height, &layout)) || !layout.get())
@@ -328,7 +328,8 @@ void DrawDialogParagraph(Compositor& compositor, IDWriteTextFormat* format,
     layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
     ComPtr<ID2D1SolidColorBrush> brush;
     if (FAILED(dc->CreateSolidColorBrush(color, &brush)) || !brush.get()) return;
-    compositor.DrawTextLayout(D2D1::Point2F(bounds.left, bounds.top), layout.get(), brush.get());
+    compositor.DrawTextLayout(D2D1::Point2F(bounds.left, bounds.top), layout.get(), brush.get(),
+                              D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
 void DrawConfirmDialog(Compositor& compositor, fluent::Painter& painter, const Theme& theme,
@@ -346,8 +347,8 @@ void DrawConfirmDialog(Compositor& compositor, fluent::Painter& painter, const T
     {
         RiseIn in(compositor, visual.body_in, rise);
         DrawDialogParagraph(compositor, formats.title.get(), l.title, spec.title, theme.text);
-        DrawDialogParagraph(compositor, formats.body.get(), l.message, spec.message,
-                            high_contrast ? theme.text : theme.text_secondary);
+        // The action explanation must remain legible on tinted and optical surfaces.
+        DrawDialogParagraph(compositor, formats.body.get(), l.message, spec.message, theme.text);
     }
 
     const std::vector<std::wstring> rows = ConfirmItemRows(spec);
@@ -411,8 +412,7 @@ void DrawConfirmDialog(Compositor& compositor, fluent::Painter& painter, const T
     }
     {
         RiseIn in(compositor, visual.body_in, rise);
-        DrawDialogParagraph(compositor, formats.note.get(), l.note, spec.note,
-                            high_contrast ? theme.text : theme.text_secondary);
+        DrawDialogParagraph(compositor, formats.note.get(), l.note, spec.note, theme.text);
     }
 
     // Footer band: the one the file-operation dialogs share.

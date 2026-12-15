@@ -117,7 +117,8 @@ PickerClientOutcome Exchange(const std::wstring& executable, const std::wstring&
 }
 }
 
-PickerClientOutcome RunPickerClientDetailed(std::wstring executable, Message request, HWND owner, HANDLE cancel) {
+PickerClientOutcome RunPickerClientDetailed(std::wstring executable, Message request, HWND owner, HANDLE cancel,
+                                            bool lease_enabled_owner) {
     static thread_local bool active = false;
     if (active) return {Terminal(request, Status::Failed, ERROR_BUSY), false, false};
     ClientGuard call(active);
@@ -141,7 +142,7 @@ PickerClientOutcome RunPickerClientDetailed(std::wstring executable, Message req
     PipeHandle done(CreateEventW(nullptr, TRUE, FALSE, nullptr));
     if (!stop || !done) return {Terminal(request, Status::Failed, GetLastError()), false, false};
     PickerClientOutcome outcome{Terminal(request, Status::Failed, ERROR_GEN_FAILURE), false, false};
-    pulse::PickerOwnerGuard modality(owner);
+    pulse::PickerOwnerGuard modality(owner, lease_enabled_owner ? executable.c_str() : nullptr);
     if (modality.Error()) return {Terminal(request, Status::Failed, modality.Error()), false, false};
     if (!modality.Alive()) return {Terminal(request, Status::Cancelled), false, false};
     std::thread worker;
@@ -149,7 +150,10 @@ PickerClientOutcome RunPickerClientDetailed(std::wstring executable, Message req
         worker = std::thread([&] {
             try { auto warm = ExchangeStandby(executable, desktop, request, owner, stop.Get());
                 outcome = warm ? std::move(*warm) : Exchange(executable, desktop, request, owner, stop.Get()); }
-            catch (...) { outcome = {Terminal(request, Status::Failed, ERROR_NOT_ENOUGH_MEMORY), outcome.request_delivered, false}; }
+            catch (...) {
+                // Exchange may have thrown after sending, before assigning outcome.
+                outcome = {Terminal(request, Status::Failed, ERROR_NOT_ENOUGH_MEMORY), true, false};
+            }
             SetEvent(done.Get());
         });
     } catch (const std::system_error&) { return {Terminal(request, Status::Failed, ERROR_NOT_ENOUGH_MEMORY), false, false}; }

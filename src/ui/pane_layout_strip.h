@@ -38,6 +38,16 @@ inline float PaneLayoutMeasure(const std::wstring& value, float scale, IDWriteFa
     cache.push_back({format,generation,value,metrics.widthIncludingTrailingWhitespace});
     return metrics.widthIncludingTrailingWhitespace;
 }
+// Two bands (v7): the collapsed strip names the current layout (单栏, 左右分屏 ...).
+inline std::wstring PaneLayoutName(int preset) {
+    constexpr l10n::StringId names[]={l10n::StringId::LayoutSingle,l10n::StringId::LayoutVertical,
+        l10n::StringId::LayoutHorizontal,l10n::StringId::LayoutThree,l10n::StringId::LayoutFour};
+    return l10n::Get(names[std::clamp(preset,0,4)]);
+}
+// A collapsed strip: the caret and the current layout, or (two bands) the layout's icon and name.
+inline bool PaneLayoutCollapsed(const WindowViewModel& vm, D2D1_RECT_F strip, float scale) {
+    return vm.layout_controls.compact || strip.right-strip.left<100*scale;
+}
 // HTML .zstrip: the label pill (8 + 10 icon + 5 + words + 8), 6 gap, the
 // 46 DIP mini-map, 6 gap, the 26 DIP restore button.
 inline float PaneZoomLabelWidth(float scale, IDWriteFactory* factory, IDWriteTextFormat* format, bool words) {
@@ -50,6 +60,8 @@ inline float PaneLayoutStripWidth(const WindowViewModel& vm, float width, float 
         const float full=84*scale+PaneZoomLabelWidth(scale,factory,format,true);
         return full<=cap?full:std::min(cap,84*scale+PaneZoomLabelWidth(scale,factory,format,false));
     }
+    if (vm.layout_controls.compact)
+        return std::ceil(30*scale+PaneLayoutMeasure(PaneLayoutName(vm.layout_controls.preset),scale,factory,format)+10*scale);
     const auto& status=vm.status;
     const auto measure=[&](const std::wstring& value) { return PaneLayoutMeasure(value,scale,factory,format); };
     const float text_budget=measure(status.status_text)+measure(status.git_text)+measure(status.selection_text);
@@ -100,7 +112,7 @@ inline HitTestResult PaneLayoutHit(const WindowViewModel& vm,D2D1_RECT_F full,fl
         for(size_t i=0;i<cells.size();++i)if(contains(cells[i])){hit.region=HitTestResult::PaneLayoutCell;hit.index=static_cast<int>(i);return hit;}
         hit.region=HitTestResult::PaneLayoutTray;return hit;
     }
-    if(!tray&&strip.right-strip.left<100*scale){hit.region=HitTestResult::PaneLayoutTray;return hit;}
+    if(!tray&&PaneLayoutCollapsed(vm,strip,scale)){hit.region=HitTestResult::PaneLayoutTray;return hit;}
     if(tray)strip=PaneLayoutTrayBounds(vm,full,scale,factory,format);
     for(int index=0;index<7;++index) {
         if(!contains(PaneLayoutButtonBounds(strip,index,scale)))continue;

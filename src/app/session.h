@@ -39,6 +39,7 @@ struct LayoutTabSnapshot {
     // preset with as many panes, for older versions); empty for a preset.
     std::wstring split_tree;
     std::vector<PaneFolderSnapshot> panes;
+    bool marker_from_pin = false;
 };
 
 // Collapsible sections in the right details panel: bit 0 基本信息, 1 属性,
@@ -135,6 +136,9 @@ bool ParseTabGroups(const std::wstring& array_json,
 
 using SessionTabLoader = std::function<void(Tab&, const std::wstring&)>;
 LayoutTabSnapshot CaptureLayoutTab(const LayoutTab& tab);
+void RetainPinnedTabs(std::vector<LayoutTabSnapshot>& tabs,
+                      const std::vector<WindowSessionSnapshot>& other_windows);
+int EnsureStartupLocation(std::vector<LayoutTabSnapshot>& tabs, const std::wstring& location);
 void RestoreLayoutTab(LayoutTab& tab, const LayoutTabSnapshot& snapshot,
                       const SessionTabLoader& load_tab);
 void RestoreWindowTabs(WindowTabs& tabs,

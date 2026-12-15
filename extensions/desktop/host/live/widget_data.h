@@ -33,6 +33,12 @@ struct WeatherResult {
 // Geocodes `city` (Open-Meteo geocoding API, first match) and fetches the forecast. Blocking.
 WeatherResult FetchWeather(const std::wstring& city);
 
+// One HTTPS GET (status 200, at most 1 MB): the body as bytes. Blocking; worker threads only.
+bool HttpsGetText(const wchar_t* host, const std::wstring& path, std::string& body);
+
+std::wstring QuerySystemDriveRoot();
+int DiskUsedPercent(uint64_t free_bytes, uint64_t total_bytes) noexcept;
+
 struct SystemSample {
     bool valid = false;
     int cpu_pct = 0;
@@ -62,7 +68,8 @@ public:
     ~SystemSampler();
     SystemSampler(const SystemSampler&) = delete;
     SystemSampler& operator=(const SystemSampler&) = delete;
-    SystemSample Sample();
+    // The desktop gets disk space from the same background sample as its disk tiles.
+    SystemSample Sample(bool include_disk = true);
 
 private:
     void ProbeGpuOnce();

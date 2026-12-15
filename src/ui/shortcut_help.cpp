@@ -1,4 +1,6 @@
+#include "dialog_glass_link.h"
 #include "shortcut_help.h"
+#include "window_material.h"
 #include "../common/windows_compat.h"
 #include "../common/localization.h"
 #include "command_icons.h"
@@ -137,8 +139,8 @@ ShortcutHelpLayout LayoutShortcutHelp(float width, float height, float scale) {
     const float wanted = (header + content + kFooter) * scale;
     const float h = std::max(0.0f, std::min(wanted, height - 32 * scale));
     l.card = D2D1::RectF((width-w)/2, (height-h)/2, (width+w)/2, (height+h)/2);
-    l.close = D2D1::RectF(l.card.right-46*scale, l.card.top,
-                         l.card.right, l.card.top+36*scale);
+    l.close = D2D1::RectF(l.card.right-kCaptionButtonWidth*scale, l.card.top,
+                         l.card.right, l.card.top+kDialogTitleBarHeight*scale);
     l.body = D2D1::RectF(l.card.left+kPad*scale, l.card.top+header*scale,
                         l.card.right-kPad*scale, l.card.bottom-kFooter*scale);
     l.max_scroll = std::max(0.0f, l.content_height-(l.body.bottom-l.body.top));
@@ -151,10 +153,14 @@ void DrawShortcutHelp(Compositor& compositor, bool dark, D2D1_COLOR_F accent,
     if (!dc) return;
     const auto l = LayoutShortcutHelp(static_cast<float>(compositor.Width()),
                                       static_cast<float>(compositor.Height()), scale);
-    const auto surface = dark ? HexColor(0x20242E) : HexColor(0xFFFFFF);
-    const auto ink = dark ? HexColor(0xE7EAF5) : HexColor(0x303C54);
-    const auto muted = dark ? HexColor(0xA7B3CA) : HexColor(0x71819D);
-    const auto line = dark ? HexColor(0x363E50) : HexColor(0xE3E8F3);
+    bool light = dark;
+    const bool optical = !IsHighContrast() && dialog_glass::Draw(compositor, l.card, scale,
+        dark, light, nullptr, nullptr, 14.0f * scale);
+    if (optical) dark = light;
+    const auto surface = ThemePackColorOr("surfaceFlyout", dark, dark ? HexColor(0x20242E) : HexColor(0xFFFFFF));
+    const auto ink = ThemePackColorOr("text", dark, dark ? HexColor(0xE7EAF5) : HexColor(0x303C54));
+    const auto muted = ThemePackColorOr("textSecondary", dark, dark ? HexColor(0xA7B3CA) : HexColor(0x71819D));
+    const auto line = ThemePackColorOr("strokeDivider", dark, dark ? HexColor(0x363E50) : HexColor(0xE3E8F3));
     const auto theme = MakeTheme(dark, accent);
     const auto heading = theme.accent;
     ComPtr<ID2D1SolidColorBrush> brush;
@@ -196,12 +202,12 @@ void DrawShortcutHelp(Compositor& compositor, bool dark, D2D1_COLOR_F accent,
         return static_cast<float>(value.size()) * 7.0f * scale;
     };
     // Soft layered shadow keeps the card distinct from the dimmed owner.
-    for (int i=10; i>0; --i) {
+    for (int i=optical ? 0 : 10; i>0; --i) {
         auto r=l.card;
         r.left-=i*scale; r.right+=i*scale; r.top-=(i-4)*scale; r.bottom+=(i+4)*scale;
         fill(r, D2D1::ColorF(0,0,0,0.012f), 18);
     }
-    fill(l.card, surface, 14);
+    if (!optical) fill(l.card, surface, 14);
     const float left = l.card.left + kPad*scale;
     text(l10n::Get(Id::HintActShortcuts),
          D2D1::RectF(left,l.card.top+18*scale,l.close.left-8*scale,l.card.top+48*scale),
@@ -227,8 +233,9 @@ void DrawShortcutHelp(Compositor& compositor, bool dark, D2D1_COLOR_F accent,
     brush->SetColor(close_hover ? HexColor(0xFFFFFF) : ink);
     ComPtr<ID2D1StrokeStyle> close_stroke;
     command_icons::CreateStrokeStyle(dc, &close_stroke);
-    const auto close_icon = command_icons::CenteredBounds(l.close, 16.0f * 0.66f * scale);
-    if (!command_icons::Draw(dc, brush.get(), close_stroke.get(), command_icons::Icon::Close, close_icon)) {
+    // The main title bar's close shape, in its 18 DIP caption icon box.
+    const auto close_icon = command_icons::CenteredBounds(l.close, 18.0f * scale);
+    if (!command_icons::Draw(dc, brush.get(), close_stroke.get(), command_icons::Icon::CapClose, close_icon)) {
         const float cx=(l.close.left+l.close.right)/2, cy=(l.close.top+l.close.bottom)/2;
         dc->DrawLine({cx-5*scale,cy-5*scale},{cx+5*scale,cy+5*scale},brush.get(),1.5f*scale);
         dc->DrawLine({cx+5*scale,cy-5*scale},{cx-5*scale,cy+5*scale},brush.get(),1.5f*scale);
@@ -256,7 +263,7 @@ void DrawShortcutHelp(Compositor& compositor, bool dark, D2D1_COLOR_F accent,
                                          x1, y+(kRowH+22)/2*scale);
             text(l10n::Get(row.label), D2D1::RectF(x0,y+(kRowH-20)/2*scale,
                  key.left-10*scale,y+(kRowH+20)/2*scale),13,ink);
-            fill(key,dark?HexColor(0x282E3B):HexColor(0xF7F8FC),4);
+            fill(key,ThemePackColorOr("surfaceCard",dark,dark?HexColor(0x282E3B):HexColor(0xF7F8FC)),4);
             brush->SetColor(line);
             dc->DrawRoundedRectangle(D2D1::RoundedRect(key,4*scale,4*scale),brush.get(),scale);
             text(row.keys,D2D1::RectF(key.left+7*scale,key.top+3*scale,key.right-2*scale,key.bottom),

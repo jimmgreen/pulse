@@ -204,6 +204,8 @@ int wmain(int argc, wchar_t** argv) {
 
     auto shot = [&](const std::wstring& name) {
         if (output.empty()) return;
+        // Updates reach the card on its next timer tick; let it apply them first.
+        PumpFor(120);
         Check(Access::Snapshot(window, output / (name + L".png")), "save screenshot");
     };
 
@@ -326,6 +328,8 @@ int wmain(int argc, wchar_t** argv) {
 
     if (argc > 3 && wcscmp(argv[3], L"--copy-pipeline-only") == 0) {
         Check(!output.empty(), "pipeline screenshots require output directory");
+        // Save the frame actually submitted, not a rotated flip-model buffer.
+        ui::Compositor::SetFrameCopyEnabled(true);
         uint64_t pipeline_task = 1000;
         for (const bool dark : {true, false}) {
             window.SetTheme(dark, ui::HexColor(0x6474C7));
@@ -374,8 +378,29 @@ int wmain(int argc, wchar_t** argv) {
                       shown_verifying.phase == ops::OpPhase::Verifying && shown_verifying.percent == 99.0f,
                       "shown verification stays active at 99 percent");
                 shot(L"pipeline-verifying-99" + suffix);
+
+                auto finishing = Running(ops::OpType::Copy, 99.0f);
+                finishing.task_id = pipeline_task++;
+                finishing.current_item_token = 0;
+                finishing.current_item.clear();
+                finishing.can_pause = true;
+                finishing.eta_seconds = 0;
+                finishing.completed_items = finishing.total_items;
+                finishing.transferred_bytes = finishing.total_bytes;
+                finishing.bytes_per_second = 0;
+                finishing.eta_detail = {finishing.task_id, GetTickCount64(), 0, 0, 0, ops::EtaStage::Finishing};
+                finishing.summary = l10n::Get(l10n::StringId::OpEtaFinishing);
+                window.Update(finishing);
+                Access::Place(window, -4000, -4000);
+                Access::Elapsed(window, 1200, false);
+                const auto& shown_finishing = Access::Shown(window);
+                Check(shown_finishing.active && shown_finishing.percent == 99.0f &&
+                      shown_finishing.eta_detail.stage == ops::EtaStage::Finishing,
+                      "shown directory copy remains active at 99 percent while finishing");
+                shot(L"pipeline-finishing-99" + suffix);
             }
         }
+        ui::Compositor::SetFrameCopyEnabled(false);
         std::printf("%s\n", failures == 0 ? "ALL PASS" : "FAILURES");
         window.Destroy();
         CoUninitialize();
@@ -516,6 +541,9 @@ int wmain(int argc, wchar_t** argv) {
             Access::Graph(window, 0.63f, 212.0 * mb);
             Access::Elapsed(window, 61000, false);
             shot(L"01-running" + sfx);
+            // A new task opens with a short fade; a settled frame shows the card itself.
+            PumpFor(450);
+            shot(L"01-running-settled" + sfx);
             if (!full) continue;
 
             st.pause_requested = true;
@@ -560,6 +588,8 @@ int wmain(int argc, wchar_t** argv) {
             Access::Graph(window, 0.37f, 1480.0);
             Access::Elapsed(window, 4200, false);
             shot(L"08-delete" + sfx);
+            PumpFor(450);
+            shot(L"08-delete-settled" + sfx);
 
             auto move = Running(ops::OpType::Move, 78.0f);
             move.task_id = 14;
@@ -568,6 +598,8 @@ int wmain(int argc, wchar_t** argv) {
             Access::Graph(window, 0.78f, 180.0 * mb);
             Access::Elapsed(window, 140000, false);
             shot(L"09-move-details" + sfx);
+            PumpFor(450);
+            shot(L"09-move-details-settled" + sfx);
             Access::Size(window, scale.dpi, false);
 
             auto auth = Running(ops::OpType::Copy, 12.0f);
@@ -576,6 +608,8 @@ int wmain(int argc, wchar_t** argv) {
             auth.can_skip_authorization = true;
             window.Update(auth);
             shot(L"10-authorization" + sfx);
+            PumpFor(450);
+            shot(L"10-authorization-settled" + sfx);
 
             auto scan = Running(ops::OpType::Copy, -1.0f);
             scan.task_id = 16;
@@ -584,6 +618,10 @@ int wmain(int argc, wchar_t** argv) {
             scan.speed_basis = ops::OpSpeedBasis::None;
             window.Update(scan);
             shot(L"11-scanning" + sfx);
+            PumpFor(450);
+            shot(L"11-scanning-settled" + sfx);
+            PumpFor(500);
+            shot(L"11-scanning-settled2" + sfx);
         }
     }
 

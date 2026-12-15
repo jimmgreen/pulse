@@ -1,6 +1,10 @@
 // liquid_dock_bar.cpp - Reference-faithful macOS 26 Tahoe Liquid Glass Dock bar implementation
 // ported from reference demo/liquid_dock.cpp.
 #include "host/render/liquid_dock_bar.h"
+#include "host/render/dock_icon_jobs.h"
+#include "host/render/dock_frame_policy.h"
+#include "host/render/dock_name_tip_paint.h"
+#include "host/render/desktop_appearance.h"
 
 #include "../../../../src/common/localization.h"
 
@@ -16,6 +20,7 @@
 #include <cmath>
 #include <cstring>
 #include <cwctype>
+#include <mutex>
 #include <initializer_list>
 #include <set>
 
@@ -347,26 +352,63 @@ HICON ExtractBestShellIcon(const std::wstring& path, PCIDLIST_ABSOLUTE pidl = nu
     return nullptr;
 }
 
-HICON ExtractWindowIcon(HWND hwnd) noexcept {
+HICON ExtractWindowIcon(HWND hwnd, HWND& missed) noexcept {
     if (!hwnd || !IsWindow(hwnd)) return nullptr;
-    DWORD_PTR res = 0;
-    if (SendMessageTimeoutW(hwnd, WM_GETICON, ICON_BIG, 0, SMTO_ABORTIFHUNG, 60, &res) && res) {
-        return CopyIcon(reinterpret_cast<HICON>(res));
-    }
-    if (SendMessageTimeoutW(hwnd, WM_GETICON, ICON_SMALL2, 0, SMTO_ABORTIFHUNG, 60, &res) && res) {
-        return CopyIcon(reinterpret_cast<HICON>(res));
+    constexpr WPARAM sizes[] = {ICON_BIG, ICON_SMALL2};
+    for (const WPARAM size : sizes) {
+        DWORD_PTR res = 0;
+        SetLastError(ERROR_SUCCESS);
+        if (SendMessageTimeoutW(hwnd, WM_GETICON, size, 0, SMTO_ABORTIFHUNG, 60, &res)) {
+            if (res) return CopyIcon(reinterpret_cast<HICON>(res));
+        } else {
+            const DWORD error = GetLastError();
+            if (!missed && (error == ERROR_TIMEOUT || error == ERROR_SUCCESS)) missed = hwnd;
+        }
     }
     HICON cls_icon = reinterpret_cast<HICON>(GetClassLongPtrW(hwnd, GCLP_HICON));
     if (cls_icon) return CopyIcon(cls_icon);
     return nullptr;
 }
 
-ComPtr<ID2D1Bitmap> CreateD2DBitmapFromWicSource(ID2D1DeviceContext* dc,
-                                                 IWICImagingFactory* wic,
-                                                 IWICBitmapSource* src,
-                                                 bool allow_zero_alpha_opaque_fix = false) noexcept {
-    if (!dc || !wic || !src) return {};
+// The icon's own colour: vivid, opaque pixels averaged (weighted by saturation), lifted so a ring
+// drawn in it stays visible on glass. 0 for grey / monochrome icons.
+uint32_t IconAccentArgb(const std::vector<uint32_t>& pixels) noexcept {
+    double sr = 0.0, sg = 0.0, sb = 0.0, sw = 0.0;
+    size_t n = 0;
+    for (uint32_t px : pixels) {
+        const uint32_t a = px >> 24;
+        if (a < 200u) continue;
+        const double r = static_cast<double>((px >> 16) & 0xFFu) * 255.0 / a;
+        const double g = static_cast<double>((px >> 8) & 0xFFu) * 255.0 / a;
+        const double b = static_cast<double>(px & 0xFFu) * 255.0 / a;
+        const double mx = std::max({r, g, b});
+        const double mn = std::min({r, g, b});
+        if (mx < 40.0) continue;
+        const double sat = (mx - mn) / mx;
+        if (sat < 0.25) continue;
+        const double w = sat * sat * (mx / 255.0);
+        sr += r * w;
+        sg += g * w;
+        sb += b * w;
+        sw += w;
+        ++n;
+    }
+    if (n < 16 || sw <= 0.0) return 0;
+    double r = sr / sw, g = sg / sw, b = sb / sw;
+    const double mx = std::max({r, g, b, 1.0});
+    if (mx < 215.0) {
+        const double k = std::min(215.0 / mx, 1.8);
+        r *= k;
+        g *= k;
+        b *= k;
+    }
+    auto ch = [](double v) { return static_cast<uint32_t>(std::clamp(v, 0.0, 255.0) + 0.5); };
+    return 0xFF000000u | (ch(r) << 16) | (ch(g) << 8) | ch(b);
+}
 
+DockIconPixels DecodeDockIcon(IWICImagingFactory* wic, IWICBitmapSource* src,
+                              bool allow_zero_alpha_opaque_fix = false) {
+    if (!wic || !src) return {};
     ComPtr<IWICFormatConverter> conv;
     if (FAILED(wic->CreateFormatConverter(&conv)) || !conv) return {};
     if (FAILED(conv->Initialize(src, GUID_WICPixelFormat32bppPBGRA,
@@ -395,6 +437,7 @@ ComPtr<ID2D1Bitmap> CreateD2DBitmapFromWicSource(ID2D1DeviceContext* dc,
             for (uint32_t& px : pixels) px |= 0xFF000000u;
         }
     }
+    const uint32_t accent = IconAccentArgb(pixels);
 
     int min_x = static_cast<int>(w), min_y = static_cast<int>(h);
     int max_x = -1, max_y = -1;
@@ -414,10 +457,6 @@ ComPtr<ID2D1Bitmap> CreateD2DBitmapFromWicSource(ID2D1DeviceContext* dc,
     const int bh = (max_y >= min_y) ? (max_y - min_y + 1) : 0;
     if (bw <= 4 || bh <= 4) return {};
 
-    const D2D1_BITMAP_PROPERTIES bp = D2D1::BitmapProperties(
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-
-    ComPtr<ID2D1Bitmap> result;
     const bool needs_crop = (bw < static_cast<int>(static_cast<float>(w) * 0.62f) &&
                              bh < static_cast<int>(static_cast<float>(h) * 0.62f));
     if (needs_crop) {
@@ -432,28 +471,20 @@ ComPtr<ID2D1Bitmap> CreateD2DBitmapFromWicSource(ID2D1DeviceContext* dc,
                         pixels.data() + static_cast<size_t>(min_y + y) * w + min_x,
                         static_cast<size_t>(bw) * 4);
         }
-        dc->CreateBitmap(D2D1::SizeU(static_cast<UINT32>(dst_side), static_cast<UINT32>(dst_side)),
-                         cropped.data(), static_cast<UINT32>(dst_side * 4), bp, &result);
-    } else {
-        dc->CreateBitmap(D2D1::SizeU(w, h), pixels.data(), w * 4, bp, &result);
+        return {static_cast<UINT>(dst_side), static_cast<UINT>(dst_side), std::move(cropped), accent};
     }
-    return result;
+    return {w, h, std::move(pixels), accent};
 }
 
-// Converts HICON to premultiplied BGRA ID2D1Bitmap, automatically cropping Windows SHIL_JUMBO
-// top-left legacy 32px/48px padding so every app icon fills its Dock slot cleanly.
-ComPtr<ID2D1Bitmap> CreateD2DBitmapFromIcon(ID2D1DeviceContext* dc, IWICImagingFactory* wic, HICON hicon) noexcept {
-    if (!dc || !wic || !hicon) return {};
+DockIconPixels DecodeDockHandle(IWICImagingFactory* wic, HICON hicon) {
     ComPtr<IWICBitmap> wic_bmp;
     if (FAILED(wic->CreateBitmapFromHICON(hicon, &wic_bmp)) || !wic_bmp) return {};
-    return CreateD2DBitmapFromWicSource(dc, wic, wic_bmp.Get(), false);
+    return DecodeDockIcon(wic, wic_bmp.Get());
 }
 
 // Loads official high-res Store/MSIX/UWP app logos via shell:AppsFolder\<AUMID> IShellItemImageFactory.
-ComPtr<ID2D1Bitmap> ExtractAppsFolderBitmap(ID2D1DeviceContext* dc,
-                                            IWICImagingFactory* wic,
-                                            const std::wstring& aumid) noexcept {
-    if (!dc || !wic || aumid.empty()) return {};
+DockIconPixels ExtractAppsFolderBitmap(IWICImagingFactory* wic, const std::wstring& aumid) {
+    if (!wic || aumid.empty()) return {};
     const std::wstring parsing = L"shell:AppsFolder\\" + aumid;
     ComPtr<IShellItemImageFactory> factory;
     if (FAILED(SHCreateItemFromParsingName(parsing.c_str(), nullptr, IID_PPV_ARGS(&factory))) || !factory) {
@@ -470,7 +501,7 @@ ComPtr<ID2D1Bitmap> ExtractAppsFolderBitmap(ID2D1DeviceContext* dc,
     const HRESULT cr = wic->CreateBitmapFromHBITMAP(hbmp, nullptr, WICBitmapUseAlpha, &wic_bmp);
     DeleteObject(hbmp);
     if (FAILED(cr) || !wic_bmp) return {};
-    return CreateD2DBitmapFromWicSource(dc, wic, wic_bmp.Get(), true);
+    return DecodeDockIcon(wic, wic_bmp.Get(), true);
 }
 
 void PaintDockTooltip(ID2D1Factory* factory, ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br,
@@ -481,113 +512,12 @@ void PaintDockTooltip(ID2D1Factory* factory, ID2D1DeviceContext* dc, ID2D1SolidC
     const float a = std::clamp(alpha, 0.0f, 1.0f);
     const float text_w = measure_text ? std::max(28.0f, measure_text(item.title, 12.0f)) : 64.0f;
 
-    const float pad_x = 11.0f;
-    const float tip_w = std::clamp(text_w + pad_x * 2.0f, 44.0f, 220.0f);
-    const float tip_h = 24.0f;
-    const float arrow_h = 5.5f;
-    const float tip_rad = tip_h * 0.48f;
-    float tip_left = 0.0f, tip_top = 0.0f, tip_right = 0.0f, tip_bottom = 0.0f;
-    if (dock_position == 1) {
-        // Left Dock: tooltip pops cleanly to the right of the hovered icon
-        const float icon_right = item.draw_cx + item.draw_size * 0.5f;
-        tip_left = std::clamp(icon_right + 12.0f, 8.0f, std::max(8.0f, canvas_w - tip_w - 8.0f));
-        tip_right = tip_left + tip_w;
-        tip_top = std::clamp(item.draw_cy - tip_h * 0.5f, 8.0f, std::max(8.0f, canvas_h - tip_h - 8.0f));
-        tip_bottom = tip_top + tip_h;
-    } else if (dock_position == 2) {
-        // Right Dock: tooltip pops cleanly to the left of the hovered icon
-        const float icon_left = item.draw_cx - item.draw_size * 0.5f;
-        tip_right = std::clamp(icon_left - 12.0f, tip_w + 8.0f, std::max(tip_w + 8.0f, canvas_w - 8.0f));
-        tip_left = tip_right - tip_w;
-        tip_top = std::clamp(item.draw_cy - tip_h * 0.5f, 8.0f, std::max(8.0f, canvas_h - tip_h - 8.0f));
-        tip_bottom = tip_top + tip_h;
-    } else {
-        // Bottom Dock: tooltip floats centered above the hovered icon
-        const float icon_top = item.draw_cy - item.draw_size * 0.5f;
-        tip_bottom = std::max(tip_h + 3.0f, icon_top - 12.0f);
-        tip_top = tip_bottom - tip_h;
-        tip_left = std::clamp(item.draw_cx - tip_w * 0.5f, 8.0f, std::max(8.0f, canvas_w - tip_w - 8.0f));
-        tip_right = tip_left + tip_w;
-    }
-
-    // One outline for capsule + pointer notch: filling the pieces separately overlapped two translucent
-    // fills (dark seam at the notch base) and the hairline crossed the notch.
-    const D2D1_ROUNDED_RECT capsule =
-        D2D1::RoundedRect(D2D1::RectF(tip_left, tip_top, tip_right, tip_bottom), tip_rad, tip_rad);
-    ComPtr<ID2D1Geometry> shape;
-    if (factory) {
-        ComPtr<ID2D1RoundedRectangleGeometry> rr;
-        ComPtr<ID2D1PathGeometry> tri;
-        if (SUCCEEDED(factory->CreateRoundedRectangleGeometry(capsule, &rr)) && rr &&
-            SUCCEEDED(factory->CreatePathGeometry(&tri)) && tri) {
-            ComPtr<ID2D1GeometrySink> sk;
-            if (SUCCEEDED(tri->Open(&sk)) && sk) {
-                // The notch base sits 3 DIP inside the capsule so the union has no hairline gap.
-                if (dock_position == 1) {
-                    const float ay = std::clamp(item.draw_cy, tip_top + 7.0f, tip_bottom - 7.0f);
-                    sk->BeginFigure(D2D1::Point2F(tip_left + 3.0f, ay - 5.5f), D2D1_FIGURE_BEGIN_FILLED);
-                    sk->AddLine(D2D1::Point2F(tip_left + 3.0f, ay + 5.5f));
-                    sk->AddLine(D2D1::Point2F(tip_left - arrow_h, ay));
-                } else if (dock_position == 2) {
-                    const float ay = std::clamp(item.draw_cy, tip_top + 7.0f, tip_bottom - 7.0f);
-                    sk->BeginFigure(D2D1::Point2F(tip_right - 3.0f, ay - 5.5f), D2D1_FIGURE_BEGIN_FILLED);
-                    sk->AddLine(D2D1::Point2F(tip_right - 3.0f, ay + 5.5f));
-                    sk->AddLine(D2D1::Point2F(tip_right + arrow_h, ay));
-                } else {
-                    const float arrow_x = std::clamp(item.draw_cx, tip_left + tip_rad + 4.0f, tip_right - tip_rad - 4.0f);
-                    sk->BeginFigure(D2D1::Point2F(arrow_x - 5.5f, tip_bottom - 3.0f), D2D1_FIGURE_BEGIN_FILLED);
-                    sk->AddLine(D2D1::Point2F(arrow_x + 5.5f, tip_bottom - 3.0f));
-                    sk->AddLine(D2D1::Point2F(arrow_x, tip_bottom + arrow_h));
-                }
-                sk->EndFigure(D2D1_FIGURE_END_CLOSED);
-                if (SUCCEEDED(sk->Close())) {
-                    ComPtr<ID2D1PathGeometry> merged;
-                    ComPtr<ID2D1GeometrySink> msk;
-                    if (SUCCEEDED(factory->CreatePathGeometry(&merged)) && merged &&
-                        SUCCEEDED(merged->Open(&msk)) && msk &&
-                        SUCCEEDED(rr->CombineWithGeometry(tri.Get(), D2D1_COMBINE_MODE_UNION, nullptr, msk.Get())) &&
-                        SUCCEEDED(msk->Close())) {
-                        shape = merged;
-                    }
-                }
-            }
-        }
-        if (!shape && rr) shape = rr;
-    }
-
-    // Soft ambient shadow: a few faint, widening strokes of the same outline nudged 1 DIP down
-    // fade out over ~4.5 DIP instead of the old hard-edged offset slab.
-    if (shape) {
-        D2D1_MATRIX_3X2_F saved{};
-        dc->GetTransform(&saved);
-        dc->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, 1.0f) * saved);
-        static constexpr float kShadowWidth[] = {9.0f, 6.5f, 4.0f, 2.0f};
-        for (const float w : kShadowWidth) {
-            br->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.035f * a));
-            dc->DrawGeometry(shape.Get(), br, w);
-        }
-        dc->SetTransform(saved);
-    }
-
-    // Dark frosted glass tooltip pill (exact liquid_dock.cpp:1560), notch included.
-    br->SetColor(D2D1::ColorF(0.09f, 0.10f, 0.14f, 0.84f * a));
-    if (shape) {
-        dc->FillGeometry(shape.Get(), br);
-    } else {
-        dc->FillRoundedRectangle(capsule, br);
-    }
-
-    // Specular hairline that follows the notch instead of cutting across it.
-    br->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f * a));
-    if (shape) {
-        dc->DrawGeometry(shape.Get(), br, 0.75f);
-    } else {
-        dc->DrawRoundedRectangle(capsule, br, 0.75f);
-    }
-
+    const auto body = DockNameTipBody(item.draw_cx, item.draw_cy, item.draw_size, canvas_w, canvas_h,
+                                     dock_position, text_w);
+    PaintDockNameTipBody(factory, dc, br, body, item.draw_cx, item.draw_cy, dock_position, a);
     if (draw_text) {
         draw_text(item.title,
-                  D2D1::RectF(tip_left + 4.0f, tip_top + 0.5f, tip_right - 4.0f, tip_bottom - 0.5f),
+                  D2D1::RectF(body.left + 4.0f, body.top + 0.5f, body.right - 4.0f, body.bottom - 0.5f),
                   11.8f, true, 0xF8FFFFFFu, a);
     }
 }
@@ -621,20 +551,23 @@ ComPtr<ID2D1PathGeometry> IcoSquircle(ID2D1Factory* f, const D2D1_RECT_F& r) noe
     if (FAILED(geo->Open(&sink)) || !sink) return {};
     const float cx = (r.left + r.right) * 0.5f;
     const float cy = (r.top + r.bottom) * 0.5f;
-    constexpr int kSteps = 288;
-    constexpr float kExp = 2.0f / 5.0f;
-    for (int i = 0; i < kSteps; ++i) {
-        const float t = 2.0f * kPi * static_cast<float>(i) / static_cast<float>(kSteps);
-        const float c = std::cos(t);
-        const float s = std::sin(t);
-        const D2D1_POINT_2F p = D2D1::Point2F(cx + a * std::copysign(std::pow(std::fabs(c), kExp), c),
-                                              cy + b * std::copysign(std::pow(std::fabs(s), kExp), s));
-        if (i == 0) {
-            sink->BeginFigure(p, D2D1_FIGURE_BEGIN_FILLED);
-        } else {
-            sink->AddLine(p);
+    static const auto outline = [] {
+        std::array<D2D1_POINT_2F, 288> points{};
+        constexpr float exponent = 2.0f / 5.0f;
+        for (size_t i = 0; i < points.size(); ++i) {
+            const float t = 2.0f * kPi * static_cast<float>(i) / static_cast<float>(points.size());
+            const float c = std::cos(t);
+            const float s = std::sin(t);
+            points[i] = {std::copysign(std::pow(std::fabs(c), exponent), c),
+                         std::copysign(std::pow(std::fabs(s), exponent), s)};
         }
-    }
+        return points;
+    }();
+    std::array<D2D1_POINT_2F, outline.size()> points;
+    for (size_t i = 0; i < points.size(); ++i)
+        points[i] = {cx + a * outline[i].x, cy + b * outline[i].y};
+    sink->BeginFigure(points[0], D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddLines(points.data() + 1, static_cast<UINT32>(points.size() - 1));
     sink->EndFigure(D2D1_FIGURE_END_CLOSED);
     if (FAILED(sink->Close())) return {};
     return geo;
@@ -1116,12 +1049,12 @@ void DrawDockExplorerVectorIcon(ID2D1DeviceContext* dc, const D2D1_RECT_F& r) no
 }
 
 // Unknown app fallback: colour derived from the title (stable per app), white monogram.
-void DrawDockGenericAppVectorIcon(ID2D1DeviceContext* dc,
-                                  const D2D1_RECT_F& r,
-                                  const std::wstring& title,
-                                  const DockBarTextFn& draw_text) noexcept {
-    IcoCanvas c = IcoBegin(dc, r);
-    if (!c.ok) return;
+static void DrawGenericIcon(ID2D1DeviceContext* dc, const D2D1_RECT_F& r, const std::wstring& title,
+                            const DockBarTextFn& draw_text, DockIconTile* tile) noexcept {
+    if (!dc || r.right - r.left <= 2.f) return;
+    IcoCanvas c;
+    c.r = r;
+    c.w = r.right - r.left;
     struct Pair { UINT32 top; UINT32 bottom; };
     static constexpr Pair kPalette[8] = {
         {0x62AEFF, 0x1A63DD}, {0x9A97FF, 0x4743CF}, {0xCB94FF, 0x8636D6}, {0xFF92B4, 0xE02E6A},
@@ -1132,7 +1065,32 @@ void DrawDockGenericAppVectorIcon(ID2D1DeviceContext* dc,
     const Pair& p = kPalette[h % 8u];
     const D2D1_COLOR_F top = IcoHex(p.top);
     const D2D1_COLOR_F bottom = IcoHex(p.bottom);
-    IcoPaintTile(c, top, IcoMix(top, bottom, 0.5f), bottom, 0.24f, 0.60f);
+    const auto mid = IcoMix(top, bottom, .5f);
+    const size_t index = h % std::size(kPalette);
+    if (tile) {
+        constexpr float s = DockIconTile::side;
+        if (!tile->shape) {
+            ComPtr<ID2D1Factory> factory;
+            dc->GetFactory(&factory);
+            tile->shape = IcoSquircle(factory.Get(), {0, 0, s, s});
+        }
+        if (!tile->faces[index])
+            tile->faces[index] = IcoLinear(dc, {{0, top}, {.5f, mid}, {1, bottom}}, {0, 0}, {0, s});
+        if (!tile->sheen)
+            tile->sheen = IcoRadial(dc, {{0, IcoWhite(.24f)}, {.55f, IcoWhite(.24f * .35f)}, {1, IcoWhite(0)}},
+                                    {.5f * s, 0}, .8f * s, .58f * s);
+        if (!tile->shade)
+            tile->shade = IcoLinear(dc, {{0, IcoBlack(0)}, {1, IcoBlack(.1f)}}, {0, .55f * s}, {0, s});
+        if (!tile->rim)
+            tile->rim = IcoLinear(dc, {{0, IcoWhite(.6f)}, {.22f, IcoWhite(.6f * .30f)},
+                                      {.70f, IcoWhite(.6f * .06f)}, {1, IcoWhite(.6f * .34f)}}, {0, 0}, {0, s});
+        if (!tile->edge) dc->CreateSolidColorBrush(IcoBlack(.16f), &tile->edge);
+    }
+    if (!tile || !tile->Paint(dc, r, index)) {
+        c = IcoBegin(dc, r);
+        if (!c.ok) return;
+        IcoPaintTile(c, top, mid, bottom, .24f, .60f);
+    }
     if (draw_text) {
         std::wstring ch = title.empty() ? std::wstring(L"A") : title.substr(0, 1);
         if (!ch.empty()) ch[0] = static_cast<wchar_t>(std::towupper(ch[0]));
@@ -1140,6 +1098,11 @@ void DrawDockGenericAppVectorIcon(ID2D1DeviceContext* dc,
         draw_text(ch, D2D1::RectF(tr.left, tr.top + c.S(0.016f), tr.right, tr.bottom + c.S(0.016f)), c.S(0.48f), true, 0x40000000u, 1.0f);
         draw_text(ch, tr, c.S(0.48f), true, 0xFFFFFFFFu, 1.0f);
     }
+}
+
+void DrawDockGenericAppVectorIcon(ID2D1DeviceContext* dc, const D2D1_RECT_F& r,
+                                  const std::wstring& title, const DockBarTextFn& draw_text) noexcept {
+    DrawGenericIcon(dc, r, title, draw_text, nullptr);
 }
 
 ComPtr<ID2D1PathGeometry> BuildMachinedGearGeometry(ID2D1Factory* factory,
@@ -1481,6 +1444,27 @@ void DrawDockTerminalVectorIcon(ID2D1DeviceContext* dc, const D2D1_RECT_F& r) no
 }
 
 // Calculator: graphite tile with a 2x2 keypad (function grey, operator orange, digit grey).
+// 日历 dynamic icon: today's weekday in red over the day of the month, like the Mac's Calendar.
+// The Dock repaints at least once a minute for its clock, so the date turns over at midnight.
+void DrawDockCalendarVectorIcon(ID2D1DeviceContext* dc, const D2D1_RECT_F& r, const SYSTEMTIME& today,
+                                float alpha, const DockBarTextFn& draw_text) noexcept {
+    IcoCanvas c = IcoBegin(dc, r);
+    if (!c.ok) return;
+    IcoPaintTile(c, IcoHex(0xFFFFFF), IcoHex(0xF8F8F8), IcoHex(0xE8E8EC), 0.10f, 0.55f);
+    if (!draw_text) return;
+    static constexpr const wchar_t* kWeek[] = {L"周日", L"周一", L"周二", L"周三", L"周四", L"周五", L"周六"};
+    draw_text(kWeek[today.wDayOfWeek % 7], c.R(0.0f, 0.10f, 1.0f, 0.36f), c.S(0.19f), true, 0xFFFF3B30u, alpha);
+    draw_text(std::to_wstring(today.wDay), c.R(0.0f, 0.28f, 1.0f, 0.92f), c.S(0.50f), false, 0xFF1C1C1Eu, alpha);
+}
+
+bool IsDockCalendarApp(const DockBarItem& it) noexcept {
+    if (it.kind != DockBarItemKind::App) return false;
+    const std::wstring a = ToLower(it.aumid);
+    const std::wstring p = ToLower(it.launch_path);
+    constexpr std::wstring_view kAumid = L"microsoft.windowslive.calendar"; // Windows 日历 (Mail and Calendar)
+    return a.find(kAumid) != std::wstring::npos || p.find(kAumid) != std::wstring::npos || p.rfind(L"outlookcal:", 0) == 0;
+}
+
 void DrawDockCalculatorVectorIcon(ID2D1DeviceContext* dc, const D2D1_RECT_F& r) noexcept {
     IcoCanvas c = IcoBegin(dc, r);
     if (!c.ok) return;
@@ -1539,33 +1523,12 @@ void DrawDockCalculatorVectorIcon(ID2D1DeviceContext* dc, const D2D1_RECT_F& r) 
 // DockBarIconCache
 // ============================================================================
 
-void DockBarIconCache::Clear() noexcept {
-    cache_.clear();
-    bound_dc_ = nullptr;
-}
+namespace {
 
-ID2D1Bitmap* DockBarIconCache::GetOrLoad(ID2D1DeviceContext* dc, const DockBarItem& item, bool trash_not_empty) noexcept {
-    if (!dc) return nullptr;
-    if (bound_dc_ && bound_dc_ != dc) {
-        Clear();
-    }
-    bound_dc_ = dc;
-
-    std::wstring cache_key = item.key;
-    if (item.kind == DockBarItemKind::Trash) {
-        cache_key = trash_not_empty ? L"special:trash:full" : L"special:trash:empty";
-    }
-    if (auto it = cache_.find(cache_key); it != cache_.end()) {
-        return it->second.Get();
-    }
-
-    if (!wic_) {
-        CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic_));
-    }
-    if (!wic_) return nullptr;
-
+DockIconPixels ReadDockIcon(IWICImagingFactory* wic, const DockBarItem& item, const std::atomic_bool* cancelled) {
     HICON hicon = nullptr;
-    ComPtr<ID2D1Bitmap> bmp;
+    HWND missed = nullptr;
+
     if (item.kind == DockBarItemKind::Trash) {
         PIDLIST_ABSOLUTE pidl = nullptr;
         if (SUCCEEDED(SHGetKnownFolderIDList(FOLDERID_RecycleBinFolder, 0, nullptr, &pidl)) && pidl) {
@@ -1583,10 +1546,6 @@ ID2D1Bitmap* DockBarIconCache::GetOrLoad(ID2D1DeviceContext* dc, const DockBarIt
             hicon = ExtractBestShellIcon(item.launch_path);
         }
     } else if (item.kind == DockBarItemKind::App) {
-        if (item.key == L"ms-settings:") {
-            cache_[cache_key] = nullptr;
-            return nullptr;
-        }
         std::wstring effective_aumid = item.aumid;
         if (effective_aumid.empty()) {
             const std::wstring lp_lo = ToLower(item.launch_path);
@@ -1596,69 +1555,218 @@ ID2D1Bitmap* DockBarIconCache::GetOrLoad(ID2D1DeviceContext* dc, const DockBarIt
             }
         }
         if (!effective_aumid.empty()) {
-            bmp = ExtractAppsFolderBitmap(dc, wic_.Get(), effective_aumid);
+            auto logo = ExtractAppsFolderBitmap(wic, effective_aumid);
+            if (!logo.pixels.empty()) return logo;
         }
-        if (!bmp && !item.launch_path.empty() && FileExists(item.launch_path)) {
+        if (!item.launch_path.empty() && FileExists(item.launch_path)) {
             hicon = ExtractBestShellIcon(item.launch_path);
         }
-        if (!bmp && !hicon) {
+        if (!hicon) {
             for (HWND wh : item.windows) {
-                hicon = ExtractWindowIcon(wh);
+                if (cancelled && cancelled->load()) return {};
+                hicon = ExtractWindowIcon(wh, missed);
                 if (hicon) break;
             }
         }
     }
 
-    if (!bmp && hicon) {
-        bmp = CreateD2DBitmapFromIcon(dc, wic_.Get(), hicon);
+    if (!hicon) {
+        DockIconPixels empty;
+        empty.missed_window = missed;
+        return empty;
     }
-    if (hicon) {
-        DestroyIcon(hicon);
+    struct OwnedIcon {
+        HICON icon;
+        ~OwnedIcon() { DestroyIcon(icon); }
+    } owner{hicon};
+    return DecodeDockHandle(wic, hicon);
+}
+
+size_t DockIconSource(const DockBarItem& item) noexcept {
+    size_t hash = std::hash<std::wstring>{}(item.launch_path);
+    hash = hash * 31 + std::hash<std::wstring>{}(item.aumid);
+    for (const HWND hwnd : item.windows) hash = hash * 31 + reinterpret_cast<uintptr_t>(hwnd);
+    return hash;
+}
+
+} // namespace
+
+void DockBarIconCache::SetOwner(HWND owner) noexcept {
+    if (owner_ != owner) Clear();
+    owner_ = owner;
+}
+
+void DockBarIconCache::Clear() noexcept {
+    if (jobs_) jobs_->Cancel();
+    jobs_.reset();
+    cache_.clear();
+    tile_ = {};
+    cover_.Reset();
+    cover_hash_ = 0;
+    bound_dc_ = nullptr;
+}
+
+void DockBarIconCache::Upload(Entry& entry, const DockIconPixels& decoded) noexcept {
+    entry.pending = 0;
+    if (!decoded.pixels.empty() && bound_dc_) {
+        const auto bp = D2D1::BitmapProperties(
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        if (SUCCEEDED(bound_dc_->CreateBitmap(D2D1::SizeU(decoded.width, decoded.height),
+                decoded.pixels.data(), decoded.width * 4, bp, &entry.bitmap))) {
+            entry.accent = decoded.accent;
+            return;
+        }
     }
-    ID2D1Bitmap* raw = bmp.Get();
-    // Only cache successfully loaded bitmaps so apps whose window icon isn't ready yet can retry.
-    if (bmp) {
-        cache_[cache_key] = std::move(bmp);
+    // A window can set its icon after launch. Bound retries without caching a miss forever.
+    entry.retry_after = GetTickCount64() + 1500;
+}
+
+bool DockBarIconCache::ConsumeReady() noexcept {
+    if (!jobs_) return false;
+    std::list<DockIconJobs::Job> ready;
+    jobs_->Take(ready);
+    bool changed = false;
+    for (auto& job : ready) {
+        const auto found = cache_.find(job.key);
+        if (found == cache_.end() || found->second.pending != job.serial) continue;
+        // A busy window can miss both WM_GETICON deadlines during first paint.
+        // Wait for the owner to dispatch again, then retry only that window once
+        // at the back of the queue. Successful replies with no icon are final.
+        if (job.result.missed_window && !job.retried && !job.source.windows.empty()) {
+            job.retried = true;
+            job.source.launch_path.clear();
+            job.source.aumid.clear();
+            job.source.windows.front() = job.result.missed_window;
+            job.source.windows.resize(1);
+            job.result = {};
+            try {
+                if (jobs_->Submit(std::move(job))) continue;
+            } catch (...) {
+                // Under allocation pressure use the usual negative cache.
+            }
+        }
+        Upload(found->second, job.result);
+        changed |= found->second.bitmap != nullptr;
     }
-    return raw;
+    return changed;
+}
+
+ID2D1Bitmap* DockBarIconCache::FindOrRequest(ID2D1DeviceContext* dc, const std::wstring& key,
+                                              const DockBarItem& item) {
+    if (bound_dc_ != dc) {
+        Clear();
+        bound_dc_ = dc;
+    }
+    if (cache_.size() >= 192 && !cache_.contains(key)) {
+        auto victim = cache_.end();
+        for (auto it = cache_.begin(); it != cache_.end(); ++it) {
+            if (it->second.pending) continue;
+            if (victim == cache_.end() || it->second.touched < victim->second.touched) victim = it;
+        }
+        if (victim == cache_.end()) return nullptr;
+        cache_.erase(victim);
+    }
+    auto& entry = cache_[key];
+    entry.touched = ++serial_;
+    if (entry.bitmap) return entry.bitmap.Get();
+    const size_t source = DockIconSource(item);
+    if (entry.source == source && (entry.pending || GetTickCount64() < entry.retry_after)) return nullptr;
+    entry.source = source;
+    entry.pending = 0;
+    if (owner_) {
+        if (!jobs_) jobs_ = std::make_shared<DockIconJobs>(owner_, ReadDockIcon);
+        if (jobs_->Submit({key, serial_, item, {}})) entry.pending = serial_;
+        else entry.retry_after = GetTickCount64() + 250;
+        return nullptr;
+    }
+
+    // A one-shot offscreen render has no window or message pump for completions.
+    if (!wic_) CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic_));
+    if (wic_) Upload(entry, ReadDockIcon(wic_.Get(), item, nullptr));
+    return entry.bitmap.Get();
+}
+
+ID2D1Bitmap* DockBarIconCache::GetOrLoad(ID2D1DeviceContext* dc, const DockBarItem& item,
+                                        bool trash_not_empty) noexcept {
+    if (!dc || item.key == L"ms-settings:") return nullptr;
+    if (item.kind == DockBarItemKind::App && item.launch_path.empty() && item.aumid.empty() &&
+        item.windows.empty()) return nullptr;
+    try {
+        if (item.kind == DockBarItemKind::Trash)
+            return FindOrRequest(dc, trash_not_empty ? L"special:trash:full" : L"special:trash:empty", item);
+        return FindOrRequest(dc, item.key, item);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+ID2D1Bitmap* DockBarIconCache::GetOrLoadCover(ID2D1DeviceContext* dc, const DockNowPlaying& np) noexcept {
+    if (!dc || !np.cover || np.cover->empty() || np.cover_hash == 0) return nullptr;
+    if (bound_dc_ != dc) {
+        Clear();
+        bound_dc_ = dc;
+    }
+    if (cover_hash_ == np.cover_hash) return cover_.Get();
+    cover_.Reset();
+    cover_hash_ = np.cover_hash; // a cover that fails to decode is not retried every frame
+    if (!wic_) {
+        CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic_));
+    }
+    if (!wic_ || np.cover->size() > 0xFFFFFFFFull) return nullptr;
+    ComPtr<IWICStream> stream;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(wic_->CreateStream(&stream)) ||
+        FAILED(stream->InitializeFromMemory(const_cast<BYTE*>(np.cover->data()), static_cast<DWORD>(np.cover->size()))) ||
+        FAILED(wic_->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) ||
+        FAILED(decoder->GetFrame(0, &frame))) {
+        return nullptr;
+    }
+    UINT w = 0, h = 0;
+    if (FAILED(frame->GetSize(&w, &h)) || w == 0 || h == 0) return nullptr;
+    // A Dock icon is at most ~100 DIP across even magnified: 256 px keeps it sharp at 200% DPI.
+    const double k = std::min(1.0, 256.0 / static_cast<double>(std::max(w, h)));
+    const UINT sw = std::max<UINT>(1, static_cast<UINT>(w * k + 0.5)), sh = std::max<UINT>(1, static_cast<UINT>(h * k + 0.5));
+    ComPtr<IWICBitmapScaler> scaler;
+    ComPtr<IWICFormatConverter> conv;
+    if (FAILED(wic_->CreateBitmapScaler(&scaler)) ||
+        FAILED(scaler->Initialize(frame.Get(), sw, sh, WICBitmapInterpolationModeFant)) ||
+        FAILED(wic_->CreateFormatConverter(&conv)) ||
+        FAILED(conv->Initialize(scaler.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0.0,
+                                WICBitmapPaletteTypeCustom))) {
+        return nullptr;
+    }
+    dc->CreateBitmapFromWicBitmap(conv.Get(), nullptr, &cover_);
+    return cover_.Get();
+}
+
+uint32_t DockBarIconCache::ItemAccent(const DockBarItem& item) const noexcept {
+    if (item.kind != DockBarItemKind::App && item.kind != DockBarItemKind::Folder) return 0;
+    const auto it = cache_.find(item.key);
+    return it != cache_.end() ? it->second.accent : 0;
+}
+
+uint32_t DockBarIconCache::ExeAccent(const std::wstring& exe_path, HWND fallback_hwnd) const noexcept {
+    const std::wstring cache_key = !exe_path.empty()
+        ? (L"tray:" + ToLower(exe_path))
+        : (L"trayhwnd:" + std::to_wstring(reinterpret_cast<uintptr_t>(fallback_hwnd)));
+    const auto it = cache_.find(cache_key);
+    return it != cache_.end() ? it->second.accent : 0;
 }
 
 ID2D1Bitmap* DockBarIconCache::GetOrLoadExeIcon(ID2D1DeviceContext* dc, const std::wstring& exe_path,
                                                 HWND fallback_hwnd) noexcept {
     if (!dc || (exe_path.empty() && !fallback_hwnd)) return nullptr;
-    if (bound_dc_ != dc) {
-        Clear();
-        bound_dc_ = dc;
+    try {
+        DockBarItem item;
+        item.launch_path = exe_path;
+        item.key = !exe_path.empty() ? L"tray:" + ToLower(exe_path) :
+            L"trayhwnd:" + std::to_wstring(reinterpret_cast<uintptr_t>(fallback_hwnd));
+        if (fallback_hwnd) item.windows.push_back(fallback_hwnd);
+        return FindOrRequest(dc, item.key, item);
+    } catch (...) {
+        return nullptr;
     }
-    if (!wic_) {
-        CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic_));
-    }
-    if (!wic_) return nullptr;
-
-    const std::wstring cache_key = !exe_path.empty()
-        ? (L"tray:" + ToLower(exe_path))
-        : (L"trayhwnd:" + std::to_wstring(reinterpret_cast<uintptr_t>(fallback_hwnd)));
-    if (auto it = cache_.find(cache_key); it != cache_.end()) {
-        return it->second.Get();
-    }
-
-    HICON hicon = nullptr;
-    if (!exe_path.empty() && FileExists(exe_path)) {
-        hicon = ExtractBestShellIcon(exe_path);
-    }
-    if (!hicon && fallback_hwnd && IsWindow(fallback_hwnd)) {
-        hicon = ExtractWindowIcon(fallback_hwnd);
-    }
-    ComPtr<ID2D1Bitmap> bmp;
-    if (hicon) {
-        bmp = CreateD2DBitmapFromIcon(dc, wic_.Get(), hicon);
-        DestroyIcon(hicon);
-    }
-    ID2D1Bitmap* raw = bmp.Get();
-    if (bmp) {
-        cache_[cache_key] = std::move(bmp);
-    }
-    return raw;
 }
 
 // ============================================================================
@@ -1710,6 +1818,26 @@ std::wstring LiquidDockBarState::NormalizePathForPin(const std::wstring& raw_pat
 }
 
 std::wstring LiquidDockBarState::FriendlyAppName(const std::wstring& path) {
+    static std::mutex mtx;
+    static std::unordered_map<std::wstring, std::pair<uint64_t, std::wstring>> memo;
+    uint64_t stamp = 0;
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!path.empty() && GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) {
+        stamp = (static_cast<uint64_t>(fad.ftLastWriteTime.dwHighDateTime) << 32) | fad.ftLastWriteTime.dwLowDateTime;
+    }
+    const std::wstring key = ToLower(path);
+    {
+        std::lock_guard<std::mutex> lk(mtx);
+        if (const auto it = memo.find(key); it != memo.end() && it->second.first == stamp) return it->second.second;
+    }
+    std::wstring name = FriendlyAppNameUncached(path);
+    std::lock_guard<std::mutex> lk(mtx);
+    if (memo.size() >= 512) memo.clear(); // a long session with many short-lived apps stays bounded
+    memo[key] = {stamp, name};
+    return name;
+}
+
+std::wstring LiquidDockBarState::FriendlyAppNameUncached(const std::wstring& path) {
     const std::wstring lo = ToLower(path);
     if (lo == L"ms-settings:") return L"系统设置";
     if (lo == L"special:widgets") return L"桌面小组件";
@@ -1768,10 +1896,105 @@ std::wstring LiquidDockBarState::FriendlyAppName(const std::wstring& path) {
 }
 
 bool LiquidDockBarState::HasActiveBounce(double now_ms) const noexcept {
+    if (flow_style) return false;
     for (const auto& it : items) {
         if (it.bounce_start_ms > 0.0 && (now_ms - it.bounce_start_ms) < 1150.0) return true;
     }
     return false;
+}
+
+float LiquidDockBarState::FlowPillWidth(const std::wstring& title) noexcept {
+    float w = 18.0f;   // 9 DIP padding each side
+    for (const wchar_t c : title) w += (c >= 0x2E80) ? 11.0f : (c == L' ' ? 3.2f : 6.1f);
+    return std::clamp(w, 54.0f, 132.0f);
+}
+
+void LiquidDockBarState::OpenFlowPills(const std::wstring& key, std::vector<FlowPill> pills, double now_ms) noexcept {
+    if (pills.size() > kFlowMaxPills) {
+        const size_t omitted = pills.size() - kFlowMaxPills + 1;
+        pills.resize(kFlowMaxPills);
+        pills.back() = {};
+        pills.back().overflow = omitted;
+        pills.back().title = L"+" + std::to_wstring(omitted);
+    }
+    for (auto& p : pills) p.width = FlowPillWidth(p.title);
+    if (key != flow_open_key || !flow_open_target) {
+        const bool resume = key == flow_open_key && flow_pause_ms > 0.0 && now_ms >= flow_pause_ms;
+        if (key != flow_open_key) { flow_open_amt = 0.0f; flow_open_vel = 0.0f; }
+        // Reversing the same row keeps both its spring and its per-title entrance.
+        flow_open_ms = resume ? flow_open_ms + (now_ms - flow_pause_ms) : now_ms;
+        flow_open_step_ms = now_ms;
+        flow_pause_ms = 0.0;
+    }
+    flow_open_key = key;
+    flow_open_target = true;
+    flow_pills = std::move(pills);
+    if (flow_hot_pill >= static_cast<int>(flow_pills.size())) flow_hot_pill = -1;
+}
+
+void LiquidDockBarState::CloseFlowPills(double now_ms) noexcept {
+    if (flow_open_target) {
+        flow_pause_ms = flow_open_step_ms;
+        if (now_ms > 0.0) flow_open_step_ms = now_ms;
+        flow_open_target = false;
+    }
+    flow_hot_pill = -1;
+}
+
+float LiquidDockBarState::FlowPillProgress(size_t index, double now_ms) const noexcept {
+    if (now_ms <= 0.0) return 1.0f;
+    const double sample = flow_open_target ? now_ms : flow_pause_ms;
+    if (!flow_open_target && sample <= 0.0) return 1.0f;
+    const double elapsed = sample - flow_open_ms - kFlowPillStaggerMs * static_cast<double>(index);
+    return static_cast<float>(std::clamp(elapsed / kFlowPillInMs, 0.0, 1.0));
+}
+
+int LiquidDockBarState::HitTestAppScroll(float x, float y) const noexcept {
+    if (!HasAppOverflow() || reveal_progress < 0.25f) return 0;
+    const auto inside = [&](const D2D1_RECT_F& r) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; };
+    return inside(app_prev_rect) ? -1 : inside(app_next_rect) ? 1 : 0;
+}
+
+bool LiquidDockBarState::ScrollApps(int pages) noexcept {
+    const int next = std::clamp(app_page + std::clamp(pages, -app_page_count, app_page_count), 0, app_page_count - 1);
+    if (next == app_page) return false;
+    app_page = next;
+    CloseFlowPills();
+    flow_open_key.clear();
+    flow_pills.clear();
+    flow_pills_clip = {};
+    flow_open_amt = flow_open_vel = 0.0f;
+    flow_pill_pressed = false;
+    flow_feedback = {};
+    return true;
+}
+
+int LiquidDockBarState::HitTestFlowPill(float x, float y) const noexcept {
+    if (!flow_style || !flow_open_target || flow_open_amt < 0.6f) return -1;
+    const auto& bounds = flow_pills_above ? flow_pills_clip : pill_rect;
+    if (y < bounds.top || y >= bounds.bottom || x < flow_pills_clip.left || x >= flow_pills_clip.right) return -1;
+    for (size_t i = 0; i < flow_pills.size(); ++i) {
+        const auto& r = flow_pills[i].rect;
+        if (x >= r.left - 1.5f && x < r.right + 1.5f)
+            return static_cast<int>(i);
+    }
+    return -1;
+}
+
+int LiquidDockBarState::FlowOpenItemIndex() const noexcept {
+    if (flow_open_key.empty() || flow_pills.empty()) return -1;
+    for (size_t i = 0; i < items.size(); ++i)
+        if (items[i].key == flow_open_key && !items[i].is_ghost) return static_cast<int>(i);
+    return -1;
+}
+
+bool LiquidDockBarState::HasActiveFlowMotion(double now_ms) const noexcept {
+    if (!flow_style) return false;
+    if (!flow_open_key.empty() &&
+        (std::fabs(flow_open_vel) > 0.01f || (flow_open_target ? flow_open_amt < 0.999f : flow_open_amt > 0.0f) ||
+         (flow_open_target && !flow_pills.empty() && FlowPillProgress(flow_pills.size() - 1, now_ms) < 1.f)))
+        return true;
+    return flow_feedback.released >= 0 && now_ms - flow_feedback.released_ms < 100.;
 }
 
 bool LiquidDockBarState::HasActivePoof(double now_ms) const noexcept {
@@ -1793,6 +2016,42 @@ void LiquidDockBarState::TriggerPoof(float x_dip, float y_dip, double now_ms) no
     poof.x = x_dip;
     poof.y = y_dip;
     poof.start_ms = now_ms;
+}
+
+bool LiquidDockBarState::BadgePillRect(int idx, D2D1_RECT_F* out_rect, float* out_d) const noexcept {
+    if (idx < 0 || static_cast<size_t>(idx) >= items.size() || focus_mode) return false;
+    const auto& it = items[static_cast<size_t>(idx)];
+    if (it.is_ghost || it.badge_count <= 0 || it.key == L"special:downloads" || it.draw_size <= 0.0f) return false;
+    if (std::find(muted_item_keys.begin(), muted_item_keys.end(), it.key) != muted_item_keys.end()) return false;
+    // DrawDockBadgePill's geometry on the icon at rest.
+    const float sz = it.draw_size;
+    const float d = std::clamp(sz * 0.36f, 15.0f, 24.0f);
+    const size_t len = it.badge_count > 99 ? 3 : std::to_wstring(it.badge_count).size();
+    const float pill_w = len <= 1 ? d : std::max(d, d + static_cast<float>(len - 1) * (d * 0.36f));
+    const float bx = it.draw_cx + sz * 0.5f - d * 0.22f;
+    const float by = it.draw_cy - sz * 0.5f + d * 0.22f;
+    if (out_rect) *out_rect = D2D1::RectF(bx - pill_w * 0.5f, by - d * 0.5f, bx + pill_w * 0.5f, by + d * 0.5f);
+    if (out_d) *out_d = d;
+    return true;
+}
+
+bool LiquidDockBarState::HasActiveBadgeDrag(double now_ms) const noexcept {
+    return badge_drag.active ||
+           (badge_drag.release_ms > 0.0 && now_ms - badge_drag.release_ms >= 0.0 && now_ms - badge_drag.release_ms < kBadgeSpringMs);
+}
+
+bool LiquidDockBarState::BadgeDragHides(const std::wstring& key, double now_ms) const noexcept {
+    return !key.empty() && key == badge_drag.key && HasActiveBadgeDrag(now_ms);
+}
+
+D2D1_POINT_2F LiquidDockBarState::BadgeDragPos(double now_ms) const noexcept {
+    if (badge_drag.active) return D2D1::Point2F(badge_drag.x, badge_drag.y);
+    // Spring back: ease-out with a small overshoot, like a rubber band letting go.
+    const float u = std::clamp(static_cast<float>((now_ms - badge_drag.release_ms) / kBadgeSpringMs), 0.0f, 1.0f);
+    const float c1 = 1.70158f, c3 = c1 + 1.0f;
+    const float e = 1.0f + c3 * std::pow(u - 1.0f, 3.0f) + c1 * std::pow(u - 1.0f, 2.0f);
+    return D2D1::Point2F(badge_drag.release_x + (badge_drag.origin_x - badge_drag.release_x) * e,
+                         badge_drag.release_y + (badge_drag.origin_y - badge_drag.release_y) * e);
 }
 
 int LiquidDockBarState::FindItemIndexByKey(const std::wstring& key) const noexcept {
@@ -1879,6 +2138,14 @@ model::RectI LiquidDockBarState::DamageRect(const model::RectI& work_area) const
     int y0 = std::max(work_area.y, static_cast<int>(std::floor(pill_rect.top - pad_t)));
     int x1 = std::min(work_area.right(), static_cast<int>(std::ceil(pill_rect.right + pad_r)));
     int y1 = std::min(work_area.bottom(), static_cast<int>(std::ceil(pill_rect.bottom + pad_b)));
+    if (badge_drag.active || badge_drag.release_ms > 0.0) {   // the pulled badge, wherever it is
+        const float bx0 = std::min(badge_drag.x, badge_drag.release_x) - 40.0f, bx1 = std::max(badge_drag.x, badge_drag.release_x) + 40.0f;
+        const float by0 = std::min(badge_drag.y, badge_drag.release_y) - 40.0f, by1 = std::max(badge_drag.y, badge_drag.release_y) + 40.0f;
+        x0 = std::max(work_area.x, std::min(x0, static_cast<int>(std::floor(bx0))));
+        y0 = std::max(work_area.y, std::min(y0, static_cast<int>(std::floor(by0))));
+        x1 = std::min(work_area.right(), std::max(x1, static_cast<int>(std::ceil(bx1))));
+        y1 = std::min(work_area.bottom(), std::max(y1, static_cast<int>(std::ceil(by1))));
+    }
     if (poof.start_ms > 0.0) {
         x0 = std::max(work_area.x, std::min(x0, static_cast<int>(std::floor(poof.x - 84.0f))));
         y0 = std::max(work_area.y, std::min(y0, static_cast<int>(std::floor(poof.y - 84.0f))));
@@ -1886,6 +2153,70 @@ model::RectI LiquidDockBarState::DamageRect(const model::RectI& work_area) const
         y1 = std::min(work_area.bottom(), std::max(y1, static_cast<int>(std::ceil(poof.y + 84.0f))));
     }
     return model::RectI{x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0)};
+}
+
+LiquidDockBarState::DockWindowApp LiquidDockBarState::ResolveWindowApp(HWND h, DWORD own_pid) {
+    DockWindowApp out;
+    if (!IsTaskbarAppWindow(h, own_pid)) return out;
+
+    DWORD real_pid = 0;
+    bool is_afh = false;
+    std::wstring exe = ResolveWindowExePath(h, &real_pid, &is_afh);
+    std::wstring aumid = GetWindowAumid(h, real_pid);
+
+    wchar_t wtitle[160]{};
+    GetWindowTextW(h, wtitle, ARRAYSIZE(wtitle));
+    const std::wstring title_str(wtitle);
+
+    const std::wstring base = ToLower(BaseNameNoExt(exe));
+    if (base == L"explorer") {
+        wchar_t cls[64]{};
+        GetClassNameW(h, cls, ARRAYSIZE(cls));
+        if (wcscmp(cls, L"CabinetWClass") != 0 && wcscmp(cls, L"ExploreWClass") != 0) return out;
+    }
+
+    const std::wstring family = CanonicalAppFamily(exe, aumid, title_str, is_afh);
+    const std::wstring lo_exe = ToLower(exe);
+    const bool is_windows_apps = (lo_exe.find(L"\\windowsapps\\") != std::wstring::npos);
+
+    std::wstring key;
+    std::wstring launch_path = exe;
+    if (family == L"ms-settings:") {
+        key = L"ms-settings:";
+        launch_path = L"ms-settings:";
+    } else if (!family.empty()) {
+        key = family;
+        if (!aumid.empty() && (is_afh || is_windows_apps)) {
+            launch_path = L"shell:AppsFolder\\" + aumid;
+        }
+    } else if ((is_afh || is_windows_apps) && !aumid.empty()) {
+        key = L"aumid:" + ToLower(aumid);
+        launch_path = L"shell:AppsFolder\\" + aumid;
+    } else if (is_afh && base == L"applicationframehost") {
+        // Minimized UWP app without a mounted CoreWindow or AUMID: isolate by title so
+        // unrelated Store apps never merge into a single ApplicationFrameHost slot.
+        key = L"afh:" + ToLower(title_str);
+        launch_path.clear();
+    } else if (!lo_exe.empty()) {
+        key = lo_exe;
+    } else if (!aumid.empty()) {
+        key = L"aumid:" + ToLower(aumid);
+        launch_path = L"shell:AppsFolder\\" + aumid;
+    } else {
+        // Protected/elevated process where OpenProcess failed: still show on Dock via PID!
+        key = L"pid:" + std::to_wstring(real_pid);
+        launch_path.clear();
+    }
+    out.ok = true;
+    out.key = std::move(key);
+    out.launch_path = std::move(launch_path);
+    out.exe = std::move(exe);
+    out.aumid = std::move(aumid);
+    out.family = family;
+    out.title = title_str;
+    out.pid = real_pid;
+    out.is_afh = is_afh;
+    return out;
 }
 
 bool LiquidDockBarState::RefreshSystemItems(std::vector<std::wstring>& pinned_paths,
@@ -1935,56 +2266,16 @@ bool LiquidDockBarState::RefreshSystemItems(std::vector<std::wstring>& pinned_pa
 
     EnumWindows([](HWND h, LPARAM lp) -> BOOL {
         auto* c = reinterpret_cast<EnumCtx*>(lp);
-        if (!IsTaskbarAppWindow(h, c->own_pid)) return TRUE;
-
-        DWORD real_pid = 0;
-        bool is_afh = false;
-        std::wstring exe = ResolveWindowExePath(h, &real_pid, &is_afh);
-        std::wstring aumid = GetWindowAumid(h, real_pid);
-
-        wchar_t wtitle[160]{};
-        GetWindowTextW(h, wtitle, ARRAYSIZE(wtitle));
-        const std::wstring title_str(wtitle);
-
-        const std::wstring base = ToLower(BaseNameNoExt(exe));
-        if (base == L"explorer") {
-            wchar_t cls[64]{};
-            GetClassNameW(h, cls, ARRAYSIZE(cls));
-            if (wcscmp(cls, L"CabinetWClass") != 0 && wcscmp(cls, L"ExploreWClass") != 0) return TRUE;
-        }
-
-        const std::wstring family = CanonicalAppFamily(exe, aumid, title_str, is_afh);
-        const std::wstring lo_exe = ToLower(exe);
-        const bool is_windows_apps = (lo_exe.find(L"\\windowsapps\\") != std::wstring::npos);
-
-        std::wstring key;
-        std::wstring launch_path = exe;
-        if (family == L"ms-settings:") {
-            key = L"ms-settings:";
-            launch_path = L"ms-settings:";
-        } else if (!family.empty()) {
-            key = family;
-            if (!aumid.empty() && (is_afh || is_windows_apps)) {
-                launch_path = L"shell:AppsFolder\\" + aumid;
-            }
-        } else if ((is_afh || is_windows_apps) && !aumid.empty()) {
-            key = L"aumid:" + ToLower(aumid);
-            launch_path = L"shell:AppsFolder\\" + aumid;
-        } else if (is_afh && base == L"applicationframehost") {
-            // Minimized UWP app without a mounted CoreWindow or AUMID: isolate by title so
-            // unrelated Store apps never merge into a single ApplicationFrameHost slot.
-            key = L"afh:" + ToLower(title_str);
-            launch_path.clear();
-        } else if (!lo_exe.empty()) {
-            key = lo_exe;
-        } else if (!aumid.empty()) {
-            key = L"aumid:" + ToLower(aumid);
-            launch_path = L"shell:AppsFolder\\" + aumid;
-        } else {
-            // Protected/elevated process where OpenProcess failed: still show on Dock via PID!
-            key = L"pid:" + std::to_wstring(real_pid);
-            launch_path.clear();
-        }
+        const LiquidDockBarState::DockWindowApp app = LiquidDockBarState::ResolveWindowApp(h, c->own_pid);
+        if (!app.ok) return TRUE;
+        const std::wstring& exe = app.exe;
+        const std::wstring& aumid = app.aumid;
+        const std::wstring& family = app.family;
+        const std::wstring& key = app.key;
+        const std::wstring& launch_path = app.launch_path;
+        const std::wstring& title_str = app.title;
+        const bool is_afh = app.is_afh;
+        const wchar_t* wtitle = title_str.c_str();
 
         const int badge = ParseTitleBadgeCount(wtitle);
         const bool is_active = (h == c->fg_wnd) ||
@@ -2390,16 +2681,28 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
     sys_capsule_rect = {};
     sys_divider_rect = {};
     sys_area_enabled = false;
+    app_prev_rect = app_next_rect = {};
+    flow_pills_above = false;
+    flow_pills_clip = {};
     if (items.empty() || work_area.empty()) {
+        app_page = 0;
+        app_page_count = 1;
         pill_rect = {};
         rest_pill_w = 0.0f;
         rest_pill_h = 0.0f;
+        flow_rest_top = 0.0f;
         return;
     }
 
     dock_position = std::min<uint8_t>(settings.dock_position, 2);
+    flow_style = settings.dock_style == 1 && dock_position == 0;
     const bool vertical = IsVertical();
-    reveal_progress = std::clamp(reveal, 0.0f, 1.0f);
+    {
+        const float r = std::clamp(reveal, 0.0f, 1.0f);
+        if (r > reveal_progress + 1e-4f) reveal_rising = true;
+        else if (r < reveal_progress - 1e-4f) reveal_rising = false;
+        reveal_progress = r;
+    }
 
     const float wa_left = static_cast<float>(work_area.x);
     const float wa_top = static_cast<float>(work_area.y);
@@ -2416,6 +2719,7 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
         int tray_index;
         float len;
         std::wstring tooltip;
+        std::wstring key;
     };
     std::vector<SysSlotSpec> sys_specs;
     const float sys_div_len = 14.0f;
@@ -2429,12 +2733,15 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
         for (size_t ti = 0; ti < sys_snap.tray_apps.size() && pinned_shown < 3; ++ti) {
             if (!sys_snap.tray_apps[ti].pinned) continue;
             sys_specs.push_back({DockSysSlotKind::PinnedTrayApp, static_cast<int>(ti),
-                                 26.0f, sys_snap.tray_apps[ti].title});
+                                 26.0f, sys_snap.tray_apps[ti].title, L"tray:" + sys_snap.tray_apps[ti].key});
             ++pinned_shown;
         }
-        sys_specs.push_back({DockSysSlotKind::TrayOverflow, -1, vertical ? 22.0f : 22.0f, L"托盘图标"});
+        sys_specs.push_back({DockSysSlotKind::TrayOverflow, -1, vertical ? 22.0f : 22.0f, L"托盘图标", L"overflow"});
         const std::wstring ime_tip = L"输入法 · " + (sys_snap.ime_badge.empty() ? L"英" : sys_snap.ime_badge) + L"（右键切换）";
-        sys_specs.push_back({DockSysSlotKind::Ime, -1, vertical ? 24.0f : 26.0f, ime_tip});
+        sys_specs.push_back({DockSysSlotKind::Focus, -1, vertical ? 24.0f : 28.0f,
+                             focus_mode ? L"专注模式：开（点按结束，查看错过的提醒）" : L"专注模式：把提醒都安静地收起来",
+                             L"focus"});
+        sys_specs.push_back({DockSysSlotKind::Ime, -1, vertical ? 24.0f : 26.0f, ime_tip, L"ime"});
         std::wstring net_tip;
         if (sys_snap.network_kind == live::DockNetworkKind::Ethernet || sys_snap.ethernet_connected) {
             net_tip = sys_snap.ethernet_name.empty() ? L"以太网" : sys_snap.ethernet_name;
@@ -2449,11 +2756,11 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
         } else {
             net_tip = L"网络 · 未连接";
         }
-        sys_specs.push_back({DockSysSlotKind::Wifi, -1, vertical ? 24.0f : 26.0f, net_tip});
+        sys_specs.push_back({DockSysSlotKind::Wifi, -1, vertical ? 24.0f : 26.0f, net_tip, L"network"});
         std::wstring vol_tip = (sys_snap.muted || sys_snap.volume_pct <= 0)
             ? L"音量已静音（滚轮调节）"
             : (L"音量 " + std::to_wstring(sys_snap.volume_pct) + L"%（滚轮调节）");
-        sys_specs.push_back({DockSysSlotKind::Volume, -1, vertical ? 24.0f : 26.0f, vol_tip});
+        sys_specs.push_back({DockSysSlotKind::Volume, -1, vertical ? 24.0f : 26.0f, vol_tip, L"volume"});
         // Desktop PCs without Bluetooth hardware hide the Bluetooth slot automatically.
         if (sys_snap.bt_available || !sys_snap.bt_devices.empty()) {
             std::wstring bt_tip = !sys_snap.bt_enabled ? L"蓝牙已关闭" : L"蓝牙";
@@ -2462,15 +2769,47 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
                 for (const auto& d : sys_snap.bt_devices) conn += d.connected ? 1 : 0;
                 if (conn > 0) bt_tip = L"蓝牙 · 已连接 " + std::to_wstring(conn) + L" 台设备";
             }
-            sys_specs.push_back({DockSysSlotKind::Bluetooth, -1, vertical ? 22.0f : 24.0f, bt_tip});
+            for (const auto& d : sys_snap.bt_devices) {
+                if (d.connected && DockDeviceBatteryLow(d, settings.widgets.battery_low_pct)) {
+                    bt_tip += L" · " + d.name + L" 电量 " + std::to_wstring(d.battery_pct) + L"%";
+                    break;
+                }
+            }
+            sys_specs.push_back({DockSysSlotKind::Bluetooth, -1, vertical ? 22.0f : 24.0f, bt_tip, L"bluetooth"});
         }
         // Desktop PCs without a battery hide the battery slot completely (design rule).
         if (sys_snap.has_battery) {
             std::wstring bat_tip = L"电池 " + std::to_wstring(sys_snap.battery_pct) + L"%";
             if (sys_snap.battery_charging) bat_tip += L" · 正在充电";
-            sys_specs.push_back({DockSysSlotKind::Battery, -1, vertical ? 24.0f : 30.0f, bat_tip});
+            sys_specs.push_back({DockSysSlotKind::Battery, -1, vertical ? 24.0f : 58.0f, bat_tip, L"battery"});
         }
-        sys_specs.push_back({DockSysSlotKind::Clock, -1, vertical ? 34.0f : 48.0f, L"日历与通知"});
+        sys_specs.push_back({DockSysSlotKind::Clock, -1, vertical ? 34.0f : 48.0f, L"日历与通知", L"clock"});
+        sys_specs.push_back({DockSysSlotKind::Power, -1, vertical ? 24.0f : 26.0f,
+                             std::wstring(l10n::Get(l10n::StringId::DockPowerSlotTip)), L"power"});
+
+        // The user's order (drag-to-reorder). A slot the stored order does not know yet keeps its
+        // built-in place right after the slot it follows by default.
+        if (!settings.dock_sys_order.empty()) {
+            std::vector<std::pair<float, size_t>> ranked;
+            ranked.reserve(sys_specs.size());
+            float last_rank = -1.0f;
+            for (size_t i = 0; i < sys_specs.size(); ++i) {
+                const auto& order = settings.dock_sys_order;
+                const auto it = std::find(order.begin(), order.end(), sys_specs[i].key);
+                if (it != order.end()) {
+                    last_rank = static_cast<float>(it - order.begin());
+                    ranked.push_back({last_rank, i});
+                } else {
+                    ranked.push_back({last_rank + 0.5f, i});
+                }
+            }
+            std::stable_sort(ranked.begin(), ranked.end(),
+                             [](const auto& a, const auto& b) { return a.first < b.first; });
+            std::vector<SysSlotSpec> sorted;
+            sorted.reserve(sys_specs.size());
+            for (const auto& r : ranked) sorted.push_back(std::move(sys_specs[r.second]));
+            sys_specs = std::move(sorted);
+        }
 
         float sum = sys_pad * 2.0f;
         for (size_t i = 0; i < sys_specs.size(); ++i) {
@@ -2482,10 +2821,15 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
     }
 
     float base = std::clamp(static_cast<float>(settings.dock_icon_size), 36.0f, 64.0f);
+    // 流转栏 is a working bar, not a shelf: icons a size smaller, the bar slimmer than the Dock.
+    if (flow_style) base = std::clamp(std::round(base * 0.78f), 30.0f, 46.0f);
     const float div_len = 14.0f;
-    const float pad_end = 14.0f;
+    const float pad_end = flow_style ? 10.0f : 14.0f;
     const float wa_span = vertical ? wa_h : wa_w;
-    const float max_pill_len = std::max(180.0f, wa_span - 40.0f);
+    const float max_pill_len = std::max(1.0f, wa_span - 40.0f);
+    const float page_span = std::max(1.0f, wa_span - (flow_style ? 16.0f : 24.0f));
+    const float min_base = flow_style ? 30.0f : 32.0f;
+    constexpr float nav_slot = 28.0f;
 
     // Gracefully shrink base icon size if many apps are pinned so no icon or .dk-sys ever clips.
     int icon_count = 0;
@@ -2505,21 +2849,89 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
         const float avail = std::max(100.0f, max_pill_len - pad_end * 2.0f -
                                      static_cast<float>(div_count) * div_len - sys_total_len);
         const float per_unit = static_cast<float>(icon_count) + static_cast<float>(gap_count + (sys_area_enabled ? 1 : 0)) * 0.21f;
-        base = std::clamp(avail / std::max(1.0f, per_unit), 20.0f, base);
+        base = std::clamp(avail / std::max(1.0f, per_unit), min_base, base);
     }
+    // Account for rounded gaps before deciding whether we really need another page.
+    const auto rest_estimate = [&](float icon) {
+        return static_cast<float>(icon_count) * icon + static_cast<float>(div_count) * div_len +
+               static_cast<float>(gap_count + (sys_area_enabled ? 1 : 0)) * std::round(icon * 0.21f) +
+               sys_total_len + pad_end * 2.0f;
+    };
+    while (base > min_base && rest_estimate(base) > page_span) base = std::max(min_base, base - 0.5f);
     effective_base_icon = base;
 
     const float gap = std::round(base * 0.21f);
-    const float pill_thick = base + 20.0f;
+    size_t first = 0, end = items.size();
+    app_page_count = 1;
+    bool system_page = false;
+    if (rest_estimate(base) > page_span) {
+        const float inner = page_span - 2.0f * (pad_end + nav_slot);
+        const float system = sys_area_enabled ? gap + sys_total_len : 0.0f;
+        // On exceptionally short edges give the system slots their own pages instead of
+        // removing controls or leaving less than a single application target.
+        const bool separate = sys_area_enabled && inner < system + base;
+        const float room = inner - (separate ? 0.0f : system);
+        const size_t capacity = static_cast<size_t>(std::max(1.0f, std::floor((room + gap) / (base + gap))));
+        const int pages = static_cast<int>((items.size() + capacity - 1) / capacity);
+        app_page_count = pages;
+        std::vector<size_t> splits;
+        if (separate) {
+            float len = 0.0f;
+            for (size_t i = 0; i < sys_specs.size(); ++i) {
+                if (i == 0 || len + sys_slot_gap + sys_specs[i].len > inner - 2.0f * sys_pad) {
+                    splits.push_back(i);
+                    len = sys_specs[i].len;
+                } else len += sys_slot_gap + sys_specs[i].len;
+            }
+            app_page_count += static_cast<int>(splits.size());
+            splits.push_back(sys_specs.size());
+        }
+        app_page = std::clamp(app_page, 0, app_page_count - 1);
+        first = std::min(items.size(), static_cast<size_t>(app_page) * capacity);
+        end = std::min(items.size(), first + capacity);
+        if (separate) {
+            system_page = app_page >= pages;
+            sys_area_enabled = system_page;
+            sys_slot_offsets.clear();
+            sys_total_len = 0.0f;
+            if (system_page) {
+                const auto page = static_cast<size_t>(app_page - pages);
+                sys_specs.erase(sys_specs.begin() + static_cast<std::ptrdiff_t>(splits[page + 1]), sys_specs.end());
+                sys_specs.erase(sys_specs.begin(), sys_specs.begin() + static_cast<std::ptrdiff_t>(splits[page]));
+                sys_capsule_len = 2.0f * sys_pad;
+                for (const auto& slot : sys_specs) sys_capsule_len += slot.len + sys_slot_gap;
+                sys_capsule_len -= sys_slot_gap;
+                sys_total_len = sys_capsule_len;
+            }
+        }
+    } else app_page = 0;
+    const float nav = HasAppOverflow() ? nav_slot : 0.0f;
+    const auto visible = [&](size_t i) { return i >= first && i < end; };
+    const float pill_thick = base + (flow_style ? 16.0f : 20.0f);
     pill_radius = std::min(pill_thick * 0.31f, 22.0f);
-    const float edge_margin = 12.0f;
+    const float edge_margin = flow_style ? 8.0f : 12.0f;
     // Smooth macOS EaseInOutCubic edge slide for Dock collapse (reveal=0) <-> expand (reveal=1).
-    const float hide_slide = (1.0f - EaseInOutCubic01(reveal_progress)) * (pill_thick + edge_margin + 18.0f);
+    // 流转栏 comes up on the soft spring (flow-bar.html's cubic-bezier(.34,1.36,.5,1)): a few DIP past its rest, then back.
+    auto soft_spring = [](float t) {
+        const float c1 = 1.25f, c3 = c1 + 1.0f, u = t - 1.0f;
+        return 1.0f + c3 * u * u * u + c1 * u * u;
+    };
+    const float shown = (flow_style && reveal_rising && reveal_progress < 1.0f) ? soft_spring(reveal_progress)
+                                                                              : EaseInOutCubic01(reveal_progress);
+    const float hide_slide = (1.0f - shown) * (pill_thick + edge_margin + 18.0f);
 
     // Pass 1: Resting centers along primary axis + smooth enter/exit slot factor
     float rest_content_len = 0.0f;
     for (size_t i = 0; i < items.size(); ++i) {
         auto& it = items[i];
+        if (!visible(i)) {
+            // Keep hidden items as off-page drag anchors, never as zero-width hit targets.
+            it.slot_factor = it.draw_size = 0.0f;
+            it.scale = 1.0f;
+            it.draw_cx = it.rest_cx = vertical ? center_x : (i < first ? wa_left : wa_right);
+            it.draw_cy = it.rest_cy = vertical ? (i < first ? wa_top : wa_bottom) : center_y;
+            continue;
+        }
         float sf = 1.0f;
         if (now_ms > 0.0) {
             if (it.is_ghost) {
@@ -2537,13 +2949,64 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
             }
         }
         it.slot_factor = std::clamp(sf, 0.0f, 1.0f);
-        if (i > 0) rest_content_len += gap * std::max(it.slot_factor, items[i - 1].slot_factor);
+        if (i > first) rest_content_len += gap * std::max(it.slot_factor, items[i - 1].slot_factor);
         rest_content_len += (it.kind == DockBarItemKind::Divider) ? div_len : (base * it.slot_factor);
     }
     if (sys_area_enabled) {
         rest_content_len += gap + sys_total_len;
     }
-    const float rest_len = rest_content_len + pad_end * 2.0f;
+    // 流转栏 capsules: the row's length at full unfold, and how far it is unfolded now (a soft spring).
+    int flow_open_idx = flow_style ? FlowOpenItemIndex() : -1;
+    if (flow_open_idx >= 0 && !visible(static_cast<size_t>(flow_open_idx))) {
+        CloseFlowPills();
+        flow_open_idx = -1;
+    }
+    float flow_row_len = 0.0f;
+    float flow_title_limit = 132.0f;
+    float flow_more_width = 0.0f;
+    if (flow_open_idx >= 0) {
+        const float spacing = 12.0f + static_cast<float>(flow_pills.size() - 1) * 3.0f;
+        flow_row_len = spacing;
+        for (const auto& p : flow_pills) {
+            flow_row_len += p.width;
+            if (p.overflow) flow_more_width = p.width;
+        }
+        flow_pills_above = flow_row_len + rest_content_len + 2.0f * (pad_end + nav) > page_span;
+        if (flow_pills_above) {
+            const float room = std::max(0.0f, page_span - spacing);
+            const float titles = static_cast<float>(flow_pills.size()) - (flow_more_width > 0.0f ? 1.0f : 0.0f);
+            flow_more_width = std::min(flow_more_width, std::max(room - 32.0f * titles, room / (titles + 1.0f)));
+            flow_title_limit = (room - flow_more_width) / std::max(1.0f, titles);
+            flow_row_len = spacing;
+            for (const auto& p : flow_pills) flow_row_len += p.overflow ? flow_more_width : std::min(p.width, flow_title_limit);
+        }
+    }
+    if (flow_style && !flow_open_key.empty()) {
+        const double step = dock_motion::FlowStep(flow_open_step_ms, now_ms, flow_open_vel != 0.f);
+        if (now_ms > 0.0) flow_open_step_ms = now_ms;
+        const float target = (flow_open_target && flow_open_idx >= 0) ? 1.0f : 0.0f;
+        if (now_ms <= 0.0) {
+            flow_open_amt = target; flow_open_vel = 0.0f;
+        } else {
+            double left = step;
+            while (left > 0.0) {   // k 300 / c 30: settles in ~0.4 s with a small overshoot, like cubic-bezier(.34,1.36,.5,1)
+                const float h = static_cast<float>(std::min(left, 4.0)) * 0.001f;
+                flow_open_vel += (300.0f * (target - flow_open_amt) - 30.0f * flow_open_vel) * h;
+                flow_open_amt += flow_open_vel * h;
+                left -= 4.0;
+            }
+            if (std::fabs(target - flow_open_amt) < 0.002f && std::fabs(flow_open_vel) < 0.01f) {
+                flow_open_amt = target; flow_open_vel = 0.0f;
+            }
+        }
+        flow_open_amt = std::max(flow_open_amt, 0.0f);
+        if (target == 0.0f && flow_open_amt <= 0.0f) {   // folded away
+            flow_open_key.clear(); flow_pills.clear(); flow_hot_pill = -1;
+        }
+    }
+    const float flow_revealed = flow_row_len * std::min(1.0f, flow_open_amt);
+    const float flow_extra = flow_pills_above ? 0.0f : flow_revealed;
+    const float rest_len = flow_style || HasAppOverflow() ? page_span : (rest_content_len + pad_end * 2.0f);
     rest_pill_w = vertical ? pill_thick : rest_len;
     rest_pill_h = vertical ? rest_len : pill_thick;
 
@@ -2552,8 +3015,20 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
         ? (wa_left + edge_margin + pill_thick * 0.5f)
         : ((dock_position == 2) ? (wa_right - edge_margin - pill_thick * 0.5f)
                                 : (wa_bottom - edge_margin - pill_thick * 0.5f));
-    float ra = axis_center - rest_content_len * 0.5f;
-    for (size_t i = 0; i < items.size(); ++i) {
+    // 流转栏 centres the apps on the bar (as the taskbar does), slid left only when they would run into the
+    // system capsule at the right end.
+    const float sys_reserve = sys_area_enabled ? (gap + sys_total_len) : 0.0f;
+    // Centred on the apps alone: the capsule row grows to the right, so the icon under the pointer stays put
+    // (unless the row would run into the system capsule).
+    auto flow_start = [&](float items_len) {
+        const float lo = wa_left + edge_margin + pad_end;
+        const float hi = wa_right - edge_margin - pad_end - sys_reserve - items_len - flow_extra;
+        return std::max(lo, std::min(axis_center - items_len * 0.5f, hi));
+    };
+    const float page_start = axis_center - page_span * 0.5f + pad_end + nav;
+    float ra = HasAppOverflow() ? page_start
+                               : flow_style ? flow_start(rest_content_len - sys_reserve) : (axis_center - rest_content_len * 0.5f);
+    for (size_t i = first; i < end; ++i) {
         const float w = (items[i].kind == DockBarItemKind::Divider) ? div_len : (base * items[i].slot_factor);
         if (vertical) {
             items[i].rest_cx = cross_rest_center;
@@ -2563,6 +3038,7 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
             items[i].rest_cy = cross_rest_center;
         }
         ra += w + gap * items[i].slot_factor;
+        if (static_cast<int>(i) == flow_open_idx) ra += flow_extra;
     }
 
     // Check active drag-to-reorder / drag-out-to-unpin (modeled on WacOS dock.cpp:412-467)
@@ -2574,13 +3050,14 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
 
     // Pass 2: Smooth macOS raised-cosine fisheye magnification wave (paused during drag-reorder or collapse)
     const float presence = (dragging || reveal_progress < 0.7f) ? 0.0f : std::clamp(hover_presence, 0.0f, 1.0f);
-    const float max_scale = settings.dock_magnification
-        ? std::clamp(static_cast<float>(settings.dock_max_scale_x100) / 100.0f, 1.0f, 1.95f)
-        : 1.0f;
-    const float influence = base * 2.45f;
+    const float max_scale = flow_style ? 1.0f
+        : (settings.dock_magnification
+            ? std::clamp(static_cast<float>(settings.dock_max_scale_x100) / 100.0f, 1.0f, 1.95f)
+            : 1.0f);
+    const float influence = base * (flow_style ? 1.7f : 2.45f);
     const float axis_min = vertical ? wa_top : wa_left;
 
-    for (size_t i = 0; i < items.size(); ++i) {
+    for (size_t i = first; i < end; ++i) {
         auto& it = items[i];
         float sc = 1.0f;
         if (!it.is_ghost && presence > 0.001f && smooth_cursor_axis >= axis_min && max_scale > 1.01f) {
@@ -2602,8 +3079,9 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
 
     // Build visual slot order (with live gap opening during drag-to-reorder / drag-out)
     std::vector<int> order;
-    order.reserve(items.size());
-    for (int i = 0; i < static_cast<int>(items.size()); ++i) order.push_back(i);
+    order.reserve(dragging ? items.size() : end - first);
+    for (size_t i = dragging ? 0 : first; i < (dragging ? items.size() : end); ++i)
+        order.push_back(static_cast<int>(i));
 
     auto is_user_pinned_item = [&](int idx) -> bool {
         const auto& it = items[static_cast<size_t>(idx)];
@@ -2661,23 +3139,53 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
         }
     }
 
+    // 流转栏 keeps the resting spacing: a lifted icon grows in place and never shoves its neighbours.
+    auto slot_len = [&](const DockBarItem& it) {
+        if (!flow_style) return it.draw_size;
+        return (it.kind == DockBarItemKind::Divider) ? div_len : base * it.slot_factor;
+    };
+    auto slot_gap = [&](const DockBarItem& prev, const DockBarItem& it) {
+        if (flow_style) return gap * std::max(prev.slot_factor, it.slot_factor);
+        const float pair_scale = 0.5f * (prev.scale + it.scale);
+        return gap * (0.72f + 0.28f * pair_scale);
+    };
+    if (dragging && HasAppOverflow()) {
+        // Do this only after evaluating the pinned insertion index against the complete list.
+        std::erase_if(order, [&](int i) { return !visible(static_cast<size_t>(i)); });
+    }
     float live_content_len = 0.0f;
+    float unscaled_len = 0.0f;
     for (size_t k = 0; k < order.size(); ++k) {
         const auto& it = items[static_cast<size_t>(order[k])];
-        if (k > 0) {
-            const auto& prev = items[static_cast<size_t>(order[k - 1])];
-            const float pair_scale = 0.5f * (prev.scale + it.scale);
-            live_content_len += gap * (0.72f + 0.28f * pair_scale);
+        if (k > 0) live_content_len += slot_gap(items[static_cast<size_t>(order[k - 1])], it);
+        live_content_len += slot_len(it);
+        unscaled_len += (k ? gap : 0.0f) + (it.kind == DockBarItemKind::Divider ? div_len : base * it.slot_factor);
+    }
+    // Fisheye growth and the gaps between icons are both linear in the scale delta. Limit
+    // that delta when the fully grown wave would otherwise intrude on the tray or arrows.
+    const float available = page_span - 2.0f * (pad_end + nav) - sys_reserve;
+    if (!flow_style && live_content_len > available && live_content_len > unscaled_len) {
+        const float fraction = std::clamp((available - unscaled_len) / (live_content_len - unscaled_len), 0.0f, 1.0f);
+        for (int index : order) {
+            auto& it = items[static_cast<size_t>(index)];
+            it.scale = 1.0f + (it.scale - 1.0f) * fraction;
+            it.draw_size = (it.kind == DockBarItemKind::Divider ? div_len : base * it.slot_factor) * it.scale;
         }
-        live_content_len += it.draw_size;
+        live_content_len = unscaled_len + (live_content_len - unscaled_len) * fraction;
     }
     if (sys_area_enabled) {
         live_content_len += gap + sys_total_len;
     }
 
     // Dynamically expand/contract the glass capsule around center along primary axis
-    const float pill_len = std::min(wa_span - 24.0f, live_content_len + pad_end * 2.0f);
-    if (dock_position == 1) {
+    const float pill_len = flow_style || HasAppOverflow() ? page_span
+                                                        : std::min(page_span, live_content_len + pad_end * 2.0f);
+    if (flow_style) {
+        flow_rest_top = wa_bottom - edge_margin - pill_thick;
+        const float pill_top = flow_rest_top + hide_slide;
+        const float pill_left = wa_left + edge_margin;
+        pill_rect = D2D1::RectF(pill_left, pill_top, pill_left + pill_len, pill_top + pill_thick);
+    } else if (dock_position == 1) {
         const float pill_left = wa_left + edge_margin - hide_slide;
         const float pill_top = center_y - pill_len * 0.5f;
         pill_rect = D2D1::RectF(pill_left, pill_top, pill_left + pill_thick, pill_top + pill_len);
@@ -2692,18 +3200,25 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
     }
 
     const float slide_alpha = 1.0f - std::exp(-std::clamp(dt_sec, 0.001f, 0.05f) * 24.0f);
-    float pos = axis_center - live_content_len * 0.5f;
+    if (HasAppOverflow()) {
+        const auto button = [&](float leading) {
+            return vertical ? D2D1::RectF(pill_rect.left, leading, pill_rect.right, leading + nav)
+                            : D2D1::RectF(leading, pill_rect.top, leading + nav, pill_rect.bottom);
+        };
+        app_prev_rect = button(page_start - nav);
+        app_next_rect = button(axis_center + page_span * 0.5f - pad_end - nav - (system_page ? 0.0f : sys_reserve));
+    }
+    float pos = HasAppOverflow() ? page_start
+                                : flow_style ? flow_start(live_content_len - sys_reserve) : (axis_center - live_content_len * 0.5f);
     for (size_t k = 0; k < order.size(); ++k) {
         auto& it = items[static_cast<size_t>(order[k])];
-        if (k > 0) {
-            const auto& prev = items[static_cast<size_t>(order[k - 1])];
-            const float pair_scale = 0.5f * (prev.scale + it.scale);
-            pos += gap * (0.72f + 0.28f * pair_scale);
-        }
-        const float target_axis = pos + it.draw_size * 0.5f;
-        const float lift = (it.kind == DockBarItemKind::Divider) ? 0.0f : ((it.scale - 1.0f) * (base * 0.16f));
+        if (k > 0) pos += slot_gap(items[static_cast<size_t>(order[k - 1])], it);
+        const float target_axis = pos + slot_len(it) * 0.5f;
+        const float lift = flow_style || it.kind == DockBarItemKind::Divider ? 0.f
+            : (it.scale - 1.f) * (base * .16f);
 
         float bounce = 0.0f;
+        if (flow_style) it.bounce_start_ms = -10000.;
         if (it.bounce_start_ms > 0.0) {
             const float elapsed_sec = static_cast<float>((now_ms - it.bounce_start_ms) * 0.001);
             if (elapsed_sec >= 0.0f && elapsed_sec < kBounceHopDurSec * kBounceHops) {
@@ -2739,17 +3254,42 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
             }
             if (it.kind == DockBarItemKind::Divider) {
                 it.draw_cy = (pill_rect.top + pill_rect.bottom) * 0.5f;
+            } else if (flow_style) {
+                // Centred on the bar, a hair above the middle to leave room for the running mark.
+                it.draw_cy = (pill_rect.top + pill_rect.bottom) * 0.5f - 1.5f - lift - bounce * 0.6f;
             } else {
                 const float baseline_bottom = pill_rect.bottom - 12.5f;
                 it.draw_cy = baseline_bottom - it.draw_size * 0.5f - lift - bounce;
             }
         }
-        pos += it.draw_size;
+        pos += slot_len(it);
+        if (flow_revealed > 0.0f && order[k] == flow_open_idx) {
+            // The capsule row: laid out at full size from the icon's right edge; the clip unfolds over it.
+            const float cy = flow_pills_above ? pill_rect.top - 21.0f : (pill_rect.top + pill_rect.bottom) * 0.5f;
+            const float start = flow_pills_above ? std::clamp(it.draw_cx - flow_row_len * 0.5f, pill_rect.left,
+                                                              std::max(pill_rect.left, pill_rect.right - flow_row_len)) : pos;
+            float px = start + (flow_pills_above ? 6.0f : 8.0f);
+            for (auto& p : flow_pills) {
+                const float w = p.overflow ? flow_more_width : std::min(p.width, flow_title_limit);
+                p.rect = D2D1::RectF(px, cy - 13.0f, px + w, cy + 13.0f);
+                px += w + 3.0f;
+            }
+            flow_pills_clip = flow_pills_above ? D2D1::RectF(start, cy - 18.0f, start + flow_revealed, cy + 18.0f)
+                                               : D2D1::RectF(start, pill_rect.top + 2.0f, start + flow_extra, pill_rect.bottom - 2.0f);
+            pos += flow_extra;
+        }
     }
 
     // Pass 3: Lay out the quieter unified .dk-sys system status & tray capsule (no fisheye distortion)
+    sys_slots_moving = false;
     if (sys_area_enabled && !sys_specs.empty()) {
         pos += gap;
+        // 流转栏 holds the system capsule at the bar's right end.
+        if (system_page) pos = axis_center - sys_total_len * 0.5f - sys_div_len;
+        else if (HasAppOverflow()) pos = axis_center + page_span * 0.5f - pad_end - sys_total_len;
+        else if (flow_style) pos = std::max(pos, pill_rect.right - pad_end - sys_total_len);
+        float cap_cross0 = 0.0f;
+        float cap_cross1 = 0.0f;
         if (vertical) {
             const float div_y = pos + sys_div_len * 0.5f;
             sys_divider_rect = D2D1::RectF(pill_rect.left + 13.0f, div_y, pill_rect.right - 13.0f, div_y + 1.0f);
@@ -2757,13 +3297,8 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
             const float cap_w = std::clamp(pill_thick - 16.0f, 40.0f, 52.0f);
             const float cap_left = (pill_rect.left + pill_rect.right - cap_w) * 0.5f;
             sys_capsule_rect = D2D1::RectF(cap_left, pos, cap_left + cap_w, pos + sys_capsule_len);
-            float sy = sys_capsule_rect.top + sys_pad;
-            for (const auto& sp : sys_specs) {
-                sys_slots.push_back({sp.kind, sp.tray_index,
-                                     D2D1::RectF(cap_left + 3.0f, sy, cap_left + cap_w - 3.0f, sy + sp.len),
-                                     sp.tooltip});
-                sy += sp.len + sys_slot_gap;
-            }
+            cap_cross0 = cap_left + 3.0f;
+            cap_cross1 = cap_left + cap_w - 3.0f;
         } else {
             const float div_x = pos + sys_div_len * 0.5f;
             sys_divider_rect = D2D1::RectF(div_x, pill_rect.top + 13.0f, div_x + 1.0f, pill_rect.bottom - 13.0f);
@@ -2771,14 +3306,75 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
             const float cap_h = std::clamp(pill_thick - 22.0f, 36.0f, 46.0f);
             const float cap_top = (pill_rect.top + pill_rect.bottom - cap_h) * 0.5f;
             sys_capsule_rect = D2D1::RectF(pos, cap_top, pos + sys_capsule_len, cap_top + cap_h);
-            float sx = sys_capsule_rect.left + sys_pad;
-            for (const auto& sp : sys_specs) {
-                sys_slots.push_back({sp.kind, sp.tray_index,
-                                     D2D1::RectF(sx, cap_top + 3.0f, sx + sp.len, cap_top + cap_h - 3.0f),
-                                     sp.tooltip});
-                sx += sp.len + sys_slot_gap;
+            cap_cross0 = cap_top + 3.0f;
+            cap_cross1 = cap_top + cap_h - 3.0f;
+        }
+        if (system_page) sys_divider_rect = {};
+        const float slot0 = pos + sys_pad;
+        const float slots_end = pos + sys_capsule_len - sys_pad;
+
+        // Resting order, with the lifted slot (if any) moved to where the pointer would drop it.
+        std::vector<size_t> sys_order(sys_specs.size());
+        for (size_t i = 0; i < sys_order.size(); ++i) sys_order[i] = i;
+        int lifted = -1;
+        float lifted_lead = 0.0f;
+        if (sys_drag.active) {
+            for (size_t i = 0; i < sys_specs.size(); ++i) {
+                if (sys_specs[i].key == sys_drag.order_key) { lifted = static_cast<int>(i); break; }
             }
         }
+        if (lifted >= 0) {
+            const float len = sys_specs[static_cast<size_t>(lifted)].len;
+            lifted_lead = std::clamp(sys_drag.cursor_axis - sys_drag.grab_offset, slot0,
+                                     std::max(slot0, slots_end - len));
+            const float lifted_mid = lifted_lead + len * 0.5f;
+            // The lifted slot passes a neighbour once its centre crosses that neighbour's resting
+            // centre (measured with every slot home), so the landing place never jumps two slots.
+            size_t insert_at = 0;
+            float p = slot0;
+            for (size_t k = 0, kept = 0; k < sys_order.size(); ++k) {
+                const float l = sys_specs[sys_order[k]].len;
+                if (static_cast<int>(sys_order[k]) != lifted) {
+                    ++kept;
+                    if (p + l * 0.5f < lifted_mid) insert_at = kept;
+                }
+                p += l + sys_slot_gap;
+            }
+            sys_order.erase(sys_order.begin() + lifted);
+            sys_order.insert(sys_order.begin() + static_cast<std::ptrdiff_t>(insert_at), static_cast<size_t>(lifted));
+        }
+
+        // Neighbours glide to their new offsets; the lifted slot tracks the pointer exactly.
+        const double step_ms = (sys_anim_ms > 0.0 && now_ms > sys_anim_ms) ? std::min(now_ms - sys_anim_ms, 64.0) : 0.0;
+        const float follow = (now_ms > 0.0 && sys_anim_ms > 0.0)
+            ? 1.0f - static_cast<float>(std::exp(-step_ms / 70.0))
+            : 1.0f;
+        if (now_ms > 0.0) sys_anim_ms = now_ms;
+        std::unordered_map<std::wstring, float> next_offsets;
+        next_offsets.reserve(sys_order.size());
+        float p = slot0;
+        for (const size_t idx : sys_order) {
+            const auto& sp = sys_specs[idx];
+            const bool is_lifted = (static_cast<int>(idx) == lifted);
+            const float target = (is_lifted ? lifted_lead : p) - slot0;
+            float cur = target;
+            if (!is_lifted) {
+                if (const auto it = sys_slot_offsets.find(sp.key); it != sys_slot_offsets.end()) {
+                    cur = it->second + (target - it->second) * follow;
+                    if (std::fabs(target - cur) < 0.25f) cur = target;
+                    else sys_slots_moving = true;
+                }
+            }
+            next_offsets[sp.key] = cur;
+            const float a0 = slot0 + cur;
+            const D2D1_RECT_F rc = vertical ? D2D1::RectF(cap_cross0, a0, cap_cross1, a0 + sp.len)
+                                            : D2D1::RectF(a0, cap_cross0, a0 + sp.len, cap_cross1);
+            sys_slots.push_back({sp.kind, sp.tray_index, rc, sp.tooltip, sp.key, is_lifted});
+            p += sp.len + sys_slot_gap;
+        }
+        sys_slot_offsets = std::move(next_offsets);
+    } else {
+        sys_slot_offsets.clear();
     }
 
     if (dragging && drag_idx >= 0 && drag->drag_out && is_user_pinned_item(drag_idx)) {
@@ -2789,6 +3385,8 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
 
 bool LiquidDockBarState::HitTestBar(float x_dip, float y_dip, bool currently_hovering) const noexcept {
     if (pill_rect.right <= pill_rect.left || pill_rect.bottom <= pill_rect.top) return false;
+    if (flow_pills_above && flow_open_target && x_dip >= flow_pills_clip.left && x_dip < flow_pills_clip.right &&
+        y_dip >= flow_pills_clip.top && y_dip < pill_rect.top) return true;
     const float grow_pad = currently_hovering ? 52.0f : 10.0f;
     if (dock_position == 1) {
         return x_dip >= pill_rect.left - 14.0f && x_dip <= pill_rect.right + grow_pad &&
@@ -2804,11 +3402,12 @@ bool LiquidDockBarState::HitTestBar(float x_dip, float y_dip, bool currently_hov
 
 int LiquidDockBarState::HitTestDivider(float x_dip, float y_dip) const noexcept {
     if (pill_rect.right <= pill_rect.left || pill_rect.bottom <= pill_rect.top) return -1;
+    if (HitTestAppScroll(x_dip, y_dip)) return -1;
     if (IsVertical()) {
         if (x_dip < pill_rect.left - 4.0f || x_dip > pill_rect.right + 4.0f) return -1;
         for (size_t i = 0; i < items.size(); ++i) {
             const auto& it = items[i];
-            if (it.kind != DockBarItemKind::Divider) continue;
+            if (it.kind != DockBarItemKind::Divider || it.draw_size <= 0.0f) continue;
             if (std::fabs(y_dip - it.draw_cy) <= 7.5f) return static_cast<int>(i);
         }
         return -1;
@@ -2816,7 +3415,7 @@ int LiquidDockBarState::HitTestDivider(float x_dip, float y_dip) const noexcept 
     if (y_dip < pill_rect.top - 2.0f || y_dip > pill_rect.bottom + 4.0f) return -1;
     for (size_t i = 0; i < items.size(); ++i) {
         const auto& it = items[i];
-        if (it.kind != DockBarItemKind::Divider) continue;
+        if (it.kind != DockBarItemKind::Divider || it.draw_size <= 0.0f) continue;
         if (std::fabs(x_dip - it.draw_cx) <= 7.5f) return static_cast<int>(i);
     }
     return -1;
@@ -2840,6 +3439,168 @@ const DockSysSlotRect* LiquidDockBarState::HitTestSysSlot(float x_dip, float y_d
     return nullptr;
 }
 
+float DockAttentionPulse(double since_ms, double now_ms) noexcept {
+    const double t = now_ms - since_ms;
+    if (since_ms <= 0.0 || t < 0.0 || t >= kDockAttentionPulsePeriodMs * kDockAttentionPulseCount) return 0.0f;
+    const double phase = std::fmod(t, kDockAttentionPulsePeriodMs) / kDockAttentionPulsePeriodMs;
+    return static_cast<float>(0.5 - 0.5 * std::cos(phase * 6.283185307179586));
+}
+
+namespace {
+const DockAttentionMark* FindAttentionMark(const std::vector<DockAttentionMark>& marks, const std::wstring& key) noexcept {
+    if (key.empty()) return nullptr;
+    for (const auto& m : marks) {
+        if (m.key == key) return &m;
+    }
+    return nullptr;
+}
+} // namespace
+
+bool LiquidDockBarState::TrayAppNeedsAttention(const std::wstring& tray_key) const noexcept {
+    return FindAttentionMark(sys_attention, tray_key) != nullptr;
+}
+
+const DockAttentionMark* LiquidDockBarState::TrayAttention(const std::wstring& tray_key) const noexcept {
+    return FindAttentionMark(sys_attention, tray_key);
+}
+
+const DockAttentionMark* LiquidDockBarState::ItemAttention(const std::wstring& item_key) const noexcept {
+    return FindAttentionMark(item_attention, item_key);
+}
+
+float DockNowPlaying::Progress(double now_ms) const noexcept {
+    if (duration_s <= 0.0) return -1.0f;
+    double pos = position_s;
+    if (playing && now_ms > sampled_ms) pos += (now_ms - sampled_ms) / 1000.0;
+    return static_cast<float>(std::clamp(pos / duration_s, 0.0, 1.0));
+}
+
+float DockDownloads::Fraction() const noexcept {
+    if (active <= 0 || total_bytes == 0) return -1.0f;
+    return static_cast<float>(std::clamp(static_cast<double>(bytes) / static_cast<double>(total_bytes), 0.0, 1.0));
+}
+
+namespace {
+std::wstring DockByteRate(double bps) {
+    wchar_t buf[32]{};
+    if (bps >= 1024.0 * 1024.0) swprintf_s(buf, L"%.1f MB/s", bps / (1024.0 * 1024.0));
+    else if (bps >= 1024.0) swprintf_s(buf, L"%.0f KB/s", bps / 1024.0);
+    else swprintf_s(buf, L"%.0f B/s", bps);
+    return buf;
+}
+} // namespace
+
+std::wstring DockDownloadsLabel(const DockDownloads& d) {
+    std::wstring s = L"下载";
+    if (d.active > 0) {
+        s += L" · " + std::to_wstring(d.active) + L" 个进行中";
+        if (d.bytes_per_sec > 0.5) s += L" · " + DockByteRate(d.bytes_per_sec);
+        const float f = d.Fraction();
+        if (f >= 0.0f) s += L" · " + std::to_wstring(static_cast<int>(f * 100.0f)) + L"%";
+    }
+    if (d.unseen_finished > 0) s += L" · " + std::to_wstring(d.unseen_finished) + L" 个新文件";
+    return s;
+}
+
+namespace {
+std::wstring LowerCopy(std::wstring_view s) {
+    std::wstring out(s);
+    for (auto& ch : out) ch = static_cast<wchar_t>(std::towlower(ch));
+    return out;
+}
+// "C:\Program Files\Spotify\Spotify.exe" / "Spotify.exe" / "spotify" -> "spotify"
+std::wstring ExeStem(std::wstring_view path) {
+    std::wstring s = LowerCopy(path);
+    if (const size_t slash = s.find_last_of(L"\\/"); slash != std::wstring::npos) s.erase(0, slash + 1);
+    if (s.size() > 4 && s.compare(s.size() - 4, 4, L".exe") == 0) s.resize(s.size() - 4);
+    return s;
+}
+bool LooksLikeExe(std::wstring_view path) {
+    const std::wstring s = LowerCopy(path);
+    return s.size() > 4 && s.compare(s.size() - 4, 4, L".exe") == 0;
+}
+} // namespace
+
+bool MediaSourceMatchesDockItem(std::wstring_view source_aumid, const DockBarItem& item) noexcept {
+    if (source_aumid.empty() || item.kind != DockBarItemKind::App) return false;
+    try {
+        const std::wstring src = LowerCopy(source_aumid);
+        const size_t bang = src.find(L'!');
+        if (bang != std::wstring::npos) {
+            // Packaged app: "<PackageFamilyName>!<AppId>". Same package is enough (one Dock icon each).
+            if (item.aumid.empty()) return false;
+            const std::wstring mine = LowerCopy(item.aumid);
+            return mine == src || mine.substr(0, mine.find(L'!')) == src.substr(0, bang);
+        }
+        if (!item.aumid.empty() && LowerCopy(item.aumid) == src) return true; // explicit AUMID set by a Win32 app
+        const std::wstring stem = ExeStem(src);
+        if (stem.empty()) return false;
+        for (const std::wstring* p : {&item.launch_path, &item.key}) {
+            if (LooksLikeExe(*p) && ExeStem(*p) == stem) return true;
+        }
+    } catch (...) {
+    }
+    return false;
+}
+
+bool DockDeviceBatteryLow(const live::DockBluetoothDevice& d, uint8_t low_pct) noexcept {
+    return d.battery_pct >= 0 && d.battery_pct <= static_cast<int>(low_pct);
+}
+
+int LiquidDockBarState::FindMediaSourceItem(std::wstring_view source_aumid) const noexcept {
+    int best = -1;
+    for (size_t i = 0; i < items.size(); ++i) {
+        const auto& it = items[i];
+        if (it.is_ghost || !MediaSourceMatchesDockItem(source_aumid, it)) continue;
+        if (best < 0 || (it.running && !items[static_cast<size_t>(best)].running)) best = static_cast<int>(i);
+    }
+    return best;
+}
+
+bool LiquidDockBarState::HasActiveAttentionPulse(double now_ms) const noexcept {
+    const double total = kDockAttentionPulsePeriodMs * kDockAttentionPulseCount;
+    auto pulsing = [&](const DockAttentionMark& m) {
+        return !focus_mode && !m.quiet && m.since_ms > 0.0 && now_ms >= m.since_ms && now_ms - m.since_ms < total;
+    };
+    return std::any_of(item_attention.begin(), item_attention.end(), pulsing) ||
+           std::any_of(sys_attention.begin(), sys_attention.end(), pulsing);
+}
+
+const DockSysSlotRect* LiquidDockBarState::FindSysSlotByKey(const std::wstring& order_key) const noexcept {
+    if (order_key.empty()) return nullptr;
+    for (const auto& s : sys_slots) {
+        if (s.order_key == order_key) return &s;
+    }
+    return nullptr;
+}
+
+std::vector<std::wstring> LiquidDockBarState::SysSlotOrder() const {
+    std::vector<std::wstring> keys;
+    keys.reserve(sys_slots.size());
+    for (const auto& s : sys_slots) keys.push_back(s.order_key);
+    return keys;
+}
+
+std::vector<std::wstring> LiquidDockBarState::MergeSysSlotOrder(const std::vector<std::wstring>& stored,
+                                                                const std::vector<std::wstring>& visible) {
+    std::vector<std::wstring> out = visible;
+    auto contains = [](const std::vector<std::wstring>& v, const std::wstring& k) {
+        return std::find(v.begin(), v.end(), k) != v.end();
+    };
+    for (size_t i = 0; i < stored.size(); ++i) {
+        const std::wstring& key = stored[i];
+        if (key.empty() || contains(out, key)) continue;
+        // Re-anchor a hidden key after the nearest earlier stored key that is still placed.
+        size_t at = 0;
+        for (size_t j = i; j > 0; --j) {
+            const auto it = std::find(out.begin(), out.end(), stored[j - 1]);
+            if (it != out.end()) { at = static_cast<size_t>(it - out.begin()) + 1; break; }
+        }
+        out.insert(out.begin() + static_cast<std::ptrdiff_t>(at), key);
+    }
+    return out;
+}
+
 const DockSysSlotRect* LiquidDockBarState::FindSysSlot(DockSysSlotKind kind, int tray_index) const noexcept {
     for (const auto& s : sys_slots) {
         if (s.kind == kind && (kind != DockSysSlotKind::PinnedTrayApp || s.tray_index == tray_index)) {
@@ -2853,6 +3614,8 @@ int LiquidDockBarState::HitTestItem(float x_dip, float y_dip) const noexcept {
     if (reveal_progress < 0.25f) return -1;
     if (pill_rect.right <= pill_rect.left || pill_rect.bottom <= pill_rect.top) return -1;
     if (IsPointInSysArea(x_dip, y_dip)) return -1;
+    if (HitTestAppScroll(x_dip, y_dip)) return -1;
+    if (HitTestFlowPill(x_dip, y_dip) >= 0) return -1;   // a window capsule, not an app
 
     int best = -1;
     float best_dist = 1e9f;
@@ -2926,6 +3689,10 @@ void DrawDockItemArtwork(ID2D1DeviceContext* dc,
     } else if (it.kind == DockBarItemKind::App &&
                (family == L"alias:calculator" || base_exe == L"calc" || base_exe == L"calculatorapp")) {
         DrawDockCalculatorVectorIcon(dc, icon_rect);
+    } else if (IsDockCalendarApp(it)) {
+        SYSTEMTIME today{};
+        GetLocalTime(&today);
+        DrawDockCalendarVectorIcon(dc, icon_rect, today, icon_op, draw_text);
     } else if (ID2D1Bitmap* bmp = icon_cache.GetOrLoad(dc, it, trash_not_empty)) {
         dc->DrawBitmap(bmp, &icon_rect, icon_op, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, nullptr);
     } else if (it.kind == DockBarItemKind::Trash) {
@@ -2935,22 +3702,15 @@ void DrawDockItemArtwork(ID2D1DeviceContext* dc,
     } else if (base_exe == L"explorer") {
         DrawDockExplorerVectorIcon(dc, icon_rect);
     } else {
-        DrawDockGenericAppVectorIcon(dc, icon_rect, it.title, draw_text);
+        DrawGenericIcon(dc, icon_rect, it.title, draw_text, &icon_cache.IconTile(dc));
     }
 }
 
-void DrawDockBadgePill(ID2D1DeviceContext* dc,
-                       ID2D1SolidColorBrush* br,
-                       const D2D1_RECT_F& icon_rect,
-                       int count,
-                       const DockBarTextFn& draw_text) noexcept {
+void DrawDockBadgePillAt(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, float bx, float by, float d, int count,
+                         const DockBarTextFn& draw_text) noexcept {
     if (!dc || !br || count <= 0) return;
-    const float sz = icon_rect.right - icon_rect.left;
-    const float d = std::clamp(sz * 0.36f, 15.0f, 24.0f);
     const std::wstring label = (count > 99) ? L"99+" : std::to_wstring(count);
     const float pill_w = (label.size() <= 1) ? d : std::max(d, d + static_cast<float>(label.size() - 1) * (d * 0.36f));
-    const float bx = icon_rect.right - d * 0.22f;
-    const float by = icon_rect.top + d * 0.22f;
     const D2D1_RECT_F r{bx - pill_w * 0.5f, by - d * 0.5f, bx + pill_w * 0.5f, by + d * 0.5f};
 
     br->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.24f));
@@ -2965,12 +3725,265 @@ void DrawDockBadgePill(ID2D1DeviceContext* dc,
     }
 }
 
+void DrawDockBadgePill(ID2D1DeviceContext* dc,
+                       ID2D1SolidColorBrush* br,
+                       const D2D1_RECT_F& icon_rect,
+                       int count,
+                       const DockBarTextFn& draw_text) noexcept {
+    const float sz = icon_rect.right - icon_rect.left;
+    const float d = std::clamp(sz * 0.36f, 15.0f, 24.0f);
+    DrawDockBadgePillAt(dc, br, icon_rect.right - d * 0.22f, icon_rect.top + d * 0.22f, d, count, draw_text);
+}
+
+// The badge pulled off its icon (QQ's 拖拽消除 with macOS's poof): while it still clings, a red neck tapers from a
+// shrinking drop on the icon to the pill; torn free, the pill alone follows the pointer, a little larger.
+void DrawDockBadgeDrag(ID2D1Factory* factory, ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br,
+                       const LiquidDockBarState& dock, const DockBarTextFn& draw_text, double now_ms) noexcept {
+    const auto& bd = dock.badge_drag;
+    if (!dc || !br || bd.count <= 0) return;
+    const D2D1_POINT_2F p = dock.BadgeDragPos(now_ms);
+    const float dx = p.x - bd.origin_x, dy = p.y - bd.origin_y;
+    const float dist = std::sqrt(dx * dx + dy * dy);
+    const float stretch = dock.effective_base_icon * 1.15f;
+    const float r_pill = bd.d * 0.5f;
+    if (bd.active && !bd.torn && dist > 1.0f && factory) {
+        const float k = std::clamp(1.0f - dist / stretch, 0.0f, 1.0f);
+        const float r0 = r_pill * (0.30f + 0.62f * k);   // the drop left on the icon shrinks as the neck thins
+        const float nx = -dy / dist, ny = dx / dist;      // across the neck
+        const float r1 = r_pill * 0.92f;
+        const float mx = (bd.origin_x + p.x) * 0.5f, my = (bd.origin_y + p.y) * 0.5f;
+        const float waist = std::min(r0, r1) * (0.25f + 0.55f * k);
+        ComPtr<ID2D1PathGeometry> geo;
+        ComPtr<ID2D1GeometrySink> sink;
+        if (SUCCEEDED(factory->CreatePathGeometry(&geo)) && SUCCEEDED(geo->Open(&sink))) {
+            sink->BeginFigure(D2D1::Point2F(bd.origin_x + nx * r0, bd.origin_y + ny * r0), D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(mx + nx * waist, my + ny * waist),
+                                                                  D2D1::Point2F(p.x + nx * r1, p.y + ny * r1)));
+            sink->AddLine(D2D1::Point2F(p.x - nx * r1, p.y - ny * r1));
+            sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(mx - nx * waist, my - ny * waist),
+                                                                  D2D1::Point2F(bd.origin_x - nx * r0, bd.origin_y - ny * r0)));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink->Close();
+            br->SetColor(D2D1::ColorF(1.0f, 0.231f, 0.188f, 0.98f));
+            dc->FillGeometry(geo.Get(), br);
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(bd.origin_x, bd.origin_y), r0, r0), br);
+        }
+    }
+    const float lift = bd.torn ? 1.12f : 1.0f;
+    DrawDockBadgePillAt(dc, br, p.x, p.y, bd.d * lift, bd.count, draw_text);
+}
+
 D2D1_COLOR_F ArgbToColorF(uint32_t argb, float mul_alpha = 1.0f) noexcept {
     const float a = static_cast<float>((argb >> 24) & 0xFFu) / 255.0f;
     const float r = static_cast<float>((argb >> 16) & 0xFFu) / 255.0f;
     const float g = static_cast<float>((argb >> 8) & 0xFFu) / 255.0f;
     const float b = static_cast<float>(argb & 0xFFu) / 255.0f;
     return D2D1::ColorF(r, g, b, std::clamp(a * mul_alpha, 0.0f, 1.0f));
+}
+
+constexpr uint32_t kDockAttentionFallbackArgb = 0xFF0A84FFu;
+
+// The red "this app wants you" dot, top-right of an icon, for apps that give no unread count.
+void DrawDockAttentionDot(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, const D2D1_RECT_F& icon_rect,
+                          float alpha, bool muted = false) noexcept {
+    const float sz = icon_rect.right - icon_rect.left;
+    const float r = std::clamp(sz * 0.12f, 3.4f, 6.5f);
+    const D2D1_POINT_2F c{icon_rect.right - r * 0.35f, icon_rect.top + r * 0.35f};
+    br->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.22f * alpha));
+    dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(c.x, c.y + 0.8f), r + 1.3f, r + 1.3f), br);
+    br->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.95f * alpha));
+    dc->FillEllipse(D2D1::Ellipse(c, r + 1.3f, r + 1.3f), br);
+    br->SetColor(muted ? D2D1::ColorF(0.60f, 0.62f, 0.66f, alpha)      // 专注模式: still grey
+                       : D2D1::ColorF(1.0f, 0.231f, 0.188f, alpha)); // #FF3B30, same as the count badge
+    dc->FillEllipse(D2D1::Ellipse(c, r, r), br);
+}
+
+// 专注模式 glyph: a crescent moon (a disc with an offset disc taken out).
+void DrawSysFocusGlyph(ID2D1Factory* factory, ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, float cx, float cy,
+                       const D2D1_COLOR_F& ink) noexcept {
+    if (!factory) return;
+    Microsoft::WRL::ComPtr<ID2D1EllipseGeometry> outer, bite;
+    Microsoft::WRL::ComPtr<ID2D1PathGeometry> moon;
+    Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(factory->CreateEllipseGeometry(D2D1::Ellipse(D2D1::Point2F(cx, cy), 7.0f, 7.0f), &outer)) ||
+        FAILED(factory->CreateEllipseGeometry(D2D1::Ellipse(D2D1::Point2F(cx + 4.2f, cy - 3.0f), 6.0f, 6.0f), &bite)) ||
+        FAILED(factory->CreatePathGeometry(&moon)) || FAILED(moon->Open(&sink)) ||
+        FAILED(outer->CombineWithGeometry(bite.Get(), D2D1_COMBINE_MODE_EXCLUDE, nullptr, sink.Get())) || FAILED(sink->Close())) {
+        return;
+    }
+    br->SetColor(ink);
+    dc->FillGeometry(moon.Get(), br);
+}
+
+// ⏻: a ring open at the top with the bar through the gap.
+void DrawSysPowerGlyph(ID2D1Factory* factory, ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br,
+                       ID2D1StrokeStyle* round_st, float cx, float cy, const D2D1_COLOR_F& ink) noexcept {
+    if (!factory) return;
+    constexpr float kR = 6.3f;
+    constexpr float kGap = 0.66f;  // half the opening, in radians from 12 o'clock
+    const float ccy = cy + 0.8f;
+    Microsoft::WRL::ComPtr<ID2D1PathGeometry> ring;
+    Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(factory->CreatePathGeometry(&ring)) || FAILED(ring->Open(&sink))) return;
+    sink->BeginFigure(D2D1::Point2F(cx + kR * std::sin(kGap), ccy - kR * std::cos(kGap)), D2D1_FIGURE_BEGIN_HOLLOW);
+    sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(cx - kR * std::sin(kGap), ccy - kR * std::cos(kGap)),
+                                  D2D1::SizeF(kR, kR), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_LARGE));
+    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+    if (FAILED(sink->Close())) return;
+    br->SetColor(ink);
+    dc->DrawGeometry(ring.Get(), br, 1.6f, round_st);
+    dc->DrawLine(D2D1::Point2F(cx, ccy - kR - 1.0f), D2D1::Point2F(cx, ccy - 1.6f), br, 1.6f, round_st);
+}
+
+// The now-playing cover in the icon's squircle (centre-cropped), faded while paused, with the
+// player's own icon as a small badge bottom-right so the app stays recognisable.
+void DrawDockItemArtwork(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, DockBarIconCache& icon_cache,
+                         const DockBarItem& it, bool trash_not_empty, const D2D1_RECT_F& icon_rect,
+                         float icon_op, const DockBarTextFn& draw_text) noexcept;
+
+void DrawDockNowPlayingCover(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, DockBarIconCache& icon_cache,
+                             const DockBarItem& it, ID2D1Bitmap* cover, const D2D1_RECT_F& r, bool playing,
+                             float alpha, const DockBarTextFn& draw_text) noexcept {
+    const float sz = r.right - r.left;
+    const float rad = sz * 0.225f;
+    const D2D1_SIZE_F cs = cover->GetSize();
+    if (cs.width <= 0.0f || cs.height <= 0.0f) return;
+    const float k = std::max(sz / cs.width, sz / cs.height);
+    ComPtr<ID2D1BitmapBrush> bb;
+    if (SUCCEEDED(dc->CreateBitmapBrush(cover, D2D1::BitmapBrushProperties(),
+                                        D2D1::BrushProperties(alpha * (playing ? 1.0f : 0.72f)), &bb)) && bb) {
+        bb->SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        const float ox = r.left + (sz - cs.width * k) * 0.5f;
+        const float oy = r.top + (sz - cs.height * k) * 0.5f;
+        bb->SetTransform(D2D1::Matrix3x2F::Scale(k, k) * D2D1::Matrix3x2F::Translation(ox, oy));
+        dc->FillRoundedRectangle(D2D1::RoundedRect(r, rad, rad), bb.Get());
+    }
+    br->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.28f * alpha));
+    dc->DrawRoundedRectangle(D2D1::RoundedRect(r, rad, rad), br, 0.7f);
+
+    const float bs = sz * 0.42f;
+    const D2D1_RECT_F b{r.right - bs * 0.80f, r.bottom - bs * 0.80f, r.right + bs * 0.20f, r.bottom + bs * 0.20f};
+    const float ring = std::max(1.2f, sz * 0.03f);
+    br->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.20f * alpha));
+    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(b.left - ring, b.top - ring + 0.8f, b.right + ring, b.bottom + ring + 0.8f),
+                                               bs * 0.26f + ring, bs * 0.26f + ring), br);
+    br->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f * alpha));
+    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(b.left - ring, b.top - ring, b.right + ring, b.bottom + ring),
+                                               bs * 0.26f + ring, bs * 0.26f + ring), br);
+    DrawDockItemArtwork(dc, br, icon_cache, it, false, b, alpha, draw_text);
+}
+
+// Track progress as a ring just outside the icon, in the app's colour over a faint full track.
+void DrawDockProgressRing(ID2D1Factory* factory, ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br,
+                          const D2D1_RECT_F& icon_rect, float progress, uint32_t accent_argb, bool dark_ink,
+                          float alpha) noexcept {
+    if (!factory) return;
+    const float sz = icon_rect.right - icon_rect.left;
+    const float gap = std::max(2.0f, sz * 0.06f);
+    const D2D1_RECT_F r{icon_rect.left - gap, icon_rect.top - gap, icon_rect.right + gap, icon_rect.bottom + gap};
+    const float rad = sz * 0.225f + gap;
+    ComPtr<ID2D1RoundedRectangleGeometry> g;
+    if (FAILED(factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(r, rad, rad), &g)) || !g) return;
+    float len = 0.0f;
+    if (FAILED(g->ComputeLength(nullptr, &len)) || len < 1.0f) return;
+    const float w = std::max(1.8f, sz * 0.04f);
+    br->SetColor(dark_ink ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.12f * alpha) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f * alpha));
+    dc->DrawGeometry(g.Get(), br, w);
+    const float on = std::clamp(progress, 0.0f, 1.0f) * len;
+    if (on < 0.5f) return;
+    const float dashes[2] = {on / w, (len * 2.0f) / w};
+    ComPtr<ID2D1StrokeStyle> ss;
+    const D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties(
+        D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND, 10.0f,
+        D2D1_DASH_STYLE_CUSTOM, 0.0f);
+    if (FAILED(factory->CreateStrokeStyle(sp, dashes, 2, &ss)) || !ss) return;
+    br->SetColor(ArgbToColorF(accent_argb ? accent_argb : kDockAttentionFallbackArgb, alpha));
+    dc->DrawGeometry(g.Get(), br, w, ss.Get());
+}
+
+// Three still bars in place of the running dot: this app is playing. Deliberately not animated, so
+// hours of music cost no repaints.
+void DrawDockEqualizerMark(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, D2D1_POINT_2F c, bool vertical,
+                           const D2D1_COLOR_F& ink) noexcept {
+    const float lens[3] = {4.6f, 7.8f, 5.8f};
+    br->SetColor(ink);
+    for (int i = 0; i < 3; ++i) {
+        const float off = (static_cast<float>(i) - 1.0f) * 3.4f;
+        const float l = lens[i];
+        const D2D1_RECT_F bar = vertical
+            ? D2D1::RectF(c.x - l * 0.5f, c.y + off - 1.1f, c.x + l * 0.5f, c.y + off + 1.1f)
+            : D2D1::RectF(c.x + off - 1.1f, c.y + 2.2f - l, c.x + off + 1.1f, c.y + 2.2f);
+        dc->FillRoundedRectangle(D2D1::RoundedRect(bar, 1.1f, 1.1f), br);
+    }
+}
+
+// Top-left dots on a Dock icon: orange while the app uses the microphone, green for the camera,
+// side by side when both (the colours of Windows' own privacy indicators).
+void DrawDockDownloadBar(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, const D2D1_RECT_F& icon_rect,
+                        const DockDownloads& d, float alpha) noexcept {
+    const float sz = icon_rect.right - icon_rect.left;
+    const float h = std::clamp(sz * 0.10f, 4.0f, 7.0f);
+    const float inset = sz * 0.14f;
+    const D2D1_RECT_F track{icon_rect.left + inset, icon_rect.bottom - sz * 0.16f - h,
+                            icon_rect.right - inset, icon_rect.bottom - sz * 0.16f};
+    const float w = track.right - track.left;
+    const float rr = h * 0.5f;
+    br->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.38f * alpha));
+    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(track.left - 1.0f, track.top - 1.0f, track.right + 1.0f,
+                                                           track.bottom + 1.0f), rr + 1.0f, rr + 1.0f), br);
+    br->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.30f * alpha));
+    dc->FillRoundedRectangle(D2D1::RoundedRect(track, rr, rr), br);
+    br->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f * alpha));
+    const float f = d.Fraction();
+    if (f >= 0.0f) {
+        const float fw = std::max(h, w * f);
+        dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(track.left, track.top, track.left + fw, track.bottom), rr, rr), br);
+    } else {
+        // Size unknown: a third-wide segment that moves one step per update, so the bar says
+        // "data is still coming" without pretending to know how much is left.
+        constexpr int kSteps = 8;
+        const float seg = w * 0.34f;
+        const float x0 = track.left + (w - seg) * static_cast<float>(d.pulse_step % kSteps) / (kSteps - 1);
+        dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x0, track.top, x0 + seg, track.bottom), rr, rr), br);
+    }
+}
+
+void DrawDockDeviceUseDots(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, const D2D1_RECT_F& icon_rect,
+                           bool mic, bool cam, float alpha) noexcept {
+    const float sz = icon_rect.right - icon_rect.left;
+    const float r = std::clamp(sz * 0.085f, 3.0f, 5.5f);
+    float x = icon_rect.left + r * 0.35f;
+    const float y = icon_rect.top + r * 0.35f;
+    auto dot = [&](float red, float green, float blue) {
+        br->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.20f * alpha));
+        dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y + 0.7f), r + 1.3f, r + 1.3f), br);
+        br->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.95f * alpha));
+        dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), r + 1.3f, r + 1.3f), br);
+        br->SetColor(D2D1::ColorF(red, green, blue, alpha));
+        dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), r, r), br);
+        x += r * 2.0f + 2.6f;
+    };
+    if (mic) dot(1.0f, 0.624f, 0.039f); // #FF9F0A
+    if (cam) dot(0.188f, 0.820f, 0.345f); // #30D158
+}
+
+// A ring in the app's colour around a Dock icon asking for attention: it breathes while `pulse`
+// runs, then stays at a steady, quieter level.
+void DrawDockAttentionRing(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, const D2D1_RECT_F& icon_rect,
+                           uint32_t accent_argb, float pulse, float alpha) noexcept {
+    const float sz = icon_rect.right - icon_rect.left;
+    const float gap = std::max(2.5f, sz * 0.07f);
+    const D2D1_RECT_F r{icon_rect.left - gap, icon_rect.top - gap, icon_rect.right + gap, icon_rect.bottom + gap};
+    const float rad = sz * 0.225f + gap;
+    const float level = (0.45f + 0.55f * pulse) * alpha;
+    const uint32_t c = accent_argb ? accent_argb : kDockAttentionFallbackArgb;
+    for (int k = 2; k >= 0; --k) {
+        const float spread = 1.5f + static_cast<float>(k) * 2.2f;
+        br->SetColor(ArgbToColorF(c, level * (0.10f + 0.06f * static_cast<float>(2 - k))));
+        dc->DrawRoundedRectangle(D2D1::RoundedRect(r, rad, rad), br, spread * 2.0f);
+    }
+    br->SetColor(ArgbToColorF(c, level * 0.95f));
+    dc->DrawRoundedRectangle(D2D1::RoundedRect(r, rad, rad), br, std::max(1.6f, sz * 0.035f));
 }
 
 void DrawSysEthernetGlyph(ID2D1Factory* factory, ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br,
@@ -3173,6 +4186,25 @@ void DrawSysBatteryGlyph(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br,
                               1.4f, 1.4f),
             br);
     }
+    // Charging: a bolt across the body, white with a thin dark edge so it reads on any fill.
+    ComPtr<ID2D1Factory> fac;
+    dc->GetFactory(&fac);
+    ComPtr<ID2D1PathGeometry> bolt;
+    ComPtr<ID2D1GeometrySink> sink;
+    if (charging && fac && SUCCEEDED(fac->CreatePathGeometry(&bolt)) && SUCCEEDED(bolt->Open(&sink))) {
+        const float bx = (body.left + body.right) * 0.5f, by = cy;
+        const D2D1_POINT_2F pts[] = {{bx + 1.2f, by - 6.6f}, {bx - 3.6f, by + 0.8f}, {bx - 0.2f, by + 0.8f},
+                                     {bx - 1.4f, by + 6.6f}, {bx + 3.6f, by - 0.9f}, {bx + 0.2f, by - 0.9f}};
+        sink->BeginFigure(pts[0], D2D1_FIGURE_BEGIN_FILLED);
+        sink->AddLines(pts + 1, 5);
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        if (SUCCEEDED(sink->Close())) {
+            br->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.45f * alpha));
+            dc->DrawGeometry(bolt.Get(), br, 1.3f);
+            br->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, alpha));
+            dc->FillGeometry(bolt.Get(), br);
+        }
+    }
 }
 
 void PaintDockSysTooltip(ID2D1Factory* factory, ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br,
@@ -3200,7 +4232,8 @@ void DrawDockSysArea(ID2D1Factory* factory,
                      DockSysSlotKind open_kind,
                      int open_tray_idx,
                      uint8_t battery_low_pct,
-                     const DockBarTextFn& draw_text) noexcept {
+                     const DockBarTextFn& draw_text,
+                     double now_ms) noexcept {
     if (!dock.sys_area_enabled || dock.sys_slots.empty() || dock_alpha <= 0.01f) return;
     const bool vertical = dock.IsVertical();
     ComPtr<ID2D1StrokeStyle> round_st;
@@ -3211,14 +4244,14 @@ void DrawDockSysArea(ID2D1Factory* factory,
     }
 
     // 1. Hairline glass divider separating Trash from .dk-sys
-    if (vertical) {
+    if (vertical && dock.sys_divider_rect.right > dock.sys_divider_rect.left) {
         br->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, (light_text ? 0.22f : 0.14f) * dock_alpha));
         dc->DrawLine(D2D1::Point2F(dock.sys_divider_rect.left, dock.sys_divider_rect.top + 1.0f),
                      D2D1::Point2F(dock.sys_divider_rect.right, dock.sys_divider_rect.top + 1.0f), br, 1.0f);
         br->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, (light_text ? 0.34f : 0.48f) * dock_alpha));
         dc->DrawLine(D2D1::Point2F(dock.sys_divider_rect.left, dock.sys_divider_rect.top),
                      D2D1::Point2F(dock.sys_divider_rect.right, dock.sys_divider_rect.top), br, 1.0f);
-    } else {
+    } else if (!vertical && dock.sys_divider_rect.bottom > dock.sys_divider_rect.top) {
         br->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, (light_text ? 0.22f : 0.14f) * dock_alpha));
         dc->DrawLine(D2D1::Point2F(dock.sys_divider_rect.left + 1.0f, dock.sys_divider_rect.top),
                      D2D1::Point2F(dock.sys_divider_rect.left + 1.0f, dock.sys_divider_rect.bottom), br, 1.0f);
@@ -3240,13 +4273,27 @@ void DrawDockSysArea(ID2D1Factory* factory,
     const uint32_t muted_argb = light_text ? 0x9EFFFFFFu : 0x961D1D1Fu;
     const uint32_t dim_argb = light_text ? 0x48FFFFFFu : 0x401D1D1Fu;
 
-    // 3. Draw every .dk-sys button & live glyph
-    for (const auto& slot : dock.sys_slots) {
+    // 3. Draw every .dk-sys button & live glyph (a lifted slot last, raised on its own plate)
+    auto paint_slot = [&](const DockSysSlotRect& slot) {
         const bool is_open = (open_kind == slot.kind &&
                               (slot.kind != DockSysSlotKind::PinnedTrayApp || open_tray_idx == slot.tray_index));
         const bool is_hot = (hovered_kind == slot.kind &&
                              (slot.kind != DockSysSlotKind::PinnedTrayApp || hovered_tray_idx == slot.tray_index));
-        if (is_open || is_hot) {
+        if (slot.lifted) {
+            // Slightly wider along the axis, inset across it, so the plate stays inside the capsule.
+            const D2D1_RECT_F plate = vertical
+                ? D2D1_RECT_F{slot.rect.left + 2.0f, slot.rect.top - 2.0f, slot.rect.right - 2.0f, slot.rect.bottom + 2.0f}
+                : D2D1_RECT_F{slot.rect.left - 2.0f, slot.rect.top + 2.0f, slot.rect.right + 2.0f, slot.rect.bottom - 2.0f};
+            br->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.16f * dock_alpha));
+            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(plate.left + 0.5f, plate.top + 2.0f,
+                                                                   plate.right + 0.5f, plate.bottom + 2.5f), 10.0f, 10.0f), br);
+            br->SetColor(light_text ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.30f * dock_alpha)
+                                    : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.86f * dock_alpha));
+            dc->FillRoundedRectangle(D2D1::RoundedRect(plate, 10.0f, 10.0f), br);
+            br->SetColor(light_text ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.42f * dock_alpha)
+                                    : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.10f * dock_alpha));
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(plate, 10.0f, 10.0f), br, 0.85f);
+        } else if (is_open || is_hot) {
             const float op = is_open ? (light_text ? 0.24f : 0.16f) : (light_text ? 0.15f : 0.09f);
             br->SetColor(light_text ? D2D1::ColorF(1.0f, 1.0f, 1.0f, op * dock_alpha)
                                     : D2D1::ColorF(0.0f, 0.0f, 0.0f, op * dock_alpha));
@@ -3260,9 +4307,24 @@ void DrawDockSysArea(ID2D1Factory* factory,
         case DockSysSlotKind::PinnedTrayApp: {
             if (slot.tray_index < 0 || static_cast<size_t>(slot.tray_index) >= dock.sys_snap.tray_apps.size()) break;
             const auto& app = dock.sys_snap.tray_apps[static_cast<size_t>(slot.tray_index)];
-            const float isz = 21.0f;
+            // Attention: the icon stays visible (no Windows-style on/off blink); it swells a little and
+            // glows in its own colour for a few breaths, and keeps a red dot until answered.
+            const DockAttentionMark* mark = slot.lifted ? nullptr : dock.TrayAttention(app.key);
+            const float pulse = (mark && !mark->quiet && !dock.focus_mode) ? DockAttentionPulse(mark->since_ms, now_ms) : 0.0f;
+            const float base_isz = 21.0f;
+            const D2D1_RECT_F base_ir{cx - base_isz * 0.5f, cy - base_isz * 0.5f, cx + base_isz * 0.5f, cy + base_isz * 0.5f};
+            const float isz = base_isz * (1.0f + 0.10f * pulse);
             const D2D1_RECT_F ir{cx - isz * 0.5f, cy - isz * 0.5f, cx + isz * 0.5f, cy + isz * 0.5f};
-            if (ID2D1Bitmap* bmp = icon_cache.GetOrLoadExeIcon(dc, app.exe_path, app.hwnd)) {
+            ID2D1Bitmap* tray_bmp = icon_cache.GetOrLoadExeIcon(dc, app.exe_path, app.hwnd);
+            if (pulse > 0.01f) {
+                uint32_t glow = icon_cache.ExeAccent(app.exe_path, app.hwnd);
+                if (!glow) glow = app.accent_argb ? app.accent_argb : kDockAttentionFallbackArgb;
+                br->SetColor(ArgbToColorF(glow, 0.16f * pulse * dock_alpha));
+                dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), base_isz * 0.86f, base_isz * 0.86f), br);
+                br->SetColor(ArgbToColorF(glow, 0.20f * pulse * dock_alpha));
+                dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), base_isz * 0.66f, base_isz * 0.66f), br);
+            }
+            if (ID2D1Bitmap* bmp = tray_bmp) {
                 dc->DrawBitmap(bmp, &ir, dock_alpha, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, nullptr);
             } else {
                 const uint32_t bg = app.accent_argb ? app.accent_argb : 0xFF0A84FFu;
@@ -3274,7 +4336,11 @@ void DrawDockSysArea(ID2D1Factory* factory,
                     draw_text(FirstVisibleDockChar(app.title), ir, 11.0f, true, 0xFFFFFFFFu, dock_alpha);
                 }
             }
-            if (app.badge_count > 0) {
+            if ((dock.focus_mode || (mark && mark->muted)) && (mark || app.badge_count > 0)) {
+                DrawDockAttentionDot(dc, br, base_ir, dock_alpha, /*muted=*/true);
+            } else if (app.badge_count <= 0 && mark) {
+                DrawDockAttentionDot(dc, br, base_ir, dock_alpha);
+            } else if (app.badge_count > 0) {
                 const float bd = 11.0f;
                 const D2D1_RECT_F br_rc{ir.right - bd * 0.62f, ir.top - bd * 0.25f,
                                         ir.right + bd * 0.38f, ir.top + bd * 0.75f};
@@ -3287,6 +4353,23 @@ void DrawDockSysArea(ID2D1Factory* factory,
             break;
         }
         case DockSysSlotKind::TrayOverflow: {
+            // A hidden tray icon asking for attention puts the same red dot on the ⌃, breathing with
+            // the newest such flash.
+            const DockAttentionMark* hidden = nullptr;
+            for (const auto& m : dock.sys_attention) {
+                if (dock.FindSysSlotByKey(L"tray:" + m.key)) continue;
+                if (!hidden || m.since_ms > hidden->since_ms) hidden = &m;
+            }
+            if (hidden) {
+                const float p = (hidden->quiet || dock.focus_mode) ? 0.0f : DockAttentionPulse(hidden->since_ms, now_ms);
+                const float r = 3.0f + 0.9f * p;
+                const D2D1_POINT_2F c{slot.rect.right - 4.5f, slot.rect.top + 6.5f};
+                br->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.95f * dock_alpha));
+                dc->FillEllipse(D2D1::Ellipse(c, r + 1.2f, r + 1.2f), br);
+                br->SetColor((dock.focus_mode || hidden->muted) ? D2D1::ColorF(0.60f, 0.62f, 0.66f, dock_alpha)
+                                             : D2D1::ColorF(1.0f, 0.231f, 0.188f, dock_alpha));
+                dc->FillEllipse(D2D1::Ellipse(c, r, r), br);
+            }
             br->SetColor(ArgbToColorF(muted_argb, dock_alpha));
             if (dock.dock_position == 1) {
                 dc->DrawLine(D2D1::Point2F(cx - 2.0f, cy - 4.0f), D2D1::Point2F(cx + 2.5f, cy), br, 1.55f, round_st.Get());
@@ -3298,6 +4381,16 @@ void DrawDockSysArea(ID2D1Factory* factory,
                 dc->DrawLine(D2D1::Point2F(cx - 4.0f, cy + 1.8f), D2D1::Point2F(cx, cy - 2.4f), br, 1.55f, round_st.Get());
                 dc->DrawLine(D2D1::Point2F(cx, cy - 2.4f), D2D1::Point2F(cx + 4.0f, cy + 1.8f), br, 1.55f, round_st.Get());
             }
+            break;
+        }
+        case DockSysSlotKind::Focus: {
+            if (dock.focus_mode) {
+                br->SetColor(D2D1::ColorF(0.49f, 0.36f, 1.0f, (light_text ? 0.30f : 0.18f) * dock_alpha));
+                dc->FillRoundedRectangle(D2D1::RoundedRect(slot.rect, 9.0f, 9.0f), br);
+            }
+            DrawSysFocusGlyph(factory, dc, br, cx, cy,
+                              dock.focus_mode ? D2D1::ColorF(light_text ? 0.80f : 0.45f, light_text ? 0.72f : 0.32f, 1.0f, dock_alpha)
+                                              : ArgbToColorF(pri_argb, dock_alpha * 0.9f));
             break;
         }
         case DockSysSlotKind::Ime: {
@@ -3332,12 +4425,29 @@ void DrawDockSysArea(ID2D1Factory* factory,
             DrawSysBluetoothGlyph(factory, dc, br, round_st.Get(), cx, cy,
                                   dock.sys_snap.bt_enabled, any_conn,
                                   pri_argb, muted_argb, dim_argb, dock_alpha);
+            // A connected headset, mouse or keyboard running low: the red dot until it is charged.
+            const bool low_device = std::any_of(dock.sys_snap.bt_devices.begin(), dock.sys_snap.bt_devices.end(),
+                [&](const live::DockBluetoothDevice& d) { return d.connected && DockDeviceBatteryLow(d, battery_low_pct); });
+            if (low_device) {
+                DrawDockAttentionDot(dc, br, D2D1::RectF(cx - 8.0f, cy - 9.0f, cx + 8.0f, cy + 7.0f), dock_alpha);
+            }
             break;
         }
-        case DockSysSlotKind::Battery:
-            DrawSysBatteryGlyph(dc, br, cx, cy, dock.sys_snap.battery_pct, dock.sys_snap.battery_charging,
+        case DockSysSlotKind::Battery: {
+            // Horizontal Docks show the percentage beside the glyph; side Docks only the glyph.
+            const bool with_text = !vertical && (slot.rect.right - slot.rect.left) > 44.0f && draw_text;
+            const float gx = with_text ? slot.rect.left + 15.0f : cx;
+            DrawSysBatteryGlyph(dc, br, gx, cy, dock.sys_snap.battery_pct, dock.sys_snap.battery_charging,
                                 battery_low_pct, pri_argb, dim_argb, dock_alpha);
+            if (with_text) {
+                const bool low = !dock.sys_snap.battery_charging &&
+                                 dock.sys_snap.battery_pct <= static_cast<int>(battery_low_pct);
+                draw_text(std::to_wstring(std::clamp(dock.sys_snap.battery_pct, 0, 100)) + L"%",
+                          D2D1::RectF(slot.rect.left + 27.0f, slot.rect.top, slot.rect.right, slot.rect.bottom),
+                          11.0f, true, low ? 0xFFFF453Au : pri_argb, dock_alpha);
+            }
             break;
+        }
         case DockSysSlotKind::Clock: {
             std::wstring tm = dock.sys_snap.time_text;
             std::wstring dt = dock.sys_snap.date_text;
@@ -3363,10 +4473,19 @@ void DrawDockSysArea(ID2D1Factory* factory,
             }
             break;
         }
+        case DockSysSlotKind::Power:
+            DrawSysPowerGlyph(factory, dc, br, round_st.Get(), cx, cy, ArgbToColorF(pri_argb, dock_alpha * 0.9f));
+            break;
         default:
             break;
         }
+    };
+    const DockSysSlotRect* lifted = nullptr;
+    for (const auto& slot : dock.sys_slots) {
+        if (slot.lifted) { lifted = &slot; continue; }
+        paint_slot(slot);
     }
+    if (lifted) paint_slot(*lifted);
 }
 
 void DrawDockPoofEffect(ID2D1DeviceContext* dc,
@@ -3424,14 +4543,21 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
                                int hovered_sys_tray_idx,
                                DockSysSlotKind open_sys_kind,
                                int open_sys_tray_idx,
-                               uint8_t battery_low_pct) noexcept {
+                               uint8_t battery_low_pct,
+                               bool paint_name_tip) noexcept {
     if (!dc || dock.items.empty() || dock.pill_rect.right <= dock.pill_rect.left) return;
 
     ComPtr<ID2D1SolidColorBrush> br;
     if (FAILED(dc->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &br)) || !br) return;
 
-    const D2D1_RECT_F pill = dock.pill_rect;
-    const float rad = dock.pill_radius;
+    float dpi_x = 96.0f, dpi_y = 96.0f;
+    dc->GetDpi(&dpi_x, &dpi_y);
+    const float align_scale = (dc->GetUnitMode() == D2D1_UNIT_MODE_PIXELS || dpi_x <= 1.0f)
+        ? 1.0f
+        : (dpi_x / 96.0f);
+    const AlignedRoundedRect aligned_pill = AlignRoundedRectToPixels(dock.pill_rect, dock.pill_radius, align_scale);
+    const D2D1_RECT_F pill = aligned_pill.rect_dip;
+    const float rad = aligned_pill.radius_dip;
     const bool vertical = dock.IsVertical();
     const bool left_dock = (dock.dock_position == 1);
     const bool dragging = (drag != nullptr && drag->active &&
@@ -3450,19 +4576,25 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
         if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 3, &sc)) && sc) {
             if (vertical) {
                 const float ex = left_dock ? (pill.right - 1.0f) : (pill.left + 1.0f);
-                if (SUCCEEDED(dc->CreateLinearGradientBrush(
-                        D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, pill.top + rad),
-                                                            D2D1::Point2F(0.0f, pill.bottom - rad)),
+                const float y0 = pill.top + rad;
+                const float y1 = pill.bottom - rad;
+                if (y1 > y0 && SUCCEEDED(dc->CreateLinearGradientBrush(
+                        D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, y0),
+                                                            D2D1::Point2F(0.0f, y1)),
                         sc.Get(), &lg)) && lg) {
-                    dc->DrawLine(D2D1::Point2F(ex, pill.top + rad * 0.85f),
-                                 D2D1::Point2F(ex, pill.bottom - rad * 0.85f), lg.Get(), 1.0f);
+                    dc->DrawLine(D2D1::Point2F(ex, y0),
+                                 D2D1::Point2F(ex, y1), lg.Get(), 1.0f);
                 }
-            } else if (SUCCEEDED(dc->CreateLinearGradientBrush(
-                           D2D1::LinearGradientBrushProperties(D2D1::Point2F(pill.left + rad, 0.0f),
-                                                               D2D1::Point2F(pill.right - rad, 0.0f)),
-                           sc.Get(), &lg)) && lg) {
-                dc->DrawLine(D2D1::Point2F(pill.left + rad * 0.85f, pill.top + 1.0f),
-                             D2D1::Point2F(pill.right - rad * 0.85f, pill.top + 1.0f), lg.Get(), 1.0f);
+            } else {
+                const float x0 = pill.left + rad;
+                const float x1 = pill.right - rad;
+                if (x1 > x0 && SUCCEEDED(dc->CreateLinearGradientBrush(
+                        D2D1::LinearGradientBrushProperties(D2D1::Point2F(x0, 0.0f),
+                                                            D2D1::Point2F(x1, 0.0f)),
+                        sc.Get(), &lg)) && lg) {
+                    dc->DrawLine(D2D1::Point2F(x0, pill.top + 1.0f),
+                                 D2D1::Point2F(x1, pill.top + 1.0f), lg.Get(), 1.0f);
+                }
             }
         }
     }
@@ -3479,8 +4611,37 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
     // 2. Render dividers + icons + dynamic contact shadows + notification badges + running dots
     const float dot_bottom_y = pill.bottom - 5.2f;
     const float dot_side_x = left_dock ? (pill.left + 5.2f) : (pill.right - 5.2f);
+    // Icon shadows are soft elliptical falloffs (roughly Gaussian), not solid ellipses: one brush for
+    // the whole frame, moved and scaled per shadow.
+    ComPtr<ID2D1RadialGradientBrush> soft_shadow;
+    {
+        static constexpr D2D1_GRADIENT_STOP kFalloff[] = {
+            {0.00f, {0.0f, 0.0f, 0.0f, 1.00f}}, {0.20f, {0.0f, 0.0f, 0.0f, 0.86f}},
+            {0.40f, {0.0f, 0.0f, 0.0f, 0.58f}}, {0.60f, {0.0f, 0.0f, 0.0f, 0.30f}},
+            {0.80f, {0.0f, 0.0f, 0.0f, 0.10f}}, {1.00f, {0.0f, 0.0f, 0.0f, 0.00f}},
+        };
+        ComPtr<ID2D1GradientStopCollection> stops;
+        if (SUCCEEDED(dc->CreateGradientStopCollection(kFalloff, ARRAYSIZE(kFalloff), &stops))) {
+            dc->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties(D2D1::Point2F(), D2D1::Point2F(), 1.0f, 1.0f),
+                                          stops.Get(), &soft_shadow);
+        }
+    }
+    auto draw_soft_shadow = [&](D2D1_POINT_2F c, float rx, float ry, float alpha) {
+        if (alpha <= 0.002f || rx < 0.5f || ry < 0.5f) return;
+        if (soft_shadow) {
+            soft_shadow->SetCenter(c);
+            soft_shadow->SetRadiusX(rx);
+            soft_shadow->SetRadiusY(ry);
+            soft_shadow->SetOpacity(alpha);
+            dc->FillEllipse(D2D1::Ellipse(c, rx, ry), soft_shadow.Get());
+        } else { // no gradient brush: a faint solid core, still better than nothing
+            br->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, alpha * 0.45f));
+            dc->FillEllipse(D2D1::Ellipse(c, rx * 0.7f, ry * 0.6f), br.Get());
+        }
+    };
     for (size_t i = 0; i < dock.items.size(); ++i) {
         const auto& it = dock.items[i];
+        if (it.draw_size <= 0.0f) continue;
         if (it.kind == DockBarItemKind::Divider) {
             if (vertical) {
                 const float dx0 = pill.left + 13.0f;
@@ -3507,13 +4668,26 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
         }
 
         const bool is_pressed = (!dragging && !it.is_ghost && pressed_index == static_cast<int>(i));
-        const float press_factor = is_pressed ? 0.92f : 1.0f;
+        const float press_factor = dock.flow_style && !dragging && !it.is_ghost
+            ? dock.flow_feedback.PressScale(static_cast<int>(i), is_pressed, now_ms)
+            : (is_pressed ? .92f : 1.f);
         const float sz = it.draw_size * press_factor;
         const float half = sz * 0.5f;
         const float item_alpha = std::clamp(it.slot_factor * 1.25f, 0.0f, 1.0f) *
                                  std::clamp(dock.reveal_progress * 2.2f, 0.0f, 1.0f);
         const D2D1_RECT_F icon_rect = D2D1::RectF(it.draw_cx - half, it.draw_cy - half,
                                                   it.draw_cx + half, it.draw_cy + half);
+
+        if (dock.flow_style && !dragging && !it.is_ghost && dock.flow_feedback.hot == static_cast<int>(i)) {
+            const float half_cell = it.draw_size * .5f + 3.f;
+            const float t = dock.flow_feedback.alpha;
+            const float a = t * t * (3.f - 2.f * t) * item_alpha;
+            br->SetColor(dark_ink ? D2D1::ColorF(0.f, 0.f, 0.f, .085f * a)
+                                  : D2D1::ColorF(1.f, 1.f, 1.f, .15f * a));
+            const auto cell = D2D1::RectF(it.draw_cx - half_cell, it.draw_cy - half_cell,
+                                          it.draw_cx + half_cell, it.draw_cy + half_cell);
+            dc->FillRoundedRectangle(D2D1::RoundedRect(cell, 9.f, 9.f), br.Get());
+        }
 
         // Warm red drop halo around Trash when dragging files onto Recycle Bin
         if (drop_target_mode == 2 && it.kind == DockBarItemKind::Trash) {
@@ -3525,45 +4699,113 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
                 br.Get());
         }
 
-        // Soft elevation contact shadow beneath/beside icon
+        // Soft elevation shadow: at rest a wide ambient falloff plus a tight contact core, as if the
+        // icon sits on the glass; lifted (magnified) the core lets go and the ambient part stays on the
+        // floor, spreading wider and fainter the higher the icon rises.
         if (vertical) {
             const float elev = left_dock ? std::max(0.0f, (it.draw_cx - half) - (pill.left + 12.5f))
                                          : std::max(0.0f, (pill.right - 12.5f) - (it.draw_cx + half));
-            const float sh_alpha = std::clamp(0.17f - elev * 0.004f, 0.04f, 0.17f) * item_alpha;
-            br->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, sh_alpha));
-            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(it.draw_cx, it.draw_cy + half + 1.5f),
-                                          half * 0.68f, 2.4f),
-                            br.Get());
+            const float lift = 1.0f / (1.0f + elev * 0.06f);
+            const D2D1_POINT_2F c{it.draw_cx, it.draw_cy + half + 0.6f};
+            draw_soft_shadow({c.x, c.y + 0.8f}, half * (0.86f + elev * 0.004f), 4.2f, 0.20f * lift * item_alpha);
+            draw_soft_shadow(c, half * 0.64f, 1.9f, 0.16f * std::max(0.0f, 1.0f - elev / 6.0f) * item_alpha);
         } else {
             const float elev = std::max(0.0f, (pill.bottom - 12.5f) - (it.draw_cy + half));
-            const float sh_alpha = std::clamp(0.19f - elev * 0.004f, 0.05f, 0.19f) * item_alpha;
-            br->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, sh_alpha));
-            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(it.draw_cx, pill.bottom - 11.5f),
-                                          half * (0.72f + elev * 0.007f), 2.8f + elev * 0.04f),
-                            br.Get());
+            const float lift = 1.0f / (1.0f + elev * 0.06f);
+            const float floor_y = pill.bottom - 12.5f;
+            draw_soft_shadow({it.draw_cx, floor_y + 1.4f}, half * (0.88f + elev * 0.010f), 4.6f + elev * 0.12f,
+                             0.22f * lift * item_alpha);
+            draw_soft_shadow({it.draw_cx, floor_y + 0.6f}, half * 0.66f, 2.0f,
+                             0.18f * std::max(0.0f, 1.0f - elev / 6.0f) * item_alpha);
         }
 
-        // Real high-res cropped icon bitmap or crisp Apple-style vector squircle
-        DrawDockItemArtwork(dc, br.Get(), icon_cache, it, dock.trash_not_empty,
-                            icon_rect, (is_pressed ? 0.88f : 1.0f) * item_alpha, draw_text);
+        // Attention ring in the app's own colour, under the icon art
+        const DockAttentionMark* attention = it.is_ghost ? nullptr : dock.ItemAttention(it.key);
+        const bool item_muted = !it.is_ghost && std::find(dock.muted_item_keys.begin(), dock.muted_item_keys.end(),
+                                                          it.key) != dock.muted_item_keys.end();
+        if (attention && !dock.focus_mode && !attention->muted) {
+            DrawDockAttentionRing(dc, br.Get(), icon_rect, icon_cache.ItemAccent(it),
+                                  DockAttentionPulse(attention->since_ms, now_ms), item_alpha);
+        }
+
+        // Real high-res cropped icon bitmap or crisp Apple-style vector squircle; the player of the
+        // current media session shows its cover art instead, with a progress ring.
+        const bool is_now_playing = dock.IsNowPlayingItem(it);
+        ID2D1Bitmap* cover = is_now_playing ? icon_cache.GetOrLoadCover(dc, dock.now_playing) : nullptr;
+        if (cover) {
+            DrawDockNowPlayingCover(dc, br.Get(), icon_cache, it, cover, icon_rect, dock.now_playing.playing,
+                                    (is_pressed ? 0.88f : 1.0f) * item_alpha, draw_text);
+        } else {
+            DrawDockItemArtwork(dc, br.Get(), icon_cache, it, dock.trash_not_empty,
+                                icon_rect, (is_pressed ? 0.88f : 1.0f) * item_alpha, draw_text);
+        }
+        if (is_now_playing) {
+            const float progress = dock.now_playing.Progress(now_ms);
+            if (progress >= 0.0f) {
+                DrawDockProgressRing(factory, dc, br.Get(), icon_rect, progress, icon_cache.ItemAccent(it),
+                                     dark_ink, item_alpha);
+            }
+        }
 
         // WacOS / macOS press darkening mask for crisp tactile click feedback
-        if (is_pressed) {
+        if (is_pressed && !dock.flow_style) {
             br->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.24f));
             dc->FillRoundedRectangle(D2D1::RoundedRect(icon_rect, sz * 0.225f, sz * 0.225f), br.Get());
         }
 
         // Unread notification badge pill (WacOS dock.cpp)
-        if (it.badge_count > 0) {
-            DrawDockBadgePill(dc, br.Get(), icon_rect, it.badge_count, draw_text);
+        const bool is_downloads = !it.is_ghost && it.key == L"special:downloads";
+        if (is_downloads && dock.downloads.active > 0) {
+            DrawDockDownloadBar(dc, br.Get(), icon_rect, dock.downloads, item_alpha);
+        }
+        if (dock.focus_mode && (it.badge_count > 0 || attention || (is_downloads && dock.downloads.unseen_finished > 0))) {
+            DrawDockAttentionDot(dc, br.Get(), icon_rect, item_alpha, /*muted=*/true);
+        } else if (item_muted && (it.badge_count > 0 || attention)) {
+            DrawDockAttentionDot(dc, br.Get(), icon_rect, item_alpha, /*muted=*/true);
+        } else if (is_downloads && dock.downloads.unseen_finished > 0) {
+            DrawDockBadgePill(dc, br.Get(), icon_rect, dock.downloads.unseen_finished, draw_text);
+        } else if (it.badge_count > 0) {
+            if (!dock.BadgeDragHides(it.key, now_ms)) DrawDockBadgePill(dc, br.Get(), icon_rect, it.badge_count, draw_text);
+        } else if (attention) {
+            DrawDockAttentionDot(dc, br.Get(), icon_rect, item_alpha);
+        }
+        if (!it.is_ghost && (!dock.mic_item_keys.empty() || !dock.cam_item_keys.empty())) {
+            const bool mic = std::find(dock.mic_item_keys.begin(), dock.mic_item_keys.end(), it.key) != dock.mic_item_keys.end();
+            const bool cam = std::find(dock.cam_item_keys.begin(), dock.cam_item_keys.end(), it.key) != dock.cam_item_keys.end();
+            if (mic || cam) DrawDockDeviceUseDots(dc, br.Get(), icon_rect, mic, cam, item_alpha);
         }
 
-        // Glowing running indicator dot on the outer edge (bottom / left / right)
-        if (it.running) {
+        // 流转栏: a mark per window under the icon (up to 4, flow-bar.html's .dots); the app in front has its first
+        // one long and in colour.
+        if (it.running && dock.flow_style && !(is_now_playing && dock.now_playing.playing)) {
+            const int marks = std::clamp(static_cast<int>(it.windows.size()), 1, 4);
+            const float dot_w = 5.0f, lead_w = 14.0f, mgap = 3.0f;
+            const float ly = pill.bottom - 4.5f;
+            const float total = (it.active ? lead_w : dot_w) + static_cast<float>(marks - 1) * (dot_w + mgap);
+            float mx = it.draw_cx - total * 0.5f;
+            for (int k = 0; k < marks; ++k) {
+                const bool lead = it.active && k == 0;
+                const float lw = lead ? lead_w : dot_w;
+                const D2D1_RECT_F lr = D2D1::RectF(mx, ly - 1.5f, mx + lw, ly + 1.5f);
+                if (lead) {
+                    br->SetColor(D2D1::ColorF(0.42f, 0.82f, 1.0f, 0.95f * item_alpha));
+                } else {
+                    // same ink rule as the Dock's running dots: `dark_ink` => light marks
+                    br->SetColor(dark_ink ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.72f * item_alpha)
+                                          : D2D1::ColorF(0.12f, 0.14f, 0.20f, 0.62f * item_alpha));
+                }
+                dc->FillRoundedRectangle(D2D1::RoundedRect(lr, 1.5f, 1.5f), br.Get());
+                mx += lw + mgap;
+            }
+        } else if (it.running) {
             const D2D1_POINT_2F dot_pt = vertical
                 ? D2D1::Point2F(dot_side_x, it.draw_cy)
                 : D2D1::Point2F(it.draw_cx, dot_bottom_y);
-            if (it.active) {
+            if (is_now_playing && dock.now_playing.playing) {
+                DrawDockEqualizerMark(dc, br.Get(), dot_pt, vertical,
+                                      dark_ink ? D2D1::ColorF(0.12f, 0.14f, 0.20f, 0.86f * item_alpha)
+                                               : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.92f * item_alpha));
+            } else if (it.active) {
                 br->SetColor(D2D1::ColorF(0.42f, 0.82f, 1.0f, 0.48f));
                 dc->FillEllipse(D2D1::Ellipse(dot_pt, vertical ? 3.6f : 5.2f, vertical ? 5.2f : 3.6f), br.Get());
                 br->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
@@ -3580,16 +4822,97 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
         }
     }
 
+    // 2.05. 流转栏 window capsules, popping in one after another inside the unfolding row.
+    const float bar_a = std::clamp(dock.reveal_progress * 2.2f, 0.0f, 1.0f);
+    if (dock.HasAppOverflow()) {
+        const auto draw_page_arrow = [&](const D2D1_RECT_F& r, float direction, bool enabled) {
+            const float cx = (r.left + r.right) * 0.5f, cy = (r.top + r.bottom) * 0.5f;
+            const float ink = dark_ink ? 1.0f : 0.0f;
+            br->SetColor(D2D1::ColorF(ink, ink, ink, (enabled ? 0.11f : 0.04f) * bar_a));
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 11.5f, 11.5f), br.Get());
+            br->SetColor(D2D1::ColorF(ink, ink, ink, (enabled ? 0.90f : 0.30f) * bar_a));
+            const auto point = [&](float along, float cross) {
+                return vertical ? D2D1::Point2F(cx + cross, cy + direction * along)
+                                : D2D1::Point2F(cx + direction * along, cy + cross);
+            };
+            dc->DrawLine(point(-2.0f, -4.5f), point(2.5f, 0.0f), br.Get(), 1.8f);
+            dc->DrawLine(point(2.5f, 0.0f), point(-2.0f, 4.5f), br.Get(), 1.8f);
+        };
+        draw_page_arrow(dock.app_prev_rect, -1.0f, dock.app_page > 0);
+        draw_page_arrow(dock.app_next_rect, 1.0f, dock.app_page + 1 < dock.app_page_count);
+    }
+    if (dock.flow_style && !dock.flow_pills.empty() && dock.flow_pills_clip.right > dock.flow_pills_clip.left + 1.0f) {
+        if (dock.flow_pills_above) {
+            const float tone = dark_ink ? 0.11f : 0.97f;
+            br->SetColor(D2D1::ColorF(tone, tone, tone, 0.96f * bar_a));
+            dc->FillRoundedRectangle(D2D1::RoundedRect(dock.flow_pills_clip, 11.0f, 11.0f), br.Get());
+            const float edge = dark_ink ? 1.0f : 0.0f;
+            br->SetColor(D2D1::ColorF(edge, edge, edge, 0.16f * bar_a));
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(dock.flow_pills_clip, 11.0f, 11.0f), br.Get(), 1.0f);
+        }
+        dc->PushAxisAlignedClip(dock.flow_pills_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        for (size_t i = 0; i < dock.flow_pills.size(); ++i) {
+            const auto& p = dock.flow_pills[i];
+            const float u = dock.FlowPillProgress(i, now_ms);
+            if (u <= 0.0f) continue;
+            // cubic-bezier(.34,1.36,.5,1)-like: a quick rise with a soft overshoot
+            const float c1 = 1.70158f * 0.9f, c3 = c1 + 1.0f, t = u - 1.0f;
+            const float e = 1.0f + c3 * t * t * t + c1 * t * t;
+            const float a = std::clamp(u * 2.4f, 0.0f, 1.0f) * bar_a;
+            const float s = 0.7f + 0.3f * e;
+            const float cx = (p.rect.left + p.rect.right) * 0.5f - 14.0f * (1.0f - e);
+            const float cy = (p.rect.top + p.rect.bottom) * 0.5f;
+            const float hw = (p.rect.right - p.rect.left) * 0.5f * s, hh = (p.rect.bottom - p.rect.top) * 0.5f * s;
+            const D2D1_RECT_F r = D2D1::RectF(cx - hw, cy - hh, cx + hw, cy + hh);
+            // The row clip hides the rest even while the title springs are still
+            // advancing. Skip text shaping for fully clipped cards, keeping a fringe for AA.
+            if (r.left > dock.flow_pills_clip.right + 2.f || r.right < dock.flow_pills_clip.left - 2.f) continue;
+            const bool hot = static_cast<int>(i) == dock.flow_hot_pill;
+            const bool pressed = hot && dock.flow_pill_pressed;
+            // flow-bar.html: a press squeezes the capsule to 0.93.
+            const float pk = pressed ? 0.93f : 1.0f;
+            const float qcx = (r.left + r.right) * 0.5f, qcy = (r.top + r.bottom) * 0.5f;
+            const D2D1_RECT_F rp = D2D1::RectF(qcx - (r.right - r.left) * 0.5f * pk, qcy - (r.bottom - r.top) * 0.5f * pk,
+                                               qcx + (r.right - r.left) * 0.5f * pk, qcy + (r.bottom - r.top) * 0.5f * pk);
+            // Quiet glass chips (#ffffff12, hovered #ffffff26, the window in front #ffffff1c with a faint rim);
+            // on a light bar the same steps in dark ink.
+            const float ink = dark_ink ? 1.0f : 0.0f;
+            const float fill_a = hot ? (dark_ink ? 0.15f : 0.11f)
+                                     : (p.focused ? (dark_ink ? 0.11f : 0.085f) : (dark_ink ? 0.07f : 0.055f));
+            br->SetColor(D2D1::ColorF(ink, ink, ink, fill_a * a));
+            dc->FillRoundedRectangle(D2D1::RoundedRect(rp, 7.0f * s * pk, 7.0f * s * pk), br.Get());
+            if (p.focused) {
+                br->SetColor(D2D1::ColorF(ink, ink, ink, (dark_ink ? 0.22f : 0.16f) * a));
+                dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(rp.left + 0.5f, rp.top + 0.5f, rp.right - 0.5f, rp.bottom - 0.5f),
+                                                           6.5f * s * pk, 6.5f * s * pk), br.Get(), 1.0f);
+            }
+            if (draw_text && a > 0.05f && !p.title.empty()) {
+                // The cached DirectWrite layout trims to the animated width with an
+                // ellipsis. Keep the original UTF-16 text intact for shaping.
+                const float inset = (p.overflow ? 6.f : 9.f) * s * pk;
+                const uint32_t col = dark_ink ? 0xFFE9EEF7u : 0xFF1D2129u;
+                draw_text(p.title, D2D1::RectF(rp.left + inset, rp.top, rp.right - inset, rp.bottom),
+                          10.5f * s, p.focused, col, a);
+            }
+        }
+        dc->PopAxisAlignedClip();
+    }
+
+
+
     // 2.2. Unified .dk-sys system status & tray area at right/bottom end of Dock
     const float dock_alpha = std::clamp(dock.reveal_progress * 2.2f, 0.0f, 1.0f);
     DrawDockSysArea(factory, dc, br.Get(), icon_cache, dock, dark_ink, dock_alpha,
                     hovered_sys_kind, hovered_sys_tray_idx,
                     open_sys_kind, open_sys_tray_idx,
-                    battery_low_pct, draw_text);
+                    battery_low_pct, draw_text, now_ms);
 
     // 2.5. macOS "Poof" smoke cloud animation when unpinning an icon by dragging out
     if (dock.HasActivePoof(now_ms)) {
         DrawDockPoofEffect(dc, br.Get(), dock.poof, dock.effective_base_icon, dark_ink, now_ms);
+    }
+    if (dock.HasActiveBadgeDrag(now_ms)) {
+        DrawDockBadgeDrag(factory, dc, br.Get(), dock, draw_text, now_ms);
     }
 
     // 2.8. Floating icon being dragged (reorder or drag-out-to-unpin with "移除" pill)
@@ -3599,10 +4922,9 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
         const float half = sz * 0.5f;
         const D2D1_RECT_F dr{drag->cursor_x - half, drag->cursor_y - half,
                              drag->cursor_x + half, drag->cursor_y + half};
-        // Lifted drop shadow
-        br->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, drag->drag_out ? 0.14f : 0.28f));
-        dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(dr.left + 1.0f, dr.top + 6.0f, dr.right + 1.0f, dr.bottom + 7.0f),
-                                                   sz * 0.225f, sz * 0.225f), br.Get());
+        // Lifted drop shadow: a soft falloff that sits lower and wider than the icon, as if held up
+        draw_soft_shadow({drag->cursor_x + 0.5f, drag->cursor_y + half * 0.30f}, half * 1.06f, half * 0.92f,
+                         drag->drag_out ? 0.20f : 0.34f);
         DrawDockItemArtwork(dc, br.Get(), icon_cache, src, dock.trash_not_empty,
                             dr, (drag->drag_out && src.pinned) ? 0.52f : 0.96f, draw_text);
         if (drag->drag_out && src.pinned) {
@@ -3622,17 +4944,32 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
     }
 
     // 3. Floating dark frosted tooltip pill facing hovered icon or .dk-sys slot (hidden while dragging or panel open)
-    if (!dragging && open_sys_kind == DockSysSlotKind::None) {
+    if (paint_name_tip && !dragging && open_sys_kind == DockSysSlotKind::None) {
         if (hovered_sys_kind != DockSysSlotKind::None) {
             if (const auto* s = dock.FindSysSlot(hovered_sys_kind, hovered_sys_tray_idx)) {
                 PaintDockSysTooltip(factory, dc, br.Get(), *s, canvas_w_dip, canvas_h_dip,
                                     dock.dock_position, measure_text, draw_text);
             }
         } else if (tooltip_index >= 0 && tooltip_index < static_cast<int>(dock.items.size()) &&
+                   dock.items[static_cast<size_t>(tooltip_index)].draw_size > 0.0f &&
                    dock.items[static_cast<size_t>(tooltip_index)].kind != DockBarItemKind::Divider) {
-            PaintDockTooltip(factory, dc, br.Get(), dock.items[static_cast<size_t>(tooltip_index)],
-                             tooltip_alpha, canvas_w_dip, canvas_h_dip, dock.dock_position,
-                             measure_text, draw_text);
+            DockBarItem tip_item = dock.items[static_cast<size_t>(tooltip_index)];
+            if (dock.flow_style) {
+                // 流转栏's icons sit inside the bar: anchor the name tip to the bar's top edge, not the icon's,
+                // so it floats clear of the glass instead of sitting on its rim.
+                const float icon_top = tip_item.draw_cy - tip_item.draw_size * 0.5f;
+                const float rim = pill.top - 3.0f;
+                if (icon_top > rim) tip_item.draw_cy -= icon_top - rim;
+            }
+            if (tip_item.key == L"special:downloads" && (dock.downloads.active > 0 || dock.downloads.unseen_finished > 0)) {
+                DockBarItem labelled = tip_item;
+                labelled.title = DockDownloadsLabel(dock.downloads);
+                PaintDockTooltip(factory, dc, br.Get(), labelled, tooltip_alpha, canvas_w_dip, canvas_h_dip,
+                                 dock.dock_position, measure_text, draw_text);
+            } else {
+                PaintDockTooltip(factory, dc, br.Get(), tip_item, tooltip_alpha, canvas_w_dip, canvas_h_dip,
+                                 dock.dock_position, measure_text, draw_text);
+            }
         }
     }
 }

@@ -571,6 +571,29 @@ int wmain(int argc, wchar_t** argv) {
                 failures += !ok;
                 std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", file.filename().string().c_str());
 
+                // Mid-drag: the 微信 tray icon lifted over 音量, neighbours already slid into its old place.
+                if (const auto* tray0 = live.dock.FindSysSlotByKey(L"tray:demo:wechat")) {
+                    const auto* vol = live.dock.FindSysSlotByKey(L"volume");
+                    render::LiquidDockBarState dragged = live.dock;
+                    dragged.sys_drag.active = true;
+                    dragged.sys_drag.order_key = tray0->order_key;
+                    dragged.sys_drag.grab_offset = (tray0->rect.right - tray0->rect.left) * 0.5f;
+                    dragged.sys_drag.cursor_axis = vol ? (vol->rect.left + vol->rect.right) * 0.5f + 6.0f : 0.0f;
+                    dragged.sys_slot_offsets.clear();
+                    dragged.ComputeGeometry({0, 0, 960, 540}, dst.settings, -1.0f, 0.0f, 0.0);
+                    render::LiveTileRuntimeData drag_live = live;
+                    drag_live.dock = dragged;
+                    render::DesktopInteractionState drag_inter = inter;
+                    drag_inter.dock_sys_hovered_kind = render::DockSysSlotKind::None;
+                    const auto* lifted = dragged.FindSysSlotByKey(L"tray:demo:wechat");
+                    const auto dfile = out / (dark ? "dock-sys-drag-dark.png" : "dock-sys-drag-light.png");
+                    const bool dok = lifted && lifted->lifted &&
+                                     renderer.RenderCompositePng(dfile.wstring(), dst, {}, {}, drag_live, drag_inter);
+                    ++frames;
+                    failures += !dok;
+                    std::printf("[%s] %s\n", dok ? "PASS" : "FAIL", dfile.filename().string().c_str());
+                }
+
                 // Export frosted glass Dock System Panel snapshots (TrayOverflow, Volume, Battery, Clock)
                 overlays::DesktopOverlayController ov;
                 if (ov.Initialize({})) {
@@ -588,9 +611,104 @@ int wmain(int argc, wchar_t** argv) {
                         failures += !pok;
                         std::printf("[%s] %s\n", pok ? "PASS" : "FAIL", pfile.filename().string().c_str());
                     }
+                    // The 日历 panel on months with holidays: 春节 2026 with its 班 days (02-14 picked), and 国庆 /
+                    // 中秋 (10-03 picked), with three 通知 rows (unread first) and the clock pinned for their times.
+                    {
+                        SYSTEMTIME st{};
+                        GetLocalTime(&st);
+                        const int64_t now_ms = 1796000000000;   // fixed, so the rows read "刚刚 / 12 分钟前 / 3 小时前"
+                        ov.SetDockPanelClockForTest(now_ms);
+                        std::vector<live::DockNotice> notices(3);
+                        notices[0] = {L"c:\\windows\\explorer.exe", L"微信", L"文件传输助手", L"C:\\Windows\\explorer.exe", nullptr,
+                                      now_ms - 20000, 3, true};
+                        notices[1] = {L"c:\\windows\\notepad.exe", L"QQ", L"产品讨论群", L"C:\\Windows\\notepad.exe", nullptr,
+                                      now_ms - 12 * 60000, 1, true};
+                        notices[2] = {L"c:\\windows\\system32\\mspaint.exe", L"钉钉", L"", L"C:\\Windows\\System32\\mspaint.exe",
+                                      nullptr, now_ms - 3 * 3600000, 2, false};
+                        ov.SetDockNotices(notices, false);
+                        struct CalView { int y, m, d; const char* name; };
+                        const CalView views[] = {{2026, 2, 14, "clock-spring"}, {2026, 10, 3, "clock-national"}};
+                        for (const auto& v : views) {
+                            const int offset = (v.y - st.wYear) * 12 + (v.m - st.wMonth);
+                            const auto pfile = out / (std::string("dock-panel-") + v.name + (dark ? "-dark.png" : "-light.png"));
+                            const bool pok = ov.SaveDockPanelSnapshot(pfile.wstring().c_str(), overlays::DockPanelKind::Clock,
+                                                                      live.dock.sys_snap, dark, 1, 20, std::nullopt, offset,
+                                                                      model::CivilDate{v.y, v.m, v.d});
+                            ++frames;
+                            failures += !pok;
+                            std::printf("[%s] %s\n", pok ? "PASS" : "FAIL", pfile.filename().string().c_str());
+                        }
+                        ov.SetDockNotices({}, false);
+                        ov.SetDockPanelClockForTest(0);
+                    }
+                    // The ⌃ panel while a hidden tray app asks for attention: listed first, red dot, named in the header.
+                    ov.SetDockPanelAttention({L"demo:everything"});
+                    const auto afile = out / (dark ? "dock-panel-tray-attention-dark.png" : "dock-panel-tray-attention-light.png");
+                    const bool aok = ov.SaveDockPanelSnapshot(afile.wstring().c_str(), overlays::DockPanelKind::TrayOverflow,
+                                                              live.dock.sys_snap, dark, 1, 20);
+                    ov.SetDockPanelAttention({});
+                    ++frames;
+                    failures += !aok;
+                    std::printf("[%s] %s\n", aok ? "PASS" : "FAIL", afile.filename().string().c_str());
+                    // ⏻ panel: the list, and 关机 / 注销 waiting on their countdown.
+                    const std::pair<std::optional<live::SystemPowerAction>, const char*> power_views[] = {
+                        {std::nullopt, "power"},
+                        {live::SystemPowerAction::Shutdown, "power-confirm-shutdown"},
+                        {live::SystemPowerAction::SignOut, "power-confirm-signout"},
+                    };
+                    {
+                        // ⏻ sits after the clock.
+                        const auto* pw = live.dock.FindSysSlotByKey(L"power");
+                        const auto* ck = live.dock.FindSysSlotByKey(L"clock");
+                        const bool slot_ok = pw && ck && pw->kind == render::DockSysSlotKind::Power &&
+                                             pw->rect.left >= ck->rect.right - 0.5f;
+                        std::printf("[%s] dock power slot after the clock\n", slot_ok ? "PASS" : "FAIL");
+                        failures += !slot_ok;
+                        // A drag order saved before ⏻ existed (clock moved first): ⏻ follows the clock,
+                        // not the end of the capsule.
+                        auto ordered_settings = dst.settings;
+                        ordered_settings.dock_sys_order = {L"clock", L"volume", L"network"};
+                        render::LiquidDockBarState ordered = live.dock;
+                        ordered.sys_slot_offsets.clear();
+                        ordered.ComputeGeometry({0, 0, 960, 540}, ordered_settings, -1.0f, 0.0f, 0.0);
+                        const auto* opw = ordered.FindSysSlotByKey(L"power");
+                        const auto* ock = ordered.FindSysSlotByKey(L"clock");
+                        const auto* ovol = ordered.FindSysSlotByKey(L"volume");
+                        const bool order_ok = opw && ock && ovol && opw->rect.left >= ock->rect.right - 0.5f &&
+                                              opw->rect.right <= ovol->rect.left + 0.5f;
+                        std::printf("[%s] dock power slot keeps its place in an older saved order\n",
+                                    order_ok ? "PASS" : "FAIL");
+                        failures += !order_ok;
+                    }
+                    for (const auto& [confirm, name] : power_views) {
+                        const auto pfile = out / (std::string("dock-panel-") + name + (dark ? "-dark.png" : "-light.png"));
+                        const bool pok = ov.SaveDockPanelSnapshot(pfile.wstring().c_str(), overlays::DockPanelKind::Power,
+                                                                  live.dock.sys_snap, dark, 1, 20, confirm);
+                        ++frames;
+                        failures += !pok;
+                        std::printf("[%s] %s\n", pok ? "PASS" : "FAIL", pfile.filename().string().c_str());
+                    }
                     ov.Shutdown();
                 }
             }
+        }
+
+        // ⏻ panel commands and the Start menu's shutdown flags (nothing is run here).
+        {
+            using PA = live::SystemPowerAction;
+            bool ok = true;
+            for (const PA a : {PA::Lock, PA::Sleep, PA::SignOut, PA::Restart, PA::Shutdown}) {
+                ok = ok && live::ParseSystemPowerAction(live::SystemPowerActionKey(a)) == a;
+                ok = ok && live::SystemPowerActionNeedsConfirm(a) == (a != PA::Lock && a != PA::Sleep);
+            }
+            ok = ok && !live::ParseSystemPowerAction("reboot") && !live::ParseSystemPowerAction("");
+            ok = ok && live::SystemShutdownFlags(PA::Restart, true, true) == (SHUTDOWN_RESTART | SHUTDOWN_RESTARTAPPS);
+            ok = ok && live::SystemShutdownFlags(PA::Restart, false, true) == SHUTDOWN_RESTART;
+            ok = ok && live::SystemShutdownFlags(PA::Shutdown, true, true) == (SHUTDOWN_POWEROFF | SHUTDOWN_HYBRID);
+            ok = ok && live::SystemShutdownFlags(PA::Shutdown, true, false) == SHUTDOWN_POWEROFF;
+            ok = ok && live::SystemShutdownFlags(PA::SignOut, true, true) == 0;
+            std::printf("[%s] power actions: keys, confirmation, restart-apps / fast-startup flags\n", ok ? "PASS" : "FAIL");
+            failures += !ok;
         }
 
         // Wired Ethernet desktop PC (.dk-sys hides Battery & BT, draws Monitor+RJ45 Ethernet glyph,

@@ -24,11 +24,44 @@ bool Has(D2D1_RECT_F r) { return r.right>r.left && r.bottom>r.top; }
 bool Inside(D2D1_RECT_F r,D2D1_RECT_F outer) { return !Has(r) || (r.left>=outer.left-.1f && r.right<=outer.right+.1f && r.top>=outer.top-.1f && r.bottom<=outer.bottom+.1f); }
 bool Apart(D2D1_RECT_F a,D2D1_RECT_F b) { return !Has(a)||!Has(b)||a.right<=b.left+.1f||b.right<=a.left+.1f||a.bottom<=b.top+.1f||b.bottom<=a.top+.1f; }
 }
+// The card a catalog item has on 发现, whichever form it takes: its quick-settings card, its
+// showcase card (a plugin without quick settings to show), or a grid card.
+const pulse::ui::SettingsLayout::StoreCard& ItemCard(const pulse::ui::SettingsLayout& l, size_t i) {
+    for (const auto& q : l.store_generic_quick) if (q.item_index == static_cast<int>(i)) return q.card;
+    for (const auto& sc : l.store_showcases) if (sc.item_index == static_cast<int>(i)) return sc.card;
+    return l.store_items[i];
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     using namespace pulse;
     using S=ExtensionStoreView::State;
     l10n::Initialize(GetModuleHandleW(nullptr),L"en-US");
+    if (argc == 2 && std::strcmp(argv[1], "--search-pack") == 0) {
+        for (float width : {440.f, 680.f, 1040.f}) for (float scale : {1.f, 1.5f, 2.f}) {
+            for (int state : {0, 1, 2, 3, 4, 5}) {
+                WindowViewModel vm;
+                vm.settings_page = 8;
+                vm.settings_ui_font_scale = 125;
+                vm.settings_store_browse = vm.settings_store_installed = false;
+                vm.settings_content_pack_state = state;
+                SettingsLayout l;
+                l.content = D2D1::RectF(0, 0, width * scale, 8000 * scale);
+                LayoutSettingsPacks(l, vm, scale, 60 * scale, nullptr);
+                Check(Has(l.pack_content_card) && Has(l.pack_content_primary) &&
+                      Inside(l.pack_content_primary, l.pack_content_card) &&
+                      Inside(l.pack_content_card, l.content) && l.pack_content_desc_h > 0 &&
+                      l.pack_content_card.top >= l.pack_search_section.bottom &&
+                      l.pack_ai_section.top > l.pack_content_card.bottom,
+                      "search pack and primary action fit between search and AI headings");
+                Check(pack_text::ContentReady(vm) == (state <= 1) &&
+                      pack_text::ContentAvailable(vm) == (state != 5),
+                      "only a verified search pack shows index management");
+            }
+        }
+        std::printf("%d cases, %d failures\n", cases, failures);
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::strcmp(argv[1], "--status-notices") == 0) {
         using K = fluent::InfoBarKind;
         ExtensionStoreView notices;
@@ -154,23 +187,48 @@ int main(int argc, char** argv) {
             v.items[1].id = "pulse.desktop"; v.items[1].name = L"Desktop"; v.items[1].official = true;
             v.items[2].id = "pulse.7zip"; v.items[2].name = L"7-Zip"; v.items[2].official = true;
             v.items[2].category = L"archive"; v.items[2].settings_package = 0;
-            { ExtensionQuickCardView q; q.item_index = 2; q.available = true; v.quick_cards.push_back(q); }
+            {
+                ExtensionQuickCardView q; q.item_index = 2; q.available = true;
+                ExtensionQuickControlView sw; sw.kind = 0; sw.action = static_cast<int>(PackAction::StoreQuickControlBase);
+                q.rows.push_back({L"Smart extract", L"", {sw}});
+                v.quick_cards.push_back(q);
+            }
+            v.featured = {2, 1};  // 精选 opens on 7-Zip
             for (auto& item : v.items) { item.button_label = L"Update"; item.action_enabled = true; }
             for (int filter : {0, 1, 2}) {
                 v.category = filter == 1 ? 1 : 0; v.search = filter == 2 ? L"Desktop" : L"";
+                v.featured_index = 0;
                 SettingsLayout l; l.content = D2D1::RectF(0, 0, width*scale, 4000*scale);
                 LayoutSettingsPacks(l, vm, scale, 60*scale, nullptr);
-                if (filter != 1) Check(Has(l.store_items[1].button) && Hit(l, vm, l.store_items[1].button) == 10001,
+                if (filter == 2) Check(Has(ItemCard(l, 1).button) && Hit(l, vm, ItemCard(l, 1).button) == 10001,
                     "desktop update retains catalog index after grouping/search");
                 if (filter != 2) {
-                    Check(Has(l.store_items[2].button) && Hit(l, vm, l.store_items[2].button) == 10002,
+                    // 7-Zip stands once, as its quick-settings card (in 精选 on 发现): its update is that card's button.
+                    Check(!Has(l.store_items[2].bounds) && l.store_generic_quick.size() == 1 &&
+                          Hit(l, vm, l.store_generic_quick[0].card.button) == 10002,
                         "7zip update retains distinct catalog index after grouping/filter");
                     Check(!l.store_generic_quick.empty() && l.store_generic_quick[0].item_index == 2 &&
-                        Hit(l, vm, l.store_generic_quick[0].card.button) == 10002,
-                        "7zip quick-settings card update uses the same package as its own grid card");
+                        !l.store_generic_quick[0].controls.empty() &&
+                        Hit(l, vm, l.store_generic_quick[0].controls[0].bounds) == static_cast<int>(PackAction::StoreQuickControlBase),
+                        "7zip quick-settings card keeps its package's update and its own settings controls");
                 }
-                if (filter == 1) Check(!Has(l.store_items[1].button), "archive filter removes desktop hit rectangle");
-                if (filter == 2) Check(!Has(l.store_items[2].button), "desktop search removes 7zip hit rectangle");
+                if (filter == 0) {
+                    Check(l.store_featured.on && l.store_featured.item_index == 2 && l.store_generic_quick[0].banner &&
+                          Inside(l.store_generic_quick[0].card.bounds, l.store_featured.bounds),
+                        "精选 shows 7-Zip as its own quick-settings card");
+                    // Desktop, its other slide, stands nowhere else; its own slide offers its update.
+                    Check(!Has(ItemCard(l, 1).bounds) && Has(ItemCard(l, 0).bounds), "an item 精选 cycles is not listed again");
+                    v.featured_index = 1;
+                    SettingsLayout o; o.content = l.content;
+                    LayoutSettingsPacks(o, vm, scale, 60*scale, nullptr);
+                    Check(o.store_featured.item_index == 1 && Has(ItemCard(o, 1).button) && Hit(o, vm, ItemCard(o, 1).button) == 10001 &&
+                          o.store_generic_quick.empty(),
+                        "desktop update keeps its catalog index on its 精选 slide; 7-Zip is not listed meanwhile");
+                    v.featured_index = 0;
+                }
+                else Check(!l.store_featured.on, "a category chip or a search hides 精选");
+                if (filter == 1) Check(!Has(ItemCard(l, 1).button), "archive filter removes desktop hit rectangle");
+                if (filter == 2) Check(!Has(ItemCard(l, 2).button), "desktop search removes 7zip hit rectangle");
             }
         }
         std::printf("Update actions: %d cases, %d failures\n", cases, failures);
@@ -221,6 +279,24 @@ int main(int argc, char** argv) {
                 Check(Apart(l.store_restart,l.store_notice) && l.store_manage.top>(std::max)(l.store_restart.bottom,l.store_notice.bottom),"notice restart and management surfaces remain separated in each state");
                 Check((Hit(l,vm,l.store_refresh)==static_cast<int>(PackAction::StoreRefresh))==(state!=S::Loading),"refresh disabled while loading only");
             }
+            {
+                // The catalog notice carries its own 刷新, beside the message or below it when narrow.
+                auto& sv=vm.settings_store_view;
+                sv.state=S::Offline;
+                sv.notice=L"Can't reach the store right now. Showing the catalog updated 3 days ago.\nRetrying automatically in 25 s.";
+                sv.notice_refresh=true;
+                auto l=layout();
+                const auto b=l.store_notice_button, bar=l.store_notice_surface;
+                Check(Has(b) && b.left>=bar.left && b.right<=bar.right && b.top>=bar.top && b.bottom<=bar.bottom,"catalog notice refresh sits inside its banner");
+                Check(Apart(b,l.store_notice),"catalog notice refresh never covers the message");
+                Check(Hit(l,vm,b)==static_cast<int>(PackAction::StoreNoticeRefresh),"catalog notice refresh is reachable");
+                Check(Apart(l.store_restart,l.store_notice_surface) && l.store_restart.top>=bar.bottom,"restart message stays below the catalog notice");
+                sv.busy=true; l=layout();
+                Check(Hit(l,vm,l.store_notice_button)<0,"catalog notice refresh is disabled while busy");
+                sv.busy=false; sv.notice_refresh=false; l=layout();
+                Check(!Has(l.store_notice_button),"notices without an action have no button");
+                sv.state=S::Online;
+            }
             vm.settings_store_view.busy=true;
             vm.settings_store_view.items={
                 {L"A real item",L"A long summary provided by the application.",L"Publisher",L"1.0",L"Ready",L"Install",true},
@@ -229,23 +305,37 @@ int main(int argc, char** argv) {
             auto l=layout();
             Check(l.store_items.size()==3 && !Has(l.store_empty),"only supplied items appear in original order");
             Check(Hit(l,vm,l.store_cancel)==static_cast<int>(PackAction::StoreCancel) && Hit(l,vm,l.store_refresh)<0,"busy exposes cancel and disables refresh");
-            Check(Hit(l,vm,l.store_items[0].button)==10000,"enabled item emits base plus index");
-            Check(Hit(l,vm,l.store_items[0].icon)==static_cast<int>(PackAction::StoreItemDetailBase),"clicking store card body opens its detail page");
-            Check(Hit(l,vm,l.store_items[1].button)<0,"disabled item never emits a fake click");
+            Check(Hit(l,vm,ItemCard(l,0).button)==10000,"enabled item emits base plus index");
+            Check(Hit(l,vm,ItemCard(l,0).icon)==static_cast<int>(PackAction::StoreItemDetailBase),"clicking store card body opens its detail page");
+            Check(Has(ItemCard(l,1).button) && Hit(l,vm,ItemCard(l,1).button)<0,"disabled item never emits a fake click");
             vm.settings_store_view.items[1].action_enabled=true;
-            Check(Hit(l,vm,l.store_items[1].button)==10001,"enabled later item preserves catalog index");
+            Check(Hit(l,vm,ItemCard(l,1).button)==10001,"enabled later item preserves catalog index");
             vm.settings_store_view.items[1].action_enabled=false;
-            Check(!Has(l.store_items[2].button),"empty action label has no button");
-            bool fits=true;
-            for(const auto& c:l.store_items) {
-                fits &= c.bounds.left>=20*scale && c.bounds.right<=(width-20)*scale &&
-                    c.name.bottom<=c.publisher.top && c.publisher.bottom<=c.summary.top &&
-                    c.summary.bottom<=(Has(c.status)?c.status.top:c.version.top) &&
-                    (!Has(c.status)||c.status.bottom<=c.version.top);
-                for(auto r:{c.icon,c.name,c.publisher,c.summary,c.status,c.version,c.button,c.settings}) fits &= Inside(r,c.bounds);
-                fits &= Apart(c.version,c.button) && Apart(c.button,c.settings);
+            Check(!Has(ItemCard(l,2).button),"empty action label has no button");
+            // Grid cards (the packs: catalog plugins are wide cards now) keep their footer: the version
+            // or state line beside the actions, under the summary.
+            bool fits=!l.store_packs.empty();
+            for(const auto& c:l.store_packs) {
+                const auto foot=Has(c.state)?c.state:c.meta;
+                fits &= c.bounds.left>=20*scale-0.5f && c.bounds.right<=(width-20)*scale+0.5f &&
+                    c.name.bottom<=c.publisher.top && c.publisher.bottom<=c.summary.top && c.summary.bottom<=foot.top;
+                for(auto r:{c.icon,c.name,c.publisher,c.summary,c.meta,c.state,c.button,c.secondary}) fits &= Inside(r,c.bounds);
+                fits &= Apart(foot,c.button) && Apart(c.button,c.secondary) && Apart(foot,c.secondary);
             }
             Check(fits,"card fields stay contained and vertically separated with side-by-side footer actions");
+            // A plugin's wide card: header fields in order, everything inside it, its actions apart.
+            bool wide_fits=!l.store_showcases.empty();
+            for(const auto& sc:l.store_showcases) {
+                const auto& c=sc.card;
+                wide_fits &= c.bounds.left>=20*scale-0.5f && c.bounds.right<=(width-20)*scale+0.5f &&
+                    c.name.bottom<=c.publisher.top+0.5f && c.publisher.bottom<=c.summary.top+0.5f;
+                for(auto r:{c.icon,c.name,c.publisher,c.summary,c.button,c.settings,sc.intro_title,sc.intro,sc.highlights_title,sc.stage,sc.stage_caption,sc.art})
+                    wide_fits &= Inside(r,c.bounds);
+                for(const auto& h:sc.highlights) wide_fits &= Inside(h,c.bounds) && Apart(h,sc.stage);
+                wide_fits &= Apart(c.button,c.settings) && Apart(sc.intro,sc.stage) && Inside(sc.art,sc.stage) &&
+                    sc.section.top>=c.summary.bottom && sc.intro_title.top>=sc.section.top;
+            }
+            Check(wide_fits,"a plugin's wide card keeps its header, description, highlights and sketch inside it, apart");
             {
                 // An installed extension with a settings page leads its section, full width, with 设置.
                 auto featured=vm.settings_store_view;
@@ -268,14 +358,134 @@ int main(int argc, char** argv) {
                 const bool apart=Apart(c.settings,c.button);
                 Check(apart && c.settings.left>=c.bounds.left && c.settings.right<=c.bounds.right && c.settings.bottom<=c.bounds.bottom &&
                       (c.version.right<=c.settings.left+0.5f || c.settings.top>=c.version.bottom),"settings button stays inside the card beside or below the version");
-                Check(f.store_items[0].bounds.top>=card_bottom || f.store_items[0].bounds.bottom<=c.bounds.top,"grid cards do not overlap the featured card");
-                Check(Has(f.store_items[2].bounds) && Apart(f.store_items[2].bounds,c.bounds) && !f.store_items[2].feature &&
-                    Hit(f,fvm,f.store_items[2].settings)==Hit(f,fvm,c.settings),"featured extension also has a separate grid card sharing the same settings action");
+                Check(Has(ItemCard(f,0).bounds) && Apart(ItemCard(f,0).bounds,c.bounds),"grid cards do not overlap the featured card");
+                // One card per plugin: the quick-settings card stands in its section's list in place
+                // of the plugin's grid card, under that section's header, not as an area of its own.
+                Check(!Has(f.store_items[2].bounds) && store_view::Has(f.store_community_section) &&
+                      c.bounds.top >= f.store_community_section.bottom - 0.5f,
+                      "a plugin with quick settings stands once, in its section's list");
                 Check(f.store_trust.top>=card_bottom && f.store_manage.top>=f.store_trust.bottom,"trust note and official link follow the cards");
             }
             {
+                // A section's cards share the tallest one's height, and their actions one baseline,
+                // however much status text each has.
+                bool level=true;
+                for(size_t i=1;i<l.store_items.size();++i) {
+                    const auto& a=l.store_items[0];const auto& c=l.store_items[i];
+                    level &= std::abs((a.bounds.bottom-a.bounds.top)-(c.bounds.bottom-c.bounds.top))<0.5f;
+                    if(Has(a.version)&&Has(c.version)) level &= std::abs((a.bounds.bottom-a.version.bottom)-(c.bounds.bottom-c.version.bottom))<0.5f;
+                }
+                Check(level,"a section's cards are as tall as each other and end their actions on one line");
+            }
+            {
+                // 精选: the item's own full-width card over the page, one at a time, its place and
+                // ‹ a dot per slide › in a foot under it; the items it cycles stand nowhere else.
+                auto fvm=vm; auto& fv=fvm.settings_store_view;
+                fv.featured={0,1,2}; fv.featured_index=0;
+                fv.items[0].settings_package=0; fv.items[0].installed=true; fv.items[0].enabled=true;  // 全部设置
+                fv.items[1].description=L"A longer introduction.\nIt runs over several lines.\nSo this slide is the tallest.";
+                auto banner=[&]() {
+                    SettingsLayout f; f.content=D2D1::RectF(0,0,width*scale,1000*scale);
+                    LayoutSettingsPacks(f,fvm,scale,60*scale,nullptr); return f;
+                };
+                auto slide_card=[](const SettingsLayout& f) -> const SettingsLayout::StoreShowcase* {
+                    for(const auto& sc:f.store_showcases) if(sc.banner) return &sc;
+                    return nullptr;
+                };
+                auto f=banner(); const auto& b=f.store_featured; const auto* sc=slide_card(f);
+                Check(b.on && b.item_index==0 && sc && sc->item_index==0 && b.bounds.left<=20*scale+.5f && b.bounds.right>=(width-20)*scale-.5f,
+                      "精选 shows its slide as the item's own full-width card");
+                bool once=f.store_showcases.size()==1 && f.store_generic_quick.empty();
+                for(size_t i=0;i<f.store_items.size();++i) once &= !Has(f.store_items[i].bounds);
+                Check(once && !Has(f.store_community_card),"the items 精选 cycles stand nowhere else, and no empty-section card stands in for them");
+                bool inside=sc && std::abs(sc->card.bounds.top-b.bounds.top)<.5f && std::abs(sc->card.bounds.bottom-b.bounds.bottom)<.5f;
+                for(auto r:{b.label,b.prev,b.next}) inside &= Inside(r,b.bounds);
+                for(auto r:b.dots) inside &= Inside(r,b.bounds);
+                if(sc) for(auto r:{sc->card.icon,sc->card.name,sc->card.button,sc->card.settings,sc->intro,sc->stage}) inside &= Inside(r,b.bounds);
+                Check(inside && Has(b.label),"the card is the banner, its place and foot inside it");
+                bool apart=Apart(b.prev,b.next) && Apart(b.label,b.prev);
+                for(size_t i=0;i<b.dots.size();++i) {
+                    apart &= Apart(b.dots[i],b.prev) && Apart(b.dots[i],b.next) && Apart(b.dots[i],b.label);
+                    for(size_t j=0;j<i;++j) apart &= Apart(b.dots[i],b.dots[j]);
+                }
+                if(sc) for(auto r:{b.label,b.prev,b.next}) apart &= Apart(r,sc->intro) && Apart(r,sc->stage) && Apart(r,sc->card.button) && Apart(r,sc->card.settings);
+                Check(apart,"精选's foot never overlaps its card's content");
+                using P=PackAction;
+                bool hits=Hit(f,fvm,b.prev)==static_cast<int>(P::StoreFeaturedPrev) && Hit(f,fvm,b.next)==static_cast<int>(P::StoreFeaturedNext) && b.dots.size()==3;
+                for(size_t i=0;i<b.dots.size();++i) hits &= Hit(f,fvm,b.dots[i])==static_cast<int>(P::StoreFeaturedDotBase)+static_cast<int>(i);
+                if(sc) hits &= Hit(f,fvm,sc->card.button)==static_cast<int>(P::StoreItemBase) &&
+                               Hit(f,fvm,sc->card.settings)==static_cast<int>(P::StoreItemSettingsBase) &&
+                               Hit(f,fvm,sc->card.icon)==static_cast<int>(P::StoreItemDetailBase);
+                Check(hits,"精选's arrows and dots move it; its card's buttons and body keep their own actions");
+                bool below=true;
+                for(const auto& pack:f.store_packs) below &= pack.bounds.top>=b.bounds.bottom;
+                Check(below,"the page below starts under 精选");
+                // A slide change never moves the page: every slide is measured, the banner takes the tallest.
+                const auto box=b.bounds;
+                bool steady=true;
+                for(int k:{1,2}) {
+                    fv.featured_index=k;
+                    auto g=banner(); const auto* gc=slide_card(g);
+                    steady &= g.store_featured.item_index==k && gc && gc->item_index==k &&
+                              std::abs(g.store_featured.bounds.top-box.top)<.5f && std::abs(g.store_featured.bounds.bottom-box.bottom)<.5f;
+                    // Its greyed install (not for this Pulse) is no click, as on its list card; it still holds 精选.
+                    if(k==1&&gc) steady &= Hit(g,fvm,gc->card.button)==static_cast<int>(P::StoreFeaturedCard);
+                }
+                Check(steady,"精选 keeps its height from slide to slide, so the page below never moves");
+                fv.featured_index=0; fv.search=L"real";
+                auto h=banner();
+                Check(!h.store_featured.on && h.store_showcases.size()==1 && !h.store_showcases[0].banner && Has(ItemCard(h,0).bounds),
+                      "a search hides 精选 and lists its match in place");
+                fv.search.clear(); fv.featured={0};
+                auto one=banner();
+                Check(one.store_featured.on && !Has(one.store_featured.prev) && !Has(one.store_featured.next) && one.store_featured.dots.empty() &&
+                      Has(ItemCard(one,1).bounds) && Has(ItemCard(one,2).bounds),
+                      "a single slide has no arrows or dots; the items it does not cycle keep their list");
+            }
+            {
                 vm.settings_store_view={}; vm.settings_store_view.state=S::Online;
-                Check(layout().store_packs.size()==5,"unfiltered browse contains all five real official pack models");
+                Check(layout().store_packs.size()==6,"unfiltered browse contains all six real official pack models");
+                {
+                    using G = GitPackView;
+                    using GS = G::State;
+                    using Sid = l10n::StringId;
+                    auto& git = vm.settings_store_view.git_pack;
+                    vm.settings_store_view.search = L"gIt";
+                    git.version = L"1.0.63";
+                    git.download_size = L"123 KB";
+                    for (const auto state : {GS::Missing, GS::Outdated, GS::Damaged, GS::Ready, GS::Bundled, GS::Unavailable}) {
+                        git.state = state;
+                        const auto page = layout();
+                        const bool one = page.store_packs.size() == 1 && page.store_packs.front().pack == 5;
+                        Check(one, "case-insensitive Git search isolates the Git pack");
+                        if (!one) continue;
+                        const auto& tile = page.store_packs.front();
+                        const auto data = store_view::Pack(vm, tile.pack);
+                        const bool installable = state == GS::Missing || state == GS::Outdated || state == GS::Damaged;
+                        const bool removable = state == GS::Ready || state == GS::Outdated || state == GS::Damaged;
+                        Check(data.summary.find(L"Git for Windows") != std::wstring::npos &&
+                              data.installed == (state == GS::Ready || state == GS::Bundled),
+                              "Git card distinguishes the Windows dependency, installed and unavailable states");
+                        Check(installable ? Has(tile.button) && Hit(page, vm, tile.button) == G::kInstall &&
+                              data.button == l10n::Get(state == GS::Outdated ? Sid::StoreUpdateItem :
+                                                       state == GS::Damaged ? Sid::StorePackRepair : Sid::StorePackInstall)
+                                         : !Has(tile.button), "Git install, update and repair target the pack only");
+                        Check(removable ? Has(tile.secondary) && Hit(page, vm, tile.secondary) == G::kRemove
+                                        : !Has(tile.secondary), "only a locally installed Git pack can be removed");
+                        Check(Apart(tile.secondary, tile.button) && Apart(tile.state, tile.secondary) &&
+                              Apart(tile.meta, tile.secondary) && Inside(tile.secondary, tile.bounds) &&
+                              Inside(tile.button, tile.bounds), "Git footer fits without overlapping the actions");
+                    }
+                    git.state = GS::Outdated;
+                    git.progress = .42f;
+                    const auto active = layout();
+                    Check(active.store_packs.size() == 1 && Has(active.store_packs[0].progress) &&
+                          Apart(active.store_packs[0].state, active.store_packs[0].progress) &&
+                          !Has(active.store_packs[0].secondary) && Hit(active, vm, active.store_packs[0].button) == G::kCancel,
+                          "updating Git has one cancel action, no uninstall, and a distinct progress track");
+                    git = {};
+                    vm.settings_store_view.search.clear();
+                }
                 vm.settings_pack_images_installed=true;
                 vm.settings_pack_images_version=L"2026.11-long-installed-version";
                 const auto installed_packs=layout();
@@ -293,7 +503,7 @@ int main(int argc, char** argv) {
                 vm.settings_store_view.category=3;
                 auto filtered=layout();
                 Check(filtered.store_packs.size()==1 && filtered.store_packs[0].pack==3,"search category contains only content search pack");
-                for(int chip=0;chip<5;++chip) Check(Hit(filtered,vm,filtered.store_chips[chip])==static_cast<int>(PackAction::StoreChipBase)+chip,"category chip remains reachable");
+                for(int chip=0;chip<ExtensionStoreView::kCategoryCount;++chip) Check(Hit(filtered,vm,filtered.store_chips[chip])==static_cast<int>(PackAction::StoreChipBase)+chip,"category chip remains reachable");
                 vm.settings_store_view.search=L"__no_matching_extension__";
                 Check(layout().store_packs.empty(),"unmatched search removes official cards");
                 vm.settings_store_view={}; vm.settings_store_view.state=S::Online;
@@ -306,6 +516,25 @@ int main(int argc, char** argv) {
                     Check(store_view::AboutValue(unknown,item,1)==l10n::Get(l10n::StringId::OpUnknown),"unknown installed version never becomes latest catalog version or manifest hash");
                 }
                 vm.settings_store_view.items.push_back(item);
+                {
+                    ExtensionStoreItem theme;
+                    theme.id="pulse.themes.official"; theme.category=L"tools"; theme.name=L"Official themes";
+                    theme.tags={L"themes",L"icons",L"layouts"}; theme.official=true;
+                    theme.action_enabled=true; theme.button_label=L"Install";
+                    ExtensionStoreItem tool;
+                    tool.id="pulse.utility"; tool.category=L"tools"; tool.name=L"Other tool";
+                    vm.settings_store_view.items.push_back(theme);
+                    vm.settings_store_view.items.push_back(tool);
+                    vm.settings_store_view.category=ExtensionStoreView::kThemesCategory;
+                    const auto themes=layout();
+                    Check(Has(ItemCard(themes,1).bounds) && !Has(ItemCard(themes,0).bounds) &&
+                          !Has(ItemCard(themes,2).bounds) && themes.store_packs.empty(),
+                          "theme filter shows the official collection tagged themes and no other cards");
+                    Check(Hit(themes,vm,ItemCard(themes,1).button)==static_cast<int>(PackAction::StoreItemBase)+1,
+                          "theme card uses the original store install index");
+                    vm.settings_store_view.category=0;
+                    vm.settings_store_view.items.resize(1);
+                }
                 // 7-Zip has no host-specific store surfaces: its quick-settings card and detail
                 // page are the generic ones, fed by its manifest quickSettings menu preview.
                 vm.settings_store_view.items[0].installed=true;
@@ -425,7 +654,9 @@ int main(int argc, char** argv) {
             auto manage=layout();
             Check(manage.pack_native_settings.top>manage.store_tabs[2].bottom && Has(manage.pack_ai_card) &&
                 Has(manage.pack_dl_choice) && Has(manage.pack_card) && Has(manage.pack_images_card) && Has(manage.pack_raw_card) &&
-                Has(manage.pack_content_card) && Has(manage.pack_ocr_card) && Has(manage.pack_source_group) &&
+                Has(manage.pack_content_card) && Has(manage.pack_content_primary) && Has(manage.pack_source_group) &&
+                manage.pack_content_primary.bottom <= manage.pack_content_card.bottom &&
+                manage.pack_content_card.bottom < manage.pack_ai_section.top &&
                 Has(manage.pack_auto_update_row) && Has(manage.pack_remove_row) && Has(manage.pack_open) &&
                 manage.store_items.empty() && manage.installed_items.empty(),"management keeps full preview native AI source and advanced download layout below all tabs");
             Check(Hit(manage,vm,manage.store_tabs[0])==static_cast<int>(PackAction::StoreBrowse) &&
@@ -619,6 +850,18 @@ int main(int argc, char** argv) {
                         ok &= Hit(gq_layout, vm, gq.card.icon) == static_cast<int>(PackAction::StoreItemDetailBase);
                     }
                     Check(ok, "declarative StoreGenericQuick layout and hit testing succeed in wide and narrow frames");
+                    // The same card's menu preview also reaches the plugin's detail page.
+                    vm.settings_store_view.detail = true;
+                    vm.settings_store_view.detail_item = 0;
+                    vm.settings_store_view.detail_tab = 0;
+                    SettingsLayout detail_layout;
+                    detail_layout.content = D2D1::RectF(0, 0, w * scale, 1000 * scale);
+                    detail_layout.page_heading = D2D1::RectF(20 * scale, 16 * scale, (w - 20) * scale, 52 * scale);
+                    LayoutSettingsPacks(detail_layout, vm, scale, 60 * scale, nullptr);
+                    const auto& d = detail_layout.ext_detail;
+                    Check(d.on && Has(d.showcase_card) && Inside(d.showcase_menu, d.showcase_card) && Inside(d.showcase_caption, d.showcase_card),
+                          "a declarative quick card's menu preview shows, contained, on the plugin's detail page");
+                    vm.settings_store_view.detail = false;
                 }
             }
         }

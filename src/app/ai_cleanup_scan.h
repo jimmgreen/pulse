@@ -96,15 +96,6 @@ struct BinState {
 };
 BinState ReadBin(wchar_t drive);
 
-// Items now in the bin that came from `originals` and were deleted at or
-// after `since`: their $R payload and $I record, for a permanent delete of
-// just this batch.
-struct BinHit {
-    std::wstring original, payload, index;
-    uint64_t bytes = 0;
-};
-std::vector<BinHit> FindInBin(const std::vector<std::wstring>& originals, FILETIME since);
-
 // 查看 on a cleanup category: the rows a pulse:ai-list:<id> tab shows (the
 // reason in the 类型 column; checked rows open selected). UI thread only.
 struct AiListRow {

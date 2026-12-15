@@ -3,6 +3,8 @@
 #include "window_helpers.h"
 #include "dialog_dpi_placement.h"
 #include "surface_capture.h"
+#include "dialog_glass_link.h"
+#include "glass_adaptive_ink.h"
 
 #include <algorithm>
 #include <cmath>
@@ -73,6 +75,23 @@ LRESULT BorderlessHitTest(HWND hwnd, LPARAM lparam, float title_height,
     return HTCLIENT;
 }
 
+bool InRootResizeBorder(HWND child, LPARAM lparam) {
+    const HWND root = GetAncestor(child, GA_ROOT);
+    if (!root || root == child || IsZoomed(root) || IsIconic(root)) return false;
+    if (GetWindowThreadProcessId(root, nullptr) != GetCurrentThreadId()) return false;
+    const POINT point{ GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
+    RECT window{};
+    if (!GetWindowRect(root, &window) || !PtInRect(&window, point)) return false;
+    // Only near the edge: the root's own hit test can be costly (its title bar).
+    const UINT dpi = pulse::compat::WindowDpi(root);
+    const int band = 2 * (pulse::compat::SystemMetricsForDpi(SM_CXSIZEFRAME, dpi) +
+                          pulse::compat::SystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)) + 4;
+    if (point.x - window.left >= band && window.right - point.x > band &&
+        point.y - window.top >= band && window.bottom - point.y > band) return false;
+    const LRESULT hit = SendMessageW(root, WM_NCHITTEST, 0, lparam);
+    return hit >= HTLEFT && hit <= HTBOTTOMRIGHT;
+}
+
 // ---- Windows 10: corners and shadow of our own ------------------------------
 // Windows 10 neither rounds a window nor gives a borderless one a rounded
 // shadow. The dialogs clip their card to 8 px corners (BeginSurface, the
@@ -103,14 +122,17 @@ int ShadowSpread(UINT dpi) { return MulDiv(20, static_cast<int>(dpi), 96); }
 int ShadowDrop(UINT dpi) { return MulDiv(4, static_cast<int>(dpi), 96); }
 
 HWND CreateShadowWindow(HWND dialog) {
-    static const ATOM atom = [] {
+    // The host and optional windows share this DefWindowProc-only class.
+    static const bool registered = [] {
         WNDCLASSEXW cls{ sizeof(cls) };
         cls.lpfnWndProc = DefWindowProcW;
         cls.hInstance = GetModuleHandleW(nullptr);
         cls.lpszClassName = kShadowClass;
-        return RegisterClassExW(&cls);
+        if (RegisterClassExW(&cls)) return true;
+        return GetLastError() == ERROR_CLASS_ALREADY_EXISTS &&
+               GetClassInfoExW(cls.hInstance, kShadowClass, &cls) && cls.lpfnWndProc == DefWindowProcW;
     }();
-    if (!atom) return nullptr;
+    if (!registered) return nullptr;
     // Owned like the dialog, so raising the owner keeps the two together.
     const DWORD ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW |
         static_cast<DWORD>(GetWindowLongPtrW(dialog, GWL_EXSTYLE) & WS_EX_TOPMOST);
@@ -382,10 +404,16 @@ void SuppressWindowShadow(HWND hwnd) {
     }
 }
 
+bool DialogTransparencyEnabled() { return SystemTransparencyEnabled(); }
+
 bool ApplyBackdrop(HWND hwnd, bool dark) { return ApplyBackdrop(hwnd, dark, WindowEffect::Acrylic); }
 
 bool ApplyBackdrop(HWND hwnd, bool dark, WindowEffect effect) {
     UpdateWindowTheme(hwnd, dark);
+    const bool solid = IsHighContrast() || !SystemTransparencyEnabled() || effect == WindowEffect::None ||
+        dialog_glass::Mode(hwnd) == dialog_glass::Policy::Solid;
+    if (solid) RemovePropW(hwnd, L"Pulse.DialogBackdropAllowed");
+    else SetPropW(hwnd, L"Pulse.DialogBackdropAllowed", reinterpret_cast<HANDLE>(1));
     // These dialogs draw their own title in the client area. As in the main
     // window, suppress DWM's accent-colored caption band over that content.
     const COLORREF caption = DWMWA_COLOR_NONE;
@@ -393,7 +421,7 @@ bool ApplyBackdrop(HWND hwnd, bool dark, WindowEffect effect) {
     if (DrawsOwnCorners()) {
         // Windows 10 has no system acrylic: the dialog draws the Pulse window
         // under it, blurred (DialogAcrylicPlate), inside its own corners.
-        TrackAcrylic(hwnd);
+        if (!solid) TrackAcrylic(hwnd);
         // No DWM frame: its square shadow would show around the rounded card.
         const DWORD corner = DWMWCP_DONOTROUND;
         DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
@@ -406,10 +434,10 @@ bool ApplyBackdrop(HWND hwnd, bool dark, WindowEffect effect) {
     }
     const DWORD corner = DWMWCP_ROUND;
     DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
-    const bool solid = IsHighContrast() || !SystemTransparencyEnabled() || effect == WindowEffect::None;
     HRESULT result = E_FAIL;
     DWORD backdrop = DWMSBT_NONE;
-    if (solid) {
+    const bool live = !solid && dialog_glass::Realtime(hwnd);
+    if (solid || live) {
         result = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop));
     } else {
         // The requested material first; Mica Alt / Mica where it is missing.
@@ -433,7 +461,7 @@ bool ApplyBackdrop(HWND hwnd, bool dark, WindowEffect effect) {
         RemovePropW(hwnd, kAcrylicProp);
         RemoveWindowSubclass(hwnd, KeepFrostedProc, kKeepFrostedId);
     }
-    MARGINS margins{ -1 };
+    const MARGINS margins = live ? MARGINS{} : MARGINS{-1};
     DwmExtendFrameIntoClientArea(hwnd, &margins);
     return !solid && SUCCEEDED(result);
 }
@@ -448,8 +476,13 @@ D2D1_COLOR_F GlassCard(bool dark) {
 }
 
 D2D1_COLOR_F GlassSheet(bool dark) {
-    return dark ? D2D1::ColorF(24.0f / 255.0f, 26.0f / 255.0f, 25.0f / 255.0f, 0.55f)
-                : D2D1::ColorF(236.0f / 255.0f, 238.0f / 255.0f, 233.0f / 255.0f, 0.38f);
+    D2D1_COLOR_F sheet = dark ? D2D1::ColorF(24.0f / 255.0f, 26.0f / 255.0f, 25.0f / 255.0f, 0.55f)
+                              : D2D1::ColorF(236.0f / 255.0f, 238.0f / 255.0f, 233.0f / 255.0f, 0.38f);
+    // A theme pack's sheet colour, kept see-through so the backdrop still shows.
+    const float alpha = sheet.a;
+    sheet = ThemePackColorOr("surfaceSheet", dark, sheet);
+    sheet.a = alpha;
+    return sheet;
 }
 
 void ApplyGlass(Theme& theme, bool dark) {
@@ -575,21 +608,73 @@ UINT CenterOwnedWindowDip(HWND hwnd, HWND owner, float width_dip, float height_d
 }
 
 void BeginSurface(Compositor& compositor, fluent::Painter& painter,
-                  const Theme& theme, bool dark, bool high_contrast,
-                  bool backdrop_enabled, float scale) {
+                  Theme& theme, bool dark, bool high_contrast,
+                  bool backdrop_enabled, float scale, DialogOpticalPlate optical_plate) {
     auto* dc = compositor.Dc();
     dc->BeginDraw();
-    ID2D1Bitmap1* plate = high_contrast || surface_capture_path || !DrawsOwnCorners() ? nullptr : DialogAcrylicPlate(compositor, dark, scale);
+    const auto policy = dialog_glass::Mode(compositor.Hwnd());
+    const bool allowed = !high_contrast && !surface_capture_path &&
+        GetPropW(compositor.Hwnd(), L"Pulse.DialogBackdropAllowed") != nullptr &&
+        policy != dialog_glass::Policy::Solid;
+    // Independent dialogs can start with native acrylic and receive optical
+    // pixels later. Their controls must keep one plate and ink polarity
+    // across that handoff, rather than flashing from light to dark.
+    const bool stable_optical_plate = allowed && policy == dialog_glass::Policy::Optical &&
+        optical_plate == DialogOpticalPlate::Stable;
     dc->Clear(D2D1::ColorF(0, 0.0f));
+    bool light_ink = dark;
+    const auto area = D2D1::RectF(0, 0, static_cast<float>(compositor.Width()), static_cast<float>(compositor.Height()));
+    if (!allowed && !surface_capture_path) dialog_glass::Reset(compositor.Hwnd());
+    const bool optical = allowed && dialog_glass::Draw(compositor, area, scale, dark, light_ink);
+    D2D1_COLOR_F optical_veil{};
+    ID2D1Bitmap1* plate = !optical && !stable_optical_plate && allowed && DrawsOwnCorners()
+        ? DialogAcrylicPlate(compositor, dark, scale) : nullptr;
+    const float width = static_cast<float>(compositor.Width());
+    const float height = static_cast<float>(compositor.Height());
+    const float inv_scale = 1.0f / (std::max)(0.1f, scale);
+    if (optical && !stable_optical_plate) {
+        dialog_glass::SampledGrid grid{};
+        if (dialog_glass::CopySampledGrid(compositor.Hwnd(), grid) && grid.valid) {
+            AdaptiveGlassInkField field;
+            GlassOpticalModel opt_model{};
+            opt_model.saturation = grid.saturation;
+            opt_model.glass_tint = grid.glass_tint;
+            opt_model.blur_passes = grid.frosted ? 2 : 1;
+            opt_model.active = true;
+            if (field.Update(grid.pixels, dialog_glass::SampledGrid::kSide, grid.sampled_rect,
+                             grid.window_rect, opt_model, 1u, false, light_ink)) {
+                const D2D1_SIZE_F win_dip{(std::max)(1.0f, width * inv_scale), (std::max)(1.0f, height * inv_scale)};
+                const auto surf = field.ResolveSurface({0.0f, 0.0f, win_dip.width, win_dip.height}, win_dip, light_ink, 0.14f, 0.46f, 5.2f);
+                light_ink = surf.light_ink;
+                optical_veil = surf.veil_color;
+            }
+        }
+        if (optical_veil.a <= 0.001f) {
+            optical_veil = AdaptiveGlassInkField::MakeSurfaceVeilColor(light_ink, 0.16f);
+        }
+        theme = MakeTheme(light_ink, theme.accent);
+        ApplyGlass(theme, light_ink);
+        // The ordinary theme's focused-field token is opaque white/#1e1e1e.
+        // A transparent native glyph layer must not sit over that second plate.
+        theme.fill_input.a = 0.0f;
+        theme.fill_input_hover.a = 0.08f;
+        theme.fill_input_focus.a = 0.0f;
+    }
+    if (stable_optical_plate) {
+        // Keep the selected theme's text on the same palette on the hidden
+        // prepaint and visible frames. Glass remains visible under the plate.
+        optical_veil = theme.bg;
+        optical_veil.a = 0.90f;
+    }
     painter.BeginFrame(theme, high_contrast);
+    painter.SetGlassMode(optical && !stable_optical_plate);
     D2D1_COLOR_F tint = theme.bg;
     // Acrylic carries its own frost, so the tint stays thin (效果图 ④); Mica
     // needs more to read as a dialog rather than the wallpaper.
-    tint.a = high_contrast || surface_capture_path || !backdrop_enabled ? 1.0f
+    tint.a = high_contrast || surface_capture_path || !backdrop_enabled || !allowed ? 1.0f
            : IsAcrylicBackdrop(compositor.Hwnd()) ? 0.42f
            : (dark ? 0.76f : 0.82f);
-    const float width = static_cast<float>(compositor.Width());
-    const float height = static_cast<float>(compositor.Height());
+    if (stable_optical_plate) tint = optical_veil;
     const float inset = 0.5f;
     const float radius = kCornerRadiusDip * scale;
     g_own_corner_frame = {};
@@ -610,11 +695,13 @@ void BeginSurface(Compositor& compositor, fluent::Painter& painter,
         g_own_corner_frame.color.a = (std::max)(g_own_corner_frame.color.a, dark ? 0.16f : 0.14f);
         if (plate) dc->DrawBitmap(plate, D2D1::RectF(0, 0, width, height), 1.0f,
                                    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+        else if (optical) painter.FillRoundedRect(D2D1::RectF(0, 0, width, height), 0, optical_veil);
         else painter.FillRoundedRect(D2D1::RectF(0, 0, width, height), 0, tint);
         return;
     }
     if (plate) dc->DrawBitmap(plate, D2D1::RectF(0, 0, width, height), 1.0f,
                                    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+    else if (optical) painter.FillRoundedRect(D2D1::RectF(0, 0, width, height), radius, optical_veil);
     else painter.FillRoundedRect(D2D1::RectF(0, 0, width, height), 0, tint);
     // DWM rounds the window by 8 px and draws its own edge: ours follows the
     // same curve, or the two part at the corners.
@@ -637,6 +724,7 @@ void EndSurface(Compositor& compositor) {
         compositor.NotifyDeviceLost(hr);
         return;
     }
+    if (dialog_glass::capture_for_test) dialog_glass::capture_for_test(compositor);
     if (surface_capture_path) surface_capture_saved = compositor.SaveSnapshot(surface_capture_path);
     else compositor.Present();
 }

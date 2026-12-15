@@ -2,6 +2,12 @@
 #include "content_search.h"
 #include "content_search_protocol.h"
 #include "content_instant_session.h"
+#ifdef PULSE_SEARCH_ENHANCED
+#include "search_pack/semantic.h"
+#endif
+#include "content_session_office_cache.h"
+#include "content_change_tracker.h"
+#include "content_folders.h"
 #include "../common/current_user_security.h"
 
 #include <windows.h>
@@ -60,6 +66,8 @@ bool ParseRequest(const std::vector<uint8_t>& payload, ContentSearchRequest& req
     request.whole_word = (flags & 8) != 0;
     const bool roots_only = (flags & 16) != 0 && request.mode == ContentSearchMode::Content;
     request.allow_uncovered_root = (flags & 32) != 0;
+    request.progressive_hits = (flags & 64) != 0;
+    request.related_hits = (flags & 128) != 0;
     request.maximum_hits = maximum_hits;
     if (reader.remaining() >= 12) {
         uint32_t extra_roots = 0;
@@ -223,23 +231,53 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
     if (!parent) return static_cast<int>(GetLastError());
     CurrentUserSecurityAttributes security;
     if (!security) { CloseHandle(parent); return ERROR_ACCESS_DENIED; }
-    ContentIndex index({}, mode);
+    const auto database_path = mode == ContentAgentMode::Instant ? config_storage::DatabasePath() : std::wstring{};
+    ContentIndex index(database_path, mode);
     std::atomic<bool> stopping{false};
     HANDLE accept_thread = nullptr;
-    DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &accept_thread, THREAD_TERMINATE, FALSE, 0);
-    HANDLE monitor_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(),
+            &accept_thread, THREAD_TERMINATE, FALSE, 0)) {
+        const DWORD error = GetLastError();
+        CloseHandle(parent);
+        return static_cast<int>(error);
+    }
+    HANDLE shutdown_requested = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    HANDLE accept_finished = shutdown_requested ? CreateEventW(nullptr, TRUE, FALSE, nullptr) : nullptr;
+    if (!accept_finished) {
+        const DWORD error = GetLastError();
+        if (shutdown_requested) CloseHandle(shutdown_requested);
+        CloseHandle(accept_thread);
+        CloseHandle(parent);
+        return static_cast<int>(error);
+    }
     std::thread monitor([&] {
-        HANDLE events[]{parent, monitor_stop};
-        if (WaitForMultipleObjects(2, events, FALSE, INFINITE) == WAIT_OBJECT_0) {
-            stopping = true;
-            if (accept_thread) CancelSynchronousIo(accept_thread);
-        }
+        HANDLE events[]{parent, shutdown_requested, accept_finished};
+        const DWORD wake = WaitForMultipleObjects(3, events, FALSE, INFINITE);
+        if (wake != WAIT_OBJECT_0 && wake != WAIT_OBJECT_0 + 1) return;
+        stopping = true;
+        // Cancellation only affects an already-pending synchronous call. If stop
+        // arrived just before ConnectNamedPipe, retry until the accept loop exits.
+        do {
+            CancelSynchronousIo(accept_thread);
+        } while (WaitForSingleObject(accept_finished, 10) == WAIT_TIMEOUT);
     });
-    struct Handler { std::thread thread; std::shared_ptr<std::atomic<bool>> done; };
+    struct Handler { std::thread thread; std::shared_ptr<std::atomic<bool>> done, shutdown_reply; };
     std::vector<Handler> handlers;
     std::mutex sessions_mu;
     std::map<uint64_t, std::shared_ptr<std::atomic<bool>>> sessions;
     std::set<uint64_t> cancelled_generations;
+    // One bounded cache for the most recently searched tab, never one per handler.
+    uint64_t office_session = 0, office_generation = 0;
+    std::shared_ptr<ContentSessionOfficeCache> office_cache;
+#ifdef PULSE_SEARCH_ENHANCED
+    std::shared_ptr<enhanced::Session> semantic_cache;
+#endif
+    std::shared_ptr<ContentChangeTracker> changes;
+    // A folder writer belongs to this on-demand agent, never the file-name
+    // service. Client shutdown or loss of the parent tears it down too.
+    std::mutex folders_mu;
+    std::unique_ptr<ContentIndex> folders;
+    const auto folder_db = mode == ContentAgentMode::Instant ? FolderDatabasePath() : std::wstring{};
     const auto pipe_name = content::PipeName(token);
     while (!stopping.load()) {
         for (auto it = handlers.begin(); it != handlers.end();) {
@@ -252,7 +290,8 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
         if (!ConnectNamedPipe(pipe, nullptr) && GetLastError() != ERROR_PIPE_CONNECTED) { CloseHandle(pipe); if (stopping) break; continue; }
         if (stopping) { CloseHandle(pipe); break; }
         auto done = std::make_shared<std::atomic<bool>>(false);
-        handlers.push_back({std::thread([&, pipe, done] {
+        auto shutdown_reply = std::make_shared<std::atomic<bool>>(false);
+        handlers.push_back({std::thread([&, pipe, done, shutdown_reply] {
             ipc::MsgHeader header{};
             bool valid = ReadAll(pipe, &header, sizeof(header)) && header.magic == content::kMagic && header.payload_size <= content::kMaximumPayload;
             std::vector<uint8_t> payload(valid ? header.payload_size : 0);
@@ -260,17 +299,148 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
             if (valid && (header.type == content::REQ_SEARCH || header.type == content::REQ_SUBSCRIBE)) {
                 ContentSearchRequest request;
                 if (ParseRequest(payload, request) && request.mode == ContentSearchMode::Content) {
+                    if (mode == ContentAgentMode::Instant) {
+                        const auto normalize = [](auto& path) { return content_remote::Normalize(path); };
+                        if (!normalize(request.root) || !std::all_of(request.roots.begin(), request.roots.end(), normalize) ||
+                            !std::all_of(request.candidate_paths.begin(), request.candidate_paths.end(), normalize)) {
+                            ContentSearchProgress invalid;
+                            invalid.generation = request.generation;
+                            invalid.done = true;
+                            invalid.error = ERROR_INVALID_PARAMETER;
+                            SendBatch(pipe, invalid, {});
+                            FlushFileBuffers(pipe);
+                            DisconnectNamedPipe(pipe);
+                            CloseHandle(pipe);
+                            *done = true;
+                            return;
+                        }
+                        if (content_remote::Unc(request.root) || mounted::IsExplicit(request.root))
+                            request.allow_uncovered_root = false;
+                    }
                     auto cancel = std::make_shared<std::atomic<bool>>(false);
                     request.subscribe = header.type == content::REQ_SUBSCRIBE;
-                    { std::lock_guard lock(sessions_mu); *cancel = cancelled_generations.contains(request.generation); sessions[request.generation] = cancel; }
+#ifdef PULSE_SEARCH_ENHANCED
+                    const bool semantic = !enhanced::SemanticText(request).empty();
+                    if (semantic && request.task_scan) request.subscribe = false;
+                    std::shared_ptr<enhanced::Session> embeddings;
+#endif
+                    std::shared_ptr<ContentSessionOfficeCache> memo;
+                    std::shared_ptr<ContentChangeTracker> tracker;
+                    {
+                        std::lock_guard lock(sessions_mu);
+                        *cancel = cancelled_generations.contains(request.generation);
+                        sessions[request.generation] = cancel;
+                        if (mode == ContentAgentMode::Instant && !*cancel && request.session_id) {
+                            if (office_session != request.session_id) {
+#ifdef PULSE_SEARCH_ENHANCED
+                                semantic_cache.reset();
+#endif
+                                if (office_cache) office_cache->Retire();
+                                office_cache.reset();
+                                changes.reset();
+                                office_session = request.session_id;
+                                office_generation = 0;
+                            }
+                            if (!office_cache) {
+                                try { office_cache = std::make_shared<ContentSessionOfficeCache>(); }
+                                catch (const std::bad_alloc&) {} // optional; normal search still works
+                            }
+                            office_generation = (std::max)(office_generation, request.generation);
+                            if (office_cache) office_cache->BeginGeneration(request.generation);
+                            memo = office_cache;
+#ifdef PULSE_SEARCH_ENHANCED
+                            if (!semantic) semantic_cache.reset();
+                            else {
+                                if (!semantic_cache) semantic_cache = enhanced::NewSession();
+                                embeddings = semantic_cache;
+                            }
+#endif
+                            if (!changes) {
+                                try { changes = std::make_shared<ContentChangeTracker>(); }
+                                catch (const std::bad_alloc&) {}
+                            }
+                            tracker = changes;
+                        }
+                    }
                     do {
                         uint64_t revision = request.after_revision;
+                        std::vector<std::wstring> elected;
+                        const auto refresh = [&](const std::vector<std::wstring>& changed) {
+                            if (elected.empty() || *cancel || stopping) return;
+                            std::vector<std::wstring> requested;
+                            std::erase_if(elected, [&](const auto& root) {
+                                if (!changed.empty() && std::none_of(changed.begin(), changed.end(), [&](const auto& path) {
+                                    return ContentPathUnder(ContentScopeKey(path), ContentScopeKey(root));
+                                })) return false;
+                                requested.push_back(root);
+                                return true;
+                            });
+                            if (requested.empty()) return;
+                            std::lock_guard lock(folders_mu);
+                            if (!folders) folders = std::make_unique<ContentIndex>(
+                                folder_db, ContentAgentMode::LegacyWriter, requested);
+                            else folders->RefreshRoots(requested);
+                        };
                         const auto send = [&](const auto& progress, auto hits) {
                             if (progress.done) revision = progress.index_revision;
-                            return SendBatch(pipe, progress, hits);
+                            // A live deletion can arrive without another SearchTask.
+                            const bool sent = SendBatch(pipe, progress, hits);
+                            if (sent && progress.delta && !elected.empty() && !hits.empty()) {
+                                std::vector<std::wstring> paths;
+                                for (const auto& hit : hits) paths.push_back(hit.path);
+                                refresh(paths);
+                            }
+                            return sent;
                         };
                         if (mode == ContentAgentMode::Instant) {
-                            ContentIndex query({}, ContentAgentMode::Instant);
+                            ContentIndex query(database_path, ContentAgentMode::Instant);
+                            query.BindSessionOfficeCache(memo);
+#ifdef PULSE_SEARCH_ENHANCED
+                            query.BindSemanticSession(embeddings);
+#endif
+                            const auto selected = ReadContentFolders(folder_db);
+                            bool local_feed = false;
+                            const auto external = [](const auto& path) {
+                                return content_remote::Unc(path) || mounted::IsExplicit(path);
+                            };
+                            bool remote = external(request.root) ||
+                                std::any_of(request.roots.begin(), request.roots.end(), external);
+                            if (!selected.roots.empty()) {
+                                auto live = query.Configuration();
+                                auto scoped = selected;
+                                std::erase_if(scoped.roots, [&](const auto& root) {
+                                    return !SelectedForQuery(root, request.root);
+                                });
+                                auto allowed = SelectedContentFolders(live, scoped);
+                                if (!allowed.roots.empty() && config_storage::SameConfig(scoped, allowed)) {
+                                    IncludeNetworkFolders(live, allowed);
+                                    const auto roots = ContentTaskRoots(live, request);
+                                    local_feed = live.shared_scope && std::any_of(roots.begin(), roots.end(),
+                                        [&](const auto& path) { return !external(path); });
+                                    std::erase_if(allowed.roots, [&](const auto& root) {
+                                        const auto key = ContentScopeKey(root.path);
+                                        return std::none_of(roots.begin(), roots.end(), [&](const auto& path) {
+                                            return ContentPathUnder(key, path) || ContentPathUnder(path, key);
+                                        });
+                                    });
+                                    for (const auto& root : allowed.roots) {
+                                        remote |= external(root.path);
+                                        // A narrowed search must not schedule a second walk of
+                                        // siblings outside the user's current provider scope.
+                                        if (OnDemandRoot(root) && (!request.recursive || !request.candidate_paths.empty() ||
+                                            !request.filename_query.empty() || request.minimum_file_bytes ||
+                                            ContentScopeKey(request.root) != ContentScopeKey(root.path))) continue;
+                                        elected.push_back(root.path);
+                                    }
+                                    if (!allowed.roots.empty()) query.UseFolderCache(folder_db, refresh, allowed);
+                                }
+                            }
+                            // The local file feed cannot prove continuity on SMB.
+                            // Each remote request must check the live directory.
+                            if (remote) {
+                                request.subscribe = request.subscribe && local_feed;
+                                request.after_revision = 0;
+                            } else query.BindChangeTracker(tracker);
                             RunInstantContentSession(query, request, *cancel, send);
                             break;
                         }
@@ -286,29 +456,122 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
             } else if (valid) {
                 ipc::PayloadReader reader(payload.data(), payload.size());
                 DWORD error = 0;
+                ContentIndexStatus folder_status;
+                ContentIndexConfig selected;
+                const bool managing = header.type == content::REQ_FOLDERS || header.type == content::REQ_FOLDER_STATUS;
                 switch (header.type) {
+                case content::REQ_FOLDERS:
+                case content::REQ_FOLDER_STATUS: {
+                    std::lock_guard lock(folders_mu);
+                    if (folder_db.empty()) { error = ERROR_NOT_SUPPORTED; break; }
+                    if (header.type == content::REQ_FOLDERS) {
+                        ContentIndexConfig input;
+                        if (!content::GetConfig(reader, input) || reader.remaining()) { error = ERROR_INVALID_PARAMETER; break; }
+                        const auto live = ContentIndex(database_path, ContentAgentMode::Instant).Configuration();
+                        const auto previous = ReadContentFolders(folder_db);
+                        std::vector<std::wstring> added;
+                        for (auto& root : input.roots) {
+                            const auto old = std::find_if(previous.roots.begin(), previous.roots.end(), [&](const auto& item) {
+                                return mounted::PathEqual(item.path, root.path);
+                            });
+                            // Do not reinterpret an existing cloud binding as a new
+                            // SMB/WebDAV selection while editing a different folder.
+                            if (old != previous.roots.end() && !old->mount_device.empty()) {
+                                root = *old;
+                                continue;
+                            }
+                            if (!content_remote::Normalize(root.path)) { error = ERROR_INVALID_PARAMETER; break; }
+                            if (old == previous.roots.end()) {
+                                root.mount_device = mounted::DeviceKey(root.path);
+                                if (OnDemandRoot(root)) added.push_back(root.path);
+                            }
+                        }
+                        if (error) break;
+                        const auto next = SelectedContentFolders(live, input);
+                        // Validate the canonical path, including exclusions and
+                        // reparse points, before authorizing a writer.
+                        ContentIndex setup(folder_db, ContentAgentMode::Instant);
+                        if (next.roots.size() != input.roots.size() ||
+                            std::any_of(next.roots.begin(), next.roots.end(), [](const auto& root) {
+                                const auto key = ContentScopeKey(root.path) + L"\\";
+                                return IsInternalContentPath(root.path) || key.find(L"\\..\\") != std::wstring::npos ||
+                                    key.find(L"\\.\\") != std::wstring::npos || key.find(L'\0') != std::wstring::npos;
+                            }) || !(folders ? *folders : setup).Configure(next)) {
+                            error = ERROR_INVALID_PARAMETER;
+                        } else if (!folders) {
+                            folders = std::make_unique<ContentIndex>(folder_db, ContentAgentMode::LegacyWriter, added);
+                        } else if (!added.empty()) folders->RefreshRoots(added);
+                    }
+                    selected = ReadContentFolders(folder_db);
+                    if (folders) {
+                        folder_status = folders->Status();
+                        if (!folder_status.error && (!config_storage::SameConfig(folders->Configuration(), selected) ||
+                            !folders->WaitUntilIdle(0))) folder_status.indexing = true;
+                    } else if (!error) error = ERROR_NOT_READY;
+                    break;
+                }
                 case content::REQ_CONFIG: { ContentIndexConfig config; if (!content::GetConfig(reader, config) || !index.Configure(config)) error = ERROR_INVALID_PARAMETER; break; }
-                case content::REQ_CANCEL: { uint64_t generation = 0; if (reader.GetU64(generation)) { std::lock_guard lock(sessions_mu); cancelled_generations.insert(generation); if (cancelled_generations.size() > 256) cancelled_generations.erase(cancelled_generations.begin()); auto it = sessions.find(generation); if (it != sessions.end()) *it->second = true; } break; }
+                case content::REQ_CANCEL: {
+                    uint64_t generation = 0;
+                    if (!reader.GetU64(generation)) break;
+                    std::lock_guard lock(sessions_mu);
+                    cancelled_generations.insert(generation);
+                    if (cancelled_generations.size() > 256) cancelled_generations.erase(cancelled_generations.begin());
+                    const auto it = sessions.find(generation);
+                    if (it != sessions.end()) *it->second = true;
+                    // An explicit close (unlike an inter-generation cancel) carries a session.
+                    uint64_t closed = 0;
+                    if (reader.GetU64(closed) && closed && closed == office_session && generation >= office_generation) {
+                        if (office_cache) office_cache->Retire();
+                        office_cache.reset();
+                        changes.reset();
+#ifdef PULSE_SEARCH_ENHANCED
+                        semantic_cache.reset();
+#endif
+                        office_session = office_generation = 0;
+                    }
+                    break;
+                }
                 case content::REQ_PAUSE: index.Pause(true); break;
                 case content::REQ_RESUME: index.Pause(false); break;
                 case content::REQ_REBUILD: index.Rebuild(); break;
-                case content::REQ_SHUTDOWN: stopping = true; if (accept_thread) CancelSynchronousIo(accept_thread); break;
+                case content::REQ_SHUTDOWN: *shutdown_reply = true; stopping = true; SetEvent(shutdown_requested); break;
                 case content::REQ_STATUS: break;
                 default: error = ERROR_INVALID_PARAMETER; break;
                 }
-                auto status = index.Status(); if (error) status.error = error;
-                ipc::PayloadWriter writer; content::PutStatus(writer, status); content::PutConfig(writer, index.Configuration());
+                auto status = managing ? folder_status : index.Status(); if (error) status.error = error;
+                ipc::PayloadWriter writer; content::PutStatus(writer, status);
+                content::PutConfig(writer, managing ? selected : index.Configuration());
                 const auto response = content::Header(content::RSP_STATUS, static_cast<uint32_t>(writer.data().size()));
                 WriteAll(pipe, &response, sizeof(response)); WriteAll(pipe, writer.data().data(), static_cast<DWORD>(writer.data().size()));
             }
             FlushFileBuffers(pipe); DisconnectNamedPipe(pipe); CloseHandle(pipe); *done = true;
-        }), done});
+        }), done, shutdown_reply});
     }
+    SetEvent(accept_finished);
+    monitor.join();
     stopping = true;
     { std::lock_guard lock(sessions_mu); for (auto& entry : sessions) *entry.second = true; }
-    for (auto& handler : handlers) { CancelSynchronousIo(handler.thread.native_handle()); handler.thread.join(); }
-    SetEvent(monitor_stop); monitor.join();
-    CloseHandle(monitor_stop); CloseHandle(parent); if (accept_thread) CloseHandle(accept_thread);
+    // FlushFileBuffers on the shutdown pipe waits for the client to read
+    // the ACK. Cancelling it immediately can discard even a buffered header.
+    // Give only this handler a bounded drain interval with its parent alive.
+    const ULONGLONG drain_until = GetTickCount64() + 750;
+    for (;;) {
+        bool all_done = true;
+        const bool drain = GetTickCount64() < drain_until &&
+            WaitForSingleObject(parent, 0) == WAIT_TIMEOUT;
+        for (auto& handler : handlers) {
+            if (handler.done->load()) continue;
+            all_done = false;
+            if (!drain || !handler.shutdown_reply->load())
+                CancelSynchronousIo(handler.thread.native_handle());
+        }
+        if (all_done) break;
+        Sleep(5);
+    }
+    for (auto& handler : handlers) handler.thread.join();
+    CloseHandle(accept_finished); CloseHandle(shutdown_requested);
+    CloseHandle(parent); CloseHandle(accept_thread);
     return 0;
 }
 } // namespace pulse::index

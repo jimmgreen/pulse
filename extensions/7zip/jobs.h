@@ -17,7 +17,7 @@ public:
     Jobs(const PulseTasksV1& tasks, const PulseStagingV1& staging, pulse::sdk::DispatchQueue& dispatch, Dialogs& dialogs);
     ~Jobs();
     // destination: UTF-8 folder. Smart/Folder wrap per ExtractMode; Into writes as is.
-    PulseStatus Extract(const std::wstring& archive, const std::string& destination, ExtractMode mode);
+    PulseStatus Extract(const std::wstring& archive, const std::string& destination, ExtractMode mode, uint32_t code_page = 0);
     // extract: what 智能解压 on the passed-test dialog runs (none: no such button).
     PulseStatus Test(const std::wstring& archive, std::function<void()> extract = {});
     PulseStatus Compress(const std::vector<std::wstring>& sources, const std::string& destination, CompressChoice choice);

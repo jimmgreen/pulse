@@ -43,6 +43,9 @@ struct PickerOptions {
     bool show_hidden = false;
     bool show_protected_os_files = false;
     std::wstring search;
+    // Worker thread, when set: decides whether a name matches `search` instead of
+    // the plain substring test (the picker's jump panel rule, pinyin included).
+    std::function<bool(std::wstring_view name)> search_match;
     PickerSort sort = PickerSort::Name;
     bool descending = false;
     // Worker-side ordering with the main window's comparator (rows indexed by
@@ -136,6 +139,26 @@ bool IsPickerDiskPath(std::wstring_view path);
 // current folder in folder mode. Empty = nothing to pick (button disabled).
 std::wstring PickerChosenPath(PickerMode mode, std::wstring_view current,
                               const PickerEntry* selected);
+
+// A caller's SetFileName that only echoes the selected file: its listed name,
+// its full path, or either without the final extension (Excel Insert Picture
+// echoes the stem). Native Open still returns the selected item for such text,
+// so the picker keeps the selection instead of treating it as a typed name.
+inline bool PickerFilenameEchoesSelection(std::wstring_view text, std::wstring_view name, std::wstring_view path) {
+    if (text.empty() || text.size() > 0x7fffffff) return false;
+    const auto same = [&](std::wstring_view candidate) {
+        return !candidate.empty() && candidate.size() == text.size() &&
+            CompareStringOrdinal(text.data(), static_cast<int>(text.size()), candidate.data(),
+                static_cast<int>(candidate.size()), TRUE) == CSTR_EQUAL;
+    };
+    const auto stem = [](std::wstring_view value) {
+        const auto leaf = value.find_last_of(L"\\/");
+        const auto dot = value.find_last_of(L'.');
+        const size_t start = leaf == value.npos ? 0 : leaf + 1;
+        return dot == value.npos || dot <= start ? std::wstring_view{} : value.substr(0, dot);
+    };
+    return same(name) || same(stem(name)) || same(path) || same(stem(path));
+}
 
 // Next entry after `from` whose name starts with `ch` (wraps); -1 if none.
 int PickerTypeAhead(const std::vector<PickerEntry>& entries, int from, wchar_t ch);

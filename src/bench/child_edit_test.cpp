@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <string>
 #include <commctrl.h>
+#include <dwmapi.h>
 #include <cstdint>
 #include <iterator>
 #include <utility>
@@ -287,8 +288,206 @@ void CheckSelectionSync(pulse::ui::Compositor& compositor, HWND edit) {
     set_text(L"show 中文");
 }
 }
+LRESULT CALLBACK ClipHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if ((msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORSTATIC) &&
+        !GetPropW(hwnd, L"Pulse.Test.SkipEditMatte") &&
+        pulse::ui::SetEditRasterMatte(reinterpret_cast<HWND>(lp), reinterpret_cast<HDC>(wp), RGB(10, 15, 20)))
+        return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
+    if (msg == WM_ERASEBKGND) return 1;
+    if (msg == WM_NCCALCSIZE && wp) return 0;
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps{};
+        BeginPaint(hwnd, &ps);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+void CheckClipChildrenParentPainted() {
+    // Regression: a WS_CLIPCHILDREN + WS_EX_NOREDIRECTIONBITMAP host whose
+    // DirectComposition target is topmost=FALSE (the main window and global
+    // search) punches a solid hole through its foreground surface for visible
+    // non-layered children unless the child carries WS_EX_TRANSPARENT.
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = ClipHostProc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"PulseClipChildrenEditHost";
+    RegisterClassW(&wc);
+    HWND host = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+        wc.lpszClassName, L"", WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_CLIPCHILDREN,
+        -30000, -30000, 420, 120, nullptr, nullptr, wc.hInstance, nullptr);
+    Check(host != nullptr, "clipchildren parent-painted host initializes");
+    if (!host) return;
+    SetWindowPos(host, nullptr, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    MARGINS empty{};
+    DwmExtendFrameIntoClientArea(host, &empty);
+    pulse::ui::Compositor compositor;
+    Check(compositor.Init(host), "clipchildren parent-painted compositor initializes");
+    if (!compositor.Dc()) { DestroyWindow(host); return; }
+    compositor.RecreateTextFormats(1.0f);
+    ShowWindow(host, SW_SHOWNOACTIVATE);
+    auto pump = [] {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    };
+
+    auto capture_stats = [&](HWND edit, int& outer_bright, int& bright_bg, int& dark_ink, int& pure_black, int& pure_white) -> bool {
+        auto* dc = compositor.Dc();
+        dc->BeginDraw();
+        dc->Clear(D2D1::ColorF(0.82f, 0.86f, 0.90f, 1.0f));
+        const bool drawn = pulse::ui::DrawPulsePaintedChildEdit(compositor, compositor.TextFormat(),
+            D2D1::ColorF(0.04f, 0.06f, 0.08f, 1.0f), D2D1::ColorF(0, 0, 0, 0),
+            edit, D2D1::RectF(20.0f, 30.0f, 340.0f, 62.0f));
+        const HRESULT end_hr = dc->EndDraw();
+        const HRESULT pres_hr = compositor.Present();
+        pump();
+        DwmFlush();
+        Sleep(30);
+        pump();
+        if (!drawn || FAILED(end_hr) || FAILED(pres_hr)) {
+            std::printf("[CLIPCHILDREN-ERR] drawn=%d end_hr=%08lx pres_hr=%08lx dcomp=%d\n",
+                drawn ? 1 : 0, static_cast<unsigned long>(end_hr), static_cast<unsigned long>(pres_hr),
+                compositor.UsesTransparentComposition() ? 1 : 0);
+            return false;
+        }
+
+        RECT wr{}, er{};
+        GetWindowRect(host, &wr);
+        GetWindowRect(edit, &er);
+        const int w = wr.right - wr.left, h = wr.bottom - wr.top;
+        const int ex0 = (std::max)(0L, er.left - wr.left + 2);
+        const int ey0 = (std::max)(0L, er.top - wr.top + 2);
+        const int ex1 = (std::min)(static_cast<LONG>(w), er.right - wr.left - 2);
+        const int ey1 = (std::min)(static_cast<LONG>(h), er.bottom - wr.top - 2);
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        void* pixels = nullptr;
+        HDC mem = CreateCompatibleDC(nullptr);
+        HBITMAP bmp = CreateDIBSection(mem, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+        bool captured = false;
+        outer_bright = bright_bg = dark_ink = pure_black = pure_white = 0;
+        if (mem && bmp && pixels) {
+            HGDIOBJ old = SelectObject(mem, bmp);
+            captured = PrintWindow(host, mem, PW_RENDERFULLCONTENT) != FALSE;
+            GdiFlush();
+            const auto* data = static_cast<const uint32_t*>(pixels);
+            if (captured) {
+                for (int y = 4; y < 20 && y < h; ++y) {
+                    for (int x = 4; x < 60 && x < w; ++x) {
+                        const uint32_t p = data[y * w + x];
+                        const int b = p & 255, g = (p >> 8) & 255, r = (p >> 16) & 255;
+                        if (r > 180 && g > 190 && b > 200) ++outer_bright;
+                    }
+                }
+                for (int y = ey0; y < ey1; ++y) {
+                    for (int x = ex0; x < ex1; ++x) {
+                        const uint32_t p = data[y * w + x];
+                        const int b = p & 255, g = (p >> 8) & 255, r = (p >> 16) & 255;
+                        if (r == 0 && g == 0 && b == 0) ++pure_black;
+                        if (r == 255 && g == 255 && b == 255) ++pure_white;
+                        if (r > 180 && g > 190 && b > 200) ++bright_bg;
+                        if (r < 90 && g < 90 && b < 90) ++dark_ink;
+                    }
+                }
+            }
+            SelectObject(mem, old);
+        }
+        if (bmp) DeleteObject(bmp);
+        if (mem) DeleteDC(mem);
+        return captured;
+    };
+
+    auto inspect = [&](HWND edit, const char* label) {
+        SetWindowSubclass(edit, EditProc, 1, reinterpret_cast<DWORD_PTR>(&compositor));
+        SetWindowPos(edit, nullptr, 20, 30, 320, 32, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        const LONG_PTR ex = GetWindowLongPtrW(edit, GWL_EXSTYLE);
+        Check(!(ex & WS_EX_LAYERED) && (ex & WS_EX_TRANSPARENT),
+            (std::string(label) + ": non-layered child sets WS_EX_TRANSPARENT").c_str());
+
+        int outer_bright = 0, bright_bg = 0, dark_ink = 0, pure_black = 0, pure_white = 0;
+        const bool captured = capture_stats(edit, outer_bright, bright_bg, dark_ink, pure_black, pure_white);
+        std::printf("[CLIPCHILDREN] %s captured=%d outer_bright=%d bright_bg=%d dark_ink=%d pure_black=%d pure_white=%d\n",
+            label, captured ? 1 : 0, outer_bright, bright_bg, dark_ink, pure_black, pure_white);
+        Check(captured && outer_bright > 500 && pure_black == 0 && pure_white == 0 && bright_bg > 1000 && dark_ink > 20,
+            (std::string(label) + ": DWM-composed capture preserves parent glass background and glyphs").c_str());
+
+        RECT er{};
+        GetWindowRect(edit, &er);
+        const POINT client_mid{180, 46};
+        const LRESULT ht = SendMessageW(edit, WM_NCHITTEST, 0,
+            MAKELPARAM((er.left + er.right) / 2, (er.top + er.bottom) / 2));
+        Check(ChildWindowFromPointEx(host, client_mid, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED) == edit &&
+            ht == HTCLIENT,
+            (std::string(label) + ": child retains direct hit-testing").c_str());
+    };
+
+    if (HWND plain = pulse::ui::CreatePulsePaintedChildEdit(host, L"测试文档.docx", 0, true)) {
+        inspect(plain, "CreatePulsePaintedChildEdit");
+        // Negative control: stripping WS_EX_TRANSPARENT reproduces the WS_CLIPCHILDREN hole.
+        SetWindowLongPtrW(plain, GWL_EXSTYLE, GetWindowLongPtrW(plain, GWL_EXSTYLE) & ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT));
+        SetWindowPos(plain, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        int outer_bright = 0, bright_bg = 0, dark_ink = 0, pure_black = 0, pure_white = 0;
+        const bool neg_captured = capture_stats(plain, outer_bright, bright_bg, dark_ink, pure_black, pure_white);
+        std::printf("[CLIPCHILDREN] negative-control captured=%d outer_bright=%d bright_bg=%d pure_black=%d\n",
+            neg_captured ? 1 : 0, outer_bright, bright_bg, pure_black);
+        Check(neg_captured && outer_bright > 500 && pure_black > 5000 && bright_bg == 0,
+            "negative control: without WS_EX_TRANSPARENT, WS_CLIPCHILDREN punches a solid black hole");
+        DestroyWindow(plain);
+    } else {
+        Check(false, "CreatePulsePaintedChildEdit creates edit");
+    }
+
+    if (HWND hosted = pulse::ui::CreateRedirectedChildEdit(host, L"测试文档.docx")) {
+        Check(pulse::ui::SetChildEditParentPainted(hosted, true), "SetChildEditParentPainted(true) succeeds");
+        inspect(hosted, "SetChildEditParentPainted");
+        Check(pulse::ui::SetChildEditParentPainted(hosted, false), "SetChildEditParentPainted(false) succeeds");
+        const LONG_PTR restored_ex = GetWindowLongPtrW(hosted, GWL_EXSTYLE);
+        Check((restored_ex & WS_EX_LAYERED) != 0 && (restored_ex & WS_EX_TRANSPARENT) == 0,
+            "restoring layered mode clears WS_EX_TRANSPARENT to avoid click-through");
+        Check(pulse::ui::SetChildEditParentPainted(hosted, true), "re-entering parent-painted mode succeeds");
+        inspect(hosted, "SetChildEditParentPainted-reenter");
+        DestroyWindow(hosted);
+    } else {
+        Check(false, "CreateRedirectedChildEdit creates edit");
+    }
+
+    if (!compositor.CustomEditEnabled()) {
+        // No cooperating WM_CTLCOLOR handling: the opaque native draws on
+        // both mattes. The parent must not publish that fitted rectangle.
+        if (HWND orphan = pulse::ui::CreatePulsePaintedChildEdit(host, L"unhandled matte", 0, true)) {
+            SetWindowSubclass(orphan, EditProc, 1, reinterpret_cast<DWORD_PTR>(&compositor));
+            SetWindowPos(orphan, nullptr, 20, 30, 320, 32, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            SetPropW(host, L"Pulse.Test.SkipEditMatte", reinterpret_cast<HANDLE>(1));
+            int outer_bright = 0, bright_bg = 0, dark_ink = 0, pure_black = 0, pure_white = 0;
+            const bool captured = capture_stats(orphan, outer_bright, bright_bg, dark_ink, pure_black, pure_white);
+            Check(!captured && pulse::ui::PulsePaintedChildEditError(orphan) != ERROR_SUCCESS,
+                "unhandled native text matte is rejected instead of publishing a black or white rectangle");
+            RemovePropW(host, L"Pulse.Test.SkipEditMatte");
+            DestroyWindow(orphan);
+        } else Check(false, "unhandled matte fixture creates edit");
+    }
+    ShowWindow(host, SW_HIDE);
+    DestroyWindow(host);
+}
+
 int wmain(int argc, wchar_t** argv) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--clipchildren-parent-painted") {
+        const HWND foreground = GetForegroundWindow();
+        CheckClipChildrenParentPainted();
+        Check(GetForegroundWindow() == foreground, "clipchildren test preserves foreground window");
+        CoUninitialize();
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::wstring_view(argv[1]) == L"--wrapped-selection") {
         HWND host = CreateWindowW(L"STATIC", L"", WS_POPUP, -30000, -30000,
             420, 220, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -657,6 +856,7 @@ int wmain(int argc, wchar_t** argv) {
         DestroyWindow(parent);
         Check(!IsWindow(edit), "destroying parent automatically destroys its editor");
     }
+    CheckClipChildrenParentPainted();
     Check(GetForegroundWindow() == foreground, "tests preserve the user's foreground window");
     CoUninitialize();
     return failures ? 1 : 0;

@@ -48,6 +48,22 @@ std::unique_ptr<PickerValidation> WaitValidation(HWND window) {
 }
 }
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--type-sort") {
+        PickerOptions options;
+        options.sort = PickerSort::Type;
+        std::vector<PickerEntry> entries{
+            {L"10.folder.a", {}, PickerEntryKind::Folder}, {L"2.folder.b", {}, PickerEntryKind::Folder},
+            {L"3", {}, PickerEntryKind::Folder}, {L"a.txt", {}, PickerEntryKind::File}, {L"z.pdf", {}, PickerEntryKind::File}};
+        options.descending = false;
+        SortPickerEntries(entries, options);
+        Check(entries[0].name == L"2.folder.b" && entries[1].name == L"3" && entries[2].name == L"10.folder.a" &&
+              entries[3].name == L"z.pdf" && entries[4].name == L"a.txt", "type ascending compares whole folder names");
+        options.descending = true;
+        SortPickerEntries(entries, options);
+        Check(entries[0].name == L"10.folder.a" && entries[1].name == L"3" && entries[2].name == L"2.folder.b" &&
+              entries[3].name == L"a.txt" && entries[4].name == L"z.pdf", "type descending retains folder placement");
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--format-labels") {
         pulse::l10n::Initialize(GetModuleHandleW(nullptr), L"zh-CN");
         Check(PickerFormatLabels({{L"Text", L"*.txt"}})[0] == L"TXT", "generic Text is shown as concrete TXT format");

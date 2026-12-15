@@ -29,8 +29,6 @@ public:
         view.drive = entry.kind == PickerEntryKind::Drive;
         view.drive_total = view.drive ? entry.size : 0;
         view.drive_free = view.drive ? entry.free : 0;
-        view.type_text = view.folder ? l10n::Get(l10n::StringId::KindFolder)
-                                    : hover_preview_content::TypeName(entry.name);
         view.size_text = L"\u2014";
         view.video = !view.folder && hover_preview_content::CardVideo(entry.path);
         view.slow = !view.folder && hover_preview_content::SlowToDecode(entry.name, entry.size, entry.path);
@@ -50,6 +48,8 @@ public:
             prefetched_ = true;
         }
         if (!view.visible && elapsed >= delay_) {
+            view.type_text = view.folder ? l10n::Get(l10n::StringId::KindFolder)
+                                         : hover_preview_content::TypeName(view.name);
             view.visible = true;
             view.shown_ms = GetTickCount64();
             if (view.folder) {

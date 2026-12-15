@@ -10,6 +10,7 @@
 #include <dwrite.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#include "preview_codec_utils.h"
 #include <algorithm>
 #include <cmath>
 #include <cwctype>
@@ -19,39 +20,9 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-using D2D1CreateFactoryFn = HRESULT(WINAPI*)(D2D1_FACTORY_TYPE, REFIID,
-                                              const D2D1_FACTORY_OPTIONS*, void**);
-using DWriteCreateFactoryFn = HRESULT(WINAPI*)(DWRITE_FACTORY_TYPE, REFIID, IUnknown**);
+IDWriteFactory* DWrite() { return codec_utils::SharedDWriteFactory<IDWriteFactory>(); }
 
-// Resolved on first use so the host does not import d2d1/dwrite at start-up.
-template <typename Fn>
-Fn Resolve(const wchar_t* dll, const char* name) {
-    const HMODULE module = LoadLibraryExW(dll, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    return module ? reinterpret_cast<Fn>(GetProcAddress(module, name)) : nullptr;
-}
-
-IDWriteFactory* DWrite() {
-    static ComPtr<IDWriteFactory> factory = [] {
-        ComPtr<IDWriteFactory> f;
-        static const auto create = Resolve<DWriteCreateFactoryFn>(L"dwrite.dll", "DWriteCreateFactory");
-        if (create) create(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                           reinterpret_cast<IUnknown**>(f.GetAddressOf()));
-        return f;
-    }();
-    return factory.Get();
-}
-
-ID2D1Factory* D2D() {
-    static ComPtr<ID2D1Factory> factory = [] {
-        ComPtr<ID2D1Factory> f;
-        static const auto create = Resolve<D2D1CreateFactoryFn>(L"d2d1.dll", "D2D1CreateFactory");
-        D2D1_FACTORY_OPTIONS options{};
-        if (create) create(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), &options,
-                           reinterpret_cast<void**>(f.GetAddressOf()));
-        return f;
-    }();
-    return factory.Get();
-}
+ID2D1Factory* D2D() { return codec_utils::SharedD2D1Factory(); }
 
 void SetError(std::wstring* error, const wchar_t* text) {
     if (error) *error = text;
@@ -70,9 +41,8 @@ struct Canvas {
     bool Create(UINT w, UINT h) {
         width = (std::max)(1u, w);
         height = (std::max)(1u, h);
-        ComPtr<IWICImagingFactory> wic;
-        if (!D2D() || !DWrite() ||
-            FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
+        IWICImagingFactory* const wic = codec_utils::SharedWicFactory();
+        if (!D2D() || !DWrite() || !wic ||
             FAILED(wic->CreateBitmap(width, height, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bitmap)))
             return false;
         const D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
@@ -548,15 +518,14 @@ bool DrawOdfThumbnail(const std::wstring& path, UINT edge, Canvas& canvas,
                       std::wstring* error) {
     std::vector<unsigned char> png;
     if (!ReadZipEntry(path, "Thumbnails/thumbnail.png", 8u << 20, png, error)) return false;
-    ComPtr<IWICImagingFactory> wic;
+    IWICImagingFactory* const wic = codec_utils::SharedWicFactory();
     ComPtr<IStream> stream;
     stream.Attach(SHCreateMemStream(png.data(), static_cast<UINT>(png.size())));
     ComPtr<IWICBitmapDecoder> decoder;
     ComPtr<IWICBitmapFrameDecode> frame;
     ComPtr<IWICFormatConverter> converter;
     UINT tw = 0, th = 0;
-    if (!stream ||
-        FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
+    if (!stream || !wic ||
         FAILED(wic->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) ||
         FAILED(decoder->GetFrame(0, &frame)) || FAILED(wic->CreateFormatConverter(&converter)) ||
         FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr,

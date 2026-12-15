@@ -3,6 +3,7 @@
 // app/batch_rename_plan; this file only draws, edits the steps and hands the
 // chain-safe list of renames back to the caller.
 #include "edit_host.h"
+#include "dialog_edit_surface.h"
 #include "../common/windows_compat.h"
 #include "batch_rename_dialog.h"
 #include "../app/batch_rename_plan.h"
@@ -426,11 +427,7 @@ public:
         if (options_.proposed_names) {
             steps_.clear();
         } else if (options_.preset) {
-            rn::Preset p = *options_.preset;
-            for (auto& st : p.steps) {
-                st.pattern = UiTokens(st.pattern);
-                st.text = UiTokens(st.text);
-            }
+            rn::Preset p = UiTokenPreset(*options_.preset);
             ApplyPreset(p, false);
         } else {
             ApplyInitialPreset();
@@ -761,6 +758,15 @@ private:
                 s.replace(at, from.size(), to);
         }
         return s;
+    }
+
+    static rn::Preset UiTokenPreset(const rn::Preset& preset) {
+        rn::Preset normalized = preset;
+        for (auto& st : normalized.steps) {
+            st.pattern = UiTokens(st.pattern);
+            st.text = UiTokens(st.text);
+        }
+        return normalized;
     }
 
     void ShowAiError(const std::wstring& why) {
@@ -1147,7 +1153,7 @@ private:
     }
 
     rn::Preset LastPreset() const {
-        rn::Preset p = store_.last;
+        rn::Preset p = UiTokenPreset(store_.last);
         p.name = S(StringId::BrPresetLast);
         return p;
     }
@@ -1715,6 +1721,8 @@ private:
     // ---------------------------------------------------------------- render
 
     void Render() {
+        if (rendering_) return;
+        struct RenderGuard { bool& f; explicit RenderGuard(bool& r) : f(r) { f = true; } ~RenderGuard() { f = false; } } guard(rendering_);
         if (compositor_.NeedsRecovery()) {
             if (!compositor_.Recover()) return;
             compositor_.RecreateTextFormats(scale_);
@@ -1725,10 +1733,17 @@ private:
         if (!compositor_.Dc()) return;
         if (!F(Fmt::T13)) CreateFormats();
         const bool high_contrast = IsHighContrast();
-        const Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
-        pal_ = MakePal(dark_, theme.accent);
+        Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
+        pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, high_contrast, native_glass_, scale_);
+        const bool optical = dialog_glass::HasOpticalPixels(hwnd_);
+        glass_ = native_glass_ || optical;
+        pal_ = MakePal(optical ? theme.text.r > .5f : dark_, theme.accent);
         GlassPal();
-        pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, high_contrast, glass_, scale_);
+        if (optical) {
+            pal_.glass = theme.surface_card;
+            pal_.glass_pane = pal_.glass_sheet = theme.surface_sheet;
+            pal_.field.a = .14f;
+        }
         dc_ = compositor_.Dc();
         if (FAILED(dc_->CreateSolidColorBrush(pal_.text, &brush_))) { pulse::ui::EndSurface(compositor_); return; }
         hits_.clear();
@@ -1755,6 +1770,9 @@ private:
         }
         DrawPreview();
         DrawFooter();
+        for (const auto& field : fields_) {
+            if (field.want_visible) dialog_field::Draw(compositor_, field.hwnd, FieldFormat(field), pal_.text);
+        }
         DrawMenus();
 
         brush_->Release();
@@ -1799,8 +1817,8 @@ private:
         Text(FmtS(StringId::BrSubtitle, folder_label_.c_str(), static_cast<int>(sources_.size())), Fmt::T13,
              R(x, y, X(360), X(kTitleH)), pal_.text3);
 
-        // Close.
-        const D2D1_RECT_F close = R(W_ - X(46), 0, X(46), X(kTitleH));
+        // Close: the dialogs' caption button, at the top of the taller header.
+        const D2D1_RECT_F close = R(W_ - X(kCaptionButtonWidth), 0, X(kCaptionButtonWidth), X(kDialogTitleBarHeight));
         fluent::ControlState close_state{};
         close_state.hovered = Hov({H::Close});
         close_state.pressed = press_ == Hit{H::Close} && Hov({H::Close});
@@ -3556,7 +3574,7 @@ private:
 #if defined(PULSE_TEST_BATCH_RENAME_PRESENT)
             scale_ = BatchRenameScaleForTest();
 #endif
-            glass_ = pulse::ui::ApplyBackdrop(hwnd_, dark_) && pulse::ui::IsAcrylicBackdrop(hwnd_);
+            native_glass_ = glass_ = pulse::ui::ApplyBackdrop(hwnd_, dark_) && pulse::ui::IsAcrylicBackdrop(hwnd_);
             if (!compositor_.Init(hwnd_)) return -1;
             compositor_.RecreateTextFormats(scale_);
             painter_.SetCompositor(&compositor_);
@@ -3590,8 +3608,12 @@ private:
             return hit;
         }
         case WM_SIZE:
-            if (compositor_.Dc()) compositor_.Resize(LOWORD(lparam), HIWORD(lparam));
-            InvalidateRect(hwnd_, nullptr, FALSE);
+            if (compositor_.Dc() && wparam != SIZE_MINIMIZED) compositor_.Resize(LOWORD(lparam), HIWORD(lparam));
+            if (wparam != SIZE_MINIMIZED && IsWindowVisible(hwnd_) && !IsIconic(hwnd_) && !rendering_) {
+                RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
+            } else {
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
             return 0;
         case kMetaMsg:
             OnMeta(wparam != 0);
@@ -3632,6 +3654,7 @@ private:
             return 0;
         case WM_CTLCOLOREDIT: {
             const HDC hdc = reinterpret_cast<HDC>(wparam);
+            if (HBRUSH brush = dialog_field::Matte(reinterpret_cast<HWND>(lparam), hdc)) return reinterpret_cast<LRESULT>(brush);
             Field* f = FieldOf(reinterpret_cast<HWND>(lparam));
             const bool ai = f && f->step_id == kAiField;
             SetTextColor(hdc, Ref(pal_.text));
@@ -3876,8 +3899,9 @@ private:
     float c_scroll_ = 0, c_content_h_ = 0;
     bool pending_row_focus_ = false;
     bool dark_ = false;
-    bool glass_ = false;
+    bool glass_ = false, native_glass_ = false;
     bool done_ = false;
+    bool rendering_ = false;
     // Running (scene 5): the renames go through while the dialog shows them.
     bool executing_ = false;
     uint64_t exec_task_ = 0;

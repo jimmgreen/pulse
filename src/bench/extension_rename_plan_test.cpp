@@ -40,6 +40,33 @@ int main() {
           "prepare and revalidate never rename files");
     check(ValidateRenameDisk(plan, true, [] { return false; }) == "cancelled",
           "revoked caller cancels disk preparation");
+    RenameDiskPlan inverse;
+    check(BuildUndoRenamePlan(plan, inverse) && inverse.names == std::vector<std::wstring>({L"a.txt", L"b.txt"}) &&
+          inverse.sources[0].name == L"b.txt" && inverse.sources[1].name == L"c.txt",
+          "inverse is derived from authorized leaves in the original mapping order");
+    std::filesystem::rename(root / L"b.txt", root / L"c.txt");
+    std::filesystem::rename(root / L"a.txt", root / L"b.txt");
+    check(ValidateRenameDisk(inverse, false, allowed).empty() &&
+          inverse.preview.exec_order == std::vector<size_t>({0, 1}) && ValidateRenameDisk(inverse, true, allowed).empty(),
+          "undo independently plans reversed dependencies and rechecks original identities");
+    write(L"a.txt");
+    check(ValidateRenameDisk(inverse, true, allowed) == "rename_conflict",
+          "a newly occupied original name blocks undo");
+    std::filesystem::remove(root / L"a.txt");
+    std::filesystem::rename(root / L"b.txt", root / L"saved.txt");
+    write(L"b.txt");
+    check(ValidateRenameDisk(inverse, false, allowed) == "stale_reference" &&
+          ValidateRenameDisk(inverse, true, allowed) == "stale_reference",
+          "replacement with identical bytes fails both undo preview and commit");
+    std::filesystem::remove(root / L"b.txt");
+    std::filesystem::rename(root / L"saved.txt", root / L"a.txt");
+    std::filesystem::rename(root / L"c.txt", root / L"b.txt");
+    auto mixed = make({L"a.txt", L"x.txt"});
+    check(ValidateRenameDisk(mixed, false, allowed).empty() && BuildUndoRenamePlan(mixed, inverse) &&
+          inverse.sources.size() == 1 && inverse.sources[0].name == L"x.txt" && inverse.names[0] == L"b.txt",
+          "undo skips unchanged rows");
+    mixed.identities.clear();
+    check(!BuildUndoRenamePlan(mixed, inverse), "undo requires original file and parent identities");
     auto cycle = make({L"b.txt", L"a.txt"});
     check(ValidateRenameDisk(cycle, false, allowed) == "rename_conflict",
           "swap cycle is blocked rather than silently rewritten");

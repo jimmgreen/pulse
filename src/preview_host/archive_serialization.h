@@ -17,6 +17,7 @@ struct Listing {
     std::vector<Entry> entries;
     uint64_t packed_total = 0;
     bool has_packed = false;
+    bool packed_total_known = true; // a bounded listing may know row sizes but not the archive sum
     bool incomplete = false;  // time or entry budget reached
     uint64_t skipped = 0;     // entries counted but not kept
 };
@@ -165,7 +166,7 @@ inline std::wstring Serialize(Listing& listing) {
     std::wstring head = L"PULSEARC\t1\t";
     head += listing.format;
     head += L'\t';
-    head += listing.has_packed ? std::to_wstring(listing.packed_total) : L"-";
+    head += listing.has_packed && listing.packed_total_known ? std::to_wstring(listing.packed_total) : L"-";
     head += listing.incomplete ? L"\t1\n" : L"\t0\n";
     return head + rows_text;
 }

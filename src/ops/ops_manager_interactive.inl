@@ -407,7 +407,12 @@ std::shared_ptr<OpsManager> OpsManager::PresentedInteractiveExecutor() const {
 }
 
 std::vector<OpStatus> OpsManager::ActiveStatuses(bool include_queued) const {
-    std::vector<OpStatus> result;
+    return TaskList(include_queued ? SIZE_MAX : 0).tasks;
+}
+
+OpsManager::TaskListSnapshot OpsManager::TaskList(size_t queued_limit) const {
+    TaskListSnapshot snapshot;
+    auto& result = snapshot.tasks;
     std::vector<std::shared_ptr<OpsManager>> busy;
     {
         std::lock_guard lock(mutex_);
@@ -418,9 +423,14 @@ std::vector<OpStatus> OpsManager::ActiveStatuses(bool include_queued) const {
         auto status = executor->Status();
         if (status.active) result.push_back(std::move(status));
     }
-    if (include_queued) {
+    if (queued_limit) {
         std::lock_guard lock(mutex_);
         const bool lanes_full = std::all_of(lanes_.begin(), lanes_.end(), [](const Lane& lane) { return lane.item.has_value(); });
+        // Only running rows can be duplicated between the two snapshots.
+        // Waiting requests have unique sequence numbers, even during replay.
+        const size_t running = result.size();
+        std::vector<const QueueItem*> pending;
+        pending.reserve((std::min)(queued_limit, queue_.size()));
         for (const auto& item : queue_) {
             const auto type = item.req.type;
             if (item.cancel_requested || item.controlled || !item.open_path.empty() || !item.open_paths.empty() ||
@@ -428,9 +438,27 @@ std::vector<OpStatus> OpsManager::ActiveStatuses(bool include_queued) const {
                 continue;
             // A lane merged back or the main worker took it between the two locks.
             if (std::any_of(result.begin(), result.end(), [&](const OpStatus& s) { return s.task_id == item.seq; })) continue;
+            if (pending.size() < queued_limit) {
+                pending.push_back(&item);
+            } else {
+                const auto older = [](const auto* left, const auto* right) { return left->seq < right->seq; };
+                if (snapshot.omitted_queued == 0) std::make_heap(pending.begin(), pending.end(), older);
+                ++snapshot.omitted_queued;
+                // A history request may have been pushed to the front with a
+                // newer id. Match the full list's task-id order in that case.
+                if (item.seq < pending.front()->seq) {
+                    std::pop_heap(pending.begin(), pending.end(), older);
+                    pending.back() = &item;
+                    std::push_heap(pending.begin(), pending.end(), older);
+                }
+            }
+        }
+        result.reserve(running + pending.size());
+        for (const auto* value : pending) {
+            const auto& item = *value;
             OpStatus queued;
             queued.active = true;
-            queued.type = type;
+            queued.type = item.req.type;
             queued.phase = OpPhase::Queued;
             queued.task_id = item.seq;
             queued.total_items = item.req.sources.size();
@@ -442,17 +470,22 @@ std::vector<OpStatus> OpsManager::ActiveStatuses(bool include_queued) const {
             result.push_back(std::move(queued));
         }
     }
-    std::sort(result.begin(), result.end(), [](const OpStatus& a, const OpStatus& b) { return a.task_id < b.task_id; });
-    return result;
+    const auto by_id = [](const OpStatus& a, const OpStatus& b) { return a.task_id < b.task_id; };
+    if (!std::is_sorted(result.begin(), result.end(), by_id)) std::sort(result.begin(), result.end(), by_id);
+    return snapshot;
 }
 
 bool OpsManager::InteractiveBlocksLocked(const QueueItem& item) const {
+    // A delete cannot pause inside its backend. Keep it queued until the user
+    // resumes it, including when the primary worker is the only one running.
+    if (item.transfer_paused && !item.cancel_requested &&
+        (item.req.type == OpType::RealDelete || item.req.type == OpType::RecycleDelete)) return true;
     // The main worker starts the next queued item when no lane runs, or when
     // the scheduler cleared that item against the lanes running now (or fewer
     // of them): it then cannot touch what they touch. Otherwise a queued item
     // waiting for one lane would also wait for every lane started after it.
     if (!AnyLaneBusyLocked()) return false;
-    if (item.seq == 0 || item.seq != primary_cleared_seq_ || item.cancel_requested) return true;
+    if (item.copy_remainder || item.seq == 0 || item.seq != primary_cleared_seq_ || item.cancel_requested) return true;
     for (const auto& lane : lanes_)
         if (lane.item && std::find(primary_cleared_lanes_.begin(), primary_cleared_lanes_.end(), lane.item->seq) ==
             primary_cleared_lanes_.end()) return true;
@@ -488,9 +521,13 @@ void OpsManager::InteractiveThread() {
         executor.finished_tasks_.clear();
         for (auto& retry : executor.failed_retries_) failed_retries_.push_back(std::move(retry));
         executor.failed_retries_.clear();
+        for (auto& retry : executor.copy_remainders_) copy_remainders_.push_back(std::move(retry));
+        executor.copy_remainders_.clear();
+        while (copy_remainders_.size() > 4) copy_remainders_.pop_front();
         while (failed_retries_.size() > 8) failed_retries_.pop_front();
-        if (executor.lock_retry_) lock_retry_ = std::move(executor.lock_retry_);
-        executor.lock_retry_.reset();
+        lock_retries_.merge(executor.lock_retries_);
+        executor.lock_retries_.clear();
+        while (lock_retries_.size() > 16) lock_retries_.erase(lock_retries_.begin());
         for (auto& final : executor.final_statuses_) {
             final.terminal_sequence = ++terminal_sequence_;
             final.completed_ops = ++status_.completed_ops;
@@ -510,17 +547,56 @@ void OpsManager::InteractiveThread() {
         std::lock_guard child_lock(lane.executor->mutex_);
         return !lane.executor->active_item_ && lane.executor->queue_.empty();
     };
+    // A cancelled waiting transfer has no worker, partial output or undo to
+    // unwind. Retire it even if every worker is held at a conflict or paused.
+    // Session-bound requests and history still finish on their owning worker.
+    const auto retire_cancelled = [&](const QueueItem& item) {
+        if (!item.cancel_requested || item.controlled || item.copy_remainder ||
+            !item.open_path.empty() || !item.open_paths.empty() || !InteractiveRequestShape(item.req)) return false;
+        const auto type = item.req.type;
+        if (type != OpType::Copy && type != OpType::Move &&
+            type != OpType::RealDelete && type != OpType::RecycleDelete) return false;
+        OpStatus final;
+        final.task_id = item.seq;
+        final.type = type;
+        final.phase = OpPhase::Failed;
+        final.can_pause = false;
+        final.started_tick = final.ended_tick = GetTickCount64();
+        final.last_error_hr = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        final.last_error = l10n::Get(l10n::StringId::Canceled);
+        final.summary = std::wstring(OpVerb(type)) + l10n::Get(l10n::StringId::Canceled_2).c_str();
+        final.total_items = item.req.sources.size();
+        final.source_label = FileName(item.req.sources.front());
+        final.destination_dir = item.req.dest_dir;
+        final.destination_label = FileName(item.req.dest_dir);
+        final.terminal_sequence = ++terminal_sequence_;
+        final.completed_ops = ++status_.completed_ops;
+        FinishedTask receipt;
+        receipt.task_id = item.seq;
+        receipt.type = type;
+        receipt.sources = item.req.sources;
+        receipt.final_status = final;
+        finished_tasks_.push_back(std::move(receipt));
+        if (retained_task_ids_.contains(item.seq)) retained_final_statuses_.insert_or_assign(item.seq, final);
+        if (!active_item_ && !AnyLaneBusyLocked()) status_ = final;
+        final_statuses_.push_back(std::move(final));
+        while (final_statuses_.size() > 16) final_statuses_.pop_front();
+        return true;
+    };
     for (;;) {
         QueueItem candidate;
         std::vector<QueueItem> running, predecessors;
+        size_t position = 0;
         size_t free_lane = lanes_.size();
         bool merge = false;
+        bool cancellations = false;
         bool for_primary = false;  // clearing the queue head for the idle main worker
         bool has_primary = false;  // running.front() is the main worker's operation
         {
             std::unique_lock lock(mutex_);
             cv_.wait(lock, [&] {
                 if (!running_ || stopping_) return true;
+                if (queued_cancel_pending_) { cancellations = true; return true; }
                 for (size_t i = 0; i < lanes_.size(); ++i) if (lane_finished_locked(i)) { merge = true; return true; }
                 // What runs changed: what waited for it gets another look.
                 std::vector<uint64_t> now;
@@ -535,13 +611,13 @@ void OpsManager::InteractiveThread() {
                 }
                 if (now.empty() || history_replay_ || recovery_cleanup_active_ || !recovery_cleanup_roots_.empty())
                     return false;
-                if (active_item_ && (active_item_->controlled || active_item_->cancel_requested ||
+                if (active_item_ && (active_item_->controlled || active_item_->copy_remainder || active_item_->cancel_requested ||
                     active_item_->transfer_cancelled)) return false;
                 // The main worker is idle only because lanes run: see whether the
                 // head of the queue may start on it beside them.
                 if (!active_item_ && !queue_.empty()) {
                     const auto& head = queue_.front();
-                    if (head.seq != primary_checked_seq_ && head.seq != primary_cleared_seq_ && !head.cancel_requested &&
+                    if (head.seq != primary_checked_seq_ && head.seq != primary_cleared_seq_ && !head.cancel_requested && !head.copy_remainder &&
                         head.open_path.empty() && head.open_paths.empty()) { for_primary = true; return true; }
                 }
                 free_lane = lanes_.size();
@@ -550,28 +626,39 @@ void OpsManager::InteractiveThread() {
                 // An undo or a controlled job keeps its place in the queue; what
                 // comes after it may still start when it cannot touch what the
                 // undo will (its scope is checked as a predecessor).
-                for (const auto& item : queue_) {
-                    if (!item.controlled && !item.cancel_requested && !item.transfer_paused &&
+                for (position = 0; position < queue_.size(); ++position) {
+                    const auto& item = queue_[position];
+                    if (!item.controlled && !item.copy_remainder && !item.cancel_requested && !item.transfer_paused &&
                         !interactive_serial_only_.contains(item.seq) && InteractiveRequestShape(item.req)) return true;
                 }
                 return false;
             });
             if (!running_ || stopping_) break;
-            if (for_primary) {
+            if (cancellations) {
+                queued_cancel_pending_ = false;
+                std::erase_if(queue_, retire_cancelled);
+                // A later job may have been rejected only because it touched the
+                // cancelled predecessor. Re-evaluate it against all remaining jobs.
+                interactive_serial_only_.clear();
+                primary_checked_seq_ = 0;
+                BumpUiRevision();
+            } else if (for_primary) {
+                position = 0;
                 candidate = queue_.front();
                 for (const auto& lane : lanes_) if (lane.item) running.push_back(*lane.item);
             } else if (!merge) {
-                auto it = queue_.begin();
-                for (; it != queue_.end(); ++it)
-                    if (!it->controlled && !it->cancel_requested && !it->transfer_paused &&
-                        !interactive_serial_only_.contains(it->seq) && InteractiveRequestShape(it->req)) break;
-                if (it == queue_.end()) continue;
-                candidate = *it;
-                predecessors.assign(queue_.begin(), it);
+                // The wait predicate selected this row under the same lock.
+                candidate = queue_[position];
                 has_primary = active_item_.has_value();
                 if (active_item_) running.push_back(*active_item_);
                 for (const auto& lane : lanes_) if (lane.item) running.push_back(*lane.item);
             }
+        }
+        if (cancellations) {
+            cv_.notify_all();
+            NotifyStatusChanged();
+            PersistJournal();
+            continue;
         }
         if (merge) {
             bool merged = false;
@@ -618,7 +705,7 @@ void OpsManager::InteractiveThread() {
                 : WideInteractiveScope(candidate.req, drives);
             if (!plain_candidate && scope.everything) reject = 2u;
         }
-        std::vector<InteractiveScope> running_scopes(running.size()), prior_scopes(predecessors.size());
+        std::vector<InteractiveScope> running_scopes(running.size());
         for (size_t i = 0; i < running.size() && !reject; ++i) {
             running_scopes[i] = running[i].req.is_undo ? UndoInteractiveScope(running[i].req, drives)
                 : scope_of(running[i].req);
@@ -626,6 +713,16 @@ void OpsManager::InteractiveThread() {
                 reject = clash_reject(clash, 1u);
         }
         if (!reject && !eligible) reject = 2u;
+        // A busy destination can block hundreds of requests. Reject those
+        // against the running set first, without cloning the entire prefix
+        // under the UI's queue lock on every attempt.
+        if (!reject && position) {
+            std::lock_guard lock(mutex_);
+            if (queued_cancel_pending_ || queue_.size() <= position || queue_[position].seq != candidate.seq ||
+                queue_[position].cancel_requested || queue_[position].transfer_paused) continue;
+            predecessors.assign(queue_.begin(), queue_.begin() + static_cast<std::ptrdiff_t>(position));
+        }
+        std::vector<InteractiveScope> prior_scopes(predecessors.size());
         for (size_t i = 0; i < predecessors.size() && !reject; ++i) {
             // Cancelled while queued: it ends without touching anything (CancelTask).
             if (predecessors[i].cancel_requested && !predecessors[i].controlled) continue;
@@ -639,7 +736,7 @@ void OpsManager::InteractiveThread() {
         // candidate keeps its place in the queue.
         InteractiveTreeWalkBudget budget{stopping_, [&] {
             std::lock_guard lock(mutex_);
-            if (!running_ || stopping_ || history_replay_ || recovery_cleanup_active_ ||
+            if (!running_ || stopping_ || queued_cancel_pending_ || history_replay_ || recovery_cleanup_active_ ||
                 !recovery_cleanup_roots_.empty() || queue_.size() <= predecessors.size()) return false;
             for (size_t i = 0; i < predecessors.size(); ++i)
                 if (queue_[i].seq != predecessors[i].seq) return false;
@@ -726,7 +823,7 @@ void OpsManager::InteractiveThread() {
             {"candidate_type", static_cast<uint32_t>(candidate.req.type)},
             {"running", static_cast<uint32_t>(running.size())},
             {"lane", static_cast<uint32_t>(free_lane)},
-            {"predecessors", static_cast<uint32_t>(predecessors.size())},
+            {"predecessors", static_cast<uint32_t>(position)},
             {"reject", reject},
             {"target_proof", target_proof},
             {"visited", static_cast<uint32_t>(budget.visited)}, {"reused_tree", reused_tree ? 1u : 0u},
@@ -760,10 +857,10 @@ void OpsManager::InteractiveThread() {
         {
             std::unique_lock lock(mutex_);
             if (!running_ || stopping_) break;
-            auto it = std::find_if(queue_.begin(), queue_.end(), [&](const auto& item) { return item.seq == candidate.seq; });
-            if (it == queue_.end() || it->cancel_requested) continue;
-            if (history_replay_ || recovery_cleanup_active_ || !recovery_cleanup_roots_.empty() ||
-                static_cast<size_t>(std::distance(queue_.begin(), it)) != predecessors.size()) continue;
+            if (queued_cancel_pending_ || queue_.size() <= position || queue_[position].seq != candidate.seq ||
+                queue_[position].cancel_requested || queue_[position].transfer_paused) continue;
+            if (history_replay_ || recovery_cleanup_active_ || !recovery_cleanup_roots_.empty()) continue;
+            auto it = queue_.begin() + static_cast<std::ptrdiff_t>(position);
             bool unchanged = true;
             for (size_t i = 0; i < predecessors.size(); ++i) if (queue_[i].seq != predecessors[i].seq) unchanged = false;
             // Everything running now must have been checked: a newly started
@@ -772,7 +869,7 @@ void OpsManager::InteractiveThread() {
                 return std::any_of(running.begin(), running.end(), [&](const QueueItem& item) { return item.seq == seq; });
             };
             if (active_item_ && !checked(active_item_->seq)) unchanged = false;
-            if (active_item_ && (active_item_->controlled || active_item_->cancel_requested || active_item_->transfer_cancelled))
+            if (active_item_ && (active_item_->controlled || active_item_->copy_remainder || active_item_->cancel_requested || active_item_->transfer_cancelled))
                 unchanged = false;
             for (const auto& lane : lanes_) if (lane.item && !checked(lane.item->seq)) unchanged = false;
             if (!unchanged) continue;

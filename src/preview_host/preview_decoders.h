@@ -8,6 +8,8 @@
 
 namespace pulse::preview {
 
+bool ConfirmTransportStream(const DecodeRequest& request);
+
 // Runs the decoder table for one Content request; true when a preview was made.
 bool DecodeContent(const DecodeRequest& request, DecodeResult& result);
 

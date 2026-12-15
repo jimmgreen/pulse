@@ -1,0 +1,1624 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>台前调度 · 多应用舞台</title>
+<style>
+:root{
+  --ui:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;
+  --disp:"Segoe UI Variable Display","Segoe UI","Microsoft YaHei UI",sans-serif;
+  --mono:"Cascadia Mono",Consolas,monospace;
+  --accent:#4cc2ff; --warn:#ffb340; --pin:#ff9f0a; --ok:#30d158;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{font-family:var(--ui);background:#101012;color:#eee;overflow:hidden;-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit}
+kbd{font:600 11px var(--ui);background:rgba(255,255,255,.14);border-radius:4px;padding:1px 5px;box-shadow:inset 0 -1px 0 rgba(0,0,0,.35);white-space:nowrap}
+code{font:12px var(--mono);background:rgba(255,255,255,.08);padding:1px 5px;border-radius:4px}
+
+/* ---------- mockup chrome (not part of Pulse) ---------- */
+.chrome{position:fixed;inset:0 0 auto 0;height:48px;display:flex;align-items:center;gap:16px;padding:0 14px;
+  background:rgba(18,18,20,.9);backdrop-filter:blur(20px);border-bottom:1px solid rgba(255,255,255,.07);z-index:50;font-size:12.5px;color:#c9c9cc;
+  overflow-x:auto;overflow-y:hidden;white-space:nowrap}
+.chrome::-webkit-scrollbar{height:0}
+.seg{display:inline-flex;background:rgba(255,255,255,.07);border-radius:7px;padding:2px;gap:2px;flex:none}
+.seg button{border:0;background:transparent;padding:4px 10px;border-radius:5px;cursor:pointer;color:#bdbdc2;font-size:12px}
+.seg button.on{background:rgba(255,255,255,.16);color:#fff}
+.seg.off{opacity:.38;pointer-events:none}
+.grp{display:flex;align-items:center;gap:6px;flex:none}
+.grp>span{color:#8a8a90}
+.sp{flex:1}
+.btn{border:0;background:rgba(255,255,255,.08);border-radius:7px;padding:5px 11px;cursor:pointer;font-size:12px;color:#e6e6e8;flex:none;display:inline-flex;align-items:center;gap:6px}
+.btn:hover{background:rgba(255,255,255,.14)}
+.btn small{color:#8a8a90;font-size:11px}
+.vtabs{display:inline-flex;gap:2px;flex:none}
+.vtabs button{border:0;background:none;padding:6px 10px;border-radius:6px;cursor:pointer;color:#a9a9ae;font-size:13px}
+.vtabs button.on{color:#fff;font-weight:600;background:rgba(255,255,255,.08)}
+body>main{position:absolute;inset:48px 0 0 0}
+.view{position:absolute;inset:0;display:none}
+.view.on{display:flex}
+
+/* ---------- layout around the desk ---------- */
+.stagewrap{position:relative;flex:1;overflow:hidden}
+.fit{position:absolute;left:0;top:0;transform-origin:0 0}
+.tips{width:330px;flex:none;overflow:auto;padding:18px 20px 28px;border-left:1px solid rgba(255,255,255,.07);background:#141416;font-size:12.5px;line-height:1.7;color:#c4c4c9}
+.tips h3{font:600 13px var(--ui);color:#fff;margin:20px 0 6px}
+.tips ol{margin:0;padding-left:18px}
+.tips li{margin:0 0 7px}
+.tips b{color:#fff;font-weight:600}
+.tips .ic{display:inline-grid;place-items:center;width:20px;height:18px;border-radius:5px;background:rgba(255,255,255,.1);vertical-align:-3px}
+.tips dl{margin:0}
+.tips dt{color:#fff;font-weight:600;margin-top:8px}
+.tips dd{margin:0 0 0 0;color:#a9a9ae}
+.status{padding:10px 12px;border-radius:10px;background:rgba(76,194,255,.08);box-shadow:inset 0 0 0 1px rgba(76,194,255,.2);color:#dbe9f3;font-size:12.5px;line-height:1.6}
+.status.old{background:rgba(255,179,64,.08);box-shadow:inset 0 0 0 1px rgba(255,179,64,.22);color:#f3e5cf}
+.status b{color:#fff}
+.status .lv{color:var(--warn);font-weight:600}
+@media (max-width:1120px){
+  .tips{display:none;position:absolute;right:0;top:0;bottom:0;z-index:20;box-shadow:-20px 0 40px rgba(0,0,0,.5)}
+  .tips.on{display:block}
+}
+
+/* ---------- the desk (1600 × 960) ---------- */
+.desk{position:relative;width:1600px;height:960px;overflow:hidden;border-radius:8px;box-shadow:0 24px 70px rgba(0,0,0,.6);background:#0d1020;user-select:none}
+.wall{position:absolute;inset:0;background:
+  radial-gradient(1100px 760px at 78% 18%,#3d2f86 0%,transparent 62%),
+  radial-gradient(900px 700px at 18% 88%,#0e6070 0%,transparent 60%),
+  radial-gradient(760px 560px at 96% 92%,#7d2f5d 0%,transparent 56%),
+  linear-gradient(160deg,#151b31,#0d1020 60%,#161124)}
+#wins{position:absolute;inset:0;z-index:1}
+#hintl{position:absolute;inset:0;z-index:2;pointer-events:none}
+#strip{position:absolute;left:0;top:0;width:210px;height:912px;z-index:3;pointer-events:none}
+#strip>*{pointer-events:auto}
+.taskbar{z-index:4}
+#ghosts{position:absolute;inset:0;z-index:5;pointer-events:none}
+.leave-ol{position:absolute;border-radius:9px;box-shadow:0 0 0 2px var(--warn);background:repeating-linear-gradient(135deg,rgba(255,179,64,.07) 0 10px,transparent 10px 20px)}
+.leave-ol span{position:absolute;left:10px;top:42px;display:flex;align-items:center;gap:7px;padding:6px 12px;border-radius:10px;
+  background:rgba(20,20,24,.9);color:#ffd08a;font:600 13px var(--ui);box-shadow:0 8px 24px rgba(0,0,0,.45);white-space:nowrap}
+
+/* ---------- windows ---------- */
+.win,.mw{background:#1f1f1f;color:#d6d6d6}
+.win.lt,.mw.lt{background:#f5f5f5;color:#222}
+.win{position:absolute;border-radius:9px;overflow:hidden;transform-origin:0 0;
+  box-shadow:0 0 0 1px rgba(255,255,255,.09),0 18px 46px -8px rgba(0,0,0,.55);transition:filter .18s}
+.win.lt{box-shadow:0 0 0 1px rgba(0,0,0,.22),0 18px 46px -8px rgba(0,0,0,.55)}
+.win.focus{box-shadow:0 0 0 1px rgba(255,255,255,.16),0 28px 72px -10px rgba(0,0,0,.72)}
+.win.lt.focus{box-shadow:0 0 0 1px rgba(0,0,0,.25),0 28px 72px -10px rgba(0,0,0,.72)}
+.tb{position:absolute;left:0;right:0;top:0;height:34px;display:flex;align-items:center;gap:8px;padding-left:12px;font-size:12px}
+.win:not(.focus) .tb{opacity:.6}
+.tb .tt{font-weight:500}
+.tb b{width:44px;height:34px;display:grid;place-items:center;font-weight:400;cursor:default}
+.tb b:hover{background:rgba(128,128,128,.22)}
+.tb b.x:hover{background:#c42b1c;color:#fff}
+.pinb{display:none;align-items:center;gap:3px;font-size:10.5px;color:var(--pin);background:rgba(255,159,10,.14);border-radius:5px;padding:1px 6px}
+.win.pinned .pinb{display:inline-flex}
+.body{position:absolute;left:0;right:0;top:34px;bottom:0;overflow:hidden}
+.win.will-leave{filter:saturate(.35) brightness(.62)}
+
+/* app icon */
+.ico{display:inline-grid;place-items:center;flex:none;width:44px;height:44px;border-radius:11px;color:#fff;font:700 15px/1 var(--disp);font-style:normal;
+  background:linear-gradient(150deg,color-mix(in srgb,var(--c) 70%,#fff) 0%,var(--c) 48%,color-mix(in srgb,var(--c) 72%,#000) 100%);
+  box-shadow:inset 0 0 0 .5px rgba(255,255,255,.35),0 4px 10px -3px rgba(0,0,0,.5)}
+.ico.sm{width:18px;height:18px;border-radius:5px;font-size:8.5px;box-shadow:inset 0 0 0 .5px rgba(255,255,255,.35)}
+
+/* ---------- window bodies ---------- */
+.b-code{position:absolute;inset:0;display:flex;background:#1e1e1e}
+.b-code nav{width:44px;background:#181818;padding-top:8px}
+.b-code nav i{display:block;width:20px;height:20px;margin:12px auto;border-radius:4px;background:#3c3c3c}
+.b-code nav i:first-child{background:#cfcfcf}
+.b-code aside{width:190px;background:#181818;border-right:1px solid #2b2b2b;padding:10px 0}
+.b-code h6{margin:0 0 6px 14px;font:600 10px var(--ui);color:#8a8a8a;letter-spacing:.06em}
+.b-code aside p{margin:0;padding:3px 14px 3px 22px;font:12px var(--ui);color:#b5b5b5}
+.b-code aside p.on{background:#37373d;color:#fff}
+.b-code main{flex:1;min-width:0}
+.b-code .tabs{height:32px;display:flex;background:#181818;gap:0}
+.b-code .tabs span{padding:0 14px;font:12px/32px var(--ui);color:#8a8a8a;border-right:1px solid #252525}
+.b-code .tabs span.on{background:#1e1e1e;color:#e6e6e6}
+.b-code .lines{padding-top:6px}
+.b-code .lines p{margin:0;height:17px;display:flex;align-items:center;gap:6px}
+.b-code .lines em{width:34px;flex:none;text-align:right;font:normal 10px var(--mono);color:#5a5a5a;margin-right:12px}
+.b-code .lines i{height:7px;border-radius:3px;opacity:.88}
+.b-web{position:absolute;inset:0;background:#fff}
+.b-web .addr{height:38px;background:#f1f1f1;border-bottom:1px solid #ddd;display:flex;align-items:center;gap:8px;padding:0 12px}
+.b-web .addr span{width:18px;height:18px;border-radius:9px;background:#cfd6dc}
+.b-web .addr b{flex:1;height:26px;border-radius:13px;background:#fff;box-shadow:inset 0 0 0 1px #d6d6d6;font:400 12px/26px var(--ui);color:#555;padding-left:14px}
+.b-web .pg{padding:26px 46px}
+.b-web h1{margin:0 0 10px;font:700 28px var(--disp);color:#111}
+.b-web .lead{height:10px;width:62%;border-radius:5px;background:#d7dbe0;margin:0 0 18px}
+.b-web .hero{height:170px;border-radius:12px;background:linear-gradient(120deg,#5b4bd6,#2fb4c4);margin-bottom:18px}
+.b-web .row{display:flex;gap:14px;margin-bottom:14px}
+.b-web .row>div{flex:1;border-radius:10px;background:#f3f4f6;padding:12px}
+.b-web .row i{display:block;height:60px;border-radius:7px;background:#dde3ea;margin-bottom:10px}
+.b-web .row p,.b-web .t{height:8px;border-radius:4px;background:#d7dbe0;margin:0 0 8px}
+.b-web .row p.s{width:60%}
+.b-web .t:nth-child(odd){width:86%}
+.b-chat{position:absolute;inset:0;display:flex;background:#f5f5f5}
+.b-chat aside{width:150px;background:#ececec;border-right:1px solid #ddd}
+.b-chat .se{height:26px;margin:10px;border-radius:6px;background:#dcdcdc}
+.b-chat .ct{display:flex;align-items:center;gap:8px;padding:8px 10px}
+.b-chat .ct.on{background:#d6d6d6}
+.b-chat .ct i{width:32px;height:32px;border-radius:6px;flex:none}
+.b-chat .ct p{margin:0;display:flex;flex-direction:column;gap:6px;min-width:0}
+.b-chat .ct b{height:7px;border-radius:4px;background:#a9a9a9;max-width:90px}
+.b-chat .ct s{height:6px;border-radius:3px;background:#c9c9c9;max-width:90px}
+.b-chat main{flex:1;display:flex;flex-direction:column;min-width:0}
+.b-chat .hd{height:44px;border-bottom:1px solid #ddd;display:flex;align-items:center;padding-left:16px}
+.b-chat .hd b{width:80px;height:9px;border-radius:5px;background:#9a9a9a}
+.b-chat .msgs{flex:1;padding:16px 14px;display:flex;flex-direction:column;gap:12px}
+.b-chat .bb{display:flex}
+.b-chat .bb.me{justify-content:flex-end}
+.b-chat .bb span{border-radius:7px;background:#fff;box-shadow:0 1px 1px rgba(0,0,0,.05);max-width:80%}
+.b-chat .bb.me span{background:var(--ac);opacity:.85}
+.b-chat .inp{height:96px;border-top:1px solid #ddd;background:#f8f8f8}
+.b-sheet{position:absolute;inset:0;background:#fff}
+.b-sheet .rib{height:58px;background:#f3f3f3;border-bottom:1px solid #ddd;background-image:linear-gradient(90deg,#127a43 0 120px,transparent 120px)}
+.b-sheet .fx{height:26px;border-bottom:1px solid #ddd;font:italic 12px/26px serif;color:#777;padding-left:12px}
+.b-sheet .grid{position:absolute;left:0;top:84px;right:300px;bottom:0;background-image:linear-gradient(#e2e2e2 1px,transparent 1px),linear-gradient(90deg,#e2e2e2 1px,transparent 1px);background-size:96px 24px}
+.b-sheet .grid i{position:absolute;height:7px;border-radius:3px;background:#9aa0a6;opacity:.55}
+.b-sheet .chart{position:absolute;right:24px;top:120px;width:250px;height:190px;border-radius:8px;box-shadow:0 0 0 1px #ddd;display:flex;align-items:flex-end;gap:12px;padding:16px;background:#fff}
+.b-sheet .chart b{flex:1;border-radius:3px 3px 0 0;background:#21a366}
+.b-term{position:absolute;inset:0;background:#0c0c0c}
+.b-term pre{margin:0;padding:12px 14px;font:13px/1.65 var(--mono);color:#cccccc;white-space:pre}
+.b-term .p{color:#5fb3f9}
+.b-term .cur{display:inline-block;width:8px;height:15px;background:#ccc;vertical-align:-2px}
+.b-fig{position:absolute;inset:0;background:#2c2c2c}
+.b-fig .tool{height:40px;background:#1e1e1e}
+.b-fig aside{position:absolute;top:40px;bottom:0;width:220px;background:#252525;padding:12px}
+.b-fig aside.l{left:0}.b-fig aside.r{right:0}
+.b-fig aside p{height:8px;border-radius:4px;background:#3e3e3e;margin:0 0 14px}
+.b-fig aside p:nth-child(3n){width:60%}
+.b-fig .cv{position:absolute;left:220px;right:220px;top:40px;bottom:0}
+.b-fig .ab{position:absolute;background:#fff;border-radius:2px}
+.b-fig .a1{left:40px;top:50px;width:240px;height:440px}
+.b-fig .a2{left:310px;top:50px;width:240px;height:300px}
+.b-fig i{position:absolute;display:block;border-radius:8px}
+.b-fig .s1{left:20px;top:20px;width:200px;height:120px;background:linear-gradient(135deg,#a259ff,#ff7262)}
+.b-fig .s2{left:20px;top:160px;width:140px;height:12px;background:#ddd}
+.b-fig .s3{left:20px;top:190px;width:200px;height:200px;background:#f4f0ff}
+.b-fig .s4{left:20px;top:20px;width:100px;height:100px;border-radius:50px;background:#1abcfe}
+.b-fig .s5{left:20px;top:140px;width:200px;height:130px;background:#0acf83}
+.b-pdf{position:absolute;inset:0;background:#3a3a3d}
+.b-pdf .tool{height:40px;background:#2b2b2e}
+.b-pdf .page{position:absolute;left:50px;right:50px;top:60px;bottom:-40px;background:#fff;padding:40px 44px}
+.b-pdf h2{height:18px;width:60%;margin:0 0 24px;border-radius:4px;background:#333}
+.b-pdf p{height:7px;border-radius:3px;background:#c9c9c9;margin:0 0 11px}
+.b-pdf p:nth-child(5n){width:70%}
+.b-pdf .fig{height:150px;margin:18px 0 20px;border-radius:4px;background:linear-gradient(120deg,#dfe7f1,#c4d3e6)}
+.b-music{position:absolute;inset:0;display:flex;gap:20px;padding:26px;background:linear-gradient(150deg,#3a1c32,#1a1222)}
+.b-music .art{width:200px;height:200px;border-radius:10px;flex:none;background:linear-gradient(135deg,#ff5f6d,#ffc371);box-shadow:0 14px 30px rgba(0,0,0,.4)}
+.b-music .meta{flex:1;display:flex;flex-direction:column;gap:12px;padding-top:30px}
+.b-music .meta b{height:14px;width:80%;border-radius:7px;background:#f1d9e5}
+.b-music .meta s{height:9px;width:55%;border-radius:5px;background:#8f6a80}
+.b-music .prog{height:4px;border-radius:2px;background:#5d3e52;margin-top:40px}
+.b-music .prog i{display:block;width:38%;height:4px;border-radius:2px;background:#fff}
+.b-music .ctl{display:flex;gap:18px;align-items:center;justify-content:center;margin-top:10px}
+.b-music .ctl span{width:22px;height:22px;border-radius:11px;background:#cbb3c2}
+.b-music .ctl .pl{width:42px;height:42px;border-radius:21px;background:#fff}
+.b-files{position:absolute;inset:0;display:flex;background:#1c1c1e}
+.b-files aside{width:180px;background:#232326;padding:14px}
+.b-files aside p{height:8px;border-radius:4px;background:#3f3f44;margin:0 0 16px}
+.b-files main{flex:1;padding:14px 18px}
+.b-files .crumb{height:28px;border-radius:7px;background:#2c2c30;margin-bottom:18px}
+.b-files .gridf{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:16px}
+.b-files .fo{display:flex;flex-direction:column;align-items:center;gap:6px;font:12px var(--ui);color:#cfcfd3}
+.b-files .fo i{width:64px;height:48px;border-radius:6px;background:linear-gradient(180deg,#ffd479,#f2a93b);position:relative}
+.b-files .fo i::before{content:'';position:absolute;left:0;top:-6px;width:26px;height:10px;border-radius:4px 4px 0 0;background:#f2b54e}
+.b-mail{position:absolute;inset:0;display:flex;background:#fff}
+.b-mail aside{width:160px;background:#f0f4f9;padding:14px}
+.b-mail aside p{height:8px;border-radius:4px;background:#c6d4e6;margin:0 0 16px}
+.b-mail .list{width:290px;border-right:1px solid #e3e3e3}
+.b-mail .mi{padding:12px 14px;border-bottom:1px solid #eee;display:flex;flex-direction:column;gap:7px}
+.b-mail .mi.on{background:#e6f0fb;box-shadow:inset 3px 0 0 #0f6cbd}
+.b-mail .mi b{height:8px;border-radius:4px;background:#444}
+.b-mail .mi p{margin:0;height:6px;border-radius:3px;background:#c9c9c9}
+.b-mail main{flex:1;padding:24px 28px}
+.b-mail h3{height:14px;width:55%;margin:0 0 22px;border-radius:7px;background:#333}
+.b-mail main p{height:7px;border-radius:3px;background:#d4d4d4;margin:0 0 12px}
+.b-mail main p:nth-child(4n){width:66%}
+.b-meet{position:absolute;inset:0;background:#1b1b26;padding:16px}
+.b-meet .tiles{display:grid;grid-template-columns:1fr 1fr;gap:10px;height:calc(100% - 60px)}
+.b-meet .tiles div{border-radius:10px;background:color-mix(in srgb,var(--t) 26%,#242433);display:grid;place-items:center}
+.b-meet .tiles i{width:72px;height:72px;border-radius:36px;background:var(--t)}
+.b-meet .bar{height:48px;display:flex;gap:12px;justify-content:center;align-items:center;margin-top:10px}
+.b-meet .bar span{width:36px;height:36px;border-radius:18px;background:#3a3a4c}
+.b-meet .bar .end{width:56px;background:#c4314b}
+.b-notes{position:absolute;inset:0;display:flex;background:#fff}
+.b-notes aside{width:170px;background:#f7f6f3;padding:16px}
+.b-notes aside p{height:7px;border-radius:4px;background:#dad8d2;margin:0 0 16px}
+.b-notes main{flex:1;padding:34px 40px}
+.b-notes h1{font:700 26px var(--disp);color:#37352f;margin:0 0 18px}
+.b-notes .ck{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+.b-notes .ck i{width:15px;height:15px;border-radius:3px;box-shadow:inset 0 0 0 1.5px #9b9a97}
+.b-notes .ck.done i{background:#2383e2;box-shadow:none}
+.b-notes .ck p{margin:0;height:8px;flex:1;max-width:320px;border-radius:4px;background:#d9d8d4}
+.b-notes .ck.done p{background:#ecebe8}
+.b-notes h2{height:12px;width:40%;border-radius:6px;background:#37352f;margin:26px 0 16px}
+.b-notes .t{height:7px;border-radius:4px;background:#e1e0dc;margin:0 0 11px}
+.b-calc{position:absolute;inset:0;background:#202020;padding:12px}
+.b-calc .disp{height:96px;font:300 46px/96px var(--disp);text-align:right;color:#fff;padding-right:8px}
+.b-calc .keys{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;height:calc(100% - 100px)}
+.b-calc .keys i{border-radius:5px;background:#3b3b3b}
+.b-calc .keys i:nth-child(4n){background:#323232}
+.b-calc .keys i:last-child{background:#4cc2ff}
+.b-np{position:absolute;inset:0;background:#fff}
+.b-np .mb{height:30px;display:flex;gap:16px;align-items:center;padding-left:14px;font:12px var(--ui);color:#444;border-bottom:1px solid #eee}
+.b-np .tx{padding:14px 18px}
+.b-np .tx p{height:7px;border-radius:3px;background:#cfcfcf;margin:0 0 12px}
+.b-word{position:absolute;inset:0;background:#e9e9e9}
+.b-word .rib{height:70px;background:#fff;border-bottom:1px solid #d6d6d6;background-image:linear-gradient(90deg,#1f5fbf 0 110px,transparent 110px);background-size:100% 26px;background-repeat:no-repeat}
+.b-word .page{position:absolute;left:70px;right:70px;top:94px;bottom:-30px;background:#fff;padding:46px 52px;box-shadow:0 1px 4px rgba(0,0,0,.15)}
+.b-word h2{height:16px;width:46%;margin:0 0 26px;border-radius:4px;background:#2b2b2b}
+.b-word p{height:7px;border-radius:3px;background:#cdcdcd;margin:0 0 12px}
+.b-word p:nth-child(6n){width:58%}
+.b-ppt{position:absolute;inset:0;background:#e6e6e6}
+.b-ppt .rib{height:70px;background:#fff;border-bottom:1px solid #d6d6d6;background-image:linear-gradient(90deg,#c4401f 0 110px,transparent 110px);background-size:100% 26px;background-repeat:no-repeat}
+.b-ppt aside{position:absolute;left:0;top:70px;bottom:0;width:150px;background:#f3f3f3;padding:12px 16px}
+.b-ppt aside i{display:block;height:66px;border-radius:3px;background:#fff;box-shadow:0 0 0 1px #d0d0d0;margin-bottom:12px}
+.b-ppt aside i:first-child{box-shadow:0 0 0 2px #c4401f}
+.b-ppt main{position:absolute;left:150px;right:0;top:70px;bottom:0;display:grid;place-items:center}
+.b-ppt .sl{position:relative;width:640px;height:360px;background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.15);padding:40px}
+.b-ppt h2{height:22px;width:50%;margin:0 0 16px;border-radius:5px;background:#c4401f}
+.b-ppt .sl p{height:9px;width:36%;border-radius:4px;background:#bbb;margin:0}
+.b-ppt .sh1{position:absolute;right:40px;top:90px;width:220px;height:220px;border-radius:110px;background:linear-gradient(135deg,#ffb38a,#ff6b3d)}
+.b-ppt .sh2{position:absolute;left:40px;bottom:40px;width:280px;height:120px;border-radius:10px;background:#f6e3dc}
+.b-set{position:absolute;inset:0;display:flex;background:#202020}
+.b-set aside{width:220px;padding:20px 16px}
+.b-set aside p{height:8px;border-radius:4px;background:#3a3a3a;margin:0 0 20px}
+.b-set main{flex:1;padding:22px 26px}
+.b-set h2{margin:0 0 18px;font:600 24px var(--disp);color:#fff}
+.b-set .rw{display:flex;align-items:center;justify-content:space-between;height:58px;padding:0 16px;margin-bottom:4px;border-radius:6px;background:#2b2b2b}
+.b-set .rw p{margin:0;height:8px;width:180px;border-radius:4px;background:#4a4a4a}
+.b-set .rw i{width:40px;height:20px;border-radius:10px;background:#4cc2ff}
+.b-set .rw:nth-child(3n) i{background:#555}
+.b-ps{position:absolute;inset:0;background:#252525}
+.b-ps .tl{position:absolute;left:0;top:0;bottom:0;width:44px;background:#323232;padding-top:8px}
+.b-ps .tl i{display:block;width:22px;height:22px;margin:10px auto;border-radius:4px;background:#4a4a4a}
+.b-ps .cv{position:absolute;left:44px;right:240px;top:0;bottom:0;display:grid;place-items:center;background:#1e1e1e}
+.b-ps .img{width:78%;height:76%;background:linear-gradient(180deg,#f7c59f 0%,#f08a5d 38%,#8a4f7d 62%,#252f57 100%);position:relative;overflow:hidden}
+.b-ps .img::before{content:'';position:absolute;left:-10%;right:-10%;bottom:0;height:46%;background:#1b2440;clip-path:polygon(0 100%,0 60%,18% 22%,34% 52%,52% 8%,70% 46%,86% 24%,100% 50%,100% 100%)}
+.b-ps aside{position:absolute;right:0;top:0;bottom:0;width:240px;background:#323232;padding:14px}
+.b-ps aside p{height:8px;border-radius:4px;background:#4a4a4a;margin:0 0 16px}
+
+/* ---------- strip ---------- */
+#strip.kbd::before{content:'';position:absolute;left:6px;top:6px;right:4px;bottom:6px;border-radius:20px;pointer-events:none;
+  background:rgba(22,22,28,.6);backdrop-filter:blur(26px) saturate(1.5);box-shadow:inset 0 0 0 .5px rgba(255,255,255,.18),0 24px 60px rgba(0,0,0,.45)}
+#strip.drop::after{content:'松手：退回侧栏';position:absolute;left:10px;top:10px;right:8px;bottom:10px;border-radius:18px;pointer-events:none;
+  display:grid;place-items:center;font:600 14px var(--ui);color:#fff;background:rgba(14,26,38,.62);backdrop-filter:blur(8px);box-shadow:inset 0 0 0 2px rgba(76,194,255,.85)}
+.card{position:absolute;cursor:default}
+.card.hot{z-index:5}
+.card .tilt{position:absolute;inset:0;transform:perspective(620px) rotateY(22deg);transform-origin:0 50%;transition:transform .24s cubic-bezier(.2,.8,.2,1)}
+.card.hot .tilt,.card.sel .tilt{transform:perspective(620px) rotateY(0deg) translateX(6px) scale(1.04)}
+.mini{position:absolute;border-radius:5px;overflow:hidden;box-shadow:0 0 0 .5px rgba(255,255,255,.22),0 8px 18px -4px rgba(0,0,0,.6)}
+.mw{position:absolute;left:0;top:0;transform-origin:0 0;pointer-events:none}
+.cico{position:absolute;left:-9px;bottom:-13px;display:flex;align-items:center;z-index:2}
+.cico .ico{width:30px;height:30px;border-radius:8px;font-size:11px;box-shadow:0 0 0 2px rgba(255,255,255,.92),0 4px 10px rgba(0,0,0,.45)}
+.cico .ico+.ico{margin-left:-9px}
+.cico .lk{margin-left:4px;width:18px;height:18px;border-radius:9px;display:grid;place-items:center;background:rgba(20,20,24,.85);color:#fff;box-shadow:0 0 0 1px rgba(255,255,255,.3)}
+.ctools{position:absolute;right:-12px;top:-12px;display:flex;gap:5px;opacity:0;transform:translateY(4px);transition:opacity .15s,transform .15s;z-index:3}
+.card.hot .ctools{opacity:1;transform:none}
+.ctools button{width:26px;height:26px;border-radius:13px;border:0;padding:0;cursor:pointer;display:grid;place-items:center;color:#fff;
+  background:rgba(36,36,42,.88);backdrop-filter:blur(10px);box-shadow:0 0 0 .5px rgba(255,255,255,.3),0 4px 10px rgba(0,0,0,.4)}
+.ctools button:hover{background:rgba(70,70,80,.95)}
+.clabel{position:absolute;left:-24px;right:-30px;top:calc(100% + 14px);display:flex;justify-content:center;opacity:0;transition:opacity .15s;pointer-events:none;z-index:4}
+.card.hot .clabel,.card.sel .clabel{opacity:1}
+.clabel>span{display:flex;flex-direction:column;align-items:center;max-width:100%;padding:4px 11px 5px;border-radius:10px;
+  background:rgba(18,18,22,.9);backdrop-filter:blur(12px);box-shadow:0 0 0 .5px rgba(255,255,255,.2),0 6px 16px rgba(0,0,0,.45)}
+.clabel b{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:600 12px var(--ui);color:#fff}
+.clabel .hint{font:600 10.5px var(--ui);color:#ffd08a;white-space:nowrap}
+.clabel .hint:empty{display:none}
+.ctag{position:absolute;right:-8px;bottom:-9px;z-index:3;font:700 10px var(--ui);padding:1px 7px;border-radius:7px;background:rgba(76,194,255,.92);color:#002233;box-shadow:0 2px 6px rgba(0,0,0,.4)}
+.ctag.pin{background:var(--pin);color:#1a1000}
+.knum{position:absolute;left:-14px;top:-14px;width:22px;height:22px;border-radius:7px;background:#fff;color:#111;font:700 12px/22px var(--ui);text-align:center;z-index:4;box-shadow:0 3px 8px rgba(0,0,0,.4)}
+.card.sel::before{content:'';position:absolute;inset:-9px -9px -9px -9px;border-radius:12px;box-shadow:0 0 0 2px var(--accent);z-index:1}
+.shelf-h{position:absolute;left:20px;right:18px;height:20px;display:flex;align-items:center;gap:8px;font:600 11px var(--ui);color:rgba(255,255,255,.66);text-shadow:0 1px 2px rgba(0,0,0,.5)}
+.shelf-h::after{content:'';flex:1;height:1px;background:rgba(255,255,255,.16)}
+.sicon{position:absolute;width:44px;height:44px;cursor:default;transition:transform .15s cubic-bezier(.2,.8,.2,1)}
+.sicon.hot{transform:scale(1.12);z-index:3}
+.sicon>.ico{width:44px;height:44px}
+.sicon .duo{position:absolute;inset:0}
+.sicon .duo .ico{position:absolute;width:32px;height:32px;border-radius:9px;font-size:11px}
+.sicon .duo .ico:first-child{left:0;top:0}
+.sicon .duo .ico:last-child{right:0;bottom:0;box-shadow:0 0 0 2px rgba(30,30,36,.9)}
+.sicon .cnt{position:absolute;right:-4px;bottom:-4px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:#fff;color:#111;font:700 9.5px/16px var(--ui);text-align:center;box-shadow:0 2px 5px rgba(0,0,0,.4)}
+.sicon .lk{position:absolute;left:-5px;top:-5px;width:16px;height:16px;border-radius:8px;display:grid;place-items:center;background:rgba(20,20,24,.9);color:#fff;box-shadow:0 0 0 1px rgba(255,255,255,.3)}
+.sicon .knum{left:-10px;top:-10px;width:19px;height:19px;font-size:11px;line-height:19px;border-radius:6px}
+.sicon.sel::before{content:'';position:absolute;inset:-6px;border-radius:14px;box-shadow:0 0 0 2px var(--accent)}
+.pill{position:absolute;left:78px;width:54px;height:22px;border-radius:11px;border:0;padding:0;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:3px;
+  font:600 11px var(--ui);color:#fff;background:rgba(30,30,36,.66);backdrop-filter:blur(14px);box-shadow:inset 0 0 0 .5px rgba(255,255,255,.22)}
+.pill:hover{background:rgba(60,60,70,.8)}
+
+/* stage bar */
+.sbar{position:absolute;left:12px;top:14px;width:186px;padding:8px 9px 10px 10px;border-radius:16px;
+  background:rgba(22,22,28,.52);backdrop-filter:blur(22px) saturate(1.5);box-shadow:inset 0 0 0 .5px rgba(255,255,255,.18),0 12px 30px -10px rgba(0,0,0,.55)}
+.sh{display:flex;align-items:center;gap:6px;font:600 11.5px var(--ui);color:rgba(255,255,255,.78);margin-bottom:8px;height:24px}
+.seat{font:600 10.5px var(--ui);padding:1px 6px;border-radius:6px;background:rgba(255,255,255,.12);color:#fff}
+.seat.full{background:rgba(255,179,64,.22);color:#ffd08a}
+.ib{width:26px;height:24px;border:0;padding:0;border-radius:7px;background:transparent;color:#e4e4e8;display:grid;place-items:center;cursor:pointer}
+.ib:hover{background:rgba(255,255,255,.14)}
+.ib:disabled{opacity:.28;cursor:default;background:none}
+.srow{display:flex;flex-wrap:wrap;gap:8px 7px;align-items:center;min-height:30px}
+.si{position:relative;width:30px;height:30px;cursor:pointer;flex:none}
+.si .ico{width:30px;height:30px;border-radius:8px;font-size:11px}
+.si.focus::after{content:'';position:absolute;left:8px;right:8px;bottom:-6px;height:3px;border-radius:2px;background:var(--accent)}
+.si .pm{position:absolute;left:-5px;top:-6px;width:15px;height:15px;border-radius:8px;display:grid;place-items:center;background:var(--pin);color:#1a1000;box-shadow:0 0 0 1.5px rgba(22,22,28,.9)}
+.sx{position:absolute;right:-6px;top:-6px;width:16px;height:16px;border-radius:8px;border:0;padding:0;cursor:pointer;display:none;place-items:center;
+  background:#3a3a42;color:#fff;box-shadow:0 0 0 1px rgba(255,255,255,.3),0 2px 5px rgba(0,0,0,.4);z-index:2}
+.si:hover>.sx,.sgrp:hover>.sx{display:grid}
+.ssep{width:1px;height:22px;background:rgba(255,255,255,.2);flex:none}
+.sgrp{position:relative;display:flex;gap:4px;padding:3px;border-radius:11px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.26)}
+.sgrp .si{width:26px;height:26px}
+.sgrp .si .ico{width:26px;height:26px;font-size:10px;border-radius:7px}
+.sgrp .lkb{position:absolute;left:-6px;bottom:-6px;width:15px;height:15px;border-radius:8px;display:grid;place-items:center;background:#2c2c34;color:#fff;box-shadow:0 0 0 1px rgba(255,255,255,.3)}
+.next-out{position:relative}
+.next-out::before{content:'';position:absolute;right:-3px;bottom:-3px;width:9px;height:9px;border-radius:5px;background:var(--warn);box-shadow:0 0 0 1.5px rgba(22,22,28,.9);z-index:3}
+.si.will-leave,.sgrp.will-leave{animation:wig .42s ease-in-out infinite alternate}
+.si.will-leave .ico{box-shadow:0 0 0 2px var(--warn)}
+@keyframes wig{from{transform:rotate(-5deg)}to{transform:rotate(5deg)}}
+.sempty{font-size:11.5px;color:rgba(255,255,255,.5)}
+.search{position:absolute;left:16px;right:14px;height:36px;border-radius:11px;background:rgba(255,255,255,.1);box-shadow:inset 0 0 0 1px rgba(255,255,255,.18);
+  display:flex;align-items:center;gap:6px;padding:0 10px;font:500 13.5px var(--ui);color:#fff}
+.search .q{white-space:pre}
+.search .caret{width:1.5px;height:17px;background:#fff;animation:blink 1s steps(1) infinite}
+.search .ph{color:rgba(255,255,255,.45);font-size:11.5px;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.search .none{margin-left:auto;font-size:11px;color:#ffb3a8}
+@keyframes blink{50%{opacity:0}}
+.kfoot{position:absolute;left:16px;right:12px;bottom:16px;font-size:10.5px;line-height:1.95;color:rgba(255,255,255,.74)}
+.kfoot kbd{font-size:10px;padding:0 4px}
+
+/* peek (shelf hover) */
+#peek{position:absolute;z-index:6;display:none;padding:10px 10px 9px;border-radius:14px;background:rgba(24,24,30,.82);backdrop-filter:blur(24px) saturate(1.5);
+  box-shadow:inset 0 0 0 .5px rgba(255,255,255,.2),0 18px 40px rgba(0,0,0,.5);pointer-events:none}
+#peek.on{display:block}
+#peek .pv{position:relative;width:220px;height:136px}
+#peek .pn{margin-top:8px;font:600 12.5px var(--ui);color:#fff}
+#peek .hint{font:600 11px var(--ui);color:#ffd08a;margin-top:2px}
+
+/* taskbar */
+.taskbar{position:absolute;left:0;right:0;bottom:0;height:48px;background:rgba(28,28,32,.8);backdrop-filter:blur(30px) saturate(1.4);
+  border-top:1px solid rgba(255,255,255,.08);display:flex;align-items:center;justify-content:center;gap:2px}
+.tbi{position:relative;width:40px;height:40px;border-radius:6px;display:grid;place-items:center;cursor:default}
+.tbi:hover{background:rgba(255,255,255,.08)}
+.tbi .ico{width:24px;height:24px;border-radius:6px;font-size:9px}
+.tbi::after{content:'';position:absolute;bottom:2px;left:50%;width:6px;height:3px;border-radius:2px;background:rgba(255,255,255,.42);transform:translateX(-50%);transition:width .2s}
+.tbi.on::after{width:14px;background:rgba(76,194,255,.75)}
+.tbi.focus::after{width:20px;background:var(--accent)}
+.tbi.start{display:grid;grid-template-columns:1fr 1fr;gap:2px;padding:11px}
+.tbi.start::after{display:none}
+.tbi.start s{background:#4cc2ff;border-radius:1px}
+.tray{position:absolute;right:16px;font-size:12px;color:#fff;text-align:right;line-height:1.35}
+
+/* overview */
+#ovw{position:absolute;inset:0 0 48px 0;z-index:7;display:none;flex-direction:column;padding:34px 70px 26px;
+  background:rgba(8,10,20,.6);backdrop-filter:blur(28px) saturate(1.3)}
+#ovw.on{display:flex}
+.ohead{display:flex;align-items:baseline;gap:16px;margin-bottom:22px}
+.ohead h3{margin:0;font:600 26px var(--disp);color:#fff}
+.ohead p{margin:0;color:rgba(255,255,255,.7);font-size:14px}
+.ogrid{flex:1;display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:22px 22px;align-content:start;overflow-x:hidden;overflow-y:auto;padding:10px 10px 6px}
+.otile{position:relative;border-radius:14px;padding:12px 12px 10px;background:rgba(255,255,255,.05);box-shadow:inset 0 0 0 1px rgba(255,255,255,.1);cursor:pointer;transition:background .15s,box-shadow .15s}
+.otile:hover{background:rgba(255,255,255,.09)}
+.otile.on{background:rgba(76,194,255,.14);box-shadow:inset 0 0 0 2px var(--accent)}
+.otile.fixed{cursor:default;opacity:.85}
+.otile .ov{position:relative;height:118px}
+.otile .on2{display:flex;align-items:center;gap:8px;margin-top:10px;font:600 13px var(--ui);color:#fff;min-width:0}
+.otile .on2 .ico{width:22px;height:22px;border-radius:6px;font-size:8.5px}
+.otile .on2 span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.otile .tag{margin-left:auto;font:600 10.5px var(--ui);padding:1px 7px;border-radius:6px;background:rgba(255,255,255,.12);color:#ddd;flex:none}
+.otile .tag.pin{background:rgba(255,159,10,.2);color:#ffc266}
+.otile .chk{position:absolute;right:-7px;top:-7px;width:24px;height:24px;border-radius:12px;display:grid;place-items:center;background:rgba(40,40,46,.9);
+  box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.4);color:transparent}
+.otile.on .chk{background:var(--accent);box-shadow:none;color:#002233}
+.ofoot{display:flex;align-items:center;gap:12px;padding-top:18px;font-size:13.5px;color:#ddd}
+.ofoot label{display:flex;align-items:center;gap:8px;cursor:pointer}
+.ofoot input{width:16px;height:16px;accent-color:#4cc2ff}
+.ofoot .warn{color:#ffd08a;font-size:12.5px}
+.obtn{border:0;border-radius:8px;padding:8px 18px;cursor:pointer;font-size:13.5px;background:rgba(255,255,255,.12);color:#fff}
+.obtn:hover{background:rgba(255,255,255,.2)}
+.obtn.pri{background:#4cc2ff;color:#00202e;font-weight:600}
+.obtn.pri:hover{background:#6fd0ff}
+.obtn:disabled{opacity:.4;cursor:default}
+
+/* menu + toast */
+#menu{position:absolute;z-index:9;display:none;min-width:236px;padding:5px;border-radius:9px;background:rgba(40,40,46,.94);backdrop-filter:blur(30px);
+  box-shadow:0 0 0 1px rgba(255,255,255,.1),0 18px 44px rgba(0,0,0,.55);font-size:12.5px}
+#menu.on{display:block}
+#menu button{display:flex;width:100%;align-items:center;gap:10px;height:32px;padding:0 10px;border:0;background:none;border-radius:5px;color:#eee;text-align:left;cursor:default}
+#menu button:hover:not(:disabled){background:rgba(255,255,255,.09)}
+#menu button:disabled{opacity:.38}
+#menu .mg{width:16px;display:grid;place-items:center;color:#ddd}
+#menu .k{margin-left:auto;padding-left:18px;color:#9a9aa0;font-size:11.5px}
+#menu hr{border:0;height:1px;background:rgba(255,255,255,.1);margin:4px 2px}
+#toast{position:absolute;left:50%;bottom:66px;z-index:9;transform:translate(-50%,10px);opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;
+  display:flex;align-items:center;gap:14px;padding:10px 12px 10px 16px;border-radius:12px;background:rgba(32,32,38,.94);backdrop-filter:blur(24px);
+  box-shadow:0 0 0 1px rgba(255,255,255,.1),0 16px 40px rgba(0,0,0,.5);font-size:13px;color:#eee;white-space:nowrap}
+#toast.on{opacity:1;transform:translate(-50%,0);pointer-events:auto}
+#toast button{border:0;border-radius:7px;padding:5px 12px;background:rgba(76,194,255,.18);color:#8fdcff;cursor:pointer;font-size:12.5px;font-weight:600}
+
+/* ---------- doc view ---------- */
+#v-doc{overflow:auto;display:none;background:#121214}
+#v-doc.on{display:block}
+.doc{max-width:980px;margin:0 auto;padding:40px 28px 90px;color:#cfcfd4;font-size:14px;line-height:1.75}
+.doc h1{font:700 30px var(--disp);color:#fff;margin:0 0 6px}
+.doc .sub{color:#8f8f96;font-size:13px;margin-bottom:28px}
+.doc h2{font:600 19px var(--disp);color:#fff;margin:40px 0 12px;padding-top:8px;border-top:1px solid rgba(255,255,255,.07)}
+.doc h4{font:600 14px var(--ui);color:#fff;margin:20px 0 6px}
+.doc p{margin:0 0 10px}
+.doc b{color:#fff}
+.doc .one{font-size:16px;line-height:1.8;padding:16px 20px;border-radius:12px;background:rgba(76,194,255,.08);box-shadow:inset 0 0 0 1px rgba(76,194,255,.22);color:#e3f2fb}
+.doc table{width:100%;border-collapse:collapse;margin:6px 0 14px;font-size:13px}
+.doc th,.doc td{text-align:left;vertical-align:top;padding:8px 10px;border-bottom:1px solid rgba(255,255,255,.08)}
+.doc th{color:#9a9aa2;font-weight:600;font-size:12px;white-space:nowrap}
+.doc td:first-child{color:#fff;white-space:nowrap}
+.doc td.new{color:#dff3ff}
+.doc td.old{color:#a6a6ad}
+.doc ul{margin:0 0 12px;padding-left:20px}
+.doc li{margin-bottom:5px}
+.doc .pri{display:inline-block;font:700 11px var(--ui);padding:1px 7px;border-radius:6px;margin-right:6px;vertical-align:1px}
+.doc .p0{background:rgba(48,209,88,.18);color:#7fe39b}
+.doc .p1{background:rgba(76,194,255,.18);color:#8fdcff}
+.doc .p2{background:rgba(191,90,242,.2);color:#d9a6f5}
+.doc .note{color:#9a9aa2;font-size:12.5px}
+.doc .anat{display:grid;grid-template-columns:200px 1fr;gap:0 22px;align-items:start;margin:10px 0 6px}
+.doc .anat .fig{border-radius:14px;padding:10px;background:linear-gradient(160deg,#1d2440,#141626);box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}
+.doc .anat .fig div{border-radius:9px;margin-bottom:8px;font-size:11.5px;color:#fff;display:grid;place-items:center;text-align:center;line-height:1.4}
+.doc .anat .f1{height:58px;background:rgba(255,255,255,.1)}
+.doc .anat .f2{height:62px;background:rgba(76,194,255,.16)}
+.doc .anat .f3{height:96px;background:rgba(255,255,255,.06);box-shadow:inset 0 0 0 1px rgba(255,255,255,.12)}
+</style>
+</head>
+<body>
+<div class="chrome" id="bar">
+  <div class="vtabs" id="tabs"><button class="on" data-view="proto">交互原型</button><button data-view="doc">方案说明</button></div>
+  <div class="grp"><span>方案</span><div class="seg" id="seg-mode"><button data-v="old">现状</button><button data-v="new" class="on">新方案</button></div></div>
+  <div class="grp"><span>舞台席位</span><div class="seg" id="seg-seats"><button data-v="1">1</button><button data-v="2">2</button><button data-v="3" class="on">3</button><button data-v="4">4</button></div></div>
+  <div class="grp"><span>应用数</span><div class="seg" id="seg-apps"><button data-v="6">6</button><button data-v="12" class="on">12</button><button data-v="20">20</button></div></div>
+  <button class="btn" id="b-kbd">Win+Alt+S <small>原型里按 Alt+S</small></button>
+  <button class="btn" id="b-all">总览</button>
+  <button class="btn" id="b-reset">重置</button>
+  <span class="sp"></span>
+  <button class="btn" id="b-tips">说明</button>
+</div>
+
+<main>
+  <section class="view on" id="v-proto">
+    <div class="stagewrap" id="wrap">
+      <div class="fit" id="fit">
+        <div class="desk" id="desk">
+          <div class="wall"></div>
+          <div id="wins"></div>
+          <div id="hintl"></div>
+          <div id="strip"></div>
+          <div class="taskbar" id="taskbar"></div>
+          <div id="ghosts"></div>
+          <div id="peek"></div>
+          <div id="ovw"></div>
+          <div id="menu"></div>
+          <div id="toast"></div>
+        </div>
+      </div>
+    </div>
+    <aside class="tips" id="tips">
+      <div class="status" id="status"></div>
+      <h3>试一试</h3>
+      <ol>
+        <li><b>单击</b>左侧任意卡片：它上台，原来的窗口<b>还在</b>。</li>
+        <li>再点一张：舞台满了以后，<b>最久没碰的那一个</b>退回侧栏。悬停卡片时会先用橙框标出谁让位。</li>
+        <li>点一下后面的窗口：它变成“最近用过”，让位顺序随之更新。</li>
+        <li><kbd>Ctrl</kbd>+单击或卡片右上角 <span class="ic" data-ic="solo"></span>：<b>只看它</b>，其余退回。<kbd>Shift</kbd>+单击：加入，谁也不挤。</li>
+        <li>舞台栏 <span class="ic" data-ic="link"></span>：把台上的应用<b>锁成组合</b>，之后它们一起上下台；单击组合卡会<b>切换整个场景</b>。</li>
+        <li>右键卡片 → <b>钉在舞台</b>：微信、音乐这类常驻应用不占席位，永远不会退场。</li>
+        <li>按 <kbd>Alt</kbd>+<kbd>S</kbd>（实机 <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>S</kbd>）：按数字直达，或输入 <code>wx</code>、<code>zd</code> 这类拼音首字母。</li>
+        <li>舞台栏 <span class="ic" data-ic="grid"></span>：<b>总览</b>，勾选几个应用，一次摆好舞台。</li>
+        <li>拖动窗口标题栏到侧栏：退回侧栏（现有手势，保留）。</li>
+        <li>把应用数切到 20，仍然一屏放得下；切到「现状」可以对比现在的 6 张卡加滚动。</li>
+      </ol>
+      <h3>侧栏从上到下</h3>
+      <dl>
+        <dt>舞台栏</dt><dd>台上有谁、用了几席、下一个让位的是谁（橙点）；悬停图标可以 × 退场。</dd>
+        <dt>最近</dt><dd>大卡片，保留倾斜叠放和实时缩略图，数量随屏幕高度自动调整。</dd>
+        <dt>其他</dt><dd>图标架，三列，带窗口数；悬停出缩略图，单击上台。数量再多也不需要滚动。</dd>
+      </dl>
+    </aside>
+  </section>
+
+  <section class="view" id="v-doc">
+    <div class="doc">
+      <h1>台前调度：多应用舞台 + 全可见侧栏</h1>
+      <div class="sub">依据：<code>D:\pulse-themes-v3</code>（feat/themes-v3-store）未提交的 <code>extensions/desktop/host/stage/</code> 现有实现 · 2026-12-07 · 本页为设计方案与原型，尚未改动代码</div>
+
+      <div class="one"><b>单击是“上台”，不是“换台”。</b>舞台默认 3 席，满了只让最久没碰的<b>那一个</b>退回侧栏；<b>侧栏一屏放下全部</b>：最近几个是大卡片，其余放进图标架；<b>快捷键唤出后</b>可以直接打字或按数字。</div>
+
+      <h2>1 · 现在的问题出在哪</h2>
+      <table>
+        <tr><th>现象</th><th>代码里的原因</th></tr>
+        <tr><td>单击卡片会把整个舞台换掉</td><td><code>StageView</code> pick → <code>StageManager::Pick</code> → <code>StageModel::Switch</code> → <code>TakeStage</code>：当前舞台组整组 stash，再 bring 新组。舞台只有一个 <code>stage_</code> 组。</td></tr>
+        <tr><td>想让两三个应用同时在台上很难</td><td><code>Merge</code> 路径已经存在，但只能通过 Shift+单击、把卡片拖到舞台、右键「加入当前舞台」触发，卡片上看不到入口；合并后想把某个应用拿走，只能拖它的窗口到侧栏（<code>Detach</code>）。</td></tr>
+        <tr><td>Alt+Tab / 任务栏切回被收起的应用，同样整组换台</td><td><code>Sync()</code> 的 <code>returned</code> 分支 → <code>TakeStage</code>。</td></tr>
+        <tr><td>侧栏最多 6 张</td><td><code>kStripMaxCards = 6</code>（<code>kStripSlots</code> 同为 6）；<code>StripCapacity</code> 在矮屏更少（1080p@150% 约 690 DIP，6 张需要约 750）。</td></tr>
+        <tr><td>第 7 个起要滚动</td><td><code>WM_MOUSEWHEEL</code> 每格移一张，“+N” 胶囊翻一页；滚过之后卡片位置不固定，只能先看再点。</td></tr>
+      </table>
+
+      <h2>2 · 交互规则</h2>
+      <table>
+        <tr><th>操作</th><th>新方案</th><th>现在</th></tr>
+        <tr><td>单击应用卡片 / 图标</td><td class="new"><b>上台</b>。舞台已满时，台上最久没碰的那一席退回侧栏（只退一个）</td><td class="old">整个舞台换成它</td></tr>
+        <tr><td>Ctrl+单击 / 卡片上 ◎「只看它」</td><td class="new">只留它，其余退回（钉住的除外）＝ 现在的单击</td><td class="old">—</td></tr>
+        <tr><td>Shift+单击 / 拖卡片到舞台</td><td class="new">加入，谁也不挤（可以临时超出席位）</td><td class="old">加入当前舞台</td></tr>
+        <tr><td>单击<b>组合</b>卡</td><td class="new">切换到这个组合（组合＝一个工作场景）</td><td class="old">切换到该组</td></tr>
+        <tr><td>点台上的窗口、Alt+Tab 到台上的窗口</td><td class="new">只更新“最近用过”的顺序，不收起任何窗口</td><td class="old">不换台（保留）</td></tr>
+        <tr><td>Alt+Tab / 任务栏 / Dock 唤回已收起的窗口</td><td class="new">与单击相同：上台，满了挤出最旧的一席；属于组合时切换到该组合</td><td class="old">整个舞台换成它的组</td></tr>
+        <tr><td>舞台栏图标 ×、拖窗口到侧栏</td><td class="new">退回侧栏；组合里的单个窗口被拖出时自成一张卡</td><td class="old">仅拖窗口到侧栏</td></tr>
+        <tr><td>舞台栏 🔗「锁成组合」</td><td class="new">台上的应用绑成一组，以后一起上下台，侧栏显示为一张叠放卡</td><td class="old">合并后的组无法命名或拆开</td></tr>
+        <tr><td>右键 →「钉在舞台」</td><td class="new">常驻：不占席位，永不退场，在舞台栏左侧显示</td><td class="old">只能「不参与台前调度」，侧栏和舞台栏都看不到它</td></tr>
+        <tr><td>Win+Alt+S</td><td class="new">唤出并接收键盘：1–9 直达；输入名称或拼音首字母过滤；↑↓ 选择；Enter 上台；Ctrl+Enter 只看它；Esc 收回</td><td class="old">只唤出侧栏</td></tr>
+        <tr><td>舞台栏 ⊞「总览」</td><td class="new">全屏网格列出所有应用，勾选的就是新舞台，可顺手锁成组合</td><td class="old">—</td></tr>
+        <tr><td>设置 › 舞台席位</td><td class="new">1–4，默认 3。设为 1 就是现在的 Mac 行为</td><td class="old">固定 1</td></tr>
+      </table>
+      <p class="note">席位按“单元”计：一个应用或一个锁定的组合各占 1 席。钉住的应用不计席位。</p>
+
+      <h2>3 · 侧栏布局</h2>
+      <div class="anat">
+        <div class="fig"><div class="f1">舞台栏<br>📌 微信 │ VS Code · Edge　2/3</div><div class="f2">最近 · 大卡片 ×3–6</div><div class="f2" style="height:40px">…</div><div class="f3">其他 · 图标架<br>三列 44 DIP</div></div>
+        <div>
+          <h4>舞台栏（顶部，约 70 DIP）</h4>
+          <p>左边是钉住的应用，竖线右边是台上的单元，按最近使用从左到右排；右上角显示席位用量（满席变橙），旁边是「锁成组合」和「总览」按钮。下一个要让位的单元带一个橙点；悬停卡片时，它会轻微晃动，对应的窗口用橙框标出“将退回侧栏”。</p>
+          <h4>最近（大卡片）</h4>
+          <p>沿用现有的倾斜叠放和实时缩略图。张数＝扣掉舞台栏和图标架后放得下的数量，最多 6、最少 3；连 3 张都放不下时卡片整体缩到 0.8。悬停时卡片右上角出现「◎ 只看它」和「× 关闭」，标签下方用一行提示单击的结果（“上台 · Edge 让位”）。</p>
+          <h4>其他（图标架）</h4>
+          <p>三列 44 DIP 图标，角标是窗口数，组合显示为两枚叠放的图标加锁标记。悬停弹出缩略图气泡，单击上台，Ctrl 和 Shift 的含义与卡片相同。刚用过的单元回到“最近”第一位，最旧的大卡片降为图标。</p>
+          <p class="note">按原型的尺寸估算：1600×912 DIP 的可用高度，12 个应用时是 5 张大卡加 5 个图标，20 个应用时是 3 张大卡加 15 个图标，都在一屏内。1080p@150%（约 690 DIP 高）的实际排布需要按 <code>StripCapacity</code> 的真实尺寸在实机上核对；极端情况下图标改为四列 36 DIP，最后才让图标架内部滚动。</p>
+        </div>
+      </div>
+
+      <h2>4 · 保持不变的规则</h2>
+      <ul>
+        <li>焦点变化本身不会让任何窗口退场（启动器、弹窗抢焦点不算）；台上窗口之间切换只更新顺序。</li>
+        <li>全屏应用（AutoCAD、游戏）永不最小化，只留在舞台后面；全屏下的唤出门槛（停留 + 推边、按住按键时不唤出）不变。</li>
+        <li>用户自己最小化的窗口归 Dock；Win+D / 显示桌面不清空舞台。</li>
+        <li>鼠标操作侧栏时侧栏永不抢焦点（<code>MA_NOACTIVATE</code>）；只有 Win+Alt+S 唤出时才临时接收键盘，收回时把焦点还给原前台窗口。</li>
+      </ul>
+
+      <h2>5 · 代码改动</h2>
+      <table>
+        <tr><th>文件</th><th>改动</th></tr>
+        <tr><td>stage_model.h/.cpp</td><td><code>uint32_t stage_</code> → <code>std::vector&lt;uint32_t&gt; stage_</code>（最近的在前）+ <code>size_t seats_</code>；<code>Group</code> 加 <code>bool locked</code>；<code>TakeStage</code> 拆成 <code>Join(group, evict)</code> 和 <code>Solo(group)</code>；<code>Sync()</code> 的 <code>returned</code> 分支和“用户新开窗口”分支改走 <code>Join</code>（组合走 <code>Solo</code>）；前台在台上窗口之间切换时，只把它的组移到 <code>stage_</code> 首位，不产生 Plan；新增钉住列表（不 stash、不计席位）。<code>Stage()</code> 改为返回台上的全部组。</td></tr>
+        <tr><td>stage_manager.cpp</td><td><code>Run()</code> 已经能在同一个 Plan 里同时 stash 和 bring，挤出最旧一席不需要新的执行路径；<code>ShowCardMenu</code> 增加「只看它 / 钉在舞台 / 锁成组合 / 拆开组合」；钉住可以复用排除机制（<code>SetExcluded</code> / <code>ReleaseApp</code>）的放行逻辑，另加一份可见列表。</td></tr>
+        <tr><td>stage_strip_render.h/.cpp</td><td><code>StripLayout</code> 去掉 <code>more_above / more_below</code>，增加 <code>stage_bar</code>、<code>shelf</code>（图标矩形）、<code>card_scale</code>；<code>StripCapacity</code> 同时决定大卡张数和图标列数；新增 <code>DrawStageBar</code> / <code>DrawShelfIcon</code>，删除 <code>DrawMorePill</code>。</td></tr>
+        <tr><td>stage_view.h/.cpp</td><td>命中测试加上舞台栏、图标架和卡片工具按钮；删除 <code>WM_MOUSEWHEEL</code> 翻页；回调 <code>pick(group, merge)</code> 改为 <code>pick(group, PickMode{Join, Solo, JoinKeep})</code>（Ctrl / Shift 从 <code>wp</code> 读取）；键盘模式：热键唤出时临时取焦点（热键消息带前台权限），处理 <code>WM_CHAR</code>（过滤）和 <code>WM_KEYDOWN</code>（数字、方向键、Enter、Esc），收回时还给原前台窗口。</td></tr>
+        <tr><td>设置页 + catalog.tsv</td><td>新增「舞台席位」；新文案（只看它、钉在舞台、取消钉住、锁成组合、拆开组合、席位 %d/%d、总览、搜索提示、让位提示）只加到 <code>tools/l10n/catalog.tsv</code>，再运行 <code>gen_strings.py</code>。</td></tr>
+        <tr><td>tests</td><td><code>stage_model_test</code> 现有用例在 seats=1 下断言不变；新增：满席只挤出最旧一席、Shift 不挤、Ctrl 只看它、组合卡切换、台上焦点切换不产生 Plan、Alt+Tab 唤回走上台、钉住不 stash 也不计席位、Win+D 不清台。<code>stage_strip_render_test</code> 新增 12 / 20 个单元在 1080p@100% 和 @150% 下的布局快照（无滚动、无裁切）。</td></tr>
+      </table>
+
+      <h2>6 · 分期</h2>
+      <p><span class="pri p0">P0</span><b>解决两个核心问题</b>：席位（默认 3）+ 只看它 + 舞台栏退场 + 大卡片加图标架的侧栏 + 设置项。验收：seats=1 时行为与现在一致；12 个应用时侧栏一屏、无滚动；在 stage_live_check 下，满席挤出（一次 stash 加一次 bring）的切换不出现窗口闪回。</p>
+      <p><span class="pri p1">P1</span>Win+Alt+S 键盘直达（数字 + 拼音首字母过滤）、钉在舞台、锁成组合 / 拆开组合。</p>
+      <p><span class="pri p2">P2</span>总览多选；贴靠自动成组（用 Win+← / → 或贴靠布局把两个窗口并排时，提示“锁成组合？”）。</p>
+
+      <h2>7 · 风险和待验证</h2>
+      <ul>
+        <li><b>遮挡变多</b>：台上窗口多了，侧栏被盖住的时间也更长，<code>DecideReveal</code> 的 <code>strip_covered</code> 分支（靠边停留 250 ms 唤出）会更常用。需要在 1080p@150% 实机上确认唤出不迟钝。</li>
+        <li><b>键盘模式取焦点</b>：在全屏 AutoCAD 中按 Win+Alt+S 后，焦点必须能可靠地还回去（受 <code>SetForegroundWindow</code> 限制）。做不到的话，全屏下降级为只显示数字，临时用 <code>RegisterHotKey</code> 注册 1–9。</li>
+        <li><b>双向飞行</b>：挤出和上台发生在同一帧，飞行数量翻倍。需要在 dock_frame_bench / stage_live_check 下实测新旧帧时间，对照之后再下结论。</li>
+        <li><b>与 Mac 习惯不同</b>：Alt+Tab 唤回改成“上台”。保留 seats=1 作为 Mac 行为，供习惯原版的用户选择。</li>
+      </ul>
+
+      <h2>8 · 考虑过但没选</h2>
+      <ul>
+        <li><b>只把卡片缩小，塞进更多张</b>：150×96 的卡片缩到 8 张以上时，缩略图已经认不出内容，最后还是靠图标辨认，不如直接给图标架。</li>
+        <li><b>两列卡片</b>：200 DIP 的条带放不下两列倾斜卡片，加宽又会盖住更多窗口。</li>
+        <li><b>按时间自动退场</b>（几分钟没用就收起）：不可预测，用户不知道窗口什么时候、为什么不见了。</li>
+        <li><b>保持单舞台，只教用户用 Shift</b>：手势看不见，等于没有。</li>
+      </ul>
+    </div>
+  </section>
+</main>
+
+<script>
+(() => {
+'use strict';
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const DESK_W = 1600, DESK_H = 960, TASK_H = 48, BAND_W = 210;
+const EASE = 'cubic-bezier(.2,.8,.2,1)', DUR = 440;
+
+const IC = {
+  x: '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
+  solo: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.6"/><circle cx="8" cy="8" r="2.1" fill="currentColor" stroke="none"/></svg>',
+  pin: '<svg viewBox="0 0 16 16" width="10" height="10" fill="currentColor"><path d="M9.8 1.4l4.8 4.8-1.4 1.4-.9-.3-2.5 2.5.3 2.9-1.2 1.2-2.6-2.6-3.3 3.3-.9-.9 3.3-3.3-2.6-2.6 1.2-1.2 2.9.3 2.5-2.5-.3-.9z"/></svg>',
+  link: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M6.4 9.6l3.2-3.2"/><path d="M7 4.6l1.2-1.2a2.6 2.6 0 013.7 3.7L10.7 8.3"/><path d="M9 11.4l-1.2 1.2a2.6 2.6 0 01-3.7-3.7L5.3 7.7"/></svg>',
+  grid: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2" width="5" height="5" rx="1.2"/><rect x="9" y="2" width="5" height="5" rx="1.2"/><rect x="2" y="9" width="5" height="5" rx="1.2"/><rect x="9" y="9" width="5" height="5" rx="1.2"/></svg>',
+  back: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 2.5v11"/><path d="M13.5 8H6M9 5l-3 3 3 3"/></svg>',
+  lock: '<svg viewBox="0 0 16 16" width="9" height="9" fill="currentColor"><path d="M5 7V5.2a3 3 0 016 0V7h.6c.5 0 .9.4.9.9v5.2c0 .5-.4.9-.9.9H4.4a.9.9 0 01-.9-.9V7.9c0-.5.4-.9.9-.9zm1.4 0h3.2V5.2a1.6 1.6 0 00-3.2 0z"/></svg>',
+  min: '<svg viewBox="0 0 16 16" width="10" height="10" stroke="currentColor" stroke-width="1"><path d="M3 8h10"/></svg>',
+  max: '<svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1"><rect x="3.5" y="3.5" width="9" height="9" rx="1"/></svg>',
+  search: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>',
+  check: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"/></svg>',
+  up: '<svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10l4-4 4 4"/></svg>',
+  down: '<svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>',
+  plus: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>',
+  unlink: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M7 4.6l1.2-1.2a2.6 2.6 0 013.7 3.7L10.7 8.3"/><path d="M9 11.4l-1.2 1.2a2.6 2.6 0 01-3.7-3.7L5.3 7.7"/><path d="M2 2l12 12"/></svg>',
+};
+
+const APPS = [
+  {id:'code',  name:'VS Code',   kind:'code',     c:'#2f7fe0', g:'VS', py:['vscode','vs','daima','dm'],          rect:[250,34,860,610]},
+  {id:'web',   name:'Edge',      kind:'web',      c:'#109e9a', g:'e',  py:['edge','liulanqi','llq'],            rect:[610,92,840,640], light:1},
+  {id:'chat',  name:'微信',       kind:'chat',     c:'#18b95a', g:'微', py:['weixin','wx','wechat'],             rect:[1150,46,410,700], light:1},
+  {id:'sheet', name:'Excel',     kind:'sheet',    c:'#127a43', g:'X',  py:['excel','biaoge','bg'],              rect:[320,150,920,600], light:1},
+  {id:'term',  name:'终端',       kind:'term',     c:'#45454f', g:'>_', py:['zhongduan','zd','terminal','powershell'], rect:[290,500,690,360]},
+  {id:'figma', name:'Figma',     kind:'design',   c:'#8b5cf6', g:'F',  py:['figma','sheji','sj'],               rect:[400,60,1000,660]},
+  {id:'pdf',   name:'PDF 阅读',   kind:'pdf',      c:'#d9434b', g:'P',  py:['pdf','yuedu','yd'],                 rect:[830,40,620,800]},
+  {id:'music', name:'音乐',       kind:'music',    c:'#f2405a', g:'♪',  py:['yinyue','yy','music'],              rect:[1090,540,460,320]},
+  {id:'files', name:'Pulse 文件', kind:'files',    c:'#e39a2d', g:'Pu', py:['pulse','wenjian','wj'],             rect:[300,80,840,580]},
+  {id:'mail',  name:'Outlook',   kind:'mail',     c:'#0f6cbd', g:'O',  py:['outlook','youjian','yj','mail'],    rect:[470,110,920,620], light:1},
+  {id:'meet',  name:'Teams',     kind:'meet',     c:'#5b5fc7', g:'T',  py:['teams','huiyi','hy'],               rect:[520,70,880,600]},
+  {id:'notes', name:'Notion',    kind:'notes',    c:'#3d3a33', g:'N',  py:['notion','biji','bj'],               rect:[700,60,700,720], light:1},
+  {id:'ding',  name:'钉钉',       kind:'chat',     c:'#1677ff', g:'钉', py:['dingding','dd'],                    rect:[1120,70,430,680], light:1},
+  {id:'ps',    name:'Photoshop', kind:'photo',    c:'#1473e6', g:'Ps', py:['photoshop','ps','tupian','tp'],     rect:[380,50,1020,680]},
+  {id:'calc',  name:'计算器',     kind:'calc',     c:'#5f6470', g:'=',  py:['jisuanqi','jsq','calc'],            rect:[1240,360,300,460]},
+  {id:'note',  name:'记事本',     kind:'notepad',  c:'#4f8fe8', g:'Aa', py:['jishiben','jsb','notepad'],         rect:[860,300,560,440], light:1},
+  {id:'word',  name:'Word',      kind:'word',     c:'#1f5fbf', g:'W',  py:['word','wendang','wd'],              rect:[560,40,760,800], light:1},
+  {id:'ppt',   name:'PowerPoint',kind:'slides',   c:'#c4401f', g:'P',  py:['ppt','powerpoint','yanshi','ys'],   rect:[420,90,980,640], light:1},
+  {id:'feishu',name:'飞书',       kind:'chat',     c:'#3370ff', g:'飞', py:['feishu','fs'],                      rect:[1100,60,440,690], light:1},
+  {id:'set',   name:'设置',       kind:'settings', c:'#6b7280', g:'⚙',  py:['shezhi','sz','settings'],           rect:[520,120,820,600]},
+];
+const AP = Object.fromEntries(APPS.map(a => [a.id, a]));
+
+function rnd(seed) { let s = (seed >>> 0) || 1; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
+const seedOf = a => [...a.id].reduce((h, ch) => h * 31 + ch.charCodeAt(0), 7);
+
+const BODY = {
+  code() {
+    const r = rnd(7), C = ['#569cd6','#9cdcfe','#dcdcaa','#ce9178','#4ec9b0','#c586c0','#6a9955'];
+    let L = '';
+    for (let i = 0; i < 34; i++) {
+      const ind = [0,1,1,2,2,3][r() * 6 | 0] * 16;
+      let s = '';
+      const n = 1 + (r() * 4 | 0);
+      for (let j = 0; j < n; j++) s += `<i style="width:${14 + (r() * 84 | 0)}px;background:${C[r() * C.length | 0]}"></i>`;
+      L += `<p style="padding-left:${ind}px"><em>${i + 1}</em>${s}</p>`;
+    }
+    const files = ['stage_capture.cpp','stage_manager.cpp','stage_model.cpp','stage_model.h','stage_reveal.h','stage_strip_render.cpp','stage_view.cpp','stage_windows.cpp'];
+    return `<div class="b-code"><nav>${'<i></i>'.repeat(5)}</nav><aside><h6>STAGE</h6>${files.map((f, i) => `<p class="${i === 2 ? 'on' : ''}">${f}</p>`).join('')}</aside><main><div class="tabs"><span class="on">stage_model.cpp</span><span>stage_view.cpp</span></div><div class="lines">${L}</div></main></div>`;
+  },
+  web() {
+    return `<div class="b-web"><div class="addr"><span></span><b>pulse.app/docs/desktop/stage-manager</b></div><div class="pg"><h1>台前调度</h1><p class="lead"></p><div class="hero"></div><div class="row">${'<div><i></i><p></p><p class="s"></p></div>'.repeat(3)}</div>${'<p class="t"></p>'.repeat(5)}</div></div>`;
+  },
+  chat(a) {
+    const r = rnd(seedOf(a));
+    let ct = '';
+    for (let i = 0; i < 9; i++) ct += `<div class="ct${i === 0 ? ' on' : ''}"><i style="background:hsl(${r() * 360 | 0} 50% 62%)"></i><p><b style="width:${40 + (r() * 46 | 0)}px"></b><s style="width:${56 + (r() * 34 | 0)}px"></s></p></div>`;
+    let bb = '';
+    [0,1,0,0,1,0,1].forEach(m => { bb += `<div class="bb ${m ? 'me' : ''}"><span style="width:${80 + (r() * 140 | 0)}px;height:${22 + (r() * 2 | 0) * 16}px"></span></div>`; });
+    return `<div class="b-chat" style="--ac:${a.c}"><aside><div class="se"></div>${ct}</aside><main><div class="hd"><b></b></div><div class="msgs">${bb}</div><div class="inp"></div></main></div>`;
+  },
+  sheet() {
+    const r = rnd(5);
+    let cells = '';
+    for (let y = 0; y < 20; y++) for (let x = 0; x < 7; x++) if (r() < .62 || y === 0) cells += `<i style="left:${x * 96 + 10}px;top:${y * 24 + 9}px;width:${20 + (r() * 56 | 0)}px;${y === 0 ? 'background:#127a43;opacity:.85' : ''}"></i>`;
+    let bars = '';
+    for (let i = 0; i < 7; i++) bars += `<b style="height:${30 + (r() * 110 | 0)}px"></b>`;
+    return `<div class="b-sheet"><div class="rib"></div><div class="fx">fx</div><div class="grid">${cells}</div><div class="chart">${bars}</div></div>`;
+  },
+  term() {
+    return `<div class="b-term"><pre><span class="p">PS D:\\pulse&gt;</span> git status --short extensions/desktop/host/stage
+?? extensions/desktop/host/stage/
+<span class="p">PS D:\\pulse&gt;</span> rg -n "kStripMaxCards" extensions/desktop
+host/stage/stage_strip_render.h:56: inline constexpr size_t kStripMaxCards = 6;
+<span class="p">PS D:\\pulse&gt;</span> <span class="cur"></span></pre></div>`;
+  },
+  design() {
+    return `<div class="b-fig"><div class="tool"></div><aside class="l">${'<p></p>'.repeat(10)}</aside><div class="cv"><div class="ab a1"><i class="s1"></i><i class="s2"></i><i class="s3"></i></div><div class="ab a2"><i class="s4"></i><i class="s5"></i></div></div><aside class="r">${'<p></p>'.repeat(12)}</aside></div>`;
+  },
+  pdf() { return `<div class="b-pdf"><div class="tool"></div><div class="page"><h2></h2>${'<p></p>'.repeat(16)}<div class="fig"></div>${'<p></p>'.repeat(8)}</div></div>`; },
+  music() { return `<div class="b-music"><div class="art"></div><div class="meta"><b></b><s></s><div class="prog"><i></i></div><div class="ctl"><span></span><span class="pl"></span><span></span></div></div></div>`; },
+  files() {
+    const n = ['Projects','Design','Downloads','Docs','Music','Photos','Videos','Archive','Backup','Notes','Screens','Temp'];
+    return `<div class="b-files"><aside>${'<p></p>'.repeat(9)}</aside><main><div class="crumb"></div><div class="gridf">${n.map(x => `<div class="fo"><i></i><span>${x}</span></div>`).join('')}</div></main></div>`;
+  },
+  mail() {
+    const r = rnd(3);
+    let li = '';
+    for (let i = 0; i < 9; i++) li += `<div class="mi${i === 1 ? ' on' : ''}"><b style="width:${60 + (r() * 60 | 0)}px"></b><p style="width:${120 + (r() * 90 | 0)}px"></p><p style="width:${90 + (r() * 100 | 0)}px"></p></div>`;
+    return `<div class="b-mail"><aside>${'<p></p>'.repeat(7)}</aside><div class="list">${li}</div><main><h3></h3>${'<p></p>'.repeat(10)}</main></div>`;
+  },
+  meet() {
+    const cs = ['#6b4fd8','#d8794f','#3f9fd8','#4fd89a'];
+    return `<div class="b-meet"><div class="tiles">${cs.map(c => `<div style="--t:${c}"><i></i></div>`).join('')}</div><div class="bar"><span></span><span></span><span></span><span class="end"></span></div></div>`;
+  },
+  notes() {
+    return `<div class="b-notes"><aside>${'<p></p>'.repeat(8)}</aside><main><h1>本周</h1>${[1,1,0,0,1,0].map(d => `<div class="ck ${d ? 'done' : ''}"><i></i><p></p></div>`).join('')}<h2></h2>${'<p class="t"></p>'.repeat(6)}</main></div>`;
+  },
+  calc() { return `<div class="b-calc"><div class="disp">1,024</div><div class="keys">${'<i></i>'.repeat(20)}</div></div>`; },
+  notepad() {
+    const r = rnd(9);
+    let t = '';
+    for (let i = 0; i < 16; i++) t += `<p style="width:${30 + (r() * 65 | 0)}%"></p>`;
+    return `<div class="b-np"><div class="mb"><span>文件</span><span>编辑</span><span>查看</span></div><div class="tx">${t}</div></div>`;
+  },
+  word() { return `<div class="b-word"><div class="rib"></div><div class="page"><h2></h2>${'<p></p>'.repeat(20)}</div></div>`; },
+  slides() { return `<div class="b-ppt"><div class="rib"></div><aside>${'<i></i>'.repeat(5)}</aside><main><div class="sl"><h2></h2><p></p><div class="sh1"></div><div class="sh2"></div></div></main></div>`; },
+  settings() { return `<div class="b-set"><aside>${'<p></p>'.repeat(9)}</aside><main><h2>个性化</h2>${'<div class="rw"><p></p><i></i></div>'.repeat(7)}</main></div>`; },
+  photo() { return `<div class="b-ps"><div class="tl">${'<i></i>'.repeat(10)}</div><div class="cv"><div class="img"></div></div><aside>${'<p></p>'.repeat(10)}</aside></div>`; },
+};
+const BODY_CACHE = {};
+const bodyOf = app => BODY_CACHE[app] || (BODY_CACHE[app] = BODY[AP[app].kind](AP[app]));
+const icon = (app, cls = '', attrs = '') => `<i class="ico ${cls}" style="--c:${AP[app].c}" ${attrs}>${AP[app].g}</i>`;
+function winInner(app) {
+  const a = AP[app];
+  return `<div class="tb">${icon(app, 'sm')}<span class="tt">${a.name}</span><span class="pinb">${IC.pin} 常驻</span><span class="sp"></span><b data-w="min">${IC.min}</b><b data-w="max">${IC.max}</b><b data-w="close" class="x">${IC.x}</b></div><div class="body">${bodyOf(app)}</div>`;
+}
+
+/* ---------------- state ---------------- */
+let S = null, PREV = null;
+let hover = null;            // unit id under the pointer (card or shelf icon)
+const mods = {ctrl: false, shift: false};
+const TOLD = {evict: false, lock: false};
+let deskK = 1;
+
+function newUnit(apps, locked = false) {
+  const id = 'u' + (S.next++);
+  S.units[id] = {id, apps: [...apps], locked};
+  return id;
+}
+function init(o) {
+  const mode = o.mode || 'new', count = o.apps || 12, seatsPref = o.seats || 3;
+  S = {mode, seats: mode === 'old' ? 1 : seatsPref, seatsPref, count, live: APPS.slice(0, count).map(a => a.id),
+       units: {}, stage: [], strip: [], pinned: [], docked: [], focus: null, z: {}, zTop: 10,
+       kbd: {on: false, q: '', sel: 0}, ovw: null, first: 0, rects: {}, next: 1};
+  for (const id of S.live) S.rects[id] = [...AP[id].rect];
+  const onStage = mode === 'old' ? ['code'] : ['code', 'web'];
+  for (const id of S.live) {
+    const uid = newUnit([id]);
+    if (onStage.includes(id)) S.stage.push(uid); else S.strip.push(uid);
+  }
+  // most recent first: VS Code in front, Edge behind it
+  S.stage.sort((a, b) => onStage.indexOf(U(a).apps[0]) - onStage.indexOf(U(b).apps[0]));
+  [...onStage].reverse().forEach(raise);
+  S.focus = 'code';
+  hover = null;
+  PREV = null;
+}
+const U = id => S.units[id];
+// Keyboard results also list pinned apps; they have no unit, so they go by 'pin:<app>'.
+const PIN = 'pin:';
+const isPinId = id => id.startsWith(PIN);
+const UL = id => isPinId(id) ? {id, apps: [id.slice(PIN.length)], locked: false} : S.units[id];
+const NEW = () => S.mode === 'new';
+function unitOfApp(app) { for (const id in S.units) if (S.units[id].apps.includes(app)) return id; return null; }
+function stageApps() { const out = [...S.pinned]; for (const uid of S.stage) out.push(...U(uid).apps); return out; }
+const isCombo = uid => !!U(uid) && U(uid).apps.length > 1;
+const isLockedCombo = uid => isCombo(uid) && U(uid).locked;
+const unitName = uid => UL(uid).apps.map(a => AP[a].name).join(' + ');
+function raise(app) { S.z[app] = ++S.zTop; }
+function dropUnit(uid) { S.stage = S.stage.filter(x => x !== uid); S.strip = S.strip.filter(x => x !== uid); delete S.units[uid]; }
+function removeAppFromUnits(app) {
+  const uid = unitOfApp(app);
+  if (!uid) return;
+  const u = U(uid);
+  u.apps = u.apps.filter(a => a !== app);
+  if (!u.apps.length) dropUnit(uid);
+  else if (u.apps.length === 1) u.locked = false;
+}
+function refocus() {
+  const apps = stageApps();
+  if (!apps.includes(S.focus)) S.focus = apps.sort((a, b) => (S.z[b] || 0) - (S.z[a] || 0))[0] || null;
+}
+function bringUnit(uid) {
+  const u = U(uid);
+  for (const a of u.apps) raise(a);
+  S.focus = u.apps[u.apps.length - 1];
+}
+
+/* ---------------- rules ---------------- */
+function focusApp(app) {
+  raise(app);
+  S.focus = app;
+  if (NEW()) {
+    const uid = unitOfApp(app);
+    if (uid && S.stage.includes(uid)) S.stage = [uid, ...S.stage.filter(x => x !== uid)];
+  }
+}
+// Single click: up on the stage. Full stage: only the stalest unit steps back.
+function join(uid, evict = true) {
+  if (S.stage.includes(uid)) { bringUnit(uid); focusApp(S.focus); return []; }
+  S.strip = S.strip.filter(x => x !== uid);
+  const leaving = [];
+  if (evict && S.stage.length >= S.seats && S.stage.length) leaving.push(S.stage.pop());
+  S.stage.unshift(uid);
+  S.strip.unshift(...leaving);
+  bringUnit(uid);
+  return leaving;
+}
+function solo(uid) {
+  const others = S.stage.filter(x => x !== uid);
+  S.strip = S.strip.filter(x => x !== uid);
+  S.strip.unshift(...others);
+  S.stage = [uid];
+  bringUnit(uid);
+}
+function mergeOld(uid) {   // today's Shift+click: the card joins the one stage group
+  if (!S.stage.length) return solo(uid);
+  const s = U(S.stage[0]), u = U(uid);
+  s.apps.push(...u.apps);
+  S.strip = S.strip.filter(x => x !== uid);
+  delete S.units[uid];
+  for (const a of u.apps) raise(a);
+  S.focus = u.apps[u.apps.length - 1];
+}
+function evict(uid) {
+  S.stage = S.stage.filter(x => x !== uid);
+  S.strip.unshift(uid);
+  refocus();
+}
+function detachApp(app) {
+  if (S.pinned.includes(app)) {
+    S.pinned = S.pinned.filter(a => a !== app);
+    S.strip.unshift(newUnit([app]));
+  } else {
+    const uid = unitOfApp(app);
+    if (!uid) return;
+    if (U(uid).apps.length > 1) { removeAppFromUnits(app); S.strip.unshift(newUnit([app])); }
+    else evict(uid);
+  }
+  refocus();
+}
+function lockStage() {
+  const apps = [];
+  for (const uid of S.stage) apps.push(...U(uid).apps);
+  if (apps.length < 2) return;
+  apps.sort((a, b) => (S.z[a] || 0) - (S.z[b] || 0));
+  for (const uid of S.stage) delete S.units[uid];
+  S.stage = [newUnit(apps, true)];
+}
+function unlock(uid) {
+  const u = U(uid);
+  if (!u) return;
+  const parts = [...u.apps].sort((a, b) => (S.z[b] || 0) - (S.z[a] || 0)).map(a => newUnit([a]));
+  for (const list of ['stage', 'strip']) {
+    const i = S[list].indexOf(uid);
+    if (i >= 0) S[list].splice(i, 1, ...parts);
+  }
+  delete S.units[uid];
+}
+function pin(app) {
+  removeAppFromUnits(app);
+  if (!S.pinned.includes(app)) S.pinned.push(app);
+  raise(app);
+  S.focus = app;
+}
+function unpin(app) {
+  S.pinned = S.pinned.filter(a => a !== app);
+  const uid = newUnit([app]);
+  S.stage.unshift(uid);
+  if (S.stage.length > S.seats) S.strip.unshift(S.stage.pop());
+  refocus();
+}
+function closeApps(apps) {
+  for (const a of apps) {
+    removeAppFromUnits(a);
+    S.pinned = S.pinned.filter(x => x !== a);
+    S.docked = S.docked.filter(x => x !== a);
+    S.live = S.live.filter(x => x !== a);
+  }
+  refocus();
+}
+function minimize(app) {
+  removeAppFromUnits(app);
+  S.pinned = S.pinned.filter(x => x !== app);
+  S.docked.push(app);
+  refocus();
+}
+function recall(app) {            // the taskbar / Alt+Tab / the Dock brings a window back
+  if (stageApps().includes(app)) { focusApp(app); return; }
+  let uid;
+  if (S.docked.includes(app)) { S.docked = S.docked.filter(x => x !== app); uid = newUnit([app]); S.strip.unshift(uid); }
+  else uid = unitOfApp(app);
+  if (!uid) return;
+  if (!NEW() || isLockedCombo(uid)) solo(uid); else join(uid);
+  S.focus = app; raise(app);
+}
+function setSeats(n) {
+  S.seatsPref = n;
+  if (!NEW()) return;
+  S.seats = n;
+  while (S.stage.length > n) S.strip.unshift(S.stage.pop());
+  refocus();
+}
+// What a click on `uid` would send back to the strip right now.
+function predictLeaving(uid) {
+  if (isPinId(uid) || !S.units[uid]) return [];
+  if (S.stage.includes(uid)) return NEW() && mods.ctrl ? S.stage.filter(x => x !== uid) : [];
+  if (!NEW()) return mods.shift ? [] : [...S.stage];
+  if (mods.ctrl) return [...S.stage];
+  if (mods.shift) return [];
+  if (isLockedCombo(uid)) return [...S.stage];
+  return S.stage.length >= S.seats ? [S.stage[S.stage.length - 1]] : [];
+}
+function pickHint(uid) {
+  if (isPinId(uid)) return '常驻 · 切到它';
+  const left = predictLeaving(uid);
+  const names = left.map(unitName).join('、');
+  if (S.stage.includes(uid)) return left.length ? '只看它 · 其余退回侧栏' : '已在台上 · 切到它';
+  if (!NEW()) return mods.shift ? '加入当前舞台' : (left.length ? `整个舞台换成它 · ${names} 收起` : '显示');
+  if (mods.ctrl) return left.length ? '只看它 · 其余退回侧栏' : '只看它';
+  if (mods.shift) return '加入，谁也不挤';
+  if (isLockedCombo(uid)) return '切换到这个组合';
+  return left.length ? `上台 · ${names} 让位` : '单击上台';
+}
+function pick(uid, e) {
+  if (isPinId(uid)) { transition(() => focusApp(uid.slice(PIN.length))); return; }
+  if (!S.units[uid]) return;
+  const ctrl = !!(e && (e.ctrlKey || e.metaKey)), shift = !!(e && e.shiftKey);
+  const leftNames = (() => { const l = NEW() && !ctrl && !shift && !isLockedCombo(uid) && !S.stage.includes(uid) && S.stage.length >= S.seats ? [S.stage[S.stage.length - 1]] : []; return l.map(unitName).join('、'); })();
+  transition(() => {
+    if (!NEW()) { shift ? mergeOld(uid) : solo(uid); S.first = 0; return; }
+    if (ctrl || isLockedCombo(uid)) solo(uid);
+    else if (shift) join(uid, false);
+    else join(uid, true);
+  });
+  if (NEW() && leftNames && !TOLD.evict) {
+    TOLD.evict = true;
+    toast(`舞台满 ${S.seats} 席：最久没碰的「${leftNames}」退回侧栏`, true);
+  }
+}
+
+/* ---------------- strip lists + layout ---------------- */
+const matchApp = (a, q) => AP[a].name.toLowerCase().includes(q) || AP[a].py.some(p => p.startsWith(q));
+function matches(uid, q) { return !q || UL(uid).apps.some(a => matchApp(a, q)); }
+// Keyboard mode: with a query it is a switcher over everything (on the stage and pinned first), not just the strip.
+function visibleStrip() {
+  if (!S.kbd.on || !S.kbd.q) return S.strip;
+  const q = S.kbd.q;
+  return [...S.stage.filter(u => matches(u, q)), ...S.pinned.filter(a => matchApp(a, q)).map(a => PIN + a), ...S.strip.filter(u => matches(u, q))];
+}
+function layoutNew(n, avail) {
+  const ROW = 54, HEAD = 30, COLS = 3;
+  const shelfH = m => m ? HEAD + Math.ceil(m / COLS) * ROW : 0;
+  for (const cs of [1, .8]) {
+    const slot = Math.round(126 * cs);
+    let best = -1;
+    for (let b = Math.min(6, n); b >= 0; b--) if (b * slot + shelfH(n - b) <= avail) { best = b; break; }
+    if (best >= Math.min(3, n) || cs < 1) {
+      const b = Math.max(0, best);
+      return {b, cs, slot, cols: COLS, row: ROW, head: HEAD, h: b * slot + shelfH(n - b)};
+    }
+  }
+}
+function layoutStack(aspects, W, H) {
+  const n = aspects.length, out = [];
+  for (let i = 0; i < n; i++) {
+    const depth = n - 1 - i, s = Math.pow(.86, depth);
+    let w = W * s, h = w / aspects[i];
+    if (h > H * s) { h = H * s; w = h * aspects[i]; }
+    out.push({x: (W - w) / 2 + depth * 13, y: (H - h) / 2 - depth * 9, w, h});
+  }
+  return out;
+}
+function miniHTML(app, m, attr = 'data-mini') {
+  const r = S.rects[app], k = m.w / r[2];
+  return `<div class="mini" ${attr}="${app}" style="left:${m.x}px;top:${m.y}px;width:${m.w}px;height:${r[3] * k}px"><div class="mw${AP[app].light ? ' lt' : ''}" style="width:${r[2]}px;height:${r[3]}px;transform:scale(${k})">${winInner(app)}</div></div>`;
+}
+function stackHTML(uid, W, H, attr) {
+  const apps = UL(uid).apps.slice(-3);
+  const ms = layoutStack(apps.map(a => S.rects[a][2] / S.rects[a][3]), W, H);
+  return ms.map((m, i) => miniHTML(apps[i], m, attr)).join('');
+}
+const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
+
+/* ---------------- render ---------------- */
+function render() {
+  renderWins();
+  renderStrip();
+  renderTaskbar();
+  renderOvw();
+  renderChrome();
+  updateHints();
+}
+function renderWins() {
+  const want = stageApps(), layer = $('#wins');
+  const have = new Map($$('.win', layer).map(e => [e.dataset.app, e]));
+  for (const [app, e] of have) if (!want.includes(app)) e.remove();
+  for (const app of want) {
+    let e = have.get(app);
+    if (!e) {
+      e = el('div', 'win', winInner(app));
+      e.dataset.app = app;
+      layer.appendChild(e);
+    }
+    const r = S.rects[app];
+    e.style.cssText = `left:${r[0]}px;top:${r[1]}px;width:${r[2]}px;height:${r[3]}px;z-index:${S.z[app] || 1}`;
+    e.classList.toggle('focus', app === S.focus);
+    e.classList.toggle('lt', !!AP[app].light);
+    e.classList.toggle('pinned', S.pinned.includes(app));
+  }
+}
+function renderStrip() {
+  const st = $('#strip');
+  st.innerHTML = '';
+  st.className = (S.kbd.on ? 'kbd' : '');
+  hidePeek();
+  if (NEW()) renderStripNew(st); else renderStripOld(st);
+}
+function stageBarHTML() {
+  const full = S.stage.length >= S.seats;
+  const appCount = stageApps().length - S.pinned.length;
+  const canLock = appCount >= 2 && !(S.stage.length === 1 && isLockedCombo(S.stage[0]));
+  let row = '';
+  for (const a of S.pinned)
+    row += `<span class="si pin${a === S.focus ? ' focus' : ''}" data-key="p-${a}" data-sapp="${a}" title="${AP[a].name} · 常驻">${icon(a)}<span class="pm">${IC.pin}</span></span>`;
+  if (S.pinned.length && S.stage.length) row += '<span class="ssep"></span>';
+  S.stage.forEach((uid, i) => {
+    const u = U(uid), last = full && i === S.stage.length - 1;
+    if (u.apps.length > 1) {
+      row += `<span class="sgrp${u.locked ? ' locked' : ''}${last ? ' next-out' : ''}" data-key="b-${uid}" data-sunit="${uid}" title="${unitName(uid)}${last ? ' · 下一个让位' : ''}">` +
+        u.apps.map(a => `<span class="si${a === S.focus ? ' focus' : ''}" data-sapp="${a}">${icon(a)}</span>`).join('') +
+        (u.locked ? `<span class="lkb">${IC.lock}</span>` : '') +
+        `<button class="sx" data-sx="${uid}" title="退回侧栏">${IC.x}</button></span>`;
+    } else {
+      const a = u.apps[0];
+      row += `<span class="si${a === S.focus ? ' focus' : ''}${last ? ' next-out' : ''}" data-key="b-${uid}" data-sunit="${uid}" data-sapp="${a}" title="${AP[a].name}${last ? ' · 下一个让位' : ''}">${icon(a)}<button class="sx" data-sx="${uid}" title="退回侧栏">${IC.x}</button></span>`;
+    }
+  });
+  if (!row) row = '<span class="sempty">舞台空着 · 单击下方卡片上台</span>';
+  return `<div class="sh"><span>舞台</span><span class="seat${full ? ' full' : ''}" title="席位：一个应用或一个组合占 1 席，钉住的不算">${S.stage.length}/${S.seats} 席</span><span class="sp"></span>` +
+    `<button class="ib" data-sb="lock" title="锁成组合：台上的应用以后一起上下台" ${canLock ? '' : 'disabled'}>${IC.link}</button>` +
+    `<button class="ib" data-sb="all" title="总览：勾选几个应用组成舞台">${IC.grid}</button></div><div class="srow">${row}</div>`;
+}
+function renderStripNew(st) {
+  const bar = el('div', 'sbar', stageBarHTML());
+  st.appendChild(bar);
+  let top0 = 14 + bar.offsetHeight + 16;
+  const list = visibleStrip();
+  if (S.kbd.on) {
+    const q = S.kbd.q;
+    const box = el('div', 'search', `${IC.search}${q ? `<span class="q">${esc(q)}</span><span class="caret"></span>` : `<span class="caret"></span><span class="ph">名称或拼音首字母，如 wx</span>`}${q && !list.length ? '<span class="none">无匹配</span>' : ''}`);
+    box.style.top = top0 - 4 + 'px';
+    st.appendChild(box);
+    top0 += 48;
+  }
+  const bottom = DESK_H - TASK_H - (S.kbd.on ? 96 : 14);
+  const avail = bottom - top0;
+  const L = layoutNew(list.length, avail);
+  // Results of a search line up under the box; the resting strip is centred like today's.
+  const y0 = top0 + (S.kbd.on && S.kbd.q ? 8 : Math.max(0, (avail - L.h) / 2));
+  const showNum = S.kbd.on && !S.kbd.q;
+  list.forEach((uid, i) => {
+    const num = showNum && i < 9 ? `<b class="knum">${i + 1}</b>` : '';
+    const sel = S.kbd.on && i === S.kbd.sel;
+    if (i < L.b) {
+      const W = 150 * L.cs, H = 96 * L.cs;
+      const c = el('div', 'card' + (sel ? ' sel' : ''));
+      c.dataset.unit = uid; c.dataset.key = 'c-' + uid;
+      c.style.cssText = `left:${28 + (150 - W) / 2}px;top:${y0 + i * L.slot + 6}px;width:${W}px;height:${H}px`;
+      const u = UL(uid);
+      const where = isPinId(uid) ? '<span class="ctag pin">常驻</span>' : S.stage.includes(uid) ? '<span class="ctag">台上</span>' : '';
+      // On-stage results must not be flight targets: their windows stay where they are.
+      c.innerHTML = `<div class="tilt">${stackHTML(uid, W, H, where ? 'data-smini' : 'data-mini')}</div>` +
+        `<div class="cico">${u.apps.slice(-3).map(a => icon(a)).join('')}${u.locked ? `<span class="lk">${IC.lock}</span>` : ''}</div>` +
+        `<div class="ctools"><button data-act="solo" title="只看它（Ctrl+单击）">${IC.solo}</button><button data-act="close" title="关闭 ${u.apps.length} 个窗口">${IC.x}</button></div>` +
+        `<div class="clabel"><span><b>${unitName(uid)}</b><i class="hint"></i></span></div>${where}${num}`;
+      st.appendChild(c);
+    } else {
+      const j = i - L.b;
+      if (j === 0) {
+        const h = el('div', 'shelf-h', `其他 · ${list.length - L.b}`);
+        h.style.top = y0 + L.b * L.slot + 4 + 'px';
+        st.appendChild(h);
+      }
+      const col = j % L.cols, row = Math.floor(j / L.cols);
+      const s = el('div', 'sicon' + (sel ? ' sel' : ''));
+      s.dataset.unit = uid; s.dataset.key = 's-' + uid;
+      s.style.left = 23 + col * 60 + 'px';
+      s.style.top = y0 + L.b * L.slot + L.head + row * L.row + 'px';
+      const u = UL(uid);
+      const ma = (isPinId(uid) || S.stage.includes(uid)) ? 'data-smini' : 'data-mini';
+      s.innerHTML = (u.apps.length > 1
+        ? `<span class="duo">${u.apps.slice(-2).map(a => icon(a, '', `${ma}="${a}"`)).join('')}</span>${u.locked ? `<span class="lk">${IC.lock}</span>` : ''}`
+        : icon(u.apps[0], '', `${ma}="${u.apps[0]}"`)) +
+        `<span class="cnt">${u.apps.length}</span>${num}`;
+      st.appendChild(s);
+    }
+  });
+  if (S.kbd.on) {
+    st.appendChild(el('div', 'kfoot',
+      `<div><kbd>1</kbd>–<kbd>9</kbd> 直达　<kbd>↑</kbd><kbd>↓</kbd> 选择</div>` +
+      `<div><kbd>Enter</kbd> 上台　<kbd>Ctrl</kbd>+<kbd>Enter</kbd> 只看它</div>` +
+      `<div><kbd>Shift</kbd>+<kbd>Enter</kbd> 加入不挤　<kbd>Esc</kbd> 收回</div>`));
+  }
+  bindStrip(st);
+}
+function renderStripOld(st) {
+  const n = S.strip.length, slot = 126, availH = DESK_H - TASK_H - 40;
+  let cap = Math.min(6, Math.floor(availH / slot));
+  if (n > cap) cap = Math.min(cap, Math.floor((availH - 2 * 34) / slot));
+  S.first = Math.max(0, Math.min(S.first, n - cap));
+  const shown = S.strip.slice(S.first, S.first + cap);
+  const total = shown.length * slot;
+  const y0 = (DESK_H - TASK_H) / 2 - total / 2;
+  if (S.first > 0) {
+    const p = el('button', 'pill', `${IC.up}+${S.first}`);
+    p.dataset.pill = '-1'; p.style.top = y0 - 26 + 'px';
+    st.appendChild(p);
+  }
+  shown.forEach((uid, i) => {
+    const c = el('div', 'card');
+    c.dataset.unit = uid; c.dataset.key = 'c-' + uid;
+    c.style.cssText = `left:28px;top:${y0 + i * slot + 10}px;width:150px;height:96px`;
+    const u = U(uid);
+    c.innerHTML = `<div class="tilt">${stackHTML(uid, 150, 96)}</div><div class="cico">${u.apps.slice(-3).map(a => icon(a)).join('')}</div>` +
+      `<div class="clabel"><span><b>${unitName(uid)}</b><i class="hint"></i></span></div>`;
+    st.appendChild(c);
+  });
+  const below = n - S.first - shown.length;
+  if (below > 0) {
+    const p = el('button', 'pill', `${IC.down}+${below}`);
+    p.dataset.pill = '1'; p.style.top = y0 + total + 8 + 'px';
+    st.appendChild(p);
+  }
+  bindStrip(st);
+}
+function bindStrip(st) {
+  for (const c of $$('.card,.sicon', st)) {
+    const uid = c.dataset.unit;
+    c.addEventListener('mouseenter', () => setHover(uid, c));
+    c.addEventListener('mouseleave', () => setHover(null));
+    c.addEventListener('click', e => {
+      const act = e.target.closest('[data-act]');
+      if (act) {
+        e.stopPropagation();
+        if (act.dataset.act === 'solo') pick(uid, {ctrlKey: true});
+        else if (act.dataset.act === 'close') transition(() => closeApps([...UL(uid).apps]));
+        return;
+      }
+      pick(uid, e);
+    });
+    c.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      if (isPinId(uid) || S.stage.includes(uid)) stageMenu(UL(uid).apps[UL(uid).apps.length - 1], e);
+      else cardMenu(uid, e);
+    });
+  }
+  for (const p of $$('.pill', st)) p.addEventListener('click', () => scrollOld(Number(p.dataset.pill) * 6));
+  const bar = $('.sbar', st);
+  if (!bar) return;
+  bar.addEventListener('click', e => {
+    const sx = e.target.closest('[data-sx]');
+    if (sx) { e.stopPropagation(); transition(() => evict(sx.dataset.sx)); return; }
+    const sb = e.target.closest('[data-sb]');
+    if (sb && !sb.disabled) {
+      if (sb.dataset.sb === 'lock') doLock();
+      else openOvw();
+      return;
+    }
+    const si = e.target.closest('[data-sapp]');
+    if (si) transition(() => focusApp(si.dataset.sapp));
+  });
+  bar.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    const si = e.target.closest('[data-sapp]');
+    if (si) stageMenu(si.dataset.sapp, e);
+  });
+}
+function scrollOld(step) {
+  const n = S.strip.length;
+  const next = Math.max(0, Math.min(S.first + step, n - 1));
+  if (next === S.first) return;
+  transition(() => { S.first = next; });
+}
+function renderTaskbar() {
+  const tb = $('#taskbar');
+  const on = new Set(stageApps());
+  tb.innerHTML = `<span class="tbi start"><s></s><s></s><s></s><s></s></span>` +
+    S.live.map(a => `<span class="tbi${on.has(a) ? ' on' : ''}${a === S.focus ? ' focus' : ''}" data-app="${a}" title="${AP[a].name}${on.has(a) ? '' : S.docked.includes(a) ? ' · 已最小化' : ' · 在侧栏'}">${icon(a)}</span>`).join('') +
+    `<div class="tray">10:24<br>2026/12/7</div>`;
+}
+function renderChrome() {
+  const segSel = (id, v) => $$(`#${id} button`).forEach(b => b.classList.toggle('on', b.dataset.v === String(v)));
+  segSel('seg-mode', S.mode);
+  segSel('seg-seats', NEW() ? S.seats : 1);
+  segSel('seg-apps', S.count);
+  $('#seg-seats').classList.toggle('off', !NEW());
+  const st = $('#status');
+  st.classList.toggle('old', !NEW());
+  if (NEW()) {
+    const next = S.stage.length >= S.seats ? unitName(S.stage[S.stage.length - 1]) : null;
+    st.innerHTML = `<b>新方案</b> · 舞台 <b>${S.stage.length}/${S.seats}</b> 席${S.pinned.length ? ` + 常驻 ${S.pinned.length}` : ''}<br>` +
+      (next ? `下一个让位：<span class="lv">${next}</span>` : `还有 ${S.seats - S.stage.length} 个空席，单击卡片直接上台`) +
+      `<br>侧栏 ${S.strip.length} 个，全部可见`;
+  } else {
+    const cap = Math.min(6, S.strip.length);
+    st.innerHTML = `<b>现状</b> · 舞台只有一个组：<b>${S.stage.length ? unitName(S.stage[0]) : '空'}</b><br>单击卡片 = 整个舞台换掉；Shift+单击才是加入<br>侧栏 ${S.strip.length} 个，同时只看得到 ${cap} 个${S.strip.length > cap ? '，其余要滚动' : ''}`;
+  }
+}
+function setHover(uid, node) {
+  hover = uid;
+  $$('#strip .hot').forEach(e => e.classList.remove('hot'));
+  if (uid && node) {
+    node.classList.add('hot');
+    if (node.classList.contains('sicon')) showPeek(uid, node);
+  }
+  if (!uid) hidePeek();
+  updateHints();
+}
+function updateHints() {
+  $$('.will-leave').forEach(e => e.classList.remove('will-leave'));
+  const layer = $('#hintl');
+  layer.innerHTML = '';
+  if (!hover || !UL(hover)) return;
+  for (const lu of predictLeaving(hover)) {
+    for (const a of U(lu).apps) {
+      $(`#wins .win[data-app="${a}"]`)?.classList.add('will-leave');
+      // Drawn over every window: the one about to leave is often behind the others.
+      const r = S.rects[a], o = el('div', 'leave-ol', `<span>${IC.back} ${AP[a].name} 将退回侧栏</span>`);
+      o.style.cssText = `left:${r[0]}px;top:${r[1]}px;width:${r[2]}px;height:${r[3]}px`;
+      layer.appendChild(o);
+    }
+    $(`#strip .sbar [data-sunit="${lu}"]`)?.classList.add('will-leave');
+  }
+  const h = $(`#strip [data-unit="${hover}"] .hint`) || $('#peek .hint');
+  if (h) h.textContent = pickHint(hover);
+}
+function showPeek(uid, node) {
+  const p = $('#peek');
+  p.innerHTML = `<div class="pv">${stackHTML(uid, 220, 136, 'data-pmini')}</div><div class="pn">${unitName(uid)}</div><div class="hint"></div>`;
+  const r = deskRect(node);
+  p.style.left = BAND_W + 4 + 'px';
+  p.style.top = Math.max(10, Math.min(DESK_H - TASK_H - 200, r.y - 70)) + 'px';
+  p.classList.add('on');
+}
+function hidePeek() { $('#peek').classList.remove('on'); }
+
+/* ---------------- overview ---------------- */
+function openOvw() {
+  if (!NEW()) { toast('现状没有总览：要组成多应用舞台，只能逐个 Shift+单击'); return; }
+  closeKbd();
+  S.ovw = {sel: [...S.stage], lock: false};
+  render();
+}
+function renderOvw() {
+  const o = $('#ovw');
+  if (!S.ovw) { o.classList.remove('on'); o.innerHTML = ''; return; }
+  const all = [...S.stage, ...S.strip];
+  const n = S.ovw.sel.length;
+  o.classList.add('on');
+  const appsSel = S.ovw.sel.reduce((k, u) => k + U(u).apps.length, 0);
+  o.innerHTML = `<div class="ohead"><h3>全部应用</h3><p>勾选的就是新舞台 · 已选 ${n} 个（席位 ${S.seats}）</p></div><div class="ogrid">` +
+    S.pinned.map(a => `<div class="otile fixed"><div class="ov">${miniHTML(a, fitBox(a, 186, 118))}</div><div class="on2">${icon(a)}<span>${AP[a].name}</span><span class="tag pin">常驻</span></div></div>`).join('') +
+    all.map(uid => `<div class="otile${S.ovw.sel.includes(uid) ? ' on' : ''}" data-ounit="${uid}"><div class="ov">${stackHTML(uid, 186, 118)}</div><div class="on2">${U(uid).apps.slice(-2).map(a => icon(a)).join('')}<span>${unitName(uid)}</span>${S.stage.includes(uid) ? '<span class="tag">台上</span>' : ''}</div><span class="chk">${IC.check}</span></div>`).join('') +
+    `</div><div class="ofoot"><label><input type="checkbox" id="olock" ${S.ovw.lock ? 'checked' : ''} ${appsSel < 2 ? 'disabled' : ''}> 锁成组合（以后一起上下台）</label>` +
+    `${n > S.seats && !S.ovw.lock ? `<span class="warn">超出 ${S.seats} 席：这次照选的来，之后单击上台时再按席位让位</span>` : ''}<span class="sp"></span>` +
+    `<button class="obtn" data-o="cancel">取消 <kbd>Esc</kbd></button><button class="obtn pri" data-o="done" ${n ? '' : 'disabled'}>摆好舞台 <kbd>Enter</kbd></button></div>`;
+}
+function fitBox(app, W, H) {
+  const r = S.rects[app], k = Math.min(W / r[2], H / r[3]);
+  return {x: (W - r[2] * k) / 2, y: (H - r[3] * k) / 2, w: r[2] * k, h: r[3] * k};
+}
+function ovwDone() {
+  if (!S.ovw || !S.ovw.sel.length) return;
+  transition(() => {
+    const sel = S.ovw.sel, prev = S.stage;
+    const kept = prev.filter(u => sel.includes(u));
+    const added = sel.filter(u => !prev.includes(u));
+    const removed = prev.filter(u => !sel.includes(u));
+    S.strip = [...removed, ...S.strip.filter(u => !sel.includes(u))];
+    S.stage = [...added, ...kept];
+    for (const u of [...kept].reverse()) for (const a of U(u).apps) raise(a);
+    for (const u of [...added].reverse()) bringUnit(u);
+    if (S.ovw.lock) lockStage();
+    refocus();
+    if (!stageApps().includes(S.focus)) refocus();
+    S.ovw = null;
+  });
+}
+
+/* ---------------- keyboard mode (Win+Alt+S) ---------------- */
+function toggleKbd() {
+  if (S.ovw) return;
+  if (!NEW()) { toast('现状：快捷键只能把侧栏唤出来，不能用键盘选择'); return; }
+  S.kbd = {on: !S.kbd.on, q: '', sel: 0};
+  setHover(null);
+  renderStrip();
+  updateHints();
+}
+function closeKbd() { if (S.kbd.on) { S.kbd = {on: false, q: '', sel: 0}; } }
+function kbdKey(e) {
+  const list = visibleStrip();
+  const k = e.key;
+  if (k === 'Escape') { closeKbd(); renderStrip(); return true; }
+  if (k === 'ArrowDown' || k === 'ArrowUp') {
+    if (!list.length) return true;
+    S.kbd.sel = (S.kbd.sel + (k === 'ArrowDown' ? 1 : -1) + list.length) % list.length;
+    renderStrip(); return true;
+  }
+  if (k === 'Enter') {
+    const uid = list[S.kbd.sel];
+    if (!uid) return true;
+    closeKbd();
+    pick(uid, {ctrlKey: e.ctrlKey, shiftKey: e.shiftKey});
+    return true;
+  }
+  if (k === 'Backspace') { S.kbd.q = S.kbd.q.slice(0, -1); S.kbd.sel = 0; renderStrip(); return true; }
+  if (!S.kbd.q && /^[1-9]$/.test(k)) {
+    const uid = list[Number(k) - 1];
+    if (uid) { closeKbd(); pick(uid, {ctrlKey: e.ctrlKey, shiftKey: e.shiftKey}); }
+    return true;
+  }
+  if (k.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey && /[\w\u4e00-\u9fa5 ]/.test(k)) {
+    S.kbd.q += k.toLowerCase(); S.kbd.sel = 0; renderStrip(); return true;
+  }
+  return false;
+}
+
+/* ---------------- transitions ---------------- */
+function deskRect(node) {
+  const d = $('#desk').getBoundingClientRect(), r = node.getBoundingClientRect();
+  return {x: (r.left - d.left) / deskK, y: (r.top - d.top) / deskK, w: r.width / deskK, h: r.height / deskK};
+}
+function snap() {
+  const b = {win: {}, clone: {}, mini: {}, el: {}};
+  for (const w of $$('#wins .win')) { b.win[w.dataset.app] = deskRect(w); b.clone[w.dataset.app] = w.cloneNode(true); }
+  for (const m of $$('#strip [data-mini], #taskbar .tbi[data-app]')) {
+    const k = m.dataset.mini || m.dataset.app;
+    if (!b.mini[k]) b.mini[k] = deskRect(m);
+  }
+  if (S.ovw) for (const m of $$('#ovw [data-mini]')) b.mini[m.dataset.mini] = deskRect(m);
+  for (const m of $$('#strip [data-key]')) b.el[m.dataset.key] = deskRect(m);
+  return b;
+}
+function transition(mutate) {
+  PREV = structuredClone(S);
+  const before = snap();
+  mutate();
+  hover = null;
+  render();
+  play(before);
+}
+function play(b) {
+  const now = new Set(stageApps());
+  const fit = (from, to) => { const s = Math.min(from.w / to.w, from.h / to.h); return {s, tx: from.x + (from.w - to.w * s) / 2 - to.x, ty: from.y + (from.h - to.h * s) / 2 - to.y}; };
+  // windows arriving: out of their card
+  for (const w of $$('#wins .win')) {
+    const app = w.dataset.app;
+    if (b.win[app]) continue;
+    const r = S.rects[app], to = {x: r[0], y: r[1], w: r[2], h: r[3]};
+    const from = b.mini[app] || {x: 40, y: 400, w: 150, h: 96};
+    const f = fit(from, to);
+    w.animate([
+      {transform: `translate(${f.tx}px,${f.ty}px) scale(${f.s})`, opacity: .6},
+      {transform: `translate(${f.tx}px,${f.ty}px) scale(${f.s})`, opacity: .9, offset: .06},
+      {transform: 'none', opacity: 1}], {duration: DUR, easing: EASE});
+  }
+  // windows leaving: into their card (or the taskbar)
+  const gl = $('#ghosts');
+  for (const app in b.win) {
+    if (now.has(app)) continue;
+    const from = b.win[app], g = b.clone[app];
+    g.classList.remove('will-leave');
+    g.style.cssText = `left:${from.x}px;top:${from.y}px;width:${from.w}px;height:${from.h}px`;
+    gl.appendChild(g);
+    let target = $(`#strip [data-mini="${app}"]`) || (S.docked.includes(app) ? $(`#taskbar .tbi[data-app="${app}"]`) : null);
+    let to = target ? deskRect(target) : null;
+    if (!to && unitOfApp(app)) to = {x: -170, y: 420, w: 150, h: 96};   // scrolled out of today's strip
+    if (!to) { g.animate([{opacity: 1}, {opacity: 0, transform: 'scale(.94)'}], {duration: 220, easing: 'ease-out', fill: 'forwards'}).onfinish = () => g.remove(); continue; }
+    const s = Math.min(to.w / from.w, to.h / from.h);
+    const tx = to.x + (to.w - from.w * s) / 2 - from.x, ty = to.y + (to.h - from.h * s) / 2 - from.y;
+    g.style.transformOrigin = '0 0';
+    g.animate([{transform: 'none', opacity: 1}, {transform: `translate(${tx * .8}px,${ty * .8}px) scale(${1 - (1 - s) * .8})`, opacity: .95, offset: .8},
+               {transform: `translate(${tx}px,${ty}px) scale(${s})`, opacity: 0}], {duration: DUR, easing: EASE, fill: 'forwards'}).onfinish = () => g.remove();
+  }
+  // strip: cards that stayed slide to their new place, new ones fade in as their window lands
+  for (const m of $$('#strip [data-key]')) {
+    const o = b.el[m.dataset.key];
+    if (!o) { m.animate([{opacity: 0}, {opacity: 0, offset: .5}, {opacity: 1}], {duration: DUR + 120, easing: 'ease-out'}); continue; }
+    const n = deskRect(m), dx = o.x - n.x, dy = o.y - n.y;
+    if (Math.abs(dx) + Math.abs(dy) < 1) continue;
+    m.animate([{transform: `translate(${dx}px,${dy}px)`}, {transform: 'none'}], {duration: 380, easing: EASE});
+  }
+}
+
+/* ---------------- menus, toast ---------------- */
+function showMenu(e, items) {
+  const m = $('#menu');
+  m.innerHTML = items.map((it, i) => it === '-' ? '<hr>' :
+    `<button data-i="${i}" ${it.dis ? 'disabled' : ''}><span class="mg">${it.ic || ''}</span>${it.t}${it.k ? `<span class="k">${it.k}</span>` : ''}</button>`).join('');
+  const d = $('#desk').getBoundingClientRect();
+  let x = (e.clientX - d.left) / deskK, y = (e.clientY - d.top) / deskK;
+  m.classList.add('on');
+  x = Math.min(x, DESK_W - m.offsetWidth - 8);
+  y = Math.min(y, DESK_H - TASK_H - m.offsetHeight - 8);
+  m.style.left = x + 'px'; m.style.top = y + 'px';
+  m.onclick = ev => {
+    const b = ev.target.closest('button[data-i]');
+    if (!b) return;
+    hideMenu();
+    items[Number(b.dataset.i)].fn();
+  };
+}
+function hideMenu() { $('#menu').classList.remove('on'); }
+function cardMenu(uid, e) {
+  const u = U(uid), single = u.apps.length === 1;
+  if (!NEW()) {
+    showMenu(e, [
+      {t: '显示', ic: IC.solo, fn: () => pick(uid, {})},
+      {t: '加入当前舞台', k: 'Shift+单击', ic: IC.plus, dis: !S.stage.length, fn: () => pick(uid, {shiftKey: true})},
+      '-',
+      {t: `关闭 ${u.apps.length} 个窗口`, ic: IC.x, fn: () => transition(() => closeApps([...u.apps]))},
+    ]);
+    return;
+  }
+  const items = [
+    {t: isLockedCombo(uid) ? '切换到这个组合' : '上台', k: '单击', ic: IC.plus, fn: () => pick(uid, {})},
+    {t: '只看它', k: 'Ctrl+单击', ic: IC.solo, fn: () => pick(uid, {ctrlKey: true})},
+    {t: '加入，谁也不挤', k: 'Shift+单击', ic: IC.plus, fn: () => pick(uid, {shiftKey: true})},
+    '-',
+  ];
+  if (single) items.push({t: '钉在舞台', ic: IC.pin, fn: () => transition(() => pin(u.apps[0]))});
+  else items.push({t: '拆开组合', ic: IC.unlink, fn: () => transition(() => unlock(uid))});
+  items.push('-', {t: `关闭 ${u.apps.length} 个窗口`, ic: IC.x, fn: () => transition(() => closeApps([...u.apps]))});
+  showMenu(e, items);
+}
+function stageMenu(app, e) {
+  const pinned = S.pinned.includes(app), uid = unitOfApp(app);
+  const items = [{t: '聚焦', ic: IC.solo, fn: () => transition(() => focusApp(app))}];
+  if (!pinned && uid) items.push({t: '只看它', ic: IC.solo, fn: () => transition(() => solo(uid))});
+  items.push({t: '退回侧栏', ic: IC.back, fn: () => transition(() => (pinned || isCombo(uid)) ? detachApp(app) : evict(uid))});
+  items.push('-');
+  if (pinned) items.push({t: '取消钉住', ic: IC.pin, fn: () => transition(() => unpin(app))});
+  else items.push({t: '钉在舞台', ic: IC.pin, fn: () => transition(() => pin(app))});
+  if (uid && isCombo(uid)) items.push({t: '拆开组合', ic: IC.unlink, fn: () => transition(() => unlock(uid))});
+  else items.push({t: '锁成组合', ic: IC.link, dis: stageApps().length - S.pinned.length < 2, fn: doLock});
+  items.push('-', {t: '关闭', ic: IC.x, fn: () => transition(() => closeApps([app]))});
+  showMenu(e, items);
+}
+function doLock() {
+  const names = S.stage.map(unitName).join(' + ');
+  transition(lockStage);
+  toast(`已锁成组合：${names} · 单击组合卡会切换整个场景`, true);
+}
+let toastTimer = 0;
+function toast(text, undo = false) {
+  const t = $('#toast');
+  t.innerHTML = `<span>${esc(text)}</span>${undo && PREV ? '<button>撤销</button>' : ''}`;
+  const snapshot = PREV;
+  const btn = $('button', t);
+  if (btn) btn.onclick = () => { t.classList.remove('on'); transition(() => { S = structuredClone(snapshot); }); };
+  t.classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('on'), 3600);
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c])); }
+
+/* ---------------- desk events ---------------- */
+let drag = null;
+function toDesk(e) { const d = $('#desk').getBoundingClientRect(); return {x: (e.clientX - d.left) / deskK, y: (e.clientY - d.top) / deskK}; }
+$('#wins').addEventListener('pointerdown', e => {
+  const w = e.target.closest('.win');
+  if (!w || e.button !== 0) return;
+  const app = w.dataset.app;
+  if (app !== S.focus || (NEW() && S.stage[0] !== unitOfApp(app) && !S.pinned.includes(app))) transition(() => focusApp(app));
+  if (e.target.closest('[data-w]') || !e.target.closest('.tb')) return;
+  const win = $(`#wins .win[data-app="${app}"]`);
+  drag = {app, win, p0: toDesk(e), r0: [...S.rects[app]], moved: false, id: e.pointerId};
+  win.setPointerCapture(e.pointerId);
+});
+$('#wins').addEventListener('pointermove', e => {
+  if (!drag || e.pointerId !== drag.id) return;
+  const p = toDesk(e), dx = p.x - drag.p0.x, dy = p.y - drag.p0.y;
+  if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+  drag.moved = true;
+  const r = drag.r0;
+  S.rects[drag.app] = [r[0] + dx, Math.max(0, r[1] + dy), r[2], r[3]];
+  drag.win.style.left = S.rects[drag.app][0] + 'px';
+  drag.win.style.top = S.rects[drag.app][1] + 'px';
+  $('#strip').classList.toggle('drop', p.x < BAND_W);
+});
+const endDrag = e => {
+  if (!drag || e.pointerId !== drag.id) return;
+  const d = drag;
+  drag = null;
+  $('#strip').classList.remove('drop');
+  if (d.moved && toDesk(e).x < BAND_W) transition(() => { detachApp(d.app); S.rects[d.app] = d.r0; });
+};
+$('#wins').addEventListener('pointerup', endDrag);
+$('#wins').addEventListener('pointercancel', endDrag);
+$('#wins').addEventListener('click', e => {
+  const b = e.target.closest('[data-w]');
+  if (!b) return;
+  const app = b.closest('.win').dataset.app;
+  if (b.dataset.w === 'close') transition(() => closeApps([app]));
+  else if (b.dataset.w === 'min') transition(() => minimize(app));
+  else if (b.dataset.w === 'max') {
+    const r = S.rects[app], big = [232, 12, 1352, 888];
+    const isBig = r[0] === big[0] && r[1] === big[1] && r[2] === big[2];
+    S.rects[app] = isBig ? (S.rects['_' + app] || [...AP[app].rect]) : big;
+    if (!isBig) S.rects['_' + app] = r;
+    renderWins();
+  }
+});
+$('#taskbar').addEventListener('click', e => {
+  const t = e.target.closest('.tbi[data-app]');
+  if (t) transition(() => recall(t.dataset.app));
+});
+$('#strip').addEventListener('wheel', e => {
+  if (NEW()) return;
+  e.preventDefault();
+  scrollOld(e.deltaY > 0 ? 1 : -1);
+}, {passive: false});
+$('#ovw').addEventListener('click', e => {
+  if (!S.ovw) return;
+  const t = e.target.closest('[data-ounit]');
+  if (t) {
+    const u = t.dataset.ounit, sel = S.ovw.sel;
+    S.ovw.sel = sel.includes(u) ? sel.filter(x => x !== u) : [...sel, u];
+    renderOvw();
+    return;
+  }
+  const o = e.target.closest('[data-o]');
+  if (o && !o.disabled) { if (o.dataset.o === 'done') ovwDone(); else { S.ovw = null; render(); } }
+});
+$('#ovw').addEventListener('change', e => { if (e.target.id === 'olock' && S.ovw) { S.ovw.lock = e.target.checked; renderOvw(); } });
+$('#desk').addEventListener('contextmenu', e => e.preventDefault());
+document.addEventListener('pointerdown', e => { if (!e.target.closest('#menu')) hideMenu(); }, true);
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Control' || e.key === 'Shift') { mods.ctrl = e.ctrlKey; mods.shift = e.shiftKey; updateHints(); }
+  if (!$('#v-proto').classList.contains('on')) return;
+  if (S.ovw) {
+    if (e.key === 'Escape') { S.ovw = null; render(); }
+    else if (e.key === 'Enter') ovwDone();
+    return;
+  }
+  if (e.altKey && (e.key === 's' || e.key === 'S' || e.code === 'KeyS')) { e.preventDefault(); toggleKbd(); return; }
+  if (S.kbd.on && kbdKey(e)) { e.preventDefault(); return; }
+  if (e.key === 'Escape') hideMenu();
+});
+document.addEventListener('keyup', e => { if (e.key === 'Control' || e.key === 'Shift') { mods.ctrl = e.ctrlKey; mods.shift = e.shiftKey; updateHints(); } });
+window.addEventListener('blur', () => { mods.ctrl = mods.shift = false; updateHints(); });
+
+/* ---------------- chrome ---------------- */
+$('#tabs').addEventListener('click', e => {
+  const b = e.target.closest('button[data-view]');
+  if (!b) return;
+  $$('#tabs button').forEach(x => x.classList.toggle('on', x === b));
+  $('#v-proto').classList.toggle('on', b.dataset.view === 'proto');
+  $('#v-doc').classList.toggle('on', b.dataset.view === 'doc');
+  if (b.dataset.view === 'proto') fit();
+});
+$('#seg-mode').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { init({mode: b.dataset.v, apps: S.count, seats: S.seatsPref}); render(); } });
+$('#seg-apps').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { init({mode: S.mode, apps: Number(b.dataset.v), seats: S.seatsPref}); render(); } });
+$('#seg-seats').addEventListener('click', e => { const b = e.target.closest('button'); if (b && NEW()) transition(() => setSeats(Number(b.dataset.v))); });
+$('#b-kbd').addEventListener('click', () => toggleKbd());
+$('#b-all').addEventListener('click', () => openOvw());
+$('#b-reset').addEventListener('click', () => { init({mode: S.mode, apps: S.count, seats: S.seatsPref}); render(); });
+$('#b-tips').addEventListener('click', () => $('#tips').classList.toggle('on'));
+$$('[data-ic]').forEach(n => { n.innerHTML = IC[n.dataset.ic]; });
+
+function fit() {
+  const w = $('#wrap'), f = $('#fit');
+  const W = w.clientWidth, H = w.clientHeight;
+  if (!W || !H) return;
+  deskK = Math.min((W - 32) / DESK_W, (H - 32) / DESK_H);
+  f.style.transform = `translate(${(W - DESK_W * deskK) / 2}px,${(H - DESK_H * deskK) / 2}px) scale(${deskK})`;
+}
+window.addEventListener('resize', fit);
+
+// URL: ?mode=old|new &apps=6|12|20 &seats=1-4 &demo=kbd|ovw|hover|full &q=wx &view=doc
+const P = new URLSearchParams(location.search);
+init({mode: P.get('mode') === 'old' ? 'old' : 'new', apps: [6, 12, 20].includes(Number(P.get('apps'))) ? Number(P.get('apps')) : 12,
+      seats: Math.min(4, Math.max(1, Number(P.get('seats')) || 3))});
+fit();
+render();
+const demo = P.get('demo');
+if (demo === 'full' && NEW()) { pick(S.strip[0], {}); }
+if (demo === 'kbd') { toggleKbd(); if (P.get('q')) { S.kbd.q = P.get('q'); renderStrip(); } }
+if (demo === 'ovw') openOvw();
+if (demo === 'hover' || demo === 'full') {
+  setTimeout(() => { const c = $('#strip .card'); if (c) setHover(c.dataset.unit, c); }, demo === 'full' ? 600 : 0);
+}
+if (P.get('view') === 'doc') $('#tabs button[data-view="doc"]').click();
+})();
+</script>
+</body>
+</html>

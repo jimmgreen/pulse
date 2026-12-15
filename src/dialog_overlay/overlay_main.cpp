@@ -1,8 +1,11 @@
 #include "companion_bar.h"
+#include "companion_appearance.h"
 #include "dialog_classifier.h"
 #include "../common/dialog_bridge_state.h"
 
 #include <windows.h>
+#include <mutex>
+#include <thread>
 #include <shlobj.h>
 #include <string>
 #include <vector>
@@ -25,6 +28,68 @@ std::wstring KnownFolderPath(REFKNOWNFOLDERID id) {
     CoTaskMemFree(raw);
     return out;
 }
+
+constexpr UINT kAppearanceChanged = WM_APP + 104;
+class AppearanceWatch {
+    HANDLE stop_ = nullptr;
+    std::thread worker_;
+    std::mutex lock_;
+    overlay::CompanionAppearance prefs_;
+public:
+    void Start(DWORD ui_thread) {
+        stop_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!stop_) return;
+        worker_ = std::thread([this,ui_thread] {
+            try {
+                const auto local = KnownFolderPath(FOLDERID_LocalAppData);
+                if (local.empty()) return;
+                const auto dir = local + L"\\Pulse", file = dir + L"\\app.json";
+                FILETIME last{};
+                DWORD last_size = 0;
+                bool loaded = false;
+                while (WaitForSingleObject(stop_, 0) == WAIT_TIMEOUT) {
+                    HANDLE change = FindFirstChangeNotificationW(dir.c_str(), FALSE,
+                        FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE);
+                    bool retry = false;
+                    do {
+                        overlay::CompanionAppearance prefs;
+                        WIN32_FILE_ATTRIBUTE_DATA stamp{};
+                        const bool exists = GetFileAttributesExW(file.c_str(), GetFileExInfoStandard, &stamp) != FALSE;
+                        const DWORD err = exists ? ERROR_SUCCESS : GetLastError();
+                        const bool removed = loaded && (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND);
+                        // Pulse logs share the directory. Never reparse app.json just because a log changed.
+                        const bool changed = exists && (!loaded || CompareFileTime(&stamp.ftLastWriteTime, &last) ||
+                            stamp.nFileSizeLow != last_size);
+                        if (removed || (changed && overlay::ReadCompanionAppearance(file, prefs))) {
+                            loaded = exists;
+                            last = stamp.ftLastWriteTime;
+                            last_size = stamp.nFileSizeLow;
+                            std::lock_guard guard(lock_);
+                            if (prefs != prefs_) {
+                                prefs_ = prefs;
+                                PostThreadMessageW(ui_thread, kAppearanceChanged, 0, 0);
+                            }
+                        }
+                        if (change == INVALID_HANDLE_VALUE) {
+                            WaitForSingleObject(stop_, 3000);
+                            break;
+                        }
+                        const HANDLE handles[]{stop_, change};
+                        if (WaitForMultipleObjects(2, handles, FALSE, INFINITE) != WAIT_OBJECT_0 + 1) break;
+                        retry = FindNextChangeNotification(change) != FALSE && WaitForSingleObject(stop_, 180) == WAIT_TIMEOUT;
+                    } while (retry);
+                    if (change != INVALID_HANDLE_VALUE) FindCloseChangeNotification(change);
+                }
+            } catch (...) { /* Keep the native bar if reading preferences failed. */ }
+        });
+    }
+    overlay::CompanionAppearance Current() { std::lock_guard guard(lock_); return prefs_; }
+    ~AppearanceWatch() {
+        if (stop_) SetEvent(stop_);
+        if (worker_.joinable()) worker_.join();
+        if (stop_) CloseHandle(stop_);
+    }
+};
 
 std::vector<overlay::QuickJumpEntry> DefaultQuickJumps() {
     std::vector<overlay::QuickJumpEntry> list;
@@ -103,6 +168,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int) {
         return 1;
     }
 
+    MSG msg{};
+    PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE);
+    AppearanceWatch appearance;
+    appearance.Start(GetCurrentThreadId());
     g_show_hook = SetWinEventHook(
         EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, nullptr, &OnWinEvent,
         0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
@@ -110,8 +179,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int) {
         EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, nullptr, &OnWinEvent,
         0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
 
-    MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (!msg.hwnd && msg.message == kAppearanceChanged) {
+            g_bar.SetAppearance(appearance.Current());
+            continue;
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }

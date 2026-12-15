@@ -25,6 +25,18 @@ struct NetworkLocation {
     bool shell_link = false;
 };
 
+enum class NetworkSidebarMenu { None, PulsePin, WindowsLocation };
+
+// Recognition uses only saved/catalogued entries, never a share probe.
+inline NetworkSidebarMenu PlanNetworkSidebarMenu(bool pulse_pin, const std::wstring& path,
+                                                  const std::vector<NetworkLocation>& imported) {
+    if (path.empty()) return NetworkSidebarMenu::None;
+    if (pulse_pin) return NetworkSidebarMenu::PulsePin;
+    const bool system_location = std::any_of(imported.begin(), imported.end(),
+        [&](const auto& entry) { return SameNetworkLocation(entry.path, path); });
+    return system_location ? NetworkSidebarMenu::WindowsLocation : NetworkSidebarMenu::None;
+}
+
 enum class NetworkDiscoveryState {
     Unknown,
     Enabled,
@@ -33,6 +45,7 @@ enum class NetworkDiscoveryState {
 
 struct NetworkLocationScan {
     std::vector<NetworkLocation> items;
+    std::wstring local_folder; // verified NetHood root, never the shortcut's target
     // Unknown unless Windows Firewall can conclusively report every active profile.
     NetworkDiscoveryState discovery = NetworkDiscoveryState::Unknown;
     DWORD error = 0;

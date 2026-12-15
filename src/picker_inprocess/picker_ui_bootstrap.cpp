@@ -8,6 +8,7 @@
 #include "../common/localization.h"
 #include "../app/picker_appearance_ui.h"
 #include "../ui/typography.h"
+#include "../ui/window_glass_queue.h"
 #include <objbase.h>
 #include <algorithm>
 #include <string>
@@ -18,6 +19,7 @@ SRWLOCK initialize_lock = SRWLOCK_INIT;
 thread_local bool initialized = false;
 thread_local bool reserved_v2 = false;
 thread_local bool lifecycle_busy = false;
+thread_local bool use_application_language = false;
 struct LifecycleBusyScope {
     LifecycleBusyScope() { lifecycle_busy = true; }
     ~LifecycleBusyScope() { lifecycle_busy = false; }
@@ -76,7 +78,12 @@ HRESULT WINAPI Initialize(uint32_t flags) {
     prior_language = GetThreadUILanguage();
     try {
         appearance = pulse::app::ReadUserPickerAppearanceReadOnly().snapshot;
-        pulse::l10n::Initialize(module, appearance.language);
+        if (use_application_language) {
+            // The application already owns the catalog and may have unsaved settings.
+            SetThreadUILanguage(LANGIDFROMLCID(LocaleNameToLCID(pulse::l10n::LocaleName(), 0)));
+        } else {
+            pulse::l10n::Initialize(module, appearance.language);
+        }
     }
     catch (...) {
         ReleaseActCtx(activation); activation = INVALID_HANDLE_VALUE;
@@ -90,10 +97,11 @@ HRESULT WINAPI Shutdown() {
     if (!initialized) return S_FALSE;
     if (active) return HRESULT_FROM_WIN32(ERROR_BUSY);
     LifecycleBusyScope busy;
+    const HRESULT glass = pulse::ui::ShutdownOwnedWindowGlassQueue();
     ReleaseActCtx(activation); activation = INVALID_HANDLE_VALUE;
     SetThreadUILanguage(prior_language); OleUninitialize(); initialized = false;
     ReleaseSRWLockExclusive(&initialize_lock);
-    return S_OK;
+    return FAILED(glass) ? glass : S_OK;
 }
 HRESULT WINAPI GetWindow(HWND* output) {
     if (!output) return E_POINTER;
@@ -242,6 +250,9 @@ HRESULT WINAPI Show(const PulsePickerUiConfig* config, const PulsePickerUiCallba
 }
 }
 namespace pulse::picker_inprocess {
+void UseApplicationLanguageForPickerThread() noexcept {
+    use_application_language = true;
+}
 HRESULT AcquireEnvironment(Environment& output) {
     if (initialized || reserved_v2) return HRESULT_FROM_WIN32(ERROR_BUSY);
     const LANGID caller_language = GetThreadUILanguage();

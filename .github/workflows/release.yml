@@ -70,6 +70,16 @@ jobs:
           path: dist/ai-pack-${{ matrix.channel }}/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
+        with:
+          name: dialog-pack-${{ matrix.channel }}
+          path: dist/dialog-pack-${{ matrix.channel }}/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: git-pack-${{ matrix.channel }}
+          path: dist/git-pack-${{ matrix.channel }}/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
         if: matrix.channel == 'windows'
         with:
           name: native-sdk
@@ -109,6 +119,14 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           pattern: ai-pack-*
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dialog-pack-*
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: git-pack-*
           path: dist
       - uses: actions/download-artifact@v4
         with:

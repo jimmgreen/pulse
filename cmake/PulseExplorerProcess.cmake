@@ -1,6 +1,7 @@
 # Production Explorer launch replacement shares one parser and route across hooks.
 add_library(pulse_explorer_launch STATIC src/common/explorer_launch_request.cpp)
 target_link_libraries(pulse_explorer_launch PUBLIC shell32)
+target_link_libraries(pulse_launcher PRIVATE pulse_explorer_launch)
 
 add_library(pulse_explorer_process STATIC src/shell_bridge/explorer_process_route.cpp src/app/open_request_pipe.cpp)
 target_link_libraries(pulse_explorer_process PUBLIC pulse_explorer_launch
@@ -73,3 +74,9 @@ add_executable(pulse_native_browse_launch_test EXCLUDE_FROM_ALL src/bench/native
 target_link_libraries(pulse_native_browse_launch_test PRIVATE user32 advapi32)
 set_target_properties(pulse_native_browse_intent_test pulse_native_browse_launch_test
     PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+add_executable(pulse_start_menu_reveal_test EXCLUDE_FROM_ALL src/bench/start_menu_reveal_test.cpp
+    src/shell_bridge/direct_reveal_hook.cpp src/shell_bridge/explorer_process_route.cpp src/app/open_request_pipe.cpp)
+target_compile_definitions(pulse_start_menu_reveal_test PRIVATE PULSE_EXPLORER_PROCESS_TEST=1)
+target_link_libraries(pulse_start_menu_reveal_test PRIVATE pulse_explorer_launch pulse_dialog_bundle
+    pulse_dialog_admin_trust pulse_dialog_bridge_paths pulse_detours bcrypt uuid user32 ole32 advapi32 shell32)

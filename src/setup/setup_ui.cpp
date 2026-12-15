@@ -605,7 +605,7 @@ void Wizard::MiniPreview(const D2D1_RECT_F& box, UiMode mode, bool dark, uint32_
     struct Cfg { bool sidebar, peek, lite, tabs, merge, toolbar, inline_cmd, status, tray, icons, roomy; };
     static const Cfg kCfg[] = {
         {false, true, true, false, true, false, false, false, false, true, true},     // zen
-        {true, false, true, true, false, false, true, false, false, false, false},    // standard
+        {true, false, true, true, false, false, true, true, false, false, false},     // standard
         {true, false, false, true, false, true, false, true, true, false, false},     // pro
     };
     const Cfg& c = kCfg[static_cast<int>(mode)];
@@ -1691,24 +1691,56 @@ void Wizard::PaintDone() {
 }
 
 void Wizard::PaintError() {
-    const float cx = kW / 2, top = 120;
-    brush_->SetColor(WithAlpha(theme_.danger, .15f));
-    rt_->FillEllipse(D2D1::Ellipse({cx, top + 32}, 32, 32), brush_);
-    Line(cx, top + 18, cx, top + 37, theme_.danger, 4);
-    Line(cx, top + 45, cx, top + 46, theme_.danger, 4.5f);
-    float y = top + 84;
-    Text(T(Str::ErrorTitle), {48, y, kW - 48, y + 32}, 22, theme_.text, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-         DWRITE_TEXT_ALIGNMENT_CENTER);
-    y += 42;
-    const std::wstring msg = result_.error + L"\n" + T(Str::ErrorRolledBack);
-    const float h = TextHeight(msg, 13, 480);
-    Text(msg, {(kW - 480) / 2, y, (kW + 480) / 2, y + h + 2}, 13, theme_.text2, DWRITE_FONT_WEIGHT_NORMAL,
-         DWRITE_TEXT_ALIGNMENT_CENTER, true);
-    y += h + 24;
-    const float lw = TextWidth(T(Str::OpenLog), 13) + 32, cw = std::max(96.f, TextWidth(T(Str::Close), 13) + 32);
-    const float bx = (kW - lw - cw - 8) / 2;
-    Button(kOpenLog, T(Str::OpenLog), bx, y, Btn::Normal, lw);
-    Button(kCloseDone, T(Str::Close), bx + lw + 8, y, Btn::Primary, cw);
+    const auto guide = DescribeInstallError(lang_, req_.upgrade || req_.options.pulse_update, result_.exit_code,
+                                             result_.issue, result_.error);
+    constexpr float cx = kW / 2, left = 78, right = kW - left, body = left + 54;
+    constexpr auto center = DWRITE_TEXT_ALIGNMENT_CENTER;
+    const float first = TextHeight(guide.first, 14, right - body - 18);
+    const float second = TextHeight(guide.second, 14, right - body - 18);
+    const float row1 = std::max(54.f, first + 24), row2 = std::max(54.f, second + 24);
+    const float title = TextHeight(guide.title, 22, kW - 72, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    const float help = TextHeight(T(Str::ErrorHelp), 13, right - left);
+    const float height = 64 + title + 24 + (guide.file.empty() ? 0 : 21) + 19 + row1 + row2 + 15 + help + 22 + 34;
+    float y = std::max(kTitle + 6, (kH + kTitle - height) / 2);
+    brush_->SetColor(WithAlpha(theme_.danger, .12f));
+    rt_->FillEllipse(D2D1::Ellipse({cx, y + 25}, 25, 25), brush_);
+    Line(cx, y + 12, cx, y + 28, theme_.danger, 3.5f);
+    brush_->SetColor(theme_.danger);
+    rt_->FillEllipse(D2D1::Ellipse({cx, y + 35}, 2.2f, 2.2f), brush_);
+    y += 64;
+    Text(guide.title, {36, y, kW - 36, y + title + 2}, 22, theme_.text, DWRITE_FONT_WEIGHT_SEMI_BOLD, center, true);
+    y += title;
+    Text(guide.status, {left, y, right, y + 24}, 13, theme_.text2, DWRITE_FONT_WEIGHT_NORMAL, center);
+    y += 24;
+    if (!guide.file.empty()) {
+        Text(guide.file, {left, y, right, y + 21}, 13, theme_.text2, DWRITE_FONT_WEIGHT_NORMAL, center);
+        y += 21;
+    }
+    y += 19;
+    const D2D1_RECT_F card{left, y, right, y + row1 + row2};
+    Fill(card, theme_.card, 12);
+    Stroke(card, theme_.stroke, 12);
+    Line(body, y + row1, right - 18, y + row1, theme_.divider, 1);
+    const auto step = [&](int number, const std::wstring& text, float h, float row) {
+        const float cy = y + row / 2;
+        brush_->SetColor(WithAlpha(theme_.accent, .13f));
+        rt_->FillEllipse(D2D1::Ellipse({left + 29, cy}, 12, 12), brush_);
+        Text(std::to_wstring(number), {left + 17, cy - 12, left + 41, cy + 12}, 13,
+             theme_.dark ? theme_.accent_hover : theme_.accent, DWRITE_FONT_WEIGHT_SEMI_BOLD, center);
+        Text(text, {body, cy - h / 2, right - 18, cy + h / 2 + 2}, 14, theme_.text, DWRITE_FONT_WEIGHT_NORMAL,
+             DWRITE_TEXT_ALIGNMENT_LEADING, true);
+        y += row;
+    };
+    step(1, guide.first, first, row1);
+    step(2, guide.second, second, row2);
+    y += 15;
+    Text(T(Str::ErrorHelp), {left, y, right, y + help + 2}, 13, theme_.text2, DWRITE_FONT_WEIGHT_NORMAL, center, true);
+    y += help + 22;
+    const float lw = TextWidth(T(Str::OpenLog), 13) + 32;
+    const float cw = std::max(104.f, TextWidth(T(Str::Close), 13, DWRITE_FONT_WEIGHT_SEMI_BOLD) + 32);
+    const float bx = (kW - lw - cw - 10) / 2;
+    Button(kOpenLog, T(Str::OpenLog), bx, y, Btn::Normal, lw, 34);
+    Button(kCloseDone, T(Str::Close), bx + lw + 10, y, Btn::Primary, cw, 34);
 }
 
 void Wizard::PaintUninstall() {
@@ -2581,6 +2613,17 @@ WizardOutcome Wizard::Run() {
         }
         if (GetEnvironmentVariableW(L"PULSE_SETUP_TEST_SLIDE", value, 16)) slide_ = std::clamp(_wtoi(value), 0, 5);
         if (GetEnvironmentVariableW(L"PULSE_SETUP_TEST_UPGRADE", value, 16)) req_.upgrade = _wtoi(value) != 0;
+#ifdef PULSE_SETUP_UI_CAPTURE
+        if (page_ == Page::Error) {
+            wchar_t error[4096]{};
+            if (GetEnvironmentVariableW(L"PULSE_SETUP_TEST_ERROR", error, ARRAYSIZE(error)) < ARRAYSIZE(error))
+                result_.error = error;
+            result_.exit_code = kExitPrepareFailed;
+            if (GetEnvironmentVariableW(L"PULSE_SETUP_TEST_EXIT", value, 16)) result_.exit_code = _wtoi(value);
+            if (GetEnvironmentVariableW(L"PULSE_SETUP_TEST_ISSUE", value, 16))
+                result_.issue = static_cast<InstallIssue>(_wtoi(value));
+        }
+#endif
         if (GetEnvironmentVariableW(L"PULSE_SETUP_TEST_UIMODE", value, 16)) req_.ui.mode = static_cast<UiMode>(std::clamp(_wtoi(value), 0, 2));
         if (GetEnvironmentVariableW(L"PULSE_SETUP_TEST_UITHEME", value, 16)) req_.ui.theme = std::clamp(_wtoi(value), 0, 2);
         if (GetEnvironmentVariableW(L"PULSE_SETUP_TEST_UIACCENT", value, 16)) Activate(kAccent0 + std::clamp(_wtoi(value), 0, 5));

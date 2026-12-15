@@ -8,22 +8,260 @@
 
 namespace pulse::ui {
 
+namespace {
+void LayoutDiscovery(SettingsLayout& l, const WindowViewModel& vm, float scale) {
+    auto& h = l.hub;
+    const auto& view = vm.settings_hub;
+    using A = HubAction;
+    const auto mode = view.mode;
+    const bool home = mode == HubMode::Home;
+    const bool edit = mode == HubMode::Edit;
+    const bool history = mode == HubMode::Recent;
+    const bool results = mode == HubMode::Results;
+    const bool filtered = !vm.settings_search_query.empty();
+    const auto frame = HubSearchBox(l.content, scale);
+    const float x = frame.left, end = frame.right;
+    const float width = (end-x)/scale;
+    const bool narrow_hub = width < 570.0f;
+    const bool tight = (l.content.bottom-l.content.top)/scale < 670.0f;
+    const float gap = (tight ? 12 : 19) * scale;
+    const float line = 32 * scale;
+    float y = l.content_origin + (tight ? 5 : 12)*scale;
+    auto take = [&](float height) {
+        const auto r = D2D1::RectF(x, y, end, y+height*scale);
+        y = r.bottom;
+        return r;
+    };
+    auto tail = [&](const D2D1_RECT_F& r, float right, float w) {
+        const float cy = (r.top+r.bottom)*0.5f;
+        return D2D1::RectF(right-w*scale,cy-line/2,right,cy+line/2);
+    };
+    auto label = [&](D2D1_RECT_F& r, A action, float w) {
+        r = take(34);
+        h.Add(tail(r,end,w),action);
+        y += 5*scale;
+    };
+    auto examples = [&](float top) {
+        using Id = l10n::StringId;
+        static constexpr Id terms[] = {Id::SettingsKeepRunning, Id::GlobalSearchDoubleCtrl, Id::SettingsTabLayout,
+            Id::SettingsLaunch, Id::SettingsHoverSelect, Id::SettingsArrangeGap};
+        const int cols = width >= 1020 ? 6 : width >= 500 ? 3 : width >= 320 ? 2 : 1;
+        const float stride = (end-x-14*scale)/cols;
+        const float bottom = top+(16+36*(6/cols))*scale;
+        for (int i = 0; i < static_cast<int>(std::size(terms)); ++i) {
+            const float left = x + 10*scale + (i%cols)*stride;
+            const float row = top + (11+36*(i/cols))*scale;
+            h.Add(D2D1::RectF(left,row,left+stride-6*scale,row+30*scale),A::Find,static_cast<int>(terms[i]));
+        }
+        // Guard gaps so a click on the flyout can never hit a switch behind it.
+        h.Add(D2D1::RectF(x,top,end,bottom),A::Clear);
+        return bottom;
+    };
+    if (vm.settings_search_edit_visible && !filtered && !edit && SettingsHubPage(vm.settings_page))
+        examples(l.content.top+2*scale);
+    auto panel = [&](int from, int count, int columns, float height, bool compact, bool log) {
+        const int row_count = (count+columns-1)/columns;
+        auto outline = take(row_count*height);
+        const float col = (end-x)/columns;
+        const bool reorder = edit && !filtered && !from && count == view.pinned_count && count > 1;
+        const int held = reorder && view.drag_held >= 0 && view.drag_held < count ? view.drag_held : -1;
+        const float pitch = height*scale;
+        float floating = 0;
+        if (held >= 0) {
+            // As in the title-button list, preserve the grab offset and let the
+            // nearest row take the gap. All pinned rows have the same height.
+            const float lo = (std::max)(outline.top,l.content.top);
+            const float hi = (std::min)(outline.bottom,l.content.bottom) - pitch;
+            floating = std::clamp(view.drag_top, lo, (std::max)(lo,hi));
+            h.drag_slot = std::clamp(static_cast<int>(std::lround((floating-outline.top)/pitch)),0,count-1);
+            const float target = outline.top + h.drag_slot*pitch;
+            h.drag_gap = D2D1::RectF(x,target,end,target+pitch);
+        }
+        for (int i = 0; i < count; ++i) {
+            const auto& item = view.items[from+i];
+            HubLine r;
+            r.index = from+i;
+            int slot = i;
+            if (held >= 0) {
+                if (i > held && i <= h.drag_slot) --slot;
+                if (i < held && i >= h.drag_slot) ++slot;
+            }
+            const float a = x + (i%columns)*col;
+            const float top = i == held ? floating : outline.top + (slot/columns)*pitch;
+            r.bounds = D2D1::RectF(a,top,a+col,top+pitch);
+            r.first = slot < columns;
+            float right = r.bounds.right - (narrow_hub ? 8 : 14)*scale;
+            auto tool = [&](D2D1_RECT_F& box, A op, float w) {
+                box = tail(r.bounds, right, w);
+                if (op != A::None) h.Add(box,op,item.id);
+                right = box.left-3*scale;
+            };
+            if (log) {
+                tool(r.reset, item.can_restore ? A::Restore : A::None, 31);
+            } else if (!compact) {
+                tool(r.pin,A::Pin,32);
+                if (reorder) h.Add(r.bounds,A::Drag,item.id);
+                else if (!edit && item.can_restore) tool(r.reset,A::Reset,31);
+            }
+            if (!edit && !log && (item.writable || item.prerequisite)) {
+                const float space = (right-r.bounds.left)/scale;
+                const float value_w = item.toggle ? 46.0f : std::clamp(space*0.33f,72.0f,140.0f);
+                tool(r.control,item.writable ? A::Control : A::Reveal,value_w);
+                if (!item.writable) h.buttons.back().key = HubKey(A::Reveal,item.prerequisite);
+            }
+            if (!edit) h.Add(r.bounds,A::Reveal,item.prerequisite && !log ? item.prerequisite : item.id);
+            if (results) l.search_results.push_back(r.bounds);
+            h.lines.push_back(r);
+        }
+        // Paint the held row above the siblings it crosses.
+        if (held >= 0) std::rotate(h.lines.begin()+held,h.lines.begin()+held+1,h.lines.end());
+        return outline;
+    };
+    const int n = static_cast<int>(view.items.size());
+    if (home) {
+        label(h.quick,A::Customize,118);
+        if (view.pinned_count) {
+            const int columns = width >= 690 ? 2 : 1;
+            h.card = panel(0,view.pinned_count,columns,tight ? 59.0f : 70.0f,true,false);
+        } else h.empty = take(58);
+        y += gap;
+        label(h.scenes,A::Scenes,114);
+    } else if (edit) {
+        h.title = take(narrow_hub ? 78.0f : 46.0f);
+        auto bar = h.title;
+        if (narrow_hub) bar.top += 38*scale;
+        h.primary = tail(bar,end,68);
+        h.secondary = tail(bar,h.primary.left-6*scale,68);
+        h.tertiary = tail(bar,h.secondary.left-6*scale,(std::min)(166.0f,width-148.0f));
+        h.Add(h.primary,A::Done);
+        h.Add(h.secondary,A::Cancel);
+        h.Add(h.tertiary,A::Suggested);
+        y += 6*scale;
+    } else {
+        h.title = take(58);
+        if (mode == HubMode::Changed && (n || view.undo_defaults)) {
+            if (narrow_hub) {
+                h.primary = tail(take(38),end,146);
+            } else h.primary = tail(h.title,end,146);
+            h.Add(h.primary,view.undo_defaults ? A::UndoAll : A::ResetAll);
+        }
+        if (mode == HubMode::Scene && !narrow_hub) {
+            h.primary = tail(h.title,end,112);
+            h.Add(h.primary,A::Scenes);
+        }
+        y += 12*scale;
+    }
+    if (home || mode == HubMode::Scenes) {
+        const int count = home ? 4 : 10;
+        const int columns = width >= 710 ? 4 : width >= 330 ? 2 : 1;
+        const float margin = 12*scale;
+        const float tile_w = (end-x-(columns-1)*margin)/columns;
+        const float tile_h = (tight ? 111 : 134)*scale;
+        for (int i = 0; i < count; ++i) {
+            const float a = x+(i%columns)*(tile_w+margin), b = y+(i/columns)*(tile_h+margin);
+            const auto r = D2D1::RectF(a,b,a+tile_w,b+tile_h);
+            h.tiles.push_back(r);
+            h.Add(r,A::Scene,i);
+        }
+        y = h.tiles.back().bottom+gap;
+    }
+    if (home || history) {
+        if (home) label(h.recent,A::Recent,110);
+        const int from = home ? view.pinned_count : 0;
+        if (from < n) h.available = panel(from,n-from,1,narrow_hub ? 71.0f : (tight ? 44.0f : 51.0f),false,true);
+        else h.available = take(62);
+    } else if (mode != HubMode::Scenes) {
+        if (!n) {
+            h.empty = take(82);
+            if (filtered) {
+                y += 10*scale;
+                if (!edit) y = examples(y) + 10*scale;
+                l.search_empty_clear = take(34);
+                l.search_empty_clear.right = x+86*scale;
+                if (!edit) {
+                    h.primary = tail(l.search_empty_clear,end,(std::min)(174.0f,width-94.0f));
+                    h.Add(h.primary,A::Scenes);
+                }
+            }
+        } else if (edit && !filtered) {
+            if (view.pinned_count) {
+                h.pinned = take(37);
+                h.card = panel(0,view.pinned_count,1,54,false,false);
+                y += gap;
+            }
+            if (view.pinned_count < n) {
+                h.available = take(37);
+                h.available = panel(view.pinned_count,n-view.pinned_count,1,54,false,false);
+            }
+        } else {
+            h.card = panel(0,n,1,edit ? 54.0f : 86.0f,false,false);
+        }
+    }
+    l.content_h = y-l.content_origin+18*scale;
+}
+} // namespace
+
 SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& window,
                                   float scale, float title_h, float status_h,
                                   const fluent::Painter* painter) {
-    // The docked 助手 column takes the left edge (vm.settings_inset_left).
-    const D2D1_RECT_F rect = D2D1::RectF((std::min)(window.right, window.left + vm.settings_inset_left),
-                                         window.top, window.right, window.bottom);
+    // The docked 助手 column takes the left edge (vm.settings_inset_left), or
+    // the right edge with 侧边栏位置 右侧 (vm.settings_inset_right).
+    const float right_edge = (std::max)(window.left, window.right - vm.settings_inset_right);
+    const D2D1_RECT_F rect = D2D1::RectF((std::min)(right_edge, window.left + vm.settings_inset_left),
+                                         window.top, right_edge, window.bottom);
     SettingsLayout l;
     l.body = D2D1::RectF(rect.left, title_h, rect.right, rect.bottom - status_h);
     const float nav_width = (rect.right - rect.left < 760 * scale ? 64.0f :
         rect.right - rect.left < 1000 * scale ? 200.0f : 220.0f) * scale;
     l.nav = D2D1::RectF(l.body.left, l.body.top, l.body.left + nav_width, l.body.bottom);
     l.content = D2D1::RectF(l.nav.right, l.body.top, l.body.right, l.body.bottom);
+#ifdef PULSE_WINDOW_GLASS
+    if (vm.window_effect == WindowEffect::LiquidGlass && !IsHighContrast()) {
+        const float dx = std::round(6.0f * scale), dy = std::round(5.0f * scale);
+        const auto panel = D2D1::RectF(l.content.left + dx, l.content.top + dy,
+                                       l.content.right - dx, l.content.bottom - dy);
+        const float radius = 12.0f * scale;
+        if (panel.right - panel.left > 2.0f * radius && panel.bottom - panel.top > 2.0f * radius) {
+            l.content = panel;
+            l.content_radius = radius;
+        }
+    }
+#endif
     l.search_box = D2D1::RectF(l.nav.left + 8*scale, l.nav.top + 10*scale, l.nav.right - 8*scale, l.nav.top + 46*scale);
     if (nav_width < 100*scale && vm.settings_search_edit_visible) l.search_box.right = (std::min)(l.body.right-8*scale, l.nav.left+252*scale);
     if (!vm.settings_search_query.empty() && (nav_width >= 100*scale || vm.settings_search_edit_visible)) l.search_clear = D2D1::RectF(l.search_box.right-30*scale, l.search_box.top+4*scale, l.search_box.right-4*scale, l.search_box.bottom-4*scale);
-    const float nav_top = l.nav.top + 52*scale;
+    auto& hub = l.hub;
+    const bool wide_search = SettingsHubPage(vm.settings_page);
+    const bool has_back = !vm.settings_hub.back_label.empty();
+    if (wide_search) {
+        hub.header = D2D1::RectF(l.nav.left+20*scale,l.nav.top+12*scale,l.nav.right-8*scale,l.nav.top+58*scale);
+        l.search_box = HubSearchBox(l.content, scale);
+        if (!vm.settings_search_query.empty())
+            l.search_clear = D2D1::RectF(l.search_box.right-34*scale,l.search_box.top+4*scale,
+                l.search_box.right-4*scale,l.search_box.bottom-4*scale);
+        l.content.top = l.search_box.bottom + 6*scale;
+        const float edge = l.nav.right-9*scale;
+        hub.back = D2D1::RectF(edge-64*scale,l.nav.top+19*scale,edge-33*scale,l.nav.top+51*scale);
+        hub.forward = D2D1::RectF(edge-32*scale,hub.back.top,edge,hub.back.bottom);
+        if (nav_width < 100*scale) {
+            hub.back = D2D1::RectF(l.nav.left+10*scale,hub.back.top,l.nav.right-10*scale,hub.back.bottom);
+            hub.forward = {};
+        } else {
+            hub.theme = D2D1::RectF(edge-98*scale,hub.back.top,edge-66*scale,hub.back.bottom);
+            hub.Add(hub.theme,HubAction::LightDark);
+        }
+        if (has_back && vm.settings_hub.mode != HubMode::Edit) hub.Add(hub.back,HubAction::Back);
+        if (vm.settings_hub.forward && hub.forward.right > 0 && vm.settings_hub.mode != HubMode::Edit)
+            hub.Add(hub.forward,HubAction::Forward);
+    } else if ((has_back || vm.settings_hub.forward) && vm.settings_search_query.empty()) {
+        hub.back = D2D1::RectF(l.content.left+14*scale,l.content.top+4*scale,l.content.right-64*scale,l.content.top+37*scale);
+        hub.forward = D2D1::RectF(l.content.right-55*scale,hub.back.top,l.content.right-20*scale,hub.back.bottom);
+        if (has_back) hub.Add(hub.back,HubAction::Back);
+        if (vm.settings_hub.forward) hub.Add(hub.forward,HubAction::Forward);
+        l.content.top += 38*scale;
+    }
+    hub.viewport = l.content;
+    const float nav_top = l.nav.top + (wide_search ? 64 : 52)*scale;
     {
         // 关于 (3) stays at the bottom; 系统右键菜单 (6) has no row of its own: the
         // 右键菜单 (2) layer cards switch between the two, see ctx_layer.
@@ -38,8 +276,20 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
         auto needed = [&]() {
             return (top_pad + rows * pitch + (headings ? kSettingsNavGroups * head : (kSettingsNavGroups - 1) * 13.0f)) * scale;
         };
-        if (needed() > avail) headings = false;
-        if (needed() > avail) { pitch = 40.0f; row_h = 36.0f; }
+        if (needed() > avail) { pitch = 39.0f; row_h = 36.0f; head = 25.0f; top_pad = 6; }
+        if (headings && needed() > avail) {
+            // Keep the group names at standard laptop heights, reserving
+            // enough height for a full line and a separate About entry.
+            head = 21.0f;
+            top_pad = 4.0f;
+            pitch = (std::min)(38.0f,std::floor((avail/scale - top_pad - kSettingsNavGroups*head)/rows));
+            row_h = pitch - 2.0f;
+            if (pitch < 30.0f) {
+                headings = false;
+                pitch = 39.0f;
+                row_h = 36.0f;
+            }
+        }
         if (needed() > avail) { pitch = 36.0f; row_h = 33.0f; top_pad = 6.0f; }
         // Still too short (a low window): 关于 joins the list as its last row
         // after a separator and the version line gives way (关于 shows it), then
@@ -53,7 +303,8 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
             if (!fits()) { pitch = 32.0f; row_h = 30.0f; sep = 9.0f; top_pad = 4.0f; }
             if (!fits()) { pitch = 30.0f; row_h = 28.0f; sep = 7.0f; }
             if (!fits()) {
-                pitch = (std::max)(26.0f, (room - top_pad - kSettingsNavGroups * sep) / static_cast<float>(rows + 1));
+                sep = 4.0f;
+                pitch = (std::max)(12.0f, (room - top_pad - kSettingsNavGroups * sep - 12) / static_cast<float>(rows + 1));
                 row_h = pitch - 2.0f;
             }
         }
@@ -62,7 +313,8 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
         for (int k = 0; k < rows; ++k) {
             if (group < kSettingsNavGroups && kSettingsNavGroupStart[group] == k) {
                 if (headings) {
-                    l.nav_group_label[group] = D2D1::RectF(l.nav.left + 20*scale, y + 6*scale, l.nav.right - 12*scale, y + head*scale);
+                    l.nav_group_label[group] = D2D1::RectF(l.nav.left + 20*scale, y + (head < 24 ? 2 : 6)*scale,
+                                                          l.nav.right - 12*scale, y + head*scale);
                     y += head * scale;
                 } else if (group > 0) {
                     const float mid = std::floor(sep * 0.5f);
@@ -92,6 +344,10 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
         return 88.0f * scale;
     };
     l.content_origin = l.content.top - (vm.settings_page == kSettingsPageNativeExtensions && vm.settings_search_query.empty() ? 0.0f : vm.settings_scroll);
+    if (vm.settings_hub.mode != HubMode::None) {
+        LayoutDiscovery(l,vm,scale);
+        return l;
+    }
     if (!vm.settings_search_query.empty()) {
         if (vm.settings_search_results.empty()) l.search_empty_clear = D2D1::RectF(l.content.left+20*scale, l.content_origin+132*scale, (std::min)(l.content.right-20*scale,l.content.left+92*scale), l.content_origin+164*scale);
         float result_y = l.content_origin + 76*scale;
@@ -318,7 +574,12 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
             l.pulse_group[1]=D2D1::RectF(left+6*scale,ny,left+nav_w-6*scale,ny+26*scale);
             ny+=26*scale;
             l.context_system_hint=D2D1::RectF(left+6*scale,ny,left+nav_w-6*scale,ny+32*scale);
-            ny+=32*scale+8*scale;
+            ny+=32*scale+4*scale;
+            l.context_icon_style_row=D2D1::RectF(left+6*scale,ny,left+nav_w-6*scale,ny+34*scale);
+            ny+=34*scale+4*scale;
+            l.context_open_with_mru_row=D2D1::RectF(left+6*scale,ny,left+nav_w-6*scale,ny+64*scale);
+            l.context_open_with_mru_choice=D2D1::RectF(left+16*scale,ny+30*scale,left+nav_w-16*scale,ny+58*scale);
+            ny+=64*scale+8*scale;
             l.pulse_tabs=D2D1::RectF(left,top,left+nav_w,ny);
             // Middle card: head with 恢复默认, the preset chips, the rows.
             l.pulse_head=D2D1::RectF(list_left,top,list_right,top+48*scale);
@@ -552,8 +813,12 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
             const auto& h = vm.native_settings_header;
             auto& d = l.native_head;
             const float font = static_cast<float>(vm.settings_ui_font_scale) / 100;
+            // The docked panel insets its tree 24 DIP at the sides and 12 at the top (ExtensionPanel::TreeBounds):
+            // widen it by that so the plugin's cards line up with the header, as 7-Zip's do.
+            const float tree_x = 24.0f*scale, tree_y = 12.0f*scale;
+            auto layout_head = [&](float head_top) -> float {
             float hy = LayoutExtensionDetailHeader(d, h.enabled, h.official, h.version, h.summary,
-                left, right, l.content.top + 16.0f*scale, scale, font, painter, h.installed, h.action_label, h.status_text);
+                left, right, head_top, scale, font, painter, h.installed, h.action_label, h.status_text);
             l.native_store_crumb = d.crumb;
             {
                 using I = l10n::StringId;
@@ -586,10 +851,29 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
                 }
                 hy = LayoutExtensionDetailTabsCustom(d, titles, actions, count, left, right, hy, scale, font, painter);
             }
-            // The docked panel insets its tree 24 DIP at the sides and 12 at the top (ExtensionPanel::TreeBounds):
-            // widen it by that so the plugin's cards line up with the header, as 7-Zip's do.
-            const float tree_x = 24.0f*scale, tree_y = 12.0f*scale;
-            l.native_settings_content = D2D1::RectF(left - tree_x, (std::min)(bottom, hy - tree_y), right + tree_x, bottom);
+            return hy;
+            };
+            // The header scrolls away with the page, as on the store detail page (概览, 关于): the page's
+            // first header-height of scrolling moves the header up and the page into the freed space.
+            // Where the store detail page starts it (page top + 20): switching 常用设置 ↔ 概览
+            // keeps the header and the tabs in place.
+            const float head_top = l.content.top + pad;
+            // Header height is independent of its vertical origin. Measure at the requested
+            // position once, only repeating if a resize has put us past the new limit.
+            const float requested = (std::clamp)(h.scroll, 0.0f, bottom - l.content.top);
+            float hy = layout_head(head_top - requested);
+            l.native_header_scroll_max = (std::max)(0.0f, (std::min)(bottom, hy + requested - tree_y) - l.content.top);
+            if (requested > l.native_header_scroll_max)
+                hy = layout_head(head_top - l.native_header_scroll_max);
+            l.native_settings_content = D2D1::RectF(left - tree_x, (std::max)(l.content.top, (std::min)(bottom, hy - tree_y)), right + tree_x, bottom);
+            if (l.content_radius > 0.0f) {
+                // The child has 24 DIP of internal horizontal padding. Keep its HWND away
+                // from the rounded sides even when the header has scrolled offscreen.
+                const auto mask = l.ContentMask();
+                l.native_settings_content.left = (std::max)(l.native_settings_content.left, mask.rect.left + mask.radiusX);
+                l.native_settings_content.right = (std::min)(l.native_settings_content.right, mask.rect.right - mask.radiusX);
+                l.native_settings_content.top = (std::max)(l.native_settings_content.top, mask.rect.top);
+            }
             l.content_h = l.content.bottom - l.content.top;
             return l;
         }

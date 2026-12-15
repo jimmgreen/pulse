@@ -10,6 +10,8 @@
 #include "../../app/extensions/authorization.h"
 #include "../../app/extensions/icon_registry.h"
 #include "../../app/extensions/manifest.h"
+#include "../../app/extensions/native/actions_adapter.h"
+#include "harness_action_view.h"
 #include "../../app/extensions/native/associations_adapter.h"
 #include "../../app/extensions/native/commands_adapter.h"
 #include "../../app/extensions/native/diagnostics_adapter.h"
@@ -26,12 +28,23 @@
 #include "../../app/extensions/native/vfs_adapter.h"
 #include "../../app/extensions/native/columns_adapter.h"
 #include "../../app/extensions/column_registry.h"
+#include "../../app/extensions/native/statusbar_adapter.h"
+#include "../../app/extensions/statusbar_registry.h"
+#include "../../app/extensions/native/fileevents_adapter.h"
+#include "../../app/extensions/file_event_hub.h"
+#include "../../app/extensions/native/decorators_adapter.h"
+#include "../../app/extensions/decorator_registry.h"
+#include "../../app/extensions/native/sidebar_adapter.h"
+#include "../../app/extensions/sidebar_registry.h"
+#include "../../app/extensions/native/ai_tools_adapter.h"
+#include "../../app/extensions/ai_tool_registry.h"
 #include "../../app/extensions/native/workbench_adapter.h"
 #include "../../app/extensions/ui_tree.h"
 #include "../../app/extensions/vfs_registry.h"
 #include "../../common/json_value.h"
 
 #include <pulse/abi.h>
+#include <pulse/actions.h>
 #include <pulse/associations.h>
 #include <pulse/commands.h>
 #include <pulse/context.h>
@@ -57,6 +70,11 @@
 #include <pulse/ui_mount.h>
 #include <pulse/vfs.h>
 #include <pulse/columns.h>
+#include <pulse/statusbar.h>
+#include <pulse/fileevents.h>
+#include <pulse/decorators.h>
+#include <pulse/sidebar.h>
+#include <pulse/ai_tools.h>
 #include <pulse/workbench.h>
 
 #include <algorithm>
@@ -128,6 +146,42 @@ const char* TaskStateName(PulseTaskState state) noexcept {
     }
 }
 
+const char* FileEventKindName(uint32_t kind) noexcept {
+    switch (kind) {
+    case PULSE_FILE_EVENT_COPY: return "copy";
+    case PULSE_FILE_EVENT_MOVE: return "move";
+    case PULSE_FILE_EVENT_RENAME: return "rename";
+    case PULSE_FILE_EVENT_RECYCLE: return "recycle";
+    case PULSE_FILE_EVENT_DELETE: return "delete";
+    case PULSE_FILE_EVENT_CREATE_FOLDER: return "create_folder";
+    case PULSE_FILE_EVENT_CREATE_FILE: return "create_file";
+    case PULSE_FILE_EVENT_RESTORE: return "restore";
+    case PULSE_FILE_EVENT_EMPTY_RECYCLE: return "empty_recycle";
+    default: return "unknown";
+    }
+}
+
+uint32_t ParseFileEventKind(std::string_view raw) noexcept {
+    if (raw.empty()) return 0;
+    std::string lower;
+    lower.reserve(raw.size());
+    for (char c : raw) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        else if (c == '-') c = '_';
+        lower.push_back(c);
+    }
+    if (lower == "1" || lower == "copy") return PULSE_FILE_EVENT_COPY;
+    if (lower == "2" || lower == "move") return PULSE_FILE_EVENT_MOVE;
+    if (lower == "3" || lower == "rename") return PULSE_FILE_EVENT_RENAME;
+    if (lower == "4" || lower == "recycle") return PULSE_FILE_EVENT_RECYCLE;
+    if (lower == "5" || lower == "delete") return PULSE_FILE_EVENT_DELETE;
+    if (lower == "6" || lower == "create_folder") return PULSE_FILE_EVENT_CREATE_FOLDER;
+    if (lower == "7" || lower == "create_file") return PULSE_FILE_EVENT_CREATE_FILE;
+    if (lower == "8" || lower == "restore") return PULSE_FILE_EVENT_RESTORE;
+    if (lower == "9" || lower == "empty_recycle") return PULSE_FILE_EVENT_EMPTY_RECYCLE;
+    return 0;
+}
+
 const char* InterfaceStabilityTier(std::string_view name) noexcept {
     static constexpr std::array<std::string_view, 12> kFrozen = {
         "pulse.files",
@@ -143,7 +197,7 @@ const char* InterfaceStabilityTier(std::string_view name) noexcept {
         "pulse.settings.pages",
         "pulse.dialogs",
     };
-    static constexpr std::array<std::string_view, 14> kExperimental = {
+    static constexpr std::array<std::string_view, 20> kExperimental = {
         "pulse.ui.model",
         "pulse.ui.events",
         "pulse.ui.data",
@@ -158,6 +212,12 @@ const char* InterfaceStabilityTier(std::string_view name) noexcept {
         "pulse.associations",
         "pulse.vfs",
         "pulse.columns",
+        "pulse.statusbar",
+        "pulse.fileevents",
+        "pulse.actions",
+        "pulse.decorators",
+        "pulse.sidebar",
+        "pulse.ai.tools",
     };
     if (std::find(kFrozen.begin(), kFrozen.end(), name) != kFrozen.end()) {
         return "frozen";
@@ -290,11 +350,7 @@ struct PanelRecord {
     bool is_settings_page = false;
 };
 
-struct SelectionItem {
-    std::string path;
-    std::string name;
-    uint32_t flags = 0;
-};
+using pulse::bench::SelectionItem;
 
 class HeadlessHostEnvironment {
 public:
@@ -306,6 +362,14 @@ public:
 
     bool Live() const noexcept {
         return live_.load(std::memory_order_acquire);
+    }
+
+    const std::vector<SelectionItem>& Selection() const noexcept { return selection_; }
+    PulseStatus ApplySelection(pulse::bench::HarnessActionView& view, uint32_t mode,
+                               std::span<const uint32_t> rows, bool legacy = false) {
+        const auto status = view.Apply(mode, rows, selection_, legacy);
+        if (status == PULSE_OK) ++selection_revision_;
+        return status;
     }
 
     void Close() noexcept {
@@ -323,6 +387,7 @@ public:
         pulse::extensions::native::IconsAdapter* icons,
         pulse::extensions::native::TasksAdapter* tasks,
         pulse::extensions::native::FileOpsAdapter* fileops,
+        pulse::extensions::native::ActionsAdapter* actions,
         pulse::extensions::native::DiagnosticsAdapter* diagnostics,
         pulse::extensions::native::DialogsAdapter* dialogs,
         pulse::extensions::native::PickersAdapter* pickers,
@@ -333,11 +398,17 @@ public:
         pulse::extensions::native::AssociationsAdapter* associations,
         pulse::extensions::native::VfsAdapter* vfs,
         pulse::extensions::native::ColumnsAdapter* columns,
+        pulse::extensions::native::StatusBarAdapter* statusbar,
+        pulse::extensions::native::FileEventsAdapter* fileevents,
+        pulse::extensions::native::DecoratorsAdapter* decorators,
+        pulse::extensions::native::SidebarAdapter* sidebar,
+        pulse::extensions::native::AiToolsAdapter* ai_tools,
         std::shared_ptr<pulse::extensions::native::DiagnosticsSink> diagnostics_sink) noexcept {
         commands_ = commands;
         icons_ = icons;
         tasks_ = tasks;
         fileops_ = fileops;
+        actions_ = actions;
         diagnostics_ = diagnostics;
         dialogs_ = dialogs;
         pickers_ = pickers;
@@ -348,6 +419,11 @@ public:
         associations_ = associations;
         vfs_ = vfs;
         columns_ = columns;
+        statusbar_ = statusbar;
+        fileevents_ = fileevents;
+        decorators_ = decorators;
+        sidebar_ = sidebar;
+        ai_tools_ = ai_tools;
         diagnostics_sink_ = std::move(diagnostics_sink);
     }
 
@@ -566,11 +642,29 @@ private:
         if (name == PULSE_COLUMNS_INTERFACE_NAME) {
             return columns_ ? columns_->Query(version, out_table, out_size) : PULSE_ERROR_UNAVAILABLE;
         }
+        if (name == PULSE_STATUSBAR_INTERFACE_NAME) {
+            return statusbar_ ? statusbar_->Query(version, out_table, out_size) : PULSE_ERROR_UNAVAILABLE;
+        }
+        if (name == PULSE_FILEEVENTS_INTERFACE_NAME) {
+            return fileevents_ ? fileevents_->Query(version, out_table, out_size) : PULSE_ERROR_UNAVAILABLE;
+        }
+        if (name == PULSE_DECORATORS_INTERFACE) {
+            return decorators_ ? decorators_->Query(version, out_table, out_size) : PULSE_ERROR_UNAVAILABLE;
+        }
+        if (name == PULSE_SIDEBAR_INTERFACE) {
+            return sidebar_ ? sidebar_->Query(version, out_table, out_size) : PULSE_ERROR_UNAVAILABLE;
+        }
+        if (name == PULSE_AI_TOOLS_INTERFACE) {
+            return ai_tools_ ? ai_tools_->Query(version, out_table, out_size) : PULSE_ERROR_UNAVAILABLE;
+        }
         if (name == PULSE_TASKS_INTERFACE_NAME) {
             return tasks_ ? tasks_->Query(version, out_table, out_size) : PULSE_ERROR_UNAVAILABLE;
         }
         if (name == PULSE_FILEOPS_INTERFACE_NAME) {
             return fileops_ ? fileops_->Query(version, out_table, out_size) : PULSE_ERROR_UNAVAILABLE;
+        }
+        if (name == PULSE_ACTIONS_INTERFACE) {
+            return actions_ ? actions_->Query(version, out_table, out_size) : PULSE_ERROR_UNAVAILABLE;
         }
         if (name == PULSE_CONTEXT_INTERFACE_NAME) {
             if (version != PULSE_CONTEXT_VERSION_1) return PULSE_ERROR_ABI;
@@ -582,9 +676,24 @@ private:
             return WriteTable(table, out_table, out_size);
         }
         if (name == PULSE_PREVIEW_INTERFACE_NAME) {
-            if (version != PULSE_PREVIEW_VERSION_1) return PULSE_ERROR_ABI;
-            const PulsePreviewV1 table{sizeof(PulsePreviewV1), PULSE_PREVIEW_VERSION_1, this, &PreviewRegister, &PreviewUnregister};
-            return WriteTable(table, out_table, out_size);
+            if (version == PULSE_PREVIEW_VERSION_1) {
+                const PulsePreviewV1 table{sizeof(PulsePreviewV1), PULSE_PREVIEW_VERSION_1, this, &PreviewRegister, &PreviewUnregister};
+                return WriteTable(table, out_table, out_size);
+            }
+            if (version == PULSE_PREVIEW_VERSION_2) {
+                const PulsePreviewV2 table{
+                    sizeof(PulsePreviewV2),
+                    PULSE_PREVIEW_VERSION_2,
+                    this,
+                    &PreviewRegister,
+                    &PreviewUnregister,
+                    &PreviewRegisterV2,
+                    &PreviewSetStates,
+                    &PreviewUpdateModel,
+                };
+                return WriteTable(table, out_table, out_size);
+            }
+            return PULSE_ERROR_ABI;
         }
         if (name == PULSE_SETTINGS_PAGES_INTERFACE_NAME) {
             if (version == PULSE_SETTINGS_PAGES_VERSION_1) {
@@ -722,17 +831,32 @@ private:
             return WriteTable(table, out_table, out_size);
         }
         if (name == PULSE_UI_MOUNT_INTERFACE) {
-            if (version != PULSE_UI_MOUNT_VERSION_1) return PULSE_ERROR_ABI;
-            const PulseUiMountV1 table{
-                sizeof(PulseUiMountV1),
-                PULSE_UI_MOUNT_VERSION_1,
-                this,
-                &UiMountSet,
-                &UiMountGet,
-                &UiMountSubscribe,
-                &UiMountUnsubscribe,
-            };
-            return WriteTable(table, out_table, out_size);
+            if (version == PULSE_UI_MOUNT_VERSION_1) {
+                const PulseUiMountV1 table{
+                    sizeof(PulseUiMountV1),
+                    PULSE_UI_MOUNT_VERSION_1,
+                    this,
+                    &UiMountSet,
+                    &UiMountGet,
+                    &UiMountSubscribe,
+                    &UiMountUnsubscribe,
+                };
+                return WriteTable(table, out_table, out_size);
+            }
+            if (version == PULSE_UI_MOUNT_VERSION_2) {
+                const PulseUiMountV2 table{
+                    sizeof(PulseUiMountV2),
+                    PULSE_UI_MOUNT_VERSION_2,
+                    this,
+                    &UiMountSetV2,
+                    &UiMountGet,
+                    &UiMountSubscribe,
+                    &UiMountUnsubscribe,
+                    &UiMountSupportedPlacements,
+                };
+                return WriteTable(table, out_table, out_size);
+            }
+            return PULSE_ERROR_ABI;
         }
 
         return PULSE_ERROR_UNAVAILABLE;
@@ -748,9 +872,9 @@ private:
         const PulseContextSnapshot snap{
             sizeof(PulseContextSnapshot),
             PULSE_CONTEXT_INITIAL,
+            self->selection_revision_,
             1,
-            1,
-            1,
+            self->selection_revision_,
             AsView(self->directory_),
             AsView(first_name),
             AsView(view_mode),
@@ -799,9 +923,11 @@ private:
         if (!self || !callback) return PULSE_ERROR_ARGUMENT;
         if (!self->OnOwnerThread()) return PULSE_ERROR_STATE;
         try {
+            // A nested action may change the selection during this callback.
+            const auto selected = self->selection_;
             std::vector<PulseContextSelectionEntry> entries;
-            entries.reserve(self->selection_.size());
-            for (const auto& item : self->selection_) {
+            entries.reserve(selected.size());
+            for (const auto& item : selected) {
                 entries.push_back(PulseContextSelectionEntry{
                     sizeof(PulseContextSelectionEntry),
                     item.flags,
@@ -811,7 +937,7 @@ private:
             }
             const PulseContextSelectionSnapshot snap{
                 sizeof(PulseContextSelectionSnapshot),
-                1,
+                self->selection_revision_,
                 AsView(self->directory_),
                 entries.empty() ? nullptr : entries.data(),
                 static_cast<uint32_t>(entries.size()),
@@ -892,6 +1018,42 @@ private:
         } catch (...) {
             return PULSE_ERROR_ARGUMENT;
         }
+    }
+
+    static PulseStatus PULSE_CALL PreviewRegisterV2(
+        void* ctx,
+        const PulsePreviewProviderV2* provider,
+        PulsePreviewProviderId* out_id) noexcept {
+        if (out_id) *out_id = 0;
+        if (!provider || provider->size < sizeof(PulsePreviewProviderV2)) return PULSE_ERROR_ARGUMENT;
+        PulsePreviewProvider v1{};
+        v1.size = sizeof(v1);
+        v1.extension = provider->extension;
+        v1.callback = provider->callback;
+        v1.user = provider->user;
+        v1.flags = provider->flags;
+        return PreviewRegister(ctx, &v1, out_id);
+    }
+
+    static PulseStatus PULSE_CALL PreviewSetStates(
+        void* ctx,
+        uint64_t surface_id,
+        const PulseUiState* states,
+        uint32_t count) noexcept {
+        auto* self = static_cast<HeadlessHostEnvironment*>(ctx);
+        if (!self || surface_id == 0 || (count > 0 && !states) || count > 64) return PULSE_ERROR_ARGUMENT;
+        if (!self->OnOwnerThread()) return PULSE_ERROR_STATE;
+        return PULSE_ERROR_STATE;
+    }
+
+    static PulseStatus PULSE_CALL PreviewUpdateModel(
+        void* ctx,
+        uint64_t surface_id,
+        const PulseUiModelTree* model) noexcept {
+        auto* self = static_cast<HeadlessHostEnvironment*>(ctx);
+        if (!self || surface_id == 0 || !model) return PULSE_ERROR_ARGUMENT;
+        if (!self->OnOwnerThread()) return PULSE_ERROR_STATE;
+        return PULSE_ERROR_STATE;
     }
 
     static PulseStatus PULSE_CALL PreviewUnregister(void* ctx, PulsePreviewProviderId id) noexcept {
@@ -1715,6 +1877,16 @@ private:
         return PULSE_OK;
     }
 
+    static PulseStatus PULSE_CALL UiMountSetV2(void* ctx, uint64_t panel, uint32_t placement) noexcept {
+        auto* self = static_cast<HeadlessHostEnvironment*>(ctx);
+        if (!self || placement > PULSE_UI_MOUNT_BOTTOM) return PULSE_ERROR_ARGUMENT;
+        if (!self->OnOwnerThread()) return PULSE_ERROR_STATE;
+        const auto it = self->panels_.find(panel);
+        if (it == self->panels_.end() || it->second.closed || it->second.is_settings_page) return PULSE_ERROR_STATE;
+        it->second.placement = placement;
+        return PULSE_OK;
+    }
+
     static PulseStatus PULSE_CALL UiMountGet(void* ctx, uint64_t panel, PulseUiMountInfo* info) noexcept {
         auto* self = static_cast<HeadlessHostEnvironment*>(ctx);
         if (!self || !info || info->size != sizeof(PulseUiMountInfo)) return PULSE_ERROR_ARGUMENT;
@@ -1754,8 +1926,22 @@ private:
         return UiModelUnsubscribe(ctx, token);
     }
 
+    static PulseStatus PULSE_CALL UiMountSupportedPlacements(void* ctx, uint32_t* out_mask) noexcept {
+        if (out_mask) *out_mask = 0;
+        auto* self = static_cast<HeadlessHostEnvironment*>(ctx);
+        if (!self || !out_mask) return PULSE_ERROR_ARGUMENT;
+        if (!self->OnOwnerThread()) return PULSE_ERROR_STATE;
+        *out_mask = (1u << PULSE_UI_MOUNT_WINDOW) |
+                    (1u << PULSE_UI_MOUNT_SIDEBAR) |
+                    (1u << PULSE_UI_MOUNT_WORKSPACE) |
+                    (1u << PULSE_UI_MOUNT_SIDEBAR_RIGHT) |
+                    (1u << PULSE_UI_MOUNT_BOTTOM);
+        return PULSE_OK;
+    }
+
     std::string directory_;
     std::vector<SelectionItem> selection_;
+    uint64_t selection_revision_ = 1;
     bool omit_experimental_ui_ = false;
     DWORD owner_thread_ = 0;
     std::atomic<bool> live_{true};
@@ -1764,6 +1950,7 @@ private:
     pulse::extensions::native::IconsAdapter* icons_ = nullptr;
     pulse::extensions::native::TasksAdapter* tasks_ = nullptr;
     pulse::extensions::native::FileOpsAdapter* fileops_ = nullptr;
+    pulse::extensions::native::ActionsAdapter* actions_ = nullptr;
     pulse::extensions::native::DiagnosticsAdapter* diagnostics_ = nullptr;
     pulse::extensions::native::DialogsAdapter* dialogs_ = nullptr;
     pulse::extensions::native::PickersAdapter* pickers_ = nullptr;
@@ -1774,6 +1961,11 @@ private:
     pulse::extensions::native::AssociationsAdapter* associations_ = nullptr;
     pulse::extensions::native::VfsAdapter* vfs_ = nullptr;
     pulse::extensions::native::ColumnsAdapter* columns_ = nullptr;
+    pulse::extensions::native::StatusBarAdapter* statusbar_ = nullptr;
+    pulse::extensions::native::FileEventsAdapter* fileevents_ = nullptr;
+    pulse::extensions::native::DecoratorsAdapter* decorators_ = nullptr;
+    pulse::extensions::native::SidebarAdapter* sidebar_ = nullptr;
+    pulse::extensions::native::AiToolsAdapter* ai_tools_ = nullptr;
     std::shared_ptr<pulse::extensions::native::DiagnosticsSink> diagnostics_sink_;
 
     std::vector<QueryAuditEntry> queries_;
@@ -1845,6 +2037,10 @@ struct CliOptions {
     fs::path directory_path;
     std::vector<fs::path> selection_paths;
     std::vector<std::string> invoke_commands;
+    std::vector<std::string> click_status_items;
+    std::vector<uint32_t> emit_file_events;
+    std::vector<fs::path> file_event_sources;
+    std::vector<fs::path> file_event_destinations;
     bool smoke_commands = false;
     bool omit_experimental_ui = false;
     bool skip_hash_verify = false;
@@ -1883,6 +2079,22 @@ CliOptions ParseArgs(int argc, wchar_t** argv) {
             if (auto v = require_next("--selection")) opts.selection_paths.emplace_back(*v);
         } else if (arg == L"--invoke-command") {
             if (auto v = require_next("--invoke-command")) opts.invoke_commands.push_back(pulse::json::Utf8(*v));
+        } else if (arg == L"--click-status-item") {
+            if (auto v = require_next("--click-status-item")) opts.click_status_items.push_back(pulse::json::Utf8(*v));
+        } else if (arg == L"--emit-file-event") {
+            if (auto v = require_next("--emit-file-event")) {
+                const std::string kind_text = pulse::json::Utf8(*v);
+                const uint32_t kind = ParseFileEventKind(kind_text);
+                if (kind == 0) {
+                    opts.parse_error = "Invalid --emit-file-event kind: " + kind_text;
+                } else {
+                    opts.emit_file_events.push_back(kind);
+                }
+            }
+        } else if (arg == L"--file-event-source") {
+            if (auto v = require_next("--file-event-source")) opts.file_event_sources.emplace_back(*v);
+        } else if (arg == L"--file-event-dest") {
+            if (auto v = require_next("--file-event-dest")) opts.file_event_destinations.emplace_back(*v);
         } else if (arg == L"--smoke-commands") {
             opts.smoke_commands = true;
         } else if (arg == L"--omit-experimental-ui") {
@@ -1959,6 +2171,7 @@ int wmain(int argc, wchar_t** argv) {
             stdout,
             "Usage: pulse_plugin_harness.exe (--package <dir> | --manifest <manifest.json> [--library <plugin.dll>])\n"
             "       [--invoke-command <id>] [--smoke-commands] [--selection <path> ...] [--directory <dir>]\n"
+            "       [--click-status-item <id>] [--emit-file-event <kind>] [--file-event-source <path>] [--file-event-dest <path>]\n"
             "       [--omit-experimental-ui] [--skip-hash-verify] [--verify] [--strict-resources] [--timeout-ms <100..60000>]\n");
         return 0;
     }
@@ -2110,9 +2323,25 @@ int wmain(int argc, wchar_t** argv) {
 
     pulse::extensions::SyncManifestIcons(manifest);
     auto diagnostics_sink = std::make_shared<pulse::extensions::native::DiagnosticsSink>();
+    struct DiagnosticLogEntry {
+        uint32_t level = PULSE_LOG_INFO;
+        std::string category;
+        std::string message;
+    };
+    std::mutex diagnostic_logs_mutex;
+    std::vector<DiagnosticLogEntry> diagnostic_logs;
     pulse::extensions::native::DiagnosticsAdapter diagnostics(
         diagnostics_sink,
-        [&env]() { return env.Live(); });
+        [&env]() { return env.Live(); },
+        manifest.id,
+        [&](const pulse::extensions::native::DiagnosticsLogRecord& rec) {
+            std::lock_guard lock(diagnostic_logs_mutex);
+            diagnostic_logs.push_back(DiagnosticLogEntry{
+                rec.level,
+                std::string(rec.category),
+                std::string(rec.message),
+            });
+        });
 
     struct HeadlessDialogState {
         bool open = false;
@@ -2483,6 +2712,44 @@ int wmain(int argc, wchar_t** argv) {
         wake_harness,
         &headless_columns_registry);
 
+    pulse::extensions::statusbar::Registry headless_statusbar_registry;
+    pulse::extensions::native::StatusBarAdapter statusbar(
+        manifest.id,
+        [&env]() { return env.Live(); },
+        diagnostics_sink,
+        &headless_statusbar_registry);
+
+    pulse::extensions::fileevents::Hub headless_fileevents_hub;
+    pulse::extensions::native::FileEventsAdapter fileevents(
+        manifest.id,
+        [&env]() { return env.Live(); },
+        diagnostics_sink,
+        &headless_fileevents_hub);
+
+    pulse::extensions::decorators::Registry headless_decorators_registry;
+    pulse::extensions::native::DecoratorsAdapter decorators(
+        manifest.id,
+        [&env]() { return env.Live(); },
+        diagnostics_sink,
+        wake_harness,
+        &headless_decorators_registry);
+
+    pulse::extensions::sidebar::Registry headless_sidebar_registry;
+    pulse::extensions::native::SidebarAdapter sidebar(
+        synthetic_owner,
+        manifest.id,
+        [&env]() { return env.Live(); },
+        diagnostics_sink,
+        wake_harness,
+        &headless_sidebar_registry);
+
+    pulse::extensions::ai_tools::Registry headless_ai_tools_registry;
+    pulse::extensions::native::AiToolsAdapter ai_tools(
+        manifest.id,
+        [&env]() { return env.Live(); },
+        diagnostics_sink,
+        &headless_ai_tools_registry);
+
     pulse::extensions::native::IconsAdapter icons(
         manifest.id,
         [&env]() { return env.Live(); });
@@ -2499,11 +2766,133 @@ int wmain(int argc, wchar_t** argv) {
         manifest.id);
     pulse::extensions::native::FileOpsAdapter fileops(*binding, std::move(fileops_backend));
 
+    struct HeadlessActionsState {
+        uint32_t tab_count = 1;
+        uint32_t active_tab = 0;
+        std::vector<bool> pinned{false};
+        std::vector<uint32_t> colors{PULSE_ACTION_TAB_COLOR_NONE};
+        uint32_t layout = PULSE_ACTION_LAYOUT_SINGLE;
+        uint32_t pane_count = 1;
+        uint32_t focused_pane = 0;
+        uint32_t view_mode = PULSE_ACTION_VIEW_DETAILS;
+        uint32_t sort_col = PULSE_ACTION_SORT_NAME;
+        bool sort_asc = true;
+    } actions_state;
+
+    pulse::bench::HarnessActionView action_view;
+    pulse::extensions::native::ActionsBackend actions_backend;
+    actions_backend.live = [&](const pulse::extensions::CallerBinding& b) {
+        return env.Live() && auth_registry.ValidateBinding(b);
+    };
+    actions_backend.nav_back = [](const pulse::extensions::CallerBinding&) { return PULSE_OK; };
+    actions_backend.nav_forward = [](const pulse::extensions::CallerBinding&) { return PULSE_OK; };
+    actions_backend.nav_up = [](const pulse::extensions::CallerBinding&) { return PULSE_OK; };
+    actions_backend.nav_refresh = [](const pulse::extensions::CallerBinding&) { return PULSE_OK; };
+    actions_backend.tab_new = [&](const pulse::extensions::CallerBinding&) {
+        actions_state.tab_count++;
+        actions_state.pinned.push_back(false);
+        actions_state.colors.push_back(PULSE_ACTION_TAB_COLOR_NONE);
+        actions_state.active_tab = actions_state.tab_count - 1;
+        return PULSE_OK;
+    };
+    actions_backend.tab_close_active = [&](const pulse::extensions::CallerBinding&) {
+        if (actions_state.tab_count <= 1 || actions_state.pinned[actions_state.active_tab]) return PULSE_ERROR_STATE;
+        actions_state.pinned.erase(actions_state.pinned.begin() + actions_state.active_tab);
+        actions_state.colors.erase(actions_state.colors.begin() + actions_state.active_tab);
+        actions_state.tab_count--;
+        if (actions_state.active_tab >= actions_state.tab_count) actions_state.active_tab = actions_state.tab_count - 1;
+        return PULSE_OK;
+    };
+    actions_backend.tab_duplicate = [&](const pulse::extensions::CallerBinding&) {
+        actions_state.tab_count++;
+        actions_state.pinned.push_back(false);
+        actions_state.colors.push_back(actions_state.colors[actions_state.active_tab]);
+        actions_state.active_tab = actions_state.tab_count - 1;
+        return PULSE_OK;
+    };
+    actions_backend.tab_activate = [&](const pulse::extensions::CallerBinding&, uint32_t index) {
+        if (index >= actions_state.tab_count) return PULSE_ERROR_ARGUMENT;
+        actions_state.active_tab = index;
+        return PULSE_OK;
+    };
+    actions_backend.tab_set_pinned = [&](const pulse::extensions::CallerBinding&, uint32_t index, bool pinned) {
+        if (index >= actions_state.tab_count) return PULSE_ERROR_ARGUMENT;
+        actions_state.pinned[index] = pinned;
+        return PULSE_OK;
+    };
+    actions_backend.tab_set_color = [&](const pulse::extensions::CallerBinding&, uint32_t index, uint32_t color) {
+        if (index >= actions_state.tab_count) return PULSE_ERROR_ARGUMENT;
+        actions_state.colors[index] = color;
+        return PULSE_OK;
+    };
+    actions_backend.tab_query_state = [&](const pulse::extensions::CallerBinding&, PulseTabState& out) {
+        out.count = actions_state.tab_count;
+        out.active_index = actions_state.active_tab;
+        out.active_pinned = actions_state.pinned[actions_state.active_tab] ? 1u : 0u;
+        out.active_color = actions_state.colors[actions_state.active_tab];
+        out.reserved = 0;
+        return PULSE_OK;
+    };
+    actions_backend.set_layout = [&](const pulse::extensions::CallerBinding&, uint32_t preset) {
+        actions_state.layout = preset;
+        actions_state.pane_count = preset == PULSE_ACTION_LAYOUT_SINGLE ? 1u
+                                 : preset == PULSE_ACTION_LAYOUT_THREE  ? 3u
+                                 : preset == PULSE_ACTION_LAYOUT_FOUR_GRID ? 4u
+                                 : 2u;
+        if (actions_state.focused_pane >= actions_state.pane_count) actions_state.focused_pane = 0;
+        return PULSE_OK;
+    };
+    actions_backend.pane_focus = [&](const pulse::extensions::CallerBinding&, uint32_t index) {
+        if (index >= actions_state.pane_count) return PULSE_ERROR_ARGUMENT;
+        actions_state.focused_pane = index;
+        return PULSE_OK;
+    };
+    actions_backend.pane_query_state = [&](const pulse::extensions::CallerBinding&, PulsePaneState& out) {
+        out.layout_preset = actions_state.layout;
+        out.count = actions_state.pane_count;
+        out.focused_index = actions_state.focused_pane;
+        return PULSE_OK;
+    };
+    actions_backend.view_set_mode = [&](const pulse::extensions::CallerBinding&, uint32_t mode) {
+        actions_state.view_mode = mode;
+        return PULSE_OK;
+    };
+    actions_backend.view_set_sort = [&](const pulse::extensions::CallerBinding&, uint32_t col, bool descending) {
+        actions_state.sort_col = col;
+        actions_state.sort_asc = !descending;
+        return PULSE_OK;
+    };
+    const auto whole_view = [&](uint32_t mode, bool clear) -> PulseStatus {
+        if (!action_view.Loaded()) return PULSE_OK;
+        std::vector<uint32_t> rows;
+        if (!clear) {
+            rows.reserve(action_view.Count());
+            for (uint32_t i = 0; i < action_view.Count(); ++i) rows.push_back(i);
+        }
+        return env.ApplySelection(action_view, mode, rows, true);
+    };
+    actions_backend.selection_select_all = [&](const auto&) { return whole_view(PULSE_ACTION_SELECT_REPLACE, false); };
+    actions_backend.selection_invert = [&](const auto&) { return whole_view(PULSE_ACTION_SELECT_TOGGLE, false); };
+    actions_backend.selection_clear = [&](const auto&) { return whole_view(PULSE_ACTION_SELECT_REPLACE, true); };
+    actions_backend.can_read_view = [&](const auto&) { return pulse::extensions::native::AllowsActionView(manifest); };
+    actions_backend.view_read = [&](const auto&, bool begin, uint32_t offset, uint32_t limit,
+                                    pulse::extensions::native::ActionViewResult& result) -> PulseStatus {
+        if (opts.directory_path.empty() || !actions_state.sort_asc ||
+            actions_state.sort_col != PULSE_ACTION_SORT_NAME) return PULSE_ERROR_UNAVAILABLE;
+        return action_view.Read(active_dir, env.Selection(), begin, offset, limit, actions_state.view_mode, result);
+    };
+    actions_backend.view_reveal = [&](const auto&, uint32_t row) { return action_view.Reveal(row); };
+    actions_backend.selection_apply = [&](const auto&, uint32_t mode, std::span<const uint32_t> rows) {
+        return env.ApplySelection(action_view, mode, rows);
+    };
+    pulse::extensions::native::ActionsAdapter actions(*binding, std::move(actions_backend), diagnostics_sink);
+
     env.AttachAdapters(
         &commands,
         &icons,
         &tasks,
         &fileops,
+        &actions,
         &diagnostics,
         &dialogs,
         &pickers,
@@ -2514,6 +2903,11 @@ int wmain(int argc, wchar_t** argv) {
         &associations,
         &vfs,
         &columns,
+        &statusbar,
+        &fileevents,
+        &decorators,
+        &sidebar,
+        &ai_tools,
         diagnostics_sink);
 
     // Decide verified vs unverified load.
@@ -2566,6 +2960,10 @@ int wmain(int argc, wchar_t** argv) {
     Value contributed_commands_json = Value::Array();
     Value command_invocations_json = Value::Array();
     Value columns_json = Value::Array();
+    Value status_items_json = Value::Array();
+    Value status_clicks_json = Value::Array();
+    Value file_events_json = Value::Array();
+    uint32_t file_event_kinds_mask = 0;
 
     {
         pulse::extensions::native::Module mod;
@@ -2790,6 +3188,132 @@ int wmain(int argc, wchar_t** argv) {
                 }
             }
 
+            // pulse.statusbar / pulse.fileevents test injections and snapshots.
+            if (activate_status == PULSE_OK) {
+                const auto drain_headless = [&]() -> bool {
+                    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(opts.timeout_ms);
+                    for (;;) {
+                        tasks.Poll();
+                        env.PumpDeferred();
+                        tasks.Poll();
+                        if (tasks.ActiveWorkerCount() == 0 &&
+                            tasks.QueuedCount() == 0 &&
+                            !tasks.CallbackActive() &&
+                            !env.HasPendingDeferred()) {
+                            return false;
+                        }
+                        if (std::chrono::steady_clock::now() >= deadline) {
+                            return true;
+                        }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                    }
+                };
+
+                for (const auto& target_id : opts.click_status_items) {
+                    Value click_rec = Value::Object();
+                    click_rec.set("id", target_id);
+                    uint64_t matched_handle = 0;
+                    bool matched_clickable = false;
+                    for (const auto& view : headless_statusbar_registry.Visible()) {
+                        const auto* item = headless_statusbar_registry.Find(view.handle);
+                        if (item && item->id == target_id) {
+                            matched_handle = view.handle;
+                            matched_clickable = view.clickable;
+                            break;
+                        }
+                    }
+                    click_rec.set("handle", matched_handle);
+                    if (matched_handle == 0) {
+                        click_rec.set("clicked", false);
+                        click_rec.set("reason", "status_item_not_found");
+                        errors.push_back("Requested status bar item '" + target_id + "' is not visible or registered");
+                    } else if (!matched_clickable) {
+                        click_rec.set("clicked", false);
+                        click_rec.set("reason", "status_item_not_clickable");
+                        errors.push_back("Requested status bar item '" + target_id + "' has no click handler");
+                    } else {
+                        const bool clicked = headless_statusbar_registry.Click(matched_handle);
+                        const bool timed_out = drain_headless();
+                        click_rec.set("clicked", clicked);
+                        click_rec.set("timedOut", timed_out);
+                        if (!clicked) {
+                            errors.push_back("Failed to click status bar item '" + target_id + "'");
+                        }
+                        if (timed_out) {
+                            errors.push_back("Timed out draining work after clicking status bar item '" + target_id + "'");
+                        }
+                    }
+                    status_clicks_json.push(std::move(click_rec));
+                }
+
+                for (const uint32_t kind : opts.emit_file_events) {
+                    std::vector<std::wstring> sources;
+                    if (!opts.file_event_sources.empty()) {
+                        for (const auto& p : opts.file_event_sources) {
+                            sources.push_back(fs::absolute(p, ec).wstring());
+                        }
+                    } else if (!selection_items.empty()) {
+                        for (const auto& sel : selection_items) {
+                            sources.push_back(pulse::json::Wide(sel.path));
+                        }
+                    } else if (kind != PULSE_FILE_EVENT_EMPTY_RECYCLE) {
+                        sources.push_back((active_dir / L"harness_item.txt").wstring());
+                    }
+
+                    std::vector<std::wstring> destinations;
+                    if (!opts.file_event_destinations.empty()) {
+                        for (const auto& p : opts.file_event_destinations) {
+                            destinations.push_back(fs::absolute(p, ec).wstring());
+                        }
+                    } else if (kind == PULSE_FILE_EVENT_COPY || kind == PULSE_FILE_EVENT_MOVE ||
+                               kind == PULSE_FILE_EVENT_RENAME || kind == PULSE_FILE_EVENT_RESTORE) {
+                        for (const auto& src : sources) {
+                            const fs::path p(src);
+                            destinations.push_back(
+                                (p.parent_path() / (p.stem().wstring() + L"_dest" + p.extension().wstring())).wstring());
+                        }
+                    } else if (kind == PULSE_FILE_EVENT_CREATE_FOLDER || kind == PULSE_FILE_EVENT_CREATE_FILE) {
+                        destinations = sources;
+                    }
+
+                    const bool wanted = headless_fileevents_hub.Wants(kind);
+                    const uint64_t seq_before = headless_fileevents_hub.Sequence();
+                    headless_fileevents_hub.Publish(kind, sources, destinations);
+                    const bool timed_out = drain_headless();
+                    const uint64_t seq_after = headless_fileevents_hub.Sequence();
+
+                    Value ev = Value::Object();
+                    ev.set("kind", static_cast<uint64_t>(kind));
+                    ev.set("kindName", FileEventKindName(kind));
+                    ev.set("wanted", wanted);
+                    ev.set("delivered", seq_after > seq_before);
+                    ev.set("sequence", seq_after);
+                    ev.set("timedOut", timed_out);
+                    if (timed_out) {
+                        errors.push_back(std::string("Timed out draining work after file event '") + FileEventKindName(kind) + "'");
+                    }
+                    file_events_json.push(std::move(ev));
+                }
+
+                for (const auto& view : headless_statusbar_registry.Visible()) {
+                    const auto* item = headless_statusbar_registry.Find(view.handle);
+                    Value s = Value::Object();
+                    s.set("handle", view.handle);
+                    s.set("id", item ? item->id : std::string{});
+                    s.set("text", pulse::json::Utf8(view.text));
+                    s.set("tooltip", pulse::json::Utf8(view.tooltip));
+                    s.set("icon", static_cast<uint64_t>(view.icon));
+                    s.set("tone", static_cast<uint64_t>(view.tone));
+                    s.set("clickable", view.clickable);
+                    status_items_json.push(std::move(s));
+                }
+                for (uint32_t kind = PULSE_FILE_EVENT_COPY; kind <= PULSE_FILE_EVENT_EMPTY_RECYCLE; ++kind) {
+                    if (headless_fileevents_hub.Wants(kind)) {
+                        file_event_kinds_mask |= PULSE_FILE_EVENT_MASK(kind);
+                    }
+                }
+            }
+
             deactivate_status = mod.Deactivate();
             if (deactivate_status != PULSE_OK) {
                 errors.push_back(std::string("Plugin deactivate failed with ") + StatusName(deactivate_status));
@@ -2808,10 +3332,16 @@ int wmain(int argc, wchar_t** argv) {
         associations.Close();
         vfs.Close();
         columns.Close();
+        statusbar.Close();
+        fileevents.Close();
+        decorators.Close();
+        sidebar.Close();
+        ai_tools.Close();
         diagnostics.Close();
         commands.Close();
         icons.Close();
         tasks.Close();
+        actions.Close();
         fileops.Close();
         env.Close();
         if (owner_handle) {
@@ -2927,6 +3457,17 @@ int wmain(int argc, wchar_t** argv) {
     tiers.set("experimentalUiOmitted", opts.omit_experimental_ui);
 
     const auto final_diag = diagnostics_sink ? diagnostics_sink->Read() : pulse::extensions::native::DiagnosticsSink::Snapshot{};
+    Value diagnostic_logs_json = Value::Array();
+    {
+        std::lock_guard lock(diagnostic_logs_mutex);
+        for (const auto& entry : diagnostic_logs) {
+            Value row = Value::Object();
+            row.set("level", static_cast<uint64_t>(entry.level));
+            row.set("category", entry.category);
+            row.set("message", entry.message);
+            diagnostic_logs_json.push(std::move(row));
+        }
+    }
 
     Value report = Value::Object();
     report.set("ok", ok);
@@ -2947,6 +3488,12 @@ int wmain(int argc, wchar_t** argv) {
     report.set("settingsPagesRegistered", static_cast<uint64_t>(env.OpenSettingsPageCount()));
     report.set("commandInvocations", std::move(command_invocations_json));
     report.set("columnProviders", std::move(columns_json));
+    report.set("statusBarItems", std::move(status_items_json));
+    report.set("statusBarClicks", std::move(status_clicks_json));
+    report.set("fileEventKindsMask", static_cast<uint64_t>(file_event_kinds_mask));
+    report.set("fileEventsEmitted", std::move(file_events_json));
+    report.set("diagnosticLogs", std::move(diagnostic_logs_json));
+    action_view.Report(report);
     if (final_diag.status != PULSE_OK) {
         Value diag_obj = Value::Object();
         diag_obj.set("status", StatusName(final_diag.status));

@@ -10,7 +10,7 @@ if not exist "%PULSE_VC_ROOT%\bin\Hostx64\x64\cl.exe" (
 call "%~dp0scripts\vcvars.bat"
 if errorlevel 1 exit /b 1
 set "PATH=%PULSE_VC_ROOT%\bin\Hostx64\x64;%PATH%"
-set "INCLUDE=%PULSE_VC_ROOT%\include;%WindowsSdkDir%Include\%WindowsSDKVersion%ucrt;%WindowsSdkDir%Include\%WindowsSDKVersion%shared;%WindowsSdkDir%Include\%WindowsSDKVersion%um;%WindowsSdkDir%Include\%WindowsSDKVersion%winrt"
+set "INCLUDE=%PULSE_VC_ROOT%\include;%WindowsSdkDir%Include\%WindowsSDKVersion%ucrt;%WindowsSdkDir%Include\%WindowsSDKVersion%shared;%WindowsSdkDir%Include\%WindowsSDKVersion%um;%WindowsSdkDir%Include\%WindowsSDKVersion%winrt;%WindowsSdkDir%Include\%WindowsSDKVersion%cppwinrt"
 set "LIB=%PULSE_VC_ROOT%\lib\x64;%WindowsSdkDir%Lib\%WindowsSDKVersion%ucrt\x64;%WindowsSdkDir%Lib\%WindowsSDKVersion%um\x64"
 set "VSLANG=1033"
 if not defined CMAKE_BUILD_PARALLEL_LEVEL set "CMAKE_BUILD_PARALLEL_LEVEL=4"

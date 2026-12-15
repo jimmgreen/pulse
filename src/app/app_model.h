@@ -11,6 +11,7 @@
 #include "explorer_open_transaction.h"
 #include "entry_order_hold.h"
 #include "entry_sort.h"
+#include "folder_permission.h"
 #include "create_rename_intent.h"
 #include "inline_rename_selection.h"
 #include "pane_header_animation.h"
@@ -109,7 +110,7 @@ struct Tab {
     std::map<std::wstring, std::set<std::wstring>> collapsed_groups;
     uint64_t group_collapse_rev = 0;
     ui::DetailsColumnWidths details_column_dividers{};
-    std::array<std::array<float, 4>, 3> media_column_widths{};
+    std::array<ui::MediaWidths, ui::kMediaProfileCount> media_column_widths{};
     std::array<float, 4> search_column_dividers{};
     std::wstring filter_text;
     bool show_hidden_files = false;
@@ -146,7 +147,7 @@ struct Tab {
     // Transient UI state.
     bool loading = false;
     uint64_t pending_generation = 0;
-    uint64_t interactive_permission_generation = 0;
+    FolderPermission folder_permission;
     uint64_t applied_generation = 0;
     fs::SnapshotPtr snapshot;
     std::wstring snapshot_path;
@@ -154,6 +155,7 @@ struct Tab {
     size_t file_count = 0;
     std::wstring pending_selected_name;
     std::wstring pending_preview_rename;
+    std::wstring pending_external_reveal_name; // One-shot request, not a snapshot of the current selection.
     std::vector<std::wstring> pending_selected_names;
     // Identity capture belongs to a refresh; explicit name intents remain separate.
     uint64_t pending_selection_key_revision = UINT64_MAX;
@@ -312,6 +314,7 @@ struct Tab {
     // The row keyboard navigation starts from.
     int FocusIndex() const { return HasCaret() ? caret_index : selected_index; }
     bool IsSelected(int index) const;
+    bool InheritsTreeSelection(int index) const;
     int SelectedCount() const;
     std::vector<int> SelectedIndices() const;
     // Sum of selected file sizes (folders counted, not sized). Cached per
@@ -478,6 +481,7 @@ struct LayoutTab {
     std::wstring workspace_root; // non-empty while bound to a sidebar workspace (#638)
     uint32_t marker_rgb = 0;
     bool pinned = false;
+    bool marker_from_pin = false; // A manually chosen color survives unpinning.
     int tab_group = 0;
     LayoutPreset layout = LayoutPreset::Single;
     std::vector<std::unique_ptr<Pane>> panes;
@@ -738,6 +742,10 @@ struct SidebarEntry {
     // Built-in quick-access link (BuiltinQuickAccess), -1 for user entries.
     // The quick-access menu toggles these one by one.
     int builtin = -1;
+    // 库: the folders of the Windows library behind a built-in link (文档,
+    // 图片, 音乐, 视频), the save location first; empty when there is none.
+    std::vector<std::wstring> library_folders;
+    std::wstring default_location;  // resolved alongside path on the sidebar worker
 };
 
 // Built-in quick-access links. The stored mask (session "quickAccessHidden") is
@@ -770,6 +778,11 @@ std::wstring BuiltinQuickAccessKey(int builtin);
 int BuiltinQuickAccessFromKey(const std::wstring& key);
 bool IsBuiltinQuickAccessFolder(int builtin);
 std::wstring ResolveBuiltinQuickAccessFolder(int builtin);
+// The known folder behind a built-in link (FOLDERID_Documents, …) and the
+// Windows library that includes it (FOLDERID_DocumentsLibrary, …); null when
+// the link has none.
+const GUID* BuiltinQuickAccessKnownFolderId(int builtin);
+const GUID* BuiltinQuickAccessLibraryId(int builtin);
 
 // Sidebar sections. The ids are stable: the collapse/hide bitmasks stored in the
 // session are indexed by them, and the user may reorder the groups by dragging.
@@ -812,7 +825,7 @@ struct SidebarModel {
     std::vector<SidebarEntry> devices; // phones after the drives (SyncDeviceSidebar)
 };
 
-SidebarModel BuildSidebarModel(const fs::RecycleBinInfo* recycle = nullptr);
+SidebarModel BuildSidebarModel(const fs::RecycleBinInfo* recycle = nullptr, DWORD* optical_slots = nullptr);
 std::vector<SidebarEntry> BuildBuiltinQuickAccess(const fs::RecycleBinInfo* recycle);
 // Blocking volume queries: call only on a background worker.
 void RefreshSidebarDriveCapacity(std::vector<SidebarEntry>& drives);
@@ -828,7 +841,8 @@ ui::WindowViewModel BuildWindowViewModel(const Pane& pane,
                                          uint32_t sidebar_hidden_mask = 0,
                                          bool starred_expanded = true,
                                          const std::vector<int>* sidebar_order = nullptr,
-                                         uint32_t quick_access_hidden_mask = 0);
+                                         uint32_t quick_access_hidden_mask = 0,
+                                         uintptr_t window_key = 0);
 // Keys of the built-in links in quick_access (the sidebar's default order).
 std::vector<std::wstring> BuiltinQuickAccessDefaultKeys(const std::vector<SidebarEntry>& quick_access);
 // Quick-access rows in display order: built-in links and pinned folders, in the

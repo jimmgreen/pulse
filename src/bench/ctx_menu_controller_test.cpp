@@ -113,8 +113,107 @@ int RowIndex(const std::vector<pulse::ui::FluentMenuItem>& rows, const wchar_t* 
 #include "shell_menu_icons_test.inc"
 #include "menu_cache_reuse_test.inc"
 #include "menu_tree_preferences_test.inc"
+#include "context_menu_fold_test.inc"
+
+static int ArchiveMenuClickTests() {
+    using namespace pulse;
+    app::ContextMenuPrefs prefs;
+    prefs.persist = false;
+    app::ContextMenuController controller;
+    uint32_t token = 100;
+    int waits = 0;
+    std::vector<std::pair<uint32_t, uint32_t>> calls;
+    std::vector<uint32_t> closed;
+    bool no_fallback = true;
+    app::ContextMenuController::ShellOperations operations;
+    operations.query = [&](auto, HWND, bool, bool, auto) { return ++token; };
+    operations.close = [&](uint32_t t) { closed.push_back(t); };
+    operations.invoke = [&](uint32_t t, uint32_t id, auto verb, auto text) {
+        no_fallback &= verb.empty() && text.empty();
+        calls.emplace_back(t, id);
+    };
+    controller.SetShellOperations(std::move(operations));
+    auto begin = [&] {
+        controller.StartQuery(prefs, nullptr, { L"C:\\test\\sample.rar" }, false, L".rar", false, {}, {});
+        return token;
+    };
+    const auto rows = [](uint32_t id) {
+        return std::vector<ops::ShellMenuItem>{
+            Row(0, L"{R}", L"", L"WinRAR", true),
+            Row(id, L"{R}", L"extract", L"Extract here", false, true) };
+    };
+    controller.CompleteComQuery(begin(), rows(10), GetTickCount64());
+    controller.Close();
+    const auto click = [&](uint32_t id) {
+        controller.ExecuteShellCommand(static_cast<int>(app::CmdShellComBase + id), [&] { ++waits; }, {});
+    };
+    const auto cached = [&] {
+        const auto t = begin();
+        const auto* leaf = RowNamed(controller.com_items(), L"Extract here");
+        const auto id = leaf ? leaf->id : 0;
+        controller.OpenMenu({});
+        if (t == 102) {
+            bool changed = false;
+            const auto display = controller.BuildOpenDisplay(prefs, {}, changed);
+            const auto clickable = [&](auto&& self, const auto& items) -> bool {
+                for (const auto& item : items) {
+                    if (!item.enabled) continue;
+                    if (item.command == static_cast<int>(app::CmdShellComBase + id) ||
+                        self(self, item.children)) return true;
+                }
+                return false;
+            };
+            Check(Predicted(id) && clickable(clickable, display), "cached archive leaf is enabled before the answer");
+        }
+        controller.CloseMenu();
+        click(id);
+        return t;
+    };
+    const auto first = cached();
+    const auto second = cached();
+    Check(waits == 0 && calls.empty() && closed.size() == 1,
+          "two cached clicks neither wait on the UI nor guess a command");
+    const auto current = begin();
+    auto other = rows(12);
+    other[1].clsid = L"{Other}";
+    controller.CompleteComQuery(first, other, GetTickCount64(), true);
+    Check(calls.empty(), "a namesake from a different handler cannot take the click");
+    controller.CompleteComQuery(second, rows(22), GetTickCount64(), true);
+    controller.CompleteComQuery(second, rows(23), GetTickCount64());
+    controller.CompleteComQuery(first, rows(11), GetTickCount64());
+    Check(calls.size() == 2 && calls[0] == std::make_pair(second, 22u) &&
+          calls[1] == std::make_pair(first, 11u) && no_fallback,
+          "out-of-order live replies dispatch only the intended wire routes once");
+    Check(controller.com_predicted() && controller.com_items().size() == 2 &&
+          Predicted(controller.com_items()[1].id), "late clicks leave the newer popup intact");
+    controller.CompleteComQuery(current, rows(44), GetTickCount64(), true);
+    click(44);
+    Check(calls.size() == 3 && calls.back() == std::make_pair(current, 44u) && !waits,
+          "ready partial archive command is still immediate");
+    auto wrong = rows(50);
+    wrong[0].text = L"Another submenu";
+    controller.CompleteComQuery(cached(), wrong, GetTickCount64());
+    wrong = rows(51);
+    wrong[1].enabled = false;
+    controller.CompleteComQuery(cached(), wrong, GetTickCount64());
+    wrong = rows(52);
+    wrong.push_back(wrong[1]);
+    wrong.back().id = 53;
+    controller.CompleteComQuery(cached(), wrong, GetTickCount64());
+    Check(calls.size() == 3 && !waits, "different parents, disabled and ambiguous rows are never invoked");
+    auto expired = cached();
+    controller.CompleteComQuery(expired, rows(54), GetTickCount64() + 20000);
+    Check(calls.size() == 3, "a stale archive reply cannot start a late file operation");
+    auto invalid = cached();
+    controller.InvalidateCaches();
+    controller.CompleteComQuery(invalid, rows(55), GetTickCount64());
+    Check(calls.size() == 3 && !closed.empty() && closed.back() == invalid,
+          "invalidating a cached handler closes the pending session");
+    return failures ? 1 : 0;
+}
 
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--archive-invoke") return ArchiveMenuClickTests();
     if (argc == 2 && std::wstring_view(argv[1]) == L"--tree-cpu-bench") return MenuTreeCpuBench();
     if (argc == 2 && std::wstring_view(argv[1]) == L"--tree-prefs-only") return MenuTreePreferencesTests();
     if (argc == 2 && std::wstring_view(argv[1]) == L"--cache-reuse-only") return MenuCacheReuseTests();
@@ -125,6 +224,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && std::wstring_view(argv[1]) == L"--cold-native-menu") {
         using namespace pulse;
         app::ContextMenuPrefs prefs;
+        prefs.menu_layout = pulse::app::MenuLayout::Full;  // these checks read the unfolded rows
         app::ContextMenuController controller;
         int resolves = 0;
         bool changed = false;
@@ -143,10 +243,11 @@ int wmain(int argc, wchar_t** argv) {
               "retries neither resolve the same menu twice nor duplicate archive rows");
         const auto after = controller.ReconcileDisplay(prefs, changed, 1000);
         Check(after.size() == first.size() + 1 &&
-              std::equal(first.begin(), first.end(), after.begin(), [](const auto& a, const auto& b) {
+              std::equal(first.begin(), std::prev(first.end()), after.begin(), [](const auto& a, const auto& b) {
                   return a.command == b.command && a.text == b.text;
-              }) && after.back().text == L"Quick compress to zip" && after.back().enabled,
-              "the first open menu gains the saved ZIP row without moving earlier commands");
+              }) && after[after.size()-2].text == L"Quick compress to zip" && after[after.size()-2].enabled &&
+              after.back().command == app::CmdSettingsContextMenu,
+              "the first open menu gains the saved ZIP row before the settings footer");
         controller.CommitDisplay(after);
         Check(!controller.DeferredBaseItemsPending(), "successful paint stops the cold-menu update");
         controller.DeferBaseItems(ready_rows);
@@ -167,9 +268,15 @@ int wmain(int argc, wchar_t** argv) {
         return failures ? 1 : 0;
     }
     if (argc == 2 && std::wstring_view(argv[1]) == L"--nested-only") return NestedMenuControllerTests();
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--fold-only") {
+        ContextMenuFoldTests();
+        std::printf("%s\n", failures ? "FAILED" : "ALL PASSED");
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::wstring_view(argv[1]) == L"--shell-actions") return ShellActionRoutingTests();
     using namespace pulse;
     app::ContextMenuPrefs prefs;
+    prefs.menu_layout = pulse::app::MenuLayout::Full;  // these checks read the unfolded rows
     prefs.persist = false;
 
     auto start = [&](app::ContextMenuController& controller) {
@@ -679,7 +786,7 @@ int wmain(int argc, wchar_t** argv) {
               "selection size does not change the fingerprinted type");
     }
     {
-        // The shown rows keep their places; late rows are appended, flat.
+        // Previously shown commands retain their relative order; late rows join their canonical group.
         using app::CmdShellComBase;
         const int predicted = static_cast<int>(CmdShellComBase + 0x7F00);
         std::vector<ui::FluentMenuItem> shown_rows = {
@@ -694,19 +801,18 @@ int wmain(int argc, wchar_t** argv) {
         app::CtxReconcileStats stats;
         const auto out = app::ReconcileCtxDisplay(shown_rows, fresh, &stats);
         bool kept = out.size() == shown_rows.size() + 2;
-        for (size_t i = 0; kept && i + 1 < shown_rows.size(); ++i)
+        for (size_t i = 0; kept && i < 4; ++i)
             kept = out[i].separator_after == shown_rows[i].separator_after;
         Check(kept, "a reconciled menu keeps every shown row and separator");
         Check(out[2].text == L"Scan" && !out[2].enabled && out[2].command == predicted,
               "a predicted row the answer lacks stays in place, greyed");
         Check(out[3].children.size() == 2 && out[3].children[0].command == 8020 && out[3].enabled,
               "a matched row takes the live flyout (labels match case-insensitively)");
-        Check(out[4].command == 3 && out[4].separator_after && out[0].command == 1,
-              "built-in rows stay where they were; the last gains a separator");
-        Check(out[5].command == 8040 && out[5].enabled && out[6].text == L"Git" &&
-                  out[6].children.size() == 2 && out[6].children[1].command == 8101 &&
-                  !out[6].separator_after,
-              "late rows are appended flat below, a late flyout stays its own flyout");
+        Check(out.back().command == 3 && out[0].command == 1,
+              "the already-shown settings footer stays last");
+        Check(out[4].command == 8040 && out[4].enabled && out[5].text == L"Git" &&
+                  out[5].children.size() == 2 && out[5].children[1].command == 8101,
+              "late rows use canonical order before the footer, keeping their submenu");
         Check(stats.late == 2 && stats.greyed == 1,
               "the reconciliation counts late and greyed rows");
 
@@ -739,17 +845,18 @@ int wmain(int argc, wchar_t** argv) {
             part.back().separator_after = true;
             part.push_back(MenuRow(3, L"Manage"));
             auto step = app::ReconcileCtxDisplay(shown_rows, part, &stats);
-            for (size_t i = 0; i < shown_rows.size(); ++i)
-                prefix &= step[i].text == shown_rows[i].text &&
-                          (i + 1 == shown_rows.size() || step[i].separator_after == shown_rows[i].separator_after);
+            size_t i = 0;
+            for (const auto& row : step)
+                if (i < shown_rows.size() && row.text == shown_rows[i].text) ++i;
+            prefix &= i == shown_rows.size() && step.back().text == L"Manage";
             counted &= stats.late == unpredicted && step.size() == shown_rows.size() + unpredicted;
         }
-        Check(prefix, "under every partial answer the shown rows stay first, in place");
+        Check(prefix, "under every partial answer shown siblings keep relative order and footer stays last");
         Check(counted, "exactly the rows the first frame did not predict are appended");
     }
 
     {
-        // A cold type: rows arrive below the first frame, then sit in place.
+        // A cold type fills its ordinary shell section above the management footer.
         uint32_t token = 40;
         uint32_t invoked = 0;
         app::ContextMenuController::ShellOperations operations;
@@ -775,11 +882,13 @@ int wmain(int argc, wchar_t** argv) {
                                     1100, false, { Handler(L"{P}", true, 40, 1),
                                                    Handler(L"{Q}", true, 90, 1) });
         Check(controller.AnswersComplete(), "the complete answer settles the menu");
+        const auto locked = controller.ReconcileDisplay(prefs, changed, 1100, /*allow_growth=*/false);
+        Check(SameShape(locked, cold), "with an active target, new commands cannot displace any visible row");
         auto update = controller.ReconcileDisplay(prefs, changed, 1100);
         Check(update.size() == cold.size() + 2 && update[0].text == cold[0].text &&
-                  update[2].text == cold[2].text && update[2].separator_after &&
-                  update[3].text == L"Photoshop" && update[4].text == L"Scan",
-              "rows of a cold type are appended below the first frame");
+                  update.back().command == cold.back().command &&
+                  update[2].text == L"Photoshop" && update[3].text == L"Scan",
+              "rows of a cold type fill their normal group before the footer");
         controller.CommitDisplay(update);
         controller.NoteDisplayUpdate(update.size(), 1100);
         Check(controller.reconcile_stats().late == 2, "the committed late rows add up");
@@ -787,7 +896,7 @@ int wmain(int argc, wchar_t** argv) {
         controller.CommitDisplay(repeat);
         Check(repeat.size() == update.size() && controller.reconcile_stats().late == 2,
               "a later answer with the same rows appends nothing");
-        controller.ExecuteShellCommand(update[4].command, {}, {});
+        controller.ExecuteShellCommand(update[3].command, {}, {});
         Check(invoked == 71, "an appended row runs its live command");
         controller.CloseMenu();
         app::CtxMenuTiming timing;
@@ -832,8 +941,8 @@ int wmain(int argc, wchar_t** argv) {
         auto batch = controller.ReconcileDisplay(prefs, changed, 3050 + app::ContextMenuController::kLateBatchMs);
         controller.CommitDisplay(batch);
         controller.NoteDisplayUpdate(batch.size(), 3400);
-        Check(batch.size() == cdr.size() + 2 && RowIndex(batch, L"CorelDRAW") >= static_cast<int>(cdr.size()) &&
-                  RowIndex(batch, L"Trace") >= static_cast<int>(cdr.size()),
+        Check(batch.size() == cdr.size() + 2 && RowIndex(batch, L"CorelDRAW") == 2 &&
+                  RowIndex(batch, L"Trace") == 3 && batch.back().command == cdr.back().command,
               "after the batch time every late row arrives in one step");
         controller.CloseMenu();
         Check(controller.TakeTiming(false, timing) && timing.late == 2 && timing.grew == 1 &&
@@ -1092,6 +1201,7 @@ int wmain(int argc, wchar_t** argv) {
         // Static verb multi-select: DelegateExecute (top + child), DropTarget, MultiSelectModel=Single.
         using namespace pulse;
         app::ContextMenuPrefs ms_prefs;
+        ms_prefs.menu_layout = pulse::app::MenuLayout::Full;  // these checks read the unfolded rows
         ms_prefs.persist = false;
         int shell_verb_calls = 0;
         std::vector<std::wstring> sent_paths;
@@ -1186,6 +1296,7 @@ int wmain(int argc, wchar_t** argv) {
               "MultiSelectModel=Single static verb remains visible on single selection");
     }
 
+    ContextMenuFoldTests();
     std::printf("%s\n", failures ? "FAILED" : "ALL PASSED");
     return failures ? 1 : 0;
 }

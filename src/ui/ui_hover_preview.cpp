@@ -1,4 +1,5 @@
 #include "../common/volume_path.h"
+#include "../common/transport_preview.h"
 // ui_hover_preview.cpp - The hover preview card (HoverPreviewView): an
 // acrylic flyout beside the hovered file with its preview, an icon tile with
 // the name and type, and a strip of three key facts.
@@ -47,6 +48,54 @@ enum HoverShape : int {
     kShapeText = 2,     // the first lines of a text file
     kShapeBare = 3,     // no preview: the icon tile, name and facts only
 };
+
+// A real child needs room for its archive header and scrollable tree. Keep the
+// pointer outside its HWND when it opens, including in a narrow / split window.
+RECT EmbeddedArchiveCard(const HoverPreviewView& view, const D2D1_RECT_F& client, float scale) {
+    const auto px = [scale](float dip) { return static_cast<LONG>(std::ceil(dip * scale)); };
+    const LONG gap = px(8);
+    const RECT room{static_cast<LONG>(std::ceil(client.left)) + gap,
+                    static_cast<LONG>(std::ceil(client.top)) + gap,
+                    static_cast<LONG>(std::floor(client.right)) - gap,
+                    static_cast<LONG>(std::floor(client.bottom)) - gap};
+    const LONG min_w = px(252), min_h = px(168);
+    if (room.right - room.left < min_w || room.bottom - room.top < min_h) return {};
+    const float base = kBaseEdge[std::clamp(view.size_step, 0, 3)];
+    const float zoom = view.zoom ? kZoom : 1.0f;
+    const LONG want_w = px((base + 112.0f) * zoom), want_h = px((base * 0.72f + 100.0f) * zoom);
+    const bool row = view.anchor.right - view.anchor.left > 3.0f * (view.anchor.bottom - view.anchor.top);
+    const LONG after = static_cast<LONG>(std::ceil(row ? view.pointer.x : view.anchor.right)) + gap;
+    const LONG before = static_cast<LONG>(std::floor(row ? view.pointer.x : view.anchor.left)) - gap;
+    const LONG below = static_cast<LONG>(std::ceil(view.anchor.bottom)) + gap;
+    const LONG above = static_cast<LONG>(std::floor(view.anchor.top)) - gap;
+    // Keep as much of the tree as possible; prefer the usual beside-the-row
+    // placement on ties. All four slots are clipped before clamping the origin.
+    RECT best{};
+    long long best_area = 0;
+    auto consider = [&](RECT slot, bool horizontal, bool far_edge) {
+        RECT clipped{};
+        if (!IntersectRect(&clipped, &slot, &room)) return;
+        const LONG w = (std::min)(want_w, clipped.right - clipped.left);
+        const LONG h = (std::min)(want_h, clipped.bottom - clipped.top);
+        const long long area = static_cast<long long>(w) * h;
+        if (w < min_w || h < min_h || area <= best_area) return;
+        const LONG x = horizontal ? (far_edge ? clipped.right - w : clipped.left)
+            : static_cast<LONG>(std::round(view.pointer.x)) - w / 2;
+        const LONG y = !horizontal ? (far_edge ? clipped.bottom - h : clipped.top)
+            : static_cast<LONG>(std::round(row ? (view.anchor.top + view.anchor.bottom - static_cast<float>(h)) * 0.5f
+                                               : view.anchor.top));
+        best.left = std::clamp(x, clipped.left, clipped.right - w);
+        best.top = std::clamp(y, clipped.top, clipped.bottom - h);
+        best.right = best.left + w;
+        best.bottom = best.top + h;
+        best_area = area;
+    };
+    consider({after, room.top, room.right, room.bottom}, true, false);
+    consider({room.left, room.top, before, room.bottom}, true, true);
+    consider({room.left, below, room.right, room.bottom}, false, false);
+    consider({room.left, room.top, room.right, above}, false, true);
+    return best;
+}
 
 struct Fact {
     std::wstring label, value;
@@ -225,28 +274,38 @@ VideoPreview::State MainRenderer::HoverVideoState() const {
 void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_RECT_F& client,
                                     const Theme& theme, bool high_contrast) {
     hover_frame_ms_ = 0;
+    hover_card_rect_ = {};
+    hover_embedded_archive_rect_ = {};
+    hover_list_rect_ = {};
+    hover_scroll_max_ = 0.0f;
     const bool suspended = path::OnAnyVolume(view.path, suspended_volumes_);
-    hover_image_animation_.Bind(view.path, view.modified, view.size,
-        view.visible && !view.folder && !view.video && !view.instant && !suspended &&
-        (!view.owner || !IsIconic(view.owner)));
-    if (suspended) return;
+    if (suspended) {
+        hover_image_animation_.Bind(view.path, view.modified, view.size, false);
+        return;
+    }
     const auto stop_video = [&] {
         if (hover_video_ && hover_video_->active()) hover_video_->Reset();
         hover_video_path_.clear();
         hover_video_failed_ = false;
         hover_frame_serial_ = ~0ull;
     };
+    // Unknown sizes (virtual items, links and online-only placeholders) need
+    // their usual preview path, even when the listing reports zero bytes.
+    const bool empty_file = !view.folder && !view.metadata_only && !view.embedded_archive &&
+        view.size == 0 && view.attrs != 0 && !(view.attrs & (FILE_ATTRIBUTE_DIRECTORY |
+            FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN |
+            FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS));
+    const bool ambiguous = preview::IsAmbiguousTransportPath(view.name);
+    if (ambiguous && !hover_image_animation_.Matches(view.path, view.modified, view.size) &&
+        hover_video_path_ == view.path) stop_video();
+    hover_image_animation_.Bind(view.path, view.modified, view.size,
+        view.visible && !empty_file && !view.folder && !view.embedded_archive && !view.metadata_only && !view.video && (!view.instant || ambiguous) &&
+        (!view.owner || !IsIconic(view.owner)));
     if (!compositor_ || !compositor_->Dc()) {
         stop_video();
         return;
     }
     if (hover_bench_) return;
-    // Office cards use budgeted thumbnail uploads. Renew their allowance on
-    // every paint, including timer-only paints while the pointer stays still.
-    hover_cache_.BeginFrame();
-    hover_card_rect_ = D2D1_RECT_F{};
-    hover_list_rect_ = D2D1_RECT_F{};
-    hover_scroll_max_ = 0.0f;
     ID2D1DeviceContext* dc = compositor_->Dc();
     const float s = scale_;
     if (!view.visible) {
@@ -272,7 +331,24 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
         }
         return;
     }
-    if (view.folder) {
+    if (view.embedded_archive && !view.metadata_only) {
+        stop_video();
+        hover_shape_path_.clear();
+        hover_card_w_ = hover_well_h_ = 0.0f;
+        const RECT r = EmbeddedArchiveCard(view, client, s);
+        if (IsRectEmpty(&r)) return;
+        hover_card_rect_ = D2D1::RectF(static_cast<float>(r.left), static_cast<float>(r.top),
+                                      static_cast<float>(r.right), static_cast<float>(r.bottom));
+        const LONG inset = static_cast<LONG>(std::ceil(kInset * s));
+        hover_embedded_archive_rect_ = {r.left + inset, r.top + inset, r.right - inset, r.bottom - inset};
+        auto surface = theme;
+        if (!DrawInFrameFlyout(hover_card_rect_, kRadius * s, surface))
+            DrawSnackPlate(dc, hover_card_rect_, kRadius * s, MakeSnackPalette(theme, high_contrast), s, high_contrast);
+        return;  // The child paints its own name, controls, status and tree.
+    }
+    // Renew Office cards' budgeted thumbnail uploads, including timer-only paints.
+    if (!view.metadata_only) hover_cache_.BeginFrame();
+    if (view.folder && !view.metadata_only) {
         stop_video();
         hover_shape_path_.clear();
         hover_card_w_ = hover_well_h_ = 0.0f;
@@ -284,13 +360,19 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
 
     // The shape: what earlier frames learned of this file's preview, else a
     // guess from its extension.
-    if (hover_shape_path_ != view.path) {
+    if (view.metadata_only) {
+        stop_video();
+        hover_shape_path_.clear();  // Re-evaluate if the same item becomes available locally.
+        hover_shape_kind_ = kShapeBare;
+        hover_shape_aspect_ = 1.0f;
+        hover_card_w_ = hover_well_h_ = 0.0f;
+    } else if (hover_shape_path_ != view.path) {
         hover_shape_path_ = view.path;
         hover_shape_kind_ = !view.video && GuessBare(view.path, view.name) ? kShapeBare : kShapeGuess;
         hover_shape_aspect_ = GuessAspect(view.name, view.video);
         hover_card_w_ = hover_well_h_ = 0.0f;
     }
-    if (view.video && hover_shape_kind_ == kShapeBare) hover_shape_kind_ = kShapeGuess;  // the loop still plays
+    if (!view.metadata_only && view.video && hover_shape_kind_ == kShapeBare) hover_shape_kind_ = kShapeGuess;  // the loop still plays
     if (hover_shape_kind_ == kShapeGuess) {
         uint32_t cached_w = 0, cached_h = 0;
         if ((hover_cache_.CachedDimensions(view.path, view.modified, view.size, cached_w, cached_h) ||
@@ -300,8 +382,8 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
             hover_shape_aspect_ = static_cast<float>(cached_w) / static_cast<float>(cached_h);
         }
     }
-    const bool bare = hover_shape_kind_ == kShapeBare;
-    const bool textual_shape = hover_shape_kind_ == kShapeText;
+    const bool bare = !empty_file && hover_shape_kind_ == kShapeBare;
+    const bool textual_shape = empty_file || hover_shape_kind_ == kShapeText;
     const int laid_kind = hover_shape_kind_;
     const float laid_aspect = hover_shape_aspect_;
 
@@ -390,8 +472,10 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
     const D2D1_RECT_F card = D2D1::RectF(x, y, x + width, y + height);
     hover_card_rect_ = card;
 
-    const SnackPalette palette = MakeSnackPalette(theme, high_contrast);
-    DrawSnackPlate(dc, card, kRadius * s, palette, s, high_contrast);
+    auto surface = theme;
+    const bool optical = DrawInFrameFlyout(card, kRadius * s, surface);
+    const auto palette = MakeSnackPalette(surface, high_contrast);
+    if (!optical) DrawSnackPlate(dc, card, kRadius * s, palette, s, high_contrast);
     ComPtr<ID2D1SolidColorBrush> brush;
     if (FAILED(dc->CreateSolidColorBrush(palette.hover, &brush)) || !brush.get()) return;
     const auto fill = [&](const D2D1_RECT_F& r, float radius, const D2D1_COLOR_F& color) {
@@ -402,6 +486,64 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
                           const D2D1_COLOR_F& color) {
         painter_.DrawText(value, r, format, color, fluent::HorizontalAlignment::Left, palette.plate);
     };
+
+    // Both kinds share the same name, type and facts. A metadata-only card
+    // stops here, before the preview cache, property provider or media player.
+    const auto draw_info = [&](float info_top, const std::vector<PreviewProperty>& properties) {
+        const D2D1_RECT_F tile = D2D1::RectF(card.left + 14.0f * s, info_top,
+                                             card.left + (14.0f + kTile) * s, info_top + kTile * s);
+        fill(tile, 9.0f * s, palette.hover);
+        brush->SetColor(palette.stroke);
+        dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tile.left + 0.5f, tile.top + 0.5f,
+            tile.right - 0.5f, tile.bottom - 0.5f), 9.0f * s, 9.0f * s), brush.get(), 1.0f);
+        if (view.metadata_only) {
+            DrawIconText(tile.left, tile.top, kTile * s, kTile * s, L"\xE8A5", L"", palette.text_secondary, 0.62f);
+        } else {
+            icon_cache_.Draw(dc, D2D1::RectF(tile.left + 6.0f * s, tile.top + 6.0f * s,
+                                             tile.right - 6.0f * s, tile.bottom - 6.0f * s),
+                             view.path, view.name, false, view.attrs);
+        }
+        const float text_left = tile.right + 12.0f * s, text_right = card.right - 14.0f * s;
+        IDWriteTextFormat* name_format = compositor_->FileNameFormat() ? compositor_->FileNameFormat()
+                                                                       : compositor_->TextFormat();
+        const std::wstring file_alias = ShownAlias(view.path);
+        text(file_alias.empty() ? view.name : file_alias,
+             D2D1::RectF(text_left, tile.top - 3.0f * s, text_right, tile.top + 21.0f * s), name_format, palette.text);
+        std::wstring type_line = view.type_text;
+        if (!file_alias.empty() && AliasWithRealName())
+            type_line = view.name + (type_line.empty() ? L"" : L" \u00B7 ") + type_line;
+        if (view.modified) {
+            const std::wstring when = format::LocalFileTime(ToFileTime(view.modified));
+            if (!when.empty()) type_line += (type_line.empty() ? L"" : L" · ") + when;
+        }
+        text(type_line, D2D1::RectF(text_left, tile.top + 21.0f * s, text_right, tile.bottom + 3.0f * s),
+             compositor_->SmallFormat(), palette.text_secondary);
+
+        // Three facts in a quiet strip: label above value.
+        const D2D1_RECT_F strip = D2D1::RectF(card.left + 12.0f * s, tile.bottom + kGap * s,
+                                              card.right - 12.0f * s, tile.bottom + (kGap + kStatsHeight) * s);
+        fill(strip, 8.0f * s, palette.hover);
+        const std::vector<Fact> facts = Facts(view, properties);
+        const float cell = (strip.right - strip.left) / 3.0f;
+        for (size_t i = 0; i < 3 && i < facts.size(); ++i) {
+            const float left = strip.left + cell * static_cast<float>(i);
+            if (i) {
+                brush->SetColor(palette.divider);
+                dc->FillRectangle(D2D1::RectF(left, strip.top + 10.0f * s, left + 1.0f, strip.bottom - 10.0f * s),
+                                  brush.get());
+            }
+            text(facts[i].label, D2D1::RectF(left + 10.0f * s, strip.top + 5.0f * s, left + cell - 6.0f * s,
+                                             strip.top + 22.0f * s),
+                 compositor_->SmallFormat(), palette.text_secondary);
+            text(facts[i].value, D2D1::RectF(left + 10.0f * s, strip.top + 21.0f * s, left + cell - 6.0f * s,
+                                             strip.bottom - 2.0f * s),
+                 compositor_->TextFormat(), palette.text);
+        }
+    };
+    if (view.metadata_only) {
+        draw_info(card.top + kBareTop * s, {});
+        return;
+    }
 
     // The preview well: the picture, the first lines of text, or the icon.
     // A file without a preview has none; the cache is still asked (unseen)
@@ -414,12 +556,35 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
     const D2D1_RECT_F content = show_well
         ? D2D1::RectF(well.left + 4.0f * s, well.top + 4.0f * s, well.right - 4.0f * s, well.bottom - 4.0f * s)
         : D2D1::RectF(card.left, card.top, card.left + 1.0f, card.top + 1.0f);
+    if (empty_file) {
+        stop_video();
+        if (show_well) {
+            const float h = content.bottom - content.top;
+            const float label_h = 22.0f * s;
+            const float art_h = (std::min)(148.0f * s, h - label_h - 8.0f * s);
+            const float mid = (content.top + content.bottom) * 0.5f;
+            float label_top = mid - label_h * 0.5f;
+            if (art_h >= 36.0f * s) {
+                const float top = mid - (art_h + label_h) * 0.5f;
+                if (DrawNoSelectionSvg(D2D1::RectF(content.left, top, content.right, top + art_h)))
+                    label_top = top + art_h;
+            }
+            if (h >= label_h)
+                painter_.DrawText(l10n::Get(l10n::StringId::EmptyFile),
+                    D2D1::RectF(content.left, label_top, content.right, label_top + label_h),
+                    compositor_->SmallFormat(), palette.text_secondary, fluent::HorizontalAlignment::Center, palette.plate);
+        }
+        if (easing) hover_frame_ms_ = 16;
+        draw_info(show_well ? well.bottom + kGap * s : card.top + kBareTop * s, {});
+        return;
+    }
     // A playing clip replaces the poster. Take one snapshot for this frame,
     // and keep the poster path only until an actual video image is available.
     VideoPreview::State video;
     uint64_t serial = 0;
     std::shared_ptr<const FfmpegFrame> picture;
-    if (view.video && view.owner && hover_video_ && hover_video_path_ == view.path) {
+    bool play_video = view.video || (ambiguous && hover_video_path_ == view.path && hover_video_ && hover_video_->active());
+    if (play_video && view.owner && hover_video_ && hover_video_path_ == view.path) {
         video = hover_video_->Snapshot();
         if (video.ffmpeg) picture = hover_video_->Frame(serial);
     }
@@ -443,14 +608,18 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
             nullptr, nullptr, nullptr, true) == PreviewDrawResult::Pending;
     const auto animation_now = GetTickCount64();
     const auto animation_frame = hover_image_animation_.Request(animation_now);
+    bool confirmed_transport = false;
     uint32_t animation_count = 1, animation_delay = 0;
     PreviewDrawResult result = video_showing ? PreviewDrawResult::Bitmap : heif_wait ? PreviewDrawResult::Pending :
         hover_cache_.Draw(dc, content, view.path, view.attrs, 1024u, 1,
         view.modified, view.size, show_well ? 1.0f : 0.0f, &preview_text, nullptr, nullptr,
         !OfficeDocument(view.name), nullptr, nullptr, nullptr, nullptr, nullptr,
         animation_frame, &animation_count, &animation_delay, nullptr,
-        &decoded_w, &decoded_h, &source_w, &source_h);
-    if (!view.video && !view.instant) {
+        &decoded_w, &decoded_h, &source_w, &source_h, nullptr, nullptr, false, nullptr, nullptr, nullptr, {}, nullptr,
+        &confirmed_transport);
+    if (!play_video && ambiguous && confirmed_transport)
+        play_video = VideoPreview::Supports(view.path, true);
+    if (!play_video && !view.instant) {
         if (result == PreviewDrawResult::Bitmap)
             hover_image_animation_.Commit(animation_count, animation_delay, animation_now);
         else if (hover_image_animation_.Waiting()) {
@@ -509,6 +678,11 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
                          lines, brush.get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             dc->PopAxisAlignedClip();
         }
+    } else if (result == PreviewDrawResult::Pending &&
+               (hover_shape_kind_ == kShapePicture || view.video) &&
+               thumbnail_cache_.DrawCachedGridThumbnail(dc, content, view.path, view.attrs, 1024u,
+                   view.modified, view.size, 1.0f, false, nullptr) == PreviewDrawResult::Bitmap) {
+        // The sharper direct preview is still loading; keep the resident grid picture visible.
     } else if (result != PreviewDrawResult::Bitmap) {
         // No picture of this file (yet): its icon, dimmed while the host works.
         const float icon = 64.0f * s;
@@ -522,7 +696,7 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
     bool loading = view.slow && result == PreviewDrawResult::Pending;
     const D2D1_RECT_F track = D2D1::RectF(well.left + 12.0f * s, well.bottom - 3.0f * s,
                                           well.right - 12.0f * s, well.bottom - 1.0f * s);
-    if (view.video && view.owner) {
+    if (play_video && view.owner) {
         // Opened only once the card has settled: browsing down a column of
         // clips must not spin up a player per row.
         const bool settled = GetTickCount64() - view.shown_ms >= 220;
@@ -624,53 +798,7 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
     if (easing || laid_kind != hover_shape_kind_ || std::fabs(laid_aspect - hover_shape_aspect_) > 0.01f)
         hover_frame_ms_ = hover_frame_ms_ ? (std::min)(hover_frame_ms_, 16u) : 16u;
 
-    // Icon tile, name and type line.
-    const float info_top = show_well ? well.bottom + kGap * s : card.top + kBareTop * s;
-    const D2D1_RECT_F tile = D2D1::RectF(card.left + 14.0f * s, info_top,
-                                         card.left + (14.0f + kTile) * s, info_top + kTile * s);
-    fill(tile, 9.0f * s, palette.hover);
-    brush->SetColor(palette.stroke);
-    dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(tile.left + 0.5f, tile.top + 0.5f,
-        tile.right - 0.5f, tile.bottom - 0.5f), 9.0f * s, 9.0f * s), brush.get(), 1.0f);
-    icon_cache_.Draw(dc, D2D1::RectF(tile.left + 6.0f * s, tile.top + 6.0f * s,
-                                     tile.right - 6.0f * s, tile.bottom - 6.0f * s),
-                     view.path, view.name, false, view.attrs);
-    const float text_left = tile.right + 12.0f * s, text_right = card.right - 14.0f * s;
-    IDWriteTextFormat* name_format = compositor_->FileNameFormat() ? compositor_->FileNameFormat()
-                                                                   : compositor_->TextFormat();
-    const std::wstring file_alias = ShownAlias(view.path);
-    text(file_alias.empty() ? view.name : file_alias,
-         D2D1::RectF(text_left, tile.top - 3.0f * s, text_right, tile.top + 21.0f * s), name_format, palette.text);
-    std::wstring type_line = view.type_text;
-    if (!file_alias.empty() && AliasWithRealName())
-        type_line = view.name + (type_line.empty() ? L"" : L" \u00B7 ") + type_line;
-    if (view.modified) {
-        const std::wstring when = format::LocalFileTime(ToFileTime(view.modified));
-        if (!when.empty()) type_line += (type_line.empty() ? L"" : L" · ") + when;
-    }
-    text(type_line, D2D1::RectF(text_left, tile.top + 21.0f * s, text_right, tile.bottom + 3.0f * s),
-         compositor_->SmallFormat(), palette.text_secondary);
-
-    // Three facts in a quiet strip: label above value.
-    const D2D1_RECT_F strip = D2D1::RectF(card.left + 12.0f * s, tile.bottom + kGap * s,
-                                          card.right - 12.0f * s, tile.bottom + (kGap + kStatsHeight) * s);
-    fill(strip, 8.0f * s, palette.hover);
-    const std::vector<Fact> facts = Facts(view, properties);
-    const float cell = (strip.right - strip.left) / 3.0f;
-    for (size_t i = 0; i < 3 && i < facts.size(); ++i) {
-        const float left = strip.left + cell * static_cast<float>(i);
-        if (i) {
-            brush->SetColor(palette.divider);
-            dc->FillRectangle(D2D1::RectF(left, strip.top + 10.0f * s, left + 1.0f, strip.bottom - 10.0f * s),
-                              brush.get());
-        }
-        text(facts[i].label, D2D1::RectF(left + 10.0f * s, strip.top + 5.0f * s, left + cell - 6.0f * s,
-                                         strip.top + 22.0f * s),
-             compositor_->SmallFormat(), palette.text_secondary);
-        text(facts[i].value, D2D1::RectF(left + 10.0f * s, strip.top + 21.0f * s, left + cell - 6.0f * s,
-                                         strip.bottom - 2.0f * s),
-             compositor_->TextFormat(), palette.text);
-    }
+    draw_info(show_well ? well.bottom + kGap * s : card.top + kBareTop * s, properties);
 }
 
 // A folder's card: what is inside (a scrolling list, or a picture mosaic
@@ -781,8 +909,10 @@ void MainRenderer::DrawHoverFolderCard(const HoverPreviewView& view, const D2D1_
     const D2D1_RECT_F card = D2D1::RectF(x, y, x + width, y + height);
     hover_card_rect_ = card;
 
-    const SnackPalette palette = MakeSnackPalette(theme, high_contrast);
-    DrawSnackPlate(dc, card, kRadius * s, palette, s, high_contrast);
+    auto surface = theme;
+    const bool optical = DrawInFrameFlyout(card, kRadius * s, surface);
+    const auto palette = MakeSnackPalette(surface, high_contrast);
+    if (!optical) DrawSnackPlate(dc, card, kRadius * s, palette, s, high_contrast);
     ComPtr<ID2D1SolidColorBrush> brush;
     if (FAILED(dc->CreateSolidColorBrush(palette.hover, &brush)) || !brush.get()) return;
     const auto fill = [&](const D2D1_RECT_F& r, float radius, const D2D1_COLOR_F& color) {

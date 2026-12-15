@@ -2,8 +2,11 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <string_view>
 
 namespace pulse::dialog_diagnostics {
+bool KnownFailurePhase(std::string_view phase) noexcept;
+bool ValidComponentVersion(std::string_view version) noexcept;
 struct ExcerptCounts {
     unsigned shows_started = 0, shows_finished = 0, runtime_decisions = 0;
     unsigned foreground_shows_started = 0, foreground_shows_finished = 0;
@@ -31,6 +34,8 @@ std::string CollectDialogLogExcerpt(const std::wstring& runtime_log_dir,
 // Explorer handoff is an app-side path, not a dialog API call. Export only
 // its structured fields, never the host's raw logs or file names.
 std::string CollectExplorerLogExcerpt(const std::wstring& runtime_log_dir,
+    const std::function<bool()>& cancelled = {}, const ReproductionWindow* reproduction = nullptr);
+std::string CollectPickerHostLogExcerpt(const std::wstring& runtime_log_dir,
     const std::function<bool()>& cancelled = {}, const ReproductionWindow* reproduction = nullptr);
 // Byte-for-byte, immediate files only. The destination is a fresh private staging directory.
 // The caller verifies managed sessions and reuses one budget across all sources.

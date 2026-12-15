@@ -17,6 +17,8 @@
 #include <shellapi.h>
 #include "file_lock_owner.h"
 #include "operation_item_control.h"
+#include "operation_receipt_types.h"
+#include "recycle_batch.h"
 #include "../common/rename_identity_types.h"
 #include "duplicate_cleanup_guard.h"
 #include "op_speed_graph.h"
@@ -29,6 +31,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <array>
@@ -130,6 +133,12 @@ struct OpRequest {
     // Retry of a locked-file failure (with or without ending processes): the
     // failed attempt may have handled part of the selection already.
     bool lock_retry = false;
+    bool retry_failed_items = false;
+    receipt::Snapshot source_versions;
+    std::shared_ptr<DeleteReport> delete_report;
+    std::shared_ptr<const DeleteReport> purge_batch;
+    receipt::Pending copied_move; // Already written. Only the verified source disposition may be retried.
+    bool offer_permanent_on_refusal = false; // Only an interactive, ordinary Delete may ask again.
     bool duplicate_cleanup = false;
     std::vector<DuplicateCleanupGroup> duplicate_groups;
     // Phone operations (IsShellTransferRequest): Pulse folders to re-list
@@ -176,7 +185,8 @@ struct UndoJsonFragment {
 
 struct UndoEntry {
     bool generated_output = false;
-    std::map<std::wstring, std::wstring> generated_recycle_payloads;
+    // Exact payload returned when this step recycled a source; never pick between versions by date.
+    std::map<std::wstring, std::wstring> recycle_payloads;
     std::vector<std::pair<std::wstring, std::wstring>> generated_backups;
     std::vector<std::wstring> generated_directories;
     std::vector<GeneratedDirectoryReceipt> generated_directory_receipts;
@@ -247,6 +257,8 @@ struct OpFailure {
     std::wstring destination;
     std::wstring reason;        // in the user's words, without the path
     HRESULT hr = S_OK;
+    receipt::Pending copied_move;
+    bool retryable = true;
 };
 
 enum class ExternalOutcome { None, Completed, Partial, Failed, Cancelled };
@@ -301,6 +313,7 @@ struct OpStatus {
     float percent = -1.0f;    // <0 = nothing to show
     std::wstring summary;     // one-line status-bar text
     std::wstring last_error;
+    HRESULT last_error_hr = S_OK;
     std::wstring native_handoff_directory; // Manual Explorer inspection; never replays a failed request.
     std::wstring source_label;
     std::wstring destination_label;
@@ -353,6 +366,7 @@ struct FinishedTask {
     // Recycle delete: sources the Recycle Bin would not take, untouched, and
     // the reason that covers them all (Location over Disabled over TooLarge).
     std::vector<std::wstring> recycle_refused;
+    receipt::Snapshot refused_versions;
     RecycleRefusal recycle_refusal = RecycleRefusal::None;
     std::optional<ControlledTransferResult> controlled_result;
 };
@@ -487,6 +501,8 @@ public:
         uint64_t task_id = 0;
         std::vector<size_t> items;
     };
+    bool CanRetryCopyRemainder(uint64_t task_id) const;
+    uint64_t RetryCopyRemainder(uint64_t task_id);
     std::vector<RetrySpawn> RetryFailedItems(uint64_t task_id, const std::vector<size_t>& indices = {});
     // How a recent task ended (the last 16). Status() only shows the newest
     // task, so retries that run back to back are looked up here.
@@ -626,6 +642,13 @@ public:
     // include_queued adds the copies, moves and deletes waiting for their turn
     // (phase Queued, with wait_reason); those can be cancelled.
     std::vector<OpStatus> ActiveStatuses(bool include_queued = false) const;
+    struct TaskListSnapshot {
+        std::vector<OpStatus> tasks;
+        size_t omitted_queued = 0;
+    };
+    // Always include running tasks. A positive limit also counts all waiting
+    // transfers, but builds labels and full status objects only for the first rows.
+    TaskListSnapshot TaskList(size_t queued_limit) const;
     // PauseTask/ResumeTask on a queued copy, move or delete; false when not queued.
     bool SetQueuedPaused(uint64_t task_id, bool paused);
     // Called by the UI thread once when servicing WM_OPS_NOTIFY so worker-side
@@ -683,7 +706,30 @@ private:
     void TrimControlledLocked();
     std::deque<std::shared_ptr<ControlledJob>> controlled_finished_;
     void RecordShellDone(uint32_t id, uint32_t hr, bool cancelled, std::wstring error);
+    struct CopyRemainder {
+        struct SourceVersion {
+            uint64_t bytes;
+            FILETIME created, modified, accessed{};
+            DWORD attributes = FILE_ATTRIBUTE_NORMAL;
+            bool directory = false;
+        };
+        std::wstring directory;
+        std::wstring volume_path;
+        GeneratedDirectoryReceipt directory_id;
+        std::vector<std::wstring> sources;
+        std::vector<SourceVersion> versions;
+        // Nonempty only for a fully enumerated plain tree. Replay the exact
+        // old paths, not the selected folder or an enumerable subtree.
+        std::wstring tree_source, tree_destination;
+        std::vector<std::wstring> tree_destinations;
+        std::vector<GeneratedDirectoryReceipt> tree_directories; // required prepared directories, parent first
+        bool verify = false;
+    };
+    using CopyRemainderPtr = std::shared_ptr<const CopyRemainder>;
+    std::deque<std::pair<uint64_t, CopyRemainderPtr>> copy_remainders_; // mutex_; session only
     struct QueueItem {
+        std::shared_future<receipt::Snapshot> pending_versions;
+        CopyRemainderPtr copy_remainder;
         OpRequest req;
         std::shared_ptr<ControlledJob> controlled;
         std::wstring open_path;   // non-empty => ShellExecuteEx instead
@@ -750,6 +796,7 @@ private:
     std::array<Lane, kLaneCount> lanes_;
     bool interactive_child_ = false;
     std::set<uint64_t> interactive_serial_only_;
+    bool queued_cancel_pending_ = false;
     // The queue head the scheduler cleared to start on the main worker beside
     // these running lanes (InteractiveBlocksLocked), and the head it last
     // looked at for the running set it saw (reset when that set changes).
@@ -765,13 +812,13 @@ private:
     };
     PrimaryTargetTreeState primary_target_tree_;
     void MenuThread();
-    void OpenThread();
+    void OpenThread(bool program_lane);
     // front = interactive dialog request (打开方式…, 属性): it jumps ahead of
     // queued opens so the dialog answers the click. Plain opens keep FIFO order.
     void EnqueueOpen(QueueItem item, bool front = false);
     void RunShellOp(const OpRequest& req, uint64_t task_id);
     bool WaitShellDone(uint32_t id, uint32_t& hr, bool& cancelled, std::wstring& error);
-    void RunTransfer(const OpRequest& req, uint64_t task_id);
+    void RunTransfer(const OpRequest& req, uint64_t task_id, const CopyRemainderPtr& remainder);
     void RunAuthorizedTransfer(const OpRequest& req, uint64_t task_id);
     void RunAuthorizedDelete(const OpRequest& req, uint64_t task_id);
     AuthorizationChoice WaitForAuthorization(uint64_t task_id, const std::wstring& error,
@@ -829,7 +876,7 @@ private:
         std::vector<LockOwner> owners;
         std::wstring path;              // the locked item
     };
-    std::optional<LockRetry> lock_retry_;   // guarded by mutex_
+    std::map<uint64_t, LockRetry> lock_retries_; // guarded by mutex_, retained like final_statuses_
     struct FailedItemsRetry {
         uint64_t task_id = 0;
         OpRequest req;
@@ -959,6 +1006,11 @@ private:
     mutable std::mutex open_mutex_;
     std::condition_variable open_cv_;
     std::deque<QueueItem> open_queue_;
+    // 程序/快捷方式: a double-clicked .exe / .lnk (default action, nothing else)
+    // starts on its own STA, so it never waits behind a modal 打开方式 dialog, a
+    // slow DDE document handoff or an image open on the queue above.
+    std::thread program_thread_;
+    std::deque<QueueItem> program_queue_;   // guarded by open_mutex_
     std::atomic<bool> archive_open_fallback_enabled_{false};
     std::vector<std::wstring> custom_open_fallback_extensions_;
     std::vector<std::wstring> archive_open_fallbacks_;

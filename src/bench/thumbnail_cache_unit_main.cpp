@@ -1,4 +1,6 @@
 #include <cstring>
+bool RunPictureLookaheadRegression(bool enabled);
+bool RunPictureLookaheadLoad(const char* sample);
 bool RunThumbnailCacheTests();
 bool RunThumbnailOrientationZoomRegression();
 bool RunThumbnailRenameRegression();
@@ -17,6 +19,9 @@ bool RunThumbnailUploadRegression();
 bool RunPsdProgressiveRegression(const char* fixture);
 bool RunThumbnailInlineWarmRegression();
 int main(int argc, char** argv) {
+    if (argc == 3 && std::strcmp(argv[1], "--picture-load") == 0) return RunPictureLookaheadLoad(argv[2]) ? 0 : 1;
+    if (argc == 2 && std::strcmp(argv[1], "--picture-lookahead") == 0) return RunPictureLookaheadRegression(true) ? 0 : 1;
+    if (argc == 2 && std::strcmp(argv[1], "--picture-cold") == 0) return RunPictureLookaheadRegression(false) ? 0 : 1;
     if (argc == 2 && std::strcmp(argv[1], "--empty-download") == 0) return RunEmptyThumbnailDownloadRegression() ? 0 : 1;
     if (argc == 2 && std::strcmp(argv[1], "--lane-wake") == 0) return RunThumbnailLaneWakeRegression() ? 0 : 1;
     if (argc == 2 && std::strcmp(argv[1], "--orientation-zoom") == 0) return RunThumbnailOrientationZoomRegression() ? 0 : 1;

@@ -72,7 +72,7 @@ struct Capture {
                 self.flags = reply->page.entries[0].flags;
             }
         }
-        if (reply->operation == PULSE_FILES_PREPARE_RENAME) {
+        if (reply->operation == PULSE_FILES_PREPARE_RENAME || reply->operation == PULSE_FILES_PREPARE_UNDO_RENAME) {
             self.count = reply->plan.count;
             self.token = Copy(reply->plan.plan_id);
             if (reply->plan.count)
@@ -92,7 +92,7 @@ struct Capture {
 struct Backend {
     authorization::Registry registry;
     bool hold = false, malformed = false, denied = false;
-    unsigned dispatches = 0, cancels = 0;
+    unsigned dispatches = 0, cancels = 0, discarded = 0;
     uint64_t commit_task = UINT64_MAX;
     json::Value last;
     std::vector<FilesBackend::Completion> completions;
@@ -122,6 +122,16 @@ struct Backend {
             data.set("entries", std::move(rows));
             data.set("total", 2);
             data.set("nextCursor", "cursor-next");
+        } else if (op == "files.prepareUndoRename") {
+            auto rows = json::Value::Array(), row = json::Value::Object();
+            row.set("entry", "");
+            row.set("originalName", "new.txt");
+            row.set("newLeafName", "old.txt");
+            row.set("status", "ready");
+            rows.push(std::move(row));
+            data.set("planId", "undo-plan");
+            data.set("expiresInMs", 60000);
+            data.set("rows", std::move(rows));
         } else if (op == "files.prepareRename") {
             auto rows = json::Value::Array();
             for (const auto &item : input.find("items")->items()) {
@@ -174,6 +184,10 @@ struct Backend {
                 done(Reply(input));
             return FilesBackend::Cancel([&] { ++cancels; });
         };
+        functions.discard_plan = [&](const CallerBinding &, const std::string &id) {
+            ++discarded;
+            return id == "undo-plan";
+        };
         return functions;
     }
 };
@@ -193,7 +207,14 @@ int main() {
     PulseFilesV1 files{};
     Check(adapter.Query(1, &files, sizeof(files)) == PULSE_OK && files.size == sizeof(files) && files.version == 1,
           "versioned C table is copied into caller-owned storage");
-    Check(adapter.Query(2, &files, sizeof(files)) == PULSE_ERROR_ABI &&
+    PulseFilesV2 v2{}, foreign{};
+    static_assert(offsetof(PulseFilesV2, prepare_undo_rename) == sizeof(PulseFilesV1));
+    Check(adapter.Query(2, &v2, sizeof(v2)) == PULSE_OK && v2.version == 2 && v2.size == sizeof(v2) &&
+              v2.cancel_request == files.cancel_request && v2.prepare_undo_rename &&
+              other.Query(2, &foreign, sizeof(foreign)) == PULSE_OK,
+          "V2 appends undo preview to the V1 table");
+    Check(adapter.Query(3, &files, sizeof(files)) == PULSE_ERROR_ABI &&
+              adapter.Query(2, &files, sizeof(files)) == PULSE_ERROR_ARGUMENT &&
               adapter.Query(1, &files, sizeof(files) - 1) == PULSE_ERROR_ARGUMENT,
           "unsupported version and short table fail closed");
     Capture capture;
@@ -232,6 +253,27 @@ int main() {
     Check(files.task_get(files.context, UINT64_MAX, Capture::Done, &capture, &request) == PULSE_OK &&
               Pump([&] { return capture.calls == 1; }) && capture.terminal && capture.completed && capture.count == 1,
           "typed task query exposes actual terminal and per-item outcome fields");
+    capture = {};
+    Check(foreign.prepare_undo_rename(foreign.context, UINT64_MAX, Capture::Done, &capture, &request) ==
+              PULSE_ERROR_STATE && !request && !capture.calls,
+          "other attachments cannot prepare undo from a known task number");
+    Check(v2.prepare_undo_rename(v2.context, 0, Capture::Done, &capture, &request) == PULSE_ERROR_ARGUMENT &&
+              !request, "undo rejects missing task IDs");
+    Check(v2.prepare_undo_rename(v2.context, UINT64_MAX, Capture::Done, &capture, &request) == PULSE_OK &&
+              !capture.calls && Pump([&] { return capture.calls == 1; }) && capture.token == "undo-plan" &&
+              capture.name == "old.txt" && backend.last.get_string("taskId") == std::to_string(UINT64_MAX),
+          "undo remains available after reading terminal state, with exact ID and inverse names");
+    const std::string inverse = "undo-plan";
+    Check(foreign.discard_rename_plan(foreign.context, View(inverse)) == PULSE_ERROR_STATE &&
+          v2.discard_rename_plan(v2.context, View(inverse)) == PULSE_OK &&
+          v2.discard_rename_plan(v2.context, View(inverse)) == PULSE_ERROR_STATE && backend.discarded == 1,
+          "preview release is attachment-scoped and single use");
+    capture = {};
+    Check(v2.prepare_undo_rename(v2.context, UINT64_MAX, Capture::Done, &capture, &request) == PULSE_OK &&
+          Pump([&] { return capture.calls == 1; }) &&
+          v2.commit_rename(v2.context, View(inverse), Capture::Done, &capture, &request) == PULSE_OK &&
+          v2.cancel_request(v2.context, request) == PULSE_OK && backend.discarded == 2,
+          "cancellation before dispatch releases the outstanding preview");
     capture = {};
     Check(files.task_cancel(files.context, 77, Capture::Done, &capture, &request) == PULSE_OK &&
               Pump([&] { return capture.calls == 1; }) && capture.accepted && backend.cancelled_tasks.back() == 77,

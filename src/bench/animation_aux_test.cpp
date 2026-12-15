@@ -6,6 +6,9 @@
 #include "../ui/extension_tree.h"
 #include "../ui/ui_renderer.h"
 #include "../ui/ui_motion.h"
+#include "../app/app_state.h"
+#include "../app/app_input.h"
+#include <windowsx.h>
 #include <commctrl.h>
 #include <filesystem>
 #include <cstdio>
@@ -18,6 +21,85 @@
 
 namespace pulse::ui {
 struct AnimationAuxProbe {
+    static LRESULT CALLBACK TableInput(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR data) {
+        auto& state = *reinterpret_cast<AppState*>(data);
+        switch (msg) {
+        case WM_LBUTTONDOWN: return AiAssistantMouseDown(state, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+        case WM_MOUSEMOVE: return AiAssistantMouseMove(state, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+        case WM_LBUTTONUP: return AiAssistantMouseUp(state, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+        case WM_CAPTURECHANGED: return HandleCaptureChanged(&state, hwnd, msg, wp, lp);
+        default: return DefSubclassProc(hwnd, msg, wp, lp);
+        }
+    }
+    static int TableScroll(const std::filesystem::path& output) {
+        // No foreground window or physical input: the caller uses a private desktop.
+        HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"table", WS_POPUP,
+            0, 0, 960, 660, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        auto state = std::make_unique<AppState>();
+        state->hwnd = hwnd;
+        state->aiAssistant.open = true;
+        if (!hwnd || !SetWindowSubclass(hwnd, TableInput, 1, reinterpret_cast<DWORD_PTR>(state.get())) ||
+            !state->compositor.Init(hwnd)) { Check(false, "isolated table compositor"); return 2; }
+        auto& comp = state->compositor;
+        comp.Resize(960, 660);
+        comp.RecreateTextFormats(1.0f);
+        auto& panel = state->renderer.AiPanel();
+        panel.SetState(true, AiPanelMode::Docked, false);
+        const auto theme = MakeTheme(false, D2D1::ColorF(0x527d70));
+        AiPanelViewModel vm;
+        vm.empty = false;
+        AiBlockView answer;
+        answer.id = 41;
+        answer.kind = AiBlockKind::Text;
+        answer.text = L"| First | Middle | Last |\n| --- | --- | --- |\n"
+                      L"| [LEFT](https://example.test/left) | 000000000000000000000000000000000000000000000000000000 | [RIGHT-END](https://example.test/right) |";
+        vm.blocks.push_back(answer);
+        const auto draw = [&](int width) {
+            const auto now = motion::NowMs();
+            const auto r = D2D1::RectF(0, 0, static_cast<float>(width), 660);
+            panel.Tick(now);
+            comp.Dc()->BeginDraw(); comp.Dc()->Clear(theme.bg);
+            panel.Draw(&comp, vm, theme, r, r.right, r, 1.0f, now);
+            return SUCCEEDED(comp.Dc()->EndDraw());
+        };
+        const auto link = [&](int index) { return panel.ConvHitRect({AiPanelPart::RichLink, index}); };
+        const auto visible = [](D2D1_RECT_F rect) { return rect.right > rect.left && rect.bottom > rect.top; };
+        Check(draw(300), "narrow 300 DIP production table painter");
+        const auto copy = panel.ConvHitRect({AiPanelPart::TableCopy, 0});
+        Check(visible(copy) && visible(link(1)) && !visible(link(2)), "left link visible and last column initially clipped");
+        if (!visible(copy)) return 2;
+        Check(comp.SaveSnapshot((output / L"table-before.png").c_str()), "save narrow table before drag");
+        // Aim at the painted thumb, independently of whether this build supplies a hit region.
+        const int x = static_cast<int>(link(1).left);
+        const int y = static_cast<int>(copy.top - 10.0f);
+        const auto pointer = [&](UINT msg, int px, int py) {
+            SendMessageW(hwnd, msg, msg == WM_LBUTTONUP ? 0 : MK_LBUTTON, MAKELPARAM(px, py));
+        };
+        pointer(WM_LBUTTONDOWN, x, y);
+        Check(GetCapture() == hwnd && panel.ScrollDragging() != 0 && !panel.Selecting(), "thumb press captures instead of selecting");
+        pointer(WM_MOUSEMOVE, 840, y - 80);
+        Check(draw(300) && !visible(link(1)) && visible(link(2)), "captured diagonal move past viewport reveals last column");
+        const auto end = link(2);
+        pointer(WM_LBUTTONUP, 840, y - 80);
+        Check(GetCapture() != hwnd && !state->aiAssistant.captured && !panel.ScrollDragging(), "button release ends capture and drag");
+        Check(comp.SaveSnapshot((output / L"table-after.png").c_str()), "save narrow table after drag");
+        Check(draw(900) && visible(link(1)) && visible(link(2)), "widening removes stale horizontal offset");
+        const auto natural = link(2);
+        Check(visible(end) && std::abs((end.right - end.left) - (natural.right - natural.left)) < 1.0f,
+              "rightmost link hit target is fully visible, not merely its leading pixel");
+        Check(draw(300) && visible(link(1)) && !visible(link(2)), "narrowing again starts at valid left edge");
+        pointer(WM_LBUTTONDOWN, static_cast<int>(copy.right - 4), y);
+        Check(draw(300) && !visible(link(1)), "track click pages toward the press");
+        ReleaseCapture(); // synchronous WM_CAPTURECHANGED, without a button-up
+        Check(GetCapture() != hwnd && !state->aiAssistant.captured && !panel.ScrollDragging(), "capture loss cancels immediately");
+        Check(panel.ScrollBoxAt(static_cast<float>(x), static_cast<float>(y - 20), -10000.0f) &&
+              draw(300) && visible(link(1)), "horizontal wheel still returns to the left edge");
+        RemoveWindowSubclass(hwnd, TableInput, 1);
+        state->hwnd = nullptr;
+        state.reset();
+        DestroyWindow(hwnd);
+        return failures ? 1 : 0;
+    }
     static inline unsigned paints = 0, failures = 0;
     static inline bool legacy_pump = false;
     static inline double max_pump_ms = 0, max_dispatch_ms = 0;
@@ -490,7 +572,25 @@ struct AnimationAuxProbe {
 };
 }
 
+#include "ai_workflow_shortcut_probe.inc"
+
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 3 && wcscmp(argv[1], L"--assistant-workflow") == 0)
+        return pulse::workflow_probe::Run(argv[2]);
+    if (argc == 3 && wcscmp(argv[1], L"--assistant-table-scroll") == 0) {
+        const auto path = std::filesystem::absolute(argv[2]);
+        std::filesystem::create_directories(path / L"profile");
+        SetEnvironmentVariableW(L"LOCALAPPDATA", (path / L"profile").c_str());
+        const auto name = L"PulseTable-" + std::to_wstring(GetCurrentProcessId());
+        HDESK desktop = CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
+        if (!desktop || !SetThreadDesktop(desktop)) { std::printf("private desktop error=%lu\n", GetLastError()); return 3; }
+        OleInitialize(nullptr);
+        INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_STANDARD_CLASSES}; InitCommonControlsEx(&controls);
+        pulse::l10n::Initialize(GetModuleHandleW(nullptr), L"en-US");
+        const int result = pulse::ui::AnimationAuxProbe::TableScroll(path);
+        OleUninitialize();
+        return result;
+    }
     if (argc != 5 && argc != 6) {
         std::puts("usage: pulse_animation_aux_test fixture output ffmpeg mode [--expect-idle-gating|--legacy-pump]"); return 2;
     }

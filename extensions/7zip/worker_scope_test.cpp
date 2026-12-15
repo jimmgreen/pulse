@@ -26,7 +26,7 @@ struct Scope { explicit Scope(const std::wstring&) {} };
 using Scope = worker_client::ScopedWorkerExecutable;
 #endif
 
-int Run(const fs::path& worker, const fs::path& root) {
+int Run(const fs::path& worker, const fs::path& root, bool check_idle) {
     fs::create_directories(root);
     const auto source = root / L"scope.txt";
     { std::ofstream out(source); out << "picker scoped worker\n"; }
@@ -108,6 +108,23 @@ int Run(const fs::path& worker, const fs::path& root) {
         Check(worker_client::WarmWorkerPidForTests() == 0, "scoped formats do not populate default pool");
     }
     good("default worker recovers after scoped sessions are destroyed");
+    if (check_idle) {
+        const auto pid = worker_client::WarmWorkerPidForTests();
+        HANDLE child = OpenProcess(SYNCHRONIZE, FALSE, pid);
+        Sleep(6000);
+        good("a second real preview renews the idle deadline");
+        Check(child && worker_client::WarmWorkerPidForTests() == pid &&
+              WaitForSingleObject(child, 25500) == WAIT_TIMEOUT,
+              "renewed preview survives the first idle deadline");
+        const bool reaped = child && WaitForSingleObject(child, 10000) == WAIT_OBJECT_0;
+        Check(reaped && worker_client::WarmWorkerPidForTests() == 0, "idle worker really exits");
+        if (child) CloseHandle(child);
+        Check(!engine::SupportedFormats().empty() && !worker_client::WarmWorkerPidForTests(),
+              "cached formats do not wake an expired worker");
+        good("real ZIP opens again after idle expiry");
+        const auto restarted = worker_client::WarmWorkerPidForTests();
+        Check(restarted && restarted != pid, "preview starts a fresh worker after expiry");
+    }
     Check(GetModuleHandleW(L"7z.dll") == nullptr, "host never loads 7z.dll");
     engine::ShutdownWorkers();
     Check(worker_client::WarmWorkerPidForTests() == 0, "all default workers are reaped");
@@ -118,8 +135,9 @@ int Run(const fs::path& worker, const fs::path& root) {
 
 int wmain(int argc, wchar_t** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
-    if (argc != 3) return 2;
-    try { return Run(fs::path(argv[1]), fs::path(argv[2])); }
+    const bool check_idle = argc == 4 && wcscmp(argv[3], L"--idle") == 0;
+    if (argc != 3 && !check_idle) return 2;
+    try { return Run(fs::path(argv[1]), fs::path(argv[2]), check_idle); }
     catch (const std::exception& ex) {
         std::printf("[FAIL] exception: %s\n", ex.what());
         engine::ShutdownWorkers();

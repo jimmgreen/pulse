@@ -96,6 +96,11 @@ EXPECTED_EXPERIMENTAL_INTERFACES = (
     "pulse.columns",
     "pulse.statusbar",
     "pulse.fileevents",
+    "pulse.messaging",
+    "pulse.actions",
+    "pulse.decorators",
+    "pulse.sidebar",
+    "pulse.ai.tools",
 )
 
 EXPECTED_STABILITY_TIERS = {
@@ -120,6 +125,11 @@ REQUIRED_INTERFACES = (
     "pulse.columns",
     "pulse.statusbar",
     "pulse.fileevents",
+    "pulse.messaging",
+    "pulse.actions",
+    "pulse.decorators",
+    "pulse.sidebar",
+    "pulse.ai.tools",
     "pulse.files",
     "pulse.fileops",
     "pulse.directories",
@@ -226,7 +236,9 @@ def check_all(root=ROOT):
                 errors.append(
                     f"Interface {iface_name} stabilityTier {tier!r} != expected {EXPECTED_STABILITY_TIERS[iface_name]!r}"
                 )
-            if "headerContract" in iface:
+            if "headerContract" not in iface:
+                errors.append(f"Interface {iface_name} is missing headerContract")
+            else:
                 rel_header = "sdk/native/" + iface["header"]
                 header_file = root / rel_header
                 if not header_file.is_file():
@@ -255,13 +267,15 @@ def check_all(root=ROOT):
                 frozen_meta.get("count") != len(EXPECTED_FROZEN_INTERFACES)
                 or tuple(frozen_meta.get("interfaces", ())) != EXPECTED_FROZEN_INTERFACES
             ):
-                errors.append("api-catalog.json stability.tiers.frozen does not match expected 12 frozen interfaces")
+                errors.append(
+                    f"api-catalog.json stability.tiers.frozen does not match expected {len(EXPECTED_FROZEN_INTERFACES)} frozen interfaces"
+                )
             if (
                 experimental_meta.get("count") != len(EXPECTED_EXPERIMENTAL_INTERFACES)
                 or tuple(experimental_meta.get("interfaces", ())) != EXPECTED_EXPERIMENTAL_INTERFACES
             ):
                 errors.append(
-                    "api-catalog.json stability.tiers.experimental does not match expected 11 experimental interfaces"
+                    f"api-catalog.json stability.tiers.experimental does not match expected {len(EXPECTED_EXPERIMENTAL_INTERFACES)} experimental interfaces"
                 )
 
         support_policy = catalog.get("supportPolicy")

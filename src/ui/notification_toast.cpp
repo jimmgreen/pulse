@@ -357,10 +357,11 @@ bool NotificationToast::HandleMessage(HWND owner, UINT message, WPARAM wparam, L
     }
     return false;
 }
-void NotificationToast::Draw(Compositor& compositor, const Theme& theme, float scale, bool high_contrast) {
+void NotificationToast::Draw(Compositor& compositor, const Theme& theme, float scale, bool high_contrast,
+                             const FlyoutPlatePainter& glass) {
     if (!visible_ && !exiting_) return;
     if (snack_) {
-        DrawSnack(compositor, theme, scale, high_contrast);
+        DrawSnack(compositor, theme, scale, high_contrast, glass);
         return;
     }
     painter_.SetCompositor(&compositor);
@@ -371,7 +372,7 @@ void NotificationToast::Draw(Compositor& compositor, const Theme& theme, float s
     if (!dc || !factory) return;
     // A floating card on the capsule's acrylic plate: a status glyph, a bold
     // line and up to two quieter ones, and a close button in the corner.
-    const SnackPalette pal = MakeSnackPalette(theme, high_contrast);
+    SnackPalette pal = MakeSnackPalette(theme, high_contrast);
     const auto px = [scale](float dip) { return dip * scale; };
     const float window_w = static_cast<float>(compositor.Width());
     const float window_h = static_cast<float>(compositor.Height());
@@ -418,7 +419,13 @@ void NotificationToast::Draw(Compositor& compositor, const Theme& theme, float s
     const Pose pose = CurrentPose(scale, width, high_contrast);
     if (visible_) drawn_w_ = width;
     PoseScope scope(dc, std::round(pose.dy));
-    DrawSnackPlate(dc, card_, radius, pal, scale, high_contrast, pose.plate_alpha);
+    auto surface = theme;
+    if (!high_contrast && glass && glass(card_, radius, surface, pose.plate_alpha)) {
+        pal = MakeSnackPalette(surface, false);
+        painter_.BeginFrame(surface, false);
+    } else {
+        DrawSnackPlate(dc, card_, radius, pal, scale, high_contrast, pose.plate_alpha);
+    }
     if (pose.content_alpha <= 0.0f) return;
     scope.Fade(pose.content_alpha);
     const bool toned = kind_ == fluent::InfoBarKind::Error ||
@@ -482,13 +489,14 @@ void NotificationToast::Draw(Compositor& compositor, const Theme& theme, float s
     }
 }
 
-void NotificationToast::DrawSnack(Compositor& compositor, const Theme& theme, float scale, bool high_contrast) {
+void NotificationToast::DrawSnack(Compositor& compositor, const Theme& theme, float scale, bool high_contrast,
+                             const FlyoutPlatePainter& glass) {
     painter_.SetCompositor(&compositor);
     painter_.SetScale(scale);
     if (!painter_.BeginFrame(theme, high_contrast)) return;
     ID2D1DeviceContext* const dc = compositor.Dc();
     if (!dc) return;
-    const SnackPalette pal = MakeSnackPalette(theme, high_contrast);
+    SnackPalette pal = MakeSnackPalette(theme, high_contrast);
     const auto px = [scale](float dip) { return dip * scale; };
     const float window_w = static_cast<float>(compositor.Width());
     const float window_h = static_cast<float>(compositor.Height());
@@ -544,9 +552,15 @@ void NotificationToast::DrawSnack(Compositor& compositor, const Theme& theme, fl
     const float plate_left = (left + width * 0.5f) - plate_w * 0.5f;
     const D2D1_RECT_F plate = D2D1::RectF(plate_left, top, plate_left + plate_w, top + height);
     if (visible_) drawn_w_ = plate_w;
-    DrawGhosts(compositor, pal, scale, height, pose, high_contrast);
+    DrawGhosts(compositor, pal, scale, height, pose, high_contrast, theme, glass);
     PoseScope scope(dc, std::round(pose.dy), pose.rot, D2D1::Point2F(left + width * 0.5f, mid));
-    DrawSnackPlate(dc, plate, radius, pal, scale, high_contrast, pose.plate_alpha);
+    auto surface = theme;
+    if (!high_contrast && glass && glass(plate, radius, surface, pose.plate_alpha)) {
+        pal = MakeSnackPalette(surface, false);
+        painter_.BeginFrame(surface, false);
+    } else {
+        DrawSnackPlate(dc, plate, radius, pal, scale, high_contrast, pose.plate_alpha);
+    }
     if (pose.content_alpha <= 0.0f) return;
     if (plate_w < width - 0.5f) scope.Clip(D2D1::RectF(plate.left + radius * 0.5f, top, plate.right - radius * 0.5f, top + height));
     scope.Fade(pose.content_alpha);
@@ -619,7 +633,7 @@ void NotificationToast::DrawSnack(Compositor& compositor, const Theme& theme, fl
 }
 
 void NotificationToast::DrawGhosts(Compositor& compositor, const SnackPalette& pal, float scale, float height,
-                                   const Pose& pose, bool high_contrast) {
+                                   const Pose& pose, bool high_contrast, const Theme& theme, const FlyoutPlatePainter& glass) {
     stack_area_ = card_;
     if (ghosts_.empty() || high_contrast) return;
     ID2D1DeviceContext* const dc = compositor.Dc();
@@ -646,7 +660,10 @@ void NotificationToast::DrawGhosts(Compositor& compositor, const SnackPalette& p
         stack_area_.right = (std::max)(stack_area_.right, plate.right);
         stack_area_.top = (std::min)(stack_area_.top, plate.top);
         PoseScope scope(dc, std::round(pose.dy));
-        DrawSnackPlate(dc, plate, h * 0.5f, pal, scale, high_contrast, alpha);
+        auto ink = pal;
+        auto surface = theme;
+        if (glass && glass(plate, h * 0.5f, surface, alpha)) ink = MakeSnackPalette(surface, false);
+        else DrawSnackPlate(dc, plate, h * 0.5f, pal, scale, high_contrast, alpha);
         // What it said shows once the stack fans out.
         const float content = alpha * Clamp01((e - 0.35f) / 0.65f);
         if (content <= 0.01f) continue;
@@ -655,19 +672,19 @@ void NotificationToast::DrawGhosts(Compositor& compositor, const SnackPalette& p
         const float mid = (plate.top + plate.bottom) * 0.5f;
         float x = plate.left + px(14.0f);
         painter_.DrawGlyph(SnackGlyph(g.icon), D2D1::RectF(x - px(2.0f), mid - px(10.0f), x + px(18.0f), mid + px(10.0f)),
-                           pal.accent);
+                           ink.accent);
         x += px(16.0f + 9.0f);
         const float room = plate.right - px(14.0f) - x;
         auto title = Line(compositor, g.title, compositor.TextFormat(), (std::max)(1.0f, room), h, true);
         const float title_w = (std::min)(room, LineWidth(title.get()));
         if (title.get() && title_w > 0.0f) {
-            brush->SetColor(pal.text);
+            brush->SetColor(ink.text);
             compositor.DrawTextLayout(D2D1::Point2F(x, plate.top), title.get(), brush.get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
         if (!g.detail.empty() && room - title_w > px(24.0f)) {
             auto detail = Line(compositor, L" \u00B7 " + g.detail, compositor.TextFormat(), room - title_w, h, false);
             if (detail.get()) {
-                brush->SetColor(pal.text_secondary);
+                brush->SetColor(ink.text_secondary);
                 compositor.DrawTextLayout(D2D1::Point2F(x + title_w, plate.top), detail.get(), brush.get(),
                                           D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }

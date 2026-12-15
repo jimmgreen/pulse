@@ -31,6 +31,10 @@ DWORD EnableIfUnclaimed(Architecture architecture, const std::wstring& absolute_
 // Rebind only an exact old journal that is fully disabled and has no CLSID roots.
 // This does not relax the unclaimed-only endpoint or discard extra preferences.
 DWORD EnableIfDisabledFor(Architecture architecture, const std::wstring& expected_old_dll, const std::wstring& new_dll);
+// Installer cutover after authenticating the old delivery and protected target.
+// Validate both active CLSID subtrees and the new PE before any registry write;
+// on a post-disable failure never restore the obsolete user-writable server.
+DWORD RebindActiveRegistration(Architecture architecture, const std::wstring& expected_old_dll, const std::wstring& new_dll);
 // Cross-install retired journals additionally require the old component to remain missing.
 // False mutation_attempted means every failed precondition left the journal untouched.
 DWORD EnableIfRetiredDisabledFor(Architecture architecture, const std::wstring& expected_old_dll,

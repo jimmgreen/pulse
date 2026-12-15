@@ -6,6 +6,8 @@
 //       Checks layout and hit tests at 100%, 150% and 200% for every mode and
 //       writes footer PNGs in light, dark and high contrast to out_dir
 //       (default build\file-picker-visual).
+//   pulse_file_picker_view_test.exe --jump-paths [out_dir]
+//       Compares native and display paths in the real jump panel.
 //   pulse_file_picker_view_test.exe --selection [out_dir]
 //       Checks the production Pulse-selection band and writes its DPI/theme matrix.
 //   pulse_file_picker_view_test.exe --save-draft [out_dir]
@@ -15,6 +17,7 @@
 #include "../common/localization.h"
 #include "../ui/folder_picker_view.h"
 #include "../ui/empty_state_layout.h"
+#include "../ui/glass_adaptive_ink.h"
 
 #include <cmath>
 #include <algorithm>
@@ -260,9 +263,10 @@ bool RenderShowcase(Compositor& compositor, fluent::Painter& painter, float scal
         p.open = true;
         p.query = L"季度";
         p.titles[kJumpOpen] = L"已打开"; p.titles[kJumpRecent] = L"Microsoft Word 最近使用";
-        p.titles[kJumpFavorite] = L"收藏夹"; p.titles[kJumpEverywhere] = L"全盘";
+        p.titles[kJumpFavorite] = L"收藏夹"; p.titles[kJumpEverywhere] = L"全盘"; p.titles[kJumpBest] = L"最佳匹配";
         p.hints[0] = L"选择"; p.hints[1] = L"进入"; p.hints[2] = L"补全路径"; p.hints[3] = L"直接保存到这里"; p.hints[4] = L"返回";
         p.foot_note = L"支持拼音首字母 · 路径片段";
+        p.action_folder = L"跳到这里 ↵"; p.action_file = L"填入并打开 ↵";
         p.rows = {
             {kJumpOpen, L"季度报告", L"D:\\工作\\季度报告", L"Pulse 标签", L"Alt+1"},
             {kJumpOpen, L"季度数据核对", L"E:\\财务\\2026\\季度数据核对", L"资源管理器", L"Alt+4", true},
@@ -271,15 +275,91 @@ bool RenderShowcase(Compositor& compositor, fluent::Painter& painter, float scal
             {kJumpEverywhere, L"2025 第四季度销售报告.docx", L"D:\\归档\\2025\\2025 第四季度销售报告.docx", L"同类文件", L"", false, true},
             {kJumpCreate, L"在 季度报告 中新建文件夹“季度”", L"D:\\工作\\季度报告\\季度", L"", L"Ctrl+Shift+Enter"},
         };
-        p.hover = 2;
+        p.rows[2].forgettable = true;  // this program's own history: removable
+        p.hover = 2; p.forget_hover = 2;
         const auto anchor = D2D1::RectF(150 * s, 46 * s, 700 * s, 80 * s);
         const auto jl = LayoutPickerJump(p, anchor, static_cast<float>(width), layout.footer.top - 8 * s, s);
         Check(jl.rows.size() == p.rows.size() && jl.panel.bottom <= layout.footer.top, "jump panel fits six rows above the footer", scale, 0);
         Check(HitTestPickerJump(jl, (jl.rows[3].left + jl.rows[3].right) / 2, (jl.rows[3].top + jl.rows[3].bottom) / 2) == 3, "jump row hit", scale, 0);
-        DrawPickerJump(compositor, painter, theme, p, jl, hc);
+        Check(jl.forgets.size() == jl.rows.size() && jl.forgets[2].right > jl.forgets[2].left &&
+              jl.forgets[0].right <= jl.forgets[0].left && jl.forgets[3].right <= jl.forgets[3].left,
+              "only forgettable rows get a remove button", scale, 0);
+        Check(jl.forgets[2].left >= jl.rows[2].left && jl.forgets[2].right <= jl.rows[2].right &&
+              jl.forgets[2].top >= jl.rows[2].top && jl.forgets[2].bottom <= jl.rows[2].bottom,
+              "remove button inside its row", scale, 0);
+        Check(HitTestPickerJumpForget(p.rows, jl, CenterX(jl.forgets[2]), CenterY(jl.forgets[2])) == 2 &&
+              HitTestPickerJumpForget(p.rows, jl, CenterX(jl.rows[3]), CenterY(jl.rows[3])) == -1,
+              "remove button hit only on its button", scale, 0);
+        // The closest name lifted into 最佳匹配: its own header comes first; the
+        // extra header may push the last rows below the fold, never past the footer.
+        PickerJumpPanel best = p;
+        best.rows[0].group = kJumpBest;
+        const auto bl = LayoutPickerJump(best, anchor, static_cast<float>(width), layout.footer.top - 8 * s, s);
+        Check(bl.headers.size() >= 2 && bl.headers.front().first == kJumpBest && bl.headers[1].first == kJumpOpen &&
+              bl.rows.size() >= 3 && bl.panel.bottom <= layout.footer.top && bl.forgets.size() == bl.rows.size(),
+              "best match leads with its own header", scale, 0);
+        DrawPickerJump(compositor, painter, theme, best, bl, hc);
     }
     if (FAILED(dc->EndDraw())) return false;
     return compositor.SaveSnapshot(out.c_str());
+}
+
+void CheckJumpPaths(Compositor& compositor, const std::wstring& output) {
+    PickerJumpPanel panel;
+    panel.open = true;
+    panel.selected = -1;
+    panel.hover = 2;
+    panel.titles[kJumpOpen] = pulse::l10n::Get(pulse::l10n::StringId::PickerOpenFolders);
+    panel.titles[kJumpRecent] = pulse::l10n::Get(pulse::l10n::StringId::Recent);
+    panel.hints[0] = L"选择"; panel.hints[1] = L"进入"; panel.hints[2] = L"补全路径"; panel.hints[4] = L"返回";
+    panel.rows = {
+        {kJumpOpen, L"下载", LR"(\\?\C:\Users\SS\Downloads)"},
+        {kJumpOpen, L"桌面", LR"(\??\C:\Users\SS\Desktop)"},
+        {kJumpOpen, L"D:\\", LR"(\\?\D:\)"},
+        {kJumpOpen, LR"(\\?\UNC\server\共享)", LR"(\\?\UNC\server\共享)"},
+        {kJumpOpen, L"施工图", LR"(\\?\UNC\server\共享\工程项目\施工图)"},
+        {kJumpRecent, L"清单.xlsx", LR"(\??\unc\server\共享\归档\清单.xlsx)", {}, {}, false, true},
+    };
+    PickerJumpPanel plain = panel;
+    plain.rows[0].path = LR"(C:\Users\SS\Downloads)";
+    plain.rows[1].path = LR"(C:\Users\SS\Desktop)";
+    plain.rows[2].path = L"D:\\";
+    plain.rows[3].name = plain.rows[3].path = LR"(\\server\共享)";
+    plain.rows[4].path = LR"(\\server\共享\工程项目\施工图)";
+    plain.rows[5].path = LR"(\\server\共享\归档\清单.xlsx)";
+    const std::wstring suffix = L"\\" + std::wstring(280, L'长');
+    panel.rows[4].path += suffix;
+    plain.rows[4].path += suffix;
+    for (float scale : {1.0f, 1.5f, 2.0f}) {
+        const int width = static_cast<int>((scale == 1.5f ? 360 : 540) * scale);
+        const int height = static_cast<int>(420 * scale);
+        compositor.Resize(width, height);
+        compositor.RecreateTextFormats(scale);
+        fluent::Painter painter(&compositor);
+        painter.SetScale(scale);
+        const bool hc = scale == 2.0f;
+        const Theme theme = hc ? MakeHighContrastTheme() : MakeTheme(scale == 1.0f, HexColor(0x0078D4));
+        const auto layout = LayoutPickerJump(panel, D2D1::RectF(12 * scale, 0, width - 12 * scale, 8 * scale),
+                                             static_cast<float>(width), height - 8 * scale, scale);
+        Check(layout.rows.size() == panel.rows.size() && layout.rows.back().bottom > layout.rows.back().top,
+              "all jump paths fit the test viewport", scale, 0);
+        auto render = [&](const PickerJumpPanel& model, std::vector<uint32_t>& pixels) {
+            auto* dc = compositor.Dc();
+            dc->BeginDraw();
+            dc->Clear(theme.bg);
+            painter.BeginFrame(theme, hc);
+            DrawPickerJump(compositor, painter, theme, model, layout, hc);
+            RECT region{0, 0, width, height};
+            return SUCCEEDED(dc->EndDraw()) && compositor.ReadPixels(region, pixels) && !pixels.empty();
+        };
+        std::vector<uint32_t> expected, actual;
+        const bool drawn = render(plain, expected) && render(panel, actual);
+        Check(drawn && expected == actual, "extended and ordinary jump paths render identical pixels", scale, 0);
+        const auto png = output + L"\\jump-paths-" + std::to_wstring(static_cast<int>(100 * scale)) + L".png";
+        Check(compositor.SaveSnapshot(png.c_str()), "jump paths screenshot saved", scale, 0);
+        Check(panel.rows[2].path == LR"(\\?\D:\)" && panel.rows[3].path == LR"(\\?\UNC\server\共享)" &&
+              panel.rows[4].path.ends_with(suffix), "rendering preserves navigation targets", scale, 0);
+    }
 }
 
 void CheckPulseSelection(Compositor& compositor, const std::wstring& output) {
@@ -413,7 +493,7 @@ void CheckSaveDraft(Compositor& compositor, const std::wstring& output) {
         compositor.RecreateTextFormats(scale);
         fluent::Painter painter(&compositor);
         painter.SetScale(scale);
-        for (const float width : {420.0f, 640.0f, 1120.0f}) for (int variant = 0; variant < 7; ++variant) {
+        for (const float width : {420.0f, 640.0f, 1120.0f}) for (int variant = 0; variant < 8; ++variant) {
             std::printf("SAVE_DRAFT_CASE width=%.0f dpi=%.0f variant=%d\n", width, scale * 100, variant);
             auto c = MakeChrome(PickerMode::Save);
             c.title = L"另存为"; c.primary_text = L"保存";
@@ -433,11 +513,18 @@ void CheckSaveDraft(Compositor& compositor, const std::wstring& output) {
                 c.summary_warning = L"文件名不能包含以下字符：\\ / : * ? \" < > |";
                 c.summary_warning_error = true;
             }
-            const int count = variant == 0 ? 0 : variant == 1 ? 1 : 4;
+            const int count = variant == 0 ? 0 : variant == 1 ? 1 : variant == 7 ? 8 : 4;
+            const wchar_t* actions[] = {L"版本 +1", L"加日期", L"存为副本", L"撤销", L"原文件名", L"去掉副本", L"加日期和时间", L"加文件夹名"};
+            if (variant == 7) {
+                c.strip_top = kPickerTitleDip + 46.0f;
+                c.strip_caption = L"已打开的文件夹";
+                for (int i = 0; i < 12; ++i)
+                    c.open_folders.push_back({L"项目资料 " + std::to_wstring(i + 1), L"Pulse", L"D:\\资料"});
+            }
             const wchar_t* names[] = {L"banner-v4.png · 版本 +1", L"banner_2026-11-25.png · 加日期",
                 L"banner.png · 原名", L"banner-长名称用于检查建议的折叠而非覆盖操作区.png"};
             for (int i = 0; i < count; ++i)
-                c.save_suggestions.push_back({kPickSaveSuggestionBase + i, names[i]});
+                c.save_suggestions.push_back({kPickSaveSuggestionBase + i, variant == 7 ? actions[i] : names[i]});
             if (variant >= 2) {
                 c.formats = {{L"PNG", 0}, {L"JPEG", 1}, {L"WebP", 2}, {L"任意格式", 3, true}};
                 c.format_count = 4; c.format_selected = 0;
@@ -485,6 +572,17 @@ void CheckSaveDraft(Compositor& compositor, const std::wstring& output) {
             };
             check_hit(l.primary, kPickPrimary, c.primary_enabled);
             check_hit(l.cancel, kPickCancel, true);
+            if (variant == 7) {
+                Check(l.open_chips.size() == 12 && l.open_scroll_max > 0 &&
+                    !Overlaps(l.open_folder_menu, l.open_scroll_left), "all open folders retained beside menu", scale, variant);
+                check_hit(l.open_folder_menu, kPickOpenFolderMenu, true);
+                for (const auto& chip : l.open_chips) {
+                    const auto edge = l.open_viewport.right;
+                    if (chip.left + scale < edge && chip.right > edge + scale)
+                        Check(HitTestPickerChrome(l, c, chip.left + scale, CenterY(chip)) == kPickNone,
+                            "hidden edge chip cannot be clicked", scale, variant);
+                }
+            }
             Check(l.suggestion_items.size() == c.save_suggestions.size(), "suggestions keep model-indexed rectangles", scale, variant);
             size_t shown = 0; bool folded = false;
             std::vector<D2D1_RECT_F> suggestions;
@@ -519,7 +617,7 @@ void CheckSaveDraft(Compositor& compositor, const std::wstring& output) {
                 suggestions.push_back(l.suggestions_more);
             }
             if (width == 420 && count == 4) Check(shown < 4, "narrow four-suggestion case actually exercises More", scale, variant);
-            if (width == 1120) Check(shown == static_cast<size_t>(count), "wide naming row preserves all four suggestions", scale, variant);
+            if (width == 1120) Check(shown == std::min<size_t>(4, count), "wide naming row preserves all four suggestions", scale, variant);
             for (size_t i = 0; i < suggestions.size(); ++i) for (size_t j = i + 1; j < suggestions.size(); ++j)
                 Check(!Overlaps(suggestions[i], suggestions[j]), "naming suggestions never overlap More or each other", scale, variant);
             Check(visible(l.conflict) == (c.live_conflict || c.overwrite_pending), "conflict banner appears only for conflict states", scale, variant);
@@ -604,13 +702,14 @@ int wmain(int argc, wchar_t** argv) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     pulse::compat::EnableDpiAwareness();
     pulse::l10n::Initialize(GetModuleHandleW(nullptr), L"zh-CN");
+    const bool jump_paths_only = argc > 1 && std::wstring_view(argv[1]) == L"--jump-paths";
     const bool options_only = argc > 1 && std::wstring_view(argv[1]) == L"--options";
     const bool formats_only = argc > 1 && std::wstring_view(argv[1]) == L"--formats";
     const bool footer_only = argc > 1 && std::wstring_view(argv[1]) == L"--selection-footer";
     const bool selection_only = argc > 1 && std::wstring_view(argv[1]) == L"--selection";
     const bool save_draft_only = argc > 1 && std::wstring_view(argv[1]) == L"--save-draft";
     const bool labels_only=argc>1 && std::wstring_view(argv[1])==L"--labels";
-    const std::wstring output = (labels_only || options_only || formats_only || selection_only || save_draft_only) ? (argc>2 ? argv[2] : L"bench_data\\picker-label-layout") : argc > 1 ? argv[1] : L"build\\file-picker-visual";
+    const std::wstring output = (labels_only || options_only || formats_only || selection_only || save_draft_only || jump_paths_only) ? (argc>2 ? argv[2] : L"bench_data\\picker-label-layout") : argc > 1 ? argv[1] : L"build\\file-picker-visual";
     CreateDirectoryW(output.c_str(), nullptr);
     WNDCLASSW wc{};
     wc.hInstance = GetModuleHandleW(nullptr);
@@ -623,6 +722,12 @@ int wmain(int argc, wchar_t** argv) {
     {
         Compositor compositor;
         if (!compositor.Init(hwnd)) return 2;
+        if (jump_paths_only) {
+            CheckJumpPaths(compositor, output);
+            compositor.Shutdown(); DestroyWindow(hwnd); CoUninitialize();
+            std::printf("JUMP_PATH_FAILURES=%d\n", g_failures);
+            return g_failures ? 1 : 0;
+        }
         if (save_draft_only) {
             CheckSaveDraft(compositor, output);
             compositor.Shutdown(); DestroyWindow(hwnd); CoUninitialize();
@@ -1020,6 +1125,114 @@ int wmain(int argc, wchar_t** argv) {
                     else ++written;
                 }
             }
+        }
+        {
+            // Frosted Liquid Glass split-backdrop 2D adaptive contrast & visual verification
+            // matching the Weixin Open File split dark/bright scenario.
+            constexpr float gscale = 1.5f;
+            constexpr float gw_dip = 900.0f, gh_dip = 600.0f;
+            const UINT gw_px = static_cast<UINT>(gw_dip * gscale);
+            const UINT gh_px = static_cast<UINT>(gh_dip * gscale);
+            fluent::Painter painter(&compositor);
+            compositor.Resize(gw_px, gh_px);
+            compositor.RecreateTextFormats(gscale);
+            painter.SetScale(gscale);
+
+            uint32_t split_grid[256]{};
+            for (int y = 0; y < 16; ++y) {
+                for (int x = 0; x < 16; ++x) {
+                    uint8_t r = 0, g = 0, b = 0;
+                    if (x < 7 && y < 9) {
+                        r = 244; g = 245; b = 247; // Bright white window top-left
+                    } else if (x < 7) {
+                        r = 42; g = 46; b = 52;    // Dark slate bottom-left under sidebar & 文件名(N):
+                    } else if (y >= 4 && y <= 11 && x >= 8 && x <= 12) {
+                        r = 74; g = 148; b = 114;  // Muted green accent blur behind center
+                    } else {
+                        r = 56; g = 60; b = 66;    // Dark charcoal right side
+                    }
+                    split_grid[y * 16 + x] = (0xFFu << 24) | (uint32_t(r) << 16) | (uint32_t(g) << 8) | uint32_t(b);
+                }
+            }
+            AdaptiveGlassInkField adaptive;
+            const RECT full_rc{0, 0, static_cast<LONG>(gw_px), static_cast<LONG>(gh_px)};
+            const GlassOpticalModel opt_model{1.78f, D2D1::ColorF(0.08f, 0.09f, 0.12f, 0.28f), 2, true};
+            adaptive.Update(split_grid, 16, full_rc, full_rc, opt_model, 100u, true, false);
+
+            auto gc = MakeChrome(PickerMode::File);
+            gc.app_name = L"Weixin";
+            gc.title = L"选择文件";
+            gc.strip_caption = L"已打开的文件夹";
+            gc.strip_top = 80.0f;
+            gc.strip_right = gw_dip;
+            gc.open_folders = {
+                {L"Desktop", L"", L"C:\\Users\\SS\\Desktop", true, false},
+                {L"Downloads", L"Explorer", L"C:\\Users\\SS\\Downloads", false, true}
+            };
+            gc.new_folder_text = L"新建文件夹";
+            gc.new_folder_key = L"Ctrl+Shift+N";
+            gc.context_top = 128.0f;
+            gc.context_left = 190.0f;
+            gc.context_right = 760.0f;
+            gc.filter_tools_visible = true;
+            gc.preview_toggle_visible = true;
+            gc.context_filters = {
+                {kPickContextFilterBase + 0, L"全部", false, true, true, false, {}, false, false, 34},
+                {kPickContextFilterBase + 1, L"文档", false, false, true, false, {}, false, false, 2},
+                {kPickContextFilterBase + 2, L"压缩包", false, false, true, false, {}, false, false, 1},
+                {kPickContextFilterBase + 3, L"其他", false, false, true, false, {}, false, false, 31},
+                {kPickContextFilterBase + 4, L"时间", false, false, true, true, {}, false, false, -1}
+            };
+            gc.filter_text = L"All Files";
+            gc.filter_static = true;
+            gc.primary_enabled = false;
+            gc.primary_text = L"打开";
+            gc.cancel_text = L"取消";
+            gc.filename_text = L"输入文件名，或从上方选择";
+            gc.summary.clear();
+            gc.frame_title_alpha = 0.0f;
+            gc.frame_sheet_alpha = 0.0f;
+            D2D1_COLOR_F fn_scrim{};
+            gc.adaptive_ink = &adaptive;
+            gc.adaptive_hint_light = false;
+            gc.optical_glass = true;
+            gc.out_filename_scrim = &fn_scrim;
+
+            const auto gl = LayoutPickerChrome(static_cast<float>(gw_px), static_cast<float>(gh_px), gc, painter, gscale);
+            const Theme gtheme = MakeTheme(false, HexColor(0x0078D4));
+            auto* gdc = compositor.Dc();
+            gdc->BeginDraw();
+            gdc->Clear(D2D1::ColorF(0, 0, 0, 1));
+            painter.BeginFrame(gtheme, false);
+            for (int y = 0; y < 16; ++y) {
+                for (int x = 0; x < 16; ++x) {
+                    const uint32_t px = split_grid[y * 16 + x];
+                    const float r = ((px >> 16) & 255u) / 255.0f;
+                    const float g = ((px >> 8) & 255u) / 255.0f;
+                    const float b = (px & 255u) / 255.0f;
+                    painter.FillRoundedRect(
+                        D2D1::RectF(x * static_cast<float>(gw_px) / 16.0f, y * static_cast<float>(gh_px) / 16.0f,
+                                    (x + 1) * static_cast<float>(gw_px) / 16.0f, (y + 1) * static_cast<float>(gh_px) / 16.0f),
+                        0.0f, D2D1::ColorF(r, g, b, 1.0f));
+                }
+            }
+            painter.SetGlassMode(true);
+            DrawPickerChrome(compositor, painter, gtheme, gc, gl, false);
+            const bool drew_split = SUCCEEDED(gdc->EndDraw());
+            CreateDirectoryW(L"bench_data", nullptr);
+            const bool saved_split = compositor.SaveSnapshot(L"bench_data\\picker-glass-split-adaptive.png");
+            if (saved_split) ++written;
+
+            const auto top_left_ink = adaptive.ResolveText({45, 6, 160, 32}, {gw_dip, gh_dip},
+                AdaptiveInkRole::Primary, gtheme.accent, false);
+            const auto top_right_ink = adaptive.ResolveText({gw_dip - 46, 6, gw_dip - 4, 32}, {gw_dip, gh_dip},
+                AdaptiveInkRole::Primary, gtheme.accent, false);
+            const auto bot_left_ink = adaptive.ResolveText({16, gh_dip - 72, 110, gh_dip - 42}, {gw_dip, gh_dip},
+                AdaptiveInkRole::Secondary, gtheme.accent, false);
+            Check(adaptive.Valid() && !top_left_ink.light_ink && top_right_ink.light_ink &&
+                  bot_left_ink.light_ink && drew_split && saved_split,
+                  "frosted Liquid Glass picker chrome adapts opposite 2D polarity across split corners",
+                  gscale, 9);
         }
         compositor.Shutdown();
     }

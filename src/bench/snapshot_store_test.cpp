@@ -75,6 +75,26 @@ void TestCountEviction() {
     Check(clean.EntryCount() == 2, "SNAP-04 the entry count stays bounded");
 }
 
+void TestRefreshOrder() {
+    using namespace pulse::fs;
+    const std::wstring a = L"C:\\snap-refresh", b = L"C:\\snap-other", c = L"C:\\snap-new";
+    const auto rows = Listing(2);
+    SnapshotStore store(2, 0);
+    const DirectoryIdentity identity{3, 4, 5};
+    store.Update(a, 7, rows, identity, 100);
+    store.Put(b, rows);
+    store.MarkDirty(a);
+    uint64_t generation = 0;
+    DirectoryIdentity prior{};
+    Check(!store.GetOrStart(a, generation, &prior) && generation == 7 && SameDirectoryIdentity(prior, identity) &&
+          !store.IsDirty(a) && store.Peek(a) == rows, "refresh keeps the old rows, generation and identity");
+    store.Put(c, rows);
+    Check(!store.Peek(b) && store.Peek(a) == rows, "an in-flight refresh is newer than an untouched listing");
+    store.Update(a, 6, Listing(1));
+    store.Put(b, rows);
+    Check(!store.Peek(a) && store.Peek(c) == rows, "a stale response cannot change eviction order");
+}
+
 void TestCleared() {
     const auto listing = Listing(3);
     pulse::fs::SnapshotStore store;
@@ -115,27 +135,39 @@ void TestMemoryAccounting() {
     auto cold = std::make_shared<std::vector<DirEntry>>(1);
     auto& e = cold->front();
     e.name = std::wstring(120, L'n');
-    auto& extra = e.extra_.Mutable();
-    std::wstring* fields[] = {&extra.full_path, &extra.recycle_path, &extra.change_type_text,
-        &extra.change_old_path, &extra.link_target, &extra.link_destination, &extra.shell_id};
+    e.full_path = L"C:\\isolated\\search-result.txt";
+    e.recycle_path = std::wstring();
+    SnapshotStore paths(16, 0);
+    paths.Put(L"C:\\paths", cold);
     size_t expected = sizeof(std::vector<DirEntry>) + cold->capacity() * sizeof(DirEntry) +
         sizeof(DirEntryExtra) + (e.name.capacity() + 1) * sizeof(wchar_t);
+    Check(!e.extra_.Get().history && !e.extra_.Get().shell && paths.ResidentBytes() == expected +
+        (e.full_path.capacity() + 1) * sizeof(wchar_t), "SNAP-MEM search hits pay only for path storage");
+    cold = std::make_shared<std::vector<DirEntry>>(*cold);
+    auto& row = cold->front();
+    auto& extra = row.extra_.Mutable();
+    auto& history = extra.history.Mutable();
+    auto& shell = extra.shell.Mutable();
+    std::wstring* fields[] = {&extra.full_path, &history.recycle_path, &history.change_type_text,
+        &history.change_old_path, &shell.link_target, &shell.link_destination, &shell.drive_fs, &shell.shell_id};
+    constexpr size_t all_extras = sizeof(DirEntryExtra) + sizeof(DirEntryHistory) + sizeof(DirEntryShell);
+    expected = sizeof(std::vector<DirEntry>) + cold->capacity() * sizeof(DirEntry) +
+        all_extras + (row.name.capacity() + 1) * sizeof(wchar_t);
     for (auto field : fields) {
         field->reserve(256);
         *field = L"long cold value";
         expected += (field->capacity() + 1) * sizeof(wchar_t);
     }
-    extra.recycle_path.clear(); // Empty does not imply its allocation was released.
+    history.recycle_path.clear(); // Empty does not imply its allocation was released.
     SnapshotStore cold_store(16, 0);
     cold_store.Update(L"C:\\cold", 1, cold);
     std::cout << "MEMORY cold_actual=" << expected << " counted=" << cold_store.ResidentBytes() << '\n';
-    Check(cold_store.ResidentBytes() == expected, "SNAP-MEM cold object plus all seven external strings and terminators counted");
-    auto large_cold = std::make_shared<std::vector<DirEntry>>(6000, e);
+    Check(cold_store.ResidentBytes() == expected, "SNAP-MEM all records plus eight external strings and terminators counted");
+    auto large_cold = std::make_shared<std::vector<DirEntry>>(6000, row);
     const auto& copy = large_cold->front();
-    const auto& copy_extra = copy.extra_.Get();
-    const std::wstring* copied_fields[] = {&copy_extra.full_path, &copy_extra.recycle_path, &copy_extra.change_type_text,
-        &copy_extra.change_old_path, &copy_extra.link_target, &copy_extra.link_destination, &copy_extra.shell_id};
-    size_t per_entry = sizeof(DirEntry) + sizeof(DirEntryExtra) + (copy.name.capacity()+1)*sizeof(wchar_t);
+    const std::wstring* copied_fields[] = {&copy.full_path, &copy.recycle_path, &copy.change_type_text,
+        &copy.change_old_path, &copy.link_target, &copy.link_destination, &copy.drive_fs, &copy.shell_id};
+    size_t per_entry = sizeof(DirEntry) + all_extras + (copy.name.capacity()+1)*sizeof(wchar_t);
     for(auto field : copied_fields) if(field->capacity()>std::wstring().capacity()) per_entry+=(field->capacity()+1)*sizeof(wchar_t);
     const size_t copied_bytes = sizeof(std::vector<DirEntry>) + 6000 * per_entry;
     SnapshotStore bounded;
@@ -175,6 +207,7 @@ int wmain(int argc, wchar_t** argv) {
     TestNeverListed();
     TestBigFolderEvicted();
     TestCountEviction();
+    TestRefreshOrder();
     TestCleared();
     TestBounded();
     std::cout << (failures ? "FAILED" : "ALL PASS") << " (" << failures << " failures)\n";

@@ -121,8 +121,21 @@ class NativeAbiFreezeInvariantTests(unittest.TestCase):
 
         mutated = self.clone_baseline()
         del mutated['types']['PulseFileOpsV4']
-        with self.assertRaisesRegex(ValueError, 'expected PulseFileOps V1\\.\\.V4'):
+        with self.assertRaisesRegex(ValueError, 'expected PulseFileOps V1\\.\\.V5'):
             abi.verify_freeze_invariants(mutated)
+
+    def test_file_queue_and_undo_tables_keep_their_older_prefixes(self):
+        for family, version in (('PulseFiles', 2), ('PulseFileOps', 5)):
+            table = f'{family}V{version}'
+            with self.subTest(table=table):
+                missing = self.clone_baseline()
+                del missing['types'][table]
+                with self.assertRaisesRegex(ValueError, family):
+                    abi.verify_freeze_invariants(missing)
+                changed = self.clone_baseline()
+                changed['measured'][f'field:{table}.context'][3] = 'const void *'
+                with self.assertRaisesRegex(ValueError, family):
+                    abi.verify_freeze_invariants(changed)
 
     def test_generic_multi_version_family_prefix_enforcement(self):
         valid = self.clone_baseline()

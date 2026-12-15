@@ -40,6 +40,11 @@ struct PickerJumpUiTest {
     bool jump_file = false;
     RECT context_filters[2]{};
     unsigned context_filter_count = 0;
+    // Shown sidebar sections top to bottom, and a point on each title (client px; x < 0: none).
+    unsigned sidebar_group_count = 0;
+    int sidebar_group_ids[16]{};
+    POINT sidebar_headers[16]{};
+    int group_drag_state = 0;  // a section title drag: 0 none, 1 pressed, 2 dragging
     RECT new_folder{};
     RECT overwrite_replace{}, overwrite_rename{};
     bool primary_enabled = false;
@@ -49,6 +54,7 @@ struct PickerJumpUiTest {
     bool middle_file = false;
     wchar_t middle_path[1024]{};
     RECT middle_open_folder{};
+    RECT open_folder_menu{};
     RECT filename{}, format_more{};
     RECT formats[64]{};
     int format_indices[64]{};
@@ -133,6 +139,21 @@ struct PickerJumpUiTest {
     wchar_t selection_sources[8][260]{};
     bool selection_tray[8]{};
     wchar_t selection_summary[512]{};
-
+    // Unified 搜索或跳转. set_jump_fixture: pinyin on, no Pulse/program places, and an
+    // index stub that answers jump_fixture_query with jump_fixture_result only.
+    bool set_jump_fixture = false;
+    const wchar_t* jump_fixture_query = nullptr;
+    const wchar_t* jump_fixture_result = nullptr;
+    // inspect_jump: the open panel. kinds: 0 best 1 name 2 pinyin/initials 3 path
+    // 4 this folder 5 index 6 create 7 open 8 recent 9 favorite.
+    bool inspect_jump = false, jump_open = false, address_editing = false, address_focused = false;
+    int jump_selected = -1;
+    unsigned jump_row_count = 0;
+    int jump_kinds[32]{};
+    wchar_t jump_paths[32][1024]{}, jump_notes[32][128]{};
+    wchar_t address_text[1024]{}, list_search[256]{}, search_box_text[256]{};
+    unsigned list_count = 0;
+    wchar_t list_names[32][260]{};
+    bool live_replace = false;
 };
 }

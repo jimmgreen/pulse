@@ -111,6 +111,7 @@ bool CompareLooseItems(const DesktopItem& a, size_t ia,
 
 PointI PreferredLoosePos(const DesktopItem& item, bool organize_enabled,
                          int origin_x, int origin_y) noexcept {
+    if (item.manual_loose_pos) return item.loose_pos;
     if (!organize_enabled) {
         if (item.native_pos.x != 0 || item.native_pos.y != 0) {
             return item.native_pos;
@@ -187,6 +188,8 @@ void SettleLooseIcons(std::vector<DesktopItem>& items,
     }
 
     std::stable_sort(loose_indices.begin(), loose_indices.end(), [&](size_t a, size_t b) {
+        if (items[a].manual_loose_pos != items[b].manual_loose_pos)
+            return items[a].manual_loose_pos;
         if (organize_enabled && items[a].force_loose != items[b].force_loose) {
             const bool a_has_loose = (items[a].loose_pos.x != 0 || items[a].loose_pos.y != 0);
             const bool b_has_loose = (items[b].loose_pos.x != 0 || items[b].loose_pos.y != 0);
@@ -198,17 +201,14 @@ void SettleLooseIcons(std::vector<DesktopItem>& items,
     });
 
     const RectI area = work_area.empty() ? RectI{0, 0, 1920, 1032} : work_area;
-    const PointI base_metrics = IconCellMetrics(icon_size);
-    const int cell_w = base_metrics.x + 6; // Medium: 86 + 6 = 92 (kLooseCellW)
-    const int cell_h = base_metrics.y + 6; // Medium: 92 + 6 = 98 (kLooseCellH)
-    const int origin_x = area.x + kLooseMarginX;
-    const int origin_y = area.y + kLooseMarginY;
+    const auto [cell_w, cell_h] = LooseCellMetrics(icon_size);
+    const int min_x = area.x, min_y = area.y;
+    const int max_x = std::max(min_x, area.right() - cell_w);
+    const int max_y = std::max(min_y, area.bottom() - cell_h);
+    const int origin_x = std::min(max_x, area.x + kLooseMarginX);
+    const int origin_y = std::min(max_y, area.y + kLooseMarginY);
 
     if (!align_to_grid) {
-        const int min_x = area.x + kSnapGridPx;
-        const int min_y = area.y + kSnapGridPx;
-        const int max_x = std::max(min_x, area.right() - kSnapGridPx - cell_w);
-        const int max_y = std::max(min_y, area.bottom() - kSnapGridPx - cell_h);
 
         std::vector<RectI> placed_rects;
         placed_rects.reserve(loose_indices.size());
@@ -287,8 +287,19 @@ void SettleLooseIcons(std::vector<DesktopItem>& items,
         return;
     }
 
-    const int grid_cols = std::max(1, (area.w - kLooseMarginX) / cell_w);
-    const int grid_rows = std::max(1, (area.h - kLooseMarginY) / cell_h);
+    // Add edge anchors without shifting the established interior grid. Border cells may
+    // overlap a regular cell; occupying either must reserve all intersecting anchors.
+    const auto anchors = [](int lo, int origin, int hi, int step) {
+        std::vector<int> result;
+        if (lo < origin) result.push_back(lo);
+        for (int x = origin; x <= hi; x += step) result.push_back(x);
+        if (result.back() < hi) result.push_back(hi);
+        return result;
+    };
+    const auto xs = anchors(min_x, origin_x, max_x, cell_w);
+    const auto ys = anchors(min_y, origin_y, max_y, cell_h);
+    const int grid_cols = static_cast<int>(xs.size());
+    const int grid_rows = static_cast<int>(ys.size());
 
     const size_t cell_count = static_cast<size_t>(grid_cols) * static_cast<size_t>(grid_rows);
     std::vector<uint8_t> blocked(cell_count, 0);
@@ -297,8 +308,7 @@ void SettleLooseIcons(std::vector<DesktopItem>& items,
     for (int c = 0; c < grid_cols; ++c) {
         for (int r = 0; r < grid_rows; ++r) {
             const RectI cell_rect{
-                origin_x + c * cell_w,
-                origin_y + r * cell_h,
+                xs[c], ys[r],
                 cell_w,
                 cell_h
             };
@@ -337,7 +347,8 @@ void SettleLooseIcons(std::vector<DesktopItem>& items,
             std::optional<std::pair<int, int>> best;
             int64_t best_dist_sq = std::numeric_limits<int64_t>::max();
             for (int c = 0; c < grid_cols; ++c) {
-                const int cx = origin_x + c * cell_w;
+                const int cx = xs[c];
+                if (!item.manual_loose_pos && (cx - origin_x) % cell_w != 0) continue;
                 const int64_t dx = static_cast<int64_t>(cx) - pref.x;
                 const int64_t dx_sq = dx * dx;
                 for (int r = 0; r < grid_rows; ++r) {
@@ -349,7 +360,8 @@ void SettleLooseIcons(std::vector<DesktopItem>& items,
                     if (respect_obstacles && blocked[flat]) {
                         continue;
                     }
-                    const int cy = origin_y + r * cell_h;
+                    const int cy = ys[r];
+                    if (!item.manual_loose_pos && (cy - origin_y) % cell_h != 0) continue;
                     const int64_t dy = static_cast<int64_t>(cy) - pref.y;
                     const int64_t dist_sq = dx_sq + dy * dy;
                     if (!best.has_value() || dist_sq < best_dist_sq) {
@@ -369,13 +381,18 @@ void SettleLooseIcons(std::vector<DesktopItem>& items,
         if (chosen.has_value()) {
             const int c = chosen->first;
             const int r = chosen->second;
-            occupied[static_cast<size_t>(c) * static_cast<size_t>(grid_rows) + static_cast<size_t>(r)] = 1;
-            item.loose_pos = PointI{origin_x + c * cell_w, origin_y + r * cell_h};
+            item.loose_pos = PointI{xs[c], ys[r]};
+            for (int i = std::max(0, c - 2); i <= std::min(grid_cols - 1, c + 2); ++i) {
+                if (std::abs(xs[i] - xs[c]) >= cell_w) continue;
+                for (int j = std::max(0, r - 2); j <= std::min(grid_rows - 1, r + 2); ++j) {
+                    if (std::abs(ys[j] - ys[r]) < cell_h)
+                        occupied[static_cast<size_t>(i) * grid_rows + j] = 1;
+                }
+            }
         } else {
-            const int extra_col = grid_cols + (overflow_slot / grid_rows);
-            const int extra_row = overflow_slot % grid_rows;
-            ++overflow_slot;
-            item.loose_pos = PointI{origin_x + extra_col * cell_w, origin_y + extra_row * cell_h};
+            // A completely full desktop must not put icons beyond the screen.
+            const int slot = overflow_slot++;
+            item.loose_pos = {xs[(slot / grid_rows) % grid_cols], ys[slot % grid_rows]};
         }
     }
 }

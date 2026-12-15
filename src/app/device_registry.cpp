@@ -141,8 +141,10 @@ void DeviceRegistry::ScheduleRefresh(uint32_t delay_ms) {
 }
 
 fs::DeviceSource* DeviceRegistry::SourceOnWorker() {
-    if (!source_) source_ = test_source_ ? fs::MakeFakeDeviceSource(fake_root_) : fs::MakeShellDeviceSource();
-    return source_.get();
+    // A timed-out STA can still be inside the driver while the next STA
+    // starts. Never share a source's mutable device map or last folder ID.
+    thread_local auto source = test_source_ ? fs::MakeFakeDeviceSource(fake_root_) : fs::MakeShellDeviceSource();
+    return source.get();
 }
 
 void DeviceRegistry::RefreshOnWorker() {
@@ -161,7 +163,7 @@ void DeviceRegistry::Publish(std::vector<fs::DeviceInfo> devices) {
     uint64_t revision = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (stopped_) return;
+        if (stopped_ || !worker_.OnLiveThread()) return;
         changed = devices != devices_ || revision_ == 0;
         if (changed) {
             devices_ = devices;
@@ -210,7 +212,7 @@ fs::DeviceError DeviceRegistry::ListFolder(const std::wstring& path, std::vector
             e.shell_id = storage.id;
             out.push_back(std::move(e));
         }
-        RememberFolderIds(path, L"", out);
+        // FolderShellId resolves storage roots directly from devices_.
         return fs::DeviceError::None;
     }
     // Below a storage: the device thread lists it. The result comes back
@@ -226,6 +228,7 @@ fs::DeviceError DeviceRegistry::ListFolder(const std::wstring& path, std::vector
     auto job = std::make_shared<Job>();
     worker_.Post(
         [this, job, where = *folder] {
+            if (job->cancel.load()) return;  // cancelled while still queued
             std::vector<fs::DirEntry> rows;
             fs::DeviceSource* source = SourceOnWorker();
             const fs::DeviceError error = source->Enumerate(
@@ -235,22 +238,29 @@ fs::DeviceError DeviceRegistry::ListFolder(const std::wstring& path, std::vector
                     return !job->cancel.load();
                 },
                 job->cancel);
-            if (error == fs::DeviceError::None)
-                RememberFolderIds(fs::FormatDevicePath(where), source->ShellId(where), rows);
+            if (job->cancel.load()) return;
+            const auto id = error == fs::DeviceError::None ? source->ShellId(where) : std::wstring();
             std::lock_guard<std::mutex> lock(job->mutex);
             if (job->done) return;
             job->done = true;
             job->error = error;
+            if (error == fs::DeviceError::None && !RememberFolderIds(fs::FormatDevicePath(where), id, rows))
+                job->error = fs::DeviceError::TimedOut;
             job->rows = std::move(rows);
             job->cv.notify_all();
         },
         kListBudgetMs,
-        [job] {
+        [this, job] {
+            fs::DeviceError reason = fs::DeviceError::TimedOut;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (stopped_) reason = fs::DeviceError::Cancelled;
+            }
             std::lock_guard<std::mutex> lock(job->mutex);
             job->cancel = true;
             if (job->done) return;
             job->done = true;
-            job->error = fs::DeviceError::TimedOut;
+            job->error = reason;
             job->cv.notify_all();
         });
     std::unique_lock<std::mutex> lock(job->mutex);
@@ -278,16 +288,18 @@ std::wstring FolderIdKey(std::wstring path) {
 }
 } // namespace
 
-void DeviceRegistry::RememberFolderIds(const std::wstring& folder, const std::wstring& folder_id,
+bool DeviceRegistry::RememberFolderIds(const std::wstring& folder, const std::wstring& folder_id,
                                        const std::vector<fs::DirEntry>& rows) {
     constexpr size_t kMaxFolderIds = 20000;  // a phone's folder tree, seen this session
     std::lock_guard<std::mutex> lock(mutex_);
+    if (stopped_ || !worker_.OnLiveThread()) return false;
     if (folder_ids_.size() > kMaxFolderIds) folder_ids_.clear();
     if (!folder_id.empty()) folder_ids_[FolderIdKey(folder)] = folder_id;
     for (const auto& e : rows) {
         if (!e.is_dir || e.shell_id.empty() || e.full_path.empty()) continue;
         folder_ids_[FolderIdKey(e.full_path)] = e.shell_id;
     }
+    return true;
 }
 
 std::wstring DeviceRegistry::FolderShellId(const std::wstring& path) const {

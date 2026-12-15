@@ -10,7 +10,7 @@
 
 namespace pulse {
 struct AppState;
-namespace app { struct Tab; }
+namespace app { struct Pane; struct Tab; }
 namespace ui { struct WindowViewModel; }
 struct ExplorerFrameTab { app::Tab* tab = nullptr; uint64_t generation = 0, selection_revision = 0; };
 using ExplorerFrame = std::vector<ExplorerFrameTab>;
@@ -26,9 +26,14 @@ void SyncShellWindows(AppState& s);
 // WM_DESTROY: revokes every registration, stops the takeover.
 void StopShellWindows(AppState& s);
 // WM_SHELL_SELECT: brings the pane forward and selects the item.
+// Moving a pane to another window creates a different shell registration.
+inline uint64_t ShellPaneKey(const app::Pane& pane, HWND window) {
+    return reinterpret_cast<uint64_t>(&pane) ^ (reinterpret_cast<uint64_t>(window) * 0x9E3779B97F4A7C15ull);
+}
 void HandleShellSelect(AppState& s, const app::ShellSelectRequest& request);
 // Owned queue execution; Deferred has no navigation side effects. Presented alone authorizes Ready.
 ExternalOpenResult HandleExplorerTakeover(AppState& s, const app::ExplorerOpenContext& request);
+std::vector<std::wstring> ApplyExplorerListingSelection(app::Tab& tab);
 void CompleteExplorerNavigation(app::Tab& tab, uint64_t generation, bool success);
 ExplorerFrame CaptureExplorerFrame(AppState& s, const ui::WindowViewModel& vm);
 void CompleteExplorerFrame(AppState& s, const ExplorerFrame& frame, bool presented);

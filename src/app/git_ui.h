@@ -20,11 +20,17 @@ constexpr int kCmdGitSync = 38104;
 constexpr int kCmdGitBranches = 38105;
 constexpr int kCmdGitHistory = 38106;
 
+// One transition per shared core, on the UI thread after the pack cache changed.
+void RefreshGitPackUi(AppState& s);
+bool CloseGitFeatureWindows(AppState& s);
+
 // Marks the rows of a folder inside a repository, and asks git again when
 // the listing changed or the last answer is old.
 void FillGitPane(AppState& s, const app::Tab& tab, ui::PaneViewModel& pane);
 // Appends branch/ahead-behind/change summary to the status bar text.
 void AppendGitStatusText(const AppState& s, const app::Tab& tab, std::wstring& text);
+// The plain full Git state of one row ("含 99 处改动", "两边都改了"); empty when unchanged.
+std::wstring GitRowStateText(const AppState& s, const app::Tab& tab, const std::wstring& path, bool is_dir);
 // A Git flyout after "Open in Terminal" for a folder in a repository.
 void AppendGitMenu(const AppState& s, const app::Tab& tab, std::vector<ui::FluentMenuItem>& items);
 // Runs a kCmdGit* command for the repository at `root`; false for any other.

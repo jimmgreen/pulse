@@ -1,0 +1,871 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pulse 打开 / 保存对话框 · 统一搜索或跳转 · 效果图</title>
+<style>
+/* Tokens sampled from real Pulse picker captures (bench_data/picker-tree-20261126) */
+:root{
+  --page:#F7F8F4; --title:#F1F3EE; --field:#FFFFFF; --field-line:#E9EBE7; --chip:#F0F2EE; --pill:#FBFCFB; --pill-line:#DFE6DD;
+  --card:#FFFFFF; --card-line:#E5EAE3; --card-focus:#C2DDF1; --hdr-line:#E5EAE3; --divider:#E5EAE3;
+  --text:#303B50; --text2:#66748A; --faint:rgba(48,59,80,.45);
+  --accent:#006FC4; --on-accent:#FFFFFF; --row-sel:#C5DEF2; --row-hover:rgba(48,59,80,.04);
+  --side-sel:#E4E5E1; --pill-sel:#D9E7ED; --pill-sel-line:#A9CBE6;
+  --flyout:#FFFFFF; --flyout-line:rgba(48,59,80,.10); --jsel:rgba(0,111,196,.13); --jhot:rgba(48,59,80,.05); --mark:rgba(0,111,196,.20);
+  --note:rgba(48,59,80,.06); --key-line:#E5EAE3; --btn:#FFFFFF; --btn-line:#E4E6E2;
+  --warn:#C8392B; --warn-soft:#F4E8E3;
+  --folder:#D8A43E; --fold-a:#FFCA4A; --fold-b:#F2B12D;
+  --font:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;
+  --mono:"Cascadia Mono",Consolas,ui-monospace,monospace;
+}
+:root[data-theme="dark"]{
+  --page:#202020; --title:#1A1A1A; --field:#2D2D2D; --field-line:#383838; --chip:#272727; --pill:#1B1B1B; --pill-line:#3A3A3A;
+  --card:#2B2B2B; --card-line:#353535; --card-focus:#2F4A60; --hdr-line:#3A3A3A; --divider:#2E2E2E;
+  --text:#FFFFFF; --text2:rgba(255,255,255,.62); --faint:rgba(255,255,255,.45);
+  --accent:#006FC4; --on-accent:#FFFFFF; --row-sel:#2C3944; --row-hover:rgba(255,255,255,.04);
+  --side-sel:#1B2C38; --pill-sel:#1F3445; --pill-sel-line:#2F5878;
+  --flyout:#2C2C2C; --flyout-line:rgba(255,255,255,.09); --jsel:rgba(76,160,230,.20); --jhot:rgba(255,255,255,.05); --mark:rgba(76,160,230,.32);
+  --note:rgba(255,255,255,.07); --key-line:#444; --btn:#2D2D2D; --btn-line:#383838;
+  --warn:#FF99A4; --warn-soft:rgba(255,153,164,.10);
+  --folder:#E0B04F; --fold-a:#FFD25E; --fold-b:#E8A92B;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:#DADDD7;color:#303B50;font:13px/1.45 var(--font);-webkit-font-smoothing:antialiased}
+:root[data-theme="dark"] body{background:#0E0E0E;color:#EEE}
+button,input{font:inherit;color:inherit}
+svg{display:block;flex:none}
+
+/* ---------- page chrome (outside the dialog) ---------- */
+.top{position:sticky;top:0;z-index:50;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:10px 22px;
+  background:color-mix(in srgb,#DADDD7 86%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid rgba(0,0,0,.06)}
+:root[data-theme="dark"] .top{background:rgba(14,14,14,.86);border-color:rgba(255,255,255,.06)}
+.top h1{margin:0;font:600 14px/1.2 var(--font)}
+.top h1 small{font-weight:400;font-size:12px;opacity:.6;margin-left:6px}
+.sp{flex:1}
+.seg{display:inline-flex;background:rgba(255,255,255,.7);border:1px solid rgba(0,0,0,.08);border-radius:7px;padding:2px;gap:2px}
+:root[data-theme="dark"] .seg{background:rgba(255,255,255,.05);border-color:rgba(255,255,255,.08)}
+.seg button{border:0;background:transparent;padding:3px 10px;border-radius:5px;cursor:pointer;opacity:.7;white-space:nowrap}
+.seg button[aria-pressed="true"]{background:#006FC4;color:#fff;opacity:1;font-weight:600}
+.lbl{font-size:12px;opacity:.55}
+.presets{display:flex;flex-wrap:wrap;gap:6px;align-items:center;max-width:1500px;margin:12px auto 10px;padding:0 22px}
+.presets button{border:1px solid rgba(0,0,0,.1);background:rgba(255,255,255,.75);border-radius:999px;padding:2px 10px;cursor:pointer;font-size:12px}
+:root[data-theme="dark"] .presets button{background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.1)}
+.presets button:hover{border-color:#006FC4}
+.presets code{font:12px var(--mono)}
+.stagewrap{max-width:1500px;margin:0 auto;padding:0 22px}
+.stage{width:1000px;height:640px;position:relative;margin:0 auto;border-radius:8px;overflow:hidden;background:var(--page);color:var(--text);
+  box-shadow:0 0 0 1px rgba(0,0,0,.10),0 24px 64px rgba(0,0,0,.22),0 4px 14px rgba(0,0,0,.10);font-size:14px;line-height:1.4}
+:root[data-theme="dark"] .stage{box-shadow:0 0 0 1px rgba(255,255,255,.08),0 24px 64px rgba(0,0,0,.6)}
+
+/* ---------- dialog: title 40 / nav 46 / strip 36 ---------- */
+.ttl{position:absolute;left:0;top:0;right:0;height:40px;background:var(--title);display:flex;align-items:center;gap:8px;padding-left:17px}
+.ttl b{font-size:14.5px;font-weight:600}
+.ttl .app{display:inline-flex;align-items:center;gap:6px;color:var(--text2);font-size:12.5px;margin-left:6px}
+.ttl .app i{width:16px;height:16px;border-radius:3px;background:#001E36;color:#31A8FF;font:700 8.5px/16px var(--font);text-align:center;font-style:normal;border:1px solid #31A8FF}
+.ttl .x{position:absolute;right:0;top:0;width:46px;height:40px;display:grid;place-items:center;color:var(--text)}
+.nb{position:absolute;top:47px;width:32px;height:32px;display:grid;place-items:center;color:var(--text);border-radius:5px}
+.nb.dim{color:var(--text2);opacity:.75}
+.crumb{position:absolute;left:110px;top:47px;width:573px;height:33px;background:var(--field);border:1px solid var(--field-line);border-radius:5px;
+  display:flex;align-items:center;padding:0 6px;overflow:hidden;white-space:nowrap;transition:opacity .12s,width .15s ease}
+.crumb .seg2{padding:0 8px;height:27px;display:flex;align-items:center;border-radius:4px;color:var(--text)}
+.crumb .fade{color:var(--text2);-webkit-mask:linear-gradient(90deg,transparent,#000 70%);mask:linear-gradient(90deg,transparent,#000 70%)}
+.crumb .chev{color:var(--text2)}
+.crumb .tail{margin-left:auto}
+.crumb input{position:absolute;inset:0;border:0;outline:0;background:var(--field);padding:0 12px;font-size:14px;display:none;color:var(--text)}
+.crumb.edit{border-color:var(--field-line);box-shadow:inset 0 -2px 0 var(--accent)}
+.crumb.edit input{display:block}
+.refresh{left:687px}
+.srch{position:absolute;left:727px;top:47px;width:260px;height:33px;background:var(--field);border:1px solid var(--field-line);border-radius:5px;
+  display:flex;align-items:center;gap:8px;padding:0 4px 0 10px;transition:left .15s ease,width .15s ease;cursor:text;z-index:3}
+.srch .mg{color:var(--text2)}
+.srch input{flex:1;min-width:0;border:0;outline:0;background:transparent;font-size:14px;height:30px;padding:0;color:var(--text)}
+.srch input::placeholder{color:var(--text2)}
+.srch .k{height:24px;padding:0 8px;border-radius:12px;border:1px solid var(--pill-line);background:var(--pill);color:var(--text2);font-size:11.5px;display:flex;align-items:center;white-space:nowrap}
+.srch .clr{width:24px;height:24px;border:0;background:transparent;border-radius:4px;display:none;place-items:center;color:var(--text2);cursor:pointer}
+.srch.focus{box-shadow:inset 0 -2px 0 var(--accent)}
+.srch.focus .mg{color:var(--accent)}
+.srch.wide{left:110px;width:877px}
+.srch.hasq .clr{display:grid}
+.srch .scope{display:none;align-items:center;gap:4px;height:22px;padding:0 7px 0 5px;border-radius:4px;background:var(--note);color:var(--text2);font-size:12px;white-space:nowrap}
+.srch.wide .scope{display:inline-flex}
+.hide{opacity:0;pointer-events:none}
+
+.strip{position:absolute;left:0;right:0;top:86px;height:36px;display:flex;align-items:center;gap:6px;padding:0 0 0 17px;border-bottom:1px solid var(--divider)}
+.strip .cap{color:var(--text2);font-size:14px;margin-right:16px;white-space:nowrap}
+.strip .lt{color:var(--text2);opacity:.5;margin-right:4px}
+.chip{height:28px;display:flex;align-items:center;gap:6px;padding:0 4px 0 9px;background:var(--chip);border:1px solid var(--chip);border-radius:5px;white-space:nowrap;color:var(--text)}
+.chip .ak{height:20px;padding:0 7px;border-radius:10px;background:var(--pill);border:1px solid var(--pill-line);color:var(--text2);font-size:11.5px;display:flex;align-items:center;margin-left:14px}
+.chip.cur{background:var(--pill-sel);border-color:var(--pill-sel-line)}
+.strip .chips{flex:1;min-width:0;display:flex;gap:6px;overflow:hidden;-webkit-mask:linear-gradient(90deg,#000 88%,transparent);mask:linear-gradient(90deg,#000 88%,transparent)}
+.strip .rt{width:24px;height:36px;display:grid;place-items:center;color:var(--text2)}
+.chip .cu{font-size:11px;color:var(--accent);margin-left:-2px}
+.gocur{height:28px;display:flex;align-items:center;gap:7px;padding:0 5px 0 8px;margin-right:10px;border-radius:5px;border:1px solid var(--btn-line);background:var(--btn);color:var(--text);white-space:nowrap;cursor:pointer}
+.gocur .ak{height:20px;padding:0 7px;border-radius:10px;background:var(--pill);border:1px solid var(--pill-line);color:var(--text2);font-size:11.5px;display:flex;align-items:center}
+.notice{position:absolute;left:0;right:0;top:122px;height:32px;display:none;align-items:center;gap:10px;padding:0 8px 0 17px;background:var(--pill-sel);border-bottom:1px solid var(--divider);font-size:13px;color:var(--text)}
+.stage.notice-on .notice{display:flex}
+.stage.notice-on .side,.stage.notice-on .main{top:154px}
+.notice .nb2{height:24px;padding:0 10px;border-radius:5px;border:1px solid var(--accent);background:var(--card);color:var(--accent);font-weight:600;display:flex;align-items:center;gap:6px;cursor:pointer}
+.notice .nx{margin-left:auto;width:26px;height:26px;border-radius:5px;display:grid;place-items:center;color:var(--text2);cursor:pointer}
+
+/* ---------- body ---------- */
+.side{position:absolute;left:0;top:122px;width:200px;bottom:100px;padding:6px 6px 0 10px;overflow:hidden}
+.side .sb{position:absolute;right:0;top:4px;width:3px;height:90px;border-radius:2px;background:var(--text2);opacity:.45}
+.side h4{display:flex;align-items:center;justify-content:space-between;margin:12px 6px 6px 7px;font-weight:600;font-size:13.5px;color:var(--text2)}
+.side .it{display:flex;align-items:center;gap:10px;height:32px;margin:0 6px 2px 14px;padding:0 10px;border-radius:5px;white-space:nowrap;color:var(--text)}
+.side .it.on{background:var(--side-sel)}
+.main{position:absolute;left:212px;right:5px;top:122px;bottom:100px}
+.tools{position:absolute;left:10px;right:0;top:8px;height:30px;display:flex;align-items:center;gap:8px}
+.tb{height:28px;display:flex;align-items:center;gap:7px;padding:0 9px;border-radius:5px;background:var(--btn);border:1px solid var(--btn-line);white-space:nowrap;color:var(--text)}
+.tb .kk{height:18px;padding:0 6px;border-radius:4px;border:1px solid var(--text2);font-size:11px;color:var(--text2);display:flex;align-items:center;opacity:.8}
+.fp{height:26px;display:flex;align-items:center;gap:8px;padding:0 11px;border-radius:13px;border:1px solid var(--btn-line);background:var(--btn);color:var(--text2);white-space:nowrap;font-size:13px}
+.fp.on{background:var(--pill-sel);border-color:var(--pill-sel-line);color:var(--accent)}
+.fp .c{font-size:12px;opacity:.85}
+.fp.q{background:var(--pill-sel);border-color:var(--pill-sel-line);color:var(--accent);padding-right:5px}
+.fp.q .x{width:18px;height:18px;border-radius:9px;display:grid;place-items:center}
+.tic{width:32px;height:30px;display:grid;place-items:center;color:var(--text2);border-radius:5px}
+.vseg{display:flex;background:var(--chip);border-radius:6px;padding:2px}
+.vseg span{width:32px;height:28px;display:grid;place-items:center;border-radius:5px;color:var(--text2)}
+.vseg span.on{background:var(--pill-sel);color:var(--accent)}
+.card{position:absolute;left:0;right:0;top:44px;bottom:6px;background:var(--card);border:1px solid var(--card-line);border-radius:6px;overflow:hidden}
+.card.focus{border-color:var(--card-focus)}
+.hdr{display:grid;grid-template-columns:1fr 168px 150px 80px;height:31px;align-items:center;padding:0 16px 0 20px;border-bottom:1px solid var(--hdr-line);font-weight:600;font-size:14px}
+.hdr span{display:flex;align-items:center;gap:6px}
+.hdr .sorted{color:var(--accent)}
+.hdr .r{justify-content:flex-end}
+.rows{padding:2px 12px}
+.row{display:grid;grid-template-columns:1fr 168px 150px 80px;height:32px;margin-bottom:2px;align-items:center;padding:0 4px 0 8px;border-radius:6px}
+.row .n{display:flex;align-items:center;gap:10px;min-width:0}
+.row .n span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .n .ext{color:var(--text2)}
+.row .m{color:var(--text2)}
+.row .m.r{text-align:right}
+.row .ty{display:flex;align-items:center;gap:8px;color:var(--text2)}
+.row .ty i{font-style:normal;height:20px;padding:0 6px;border-radius:4px;background:var(--note);color:var(--text2);font-size:11.5px;display:flex;align-items:center}
+.row.sel{background:var(--row-sel)}
+.row.sel .ty i{background:rgba(0,111,196,.12)}
+.row.dim{opacity:.4}
+mark{background:var(--mark);color:inherit;border-radius:3px;padding:0 1px}
+.empty{padding:70px 20px;text-align:center;color:var(--text2)}
+.empty b{display:block;color:var(--text);font-size:15px;font-weight:600;margin-bottom:4px}
+
+/* ---------- footer (two 46-DIP rows over a hairline) ---------- */
+.foot{position:absolute;left:0;right:0;bottom:0;height:100px;border-top:1px solid var(--divider)}
+.fr{position:absolute;left:17px;right:16px;display:flex;align-items:center;gap:12px}
+.fr1{top:11px;height:34px}
+.fr2{top:56px;height:34px}
+.fr .lb{color:var(--text);white-space:nowrap;min-width:72px}
+.inp{height:34px;display:flex;align-items:center;padding:0 12px;background:var(--field);border:1px solid var(--field-line);border-radius:5px;color:var(--text);white-space:nowrap;overflow:hidden}
+.inp.fn{flex:1}
+.inp.ty{width:262px;color:var(--text2);justify-content:space-between}
+.status{flex:1;display:flex;align-items:center;gap:10px;color:var(--text2);white-space:nowrap;overflow:hidden;font-size:13.5px}
+.status b{font-weight:400;color:var(--text)}
+.btn{width:120px;height:32px;border-radius:5px;border:1px solid var(--btn-line);background:var(--btn);display:grid;place-items:center;color:var(--text)}
+.btn.pri{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+
+/* ---------- jump panel: mirrors DrawPickerJump (row 46, header 24, foot 36, radius 10) ---------- */
+.jp{position:absolute;left:110px;top:84px;width:660px;max-height:548px;display:none;flex-direction:column;background:var(--flyout);border:1px solid var(--flyout-line);
+  border-radius:10px;z-index:10;box-shadow:0 2px 3px rgba(0,0,0,.035),0 5px 7px rgba(0,0,0,.035),0 9px 12px rgba(0,0,0,.035),0 14px 30px rgba(0,0,0,.06)}
+:root[data-theme="dark"] .jp{box-shadow:0 14px 34px rgba(0,0,0,.5),0 2px 6px rgba(0,0,0,.35)}
+.jp.show{display:flex}
+.jb{overflow:auto;padding:6px 0;scrollbar-width:thin}
+.gh{height:24px;display:flex;align-items:center;gap:6px;padding:0 16px;color:var(--faint);font-size:12px}
+.gh .bdg{margin-left:auto;height:18px;padding:0 8px;border-radius:9px;background:var(--note);color:var(--text2);font-size:11.5px;display:flex;align-items:center;white-space:nowrap}
+.gh .bdg.lnk{color:var(--accent);cursor:pointer}
+.gh .bdg.acc{background:rgba(0,111,196,.10);color:var(--accent)}
+.jr{position:relative;height:46px;margin:0 6px;border-radius:7px;display:flex;align-items:center;gap:12px;padding:0 12px;cursor:default}
+.jr:hover{background:var(--jhot)}
+.jr.on{background:var(--jsel)}
+.jr .tx{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center}
+.jr .n{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:14px;line-height:21px}
+.jr .p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px;line-height:17px;color:var(--text2)}
+.jr .nt{height:20px;padding:0 7px;border-radius:4px;background:var(--note);color:var(--text2);font-size:12px;display:flex;align-items:center;white-space:nowrap}
+.jr .ky{height:20px;padding:0 6px;border-radius:4px;border:1px solid var(--key-line);color:var(--text2);font-size:12px;display:flex;align-items:center;white-space:nowrap}
+.jr .sv{display:none;height:24px;padding:0 9px;border-radius:5px;border:1px solid var(--pill-sel-line);background:var(--card);color:var(--accent);font-size:12px;align-items:center;gap:6px;white-space:nowrap;cursor:pointer}
+.jr.on .sv{display:flex}
+.jr .act{display:none;height:20px;padding:0 7px;border-radius:4px;background:var(--accent);color:#fff;font-size:12px;align-items:center;white-space:nowrap}
+.jr.on .act{display:flex}
+.jr.on .ky.alt{display:none}
+.jr .fx{display:none;width:22px;height:22px;border-radius:4px;place-items:center;color:var(--text2);cursor:pointer}
+.jr:hover .fx{display:grid}
+.jr .fx:hover{background:var(--note);color:var(--text)}
+.jr .ar{color:var(--text2);opacity:.0}
+.jr.on .ar{opacity:.8}
+.jr.best{height:54px}
+.jr.best .n{font-weight:600;font-size:14.5px}
+.jdiv{height:1px;background:var(--divider);margin:4px 1px 3px}
+.skel{height:46px;margin:0 6px;display:flex;align-items:center;gap:12px;padding:0 12px}
+.skel .bx{width:16px;height:16px;border-radius:4px;background:var(--note)}
+.skel .ln{height:9px;border-radius:5px;background:linear-gradient(90deg,var(--note),transparent,var(--note));background-size:200% 100%;animation:sh 1.1s linear infinite}
+@keyframes sh{to{background-position:-200% 0}}
+.spin{width:11px;height:11px;border-radius:50%;border:1.5px solid var(--note);border-top-color:var(--accent);animation:sp .7s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+.jempty{height:40px;display:flex;align-items:center;padding:0 16px;color:var(--text2)}
+.jf{height:36px;flex:none;overflow:hidden;display:flex;align-items:center;gap:14px;padding:0 14px;border-top:1px solid var(--divider);color:var(--faint);font-size:12px;white-space:nowrap}
+.jf span{display:inline-flex;align-items:center;gap:5px}
+.jf .kc{height:18px;padding:0 5px;border-radius:4px;border:1px solid var(--key-line);color:var(--text2);display:inline-flex;align-items:center}
+.jf .r{margin-left:auto}
+
+.toast{position:absolute;left:50%;bottom:112px;transform:translate(-50%,8px);opacity:0;transition:.16s;background:var(--text);color:var(--page);padding:7px 14px;border-radius:6px;font-size:12.5px;z-index:30;pointer-events:none;white-space:nowrap}
+.toast.show{opacity:.94;transform:translate(-50%,0)}
+.badge-old{position:absolute;z-index:20;width:20px;height:20px;border-radius:10px;background:#C42B1C;color:#fff;font:700 11.5px/20px var(--font);text-align:center;box-shadow:0 0 0 3px rgba(196,43,28,.18);display:none}
+[data-ver="old"] .badge-old{display:block}
+
+/* ---------- notes ---------- */
+.notes{max-width:1500px;margin:26px auto 48px;padding:0 22px}
+.notes h2{font-size:15px;margin:0 0 6px}
+.notes p{margin:0 0 10px;opacity:.75;font-size:12.5px}
+.tbl{width:100%;border-collapse:separate;border-spacing:0;background:#fff;border:1px solid #E5EAE3;border-radius:8px;overflow:hidden;font-size:12.5px;color:#303B50}
+:root[data-theme="dark"] .tbl{background:#232323;border-color:#333;color:#eee}
+.tbl th{text-align:left;font-weight:600;background:#F1F3EE;padding:8px 12px;border-bottom:1px solid #E5EAE3;color:#66748A}
+:root[data-theme="dark"] .tbl th{background:#1A1A1A;border-color:#333;color:#aaa}
+.tbl td{vertical-align:top;padding:9px 12px;border-bottom:1px solid #E5EAE3}
+:root[data-theme="dark"] .tbl td{border-color:#2E2E2E}
+.tbl tr:last-child td{border-bottom:0}
+.tbl td:first-child{width:26px;color:#C42B1C;font-weight:700}
+.tbl td:last-child{color:#2F7A4F}
+:root[data-theme="dark"] .tbl td:last-child{color:#7FCB98}
+.tbl code{font:11.5px var(--mono);background:rgba(127,127,127,.12);padding:0 4px;border-radius:3px}
+</style>
+</head>
+<body>
+<div class="top">
+  <h1>打开 / 保存对话框 · 统一“搜索或跳转”<small>按真实界面 1:1 还原 · 可直接打字、↑↓、Enter、Tab、Esc、Ctrl+K / Ctrl+L / Alt 1–6</small></h1>
+  <div class="sp"></div>
+  <span class="lbl">版本</span>
+  <div class="seg" id="segVer"><button data-v="new" aria-pressed="true">改进后</button><button data-v="old">现状</button></div>
+  <span class="lbl">模式</span>
+  <div class="seg" id="segMode"><button data-v="open" aria-pressed="true">打开</button><button data-v="save">保存</button><button data-v="folder">选择文件夹</button></div>
+  <span class="lbl">主题</span>
+  <div class="seg" id="segTheme"><button data-v="light" aria-pressed="true">浅色</button><button data-v="dark">深色</button></div>
+  <span class="lbl">缩放</span>
+  <div class="seg" id="segZoom"><button data-v="fit" aria-pressed="true">适应</button><button data-v="1">100%</button><button data-v="1.5">150%</button></div>
+</div>
+
+<div class="presets" id="presets">
+  <span class="lbl">试试：</span>
+  <button data-q="jg">拼音首字母 <code>jg</code></button>
+  <button data-q="jzjg">拼音 <code>jzjg</code></button>
+  <button data-q="海报">中文 <code>海报</code></button>
+  <button data-q="项目\jg">路径片段 <code>项目\jg</code></button>
+  <button data-q="%USERPROFILE%\Desktop">直接路径 <code>%USERPROFILE%\Desktop</code></button>
+  <button data-q="D:\素材\">展开文件夹 <code>D:\素材\</code></button>
+  <button data-q="">空框聚焦</button>
+  <button data-notice="1">自动跳转提示</button>
+</div>
+
+<div class="stagewrap"><div class="stage" id="stage">
+  <!-- title -->
+  <div class="ttl">
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--accent)" stroke-width="1.2"><path d="M4 1.8h5.2L12.6 5v9.2H4z"/><path d="M9 1.8V5h3.6"/></svg>
+    <b id="ttlText">打开</b>
+    <span class="app"><i>Ps</i>Photoshop</span>
+    <span class="x"><svg width="10" height="10" viewBox="0 0 10 10" stroke="currentColor" stroke-width="1"><path d="M1 1l8 8M9 1L1 9"/></svg></span>
+  </div>
+  <!-- nav -->
+  <span class="nb" style="left:3px"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M14 8H2.5M7 3.5L2.5 8 7 12.5"/></svg></span>
+  <span class="nb dim" style="left:37px"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8h11.5M9 3.5L13.5 8 9 12.5"/></svg></span>
+  <span class="nb" style="left:71px"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M8 14V2.5M3.5 7L8 2.5 12.5 7"/></svg></span>
+  <div class="crumb" id="crumb">
+    <span class="seg2 fade">工作 (D:)</span><span class="chev">›</span>
+    <span class="seg2">项目</span><span class="chev">›</span>
+    <span class="seg2">2026</span><span class="chev">›</span>
+    <span class="seg2">海报</span>
+    <span class="chev tail" style="padding:0 6px">›</span>
+    <input id="addr" spellcheck="false" autocomplete="off">
+  </div>
+  <span class="nb refresh" id="refresh"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.8"/><path d="M11.9 1.8v2.8H9.1"/></svg></span>
+  <div class="srch" id="srch">
+    <svg class="mg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><circle cx="6.8" cy="6.8" r="4.6"/><path d="M10.3 10.3L14 14"/></svg>
+    <span class="scope" id="scope"></span>
+    <input id="q" spellcheck="false" autocomplete="off">
+    <button class="clr" id="clr" tabindex="-1"><svg width="10" height="10" viewBox="0 0 10 10" stroke="currentColor" stroke-width="1.1"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7"/></svg></button>
+    <span class="k" id="kHint">Ctrl+K</span>
+  </div>
+  <!-- strip -->
+  <div class="strip" id="strip"></div>
+  <div class="notice" id="notice"></div>
+  <!-- side -->
+  <div class="side" id="side"></div>
+  <!-- main -->
+  <div class="main">
+    <div class="tools" id="tools"></div>
+    <div class="card" id="card">
+      <div class="hdr"><span id="hName" class="sorted">名称 <svg width="9" height="9" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M2 6.5L5 3.5 8 6.5"/></svg></span><span>修改日期</span><span>类型</span><span class="r">大小</span></div>
+      <div class="rows" id="rows"></div>
+    </div>
+  </div>
+  <!-- footer -->
+  <div class="foot">
+    <div class="fr fr1" id="fr1"></div>
+    <div class="fr fr2" id="fr2"></div>
+  </div>
+  <!-- jump panel -->
+  <div class="jp" id="jp"><div class="jb" id="jb"></div><div class="jf" id="jf"></div></div>
+
+  <span class="badge-old" style="left:964px;top:38px">1</span>
+  <span class="badge-old" style="left:670px;top:38px">2</span>
+  <span class="badge-old" style="left:96px;top:110px;display:none" id="b3">3</span>
+  <div class="toast" id="toast"></div>
+</div></div>
+
+<div class="notes">
+  <h2>用户为什么觉得接管后的对话框搜索不如跳转条好用</h2>
+  <p>对照 <code>src/app/dialog_jump.cpp</code>（跳转条）与 <code>src/ui/folder_picker_dialog.cpp</code>、<code>src/picker_inprocess/picker_jump_context.cpp</code>（接管对话框）。切到“现状”可以看到 ①② 标注的位置；在地址栏输入（Ctrl+L）会出现现有的跳转面板。</p>
+  <table class="tbl">
+    <tr><th></th><th>现状（代码）</th><th>跳转条</th><th>效果图里的改法</th></tr>
+    <tr><td>1</td><td>右上角“在 海报 中搜索”（Ctrl+K/F/E）只按名称筛选当前文件夹：<code>search_text_</code> → 180 ms → <code>options_.search</code> → <code>Reload()</code>；Enter 只是把焦点移到列表。用户自然会在这里打字。</td><td>只有一个框，已知文件夹、索引、拼音都在里面。</td><td>Ctrl+K / F / L 进入同一个框，搜索框向左展开盖住面包屑；当前文件夹的匹配项成为面板里的一组，同时同步筛选列表（工具栏出现“匹配 jg”胶囊）。</td></tr>
+    <tr><td>2</td><td>全局跳转只在地址栏：<code>jump_.open = address_editing_ &amp;&amp; … &amp;&amp; !JumpLooksLikePath(query)</code>，只要出现 <code>\ / : %</code> 或以 <code>.</code> 开头，面板就关闭。</td><td><code>JumpMatchRank</code> 支持 <code>项目\jg</code>；<code>ResolveTypedJumpPath</code> 直接解析盘符、UNC 和 <code>%ENV%</code>。</td><td>路径片段照常匹配；完整路径或环境变量作为“直接路径”置顶，Enter 直达。</td></tr>
+    <tr><td>3</td><td>按来源 <code>stable_sort</code>（已打开 → 最近 → 收藏 → 索引）；已打开文件夹和上次位置只用 <code>JumpMatchesFolder</code> 判断是否包含，不排名次；默认选中第一行。</td><td>按匹配等级 0–6 排序，同级再按常去次数（<code>ByScore</code>）。</td><td>所有来源统一排名，第一行是“最佳匹配”，组头写明命中原因；来源只作为行尾的 note 显示。</td></tr>
+    <tr><td>4</td><td><code>JumpContext</code> 的本地候选只有本程序历史加 Pulse 置顶文件夹（<code>if (entry.pinned)</code>），Pulse 最近文件夹不参与。</td><td><code>ctx.folders</code> 全部参与。</td><td>两边共用同一份候选和排序。</td></tr>
+    <tr><td>5</td><td><code>JumpContext::Search</code> 在后台发布本次查询之前返回空，<code>try_to_lock</code> 失败时也返回空，每按一个键列表都会先空一下。</td><td>本地结果同步显示，索引结果追加，保留选中项。</td><td>本地结果即时出现；索引组先显示占位，结果到达后追加，选中行不跳。</td></tr>
+    <tr><td>6</td><td>面板只在 <code>!query.empty()</code> 时打开。</td><td>空框聚焦时列出“常去”。</td><td>空框聚焦显示本程序常去、已打开（Alt 1–6）和快速访问。</td></tr>
+  </table>
+</div>
+
+<script>
+(function(){
+/* ======================= data ======================= */
+const PY={海:'hai',报:'bao',主:'zhu',视:'shi',觉:'jue',竖:'shu',版:'ban',结:'jie',构:'gou',线:'xian',稿:'gao',金:'jin',句:'ju',排:'pai',素:'su',材:'cai',清:'qing',单:'dan',参:'can',考:'kao',图:'tu',字:'zi',体:'ti',下:'xia',载:'zai',建:'jian',筑:'zhu',纹:'wen',理:'li',交:'jiao',付:'fu',桌:'zhuo',面:'mian',文:'wen',档:'dang',融:'rong',街:'jie',路:'lu',演:'yan',旧:'jiu',节:'jie',点:'dian',详:'xiang',说:'shuo',明:'ming',计:'ji',算:'suan',书:'shu',通:'tong',分:'fen',析:'xi',绿:'lv',谷:'gu',终:'zhong',模:'mo',板:'ban',属:'shu',包:'bao',项:'xiang',目:'mu',客:'ke',户:'hu',备:'bei',份:'fen',城:'cheng',市:'shi',更:'geng',新:'xin',效:'xiao',果:'guo'};
+const CUR='D:\\项目\\2026\\海报';
+const CURFILES=[
+  {name:'参考图',dir:true,date:'昨天 18:20',type:'文件夹',size:''},
+  {name:'海报_主视觉.psd',date:'今天 09:12',type:'PSD',tn:'Photoshop 图像',size:'248 MB'},
+  {name:'海报_竖版.psd',date:'昨天 21:47',type:'PSD',tn:'Photoshop 图像',size:'196 MB'},
+  {name:'结构线稿.png',date:'11/28 15:03',type:'PNG',tn:'PNG 图像',size:'3.1 MB'},
+  {name:'金句排版.ai',date:'11/27 11:40',type:'AI',tn:'Illustrator',size:'12 MB'},
+  {name:'素材清单.xlsx',date:'11/26 10:05',type:'XLSX',tn:'Excel 工作表',size:'48 KB'},
+  {name:'效果图_0.jpg',date:'11/25 17:22',type:'JPG',tn:'JPEG 图像',size:'1.8 MB'}
+].map(f=>({...f,path:CUR+'\\'+f.name,src:'cur',dir:!!f.dir}));
+const KNOWN=[
+  {name:'海报',path:CUR,dir:true,src:'open',alt:1,current:true},
+  {name:'字体',path:'D:\\素材\\字体',dir:true,src:'open',alt:2},
+  {name:'Downloads',label:'下载',path:'C:\\Users\\SS\\Downloads',dir:true,src:'explorer',alt:3,window:true},
+  {name:'pulse',path:'D:\\pulse',dir:true,src:'open',alt:4},
+  {name:'交付',path:'E:\\客户\\绿谷\\交付',dir:true,src:'freq',freq:5,alt:5},
+  {name:'dist',path:'D:\\pulse\\dist',dir:true,src:'explorer',alt:6,window:true},
+  {name:'建筑结构图',path:'D:\\项目\\2026\\建筑结构图',dir:true,src:'freq',freq:12},
+  {name:'纹理',path:'D:\\素材\\纹理',dir:true,src:'freq',freq:8},
+  {name:'Desktop',label:'桌面',path:'C:\\Users\\SS\\Desktop',dir:true,src:'pinned'},
+  {name:'Documents',label:'文档',path:'C:\\Users\\SS\\Documents',dir:true,src:'pinned'},
+  {name:'素材',path:'D:\\素材',dir:true,src:'pinned'},
+  {name:'金融街路演',path:'D:\\项目\\2026\\金融街路演',dir:true,src:'recent'}
+];
+// The open-folder strip only lists real open locations (tabs + Explorer windows).
+KNOWN.find(k=>k.name==='交付').src='open';
+const INDEX=[
+  {name:'建筑结构图_旧',path:'D:\\项目\\2025\\建筑结构图_旧',dir:true},
+  {name:'节点详图',path:'D:\\项目\\2026\\建筑结构图\\节点详图',dir:true},
+  {name:'结构说明.pdf',path:'D:\\项目\\2026\\建筑结构图\\结构说明.pdf'},
+  {name:'结构计算书.docx',path:'E:\\备份\\结构计算书.docx'},
+  {name:'交通结构分析.psd',path:'D:\\项目\\2025\\城市更新\\交通结构分析.psd'},
+  {name:'绿谷海报终稿.psd',path:'E:\\客户\\绿谷\\交付\\绿谷海报终稿.psd'},
+  {name:'海报模板',path:'D:\\素材\\海报模板',dir:true},
+  {name:'金属纹理包',path:'D:\\素材\\纹理\\金属纹理包',dir:true},
+  {name:'结构',path:'D:\\项目\\2025\\城市更新\\结构',dir:true},
+  {name:'海报_竖版_备份.psd',path:'E:\\备份\\海报_竖版_备份.psd'}
+].map(x=>({...x,dir:!!x.dir,src:'index'}));
+
+const kid=(base,list)=>list.map(x=>typeof x==='string'?{name:x,dir:!/\.[a-z0-9]+$/i.test(x)}:x).map(x=>({...x,path:(base.endsWith('\\')?base:base+'\\')+x.name,src:'child'}));
+const CHILDREN={};
+CHILDREN['D:\\']=kid('D:\\',['项目','素材','pulse']);
+CHILDREN['D:\\项目']=kid('D:\\项目',['2025','2026']);
+CHILDREN['D:\\项目\\2026']=kid('D:\\项目\\2026',['海报','建筑结构图','金融街路演','预算.xlsx']);
+CHILDREN['D:\\项目\\2026\\建筑结构图']=kid('D:\\项目\\2026\\建筑结构图',['节点详图','平面图','结构说明.pdf','荷载计算.xlsx']);
+CHILDREN['D:\\素材']=kid('D:\\素材',['字体','纹理','海报模板','图标库','素材清单_总.xlsx']);
+CHILDREN['D:\\素材\\纹理']=kid('D:\\素材\\纹理',['金属纹理包','纸张','木纹_01.jpg']);
+CHILDREN['C:\\Users\\SS\\Desktop']=kid('C:\\Users\\SS\\Desktop',['截图','临时','绿谷海报_v2.psd']);
+CHILDREN['E:\\客户\\绿谷\\交付']=kid('E:\\客户\\绿谷\\交付',['绿谷海报终稿.psd','绿谷_竖版.psd','交付清单.pdf']);
+const RECENTFILES=[
+  {name:'绿谷海报_v2.psd',path:'C:\\Users\\SS\\Desktop\\绿谷海报_v2.psd',dir:false,src:'recentfile',when:'昨天'},
+  {name:'交通结构分析.psd',path:'D:\\项目\\2025\\城市更新\\交通结构分析.psd',dir:false,src:'recentfile',when:'3 天前'}
+];
+const $=id=>document.getElementById(id);
+const st={notice:true,ver:'new',mode:'open',q:'',active:false,sel:0,local:[],idx:[],pending:false,ms:0,expanded:{},picked:CUR+'\\海报_主视觉.psd',fn:'海报_主视觉.psd',timer:0,
+          oldQ:'',oldAddr:false,addrQ:'',oldRows:[],oldSel:0,oldFlicker:false,listQ:''};
+
+/* ======================= matching (JumpMatchRank levels) ======================= */
+function pyOf(t){const ini=[],full=[];for(const c of t){const p=PY[c];if(p){ini.push(p[0]);full.push(p);}else{const l=c.toLowerCase();ini.push(l);full.push(l);}}return{ini,full};}
+const WHY=['名称完全一致','名称开头','词开头','名称包含','拼音开头','拼音'];
+function matchText(text,q){
+  const t=text.toLowerCase();
+  if(t===q)return{r:0,s:0,l:text.length};
+  if(t.startsWith(q))return{r:1,s:0,l:q.length};
+  for(let i=1;i<t.length;i++)if(/[\s_\-.]/.test(t[i-1])&&t.startsWith(q,i))return{r:2,s:i,l:q.length};
+  const i=t.indexOf(q);if(i>=0)return{r:3,s:i,l:q.length};
+  if(!/^[a-z]+$/.test(q))return null;
+  const p=pyOf(text),ini=p.ini.join('');let fs='';const offs=[];
+  p.full.forEach((s,ci)=>{for(let x=0;x<s.length;x++)offs.push(ci);fs+=s;});
+  const j=ini.indexOf(q),k=fs.indexOf(q);
+  if(j===0)return{r:4,s:0,l:q.length,why:'拼音首字母'};
+  if(k===0)return{r:4,s:0,l:offs[q.length-1]+1,why:'全拼开头'};
+  if(j>0)return{r:5,s:j,l:q.length,why:'拼音首字母'};
+  if(k>0)return{r:5,s:offs[k],l:offs[k+q.length-1]-offs[k]+1,why:'全拼'};
+  return null;
+}
+const disp=it=>it.label||it.name;
+function bestOf(it,w){let a=matchText(disp(it),w);if(!a&&it.label){a=matchText(it.name,w);if(a)a.s=-1;}if(!a)return null;a.why=a.why||WHY[a.r];return a;}
+const parentOf=p=>p.slice(0,p.lastIndexOf('\\'));
+function rankItem(it,query){
+  const words=query.toLowerCase().split(/\s+/).filter(Boolean);let worst=null,last=null;
+  for(const w of words){
+    let res;
+    if(w.includes('\\')){
+      const cut=w.lastIndexOf('\\'),head=w.slice(0,cut),tail=w.slice(cut+1);
+      if(!tail)return null;
+      const par=parentOf(it.path).toLowerCase();
+      const ok=!head||par.includes(head)||(/^[a-z]+$/.test(head)&&pyOf(par).ini.join('').includes(head));
+      if(!ok)return null;
+      res=bestOf(it,tail);if(!res)return null;res={...res,why:'路径片段 · '+res.why};
+    }else{res=bestOf(it,w);if(!res)return null;}
+    if(!worst||res.r>worst.r)worst=res;last=res;
+  }
+  return worst?{item:it,r:worst.r,why:worst.why,s:last.s,l:last.l}:null;
+}
+function directPath(q){
+  if(!/^([a-zA-Z]:\\|\\\\|%)/.test(q))return null;
+  let p=q.replace(/%USERPROFILE%/i,'C:\\Users\\SS').replace(/%APPDATA%/i,'C:\\Users\\SS\\AppData\\Roaming').replace(/%TEMP%/i,'C:\\Users\\SS\\AppData\\Local\\Temp');
+  if(p.includes('%'))return null;
+  p=p.replace(/\\+$/,'');if(/^[a-zA-Z]:$/.test(p))p+='\\';
+  const leaf=p.slice(p.lastIndexOf('\\')+1)||p;
+  return{name:leaf,path:p,dir:!/\.[a-z0-9]{2,5}$/i.test(leaf),src:'direct'};
+}
+const same=(a,b)=>a.toLowerCase()===b.toLowerCase();
+function computeLocal(q){
+  const out=[];const d=directPath(q);let hit=false;
+  for(const it of [...KNOWN,...CURFILES]){
+    if(d&&same(it.path,d.path)){out.push({item:it,r:-1,why:'直接路径',s:0,l:0});hit=true;continue;}
+    const h=rankItem(it,q);if(h)out.push(h);
+  }
+  if(d&&!hit)out.push({item:d,r:-1,why:'直接路径',s:0,l:0});
+  return out;
+}
+const computeIndex=q=>INDEX.map(it=>rankItem(it,q)).filter(Boolean);
+const SRCW={direct:-1,open:0,explorer:0,freq:1,cur:1,pinned:2,recent:3,index:4};
+const cmp=(a,b)=>a.r-b.r||(b.item.freq||0)-(a.item.freq||0)||SRCW[a.item.src]-SRCW[b.item.src];
+const modeOk=it=>st.mode==='open'||it.dir;
+
+/* ======================= icons ======================= */
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function hl(t,s,l){if(s==null||s<0||!l)return esc(t);return esc(t.slice(0,s))+'<mark>'+esc(t.slice(s,s+l))+'</mark>'+esc(t.slice(s+l));}
+const IC={
+  folderLine:(c='currentColor')=>`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="${c}" stroke-width="1.4" stroke-linejoin="round"><path d="M1.8 4.2c0-.6.4-1 1-1h3.3l1.4 1.5h5.7c.6 0 1 .4 1 1v6.6c0 .6-.4 1-1 1H2.8c-.6 0-1-.4-1-1z"/></svg>`,
+  fileLine:(c='currentColor')=>`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="${c}" stroke-width="1.4" stroke-linejoin="round"><path d="M3.5 1.8h5.4l3.6 3.6v8.8h-9z"/><path d="M8.7 1.8v3.8h3.8"/></svg>`,
+  windowLine:(c='currentColor')=>`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="${c}" stroke-width="1.4"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.6"/><path d="M1.8 5.8h12.4"/></svg>`,
+  goLine:(c='currentColor')=>`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="${c}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 8h10M9 4.5L12.5 8 9 11.5"/></svg>`,
+  newFolder:(c='currentColor')=>`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="${c}" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"><path d="M14.2 8V5.7c0-.6-.4-1-1-1H7.5L6.1 3.2H2.8c-.6 0-1 .4-1 1v7.6c0 .6.4 1 1 1H8"/><path d="M12 10v4M10 12h4"/></svg>`,
+  bolt:`<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"><path d="M6.8 1L2.5 6.8h3.2L5.2 11l4.3-5.8H6.3z"/></svg>`,
+  hist:`<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M2 6a4 4 0 1 0 1.2-2.85"/><path d="M2 1.8v2h2M6 3.6V6l1.6 1"/></svg>`,
+  star:`<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"><path d="M6 1.2l1.5 3.1 3.3.4-2.4 2.3.6 3.3L6 8.7 3 10.3l.6-3.3-2.4-2.3 3.3-.4z"/></svg>`,
+  pc:`<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><rect x="1.2" y="1.8" width="9.6" height="6.4" rx="1"/><path d="M4 10.4h4M6 8.2v2.2"/></svg>`,
+  target:`<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><circle cx="6" cy="6" r="4.6"/><circle cx="6" cy="6" r="1.6"/></svg>`,
+  here:`<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"><path d="M1.2 3.2c0-.5.3-.8.8-.8h2.6l1 1.1h4.4c.5 0 .8.3.8.8v4.9c0 .5-.3.8-.8.8H2c-.5 0-.8-.3-.8-.8z"/></svg>`,
+  fileG:`<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"><path d="M2.6 1.2h4.2l2.6 2.6v7H2.6z"/><path d="M6.6 1.2V4h2.8"/></svg>`,
+  // Shell-like colored icons used by the list and sidebar.
+  folderC:(s=18)=>`<svg width="${s}" height="${s}" viewBox="0 0 20 20"><path d="M1.5 4.6c0-.8.6-1.4 1.4-1.4h4.6l1.8 2h7.8c.8 0 1.4.6 1.4 1.4v8.8c0 .8-.6 1.4-1.4 1.4H2.9c-.8 0-1.4-.6-1.4-1.4z" fill="var(--fold-b)"/><path d="M1.5 7.4c0-.6.5-1 1-1h15c.6 0 1 .4 1 1v7.4c0 .8-.6 1.4-1.4 1.4H2.9c-.8 0-1.4-.6-1.4-1.4z" fill="var(--fold-a)"/></svg>`,
+  recentC:`<svg width="18" height="18" viewBox="0 0 20 20"><path d="M1.5 4.6c0-.8.6-1.4 1.4-1.4h4.6l1.8 2h7.8c.8 0 1.4.6 1.4 1.4v8.8c0 .8-.6 1.4-1.4 1.4H2.9c-.8 0-1.4-.6-1.4-1.4z" fill="var(--fold-b)"/><path d="M1.5 7.4c0-.6.5-1 1-1h15c.6 0 1 .4 1 1v7.4c0 .8-.6 1.4-1.4 1.4H2.9c-.8 0-1.4-.6-1.4-1.4z" fill="var(--fold-a)"/><path d="M10 16.2l7.8-7.6c.4.2.7.6.7 1.1v5.1c0 .8-.6 1.4-1.4 1.4z" fill="#3A8EE6"/></svg>`,
+  desk:`<svg width="18" height="18" viewBox="0 0 20 20"><rect x="1.5" y="3" width="17" height="11" rx="1.6" fill="#4CA8F0"/><rect x="2.7" y="4.2" width="14.6" height="8.6" rx=".8" fill="#9FD6FF"/><path d="M7 17h6" stroke="#4CA8F0" stroke-width="1.6" stroke-linecap="round"/></svg>`,
+  dl:`<svg width="18" height="18" viewBox="0 0 20 20"><rect x="2" y="2" width="16" height="16" rx="3.4" fill="#3A8EE6"/><path d="M10 5.5v7M6.8 9.6L10 12.8l3.2-3.2" stroke="#fff" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  docs:`<svg width="18" height="18" viewBox="0 0 20 20"><path d="M1.5 4.6c0-.8.6-1.4 1.4-1.4h4.6l1.8 2h7.8c.8 0 1.4.6 1.4 1.4v8.8c0 .8-.6 1.4-1.4 1.4H2.9c-.8 0-1.4-.6-1.4-1.4z" fill="var(--fold-b)"/><rect x="6" y="5" width="8" height="9" rx=".8" fill="#fff"/><path d="M1.5 9c0-.6.5-1 1-1h15c.6 0 1 .4 1 1v5.8c0 .8-.6 1.4-1.4 1.4H2.9c-.8 0-1.4-.6-1.4-1.4z" fill="var(--fold-a)"/></svg>`,
+  drive:`<svg width="18" height="18" viewBox="0 0 20 20"><rect x="2" y="6" width="16" height="8" rx="2" fill="#8D99A8"/><rect x="2" y="6" width="16" height="4" rx="2" fill="#B5BFCB"/><circle cx="14.5" cy="11.8" r=".9" fill="#5BD08A"/></svg>`,
+  doc:(ext)=>{const c={psd:'#31A8FF',png:'#2F9E6E',jpg:'#2F9E6E',ai:'#FF9A00',xlsx:'#1D7A45',pdf:'#D93A2B',docx:'#2B6CD8'}[ext]||'#9AA3AF';
+    return `<svg width="18" height="18" viewBox="0 0 20 20"><path d="M4.5 1.8h7.3l4 4v12.4h-11.3z" fill="var(--card)" stroke="#A9B0BA" stroke-width="1"/><path d="M11.6 1.8v4.2h4.2" fill="none" stroke="#A9B0BA" stroke-width="1"/><rect x="6.5" y="11" width="7" height="3.6" rx="1" fill="${c}"/></svg>`;}
+};
+const extOf=n=>(n.split('.').pop()||'').toLowerCase();
+function nameHtml(name,h){const dot=name.lastIndexOf('.');
+  if(h)return hl(name,h.s,h.l);
+  if(dot>0)return esc(name.slice(0,dot))+'<span class="ext">'+esc(name.slice(dot))+'</span>';return esc(name);}
+
+/* ======================= static chrome ======================= */
+function renderStrip(){
+  const open=KNOWN.filter(k=>k.alt).sort((a,b)=>a.alt-b.alt);
+  const isNew=st.ver==='new';
+  $('strip').innerHTML=`<span class="cap">已打开的文件夹</span><span class="lt"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M6.5 2L3.5 5l3 3"/></svg></span><span class="chips">`+
+    open.map(k=>`<span class="chip${same(k.path,CUR)?' cur':''}">${k.window?IC.windowLine('var(--text2)'):IC.folderLine('var(--text2)')}${esc(disp(k))}${isNew&&k.current?'<span class="cu">· 当前</span>':''}<span class="ak">Alt ${k.alt}</span></span>`).join('')+
+    `</span><span class="rt"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M3.5 2l3 3-3 3"/></svg></span>`+
+    (isNew?`<span class="gocur" id="gocur" title="跳到 Pulse 当前的文件夹"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="var(--accent)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 8h10M9 4.5L12.5 8 9 11.5"/></svg>Pulse 当前<span class="ak">Ctrl+G</span></span>`:'');
+  const g=$('gocur');if(g)g.onmousedown=e=>{e.preventDefault();goPulseCurrent();};
+}
+function renderNotice(){
+  $('stage').classList.toggle('notice-on',st.notice);
+  $('notice').innerHTML=`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--accent)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 8h10M9 4.5L12.5 8 9 11.5"/></svg><span>已跳到 Pulse 当前文件夹 <b>海报</b></span><span class="nb2" id="undoJump">回到 下载</span><span style="color:var(--text2);font-size:12px">每个窗口只跳一次，你换了位置就不再改动</span><span class="nx" id="noticeX"><svg width="10" height="10" viewBox="0 0 10 10" stroke="currentColor" stroke-width="1.1"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7"/></svg></span>`;
+  $('undoJump').onmousedown=e=>{e.preventDefault();st.notice=false;renderNotice();toast('回到 C:\\Users\\SS\\Downloads（程序原本给的文件夹）');};
+  $('noticeX').onmousedown=e=>{e.preventDefault();st.notice=false;renderNotice();};
+}
+function goPulseCurrent(){st.notice=false;renderNotice();toast('转到 Pulse 当前文件夹 '+CUR+'（Ctrl+G）');if(st.active)deactivate();}
+function renderSide(){
+  const chev='<svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M2 3.5l3 3 3-3"/></svg>';
+  $('side').innerHTML=`<span class="sb"></span>
+    <h4>最近使用${chev}</h4>
+    ${['建筑结构图','海报','纹理','交付','金融街路演'].map(n=>`<div class="it${n==='海报'?' on':''}">${IC.recentC}${n}</div>`).join('')}
+    <h4>快速访问${chev}</h4>
+    <div class="it">${IC.desk}桌面</div><div class="it">${IC.dl}下载</div><div class="it">${IC.docs}文档</div><div class="it">${IC.folderC()}素材</div>
+    <h4>此电脑${chev}</h4>
+    <div class="it">${IC.drive}系统 (C:)</div><div class="it">${IC.drive}工作 (D:)</div>`;
+}
+function filterQuery(){
+  if(st.ver==='old')return st.listQ;
+  const q=st.q.trim();
+  if(!q||q.includes('\\')||directPath(q))return '';
+  return q;
+}
+function renderTools(){
+  const q=filterQuery();const n=listRows().length;
+  const types=st.mode==='folder'?'':`<span class="fp"><span>图像</span><span class="c">4</span></span>`;
+  const qp=q&&st.ver==='new'?`<span class="fp q">匹配“${esc(q)}”<span class="c">${n}</span><span class="x" id="qx"><svg width="8" height="8" viewBox="0 0 10 10" stroke="currentColor" stroke-width="1.4"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7"/></svg></span></span>`:'';
+  $('tools').innerHTML=`<span class="tb"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--accent)" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round"><rect x="1.8" y="3" width="12.4" height="10" rx="1.4"/><path d="M8 6v4M6 8h4"/></svg>新建文件夹<span class="kk">Ctrl+Shift+N</span></span>
+    <span class="fp${qp?'':' on'}"><span>全部</span><span class="c">${st.mode==='folder'?1:CURFILES.length}</span></span>${types}
+    <span class="fp"><span>时间</span><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M2 3.5l3 3 3-3"/></svg></span>${qp}
+    <span class="sp"></span>
+    <span class="tic"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M4 2.5v11M1.8 11.3L4 13.5l2.2-2.2M8.5 4h5.5M8.5 7.5h4M8.5 11h2.5"/></svg></span>
+    <span class="tic"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.8" y="3" width="12.4" height="10" rx="1.6"/><path d="M10 3v10"/></svg></span>
+    <span class="vseg"><span class="on"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M5.5 4h8.5M5.5 8h8.5M5.5 12h8.5"/><circle cx="2.6" cy="4" r=".6" fill="currentColor"/><circle cx="2.6" cy="8" r=".6" fill="currentColor"/><circle cx="2.6" cy="12" r=".6" fill="currentColor"/></svg></span><span><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2" y="2" width="5" height="5" rx="1.2"/><rect x="9" y="2" width="5" height="5" rx="1.2"/><rect x="2" y="9" width="5" height="5" rx="1.2"/><rect x="9" y="9" width="5" height="5" rx="1.2"/></svg></span></span>
+    <span class="tic"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><circle cx="3.5" cy="8" r="1"/><circle cx="8" cy="8" r="1"/><circle cx="12.5" cy="8" r="1"/></svg></span>`;
+  const qx=$('qx');if(qx)qx.onmousedown=e=>{e.preventDefault();setQuery('');};
+}
+function listRows(){
+  const q=filterQuery();
+  let rows=CURFILES.map(f=>({f,h:null}));
+  if(q){
+    if(st.ver==='new')rows=rows.map(r=>({f:r.f,h:rankItem(r.f,q)})).filter(r=>r.h);
+    else rows=rows.filter(r=>r.f.name.toLowerCase().includes(q.toLowerCase())).map(r=>({f:r.f,h:{s:r.f.name.toLowerCase().indexOf(q.toLowerCase()),l:q.length}}));
+  }
+  if(st.mode==='folder')rows=rows.filter(r=>r.f.dir);
+  return rows;
+}
+function renderList(){
+  const rows=listRows();
+  if(!rows.length){
+    $('rows').innerHTML=st.ver==='old'
+      ?`<div class="empty"><b>“海报”中没有匹配的项目</b>这个框只按名称查找当前文件夹，不包括常去、索引和拼音</div>`
+      :`<div class="empty"><b>“海报”中没有匹配项</b>其他位置的结果在上方面板里</div>`;
+  }else{
+    $('rows').innerHTML=rows.map(({f,h})=>{
+      const dim=(st.mode==='save'&&!f.dir&&extOf(f.name)!=='psd')||(st.mode==='folder'&&!f.dir);
+      const ic=f.dir?IC.folderC():IC.doc(extOf(f.name));
+      const ty=f.dir?`<span class="ty">文件夹</span>`:`<span class="ty"><i>${f.type}</i>${f.tn}</span>`;
+      return `<div class="row${same(st.picked,f.path)?' sel':''}${dim?' dim':''}"><span class="n">${ic}<span>${nameHtml(f.name,h)}</span></span><span class="m">${f.date}</span>${ty}<span class="m r">${f.size}</span></div>`;
+    }).join('');
+  }
+  $('card').classList.toggle('focus',!st.active&&!st.oldAddr);
+  renderTools();
+}
+function renderFoot(){
+  const caret='<svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M2 3.5l3 3 3-3"/></svg>';
+  const btns=(ok)=>`<span class="btn">取消</span><span class="btn pri">${ok}</span>`;
+  if(st.mode==='save'){
+    $('ttlText').textContent='另存为';
+    $('fr1').innerHTML=`<span class="lb">文件名(N):</span><span class="inp fn">绿谷海报_v3.psd</span><span class="inp ty"><span>Photoshop (*.psd;*.pdd)</span>${caret}</span>`;
+    $('fr2').innerHTML=`<span class="status">${IC.folderLine('var(--folder)')}<span>将保存到:</span><b>${esc(CUR)}</b><span>可用 312 GB</span></span>${btns('保存')}`;
+  }else if(st.mode==='folder'){
+    $('ttlText').textContent='选择文件夹';
+    $('fr1').innerHTML=`<span class="lb">文件夹:</span><span class="inp fn">海报</span>`;
+    $('fr2').innerHTML=`<span class="status">只看文件夹</span>${btns('选择文件夹')}`;
+  }else{
+    $('ttlText').textContent='打开';
+    $('fr1').innerHTML=`<span class="lb">文件名(N):</span><span class="inp fn">${esc(st.fn)}</span><span class="inp ty"><span>所有格式 (*.psd;*.png;*.jpg…)</span>${caret}</span>`;
+    $('fr2').innerHTML=`<span class="status"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="var(--accent)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 7.2l3 3 6-6.4"/></svg><b>${esc(st.fn)}</b><span>· 248 MB</span></span>${btns('打开')}`;
+  }
+}
+
+/* ======================= unified panel (new) ======================= */
+const NOTE={open:'Pulse 标签',explorer:'资源管理器',pinned:'快速访问',recent:'Pulse 最近',index:'索引',cur:'当前文件夹',direct:'直接转到',child:''};
+const noteOf=it=>it.src==='freq'?`常去 ${it.freq} 次`:it.src==='recentfile'?it.when:it.current?'Pulse 当前':NOTE[it.src]||'';
+function browseOf(q){
+  const m=q.match(/^(.*)\\([^\\]*)$/);if(!m)return null;
+  let head=m[1].replace(/%USERPROFILE%/i,'C:\\Users\\SS');if(/^[a-zA-Z]:$/.test(head))head+='\\';
+  if(head===CUR||same(head,CUR))return{path:CUR,tail:m[2],items:CURFILES};
+  const key=Object.keys(CHILDREN).find(k=>same(k,head));
+  return key?{path:key,tail:m[2],items:CHILDREN[key]}:null;
+}
+const leafOf=p=>p.endsWith('\\')?p:p.slice(p.lastIndexOf('\\')+1);
+function groupsNew(){
+  const q=st.q.trim();const G=[];
+  st.browse=null;
+  if(!q){
+    G.push({id:'freq',icon:IC.hist,title:'Photoshop 常去',rows:KNOWN.filter(k=>k.freq).sort((a,b)=>b.freq-a.freq).slice(0,3).map(item=>({item})),forget:true});
+    const open=KNOWN.filter(k=>k.alt).sort((a,b)=>(b.current?1:0)-(a.current?1:0)||a.alt-b.alt);
+    G.push({id:'open',icon:IC.bolt,title:'已打开',rows:open.slice(0,3).map(item=>({item})),more:open.length});
+    if(st.mode==='open')G.push({id:'rf',icon:IC.fileG,title:'Photoshop 最近打开',rows:RECENTFILES.map(item=>({item}))});
+    G.push({id:'pin',icon:IC.star,title:'快速访问',rows:KNOWN.filter(k=>k.src==='pinned').map(item=>({item}))});
+    return G;
+  }
+  const b=browseOf(q);
+  if(b){
+    st.browse=b;
+    let rows=b.items.filter(modeOk).map(it=>b.tail?rankItem(it,b.tail):{item:it}).filter(Boolean);
+    if(b.tail)rows.sort((x,y)=>x.r-y.r);else rows.sort((x,y)=>(y.item.dir?1:0)-(x.item.dir?1:0));
+    G.push({id:'browse',icon:IC.here,title:leafOf(b.path)+' 中的内容',badge:b.tail?`筛选“${b.tail}”`:'← 上一级  → 进入',browse:true,rows});
+    return G;
+  }
+  const m=new Map();
+  for(const h of [...st.local,...(st.pending?[]:st.idx)]){if(!modeOk(h.item))continue;const k=h.item.path.toLowerCase();const o=m.get(k);if(!o||h.r<o.r)m.set(k,h);}
+  const hits=[...m.values()].sort(cmp);
+  if(!hits.length)return G;
+  G.push({id:'best',icon:IC.target,title:'最佳匹配',badge:hits[0].why,acc:true,rows:[hits[0]],best:true});
+  const rest=hits.slice(1);
+  const cur=rest.filter(h=>h.item.src==='cur'),dirs=rest.filter(h=>h.item.src!=='cur'&&h.item.dir),files=rest.filter(h=>h.item.src!=='cur'&&!h.item.dir);
+  if(cur.length)G.push({id:'cur',icon:IC.here,title:'当前文件夹 · 海报',badge:'列表已同步筛选',rows:cur,cap:2});
+  if(dirs.length)G.push({id:'dirs',icon:IC.pc,title:'文件夹',rows:dirs,cap:3,forget:true});
+  if(files.length)G.push({id:'files',icon:IC.fileG,title:'文件',rows:files,cap:2});
+  return G;
+}
+function actionOf(it){
+  if(it.dir)return '跳到这里';
+  if(st.mode==='save')return '用这个名字';
+  return '填入并打开';
+}
+function rowHtml(r,i,g){
+  const it=r.item;const on=i===st.sel;
+  const color=on?'var(--accent)':it.src==='direct'?'var(--accent)':'var(--folder)';
+  const ic=it.src==='direct'?IC.goLine('var(--accent)'):it.window?IC.windowLine(color):it.dir?IC.folderLine(color):IC.fileLine(on?'var(--accent)':'var(--text2)');
+  const sub=it.src==='direct'?it.path:(it.dir?it.path:parentOf(it.path));
+  const save=st.mode==='save'&&it.dir?`<span class="sv" data-save="${i}">直接保存到这里<span class="ky" style="height:16px;font-size:11px">Ctrl+Enter</span></span>`:'';
+  const key=it.alt?`<span class="ky alt">Alt+${it.alt}</span>`:'';
+  const forget=g.forget&&it.freq?`<span class="fx" data-forget="${i}" title="从 Photoshop 常去中移除"><svg width="9" height="9" viewBox="0 0 10 10" stroke="currentColor" stroke-width="1.3"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7"/></svg></span>`:'';
+  const note=noteOf(it);
+  const arrow=it.dir&&it.src!=='direct'?`<svg class="ar" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3.5 2l3 3-3 3"/></svg>`:'';
+  return `<div class="jr${on?' on':''}${g.best?' best':''}" data-i="${i}">${ic}<div class="tx"><div class="n">${r.s!=null?hl(disp(it),r.s,r.l):esc(disp(it))}</div><div class="p">${esc(sub)}</div></div>${save}${note?`<span class="nt">${note}</span>`:''}${forget}${key}<span class="act">${actionOf(it)} ↵</span>${arrow}</div>`;
+}
+function renderPanelNew(){
+  const jp=$('jp');
+  if(!st.active){jp.classList.remove('show');return;}
+  jp.classList.add('show');
+  const q=st.q.trim();const G=groupsNew();const flat=[];let h='';
+  if(!G.length)h+=`<div class="jempty">${st.pending?'正在搜索…':`没有找到“${esc(q)}”。试试拼音首字母，或输入完整路径后按 Enter。`}</div>`;
+  for(const g of G){
+    const cap=g.cap&&!st.expanded[g.id]?g.cap:g.rows.length;const more=g.rows.length-cap;
+    const badge=more>0?`<span class="bdg lnk" data-exp="${g.id}">全部 ${g.rows.length} 个</span>`:g.badge?`<span class="bdg${g.acc?' acc':''}">${esc(g.badge)}</span>`:g.cap?`<span class="bdg">${g.rows.length}</span>`:g.more?`<span class="bdg">共 ${g.more} 个 · Alt 1–${g.more}</span>`:'';
+    const icon=g.browse?`<span data-up="1" style="cursor:pointer;display:flex"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M7.5 2.5L4 6l3.5 3.5"/></svg></span>`:g.icon;
+    h+=`<div class="gh">${icon}<span>${esc(g.title)}</span>${badge}</div>`;
+    if(g.browse&&!g.rows.length)h+=`<div class="jempty">${st.browse.tail?'没有匹配的项':'空文件夹'}</div>`;
+    for(const r of g.rows.slice(0,cap)){h+=rowHtml(r,flat.length,g);flat.push(r);}
+  }
+  if(q&&st.pending&&!directPath(q)&&!st.browse){
+    h+=`<div class="gh">${IC.pc}<span>用户文件夹</span><span class="bdg"><span class="spin" style="margin-right:6px"></span>用户索引 · 搜索中</span></div><div class="skel"><span class="bx"></span><span style="flex:1;display:flex;flex-direction:column;gap:7px"><span class="ln" style="width:38%"></span><span class="ln" style="width:62%;height:7px"></span></span></div>`;
+  }
+  const createIn=st.browse?st.browse.path:CUR, createName=st.browse?st.browse.tail:q;
+  if(createName&&st.mode!=='folder'&&!createName.includes('\\')&&!(directPath(q)&&!st.browse)){
+    const ci=flat.length;const cp=(createIn.endsWith('\\')?createIn:createIn+'\\')+createName;flat.push({item:{create:true,name:createName,path:cp}});
+    h+=`<div class="jdiv"></div><div class="jr${ci===st.sel?' on':''}" data-i="${ci}">${IC.newFolder('var(--accent)')}<div class="tx"><div class="n">在 ${esc(leafOf(createIn))} 中新建文件夹“${esc(createName)}”</div><div class="p">${esc(cp)}</div></div><span class="ky">Ctrl+Shift+Enter</span></div>`;
+  }
+  $('jb').innerHTML=h;st.flat=flat;
+  if(st.sel>=flat.length)st.sel=Math.max(0,flat.length-1);
+  const nIdx=st.idx.filter(x=>modeOk(x.item)).length;
+  const kc=(k,t)=>`<span><span class="kc">${k}</span>${t}</span>`;
+  const selIt=flat[st.sel]&&flat[st.sel].item;
+  const enterText=selIt?(selIt.create?'新建':actionOf(selIt)):'进入';
+  $('jf').innerHTML=kc('↑↓','选择')+kc('Enter',enterText)+(selIt&&selIt.dir&&!selIt.create?kc('→','展开'):'')+kc('Tab','补全')+(st.mode==='save'&&selIt&&selIt.dir&&!selIt.create?kc('Ctrl+Enter','保存到这里'):(selIt&&!selIt.dir&&!selIt.create&&st.mode==='open'?kc('Alt+Enter','定位'):''))+(st.mode==='save'?'':kc('Esc','返回'))+
+    `<span class="r">${st.browse?'← 上一级':!q?'列表里直接打字 · 双击 Ctrl':st.pending?'用户索引搜索中…':`用户索引 · ${nIdx} 个 · ${st.ms} ms`}</span>`;
+}
+
+/* ======================= current panel (old) — mirrors UpdateJump ======================= */
+function oldBuild(query,withSearch){
+  const rows=[];
+  const looksPath=/[\\/:]/.test(query)||query[0]==='%'||query[0]==='.';
+  if(!query||looksPath)return null;
+  const containsOrPy=(it)=>disp(it).toLowerCase().includes(query.toLowerCase())||it.path.toLowerCase().includes(query.toLowerCase())||!!(/^[a-z]+$/i.test(query)&&rankItem(it,query));
+  KNOWN.filter(k=>k.alt).sort((a,b)=>a.alt-b.alt).forEach(k=>{if(containsOrPy(k))rows.push({g:0,it:k,note:k.window?'资源管理器':'Pulse 标签',key:'Alt+'+k.alt});});
+  if(withSearch){
+    const recent=KNOWN.filter(k=>k.freq||k.src==='recent'),pinned=KNOWN.filter(k=>k.src==='pinned');
+    const cand=[...recent.map(it=>({it,g:1})),...pinned.map(it=>({it,g:2}))];
+    cand.map(c=>({...c,h:rankItem(c.it,query)})).filter(c=>c.h).sort((a,b)=>a.h.r-b.h.r).forEach(c=>rows.push({g:c.g,it:c.it,note:''}));
+    if(!st.oldPending)INDEX.forEach(it=>{if(rankItem(it,query)&&(st.mode==='open'||it.dir))rows.push({g:3,it,note:''});});
+    rows.sort((a,b)=>a.g-b.g);
+  }
+  rows.push({g:4,it:{name:query,path:CUR+'\\'+query},create:true,key:'Ctrl+Shift+Enter'});
+  return rows;
+}
+function renderPanelOld(){
+  const jp=$('jp');
+  if(!st.oldAddr){jp.classList.remove('show');return;}
+  const rows=oldBuild(st.addrQ,!st.oldFlicker);
+  if(!rows){jp.classList.remove('show');$('b3').style.display=st.addrQ?'block':'none';return;}
+  $('b3').style.display='none';
+  jp.classList.add('show');
+  const T=['已打开','Photoshop 最近','收藏','用户索引'],GI=[IC.bolt,IC.hist,IC.star,IC.pc];
+  let h='',g=-1;
+  rows.forEach((r,i)=>{
+    if(r.g!==g&&r.g<4){const n=rows.filter(x=>x.g===r.g).length;h+=`<div class="gh">${GI[r.g]}<span>${T[r.g]}</span><span class="bdg">${r.g===3&&!st.oldPending?`${n} 个 · 41 ms`:n}</span></div>`;}
+    g=r.g;const on=i===st.oldSel;
+    if(r.create){h+=`<div class="jdiv"></div><div class="jr${on?' on':''}">${IC.newFolder('var(--accent)')}<div class="tx"><div class="n">在 海报 中新建文件夹“${esc(r.it.name)}”</div><div class="p">${esc(r.it.path)}</div></div><span class="ky">${r.key}</span></div>`;return;}
+    const it=r.it;const col=on?'var(--accent)':'var(--folder)';
+    const ic=it.window?IC.windowLine(col):it.dir?IC.folderLine(col):IC.fileLine(on?'var(--accent)':'var(--text2)');
+    const m=disp(it).toLowerCase().indexOf(st.addrQ.toLowerCase());
+    h+=`<div class="jr${on?' on':''}">${ic}<div class="tx"><div class="n">${m>=0?hl(disp(it),m,st.addrQ.length):esc(disp(it))}</div><div class="p">${esc(it.dir?it.path:it.path)}</div></div>${r.note?`<span class="nt">${r.note}</span>`:''}${r.key?`<span class="ky">${r.key}</span>`:''}</div>`;
+  });
+  $('jb').innerHTML=h;
+  const kc=(k,t)=>`<span><span class="kc">${k}</span>${t}</span>`;
+  $('jf').innerHTML=kc('↑↓','选择')+kc('Enter','进入')+kc('Tab','补全路径')+(st.mode==='save'?kc('Ctrl+Enter','直接保存到这里'):'')+kc('Esc','返回')+'<span class="r">支持拼音首字母</span>';
+}
+
+/* ======================= field + render ======================= */
+function renderField(){
+  const s=$('srch'),q=$('q');
+  const wide=st.ver==='new'&&st.active;
+  s.classList.toggle('wide',wide);
+  s.classList.toggle('focus',(st.ver==='new'&&st.active)||(st.ver==='old'&&st.oldSearchFocus));
+  s.classList.toggle('hasq',st.ver==='new'?!!st.q:!!st.listQ);
+  $('crumb').classList.toggle('hide',wide);$('refresh').classList.toggle('hide',wide);
+  $('scope').innerHTML=`${IC.folderLine('var(--text2)').replace('width="16" height="16"','width="13" height="13"')}海报`;
+  q.placeholder=st.ver==='new'?(wide?'搜索或跳转：名字、拼音首字母、项目\\jg、D:\\…':'搜索或跳转'):'在 海报 中搜索';
+  $('kHint').style.display=(st.ver==='new'?st.q:st.listQ)?'none':'flex';
+  $('kHint').textContent=wide?'Esc 返回':'Ctrl+K';
+  $('crumb').classList.toggle('edit',st.ver==='old'&&st.oldAddr);
+}
+function render(){renderField();renderList();renderFoot();if(st.ver==='new')renderPanelNew();else renderPanelOld();}
+
+/* ======================= behaviour (new) ======================= */
+function runSearch(q){
+  st.q=q;const t=q.trim();
+  const b=t?browseOf(t):null;
+  st.local=t&&!b?computeLocal(t):[];st.idx=[];st.expanded={};st.sel=0;
+  clearTimeout(st.timer);st.pending=!!t&&!b&&!directPath(t);
+  render();
+  if(st.pending){
+    st.timer=setTimeout(()=>{if(st.q!==q)return;
+      const keep=st.flat&&st.flat[st.sel]?st.flat[st.sel].item.path:null;
+      st.idx=computeIndex(t);st.ms=24+Math.floor(Math.random()*28);st.pending=false;renderPanelNew();
+      if(keep){const k=st.flat.findIndex(r=>r.item.path&&same(r.item.path,keep));if(k>=0&&k!==st.sel){st.sel=k;renderPanelNew();}}
+    },280);
+  }
+}
+function setQuery(v){const q=$('q');q.value=v;if(st.ver==='new'){runSearch(v);}else{st.listQ=v;render();}}
+function toast(t){const e=$('toast');e.textContent=t;e.classList.add('show');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('show'),2100);}
+function deactivate(){st.active=false;const q=$('q');q.value='';st.q='';st.local=[];st.idx=[];q.blur();render();}
+function navigated(){if(st.notice){st.notice=false;renderNotice();}}
+function activate(i,mods){
+  mods=mods||{};
+  const r=st.flat&&st.flat[i];if(!r)return;const it=r.item;
+  if(it.create){toast(`在 ${leafOf(parentOf(it.path)||it.path)} 中新建“${it.name}”并进入（行内编辑，Enter 才创建）`);deactivate();return;}
+  if(mods.save&&st.mode==='save'&&it.dir){toast(`进入 ${it.path}，按原保存流程保存 绿谷海报_v3.psd`);navigated();deactivate();return;}
+  if(it.dir){toast(`转到 ${it.path}${st.mode==='save'?'（已输入的文件名保留）':''}`);navigated();deactivate();return;}
+  if(st.mode==='save'){toast(`进入 ${parentOf(it.path)}，文件名填入 ${it.name}`);navigated();deactivate();return;}
+  if(mods.reveal||it.src==='cur'&&mods.reveal){st.fn=it.name;if(it.src==='cur')st.picked=it.path;toast(`进入 ${parentOf(it.path)} 并选中 ${it.name}`);navigated();deactivate();return;}
+  st.fn=it.name;toast(`填入 ${it.name} 并打开（一步完成，同跳转条）`);navigated();deactivate();
+}
+function drill(it){const p=(it.path.endsWith('\\')?it.path:it.path+'\\');qi.value=p;runSearch(p);}
+function goUp(){
+  const b=st.browse;if(!b)return false;
+  let p=b.path;if(/^[a-zA-Z]:\\$/.test(p))return false;
+  const up=parentOf(p);const np=(/^[a-zA-Z]:$/.test(up)?up+'\\':up+'\\');
+  const child=leafOf(p);qi.value=np;runSearch(np);
+  const k=st.flat.findIndex(r=>r.item.name===child);if(k>=0){st.sel=k;renderPanelNew();}
+  return true;
+}
+function forget(i){
+  const it=st.flat[i]&&st.flat[i].item;if(!it)return;
+  const k=KNOWN.find(x=>same(x.path,it.path));if(k){k.freq=0;if(k.src==='freq')k.src='recent';}
+  toast(`已从 Photoshop 常去中移除 ${disp(it)}（只影响这个程序的记录）`);runSearch(st.q);
+}
+const qi=$('q');
+qi.addEventListener('focus',()=>{
+  if(st.ver==='new'){if(!st.active){st.active=true;runSearch(qi.value);}}
+  else{st.oldSearchFocus=true;renderField();}
+});
+qi.addEventListener('blur',()=>{
+  if(st.ver==='new'){setTimeout(()=>{if(document.activeElement!==qi&&st.active){st.active=false;render();}},140);}
+  else{st.oldSearchFocus=false;renderField();}
+});
+qi.addEventListener('input',()=>{
+  if(st.ver==='new'){st.active=true;runSearch(qi.value);}
+  else{st.listQ=qi.value;clearTimeout(st.otimer);st.otimer=setTimeout(()=>{render();},180);renderField();}
+});
+qi.addEventListener('keydown',e=>{
+  if(st.ver!=='new'){if(e.key==='Enter'){e.preventDefault();toast('现状：Enter 只是应用筛选，并把焦点移到列表');}if(e.key==='Escape'){qi.value='';st.listQ='';render();}return;}
+  const n=st.flat?st.flat.length:0;const cur=n?st.flat[st.sel].item:null;
+  const atEnd=qi.selectionStart===qi.value.length&&qi.selectionEnd===qi.value.length;
+  if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();if(n){st.sel=(st.sel+(e.key==='ArrowDown'?1:n-1))%n;renderPanelNew();const el=$('jb').querySelector('.jr.on');if(el)el.scrollIntoView({block:'nearest'});}}
+  else if(e.key==='ArrowRight'&&atEnd&&cur&&cur.dir&&!cur.create&&cur.src!=='direct'){e.preventDefault();drill(cur);}
+  else if(e.key==='ArrowRight'&&atEnd&&cur&&cur.src==='direct'&&cur.dir){e.preventDefault();drill(cur);}
+  else if(e.key==='ArrowLeft'&&atEnd&&st.browse&&!st.browse.tail){if(goUp())e.preventDefault();}
+  else if(e.key==='Enter'){e.preventDefault();
+    if(e.ctrlKey&&e.shiftKey){const k=st.flat.findIndex(r=>r.item.create);if(k>=0)activate(k);return;}
+    if(n)activate(st.sel,{save:e.ctrlKey,reveal:e.altKey});}
+  else if(e.key==='Tab'){if(cur&&!cur.create){e.preventDefault();if(cur.dir)drill(cur);else{qi.value=cur.path;runSearch(cur.path);}}}
+  else if(e.key==='Escape'){e.preventDefault();if(st.q){qi.value='';runSearch('');}else deactivate();}
+});
+$('srch').addEventListener('mousedown',e=>{
+  if(e.target.closest('#clr')){e.preventDefault();setQuery('');qi.focus();return;}
+  if(document.activeElement!==qi){e.preventDefault();qi.focus();}
+});
+$('jp').addEventListener('mousedown',e=>{
+  e.preventDefault();if(st.ver!=='new')return;
+  if(e.target.closest('[data-up]')){goUp();return;}
+  const ex=e.target.closest('[data-exp]');if(ex){st.expanded[ex.dataset.exp]=true;renderPanelNew();return;}
+  const fg=e.target.closest('[data-forget]');if(fg){forget(+fg.dataset.forget);return;}
+  const sv=e.target.closest('[data-save]');if(sv){activate(+sv.dataset.save,{save:true});return;}
+  const ar=e.target.closest('.ar');const row=e.target.closest('.jr[data-i]');
+  if(row&&ar){const it=st.flat[+row.dataset.i].item;if(it.dir){drill(it);return;}}
+  if(row)activate(+row.dataset.i,{reveal:e.altKey});
+});
+$('jp').addEventListener('mousemove',e=>{if(st.ver!=='new')return;const row=e.target.closest('.jr[data-i]');if(row&&+row.dataset.i!==st.sel){st.sel=+row.dataset.i;renderPanelNew();}});
+
+/* ======================= behaviour (old: address bar jump) ======================= */
+const ad=$('addr');
+function oldOpenAddr(){st.oldAddr=true;ad.value=CUR;render();ad.focus();ad.select();}
+$('crumb').addEventListener('mousedown',e=>{if(st.ver==='new'){e.preventDefault();qi.focus();qi.value=CUR;runSearch('');qi.select();return;}if(!st.oldAddr){e.preventDefault();oldOpenAddr();}});
+ad.addEventListener('input',()=>{
+  st.addrQ=ad.value;st.oldSel=0;
+  // JumpContext::Search returns {} until the worker publishes this query.
+  st.oldFlicker=true;st.oldPending=true;renderPanelOld();
+  clearTimeout(st.ft);st.ft=setTimeout(()=>{st.oldFlicker=false;renderPanelOld();},90);
+  clearTimeout(st.it);st.it=setTimeout(()=>{st.oldPending=false;renderPanelOld();},420);
+});
+ad.addEventListener('keydown',e=>{
+  const rows=oldBuild(st.addrQ,!st.oldFlicker)||[];
+  if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();if(rows.length){st.oldSel=(st.oldSel+(e.key==='ArrowDown'?1:rows.length-1))%rows.length;renderPanelOld();}}
+  else if(e.key==='Escape'){e.preventDefault();st.oldAddr=false;st.addrQ='';ad.blur();render();}
+  else if(e.key==='Enter'){e.preventDefault();const r=rows[st.oldSel];if(r)toast(r.create?`新建“${r.it.name}”`:`转到 ${r.it.path}`);else toast('现状：按地址栏路径提交');st.oldAddr=false;st.addrQ='';ad.blur();render();}
+});
+ad.addEventListener('blur',()=>{setTimeout(()=>{if(document.activeElement!==ad&&st.oldAddr){st.oldAddr=false;st.addrQ='';render();}},140);});
+
+/* ======================= global keys + controls ======================= */
+let lastCtrlUp=0,ctrlClean=false;
+document.addEventListener('keydown',e=>{
+  if(e.key!=='Control')ctrlClean=false;else if(!e.repeat)ctrlClean=true;
+  if(e.ctrlKey&&!e.shiftKey&&/^[kfel]$/i.test(e.key)){
+    e.preventDefault();
+    if(st.ver==='new'){qi.focus();if(e.key.toLowerCase()==='l'){qi.value=CUR+'\\';runSearch(qi.value);}qi.select();}
+    else{if(e.key.toLowerCase()==='l')oldOpenAddr();else qi.focus();}
+    return;
+  }
+  if(e.ctrlKey&&!e.shiftKey&&/^g$/i.test(e.key)){e.preventDefault();goPulseCurrent();return;}
+  if(e.altKey&&/^[1-6]$/.test(e.key)){e.preventDefault();const k=KNOWN.find(x=>x.alt==+e.key);if(k){toast(`转到 ${k.path}`);navigated();if(st.ver==='new')deactivate();}return;}
+  // Type anywhere: printable keys outside an input start the unified search.
+  const t=document.activeElement;
+  if(st.ver==='new'&&e.key.length===1&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&!(t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA'))){
+    e.preventDefault();qi.focus();qi.value=e.key;st.active=true;runSearch(qi.value);
+  }
+});
+document.addEventListener('keyup',e=>{
+  if(e.key!=='Control'||!ctrlClean||st.ver!=='new')return;
+  const now=performance.now();
+  if(now-lastCtrlUp<300){lastCtrlUp=0;qi.focus();qi.select();st.active=true;runSearch(qi.value);toast('双击 Ctrl：聚焦搜索或跳转');}
+  else lastCtrlUp=now;
+});
+function seg(id,fn){const s=$(id);s.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;[...s.children].forEach(x=>x.setAttribute('aria-pressed',x===b));fn(b.dataset.v);});}
+seg('segVer',v=>{st.ver=v;document.body.dataset.ver=v;renderStrip();st.active=false;st.oldAddr=false;st.q='';st.listQ='';qi.value='';$('jp').classList.remove('show');render();});
+seg('segMode',v=>{st.mode=v;st.sel=0;if(st.ver==='new'&&(st.active||st.q)){st.active=true;qi.focus();runSearch(st.q);}else render();});
+seg('segTheme',v=>{document.documentElement.dataset.theme=v;});
+let zoomMode='fit';
+seg('segZoom',v=>{zoomMode=v;fit();});
+$('presets').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.notice){st.notice=true;renderNotice();if(st.active)deactivate();return;}const q=b.dataset.q;
+  if(st.ver==='old'){
+    if(q.includes('\\')||q.includes('%')||/^[a-z]+$/i.test(q)&&false){}
+    oldOpenAddr();ad.value=q;ad.dispatchEvent(new Event('input'));return;}
+  qi.value=q;qi.focus();st.active=true;runSearch(q);});
+function fit(){
+  const wrap=document.querySelector('.stagewrap');const avail=wrap.clientWidth-44;
+  let z=zoomMode==='fit'?Math.min(1.5,Math.max(.5,avail/1000)):+zoomMode;
+  $('stage').style.zoom=z;
+}
+window.addEventListener('resize',fit);
+document.body.dataset.ver='new';
+renderStrip();renderNotice();renderSide();fit();render();
+setTimeout(()=>{qi.value='jg';qi.focus();st.active=true;runSearch('jg');},80);
+})();
+</script>
+</body>
+</html>

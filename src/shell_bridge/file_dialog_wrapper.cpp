@@ -11,6 +11,7 @@
 #include "file_dialog_properties.h"
 #include "save_as_item_model.h"
 #include "../common/picker_navigation.h"
+#include "../common/takeover_exclusions.h"
 #include "../ipc/picker_client.h"
 #include "../ui/file_save_model.h"
 
@@ -28,6 +29,26 @@ namespace pulse::shell_bridge {
 namespace {
 namespace wire = ipc::picker;
 using Microsoft::WRL::ComPtr;
+std::string Utf8ForLog(std::u16string_view text, size_t max_chars = 512) {
+    if (text.empty()) return {};
+    const bool truncated = text.size() > max_chars;
+    const std::u16string_view slice = truncated ? text.substr(0, max_chars) : text;
+    std::wstring sanitized;
+    sanitized.reserve(slice.size());
+    for (char16_t ch : slice) {
+        if (ch == u'\r') sanitized += L"\\r";
+        else if (ch == u'\n') sanitized += L"\\n";
+        else if (ch == u'\t') sanitized += L"\\t";
+        else if (ch < 32) sanitized += L'?';
+        else sanitized.push_back(static_cast<wchar_t>(ch));
+    }
+    if (truncated) sanitized += L"...";
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, sanitized.data(), static_cast<int>(sanitized.size()), nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) return {};
+    std::string utf8(static_cast<size_t>(needed), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, sanitized.data(), static_cast<int>(sanitized.size()), utf8.data(), needed, nullptr, nullptr);
+    return utf8;
+}
 // The pulse.exe host's pre-UI local-save check (picker_host_mode.cpp), run by
 // the caller so a target the host would decline never crosses the pipe.
 bool BridgeAcceptsLocalSaveDraft(const wire::Request& body) {
@@ -222,8 +243,11 @@ public:
             return FAILED(hr) ? hr : provider->QueryService(service, iid, output);
         }
         // The hidden native dialog has no live selection while Pulse owns the UI.
+        // Open dialogs must answer this too: QQ 9.9 reads a Send File selection
+        // through SID_STopLevelBrowser -> IShellBrowser -> active view -> Items,
+        // never through GetResults, so a refused browser leaves it with nothing.
         if (service == SID_STopLevelBrowser && (iid == IID_IShellBrowser || iid == IID_IUnknown) &&
-            ResultOperation() == wire::Operation::PickFolder) {
+            factory_ == DialogFactory::Open) {
             auto* browser = new (std::nothrow) detail::FileDialogShellBrowser(
                 event_owner_, show_sequence_,
                 [](IFileDialog* owner, uint64_t sequence) noexcept {
@@ -374,6 +398,7 @@ public:
                 resolved.resolve_on_show = {};
                 resolved.observe_show = std::move(services_.observe_show);
                 resolved.private_interface_passthrough = services_.private_interface_passthrough;
+                resolved.legacy_adapter = services_.legacy_adapter;
                 services_ = std::move(resolved);
                 // Deferred capture is not authorization. IPC cannot represent
                 // the retained event/custom-control contract.
@@ -381,6 +406,14 @@ public:
                     MarkNativeOnly("deferred-contract-needs-inprocess");
                 ObserveNativeReason("deferred-services-bound-at-show");
             }
+            // AutoCAD (#955): event sinks and custom controls belong to plug-in
+            // flows that expect the native dialog; plain dialogs are taken over.
+            // The legacy adapter's own sinks are not a caller customization; its
+            // hook/template dialogs were already kept native at the entry point.
+            if (!services_.legacy_adapter &&
+                (!subscriptions_.empty() || !custom_controls_.empty() || custom_group_) &&
+                ::pulse::takeover_exclusions::CurrentProcessKeepsCustomizedDialogsNative())
+                MarkNativeOnly("host-customized-dialog-native");
             GUID guid{};
             HRESULT hr = CoCreateGuid(&guid);
             if (FAILED(hr)) return hr;
@@ -399,7 +432,9 @@ public:
             const bool foreign_enabled_owner = owner && IsWindow(owner) &&
                 GetWindowThreadProcessId(owner, &bridge_owner_pid) &&
                 bridge_owner_pid != GetCurrentProcessId() && IsWindowEnabled(owner);
-            const bool bridge_route = !services_.legacy_browse_policy && services_.prefer_bridge &&
+            // Neither pipe protocol carries a navigation root. Only the in-process
+            // provider can apply it before Show, with native fallback if unsupported.
+            const bool bridge_route = navigation_root_.empty() && !services_.legacy_browse_policy && services_.prefer_bridge &&
                 !foreign_enabled_owner && (services_.run_bridge || !services_.executable.empty()) &&
                 subscriptions_.empty() && custom_controls_.empty() && !custom_group_ && !properties_owned_ && places_.empty() && !shell_filter_;
             // The pulse.exe host carries local-save access and caller-validated
@@ -417,7 +452,7 @@ public:
                 c.save_no_overwrite_supported = !bridge && provided(PULSE_PICKER_UI_V2_FEATURE_SAVE_NO_OVERWRITE);
                 c.save_caller_validation_supported = bridge || provided(PULSE_PICKER_UI_V2_FEATURE_SAVE_SKIP_ACCESS);
                 c.save_caller_readonly_supported = !bridge && provided(PULSE_PICKER_UI_V2_FEATURE_SAVE_SKIP_ACCESS);
-                c.computer_initial_folder_supported = !bridge && provided(PULSE_PICKER_UI_V2_FEATURE_COMPUTER_PLACE);
+                c.computer_initial_folder_supported = bridge || provided(PULSE_PICKER_UI_V2_FEATURE_COMPUTER_PLACE);
                 c.open_missing_supported = !bridge && provided(PULSE_PICKER_UI_V2_FEATURE_OPEN_MISSING);
                 c.open_missing_validated_supported = !bridge && provided(PULSE_PICKER_UI_V2_FEATURE_OPEN_MISSING_VALIDATED);
                 c.caller_validation_supported = bridge || provided(PULSE_PICKER_UI_V2_FEATURE_OPEN_SKIP_ACCESS);
@@ -597,6 +632,15 @@ public:
                     shown_ = true;
                     return ShowNative(owner, FileDialogShowFallback::InitialFolderUnavailable);
                 }
+                try {
+                    std::string resolved_detail = "resolved-initial folder=" +
+                        (context.resolved_initial_directory ? Utf8ForLog(*context.resolved_initial_directory, 512) : std::string{}) +
+                        " filename=" +
+                        (context.resolved_filename ? Utf8ForLog(*context.resolved_filename, 512) : std::string{}) +
+                        " save_as_filename=" +
+                        (context.resolved_save_as_filename ? Utf8ForLog(*context.resolved_save_as_filename, 512) : std::string{});
+                    ObserveNativeReason(resolved_detail.c_str());
+                } catch (...) {}
                 decision = PrepareFileDialogContract(factory_, calls_, id, policy, context);
             }
             show_observation_.contract_reason = decision.reason;
@@ -610,11 +654,37 @@ public:
                     FileDialogParameterShape(call.text));
                 ObserveNativeReason(detail);
             }
+            if (decision.disposition != Disposition::Prepared) {
+                try {
+                    std::string reject_detail = "contract-reject-detail reason=" +
+                        std::to_string(static_cast<unsigned>(decision.reason)) +
+                        " call=" + std::to_string(decision.call_index);
+                    if (decision.call_index < calls_.size()) {
+                        const auto& call = calls_[decision.call_index];
+                        reject_detail += " method=";
+                        reject_detail += SettingName(call.setting);
+                        reject_detail += " text=";
+                        reject_detail += Utf8ForLog(call.text, 512);
+                    }
+                    ObserveNativeReason(reject_detail.c_str());
+                } catch (...) {}
+            }
             if (services_.observe_contract) {
                 try { services_.observe_contract(decision, native_only_, shown_, subscriptions_.size()); }
                 catch (...) {} // A diagnostic failure must not change dialog behavior.
             }
-            const bool eligible = !native_only_ && !custom_group_ && decision.disposition == Disposition::Prepared && decision.request &&
+            // StartVisualGroup is an insertion cursor, not an unfinished control.
+            // V2 already owns the parent links for every captured Save control.
+            // Do not close the native group here: the caller may end it after Show.
+            const auto* group = custom_group_ ? FindCustom(custom_group_id_) : nullptr;
+            const bool captured_save_group = factory_ == DialogFactory::Save &&
+                decision.supported_access_policy == AccessPolicy::LocalSaveV1 && services_.inprocess_provider &&
+                !bridge_request && group && group->kind == PULSE_PICKER_UI_V2_CONTROL_GROUP && !group->has_parent;
+            if (custom_group_ && !native_only_)
+                ObserveNativeReason(captured_save_group ? "save-visual-group-captured" : "visual-group-not-representable");
+            const bool eligible = !native_only_ && (navigation_root_.empty() || services_.inprocess_provider) &&
+                (!custom_group_ || captured_save_group) &&
+                decision.disposition == Disposition::Prepared && decision.request &&
                 services_.validation_verified && services_.validation_verified(decision);
             shown_ = true;
             const bool local_save = decision.supported_access_policy == AccessPolicy::LocalSaveV1;
@@ -625,7 +695,7 @@ public:
                 !services_.inprocess_provider && !bridge_request)
                 return ShowNative(owner);
             if (!eligible) return ShowNative(owner);
-            if (services_.inprocess_provider && !custom_group_ && !bridge_request) {
+            if (services_.inprocess_provider && !bridge_request) {
                 if (factory_ != DialogFactory::Open && !local_save)
                     return ShowNative(owner);
                 DWORD owner_pid = 0;
@@ -725,6 +795,10 @@ public:
                 readonly_properties_result_ = decision.require_unencrypted_save;
                 properties_accepted_ = properties_owned_;
                 result_count_ = inprocess_->AcceptedPaths().size(); result_index_ = result.filter_index + 1;
+                {
+                    char detail[192]{}; std::snprintf(detail, sizeof(detail), "show-result count=%zu index=%lu options=0x%08lX item=%d items=%d", result_count_, static_cast<unsigned long>(result_index_), static_cast<unsigned long>(result_native_options_), item_ ? 1 : 0, items_ ? 1 : 0);
+                    ObserveNativeReason(detail);
+                }
                 if (result_native_options_ & FOS_PICKFOLDERS) browsed_folder_ = inprocess_->AcceptedFolder();
                 const auto slash = path.find_last_of(L"\\/");
                 if (result_count_ == 1) returned_name_ = path.substr(slash == std::wstring::npos ? 0 : slash + 1);
@@ -751,6 +825,21 @@ public:
                 return HRESULT_FROM_WIN32(GetLastError());
             }
             const auto& request = bridge_request ? *bridge_request : *decision.request;
+            {
+                DWORD bridge_diag_pid = 0;
+                const DWORD bridge_diag_thread = owner ? GetWindowThreadProcessId(owner, &bridge_diag_pid) : 0;
+                const HWND bridge_diag_root = owner && IsWindow(owner) ? GetAncestor(owner, GA_ROOT) : nullptr;
+                char bridge_diag[256]{};
+                std::snprintf(bridge_diag, sizeof(bridge_diag),
+                    "bridge-owner provided=%u valid=%u samepid=%u samethread=%u enabled=%u visible=%u child=%u",
+                    owner ? 1u : 0u, owner && IsWindow(owner) ? 1u : 0u,
+                    owner && bridge_diag_pid == GetCurrentProcessId() ? 1u : 0u,
+                    owner && bridge_diag_thread == GetCurrentThreadId() ? 1u : 0u,
+                    owner && IsWindowEnabled(owner) ? 1u : 0u,
+                    bridge_diag_root && IsWindowVisible(bridge_diag_root) ? 1u : 0u,
+                    bridge_diag_root && bridge_diag_root != owner ? 1u : 0u);
+                ObserveNativeReason(bridge_diag);
+            }
             show_observation_.provider_started = true;
             wire::PickerClientOutcome outcome;
             if (services_.run_bridge) {
@@ -766,20 +855,22 @@ public:
             }
             const bool valid_response = wire::ValidateResponse(request, outcome.response);
             if (!valid_response) {
-                if (!outcome.ui_shown) {
+                if (outcome.CanRetryNative()) {
                     bridge_result_ = false;
                     ObserveNativeReason("bridge-invalid-pre-ui-native-fallback");
                     return ShowNative(owner, FileDialogShowFallback::ProviderFailedBeforeUi);
                 }
-                show_observation_.ui_shown = true;
+                if (outcome.ui_shown) show_observation_.ui_shown = true;
                 show_observation_.failure_phase = FileDialogShowFailurePhase::BridgeResponseInvalid;
                 return E_UNEXPECTED;
             }
             const auto& result = std::get<wire::Response>(outcome.response.body);
             if (outcome.ui_shown) show_observation_.ui_shown = true;
             if (result.status == wire::Status::Cancelled) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
-            if (result.status == wire::Status::Unsupported ||
-                (!outcome.ui_shown && result.status == wire::Status::Failed)) {
+            // Unsupported is an explicit pre-UI decline. A failed exchange
+            // after dispatch has an unknown outcome and must never be replayed.
+            if ((!outcome.ui_shown && result.status == wire::Status::Unsupported) ||
+                (outcome.CanRetryNative() && result.status == wire::Status::Failed)) {
                 bridge_result_ = false;
                 ObserveNativeReason(result.status == wire::Status::Unsupported
                     ? "bridge-unsupported-native-fallback"
@@ -868,7 +959,7 @@ public:
         if (const auto hr = Mutable(); FAILED(hr)) return hr;
         SetterCall call; call.setting = Setting::FileTypeIndex; call.value = index; call.native_result = native_->SetFileTypeIndex(index);
         const HRESULT setter_result = call.native_result;
-        if (setter_result == S_OK) {
+        if (setter_result == S_OK || setter_result == E_FAIL) {
             UINT observed = 0;
             if (native_->GetFileTypeIndex(&observed) == S_OK) call.observed_filter_index = observed;
         }
@@ -878,16 +969,20 @@ public:
         return setter_result;
     }
     HRESULT STDMETHODCALLTYPE GetFileTypeIndex(UINT* index) override {
-        if (!index) return E_POINTER;
-        if (FAILED(Thread())) return RPC_E_WRONG_THREAD;
+        if (!index) return DiagnosticResult("getter-GetFileTypeIndex-null", E_POINTER);
+        if (FAILED(Thread())) return DiagnosticResult("getter-GetFileTypeIndex-wrong-thread", RPC_E_WRONG_THREAD);
         if (inprocess_) {
             FileDialogInprocessSnapshot snapshot; const HRESULT hr = inprocess_->Read(snapshot);
             if (FAILED(hr)) { *index = 0; return DiagnosticResult("getter-GetFileTypeIndex-snapshot", hr); }
             *index = snapshot.filter_index + 1; return DiagnosticResult("getter-GetFileTypeIndex", S_OK);
         }
-        if (!bridge_result_) return native_->GetFileTypeIndex(index);
-        if (!result_index_) { *index = 0; return E_UNEXPECTED; }
-        *index = result_index_; return S_OK;
+        if (!bridge_result_) {
+            const HRESULT hr = native_->GetFileTypeIndex(index);
+            char detail[160]{}; std::snprintf(detail, sizeof(detail), "getter-GetFileTypeIndex-native hr=0x%08lX idx=%lu show=%d used=%d", static_cast<unsigned long>(hr), hr == S_OK ? static_cast<unsigned long>(*index) : 0UL, showing_ ? 1 : 0, inprocess_used_ ? 1 : 0);
+            ObserveNativeReason(detail); return hr;
+        }
+        if (!result_index_) { *index = 0; return DiagnosticResult("getter-GetFileTypeIndex-final-empty", E_UNEXPECTED); }
+        *index = result_index_; return DiagnosticResult("getter-GetFileTypeIndex-final", S_OK);
     }
     HRESULT STDMETHODCALLTYPE Advise(IFileDialogEvents* sink, DWORD* cookie) override {
         if (const auto hr = inprocess_ ? Thread() : Mutable(); FAILED(hr)) return hr;
@@ -995,11 +1090,15 @@ public:
         return Track(std::move(call));
     }
     HRESULT STDMETHODCALLTYPE GetFolder(IShellItem** folder) override {
-        if (!folder) return E_POINTER;
+        if (!folder) return DiagnosticResult("getter-GetFolder-null", E_POINTER);
         *folder = nullptr;
-        if (FAILED(Thread())) return RPC_E_WRONG_THREAD;
+        if (FAILED(Thread())) return DiagnosticResult("getter-GetFolder-wrong-thread", RPC_E_WRONG_THREAD);
         if (inprocess_) return DiagnosticResult("getter-GetFolder", SnapshotItem(SnapshotPart::Folder, folder));
-        if (!bridge_result_) return native_->GetFolder(folder);
+        if (!bridge_result_) {
+            const HRESULT hr = native_->GetFolder(folder);
+            char detail[160]{}; std::snprintf(detail, sizeof(detail), "getter-GetFolder-native hr=0x%08lX show=%d used=%d", static_cast<unsigned long>(hr), showing_ ? 1 : 0, inprocess_used_ ? 1 : 0);
+            ObserveNativeReason(detail); return hr;
+        }
         // When accepting the current directory, its parent is not the folder displayed by the picker.
         if (!browsed_folder_.empty()) {
             const HRESULT hr = picker_navigation::IsComputerPath(browsed_folder_)
@@ -1010,23 +1109,32 @@ public:
         return DiagnosticResult("getter-GetFolder-final", item_ ? item_->GetParent(folder) : E_UNEXPECTED);
     }
     HRESULT STDMETHODCALLTYPE GetCurrentSelection(IShellItem** item) override {
-        if (!item) return E_POINTER;
+        if (!item) return DiagnosticResult("getter-GetCurrentSelection-null", E_POINTER);
         *item = nullptr;
-        if (FAILED(Thread())) return RPC_E_WRONG_THREAD;
+        if (FAILED(Thread())) return DiagnosticResult("getter-GetCurrentSelection-wrong-thread", RPC_E_WRONG_THREAD);
         if (inprocess_) return DiagnosticResult("getter-GetCurrentSelection", SnapshotItem(SnapshotPart::Selection, item));
-        if (!bridge_result_) { if (!CanCaptureInprocess()) MarkNativeOnly("current-selection-without-inprocess"); return native_->GetCurrentSelection(item); }
+        if (!bridge_result_) {
+            if (!CanCaptureInprocess()) MarkNativeOnly("current-selection-without-inprocess");
+            const HRESULT hr = native_->GetCurrentSelection(item);
+            char detail[160]{}; std::snprintf(detail, sizeof(detail), "getter-GetCurrentSelection-native hr=0x%08lX show=%d used=%d", static_cast<unsigned long>(hr), showing_ ? 1 : 0, inprocess_used_ ? 1 : 0);
+            ObserveNativeReason(detail); return hr;
+        }
         return DiagnosticResult("getter-GetCurrentSelection-final", item_ ? item_.CopyTo(item) : E_UNEXPECTED);
     }
     HRESULT STDMETHODCALLTYPE SetFileName(LPCWSTR text) override { return Text(Setting::FileName, text, &IFileDialog::SetFileName); }
     HRESULT STDMETHODCALLTYPE GetFileName(LPWSTR* text) override {
-        if (!text) return E_POINTER;
+        if (!text) return DiagnosticResult("getter-GetFileName-null", E_POINTER);
         *text = nullptr;
-        if (FAILED(Thread())) return RPC_E_WRONG_THREAD;
+        if (FAILED(Thread())) return DiagnosticResult("getter-GetFileName-wrong-thread", RPC_E_WRONG_THREAD);
         if (inprocess_) {
             FileDialogInprocessSnapshot snapshot; const HRESULT hr = inprocess_->Read(snapshot);
             return DiagnosticResult("getter-GetFileName", FAILED(hr) ? hr : CopyResultText(snapshot.filename, text));
         }
-        if (!bridge_result_) return native_->GetFileName(text);
+        if (!bridge_result_) {
+            const HRESULT hr = native_->GetFileName(text);
+            char detail[160]{}; std::snprintf(detail, sizeof(detail), "getter-GetFileName-native hr=0x%08lX show=%d used=%d", static_cast<unsigned long>(hr), showing_ ? 1 : 0, inprocess_used_ ? 1 : 0);
+            ObserveNativeReason(detail); return hr;
+        }
         if (!item_ || returned_name_.empty()) return DiagnosticResult("getter-GetFileName-final", E_UNEXPECTED);
         const auto bytes = (returned_name_.size() + 1) * sizeof(wchar_t);
         auto copy = static_cast<wchar_t*>(CoTaskMemAlloc(bytes));
@@ -1038,13 +1146,27 @@ public:
     HRESULT STDMETHODCALLTYPE SetOkButtonLabel(LPCWSTR text) override { return Text(Setting::OkButtonLabel, text, &IFileDialog::SetOkButtonLabel); }
     HRESULT STDMETHODCALLTYPE SetFileNameLabel(LPCWSTR text) override { return Text(Setting::FileNameLabel, text, &IFileDialog::SetFileNameLabel); }
     HRESULT STDMETHODCALLTYPE GetResult(IShellItem** item) override {
-        if (!item) return E_POINTER;
+        if (!item) return DiagnosticResult("getter-GetResult-null", E_POINTER);
         *item = nullptr;
-        if (FAILED(Thread())) return RPC_E_WRONG_THREAD;
-        if (inprocess_) return DiagnosticResult("getter-GetResult", inprocess_->InFileOk() && !inprocess_->Closed() ? SnapshotItem(SnapshotPart::Candidate, item) : E_UNEXPECTED);
-        if (bridge_result_) return DiagnosticResult("getter-GetResult-final",
-            item_ && result_count_ == 1 ? item_.CopyTo(item) : E_UNEXPECTED);
-        return native_->GetResult(item);
+        if (FAILED(Thread())) return DiagnosticResult("getter-GetResult-wrong-thread", RPC_E_WRONG_THREAD);
+        if (inprocess_) {
+            const bool in_fileok = inprocess_->InFileOk();
+            const bool closed = inprocess_->Closed();
+            char detail[160]{}; std::snprintf(detail, sizeof(detail), "getter-GetResult-state in_fileok=%d closed=%d bridge=%d count=%zu", in_fileok ? 1 : 0, closed ? 1 : 0, bridge_result_ ? 1 : 0, result_count_);
+            ObserveNativeReason(detail);
+            return DiagnosticResult("getter-GetResult", in_fileok && !closed ? SnapshotItem(SnapshotPart::Candidate, item) : E_UNEXPECTED);
+        }
+        if (bridge_result_) {
+            char detail[160]{}; std::snprintf(detail, sizeof(detail), "getter-GetResult-final-state count=%zu item=%d show=%d", result_count_, item_ ? 1 : 0, showing_ ? 1 : 0);
+            ObserveNativeReason(detail);
+            return DiagnosticResult("getter-GetResult-final",
+                item_ && result_count_ == 1 ? item_.CopyTo(item) : E_UNEXPECTED);
+        }
+        {
+            const HRESULT hr = native_->GetResult(item);
+            char detail[160]{}; std::snprintf(detail, sizeof(detail), "getter-GetResult-native hr=0x%08lX show=%d used=%d count=%zu", static_cast<unsigned long>(hr), showing_ ? 1 : 0, inprocess_used_ ? 1 : 0, result_count_);
+            ObserveNativeReason(detail); return hr;
+        }
     }
     HRESULT STDMETHODCALLTYPE AddPlace(IShellItem* item, FDAP location) override {
         if (const auto hr = Mutable(); FAILED(hr)) return hr;
@@ -1144,12 +1266,21 @@ public:
         } catch (...) { MarkNativeOnly("client-state-initialize-failed"); return hr; }
     }
     HRESULT STDMETHODCALLTYPE ClearClientData() override {
-        if (const auto hr = Mutable(); FAILED(hr)) return hr;
-        if (!showing_ && inprocess_used_ && bridge_result_ && item_ && result_count_ &&
-            (result_native_options_ & FOS_PICKFOLDERS) && client_state_ && client_guid_) {
-            // Pulse displayed this folder dialog and owns its history. The native
-            // mirror never ran Show; clearing it can fail and abort the caller
-            // before it reads the already accepted result.
+        {
+            char detail[192]{}; std::snprintf(detail, sizeof(detail), "clear-client-data-enter show=%d bridge=%d inproc=%d used=%d state=%d guid=%d count=%zu", showing_ ? 1 : 0, bridge_result_ ? 1 : 0, inprocess_ ? 1 : 0, inprocess_used_ ? 1 : 0, client_state_ ? 1 : 0, client_guid_ ? 1 : 0, result_count_);
+            ObserveNativeReason(detail);
+        }
+        if (const auto hr = Mutable(); FAILED(hr)) return DiagnosticResult("clear-client-data-mutable", hr);
+        if (!showing_ && bridge_result_ && client_state_ && client_guid_) {
+            // Pulse displayed this dialog (files, folders or Save; accepted or
+            // cancelled) and owns its history. The native mirror never ran Show,
+            // so its ClearClientData can fail (E_FAIL); callers that check it
+            // abort before reading the accepted result (QQ's multi-file Open then
+            // never sent the files). Native is still cleared, best effort only.
+            const HRESULT native_cleared = native_->ClearClientData();
+            char detail[80]{};
+            std::snprintf(detail, sizeof(detail), "clear-client-data-native hr=0x%08lX", static_cast<unsigned long>(native_cleared));
+            ObserveNativeReason(detail);
             const HRESULT cleared = client_state_->Clear(*client_guid_) ? S_OK : E_FAIL;
             return DiagnosticResult("clear-client-data-bridge", cleared);
         }
@@ -1175,31 +1306,53 @@ public:
         return Track(std::move(call));
     }
     HRESULT STDMETHODCALLTYPE GetResults(IShellItemArray** items) override {
-        if (!items) return E_POINTER;
+        if (!items) return DiagnosticResult("getter-GetResults-null", E_POINTER);
         *items = nullptr;
-        if (FAILED(Thread())) return RPC_E_WRONG_THREAD;
-        if (factory_ != DialogFactory::Open) return E_NOINTERFACE;
-        if (inprocess_) return DiagnosticResult("getter-GetResults", SnapshotArray(true, items));
-        if (bridge_result_) return DiagnosticResult("getter-GetResults-final", items_ ? items_.CopyTo(items) : E_UNEXPECTED);
-        ComPtr<IFileOpenDialog> open; const auto hr = native_.As(&open);
-        return FAILED(hr) ? hr : open->GetResults(items);
+        if (FAILED(Thread())) return DiagnosticResult("getter-GetResults-wrong-thread", RPC_E_WRONG_THREAD);
+        if (factory_ != DialogFactory::Open) return DiagnosticResult("getter-GetResults-factory", E_NOINTERFACE);
+        if (inprocess_) {
+            char detail[160]{}; std::snprintf(detail, sizeof(detail), "getter-GetResults-state in_fileok=%d closed=%d bridge=%d count=%zu", inprocess_->InFileOk() ? 1 : 0, inprocess_->Closed() ? 1 : 0, bridge_result_ ? 1 : 0, result_count_);
+            ObserveNativeReason(detail);
+            return DiagnosticResult("getter-GetResults", SnapshotArray(true, items));
+        }
+        if (bridge_result_) {
+            char detail[160]{}; std::snprintf(detail, sizeof(detail), "getter-GetResults-final-state count=%zu items=%d show=%d", result_count_, items_ ? 1 : 0, showing_ ? 1 : 0);
+            ObserveNativeReason(detail);
+            return DiagnosticResult("getter-GetResults-final", items_ ? items_.CopyTo(items) : E_UNEXPECTED);
+        }
+        {
+            ComPtr<IFileOpenDialog> open; const auto hr = native_.As(&open);
+            const HRESULT result = FAILED(hr) ? hr : open->GetResults(items);
+            char detail[160]{}; std::snprintf(detail, sizeof(detail), "getter-GetResults-native hr=0x%08lX show=%d used=%d count=%zu", static_cast<unsigned long>(result), showing_ ? 1 : 0, inprocess_used_ ? 1 : 0, result_count_);
+            ObserveNativeReason(detail); return result;
+        }
     }
     HRESULT STDMETHODCALLTYPE GetSelectedItems(IShellItemArray** items) override {
-        if (!items) return E_POINTER;
+        if (!items) return DiagnosticResult("getter-GetSelectedItems-null", E_POINTER);
         *items = nullptr;
-        if (FAILED(Thread())) return RPC_E_WRONG_THREAD;
-        if (factory_ != DialogFactory::Open) return E_NOINTERFACE;
+        if (FAILED(Thread())) return DiagnosticResult("getter-GetSelectedItems-wrong-thread", RPC_E_WRONG_THREAD);
+        if (factory_ != DialogFactory::Open) return DiagnosticResult("getter-GetSelectedItems-factory", E_NOINTERFACE);
         if (inprocess_) {
+            char detail[160]{}; std::snprintf(detail, sizeof(detail), "getter-GetSelectedItems-state in_fileok=%d closed=%d bridge=%d count=%zu op=%d", inprocess_->InFileOk() ? 1 : 0, inprocess_->Closed() ? 1 : 0, bridge_result_ ? 1 : 0, result_count_, static_cast<int>(ResultOperation()));
+            ObserveNativeReason(detail);
             // The native folder picker reports the pending result via this API
             // during FileOk, even when the view has no highlighted rows.
             if (inprocess_->InFileOk() && ResultOperation() == wire::Operation::PickFolder)
                 return DiagnosticResult("getter-GetSelectedItems-fileok", SnapshotArray(true, items));
             return DiagnosticResult("getter-GetSelectedItems", SnapshotArray(false, items));
         }
-        if (bridge_result_) return DiagnosticResult("getter-GetSelectedItems-final", items_ ? items_.CopyTo(items) : E_UNEXPECTED);
+        if (bridge_result_) {
+            char detail[160]{}; std::snprintf(detail, sizeof(detail), "getter-GetSelectedItems-final-state count=%zu items=%d show=%d op=%d", result_count_, items_ ? 1 : 0, showing_ ? 1 : 0, static_cast<int>(ResultOperation()));
+            ObserveNativeReason(detail);
+            return DiagnosticResult("getter-GetSelectedItems-final", items_ ? items_.CopyTo(items) : E_UNEXPECTED);
+        }
         if (!CanCaptureInprocess()) MarkNativeOnly("selected-items-without-inprocess");
-        ComPtr<IFileOpenDialog> open; const auto hr = native_.As(&open);
-        return FAILED(hr) ? hr : open->GetSelectedItems(items);
+        {
+            ComPtr<IFileOpenDialog> open; const auto hr = native_.As(&open);
+            const HRESULT result = FAILED(hr) ? hr : open->GetSelectedItems(items);
+            char detail[160]{}; std::snprintf(detail, sizeof(detail), "getter-GetSelectedItems-native hr=0x%08lX show=%d used=%d count=%zu", static_cast<unsigned long>(result), showing_ ? 1 : 0, inprocess_used_ ? 1 : 0, result_count_);
+            ObserveNativeReason(detail); return result;
+        }
     }
     HRESULT STDMETHODCALLTYPE SetSaveAsItem(IShellItem* item) override {
         if (const auto hr = Mutable(); FAILED(hr)) return hr;
@@ -1698,21 +1851,25 @@ private:
         } catch (const std::bad_alloc&) { return E_OUTOFMEMORY; } catch (...) { return E_FAIL; }
     }
     HRESULT ReadBrowserSelection(BOOL none_implies_folder, IShellItemArray** items) noexcept {
+        const wire::Operation operation = ResultOperation();
         if (!inprocess_) return items_ ? items_.CopyTo(items) : CO_E_OBJNOTCONNECTED;
         FileDialogInprocessSnapshot snapshot;
         HRESULT hr = inprocess_->Read(snapshot);
         if (FAILED(hr)) return hr;
         if (!snapshot.selections.empty())
-            return CreatePickerShellItemArray(wire::Operation::PickFolder, snapshot.selections,
+            return CreatePickerShellItemArray(operation, snapshot.selections,
                                               items, allow_missing_result_, result_native_options_);
         // At confirmation, Pulse has a concrete folder even without a selected row.
         // Give the caller's retained shell view the same candidate as GetSelectedItems.
         if (inprocess_->InFileOk() && !inprocess_->Closed() &&
             (snapshot.flags & PULSE_PICKER_UI_V2_STATE_CANDIDATE_READY) && !snapshot.candidates.empty()) {
             return DiagnosticResult("picker-browser-selection-confirmed-current",
-                CreatePickerShellItemArray(wire::Operation::PickFolder, snapshot.candidates,
+                CreatePickerShellItemArray(operation, snapshot.candidates,
                                            items, allow_missing_result_, result_native_options_));
         }
+        // Only a folder dialog falls back to the browsed directory; an empty file
+        // selection stays empty.
+        if (operation != wire::Operation::PickFolder) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
         // Outside confirmation, a missing row is still an empty selection.
         if (!none_implies_folder || snapshot.folder.empty()) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
         ComPtr<IShellItem> folder;
@@ -2101,6 +2258,17 @@ private:
         std::snprintf(detail, sizeof(detail), "setter seq=%zu method=%s hr=0x%08lX value=%lu",
             calls_.size(), SettingName(call.setting), static_cast<unsigned long>(call.native_result), static_cast<unsigned long>(call.value));
         ObserveNativeReason(detail);
+        try {
+            if (call.setting == Setting::FileName || call.setting == Setting::Title ||
+                call.setting == Setting::DefaultExtension || call.setting == Setting::OkButtonLabel ||
+                call.setting == Setting::FileNameLabel || call.setting == Setting::CancelButtonLabel ||
+                call.setting == Setting::Folder) {
+                std::string text_detail = "setter-text seq=" + std::to_string(calls_.size()) +
+                    " method=" + SettingName(call.setting) +
+                    " value=" + Utf8ForLog(call.text, 512);
+                ObserveNativeReason(text_detail.c_str());
+            }
+        } catch (...) {}
         if (call.setting == Setting::FileTypes) {
             for (size_t i = 0; i < call.filters.size(); ++i) {
                 const auto& pattern = call.filters[i].pattern;
@@ -2122,6 +2290,13 @@ private:
                 std::snprintf(detail, sizeof(detail), "filter-shape seq=%zu index=%zu extension_stars=%u questions=%u forbidden=%u",
                     calls_.size(), i, extension_stars, questions, invalid);
                 ObserveNativeReason(detail);
+                try {
+                    std::string filter_detail = "filter-text seq=" + std::to_string(calls_.size()) +
+                        " index=" + std::to_string(i) +
+                        " label=" + Utf8ForLog(call.filters[i].label, 256) +
+                        " pattern=" + Utf8ForLog(pattern, 256);
+                    ObserveNativeReason(filter_detail.c_str());
+                } catch (...) {}
             }
         }
         if (call.setting != Setting::DefaultExtension) return;

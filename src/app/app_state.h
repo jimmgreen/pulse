@@ -5,6 +5,9 @@
 #include "../common/path_utils.h"
 
 #include "../ui/ui_compositor.h"
+#ifdef PULSE_WINDOW_GLASS
+#include "../ui/window_glass_thread.h"
+#endif
 #include "../ui/notification_toast.h"
 #include "../ui/ui_view_model.h"
 #include "../ui/fluent_menu.h"
@@ -17,7 +20,7 @@
 #include "file_click_gesture.h"
 #include "button_press.h"
 #include "../ui/text_diff_window.h"
-#include "../ui/git_window.h"
+
 #include "../ui/layout_panel.h"
 #include "../ui/bloom_accent_picker.h"
 #include "../fs/fs_enum.h"
@@ -53,6 +56,7 @@
 #include "saved_search.h"
 #include "search_history.h"
 #include "settings_controller.h"
+#include "settings_discovery_state.h"
 #include "sidebar_scrollbar_fade.h"
 #include "single_instance_coordinator.h"
 #include "tray_controller.h"
@@ -281,6 +285,7 @@ struct AppState : AppCoreOwner {
     app::FramePump framePump;
     std::shared_ptr<ui::QuickPreviewWindow> quickPreview = std::make_shared<ui::QuickPreviewWindow>();
     ui::QuickPreviewWindow detailsPreview;
+    std::unique_ptr<ui::QuickPreviewWindow> hoverArchivePreview;
     bool detailsPreviewDark = false;
     // View row the quick preview was anchored to when Delete ran from inside
     // it; SyncQuickPreview re-anchors there once the listing drops the entry
@@ -362,6 +367,8 @@ struct AppState : AppCoreOwner {
     uint64_t store_manage_view_generation = 0, store_manage_ui_token = 0;
     uint64_t store_view_generation = 0;
     uint64_t store_ui_token = 0;
+    bool store_catalog_visible = false; // the store page was on screen at the last UI tick
+    uint64_t store_retry_shown = 0;     // the catalog retry countdown last painted
     // Store browse filters and the 7-Zip detail page (ExtensionStoreView mirrors them).
     int store_category = 0;
     std::wstring store_search;
@@ -369,9 +376,41 @@ struct AppState : AppCoreOwner {
     int store_detail_tab = 0;
     std::string store_detail_id;
     uint64_t store_saved_at = 0; // GetTickCount64 of the last edit, for "已保存"
+    // 发现's 精选 banner (extension_store_featured.cpp): the catalog id shown (so a
+    // catalog refresh keeps it), the one being left, and the ticks the slide
+    // started / the move began.
+    std::string store_featured_id;
+    std::string store_featured_from_id;
+    std::vector<std::string> store_featured_ids;  // the slides, as the last view was filled
+    // The slide on screen as that view had it: its index in the view's items and its
+    // quick-settings card (-1: a showcase), whose controls a pointer holds it on.
+    int store_featured_item = -1;
+    int store_featured_quick = -1;
+    int store_featured_direction = 1;
+    uint64_t store_featured_since = 0;
+    uint64_t store_featured_move_at = 0;
     float scale = 1.0f;
     bool maximized = false;
+    bool wasMinimized = false;
     bool backdropActive = true;
+    bool uiDirty = true;
+    bool interactiveDragDirty = false;
+    bool interactiveDragMarqueeOnly = false;
+    ULONGLONG lastPointerMoveTick = 0;
+    ULONGLONG frameSlotDeferSince = 0;
+    bool windowSizeMoving = false;
+#ifdef PULSE_WINDOW_GLASS
+    ui::WindowGlassThread glassThread;
+    ui::WindowGlassScene lastGlassScene{};
+    bool hasLastGlassScene = false;
+    IDXGISwapChain1* boundGlassSwapChain = nullptr;
+    uint64_t glassSceneHash = 0;
+    uint64_t glassLumaGen = 0;
+    bool glassScenePublished = false;
+    bool glassLastSettings = false;
+    bool glassLastDetails = false;
+    bool glassLastNativeSettings = false;
+#endif
 
     bool showFps = false;
     bool forceStatusPerformance = false; // --fps for this process only
@@ -403,6 +442,10 @@ struct AppState : AppCoreOwner {
         int quiet_row = -1, quiet_pane = -1; // clicked row: no card until the pointer leaves it
         bool wait_move = false;         // keys/wheel: no card until the pointer moves
         POINT quiet_point{};
+        const app::Tab* archive_tab = nullptr;  // identity only; never dereferenced
+        bool archive = false;           // embeds the interactive archive preview
+        bool archive_metadata = false;   // placeholder/remote: no passive content read
+        bool archive_open = false;      // independent of IsWindowVisible(owner)
         bool video = false;             // loops silently in the card (VideoPreview)
         bool slow = false;              // slow to decode: dwell line and loading sweep
         ULONGLONG shown_at = 0;
@@ -438,6 +481,7 @@ struct AppState : AppCoreOwner {
     app::ScrollbarFade sidebarScrollbarFade;
     // Settings and file-list scrollbars: always thin, expanded while hovered
     // or dragged (the same control and fade as the sidebar's).
+    app::SettingsDiscoveryState settingsDiscovery;
     std::wstring settingsSearchQuery;
     int settingsSearchSelected = 0;
     int settingsSearchTarget = 0;
@@ -621,6 +665,13 @@ struct AppState : AppCoreOwner {
     uint64_t mediaPropsRevision = 0;  // media::Revision this window has painted
     bool mediaResortWaiting = false;  // a media-column re-sort is waiting (ResortForMediaProps)
     uint64_t extensionColumnsRevision = 0;  // pulse.columns values / providers this window has painted
+    bool extensionResortWaiting = false;    // an extension-column re-sort is waiting (ResortForExtensionColumns)
+    uint64_t extensionDecoratorsRevision = 0; // pulse.decorators item/details values this window has painted
+    uint64_t extensionSidebarRevision = 0;  // pulse.sidebar custom sections/items this window has painted
+    uint64_t extensionDockRevision = 0;     // multi-plugin DockContainer tabs this window has painted
+    uint64_t iconThemeRevision = 0;         // contributes.iconThemes async SVG loads this window has painted
+    std::unordered_set<std::wstring> detailsExtensionCollapsed; // "<package>/<id>" keys collapsed in details panel
+    uint64_t extensionVfsRevision = 0;      // pulse.vfs mounts this window has painted
     uint64_t extensionStatusRevision = 0;   // pulse.statusbar items this window has painted
     uint64_t cloudSyncRevision = 0;  // CloudSyncProbe answers this window has painted  // tag catalog revision last published for grouping
     float addressSearchAnimation = 0.0f;
@@ -668,6 +719,7 @@ struct AppState : AppCoreOwner {
     // them (FinishedTask::recycle_refused). WM_RECYCLE_REFUSED asks whether
     // to delete them for good.
     std::vector<std::wstring> recycleRefused;
+    ops::receipt::Sources recycleRefusedVersions;
     ops::RecycleRefusal recycleRefusal = ops::RecycleRefusal::None;
     // A drag from Pulse dropped into a folder a pane shows: its cards land on
     // the new rows (drag_drop.h LandDragStack). Times are ui::motion::NowMs.
@@ -832,9 +884,11 @@ struct AppState : AppCoreOwner {
     std::shared_ptr<TrayCompareJob> trayCmpJob; // on-demand byte comparison
     std::shared_ptr<TrayTextProbe> trayTextProbe; // text/binary probe for "view diff"
     std::unique_ptr<ui::TextDiffWindow> textDiff; // stand-alone text compare window
-    std::unique_ptr<ui::GitWindow> gitWindow;     // Source Control window (git_ui.cpp)
-    std::unique_ptr<ui::GitBranchPopup> gitBranchPopup; // Shared Branch & Sync popover (git_ui.cpp)
+    std::shared_ptr<void> gitFeatureUi; // Optional Git package owns the opaque UI session.
     std::unique_ptr<ui::LayoutPanel> layoutPanel;      // 界面 quick panel (app_commands.cpp)
+    std::unique_ptr<ui::LayoutPanel> layoutSheet;      // 编辑布局 sheet (the same class, sheet mode)
+    std::unique_ptr<ui::LayoutPanel> themePanel;       // 主题 flyout (the same class, theme mode; theme_panel_host.h)
+    int themePanelTab = 0;                             // its tab: 0 主题包, 1 微调
     // One-time teaching bubbles (tips_seen bits in appPrefs).
     int teachTip = -1;                 // visible tip, -1 = none
     int teachCandidate = -1;           // trigger currently holding
@@ -1012,6 +1066,7 @@ struct AppState : AppCoreOwner {
     bool trayMoveMode = false;       // tray-wide release mode; staging as move sets it
     bool dragFilesOver = false;      // an OLE file drag is over this window (drop layer)
     bool dropTrayMove = false;       // drop layer: the 移动暂存 half is active
+    int dropTrayShelf = 0;           // drop layer chip under the cursor: 0 none, 2 ＋ 新架, >=10 shelf index
     struct TrayReleaseNote {
         uint64_t copy_task = 0;
         uint64_t move_task = 0;
@@ -1155,6 +1210,43 @@ struct DetailsMetaResult {
 
 inline AppState* GetAppState(HWND hwnd) {
     return reinterpret_cast<AppState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+}
+
+inline bool InteractivePointerDragActive(const AppState& s) noexcept {
+    return s.listSelection.BandActive() ||
+           s.scrollbarDragging ||
+           s.columnResizing ||
+           s.columnHeaderDrag.active ||
+           s.stripResizing ||
+           s.stripHScrolling ||
+           s.splitterDragging ||
+           s.sidebarResizing ||
+           s.detailsPanelResizing ||
+           s.tabDragging ||
+           s.paneSizeDragging ||
+           s.trayDrag.active ||
+           s.starDragActive ||
+           s.groupDragActive ||
+           s.pinDragActive ||
+           s.dragGhost.on ||
+           s.settings.slider_drag() >= 0 ||
+           s.settings.menu_drag_live() ||
+           (s.hwnd && GetCapture() == s.hwnd && (GetKeyState(VK_LBUTTON) & 0x8000) != 0);
+}
+
+inline void RequestInteractiveDragFrame(AppState& s, bool marquee_only = false) noexcept {
+    s.interactiveDragDirty = true;
+    if (!marquee_only) {
+        s.uiDirty = true;
+        s.interactiveDragMarqueeOnly = false;
+    } else if (!s.uiDirty) {
+        s.interactiveDragMarqueeOnly = true;
+    }
+    if (s.framePump.Running()) {
+        s.framePump.Arm();
+    } else if (s.hwnd) {
+        InvalidateRect(s.hwnd, nullptr, FALSE);
+    }
 }
 
 inline std::wstring ClipboardPath(const std::wstring& p) {

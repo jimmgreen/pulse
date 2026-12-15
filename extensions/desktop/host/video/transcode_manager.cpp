@@ -1,5 +1,6 @@
 // transcode_manager.cpp - Job-Object supervised video wallpaper transcoding controller.
 #include "host/video/transcode_manager.h"
+#include "../../../../src/common/child_job.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -169,20 +170,9 @@ bool TranscodeManager::StartJob(const TranscodeJobSpec& spec, TranscodeCallbacks
                            L" --codec " + CodecChoiceArgName(spec.codec) +
                            L" --pipe " + QuoteArg(pipe_name);
 
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
-    const DWORD flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | BELOW_NORMAL_PRIORITY_CLASS;
-    if (!CreateProcessW(exe.c_str(), cmdline.data(), nullptr, nullptr, FALSE, flags,
-                        nullptr, nullptr, &si, &pi)) {
-        CloseHandle(job);
-        pipe_.Stop();
-        return false;
-    }
-    if (!AssignProcessToJobObject(job, pi.hProcess) || ResumeThread(pi.hThread) == DWORD(-1)) {
-        TerminateProcess(pi.hProcess, 6u);
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
+    if (!pulse::process::CreateJobChild(job, exe.c_str(), cmdline.data(),
+                                        CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, nullptr, {}, {}, pi)) {
         CloseHandle(job);
         pipe_.Stop();
         return false;

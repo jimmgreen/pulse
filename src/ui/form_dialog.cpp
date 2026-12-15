@@ -24,7 +24,7 @@ constexpr wchar_t kClass[] = L"PulseFormDialogWindow";
 constexpr UINT kRunMessage = WM_APP + 0x31;
 constexpr UINT kFitMessage = WM_APP + 0x32;
 constexpr float kMinFittedFormH = 24.0f;
-constexpr float kTitleH = 36.0f, kPad = 20.0f, kButtonH = 32.0f, kButtonGap = 8.0f, kMinButtonW = 88.0f;
+constexpr float kTitleH = kDialogTitleBarHeight, kPad = 20.0f, kButtonH = 32.0f, kButtonGap = 8.0f, kMinButtonW = 88.0f;
 constexpr int kHitClose = 1, kHitButton = 10;
 constexpr float kHeadingH = 28.0f, kSubjectH = 56.0f;
 // The accent as a foreground on the dialog surface (lighter in dark mode).
@@ -93,7 +93,7 @@ struct FormDialog::Impl : std::enable_shared_from_this<Impl> {
     float FooterTop() const { return FormTop() + (spec.form ? FormHeight() + 16.0f : 4.0f) + (Banded() ? 12.0f : 0.0f); }
     // The newer layout (heading or card) sets the buttons on a shaded band.
     bool Banded() const { return HasHeading() || HasSubject(); }
-    D2D1_RECT_F CloseRect() const { return DipRect(scale, Width() - 46.0f, 0, 46.0f, kTitleH); }
+    D2D1_RECT_F CloseRect() const { return DipRect(scale, Width() - kCaptionButtonWidth, 0, kCaptionButtonWidth, kTitleH); }
     D2D1_RECT_F ButtonRect(size_t index) const {
         float right = Width() - kPad;
         for (size_t i = spec.buttons.size(); i-- > index;) {
@@ -240,7 +240,7 @@ struct FormDialog::Impl : std::enable_shared_from_this<Impl> {
         }
         if (!compositor.Dc()) return;
         const bool high_contrast = IsHighContrast();
-        const Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark, accent);
+        Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark, accent);
         BeginSurface(compositor, painter, theme, dark, high_contrast, backdrop, scale);
         // Opaque like the form beneath, so the tree view's background matches.
         painter.FillRoundedRect(DipRect(scale, 0, 0, Width(), height), 0, theme.bg);

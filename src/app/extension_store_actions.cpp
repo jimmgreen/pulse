@@ -1,5 +1,6 @@
 #include "extension_store_actions.h"
 #include "extension_store_quick.h"
+#include "extension_store_featured.h"
 #include "extension_store_ui.h"
 #include "extension_developer_mode.h"
 #include "extensions/native/settings_pages_host.h"
@@ -11,6 +12,7 @@
 #include "../ui/fluent_menu.h"
 #include "../ui/ui_view_model.h"
 #include "../ui/ui_renderer.h"
+#include <algorithm>
 #include <cmath>
 #include <shellapi.h>
 
@@ -57,7 +59,12 @@ bool ExtensionStoreDetailAction(AppState& s, int action) {
     }
     if (action >= Value(Action::StoreItemDetailBase) && action < Value(Action::StoreItemDetailBase) + 10000) {
         const size_t idx = static_cast<size_t>(action - Value(Action::StoreItemDetailBase));
-        if (idx < view.items.size()) {
+        if (idx < view.items.size() && view.items[idx].installed && view.items[idx].settings_package >= 0 &&
+            PackageHasPluginSettings(static_cast<size_t>(view.items[idx].settings_package))) {
+            // Installed with a plugin settings page: open that page on its first tab (常用设置), not 概览.
+            // A declarative pack (themes) opens its detail page; its 设置 leads to 外观.
+            OpenPackageSettings(s, static_cast<size_t>(view.items[idx].settings_package));
+        } else if (idx < view.items.size()) {
             s.store_detail = true;
             s.store_detail_id = view.items[idx].id;
             s.store_detail_tab = 0;
@@ -86,9 +93,19 @@ bool ExtensionStoreDetailAction(AppState& s, int action) {
     if (action >= Value(Action::InstalledMoreBase) && action < Value(Action::InstalledMoreBase) + 10000)
         return management_menu(action - Value(Action::InstalledMoreBase), -1);
     auto range = [&](Action base, int count) { return action >= Value(base) && action < Value(base) + count; };
-    if (range(Action::StoreChipBase, 5)) {
+    // 精选 banner: ‹ › and the dots move it. Its slide is the item's own card, whose
+    // controls keep their own actions; the rest of the banner only holds it.
+    if (action >= Value(Action::StoreFeaturedCard) && action <= Value(Action::StoreFeaturedLast)) {
+        if (action == Value(Action::StoreFeaturedPrev)) { StepStoreFeatured(s, -1); return true; }
+        if (action == Value(Action::StoreFeaturedNext)) { StepStoreFeatured(s, 1); return true; }
+        if (range(Action::StoreFeaturedDotBase, ui::ExtensionStoreView::kMaxFeatured))
+            ShowStoreFeatured(s, action - Value(Action::StoreFeaturedDotBase));
+        return true;
+    }
+    if (range(Action::StoreChipBase, ui::ExtensionStoreView::kCategoryCount)) {
         s.store_category = action - Value(Action::StoreChipBase); s.settings.SetScroll(0, 0);
     } else if (action == Value(Action::StoreRetry)) return ExtensionStoreAction(s, Value(Action::StoreRefresh));
+    else if (action == Value(Action::StoreNoticeRefresh)) return ExtensionStoreAction(s, Value(Action::StoreRefresh));
     else if (action == Value(Action::StoreSources)) return ExtensionStoreAction(s, Value(Action::StoreManage));
     else if (action == Value(Action::StoreDetailBack)) { s.store_detail = false; s.store_detail_id.clear(); s.settings.SetScroll(0, 0); }
     else if (range(Action::StoreDetailTabBase, 4)) { s.store_detail_tab = action - Value(Action::StoreDetailTabBase); s.settings.SetScroll(0, 0); }
@@ -97,20 +114,21 @@ bool ExtensionStoreDetailAction(AppState& s, int action) {
             return ExtensionStoreAction(s, Value(Action::StoreItemBase) + active_detail_index);
     } else if (action == Value(Action::StoreDetailOpenSettings) || action == Value(Action::StoreDetailOpenMenu)) {
         if (detail_item && detail_item->settings_package >= 0) {
-            if (action == Value(Action::StoreDetailOpenMenu))
-                extensions::native::RequestSettingsPagesContextMenu(s.hwnd, static_cast<size_t>(detail_item->settings_package));
-            else {
-                // 设置 opens 常用设置, not whichever of the package's own tabs was open last.
-                extensions::native::RequestSettingsPagesPackage(s.hwnd, static_cast<size_t>(detail_item->settings_package));
-                extensions::native::SetFocusedSettingsPluginTab(s.hwnd, 0);
+            const auto package = static_cast<size_t>(detail_item->settings_package);
+            if (action == Value(Action::StoreDetailOpenSettings)) {
+                // 设置 opens 常用设置 (or, for a theme pack, its 外观 row), not the last tab open.
+                OpenPackageSettings(s, package);
+            } else if (PackageHasPluginSettings(package)) {
+                extensions::native::RequestSettingsPagesContextMenu(s.hwnd, package);
+                OpenSettingsTab(s, ui::kSettingsPageNativeExtensions);
+                InvalidateRect(s.hwnd, nullptr, FALSE);
             }
-            OpenSettingsTab(s, ui::kSettingsPageNativeExtensions);
-            InvalidateRect(s.hwnd, nullptr, FALSE);
         }
         return true;
     } else if (range(Action::StoreDetailPluginTabBase, 6)) {
         // 支持格式 and the package's other tabs: its settings page, opened on that tab.
-        if (detail_item && detail_item->settings_package >= 0) {
+        if (detail_item && detail_item->settings_package >= 0 &&
+            PackageHasPluginSettings(static_cast<size_t>(detail_item->settings_package))) {
             extensions::native::RequestSettingsPagesPackage(s.hwnd, static_cast<size_t>(detail_item->settings_package));
             extensions::native::SetFocusedSettingsPluginTab(s.hwnd, 1 + action - Value(Action::StoreDetailPluginTabBase));
             extensions::native::SetFocusedSettingsMode(s.hwnd, 0);

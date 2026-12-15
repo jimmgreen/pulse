@@ -31,7 +31,7 @@ public:
         changed_seconds_ = 0;
         started_ = sample_tick_ = progress_tick_ = tick;
         fit_tick_ = estimate_tick_ = 0;
-        sampled_ = completed;
+        sampled_ = observed_ = completed;
         total_ = {};
         total_known_ = fitted_ = pooled_metadata_ = using_short_ = long_pooled_metadata_ = false;
         present_ = 0;
@@ -39,6 +39,7 @@ public:
         normalized_ = {};
         relative_error_ = 0;
         byte_floor_cost_ = byte_floor_mix_ = 0;
+        max_item_density_ = 0;
         seconds_ = 0;
         initial_window_ = true;
         concurrent_ = false;
@@ -46,7 +47,7 @@ public:
     }
 
     void Observe(uint64_t tick, const TransferWorkProgress& work, bool concurrent = false) {
-        if (!initialized_ || tick < sample_tick_ || Regressed(work.completed, sampled_)) {
+        if (!initialized_ || tick < sample_tick_ || tick < progress_tick_ || Regressed(work.completed, observed_)) {
             Reset(tick, work.completed);
             return;
         }
@@ -57,7 +58,10 @@ public:
         total_known_ = work.total_known;
         const auto delta = Difference(work.completed, sampled_);
         const bool progressed = delta[0] > 0 || delta[1] > 0 || delta[2] > 0;
-        if (progressed) progress_tick_ = tick;
+        // Polling an unchanged, not-yet-sampled counter is not fresh progress.
+        if (work.completed.bytes != observed_.bytes || work.completed.files != observed_.files ||
+            work.completed.directories != observed_.directories) progress_tick_ = tick;
+        observed_ = work.completed;
         // The first fit must not ignore nearly a full interval of completed work.
         // Unknown totals keep normal sampling; short callback bursts are not samples.
         const bool first_fit_tail = work.total_known && fit_tick_ == 0 && tick - started_ >= kWarmupMs &&
@@ -222,6 +226,25 @@ private:
         fit_tick_ = 0;
         initial_window_ = false;
     }
+    // Only used for a uniform mix. Over two seconds of consistent
+    // samples can identify a new rate even below the abrupt-change thresholds.
+    bool StableRecentWork(Vector& work, double& seconds) const {
+        double slowest = std::numeric_limits<double>::infinity(), fastest = 0;
+        for (size_t i = 0; i < count_; ++i) {
+            const auto& sample = samples_[(head_ + samples_.size() - 1 - i) % samples_.size()];
+            if (sample.seconds > 0.75) return false;
+            Vector delta = sample.work;
+            if (pooled_metadata_) { delta[1] += delta[2]; delta[2] = 0; }
+            const double rate = (delta[0] > 0 ? delta[0] : delta[1] + delta[2]) / sample.seconds;
+            slowest = (std::min)(slowest, rate);
+            fastest = (std::max)(fastest, rate);
+            if (fastest > slowest * 1.20) return false;
+            for (size_t j = 0; j < 3; ++j) work[j] += delta[j];
+            seconds += sample.seconds;
+            if (i + 1 >= 5 && seconds > 2.0) return true;
+        }
+        return false;
+    }
     void Fit(uint64_t tick, bool allow_recovery = true) {
         fit_tick_ = tick;
         if (using_short_) pooled_metadata_ = long_pooled_metadata_;
@@ -233,8 +256,13 @@ private:
         bool independent_bytes = false, directory_work = false, all_parallel = true;
         Vector weighted_work{};
         size_t usable = 0, directory_samples = 0;
+        double item_density = 0;
         const auto accumulate = [&](const Sample& sample) {
             all_parallel &= sample.concurrent;
+            // Items per MiB this window has actually seen (infinite for item-only work).
+            if (const double items = sample.work[1] + sample.work[2]; items > 0)
+                item_density = (std::max)(item_density, sample.work[0] > 0 ? items / sample.work[0]
+                                                           : std::numeric_limits<double>::infinity());
             const uint64_t age = tick - sample.tick;
             const double weight = std::exp(-static_cast<double>(age) / 3000.0) / sample.seconds;
             target += weight * sample.seconds * sample.seconds;
@@ -296,6 +324,7 @@ private:
         if (batch.seconds > 0) accumulate(batch);
         fitted_ = false;
         byte_floor_cost_ = byte_floor_mix_ = 0;
+        max_item_density_ = item_density;
         if (usable < 3 || target <= 0) return;
         // If files and directories advance together, their separate costs are
         // not identifiable. Pool metadata until the observations separate them.
@@ -349,14 +378,17 @@ private:
         // A single observed work composition identifies throughput, not separate
         // item costs. Calibrate it from decayed work/time sums rather than the
         // least-squares ratio, which overweights short fast callback batches.
-        // Only bootstrap the immature model; the mature rolling fit deliberately
-        // resists brief stalls. Preserve its ridge shrinkage and both guards.
+        // Keep the rolling fit for noisy mature transfers. A stable recent
+        // window can recalibrate throughput without losing the mix guards.
         bool uniform = true;
         for (size_t i = 0; i < 3; ++i)
             for (size_t j = i + 1; j < 3; ++j)
                 if ((present & (1u << i)) && (present & (1u << j)) && normalized_[i][j] < 1.0 - 1e-9)
                     uniform = false;
-        if (uniform && count_ < 12 && std::isfinite(best)) {
+        double correction = 1.0;
+        const bool reliable = std::isfinite(best) && relative_error_ <= kMaxRelativeError;
+        if (uniform && std::isfinite(best) &&
+            (count_ < 12 || (reliable && StableRecentWork(weighted_work, weighted_seconds)))) {
             Vector scaled_work{};
             for (size_t i = 0; i < 3; ++i)
                 if (present & (1u << i)) scaled_work[i] = weighted_work[i] / scale_[i];
@@ -364,12 +396,25 @@ private:
             if (predicted_seconds > 0) {
                 double dimensions = 0;
                 for (size_t i = 0; i < 3; ++i) if (present & (1u << i)) ++dimensions;
-                const double correction = weighted_seconds / predicted_seconds * dimensions / (dimensions + kRidge);
-                for (double& coefficient : coefficients_) coefficient *= correction;
-                double residual = target - 2 * Dot(coefficients_, scaled_rhs);
-                for (size_t row = 0; row < 3; ++row)
-                    for (size_t col = 0; col < 3; ++col)
-                        residual += coefficients_[row] * normalized_[row][col] * coefficients_[col];
+                correction = weighted_seconds / predicted_seconds * dimensions / (dimensions + kRidge);
+            }
+        } else if (reliable && count_ >= 12 && all_parallel && normalized_[0][1] >= 0.995 && coefficients_[2] == 0) {
+            // With many similar files, parallel batches of equal duration may
+            // complete very different amounts of work. Scale the fit by the
+            // elapsed/predicted time ratio, bounded against a transient stall.
+            // Keep independently learned directory costs out of this correction.
+            const double predicted = Dot(coefficients_, scaled_rhs);
+            if (predicted > 0) correction = (std::min)(1.25, target / predicted);
+        }
+        if (correction != 1.0) {
+            Vector adjusted = coefficients_;
+            for (double& coefficient : adjusted) coefficient *= correction;
+            double residual = target - 2 * Dot(adjusted, scaled_rhs);
+            for (size_t row = 0; row < 3; ++row)
+                for (size_t col = 0; col < 3; ++col)
+                    residual += adjusted[row] * normalized_[row][col] * adjusted[col];
+            if (count_ < 12 || residual <= kMaxRelativeError * kMaxRelativeError * target) {
+                coefficients_ = adjusted;
                 relative_error_ = std::sqrt((std::max)(0.0, residual) / target);
             }
         }
@@ -381,8 +426,8 @@ private:
             byte_floor_mix_ = byte_work[0] / byte_work[1];
         }
         present_ = present;
-        fitted_ = std::isfinite(best) && relative_error_ <= 0.65;
-        if (!fitted_ && allow_recovery && std::isfinite(best) && relative_error_ > 0.65) TryRecentRecovery(tick);
+        fitted_ = std::isfinite(best) && relative_error_ <= kMaxRelativeError;
+        if (!fitted_ && allow_recovery && std::isfinite(best) && relative_error_ > kMaxRelativeError) TryRecentRecovery(tick);
         if (fitted_ && !using_short_) initial_window_ = false;
     }
     void TryRecentRecovery(uint64_t tick) {
@@ -432,6 +477,7 @@ private:
         relative_error_ = recent.relative_error_;
         byte_floor_cost_ = recent.byte_floor_cost_;
         byte_floor_mix_ = recent.byte_floor_mix_;
+        max_item_density_ = recent.max_item_density_;
     }
     void Predict(const TransferWorkProgress& work) { seconds_ = Estimate(Difference(work.total, work.completed)); }
     uint64_t Estimate(Vector remaining) const {
@@ -456,6 +502,17 @@ private:
         const double magnitude = Dot(scaled, scaled);
         if (magnitude > 0 && kRidge * kRidge * Dot(projected, projected) > magnitude * 0.09) return 0;
         double estimate = Dot(coefficients_, scaled);
+        // An item cost learned only among large files (their open/close/flush) does
+        // not carry over to a far denser stream of small files still to come: one
+        // 0.1 s close times 3,000 small files forecast minutes for seconds of work.
+        // Until the window has seen a comparable item density, charge those items a
+        // typical small-file cost instead (an upper bound on the fitted one).
+        if (const double items = remaining[1] + remaining[2]; items >= kUnseenMixItems) {
+            const double density = remaining[0] > 0 ? items / remaining[0] : std::numeric_limits<double>::infinity();
+            const double item_part = coefficients_[1] * scaled[1] + coefficients_[2] * scaled[2];
+            if (density > max_item_density_ * kUnseenMixRatio)
+                estimate -= item_part - (std::min)(item_part, items * kUnseenItemSeconds);
+        }
         if (concurrent_ && remaining[1] > 1 && remaining[2] == 0 && byte_floor_cost_ > 0 &&
             remaining[0] / remaining[1] > byte_floor_mix_ * 2.0)
             estimate = (std::max)(estimate, remaining[0] * byte_floor_cost_);
@@ -466,6 +523,10 @@ private:
     }
 
     static constexpr double kRidge = 0.001;
+    static constexpr double kMaxRelativeError = 0.65;
+    static constexpr double kUnseenMixItems = 16;
+    static constexpr double kUnseenMixRatio = 8;
+    static constexpr double kUnseenItemSeconds = 0.001;
     std::array<Sample, 48> samples_{};
     size_t head_ = 0, count_ = 0;
     std::array<double, 4> changed_ratios_{};
@@ -473,7 +534,7 @@ private:
     int changed_direction_ = 0;
     double changed_seconds_ = 0;
     uint64_t started_ = 0, sample_tick_ = 0, progress_tick_ = 0, fit_tick_ = 0, estimate_tick_ = 0;
-    TransferWork sampled_{}, total_{};
+    TransferWork sampled_{}, observed_{}, total_{};
     bool initial_window_ = false, concurrent_ = false;
     bool initialized_ = false, total_known_ = false, fitted_ = false, pooled_metadata_ = false, using_short_ = false;
     bool long_pooled_metadata_ = false;
@@ -482,6 +543,7 @@ private:
     Matrix normalized_{};
     double relative_error_ = 0;
     double byte_floor_cost_ = 0, byte_floor_mix_ = 0;
+    double max_item_density_ = 0; // items per MiB seen by the current fit
     uint64_t seconds_ = 0;
 };
 

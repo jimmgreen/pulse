@@ -1,4 +1,5 @@
 #include "index_migration.h"
+#include "index_artifact_paths.h"
 #include "index_config.h"
 #include "index_directory_security.h"
 #include <windows.h>
@@ -40,34 +41,6 @@ bool HashFile(const fs::path& path, uint64_t& size, uint64_t& hash) {
     }
     return stream.eof() && !stream.bad();
 }
-bool HexDirectory(const std::wstring& name) {
-    return name.size() == 16 && name.find_first_not_of(L"0123456789abcdef") == std::wstring::npos;
-}
-bool ArtifactDirectory(const fs::path& relative) {
-    std::vector<std::wstring> parts;
-    for (const auto& part : relative) parts.push_back(Lower(part.wstring()));
-    return (parts.size() == 1 && (parts[0] == L"v9" || parts[0] == L"volumes")) ||
-        (parts.size() == 2 && ((parts[0] == L"v9" && parts[1] == L"volumes") ||
-            ((parts[0] == L"v9" || parts[0] == L"volumes") && HexDirectory(parts[1])))) ||
-        (parts.size() == 3 && parts[0] == L"v9" && parts[1] == L"volumes" && HexDirectory(parts[2]));
-}
-bool Artifact(const fs::path& relative) {
-    std::vector<std::wstring> parts;
-    for (const auto& part : relative) parts.push_back(Lower(part.wstring()));
-    if (parts.size() == 1) {
-        const auto& n = parts[0];
-        return n == L"pulse-index.bin" || n == L"pulse-index.bin.tmp" || n == L"pulse-index.dlt" ||
-            (n.size() == 17 && n.starts_with(L"pulse-index-") && n.ends_with(L".dlt") &&
-             n[12] >= L'a' && n[12] <= L'z');
-    }
-    const bool shard = (parts.size() == 3 && (parts[0] == L"v9" || parts[0] == L"volumes") && HexDirectory(parts[1])) ||
-        (parts.size() == 4 && parts[0] == L"v9" && parts[1] == L"volumes" && HexDirectory(parts[2]));
-    if (!shard) return false;
-    auto name = parts.back();
-    if (name.ends_with(L".tmp")) name.resize(name.size() - 4);
-    return name == L"base-a.bin" || name == L"base-b.bin" || name == L"manifest.json" ||
-        name == L"wal-a.log" || name == L"wal-b.log";
-}
 std::vector<MigratedIndexFile> Inventory(const fs::path& root) {
     std::vector<MigratedIndexFile> result;
     if (!fs::exists(root)) return result;
@@ -79,7 +52,7 @@ std::vector<MigratedIndexFile> Inventory(const fs::path& root) {
             if ((first != L"v9" && first != L"volumes") || it.depth() >= 3) it.disable_recursion_pending();
             continue;
         }
-        if (!Artifact(relative)) continue;
+        if (!artifact_paths::IsFilenameIndexFile(artifact_paths::LowerParts(relative))) continue;
         MigratedIndexFile file{relative.wstring()};
         if (!HashFile(it->path(), file.size, file.hash)) throw std::runtime_error("read index");
         result.push_back(std::move(file));
@@ -98,7 +71,8 @@ bool ValidPlan(const IndexMigration& migration) {
         target == target.root_path() || !SafePath(source) || !SafePath(target)) return false;
     for (const auto& file : migration.files) {
         const fs::path relative(file.relative);
-        if (relative.is_absolute() || relative.lexically_normal() != relative || !Artifact(relative)) return false;
+        if (relative.is_absolute() || relative.lexically_normal() != relative ||
+            !artifact_paths::IsFilenameIndexFile(artifact_paths::LowerParts(relative))) return false;
     }
     return true;
 }
@@ -291,7 +265,8 @@ bool RemoveMigratedIndexSource(const IndexMigration& migration, std::wstring& er
         std::vector<fs::path> directories;
         if (fs::exists(source)) {
             for (fs::recursive_directory_iterator it(source), end; it != end; ++it) {
-                if (!SafePath(it->path()) || !ArtifactDirectory(it->path().lexically_relative(source))) {
+                if (!SafePath(it->path()) ||
+                    !artifact_paths::IsShardDirectory(artifact_paths::LowerParts(it->path().lexically_relative(source)))) {
                     it.disable_recursion_pending();
                     continue;
                 }

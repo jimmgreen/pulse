@@ -108,8 +108,13 @@ void VideoWallpaperController::Shutdown() noexcept {
         std::lock_guard<std::mutex> lk(ev_mtx_);
         ev_mailbox_.Close();
     }
-    generation_.fetch_add(1, std::memory_order_acq_rel);
-    JoinProbeThread();
+    InvalidateProbes();
+    WaitForProbes();
+    recent_posters_ = {};
+    if (probe_work_) {
+        CloseThreadpoolWork(probe_work_);
+        probe_work_ = nullptr;
+    }
     transcoder_.Cancel();
     player_.Shutdown();
     player_started_ = false;
@@ -118,10 +123,64 @@ void VideoWallpaperController::Shutdown() noexcept {
     }
 }
 
-void VideoWallpaperController::JoinProbeThread() noexcept {
-    if (probe_thread_.joinable()) {
-        probe_thread_.join();
+uint64_t VideoWallpaperController::InvalidateProbes() {
+    std::lock_guard lock(probe_mutex_);
+    pending_probe_ = {};
+    return generation_.fetch_add(1, std::memory_order_acq_rel) + 1;
+}
+
+void VideoWallpaperController::QueueProbe(ProbeTask probe) {
+    if (!probe_work_) probe_work_ = CreateThreadpoolWork(RunProbes, this, nullptr);
+    if (!probe_work_) {
+        phase_ = VideoWallpaperPhase::Error;
+        NotifyUiChanged();
+        return;
     }
+    // A new choice supersedes any queued import. In-flight MF/driver calls
+    // run to their next cancellation point without blocking the UI thread.
+    std::lock_guard lock(probe_mutex_);
+    pending_probe_ = std::move(probe);
+    if (!probe_running_) {
+        probe_running_ = true;
+        SubmitThreadpoolWork(probe_work_);
+    }
+}
+
+void CALLBACK VideoWallpaperController::RunProbes(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK) {
+    auto& self = *static_cast<VideoWallpaperController*>(context);
+    const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    for (;;) {
+        ProbeTask probe;
+        uint64_t generation = 0;
+        {
+            std::lock_guard lock(self.probe_mutex_);
+            probe.swap(self.pending_probe_);
+            if (!probe) {
+                self.probe_running_ = false;
+                break;
+            }
+            generation = self.generation_.load(std::memory_order_relaxed);
+        }
+        VideoProbeJob job([&] {
+            return self.generation_.load(std::memory_order_acquire) != generation;
+        });
+        // Device creation can outlive a whole selection burst. Until the
+        // first source-specific operation, the job belongs to no file yet.
+        if (job.HasDevice()) {
+            std::lock_guard lock(self.probe_mutex_);
+            if (self.pending_probe_) {
+                probe = std::move(self.pending_probe_);
+                self.pending_probe_ = {};
+                generation = self.generation_.load(std::memory_order_relaxed);
+            }
+        }
+        if (generation == self.generation_.load(std::memory_order_acquire)) probe(job);
+    }
+    if (SUCCEEDED(co)) CoUninitialize();
+}
+
+void VideoWallpaperController::WaitForProbes() noexcept {
+    if (probe_work_) WaitForThreadpoolWorkCallbacks(probe_work_, FALSE);
 }
 
 void VideoWallpaperController::EnsurePlayerStarted() {
@@ -164,6 +223,8 @@ void VideoWallpaperController::EnsurePlayerStarted() {
 
     const LUID luid = renderer_ ? renderer_->AdapterLuid() : LUID{};
     ID3D11Device* fallback = renderer_ ? renderer_->D3DDevice() : nullptr;
+    player_.SetExternalGlassIpc(external_glass_ipc_enabled_);
+    player_.SetFillMode(persisted_.fill_mode);
     player_started_ = player_.Start(luid, std::move(pcb), fallback, false);
     if (player_started_) {
         player_.SetGlassLiveRate(glass_live_rate_);
@@ -259,14 +320,13 @@ void VideoWallpaperController::SetVideoWallpaper(const std::wstring& source_path
         return;
     }
 
+    const uint64_t gen = InvalidateProbes();
     if (!icon_takeover_active_) {
         phase_ = VideoWallpaperPhase::RequiresIconTakeover;
         NotifyUiChanged();
         return;
     }
 
-    const uint64_t gen = generation_.fetch_add(1, std::memory_order_acq_rel) + 1;
-    JoinProbeThread();
     has_pending_heavy_ = false;
     tried_source_path_.clear();
     tried_display_name_.clear();
@@ -278,22 +338,19 @@ void VideoWallpaperController::SetVideoWallpaper(const std::wstring& source_path
     const uint32_t th = target_h_;
     const uint8_t gr = glass_live_rate_;
 
-    probe_thread_ = std::thread([this, gen, source_path, tw, th, gr, cache_dir]() {
-        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    QueueProbe([this, gen, source_path, tw, th, gr, cache_dir](VideoProbeJob& probe_job) {
+        if (generation_.load(std::memory_order_acquire) != gen) return;
         PendingProbeOutcome out{};
         out.generation = gen;
         out.source_path = source_path;
         out.target_w = tw;
         out.target_h = th;
         out.glass_rate = gr;
-        VideoProbeJob probe_job([this, gen] {
-            return generation_.load(std::memory_order_acquire) != gen;
-        });
         out.gpu = probe_job.ProbeCapabilities();
         out.probe = probe_job.ProbeFile(source_path);
         out.policy = EvaluateWallpaperPolicy(out.probe, tw, th, out.gpu);
 
-        if (out.probe.open_ok) {
+        if (out.probe.open_ok && generation_.load(std::memory_order_acquire) == gen) {
             CacheKeyInput cki{};
             cki.source_path = source_path;
             cki.file_size_bytes = out.probe.file_size_bytes;
@@ -304,9 +361,9 @@ void VideoWallpaperController::SetVideoWallpaper(const std::wstring& source_path
             out.cache_key = ComputeWallpaperCacheKey(cki);
 
             WallpaperCacheManager local_cache(cache_dir);
-            local_cache.EnsureDirectory();
-            local_cache.LoadIndex();
             if (out.policy.kind == PolicyDecisionKind::TranscodeThenSwitch) {
+                local_cache.EnsureDirectory();
+                local_cache.LoadIndex();
                 if (const auto hit = local_cache.LookupValidVideo(out.cache_key)) {
                     out.cached_hit_path = hit->video_path;
                     if (FileExistsRegular(hit->poster_path)) {
@@ -322,7 +379,7 @@ void VideoWallpaperController::SetVideoWallpaper(const std::wstring& source_path
             if (should_extract_poster && !out.poster_ok && generation_.load(std::memory_order_acquire) == gen) {
                 const std::wstring poster_dst = local_cache.PosterFilePathForKey(out.cache_key);
                 uint32_t accent = 0;
-                if (probe_job.ExtractPoster(source_path, poster_dst, 1920u, 1080u, &accent)) {
+                if (recent_posters_.GetOrExtract(probe_job, out.probe, poster_dst, accent)) {
                     out.poster_path = poster_dst;
                     out.accent_argb = accent;
                     out.poster_ok = true;
@@ -330,7 +387,6 @@ void VideoWallpaperController::SetVideoWallpaper(const std::wstring& source_path
             }
         }
         probe_job.Reset();
-        CoUninitialize();
         if (generation_.load(std::memory_order_acquire) != gen) return;
 
         UiEvent ev{};
@@ -344,8 +400,7 @@ void VideoWallpaperController::SetVideoWallpaper(const std::wstring& source_path
 void VideoWallpaperController::StopVideoWallpaper(bool persist_inactive) {
     glass_frames_suspended_ = true;
     glass_retry_.Clear();
-    generation_.fetch_add(1, std::memory_order_acq_rel);
-    JoinProbeThread();
+    InvalidateProbes();
     transcoder_.Cancel();
     active_player_gen_ = 0;
     if (player_started_) {
@@ -666,6 +721,7 @@ void VideoWallpaperController::ToggleManualPause() {
 void VideoWallpaperController::SetFillMode(VideoFillMode fill) {
     if (persisted_.fill_mode == fill) return;
     persisted_.fill_mode = fill;
+    player_.SetFillMode(fill);
     if (renderer_ && renderer_->IsVideoWallpaperActive()) {
         renderer_->UpdateVideoWallpaperFillMode(fill);
     }
@@ -705,6 +761,7 @@ void VideoWallpaperController::SetIconTakeoverActive(bool active) {
         }
         NotifyUiChanged();
     } else if (!active && prev) {
+        InvalidateProbes();
         if (player_started_) player_.CloseVideo();
         if (renderer_) renderer_->ClearVideoWallpaper();
         phase_ = VideoWallpaperPhase::RequiresIconTakeover;

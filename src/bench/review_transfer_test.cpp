@@ -106,7 +106,7 @@ struct OpsManagerReviewTestAccess {
                          std::function<void()> notify = {}) {
         review_scan_observer = std::move(observer);
         manager.notify_ = std::move(notify);
-        manager.RunTransfer(request, 2);
+        manager.RunTransfer(request, 2, {});
         manager.notify_ = {};
         review_scan_observer = {};
     }
@@ -874,6 +874,14 @@ int RunReviewRoutingTests(bool invoke_only = false) {
         A::CompleteInvoke(manager, E_FAIL, false, L"provider failure");
         check(manager.TakeShellVerbError().find(L"0x80004005") != std::wstring::npos, "invoke failure exposes HRESULT even with generic provider text");
     }
+    {
+        ops::OpsManager manager;
+        A::Invoke(manager, 991);
+        check(!manager.TakeShellVerbError().empty() && !manager.TakeCtxInvokeDone(),
+              "missing context session exposes the error without reporting completion");
+        check(manager.TakeShellVerbError().empty() && A::RoutesEmpty(manager),
+              "missing context session leaves no pending route");
+    }
     if (invoke_only) return failures ? 1 : 0;
     std::cout << "[INFO] production dispatch/Submit/callback/wait paths with deterministic in-process transport; no host or filesystem action\n";
     {
@@ -1003,6 +1011,7 @@ int RunReviewRoutingTests(bool invoke_only = false) {
         RoutingFixture f;
         ipc::review_submit = [&](ipc::ShellClient& client, uint32_t, uint32_t id) { C::Items(client, id); };
         A::Query(f.manager, 202); C::NotRunning(f.client); A::Invoke(f.manager, 202);
+        check(!f.manager.TakeShellVerbError().empty(), "zero-id invoke reports the unavailable service");
         check(f.manager.TakeCtxInvokeDone() && !f.manager.TakeCtxInvokeDone(),
               "M04-001 zero-id invoke finishes its local notification exactly once");
         check(A::RoutesEmpty(f.manager) && f.manager.TryPrepareForUpdate(),

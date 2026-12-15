@@ -15,8 +15,10 @@
 #include "../common/current_user_security.h"
 #include "../common/path_utils.h"
 #include "../common/recycle_index.h"
+#include "../common/recycle_mutation_fence.h"
 #include "../common/worker_thread.h"
 #include "recycle_empty.h"
+#include "recycle_batch.h"
 
 #include <windows.h>
 #include <sherrors.h>
@@ -30,7 +32,9 @@
 #include <cwctype>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -90,6 +94,9 @@ struct NativeRecycleResult {
 
 struct QuotaCompactionEvent {
     uint64_t elapsed_ms = 0;
+    uint64_t plan_ms = 0, used_bytes = 0;
+    uint32_t victims_planned = 0, stale_scans = 0;
+    bool used_upper_bound = false, policy_changed = false;
     uint64_t freed_bytes = 0;
     uint32_t victims_removed = 0;
     uint32_t victims_failed = 0;
@@ -100,12 +107,26 @@ struct QuotaCompactionEvent {
 
 using QuotaCompactionObserver = std::function<void(const QuotaCompactionEvent&)>;
 
+struct QuotaIdentity {
+    DWORD serial = 0, high = 0, low = 0;
+    bool valid() const { return high || low; }
+    bool operator==(const QuotaIdentity&) const = default;
+};
+
 struct QuotaVictim {
     std::wstring index_path;
     std::wstring payload_path;
     uint64_t size_bytes = 0;
     uint64_t deleted_ft = 0;
+    FILETIME index_created{}, index_modified{};
+    uint64_t index_bytes = 0;
+    QuotaIdentity index_identity, payload_identity;
 };
+
+inline std::vector<QuotaVictim> PlanQuotaCompaction(const std::wstring& bin_dir, uint64_t max_bytes,
+    const std::unordered_set<std::wstring>& protected_payloads_upper, uint64_t& out_used_bytes,
+    bool* used_is_upper_bound = nullptr, uint64_t older_than = UINT64_MAX,
+    const std::function<bool()>& keep_reading = {});
 
 namespace detail {
 
@@ -335,38 +356,89 @@ inline bool DeleteBatchParallel(const std::vector<std::wstring>& files, const st
     return !failed.load() && !stop.load();
 }
 
+class QuotaHandle {
+public:
+    explicit QuotaHandle(HANDLE handle) : handle_(handle) {}
+    ~QuotaHandle() { Close(); }
+    QuotaHandle(const QuotaHandle&) = delete;
+    QuotaHandle& operator=(const QuotaHandle&) = delete;
+    HANDLE get() const { return handle_; }
+    void Close() {
+        if (handle_ != INVALID_HANDLE_VALUE) CloseHandle(std::exchange(handle_, INVALID_HANDLE_VALUE));
+    }
+private:
+    HANDLE handle_;
+};
+
+inline QuotaIdentity IdentityOf(HANDLE handle, BY_HANDLE_FILE_INFORMATION* found = nullptr) {
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (handle == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(handle, &info)) return {};
+    if (found) *found = info;
+    return {info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow};
+}
+
+inline QuotaIdentity SnapshotQuotaIdentity(const std::wstring& path) {
+    QuotaHandle handle(CreateFileW(ExtendedPath(path).c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    return IdentityOf(handle.get());
+}
+
+inline bool DeleteBoundQuotaEntry(HANDLE handle, DWORD attrs, DWORD& first_error) {
+    FILE_BASIC_INFO basic{};
+    const bool readonly = (attrs & FILE_ATTRIBUTE_READONLY) != 0;
+    if (readonly) {
+        basic.FileAttributes = attrs & ~FILE_ATTRIBUTE_READONLY;
+        if (!basic.FileAttributes) basic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+        if (!SetFileInformationByHandle(handle, FileBasicInfo, &basic, sizeof(basic))) {
+            if (first_error == ERROR_SUCCESS) first_error = GetLastError();
+            return false;
+        }
+    }
+    FILE_DISPOSITION_INFO disposition{TRUE};
+    if (SetFileInformationByHandle(handle, FileDispositionInfo, &disposition, sizeof(disposition))) return true;
+    if (first_error == ERROR_SUCCESS) first_error = GetLastError();
+    if (readonly) {
+        basic.FileAttributes = attrs;
+        SetFileInformationByHandle(handle, FileBasicInfo, &basic, sizeof(basic));
+    }
+    return false;
+}
+
 // Deletes one recycled $R payload (file or arbitrarily deep directory tree)
 // in bounded memory chunks, removing its $I record ONLY after the payload is
 // completely gone so interrupted compaction never leaves hidden orphan data.
 inline bool PurgeOneVictim(const QuotaVictim& victim, const std::atomic<bool>& stop,
-                           uint64_t& files_deleted, DWORD& first_error) {
+                           uint64_t& files_deleted, DWORD& first_error,
+                           const std::function<bool()>& still_current = {}) {
+    if (stop.load() || (still_current && !still_current())) return false;
     const std::wstring ext_payload = ExtendedPath(victim.payload_path);
     const std::wstring ext_index = ExtendedPath(victim.index_path);
-    WIN32_FILE_ATTRIBUTE_DATA root{};
-    if (!GetFileAttributesExW(ext_payload.c_str(), GetFileExInfoStandard, &root)) {
-        const DWORD err = GetLastError();
-        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
-            return pulse::recycle_empty::detail::DeleteOneFile(ext_index) == ERROR_SUCCESS;
-        }
-        if (first_error == ERROR_SUCCESS) first_error = err;
+    // DELETE without FILE_SHARE_DELETE pins each object against a path-based
+    // restore (including the shell host). If restore got there first, or
+    // either pathname was reused, the old plan cannot touch the replacement.
+    constexpr DWORD access = DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES;
+    constexpr DWORD flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+    QuotaHandle payload(CreateFileW(ext_payload.c_str(), access, FILE_SHARE_READ, nullptr, OPEN_EXISTING, flags, nullptr));
+    QuotaHandle index_handle(CreateFileW(ext_index.c_str(), access, FILE_SHARE_READ, nullptr, OPEN_EXISTING, flags, nullptr));
+    BY_HANDLE_FILE_INFORMATION index{}, root{};
+    pulse::recycle::IndexRecord record;
+    if (!victim.payload_identity.valid() || IdentityOf(payload.get(), &root) != victim.payload_identity ||
+        !victim.index_identity.valid() || IdentityOf(index_handle.get(), &index) != victim.index_identity ||
+        (index.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+        ((static_cast<uint64_t>(index.nFileSizeHigh) << 32) | index.nFileSizeLow) != victim.index_bytes ||
+        CompareFileTime(&index.ftCreationTime, &victim.index_created) != 0 ||
+        CompareFileTime(&index.ftLastWriteTime, &victim.index_modified) != 0 ||
+        !pulse::recycle::ReadIndex(ext_index, record) || record.size != victim.size_bytes ||
+        ((static_cast<uint64_t>(record.deleted.dwHighDateTime) << 32) | record.deleted.dwLowDateTime) != victim.deleted_ft) {
+        if (first_error == ERROR_SUCCESS) first_error = ERROR_FILE_INVALID;
         return false;
     }
+    if (stop.load() || (still_current && !still_current())) return false;
 
     bool ok = true;
-    if (!(root.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
-        const DWORD err = pulse::recycle_empty::detail::DeleteOneFile(ext_payload);
-        if (err == ERROR_SUCCESS) ++files_deleted;
-        else {
-            ok = false;
-            if (first_error == ERROR_SUCCESS) first_error = err;
-        }
-    } else if (root.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
-        const DWORD err = pulse::recycle_empty::detail::RemoveOneFolder(ext_payload);
-        if (err != ERROR_SUCCESS) {
-            ok = false;
-            if (first_error == ERROR_SUCCESS) first_error = err;
-        }
-    } else {
+    const bool folder = (root.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    if (folder && !(root.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
         std::vector<std::wstring> pending{ext_payload};
         std::vector<std::wstring> folders{ext_payload};
         std::vector<std::wstring> file_batch;
@@ -411,6 +483,7 @@ inline bool PurgeOneVictim(const QuotaVictim& victim, const std::atomic<bool>& s
         if (ok && !stop.load(std::memory_order_relaxed)) {
             for (auto it = folders.rbegin(); it != folders.rend(); ++it) {
                 if (stop.load(std::memory_order_relaxed)) { ok = false; break; }
+                if (*it == ext_payload) continue; // remove the pinned root by handle below
                 const DWORD err = pulse::recycle_empty::detail::RemoveOneFolder(*it);
                 if (err != ERROR_SUCCESS) {
                     ok = false;
@@ -420,18 +493,30 @@ inline bool PurgeOneVictim(const QuotaVictim& victim, const std::atomic<bool>& s
         }
     }
 
-    if (!ok || stop.load(std::memory_order_relaxed)) return false;
+    if (!ok || stop.load(std::memory_order_relaxed) ||
+        !DeleteBoundQuotaEntry(payload.get(), root.dwFileAttributes, first_error)) return false;
+    payload.Close();
     if (GetFileAttributesW(ext_payload.c_str()) != INVALID_FILE_ATTRIBUTES) return false;
-    const DWORD idx_err = pulse::recycle_empty::detail::DeleteOneFile(ext_index);
-    if (idx_err != ERROR_SUCCESS) {
-        if (first_error == ERROR_SUCCESS) first_error = idx_err;
-        return false;
-    }
-    return true;
+    const DWORD missing = GetLastError();
+    if (missing != ERROR_FILE_NOT_FOUND && missing != ERROR_PATH_NOT_FOUND) return false;
+    if (!folder) ++files_deleted;
+    return DeleteBoundQuotaEntry(index_handle.get(), index.dwFileAttributes, first_error);
 }
+
+using QuotaProtection = std::shared_ptr<const std::unordered_set<std::wstring>>;
+
+struct QuotaJob {
+    std::wstring bin;
+    QuotaIdentity directory_identity;
+    uint64_t max_bytes = 0, cutoff = 0;
+    std::vector<QuotaProtection> protected_batches;
+    std::function<bool()> policy_ok;
+    uint64_t policy_epoch = 0, insertion_epoch = 0;
+};
 
 class BackgroundQuotaCompactor {
 public:
+    explicit BackgroundQuotaCompactor(bool notify_shell = true) : notify_shell_(notify_shell) {}
     static BackgroundQuotaCompactor& Instance() {
         static BackgroundQuotaCompactor instance;
         return instance;
@@ -439,47 +524,61 @@ public:
 
     void SetEnabled(bool enabled) {
         std::lock_guard<std::mutex> lock(mutex_);
-        enabled_ = enabled;
-        if (!enabled) {
-            queue_.clear();
-            queued_payloads_.clear();
-        }
+        if (enabled_.exchange(enabled) != enabled) ++policy_epoch_;
+        if (!enabled) queue_.clear();
     }
 
-    bool IsEnabled() const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return enabled_;
-    }
+    bool IsEnabled() const { return enabled_.load(); }
 
     void SetObserver(QuotaCompactionObserver observer) {
         std::lock_guard<std::mutex> lock(mutex_);
         observer_ = std::move(observer);
     }
 
-    uint32_t Enqueue(std::vector<QuotaVictim> victims) {
-        if (victims.empty()) return 0;
+    bool Enqueue(QuotaJob job) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!enabled_ || shutting_down_) return 0;
-        uint32_t added = 0;
-        for (auto& v : victims) {
-            const std::wstring key = UpperFold(v.payload_path);
-            if (!queued_payloads_.insert(key).second) continue;
-            queue_.push_back(std::move(v));
-            ++added;
+        if (!enabled_ || shutting_down_) return false;
+        job.policy_epoch = policy_epoch_.load();
+        const auto merge_refs = [](auto& dst, const auto& src) {
+            for (const auto& ref : src) {
+                if (std::find(dst.begin(), dst.end(), ref) != dst.end()) continue;
+                if (dst.size() >= 32) return false;
+                dst.push_back(ref);
+            }
+            return true;
+        };
+        if (active_ && active_->directory_identity == job.directory_identity && active_->bin == job.bin) {
+            job.cutoff = (std::min)(job.cutoff, active_->cutoff);
+            if (!merge_refs(job.protected_batches, active_->protected_batches)) return false;
         }
-        if (added == 0) return 0;
+        for (auto& queued : queue_) {
+            if (queued.directory_identity == job.directory_identity && queued.bin == job.bin &&
+                queued.max_bytes == job.max_bytes && queued.policy_epoch == job.policy_epoch) {
+                // Retain the older safety horizon, and both batches' protected
+                // names. Coalescing must never increase eligibility for purge.
+                queued.cutoff = (std::min)(queued.cutoff, job.cutoff);
+                queued.insertion_epoch = (std::max)(queued.insertion_epoch, job.insertion_epoch);
+                if (!merge_refs(queued.protected_batches, job.protected_batches)) {
+                    // Never leave an earlier request with only part of the protection.
+                    queued.policy_epoch = 0;
+                    return false;
+                }
+                return true;
+            }
+        }
+        if (queue_.size() >= 32) return false; // quota maintenance is optional, never block the delete
+        queue_.push_back(std::move(job));
         if (!worker_.joinable()) {
             stop_.store(false);
             try {
                 worker_ = StartWorkerThread([this] { WorkerLoop(); });
             } catch (...) {
                 queue_.clear();
-                queued_payloads_.clear();
-                return 0;
+                return false;
             }
         }
         cv_.notify_one();
-        return added;
+        return true;
     }
 
     void Shutdown() {
@@ -488,71 +587,114 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             shutting_down_ = true;
             enabled_ = false;
+            ++policy_epoch_;
             stop_.store(true);
             queue_.clear();
-            queued_payloads_.clear();
             to_join = std::move(worker_);
         }
         cv_.notify_all();
         if (to_join.joinable()) to_join.join();
     }
 
-    ~BackgroundQuotaCompactor() {
-        Shutdown();
-    }
+    ~BackgroundQuotaCompactor() { Shutdown(); }
 
 private:
+    void Work(const QuotaJob& job, QuotaCompactionEvent& ev) {
+        const auto enabled = [&] {
+            return !stop_.load() && enabled_.load() && policy_epoch_.load() == job.policy_epoch &&
+                   pulse::recycle::bin_insertions.load() == job.insertion_epoch;
+        };
+        if (!enabled()) { ev.stopped = true; return; }
+        // Work on the captured volume GUID path, not whatever a drive letter
+        // happens to resolve to when the worker wakes.
+        QuotaHandle pinned(CreateFileW(job.bin.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        BY_HANDLE_FILE_INFORMATION bin_info{};
+        if (IdentityOf(pinned.get(), &bin_info) != job.directory_identity ||
+            (bin_info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != FILE_ATTRIBUTE_DIRECTORY) {
+            ev.first_error = ERROR_FILE_INVALID;
+            return;
+        }
+        if (job.policy_ok && !job.policy_ok()) { ev.policy_changed = true; return; }
+        std::unordered_set<std::wstring> protected_paths;
+        for (const auto& batch : job.protected_batches)
+            for (const auto& path : *batch) {
+                if (!enabled()) { ev.stopped = true; return; }
+                const auto leaf = path.find_last_of(L"\\/");
+                if (leaf != std::wstring::npos)
+                    protected_paths.insert(UpperFold(job.bin + L"\\" + path.substr(leaf + 1)));
+            }
+        // A new recycle or restore during the scan invalidates it. Retry a
+        // bounded number of times and leave excess temporarily rather than
+        // keeping foreground file operations or Undo waiting for this worker.
+        for (int attempt = 0; attempt < 3 && enabled(); ++attempt) {
+            const auto revision = pulse::recycle::CaptureQuotaRevision();
+            if (!revision) {
+                ++ev.stale_scans;
+                Sleep(60);
+                continue;
+            }
+            const auto current = [&] { return enabled() && pulse::recycle::QuotaRevisionStillCurrent(*revision); };
+            const auto start = GetTickCount64();
+            auto victims = PlanQuotaCompaction(job.bin, job.max_bytes, protected_paths,
+                                               ev.used_bytes, &ev.used_upper_bound, job.cutoff, current);
+            ev.plan_ms += GetTickCount64() - start;
+            ev.victims_planned = static_cast<uint32_t>(victims.size());
+            if (!current()) { ++ev.stale_scans; continue; }
+            if (!victims.empty() && job.policy_ok && !job.policy_ok()) { ev.policy_changed = true; return; }
+            for (const auto& victim : victims) {
+                if (!current()) break;
+                if (PurgeOneVictim(victim, stop_, ev.files_deleted, ev.first_error, current)) {
+                    ++ev.victims_removed;
+                    ev.freed_bytes += (std::min)(victim.size_bytes, UINT64_MAX - ev.freed_bytes);
+                } else if (current()) {
+                    ++ev.victims_failed;
+                }
+            }
+            if (current()) return;
+            ++ev.stale_scans;
+        }
+        ev.stopped = true;
+    }
+
     void WorkerLoop() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         for (;;) {
-            std::vector<QuotaVictim> batch;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 cv_.wait(lock, [this] { return stop_.load() || !queue_.empty(); });
                 if (stop_.load()) break;
-                batch.reserve(queue_.size());
-                while (!queue_.empty()) {
-                    batch.push_back(std::move(queue_.front()));
-                    queue_.pop_front();
-                }
+                active_.emplace(std::move(queue_.front()));
+                queue_.pop_front();
             }
-            if (batch.empty()) continue;
-            const ULONGLONG started = GetTickCount64();
+            const auto started = GetTickCount64();
             QuotaCompactionEvent ev;
-            for (const auto& victim : batch) {
-                if (stop_.load()) { ev.stopped = true; break; }
-                if (PurgeOneVictim(victim, stop_, ev.files_deleted, ev.first_error)) {
-                    ++ev.victims_removed;
-                    ev.freed_bytes += victim.size_bytes;
-                } else if (stop_.load()) {
-                    ev.stopped = true;
-                    break;
-                } else {
-                    ++ev.victims_failed;
-                }
+            try { Work(*active_, ev); } catch (...) {
+                if (ev.first_error == ERROR_SUCCESS) ev.first_error = ERROR_OUTOFMEMORY;
+                ev.stopped = true;
             }
             ev.elapsed_ms = GetTickCount64() - started;
-            if (ev.victims_removed > 0) NotifyShellRecycleBin();
-            QuotaCompactionObserver obs;
+            if (notify_shell_ && ev.victims_removed) NotifyShellRecycleBin();
+            QuotaCompactionObserver observer;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                for (const auto& victim : batch) queued_payloads_.erase(UpperFold(victim.payload_path));
-                obs = observer_;
+                observer = observer_;
+                active_.reset();
             }
-            if (obs) {
-                try { obs(ev); } catch (...) {}
-            }
+            if (observer) { try { observer(ev); } catch (...) {} }
         }
     }
 
     mutable std::mutex mutex_;
     std::condition_variable cv_;
-    std::deque<QuotaVictim> queue_;
-    std::unordered_set<std::wstring> queued_payloads_;
+    std::deque<QuotaJob> queue_;
+    std::optional<QuotaJob> active_; // immutable while the worker owns it
     std::thread worker_;
-    std::atomic<bool> stop_{false};
-    bool enabled_ = false;
+    std::atomic<bool> stop_{false}, enabled_{false};
+    std::atomic<uint64_t> policy_epoch_{0};
     bool shutting_down_ = false;
+    const bool notify_shell_;
     QuotaCompactionObserver observer_;
 };
 
@@ -660,12 +802,15 @@ inline HRESULT MeasureFolderFast(const std::wstring& plain_folder, uint64_t limi
     return S_OK;
 }
 
-// Scans $I headers in `bin_dir` (~1-2 ms) and selects the oldest non-protected
-// entries needed to bring usage back under `max_bytes`.
+// Count validated index records first. Including orphans gives a conservative
+// upper bound: when even that fits, there cannot be a quota victim. Only an
+// over-limit sample needs a second pass to establish which payloads still exist.
 inline std::vector<QuotaVictim> PlanQuotaCompaction(const std::wstring& bin_dir, uint64_t max_bytes,
                                                     const std::unordered_set<std::wstring>& protected_payloads_upper,
-                                                    uint64_t& out_used_bytes) {
+                                                    uint64_t& out_used_bytes, bool* used_is_upper_bound,
+                                                    uint64_t older_than, const std::function<bool()>& keep_reading) {
     out_used_bytes = 0;
+    if (used_is_upper_bound) *used_is_upper_bound = false;
     if (bin_dir.empty() || max_bytes == 0) return {};
     WIN32_FIND_DATAW data{};
     const std::wstring ext_bin = detail::ExtendedPath(bin_dir);
@@ -674,24 +819,53 @@ inline std::vector<QuotaVictim> PlanQuotaCompaction(const std::wstring& bin_dir,
     if (find == INVALID_HANDLE_VALUE) return {};
     struct Close { HANDLE h; ~Close() { FindClose(h); } } close{find};
 
-    std::vector<QuotaVictim> candidates;
+    struct IndexSample {
+        std::wstring name;
+        uint64_t size, deleted_ft, index_bytes;
+        FILETIME index_created, index_modified;
+    };
+    const auto add_bytes = [](uint64_t a, uint64_t b) {
+        return a + (std::min)(b, UINT64_MAX - a);
+    };
+    std::vector<IndexSample> records;
+    uint64_t upper_bound = 0;
     do {
-        if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-        const std::wstring name = data.cFileName;
+        if (keep_reading && !keep_reading()) return {};
+        if (data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+        const std::wstring_view name = data.cFileName;
         if (name.size() < 3 || name[0] != L'$' || (name[1] != L'I' && name[1] != L'i')) continue;
-        const std::wstring i_path = bin_dir + L"\\" + name;
-        std::wstring r_name = name;
-        r_name[1] = L'R';
-        const std::wstring r_path = bin_dir + L"\\" + r_name;
-        if (GetFileAttributesW(detail::ExtendedPath(r_path).c_str()) == INVALID_FILE_ATTRIBUTES) continue;
         pulse::recycle::IndexRecord rec;
-        if (!pulse::recycle::ReadIndex(detail::ExtendedPath(i_path), rec)) continue;
-        out_used_bytes = rec.size > UINT64_MAX - out_used_bytes ? UINT64_MAX : out_used_bytes + rec.size;
-        if (protected_payloads_upper.contains(detail::UpperFold(r_path))) continue;
+        if (!pulse::recycle::ReadIndex(ext_bin + L"\\" + data.cFileName, rec)) continue;
+        upper_bound = add_bytes(upper_bound, rec.size);
         const uint64_t ft = (static_cast<uint64_t>(rec.deleted.dwHighDateTime) << 32) | rec.deleted.dwLowDateTime;
-        candidates.push_back({i_path, r_path, rec.size, ft});
+        records.push_back({std::wstring(name), rec.size, ft,
+            (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow,
+            data.ftCreationTime, data.ftLastWriteTime});
     } while (FindNextFileW(find, &data));
 
+    // Do not act on a directory enumeration that failed partway through.
+    if (GetLastError() != ERROR_NO_MORE_FILES) return {};
+    if (upper_bound <= max_bytes) {
+        out_used_bytes = upper_bound;
+        if (used_is_upper_bound) *used_is_upper_bound = true;
+        return {};
+    }
+
+    std::vector<QuotaVictim> candidates;
+    for (auto& rec : records) {
+        if (keep_reading && !keep_reading()) return {};
+        std::wstring r_name = rec.name;
+        r_name[1] = L'R';
+        if (GetFileAttributesW((ext_bin + L"\\" + r_name).c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+        out_used_bytes = add_bytes(out_used_bytes, rec.size);
+        std::wstring r_path = bin_dir + L"\\" + r_name;
+        const auto created = (static_cast<uint64_t>(rec.index_created.dwHighDateTime) << 32) |
+                             rec.index_created.dwLowDateTime;
+        if (rec.deleted_ft >= older_than || created >= older_than ||
+            protected_payloads_upper.contains(detail::UpperFold(r_path))) continue;
+        candidates.push_back({bin_dir + L"\\" + rec.name, std::move(r_path), rec.size, rec.deleted_ft,
+                              rec.index_created, rec.index_modified, rec.index_bytes});
+    }
     if (out_used_bytes <= max_bytes) return {};
     std::sort(candidates.begin(), candidates.end(), [](const QuotaVictim& a, const QuotaVictim& b) {
         return a.deleted_ft < b.deleted_ft;
@@ -700,23 +874,64 @@ inline std::vector<QuotaVictim> PlanQuotaCompaction(const std::wstring& bin_dir,
     std::vector<QuotaVictim> victims;
     uint64_t planned = 0;
     for (auto& c : candidates) {
+        if (keep_reading && !keep_reading()) return {};
         if (planned >= excess) break;
-        planned += c.size_bytes;
+        c.index_identity = detail::SnapshotQuotaIdentity(c.index_path);
+        c.payload_identity = detail::SnapshotQuotaIdentity(c.payload_path);
+        if (!c.index_identity.valid() || !c.payload_identity.valid()) return {};
+        planned = add_bytes(planned, c.size_bytes);
         victims.push_back(std::move(c));
     }
     return victims;
 }
 
-inline uint32_t QueueQuotaCompaction(const std::wstring& bin_dir, uint64_t max_bytes,
-                                     const std::unordered_set<std::wstring>& protected_payloads_upper,
-                                     uint64_t& out_used_bytes, uint64_t& out_victim_bytes) {
-    out_used_bytes = 0;
-    out_victim_bytes = 0;
-    if (!detail::BackgroundQuotaCompactor::Instance().IsEnabled()) return 0;
-    auto victims = PlanQuotaCompaction(bin_dir, max_bytes, protected_payloads_upper, out_used_bytes);
-    if (victims.empty()) return 0;
-    for (const auto& v : victims) out_victim_bytes += v.size_bytes;
-    return detail::BackgroundQuotaCompactor::Instance().Enqueue(std::move(victims));
+inline uint64_t QuotaClock() {
+    FILETIME now{};
+    GetSystemTimeAsFileTime(&now);
+    return (static_cast<uint64_t>(now.dwHighDateTime) << 32) | now.dwLowDateTime;
+}
+
+// Capture only the bin identity on the caller. No enumeration or quota
+// planning happens until the background worker receives the job.
+inline bool ScheduleQuotaCompactionOwned(const std::wstring& bin_dir, uint64_t max_bytes, uint64_t batch_started,
+    detail::QuotaProtection protected_paths, std::function<bool()> policy_ok = {},
+    detail::BackgroundQuotaCompactor& worker = detail::BackgroundQuotaCompactor::Instance()) {
+    if (bin_dir.empty() || !max_bytes || !worker.IsEnabled()) return false;
+    try {
+        detail::QuotaHandle directory(CreateFileW(detail::ExtendedPath(bin_dir).c_str(), FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        BY_HANDLE_FILE_INFORMATION info{};
+        const auto id = detail::IdentityOf(directory.get(), &info);
+        if (!id.valid() ||
+            (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != FILE_ATTRIBUTE_DIRECTORY)
+            return false;
+        const DWORD needed = GetFinalPathNameByHandleW(directory.get(), nullptr, 0, VOLUME_NAME_GUID);
+        if (!needed || needed > 32768) return false;
+        std::wstring canonical(needed, L'\0');
+        const DWORD length = GetFinalPathNameByHandleW(directory.get(), canonical.data(), needed, VOLUME_NAME_GUID);
+        if (!length || length >= needed) return false;
+        canonical.resize(length);
+        // Preserve consecutive recycles and the ordinary immediate Undo
+        // window. If all remaining items are recent, leave quota temporarily
+        // exceeded; only a fresh recycle request may reconsider them.
+        constexpr uint64_t grace = 30ull * 10000000;
+        const auto cutoff = batch_started > grace ? batch_started - grace : 0;
+        if (QuotaClock() < batch_started) return false;
+        detail::QuotaJob job{canonical, id, max_bytes, cutoff, {}, std::move(policy_ok)};
+        job.insertion_epoch = pulse::recycle::bin_insertions.load();
+        if (protected_paths && !protected_paths->empty()) job.protected_batches.push_back(std::move(protected_paths));
+        return worker.Enqueue(std::move(job));
+    } catch (...) { return false; }
+}
+
+inline bool ScheduleQuotaCompaction(const std::wstring& bin_dir, uint64_t max_bytes, uint64_t batch_started,
+    const std::unordered_set<std::wstring>& protected_paths, std::function<bool()> policy_ok = {},
+    detail::BackgroundQuotaCompactor& worker = detail::BackgroundQuotaCompactor::Instance()) {
+    try {
+        auto owned = std::make_shared<const std::unordered_set<std::wstring>>(protected_paths);
+        return ScheduleQuotaCompactionOwned(bin_dir, max_bytes, batch_started, std::move(owned), std::move(policy_ok), worker);
+    } catch (...) { return false; }
 }
 
 // Attempts a direct same-volume Recycle Bin move for `source` into `bin_dir_override`
@@ -727,7 +942,9 @@ inline NativeRecycleResult RecycleItemNative(const std::wstring& source, uint64_
                                              const ScanProgressFn& on_progress = {},
                                              bool emit_shell_notify = true,
                                              const std::wstring& bin_dir_override = {},
-                                             const std::wstring& cached_bin_dir = {}) {
+                                             const std::wstring& cached_bin_dir = {},
+                                             const receipt::Version* expected = nullptr,
+                                             RecyclePair* pair = nullptr) {
     NativeRecycleResult out;
     out.metrics.bin_max_bytes = max_bytes;
     if (cancel.load()) {
@@ -843,7 +1060,20 @@ inline NativeRecycleResult RecycleItemNative(const std::wstring& source, uint64_
         return out;
     }
 
+    // A duplicate may have been renamed since the final content comparison.
+    // Commit via the same handle we check, never a second lookup by name.
+    std::optional<receipt::File> bound;
+    if (expected) {
+        bound.emplace(source, DELETE, FILE_SHARE_READ);
+        if (!*bound || !expected->Same(bound->Read())) {
+            out.handled = true;
+            out.hr = HRESULT_FROM_WIN32(ERROR_FILE_INVALID);
+            return out;
+        }
+    }
+
     // 2. Atomically reserve $I v2 index and write metadata.
+    const pulse::recycle::BinMutation mutation(true);
     const ULONGLONG idx_start = GetTickCount64();
     FILETIME deleted_utc{};
     GetSystemTimeAsFileTime(&deleted_utc);
@@ -864,7 +1094,7 @@ inline NativeRecycleResult RecycleItemNative(const std::wstring& source, uint64_
         ext_i_path = detail::ExtendedPath(i_path);
         ext_r_path = detail::ExtendedPath(r_path);
         if (GetFileAttributesW(ext_r_path.c_str()) != INVALID_FILE_ATTRIBUTES) continue;
-        i_handle = CreateFileW(ext_i_path.c_str(), GENERIC_WRITE, 0, nullptr,
+        i_handle = CreateFileW(ext_i_path.c_str(), GENERIC_WRITE | (pair ? FILE_READ_ATTRIBUTES : 0), 0, nullptr,
                                CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (i_handle != INVALID_HANDLE_VALUE) break;
         last_create_err = GetLastError();
@@ -883,6 +1113,7 @@ inline NativeRecycleResult RecycleItemNative(const std::wstring& source, uint64_
     const bool wrote = detail::WriteAll(i_handle, index_bytes.data(), index_bytes.size()) &&
                        FlushFileBuffers(i_handle);
     const DWORD write_err = wrote ? ERROR_SUCCESS : GetLastError();
+    const auto written_index = pair && wrote ? receipt::File::FromHandle(i_handle) : receipt::Version{};
     CloseHandle(i_handle);
     out.metrics.index_write_ms = GetTickCount64() - idx_start;
     if (!wrote) {
@@ -894,7 +1125,21 @@ inline NativeRecycleResult RecycleItemNative(const std::wstring& source, uint64_
 
     // 3. O(1) atomic same-volume rename into $R.
     const ULONGLONG move_start = GetTickCount64();
-    const BOOL moved = MoveFileExW(ext_source.c_str(), ext_r_path.c_str(), 0);
+    BOOL moved = FALSE;
+    if (cancel.load()) {
+        DeleteFileW(ext_i_path.c_str());
+        out.handled = out.cancelled = true;
+        out.hr = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        return out;
+    }
+    if (bound) {
+        const auto bytes = static_cast<DWORD>(ext_r_path.size() * sizeof(wchar_t));
+        std::vector<BYTE> storage(sizeof(FILE_RENAME_INFO) + bytes);
+        auto* rename = reinterpret_cast<FILE_RENAME_INFO*>(storage.data());
+        rename->FileNameLength = bytes;
+        memcpy(rename->FileName, ext_r_path.data(), bytes);
+        moved = SetFileInformationByHandle(bound->Get(), FileRenameInfo, rename, static_cast<DWORD>(storage.size()));
+    } else moved = MoveFileExW(ext_source.c_str(), ext_r_path.c_str(), 0);
     const DWORD move_err = moved ? ERROR_SUCCESS : GetLastError();
     out.metrics.move_ms = GetTickCount64() - move_start;
 
@@ -921,6 +1166,13 @@ inline NativeRecycleResult RecycleItemNative(const std::wstring& source, uint64_
     out.mutated = true;
     out.hr = S_OK;
     out.recycled_payload = r_path;
+    if (pair && bound && written_index.Valid()) {
+        const auto index = receipt::Read(i_path);
+        if (index.volume == written_index.volume && index.high == written_index.high &&
+            index.low == written_index.low && index.created == written_index.created && index.bytes == written_index.bytes)
+            *pair = {source, r_path, i_path, bound->Read(), index};
+    }
+    bound.reset();
     out.metrics.used_native = true;
 
     if (emit_shell_notify) {

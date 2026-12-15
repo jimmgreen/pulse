@@ -2,6 +2,7 @@
 #include "../ui/fluent_menu.h"
 #include "../ui/text_contrast_scope.h"
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -102,6 +103,49 @@ struct FluentMenuTestPeer {
         DestroyWindow(owner); DestroyWindow(other);
         return failures ? 1 : 0;
     }
+    static bool CheckRightColumn(FluentMenu& menu, const wchar_t* output) {
+        std::vector<FluentMenuItem> items(6);
+        for (size_t i = 0; i < items.size(); ++i) items[i].command = static_cast<int>(i + 1);
+        items[0].text = L"打开";
+        items[0].glyph = L"\xE8B7";
+        items[1].text = L"复制路径";
+        items[1].shortcut = L"Ctrl+Shift+C";
+        items[2].text = L"压缩";
+        items[3].text = L"打开方式(H)";
+        items[4].text = L"更多";
+        items[4].shortcut = L"2";
+        items[5].text = L"属性";
+        items[5].shortcut = L"Alt+Enter";
+        for (int row : {2, 3, 4}) items[row].children.push_back(items[0]);
+        for (int row : {0, 1, 2}) {
+            items[row].trailing_command = 101 + row;
+            items[row].trailing_glyph = L"\xE718";
+        }
+        menu.SetFilterMinWidth(320.f);
+        menu.motion_ = false;
+        if (!menu.SaveDebugSnapshot(output, items, 0) || !menu.surf_.bits) return false;
+        const auto* pixels = static_cast<const uint32_t*>(menu.surf_.bits);
+        const int right = menu.ShadowMargin() + menu.model_.WidthPx();
+        const float scale = menu.scale_;
+        const auto edge = [&](int row) {
+            const int mid = menu.ShadowMargin() + static_cast<int>(
+                menu.model_.RowTopPx(row) + menu.model_.RowHeightPx(row) * .5f);
+            const int radius = static_cast<int>(std::ceil(9.f * scale));
+            for (int x = right - static_cast<int>(12.f * scale); x > right - 65.f * scale; --x)
+                for (int y = mid - radius; y <= mid + radius; ++y) {
+                    const unsigned green = (pixels[y * menu.surf_.w + x] >> 8) & 255;
+                    if (menu.dark_ ? green > 125 : green < 166) return right - x;
+                }
+            return -1;
+        };
+        const int copy = edge(1), zip = edge(2), open = edge(3), more = edge(4), properties = edge(5);
+        const int tolerance = static_cast<int>(std::ceil(1.5f * scale));
+        const bool ok = zip > 36.f * scale && edge(0) > 0 && edge(0) < 30.f * scale &&
+            open == zip && more == zip && std::abs(copy - zip) <= tolerance && std::abs(properties - zip) <= tolerance;
+        std::printf("[%s] right offsets: pin %d copy %d zip %d open %d more %d properties %d\n",
+                    ok ? "PASS" : "FAIL", edge(0), copy, zip, open, more, properties);
+        return ok;
+    }
     static void Prepare(FluentMenu& menu, const std::vector<FluentMenuItem>& items) {
         menu.model_.SetItems(items);
         menu.model_.Layout(menu.compositor_->DwriteFactory(), menu.scale_, 280.0f * menu.scale_);
@@ -152,6 +196,8 @@ int wmain(int argc, wchar_t** argv) {
         const bool dark = argc > 3 && std::wstring(argv[3]) == L"dark";
         const bool dpi_only = argc > 4 && std::wstring(argv[4]) == L"dpi-only";
         menu.SetTheme(dark, D2D1::ColorF(0.2f, 0.4f, 0.8f));
+        if (argc > 4 && std::wstring_view(argv[4]) == L"right-column")
+            return FluentMenuTestPeer::CheckRightColumn(menu, argv[1]) ? 0 : 1;
         std::vector<FluentMenuItem> items;
         for (int i = 0; i < 16; ++i) {
             FluentMenuItem item;

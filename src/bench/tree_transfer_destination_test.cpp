@@ -1,5 +1,6 @@
 #include "../app/tree_transfer_destination.h"
 #include "../common/localization.h"
+#include "../ops/portable_transfer_policy.h"
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -10,6 +11,34 @@ using namespace pulse;
 namespace {
 int passes=0,failures=0;
 void Check(bool ok,const char* text){std::printf("[%s] %s\n",ok?"PASS":"FAIL",text);ok?++passes:++failures;}
+void CheckPortableTransfers() {
+    const std::wstring disk = L"D:\\Backup", local = L"C:\\Photos";
+    const std::wstring device = L"pulse:device:abcdef012345\\Storage\\DCIM";
+    const std::wstring pidl = L"::pidl:02000000";
+    const std::wstring parsing = L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\Phone";
+    Check(ops::PreservePortableSource({pidl}, disk) && ops::PreservePortableSource({parsing}, disk),
+          "both PIDL and legacy shell sources are protected on cut to disk");
+    Check(ops::PreservePortableSource({device}, disk) &&
+          ops::PreservePortableSource({L"PULSE:DEVICE:abcdef012345\\DCIM"}, L"\\\\server\\share"),
+          "device UI paths are protected on disk and UNC destinations");
+    Check(ops::PreservePortableSource({local, pidl}, disk),
+          "a local first item cannot hide a portable item in a mixed batch");
+    Check(!ops::PreservePortableSource({local}, disk) &&
+          !ops::PreservePortableSource({local}, device) && !ops::PreservePortableSource({pidl}, parsing),
+          "ordinary moves, uploads and device-to-device requests retain their existing policy");
+    const DWORD copy = DROPEFFECT_COPY, move = DROPEFFECT_MOVE, both = copy | move;
+    Check(ops::PortableDropEffect(move, both, {pidl}, disk) == copy &&
+          ops::PortableDropEffect(copy, copy, {pidl}, disk) == copy,
+          "portable drop advertises COPY, never a source-deleting MOVE");
+    Check(ops::PortableDropEffect(move, move, {local, pidl}, disk) == DROPEFFECT_NONE,
+          "MOVE-only source cannot be acknowledged as copied or moved");
+    Check(ops::PortableDropEffect(DROPEFFECT_NONE, both, {pidl}, disk) == DROPEFFECT_NONE &&
+          ops::PortableDropEffect(DROPEFFECT_LINK, DROPEFFECT_LINK, {pidl}, disk) == DROPEFFECT_LINK,
+          "rejected and link-only drops are not promoted to copies");
+    Check(ops::PortableDropEffect(move, both, {local}, disk) == move &&
+          ops::PortableDropEffect(move, both, {local}, device) == move,
+          "local moves and uploads keep their OLE effect");
+}
 std::wstring dialog_snapshot;
 bool dialog_dark=false;
 void CALLBACK CaptureConfirm(HWND window,UINT,UINT_PTR timer,DWORD) {
@@ -24,7 +53,14 @@ bool Wait(ops::OpsManager& manager,uint64_t task){
 void Write(const std::filesystem::path& p){std::ofstream out(p,std::ios::binary);out<<"tree destination fixture";}
 }
 int main(int argc, char** argv){
-    std::setvbuf(stdout,nullptr,_IONBF,0);CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    const bool portable_only = argc == 2 && std::string(argv[1]) == "--portable-only";
+    if (argc == 1 || portable_only) CheckPortableTransfers();
+    if (portable_only) {
+        std::printf("RESULT passed=%d failed=%d\n", passes, failures);
+        return failures ? 1 : 0;
+    }
+    CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
     l10n::Initialize(GetModuleHandleW(nullptr),L"en-US");
     const auto root=std::filesystem::absolute(std::filesystem::path("bench_data/tree_transfer_feedback/destination")/("fixture-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64())));
     std::filesystem::create_directories(root/"tree/nested/A");std::filesystem::create_directories(root/"tree/nested/B");std::filesystem::create_directories(root/"source");

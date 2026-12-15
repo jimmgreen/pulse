@@ -1,5 +1,6 @@
 #pragma once
 #include "folder_sizes.h"
+#include <functional>
 #include <list>
 #include <map>
 #include <set>
@@ -17,19 +18,26 @@ bool WriteValues(const std::wstring& file, const SavedValues& values);
 
 // The coordinator holds its mutex while accessing this bounded memory store.
 class Store {
+    // Map keys stay in place until eviction. Recency never owns a second path.
+    using Recency = std::list<std::reference_wrapper<const std::wstring>>;
 public:
+    Store() = default;
+    Store(const Store&) = delete;
+    Store& operator=(const Store&) = delete;
     struct Entry {
         FolderSizeValue value; // Published result only; never an in-flight subtotal.
         FolderSizeWork work;
         bool auto_deferred = false;
         uint64_t next_index_at = 0;
+        // Scheduling clocks, not data revisions. Sorted offscreen rows have no dwell.
+        uint64_t visible_since = 0, index_wait_until = 0;
         // The service's latest answer for this path was an available total.
         // Cleared by unavailable answers (journal gap, totals building) and
         // failed connections; never persisted.
         bool index_current = false;
         uint64_t completed = 0, not_before = 0;
         uint64_t revision = 0, request_epoch = 0, watch_generation = 0;
-        std::list<std::wstring>::iterator position;
+        Recency::iterator position;
     };
     Entry* Ensure(const std::wstring& key, const std::set<std::wstring>& protected_paths);
     void Touch(Entry& entry);
@@ -47,7 +55,7 @@ public:
     SavedValues Snapshot() const;
     std::map<std::wstring, Entry> entries;
 private:
-    std::list<std::wstring> lru_;
+    Recency lru_;
     uint64_t next_revision_ = 0;
 };
 } // namespace pulse::app::folder_size

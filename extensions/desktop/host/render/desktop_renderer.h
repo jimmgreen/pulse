@@ -190,6 +190,7 @@ struct DesktopInteractionState {
     // Bottom-center Liquid Glass Dock bar live interaction state (driven by VSync clock).
     bool dock_bar_hovered = false;
     int dock_bar_pressed_index = -1;
+    bool external_dock_name_tip = false; // static exports still paint the tip into the desktop image
     int dock_bar_tooltip_index = -1;
     float dock_bar_tooltip_alpha = 0.0f;
     float dock_bar_reveal = 1.0f; // 0=collapsed off bottom edge, 1=fully expanded
@@ -239,6 +240,8 @@ struct DesktopInteractionState {
 
     bool dragging_items = false;
     model::PointI drag_cursor_pos{0, 0};
+    model::RectI drag_item_preview_rect{}; // clamped cell, independent of the raw drop hit point
+    size_t drag_source_index = static_cast<size_t>(-1);
     size_t drag_item_count = 0;
     std::wstring drag_primary_ext;
     bool drag_primary_folder = false;
@@ -268,12 +271,18 @@ struct RenderMetrics {
     uint64_t glass_only_presents = 0;
     uint64_t idle_ticks_skipped = 0;
     double last_draw_ms = 0.0;
+    // Last virtual-surface update. Times are CPU wall times, not GPU completion.
+    uint64_t last_update_pixels = 0;
+    double last_scene_ms = 0.0;
+    double last_end_draw_ms = 0.0;
+    double last_commit_ms = 0.0;
 };
 
-// Shared 160x160 (100 KB) 9-slice separable-Gaussian Windows 11 card shadow atlas.
+// Shared 2x-oversampled 9-slice separable-Gaussian Windows 11 card shadow atlas.
 // Interior pixels inside the rounded card boundary have strictly zero alpha so live
 // DWM HostBackdropBrush Acrylic underneath transparent cards is never darkened.
-Microsoft::WRL::ComPtr<ID2D1Bitmap1> CreateExteriorCardShadowBitmap(ID2D1DeviceContext* dc);
+Microsoft::WRL::ComPtr<ID2D1Bitmap1> CreateExteriorCardShadowBitmap(ID2D1DeviceContext* dc,
+                                                                    float radius_dip = 14.0f);
 void DrawExteriorCardShadow(ID2D1DeviceContext* dc, ID2D1Bitmap1* shadow_bitmap,
                             const D2D1_RECT_F& rect, float radius, float opacity);
 
@@ -294,7 +303,22 @@ public:
     bool InitializeForHwnd(HWND hwnd, uint32_t width, uint32_t height, bool prefer_dcomp = true,
                            bool load_default_wallpaper = true);
 
-    // Initializes hardware D3D11 + D2D1.1 composition swapchain without requiring an explorer-attached HWND.
+    // What is on the screen behind the edge Dock (the fullscreen app, grabbed before the Dock came up), for its
+    // glass. `origin_x/y`: the Dock window's (0, 0) in this picture's pixels. `serial` changes with the picture.
+    struct EdgeDockBackdrop {
+        const uint32_t* bgra = nullptr;
+        UINT w = 0, h = 0;
+        float origin_x = 0, origin_y = 0;
+        uint64_t serial = 0;
+    };
+    // Paint just the Dock to a caller-owned premultiplied BGRA buffer while the desktop is asleep: the same material
+    // as the desktop's Dock (Liquid Glass over what is behind it), with its hover, press and name tip.
+    bool RenderEdgeDock(const LiquidDockBarState& dock, const model::BeautifySettings& settings,
+                        const DesktopInteractionState& interaction, const EdgeDockBackdrop& backdrop,
+                        POINT origin_dip, UINT dpi, void* pixels, UINT w, UINT h);
+    void ResetEdgeDock() noexcept;
+    bool ConsumeDockIcons() noexcept { return dock_icon_cache_.ConsumeReady(); }
+    // Initializes hardware D3D11 + D2D1.1 composition swapchain without requiring an Explorer HWND.
     bool InitializeOffscreen(uint32_t width, uint32_t height);
 
     void Shutdown() noexcept;
@@ -310,6 +334,10 @@ public:
 
     void InvalidateAll() noexcept;
     void InvalidateRect(const model::RectI& rc) noexcept;
+    void InvalidateDockMotion(const model::RectI& rc) noexcept;
+    bool CanClipDockMotion(bool hover) const noexcept {
+        return vsurf_ && !full_dirty_ && last_dock_hover_ == hover;
+    }
     void InvalidateGlassOnly() noexcept { glass_only_dirty_ = true; }
     void SetAnimating(bool animating) noexcept { animating_ = animating; }
     bool IsAnimating() const noexcept { return animating_; }
@@ -436,6 +464,9 @@ public:
     bool NativeAcrylicActive() const noexcept { return host_backdrop_.Active(); }
     uint32_t NativeAcrylicVisualCount() const noexcept { return host_backdrop_.VisualCount(); }
     uint64_t NativeAcrylicUpdateCount() const noexcept { return host_backdrop_.UpdateCount(); }
+    uint64_t NativeAcrylicRebuildCount() const noexcept { return host_backdrop_.RebuildCount(); }
+    uint64_t NativeAcrylicVisualCreateCount() const noexcept { return host_backdrop_.VisualCreateCount(); }
+    const void* NativeAcrylicVisualIdentity(size_t index) const noexcept { return host_backdrop_.VisualIdentityPtr(index); }
     ID2D1Factory1* D2dFactory() const noexcept { return d2d_factory_.Get(); }
     IDWriteFactory* DWriteFactory() const noexcept { return dwrite_factory_.Get(); }
     WallpaperBackdrop& Backdrop() noexcept { return backdrop_; }
@@ -446,6 +477,8 @@ public:
 
 private:
     friend struct DesktopContrastTestPeer;
+    void DrawDockContents(const LiquidDockBarState& dock, const model::BeautifySettings& settings,
+                          const DesktopInteractionState& interaction, bool dark_ink);
     bool CreateCoreDevices();
     bool CreateSwapChainResources(HWND hwnd, uint32_t width, uint32_t height, bool prefer_dcomp);
     bool BindSwapChainTargetBitmap();
@@ -536,8 +569,9 @@ private:
     void DrawEllipsized(std::wstring_view text, const D2D1_RECT_F& rect,
                         IDWriteTextFormat* format, uint32_t color, float opacity = 1.0f);
 
+    bool UsesSampledAcrylic() const noexcept;
     text_contrast::Samples CardBackgroundSamples(const D2D1_RECT_F& rect, model::CardMaterial material,
-                                                uint8_t opacity_percent, bool theme_dark) const;
+                                                uint8_t opacity_percent, bool theme_dark, bool flow_bar = false) const;
     text_contrast::Samples TileBackgroundSamples(const model::DesktopTile& tile, const D2D1_RECT_F& rect,
                                                 const D2D1_RECT_F& text_rect, model::CardMaterial material,
                                                 const model::BeautifySettings& settings) const;
@@ -604,6 +638,7 @@ private:
                          const DesktopInteractionState& interaction);
 
     ID2D1SolidColorBrush* Brush(uint32_t argb, float opacity_mul = 1.0f);
+    ID2D1Bitmap1* EnsureCardShadowBitmap(float radius_dip);
 
     // widget_faces.cpp: the widget faces (docs/design/desktop_widgets_redesign.html). False: the kind keeps
     // its older drawing in DrawLiveTile.
@@ -637,7 +672,7 @@ private:
     };
 
     bool EnsureGlassVirtualSurface();
-    bool DrawSingleTileLiquidGlass(ID2D1DeviceContext* dc,
+    bool DrawSingleTileLiquidGlass(TileLiquidGlassRenderer& glass, ID2D1DeviceContext* dc, float target_scale,
                                    const D2D1_RECT_F& rect_dip,
                                    const TileGlassConfig& cfg,
                                    float overall_opacity,
@@ -662,6 +697,8 @@ private:
     bool using_dcomp_ = false;
     bool has_presented_full_frame_ = false;
     bool full_dirty_ = true;
+    bool dock_motion_only_ = false;
+    bool last_dock_hover_ = false;
     bool animating_ = false;
     bool glass_only_dirty_ = false;
     bool force_inline_glass_ = false;
@@ -690,6 +727,12 @@ private:
     Microsoft::WRL::ComPtr<IDCompositionDevice> shared_dcomp_;
     HostBackdropLayer host_backdrop_;
     TileLiquidGlassRenderer tile_glass_;
+    // The edge Dock's own glass slots and buffers: drawing it between desktop frames must not evict the desktop's.
+    TileLiquidGlassRenderer edge_glass_;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> edge_back_bmp_, edge_frost_bmp_, edge_target_, edge_readback_;
+    uint64_t edge_back_serial_ = 0;
+    float edge_back_luma_ = -1.0f;
+    bool edge_light_ink_ = false, edge_light_ink_valid_ = false;
     DockBarIconCache dock_icon_cache_;
     LiveWallpaperSource live_wallpaper_;
     host::LiveWallpaperDecision live_decision_{};
@@ -727,7 +770,7 @@ private:
     struct SecondaryVideoMonitor {
         HWND hwnd = nullptr;
         model::RectI monitor_px{};
-        model::RectI work_px{};
+        model::RectI surface_px{}; // Work area or a reserved-edge slice.
         Microsoft::WRL::ComPtr<IDCompositionTarget> target;
         Microsoft::WRL::ComPtr<IDCompositionVisual> root_visual;
         Microsoft::WRL::ComPtr<IDCompositionVisual> bg_visual;
@@ -772,7 +815,7 @@ private:
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_fluent_21_;
 
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> solid_brush_;
-    Microsoft::WRL::ComPtr<ID2D1Bitmap1> card_shadow_bitmap_;
+    std::unordered_map<int, Microsoft::WRL::ComPtr<ID2D1Bitmap1>> card_shadow_bitmaps_;
     Microsoft::WRL::ComPtr<ID2D1Bitmap> media_cover_bmp_;
     uint64_t media_cover_hash_ = 0;
     uint32_t media_cover_accent_ = 0xFFFF5C8Au;

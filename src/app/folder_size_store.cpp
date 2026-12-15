@@ -28,12 +28,14 @@ Store::Entry* Store::Ensure(const std::wstring& key, const std::set<std::wstring
     if (auto found = entries.find(key); found != entries.end()) { Touch(found->second); return &found->second; }
     if (entries.size() >= kCacheLimit) {
         auto victim = lru_.begin();
-        while (victim != lru_.end() && protected_paths.contains(*victim)) ++victim;
+        while (victim != lru_.end() && protected_paths.contains(victim->get())) ++victim;
         if (victim == lru_.end()) return nullptr;
-        entries.erase(*victim); lru_.erase(victim);
+        const auto obsolete = entries.find(victim->get());
+        lru_.erase(victim);
+        entries.erase(obsolete);
     }
-    lru_.push_back(key);
-    auto& entry = entries[key];
+    auto& [path, entry] = *entries.try_emplace(key).first;
+    lru_.push_back(std::cref(path));
     entry.position = std::prev(lru_.end());
     entry.revision = ++next_revision_;
     return &entry;
@@ -105,7 +107,7 @@ SavedValues ReadValues(const std::wstring& file) {
     SavedValues values;
     std::wstring text;
     if (file.empty() || !ReadUtf8File(file, text)) return values;
-    for (const auto& record : json::ExtractStringArray(text, L"folders")) {
+    for (auto& record : json::ExtractStringArray(text, L"folders")) {
         const auto first = record.find(L'\t');
         if (first == std::wstring::npos || first + 3 >= record.size() || record[first + 2] != L'\t') continue;
         FolderSizeValue value;
@@ -131,9 +133,10 @@ SavedValues ReadValues(const std::wstring& file) {
             if (issue_end == std::wstring::npos || !Number(record.substr(skip_end + 1, issue_end - skip_end - 1), issues) || issues > 15) continue;
             value.issues = static_cast<uint32_t>(issues); path_start = issue_end + 1;
         }
-        const auto path = Key(record.substr(path_start));
+        record.erase(0, path_start);
+        auto path = Key(std::move(record));
         if (path.empty() || fs::IsVirtualPath(path)) continue;
-        values.emplace_back(path, value);
+        values.emplace_back(std::move(path), value);
         if (values.size() == kCacheLimit) break;
     }
     return values;

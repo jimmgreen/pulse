@@ -1,11 +1,13 @@
 #include "../common/windows_compat.h"
 #include "folder_picker_view.h"
 
+#include "../common/display_path.h"
 #include "../common/localization.h"
 #include "store_icons.h"
 #include "command_icons.h"
 #include "typography.h"
 #include "window_helpers.h"
+#include "glass_adaptive_ink.h"
 
 #include <algorithm>
 #include <cmath>
@@ -272,7 +274,9 @@ FolderPickerChromeLayout LayoutPickerChrome(float width, float height,
             }
             return end;
         };
-        const float first_x = strip_x + CaptionWidth(painter, scale, chrome.strip_caption) + Dip(scale, 10.0f);
+        const bool menu = !chrome.open_folders.empty();
+        const float first_x = strip_x + CaptionWidth(painter, scale, chrome.strip_caption) + Dip(scale, menu ? 22.0f : 10.0f);
+        if (menu) l.open_folder_menu = D2D1::RectF(strip_x - Dip(scale, 5.0f), cy, first_x - Dip(scale, 4.0f), cy + ch);
         constexpr size_t kMaxOpenStripChips = 96;
         const size_t shown = std::min<size_t>(chrome.open_folders.size(), kMaxOpenStripChips);
         float end = place_buttons(true);
@@ -420,7 +424,8 @@ FolderPickerChromeLayout LayoutPickerChrome(float width, float height,
             float w = CaptionWidth(painter, scale, filter.more ? filter.text + L" 99" : filter.text) + Dip(scale, icon ? 39.0f : 20.0f);
             if (filter.count >= 0) w += CaptionWidth(painter, scale, std::to_wstring(filter.count)) + Dip(scale, 5.0f);
             if (filter.drop_down) w += Dip(scale, 13.0f);
-            return std::min(Dip(scale, 190.0f), w);
+            if (filter.dismiss) w += Dip(scale, 16.0f);
+            return std::min(Dip(scale, filter.dismiss ? 240.0f : 190.0f), w);
         };
         // The keycap only when the chips that never fold still have room after it.
         // (更多 counts too: it shows as soon as one type chip folds.)
@@ -742,7 +747,7 @@ FolderPickerChromeLayout LayoutPickerChrome(float width, float height,
             natural[i] = painter.MeasureButtonWidth(chrome.save_suggestions[i].text) + Dip(scale, 12.0f);
             const float suggestion_width = std::min(Dip(scale, 240.0f), natural[i]);
             const float reserve = i + 1 < chrome.save_suggestions.size() ? more_w + Dip(scale, 6.0f) : 0;
-            if (x + suggestion_width + reserve > suggestions_right) {
+            if (i >= 4 || x + suggestion_width + reserve > suggestions_right) {
                 l.suggestions_more = D2D1::RectF(x, y, std::min(suggestions_right, x + more_w), l.suggestions.bottom); break;
             }
             l.suggestion_items[i] = D2D1::RectF(x, y, x + suggestion_width, l.suggestions.bottom);
@@ -784,6 +789,17 @@ FolderPickerChromeLayout LayoutPickerChrome(float width, float height,
     return l;
 }
 
+// The edge of the scrolling strip must not leave an isolated shortcut or an
+// invisible hit target. Keep clipping only if no whole folder fits at all.
+static bool ShowOpenChip(const FolderPickerChromeLayout& l, const D2D1_RECT_F& r) {
+    const auto& vp = l.open_viewport;
+    if (r.right <= vp.left || r.left >= vp.right) return false;
+    const auto fits = [&](const D2D1_RECT_F& box) {
+        return box.left >= vp.left - 0.5f && box.right <= vp.right + 0.5f;
+    };
+    return fits(r) || std::none_of(l.open_chips.begin(), l.open_chips.end(), fits);
+}
+
 int HitTestPickerChrome(const FolderPickerChromeLayout& l, const FolderPickerChrome& c,
                         float x, float y) {
     if ((l.format_note.right > l.format_note.left && ContainsRect(l.format_note, x, y)) ||
@@ -811,11 +827,13 @@ int HitTestPickerChrome(const FolderPickerChromeLayout& l, const FolderPickerChr
     if (ContainsRect(l.more_options, x, y)) return kPickMoreOptions;
     for (size_t i = 0; i < l.option_chips.size(); ++i)
         if (ContainsRect(l.option_chips[i], x, y)) return c.options[i].enabled ? c.options[i].id : kPickNone;
+    if (ContainsRect(l.open_folder_menu, x, y)) return kPickOpenFolderMenu;
     if (ContainsRect(l.open_scroll_left, x, y)) return c.open_scroll > 0.5f ? kPickOpenScrollLeft : kPickNone;
     if (ContainsRect(l.open_scroll_right, x, y)) return c.open_scroll < l.open_scroll_max - 0.5f ? kPickOpenScrollRight : kPickNone;
     if (ContainsRect(l.open_viewport, x, y)) {
         for (size_t i = 0; i < l.open_chips.size(); ++i)
-            if (ContainsRect(l.open_chips[i], x, y)) return kPickOpenFolderBase + static_cast<int>(i);
+            if (ContainsRect(l.open_chips[i], x, y) && ShowOpenChip(l, l.open_chips[i]))
+                return kPickOpenFolderBase + static_cast<int>(i);
         if (ContainsRect(l.last_location, x, y)) return kPickLastLocation;
         if (ContainsRect(l.save_origin, x, y)) return kPickSaveOrigin;
         if (ContainsRect(l.save_repo_root, x, y)) return kPickSaveRepoRoot;
@@ -846,6 +864,68 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
                       bool high_contrast) {
     const float scale = l.scale;
     const float radius = Dip(scale, theme.radius_control);
+    const bool adaptive = c.adaptive_ink && c.adaptive_ink->Valid() && !high_contrast;
+    const float inv_scale = 1.0f / std::max(0.1f, scale);
+    const D2D1_SIZE_F win_dip{std::max(1.0f, l.width * inv_scale), std::max(1.0f, l.height * inv_scale)};
+    const auto to_dip = [&](const D2D1_RECT_F& px) noexcept -> D2D1_RECT_F {
+        return {px.left * inv_scale, px.top * inv_scale, px.right * inv_scale, px.bottom * inv_scale};
+    };
+    const auto resolve_surf = [&](const D2D1_RECT_F& px, float min_v, float max_v, float target_cr) noexcept -> AdaptiveSurfaceMetrics {
+        if (!adaptive) return {};
+        return c.adaptive_ink->ResolveSurface(to_dip(px), win_dip, c.adaptive_hint_light, min_v, max_v, target_cr);
+    };
+    const auto resolve_ink = [&](const D2D1_RECT_F& px, AdaptiveInkRole role, D2D1_COLOR_F container = {}) noexcept -> AdaptiveInkResult {
+        AdaptiveInkResult out{};
+        if (!adaptive) {
+            out.light_ink = c.adaptive_hint_light;
+            out.color = role == AdaptiveInkRole::Secondary ? theme.text_secondary
+                : role == AdaptiveInkRole::Faint ? WithAlpha(theme.text, 0.45f)
+                : role == AdaptiveInkRole::Accent ? theme.accent : theme.text;
+            return out;
+        }
+        return c.adaptive_ink->ResolveText(to_dip(px), win_dip, role, theme.accent, c.adaptive_hint_light, container);
+    };
+    const auto zone_theme_for = [&](const D2D1_RECT_F& px, D2D1_COLOR_F container = {}) -> Theme {
+        if (!adaptive) return theme;
+        const auto res = resolve_ink(px, AdaptiveInkRole::Primary, container);
+        Theme t = MakeTheme(res.light_ink, theme.accent);
+        ApplyGlass(t, res.light_ink);
+        t.accent = GlassAccentInk(theme.accent, res.light_ink);
+        t.accent_text = HexColor(0xFFFFFF);
+        return t;
+    };
+    const auto draw_adaptive_text = [&](const std::wstring& text, const D2D1_RECT_F& rect, IDWriteTextFormat* fmt,
+                                        AdaptiveInkRole role, D2D1_COLOR_F fallback_color, D2D1_COLOR_F container = {},
+                                        fluent::HorizontalAlignment align = fluent::HorizontalAlignment::Left) {
+        if (text.empty() || rect.right <= rect.left || rect.bottom <= rect.top) return;
+        if (!adaptive) {
+            painter.DrawText(text, rect, fmt, fallback_color, align);
+            return;
+        }
+        const float span_w = fmt ? typography::MeasureLine(&compositor, fmt, text) * inv_scale : (rect.right - rect.left) * inv_scale;
+        const DWRITE_TEXT_ALIGNMENT dalign = align == fluent::HorizontalAlignment::Center ? DWRITE_TEXT_ALIGNMENT_CENTER
+            : DWRITE_TEXT_ALIGNMENT_LEADING;
+        const D2D1_RECT_F ink_dip = AdaptiveGlassInkField::ClampToInkFootprint(to_dip(rect), span_w, dalign);
+        auto res = c.adaptive_ink->ResolveText(ink_dip, win_dip, role, theme.accent, c.adaptive_hint_light, container);
+        D2D1_COLOR_F draw_c = res.color;
+        if (fallback_color.a < 0.62f && role == AdaptiveInkRole::Faint) {
+            draw_c.a = std::max(0.64f, draw_c.a * 0.80f);
+        }
+        if (res.need_halo) {
+            const float h = 0.7f * scale;
+            for (const auto [dx, dy] : {std::pair{-h, -h}, {h, -h}, {-h, h}, {h, h}}) {
+                painter.DrawText(text, {rect.left + dx, rect.top + dy, rect.right + dx, rect.bottom + dy}, fmt, res.halo_color, align);
+            }
+        } else if (res.need_shadow) {
+            const float dy = res.shadow_offset_dip * scale;
+            painter.DrawText(text, {rect.left, rect.top + dy, rect.right, rect.bottom + dy}, fmt, res.shadow_color, align);
+        }
+        painter.DrawText(text, rect, fmt, draw_c, align);
+    };
+    auto restore_painter = [&]() {
+        painter.BeginFrame(theme, high_contrast);
+        painter.SetGlassMode(c.optical_glass);
+    };
 
     if (high_contrast || (c.frame_title_alpha >= 1.0f && c.frame_sheet_alpha >= 1.0f)) {
         painter.FillRoundedRect(l.title, 0, theme.surface_title);
@@ -861,11 +941,19 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
         }
     }
 
+    D2D1_COLOR_F footer_scrim{};
+    if (adaptive && l.footer.right > l.footer.left && l.footer.bottom > l.footer.top) {
+        const auto foot_surf = resolve_surf(l.footer, 0.16f, 0.44f, 5.0f);
+        footer_scrim = foot_surf.veil_color;
+        painter.FillRoundedRect(l.footer, 0, footer_scrim);
+    }
+
     // Title strip: the program that asked (HTML 标题栏), then what it asked for.
     auto* dc = compositor.Dc();
     const float mid = l.title.bottom * 0.5f;
     if (!c.app_name.empty()) {
         const auto badge = D2D1::RectF(Dip(scale, 16.0f), mid - Dip(scale, 10.0f), Dip(scale, 36.0f), mid + Dip(scale, 10.0f));
+        const D2D1_COLOR_F title_sec = resolve_ink(badge, AdaptiveInkRole::Secondary).color;
         if (c.app_icon) {
             // Whole pixels: the worker extracted the icon at this size, so the
             // usual case copies 1:1; other DPIs resample with a cubic filter.
@@ -873,93 +961,129 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
             const float x = std::round(badge.left), y = std::round((badge.top + badge.bottom - edge) * 0.5f);
             const auto target = D2D1::RectF(x, y, x + edge, y + edge);
             dc->DrawBitmap(c.app_icon, &target, 1.0f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
-        }
-        else {
-            painter.FillRoundedRect(badge, Dip(scale, 5.0f), WithAlpha(theme.text, 0.10f));
+        } else {
+            const auto badge_pri = resolve_ink(badge, AdaptiveInkRole::Primary).color;
+            painter.FillRoundedRect(badge, Dip(scale, 5.0f), WithAlpha(badge_pri, 0.10f));
             DrawStoreIcon(dc, StoreIcon::Square, D2D1::RectF(badge.left + Dip(scale, 3.0f), badge.top + Dip(scale, 3.0f),
-                          badge.right - Dip(scale, 3.0f), badge.bottom - Dip(scale, 3.0f)), theme.text_secondary, 1.3f);
+                          badge.right - Dip(scale, 3.0f), badge.bottom - Dip(scale, 3.0f)), title_sec, 1.3f);
         }
         const float name_max = (l.close.left - Dip(scale, 60.0f)) * 0.6f;
         const std::wstring name = FitEnd(compositor, compositor.TabActiveFormat(), c.app_name, name_max);
         const float name_w = std::min(name_max, typography::MeasureLine(&compositor, compositor.TabActiveFormat(), name));
         const float name_x = Dip(scale, 45.0f);
-        painter.DrawText(name, D2D1::RectF(name_x, 0, name_x + name_w + Dip(scale, 2.0f), l.title.bottom),
-                         compositor.TabActiveFormat(), theme.text);
+        const D2D1_RECT_F name_rc = D2D1::RectF(name_x, 0, name_x + name_w + Dip(scale, 2.0f), l.title.bottom);
+        draw_adaptive_text(name, name_rc, compositor.TabActiveFormat(), AdaptiveInkRole::Primary, theme.text);
         const float div_x = name_x + name_w + Dip(scale, 10.0f);
-        painter.FillRoundedRect(D2D1::RectF(div_x, mid - Dip(scale, 7.0f), div_x + std::max(1.0f, Dip(scale, 1.0f)), mid + Dip(scale, 7.0f)),
-                                0, theme.stroke_divider);
+        const D2D1_RECT_F div_rc = D2D1::RectF(div_x, mid - Dip(scale, 7.0f), div_x + std::max(1.0f, Dip(scale, 1.0f)), mid + Dip(scale, 7.0f));
+        const D2D1_COLOR_F div_col = adaptive ? WithAlpha(resolve_ink(div_rc, AdaptiveInkRole::Primary).color, 0.22f) : theme.stroke_divider;
+        painter.FillRoundedRect(div_rc, 0, div_col);
         const float verb_x = div_x + Dip(scale, 11.0f);
-        painter.DrawText(FitEnd(compositor, compositor.FileNameFormat(), c.title, std::max(0.0f, l.close.left - Dip(scale, 8.0f) - verb_x)),
-                         D2D1::RectF(verb_x, 0, l.close.left - Dip(scale, 8.0f), l.title.bottom), compositor.FileNameFormat(), theme.text_secondary);
+        const std::wstring verb = FitEnd(compositor, compositor.FileNameFormat(), c.title, std::max(0.0f, l.close.left - Dip(scale, 8.0f) - verb_x));
+        const D2D1_RECT_F verb_rc = D2D1::RectF(verb_x, 0, l.close.left - Dip(scale, 8.0f), l.title.bottom);
+        draw_adaptive_text(verb, verb_rc, compositor.FileNameFormat(), AdaptiveInkRole::Secondary, theme.text_secondary);
     } else {
+        const auto title_icon_rc = D2D1::RectF(Dip(scale, 17.0f), mid - Dip(scale, 8.0f), Dip(scale, 33.0f), mid + Dip(scale, 8.0f));
         const StoreIcon icon = c.mode == PickerMode::Image ? StoreIcon::Image
                              : c.mode == PickerMode::File || c.mode == PickerMode::Save ? StoreIcon::File : StoreIcon::Folder;
-        DrawStoreIcon(dc, icon, D2D1::RectF(Dip(scale, 17.0f), mid - Dip(scale, 8.0f), Dip(scale, 33.0f), mid + Dip(scale, 8.0f)),
-                      high_contrast ? theme.text : theme.accent, 1.4f);
-        painter.DrawText(FitEnd(compositor, compositor.TabActiveFormat(), c.title,
-                                l.close.left - Dip(scale, 54.0f)),
-                         D2D1::RectF(Dip(scale, 46.0f), 0, l.close.left - Dip(scale, 8.0f), l.title.bottom),
-                         compositor.TabActiveFormat(), theme.text);
+        DrawStoreIcon(dc, icon, title_icon_rc,
+                      high_contrast ? theme.text : resolve_ink(title_icon_rc, AdaptiveInkRole::Accent).color, 1.4f);
+        const std::wstring title_fit = FitEnd(compositor, compositor.TabActiveFormat(), c.title, l.close.left - Dip(scale, 54.0f));
+        const D2D1_RECT_F title_rc = D2D1::RectF(Dip(scale, 46.0f), 0, l.close.left - Dip(scale, 8.0f), l.title.bottom);
+        draw_adaptive_text(title_fit, title_rc, compositor.TabActiveFormat(), AdaptiveInkRole::Primary, theme.text);
     }
     fluent::ControlState close_state{};
     close_state.hovered = c.hover == kPickClose;
     close_state.pressed = c.pressed == kPickClose;
+    if (adaptive) {
+        painter.BeginFrame(zone_theme_for(l.close), high_contrast);
+        painter.SetGlassMode(c.optical_glass);
+    }
     painter.DrawTitleBarButton(l.close, fluent::TitleBarButtonRole::Close, {}, close_state);
+    if (adaptive) restore_painter();
 
     // 已打开的文件夹: folders open in Pulse tabs and Explorer windows, Alt+1..9 on the right (HTML 跳转条).
     if (l.strip.bottom > l.strip.top) {
         const float left = l.strip.left + Dip(scale, c.strip_left > 0.0f ? 12.0f : kSidePad);
         const float mid_y = (l.strip.top + l.strip.bottom) * 0.5f;
-        const D2D1_COLOR_F muted = theme.text_secondary;
-        const D2D1_COLOR_F faint = WithAlpha(theme.text, 0.45f);
         const float cap_w = CaptionWidth(painter, scale, c.strip_caption);
-        painter.DrawText(c.strip_caption, D2D1::RectF(left, l.strip.top, left + cap_w + Dip(scale, 4.0f), l.strip.bottom),
-                         compositor.SmallFormat(), muted);
+        if (l.open_folder_menu.right > l.open_folder_menu.left) {
+            if (c.hover == kPickOpenFolderMenu || c.pressed == kPickOpenFolderMenu)
+                painter.FillRoundedRect(l.open_folder_menu, Dip(scale, 5.0f), WithAlpha(theme.text, 0.09f));
+            const float cx = l.open_folder_menu.right - Dip(scale, 8.0f), half = Dip(scale, 6.0f);
+            DrawStoreIcon(dc, StoreIcon::ChevronDown, D2D1::RectF(cx - half, mid_y - half, cx + half, mid_y + half), theme.text_secondary, 1.3f);
+        }
+        const D2D1_RECT_F cap_rc = D2D1::RectF(left, l.strip.top, left + cap_w + Dip(scale, 4.0f), l.strip.bottom);
+        draw_adaptive_text(c.strip_caption, cap_rc, compositor.SmallFormat(), AdaptiveInkRole::Secondary, theme.text_secondary);
         auto chip = [&](const D2D1_RECT_F& r, const PickerOpenChip& item, int key_index, int id, int icon_kind, bool show_source) {
             const bool on = item.active;
             const bool hot = c.hover == id;
             const float chip_pill = (r.bottom - r.top) * 0.5f;
-            painter.FillRoundedRect(r, chip_pill, on ? WithAlpha(theme.accent, high_contrast ? 0.0f : 0.10f)
-                                                  : hot ? WithAlpha(theme.text, 0.06f) : theme.surface_card);
-            painter.StrokeRoundedRect(r, chip_pill, on ? WithAlpha(theme.accent, 0.42f) : theme.stroke_card, std::max(1.0f, Dip(scale, 1.0f)));
-            const D2D1_COLOR_F ink = on && !high_contrast ? theme.accent : theme.text;
+            D2D1_COLOR_F chip_fill = on ? WithAlpha(theme.accent, high_contrast ? 0.0f : 0.10f)
+                : hot ? WithAlpha(theme.text, 0.06f) : theme.surface_card;
+            D2D1_COLOR_F chip_stroke = on ? WithAlpha(theme.accent, 0.42f) : theme.stroke_card;
+            D2D1_COLOR_F ink = on && !high_contrast ? theme.accent : theme.text;
+            D2D1_COLOR_F chip_muted = theme.text_secondary;
+            D2D1_COLOR_F chip_faint = WithAlpha(theme.text, 0.45f);
+            Theme chip_theme = theme;
+            if (adaptive) {
+                const auto cs = resolve_surf(r, 0.22f, 0.54f, 5.2f);
+                const D2D1_COLOR_F accent_ink = GlassAccentInk(theme.accent, cs.light_ink);
+                chip_fill = on ? MixColor(cs.veil_color, WithAlpha(accent_ink, 0.30f), 0.35f)
+                    : hot ? WithAlpha(cs.veil_color, std::min(0.68f, cs.veil_color.a + 0.10f)) : cs.veil_color;
+                chip_stroke = on ? WithAlpha(accent_ink, 0.55f) : cs.stroke_color;
+                ink = on ? accent_ink : resolve_ink(r, AdaptiveInkRole::Primary, chip_fill).color;
+                chip_muted = resolve_ink(r, AdaptiveInkRole::Secondary, chip_fill).color;
+                chip_faint = resolve_ink(r, AdaptiveInkRole::Faint, chip_fill).color;
+                chip_theme = MakeTheme(cs.light_ink, theme.accent);
+                ApplyGlass(chip_theme, cs.light_ink);
+            }
+            painter.FillRoundedRect(r, chip_pill, chip_fill);
+            painter.StrokeRoundedRect(r, chip_pill, chip_stroke, std::max(1.0f, Dip(scale, 1.0f)));
             float x = r.left + Dip(scale, 10.0f);
             const auto icon_box = D2D1::RectF(x, mid_y - Dip(scale, 6.5f), x + Dip(scale, 13.0f), mid_y + Dip(scale, 6.5f));
-            if (icon_kind == 1) DrawCommandShape(dc, command_icons::Icon::History, icon_box, on ? ink : muted, 1.3f);
-            else if (icon_kind == 2) painter.DrawGlyph(L"\xE8B7", icon_box, on ? ink : (high_contrast ? theme.text : theme.accent));
-            else if (icon_kind == 3) painter.DrawGlyph(L"\xE943", icon_box, on ? ink : muted);
-            else if (item.window) DrawWindowShape(painter, icon_box, on ? ink : muted, 1.3f);
-            else DrawStoreIcon(dc, StoreIcon::Folder, icon_box, on ? ink : muted, 1.3f);
+            const D2D1_COLOR_F icon_col = on ? ink : (icon_kind == 2 ? (high_contrast ? theme.text : resolve_ink(icon_box, AdaptiveInkRole::Accent, chip_fill).color) : chip_muted);
+            if (icon_kind == 1) DrawCommandShape(dc, command_icons::Icon::History, icon_box, icon_col, 1.3f);
+            else if (icon_kind == 2) painter.DrawGlyph(L"\xE8B7", icon_box, icon_col);
+            else if (icon_kind == 3) painter.DrawGlyph(L"\xE943", icon_box, icon_col);
+            else if (item.window) DrawWindowShape(painter, icon_box, icon_col, 1.3f);
+            else DrawStoreIcon(dc, StoreIcon::Folder, icon_box, icon_col, 1.3f);
             x += Dip(scale, kChipIcon + 5.0f);
             float right_limit = r.right - Dip(scale, 6.0f);
             if (key_index >= 0) {
                 const std::wstring key = OpenFolderKey(key_index);
                 const float kw = KeyWidth(painter, scale, key_index);
                 const auto kr = D2D1::RectF(right_limit - kw, mid_y - Dip(scale, 9.0f), right_limit, mid_y + Dip(scale, 9.0f));
-                DrawPickerKeycap(compositor, dc, painter, theme, scale, kr, key, high_contrast);
+                DrawPickerKeycap(compositor, dc, painter, chip_theme, scale, kr, key, high_contrast);
                 right_limit = kr.left - Dip(scale, 7.0f);
             } else {
                 right_limit -= Dip(scale, 4.0f);
             }
             const float source_w = item.source.empty() || !show_source ? 0.0f : CaptionWidth(painter, scale, item.source);
             const float label_w = std::max(0.0f, right_limit - (source_w > 0 ? source_w + Dip(scale, 7.0f) : 0.0f) - x);
-            painter.DrawText(FitEnd(compositor, compositor.FileNameFormat(), item.label, label_w), D2D1::RectF(x, r.top, x + label_w + Dip(scale, 2.0f), r.bottom),
-                             compositor.FileNameFormat(), ink);
-            if (source_w > 0)
-                painter.DrawText(item.source, D2D1::RectF(right_limit - source_w, r.top, right_limit + Dip(scale, 2.0f), r.bottom),
-                                 compositor.SmallFormat(), faint);
+            const D2D1_RECT_F lab_rc = D2D1::RectF(x, r.top, x + label_w + Dip(scale, 2.0f), r.bottom);
+            const std::wstring lab_txt = FitEnd(compositor, compositor.FileNameFormat(), item.label, label_w);
+            if (on && adaptive) {
+                painter.DrawText(lab_txt, lab_rc, compositor.FileNameFormat(), ink);
+            } else {
+                draw_adaptive_text(lab_txt, lab_rc, compositor.FileNameFormat(), AdaptiveInkRole::Primary, ink, chip_fill);
+            }
+            if (source_w > 0) {
+                const D2D1_RECT_F src_rc = D2D1::RectF(right_limit - source_w, r.top, right_limit + Dip(scale, 2.0f), r.bottom);
+                draw_adaptive_text(item.source, src_rc, compositor.SmallFormat(), AdaptiveInkRole::Faint, chip_faint, chip_fill);
+            }
         };
         auto draw_scroll_btn = [&](const D2D1_RECT_F& r, int id, StoreIcon icon, bool enabled) {
             if (r.right <= r.left || r.bottom <= r.top) return;
             auto st = StateFor(c, id, enabled);
+            const Theme btn_theme = zone_theme_for(r);
             if (enabled && (st.hovered || st.pressed)) {
-                painter.FillRoundedRect(r, Dip(scale, 6.0f), WithAlpha(theme.text, st.pressed ? 0.11f : 0.06f));
+                painter.FillRoundedRect(r, Dip(scale, 6.0f), WithAlpha(btn_theme.text, st.pressed ? 0.11f : 0.06f));
             }
             const float cx = (r.left + r.right) * 0.5f;
             const float cy_b = (r.top + r.bottom) * 0.5f;
             const float half = Dip(scale, 6.0f);
-            const D2D1_COLOR_F ink = !enabled ? WithAlpha(theme.text, 0.24f)
-                : (st.hovered || st.pressed ? theme.text : theme.text_secondary);
+            const D2D1_COLOR_F ink = !enabled ? WithAlpha(btn_theme.text, 0.34f)
+                : (st.hovered || st.pressed ? btn_theme.text : btn_theme.text_secondary);
             DrawStoreIcon(dc, icon, D2D1::RectF(cx - half, cy_b - half, cx + half, cy_b + half), ink, 1.4f);
         };
         draw_scroll_btn(l.open_scroll_left, kPickOpenScrollLeft, StoreIcon::ChevronLeft, c.open_scroll > 0.5f);
@@ -968,7 +1092,7 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
             dc->PushAxisAlignedClip(l.open_viewport, D2D1_ANTIALIAS_MODE_ALIASED);
             for (size_t i = 0; i < l.open_chips.size() && i < c.open_folders.size(); ++i) {
                 const auto& r = l.open_chips[i];
-                if (r.right <= l.open_viewport.left || r.left >= l.open_viewport.right) continue;
+                if (!ShowOpenChip(l, r)) continue;
                 chip(r, c.open_folders[i], i < 9 ? static_cast<int>(i) : -1,
                      kPickOpenFolderBase + static_cast<int>(i), 0,
                      i < l.open_chip_source.size() && l.open_chip_source[i]);
@@ -978,7 +1102,8 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
                 l.last_location.right > l.open_viewport.left && l.last_location.left < l.open_viewport.right) {
                 if (!l.open_chips.empty()) {
                     const float vx = l.last_location.left - Dip(scale, 6.0f);
-                    painter.FillRoundedRect(D2D1::RectF(vx, mid_y - Dip(scale, 9.0f), vx + std::max(1.0f, Dip(scale, 1.0f)), mid_y + Dip(scale, 9.0f)), 0, theme.stroke_divider);
+                    const D2D1_RECT_F drc{vx, mid_y - Dip(scale, 9.0f), vx + std::max(1.0f, Dip(scale, 1.0f)), mid_y + Dip(scale, 9.0f)};
+                    painter.FillRoundedRect(drc, 0, adaptive ? WithAlpha(resolve_ink(drc, AdaptiveInkRole::Primary).color, 0.20f) : theme.stroke_divider);
                 }
                 chip(l.last_location, c.last_location, last_key, kPickLastLocation, 1, true);
             }
@@ -987,7 +1112,8 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
                 const float first_p2_left = l.save_origin.right > l.save_origin.left ? l.save_origin.left : l.save_repo_root.left;
                 if (first_p2_left > l.open_viewport.left && first_p2_left < l.open_viewport.right) {
                     const float vx = first_p2_left - Dip(scale, 6.0f);
-                    painter.FillRoundedRect(D2D1::RectF(vx, mid_y - Dip(scale, 9.0f), vx + std::max(1.0f, Dip(scale, 1.0f)), mid_y + Dip(scale, 9.0f)), 0, theme.stroke_divider);
+                    const D2D1_RECT_F drc{vx, mid_y - Dip(scale, 9.0f), vx + std::max(1.0f, Dip(scale, 1.0f)), mid_y + Dip(scale, 9.0f)};
+                    painter.FillRoundedRect(drc, 0, adaptive ? WithAlpha(resolve_ink(drc, AdaptiveInkRole::Primary).color, 0.20f) : theme.stroke_divider);
                 }
             }
             if (l.save_origin.right > l.save_origin.left &&
@@ -1003,53 +1129,65 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
         draw_scroll_btn(l.open_scroll_right, kPickOpenScrollRight, StoreIcon::ChevronRight, c.open_scroll < l.open_scroll_max - 0.5f);
         if (!c.undo_jump_text.empty() && l.undo_jump.right > l.undo_jump.left && l.auto_jump_notice.right <= l.auto_jump_notice.left) {
             const auto ust = StateFor(c, kPickUndoJump);
+            const Theme utheme = zone_theme_for(l.undo_jump);
             if (ust.enabled && (ust.hovered || ust.pressed))
-                painter.FillRoundedRect(l.undo_jump, Dip(scale, 6.0f), ust.pressed ? theme.fill_pressed : theme.fill_hover);
+                painter.FillRoundedRect(l.undo_jump, Dip(scale, 6.0f), ust.pressed ? utheme.fill_pressed : utheme.fill_hover);
             if (ust.keyboard_focus) painter.DrawFocusRing(l.undo_jump, Dip(scale, 6.0f));
             const float u_cy = (l.undo_jump.top + l.undo_jump.bottom) * 0.5f;
             const auto u_icon = D2D1::RectF(l.undo_jump.left + Dip(scale, 8.0f), u_cy - Dip(scale, 6.5f),
                                             l.undo_jump.left + Dip(scale, 21.0f), u_cy + Dip(scale, 6.5f));
-            DrawStoreIcon(dc, StoreIcon::Undo, u_icon, theme.text_secondary, 1.3f);
-            painter.DrawText(FitEnd(compositor, compositor.SmallFormat(), c.undo_jump_text,
-                    std::max(0.0f, l.undo_jump.right - Dip(scale, 8.0f) - (u_icon.right + Dip(scale, 5.0f)))),
-                D2D1::RectF(u_icon.right + Dip(scale, 5.0f), l.undo_jump.top, l.undo_jump.right - Dip(scale, 8.0f), l.undo_jump.bottom),
-                compositor.SmallFormat(), theme.text_secondary);
+            DrawStoreIcon(dc, StoreIcon::Undo, u_icon, utheme.text_secondary, 1.3f);
+            const D2D1_RECT_F urc{u_icon.right + Dip(scale, 5.0f), l.undo_jump.top, l.undo_jump.right - Dip(scale, 8.0f), l.undo_jump.bottom};
+            draw_adaptive_text(FitEnd(compositor, compositor.SmallFormat(), c.undo_jump_text, std::max(0.0f, urc.right - urc.left)),
+                urc, compositor.SmallFormat(), AdaptiveInkRole::Secondary, theme.text_secondary);
         }
         if (!c.new_folder_text.empty() && l.new_folder.right > l.new_folder.left) {
             const auto nst = StateFor(c, kPickNewFolder);
             const float nr = Dip(scale, 6.0f);
-            const D2D1_COLOR_F nbg = high_contrast ? theme.bg
+            D2D1_COLOR_F nbg = high_contrast ? theme.bg
                 : nst.pressed ? theme.fill_pressed : nst.hovered ? theme.fill_hover : theme.surface_card;
+            D2D1_COLOR_F nstroke = high_contrast ? theme.text : theme.stroke_card;
+            Theme nf_theme = theme;
+            if (adaptive) {
+                const auto ns = resolve_surf(l.new_folder, 0.22f, 0.56f, 5.2f);
+                nbg = (nst.pressed || nst.hovered) ? WithAlpha(ns.veil_color, std::min(0.68f, ns.veil_color.a + (nst.pressed ? 0.16f : 0.10f))) : ns.veil_color;
+                nstroke = ns.stroke_color;
+                nf_theme = MakeTheme(ns.light_ink, theme.accent);
+                ApplyGlass(nf_theme, ns.light_ink);
+                nf_theme.accent = GlassAccentInk(theme.accent, ns.light_ink);
+            }
             painter.FillRoundedRect(l.new_folder, nr, nbg);
-            painter.StrokeRoundedRect(l.new_folder, nr, high_contrast ? theme.text : theme.stroke_card, std::max(1.0f, Dip(scale, 1.0f)));
+            painter.StrokeRoundedRect(l.new_folder, nr, nstroke, std::max(1.0f, Dip(scale, 1.0f)));
             if (nst.keyboard_focus) painter.DrawFocusRing(l.new_folder, nr);
             const float n_cy = (l.new_folder.top + l.new_folder.bottom) * 0.5f;
             const float icon_sz = Dip(scale, 14.0f);
+            const D2D1_COLOR_F n_accent = high_contrast ? theme.text : resolve_ink(l.new_folder, AdaptiveInkRole::Accent, nbg).color;
             if (l.new_folder_icon_only) {
                 const float cx = (l.new_folder.left + l.new_folder.right) * 0.5f;
                 DrawStoreIcon(dc, StoreIcon::NewFolder,
                     D2D1::RectF(cx - icon_sz * 0.5f, n_cy - icon_sz * 0.5f, cx + icon_sz * 0.5f, n_cy + icon_sz * 0.5f),
-                    high_contrast ? theme.text : theme.accent, 1.3f);
+                    n_accent, 1.3f);
             } else {
                 const float ix = l.new_folder.left + Dip(scale, 8.0f);
                 DrawStoreIcon(dc, StoreIcon::NewFolder,
                     D2D1::RectF(ix, n_cy - icon_sz * 0.5f, ix + icon_sz, n_cy + icon_sz * 0.5f),
-                    high_contrast ? theme.text : theme.accent, 1.3f);
+                    n_accent, 1.3f);
                 float text_r = l.new_folder.right - Dip(scale, 8.0f);
                 if (l.new_folder_keycap && !c.new_folder_key.empty()) {
                     const float kw = KeycapWidth(painter, scale, c.new_folder_key);
                     const auto kr = D2D1::RectF(text_r - kw, n_cy - Dip(scale, 9.0f), text_r, n_cy + Dip(scale, 9.0f));
-                    DrawPickerKeycap(compositor, dc, painter, theme, scale, kr, c.new_folder_key, high_contrast);
+                    DrawPickerKeycap(compositor, dc, painter, nf_theme, scale, kr, c.new_folder_key, high_contrast);
                     text_r = kr.left - Dip(scale, 6.0f);
                 }
                 const float tx = ix + icon_sz + Dip(scale, 6.0f);
-                painter.DrawText(FitEnd(compositor, compositor.SmallFormat(), c.new_folder_text, std::max(0.0f, text_r - tx)),
-                    D2D1::RectF(tx, l.new_folder.top, text_r, l.new_folder.bottom),
-                    compositor.SmallFormat(), theme.text);
+                const D2D1_RECT_F trc = D2D1::RectF(tx, l.new_folder.top, text_r, l.new_folder.bottom);
+                draw_adaptive_text(FitEnd(compositor, compositor.SmallFormat(), c.new_folder_text, std::max(0.0f, text_r - tx)),
+                    trc, compositor.SmallFormat(), AdaptiveInkRole::Primary, theme.text, nbg);
             }
         }
         if (l.pulse_band.right <= l.pulse_band.left) {
-            painter.FillRoundedRect(D2D1::RectF(l.strip.left, l.strip.bottom - 1.0f, l.width, l.strip.bottom), 0, theme.stroke_divider);
+            const D2D1_RECT_F div{l.strip.left, l.strip.bottom - 1.0f, l.width, l.strip.bottom};
+            painter.FillRoundedRect(div, 0, adaptive ? WithAlpha(resolve_ink(div, AdaptiveInkRole::Primary).color, 0.14f) : theme.stroke_divider);
         }
     }
 
@@ -1251,12 +1389,27 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
         const float line = std::max(1.0f, Dip(scale, 1.0f));
         const bool on = filter.checked;
         D2D1_COLOR_F fill = high_contrast ? theme.bg : on ? WithAlpha(theme.accent, 0.12f) : theme.surface_card;
-        painter.FillRoundedRect(rect, pill, fill);
-        if (!on && (state.hovered || state.pressed) && filter.enabled)
-            painter.FillRoundedRect(rect, pill, state.pressed ? theme.fill_selected : theme.fill_hover);
-        painter.StrokeRoundedRect(rect, pill, high_contrast ? (on ? theme.accent : theme.text)
-            : on ? WithAlpha(theme.accent, 0.45f) : theme.stroke_card, line);
-        const D2D1_COLOR_F ink = on ? theme.accent : theme.text_secondary;
+        D2D1_COLOR_F border_col = high_contrast ? (on ? theme.accent : theme.text)
+            : on ? WithAlpha(theme.accent, 0.45f) : theme.stroke_card;
+        D2D1_COLOR_F ink = on ? theme.accent : theme.text_secondary;
+        D2D1_COLOR_F accent_col = theme.accent;
+        if (adaptive) {
+            const auto fs = resolve_surf(rect, 0.22f, 0.54f, 5.2f);
+            accent_col = GlassAccentInk(theme.accent, fs.light_ink);
+            fill = on ? MixColor(fs.veil_color, WithAlpha(accent_col, 0.30f), 0.35f)
+                : (state.hovered || state.pressed) && filter.enabled
+                    ? WithAlpha(fs.veil_color, std::min(0.68f, fs.veil_color.a + (state.pressed ? 0.16f : 0.10f)))
+                    : fs.veil_color;
+            border_col = on ? WithAlpha(accent_col, 0.60f) : fs.stroke_color;
+            painter.FillRoundedRect(rect, pill, fill);
+            painter.StrokeRoundedRect(rect, pill, border_col, line);
+            ink = on ? accent_col : resolve_ink(rect, AdaptiveInkRole::Secondary, fill).color;
+        } else {
+            painter.FillRoundedRect(rect, pill, fill);
+            if (!on && (state.hovered || state.pressed) && filter.enabled)
+                painter.FillRoundedRect(rect, pill, state.pressed ? theme.fill_selected : theme.fill_hover);
+            painter.StrokeRoundedRect(rect, pill, border_col, line);
+        }
         float tx = rect.left + Dip(scale, 10.0f);
         if (const StoreIcon icon = FilterChipIcon(c, filter); icon != StoreIcon::None) {
             const float cy = (rect.top + rect.bottom) * 0.5f;
@@ -1275,28 +1428,54 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
             }
             text_rect.right -= Dip(scale, 11.0f);
         }
+        if (filter.dismiss) {  // HTML .fp.q .x: a small x closing the pill
+            const float cy = (rect.top + rect.bottom) * 0.5f, cx = rect.right - Dip(scale, 12.0f), r = Dip(scale, 3.5f);
+            if (state.hovered || state.pressed)
+                painter.FillRoundedRect(D2D1::RectF(cx - Dip(scale, 8.0f), cy - Dip(scale, 8.0f), cx + Dip(scale, 8.0f), cy + Dip(scale, 8.0f)),
+                                        Dip(scale, 8.0f), WithAlpha(accent_col, 0.16f));
+            ID2D1SolidColorBrush* xb = nullptr;
+            if (dc && SUCCEEDED(dc->CreateSolidColorBrush(ink, &xb))) {
+                const float stroke = std::max(1.0f, Dip(scale, 1.3f));
+                dc->DrawLine({cx - r, cy - r}, {cx + r, cy + r}, xb, stroke);
+                dc->DrawLine({cx + r, cy - r}, {cx - r, cy + r}, xb, stroke);
+                xb->Release();
+            }
+            text_rect.right = rect.right - Dip(scale, 24.0f);
+        }
         const std::wstring text = filter.more ? filter.text + L" " + std::to_wstring(l.context_folded) : filter.text;
         if (filter.count >= 0) {  // HTML .c: the count, quieter, after the label
             const std::wstring count = std::to_wstring(filter.count);
             const float count_w = CaptionWidth(painter, scale, count);
             const auto count_rect = D2D1::RectF(text_rect.right - count_w, rect.top, text_rect.right, rect.bottom);
-            painter.DrawText(count, count_rect, compositor.SmallFormat(), WithAlpha(ink, on ? 0.75f : 0.6f));
+            if (adaptive && !on) {
+                draw_adaptive_text(count, count_rect, compositor.SmallFormat(), AdaptiveInkRole::Faint, WithAlpha(ink, 0.65f), fill);
+            } else {
+                painter.DrawText(count, count_rect, compositor.SmallFormat(), WithAlpha(ink, on ? 0.85f : 0.6f));
+            }
             text_rect.right = count_rect.left - Dip(scale, 5.0f);
         }
-        painter.DrawText(FitEnd(compositor, compositor.SmallFormat(), text, std::max(0.0f, text_rect.right - text_rect.left)),
-                         text_rect, compositor.SmallFormat(), ink);
+        const std::wstring fit_chip = FitEnd(compositor, compositor.SmallFormat(), text, std::max(0.0f, text_rect.right - text_rect.left));
+        if (adaptive && !on) {
+            draw_adaptive_text(fit_chip, text_rect, compositor.SmallFormat(), AdaptiveInkRole::Secondary, ink, fill);
+        } else {
+            painter.DrawText(fit_chip, text_rect, compositor.SmallFormat(), ink);
+        }
         if (state.keyboard_focus)
             painter.StrokeRoundedRect(D2D1::RectF(rect.left - Dip(scale, 2.0f), rect.top - Dip(scale, 2.0f), rect.right + Dip(scale, 2.0f), rect.bottom + Dip(scale, 2.0f)),
-                pill + Dip(scale, 2.0f), theme.accent, Dip(scale, 2.0f));
+                pill + Dip(scale, 2.0f), accent_col, Dip(scale, 2.0f));
     }
     if (c.filter_tools_visible && l.sort_sync.right > l.sort_sync.left) {
         const auto st = StateFor(c, kPickSortSync);
+        const Theme t = zone_theme_for(l.sort_sync);
         if (st.hovered || st.pressed)
-            painter.FillRoundedRect(l.sort_sync, Dip(scale, 5.0f), st.pressed ? theme.fill_selected : theme.fill_hover);
-        painter.DrawGlyph(L"\xE8CB", l.sort_sync, (st.hovered || c.sort_synced) && !high_contrast ? theme.text : theme.text_secondary);
+            painter.FillRoundedRect(l.sort_sync, Dip(scale, 5.0f), st.pressed ? t.fill_selected : t.fill_hover);
+        const D2D1_COLOR_F ink = adaptive
+            ? resolve_ink(l.sort_sync, (st.hovered || c.sort_synced) ? AdaptiveInkRole::Primary : AdaptiveInkRole::Secondary).color
+            : ((st.hovered || c.sort_synced) && !high_contrast ? theme.text : theme.text_secondary);
+        painter.DrawGlyph(L"\xE8CB", l.sort_sync, ink);
         if (c.sort_synced && dc) {
             ID2D1SolidColorBrush* ab = nullptr;
-            if (SUCCEEDED(dc->CreateSolidColorBrush(high_contrast ? theme.text : theme.accent, &ab))) {
+            if (SUCCEEDED(dc->CreateSolidColorBrush(high_contrast ? theme.text : t.accent, &ab))) {
                 dc->FillEllipse(D2D1::Ellipse({l.sort_sync.right - Dip(scale, 5.0f), l.sort_sync.top + Dip(scale, 5.0f)},
                                               Dip(scale, 2.6f), Dip(scale, 2.6f)), ab);
                 ab->Release();
@@ -1305,12 +1484,15 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
     }
     if (c.filter_tools_visible && c.preview_toggle_visible && l.preview_toggle.right > l.preview_toggle.left) {
         const auto st = StateFor(c, kPickPreviewToggle);
+        const Theme t = zone_theme_for(l.preview_toggle);
         if (c.preview_toggle_on && !high_contrast) {
-            painter.FillRoundedRect(l.preview_toggle, Dip(scale, 5.0f), WithAlpha(theme.accent, st.hovered ? 0.24f : 0.14f));
+            painter.FillRoundedRect(l.preview_toggle, Dip(scale, 5.0f), WithAlpha(t.accent, st.hovered ? 0.24f : 0.14f));
         } else if (st.hovered || st.pressed) {
-            painter.FillRoundedRect(l.preview_toggle, Dip(scale, 5.0f), st.pressed ? theme.fill_selected : theme.fill_hover);
+            painter.FillRoundedRect(l.preview_toggle, Dip(scale, 5.0f), st.pressed ? t.fill_selected : t.fill_hover);
         }
-        const D2D1_COLOR_F ink = c.preview_toggle_on && !high_contrast ? theme.accent : (st.hovered ? theme.text : theme.text_secondary);
+        const D2D1_COLOR_F ink = c.preview_toggle_on && !high_contrast ? t.accent
+            : adaptive ? resolve_ink(l.preview_toggle, st.hovered ? AdaptiveInkRole::Primary : AdaptiveInkRole::Secondary).color
+            : (st.hovered ? theme.text : theme.text_secondary);
         const float cx = (l.preview_toggle.left + l.preview_toggle.right) * 0.5f;
         const float cy = (l.preview_toggle.top + l.preview_toggle.bottom) * 0.5f;
         const auto box = D2D1::RectF(cx - Dip(scale, 7.0f), cy - Dip(scale, 5.5f), cx + Dip(scale, 7.0f), cy + Dip(scale, 5.5f));
@@ -1321,6 +1503,14 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
         painter.FillRoundedRect({split_x, box.top, split_x + std::max(1.0f, Dip(scale, 1.2f)), box.bottom}, 0, ink);
     }
 
+    // Match the toolbar for secondary actions and the filename field for
+    // values and confirmation buttons. Leave the original hit targets intact.
+    auto* const secondary_format = compositor.SmallFormat();
+    auto* const value_format = compositor.FileNameFormat();
+    const auto draw_button = [&](fluent::ButtonSpec button, IDWriteTextFormat* format) {
+        button.text_format = format;
+        painter.DrawButton(button);
+    };
     for (size_t i = 0; i < l.option_chips.size(); ++i) {
         const auto& option = c.options[i];
         auto state = StateFor(c, option.id, option.enabled);
@@ -1351,8 +1541,8 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
                 DrawStoreIcon(dc, StoreIcon::Plus, D2D1::RectF(vx, cy - Dip(scale, 6.0f), vx + Dip(scale, 12.0f), cy + Dip(scale, 6.0f)), ink, 1.4f);
                 vx += Dip(scale, 17.0f);
             }
-            painter.DrawText(FitEnd(compositor, compositor.TextFormat(), option.text, val.right - vx - Dip(scale, 8.0f)),
-                D2D1::RectF(vx, val.top, val.right - Dip(scale, 6.0f), val.bottom), compositor.TextFormat(), ink);
+            painter.DrawText(FitEnd(compositor, value_format, option.text, val.right - vx - Dip(scale, 8.0f)),
+                D2D1::RectF(vx, val.top, val.right - Dip(scale, 6.0f), val.bottom), value_format, ink);
             if (state.keyboard_focus)
                 painter.StrokeRoundedRect(D2D1::RectF(r.left - Dip(scale, 2.0f), r.top - Dip(scale, 2.0f), r.right + Dip(scale, 2.0f), r.bottom + Dip(scale, 2.0f)),
                     prop_radius + Dip(scale, 2.0f), theme.accent, Dip(scale, 2.0f));
@@ -1360,12 +1550,13 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
         }
         const bool separate_label = option.drop_down && !option.checkable && !option.label.empty();
         const auto text = separate_label || option.label.empty() ? option.text : option.label + L" " + option.text;
-        if (separate_label) painter.DrawText(option.label, l.option_labels[i], compositor.TextFormat(),
+        if (separate_label) painter.DrawText(option.label, l.option_labels[i], secondary_format,
             option.enabled ? theme.text_secondary : theme.text_disabled);
-        if (option.checkable) painter.DrawCheckBox(l.option_chips[i], text, state);
+        if (option.checkable) painter.DrawCheckBox(l.option_chips[i], text, state, secondary_format);
         else {
             fluent::ButtonSpec spec{l.option_buttons[i], text, {}, fluent::ButtonKind::Standard, state};
             spec.drop_down = option.drop_down;
+            spec.text_format = option.drop_down ? value_format : secondary_format;
             painter.DrawButton(spec);
         }
     }
@@ -1374,44 +1565,66 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
         fluent::ButtonSpec spec{l.more_options, L"", {}, fluent::ButtonKind::Transparent, StateFor(c, kPickMoreOptions)};
         spec.drop_down = true;
         painter.DrawButton(spec);
-        painter.DrawText(FitEnd(compositor, compositor.TextFormat(), c.more_options_text,
-            l.more_options_label.right - l.more_options_label.left), l.more_options_label, compositor.TextFormat(),
+        painter.DrawText(FitEnd(compositor, secondary_format, c.more_options_text,
+            l.more_options_label.right - l.more_options_label.left), l.more_options_label, secondary_format,
             high_contrast ? theme.text : theme.accent);  // HTML .morex: accent text
         painter.DrawBadge({l.more_options_badge, count, fluent::BadgeKind::Accent});
     }
 
     // The shared sheet runs to the bottom edge; a hairline separates the footer
     // from the panes like the main window's status bar.
-    painter.FillRoundedRect(D2D1::RectF(l.footer.left, l.footer.top, l.footer.right,
-                                        l.footer.top + 1.0f),
-                            0, theme.stroke_divider);
+    {
+        const D2D1_RECT_F div{l.footer.left, l.footer.top, l.footer.right, l.footer.top + 1.0f};
+        painter.FillRoundedRect(div, 0, adaptive ? WithAlpha(resolve_ink(div, AdaptiveInkRole::Primary, footer_scrim).color, 0.16f) : theme.stroke_divider);
+    }
 
     // File name and file type.
     if (l.filename.right > l.filename.left) {
-        painter.DrawText(FitEnd(compositor, compositor.FileNameFormat(), c.filename_label, l.filename_label.right - l.filename_label.left),
-                         l.filename_label, compositor.FileNameFormat(), theme.text_secondary);
+        draw_adaptive_text(
+            FitEnd(compositor, compositor.FileNameFormat(), c.filename_label, l.filename_label.right - l.filename_label.left),
+            l.filename_label, compositor.FileNameFormat(), AdaptiveInkRole::Secondary, theme.text_secondary, footer_scrim);
         fluent::ControlState field = StateFor(c, kPickFilename);
         field.focused = c.filename_focused;
-        if (c.selected_names.empty()) painter.DrawTextFieldFrame(l.filename, field, c.hosted_edit);
+        D2D1_COLOR_F fn_scrim = footer_scrim;
+        if (c.selected_names.empty()) {
+            if (adaptive) {
+                const auto fns = resolve_surf(l.filename, 0.28f, 0.62f, 5.5f);
+                fn_scrim = fns.veil_color;
+                const float r_ctrl = Dip(scale, theme.radius_control);
+                painter.FillRoundedRect(l.filename, r_ctrl, fn_scrim);
+                const D2D1_COLOR_F fn_stroke = field.focused ? GlassAccentInk(theme.accent, fns.light_ink) : fns.stroke_color;
+                painter.StrokeRoundedRect(l.filename, r_ctrl, fn_stroke, std::max(1.0f, Dip(scale, field.focused ? 1.5f : 1.0f)));
+            } else {
+                painter.DrawTextFieldFrame(l.filename, field, c.hosted_edit);
+            }
+        }
+        if (c.out_filename_scrim) *c.out_filename_scrim = fn_scrim;
         if (!c.hosted_edit && l.selection_tags.empty() && !c.filename_text.empty()) {
             const D2D1_RECT_F inner = D2D1::RectF(l.filename.left + Dip(scale, 10.0f), l.filename.top,
                                                   l.filename.right - Dip(scale, 10.0f), l.filename.bottom);
-            painter.DrawText(FitEnd(compositor, compositor.FileNameFormat(), c.filename_text,
-                                    inner.right - inner.left),
-                             inner, compositor.FileNameFormat(), theme.text);
+            draw_adaptive_text(FitEnd(compositor, compositor.FileNameFormat(), c.filename_text, inner.right - inner.left),
+                               inner, compositor.FileNameFormat(), AdaptiveInkRole::Primary, theme.text, fn_scrim);
         }
         for (size_t i = 0; i < l.selection_tags.size() && i < c.selected_names.size(); ++i) {
             const auto tag = l.selection_tags[i];
-            painter.FillRoundedRect(tag, Dip(scale, 6.0f), theme.surface_card);
-            painter.StrokeRoundedRect(tag, Dip(scale, 6.0f), high_contrast ? theme.text : theme.stroke_divider, 1.0f);
+            D2D1_COLOR_F tag_bg = theme.surface_card;
+            D2D1_COLOR_F tag_bd = high_contrast ? theme.text : theme.stroke_divider;
+            if (adaptive) {
+                const auto ts = resolve_surf(tag, 0.24f, 0.56f, 5.2f);
+                tag_bg = ts.veil_color;
+                tag_bd = ts.stroke_color;
+            }
+            painter.FillRoundedRect(tag, Dip(scale, 6.0f), tag_bg);
+            painter.StrokeRoundedRect(tag, Dip(scale, 6.0f), tag_bd, 1.0f);
             const float tag_mid = (tag.top + tag.bottom) * 0.5f;
-            const auto ext_at = c.selected_names[i].find_last_of(L'.');
+            const bool folder_tag = c.mode == PickerMode::Folder;
+            const auto ext_at = folder_tag ? std::wstring::npos : c.selected_names[i].find_last_of(L'.');
             std::wstring ext = ext_at == std::wstring::npos ? L"" : c.selected_names[i].substr(ext_at);
             CharLowerBuffW(ext.data(), static_cast<DWORD>(ext.size()));
-            const bool picture = ext == L".png" || ext == L".jpg" || ext == L".jpeg" || ext == L".gif" || ext == L".webp";
-            const uint32_t file_color = picture ? 0x7B61C9 : ext == L".pdf" ? 0xD2493D :
+            const bool picture = !folder_tag && (ext == L".png" || ext == L".jpg" || ext == L".jpeg" || ext == L".gif" || ext == L".webp");
+            const uint32_t file_color = folder_tag ? 0xD4931E : picture ? 0x7B61C9 : ext == L".pdf" ? 0xD2493D :
                 ext == L".xlsx" || ext == L".xls" ? 0x1F7A45 : ext == L".pptx" || ext == L".ppt" ? 0xC9542F : 0x2B6CC4;
-            DrawStoreIcon(dc, picture ? StoreIcon::Image : StoreIcon::File,
+            DrawStoreIcon(dc, folder_tag ? StoreIcon::Folder : picture ? StoreIcon::Image : StoreIcon::File,
                 D2D1::RectF(tag.left + Dip(scale, 6.0f), tag_mid - Dip(scale, 7.0f), tag.left + Dip(scale, 20.0f), tag_mid + Dip(scale, 7.0f)),
                 high_contrast ? theme.text : HexColor(file_color), 1.2f);
             const std::wstring source = i < c.selected_sources.size() ? c.selected_sources[i] : std::wstring();
@@ -1429,46 +1642,74 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
             if (source_width > 0) {
                 auto label_rect = source_rect;
                 if (tray) {
-                    painter.DrawText(L"\xE7B8", D2D1::RectF(source_rect.left, source_rect.top,
-                        source_rect.left + Dip(scale, 16.0f), source_rect.bottom), compositor.IconFormat(), theme.text_secondary);
+                    const D2D1_RECT_F trc{source_rect.left, source_rect.top, source_rect.left + Dip(scale, 16.0f), source_rect.bottom};
+                    painter.DrawText(L"\xE7B8", trc, compositor.IconFormat(),
+                        adaptive ? resolve_ink(trc, AdaptiveInkRole::Secondary, tag_bg).color : theme.text_secondary);
                     label_rect.left += Dip(scale, 18.0f);
                 }
-                if (!source_icon_only) painter.DrawText(FitEnd(compositor, compositor.SmallFormat(), source,
-                    std::max(0.0f, label_rect.right - label_rect.left)), label_rect, compositor.SmallFormat(), theme.text_secondary);
+                if (!source_icon_only) {
+                    draw_adaptive_text(FitEnd(compositor, compositor.SmallFormat(), source,
+                        std::max(0.0f, label_rect.right - label_rect.left)), label_rect, compositor.SmallFormat(),
+                        AdaptiveInkRole::Secondary, theme.text_secondary, tag_bg);
+                }
             }
             const auto text_rect = D2D1::RectF(tag.left + Dip(scale, 26.0f), tag.top,
                 std::max(tag.left + Dip(scale, 26.0f), source_rect.left - Dip(scale, 4.0f)), tag.bottom);
-            painter.DrawText(FitEnd(compositor, compositor.SmallFormat(), c.selected_names[i],
-                std::max(0.0f, text_rect.right - text_rect.left)), text_rect, compositor.SmallFormat(), theme.text);
+            draw_adaptive_text(FitEnd(compositor, compositor.SmallFormat(), c.selected_names[i],
+                std::max(0.0f, text_rect.right - text_rect.left)), text_rect, compositor.SmallFormat(),
+                AdaptiveInkRole::Primary, theme.text, tag_bg);
             const auto remove = D2D1::RectF(tag.right - Dip(scale, 24.0f), tag.top, tag.right, tag.bottom);
+            if (adaptive) { painter.BeginFrame(zone_theme_for(remove, tag_bg), high_contrast); painter.SetGlassMode(c.optical_glass); }
             painter.DrawButton({remove, L"\x00D7", {}, fluent::ButtonKind::Transparent,
                 StateFor(c, kPickRemoveSelectionBase + static_cast<int>(i))});
+            if (adaptive) restore_painter();
         }
         if (!c.selected_names.empty()) {
-            painter.DrawButton({l.selection_clear, l10n::Get(l10n::StringId::ClearAll), {},
-                fluent::ButtonKind::Transparent, StateFor(c, kPickClearSelection)});
+            if (adaptive) { painter.BeginFrame(zone_theme_for(l.selection_clear, footer_scrim), high_contrast); painter.SetGlassMode(c.optical_glass); }
+            draw_button({l.selection_clear, l10n::Get(l10n::StringId::ClearAll), {},
+                fluent::ButtonKind::Transparent, StateFor(c, kPickClearSelection)}, secondary_format);
             if (!l.selection_more_text.empty()) {
                 fluent::ButtonSpec more{l.selection_more, l.selection_more_text, {},
                     fluent::ButtonKind::Transparent, StateFor(c, kPickSelectionMore)};
-                more.drop_down = true; painter.DrawButton(more);
+                more.drop_down = true; draw_button(more, secondary_format);
             }
+            if (adaptive) restore_painter();
         }
         if (l.filter.right > l.filter.left && c.filter_static) {
             // A single type is a fact, not a choice (HTML 只有一种格式).
-            painter.StrokeRoundedRect(l.filter, Dip(scale, 4.0f), theme.stroke_card, std::max(1.0f, Dip(scale, 1.0f)));
+            D2D1_COLOR_F flt_bg = {};
+            D2D1_COLOR_F flt_bd = theme.stroke_card;
+            if (adaptive) {
+                const auto fls = resolve_surf(l.filter, 0.22f, 0.56f, 5.2f);
+                flt_bg = fls.veil_color;
+                flt_bd = fls.stroke_color;
+                painter.FillRoundedRect(l.filter, Dip(scale, 4.0f), flt_bg);
+            }
+            painter.StrokeRoundedRect(l.filter, Dip(scale, 4.0f), flt_bd, std::max(1.0f, Dip(scale, 1.0f)));
             const auto text_rect = D2D1::RectF(l.filter.left + Dip(scale, 11.0f), l.filter.top,
                                                l.filter.right - Dip(scale, 11.0f), l.filter.bottom);
-            painter.DrawText(FitEnd(compositor, compositor.FileNameFormat(), c.filter_text, text_rect.right - text_rect.left),
-                             text_rect, compositor.FileNameFormat(), theme.text_secondary);
+            draw_adaptive_text(FitEnd(compositor, compositor.FileNameFormat(), c.filter_text, text_rect.right - text_rect.left),
+                               text_rect, compositor.FileNameFormat(), AdaptiveInkRole::Secondary, theme.text_secondary, flt_bg);
         } else if (l.filter.right > l.filter.left) {
             fluent::ButtonSpec filter{l.filter, L"", {}, fluent::ButtonKind::Standard, StateFor(c, kPickFilter)};
             filter.drop_down = true;
             filter.chevron_turn = c.filter_turn;
+            D2D1_COLOR_F flt_bg = footer_scrim;
+            if (adaptive) {
+                const auto fls = resolve_surf(l.filter, 0.24f, 0.56f, 5.2f);
+                flt_bg = fls.veil_color;
+                Theme ft = zone_theme_for(l.filter, flt_bg);
+                ft.surface_card = flt_bg;
+                ft.stroke_card = fls.stroke_color;
+                painter.BeginFrame(ft, high_contrast);
+                painter.SetGlassMode(c.optical_glass);
+            }
             painter.DrawButton(filter);
+            if (adaptive) restore_painter();
             const auto text_rect = D2D1::RectF(l.filter.left + Dip(scale, 10.0f), l.filter.top,
                                                l.filter.right - Dip(scale, 28.0f), l.filter.bottom);
-            painter.DrawText(FitEnd(compositor, compositor.FileNameFormat(), c.filter_text, std::max(0.0f, text_rect.right - text_rect.left)),
-                             text_rect, compositor.FileNameFormat(), theme.text);
+            draw_adaptive_text(FitEnd(compositor, compositor.FileNameFormat(), c.filter_text, std::max(0.0f, text_rect.right - text_rect.left)),
+                               text_rect, compositor.FileNameFormat(), AdaptiveInkRole::Primary, theme.text, flt_bg);
         }
         if (c.filter_static && !c.format_static_text.empty()) {
             painter.DrawText(FitEnd(compositor, compositor.FileNameFormat(), c.format_static_text,
@@ -1496,19 +1737,18 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
                     : drawn + 1 == count ? fluent::SegmentPosition::Last : fluent::SegmentPosition::Middle;
                 seg.state = StateFor(c, kPickFormatBase + static_cast<int>(i));
                 seg.state.selected = !c.filter_static && static_cast<int>(i) == c.format_selected;
-                const std::wstring text = FitEnd(compositor, compositor.TextFormat(), format.text,
+                const std::wstring text = FitEnd(compositor, secondary_format, format.text,
                                                  std::max(0.0f, r.right - r.left - Dip(scale, 12.0f)));
+                seg.text_format = secondary_format;
                 seg.text = text;
                 painter.DrawSegmentedItem(seg);
                 ++drawn;
             }
         }
         if (!c.filter_static && l.format_more.right > l.format_more.left) {
-            // The button measures and elides with its own body font; pre-eliding
-            // with the compositor font can cut a correctly measured More label.
             fluent::ButtonSpec more{l.format_more, l.format_more_text, {}, fluent::ButtonKind::Standard, StateFor(c, kPickFilter)};
             more.drop_down = !c.filter_static;
-            painter.DrawButton(more);
+            draw_button(more, secondary_format);
         }
     }
 
@@ -1517,20 +1757,20 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
             l.format_note.right - l.format_note.left), l.format_note, compositor.SmallFormat(), theme.text_secondary);
     }
     if (l.suggestions_caption.right > l.suggestions_caption.left) {
-        painter.DrawText(FitEnd(compositor, compositor.SmallFormat(), l10n::Get(l10n::StringId::SearchSuggestions),
+        painter.DrawText(FitEnd(compositor, compositor.SmallFormat(), l10n::Get(l10n::StringId::PickerQuickName),
             l.suggestions_caption.right - l.suggestions_caption.left), l.suggestions_caption, compositor.SmallFormat(), theme.text_secondary);
     }
     for (size_t i = 0; i < l.suggestion_items.size(); ++i) {
         const auto r = l.suggestion_items[i];
         if (r.right <= r.left) continue;
-        const auto text = FitEnd(compositor, compositor.TextFormat(), c.save_suggestions[i].text, std::max(0.0f, r.right - r.left - Dip(scale, 24.0f)));
-        painter.DrawButton({r, text, {}, fluent::ButtonKind::Standard,
-            StateFor(c, kPickSaveSuggestionBase + static_cast<int>(i), c.save_actions_enabled)});
+        const auto text = FitEnd(compositor, secondary_format, c.save_suggestions[i].text, std::max(0.0f, r.right - r.left - Dip(scale, 24.0f)));
+        draw_button({r, text, {}, fluent::ButtonKind::Standard,
+            StateFor(c, kPickSaveSuggestionBase + static_cast<int>(i), c.save_actions_enabled)}, secondary_format);
     }
     if (l.suggestions_more.right > l.suggestions_more.left) {
         fluent::ButtonSpec more{l.suggestions_more, l10n::Get(l10n::StringId::More), {}, fluent::ButtonKind::Transparent,
             StateFor(c, kPickSaveSuggestionsMore, c.save_actions_enabled)};
-        more.drop_down = true; painter.DrawButton(more);
+        more.drop_down = true; draw_button(more, secondary_format);
     }
     // What will be picked (or why not), then the buttons.
     const bool notice = !c.notice.empty();
@@ -1543,18 +1783,18 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
                       theme.danger, 1.4f);
     }
     if (c.live_conflict && !c.overwrite_pending) {
-        painter.DrawButton({l.live_rename, FitEnd(compositor, compositor.TextFormat(), c.live_rename_text,
+        draw_button({l.live_rename, FitEnd(compositor, value_format, c.live_rename_text,
             std::max(0.0f, l.live_rename.right - l.live_rename.left - Dip(scale, 24.0f))), {}, fluent::ButtonKind::Standard,
-            StateFor(c, kPickLiveRename, c.save_actions_enabled)});
-        painter.DrawButton({l.live_save, c.live_save_text, {}, fluent::ButtonKind::Standard,
-            StateFor(c, kPickLiveSave, c.save_actions_enabled)});
+            StateFor(c, kPickLiveRename, c.save_actions_enabled)}, value_format);
+        draw_button({l.live_save, c.live_save_text, {}, c.live_replace ? fluent::ButtonKind::Danger : fluent::ButtonKind::Standard,
+            StateFor(c, kPickLiveSave, c.save_actions_enabled)}, value_format);
     }
     if (c.live_conflict && !c.overwrite_pending)
-        painter.DrawText(FitEnd(compositor, compositor.TextFormat(), c.live_conflict_text,
-            l.conflict_text.right - l.conflict_text.left), l.conflict_text, compositor.TextFormat(), theme.text);
+        painter.DrawText(FitEnd(compositor, secondary_format, c.live_conflict_text,
+            l.conflict_text.right - l.conflict_text.left), l.conflict_text, secondary_format, theme.text);
     if (c.overwrite_pending && notice)  // the question sits in the banner; the target stays on its row
-        painter.DrawText(FitEnd(compositor, compositor.TextFormat(), c.notice, l.conflict_text.right - l.conflict_text.left),
-                         l.conflict_text, compositor.TextFormat(), theme.text);
+        painter.DrawText(FitEnd(compositor, secondary_format, c.notice, l.conflict_text.right - l.conflict_text.left),
+                         l.conflict_text, secondary_format, theme.text);
     if (!notice && !c.overwrite_pending && !c.live_conflict && !c.summary_warning.empty()) {
         const bool dark_bg = theme.bg.r + theme.bg.g + theme.bg.b < 1.5f;
         const D2D1_COLOR_F ink = high_contrast ? theme.text : c.summary_warning_error ? theme.danger
@@ -1611,13 +1851,13 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
     }
     if (c.overwrite_pending) {
         const auto fit = [&](const std::wstring& text, const D2D1_RECT_F& r) {
-            return FitEnd(compositor, compositor.TextFormat(), text, std::max(0.0f, r.right - r.left - Dip(scale, 16.0f)));
+            return FitEnd(compositor, value_format, text, std::max(0.0f, r.right - r.left - Dip(scale, 16.0f)));
         };
         if (l.overwrite_back.right > l.overwrite_back.left)
-            painter.DrawButton({l.overwrite_back, fit(c.overwrite_back_text, l.overwrite_back), {}, fluent::ButtonKind::Transparent, StateFor(c, kPickOverwriteBack)});
+            draw_button({l.overwrite_back, fit(c.overwrite_back_text, l.overwrite_back), {}, fluent::ButtonKind::Transparent, StateFor(c, kPickOverwriteBack)}, value_format);
         if (l.overwrite_replace.right > l.overwrite_replace.left)
-            painter.DrawButton({l.overwrite_replace, fit(c.overwrite_replace_text, l.overwrite_replace), {}, fluent::ButtonKind::Danger, StateFor(c, kPickOverwriteReplace)});
-        painter.DrawButton({l.rename, fit(c.rename_text, l.rename), {}, fluent::ButtonKind::Standard, StateFor(c, kPickRename)});
+            draw_button({l.overwrite_replace, fit(c.overwrite_replace_text, l.overwrite_replace), {}, fluent::ButtonKind::Danger, StateFor(c, kPickOverwriteReplace)}, value_format);
+        draw_button({l.rename, fit(c.rename_text, l.rename), {}, fluent::ButtonKind::Standard, StateFor(c, kPickRename)}, value_format);
     }
     if (c.show_tray_remove && l.tray_remove.right > l.tray_remove.left) {
         auto st = StateFor(c, kPickTrayRemoveAfterOpen);
@@ -1644,20 +1884,48 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
         fluent::ButtonSpec tool{l.footer_tool, c.footer_tool.text, {}, fluent::ButtonKind::Standard,
             StateFor(c, c.footer_tool.id, c.footer_tool.enabled)};
         tool.drop_down = true;
-        painter.DrawButton(tool);
+        if (adaptive) { painter.BeginFrame(zone_theme_for(l.footer_tool, footer_scrim), high_contrast); painter.SetGlassMode(c.optical_glass); }
+        draw_button(tool, secondary_format);
+        if (adaptive) restore_painter();
     }
     {
         const auto cst = StateFor(c, kPickCancel);
-        painter.DrawButton({l.cancel, L"", {}, fluent::ButtonKind::Standard, cst});
-        const auto ctext = FitEnd(compositor, compositor.FileNameFormat(), c.cancel_text, std::max(0.0f, l.cancel.right - l.cancel.left - Dip(scale, 16.0f)));
-        painter.DrawText(ctext, l.cancel, compositor.FileNameFormat(), cst.pressed ? WithAlpha(theme.text, 0.72f) : theme.text,
-                         fluent::HorizontalAlignment::Center);
+        if (adaptive) {
+            const auto cs = resolve_surf(l.cancel, 0.24f, 0.56f, 5.2f);
+            D2D1_COLOR_F cbg = cst.pressed ? WithAlpha(cs.veil_color, std::min(0.72f, cs.veil_color.a + 0.14f))
+                : cst.hovered ? WithAlpha(cs.veil_color, std::min(0.66f, cs.veil_color.a + 0.08f)) : cs.veil_color;
+            painter.FillRoundedRect(l.cancel, radius, cbg);
+            painter.StrokeRoundedRect(l.cancel, radius, cs.stroke_color, std::max(1.0f, Dip(scale, 1.0f)));
+            if (cst.keyboard_focus) painter.DrawFocusRing(l.cancel, radius);
+            const auto ctext = FitEnd(compositor, compositor.FileNameFormat(), c.cancel_text, std::max(0.0f, l.cancel.right - l.cancel.left - Dip(scale, 16.0f)));
+            draw_adaptive_text(ctext, l.cancel, compositor.FileNameFormat(), AdaptiveInkRole::Primary, theme.text, cbg, fluent::HorizontalAlignment::Center);
+        } else {
+            painter.DrawButton({l.cancel, L"", {}, fluent::ButtonKind::Standard, cst});
+            const auto ctext = FitEnd(compositor, compositor.FileNameFormat(), c.cancel_text, std::max(0.0f, l.cancel.right - l.cancel.left - Dip(scale, 16.0f)));
+            painter.DrawText(ctext, l.cancel, compositor.FileNameFormat(), cst.pressed ? WithAlpha(theme.text, 0.72f) : theme.text,
+                             fluent::HorizontalAlignment::Center);
+        }
     }
     const fluent::ControlState primary = StateFor(c, kPickPrimary, c.primary_enabled);
     auto primary_rect = l.primary;
     if (c.primary_drop_down) primary_rect.right -= Dip(scale, 28.0f);
-    painter.DrawButton({primary_rect, L"", {}, fluent::ButtonKind::Primary, primary});
-    {
+    if (adaptive && !primary.enabled) {
+        const auto ps = resolve_surf(primary_rect, 0.22f, 0.54f, 5.0f);
+        painter.FillRoundedRect(primary_rect, radius, ps.veil_color);
+        painter.StrokeRoundedRect(primary_rect, radius, ps.stroke_color, std::max(1.0f, Dip(scale, 1.0f)));
+        const auto ptext = FitEnd(compositor, compositor.TabActiveFormat(), c.primary_text, std::max(0.0f, primary_rect.right - primary_rect.left - Dip(scale, 16.0f)));
+        const D2D1_COLOR_F dis_fg = WithAlpha(resolve_ink(primary_rect, AdaptiveInkRole::Secondary, ps.veil_color).color, 0.72f);
+        painter.DrawText(ptext, primary_rect, compositor.TabActiveFormat(), dis_fg, fluent::HorizontalAlignment::Center);
+    } else if (adaptive && primary.enabled) {
+        const auto ps = resolve_surf(primary_rect, 0.18f, 0.48f, 5.0f);
+        const D2D1_COLOR_F cta_bg = GlassPrimaryCtaFill(theme.accent, primary.hovered, primary.pressed, true, ps.light_ink);
+        painter.FillRoundedRect(primary_rect, radius, cta_bg);
+        painter.StrokeRoundedRect(primary_rect, radius, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f), std::max(1.0f, Dip(scale, 1.0f)));
+        const D2D1_COLOR_F pfg = primary.pressed ? WithAlpha(HexColor(0xFFFFFF), 0.75f) : HexColor(0xFFFFFF);
+        const auto ptext = FitEnd(compositor, compositor.TabActiveFormat(), c.primary_text, std::max(0.0f, primary_rect.right - primary_rect.left - Dip(scale, 16.0f)));
+        painter.DrawText(ptext, primary_rect, compositor.TabActiveFormat(), pfg, fluent::HorizontalAlignment::Center);
+    } else {
+        painter.DrawButton({primary_rect, L"", {}, fluent::ButtonKind::Primary, primary});
         const bool dark_theme = 0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f;
         const D2D1_COLOR_F pfg = high_contrast ? (primary.enabled ? theme.accent_text : theme.text_disabled)
             : !primary.enabled ? (dark_theme ? WithAlpha(HexColor(0xFFFFFF), 0.43f) : WithAlpha(HexColor(0xFFFFFF), 0.90f))
@@ -1668,16 +1936,20 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
     if (c.primary_drop_down) {
         fluent::ButtonSpec arrow{D2D1::RectF(primary_rect.right,l.primary.top,l.primary.right,l.primary.bottom),L"",{},fluent::ButtonKind::Primary,StateFor(c,kPickPrimaryDropDown,c.primary_enabled)};
         arrow.drop_down=true;
+        if (adaptive) { painter.BeginFrame(zone_theme_for(arrow.bounds, footer_scrim), high_contrast); painter.SetGlassMode(c.optical_glass); }
         painter.DrawButton(arrow);
+        if (adaptive) restore_painter();
     }
     // The shared accent ring vanishes against a filled button; add the Fluent
     // outer ring in the text colour.
     if (primary.keyboard_focus) {
         const float gap = Dip(scale, 3.0f);
+        const D2D1_COLOR_F ring_c = adaptive ? resolve_ink(l.primary, AdaptiveInkRole::Primary, footer_scrim).color : theme.text;
         painter.StrokeRoundedRect(D2D1::RectF(l.primary.left - gap, l.primary.top - gap,
                                               l.primary.right + gap, l.primary.bottom + gap),
-                                  radius + gap, theme.text, Dip(scale, 1.5f));
+                                  radius + gap, ring_c, Dip(scale, 1.5f));
     }
+    if (adaptive) restore_painter();
 }
 
 // ---- jump panel (HTML 输入跳转) ------------------------------------------------
@@ -1725,6 +1997,13 @@ PickerJumpLayout LayoutPickerJump(const PickerJumpPanel& p, D2D1_RECT_F anchor, 
     arrange(0);
     if (p.selected >= 0 && static_cast<size_t>(p.selected) < p.rows.size() && static_cast<size_t>(p.selected) >= l.rows.size())
         arrange(static_cast<size_t>(p.selected));
+    l.forgets.assign(l.rows.size(), {});
+    for (size_t i = 0; i < l.rows.size() && i < p.rows.size(); ++i) {
+        const auto& r = l.rows[i];
+        if (!p.rows[i].forgettable || r.bottom <= r.top) continue;
+        const float cy = (r.top + r.bottom) * 0.5f;
+        l.forgets[i] = D2D1::RectF(r.right - Dip(scale, 36.0f), cy - Dip(scale, 12.0f), r.right - Dip(scale, 12.0f), cy + Dip(scale, 12.0f));
+    }
     if (empty_h > 0)
         l.empty = D2D1::RectF(anchor.left + Dip(scale, 16.0f), top + Dip(scale, 6.0f) + notice_h,
             anchor.left + w - Dip(scale, 16.0f), top + Dip(scale, 6.0f) + notice_h + empty_h);
@@ -1738,6 +2017,14 @@ int HitTestPickerJump(const PickerJumpLayout& l, float x, float y) {
     if (!ContainsRect(l.panel, x, y)) return -2;
     if (l.index_action.right > l.index_action.left && ContainsRect(l.index_action, x, y)) return kPickerJumpIndexInfoHit;
     for (size_t i = 0; i < l.rows.size(); ++i) if (ContainsRect(l.rows[i], x, y)) return static_cast<int>(i);
+    return -1;
+}
+
+int HitTestPickerJumpForget(const std::vector<PickerJumpRow>& rows, const PickerJumpLayout& l, float x, float y) {
+    for (size_t i = 0; i < l.forgets.size() && i < rows.size(); ++i) {
+        const auto& r = l.forgets[i];
+        if (rows[i].forgettable && r.right > r.left && ContainsRect(r, x, y)) return static_cast<int>(i);
+    }
     return -1;
 }
 
@@ -1758,12 +2045,13 @@ void DrawPickerJump(Compositor& compositor, fluent::Painter& painter, const Them
     painter.FillRoundedRect(l.panel, radius, high_contrast ? theme.bg : theme.surface_card);
     painter.StrokeRoundedRect(l.panel, radius, high_contrast ? theme.text : theme.stroke_card, std::max(1.0f, Dip(scale, 1.0f)));
     const D2D1_COLOR_F faint = WithAlpha(theme.text, 0.45f);
-    const StoreIcon group_icons[kJumpGroupCount] = {StoreIcon::Tabs, StoreIcon::Undo, StoreIcon::Star, StoreIcon::Pc, StoreIcon::NewFolder};
+    const StoreIcon group_icons[kJumpGroupCount] = {StoreIcon::Tabs, StoreIcon::Undo, StoreIcon::Star, StoreIcon::Pc, StoreIcon::Search, StoreIcon::NewFolder};
     for (const auto& [group, r] : l.headers) {
         const float cy = (r.top + r.bottom) * 0.5f;
         const auto group_box = D2D1::RectF(r.left, cy - Dip(scale, 6.0f), r.left + Dip(scale, 12.0f), cy + Dip(scale, 6.0f));
         if (group == kJumpOpen) DrawCommandShape(dc, command_icons::Icon::Bolt, group_box, faint, 1.2f);
         else if (group == kJumpRecent) DrawCommandShape(dc, command_icons::Icon::History, group_box, faint, 1.2f);
+        else if (group == kJumpTag) DrawCommandShape(dc, command_icons::Icon::Tag, group_box, faint, 1.2f);
         else DrawStoreIcon(dc, group_icons[group], group_box, faint, 1.2f);
         const float detail_w = p.group_details[group].empty() ? 0.0f :
             std::min((r.right - r.left) * 0.55f, painter.MeasureBadgeWidth(p.group_details[group]));
@@ -1780,9 +2068,11 @@ void DrawPickerJump(Compositor& compositor, fluent::Painter& painter, const Them
         info.trailing_width = (l.index_action.right - l.index_action.left) / scale;
         painter.DrawInfoBar(info);
         if (l.index_action.right > l.index_action.left) {
-            const auto text = FitEnd(compositor, compositor.TextFormat(), p.index_action_text,
+            const auto text = FitEnd(compositor, compositor.SmallFormat(), p.index_action_text,
                 l.index_action.right - l.index_action.left - Dip(scale, 16.0f));
-            painter.DrawButton({l.index_action, text, {}, fluent::ButtonKind::Transparent, {}});
+            fluent::ButtonSpec action{l.index_action, text, {}, fluent::ButtonKind::Transparent, {}};
+            action.text_format = compositor.SmallFormat();
+            painter.DrawButton(action);
         }
     }
     if (l.empty.right > l.empty.left)
@@ -1802,9 +2092,26 @@ void DrawPickerJump(Compositor& compositor, fluent::Painter& painter, const Them
         const D2D1_COLOR_F kind_color = row.group == kJumpCreate || on ? theme.accent : high_contrast ? theme.text : HexColor(0xD8A43E);
         if (row.window && row.group != kJumpCreate) DrawWindowShape(painter, icon, kind_color, 1.4f);
         else DrawStoreIcon(dc, kind, icon, kind_color, 1.4f);
-        // Right side: the quiet tag and the keycap.
+        // Right side: the remove button (hover), what Enter does (selected row) or the
+        // keycap, then the quiet tag.
         float right = r.right - Dip(scale, 12.0f);
-        if (!row.key.empty()) {
+        const auto& forget = i < l.forgets.size() ? l.forgets[i] : D2D1_RECT_F{};
+        if (row.forgettable && (on || hot) && forget.right > forget.left) {
+            if (static_cast<int>(i) == p.forget_hover)
+                painter.FillRoundedRect(forget, Dip(scale, 4.0f), WithAlpha(theme.text, high_contrast ? 0.25f : 0.09f));
+            const float fcx = (forget.left + forget.right) * 0.5f, fcy = (forget.top + forget.bottom) * 0.5f;
+            DrawStoreIcon(dc, StoreIcon::Close, D2D1::RectF(fcx - Dip(scale, 5.0f), fcy - Dip(scale, 5.0f), fcx + Dip(scale, 5.0f), fcy + Dip(scale, 5.0f)),
+                          static_cast<int>(i) == p.forget_hover ? theme.text : theme.text_secondary, 1.2f);
+            right = forget.left - Dip(scale, 6.0f);
+        }
+        const std::wstring& action = row.file ? p.action_file : p.action_folder;
+        if (on && row.group != kJumpCreate && !action.empty()) {
+            const float aw = typography::MeasureLine(&compositor, compositor.SmallFormat(), action) + Dip(scale, 14.0f);
+            const auto ar = D2D1::RectF(right - aw, cy - Dip(scale, 10.0f), right, cy + Dip(scale, 10.0f));
+            painter.FillRoundedRect(ar, Dip(scale, 4.0f), high_contrast ? theme.text : theme.accent);
+            painter.DrawText(action, ar, compositor.SmallFormat(), high_contrast ? theme.bg : theme.accent_text, fluent::HorizontalAlignment::Center);
+            right = ar.left - Dip(scale, 8.0f);
+        } else if (!row.key.empty()) {
             const float kw = typography::MeasureLine(&compositor, compositor.SmallFormat(), row.key) + Dip(scale, 12.0f);
             const auto kr = D2D1::RectF(right - kw, cy - Dip(scale, 10.0f), right, cy + Dip(scale, 10.0f));
             painter.StrokeRoundedRect(kr, Dip(scale, 4.0f), theme.stroke_divider, std::max(1.0f, Dip(scale, 1.0f)));
@@ -1812,16 +2119,18 @@ void DrawPickerJump(Compositor& compositor, fluent::Painter& painter, const Them
             right = kr.left - Dip(scale, 8.0f);
         }
         if (!row.note.empty()) {
-            const float nw = typography::MeasureLine(&compositor, compositor.SmallFormat(), row.note) + Dip(scale, 14.0f);
+            const auto note = path::FriendlyPathText(row.note);
+            const float nw = typography::MeasureLine(&compositor, compositor.SmallFormat(), note) + Dip(scale, 14.0f);
             const auto nr = D2D1::RectF(right - nw, cy - Dip(scale, 10.0f), right, cy + Dip(scale, 10.0f));
             painter.FillRoundedRect(nr, Dip(scale, 4.0f), WithAlpha(theme.text, 0.06f));
-            painter.DrawText(row.note, nr, compositor.SmallFormat(), theme.text_secondary, fluent::HorizontalAlignment::Center);
+            painter.DrawText(note, nr, compositor.SmallFormat(), theme.text_secondary, fluent::HorizontalAlignment::Center);
             right = nr.left - Dip(scale, 10.0f);
         }
         const float tx = icon.right + Dip(scale, 12.0f);
         const float tw = std::max(0.0f, right - tx);
         const auto name_r = D2D1::RectF(tx, r.top + Dip(scale, 4.0f), tx + tw, r.top + Dip(scale, 25.0f));
-        const std::wstring name = FitEnd(compositor, compositor.TextFormat(), row.name, tw);
+        // Fit the visible text, keeping the original path for activation and selection.
+        const auto name = FitEnd(compositor, compositor.TextFormat(), path::FriendlyPathText(row.name), tw);
         // Mark the typed part of the name (case-insensitive) like the mockup's highlight.
         if (!p.query.empty() && row.group != kJumpCreate) {
             std::wstring lower_name = name, lower_query = p.query;
@@ -1836,7 +2145,8 @@ void DrawPickerJump(Compositor& compositor, fluent::Painter& painter, const Them
             }
         }
         painter.DrawText(name, name_r, compositor.TextFormat(), theme.text);
-        painter.DrawText(FitEnd(compositor, compositor.SmallFormat(), row.path, tw), D2D1::RectF(tx, r.top + Dip(scale, 24.0f), tx + tw, r.bottom - Dip(scale, 4.0f)),
+        const auto detail = FitEnd(compositor, compositor.SmallFormat(), path::FriendlyPathText(row.path), tw);
+        painter.DrawText(detail, D2D1::RectF(tx, r.top + Dip(scale, 24.0f), tx + tw, r.bottom - Dip(scale, 4.0f)),
                          compositor.SmallFormat(), theme.text_secondary);
     }
     // Foot: the keys, then the matching note on the right.

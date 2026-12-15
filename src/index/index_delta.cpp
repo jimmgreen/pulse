@@ -218,13 +218,16 @@ bool DeltaLog::Replay(const std::wstring& path, uint64_t expected_built, ReplayF
         return false;
     }
     LARGE_INTEGER sz{};
-    GetFileSizeEx(h, &sz);
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart < static_cast<LONGLONG>(sizeof(hdr))) {
+        CloseHandle(h);
+        return false;
+    }
     const uint64_t total = static_cast<uint64_t>(sz.QuadPart);
     uint64_t pos = sizeof(hdr);
     std::vector<wchar_t> name;
     // Records are a few bytes each; one ReadFile per field made a large WAL
     // cost tens of millions of syscalls per replay pass. Read 1 MiB chunks.
-    std::vector<BYTE> buffer(1u << 20);
+    std::vector<BYTE> buffer(static_cast<size_t>((std::min<uint64_t>)(total - pos, 1u << 20)));
     size_t buffer_pos = 0, buffer_len = 0;
     auto read_bytes = [&](void* out, size_t count) {
         BYTE* dst = static_cast<BYTE*>(out);

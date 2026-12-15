@@ -4,19 +4,32 @@ if(PULSE_PICKER_JUMP_UI_TEST_HOOKS)
     set_property(SOURCE src/ui/folder_picker_dialog.cpp src/ui/fluent_menu.cpp APPEND PROPERTY COMPILE_DEFINITIONS
         PULSE_PICKER_JUMP_UI_TEST_HOOKS=1 PULSE_WITH_TEST_HOOKS=1)
 endif()
+# Both picker hosts compile the same index client. Trees with a separate
+# purge implementation must link it wherever index_client.cpp is used.
+set(PULSE_PICKER_INDEX_CLIENT_SOURCES src/index/index_client.cpp src/index/index_config.cpp)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/index/index_purge.cpp")
+    list(APPEND PULSE_PICKER_INDEX_CLIENT_SOURCES src/index/index_purge.cpp)
+endif()
+
 # Explicit renderer dependency closure; never includes app_main or app source glob.
 set(PULSE_PICKER_INPROCESS_SOURCES
     src/picker_inprocess/picker_ui_bootstrap.cpp
     src/picker_inprocess/picker_ui_bootstrap_v2.cpp
     src/picker_inprocess/picker_jump_context.cpp
-    src/app/jump_history.cpp src/app/jump_match.cpp src/index/index_client.cpp src/index/index_config.cpp
+    src/app/jump_history.cpp src/app/jump_match.cpp ${PULSE_PICKER_INDEX_CLIENT_SOURCES}
     src/app/new_item_name.cpp src/app/create_rename_intent.cpp
     src/app/picker_appearance.cpp src/app/picker_list_order.cpp
     src/app/folder_sort_prefs.cpp src/app/folder_view_prefs.cpp
     src/app/media_props.cpp src/app/media_matroska.cpp
+    src/app/drop_staging.cpp
+    src/app/extension_decorators_ui.cpp
+    src/app/extensions/decorator_registry.cpp
+    src/app/extensions/package_store.cpp src/app/extensions/manifest.cpp
+    src/app/extensions/package_signature.cpp src/app/extensions/native_image_verify.cpp
+    src/common/json_value.cpp
     src/app/frame_pump.cpp
     src/picker_inprocess/picker_ui.rc
-    src/ui/folder_picker_dialog.cpp src/common/picker_owner_guard.cpp
+    src/ui/folder_picker_dialog.cpp src/ui/picker_window_glass.cpp src/ui/window_live_glass.cpp src/ui/window_underlay_source.cpp src/common/picker_owner_guard.cpp
     src/common/picker_layout_settings.cpp src/common/menu_icon.cpp
     src/ui/folder_picker_loader.cpp
     src/ui/folder_picker_model.cpp src/ui/picker_format_segments.cpp src/ui/picker_sidebar_model.cpp
@@ -25,6 +38,8 @@ set(PULSE_PICKER_INPROCESS_SOURCES
     src/ui/folder_picker_art.cpp
     src/ui/folder_picker_operations.cpp
     src/ui/drag_drop.cpp
+    src/ui/bandizip_fast_drop.cpp
+    src/ui/seven_zip_target_drop.cpp
     src/ui/file_save_model.cpp
     src/ui/file_save_revalidation.cpp
     src/ui/file_save_access_policy.cpp
@@ -50,11 +65,22 @@ set(PULSE_PICKER_INPROCESS_SOURCES
     src/ui/ui_fluent_svg.cpp
     src/ui/ui_details_panel.cpp
     src/ui/ui_pane_list.cpp
+    src/ui/icon_theme_cache.cpp
+    src/ui/store_icons.cpp
+    src/app/extension_decorators_ui.cpp
+    src/app/extensions/decorator_registry.cpp
+    src/app/extensions/manifest.cpp
+    src/app/extensions/package_store.cpp
+    src/app/extensions/package_signature.cpp
+    src/app/extensions/native_image_verify.cpp
+    src/common/json_value.cpp
     src/ui/ui_tray_shelf.cpp
+    src/ui/shelf_shared.cpp
     src/ui/ui_toolbar.cpp
     src/ui/ui_sidebar.cpp
     src/ui/ui_settings_core.cpp
     src/ui/layout_panel.cpp
+    src/ui/theme_panel.cpp
     src/ui/ui_settings_assistant.cpp
     src/ui/ui_settings_ai.cpp
     src/ui/ui_settings_context.cpp
@@ -64,6 +90,7 @@ set(PULSE_PICKER_INPROCESS_SOURCES
     src/ui/ui_settings_packs.cpp
     src/ui/ui_settings_layout.cpp
     src/ui/shell_icons.cpp
+    src/ui/icon_theme_cache.cpp
     src/ui/open_with_icons.cpp
     src/ui/thumbnail_cache.cpp
     src/ui/thumbnail_disk_cache.cpp
@@ -105,6 +132,7 @@ set(PULSE_PICKER_INPROCESS_SOURCES
     src/app/search_query.cpp
     src/ops/clipboard.cpp
     src/ops/ops_manager.cpp
+    src/ops/virtual_file_drop.cpp
     src/ops/duplicate_cleanup_guard.cpp
     src/ops/file_lock_owner.cpp
     src/ipc/shell_client.cpp
@@ -169,6 +197,11 @@ else()
     list(APPEND PULSE_PICKER_INPROCESS_SOURCES src/picker_inprocess/picker_ui.def)
 endif()
 add_library(pulse_picker_ui_proof SHARED EXCLUDE_FROM_ALL ${PULSE_PICKER_INPROCESS_SOURCES})
+# The app and the picker embed the same artwork. Ninja cannot infer these
+# RCDATA inputs when only an SVG changes.
+set_property(SOURCE src/app/pulse.rc src/picker_inprocess/picker_ui.rc APPEND PROPERTY OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/empty-folder-state.svg"
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/no-selection-state.svg")
 # Ninja's RC rule does not discover nested resource includes. Recompile the
 # DLL's string tables whenever the generated catalog or its IDs change.
 set_property(SOURCE src/picker_inprocess/picker_ui.rc APPEND PROPERTY OBJECT_DEPENDS
@@ -178,12 +211,15 @@ set_property(SOURCE src/picker_inprocess/picker_ui.rc APPEND PROPERTY OBJECT_DEP
     "${CMAKE_CURRENT_SOURCE_DIR}/src/common/strings_zh_tw.rcinc"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/picker_inprocess/picker_ui.manifest")
 set_target_properties(pulse_picker_ui_proof PROPERTIES OUTPUT_NAME PulsePickerUiProof)
-target_compile_definitions(pulse_picker_ui_proof PRIVATE MD4C_USE_UTF16)
+target_compile_definitions(pulse_picker_ui_proof PRIVATE MD4C_USE_UTF16 PULSE_WINDOW_GLASS=1)
+target_include_directories(pulse_picker_ui_proof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/extensions/desktop")
+set_property(SOURCE src/ui/picker_window_glass.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/extensions/desktop")
 target_link_libraries(pulse_picker_ui_proof PRIVATE
+    pulse_liquid_glass windowsapp runtimeobject dxguid
     pulse_localization pulse_runtime_log pulse_fs_watch pulse_text pulse_sqlite_core pulse_virtual_disk pulse_dialog_bundle
     d3d11 d2d1 dwrite dxgi dcomp dwmapi shcore ole32 oleaut32 shell32 uuid
     comctl32 advapi32 shlwapi version windowscodecs gdi32 gdiplus uxtheme
-    netapi32 mpr bcrypt propsys cfgmgr32 winhttp crypt32 secur32
+    netapi32 mpr bcrypt propsys cfgmgr32 winhttp crypt32 secur32 wintrust
     mf mfplat mfreadwrite mfuuid mfplay winmm psapi)
 target_link_options(pulse_picker_ui_proof PRIVATE /MANIFEST:NO)
 # Built for size like Release pulse.exe (PULSE_SIZE_DEFAULT in CMakeLists.txt).
@@ -249,6 +285,6 @@ target_link_libraries(pulse_picker_native_options_ui_test PRIVATE ole32 user32)
 add_executable(pulse_picker_jump_context_test EXCLUDE_FROM_ALL
     src/bench/picker_jump_context_test.cpp src/bench/localization_test.rc src/picker_inprocess/picker_jump_context.cpp src/common/menu_icon.cpp
     src/app/jump_history.cpp src/app/jump_match.cpp src/index/filename_pinyin.cpp
-    src/index/index_client.cpp src/index/index_config.cpp src/index/index_query.cpp src/index/search_kinds.cpp src/ui/folder_picker_model.cpp)
+    ${PULSE_PICKER_INDEX_CLIENT_SOURCES} src/index/index_query.cpp src/index/search_kinds.cpp src/ui/folder_picker_model.cpp)
 target_link_libraries(pulse_picker_jump_context_test PRIVATE user32 shell32 shlwapi ole32 oleaut32 uuid advapi32 version gdi32 pulse_dialog_bundle pulse_localization)
 add_executable(pulse_picker_save_feedback_test EXCLUDE_FROM_ALL src/bench/picker_save_feedback_test.cpp)

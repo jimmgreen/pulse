@@ -29,6 +29,18 @@ inline int TestPickerEmbeddedLayout() {
         for (float width : {420.0f, 640.0f, 1000.0f}) {
             const auto bounds = D2D1::RectF(0, 0, width * scale, 640 * scale);
             const auto nav = renderer.ToolbarLayoutAt(bounds.right, 0);
+            const float mid_y = (nav.address.top + nav.address.bottom) * 0.5f;
+            check(nav.address_text.right <= nav.search.left && nav.search.left > nav.address.left &&
+                  close_enough(nav.search.right, nav.address.right) && nav.navigation[3].left >= nav.address.right,
+                  "picker breadcrumb and search share a frame clear of refresh");
+            check(renderer.HitTest(vm, bounds, nav.search.left + 12 * scale, mid_y).region == HitTestResult::AddressSearch,
+                  "the inline magnifier starts a search");
+            renderer.SetSearchSpansAddress(true);
+            const auto edit = renderer.ToolbarLayoutAt(bounds.right, 0);
+            check(close_enough(edit.search.left, nav.address.left) && close_enough(edit.search.right, nav.address.right) &&
+                  close_enough(edit.navigation[3].left, nav.navigation[3].left),
+                  "editing uses the full frame without shifting refresh");
+            renderer.SetSearchSpansAddress(false);
             const auto sidebar = renderer.SidebarRect(bounds.right, bounds.bottom);
             check(close_enough(renderer.ToolbarHeightDip(), 82) && close_enough(sidebar.top, 122 * scale),
                   "picker hierarchy is title40 nav46 strip36 body122");

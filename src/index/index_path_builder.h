@@ -1,5 +1,7 @@
 #pragma once
 #include "index_parent_chain.h"
+#include <iterator>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -11,22 +13,35 @@ template<class Parent, class Name>
 std::wstring BuildCompleteIndexPath(int32_t id, int32_t count, Parent parent, Name name) {
     constexpr size_t max_chars = 32766;
     ParentChainGuard guard(count);
-    std::vector<std::wstring_view> parts;
+    // Most result rows have only a few ancestors. Keep the first 16 views
+    // on the stack and spill once for deeper directory trees.
+    std::wstring_view local[16];
+    std::vector<std::wstring_view> deep;
+    size_t depth = 0;
     size_t chars = 0;
     int32_t current = id;
     while (guard.Visit(current)) {
         const std::wstring_view part = name(current);
         if (part.empty() || part.size() > max_chars - chars) return {};
         chars += part.size();
-        if (!parts.empty()) {
+        if (depth) {
             if (chars == max_chars) return {};
             ++chars;
         }
-        parts.push_back(part);
+        if (depth < std::size(local)) local[depth] = part;
+        else {
+            if (deep.empty()) {
+                deep.reserve(2 * std::size(local));
+                deep.assign(std::begin(local), std::end(local));
+            }
+            deep.push_back(part);
+        }
+        ++depth;
         current = parent(current);
         if (current == -1) break;
     }
-    if (parts.empty() || current != -1) return {};
+    if (!depth || current != -1) return {};
+    const std::span<const std::wstring_view> parts(deep.empty() ? local : deep.data(), depth);
     const auto root = parts.back();
     const bool drive = root.size() == 2 && root[1] == L':' &&
         ((root[0] >= L'A' && root[0] <= L'Z') || (root[0] >= L'a' && root[0] <= L'z'));

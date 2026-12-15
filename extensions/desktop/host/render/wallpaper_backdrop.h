@@ -87,6 +87,10 @@ public:
     uint32_t QuarterHeight() const noexcept { return quarter_h_; }
     uint32_t ScreenWidth() const noexcept { return screen_w_; }
     uint32_t ScreenHeight() const noexcept { return screen_h_; }
+    // The quarter-resolution CPU snapshot of the wallpaper as the screen shows it (premultiplied BGRA, rows of
+    // QuarterWidth() * 4 bytes), for glass drawn outside this renderer (the 台前调度 strip's stage bar). Empty
+    // before a wallpaper is loaded; the buffer changes whenever the wallpaper does.
+    const std::vector<uint8_t>& QuarterPixels() const noexcept { return wallpaper_pixels_; }
     uint32_t VibrantAccentArgb() const noexcept { return vibrant_accent_argb_; }
     // Mean relative luminance (0..1) of the wallpaper under a rectangle in desktop DIPs, or -1 when unknown.
     // Read from the quarter-resolution CPU snapshot, so it costs a few hundred pixel reads.

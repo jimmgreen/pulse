@@ -1,4 +1,7 @@
 #include "content_instant_session.h"
+#ifdef PULSE_SEARCH_ENHANCED
+#include "search_pack/semantic.h"
+#endif
 #include "content_scope.h"
 #include "document_reader.h"
 #include "index_feed.h"
@@ -85,6 +88,15 @@ void LogSubscriptionFailure(const Changes& state, uint64_t generation, size_t pe
 }
 bool RunInstantContentSession(ContentIndex& index, ContentSearchRequest request,
     const std::atomic<bool>& cancelled, ContentBatchCallback callback, const ContentInstantSessionHooks* hooks) {
+#ifdef PULSE_SEARCH_ENHANCED
+    // Re-ranking a single file as a delta would give it the entire top-k list.
+    if (!hooks && !enhanced::SemanticText(request).empty()) {
+        request.subscribe = false;
+        request.after_revision = 0;
+        request.task_scan = true;
+        return index.SearchTask(request, cancelled, std::move(callback));
+    }
+#endif
     const auto config = index.Configuration();
     Changes changes;
     if (!changes.stop) return false;

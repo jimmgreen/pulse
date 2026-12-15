@@ -31,8 +31,6 @@ constexpr uint32_t kWarn = 0xFFFF9F0Au;     // load >= 80%
 constexpr uint32_t kAlarm = 0xFFFF453Au;    // load >= 90%, low battery
 constexpr uint32_t kGreen = 0xFF30D158u;    // charging, break
 constexpr uint32_t kFocus = 0xFFFF6A5Cu;    // focus
-constexpr uint32_t kSun = 0xFFFFD60Au;
-constexpr uint32_t kDrop = 0xFF63C7FFu;
 
 // ---- drawn icons, 24-unit grid (the mockup's symbols) ----
 struct IconPart { const char* d; bool fill; float stroke; };
@@ -45,28 +43,32 @@ PULSE_ICON(kIcoPlay, {"M8 5.6v12.8c0 .8.86 1.28 1.54.86l10.1-6.4a1 1 0 0 0 0-1.7
 PULSE_ICON(kIcoPause, {"M7.8 5h1.4a1.3 1.3 0 0 1 1.3 1.3v11.4a1.3 1.3 0 0 1-1.3 1.3H7.8a1.3 1.3 0 0 1-1.3-1.3V6.3A1.3 1.3 0 0 1 7.8 5zM14.8 5h1.4a1.3 1.3 0 0 1 1.3 1.3v11.4a1.3 1.3 0 0 1-1.3 1.3h-1.4a1.3 1.3 0 0 1-1.3-1.3V6.3a1.3 1.3 0 0 1 1.3-1.3z", true, 0})
 PULSE_ICON(kIcoNext, {"M3.5 6.6v10.8c0 .7.78 1.12 1.36.73L13 12.73a.88.88 0 0 0 0-1.46L4.86 5.87c-.58-.39-1.36.03-1.36.73zM12 6.6v10.8c0 .7.78 1.12 1.36.73l8.14-5.4a.88.88 0 0 0 0-1.46l-8.14-5.4c-.58-.39-1.36.03-1.36.73z", true, 0})
 PULSE_ICON(kIcoPrev, {"M20.5 6.6v10.8c0 .7-.78 1.12-1.36.73L11 12.73a.88.88 0 0 1 0-1.46l8.14-5.4c.58-.39 1.36.03 1.36.73zM12 6.6v10.8c0 .7-.78 1.12-1.36.73L2.5 12.73a.88.88 0 0 1 0-1.46l8.14-5.4c.58-.39 1.36.03 1.36.73z", true, 0})
-PULSE_ICON(kIcoReset, {"M5 12a7 7 0 1 0 2.1-5", false, 2.0f}, {"M6.2 3.2v4.6h4.6", false, 2.0f})
-PULSE_ICON(kIcoLaptop, {"M6.1 5.5h11.8a1.6 1.6 0 0 1 1.6 1.6v6.8a1.6 1.6 0 0 1-1.6 1.6H6.1a1.6 1.6 0 0 1-1.6-1.6V7.1a1.6 1.6 0 0 1 1.6-1.6z", false, 1.8f}, {"M2.5 18.5h19", false, 1.8f})
-PULSE_ICON(kIcoPhones, {"M4.5 15v-3a7.5 7.5 0 0 1 15 0v3", false, 1.8f},
-           {"M5.1 13.5h1.3a1.6 1.6 0 0 1 1.6 1.6v3.3a1.6 1.6 0 0 1-1.6 1.6H5.1a1.6 1.6 0 0 1-1.6-1.6v-3.3a1.6 1.6 0 0 1 1.6-1.6z", true, 0},
-           {"M17.6 13.5h1.3a1.6 1.6 0 0 1 1.6 1.6v3.3a1.6 1.6 0 0 1-1.6 1.6h-1.3a1.6 1.6 0 0 1-1.6-1.6v-3.3a1.6 1.6 0 0 1 1.6-1.6z", true, 0})
-PULSE_ICON(kIcoMouse, {"M12 3.5a5.5 5.5 0 0 1 5.5 5.5v6a5.5 5.5 0 0 1-11 0V9A5.5 5.5 0 0 1 12 3.5z", false, 1.8f}, {"M12 7v3.5", false, 1.8f})
-PULSE_ICON(kIcoKeyboard, {"M4.5 6.5h15a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z", false, 1.8f},
-           {"M6 10h.01M9.3 10h.01M12.6 10h.01M15.9 10h.01M18 10h.01M8 14h8", false, 1.9f})
-PULSE_ICON(kIcoBluetooth, {"M7 7.5l10 9-5 4.5V3l5 4.5-10 9", false, 1.8f})
-PULSE_ICON(kIcoPlug, {"M9 3v4.5M15 3v4.5M6.5 7.5h11v3.5a5.5 5.5 0 0 1-11 0V7.5zM12 16.5V21", false, 1.8f})
+PULSE_ICON(kIcoReset, {"M5 12a7 7 0 1 0 2.1-5", false, 2.3f}, {"M6.2 3.2v4.6h4.6", false, 2.3f})
+// The devices in the SF Symbols ".fill" manner: solid, round, details knocked out (a sub-path wound the
+// other way: outer shapes clockwise on screen, holes counter-clockwise; filled non-zero).
+PULSE_ICON(kIcoLaptop, {"M6.4 4.5h11.2a2 2 0 0 1 2 2v8.3H4.4V6.5a2 2 0 0 1 2-2zM6.5 6.6v6.1h11V6.6z", true, 0},
+           {"M2 15.9h20v.9a2.1 2.1 0 0 1-2.1 2.1H4.1A2.1 2.1 0 0 1 2 16.8z", true, 0})
+PULSE_ICON(kIcoPhones, {"M4.6 14.6v-2.4a7.4 7.4 0 0 1 14.8 0v2.4", false, 2.3f},
+           {"M5.4 12.6h1.5a1.9 1.9 0 0 1 1.9 1.9v4.3a1.9 1.9 0 0 1-1.9 1.9H5.4a2.2 2.2 0 0 1-2.2-2.2v-3.7a2.2 2.2 0 0 1 2.2-2.2z", true, 0},
+           {"M17.1 12.6h1.5a2.2 2.2 0 0 1 2.2 2.2v3.7a2.2 2.2 0 0 1-2.2 2.2h-1.5a1.9 1.9 0 0 1-1.9-1.9v-4.3a1.9 1.9 0 0 1 1.9-1.9z", true, 0})
+PULSE_ICON(kIcoMouse, {"M12 3a5.75 5.75 0 0 1 5.75 5.75v6.5a5.75 5.75 0 0 1-11.5 0v-6.5A5.75 5.75 0 0 1 12 3z"
+                       "M10.85 6.3v3.3a1.15 1.15 0 0 0 2.3 0V6.3a1.15 1.15 0 0 0-2.3 0z", true, 0})
+PULSE_ICON(kIcoKeyboard, {"M4.8 6h14.4a2.3 2.3 0 0 1 2.3 2.3v7.4a2.3 2.3 0 0 1-2.3 2.3H4.8a2.3 2.3 0 0 1-2.3-2.3V8.3A2.3 2.3 0 0 1 4.8 6z"
+                          "M5 8.4v1.8h1.9V8.4zM8.05 8.4v1.8h1.9V8.4zM11.05 8.4v1.8h1.9V8.4zM14.05 8.4v1.8h1.9V8.4zM17.1 8.4v1.8H19V8.4z"
+                          "M5 11.3v1.8h1.9v-1.8zM8.05 11.3v1.8h1.9v-1.8zM11.05 11.3v1.8h1.9v-1.8zM14.05 11.3v1.8h1.9v-1.8zM17.1 11.3v1.8H19v-1.8z"
+                          "M8 14.3V16h8v-1.7z", true, 0})
+PULSE_ICON(kIcoBluetooth, {"M7 7.5l10 9-5 4.5V3l5 4.5-10 9", false, 2.1f})
+PULSE_ICON(kIcoPlug, {"M8.1 7.5V3.6a1 1 0 0 1 2 0v3.9z", true, 0}, {"M13.9 7.5V3.6a1 1 0 0 1 2 0v3.9z", true, 0},
+           {"M5.8 7.5h12.4v3.3a6.2 6.2 0 0 1-12.4 0z", true, 0}, {"M12 16.8v4.4", false, 2.2f})
 PULSE_ICON(kIcoBolt, {"M13.2 2.5 5.4 13.1h5.6l-1.2 8.4 7.8-10.6H12l1.2-8.4z", true, 0})
 PULSE_ICON(kIcoCheck, {"M6 12.5l4 4 8-9", false, 2.4f})
 PULSE_ICON(kIcoPlus, {"M12 5v14M5 12h14", false, 2.0f})
-PULSE_ICON(kIcoNote, {"M9 18V6.5l11-2.3V16", false, 1.8f}, {"M9.1 18a2.6 2.6 0 1 1-5.2 0 2.6 2.6 0 0 1 5.2 0z", true, 0},
-           {"M20.1 16a2.6 2.6 0 1 1-5.2 0 2.6 2.6 0 0 1 5.2 0z", true, 0})
+PULSE_ICON(kIcoNote, {"M9.4 17.6V6.6a1 1 0 0 1 .78-.98l8.1-1.8a1 1 0 0 1 1.22.98V15.4h-1.9V7.05L11.3 8.5v9.1z", true, 0},
+           {"M10.9 17.4a3 2.5 0 1 1-6 0a3 2.5 0 1 1 6 0z", true, 0}, {"M19.5 15.3a3 2.5 0 1 1-6 0a3 2.5 0 1 1 6 0z", true, 0})
 PULSE_ICON(kIcoCloudOff, {"M7.2 19h9.9a4.2 4.2 0 0 0 .75-8.33A5.7 5.7 0 0 0 6.8 9.7 4.65 4.65 0 0 0 7.2 19z", false, 1.7f},
            {"M10 12.5l4 4M14 12.5l-4 4", false, 1.7f})
 #undef PULSE_ICON
 
-constexpr const char* kCloudPath = "M7.2 19.2h9.9a4.3 4.3 0 0 0 .75-8.53A5.8 5.8 0 0 0 6.7 9.75 4.75 4.75 0 0 0 7.2 19.2z";
-constexpr const char* kMoonPath = "M15.6 3.2a8.6 8.6 0 1 0 5.2 15.3A7.2 7.2 0 0 1 15.6 3.2z";
-constexpr const char* kBoltSmall = "M12.6 15.2 9.8 19.4h2.6l-1.1 3.4 3.4-4.6h-2.5l.9-3z";
 
 struct Ink {
     uint32_t pri, sec, ter, hair, track, fill, fill2;
@@ -501,51 +503,11 @@ private:
         if (code >= 95) return L"雷阵雨";
         return L"多云";
     }
+    // The same SF-style multicolour icons as the forecast rows (weather_icons.cpp); light_ is white ink.
     void WeatherIcon(int code, bool day, const D2D1_RECT_F& b) {
-        const float k = (b.right - b.left) / 24.0f;
-        auto sun = [&](float cx, float cy, float r) {
-            const float X = b.left + cx * k, Y = b.top + cy * k, rr = r * k;
-            dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(X, Y), rr, rr), R.Brush(kSun));
-            for (int i = 0; i < 8; ++i) {
-                const float a = static_cast<float>(i) * kPi / 4.0f;
-                dc_->DrawLine(D2D1::Point2F(X + rr * 1.55f * std::cos(a), Y + rr * 1.55f * std::sin(a)),
-                              D2D1::Point2F(X + rr * 2.05f * std::cos(a), Y + rr * 2.05f * std::sin(a)), R.Brush(kSun), rr * 0.42f, R.round_stroke_.Get());
-            }
-        };
-        auto cloud = [&](float tx, float ty, float sc, uint32_t c) { DrawSvgPath(dc_, kCloudPath, Sub(b, tx, ty, sc), 24.0f, R.Brush(c), true); };
-        auto moon = [&](float tx, float ty, float sc) { DrawSvgPath(dc_, kMoonPath, Sub(b, tx, ty, sc), 24.0f, R.Brush(0xFFF2F4FAu), true); };
-        auto drops = [&](uint32_t c) {
-            for (const float x : {8.5f, 12.5f, 16.5f})
-                dc_->DrawLine(D2D1::Point2F(b.left + x * k, b.top + 18.2f * k), D2D1::Point2F(b.left + (x - 1.0f) * k, b.top + 20.8f * k),
-                              R.Brush(c), 1.8f * k, R.round_stroke_.Get());
-        };
-        // Light glyph parts stay white; on a light card they keep a faint outline so they read.
-        const uint32_t cloud_c = light_ ? 0xF5FFFFFFu : 0xFFFFFFFFu;
-        if (code == 0) {
-            if (day) sun(12, 12, 4.4f); else moon(0, 0, 1.0f);
-        } else if (code <= 2) {
-            if (day) sun(8.6f, 8.2f, 3.1f); else moon(-1.5f, -1.8f, 0.62f);
-            cloud(2.2f, 1.6f, 0.9f, cloud_c);
-        } else if (code == 3) {
-            cloud(-1.0f, -1.2f, 1.04f, light_ ? 0x9EFFFFFFu : 0xFFB8C0CCu);
-            cloud(1.6f, 1.4f, 0.88f, light_ ? cloud_c : 0xFFE6EAF0u);
-        } else if (code == 45 || code == 48) {
-            cloud(0, -3.5f, 1.0f, light_ ? cloud_c : 0xFFE6EAF0u);
-            const uint32_t c = light_ ? cloud_c : 0xFFB8C0CCu;
-            dc_->DrawLine(D2D1::Point2F(b.left + 4 * k, b.top + 19 * k), D2D1::Point2F(b.left + 20 * k, b.top + 19 * k), R.Brush(c), 1.6f * k, R.round_stroke_.Get());
-            dc_->DrawLine(D2D1::Point2F(b.left + 6 * k, b.top + 22 * k), D2D1::Point2F(b.left + 18 * k, b.top + 22 * k), R.Brush(c), 1.6f * k, R.round_stroke_.Get());
-        } else if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) {
-            cloud(0, -3.8f, 1.0f, light_ ? cloud_c : 0xFFD9DEE6u);
-            drops(kDrop);
-        } else if ((code >= 71 && code <= 77) || code == 85 || code == 86) {
-            cloud(0, -3.8f, 1.0f, light_ ? cloud_c : 0xFFD9DEE6u);
-            for (const auto& p : {D2D1::Point2F(8, 19.4f), D2D1::Point2F(12, 20.6f), D2D1::Point2F(16, 19.4f)})
-                dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(b.left + p.x * k, b.top + p.y * k), 1.15f * k, 1.15f * k),
-                                 R.Brush(light_ ? 0xFFFFFFFFu : 0xFF9AA5B4u));
-        } else {
-            cloud(0, -3.8f, 1.0f, light_ ? cloud_c : 0xFFD9DEE6u);
-            DrawSvgPath(dc_, kBoltSmall, b, 24.0f, R.Brush(kSun), true);
-        }
+        Microsoft::WRL::ComPtr<ID2D1Factory> factory;
+        dc_->GetFactory(&factory);
+        DrawTahoeWeatherIcon(factory.Get(), dc_, R.Brush(0xFFFFFFFFu), R.round_stroke_.Get(), b, code, day, light_);
     }
     static void SkyColors(int code, bool day, uint32_t& top, uint32_t& bottom) {
         if (day) {
@@ -834,7 +796,7 @@ private:
         if (items & 1) { std::swprintf(buf, 64, L"%d%%", static_cast<int>(std::lround(cpu))); rows.push_back({L"CPU", buf, cpu}); }
         if (items & 2) { std::swprintf(buf, 64, L"%.1f / %.1f GB", gb(S.mem_used), gb(S.mem_total)); rows.push_back({L"内存", buf, mem}); }
         if ((items & 4) && S.has_vram) { std::swprintf(buf, 64, L"%.1f / %.0f GB", S.vram_used_gb, S.vram_total_gb); rows.push_back({L"显存", buf, S.vram_pct}); }
-        if (items & 8) { std::swprintf(buf, 64, L"剩 %.0f GB", gb(S.disk_free)); rows.push_back({L"C 盘", buf, static_cast<float>(S.disk_used_pct)}); }
+        if (items & 8) rows.push_back({L"C 盘", L"剩 " + Gb(S.disk_free), static_cast<float>(S.disk_used_pct)});
         if (items & 16) rows.push_back({L"网络", L"↓ " + FormatSpeedPerSec(S.net_down_bps), -1.0f, true});
         auto row_at = [&](const Row& r, float x, float y, float width) {
             Label(r.label, x, y + 12.0f, width * 0.5f);
@@ -1394,7 +1356,10 @@ private:
     }
     void Disk() {
         std::vector<mount::DriveSpaceStats> drives = live_.drives;
-        if (drives.empty()) drives.push_back(mount::QueryDriveSpaceStats(tile_.target_path.empty() ? L"C:\\" : tile_.target_path));
+        if (drives.empty()) {
+            Body(L"—", (rc_.left + rc_.right) * 0.5f, (rc_.top + rc_.bottom) * 0.5f, w_, Align::Center);
+            return;
+        }
         // A tile pinned to one drive shows that one first.
         if (!tile_.target_path.empty())
             std::stable_partition(drives.begin(), drives.end(), [&](const auto& d) { return _wcsnicmp(d.root_path.c_str(), tile_.target_path.c_str(), 2) == 0; });

@@ -6,11 +6,13 @@
 
 namespace pulse::index {
 struct EngineTestAccess {
-    static bool Write(Engine& e, const std::wstring& path) {
+    static bool Write(Engine& e, const std::wstring& path, size_t extra = 0) {
         Engine::Store s;
         e.AddNodeLocked(s, -1, L"C:", Engine::kFlagDir);
         e.AddNodeLocked(s, 0, L"paper.pdf", 0);
         e.AddNodeLocked(s, 0, L"alpha.txt", 0);
+        for (size_t i = 0; i < extra; ++i)
+            e.AddNodeLocked(s, 0, L"abcdefghijklmnopqrst" + std::to_wstring(i) + L".txt", 0);
         std::vector<Engine::VolState> volumes;
         return e.WriteIndexFile(path, s, volumes, 123456) &&
             MoveFileExW((path + L".tmp").c_str(), path.c_str(), 0);
@@ -90,6 +92,45 @@ int main() {
         mutate(off + 65537 * 4, INT32_MAX, "oversized posting rejected");
     }
     verify(original, true, "healthy snapshot reload after rejected files");
+    // Cross both the writer's node-batch boundary and the reader's 4 MiB
+    // validation window. Damage the first entry of window two in each table.
+    const auto large = root / L"large.bin";
+    const bool wrote = EngineTestAccess::Write(writer, large.wstring(), 70001);
+    check(wrote, "write multi-batch snapshot");
+    if (wrote) {
+        auto query_last = [&] {
+            Engine engine;
+            if (!EngineTestAccess::Load(engine, large.wstring())) return false;
+            Query q; q.needle = L"abcdefghijklmnopqrst70000.txt"; q.rank = false;
+            return engine.Search(q).total == 1;
+        };
+        check(query_last(), "last writer batch searchable");
+        DiskHeader disk{};
+        std::ifstream in(large, std::ios::binary);
+        in.read(reinterpret_cast<char*>(&disk), sizeof(disk));
+        in.close();
+        for (uint64_t raw : {disk.prefix1_off, disk.prefix2_off}) {
+            const uint64_t off = raw & ~(1ull << 63);
+            constexpr uint32_t second = 4 * 1024 * 1024 / sizeof(int32_t);
+            std::fstream f(large, std::ios::in | std::ios::out | std::ios::binary);
+            uint32_t count = 0;
+            f.seekg(off + 65536 * sizeof(uint32_t));
+            f.read(reinterpret_cast<char*>(&count), sizeof(count));
+            check(f.good() && count > second, "posting table spans multiple views");
+            if (!f || count <= second) continue;
+            const auto pos = off + (65537ull + second) * sizeof(uint32_t);
+            int32_t saved = 0, invalid = -1;
+            f.seekg(pos); f.read(reinterpret_cast<char*>(&saved), sizeof(saved));
+            f.seekp(pos); f.write(reinterpret_cast<const char*>(&invalid), sizeof(invalid));
+            f.close();
+            Engine reader;
+            check(!EngineTestAccess::Load(reader, large.wstring()), "invalid posting in second view rejected");
+            f.open(large, std::ios::in | std::ios::out | std::ios::binary);
+            f.seekp(pos); f.write(reinterpret_cast<const char*>(&saved), sizeof(saved));
+            f.close();
+            check(query_last(), "restored table accepted and last batch searchable");
+        }
+    }
     std::error_code error;
     fs::remove_all(root, error);
     check(!error && !fs::exists(root), "owned fixture cleaned up");

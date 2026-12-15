@@ -36,6 +36,16 @@ namespace pulse::ui {
 
 enum class GitViewTab : uint8_t { Changes = 0, History = 1, Conflict = 2 };
 
+// The status-bar popup and the source control window use identical prompts.
+struct GitBranchPrompts {
+    HWND owner;
+    bool dark;
+    D2D1_COLOR_F accent;
+    bool Switch(const std::wstring& branch, int dirty_count, bool& auto_stash) const;
+    bool Merge(const std::wstring& branch) const;
+    bool Drop(const std::wstring& ref, const std::wstring& message) const;
+};
+
 class GitWindow {
 public:
     using ChangedFn = std::function<void(const std::wstring& root)>;
@@ -52,6 +62,7 @@ public:
               const std::wstring& focus_rel_path = {});
     void Close();
     bool visible() const noexcept;
+    bool operation_busy() const noexcept { return op_busy_ || queued_op_ != nullptr; }
     HWND hwnd() const noexcept { return hwnd_; }
     const std::wstring& root() const noexcept { return root_; }
     void SetOnChanged(ChangedFn fn) { on_changed_ = std::move(fn); }

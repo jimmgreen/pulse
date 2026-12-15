@@ -17,6 +17,7 @@
 #include "../app_runtime.h"
 #include "../cloud_roots.h"
 #include "../drive_verbs.h"
+#include "../git_pack.h"
 #include "../git_status.h"
 #include "../git_ui.h"
 #include "../../common/localization.h"
@@ -104,6 +105,9 @@ Target SelectionTarget(AppState& s) {
 // ---- Git -------------------------------------------------------------------------------
 
 std::wstring RepoRoot(AppState& s) {
+    // AskGit reads status to build a confirmation card, before the runner.
+    // Both paths must reject stale tabs without probing or launching Git.
+    if (!GitPackReady()) return {};
     const Tab* tab = ActiveTab(s);
     return tab ? tab->git_root : std::wstring();
 }
@@ -111,15 +115,10 @@ std::wstring RepoRoot(AppState& s) {
 // The status now: git status run here (4 s at most: an explicit read the
 // card depends on), else the last answer the folder view has.
 std::shared_ptr<const GitRepoStatus> ReadStatus(const std::wstring& root) {
-    const GitRunResult run =
-        RunGit(root, L"--no-optional-locks status --porcelain=v2 --branch -z --untracked-files=normal", 4000, false);
-    if (run.started && !run.timed_out && run.exit_code == 0) {
-        auto status = std::make_shared<GitRepoStatus>();
-        status->root = root;
-        if (ParseGitStatusV2(run.out, *status)) {
-            StoreGitStatus(status);
-            return status;
-        }
+    auto status = std::make_shared<GitRepoStatus>();
+    if (ReadGitPackStatus(root, 4000, *status)) {
+        StoreGitStatus(status);
+        return status;
     }
     return GitStatusFor(root);
 }
@@ -178,6 +177,7 @@ json::Value StatusData(const std::wstring& root, const GitRepoStatus* st) {
 }
 
 ArgRun NotRepo() {
+    if (!GitPackReady()) return Fail("action unavailable", {});
     return Fail("not in a Git repository: open a folder inside one first", Text(I::AiGitNotRepo));
 }
 
@@ -529,8 +529,12 @@ ArgAsk AskOpenWith(AppState& s, const json::Value& args) {
 ArgAsk AskCloudPin(AppState& s, bool keep) {
     const Tab* tab = ActiveTab(s);
     const Target t = SelectionTarget(s);
-    if (!tab || t.paths.empty() || !IsUnderCloudFilesRoot(tab->current_path)) return NoCard(ArgAsk::State::Fail);
-    const std::wstring provider = CloudRootLabelFor(t.paths[0]);
+    if (!tab || t.paths.size() != tab->SelectedCount() || !AreCloudFilesPaths(t.paths))
+        return NoCard(ArgAsk::State::Fail);
+    std::wstring provider = CloudRootLabelFor(t.paths.front());
+    if (provider.empty() || std::any_of(std::next(t.paths.begin()), t.paths.end(), [&](const std::wstring& path) {
+            return CloudRootLabelFor(path) != provider;
+        })) provider = Text(I::CloudProviderGeneric);
     ArgAsk a;
     a.icon = AskIcon::Cloud;
     a.title = Text(keep ? I::AiCloudKeepT : I::AiCloudFreeT);

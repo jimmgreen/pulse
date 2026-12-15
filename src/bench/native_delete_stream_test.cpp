@@ -191,6 +191,21 @@ int wmain() {
             for (int f = 0; f < files; ++f) std::ofstream(dir / (L"f" + std::to_wstring(f) + L".js")) << "fixture";
         }
     };
+    const auto swapped = root / L"queued";
+    fs::create_directories(swapped / L"child");
+    std::ofstream(swapped / L"child" / L"original") << "old";
+    pulse::ops::native_delete::before_child_open = [](const std::wstring& path) {
+        std::error_code ec;
+        fs::rename(path, path + L".old", ec);
+        if (ec || !fs::create_directory(path, ec)) return;
+        std::ofstream(fs::path(path) / L"new") << "replacement";
+    };
+    const auto replaced = prun(swapped);
+    pulse::ops::native_delete::before_child_open = nullptr;
+    check(!replaced.done && replaced.enumeration_failed && replaced.error == ERROR_FILE_INVALID &&
+          fs::exists(swapped / L"child" / L"new") && fs::exists(swapped / L"child.old" / L"original"),
+          "parallel: queued directory replaced before worker open is preserved");
+    check(prun(swapped).done, "parallel: replacement fixture cleanup");
     auto ptree = root / L"parallel";
     make_tree(ptree, 40, 25);
     std::ofstream(ptree / L"readonly.txt") << "fixture";

@@ -1,5 +1,6 @@
 #include "media_props.h"
 #include "media_matroska.h"
+#include "media_model_props.h"
 #include <propsys.h>
 #include <propkey.h>
 #include <shobjidl.h>
@@ -49,7 +50,8 @@ uint64_t Number(IPropertyStore* store, const PROPERTYKEY& key) {
     PropVariantInit(&v);
     uint64_t out = 0;
     if (SUCCEEDED(store->GetValue(key, &v))) {
-        if (v.vt == VT_UI4) out = v.ulVal;
+        if (v.vt == VT_UI2) out = v.uiVal;
+        else if (v.vt == VT_UI4) out = v.ulVal;
         else if (v.vt == VT_UI8) out = v.uhVal.QuadPart;
         else if (v.vt == VT_I4 && v.lVal > 0) out = static_cast<uint64_t>(v.lVal);
         else if (v.vt == VT_FILETIME)
@@ -115,8 +117,14 @@ void Run() {
     Shared& s = State();
     // COM stays initialised for the life of the process (the thread never ends).
     (void)CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    // Low CPU and I/O priority: the list must stay smooth while this reads.
-    SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+    // Background mode also throttles file I/O. Avoid starving the first
+    // screen of video properties under load, without competing with input.
+    const HANDLE thread = GetCurrentThread();
+    SetThreadPriority(thread, THREAD_PRIORITY_BELOW_NORMAL);
+    bool background = false;
+    constexpr unsigned kInitialVideos = 16;
+    std::weak_ptr<std::atomic<bool>> video_request;
+    unsigned video_count = 0;
     for (;;) {
         struct Result { Job job; std::shared_ptr<const Props> props; };
         std::vector<Result> results;
@@ -138,9 +146,20 @@ void Run() {
                 })) continue;
                 ++s.busy;
             }
+            const bool video = job.kind == Kind::Video;
+            const bool first_video = video && job.cancelled != video_request.lock();
+            if (first_video) {
+                video_request = job.cancelled;
+                video_count = 0;
+            }
+            const bool bulk = !video || video_count++ >= kInitialVideos;
+            if (background != bulk && SetThreadPriority(thread,
+                    bulk ? THREAD_MODE_BACKGROUND_BEGIN : THREAD_MODE_BACKGROUND_END)) background = bulk;
             if (results.empty()) started = std::chrono::steady_clock::now();
             auto props = std::make_shared<Props>(ReadProps(job));
             results.push_back({std::move(job), std::move(props)});
+            // A slow second handler must not hold back the first usable row.
+            if (first_video) break;
         } while (results.size() < kPublishBatch &&
                  std::chrono::steady_clock::now() - started < kPublishInterval);
         {
@@ -191,12 +210,16 @@ Props ReadProps(const Job& job) {
     Props out;
     if ((job.cancelled && job.cancelled->load(std::memory_order_acquire)) ||
         job.kind == Kind::None || (job.attrs & kNeverOpen)) return out;
+    if (job.kind == Kind::Model) return model::Read(job);
     const PROPERTYKEY photo_keys[] = {PKEY_Photo_DateTaken, PKEY_Image_HorizontalSize,
-        PKEY_Image_VerticalSize, PKEY_Photo_CameraManufacturer, PKEY_Photo_CameraModel};
+        PKEY_Image_VerticalSize, PKEY_Photo_CameraManufacturer, PKEY_Photo_CameraModel,
+        PKEY_Photo_ISOSpeed, PKEY_Photo_LensModel};
     const PROPERTYKEY music_keys[] = {PKEY_Title, PKEY_Music_Artist, PKEY_Music_AlbumArtist,
-        PKEY_Music_AlbumTitle, PKEY_Music_TrackNumber, PKEY_Media_Duration};
+        PKEY_Music_AlbumTitle, PKEY_Music_TrackNumber, PKEY_Media_Duration,
+        PKEY_Music_Genre, PKEY_Media_Year, PKEY_Audio_EncodingBitrate, PKEY_Audio_SampleRate, PKEY_Audio_ChannelCount};
     const PROPERTYKEY video_keys[] = {PKEY_Media_Duration, PKEY_Video_FrameWidth,
-        PKEY_Video_FrameHeight, PKEY_Video_FrameRate};
+        PKEY_Video_FrameHeight, PKEY_Video_FrameRate, PKEY_Video_EncodingBitrate, PKEY_Video_FourCC,
+        PKEY_Video_Compression, PKEY_Title, PKEY_Audio_SampleRate, PKEY_Audio_ChannelCount};
     const PROPERTYKEY* keys = photo_keys;
     UINT count = ARRAYSIZE(photo_keys);
     if (job.kind == Kind::Music) { keys = music_keys; count = ARRAYSIZE(music_keys); }
@@ -215,8 +238,14 @@ Props ReadProps(const Job& job) {
     const HRESULT hr = item->GetPropertyStoreForKeys(keys, count, GPS_DEFAULT, IID_PPV_ARGS(&store));
     item->Release();
     if (FAILED(hr) || !store) return finish();
+    if (job.kind == Kind::Music || job.kind == Kind::Video) {
+        out.channels = Narrow(Number(store, PKEY_Audio_ChannelCount));
+        out.sample_rate = Narrow(Number(store, PKEY_Audio_SampleRate));
+    }
     switch (job.kind) {
     case Kind::Photo:
+        out.iso = Narrow(Number(store, PKEY_Photo_ISOSpeed));
+        out.lens = Text(store, PKEY_Photo_LensModel);
         out.taken = Number(store, PKEY_Photo_DateTaken);
         out.width = Narrow(Number(store, PKEY_Image_HorizontalSize));
         out.height = Narrow(Number(store, PKEY_Image_VerticalSize));
@@ -228,6 +257,9 @@ Props ReadProps(const Job& job) {
         if (out.artist.empty()) out.artist = Text(store, PKEY_Music_AlbumArtist);
         out.album = Text(store, PKEY_Music_AlbumTitle);
         out.track = Narrow(Number(store, PKEY_Music_TrackNumber));
+        out.genre = Text(store, PKEY_Music_Genre);
+        out.year = Narrow(Number(store, PKEY_Media_Year));
+        out.bitrate = Narrow(Number(store, PKEY_Audio_EncodingBitrate));
         out.duration = Number(store, PKEY_Media_Duration);
         break;
     case Kind::Video:
@@ -235,6 +267,19 @@ Props ReadProps(const Job& job) {
         out.width = Narrow(Number(store, PKEY_Video_FrameWidth));
         out.height = Narrow(Number(store, PKEY_Video_FrameHeight));
         out.fps_milli = Narrow(Number(store, PKEY_Video_FrameRate));
+        out.title = Text(store, PKEY_Title);
+        out.bitrate = Narrow(Number(store, PKEY_Video_EncodingBitrate));
+        if (const auto code = Narrow(Number(store, PKEY_Video_FourCC))) {
+            for (unsigned shift = 0; shift < 32; shift += 8) {
+                const auto c = static_cast<wchar_t>((code >> shift) & 255u);
+                if (c < 32 || c > 126) { out.codec.clear(); break; }
+                out.codec += c;
+            }
+        }
+        if (out.codec.empty()) {
+            out.codec = Text(store, PKEY_Video_Compression);
+            if (out.codec.starts_with(L"{")) out.codec.clear();
+        }
         break;
     default:
         break;

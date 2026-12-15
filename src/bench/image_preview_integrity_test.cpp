@@ -328,6 +328,13 @@ void SvgCases(const std::filesystem::path& directory) {
         image.Channel(25, 25, 0) < 10 && image.Channel(5, 5, 3) == 0,
         "system SVG paints actual red shape and ignores only harmless title/comment");
     Check(Write(directory / "simple.svg", Bytes(simple.begin(), simple.end())), "write system SVG fixture");
+    const std::string annotated = "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='80' role='img' "
+        "focusable='false' tabindex='0' aria-label='sample' t='123'><rect x='20' y='20' width='40' height='20' "
+        "fill='red' class='icon' data-layer='1' p-id='7'/></svg>";
+    const Bytes reference = image.pixels;
+    Check(Svg(directory, annotated, image) && !reference.empty() && image.pixels == reference,
+        "exporter and accessibility metadata preserve every rendered pixel");
+    Check(Write(directory / "annotated.svg", Bytes(annotated.begin(), annotated.end())), "write annotated SVG fixture");
     Check(Svg(directory, "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='80'><defs><clipPath id='c'><rect x='20' y='20' width='20' height='20'/></clipPath></defs><rect x='20' y='20' width='60' height='20' fill='red' clip-path='url(#c)'/></svg>", image) &&
         image.Channel(25, 25, 3) > 240 && image.Channel(45, 25, 3) == 0, "system SVG clipPath removes outside pixels");
     Check(Svg(directory, "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='30'><defs><linearGradient id='g'><stop offset='0' stop-color='red'/><stop offset='1' stop-color='blue'/></linearGradient></defs><rect width='100' height='30' fill='url(#g)'/></svg>", image) &&
@@ -345,6 +352,9 @@ void SvgCases(const std::filesystem::path& directory) {
         image.error == L"svg-unsupported:element:text" && image.pixels.empty(), "UTF-16 SVG cannot bypass unsupported-text detection");
     for (const auto& item : std::vector<std::pair<std::string, std::wstring>>{
         {"<svg><style>rect{fill:red}</style><rect/></svg>", L"svg-unsupported:element:style"},
+        {"<svg class='icon'><style>.icon{fill:red}</style></svg>", L"svg-unsupported:element:style"},
+        {"<svg xmlns:x='urn:test'><rect x:data-layer='1'/></svg>", L"svg-unsupported:attribute-namespace"},
+        {"<!DOCTYPE svg><svg/>", L"svg-parse-failed"},
         {"<svg><rect style='filter:blur(3px)'/></svg>", L"svg-unsupported:attribute:style"},
         {"<svg><filter id='f'/></svg>", L"svg-unsupported:element:filter"},
         {"<svg><script>VISIBLE_LABEL</script></svg>", L"svg-unsupported:element:script"},
@@ -369,6 +379,10 @@ void SvgIpcCases(pulse_test::Host& host, const std::filesystem::path& directory)
     Check(host.Request((directory / "simple.svg").wstring(), result) &&
         result.response.kind == pulse::ipc::PreviewContentKind::Bitmap && !result.pixels.empty() && result.error.empty(),
         "system SVG shapes render through host IPC");
+    const auto reference = result.pixels;
+    Check(host.Request((directory / "annotated.svg").wstring(), result) &&
+        result.response.kind == pulse::ipc::PreviewContentKind::Bitmap && result.error.empty() &&
+        !reference.empty() && result.pixels == reference, "annotated SVG matches the reference bitmap through host IPC");
     Check(host.Request((directory / "text.svg").wstring(), result) &&
         result.response.kind == pulse::ipc::PreviewContentKind::Text && result.text.find(L"中文预览 VISIBLE_LABEL") != std::wstring::npos &&
         result.error == L"svg-unsupported:element:text", "SVG source fallback preserves text and warning through IPC");

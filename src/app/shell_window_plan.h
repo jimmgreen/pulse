@@ -34,10 +34,10 @@ struct ShellWindowAction {
     bool operator==(const ShellWindowAction&) const = default;
 };
 
-// A drive or UNC folder, or This PC (empty). Pulse's own views (pulse:…
+// A drive or UNC folder, or This PC (empty) when enabled. Pulse's own views (pulse:…
 // search, settings, recycle bin) have no shell folder to report. Expects the
 // plain form: strip \\?\ first (path::StripExtendedPathPrefix).
-bool IsShellWindowPath(const std::wstring& path);
+bool IsShellWindowPath(const std::wstring& path, bool include_this_pc);
 
 // Revokes first (keys that are gone), then registrations and navigations in
 // `wanted` order. Paths compare case-insensitively.

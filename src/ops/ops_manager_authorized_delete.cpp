@@ -1,11 +1,14 @@
 #include "ops_manager.h"
 #include "native_delete_stream.h"
+#include "operation_receipt.h"
+#include "failed_retry_template.h"
 #include "transfer_engine.h"
 #include "elevated_delete.h"
 #include "elevated_transfer_client.h"
 #include "transfer_rate_estimator.h"
 #include "transfer_eta_estimator.h"
 #include "recursive_eta_estimator.h"
+#include "multi_root_eta.h"
 #include "../common/localization.h"
 #include "../common/runtime_log.h"
 #include "../common/delete_diagnostics.h"
@@ -139,9 +142,13 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
     transfer_cancel_.store(shell_cancel_requested_.load());
     transfer_pause_.store(false);
     transfer_active_.store(true);
-    SetStatus([](OpStatus& status) { status.can_pause = false; });
+    // Guarded cleanup may filter stale groups, but terminal counts must still cover the original selection.
+    const uint64_t requested_items = req.duplicate_cleanup ? ExecutionStatus().total_items : req.sources.size();
+    const auto unverified = requested_items > req.sources.size() ? requested_items - req.sources.size() : 0;
+    SetStatus([&](OpStatus& status) { status.can_pause = false; status.total_items = req.sources.size(); });
     const bool permanent = req.type == OpType::RealDelete;
     std::vector<std::wstring> completed;
+    std::vector<std::wstring> recycle_payloads;
     std::unordered_set<std::wstring> completed_roots;
     completed.reserve(req.sources.size());
     size_t skipped = 0;
@@ -151,8 +158,9 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
     // listed, the rest go on, and the dialog can retry what failed. Items the
     // Recycle Bin refuses are left for the UI to offer a permanent delete.
     std::vector<OpFailure> item_failures;
-    bool request_replay_unsafe = false;
+    bool request_replay_unsafe = req.duplicate_cleanup || req.purge_batch || req.delete_report; // an unbound retry must not outlive the byte-comparison guard
     uint64_t failed_items = 0;
+    std::wstring partial_error;
     size_t failures_in_a_row = 0;
     std::vector<std::wstring> refused;
     RecycleRefusal refusal = RecycleRefusal::None;
@@ -188,6 +196,19 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
     bool child_rate_started = false;
     RecursiveEtaEstimator recursive_eta;
     OperationEta advisory;
+    // Several roots: a whole-selection countdown from the finished roots; the
+    // current root's own interval only feeds it (see MultiRootEta).
+    MultiRootEta selection_eta;
+    selection_eta.Reset(req.sources.size());
+    bool root_in_flight = false;
+    uint64_t root_eta_started = 0;
+    const auto presented_eta = [&]() -> OperationEta {
+        if (req.sources.size() <= 1) return advisory;
+        const uint64_t now_eta = eta_now();
+        return selection_eta.Estimate(task_id, GetTickCount64(), now_eta - started, root_in_flight,
+                                      root_in_flight ? now_eta - root_eta_started : 0,
+                                      advisory.task_id == task_id ? &advisory : nullptr);
+    };
     const auto update_rate = [&](OpStatus& status) {
         // Only confirmed source deletions count, including on the elevated path.
         // Skipped sources reduce remaining work without inflating the delete rate.
@@ -205,7 +226,7 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
                 advisory.sample_tick = GetTickCount64();
                 advisory.stage = eta_now() - started < 3000 ? EtaStage::Learning : EtaStage::Unknown;
             }
-            status.eta_detail = advisory;
+            status.eta_detail = presented_eta();
             status.eta_seconds = 0; // inferred ranges never masquerade as authoritative legacy totals
         }
     };
@@ -231,6 +252,7 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
                 const DWORD code = GetLastError();
                 if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) {
                     ++skipped;
+                    selection_eta.RootSettledWithoutSample();
                     continue;
                 }
             }
@@ -239,14 +261,16 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
         const auto current_item = item_control_.Begin(task_id, transfer_cancel_);
         diagnostics::runtime::Event("operation_item_begin", {{"task", task_id}, {"token", current_item->token},
             {"type", static_cast<uint64_t>(req.type)}, {"index", index}});
-        SetStatus([&](OpStatus& status) {
+        const auto begin_item = [&](OpStatus& status) {
             status.current_item_token = current_item->token;
             status.current_item = source;
             status.scanned_items = 0;
             status.scanned_bytes = 0;
             status.last_error.clear();
             status.phase = OpPhase::Running;
-        });
+        };
+        if (index == 0 || !permanent) SetStatus(begin_item);
+        else SetProgressStatus(begin_item);
         // After "Retry", stay on the authorization view until the attempt
         // actually deletes something or ends; the helper's "ready" signal and
         // its initial 0% progress otherwise flash the progress/estimate view
@@ -254,6 +278,8 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
         bool retrying = false;
         const uint64_t root_started = GetTickCount64();
         const uint64_t recursive_started_at = eta_now();
+        root_in_flight = true;
+        root_eta_started = recursive_started_at;
         uint64_t root_children = 0;
         ElevatedTransferCallbacks callbacks;
         callbacks.authorization = [&](bool awaiting) {
@@ -304,12 +330,8 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
                     advisory.sample_tick = GetTickCount64(); // presentation uses the wall clock, cost learning does not
                     if (advisory.stage == EtaStage::Learning && eta_now() - started >= 3000)
                         advisory.stage = EtaStage::Unknown;
-                    // A current-root interval is not a whole-selection countdown.
-                    if (req.sources.size() != 1 && (advisory.stage == EtaStage::Range || advisory.stage == EtaStage::Finishing)) {
-                        advisory.stage = EtaStage::Unknown;
-                        advisory.lower_seconds = advisory.upper_seconds = 0;
-                        advisory.source = EtaSource::None;
-                    }
+                    // With several roots this current-root interval is never shown as
+                    // the selection's countdown; presented_eta() folds it into one.
                 }
             }
             const auto update = [&](OpStatus& status) {
@@ -343,7 +365,7 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
                 status.completed_items = completed.size();
                 status.scanned_items = scan.scanned_items;
                 status.scanned_bytes = scan.scanned_bytes;
-                if (tree_work) status.eta_detail = advisory;
+                if (tree_work) status.eta_detail = presented_eta();
                 status.phase = scan.moving ? OpPhase::Running : OpPhase::Scanning;
                 if (req.sources.size() <= 1) {
                     status.percent = -1.0f;
@@ -380,17 +402,29 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
         bool native_mutated = false;
         bool native_terminal = false;
         size_t in_use_retries = 0;
+        const auto* expected = receipt::Find(req.source_versions, source);
+        RecyclePair pair;
+        if (!permanent && (req.duplicate_cleanup || (req.delete_report && expected && !expected->Directory()))) {
+            delete_hooks.bound_source = expected;
+            if (req.delete_report) delete_hooks.pair = &pair;
+        }
+        const auto same_source = [&] {
+            return !req.source_versions || (expected && expected->Same(receipt::Read(source)));
+        };
         if (permanent) {
-            const bool remote =
+            const bool unc =
                 (source.starts_with(L"\\\\") && !source.starts_with(L"\\\\?\\")) ||
-                source.starts_with(L"\\\\?\\UNC\\") || ::pulse::fs::IsRemoteLikeDrive(source);
+                source.starts_with(L"\\\\?\\UNC\\");
+            // The drive and spindle probes only choose a directory walker.
+            // For a leaf use the serial backend directly. It still reads fresh
+            // attributes on every attempt, including retries after a sharing error.
+            const auto api_source = native_delete::NativePath(source);
+            const bool directory = !unc && (GetFileAttributesW(api_source.c_str()) & FILE_ATTRIBUTE_DIRECTORY);
+            const bool remote = unc || (directory && ::pulse::fs::IsRemoteLikeDrive(source));
             const unsigned workers = remote ? 8u : 1u;
-            // Folders on a fixed disk: several at once (native_delete_stream.h).
-            // Shares keep their batches; removable media the serial walk.
-            // Local disks, removable ones included, take the parallel walk; shares keep their batches.
-            const bool fixed = !remote && [&] {
+            const bool fixed = directory && !remote && [&] {
                 std::vector<wchar_t> volume(32768);
-                if (!GetVolumePathNameW(native_delete::NativePath(source).c_str(), volume.data(),
+                if (!GetVolumePathNameW(api_source.c_str(), volume.data(),
                                         static_cast<DWORD>(volume.size()))) return false;
                 const UINT type = GetDriveTypeW(volume.data());
                 return type == DRIVE_FIXED || type == DRIVE_REMOVABLE;
@@ -399,8 +433,32 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
             // slower at 8 (one head, more seeking); an SSD keeps gaining up to 8 and
             // loses again at 16. A FAT32 USB stick (3.4k files): 4 beat 1 and 2.
             // Unknown and removable storage get 4.
-            const unsigned parallel = fixed && IsSolidStateStorage(native_delete::NativePath(source)) ? 8u : 4u;
-            const auto delete_native = [&] {
+            const unsigned parallel = fixed && IsSolidStateStorage(api_source) ? 8u : 4u;
+            const auto delete_native = [&]() -> NativeDeleteOutcome {
+                if (req.purge_batch) {
+                    NativeDeleteOutcome guarded;
+                    guarded.cancelled = current_item->cancel.load();
+                    if (guarded.cancelled) return guarded;
+                    const auto& pairs = req.purge_batch->pairs;
+                    if (!req.purge_batch->CanPurge() || index >= pairs.size() || pairs[index].payload != source)
+                        guarded.error = ERROR_FILE_INVALID;
+                    else guarded.error = PurgeRecyclePair(pairs[index], guarded.mutated);
+                    guarded.done = guarded.error == ERROR_SUCCESS;
+                    return guarded;
+                }
+                if (expected && expected->Valid() && !expected->Directory()) {
+                    NativeDeleteOutcome guarded;
+                    guarded.cancelled = current_item->cancel.load();
+                    if (guarded.cancelled) return guarded;
+                    guarded.error = receipt::RemoveFile(source, *expected, true);
+                    guarded.done = guarded.mutated = guarded.error == ERROR_SUCCESS;
+                    return guarded;
+                }
+                if (!same_source()) {
+                    NativeDeleteOutcome changed;
+                    changed.error = ERROR_FILE_INVALID;
+                    return changed;
+                }
                 return fixed ? native_delete::DeleteNativeParallel(source, current_item->cancel, progress, parallel)
                              : DeleteNative(source, current_item->cancel, progress, workers);
             };
@@ -423,6 +481,10 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
             native_mutated = native_mutated || native.mutated;
             native_terminal = native.mutated || native.enumeration_failed || native.cancelled;
             request_replay_unsafe = request_replay_unsafe || (!native.done && native_terminal);
+            // A sharing error from a guarded leaf must not fall back to a
+            // path-based Shell deletion. It can still be retried explicitly.
+            native_terminal = native_terminal || req.duplicate_cleanup || req.purge_batch || native.error == ERROR_FILE_INVALID ||
+                (expected && !expected->Directory() && NativeInUse(native.error));
             if (native.done || native_terminal) {
                 if (!native.done && native.error != ERROR_SUCCESS) result.hr = HRESULT_FROM_WIN32(native.error);
                 result.mutated = native.mutated;
@@ -457,6 +519,10 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
                     {"elapsed_ms", begin ? 0 : now - stage_started}, {"hresult", static_cast<uint32_t>(hr)},
                     {"permanent", permanent}});
             };
+            if (!same_source()) {
+                result.hr = HRESULT_FROM_WIN32(ERROR_FILE_INVALID);
+                break;
+            }
             result = authorized
                 ? DeleteWithElevatedHelper({source}, permanent, UiWindow(), current_item->cancel, callbacks)
                 : DeleteWithCurrentToken({source}, permanent, UiWindow(), current_item->cancel, progress,
@@ -465,7 +531,7 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
             diagnostics::runtime::Event("operation_delete_backend_end", {{"task", task_id}, {"token", current_item->token},
                 {"backend", authorized ? 2u : 1u}, {"hr", static_cast<uint32_t>(result.hr)},
                 {"cancelled", result.cancelled}, {"mutated", result.mutated}});
-            if (!authorized && !result.mutated && PermissionFailure(result.hr) && !current_item->cancel.load()) {
+            if (!delete_hooks.bound_source && !authorized && !result.mutated && PermissionFailure(result.hr) && !current_item->cancel.load()) {
                 authorized = true;
                 continue;
             }
@@ -492,19 +558,38 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
             break;
         }
         const bool item_skipped = item_control_.Finish(current_item);
-        SetStatus([](OpStatus& status) { status.current_item_token = 0; });
         diagnostics::runtime::Event("operation_item_end", {{"task", task_id}, {"token", current_item->token},
             {"hr", static_cast<uint32_t>(result.hr)}, {"skip", item_skipped}, {"cancel", transfer_cancel_.load()},
             {"mutated", result.mutated || native_mutated}});
         if (native_mutated) result.mutated = true;
-        diagnostics::deletion::Item(task_id, index, source, result.hr,
-            std::any_of(result.sources.begin(), result.sources.end(), [&](const auto& actual) {
-                return diagnostics::deletion::Key(actual) == diagnostics::deletion::Key(source);
-            }), result.cancelled, result.mutated);
+        if (index < diagnostics::deletion::kItemLimit && diagnostics::runtime::Enabled()) {
+            diagnostics::deletion::Item(task_id, index, source, result.hr,
+                std::any_of(result.sources.begin(), result.sources.end(), [&](const auto& actual) {
+                    return actual == source || diagnostics::deletion::Key(actual) == diagnostics::deletion::Key(source);
+                }), result.cancelled, result.mutated);
+        }
+        if (!permanent) {
+            // Some Shell/elevated backends return no receipt. Keep the positions
+            // aligned, so an unknown payload cannot be assigned to another source.
+            if (result.destinations.size() == result.sources.size())
+                recycle_payloads.insert(recycle_payloads.end(), result.destinations.begin(), result.destinations.end());
+            else
+                recycle_payloads.resize(recycle_payloads.size() + result.sources.size());
+        }
         completed.insert(completed.end(), result.sources.begin(), result.sources.end());
+        if (req.delete_report && result.sources.size() == 1 && result.sources.front() == source) {
+            auto& report = *req.delete_report;
+            if (report.completed.emplace(source).second && pair.Valid()) report.pairs.push_back(std::move(pair));
+            report.count.store(report.completed.size(), std::memory_order_relaxed);
+        }
         child_base += root_children;
+        root_in_flight = false;
+        if (SUCCEEDED(result.hr) && !result.cancelled && !item_skipped && !result.sources.empty())
+            selection_eta.RootDone(eta_now() - root_eta_started);
+        else selection_eta.RootSettledWithoutSample();
         if (permanent) completed_roots.insert(result.sources.begin(), result.sources.end());
         const auto finish_item = [&](OpStatus& status) {
+            status.current_item_token = 0;
             // A retried attempt on a reused elevated session never invokes the
             // authorization callback, so leave the Requesting view explicitly.
             status.authorization = AuthorizationState::None;
@@ -525,13 +610,30 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
         else { authorization_shown = false; SetStatus(finish_item); }
         // Also when a partly deleted item was then skipped.
         if (result.mutated && (FAILED(result.hr) || result.cancelled || result.sources.empty())) {
-        CompletedOperation refresh;
-        refresh.task_id = task_id;
+            CompletedOperation refresh;
+            refresh.task_id = task_id;
             refresh.type = req.type;
             refresh.sources = {source};
             refresh.refresh_only = true;
             std::lock_guard lock(mutex_);
             completions_.push_back(std::move(refresh));
+        }
+        if (permanent && result.mutated && result.sources.empty()) {
+            // A stopped tree can have many deleted children and still have a
+            // live root. Never convert that state to a harmless skip or retry.
+            request_replay_unsafe = true;
+            const auto reason = (root_children
+                ? l10n::Get(l10n::StringId::OpDeletedPrefix) + std::to_wstring(root_children) + l10n::Get(l10n::StringId::OpItemsSuffix)
+                : l10n::Get(l10n::StringId::ExtensionTransferStatePartial)) +
+                L" | " + l10n::Get(l10n::StringId::OpRemainingItems) + L" " + source;
+            if (partial_error.empty()) partial_error = reason;
+            if (item_failures.size() < kMaxReportedFailures)
+                item_failures.push_back({source, {}, reason, HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY)});
+            ++failed_items;
+            if (!item_skipped && result.cancelled) transfer_cancel_.store(true);
+            if (transfer_cancel_.load()) break;
+            if (!item_skipped && IsStopTransferError(result.hr)) { failure = result.hr; error = reason; break; }
+            continue;
         }
         if (item_skipped && !transfer_cancel_.load()) {
             if (result.sources.empty()) ++skipped;
@@ -543,7 +645,8 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
             failures_in_a_row = 0;
             continue;
         }
-        if (!permanent && !result.mutated) {
+        if (!permanent && req.offer_permanent_on_refusal && !req.duplicate_cleanup && !result.mutated &&
+            expected && expected->Valid()) {
             if (const RecycleRefusal why = RecycleRefusalOf(result.hr, source); why != RecycleRefusal::None) {
                 refused.push_back(source);
                 // One reason covers them all, as DeletePaths asks it.
@@ -562,26 +665,23 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
             item_failures.push_back({source, {}, DeleteError(result), result.hr});
         ++failed_items;
     }
-    if (!permanent) {
-        const auto quota = FlushRecycleCache(recycle_cache);
-        if (quota.quota_check_ms > 0 || quota.victims_queued > 0 || quota.bin_used_bytes > 0 ||
-            quota.notified_parents > 0) {
-            diagnostics::runtime::Event("delete_recycle_quota_check", {
-                {"task", task_id},
-                {"notify_ms", quota.notify_ms},
-                {"notified_parents", quota.notified_parents},
-                {"quota_check_ms", quota.quota_check_ms},
-                {"bin_used_bytes", quota.bin_used_bytes},
-                {"bin_max_bytes", quota.bin_max_bytes},
-                {"victims_queued", quota.victims_queued},
-                {"victim_bytes", quota.victim_bytes}
-            });
-        }
-    }
     if (!completed.empty()) {
         OpRequest finished = req;
         finished.sources = completed;
-        PushUndo(finished, task_id);
+        PushUndo(finished, task_id, permanent ? nullptr : &recycle_payloads);
+    }
+    if (!permanent) {
+        const auto quota = FlushRecycleCache(recycle_cache);
+        if (quota.queued_bins || quota.not_queued_bins || quota.notified_parents) {
+            diagnostics::runtime::Event("delete_recycle_quota_scheduled", {
+                {"task", task_id},
+                {"notify_ms", quota.notify_ms},
+                {"notified_parents", quota.notified_parents},
+                {"quota_enqueue_ms", quota.quota_enqueue_ms},
+                {"queued_bins", quota.queued_bins},
+                {"not_queued_bins", quota.not_queued_bins}
+            });
+        }
     }
     const bool cancelled = transfer_cancel_.load();
     if (req.sources.size() > diagnostics::deletion::kItemLimit)
@@ -619,19 +719,30 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
         lock_report = ProbeLock(narrowed, task_id, item_failures.front().hr,
                                 item_failures.front().reason + L" | " + item_failures.front().source);
     }
-    if (failed_items > 0 && !request_replay_unsafe) {
+    if (request_replay_unsafe || cancelled)
+        for (auto& item : item_failures) item.retryable = false;
+    if (failed_items > 0 && !cancelled && !request_replay_unsafe) {
+        auto retry = MakeFailedRetryTemplate(req);
+        auto failed_versions = std::make_shared<receipt::Sources>();
+        for (const auto& item : item_failures) {
+            if (const auto* version = receipt::Find(req.source_versions, item.source))
+                failed_versions->try_emplace(item.source, *version);
+        }
+        retry.source_versions = std::move(failed_versions);
         std::lock_guard<std::mutex> lock(mutex_);
-        failed_retries_.push_back(FailedItemsRetry{task_id, req, item_failures});
+        failed_retries_.push_back(FailedItemsRetry{task_id, std::move(retry), item_failures});
         while (failed_retries_.size() > 8) failed_retries_.pop_front();
     }
+    // Publish guarded receipts so the UI does not stat every scanned path again.
+    if (req.duplicate_cleanup) moved_sources_ = completed;
     // The worker publishes them with the finished task.
-    recycle_refused_ = refused;
+    if (!cancelled && SUCCEEDED(failure) && !failed_items) recycle_refused_ = refused;
     recycle_refusal_ = refusal;
     skipped += refused.size();
     diagnostics::runtime::Event("file_delete_result", {{"task", task_id}, {"permanent", permanent},
         {"hresult", static_cast<uint32_t>(failure)}, {"cancelled", cancelled},
         {"completed", completed.size()}, {"skipped", skipped}, {"failed", failed_items},
-        {"refused", refused.size()}, {"elapsed_ms", GetTickCount64() - started}});
+        {"refused", refused.size()}, {"unverified", unverified}, {"elapsed_ms", GetTickCount64() - started}});
     SetStatus([&](OpStatus& status) {
         status.active = false;
         status.authorization = AuthorizationState::None;
@@ -639,6 +750,7 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
         status.can_pause = false;
         ++status.completed_ops;
         status.completed_items = completed.size();
+        status.total_items = requested_items;
         status.scanned_items = 0;
         status.scanned_bytes = 0;
         status.bytes_per_second = 0;
@@ -649,7 +761,13 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
         status.native_handoff_directory = !cancelled && (failed_items || FAILED(failure)) ? native_handoff_directory : L"";
         status.failures = item_failures;
         status.failed_items = failed_items;
-        if (cancelled || FAILED(failure)) {
+        if (!partial_error.empty()) {
+            status.phase = OpPhase::Failed;
+            status.last_error_hr = HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY);
+            status.last_error = partial_error;
+            status.summary = partial_error;
+            status.percent = -1.0f;
+        } else if (cancelled || FAILED(failure)) {
             status.phase = OpPhase::Failed;
             status.last_error = cancelled ? l10n::Get(l10n::StringId::Canceled).c_str() : error;
             status.summary = status.last_error;
@@ -662,6 +780,13 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
             swprintf_s(text, l10n::Get(l10n::StringId::TransferItemsFailed).c_str(),
                        static_cast<int>((std::min<uint64_t>)(failed_items, INT_MAX)));
             status.summary = text;
+        } else if (unverified) {
+            status.phase = OpPhase::Failed;
+            status.percent = static_cast<float>(100.0 * status.completed_items / requested_items);
+            status.last_error_hr = HRESULT_FROM_WIN32(ERROR_FILE_INVALID);
+            status.last_error = l10n::Get(l10n::StringId::DuplicateFilesChangedOrCouldNotBeVerifiedScanAgainBeforeClea);
+            if (status.last_error.empty()) status.last_error = L"Some duplicate groups changed or could not be verified. Scan them again.";
+            status.summary = status.last_error;
         } else {
             status.phase = OpPhase::Completed;
             status.percent = 100;

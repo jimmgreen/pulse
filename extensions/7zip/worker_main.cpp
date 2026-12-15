@@ -342,7 +342,7 @@ bool HandleRequest(PipeChannel& channel, WorkerState& state, QueuedRequest& req,
         engine::Budget budget{};
         bool has_password_cb = false;
         if (!reader.WStr(path) || !reader.U64(max_entries) || !reader.Budget(budget) ||
-            !reader.Bool(has_password_cb) || !reader.Empty()) {
+            !reader.Bool(has_password_cb) || !reader.ZipNames(budget.zip_code_page)) {
             return false;
         }
         engine::Listing listing;
@@ -390,7 +390,7 @@ bool HandleRequest(PipeChannel& channel, WorkerState& state, QueuedRequest& req,
         bool test_only = false, has_report = false, has_password_cb = false;
         engine::Budget budget{};
         if (!reader.WStr(path) || !reader.WStr(destination) || !reader.Bool(test_only) ||
-            !reader.Budget(budget) || !reader.Bool(has_report) || !reader.Bool(has_password_cb) || !reader.Empty()) {
+            !reader.Budget(budget) || !reader.Bool(has_report) || !reader.Bool(has_password_cb) || !reader.ZipNames(budget.zip_code_page)) {
             return false;
         }
         engine::ExtractResult result;
@@ -503,7 +503,7 @@ bool HandleRequest(PipeChannel& channel, WorkerState& state, QueuedRequest& req,
         bool has_report = false, has_password_cb = false;
         engine::Budget budget{};
         if (!reader.WStr(archive_path) || !reader.WStr(entry_path) || !reader.WStr(destination_file) ||
-            !reader.Budget(budget) || !reader.Bool(has_report) || !reader.Bool(has_password_cb) || !reader.Empty()) {
+            !reader.Budget(budget) || !reader.Bool(has_report) || !reader.Bool(has_password_cb) || !reader.ZipNames(budget.zip_code_page)) {
             return false;
         }
         engine::ExtractResult result;
@@ -532,7 +532,7 @@ bool HandleRequest(PipeChannel& channel, WorkerState& state, QueuedRequest& req,
         bool has_report = false, has_password_cb = false;
         engine::Budget budget{};
         if (!reader.WStr(archive_path) || !reader.WStrVec(entries) || !reader.WStr(base) || !reader.WStr(destination) ||
-            !reader.Budget(budget) || !reader.Bool(has_report) || !reader.Bool(has_password_cb) || !reader.Empty()) {
+            !reader.Budget(budget) || !reader.Bool(has_report) || !reader.Bool(has_password_cb) || !reader.ZipNames(budget.zip_code_page)) {
             return false;
         }
         engine::ExtractResult result;

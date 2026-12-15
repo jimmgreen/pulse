@@ -6,6 +6,7 @@ extern "C" {
 #endif
 #define PULSE_FILES_INTERFACE_NAME "pulse.files"
 #define PULSE_FILES_VERSION_1 1u
+#define PULSE_FILES_VERSION_2 2u
 /* QueryInterface copies PulseFilesV1 into caller-owned storage. All functions
    and callbacks use the owning host UI thread. PULSE_OK means accepted, not
    completed. Callbacks are deferred until after the initiating call returns.
@@ -25,7 +26,8 @@ enum {
     PULSE_FILES_PREPARE_RENAME = 3,
     PULSE_FILES_COMMIT_RENAME = 4,
     PULSE_FILES_TASK_GET = 5,
-    PULSE_FILES_TASK_CANCEL = 6
+    PULSE_FILES_TASK_CANCEL = 6,
+    PULSE_FILES_PREPARE_UNDO_RENAME = 7
 };
 enum { PULSE_FILE_DIRECTORY = 1u, PULSE_FILE_REPARSE_POINT = 2u };
 enum { PULSE_RENAME_UNCHANGED = 0u, PULSE_RENAME_READY = 1u };
@@ -135,6 +137,34 @@ typedef struct PulseFilesV1 {
        On immediate API failure out_request is zero and no callback is made. */
     PulseStatus(PULSE_CALL *cancel_request)(void *, PulseFilesRequestId);
 } PulseFilesV1;
+/* V2 preserves the V1 prefix. An undo preview is restricted to a successful
+   rename by this attachment in the current directory. Only the most recent
+   32 submitted renames can be eligible, subject to host task retention.
+   Requires files.readCurrentDirectory, files.renameCurrentDirectory and
+   operations.own. Rows name the current and original leaves, with empty entry
+   handles. No mutation occurs until a separate commit_rename and native review.
+   Undo submission is single-use. A cancelled review permits a fresh preview. */
+typedef struct PulseFilesV2 {
+    uint32_t size;
+    uint32_t version;
+    void *context;
+    PulseStatus(PULSE_CALL *current_directory)(void *, PulseFilesCompletionFn, void *, PulseFilesRequestId *);
+    PulseStatus(PULSE_CALL *list)(void *, PulseStringView cursor, uint32_t limit, PulseFilesCompletionFn, void *,
+                                  PulseFilesRequestId *);
+    PulseStatus(PULSE_CALL *prepare_rename)(void *, const PulseRenameInput *, uint32_t count, PulseFilesCompletionFn,
+                                            void *, PulseFilesRequestId *);
+    PulseStatus(PULSE_CALL *commit_rename)(void *, PulseStringView plan_id, PulseFilesCompletionFn, void *,
+                                           PulseFilesRequestId *);
+    PulseStatus(PULSE_CALL *task_get)(void *, uint64_t task_id, PulseFilesCompletionFn, void *, PulseFilesRequestId *);
+    PulseStatus(PULSE_CALL *task_cancel)(void *, uint64_t task_id, PulseFilesCompletionFn, void *,
+                                         PulseFilesRequestId *);
+    PulseStatus(PULSE_CALL *cancel_request)(void *, PulseFilesRequestId);
+    PulseStatus(PULSE_CALL *prepare_undo_rename)(void *, uint64_t task_id, PulseFilesCompletionFn, void *,
+                                                PulseFilesRequestId *);
+    /* Synchronously release an uncommitted plan from this attachment. A
+       submitted task is never affected. The ID is invalid after success. */
+    PulseStatus(PULSE_CALL *discard_rename_plan)(void *, PulseStringView plan_id);
+} PulseFilesV2;
 #pragma pack(pop)
 #ifdef __cplusplus
 }

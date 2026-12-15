@@ -35,7 +35,19 @@ inline Srgb SourceOver(Srgb background, uint32_t foreground, float opacity = 1.0
 }
 inline float LinearChannel(float encoded) noexcept {
     const float c = Unit(encoded);
-    return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+    static constexpr size_t kLutSize = 256;
+    static const std::array<float, kLutSize + 1> kLut = []() noexcept {
+        std::array<float, kLutSize + 1> t{};
+        for (size_t i = 0; i <= kLutSize; ++i) {
+            const float x = static_cast<float>(i) / static_cast<float>(kLutSize);
+            t[i] = x <= 0.04045f ? x / 12.92f : std::pow((x + 0.055f) / 1.055f, 2.4f);
+        }
+        return t;
+    }();
+    const float scaled = c * static_cast<float>(kLutSize);
+    const size_t idx = std::min<size_t>(kLutSize - 1u, static_cast<size_t>(scaled));
+    const float frac = scaled - static_cast<float>(idx);
+    return kLut[idx] + (kLut[idx + 1u] - kLut[idx]) * frac;
 }
 // WCAG sRGB relative luminance and contrast ratio; not encoded RGB brightness.
 inline float RelativeLuminance(Srgb color) noexcept {
@@ -77,8 +89,11 @@ inline float SolveGlassVeilAlpha(const Samples& samples, Srgb veil, uint32_t ink
                                  float target = 4.5f) noexcept {
     floor_alpha = Unit(floor_alpha);
     max_alpha = std::max(floor_alpha, Unit(max_alpha));
+    const float safe_fallback = std::clamp(
+        std::isfinite(fallback_alpha) ? fallback_alpha : floor_alpha, floor_alpha, max_alpha);
     const size_t count = std::min(samples.count, kMaxSamples);
-    if (!count) return std::clamp(fallback_alpha, floor_alpha, max_alpha);
+    if (!count) return safe_fallback;
+    if (!std::isfinite(target)) target = 4.5f;
     const float vib = std::isfinite(vibrancy) ? std::clamp(vibrancy, 0.0f, 3.0f) : 1.0f;
     std::array<Srgb, kMaxSamples> base{};
     for (size_t i = 0; i < count; ++i) {
@@ -87,14 +102,25 @@ inline float SolveGlassVeilAlpha(const Samples& samples, Srgb veil, uint32_t ink
         base[i] = {Unit(l + (c.r - l) * vib), Unit(l + (c.g - l) * vib), Unit(l + (c.b - l) * vib)};
     }
     const size_t rank = (count + 9) / 10 - 1;
+    const auto ink = FromArgb(ink_argb);
+    const float ink_alpha = static_cast<float>(ink_argb >> 24) / 255.0f;
+    const float opaque_ink_luma = ink_alpha == 1.0f ? RelativeLuminance(ink) : 0.0f;
     const auto passes = [&](float alpha) {
-        std::array<float, kMaxSamples> score{};
+        // The rank-th score meets the threshold iff at most rank scores miss it.
+        // Once either count is decisive the remaining samples cannot change the answer.
+        size_t hits_needed = count - rank;
+        size_t misses_needed = rank + 1;
         for (size_t i = 0; i < count; ++i) {
             const Srgb bg = SourceOver(base[i], veil, alpha);
-            score[i] = ContrastRatio(RelativeLuminance(bg), RelativeLuminance(SourceOver(bg, ink_argb)));
+            const float fg_luma = ink_alpha == 1.0f ? opaque_ink_luma :
+                RelativeLuminance(SourceOver(bg, ink, ink_alpha));
+            if (ContrastRatio(RelativeLuminance(bg), fg_luma) >= target) {
+                if (--hits_needed == 0) return true;
+            } else if (--misses_needed == 0) {
+                return false;
+            }
         }
-        std::nth_element(score.begin(), score.begin() + rank, score.begin() + count);
-        return score[rank] >= target;
+        return false;
     };
     if (passes(floor_alpha)) return floor_alpha;
     if (!passes(max_alpha)) return max_alpha;

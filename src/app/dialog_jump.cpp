@@ -43,7 +43,7 @@ constexpr UINT kMsgIndexStatus = WM_APP + 3;
 constexpr UINT kMsgIndexResult = WM_APP + 4;
 constexpr UINT kMsgStop = WM_APP + 5;
 constexpr UINT_PTR kTimerAddress = 2, kTimerSearch = 3, kTimerProbe = 4, kTimerAnim = 5, kTimerGiveUp = 6, kTimerAuto = 7,
-                   kTimerClassicFolder = 8;
+                   kTimerClassicFolder = 8, kTimerForeground = 9;
 constexpr int kHotkeyId = 0x5054;
 // Window properties follow the HWND's lifetime, unlike a process-local HWND set.
 // A destroyed/reused handle must get a fresh automatic-navigation opportunity.
@@ -508,11 +508,13 @@ private:
 struct Surface {
     HWND hwnd = nullptr;
     std::unique_ptr<ui::Compositor> comp;
+    ui::StandalonePopupSurface glass;
     ComPtr<ID2D1SolidColorBrush> brush;
     std::map<std::pair<int, int>, ComPtr<IDWriteTextFormat>> formats;
     ID2D1DeviceContext* Begin(float scale) {
         if (!comp) comp = std::make_unique<ui::Compositor>();
         if (comp->NeedsRecovery()) {
+            glass.session.reset();
             if (!comp->Recover()) return nullptr;
             brush.Reset();
         } else if (!comp->Dc() && !comp->Init(hwnd)) {
@@ -649,6 +651,7 @@ struct DialogJump::Impl {
     std::atomic<HWND> service{nullptr};
     std::atomic<UINT> context_message{0};
     std::atomic<HWND> bar_window{nullptr};
+    std::atomic<HWND> focus_dialog{nullptr};
     std::atomic<bool> showing{false};
     std::atomic<bool> ready{false};
 
@@ -688,6 +691,7 @@ struct DialogJump::Impl {
     bool hotkey = false;
     DialogInfo dlg;
     HWND probe_target = nullptr;
+    HWND observed_foreground = nullptr;
     int probe_tries = 0;
     DialogJumpContext ctx;
     // Frequent places: ctx.folders from `history_from` on came from the jump
@@ -846,6 +850,8 @@ void DialogJump::Impl::Run() {
                                       0, WINEVENT_OUTOFCONTEXT);
     bar_window = bar.hwnd;
     ready = true;
+    // Recover a missed out-of-context activation without probing unchanged windows.
+    SetCoalescableTimer(bar.hwnd, kTimerForeground, 750, nullptr, 150);
     Evaluate(GetForegroundWindow());
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -853,6 +859,7 @@ void DialogJump::Impl::Run() {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    KillTimer(bar.hwnd, kTimerForeground);
     Detach();
     if (foreground_hook) UnhookWinEvent(foreground_hook);
     index_client.Stop();
@@ -880,9 +887,10 @@ void DialogJump::Impl::Run() {
     t_impl = nullptr;
 }
 
-void CALLBACK DialogJump::Impl::OnForeground(HWINEVENTHOOK, DWORD, HWND hwnd, LONG id_object, LONG id_child, DWORD,
+void CALLBACK DialogJump::Impl::OnForeground(HWINEVENTHOOK, DWORD, HWND, LONG id_object, LONG id_child, DWORD,
                                              DWORD) {
-    if (t_impl && id_object == OBJID_WINDOW && id_child == CHILDID_SELF) t_impl->Evaluate(hwnd);
+    // An out-of-context notification names the window at queue time, not delivery time.
+    if (t_impl && id_object == OBJID_WINDOW && id_child == CHILDID_SELF) t_impl->Evaluate(GetForegroundWindow());
 }
 
 void CALLBACK DialogJump::Impl::OnDialogEvent(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG id_object, LONG id_child,
@@ -915,6 +923,7 @@ void DialogJump::Impl::SetBarNoActivate(bool no_activate) {
 
 void DialogJump::Impl::Evaluate(HWND foreground) {
     if (!foreground) return;
+    observed_foreground = foreground;
     if (OwnWindow(foreground)) return;
     if (dlg.dialog && foreground == dlg.dialog) {
         if (!IsWindowVisible(bar.hwnd)) Attach(dlg);
@@ -987,9 +996,12 @@ void DialogJump::Impl::Attach(const DialogInfo& info) {
     UpdatePalette();
     Place();
     showing = true;
+    focus_dialog = edit ? info.dialog : nullptr;
 }
 
 void DialogJump::Impl::Detach() {
+    bar.glass.session.reset();
+    focus_dialog = nullptr;
     search_requested = false;
     pressed_hit = Hot::None;
     last_interaction_tick = 0;
@@ -1300,9 +1312,14 @@ void DialogJump::Impl::PaintBar() {
     if (!dc) return;
     const bool flipped = placement == Placement::Above;
     const D2D1_RECT_F all{0, 0, width, kStripHeight};
-    if (auto shape = RoundedShape(dc, all, flipped ? kStripRadius : 0.0f, flipped ? 0.0f : kStripRadius)) {
-        bar.brush->SetColor(pal.card);
-        dc->FillGeometry(shape.Get(), bar.brush.Get());
+    bool dark = ctx.dark;
+    const D2D1_RECT_F pixels{0, 0, width * scale, kStripHeight * scale};
+    const bool optical = bar.glass.Draw(ctx.glass, *bar.comp, pixels, scale, kStripRadius * scale, ctx.dark, dark);
+    if (!optical) {
+        if (auto shape = RoundedShape(dc, all, flipped ? kStripRadius : 0.0f, flipped ? 0.0f : kStripRadius)) {
+            bar.brush->SetColor(pal.card);
+            dc->FillGeometry(shape.Get(), bar.brush.Get());
+        }
     }
     bar.Fill(flipped ? D2D1::RectF(0, kStripHeight - kAccentLine, width, kStripHeight) : D2D1::RectF(0, 0, width, kAccentLine),
              pal.accent, 0);
@@ -1404,9 +1421,14 @@ void DialogJump::Impl::PaintList() {
     // Rises from the strip: round on the free side, square where it meets it.
     const bool down = !list_above;
     const D2D1_RECT_F card{0, 0, w, h};
+    bool dark = ctx.dark;
+    const D2D1_RECT_F pixels{0, 0, static_cast<float>(rc.right), static_cast<float>(rc.bottom)};
+    const bool optical = list.glass.Draw(ctx.glass, *list.comp, pixels, scale, 10.0f * scale, ctx.dark, dark);
     if (auto shape = RoundedShape(dc, card, down ? 0.0f : 10.0f, down ? 10.0f : 0.0f)) {
-        list.brush->SetColor(pal.card);
-        dc->FillGeometry(shape.Get(), list.brush.Get());
+        if (!optical) {
+            list.brush->SetColor(pal.card);
+            dc->FillGeometry(shape.Get(), list.brush.Get());
+        }
         list.brush->SetColor(Alpha(pal.line, ctx.dark ? 1.0f : 0.8f));
         dc->DrawGeometry(shape.Get(), list.brush.Get(), 1.0f / scale);
     }
@@ -1596,6 +1618,7 @@ void DialogJump::Impl::ShowList() {
 }
 
 void DialogJump::Impl::HideList() {
+    list.glass.session.reset();
     search_requested = false;
     if (list.hwnd && IsWindowVisible(list.hwnd)) ShowWindow(list.hwnd, SW_HIDE);
     list_shadow.Hide();
@@ -2130,7 +2153,11 @@ LRESULT DialogJump::Impl::HandleBar(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == kHotkeyId && !ctx.current.empty()) Navigate(ctx.current, true);
         return 0;
     case WM_TIMER:
-        if (wp == kTimerAnim) {
+        if (wp == kTimerForeground) {
+            const HWND foreground = GetForegroundWindow();
+            if (foreground && (foreground != observed_foreground ||
+                (foreground == dlg.dialog && !IsWindowVisible(bar.hwnd)))) Evaluate(foreground);
+        } else if (wp == kTimerAnim) {
             const float t = std::min(1.0f, static_cast<float>(GetTickCount64() - anim_start) / 150.0f);
             const float eased = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
             query_width = query_from + (query_to - query_from) * eased;
@@ -2226,9 +2253,12 @@ LRESULT DialogJump::Impl::HandleBar(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     }
-    case kMsgFocus:
-        FocusEdit();
+    case kMsgFocus: {
+        const HWND foreground = GetForegroundWindow();
+        if (!wp || (reinterpret_cast<HWND>(wp) == dlg.dialog &&
+                    (foreground == dlg.dialog || OwnWindow(foreground)))) FocusEdit();
         return 0;
+    }
     case kMsgIndexResult:
         OnIndexResult(static_cast<uint32_t>(wp));
         return 0;
@@ -2349,9 +2379,11 @@ void DialogJump::SetContext(DialogJumpContext context) {
 
 bool DialogJump::FocusSearch() {
     const HWND bar = impl_->bar_window.load();
-    if (!bar || !impl_->showing.load()) return false;
-    PostMessageW(bar, kMsgFocus, 0, 0);
-    return true;
+    const HWND dialog = impl_->focus_dialog.load();
+    const HWND foreground = GetForegroundWindow();
+    if (!bar || !dialog || !foreground || !IsWindowVisible(bar)) return false;
+    if (foreground != dialog && foreground != bar && GetWindow(foreground, GW_OWNER) != bar) return false;
+    return PostMessageW(bar, kMsgFocus, reinterpret_cast<WPARAM>(dialog), 0) != FALSE;
 }
 } // namespace pulse::app
 
@@ -2766,7 +2798,7 @@ static int RunDialogJumpAutoLifecycleTest(const wchar_t* output) {
     return failures ? 1 : 0;
 }
 
-int RunDialogJumpPlacementCapture(const wchar_t* output) {
+int RunDialogJumpPlacementCapture(const wchar_t* output, const ui::StandalonePopupPolicy* policy) {
     if (GetEnvironmentVariableW(L"PULSE_TEST_DIALOG_JUMP_AUTO_ONLY", nullptr, 0))
         return RunDialogJumpAutoLifecycleTest(output);
     std::filesystem::create_directories(output);
@@ -2777,6 +2809,7 @@ int RunDialogJumpPlacementCapture(const wchar_t* output) {
     f.instance=GetModuleHandleW(nullptr);
     f.bar.hwnd=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOREDIRECTIONBITMAP,L"STATIC",L"Jump fixture",WS_POPUP,0,0,800,44,nullptr,nullptr,f.instance,nullptr);
     f.list.hwnd=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOREDIRECTIONBITMAP,L"STATIC",L"Jump popup fixture",WS_POPUP,0,0,520,200,nullptr,nullptr,f.instance,nullptr);
+    if (policy) f.ctx.glass = *policy;
     f.icons=std::make_unique<ui::ShellIconCache>(); f.ctx.index=false; f.UpdatePalette();
     MONITORINFO mi{sizeof(mi)};GetMonitorInfoW(MonitorFromWindow(f.bar.hwnd,MONITOR_DEFAULTTOPRIMARY),&mi);
     f.dlg.dialog=CreateWindowExW(0,L"STATIC",L"Isolated dialog fixture",WS_OVERLAPPEDWINDOW,80,80,800,500,nullptr,nullptr,f.instance,nullptr);
@@ -2860,8 +2893,12 @@ int RunDialogJumpPlacementCapture(const wchar_t* output) {
         "passive context refresh leaves dropdown closed");
     DestroyWindow(f.edit); f.edit = nullptr;
     f.HideList(); f.list.comp.reset(); DestroyWindow(f.list.hwnd);
+    f.bar.glass.session.reset();
     f.icons.reset();f.bar.comp.reset();DestroyWindow(f.bar.hwnd);DestroyWindow(f.dlg.dialog);
     if(f.edit_font)DeleteObject(f.edit_font);if(f.field_brush)DeleteObject(f.field_brush);
     return failures?1:0;
+}
+int RunDialogJumpPlacementCapture(const wchar_t* output) {
+    return RunDialogJumpPlacementCapture(output, nullptr);
 }
 }

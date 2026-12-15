@@ -191,7 +191,7 @@ bool DeferContentSelection(AppState& s,std::function<void(AppState&)> action,boo
                 { std::lock_guard lock(current->mutex); current->result=std::move(result); }
                 PostMessageW(hwnd,WM_CONTENT_SELECTION,0,0);
             }
-        }, job->order);
+        }, job->order, index::ContentResultStore::ResolveMode::FileActions);
     return true;
 }
 void SelectContentPattern(AppState& s,const std::wstring& pattern) {
@@ -253,13 +253,13 @@ void CompleteContentSelection(AppState& s) {
         wchar_t error[128]{}; swprintf_s(error,l10n::Get(l10n::StringId::ErrorCodeFormat).c_str(),result->error);
         tab->banner_message=error; InvalidateRect(s.hwnd,nullptr,FALSE); return;
     }
-    for(auto& row:result->rows) tab->content_action_rows.emplace(row.first,std::move(row.second));
+    tab->content_action_rows.swap(result->files);
     tab->content_action_count=job->count; tab->content_action_ready=true;
     job->action(s);
     // A command may have closed/replaced the originating tab.
     ForEachPane(s,[&](app::Pane& pane) {
         auto* current=pane.ActiveTab();
-        if(current==tab) { current->content_action_rows.clear(); current->content_action_ready=false; }
+        if(current==tab) { current->content_action_ready=false; store->ReleaseFiles(current->content_action_rows); }
     });
 }
 } // namespace pulse

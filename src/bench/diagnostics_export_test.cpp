@@ -1,6 +1,10 @@
 #include "../common/diagnostics_exporter.h"
 
+#include "../common/diagnostics_package.h"
+#include "../common/json_utils.h"
+
 #include <windows.h>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -52,6 +56,97 @@ bool Symlink(const fs::path& link, const fs::path& target, bool directory) {
         ++failures;
     }
     return false;
+}
+
+void RunSelectionPackage(const fs::path& root) {
+    using namespace pulse::diagnostics;
+    const auto source = root / L"source";
+    const auto runtime = source / L"Diagnostics" / L"Runtime";
+    const auto perf = source / L"Diagnostics" / L"Perf";
+    const auto crashes = source / L"Diagnostics" / L"Crashes";
+    for (const auto& dir : {runtime, perf, crashes}) fs::create_directories(dir);
+    const auto epoch = fs::file_time_type::clock::now() - std::chrono::hours(24);
+    const auto write = [&](const fs::path& path, const std::string& bytes, int seconds) {
+        Write(path, bytes);
+        fs::last_write_time(path, epoch + std::chrono::seconds(seconds));
+    };
+    const std::string event = "{\"event\":\"ui_slow_dispatch\",\"component\":\"app\","
+        "\"data\":{\"elapsed_ms\":719,\"private\":\"PRIVATE-CANARY\"}}\n";
+    const std::string deletion = "{\"event\":\"delete_preflight_ready\",\"data\":{\"elapsed_ms\":37,\"items\":2}}\n"
+        "{\"event\":\"delete_recycle_quota_check\",\"data\":{\"quota_check_ms\":11,\"bin_used_bytes\":4123}}\n";
+    const auto pid = GetCurrentProcessId();
+    const auto current = L"app-" + std::to_wstring(pid) + L".jsonl";
+    const auto recent = L"app-" + std::to_wstring(static_cast<uint64_t>(pid) + 1) + L".jsonl";
+    const std::string stack = "dispatch_id=41 elapsed_ms=719\n  pulse.exe+0x1234\n";
+    write(runtime / current, event + deletion, 1);
+    write(runtime / (current + L".1"), event, 2);
+    write(runtime / recent, event, 100);
+    write(runtime / L"preview-333.jsonl", "", 2000);
+    write(perf / L"frame-42.log", stack, 5);
+    write(crashes / L"evidence.dmp", "dump-fixture", 3);
+    for (int i = 0; i < 300; ++i)
+        write(perf / (L"frame-" + std::to_wstring(1000 + i) + L".log"), "", i + 3000);
+
+    const auto run = [&](const wchar_t* name, bool dumps, bool complete) {
+        const auto parent = root / name;
+        fs::create_directory(parent);
+        ExportOptions options;
+        options.source_root = source.wstring();
+        options.support_report = true;
+        options.include_dumps = dumps;
+        options.install_directory = (root / L"empty-install").wstring();
+        PackageResult package;
+        std::wstring error;
+        const bool ok = ExportSupportPackage(options, parent.wstring(), false, {}, package, error);
+        Check(ok == complete && package.user_complete == complete && error.empty() == complete,
+              "support package result matches evidence coverage");
+        Check(fs::is_regular_file(fs::path(package.directory) / L"Pulse-diagnostics.zip"),
+              "production package creates a ZIP even for partial exports");
+        return fs::path(package.directory) / L"User";
+    };
+    const auto stats = [&](const fs::path& user, const wchar_t* name, int empty, int nonempty) {
+        const auto raw = Read(user / L"diagnostics-manifest.json");
+        const auto selection = pulse::json::ExtractObject(std::wstring(raw.begin(), raw.end()), L"selection");
+        const auto dir = pulse::json::ExtractObject(selection, name);
+        int count = 0;
+        if (fs::is_directory(user / name))
+            for (const auto& entry : fs::directory_iterator(user / name))
+                if (entry.is_regular_file() && entry.file_size() > 0) ++count;
+        const auto field = [&](const wchar_t* key) { return pulse::json::ExtractInt(dir, key, -1); };
+        std::printf("folder=%ls copied_nonempty=%d eligible_nonempty=%d skipped_empty=%d omitted=%d\n",
+            name, count, nonempty, field(L"empty_skipped"), field(L"omitted_nonempty"));
+        Check(field(L"empty_skipped") == empty && field(L"copied") == count &&
+              field(L"omitted_nonempty") == nonempty - count && field(L"omitted_file_limit") == nonempty - count &&
+              field(L"omitted_byte_limit") == 0 && field(L"failed") == 0,
+              "folder counts reconcile with physical nonempty files, omissions and failures");
+    };
+
+    const auto ordinary = run(L"ordinary", false, true);
+    Check(Read(ordinary / L"Perf" / L"frame-42.log") == stack &&
+          !fs::exists(ordinary / L"Perf" / L"frame-1299.log"),
+          "newer empty Perf files do not hide older nonempty stack or enter package");
+    const auto safe = Read(ordinary / L"Runtime" / current);
+    Check(safe.find("ui_slow_dispatch") != safe.npos && safe.find("719") != safe.npos &&
+          safe.find("PRIVATE-CANARY") == safe.npos && !fs::exists(ordinary / L"Crashes" / L"evidence.dmp"),
+          "ordinary feedback keeps numeric evidence, removes private text and excludes dumps");
+    stats(ordinary, L"Runtime", 1, 3);
+    stats(ordinary, L"Perf", 300, 1);
+
+    // The global flood is newer than both the current app and other directories.
+    for (int i = 0; i < 300; ++i)
+        write(runtime / (L"shell-" + std::to_wstring(5000 + i) + L".jsonl"), event, i + 1000);
+    const auto capped = run(L"capped", true, false);
+    Check(fs::exists(capped / L"Runtime" / current) && fs::exists(capped / L"Runtime" / (current + L".1")) &&
+          fs::exists(capped / L"Runtime" / recent) && fs::exists(capped / L"Runtime" / L"shell-5299.jsonl"),
+          "current and recent app and newest shell survive global pressure");
+    Check(Read(capped / L"Perf" / L"frame-42.log") == stack &&
+          Read(capped / L"Crashes" / L"evidence.dmp") == "dump-fixture",
+          "older nonempty Perf and opted-in crash survive a busy Runtime");
+    stats(capped, L"Runtime", 1, 303);
+    stats(capped, L"Perf", 300, 1);
+    stats(capped, L"Crashes", 0, 1);
+    Check(Read(capped / L"diagnostics-manifest.json").find("\"copied_files\":256") != std::string::npos,
+          "full package uses exactly 256 evidence slots");
 }
 
 void Run(const fs::path& root) {
@@ -185,7 +280,7 @@ void Run(const fs::path& root) {
     fs::create_directories(many);
     for (int i = 0; i < 260; ++i) Write(many / (L"app-" + std::to_wstring(i) + L".jsonl"), "x");
     Check(!Export(root / L"many-source", root / L"many-export") &&
-          Read(root / L"many-export" / L"diagnostics-manifest.json").find("\"error_code\":4") != std::string::npos,
+          Read(root / L"many-export" / L"diagnostics-manifest.json").find("\"omitted_file_limit\":4,") != std::string::npos,
           "file-count cap is explicit in manifest");
 
     const auto support_source = root / L"support-source";
@@ -256,8 +351,11 @@ int wmain(int argc, wchar_t** argv) {
         std::printf("[FAIL] Fixture directory already exists\n");
         return 1;
     }
+    const bool selection = (argc == 2 || (argc == 3 && std::wstring_view(argv[2]) == L"--keep")) &&
+        std::wstring_view(argv[1]) == L"--selection-package";
     try {
-        if (argc == 2 && std::wstring_view(argv[1]) == L"--recent-limit") {
+        if (selection) RunSelectionPackage(root);
+        else if (argc == 2 && std::wstring_view(argv[1]) == L"--recent-limit") {
             const auto source = root / L"source";
             const auto perf = source / L"Diagnostics" / L"Perf";
             fs::create_directories(perf);
@@ -279,6 +377,32 @@ int wmain(int argc, wchar_t** argv) {
             Check(!fs::exists(destination / L"Perf" / L"frame-1000.log"), "oldest evidence yields to newer evidence");
             Check(Read(destination / L"diagnostics-manifest.json").find("\"complete\":false") != std::string::npos,
                 "manifest retains incomplete status");
+        } else if (argc == 2 && std::wstring_view(argv[1]) == L"--crash-priority") {
+            const auto source = root / L"source";
+            const auto diag = source / L"Diagnostics";
+            for (const auto* folder : {L"Crashes", L"Runtime", L"Perf"}) fs::create_directories(diag / folder);
+            Write(diag / L"Crashes" / L"test.dmp", "fixture-dump");
+            Write(diag / L"Crashes" / L"test.json", "{}");
+            Write(diag / L"Runtime" / L"app-1.jsonl", "{\"event\":\"process_start\",\"data\":{}}\n");
+            for (int i = 0; i < 256; ++i)
+                Write(diag / L"Perf" / (L"frame-" + std::to_wstring(i) + L".log"), "");
+            for (const bool dumps : {true, false}) {
+                const auto dest = root / (dumps ? L"with-dumps" : L"without-dumps");
+                fs::create_directory(dest);
+                pulse::diagnostics::ExportOptions options;
+                options.source_root = source.wstring();
+                options.destination = dest.wstring();
+                options.support_report = true;
+                options.include_dumps = dumps;
+                Check(!pulse::diagnostics::Export(options), "file cap still reports partial export");
+                if (dumps) {
+                    Check(Read(dest / L"Crashes" / L"test.dmp") == "fixture-dump" &&
+                        Read(dest / L"Crashes" / L"test.json") == "{}", "requested crash evidence survives a full Perf directory");
+                } else {
+                    Check(!fs::exists(dest / L"Crashes"), "support export excludes crash artifacts without opt-in");
+                }
+                Check(fs::exists(dest / L"Runtime" / L"app-1.jsonl"), "runtime evidence still included");
+            }
         } else if (argc == 2 && std::wstring_view(argv[1]) == L"--frame-perf") {
             const auto source = root / L"source";
             const auto perf = source / L"Diagnostics" / L"Perf";
@@ -484,11 +608,13 @@ int wmain(int argc, wchar_t** argv) {
         ++failures;
     }
     std::error_code cleanup_error;
-    if (std::filesystem::canonical(root).parent_path() == std::filesystem::canonical(fixtures))
+    if (selection && argc == 3)
+        std::printf("FIXTURE=%ls\n", root.c_str());
+    else if (std::filesystem::canonical(root).parent_path() == std::filesystem::canonical(fixtures))
         std::filesystem::remove_all(root, cleanup_error);
     else
         cleanup_error = std::make_error_code(std::errc::permission_denied);
-    Check(!cleanup_error, "isolated fixture cleanup");
+    if (!selection || argc != 3) Check(!cleanup_error, "isolated fixture cleanup");
     std::printf("Diagnostics export tests: %d failures\n", failures);
     return failures ? 1 : 0;
 }

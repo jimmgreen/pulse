@@ -1,336 +1,639 @@
 #include "virtual_file_drop.h"
 
 #include "../common/path_utils.h"
-#include "../common/runtime_log.h"
 
+#include <ole2.h>
+#include <objbase.h>
 #include <shldisp.h>
 #include <shlguid.h>
 #include <wrl/client.h>
 #include <process.h>
+#include <algorithm>
 #include <array>
 #include <cstddef>
-#include <limits>
+#include <cstdint>
 #include <memory>
 #include <new>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace pulse::ops {
 namespace {
 
 using Microsoft::WRL::ComPtr;
-constexpr DWORD kContentsMedia = TYMED_ISTREAM | TYMED_HGLOBAL;
-constexpr std::array<DWORD, 2> kMediaByPreference{TYMED_ISTREAM, TYMED_HGLOBAL};
-constexpr DWORD kApartmentStartWaitMs = 500;
 
-enum class Stage : uint32_t {
-    Allocate = 1, StartThread, Initialize, Marshal, SourceStart, Unmarshal,
-    Formats, BindItem, CheckFolder, BindTarget, DragEnter, Drop, SourceEnd,
-    ReleaseMarshal,
-};
+constexpr DWORD kAllContentsMedia = TYMED_ISTREAM | TYMED_HGLOBAL | TYMED_ISTORAGE;
+constexpr std::array<DWORD, 3> kSingleContentsMedia{TYMED_ISTREAM, TYMED_HGLOBAL, TYMED_ISTORAGE};
+constexpr size_t kStreamChunkBytes = 64 * 1024;
+constexpr DWORD kWriteFileMaxChunk = 32 * 1024 * 1024;
+constexpr DWORD kApartmentStartWaitMs = 2000;
 
-void Report(Stage stage, HRESULT hr, size_t files, DWORD effect = DROPEFFECT_NONE) noexcept {
-    using namespace diagnostics::runtime;
-    Event("virtual_file_drop", {{"stage", static_cast<uint32_t>(stage)},
-        {"hresult", static_cast<uint32_t>(hr)}, {"files", files}, {"effect", effect}},
-        FAILED(hr) || hr != S_OK ? Level::Warning : Level::Info);
+CLIPFORMAT FileContentsFormat() {
+    static CLIPFORMAT cf = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_FILECONTENTS));
+    return cf;
 }
 
-class SnapshotDataObject final : public IDataObject {
-public:
-    SnapshotDataObject(ComPtr<IDataObject> source, std::vector<FILEDESCRIPTORW> files,
-                       CLIPFORMAT descriptor, CLIPFORMAT contents) noexcept
-        : source_(std::move(source)), files_(std::move(files)),
-          descriptor_(descriptor), contents_(contents) {}
-
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override {
-        if (!out) return E_POINTER;
-        *out = nullptr;
-        if (id != IID_IUnknown && id != IID_IDataObject) return E_NOINTERFACE;
-        *out = static_cast<IDataObject*>(this);
-        AddRef();
-        return S_OK;
-    }
-
-    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&references_); }
-
-    ULONG STDMETHODCALLTYPE Release() override {
-        const ULONG left = InterlockedDecrement(&references_);
-        if (!left) delete this;
-        return left;
-    }
-
-    HRESULT STDMETHODCALLTYPE QueryGetData(FORMATETC* format) override {
-        const HRESULT valid = Validate(format);
-        if (FAILED(valid) || format->cfFormat == descriptor_) return valid;
-        HRESULT result = DV_E_TYMED;
-        for (const DWORD media : kMediaByPreference) {
-            if (!(format->tymed & media)) continue;
-            auto request = Contents(format->lindex, media);
-            result = source_->QueryGetData(&request);
-            if (result == S_OK) return result;
-        }
-        return FAILED(result) ? result : DV_E_TYMED;
-    }
-
-    HRESULT STDMETHODCALLTYPE GetData(FORMATETC* format, STGMEDIUM* out) override {
-        if (!out) return E_POINTER;
-        *out = {};
-        HRESULT result = Validate(format);
-        if (FAILED(result)) return result;
-        if (format->cfFormat == descriptor_) return CopyDescriptors(*out);
-
-        for (const DWORD media : kMediaByPreference) {
-            if (!(format->tymed & media)) continue;
-            auto request = Contents(format->lindex, media);
-            STGMEDIUM offered{};
-            result = source_->GetData(&request, &offered);
-            if (SUCCEEDED(result)) {
-                const bool supported = (offered.tymed == TYMED_ISTREAM && offered.pstm) ||
-                                       (offered.tymed == TYMED_HGLOBAL && offered.hGlobal);
-                if (supported && (offered.tymed & format->tymed)) {
-                    *out = offered;
-                    return S_OK;
-                }
-                ReleaseStgMedium(&offered);
-                result = DV_E_TYMED;
-            }
-        }
-        return result;
-    }
-
-    HRESULT STDMETHODCALLTYPE GetDataHere(FORMATETC*, STGMEDIUM*) override { return E_NOTIMPL; }
-
-    HRESULT STDMETHODCALLTYPE GetCanonicalFormatEtc(FORMATETC*, FORMATETC* out) override {
-        if (!out) return E_POINTER;
-        out->ptd = nullptr;
-        return E_NOTIMPL;
-    }
-
-    HRESULT STDMETHODCALLTYPE SetData(FORMATETC*, STGMEDIUM* medium, BOOL release) override {
-        if (!medium) return E_POINTER;
-        // Shell can set its performed-effect bookkeeping. It must not reach
-        // the original source or grant it permission to delete anything.
-        if (release) ReleaseStgMedium(medium);
-        return S_OK;
-    }
-
-    HRESULT STDMETHODCALLTYPE EnumFormatEtc(DWORD direction, IEnumFORMATETC** out) override {
-        if (!out) return E_POINTER;
-        *out = nullptr;
-        if (direction != DATADIR_GET) return E_NOTIMPL;
-        try {
-            std::vector<FORMATETC> formats;
-            formats.reserve(files_.size() + 1);
-            formats.push_back({descriptor_, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL});
-            for (size_t i = 0; i < files_.size(); ++i)
-                formats.push_back(Contents(static_cast<LONG>(i), kContentsMedia));
-            return SHCreateStdEnumFmtEtc(static_cast<UINT>(formats.size()), formats.data(), out);
-        } catch (const std::bad_alloc&) {
-            return E_OUTOFMEMORY;
-        }
-    }
-
-    HRESULT STDMETHODCALLTYPE DAdvise(FORMATETC*, DWORD, IAdviseSink*, DWORD*) override {
-        return OLE_E_ADVISENOTSUPPORTED;
-    }
-    HRESULT STDMETHODCALLTYPE DUnadvise(DWORD) override { return OLE_E_ADVISENOTSUPPORTED; }
-    HRESULT STDMETHODCALLTYPE EnumDAdvise(IEnumSTATDATA**) override { return OLE_E_ADVISENOTSUPPORTED; }
-
-private:
-    HRESULT Validate(const FORMATETC* format) const noexcept {
-        if (!format) return E_POINTER;
-        if (format->dwAspect != DVASPECT_CONTENT) return DV_E_DVASPECT;
-        if (format->ptd) return DV_E_DVTARGETDEVICE;
-        if (format->cfFormat == descriptor_) {
-            if (format->lindex != -1) return DV_E_LINDEX;
-            return format->tymed & TYMED_HGLOBAL ? S_OK : DV_E_TYMED;
-        }
-        if (format->cfFormat != contents_) return DV_E_FORMATETC;
-        if (format->lindex < 0 || static_cast<size_t>(format->lindex) >= files_.size()) return DV_E_LINDEX;
-        return format->tymed & kContentsMedia ? S_OK : DV_E_TYMED;
-    }
-
-    FORMATETC Contents(LONG index, DWORD media) const noexcept {
-        return {contents_, nullptr, DVASPECT_CONTENT, index, media};
-    }
-
-    HRESULT CopyDescriptors(STGMEDIUM& out) const noexcept {
-        constexpr size_t header = offsetof(FILEGROUPDESCRIPTORW, fgd);
-        const size_t bytes = header + files_.size() * sizeof(FILEDESCRIPTORW);
-        HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
-        if (!memory) return E_OUTOFMEMORY;
-        auto* group = static_cast<FILEGROUPDESCRIPTORW*>(GlobalLock(memory));
-        if (!group) { GlobalFree(memory); return E_OUTOFMEMORY; }
-        group->cItems = static_cast<UINT>(files_.size());
-        auto* descriptors = reinterpret_cast<FILEDESCRIPTORW*>(reinterpret_cast<BYTE*>(group) + header);
-        for (size_t i = 0; i < files_.size(); ++i) {
-            const auto& file = files_[i];
-            auto& snapshot = descriptors[i];
-            snapshot.dwFlags = FD_ATTRIBUTES | static_cast<DWORD>(FD_UNICODE) | (file.dwFlags & FD_FILESIZE);
-            snapshot.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
-            snapshot.nFileSizeLow = file.nFileSizeLow;
-            snapshot.nFileSizeHigh = file.nFileSizeHigh;
-            wmemcpy(snapshot.cFileName, file.cFileName, ARRAYSIZE(file.cFileName));
-        }
-        GlobalUnlock(memory);
-        out.tymed = TYMED_HGLOBAL;
-        out.hGlobal = memory;
-        return S_OK;
-    }
-
-    LONG references_ = 1;
-    ComPtr<IDataObject> source_;
-    const std::vector<FILEDESCRIPTORW> files_;
-    const CLIPFORMAT descriptor_, contents_;
-};
+bool IsAsciiAlpha(wchar_t c) noexcept {
+    return (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z');
+}
 
 struct CloseHandleDeleter {
-    void operator()(void* value) const noexcept { CloseHandle(value); }
+    void operator()(void* handle) const noexcept {
+        if (handle && handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+    }
 };
 using Handle = std::unique_ptr<void, CloseHandleDeleter>;
 
-struct DropJob {
+struct StgMediumGuard {
+    STGMEDIUM medium{};
+    ~StgMediumGuard() {
+        if (medium.tymed != TYMED_NULL) ReleaseStgMedium(&medium);
+    }
+    StgMediumGuard() = default;
+    StgMediumGuard(const StgMediumGuard&) = delete;
+    StgMediumGuard& operator=(const StgMediumGuard&) = delete;
+};
+
+struct GlobalLockGuard {
+    HGLOBAL handle = nullptr;
+    const void* ptr = nullptr;
+    explicit GlobalLockGuard(HGLOBAL h) noexcept : handle(h), ptr(h ? GlobalLock(h) : nullptr) {}
+    ~GlobalLockGuard() {
+        if (handle && ptr) GlobalUnlock(handle);
+    }
+    GlobalLockGuard(const GlobalLockGuard&) = delete;
+    GlobalLockGuard& operator=(const GlobalLockGuard&) = delete;
+};
+
+std::wstring ToPlainPath(std::wstring_view raw) {
+    std::wstring plain = path::StripExtendedPathPrefix(raw);
+    for (wchar_t& c : plain) {
+        if (c == L'/') c = L'\\';
+    }
+    while (plain.size() > 3 && plain.back() == L'\\') plain.pop_back();
+    if (plain.size() == 2 && IsAsciiAlpha(plain[0]) && plain[1] == L':') {
+        plain.push_back(L'\\');
+    }
+    return plain;
+}
+
+bool IsValidPhysicalDirectoryPath(std::wstring_view plain) noexcept {
+    if (plain.size() >= 3 && IsAsciiAlpha(plain[0]) && plain[1] == L':' && plain[2] == L'\\') {
+        return true;
+    }
+    if (plain.size() >= 5 && plain[0] == L'\\' && plain[1] == L'\\' && plain[2] != L'\\') {
+        const size_t share_slash = plain.find(L'\\', 2);
+        if (share_slash == std::wstring_view::npos || share_slash <= 2) return false;
+        const std::wstring_view server = plain.substr(2, share_slash - 2);
+        if (server == L"." || server == L"..") return false;
+        return share_slash + 1 < plain.size() && plain[share_slash + 1] != L'\\';
+    }
+    return false;
+}
+
+std::wstring ToExtendedPath(std::wstring_view plain) {
+    if (plain.starts_with(L"\\\\?\\")) return std::wstring(plain);
+    if (plain.starts_with(L"\\\\")) return L"\\\\?\\UNC\\" + std::wstring(plain.substr(2));
+    if (plain.size() >= 3 && IsAsciiAlpha(plain[0]) && plain[1] == L':' && plain[2] == L'\\') {
+        return L"\\\\?\\" + std::wstring(plain);
+    }
+    return std::wstring(plain);
+}
+
+std::wstring JoinPlainPath(const std::wstring& base, std::wstring_view rel) {
+    if (base.empty()) return std::wstring(rel);
+    if (rel.empty()) return base;
+    if (base.back() == L'\\') return base + std::wstring(rel);
+    return base + L"\\" + std::wstring(rel);
+}
+
+std::wstring ParentPlainPath(std::wstring_view plain) {
+    if (plain.size() <= 3 && plain.size() >= 2 && plain[1] == L':') return {};
+    if (plain.starts_with(L"\\\\")) {
+        const size_t share_slash = plain.find(L'\\', 2);
+        if (share_slash == std::wstring_view::npos) return {};
+        const size_t next_slash = plain.find(L'\\', share_slash + 1);
+        if (next_slash == std::wstring_view::npos) return {}; // \\server\share root
+    }
+    const size_t slash = plain.find_last_of(L'\\');
+    if (slash == std::wstring_view::npos) return {};
+    if (slash == 2 && IsAsciiAlpha(plain[0]) && plain[1] == L':') {
+        return std::wstring(plain.substr(0, 3));
+    }
+    return std::wstring(plain.substr(0, slash));
+}
+
+bool EnsureDirectoryTree(const std::wstring& plain_dir, DWORD* last_error = nullptr) {
+    if (plain_dir.empty()) {
+        if (last_error) *last_error = ERROR_INVALID_PARAMETER;
+        return false;
+    }
+    const std::wstring ext = ToExtendedPath(plain_dir);
+    const DWORD existing = GetFileAttributesW(ext.c_str());
+    if (existing != INVALID_FILE_ATTRIBUTES) {
+        if ((existing & FILE_ATTRIBUTE_DIRECTORY) != 0) return true;
+        if (last_error) *last_error = ERROR_ALREADY_EXISTS;
+        return false;
+    }
+    const std::wstring parent = ParentPlainPath(plain_dir);
+    if (!parent.empty() && parent != plain_dir) {
+        if (!EnsureDirectoryTree(parent, last_error)) return false;
+    }
+    if (CreateDirectoryW(ext.c_str(), nullptr)) return true;
+    const DWORD err = GetLastError();
+    if (err == ERROR_ALREADY_EXISTS) {
+        const DWORD attrs = GetFileAttributesW(ext.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) return true;
+    }
+    if (last_error) *last_error = err;
+    return false;
+}
+
+template <typename TakenFn>
+std::wstring KeepBothName(const std::wstring& name, bool directory, TakenFn&& taken) {
+    std::wstring stem = name;
+    std::wstring extension;
+    if (!directory) {
+        const size_t dot = name.find_last_of(L'.');
+        if (dot != std::wstring::npos && dot > 0) {
+            stem = name.substr(0, dot);
+            extension = name.substr(dot);
+        }
+    }
+    for (unsigned index = 2; index < 10000; ++index) {
+        std::wstring candidate = stem + L" (" + std::to_wstring(index) + L")" + extension;
+        if (!taken(candidate)) return candidate;
+    }
+    return stem + L" (" + std::to_wstring(GetTickCount64()) + L")" + extension;
+}
+
+bool WriteAllBytes(HANDLE file, const BYTE* data, size_t size, DWORD* last_error) {
+    size_t offset = 0;
+    while (offset < size) {
+        const DWORD chunk = static_cast<DWORD>(std::min<size_t>(size - offset, kWriteFileMaxChunk));
+        DWORD written = 0;
+        if (!WriteFile(file, data + offset, chunk, &written, nullptr) || written == 0) {
+            if (last_error) *last_error = GetLastError();
+            return false;
+        }
+        offset += written;
+    }
+    return true;
+}
+
+HRESULT AcquireFileContents(IDataObject* source, CLIPFORMAT cf_contents, LONG descriptor_index,
+                            StgMediumGuard& out) {
+    FORMATETC combined{cf_contents, nullptr, DVASPECT_CONTENT, descriptor_index, kAllContentsMedia};
+    HRESULT hr = source->GetData(&combined, &out.medium);
+    if (SUCCEEDED(hr) && out.medium.tymed != TYMED_NULL) return S_OK;
+    if (out.medium.tymed != TYMED_NULL) {
+        ReleaseStgMedium(&out.medium);
+        out.medium = {};
+    }
+
+    for (const DWORD media : kSingleContentsMedia) {
+        FORMATETC single{cf_contents, nullptr, DVASPECT_CONTENT, descriptor_index, media};
+        hr = source->GetData(&single, &out.medium);
+        if (SUCCEEDED(hr) && out.medium.tymed != TYMED_NULL) return S_OK;
+        if (out.medium.tymed != TYMED_NULL) {
+            ReleaseStgMedium(&out.medium);
+            out.medium = {};
+        }
+    }
+    return FAILED(hr) ? hr : DV_E_TYMED;
+}
+
+bool WriteStreamToFile(IStream* stream, const std::wstring& target_plain,
+                       const VirtualDropItem& item, std::wstring* error_out) {
+    if (!stream) {
+        if (error_out) *error_out = L"null IStream";
+        return false;
+    }
+    if (item.rewind_stream) {
+        LARGE_INTEGER zero{};
+        if (stream->Seek(zero, STREAM_SEEK_SET, nullptr) != S_OK) {
+            if (error_out) *error_out = L"IStream::Seek failed";
+            return false;
+        }
+    }
+    const std::wstring ext = ToExtendedPath(target_plain);
+    Handle file(CreateFileW(ext.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                            FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!file || file.get() == INVALID_HANDLE_VALUE) {
+        if (error_out) *error_out = L"CreateFileW failed (" + std::to_wstring(GetLastError()) + L")";
+        return false;
+    }
+    std::vector<BYTE> buffer(kStreamChunkBytes);
+    uint64_t total = 0;
+    for (;;) {
+        ULONG bytes_read = 0;
+        const HRESULT hr = stream->Read(buffer.data(), static_cast<ULONG>(buffer.size()), &bytes_read);
+        if (FAILED(hr)) {
+            file.reset();
+            DeleteFileW(ext.c_str());
+            if (error_out) *error_out = L"IStream::Read failed";
+            return false;
+        }
+        if (bytes_read == 0) break;
+        total += bytes_read;
+        if (item.rewind_stream && item.has_size && total > item.file_size) break;
+        DWORD write_err = ERROR_SUCCESS;
+        if (!WriteAllBytes(file.get(), buffer.data(), bytes_read, &write_err)) {
+            file.reset();
+            DeleteFileW(ext.c_str());
+            if (error_out) *error_out = L"WriteFile failed (" + std::to_wstring(write_err) + L")";
+            return false;
+        }
+    }
+    if (item.rewind_stream && item.has_size && total != item.file_size) {
+        file.reset();
+        DeleteFileW(ext.c_str());
+        if (error_out) *error_out = L"virtual stream length does not match descriptor";
+        return false;
+    }
+    if (item.has_write_time) {
+        SetFileTime(file.get(), nullptr, nullptr, &item.last_write_time);
+    }
+    return true;
+}
+
+bool WriteHGlobalToFile(HGLOBAL hglobal, const VirtualDropItem& item,
+                        const std::wstring& target_plain, std::wstring* error_out) {
+    if (!hglobal) {
+        if (error_out) *error_out = L"null HGLOBAL";
+        return false;
+    }
+    const SIZE_T alloc_size = GlobalSize(hglobal);
+    const size_t write_size = (item.has_size && item.file_size <= static_cast<uint64_t>(alloc_size))
+        ? static_cast<size_t>(item.file_size)
+        : static_cast<size_t>(alloc_size);
+
+    const std::wstring ext = ToExtendedPath(target_plain);
+    Handle file(CreateFileW(ext.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                            FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!file || file.get() == INVALID_HANDLE_VALUE) {
+        if (error_out) *error_out = L"CreateFileW failed (" + std::to_wstring(GetLastError()) + L")";
+        return false;
+    }
+    if (write_size > 0) {
+        GlobalLockGuard locked(hglobal);
+        if (!locked.ptr) {
+            file.reset();
+            DeleteFileW(ext.c_str());
+            if (error_out) *error_out = L"GlobalLock failed";
+            return false;
+        }
+        DWORD write_err = ERROR_SUCCESS;
+        if (!WriteAllBytes(file.get(), static_cast<const BYTE*>(locked.ptr), write_size, &write_err)) {
+            file.reset();
+            DeleteFileW(ext.c_str());
+            if (error_out) *error_out = L"WriteFile failed (" + std::to_wstring(write_err) + L")";
+            return false;
+        }
+    }
+    if (item.has_write_time) {
+        SetFileTime(file.get(), nullptr, nullptr, &item.last_write_time);
+    }
+    return true;
+}
+
+bool WriteStorageToFile(IStorage* storage, const VirtualDropItem& item,
+                        const std::wstring& target_plain, std::wstring* error_out) {
+    if (!storage) {
+        if (error_out) *error_out = L"null IStorage";
+        return false;
+    }
+    const std::wstring ext = ToExtendedPath(target_plain);
+    if (GetFileAttributesW(ext.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        if (error_out) *error_out = L"target already exists";
+        return false;
+    }
+    const std::wstring stg_path = (target_plain.size() < MAX_PATH) ? target_plain : ext;
+    ComPtr<IStorage> dst;
+    HRESULT hr = StgCreateStorageEx(
+        stg_path.c_str(),
+        STGM_FAILIFTHERE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE,
+        STGFMT_DOCFILE,
+        0,
+        nullptr,
+        nullptr,
+        IID_IStorage,
+        reinterpret_cast<void**>(dst.GetAddressOf()));
+    if (FAILED(hr) || !dst) {
+        if (error_out) *error_out = L"StgCreateStorageEx failed";
+        return false;
+    }
+    hr = storage->CopyTo(0, nullptr, nullptr, dst.Get());
+    if (SUCCEEDED(hr)) {
+        hr = dst->Commit(STGC_DEFAULT);
+    }
+    dst.Reset();
+    if (FAILED(hr)) {
+        DeleteFileW(ext.c_str());
+        if (error_out) *error_out = L"IStorage::CopyTo failed";
+        return false;
+    }
+    if (item.has_write_time) {
+        Handle file(CreateFileW(ext.c_str(), FILE_WRITE_ATTRIBUTES,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+        if (file && file.get() != INVALID_HANDLE_VALUE) {
+            SetFileTime(file.get(), nullptr, nullptr, &item.last_write_time);
+        }
+    }
+    return true;
+}
+
+void ApplyDirectoryWriteTime(const std::wstring& plain_dir, const FILETIME& write_time) noexcept {
+    const std::wstring ext = ToExtendedPath(plain_dir);
+    Handle dir(CreateFileW(ext.c_str(), FILE_WRITE_ATTRIBUTES,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+    if (dir && dir.get() != INVALID_HANDLE_VALUE) {
+        SetFileTime(dir.get(), nullptr, nullptr, &write_time);
+    }
+}
+
+struct AsyncDropJob {
     std::wstring destination;
-    std::vector<FILEDESCRIPTORW> files;
-    Handle ready, submitted;
+    std::vector<VirtualDropItem> items;
+    std::function<void(bool ok, std::vector<std::wstring> top_level)> on_complete;
+    Handle ready;
+    Handle submitted;
     HRESULT initialize = E_UNEXPECTED;
-    IStream* packet = nullptr;  // The only COM pointer transported between apartments.
+    IStream* packet = nullptr; // Marshaled IDataObject* transferred to worker STA.
     bool source_async_started = false;
 };
 
-struct DropResult {
-    Stage stage;
-    HRESULT hr;
-    DWORD effect = DROPEFFECT_NONE;
-};
+unsigned __stdcall RunAsyncVirtualDrop(void* context) noexcept {
+    std::unique_ptr<std::shared_ptr<AsyncDropJob>> arg(static_cast<std::shared_ptr<AsyncDropJob>*>(context));
+    const auto job = std::move(*arg);
+    arg.reset();
 
-DropResult Perform(DropJob& job, const ComPtr<IDataObject>& source) {
-    const auto descriptor = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_FILEDESCRIPTORW));
-    const auto contents = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_FILECONTENTS));
-    if (!descriptor || !contents) return {Stage::Formats, HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)};
-    ComPtr<IShellItem> folder;
-    const auto shell_path = path::StripExtendedPathPrefix(job.destination);
-    HRESULT hr = SHCreateItemFromParsingName(shell_path.c_str(), nullptr, IID_PPV_ARGS(&folder));
-    if (FAILED(hr)) return {Stage::BindItem, hr};
-    constexpr SFGAOF directory = SFGAO_FOLDER | SFGAO_FILESYSTEM;
-    SFGAOF attrs = 0;
-    hr = folder->GetAttributes(directory, &attrs);
-    if (FAILED(hr) || (attrs & directory) != directory)
-        return {Stage::CheckFolder, FAILED(hr) ? hr : HRESULT_FROM_WIN32(ERROR_DIRECTORY)};
-    ComPtr<IDropTarget> target;
-    hr = folder->BindToHandler(nullptr, BHID_SFUIObject, IID_PPV_ARGS(&target));
-    if (FAILED(hr)) return {Stage::BindTarget, hr};
-    ComPtr<IDataObject> snapshot;
-    snapshot.Attach(new SnapshotDataObject(source, std::move(job.files), descriptor, contents));
-    const POINTL point{};
-    DWORD effect = DROPEFFECT_COPY;
-    hr = target->DragEnter(snapshot.Get(), MK_LBUTTON, point, &effect);
-    if (hr != S_OK || !(effect & DROPEFFECT_COPY)) {
-        if (SUCCEEDED(hr)) target->DragLeave();
-        return {Stage::DragEnter, hr == S_OK ? HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) : hr, effect};
-    }
-    effect = DROPEFFECT_COPY;
-    hr = target->Drop(snapshot.Get(), 0, point, &effect);
-    if (hr == S_OK && !(effect & DROPEFFECT_COPY)) hr = HRESULT_FROM_WIN32(ERROR_CANCELLED);
-    return {Stage::Drop, hr, effect};
-}
-
-unsigned __stdcall RunDrop(void* context) noexcept {
-    std::unique_ptr<std::shared_ptr<DropJob>> argument(static_cast<std::shared_ptr<DropJob>*>(context));
-    const auto job = std::move(*argument);
-    argument.reset();
     const HRESULT init = OleInitialize(nullptr);
     job->initialize = init;
     SetEvent(job->ready.get());
     if (FAILED(init)) return 0;
-    struct Apartment { ~Apartment() { OleUninitialize(); } } apartment;
-    if (WaitForSingleObject(job->submitted.get(), INFINITE) != WAIT_OBJECT_0 || !job->packet) return 0;
 
-    const size_t count = job->files.size();
-    ComPtr<IDataObject> source;
-    const HRESULT hr = CoGetInterfaceAndReleaseStream(std::exchange(job->packet, nullptr), IID_PPV_ARGS(&source));
-    if (FAILED(hr)) { Report(Stage::Unmarshal, hr, count); return 0; }
+    struct Apartment {
+        ~Apartment() { OleUninitialize(); }
+    } apartment;
 
-    DropResult result{Stage::Drop, E_UNEXPECTED};
-    try {
-        result = Perform(*job, source);
-    } catch (const std::bad_alloc&) {
-        result = {Stage::Allocate, E_OUTOFMEMORY};
-    } catch (...) {
-        result = {Stage::Drop, E_UNEXPECTED};
+    if (WaitForSingleObject(job->submitted.get(), INFINITE) != WAIT_OBJECT_0 || !job->packet) {
+        return 0;
     }
-    Report(result.stage, result.hr, count, result.effect);
-    if (job->source_async_started) {
-        ComPtr<IDataObjectAsyncCapability> async;
-        HRESULT finish = source.As(&async);
-        if (SUCCEEDED(finish)) {
-            const bool copied = result.hr == S_OK && (result.effect & DROPEFFECT_COPY);
-            finish = async->EndOperation(copied ? S_OK : result.hr, nullptr,
-                copied ? DROPEFFECT_COPY : DROPEFFECT_NONE);
+
+    ComPtr<IDataObject> source;
+    const HRESULT unmarshal_hr =
+        CoGetInterfaceAndReleaseStream(std::exchange(job->packet, nullptr), IID_PPV_ARGS(&source));
+
+    bool ok = false;
+    std::vector<std::wstring> top_level;
+    if (SUCCEEDED(unmarshal_hr) && source) {
+        try {
+            ok = ExtractVirtualFileDropSync(source.Get(), std::move(job->items), job->destination,
+                                            &top_level, nullptr);
+        } catch (...) {
+            ok = false;
+            top_level.clear();
         }
-        if (FAILED(finish)) Report(Stage::SourceEnd, finish, count);
+        if (job->source_async_started) {
+            ComPtr<IDataObjectAsyncCapability> async;
+            if (SUCCEEDED(source.As(&async)) && async) {
+                async->EndOperation(ok ? S_OK : E_FAIL, nullptr,
+                                    ok ? DROPEFFECT_COPY : DROPEFFECT_NONE);
+            }
+        }
+    }
+
+    if (job->on_complete) {
+        try {
+            job->on_complete(ok, std::move(top_level));
+        } catch (...) {
+        }
     }
     return 0;
 }
 
 } // namespace
 
-bool QueueVirtualFileDrop(std::wstring destination, IDataObject* source,
-                          std::vector<FILEDESCRIPTORW> files) {
-    const size_t count = files.size();
-    if (!source || destination.empty() || !count ||
-        count > static_cast<size_t>((std::numeric_limits<LONG>::max)()) ||
-        count > ((std::numeric_limits<size_t>::max)() - offsetof(FILEGROUPDESCRIPTORW, fgd)) / sizeof(FILEDESCRIPTORW))
+bool ExtractVirtualFileDropSync(IDataObject* source,
+                                std::vector<VirtualDropItem> items,
+                                const std::wstring& destination,
+                                std::vector<std::wstring>* created_top_paths,
+                                std::wstring* error_out) {
+    if (created_top_paths) created_top_paths->clear();
+    if (error_out) error_out->clear();
+
+    if (!source || destination.empty() || !ValidateVirtualDropTree(items)) {
+        if (error_out) *error_out = L"invalid virtual drop arguments";
         return false;
+    }
 
-    try {
-        auto job = std::make_shared<DropJob>();
-        job->destination = std::move(destination);
-        job->files = std::move(files);
-        job->ready.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
-        job->submitted.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
-        if (!job->ready || !job->submitted) {
-            Report(Stage::StartThread, HRESULT_FROM_WIN32(ERROR_NO_SYSTEM_RESOURCES), count);
-            return false;
-        }
-        auto* argument = new std::shared_ptr<DropJob>(job);
-        Handle thread(reinterpret_cast<HANDLE>(_beginthreadex(nullptr, 0, RunDrop, argument, 0, nullptr)));
-        if (!thread) {
-            delete argument;
-            Report(Stage::StartThread, HRESULT_FROM_WIN32(ERROR_NO_SYSTEM_RESOURCES), count);
-            return false;
-        }
-        struct Publish { HANDLE event; ~Publish() { SetEvent(event); } } publish{job->submitted.get()};
-        // Wait only for apartment initialization; binding and all file I/O
-        // stay on the worker. Do not marshal if this apartment cannot start.
-        const DWORD wait = WaitForSingleObject(job->ready.get(), kApartmentStartWaitMs);
-        if (wait != WAIT_OBJECT_0 || FAILED(job->initialize)) {
-            const HRESULT error = wait == WAIT_TIMEOUT ? HRESULT_FROM_WIN32(ERROR_TIMEOUT) :
-                wait == WAIT_FAILED ? HRESULT_FROM_WIN32(GetLastError()) : job->initialize;
-            Report(Stage::Initialize, error, count);
-            return false;
-        }
-        ComPtr<IStream> packet;
-        const HRESULT hr = CoMarshalInterThreadInterfaceInStream(IID_IDataObject, source, &packet);
-        if (FAILED(hr)) { Report(Stage::Marshal, hr, count); return false; }
+    const std::wstring dest_plain = ToPlainPath(destination);
+    if (!IsValidPhysicalDirectoryPath(dest_plain)) {
+        if (error_out) *error_out = L"destination is not a physical directory";
+        return false;
+    }
 
-        BOOL async_mode = FALSE;
-        ComPtr<IDataObjectAsyncCapability> async;
-        if (SUCCEEDED(source->QueryInterface(IID_PPV_ARGS(&async))) &&
-            SUCCEEDED(async->GetAsyncMode(&async_mode)) && async_mode) {
-            const HRESULT start = async->StartOperation(nullptr);
-            if (FAILED(start)) {
-                Report(Stage::SourceStart, start, count);
-                const HRESULT release = CoReleaseMarshalData(packet.Get());
-                if (FAILED(release)) Report(Stage::ReleaseMarshal, release, count);
+    DWORD dir_err = ERROR_SUCCESS;
+    if (!EnsureDirectoryTree(dest_plain, &dir_err)) {
+        if (error_out) *error_out = L"failed to create destination (" + std::to_wstring(dir_err) + L")";
+        return false;
+    }
+
+    const CLIPFORMAT cf_contents = FileContentsFormat();
+    if (!cf_contents) {
+        if (error_out) *error_out = L"failed to register CFSTR_FILECONTENTS";
+        return false;
+    }
+
+    // Collect distinct top-level segments in deterministic first-appearance order.
+    struct TopEntry {
+        std::wstring key;
+        std::wstring original_name;
+        bool is_dir = false;
+    };
+    std::vector<TopEntry> ordered_tops;
+    std::unordered_map<std::wstring, size_t> top_index_by_key;
+    std::unordered_set<std::wstring> batch_keys;
+    for (const auto& item : items) {
+        const size_t slash = item.relative_path.find(L'\\');
+        const bool has_children = (slash != std::wstring::npos);
+        const std::wstring top_name = has_children ? item.relative_path.substr(0, slash) : item.relative_path;
+        const bool top_is_dir = has_children || item.is_dir;
+        const std::wstring key = FoldVirtualPathKey(top_name);
+        const auto it = top_index_by_key.find(key);
+        if (it == top_index_by_key.end()) {
+            top_index_by_key.emplace(key, ordered_tops.size());
+            batch_keys.insert(key);
+            ordered_tops.push_back({key, top_name, top_is_dir});
+        } else if (top_is_dir) {
+            ordered_tops[it->second].is_dir = true;
+        }
+    }
+
+    // Resolve top-level collisions against destination using Pulse KeepBoth naming.
+    std::unordered_map<std::wstring, std::wstring> top_remap;
+    top_remap.reserve(ordered_tops.size());
+    std::unordered_set<std::wstring> assigned_keys;
+    assigned_keys.reserve(ordered_tops.size());
+    std::vector<std::wstring> final_top_paths;
+    final_top_paths.reserve(ordered_tops.size());
+
+    auto exists_in_dest = [&](const std::wstring& candidate) -> bool {
+        const std::wstring full = ToExtendedPath(JoinPlainPath(dest_plain, candidate));
+        return GetFileAttributesW(full.c_str()) != INVALID_FILE_ATTRIBUTES;
+    };
+
+    for (const auto& top : ordered_tops) {
+        std::wstring final_name = top.original_name;
+        if (assigned_keys.count(top.key) != 0 || exists_in_dest(final_name)) {
+            final_name = KeepBothName(top.original_name, top.is_dir, [&](const std::wstring& candidate) {
+                const std::wstring cand_key = FoldVirtualPathKey(candidate);
+                return assigned_keys.count(cand_key) != 0 ||
+                       batch_keys.count(cand_key) != 0 ||
+                       exists_in_dest(candidate);
+            });
+        }
+        assigned_keys.insert(FoldVirtualPathKey(final_name));
+        top_remap.emplace(top.key, final_name);
+        final_top_paths.push_back(JoinPlainPath(dest_plain, final_name));
+    }
+
+    std::vector<std::pair<std::wstring, FILETIME>> dir_write_times;
+
+    for (const auto& item : items) {
+        const size_t slash = item.relative_path.find(L'\\');
+        const std::wstring top_name = (slash == std::wstring::npos)
+            ? item.relative_path : item.relative_path.substr(0, slash);
+        const auto remap_it = top_remap.find(FoldVirtualPathKey(top_name));
+        const std::wstring& mapped_top = (remap_it != top_remap.end()) ? remap_it->second : top_name;
+        const std::wstring remapped_rel = (slash == std::wstring::npos)
+            ? mapped_top : (mapped_top + item.relative_path.substr(slash));
+        const std::wstring target_plain = JoinPlainPath(dest_plain, remapped_rel);
+
+        if (item.is_dir) {
+            // Directories must NEVER call GetData(CFSTR_FILECONTENTS) (zipfldr returns E_FAIL).
+            DWORD mk_err = ERROR_SUCCESS;
+            if (!EnsureDirectoryTree(target_plain, &mk_err)) {
+                if (error_out) *error_out = L"CreateDirectoryW failed (" + std::to_wstring(mk_err) + L")";
                 return false;
             }
-            job->source_async_started = true;
+            if (item.has_write_time) {
+                dir_write_times.emplace_back(target_plain, item.last_write_time);
+            }
+            continue;
         }
+
+        const std::wstring parent_plain = ParentPlainPath(target_plain);
+        if (!parent_plain.empty()) {
+            DWORD mk_err = ERROR_SUCCESS;
+            if (!EnsureDirectoryTree(parent_plain, &mk_err)) {
+                if (error_out) *error_out = L"CreateDirectoryW parent failed (" + std::to_wstring(mk_err) + L")";
+                return false;
+            }
+        }
+
+        StgMediumGuard contents;
+        const HRESULT hr = AcquireFileContents(source, cf_contents, item.descriptor_index, contents);
+        if (FAILED(hr)) {
+            if (error_out) *error_out = L"GetData(CFSTR_FILECONTENTS) failed";
+            return false;
+        }
+
+        // Dispatch strictly on the actual returned medium.tymed (sources like zipfldr
+        // may return TYMED_ISTREAM even when another medium was probed).
+        bool written = false;
+        switch (contents.medium.tymed) {
+        case TYMED_ISTREAM:
+            written = WriteStreamToFile(contents.medium.pstm, target_plain, item, error_out);
+            break;
+        case TYMED_HGLOBAL:
+            written = WriteHGlobalToFile(contents.medium.hGlobal, item, target_plain, error_out);
+            break;
+        case TYMED_ISTORAGE:
+            written = WriteStorageToFile(contents.medium.pstg, item, target_plain, error_out);
+            break;
+        default:
+            if (error_out) *error_out = L"unsupported CFSTR_FILECONTENTS tymed";
+            written = false;
+            break;
+        }
+        if (!written) return false;
+    }
+
+    // Apply directory mtimes bottom-up after child creation finishes.
+    for (auto it = dir_write_times.rbegin(); it != dir_write_times.rend(); ++it) {
+        ApplyDirectoryWriteTime(it->first, it->second);
+    }
+
+    if (created_top_paths) *created_top_paths = std::move(final_top_paths);
+    return true;
+}
+
+bool QueueVirtualFileDrop(std::wstring destination,
+                          IDataObject* source,
+                          std::vector<VirtualDropItem> items,
+                          std::function<void(bool ok, std::vector<std::wstring> top_level)> on_complete) {
+    if (!source || destination.empty() || !ValidateVirtualDropTree(items)) return false;
+
+    BOOL async_mode = FALSE;
+    ComPtr<IDataObjectAsyncCapability> async;
+    const bool supports_async =
+        SUCCEEDED(source->QueryInterface(IID_PPV_ARGS(&async))) &&
+        async &&
+        async->GetAsyncMode(&async_mode) == S_OK &&
+        async_mode != FALSE;
+
+    if (!supports_async) {
+        // Synchronous source: extract completely before Drop returns so the
+        // source never tears down streams/buffers while we are still reading.
+        std::vector<std::wstring> top_level;
+        const bool ok = ExtractVirtualFileDropSync(source, std::move(items), destination,
+                                                   &top_level, nullptr);
+        if (on_complete) on_complete(ok, std::move(top_level));
+        return ok;
+    }
+
+    try {
+        auto job = std::make_shared<AsyncDropJob>();
+        job->destination = std::move(destination);
+        job->items = std::move(items);
+        job->on_complete = std::move(on_complete);
+        job->ready.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+        job->submitted.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+        if (!job->ready || !job->submitted) return false;
+
+        auto* argument = new std::shared_ptr<AsyncDropJob>(job);
+        Handle thread(reinterpret_cast<HANDLE>(
+            _beginthreadex(nullptr, 0, RunAsyncVirtualDrop, argument, 0, nullptr)));
+        if (!thread) {
+            delete argument;
+            return false;
+        }
+        struct Publish {
+            HANDLE event;
+            ~Publish() { SetEvent(event); }
+        } publish{job->submitted.get()};
+
+        const DWORD wait = WaitForSingleObject(job->ready.get(), kApartmentStartWaitMs);
+        if (wait != WAIT_OBJECT_0 || FAILED(job->initialize)) return false;
+
+        ComPtr<IStream> packet;
+        const HRESULT marshal_hr = CoMarshalInterThreadInterfaceInStream(IID_IDataObject, source, &packet);
+        if (FAILED(marshal_hr)) return false;
+
+        const HRESULT start_hr = async->StartOperation(nullptr);
+        if (FAILED(start_hr)) {
+            CoReleaseMarshalData(packet.Get());
+            return false;
+        }
+        job->source_async_started = true;
         job->packet = packet.Detach();
         return true;
     } catch (const std::bad_alloc&) {
-        Report(Stage::Allocate, E_OUTOFMEMORY, count);
         return false;
     }
 }

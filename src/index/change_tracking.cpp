@@ -13,6 +13,7 @@
 namespace pulse::index {
 namespace {
 constexpr uint64_t kRetention = 7 * 86400;
+constexpr uint64_t kLeaseSeconds = 90;
 constexpr size_t kMaxRecords = 100000;
 constexpr uint32_t kBaseMagic = 0x33484350;  // "PCH3": complete history image
 constexpr uint32_t kLegacyMagic = 0x32484350;
@@ -245,30 +246,38 @@ bool InWindow(const ChangeRecord& e, uint64_t since, uint64_t now) {
 bool Identified(const ChangeRecord& e) { return e.file_id && e.source == ChangeSource::Event; }
 // The two leading characters Identity() takes from the normalized path.
 uint32_t IdentityPrefix(const ChangeRecord& e) {
-    const auto path = Normalize(e.path);
+    if (e.path.size() > 1 && e.path[1] == L':' && e.path[0] != L'/')
+        return static_cast<uint32_t>(towlower(e.path[0])) | (uint32_t{L':'} << 16);
+    // Eight units cover the full extended UNC marker, including mixed case.
+    const auto path = Normalize(e.path.substr(0, 8));
     uint32_t prefix = path.empty() ? 0u : static_cast<uint16_t>(path[0]);
     if (path.size() > 1) prefix |= static_cast<uint32_t>(static_cast<uint16_t>(path[1])) << 16;
     return prefix;
 }
 // Linear probing in a power-of-two table: the slot of this identity, or the
 // empty slot where it belongs.
-size_t SlotIndex(const std::vector<ChangeIdentitySlot>& slots, uint64_t file_id, uint32_t prefix) {
+size_t SlotIndex(const std::vector<ChangeIdentitySlot>& slots, const std::vector<ChangeRecord>& records,
+                 uint64_t file_id, uint32_t prefix) {
     uint64_t x = file_id ^ (static_cast<uint64_t>(prefix) * 0x9E3779B97F4A7C15ull);
     x ^= x >> 30; x *= 0xBF58476D1CE4E5B9ull; x ^= x >> 27; x *= 0x94D049BB133111EBull; x ^= x >> 31;
     const size_t mask = slots.size() - 1;
     for (size_t i = static_cast<size_t>(x) & mask;; i = (i + 1) & mask) {
-        const auto& slot = slots[i];
-        if (slot.last == kNoRecord || (slot.file_id == file_id && slot.prefix == prefix)) return i;
+        const auto row = slots[i].last;
+        if (row == kNoRecord || (records[row].file_id == file_id && IdentityPrefix(records[row]) == prefix))
+            return i;
     }
 }
 // Room for `live` identities at no more than 80% load.
-void ReserveSlots(std::vector<ChangeIdentitySlot>& slots, size_t live) {
+void ReserveSlots(std::vector<ChangeIdentitySlot>& slots, const std::vector<ChangeRecord>& records, size_t live) {
     size_t size = slots.empty() ? 1024 : slots.size();
     while (live * 5 > size * 4) size *= 2;
     if (size == slots.size()) return;
     std::vector<ChangeIdentitySlot> grown(size);
-    for (const auto& slot : slots)
-        if (slot.last != kNoRecord) grown[SlotIndex(grown, slot.file_id, slot.prefix)] = slot;
+    for (const auto& slot : slots) {
+        if (slot.last == kNoRecord) continue;
+        const auto& event = records[slot.last];
+        grown[SlotIndex(grown, records, event.file_id, IdentityPrefix(event))] = slot;
+    }
     slots.swap(grown);
 }
 // Accumulates one identity's records still inside the 7 days at `now`,
@@ -420,6 +429,10 @@ void ChangeTracker::Prune(Journal& j) {
     if (const auto keep = OverBudget(j.records)) { j.records.erase(j.records.begin(), j.records.begin() + keep); j.gap = true; j.gap_end = Now(); j.gap_until = j.gap_end + kRetention; }
     j.unsaved = (std::min)(j.unsaved, static_cast<uint64_t>(j.records.size()));
     if (j.records.size() != old_count) { ++j.revision; j.dirty = true; }
+    // Release a large high-water allocation without repacking a busy journal
+    // at every flush. Summary links use indices, not pointers into this vector.
+    if (j.records.empty() || (j.records.capacity() >= 4096 && j.records.size() < j.records.capacity() / 3))
+        j.records.shrink_to_fit();
 }
 
 std::vector<uint8_t> ChangeTracker::SerializeBase(const Journal& j, BaseIdentity& identity) {
@@ -494,7 +507,7 @@ bool ChangeTracker::Lease(const std::wstring& owner, bool enabled) {
     const auto now = Now();
     if (enabled) {
         if (j.active && j.expiry >= now && !j.paused_at) {
-            j.expiry = now + 90;
+            j.expiry = now + kLeaseSeconds;
             return false;
         }
         if (!j.tracking_since) { j.tracking_since = now; ++j.revision; }
@@ -502,7 +515,7 @@ bool ChangeTracker::Lease(const std::wstring& owner, bool enabled) {
             j.gap = true; j.gap_end = now; j.gap_until = now + kRetention;
         }
         if (j.expiry < now) j.start = now;
-        j.active = true; j.expiry = now + 90; j.paused_at = 0;
+        j.active = true; j.expiry = now + kLeaseSeconds; j.paused_at = 0;
     } else {
         if (j.active) j.paused_at = now;
         j.active = false; j.expiry = 0;
@@ -512,16 +525,56 @@ bool ChangeTracker::Lease(const std::wstring& owner, bool enabled) {
     // Returning false avoids scheduling a full-index mtime baseline scan.
     return false;
 }
+uint64_t ChangeTracker::ActiveSince(const std::wstring& owner) {
+    std::lock_guard lock(mutex_);
+    const auto it = journals_.find(owner);
+    return it != journals_.end() && it->second.active ? it->second.start : 0;
+}
+
+bool ChangeTracker::Resume(const std::wstring& owner, uint64_t start, uint32_t watched) {
+    const auto now = Now();
+    if (owner.empty() || !start || start > now) return false;
+    std::lock_guard lock(mutex_);
+    auto& j = journals_[owner];
+    Load(owner, j);
+    // Only an interrupted, still-authorized observation can cross a host stop.
+    // Keep the original cutoff, never backfill from the first install date.
+    if (!j.active || j.paused_at || !j.tracking_since || start < j.tracking_since) return false;
+    j.start = start;
+    j.replaying = true;
+    j.watched = watched;
+    j.expiry = now + kLeaseSeconds;
+    return true;
+}
+
+void ChangeTracker::FinishReplay(bool complete) {
+    std::lock_guard lock(mutex_);
+    for (auto& [owner, j] : journals_) {
+        if (!j.replaying) continue;
+        j.replaying = false;
+        if (!complete) {
+            j.gap = true; j.gap_end = Now(); j.gap_until = j.gap_end + kRetention; j.dirty = true;
+        }
+    }
+}
+
 void ChangeTracker::Seed(const std::wstring& owner, std::vector<ChangeRecord> records) {
     (void)owner; (void)records;
 }
-void ChangeTracker::Record(ChangeRecord e) {
+void ChangeTracker::Record(ChangeRecord e, const std::wstring& only_owner) {
+    // USN close can repeat a rename already applied to the same node.
+    // Compare exactly so case-only renames still carry their source name.
+    if (e.kind == ChangeKind::Renamed && e.old_path == e.path) return;
     if (e.source != ChangeSource::Event || !NormalizeRecycleEvent(e)) return;
     if (IsChangeJournalName(e.path) || IsChangeJournalName(e.old_path)) return;
     if (e.path.empty() || e.path.size() > 32767 || e.old_path.size() > 32767) return;
     std::lock_guard lock(mutex_); const auto now = Now(); if (!e.time) e.time = now;
     for (auto& [owner, j] : journals_) {
-        if (j.expiry < now || e.time < j.start || e.time > now + 60) continue;
+        if (!only_owner.empty() && owner != only_owner) continue;
+        // A user can close Pulse before startup USN replay has reached the
+        // end of the observed interval. Keep only events up to that cutoff.
+        const bool closing = j.replaying && !j.active && j.paused_at && e.time <= j.paused_at;
+        if ((!closing && j.expiry < now) || e.time < j.start || e.time > now + 60) continue;
         bool duplicate = false;
         for (auto it = j.records.rbegin(); it != j.records.rend() && it->time + 2 >= e.time; ++it) {
             if (e.file_id && it->file_id == e.file_id && it->kind != e.kind) break;
@@ -545,6 +598,7 @@ void ChangeTracker::Flush(bool force, IndexMemoryProbe* memory) {
     // Appends must reach the log in serialization order.
     std::lock_guard flush_lock(flush_mutex_);
     std::vector<PendingSave> pending;
+    std::vector<decltype(Journal::summaries)> retired;
     {
         std::lock_guard lock(mutex_);
         const auto tick = GetTickCount64();
@@ -559,8 +613,23 @@ void ChangeTracker::Flush(bool force, IndexMemoryProbe* memory) {
             memory->retained.flush_snapshot_records = 0;
             memory->retained.history_tick = tick;
         }
+        const auto now = Now();
         for (auto& [owner, journal] : journals_) {
             Prune(journal);
+            // Keep usable row links through reconnects. A prune can invalidate
+            // them; a cold, non-incremental cache can also become obsolete.
+            const auto last = (std::max)({journal.expiry, journal.paused_at, journal.last_summary_read});
+            const bool cold = last < now && now - last > kLeaseSeconds;
+            const bool stale = journal.cache_revision != journal.revision || now >= journal.cache_expires;
+            if (journal.cache_expires && ((journal.cache_records && !journal.HasCachedRows()) ||
+                (cold && stale && !journal.cache_incremental))) {
+                retired.emplace_back().swap(journal.summaries);
+                journal.cache_incremental = false;
+                journal.cache_expires = 0;
+                std::vector<ChangeIdentitySlot>().swap(journal.identity_slots);
+                std::vector<uint32_t>().swap(journal.identity_prev);
+                journal.identity_live = 0;
+            }
             if (memory) {
                 memory->retained.history_records += journal.records.size();
                 memory->retained.history_vector_capacity_bytes += journal.records.capacity() * sizeof(ChangeRecord);
@@ -579,6 +648,7 @@ void ChangeTracker::Flush(bool force, IndexMemoryProbe* memory) {
             pending.push_back(std::move(save));
         }
     }
+    retired.clear();  // Destroy potentially thousands of folder keys outside the tracker lock.
     // Disk I/O holds neither the index lock nor the tracker lock.
     if (memory) memory->Capture(IndexMemoryPoint::ChangeFlushSnapshot);
     for (const auto& save : pending) {
@@ -600,9 +670,11 @@ void ChangeTracker::Flush(bool force, IndexMemoryProbe* memory) {
     }
 }
 
-void ChangeTracker::Gap() {
+void ChangeTracker::Gap(const std::wstring& only_owner, uint32_t volume) {
     std::lock_guard lock(mutex_); const auto now = Now();
     for (auto& [owner, j] : journals_) {
+        if (!only_owner.empty() && owner != only_owner) continue;
+        if (j.replaying && (j.watched & volume)) continue;
         if (!j.active || j.expiry < now) continue;
         j.gap = true; j.gap_end = now; j.gap_until = now + kRetention; j.dirty = true;
     }
@@ -655,9 +727,9 @@ void ChangeTracker::RebuildSummaries(Journal& j, uint64_t since, uint64_t now) {
             j.cache_expires = (std::min)(j.cache_expires, event.time + kRetention + 1);
             j.cache_oldest = (std::min)(j.cache_oldest, event.time);
             const uint32_t prefix = IdentityPrefix(event);
-            ReserveSlots(j.identity_slots, j.identity_live + 1);
-            auto& slot = j.identity_slots[SlotIndex(j.identity_slots, event.file_id, prefix)];
-            if (slot.last == kNoRecord) { slot.file_id = event.file_id; slot.prefix = prefix; ++j.identity_live; }
+            ReserveSlots(j.identity_slots, j.records, j.identity_live + 1);
+            auto& slot = j.identity_slots[SlotIndex(j.identity_slots, j.records, event.file_id, prefix)];
+            if (slot.last == kNoRecord) ++j.identity_live;
             j.identity_prev[index] = slot.last;
             slot.last = static_cast<uint32_t>(index);
         }
@@ -718,9 +790,8 @@ void ChangeTracker::RebuildSummaries(Journal& j, uint64_t since, uint64_t now) {
 
 bool ChangeTracker::ExtendSummaries(Journal& j, uint64_t since, uint64_t now) {
     const size_t old_count = j.cache_records, count = j.records.size();
-    if (!j.cache_incremental || !old_count || count < old_count || count >= kNoRecord || now < j.cache_now ||
-        j.identity_prev.size() != old_count || j.records.front().id != j.cache_first_id ||
-        j.records[old_count - 1].id != j.cache_last_id) return false;
+    if (!j.cache_incremental || !j.HasCachedRows() || count >= kNoRecord ||
+        now < j.cache_now || j.identity_prev.size() != old_count) return false;
     // Records that changed the window: those of the cached window that aged
     // past the 7 days since, and the in-window events appended after it.
     struct Touch { uint64_t file_id; uint32_t prefix; uint32_t index; bool fresh; };
@@ -762,7 +833,7 @@ bool ChangeTracker::ExtendSummaries(Journal& j, uint64_t since, uint64_t now) {
     size_t budget = (std::max)(size_t(4096), count / 4);
     if (!j.identity_slots.empty()) {
         for (size_t i = 0; i < touched.size(); i = group_end(i)) {
-            const auto& slot = j.identity_slots[SlotIndex(j.identity_slots, touched[i].file_id, touched[i].prefix)];
+            const auto& slot = j.identity_slots[SlotIndex(j.identity_slots, j.records, touched[i].file_id, touched[i].prefix)];
             for (uint32_t index = slot.last; index != kNoRecord; index = j.identity_prev[index]) {
                 if (!budget) return false;
                 --budget;
@@ -776,10 +847,10 @@ bool ChangeTracker::ExtendSummaries(Journal& j, uint64_t since, uint64_t now) {
     for (size_t i = 0; i < touched.size();) {
         const size_t end = group_end(i);
         const bool aged = std::any_of(touched.begin() + i, touched.begin() + end, [](const Touch& t) { return !t.fresh; });
-        ReserveSlots(j.identity_slots, j.identity_live + 1);
-        auto& slot = j.identity_slots[SlotIndex(j.identity_slots, touched[i].file_id, touched[i].prefix)];
+        ReserveSlots(j.identity_slots, j.records, j.identity_live + 1);
+        auto& slot = j.identity_slots[SlotIndex(j.identity_slots, j.records, touched[i].file_id, touched[i].prefix)];
         if (slot.last == kNoRecord) {
-            slot.file_id = touched[i].file_id; slot.prefix = touched[i].prefix; ++j.identity_live;
+            ++j.identity_live;
         } else {
             RollUp(j.records, j.identity_prev, slot.last, j.cache_now, chain, rollups, j.summaries, aged ? &emptied : nullptr);
             rollups.Retract();
@@ -807,6 +878,7 @@ bool ChangeTracker::ExtendSummaries(Journal& j, uint64_t since, uint64_t now) {
 ChangeResponse ChangeTracker::Summaries(const std::wstring& owner, const std::vector<std::wstring>& paths, uint64_t since) {
     std::lock_guard lock(mutex_); ChangeResponse out;
     auto& j = journals_[owner]; Load(owner, j); const auto now = Now();
+    j.last_summary_read = now;
     since = (std::max)(since, j.tracking_since);
     out.state = j.expiry < now ? ChangeState::Unavailable :
         (j.gap && now < j.gap_until && since <= j.gap_end ? ChangeState::Gap : ChangeState::Available);

@@ -18,12 +18,12 @@
 
 #include "host/render/wallpaper_backdrop.h"
 #include "host/video/video_prober.h"
-#include "host/video/video_decode_format_policy.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <utility>
@@ -37,12 +37,13 @@ namespace fs = std::filesystem;
 std::atomic<uint64_t> device_creation_attempts{0};
 std::atomic<uint64_t> jobs_holding_device{0};
 
-std::array<GUID, 2> DecoderOutputSubtypes(REFGUID native_subtype, UINT32 profile) {
-    if ((native_subtype == MFVideoFormat_H264 || native_subtype == MFVideoFormat_H264_ES) &&
-        IsKnownEightBitAvcProfile(profile)) {
-        return {MFVideoFormat_NV12, MFVideoFormat_P010};
-    }
-    return {MFVideoFormat_P010, MFVideoFormat_NV12};
+PosterCpuTimes ReadCpuTimes() noexcept {
+    FILETIME idle{}, kernel{}, user{};
+    if (!GetSystemTimes(&idle, &kernel, &user)) return {};
+    const auto ticks = [](FILETIME t) {
+        return (static_cast<uint64_t>(t.dwHighDateTime) << 32) | t.dwLowDateTime;
+    };
+    return {ticks(idle), ticks(kernel) + ticks(user)};
 }
 
 // Standard DXVA/D3D11 AV1 Profile 0 GUID (may not be defined in older Windows SDK headers).
@@ -198,25 +199,30 @@ bool SaveJpegBgraAtomic(const std::wstring& path, UINT w, UINT h, const uint8_t*
         return false;
     }
     WICPixelFormatGUID fmt = GUID_WICPixelFormat24bppBGR;
-    if (FAILED(frame->SetPixelFormat(&fmt))) {
+    if (FAILED(frame->SetPixelFormat(&fmt)) || fmt != GUID_WICPixelFormat24bppBGR) {
         DeleteFileW(tmp.c_str());
         return false;
     }
 
     const UINT bgr_stride = (w * 3u + 3u) & ~3u;
-    std::vector<uint8_t> bgr(static_cast<size_t>(bgr_stride) * h);
-    for (UINT y = 0; y < h; ++y) {
-        const uint8_t* src_row = bgra + static_cast<size_t>(y) * stride;
-        uint8_t* dst_row = bgr.data() + static_cast<size_t>(y) * bgr_stride;
-        for (UINT x = 0; x < w; ++x) {
-            dst_row[x * 3 + 0] = src_row[x * 4 + 0];
-            dst_row[x * 3 + 1] = src_row[x * 4 + 1];
-            dst_row[x * 3 + 2] = src_row[x * 4 + 2];
+    // WIC accepts sequential scanlines. Avoid a second whole 1080p frame
+    // while the converted GPU output is still mapped.
+    constexpr UINT band_height = 32;
+    std::vector<uint8_t> bgr(static_cast<size_t>(bgr_stride) * std::min(band_height, h));
+    for (UINT top = 0; top < h; top += band_height) {
+        const UINT rows = std::min(band_height, h - top);
+        for (UINT y = 0; y < rows; ++y) {
+            const uint8_t* src_row = bgra + static_cast<size_t>(top + y) * stride;
+            uint8_t* dst_row = bgr.data() + static_cast<size_t>(y) * bgr_stride;
+            for (UINT x = 0; x < w; ++x) {
+                dst_row[x * 3 + 0] = src_row[x * 4 + 0];
+                dst_row[x * 3 + 1] = src_row[x * 4 + 1];
+                dst_row[x * 3 + 2] = src_row[x * 4 + 2];
+            }
         }
+        if (FAILED(frame->WritePixels(rows, bgr_stride, rows * bgr_stride, bgr.data()))) return false;
     }
-    const bool ok = SUCCEEDED(frame->WritePixels(h, bgr_stride, static_cast<UINT>(bgr.size()), bgr.data())) &&
-                    SUCCEEDED(frame->Commit()) &&
-                    SUCCEEDED(enc->Commit());
+    const bool ok = SUCCEEDED(frame->Commit()) && SUCCEEDED(enc->Commit());
     frame.Reset();
     enc.Reset();
     stream.Reset();
@@ -362,7 +368,82 @@ bool CheckHardwareDecodeSupport(ID3D11Device* d3d_device,
     return true;
 }
 
-static VideoProbeInfo ProbeVideoFileImpl(const std::wstring& path, ID3D11Device* d3d_device, bool create_device) {
+static ComPtr<IMFSourceReader> OpenVideoReader(const std::wstring& path, ID3D11Device* device,
+                                              bool single_frame = false) {
+    ComPtr<IMFAttributes> attrs;
+    if (FAILED(MFCreateAttributes(&attrs, 3))) return {};
+    if (device) {
+        ComPtr<IMFDXGIDeviceManager> manager;
+        UINT token = 0;
+        if (SUCCEEDED(MFCreateDXGIDeviceManager(&token, &manager)) &&
+            SUCCEEDED(manager->ResetDevice(device, token))) {
+            attrs->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, manager.Get());
+        }
+    }
+    attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
+    if (single_frame) attrs->SetUINT32(MF_LOW_LATENCY, TRUE);
+    ComPtr<IMFSourceReader> reader;
+    if (FAILED(MFCreateSourceReaderFromURL(path.c_str(), attrs.Get(), &reader))) return {};
+    return reader;
+}
+
+bool PreferNv12ForVideo(const std::wstring& path, REFGUID native_subtype, UINT32 profile) {
+    if (native_subtype == MFVideoFormat_H264 || native_subtype == MFVideoFormat_H264_ES) {
+        return IsKnownEightBitAvcProfile(profile);
+    }
+    if (native_subtype != MFVideoFormat_VP90 || profile != 0) return false;
+
+    // The WebM source can omit the profile and still accept P010 for an
+    // 8-bit stream, then stall on ReadSample. Inspect a compressed packet on
+    // a separate reader so the decoder's first sample and seek state are intact.
+    const DWORD vs = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
+    ComPtr<IMFSourceReader> raw;
+    ComPtr<IMFMediaType> type;
+    GUID subtype{};
+    if (FAILED(MFCreateSourceReaderFromURL(path.c_str(), nullptr, &raw)) || !raw ||
+        FAILED(raw->GetNativeMediaType(vs, 0, &type)) || !type ||
+        FAILED(type->GetGUID(MF_MT_SUBTYPE, &subtype)) || subtype != MFVideoFormat_VP90 ||
+        FAILED(raw->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE)) ||
+        FAILED(raw->SetStreamSelection(vs, TRUE)) ||
+        FAILED(raw->SetCurrentMediaType(vs, nullptr, type.Get()))) return false;
+    for (int i = 0; i < 8; ++i) {
+        ComPtr<IMFSample> sample;
+        DWORD flags = 0;
+        if (FAILED(raw->ReadSample(vs, 0, nullptr, &flags, nullptr, &sample)) ||
+            (flags & (MF_SOURCE_READERF_ENDOFSTREAM | MF_SOURCE_READERF_ERROR))) return false;
+        if (!sample) continue;
+        ComPtr<IMFMediaBuffer> buffer;
+        BYTE* data = nullptr;
+        DWORD size = 0;
+        if (FAILED(sample->GetBufferByIndex(0, &buffer)) || !buffer ||
+            FAILED(buffer->Lock(&data, nullptr, &size))) return false;
+        const bool profile_zero = IsVp9ProfileZeroKeyframe(data, size);
+        buffer->Unlock();
+        return profile_zero;
+    }
+    return false;
+}
+
+static DXGI_FORMAT SelectVideoOutput(IMFSourceReader* reader, bool nv12_first) {
+    const DWORD vs = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
+    reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
+    reader->SetStreamSelection(vs, TRUE);
+    std::array<GUID, 2> formats{MFVideoFormat_P010, MFVideoFormat_NV12};
+    if (nv12_first) std::swap(formats[0], formats[1]);
+    for (const GUID& want : formats) {
+        ComPtr<IMFMediaType> type;
+        if (FAILED(MFCreateMediaType(&type))) break;
+        type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+        type->SetGUID(MF_MT_SUBTYPE, want);
+        if (SUCCEEDED(reader->SetCurrentMediaType(vs, nullptr, type.Get()))) {
+            return want == MFVideoFormat_P010 ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12;
+        }
+    }
+    return DXGI_FORMAT_UNKNOWN;
+}
+
+static VideoProbeInfo ProbeVideoFileImpl(const std::wstring& path, ID3D11Device* d3d_device, bool create_device,
+                                        const VideoProbeJob::Cancelled& cancelled = {}) {
     ScopedMf mf;
     VideoProbeInfo info{};
     info.source_path = path;
@@ -379,17 +460,18 @@ static VideoProbeInfo ProbeVideoFileImpl(const std::wstring& path, ID3D11Device*
     info.file_mtime_100ns = (static_cast<uint64_t>(fad.ftLastWriteTime.dwHighDateTime) << 32) |
                             fad.ftLastWriteTime.dwLowDateTime;
 
-    ComPtr<IMFSourceReader> reader;
-    HRESULT hr = MFCreateSourceReaderFromURL(path.c_str(), nullptr, &reader);
-    if (FAILED(hr) || !reader) {
+    // Job callers already own their device. Read metadata and negotiate the
+    // decoder on one reader, keeping plain metadata access as a fallback.
+    auto reader = d3d_device ? OpenVideoReader(path, d3d_device) : nullptr;
+    const bool reusable = !!reader;
+    if (!reader && (FAILED(MFCreateSourceReaderFromURL(path.c_str(), nullptr, &reader)) || !reader)) {
         info.error_detail = L"MFCreateSourceReaderFromURL failed";
         return info;
     }
 
     const DWORD vs = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
     ComPtr<IMFMediaType> native;
-    hr = reader->GetNativeMediaType(vs, 0, &native);
-    if (FAILED(hr) || !native) {
+    if (FAILED(reader->GetNativeMediaType(vs, 0, &native)) || !native) {
         info.error_detail = L"no video stream";
         return info;
     }
@@ -453,6 +535,7 @@ static VideoProbeInfo ProbeVideoFileImpl(const std::wstring& path, ID3D11Device*
         }
     }
 
+    if (cancelled && cancelled()) return {};
     info.has_mf_decoder = HasDecoderMftForSubtype(sub);
     info.open_ok = (info.display_width > 0 && info.display_height > 0);
 
@@ -461,35 +544,13 @@ static VideoProbeInfo ProbeVideoFileImpl(const std::wstring& path, ID3D11Device*
     if (info.has_mf_decoder && info.open_ok) {
         ComPtr<ID3D11Device> dev = d3d_device ? ComPtr<ID3D11Device>(d3d_device)
                                            : create_device ? CreateTempVideoDevice() : nullptr;
-        ComPtr<IMFDXGIDeviceManager> mgr;
-        UINT token = 0;
-        ComPtr<IMFAttributes> ra;
-        MFCreateAttributes(&ra, 2);
-        if (dev && SUCCEEDED(MFCreateDXGIDeviceManager(&token, &mgr)) &&
-            SUCCEEDED(mgr->ResetDevice(dev.Get(), token))) {
-            ra->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, mgr.Get());
-        }
-        ra->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
-
-        ComPtr<IMFSourceReader> probe_reader;
-        if (SUCCEEDED(MFCreateSourceReaderFromURL(path.c_str(), ra.Get(), &probe_reader)) && probe_reader) {
-            probe_reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
-            probe_reader->SetStreamSelection(vs, TRUE);
-            bool negotiated = false;
-            for (const GUID& want : DecoderOutputSubtypes(sub, profile)) {
-                ComPtr<IMFMediaType> t;
-                MFCreateMediaType(&t);
-                t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-                t->SetGUID(MF_MT_SUBTYPE, want);
-                if (SUCCEEDED(probe_reader->SetCurrentMediaType(vs, nullptr, t.Get()))) {
-                    if (want == MFVideoFormat_P010) info.bit_depth = 10;
-                    negotiated = true;
-                    break;
-                }
-            }
-            if (!negotiated) {
+        auto probe_reader = reusable ? reader : OpenVideoReader(path, dev.Get());
+        if (probe_reader) {
+            const auto format = SelectVideoOutput(probe_reader.Get(), PreferNv12ForVideo(path, sub, profile));
+            if (format == DXGI_FORMAT_UNKNOWN) {
                 info.has_mf_decoder = false;
             } else {
+                if (format == DXGI_FORMAT_P010) info.bit_depth = 10;
                 ComPtr<IMFMediaType> cur;
                 if (SUCCEEDED(probe_reader->GetCurrentMediaType(vs, &cur)) && cur) {
                     if (info.color.yuv_matrix == 0 || !info.color.is_hdr) {
@@ -531,13 +592,127 @@ VideoProbeInfo ProbeVideoFile(const std::wstring& path, ID3D11Device* d3d_device
     return ProbeVideoFileImpl(path, d3d_device, true);
 }
 
+struct PosterInput {
+    ComPtr<IMFSourceReader> reader;
+    ComPtr<IMFSample> sample;
+    ComPtr<IMFMediaType> type;
+    ComPtr<ID3D11Texture2D> texture;
+    UINT width = 0;
+    UINT height = 0;
+    UINT slice = 0;
+};
+
+static bool UploadPosterPlanes(ID3D11Device* device, IMFMediaBuffer* buffer,
+                               DXGI_FORMAT format, PosterInput& input) {
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = input.width;
+    desc.Height = input.height;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = format;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, &input.texture))) return false;
+
+    // NV12 and P010 have a full luma plane and a half-height interleaved
+    // chroma plane. A padded decoder pitch applies to both.
+    const UINT row_bytes = input.width * (format == DXGI_FORMAT_P010 ? 2u : 1u);
+    const UINT rows = input.height + input.height / 2;
+    ComPtr<ID3D11DeviceContext> ctx;
+    device->GetImmediateContext(&ctx);
+    ComPtr<IMF2DBuffer2> planar;
+    BYTE* data = nullptr;
+    BYTE* start = nullptr;
+    LONG pitch = 0;
+    DWORD length = 0;
+    if (SUCCEEDED(buffer->QueryInterface(IID_PPV_ARGS(&planar))) &&
+        SUCCEEDED(planar->Lock2DSize(MF2DBuffer_LockFlags_Read, &data, &pitch, &start, &length))) {
+        const bool valid = start && data && data >= start && pitch >= static_cast<LONG>(row_bytes) &&
+            static_cast<uint64_t>(data - start) + static_cast<uint64_t>(pitch) * (rows - 1) + row_bytes <= length;
+        if (valid) ctx->UpdateSubresource(input.texture.Get(), 0, nullptr, data, static_cast<UINT>(pitch), 0);
+        planar->Unlock2D();
+        if (valid) return true;
+    }
+    if (FAILED(buffer->Lock(&data, nullptr, &length))) return false;
+    const bool valid = data && static_cast<uint64_t>(row_bytes) * rows <= length;
+    if (valid) ctx->UpdateSubresource(input.texture.Get(), 0, nullptr, data, row_bytes, 0);
+    buffer->Unlock();
+    return valid;
+}
+
+static bool ReadPosterFrame(const std::wstring& path, ID3D11Device* device, bool single_frame,
+                            const VideoProbeJob::Cancelled& cancelled, PosterInput& input) {
+    // A one-frame AVC thumbnail need not allocate a second DXVA decoder's
+    // entire reference pool beside the live wallpaper. Keep D3D for scaling.
+    auto reader = OpenVideoReader(path, single_frame ? nullptr : device, single_frame);
+    if (!reader) return false;
+    const DWORD vs = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
+
+    ComPtr<IMFMediaType> native;
+    GUID native_subtype{};
+    UINT32 native_profile = 0;
+    if (SUCCEEDED(reader->GetNativeMediaType(vs, 0, &native)) && native) {
+        native->GetGUID(MF_MT_SUBTYPE, &native_subtype);
+        if (FAILED(native->GetUINT32(MF_MT_MPEG2_PROFILE, &native_profile))) {
+            native->GetUINT32(MF_MT_VIDEO_PROFILE, &native_profile);
+        }
+    }
+    if (single_frame) {
+        if ((native_subtype != MFVideoFormat_H264 && native_subtype != MFVideoFormat_H264_ES) ||
+            !IsKnownEightBitAvcProfile(native_profile)) return false;
+        UINT32 width = 0, height = 0;
+        if (FAILED(MFGetAttributeSize(native.Get(), MF_MT_FRAME_SIZE, &width, &height)) ||
+            !UseSingleFrameForSize(width, height)) return false;
+        // The MP4 source often reports a mixed stream even for progressive
+        // AVC. Check the actual first sample before accepting it below.
+        const UINT32 mode = MFGetAttributeUINT32(native.Get(), MF_MT_INTERLACE_MODE, MFVideoInterlace_Unknown);
+        if (mode != MFVideoInterlace_Progressive && mode != MFVideoInterlace_MixedInterlaceOrProgressive &&
+            mode != MFVideoInterlace_Unknown) return false;
+    }
+    if (cancelled && cancelled()) return false;
+    const auto format = SelectVideoOutput(reader.Get(), PreferNv12ForVideo(path, native_subtype, native_profile));
+    if (format == DXGI_FORMAT_UNKNOWN || (single_frame && format != DXGI_FORMAT_NV12)) return false;
+    for (int attempt = 0; attempt < 32; ++attempt) {
+        if (cancelled && cancelled()) return false;
+        DWORD idx = 0, flags = 0;
+        LONGLONG ts = 0;
+        ComPtr<IMFSample> s;
+        if (FAILED(reader->ReadSample(vs, 0, &idx, &flags, &ts, &s))) return false;
+        if (flags & (MF_SOURCE_READERF_ENDOFSTREAM | MF_SOURCE_READERF_ERROR)) break;
+        if (!s) continue;
+        if (single_frame && MFGetAttributeUINT32(s.Get(), MFSampleExtension_Interlaced, FALSE)) return false;
+        if (cancelled && cancelled()) return false;
+        PosterInput decoded;
+        if (FAILED(reader->GetCurrentMediaType(vs, &decoded.type)) || !decoded.type ||
+            FAILED(MFGetAttributeSize(decoded.type.Get(), MF_MT_FRAME_SIZE, &decoded.width, &decoded.height)) ||
+            !decoded.width || !decoded.height) return false;
+        ComPtr<IMFMediaBuffer> buffer;
+        if (FAILED(s->GetBufferByIndex(0, &buffer)) || !buffer) return false;
+        ComPtr<IMFDXGIBuffer> dxgi;
+        if (SUCCEEDED(buffer.As(&dxgi))) {
+            if (FAILED(dxgi->GetResource(IID_PPV_ARGS(&decoded.texture))) ||
+                FAILED(dxgi->GetSubresourceIndex(&decoded.slice))) return false;
+            // A decoder may recycle this slice when its sample is released.
+            decoded.reader = std::move(reader);
+            decoded.sample = std::move(s);
+        } else if (!UploadPosterPlanes(device, buffer.Get(), format, decoded)) {
+            return false;
+        }
+        input = std::move(decoded);
+        return true;
+    }
+    return false;
+}
+
 static bool ExtractPosterJpegImpl(const std::wstring& video_path,
                        const std::wstring& poster_jpg_path,
                        uint32_t max_w,
                        uint32_t max_h,
                        uint32_t* out_accent_argb,
                        ID3D11Device* d3d_device, bool create_device,
-                       const VideoProbeJob::Cancelled& cancelled) {
+                       const VideoProbeJob::Cancelled& cancelled, PosterCpuTimes cpu_start,
+                       bool allow_single_frame = true) {
     ScopedMf mf;
     if (video_path.empty() || poster_jpg_path.empty() || max_w < 2 || max_h < 2) return false;
     if (cancelled && cancelled()) return false;
@@ -551,63 +726,21 @@ static bool ExtractPosterJpegImpl(const std::wstring& video_path,
     ComPtr<ID3D11VideoContext> vctx;
     if (FAILED(dev.As(&vdev)) || FAILED(ctx.As(&vctx))) return false;
 
-    UINT token = 0;
-    ComPtr<IMFDXGIDeviceManager> mgr;
-    ComPtr<IMFAttributes> ra;
-    MFCreateAttributes(&ra, 2);
-    if (SUCCEEDED(MFCreateDXGIDeviceManager(&token, &mgr)) && SUCCEEDED(mgr->ResetDevice(dev.Get(), token))) {
-        ra->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, mgr.Get());
-    }
-    ra->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
-
-    ComPtr<IMFSourceReader> reader;
-    if (FAILED(MFCreateSourceReaderFromURL(video_path.c_str(), ra.Get(), &reader)) || !reader) return false;
-    const DWORD vs = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
-    reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
-    reader->SetStreamSelection(vs, TRUE);
-
-    ComPtr<IMFMediaType> native;
-    GUID native_subtype{};
-    UINT32 native_profile = 0;
-    if (SUCCEEDED(reader->GetNativeMediaType(vs, 0, &native)) && native) {
-        native->GetGUID(MF_MT_SUBTYPE, &native_subtype);
-        if (FAILED(native->GetUINT32(MF_MT_MPEG2_PROFILE, &native_profile))) {
-            native->GetUINT32(MF_MT_VIDEO_PROFILE, &native_profile);
-        }
-    }
-    DXGI_FORMAT in_fmt = DXGI_FORMAT_NV12;
-    bool typed = false;
-    for (const GUID& want : DecoderOutputSubtypes(native_subtype, native_profile)) {
-        ComPtr<IMFMediaType> t;
-        MFCreateMediaType(&t);
-        t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-        t->SetGUID(MF_MT_SUBTYPE, want);
-        if (SUCCEEDED(reader->SetCurrentMediaType(vs, nullptr, t.Get()))) {
-            in_fmt = (want == MFVideoFormat_P010) ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12;
-            typed = true;
-            break;
-        }
-    }
-    if (!typed) return false;
-
-    ComPtr<IMFSample> sample;
-    for (int attempt = 0; attempt < 32 && !sample; ++attempt) {
+    PosterInput input;
+    const bool headroom = ReadCpuTimes().HasHeadroomSince(cpu_start);
+    const bool single_frame = allow_single_frame && headroom &&
+        ReadPosterFrame(video_path, dev.Get(), true, cancelled, input);
+    if (!single_frame) {
         if (cancelled && cancelled()) return false;
-        DWORD idx = 0, flags = 0;
-        LONGLONG ts = 0;
-        ComPtr<IMFSample> s;
-        if (FAILED(reader->ReadSample(vs, 0, &idx, &flags, &ts, &s))) return false;
-        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
-        if (s) sample = std::move(s);
+        if (!ReadPosterFrame(video_path, dev.Get(), false, cancelled, input)) return false;
     }
-    if (!sample) return false;
+    wchar_t profile[2]{};
+    if (GetEnvironmentVariableW(L"PULSE_VIDEO_PROFILE", profile, 2) == 1 && profile[0] == L'1') {
+        std::fprintf(stderr, "POSTER_FRAME cpu_headroom=%d single_frame=%d\n", headroom, single_frame);
+    }
     if (cancelled && cancelled()) return false;
-
-    ComPtr<IMFMediaType> cur;
-    if (FAILED(reader->GetCurrentMediaType(vs, &cur)) || !cur) return false;
-    UINT32 cw = 0, ch = 0;
-    MFGetAttributeSize(cur.Get(), MF_MT_FRAME_SIZE, &cw, &ch);
-    if (cw == 0 || ch == 0) return false;
+    const auto& cur = input.type;
+    const UINT cw = input.width, ch = input.height;
 
     RECT src_rect{0, 0, static_cast<LONG>(cw), static_cast<LONG>(ch)};
     UINT vw = cw, vh = ch;
@@ -627,40 +760,8 @@ static bool ExtractPosterJpegImpl(const std::wstring& video_path,
     uint32_t ow = 0, oh = 0;
     ComputeAspectFitEvenSize(vw, vh, max_w, max_h, ow, oh);
 
-    ComPtr<IMFMediaBuffer> buf;
-    if (FAILED(sample->GetBufferByIndex(0, &buf)) || !buf) return false;
-    ComPtr<ID3D11Texture2D> in_tex;
-    UINT slice = 0;
-    ComPtr<IMFDXGIBuffer> dxgi_buf;
-    if (SUCCEEDED(buf.As(&dxgi_buf)) && SUCCEEDED(dxgi_buf->GetResource(IID_PPV_ARGS(&in_tex))) && in_tex) {
-        dxgi_buf->GetSubresourceIndex(&slice);
-    } else {
-        D3D11_TEXTURE2D_DESC td{};
-        td.Width = cw;
-        td.Height = ch;
-        td.MipLevels = 1;
-        td.ArraySize = 1;
-        td.Format = in_fmt;
-        td.SampleDesc.Count = 1;
-        td.Usage = D3D11_USAGE_DEFAULT;
-        td.BindFlags = D3D11_BIND_RENDER_TARGET;
-        if (FAILED(dev->CreateTexture2D(&td, nullptr, &in_tex))) return false;
-        ComPtr<IMF2DBuffer> b2;
-        BYTE* data = nullptr;
-        LONG pitch = 0;
-        if (SUCCEEDED(buf.As(&b2)) && SUCCEEDED(b2->Lock2D(&data, &pitch))) {
-            ctx->UpdateSubresource(in_tex.Get(), 0, nullptr, data, static_cast<UINT>(pitch), 0);
-            b2->Unlock2D();
-        } else {
-            DWORD len = 0;
-            if (FAILED(buf->Lock(&data, nullptr, &len))) return false;
-            ctx->UpdateSubresource(in_tex.Get(), 0, nullptr, data, cw * (in_fmt == DXGI_FORMAT_P010 ? 2u : 1u), 0);
-            buf->Unlock();
-        }
-    }
-
     D3D11_TEXTURE2D_DESC in_desc{};
-    in_tex->GetDesc(&in_desc);
+    input.texture->GetDesc(&in_desc);
     D3D11_VIDEO_PROCESSOR_CONTENT_DESC cd{};
     cd.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
     cd.InputWidth = in_desc.Width;
@@ -690,12 +791,12 @@ static bool ExtractPosterJpegImpl(const std::wstring& video_path,
 
     D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC ivd{};
     ivd.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
-    ivd.Texture2D.ArraySlice = slice;
+    ivd.Texture2D.ArraySlice = input.slice;
     ComPtr<ID3D11VideoProcessorInputView> iv;
     D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ovd{};
     ovd.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
     ComPtr<ID3D11VideoProcessorOutputView> ov;
-    if (FAILED(vdev->CreateVideoProcessorInputView(in_tex.Get(), venum.Get(), &ivd, &iv)) ||
+    if (FAILED(vdev->CreateVideoProcessorInputView(input.texture.Get(), venum.Get(), &ivd, &iv)) ||
         FAILED(vdev->CreateVideoProcessorOutputView(out_tex.Get(), venum.Get(), &ovd, &ov))) {
         return false;
     }
@@ -739,12 +840,13 @@ bool ExtractPosterJpeg(const std::wstring& video_path, const std::wstring& poste
                        uint32_t max_w, uint32_t max_h, uint32_t* out_accent_argb,
                        ID3D11Device* d3d_device) {
     return ExtractPosterJpegImpl(video_path, poster_jpg_path, max_w, max_h, out_accent_argb,
-                                 d3d_device, true, {});
+                                 d3d_device, true, {}, ReadCpuTimes());
 }
 
 VideoProbeJob::VideoProbeJob(Cancelled cancelled, DeviceFactory factory)
     : cancelled_(std::move(cancelled)) {
     if (IsCancelled()) { closed_ = true; return; }
+    cpu_start_ = ReadCpuTimes();
     ++device_creation_attempts_;
     device_ = factory ? factory() : CreateTempVideoDevice();
     if (device_) jobs_holding_device.fetch_add(1, std::memory_order_relaxed);
@@ -763,14 +865,69 @@ GpuCapabilities VideoProbeJob::ProbeCapabilities() {
 
 VideoProbeInfo VideoProbeJob::ProbeFile(const std::wstring& path) {
     if (IsCancelled()) return {};
-    return ProbeVideoFileImpl(path, device_.Get(), false);
+    auto info = ProbeVideoFileImpl(path, device_.Get(), false, cancelled_);
+    // Skip a speculative reader for sources already known to need the device.
+    // A positive match still has to pass the actual frame and format checks.
+    device_reader_path_.clear();
+    if (info.open_ok && (info.codec != VideoCodecKind::H264 || info.bit_depth != 8 ||
+                         !UseSingleFrameForSize(info.coded_width, info.coded_height))) {
+        device_reader_path_ = path;
+    }
+    return info;
 }
 
 bool VideoProbeJob::ExtractPoster(const std::wstring& path, const std::wstring& destination,
                                  uint32_t max_w, uint32_t max_h, uint32_t* accent) {
     if (IsCancelled() || !device_) return false;
     return ExtractPosterJpegImpl(path, destination, max_w, max_h, accent, device_.Get(), false,
-                                 [this] { return IsCancelled(); });
+                                 [this] { return IsCancelled(); }, cpu_start_, path != device_reader_path_);
+}
+
+RecentVideoPosters::FileStamp RecentVideoPosters::Stamp(const std::wstring& path) noexcept {
+    // Last-write time alone misses same-size replacements and edits with
+    // restored timestamps. If identity or change time is unavailable, miss.
+    HANDLE file = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                              nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return {};
+    BY_HANDLE_FILE_INFORMATION info{};
+    FILE_BASIC_INFO basic{};
+    const bool valid = GetFileInformationByHandle(file, &info) &&
+        !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE)) &&
+        GetFileInformationByHandleEx(file, FileBasicInfo, &basic, sizeof(basic));
+    CloseHandle(file);
+    if (!valid || !basic.ChangeTime.QuadPart || !info.dwVolumeSerialNumber) return {};
+    return {info.dwVolumeSerialNumber,
+            (static_cast<uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow,
+            (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow,
+            static_cast<uint64_t>(basic.LastWriteTime.QuadPart), basic.ChangeTime.QuadPart};
+}
+
+bool RecentVideoPosters::GetOrExtract(VideoProbeJob& job, const VideoProbeInfo& source,
+                                      const std::wstring& destination, uint32_t& accent) {
+    if (!job.HasDevice() || job.IsCancelled() || !source.open_ok || destination.empty()) return false;
+    const auto before = Stamp(source.source_path);
+    const bool stable = before.id && before.size == source.file_size_bytes &&
+                        before.written == source.file_mtime_100ns;
+    auto match = std::find_if(entries_.begin(), entries_.end(), [&](const Entry& entry) {
+        return entry.destination == destination;
+    });
+    if (match != entries_.end() && stable && before == match->source && match->poster == Stamp(destination)) {
+        if (job.IsCancelled()) return false;
+        accent = match->accent;
+        std::rotate(entries_.begin(), match, match + 1);
+        return true;
+    }
+    if (match != entries_.end()) *match = {};
+    if (!job.ExtractPoster(source.source_path, destination, 1920, 1080, &accent)) return false;
+    if (stable && before == Stamp(source.source_path)) {
+        const auto written = Stamp(destination);
+        if (written.id && written.size) {
+            if (match == entries_.end()) match = entries_.end() - 1;
+            *match = {destination, before, written, accent};
+            std::rotate(entries_.begin(), match, match + 1);
+        }
+    }
+    return true;
 }
 
 void VideoProbeJob::Reset() noexcept {

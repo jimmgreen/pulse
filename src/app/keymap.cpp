@@ -3,9 +3,11 @@
 #include "../common/localization.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cwchar>
 #include <cwctype>
 #include <iterator>
+#include <set>
 
 namespace pulse::app {
 namespace {
@@ -62,7 +64,9 @@ constexpr KeyActionInfo kActions[] = {
     {X::AdvancedSearch, "AdvancedSearch", G::Search, N::Normal, L"高级搜索", L"Advanced search", D(K(C | S, 'F')), 0, 0, 0, false},
     {X::NewTab, "NewTab", G::Tabs, N::Normal, L"新建标签页", L"New tab", D(K(C, 'T')), 0, 0, 0, false},
     {X::CloseTab, "CloseTab", G::Tabs, N::Normal, L"关闭标签页", L"Close tab", D(K(C, 'W')), 0, 0, 0, false},
-    {X::NextTab, "NextTab", G::Tabs, N::Normal, L"最近使用的标签", L"Recent tabs", D(K(C, VK_TAB)), 0, 0, 0, true},
+    {X::NextTab, "NextTab", G::Tabs, N::Normal, L"", L"", D(K(C, VK_TAB)), 0, 0, 0, true},
+    {X::PreviousTabInOrder, "PreviousTabInOrder", G::Tabs, N::Normal, L"", L"", D(), 0, 0, 0, false},
+    {X::NextTabInOrder, "NextTabInOrder", G::Tabs, N::Normal, L"", L"", D(), 0, 0, 0, false},
     {X::TabNumber, "TabNumber", G::Tabs, N::Range, L"转到第 N 个标签页", L"Go to tab N", D(), C, 1, 9, false},
     {X::Layout, "Layout", G::Tabs, N::Range, L"分栏布局", L"Pane layout", D(), static_cast<uint8_t>(C | A), 1, 4, false},
     {X::ViewMode, "ViewMode", G::Tabs, N::Range, L"视图模式", L"View mode", D(), static_cast<uint8_t>(C | S), 1, 8, false},
@@ -153,7 +157,54 @@ bool IsDigitKey(uint16_t vk) noexcept { return vk >= '0' && vk <= '9'; }
 
 Keymap g_active;
 
+std::atomic<ExtensionShortcutProvider>& ExtProviderSlot() noexcept {
+    static std::atomic<ExtensionShortcutProvider> slot{nullptr};
+    return slot;
+}
+
+bool ValidExtIdChar(char c) noexcept {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == ':';
+}
+
 } // namespace
+
+std::string NormalizeExtensionShortcutKey(std::string_view identity) {
+    std::string_view rest = identity;
+    if (rest.starts_with("native:")) rest.remove_prefix(7);
+    else if (rest.starts_with("ext:")) rest.remove_prefix(4);
+    else return {};
+    if (rest.empty() || rest.size() > 160) return {};
+    const size_t colon = rest.find(':');
+    if (colon == std::string_view::npos || colon == 0 || colon + 1 >= rest.size()) return {};
+    for (const char c : rest) {
+        if (!ValidExtIdChar(c)) return {};
+    }
+    return "ext:" + std::string(rest);
+}
+
+void SetExtensionShortcutProvider(ExtensionShortcutProvider provider) noexcept {
+    ExtProviderSlot().store(provider, std::memory_order_release);
+}
+
+std::vector<ExtensionShortcutInfo> RegisteredExtensionShortcuts(HWND owner) {
+    const auto provider = ExtProviderSlot().load(std::memory_order_acquire);
+    if (!provider) return {};
+    try {
+        return provider(owner);
+    } catch (...) {
+        return {};
+    }
+}
+
+std::wstring Keymap::Owner::display_name() const {
+    if (is_extension()) {
+        if (!ext_name.empty()) return ext_name;
+        return std::wstring(ext_key.begin(), ext_key.end());
+    }
+    if (action != KeyAction::Count) return ActionName(action);
+    return {};
+}
 
 const KeyActionInfo& ActionInfo(KeyAction action) noexcept {
     const size_t i = Index(action);
@@ -161,8 +212,12 @@ const KeyActionInfo& ActionInfo(KeyAction action) noexcept {
 }
 
 const wchar_t* ActionName(KeyAction action) {
+    if (action == KeyAction::Count) return l10n::Get(l10n::StringId::PreviewPacks).c_str();
     const auto& info = ActionInfo(action);
     switch (info.action) {
+    case KeyAction::NextTab: return l10n::Get(l10n::StringId::HelpSwitchTab).c_str();
+    case KeyAction::PreviousTabInOrder: return l10n::Get(l10n::StringId::ShortcutPreviousTab).c_str();
+    case KeyAction::NextTabInOrder: return l10n::Get(l10n::StringId::ShortcutNextTab).c_str();
     case KeyAction::CloseOtherTabs: return l10n::Get(l10n::StringId::TabCloseOthers).c_str();
     case KeyAction::OpenSettings: return l10n::Get(l10n::StringId::ActOpenSettings).c_str();
     case KeyAction::ArrangeSideBySide: return l10n::Get(l10n::StringId::ArrangeSideBySide).c_str();
@@ -352,6 +407,7 @@ Keymap::Keymap() { ResetAll(); }
 
 void Keymap::ResetAll() {
     for (int i = 0; i < kKeyActionCount; ++i) Reset(static_cast<KeyAction>(i));
+    ext_overrides_.clear();
 }
 
 void Keymap::Reset(KeyAction action) {
@@ -395,6 +451,36 @@ void Keymap::SetGlobalHotkey(KeyChord chord, bool enabled) {
     bind_[Index(KeyAction::GlobalSearch)] = global_enabled_ ? std::vector<KeyChord>{chord} : std::vector<KeyChord>{};
 }
 
+std::optional<KeyChord> Keymap::ExtensionOverride(std::string_view identity) const {
+    const std::string key = NormalizeExtensionShortcutKey(identity);
+    if (key.empty()) return std::nullopt;
+    const auto it = ext_overrides_.find(key);
+    if (it == ext_overrides_.end()) return std::nullopt;
+    return it->second;
+}
+
+void Keymap::SetExtensionOverride(std::string_view identity, KeyChord chord) {
+    const std::string key = NormalizeExtensionShortcutKey(identity);
+    if (key.empty()) return;
+    ext_overrides_[key] = chord;
+}
+
+void Keymap::ResetExtensionOverride(std::string_view identity) {
+    const std::string key = NormalizeExtensionShortcutKey(identity);
+    if (key.empty()) return;
+    ext_overrides_.erase(key);
+}
+
+KeyChord Keymap::EffectiveExtensionChord(std::string_view identity, KeyChord default_chord) const {
+    if (const auto ov = ExtensionOverride(identity)) return *ov;
+    return default_chord;
+}
+
+bool Keymap::IsExtensionDefault(std::string_view identity, KeyChord default_chord) const {
+    const auto ov = ExtensionOverride(identity);
+    return !ov || *ov == default_chord;
+}
+
 bool Keymap::IsDefault(KeyAction action) const {
     const auto& info = ActionInfo(action);
     if (info.kind == KeyKind::Global) {
@@ -411,7 +497,7 @@ bool Keymap::AllDefault() const {
         if (ActionInfo(action).kind == KeyKind::Global) continue;
         if (!IsDefault(action)) return false;
     }
-    return true;
+    return ext_overrides_.empty();
 }
 
 Keymap Keymap::FromPrefs(const std::vector<std::wstring>& lines) {
@@ -419,10 +505,23 @@ Keymap Keymap::FromPrefs(const std::vector<std::wstring>& lines) {
     for (const auto& line : lines) {
         const size_t eq = line.find(L'=');
         if (eq == std::wstring::npos || eq == 0) continue;
-        const KeyAction action = ActionFromId(Narrow(std::wstring_view(line).substr(0, eq)));
+        const std::string id = Narrow(std::wstring_view(line).substr(0, eq));
+        const std::wstring_view value = std::wstring_view(line).substr(eq + 1);
+        if (id.starts_with("ext:")) {
+            const std::string key = NormalizeExtensionShortcutKey(id);
+            if (!key.empty()) {
+                if (value.empty()) {
+                    map.SetExtensionOverride(key, KeyChord{});
+                } else {
+                    KeyChord chord{};
+                    if (ParseChord(value, chord)) map.SetExtensionOverride(key, chord);
+                }
+            }
+            continue;
+        }
+        const KeyAction action = ActionFromId(id);
         if (action == KeyAction::Count) continue;  // an action this build does not know
         const auto& info = ActionInfo(action);
-        const std::wstring_view value = std::wstring_view(line).substr(eq + 1);
         if (info.kind == KeyKind::Range) {
             KeyChord probe{};
             // "Ctrl+Alt" is stored without a key: parse it with a dummy digit.
@@ -470,6 +569,12 @@ std::vector<std::wstring> Keymap::ToPrefs() const {
         }
         out.push_back(std::move(line));
     }
+    for (const auto& [key, chord] : ext_overrides_) {
+        std::wstring line(key.begin(), key.end());
+        line += L'=';
+        if (!chord.empty()) line += FormatChord(chord);
+        out.push_back(std::move(line));
+    }
     return out;
 }
 
@@ -488,7 +593,7 @@ std::vector<KeyChord> Keymap::EffectiveChords(KeyAction action) const {
     return Bindings(action);
 }
 
-Keymap::Owner Keymap::Find(KeyChord chord, KeyAction except) const {
+Keymap::Owner Keymap::Find(KeyChord chord, KeyAction except, std::string_view except_ext) const {
     Owner owner;
     if (chord.empty()) return owner;
     if (except != KeyAction::MoveFocus && IsMoveFocusChord(chord)) {
@@ -523,6 +628,28 @@ Keymap::Owner Keymap::Find(KeyChord chord, KeyAction except) const {
             }
         }
     }
+    const std::string skip_ext = except_ext.empty() ? std::string{} : NormalizeExtensionShortcutKey(except_ext);
+    const auto registered = RegisteredExtensionShortcuts();
+    std::set<std::string_view> seen_ext;
+    for (const auto& ext : registered) {
+        if (ext.key.empty()) continue;
+        seen_ext.insert(ext.key);
+        if (!skip_ext.empty() && ext.key == skip_ext) continue;
+        const KeyChord eff = EffectiveExtensionChord(ext.key, ext.default_chord);
+        if (!eff.empty() && eff == chord) {
+            owner.ext_key = ext.key;
+            owner.ext_name = ext.title;
+            return owner;
+        }
+    }
+    for (const auto& [key, ov_chord] : ext_overrides_) {
+        if (ov_chord.empty() || seen_ext.contains(key)) continue;
+        if (!skip_ext.empty() && key == skip_ext) continue;
+        if (ov_chord == chord) {
+            owner.ext_key = key;
+            return owner;
+        }
+    }
     return owner;
 }
 
@@ -530,7 +657,7 @@ Keymap::Translation Keymap::Translate(KeyChord pressed) const {
     Translation t;
     if (pressed.empty()) return t;
     const Owner owner = Find(pressed);
-    if (owner.found()) {
+    if (owner.action != KeyAction::Count) {
         const auto& info = ActionInfo(owner.action);
         t.action = owner.action;
         if (info.kind == KeyKind::Fixed || info.kind == KeyKind::Global) return t;
@@ -585,6 +712,7 @@ int WorkspaceShortcutIndex(const Keymap& keymap, KeyChord chord) {
     if (chord.mods != (kKeyCtrl | kKeyAlt) || chord.vk < '1' || chord.vk > '9') return -1;
     const auto route = keymap.Translate(chord);
     if (route.kind != Keymap::Translation::Pass || route.action != KeyAction::Count) return -1;
+    if (keymap.Find(chord).is_extension()) return -1;
     return chord.vk - '1';
 }
 void SetActiveKeymap(Keymap keymap) { g_active = std::move(keymap); }
@@ -664,9 +792,45 @@ ChordVerdict CheckChord(const Keymap& keymap, KeyAction action, KeyChord chord, 
     const Keymap::Owner other = keymap.Find(chord, action);
     if (other.found()) {
         v.other = other;
+        if (other.is_extension()) return set(ChordIssue::Duplicate, ChordLevel::Warn);
         const auto kind = ActionInfo(other.action).kind;
         if (kind == KeyKind::Fixed || kind == KeyKind::Range || other.reverse)
             return set(ChordIssue::DuplicateFixed, ChordLevel::Block);
+        return set(ChordIssue::Duplicate, ChordLevel::Warn);
+    }
+    if (env.ImeApplies(chord)) return set(ChordIssue::Ime, ChordLevel::Warn);
+    if (IsTextEditChord(chord)) return set(ChordIssue::TextEdit, ChordLevel::Info);
+    return set(ChordIssue::None, ChordLevel::Ok);
+}
+
+ChordVerdict CheckExtensionChord(const Keymap& keymap, std::string_view ext_key, KeyChord current,
+                                 KeyChord chord, const ShortcutEnv& env) {
+    ChordVerdict v;
+    auto set = [&](ChordIssue issue, ChordLevel level) {
+        v.issue = issue;
+        v.level = level;
+        return v;
+    };
+    if (chord.empty()) return set(ChordIssue::Incomplete, ChordLevel::Info);
+    if (chord.mods & kKeyWin) return set(ChordIssue::WinKey, ChordLevel::Block);
+    if (ReservedName(chord) != nullptr) return set(ChordIssue::Reserved, ChordLevel::Block);
+    const bool plain = (chord.mods & ~kKeyShift) == 0;
+    const bool printable = (chord.vk >= 'A' && chord.vk <= 'Z') || IsDigitKey(chord.vk) ||
+                           (chord.vk >= VK_OEM_1 && chord.vk <= VK_OEM_3) ||
+                           (chord.vk >= VK_OEM_4 && chord.vk <= VK_OEM_8) || chord.vk == VK_OEM_102;
+    const bool fn_key = chord.vk >= VK_F1 && chord.vk <= VK_F24;
+    if ((plain && printable) || (chord.mods == 0 && !fn_key)) {
+        return set(ChordIssue::PlainKey, ChordLevel::Block);
+    }
+    if (!current.empty() && chord == current) return set(ChordIssue::Same, ChordLevel::Info);
+    const Keymap::Owner other = keymap.Find(chord, KeyAction::Count, ext_key);
+    if (other.found()) {
+        v.other = other;
+        if (!other.is_extension()) {
+            const auto kind = ActionInfo(other.action).kind;
+            if (kind == KeyKind::Fixed || kind == KeyKind::Range || kind == KeyKind::Global || other.reverse)
+                return set(ChordIssue::DuplicateFixed, ChordLevel::Block);
+        }
         return set(ChordIssue::Duplicate, ChordLevel::Warn);
     }
     if (env.ImeApplies(chord)) return set(ChordIssue::Ime, ChordLevel::Warn);
@@ -772,6 +936,41 @@ std::vector<KeyChord> SuggestChords(const Keymap& keymap, KeyAction action, cons
     for (const KeyChord chord : SuggestionPool(keymap, action)) {
         if (out.size() >= count) break;
         const ChordVerdict v = CheckChord(keymap, action, chord, env);
+        if (v.level == ChordLevel::Ok) out.push_back(chord);
+    }
+    return out;
+}
+
+std::vector<KeyChord> SuggestExtensionChords(const Keymap& keymap, std::string_view ext_key,
+                                             KeyChord current, KeyChord default_chord,
+                                             const ShortcutEnv& env, size_t count) {
+    std::vector<KeyChord> pool;
+    for (const KeyChord base : {default_chord, current}) {
+        if (base.empty()) continue;
+        const uint16_t vk = base.vk;
+        if ((vk >= 'A' && vk <= 'Z') || (vk >= VK_F1 && vk <= VK_F24)) {
+            PushUnique(pool, K(C | A | S, vk));
+            PushUnique(pool, K(C | S, vk));
+            PushUnique(pool, K(A | S, vk));
+            PushUnique(pool, K(C | A, vk));
+        }
+    }
+    for (const uint16_t vk : {static_cast<uint16_t>('Y'), static_cast<uint16_t>('U'),
+                              static_cast<uint16_t>('E'), static_cast<uint16_t>('Q')}) {
+        PushUnique(pool, K(C | A, vk));
+        PushUnique(pool, K(C | S, vk));
+        PushUnique(pool, K(A | S, vk));
+    }
+    for (const uint16_t vk : {static_cast<uint16_t>(VK_F8), static_cast<uint16_t>(VK_F9),
+                              static_cast<uint16_t>(VK_F10)}) {
+        PushUnique(pool, K(0, vk));
+        PushUnique(pool, K(S, vk));
+        PushUnique(pool, K(C, vk));
+    }
+    std::vector<KeyChord> out;
+    for (const KeyChord chord : pool) {
+        if (out.size() >= count) break;
+        const ChordVerdict v = CheckExtensionChord(keymap, ext_key, current, chord, env);
         if (v.level == ChordLevel::Ok) out.push_back(chord);
     }
     return out;

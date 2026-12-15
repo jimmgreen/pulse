@@ -2,9 +2,11 @@
 #include <cstddef>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 #include "pulse/client.hpp"
+#include "browse_session.h"
 
 class ArchiveVfsManager {
 public:
@@ -21,7 +23,10 @@ public:
     bool Available() const noexcept;
     size_t MountCount() const noexcept;
 
-    PulseStatus OpenArchive(const std::wstring& archive_path, bool new_tab = false);
+    PulseStatus OpenArchive(const std::wstring& archive_path, bool new_tab = false,
+                            std::optional<uint32_t> zip_names = {});
+    void SetPrompt(pulse::seven_zip::BrowseSession::Prompt prompt) { prompt_ = std::move(prompt); }
+    void Navigation(std::string_view directory);
 
 private:
     struct MountData;
@@ -36,5 +41,7 @@ private:
 
     mutable std::mutex mutex_;
     pulse::sdk::VfsClient vfs_;
+    pulse::seven_zip::BrowseSession::Prompt prompt_;
+    std::string active_mount_;
     std::vector<MountRecord> mounts_;
 };

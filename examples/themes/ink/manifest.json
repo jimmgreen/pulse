@@ -1,0 +1,134 @@
+{
+  "apiVersion": 1,
+  "id": "com.example.ink",
+  "name": "Lamplight",
+  "showcase": {
+    "version": "1.1.0",
+    "category": "theme",
+    "summary": {
+      "zh": "近黑深色配色，琥珀暖光强调色，附带一行标题栏布局",
+      "en": "A near-black palette with a warm amber accent and a one-row title bar layout"
+    }
+  },
+  "contributes": {
+    "layouts": [
+      {
+        "id": "one-row",
+        "name": {
+          "zh": "一行标题栏",
+          "en": "One-row title bar"
+        },
+        "profile": {
+          "pulseUiProfile": 1,
+          "base": "pro",
+          "ui_address_in_title": true,
+          "ui_commands": 2,
+          "ui_selection_float": true,
+          "ui_sidebar_lite": true,
+          "row_height": 32,
+          "ui_radius": 4,
+          "ui_title_buttons": "layout,settings,|,theme,ai,-win",
+          "ui_status_items": "count,sel,git,-ai,-undo",
+          "tray_hide_when_empty": true,
+          "vertical_tabs": true
+        }
+      }
+    ],
+    "themes": [
+      {
+        "id": "ink",
+        "name": {
+          "zh": "夜灯",
+          "en": "Lamplight"
+        },
+        "base": "dark",
+        "accent": "#E0A458",
+        "dark": {
+          "background": "#0E0E10",
+          "text": "#EDEAE4",
+          "textSecondary": "#EDEAE49E",
+          "textDisabled": "#EDEAE461",
+          "fillHover": "#FFF1DC11",
+          "fillPressed": "#FFF1DC1C",
+          "fillSelected": "#E0A45826",
+          "fillSelectedInactive": "#FFF1DC14",
+          "listSelectedStart": "#E0A4583D",
+          "listSelectedEnd": "#E0A45808",
+          "listSelectedOutline": "#E0A458",
+          "fillInput": "#FFF1DC0D",
+          "fillInputHover": "#FFF1DC14",
+          "fillInputFocus": "#121214",
+          "strokeCard": "#FFF1DC12",
+          "strokeDivider": "#FFF1DC13",
+          "strokeInputBottom": "#E0A45852",
+          "surfaceTitle": "#0E0E10",
+          "surfaceSheet": "#141416",
+          "surfaceCard": "#1A1A1E",
+          "surfaceFlyout": "#202024",
+          "danger": "#EF8370",
+          "iconFolder": "#E3B274",
+          "iconFile": "#A8A096",
+          "scrollbarThumb": "#FFF1DC2E",
+          "headerBackground": "#17171A",
+          "tabBackground": "#0E0E10",
+          "tabActiveBackground": "#141416",
+          "statusBackground": "#141416",
+          "addressBackground": "#18181B",
+          "surfacePaneInactive": "#FFFFFFB8",
+          "fillInputDisabled": "#FFF1DC08",
+          "accentHover": "#E8B571",
+          "accentPressed": "#C98E45",
+          "accentText": "#1E1407",
+          "success": "#8FD6A8",
+          "warning": "#EBC46B",
+          "info": "#9DB8D6"
+        },
+        "metrics": {
+          "radiusWindow": 10,
+          "radiusControl": 6,
+          "radiusFlyout": 10
+        },
+        "material": {
+          "effect": "acrylic-material"
+        },
+        "appearance": {
+          "contrast": "standard",
+          "selection": "bar",
+          "tabs": "line",
+          "icons": {
+            "twoTone": false,
+            "stroke": 1.5,
+            "tones": {
+              "nav": "#E0A458",
+              "clip": "#D9B98A",
+              "new": "#8FD6A8",
+              "edit": "#EBC46B",
+              "danger": "#EF8370",
+              "view": "#9DB8D6",
+              "place": "#E3B274"
+            }
+          }
+        },
+        "layout": "one-row",
+        "iconTheme": "files"
+      }
+    ],
+    "iconThemes": [
+      {
+        "id": "files",
+        "name": {
+          "zh": "夜灯 · 霓虹图标",
+          "en": "Lamplight neon icons"
+        },
+        "base": "fallback",
+        "defaultFolder": "icons/folder.svg",
+        "defaultFile": "icons/file.svg",
+        "fileExtensions": {
+          ".md": "icons/md.svg",
+          ".html": "icons/html.svg",
+          ".htm": "icons/html.svg"
+        }
+      }
+    ]
+  }
+}

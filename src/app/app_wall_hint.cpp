@@ -2,7 +2,7 @@
 #include "app_internal.h"
 #include "../fs/fs_enum.h"
 #include "../ui/view_layout.h"
-#include "../ui/wall_aspects.h"
+#include "folder_view_prefs.h"
 #include <cwctype>
 #include <string>
 #include <unordered_set>
@@ -12,12 +12,12 @@ namespace {
 
 constexpr ULONGLONG kShowMs = 9000;
 constexpr ULONGLONG kFadeMs = 250;     // the renderer fades out in 200 ms
-constexpr double kPhotoShare = 0.7;
 constexpr size_t kMinPictures = 6;     // a couple of images is not a photo folder
 
 struct WallHint {
     const app::Tab* tab = nullptr;     // the card's tab; null = no card
     std::wstring folder;
+    bool checked = false;
     ULONGLONG since = 0;
     ULONGLONG until = 0;               // hide time; 0 = showing
     // Last listing counted, so a folder is counted once per snapshot.
@@ -61,15 +61,28 @@ bool GridView(const app::Tab& tab) {
 
 }  // namespace
 
+bool IsPhotoWallFolder(const std::vector<fs::DirEntry>& entries) {
+    if (entries.size() < kMinPictures) return false;
+    // Count against the entire listing, including subfolders. Stop as soon as
+    // either outcome is certain, without opening any file or decoding a thumbnail.
+    const size_t needed = (std::max)(kMinPictures, (entries.size() * 7 + 9) / 10);
+    size_t remaining = entries.size(), pictures = 0;
+    for (const auto& e : entries) {
+        if (!e.is_dir && app::IsPictureName(e.name) && ++pictures >= needed) return true;
+        if (pictures + --remaining < needed) return false;
+    }
+    return false;
+}
+
 void UpdateWallHint(AppState& s) {
     WallHint& h = Hint();
     const ULONGLONG now = GetTickCount64();
     if (h.tab && h.until && now >= h.until + kFadeMs) h.tab = nullptr;
     app::Tab* tab = ActiveTab(s);
     if (h.tab && !h.until &&
-        (tab != h.tab || tab->current_path != h.folder || !GridView(*tab) || !s.appPrefs.photo_wall_hint))
+        (tab != h.tab || tab->current_path != h.folder || !GridView(*tab) || !s.appPrefs.photo_wall_hint || s.appPrefs.photo_wall_auto))
         Hide(s);
-    if (!s.appPrefs.photo_wall_hint || !ShotAllows(s) || !tab || tab->loading || !tab->snapshot ||
+    if (s.appPrefs.photo_wall_auto || !s.appPrefs.photo_wall_hint || !ShotAllows(s) || !tab || tab->loading || !tab->snapshot ||
         !GridView(*tab) || tab->current_path.empty() || fs::IsVirtualPath(tab->current_path))
         return;
     if (tab == h.counted_tab && tab->snapshot.get() == h.counted_snapshot) return;
@@ -77,11 +90,8 @@ void UpdateWallHint(AppState& s) {
     h.counted_snapshot = tab->snapshot.get();
     std::wstring key = FolderKey(tab->current_path);
     if (h.offered.contains(key)) return;
-    const auto& entries = *tab->snapshot;
-    size_t pictures = 0;
-    for (const auto& e : entries)
-        if (ui::IsWallPicture(e.name, e.is_dir)) ++pictures;
-    if (pictures < kMinPictures || static_cast<double>(pictures) < entries.size() * kPhotoShare) return;
+    if (!IsPhotoWallFolder(*tab->snapshot)) return;
+    h.checked = false;
     h.offered.insert(std::move(key));
     h.tab = tab;
     h.folder = tab->current_path;
@@ -96,6 +106,7 @@ void UpdateWallHint(AppState& s) {
 void FillWallHint(const app::Tab& tab, ui::PaneViewModel& out) {
     const WallHint& h = Hint();
     if (h.tab != &tab || tab.current_path != h.folder) return;
+    out.wall_hint_checked = h.checked;
     out.wall_hint_since = h.since;
     out.wall_hint_until = h.until;
 }
@@ -108,6 +119,14 @@ void WallHintTimer(AppState& s) {
 void WallHintSwitch(AppState& s) {
     Hide(s);
     ShowIconWall(s, true);
+}
+
+void WallHintAuto(AppState& s) {
+    auto& h = Hint();
+    if (!h.tab || h.until || h.tab != ActiveTab(s) || h.folder != h.tab->current_path || s.appPrefs.photo_wall_auto) return;
+    h.checked = true;
+    Hide(s);
+    TogglePhotoWallDefault(s, true);
 }
 
 void WallHintNever(AppState& s) {

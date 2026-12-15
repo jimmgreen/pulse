@@ -1,4 +1,5 @@
 // Included only by the isolated, private-desktop settings review hook.
+#include "menu_usage.h"
 namespace {
 thread_local pulse::ui::FluentMenu* tree_test_menu = nullptr;
 thread_local HWND tree_test_dialog = nullptr;
@@ -35,6 +36,72 @@ void RunSystemCtxTreeUiChecks(pulse::AppState& state, const std::filesystem::pat
     using namespace pulse::app;
     ContextMenuPrefs prefs;
     prefs.persist = false;
+    prefs.menu_layout = MenuLayout::Full;  // the organizer checks read the unfolded rows
+    {
+        // Folded menu (#ctx-pin-plus): 精简 keeps the everyday rows and the
+        // tail on the first level and folds the rest into 「更多」.
+        ContextMenuPrefs fold_prefs;
+        fold_prefs.persist = false;
+        auto row = [](int command, const wchar_t* text) {
+            ui::FluentMenuItem it; it.command = command; it.text = text; return it;
+        };
+        const std::vector<ui::FluentMenuItem> rows = {
+            row(CmdOpen, L"Open"), row(CmdCopyPath, L"Copy path"), row(CmdOpenTerminal, L"Terminal"),
+            row(CmdProperties, L"Properties"), row(CmdUndo, L"Undo"),
+            row(CmdShellComBase + 1, L"Send to"), row(CmdShellComBase + 2, L"7-Zip") };
+        std::vector<FoldShellInfo> shell(2);
+        shell[0].text = L"Send to"; shell[0].group = FoldGroup::Windows;
+        shell[1].text = L"7-Zip"; shell[1].group = FoldGroup::Software;
+        FoldContext context;
+        context.layout = &fold_prefs;
+        context.live = &fold_prefs;
+        FoldSession session;
+        auto folded = FoldContextMenu(rows, 5, shell, context, session);
+        const bool shape = folded.size() == 5 && folded[0].command == CmdOpen && folded[1].command == CmdCopyPath &&
+            folded[2].instant_flyout && folded[3].command == CmdProperties && folded[4].command == CmdUndo;
+        check(shape, "compact fold keeps open, copy path and the tail on the first level");
+        int folded_commands = 0, headings = 0;
+        if (shape) for (const auto& child : folded[2].children) {
+            folded_commands += child.command == CmdOpenTerminal || child.command == CmdShellComBase + 1 ||
+                               child.command == CmdShellComBase + 2;
+            headings += child.heading;
+        }
+        check(shape && folded_commands == 3 && headings == 3 &&
+              folded[2].children.back().command == CmdSettingsContextMenu &&
+              IsCtxPinCommand(folded[1].trailing_command) && IsCtxPinCommand(folded[2].children[1].trailing_command),
+              "「更多」 groups Pulse / Windows / software rows, every row has a pin, manage row last");
+        const std::wstring terminal = L"b:" + std::wstring(BuiltinMenuKey(BuiltinMenuItem::Terminal));
+        ContextMenuPrefs live = fold_prefs;
+        live.SetRowPlacement(terminal, MenuPlacement::Top);
+        context.live = &live;
+        folded = FoldContextMenu(rows, 5, shell, context, session);
+        bool pinned_state = false;
+        if (folded.size() == 5) for (const auto& child : folded[2].children)
+            pinned_state |= child.command == CmdOpenTerminal && child.trailing_lit && !child.detail.empty();
+        check(folded.size() == 5 && pinned_state, "a pin while open changes the row state, not the shape");
+        context.layout = &live;
+        folded = FoldContextMenu(rows, 5, shell, context, session);
+        check(folded.size() == 6 && folded[2].command == CmdOpenTerminal, "the pinned row is on the first level at the next open");
+        fold_prefs.ApplyMenuLayout(MenuLayout::Full);
+        context.layout = context.live = &fold_prefs;
+        const auto full = FoldContextMenu(rows, 5, shell, context, session);
+        check(full.size() == rows.size() + 1 && full.back().command == CmdSettingsContextMenu &&
+              full[2].command == CmdOpenTerminal && full[3].command == CmdProperties,
+              "完整 is the unfolded menu with the manage row last");
+        live.SetRowPlacement(L"s:7-zip", MenuPlacement::Hidden);
+        ContextMenuPrefs back;
+        check(back.FromJson(live.ToJson()) && back.RowPlacement(terminal) == MenuPlacement::Top &&
+              back.RowPlacement(L"s:7-zip") == MenuPlacement::Hidden && back.menu_layout == MenuLayout::Compact,
+              "placements persist through context_menu.json");
+        MenuUsage usage;
+        usage.Record(L"b:x", 100, 1);
+        usage.Record(L"b:x", 101, 2);
+        usage.Record(L"s:y", 101, 3);
+        MenuUsage reread;
+        check(usage.Count(L"b:x", 101) == 2 && usage.Recent(3, 101).front() == L"s:y" &&
+              usage.Count(L"b:x", 140) == 0 && reread.FromJson(usage.ToJson()) && reread.Count(L"b:x", 101) == 2,
+              "usage counts the last 30 days and persists");
+    }
     ContextMenuController controller;
     ContextMenuController::ShellOperations operations;
     operations.query = [](auto, HWND, bool, bool, auto) { return 71u; };

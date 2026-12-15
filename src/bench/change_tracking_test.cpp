@@ -1,4 +1,5 @@
 #include "../index/change_tracking.h"
+#include "../index/change_session.h"
 #include "../ipc/protocol.h"
 #include <fstream>
 #include <windows.h>
@@ -54,6 +55,7 @@ int LogSuite(const std::filesystem::path& base) {
     namespace fs = std::filesystem;
     int failures = 0;
     auto check = [&](bool ok, const char* name) { std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", name); failures += !ok; };
+
     const auto root = base / L"log";
     fs::create_directories(root);
     const auto file = root / L"changes-log.bin", log = root / L"changes-log.bin.log";
@@ -123,6 +125,72 @@ int wmain(int argc, wchar_t** argv) {
     std::filesystem::create_directories(root);
     int failures = 0;
     auto check = [&](bool ok, const char* name) { std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", name); failures += !ok; };
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--sleep-only") {
+        const auto scope = L"Local\\Pulse.Tracking.Test." + std::to_wstring(GetCurrentProcessId());
+        const std::wstring owner = L"S-1-5-18-17";
+        const auto name = ChangeSession::Name(owner, scope);
+        ChangeTracker first;
+        first.Open(root.wstring());
+        first.Lease(owner, true);
+        const auto start = first.ActiveSince(owner);
+        first.Flush();
+        ChangeSession client, offer;
+        check(offer.Offer(name, owner, start, true) && client.Hold(name), "client holds its logon ticket");
+        offer.SetRelay(1u << 7);
+        offer.Reset();
+        ChangeTracker resumed;
+        resumed.Open(root.wstring());
+        ChangeSession::Restore(resumed, root.wstring(), scope);
+        resumed.Gap({}, 1u << 7);
+        check(resumed.ActiveSince(owner) == start &&
+            resumed.Summaries(owner, {L"C:\\fixture"}).state == ChangeState::Available,
+            "restore happens before replay without a false gap");
+        ChangeRecord record;
+        record.time = start - 1; record.path = L"C:\\fixture\\outside";
+        resumed.Record(record);
+        record.kind = ChangeKind::Renamed; record.time = start;
+        record.path = L"C:\\fixture\\after"; record.old_path = L"C:\\fixture\\before";
+        resumed.Record(record);
+        resumed.Lease(owner, false);
+        record = {}; record.time = start; record.kind = ChangeKind::Deleted;
+        record.path = L"C:\\fixture\\gone"; resumed.Record(record);
+        record.time = ChangeTracker::Now() + 10;
+        record.path = L"C:\\fixture\\disabled"; resumed.Record(record);
+        resumed.FinishReplay(true);
+        record.time = start; record.path = L"C:\\fixture\\late"; resumed.Record(record);
+        resumed.Flush();
+        ChangeTracker next;
+        next.Open(root.wstring());
+        check(!next.Resume(owner, start), "a released journal rejects an old ticket");
+        next.Lease(owner, true);
+        const auto details = next.Details(owner, L"C:\\fixture", 0, 0, 200);
+        check(details.records.size() == 2 && details.records[0].kind == ChangeKind::Deleted &&
+              details.records[1].kind == ChangeKind::Renamed && details.records[1].old_path.ends_with(L"before"),
+              "only the observed rename and deletion survive delayed replay and restart");
+        next.Flush();
+        ChangeTracker interrupted;
+        interrupted.Open(root.wstring());
+        check(interrupted.Resume(owner, next.ActiveSince(owner)), "a current ticket can resume a fresh lease");
+        interrupted.FinishReplay(false);
+        check(interrupted.Summaries(owner, {L"C:\\fixture"}).state == ChangeState::Gap,
+              "journal loss is visible as an incomplete interval");
+        client.Reset();
+        ChangeTracker gone;
+        gone.Open(root.wstring());
+        ChangeSession::Restore(gone, root.wstring(), scope);
+        check(!gone.ActiveSince(owner), "persisted active bit alone never grants observation");
+        ChangeTracker users;
+        users.Lease(L"one", true); users.Lease(L"two", true);
+        ChangeRecord local; local.path = L"H:\\team\\private.txt";
+        users.Record(local, L"one");
+        users.Gap(L"one");
+        const auto one = users.Details(L"one", L"H:\\team", 0, 0, 20);
+        const auto two = users.Details(L"two", L"H:\\team", 0, 0, 20);
+        check(one.records.size() == 1 && one.state == ChangeState::Gap && two.records.empty() &&
+              two.state == ChangeState::Available, "watch events and overflow are confined to the authenticated owner");
+        if (!failures) std::filesystem::remove_all(root);
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::wstring_view(argv[1]) == L"--log-only") {
         failures += LogSuite(root);
         std::filesystem::remove_all(root);
@@ -217,6 +285,12 @@ int wmain(int argc, wchar_t** argv) {
     tracker.Lease(L"rename", true);
     ChangeRecord renamed; renamed.path = L"C:\\rename\\new.txt"; renamed.old_path = L"C:\\rename\\old.txt";
     renamed.kind = ChangeKind::Renamed; renamed.file_id = 91; tracker.Record(renamed);
+    ChangeRecord repeated = renamed;
+    repeated.old_path = repeated.path;
+    tracker.Record(repeated);
+    const auto after_close = tracker.Details(L"rename", L"C:\\rename", 0, 0, 200);
+    check(after_close.records.size() == 1 && after_close.records[0].old_path == renamed.old_path &&
+          after_close.records[0].path == renamed.path, "repeated rename in a close record keeps the real source");
     renamed.kind = ChangeKind::Modified; renamed.old_path.clear(); tracker.Record(renamed);
     auto renamed_result = tracker.Details(L"rename", L"C:\\rename", 0, 0, 200);
     check(renamed_result.records.size() == 1 && renamed_result.records[0].kind == ChangeKind::Renamed &&

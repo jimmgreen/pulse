@@ -35,7 +35,7 @@
             if (std::any_of(selected.begin(), selected.end(), [&](const auto& p) { return SamePickerPath(p, entries_[i].path); }))
                 selected_set_.insert(static_cast<int>(i));
         }
-        anchor_ = selected_;
+        anchor_ = selected_set_.contains(selected_) ? selected_ : -1;
         if (!rename_path_.empty()) {
             rename_index_ = -1;
             for (size_t i = 0; i < entries_.size(); ++i)
@@ -60,9 +60,7 @@
             auto options = options_;
             // Main details-tree children inherit the visible parent's sort, not a
             // different per-folder view. Rebind the folder for tag/path keys.
-            options.order_entries = [order = order_, path](auto& entries, const auto& rows) {
-                app::OrderPickerEntries(entries, rows, path, order);
-            };
+            options.order_entries = PickerRowOrder(order_, path, columns_.media_columns);
             tree_loader_->Load(tree_active_, path, mode_, std::move(options));
             break;
         }

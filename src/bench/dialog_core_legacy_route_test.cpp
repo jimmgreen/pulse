@@ -3,7 +3,7 @@
 // (--picker-host): it answers without UI, so every Pulse takeover is checked by
 // its result. Dialogs run on a private desktop; native fallbacks are cancelled.
 //
-//   pulse_dialog_core_legacy_route_test.exe <PulseDialogCore64.dll>
+//   pulse_dialog_core_legacy_route_test.exe <PulseDialogCore64.dll> [--supported-only | --supported-case NAME]
 #include "../shell_bridge/dialog_core_abi.h"
 #include "../common/dialog_auto_registration.h"
 #include "../ipc/picker_session.h"
@@ -101,7 +101,8 @@ bool SamePath(const std::wstring& a, const fs::path& b) {
     return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
 }
 
-void RunCases(const std::wstring& core_path, const std::wstring& self) {
+void RunCases(const std::wstring& core_path, const std::wstring& self, bool supported_only, const std::wstring& selected) {
+    const auto run = [&](const wchar_t* name) { return selected.empty() || selected == name; };
     const auto dir = FixtureDir(GetCurrentProcessId());
     std::error_code created;
     fs::create_directories(dir, created);
@@ -109,8 +110,12 @@ void RunCases(const std::wstring& core_path, const std::wstring& self) {
     Check(!created && fs::exists(dir / L"pick.txt"), "isolated fixture folder");
 
     g_desktop = CreateDesktopW((L"PulseCoreLegacy" + std::to_wstring(GetCurrentProcessId())).c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
-    Check(g_desktop && SetThreadDesktop(g_desktop), "private desktop for every dialog");
-    if (!g_desktop) return;
+    const bool private_desktop_ready = g_desktop && SetThreadDesktop(g_desktop);
+    Check(private_desktop_ready, "private desktop for every dialog");
+    if (!private_desktop_ready) {
+        if (g_desktop) CloseDesktop(g_desktop);
+        return; // Never fall back to the user's interactive desktop.
+    }
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     std::thread watchdog(Watchdog);
 
@@ -136,7 +141,7 @@ void RunCases(const std::wstring& core_path, const std::wstring& self) {
     // read-only checkbox and missing-file Open, which need the remote V2 UI host
     // (pulse.exe --picker-remote-host).
     // Plain W Open is taken over: the host's file comes back, no native window.
-    {
+    if (run(L"open-w")) {
         wchar_t file[MAX_PATH]{};
         OPENFILENAMEW ofn{}; ofn.lStructSize = sizeof(ofn); ofn.lpstrFile = file; ofn.nMaxFile = MAX_PATH;
         ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
@@ -148,7 +153,7 @@ void RunCases(const std::wstring& core_path, const std::wstring& self) {
         Check(CommDlgExtendedError() == 0, "CommDlgExtendedError is 0 after a Pulse acceptance");
     }
     // Pulse cancel stays a cancel: FALSE, no extended error, no native retry.
-    {
+    if (run(L"cancel")) {
         wchar_t file[MAX_PATH]{};
         OPENFILENAMEW ofn{}; ofn.lStructSize = sizeof(ofn); ofn.lpstrFile = file; ofn.nMaxFile = MAX_PATH;
         ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
@@ -159,7 +164,7 @@ void RunCases(const std::wstring& core_path, const std::wstring& self) {
         Check(!ok && CommDlgExtendedError() == 0 && g_native.load() == native, "Pulse cancel returns FALSE without a native retry");
     }
     // A Save.
-    {
+    if (run(L"save-a")) {
         char file[MAX_PATH]{};
         OPENFILENAMEA ofn{}; ofn.lStructSize = sizeof(ofn); ofn.lpstrFile = file; ofn.nMaxFile = MAX_PATH;
         ofn.Flags = OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
@@ -170,8 +175,31 @@ void RunCases(const std::wstring& core_path, const std::wstring& self) {
         Check(ok && SamePath(wide, dir / L"saved.txt") && g_native.load() == native,
             "GetSaveFileNameA returns the Pulse host's save path without a native window");
     }
+    const auto extended_supported = [&] {
+      if (run(L"open-a")) {
+        char file[MAX_PATH]{};
+        OPENFILENAMEA open{}; open.lStructSize = sizeof(open); open.lpstrFile = file; open.nMaxFile = MAX_PATH;
+        open.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
+        const unsigned native = g_native.load();
+        const BOOL opened = GetOpenFileNameA(&open);
+        wchar_t wide[MAX_PATH]{};
+        MultiByteToWideChar(CP_ACP, 0, file, -1, wide, MAX_PATH);
+        Check(opened && SamePath(wide, dir / L"pick.txt") && g_native.load() == native,
+              "GetOpenFileNameA returns the Pulse host's file without a native window");
+      }
+      if (run(L"save-w")) {
+        const unsigned native = g_native.load();
+        wchar_t chosen[MAX_PATH]{};
+        OPENFILENAMEW save{}; save.lStructSize = sizeof(save); save.lpstrFile = chosen; save.nMaxFile = MAX_PATH;
+        save.Flags = OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
+        const BOOL saved = GetSaveFileNameW(&save);
+        Check(saved && SamePath(chosen, dir / L"saved.txt") && g_native.load() == native &&
+              !fs::exists(dir / L"saved.txt"),
+              "GetSaveFileNameW returns the Pulse host's save path without a native window or file creation");
+      }
+    };
     // SHBrowseForFolderW.
-    {
+    if (run(L"folder")) {
         wchar_t name[MAX_PATH]{};
         BROWSEINFOW bi{}; bi.pszDisplayName = name; bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
         const unsigned native = g_native.load();
@@ -182,7 +210,7 @@ void RunCases(const std::wstring& core_path, const std::wstring& self) {
     }
     // SHBrowseForFolderW with BIF_NONEWFOLDERBUTTON + callback requires V2; must NOT
     // silently drop callback/policy onto the basic pulse.exe bridge route.
-    {
+    if (run(L"native-folder-callback")) {
         wchar_t name[MAX_PATH]{};
         BROWSEINFOW bi{}; bi.pszDisplayName = name;
         bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_NONEWFOLDERBUTTON;
@@ -194,6 +222,8 @@ void RunCases(const std::wstring& core_path, const std::wstring& self) {
             "SHBrowseForFolderW with callback/hide-new-folder preserves V2 policy and falls back to native callback");
         if (result) CoTaskMemFree(result);
     }
+    if (supported_only) extended_supported();
+    if (!supported_only) {
     // Live disabled:true in active-bridge.json revokes legacy sink takeover without unloading Core.
     {
         { std::ofstream(bridge_root / L"active-bridge.json", std::ios::trunc) << "{\"schema\":1,\"generation\":2,\"disabled\":true}"; }
@@ -258,14 +288,17 @@ void RunCases(const std::wstring& core_path, const std::wstring& self) {
         Check(!ok && CommDlgExtendedError() == 0 && g_native.load() == native + 1,
             "custom-control Open without a V2 host falls back to exactly one native dialog");
     }
-    // Unsupported structure: declined before UI, the original API keeps its own error.
-    {
+    }
+    // Safe even in --supported-only: malformed structure reaches the original
+    // API but cannot open UI or reach the fixture registry branches above.
+    if (run(L"native-invalid")) {
         wchar_t file[MAX_PATH]{};
         OPENFILENAMEW ofn{}; ofn.lStructSize = 0; ofn.lpstrFile = file; ofn.nMaxFile = MAX_PATH;
         const unsigned native = g_native.load();
         Check(!GetOpenFileNameW(&ofn) && CommDlgExtendedError() == CDERR_STRUCTSIZE && g_native.load() == native,
             "bad structure size returns native CDERR_STRUCTSIZE without a window");
     }
+    if (!supported_only) {
     // Hook customization: no verified hook host, so the untouched OPENFILENAME
     // reaches the original API, whose hook procedure runs.
     {
@@ -278,14 +311,16 @@ void RunCases(const std::wstring& core_path, const std::wstring& self) {
         Check(!ok && CommDlgExtendedError() == 0 && g_hook_calls.load() == 1 && g_native.load() > native,
             "hook dialog falls back to the original API and its hook runs once");
     }
+    }
 
     g_stop = true;
     watchdog.join();
     if (table.shutdown) table.shutdown();
-    const auto core_name = fs::path(core_path).filename().wstring();
     if (core) FreeLibrary(core);
     // Stub-managed Core must not pin itself or leave legacy DirectReveal detours into freed pages.
-    Check(GetModuleHandleW(core_name.c_str()) == nullptr, "stub-managed Core unloads cleanly via FreeLibrary");
+    // Match the supplied image; a second Core with the same basename must not
+    // contaminate the result on a workstation with Pulse already installed.
+    Check(GetModuleHandleW(core_path.c_str()) == nullptr, "supplied stub-managed Core unloads cleanly via FreeLibrary");
     (void)SHOpenFolderAndSelectItems(nullptr, 0, nullptr, 0);
     Check(true, "shell32 DirectReveal entry remains safe after Core FreeLibrary");
     CoUninitialize();
@@ -296,14 +331,24 @@ void RunCases(const std::wstring& core_path, const std::wstring& self) {
 
 int wmain(int argc, wchar_t** argv) {
     if (argc >= 4 && std::wstring(argv[1]) == L"--picker-host") return Host(argv[2], argv[3]);
-    if (argc != 2) { std::puts("usage: pulse_dialog_core_legacy_route_test <PulseDialogCore.dll>"); return 2; }
+    std::wstring selected;
+    if (argc == 4 && wcscmp(argv[2], L"--supported-case") == 0) {
+        const std::set<std::wstring> cases{L"open-w", L"open-a", L"save-w", L"save-a", L"folder", L"cancel",
+            L"native-folder-callback", L"native-invalid"};
+        if (cases.count(argv[3])) selected = argv[3];
+    }
+    const bool supported_only = !selected.empty() || (argc == 3 && wcscmp(argv[2], L"--supported-only") == 0);
+    if (argc != 2 && !supported_only) {
+        std::puts("usage: pulse_dialog_core_legacy_route_test <PulseDialogCore.dll> [--supported-only | --supported-case NAME]");
+        return 2;
+    }
     setvbuf(stdout, nullptr, _IONBF, 0);
     wchar_t self[MAX_PATH]{};
     GetModuleFileNameW(nullptr, self, MAX_PATH);
     const auto fixture = fs::absolute(L"bench_data") / (L"core-legacy-route-" + std::to_wstring(GetCurrentProcessId()));
     SetEnvironmentVariableW(kFixtureVariable, fixture.c_str());
     // Window creation must start on a thread that owns no windows yet.
-    std::thread worker(RunCases, std::wstring(argv[1]), std::wstring(self));
+    std::thread worker(RunCases, fs::absolute(argv[1]).wstring(), std::wstring(self), supported_only, selected);
     worker.join();
     // The Core writes this process's diagnostics file; keep it only as failure evidence.
     wchar_t local[MAX_PATH]{};
@@ -312,6 +357,7 @@ int wmain(int argc, wchar_t** argv) {
         if (failures) std::printf("log=%ls\n", log.c_str());
         else { std::error_code ignored; fs::remove(log, ignored); }
     }
-    std::printf("CORE_LEGACY_ROUTE failures=%u\n", failures);
+    std::printf("CORE_LEGACY_ROUTE mode=%s case=%ls failures=%u\n", supported_only ? "supported-only" : "full",
+        selected.empty() ? L"all" : selected.c_str(), failures);
     return failures ? 1 : 0;
 }

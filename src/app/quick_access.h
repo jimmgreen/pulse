@@ -13,6 +13,11 @@ void ShowQuickAccessAddMenu(AppState& s, POINT point);
 // 编辑快速访问: the panel that shows or hides the built-in links, reorders them
 // together with the pinned folders, removes pins and adds folders.
 void ShowQuickAccessEditor(AppState& s, POINT point);
+// Built-in folder links (桌面, 下载, 文档, 图片, 音乐, 视频): 位置 › 更改位置… /
+// 还原默认位置, and 管理库… for the ones in a Windows library. The handler
+// returns true when `command` was one of these.
+void AppendKnownFolderMenu(const AppState& s, std::vector<ui::FluentMenuItem>& items, int builtin);
+bool HandleKnownFolderMenuCommand(AppState& s, int command, int builtin, POINT point);
 // Layout key of each row of the quick-access sidebar group (see
 // MergeQuickAccessOrder); empty for rows that do not move (the Git project row).
 std::vector<std::wstring> QuickAccessGroupRowKeys(const AppState& s, const ui::SidebarGroup& group);
@@ -22,6 +27,9 @@ std::wstring QuickAccessRowKey(const AppState& s, const ui::WindowViewModel& vm,
                                int section, int item);
 // Drops the dragged quick-access row `key` into gap `gap` of the visible rows.
 void CommitQuickAccessDrag(AppState& s, const std::wstring& key, size_t gap);
+// Resolve both paths against the current order, even if a picker snapshot went stale.
+bool MoveQuickAccessRelative(AppState& s, const std::wstring& source,
+                             const std::wstring& anchor, bool after);
 enum class ShortcutDragSource { QuickAccess, FavoriteFolder, FavoriteFile };
 bool IsQuickAccessDropArea(const ui::HitTestResult& hit);
 // These consume collection targets even when the shortcut is ineligible or
@@ -44,6 +52,6 @@ std::vector<ui::FluentMenuItem> BuildWorkspaceMenuItems(AppState& s, int index);
 std::vector<ui::FluentMenuItem> BuildWorkspacePaneMenuItems(const AppState& s, int workspace, int pane);
 void ShowWorkspacePaneMenu(AppState& s, int workspace, int pane, POINT point);
 void ShowWorkspaceMenu(AppState& s, int index, POINT point);
-// Right-click on a pinned network location row: open, unpin (#236).
-void ShowNetworkPlaceMenu(AppState& s, const std::wstring& unc, POINT point);
+// Handle a right-click on a Pulse pin or a Windows-imported network location.
+bool ShowNetworkPlaceMenu(AppState& s, const std::wstring& path, POINT point);
 }

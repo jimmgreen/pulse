@@ -72,6 +72,10 @@ HRESULT NativeMenuSurface::Initialize(HWND hwnd, ID2D1DeviceContext* dc, bool da
     SetWindowLongPtrW(hwnd, GWL_EXSTYLE,
         (original_ex_style_ & ~WS_EX_LAYERED) | WS_EX_NOREDIRECTIONBITMAP);
     ApplyWindowEffect(hwnd, WindowEffect::None, dark);
+    // DWM's own popup transition can temporarily substitute unsampled pixels
+    // for the host backdrop, even though the command surface was submitted.
+    const BOOL disable_transitions = TRUE;
+    DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &disable_transitions, sizeof(disable_transitions));
     try { backdrop_ = factory(hwnd); } catch (...) { backdrop_.reset(); }
     if (!backdrop_) {
         Reset();
@@ -115,8 +119,6 @@ HRESULT NativeMenuSurface::Present(ID2D1DeviceContext* dc, ID2D1Bitmap1* bitmap,
     if (!Ready() || !dc || !bitmap) return E_UNEXPECTED;
     if (fail_present_for_testing_) return E_FAIL;
     const auto size = bitmap->GetPixelSize();
-    if (!backdrop_ || !backdrop_->Update(size.width, size.height, radius)) return E_FAIL;
-    timing.Mark("backdrop_update");
     HRESULT hr = S_OK;
     if (size.width != width_ || size.height != height_) {
         buffer_.reset();
@@ -136,6 +138,8 @@ HRESULT NativeMenuSurface::Present(ID2D1DeviceContext* dc, ID2D1Bitmap1* bitmap,
     timing.Mark("resize_buffer");
     SetWindowPos(hwnd_, nullptr, origin.x, origin.y, static_cast<int>(width_), static_cast<int>(height_),
         SWP_NOZORDER | SWP_NOACTIVATE);
+    if (!backdrop_ || !backdrop_->Update(size.width, size.height, radius)) return E_FAIL;
+    timing.Mark("backdrop_update");
     ComPtr<ID2D1Image> previous;
     dc->GetTarget(&previous);
     float dpi_x = 96, dpi_y = 96;

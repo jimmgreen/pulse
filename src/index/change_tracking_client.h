@@ -5,13 +5,15 @@
 #include <mutex>
 #include <thread>
 #include <deque>
+#include <functional>
 #include <unordered_map>
 
 namespace pulse::index {
 class ChangeTrackingClient {
 public:
     ~ChangeTrackingClient() { Stop(); }
-    void Start(HWND notify, UINT message);
+    void Start(HWND notify, UINT message, std::function<void()> wake = {},
+               std::wstring test_pipe = {}, std::wstring test_root = {});
     void Stop();
     void SetEnabled(bool enabled);
     void QuerySummaryAsync(std::vector<std::wstring> paths, uint64_t since, uint32_t id);
@@ -25,6 +27,8 @@ private:
     std::mutex mutex_;
     std::condition_variable cv_;
     std::thread worker_;
+    std::function<void()> wake_;
+    std::wstring test_pipe_, test_root_;
     HANDLE cancel_ = nullptr;
     HWND notify_ = nullptr;
     UINT message_ = 0;

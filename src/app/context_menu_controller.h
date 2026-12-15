@@ -2,6 +2,7 @@
 
 #include "context_menu.h"
 #include "context_menu_prefs.h"
+#include "context_menu_fold.h"
 #include "ctx_layout_cache.h"
 #include "ctx_menu_timing.h"
 #include "shell_verbs.h"
@@ -16,6 +17,9 @@
 #include <vector>
 
 namespace pulse::app {
+
+void InsertNativeContextRows(std::vector<ui::FluentMenuItem>& items,
+                             std::vector<ui::FluentMenuItem> rows);
 
 // What one reconciliation did to an open menu (ReconcileCtxDisplay).
 struct CtxReconcileStats {
@@ -79,10 +83,11 @@ public:
     // The current rows mapped onto the open menu (ReconcileCtxDisplay). Pass
     // the result to CommitDisplay once the menu took it. Late rows wait for
     // the complete answer or kLateBatchMs after the first of them, so a cold
-    // menu grows in one step rather than once per partial answer.
+    // menu grows in one step rather than once per partial answer. An actively
+    // targeted menu can patch existing commands without inserting new rows.
     static constexpr uint64_t kLateBatchMs = 350;
     std::vector<ui::FluentMenuItem> ReconcileDisplay(ContextMenuPrefs& prefs, bool& prefs_changed,
-                                                     uint64_t now);
+                                                     uint64_t now, bool allow_growth = true, bool explicit_reflow = false);
     void CommitDisplay(std::vector<ui::FluentMenuItem> shown);
     bool TryReplaceBaseFlyout(const std::wstring& text,
         std::vector<ui::FluentMenuItem> children, ContextMenuPrefs& prefs,
@@ -171,6 +176,17 @@ public:
     std::map<std::wstring, std::vector<std::wstring>> ComHandlerLabels() const;
 
     void OpenMenu(std::vector<ui::FluentMenuItem> base_items);
+    // Folded menu (#ctx-pin-plus). A 📌 command of the open menu: flips the
+    // row between the first level and 「更多」 in `prefs` (shown as a row
+    // state; the menu changes shape at its next open). `text` gets the label.
+    bool TogglePin(ContextMenuPrefs& prefs, int command, std::wstring& text, bool& now_top);
+    // Its row's state for the row popover: false when `command` is no pin.
+    bool PinState(const ContextMenuPrefs& prefs, int command, std::wstring& text, bool& now_top) const;
+    // 隐藏 from the row popover: Pulse rows by their switch, others by placement.
+    bool HidePinRow(ContextMenuPrefs& prefs, int command, std::wstring& text);
+    // Counts the use of `command` for the row it belongs to (menu_usage).
+    void RecordUsage(int command) const;
+    std::wstring UsageKeyForCommand(int command) const;
     // A deferred provider may add rows, but may not reposition existing rows.
     void DeferBaseItems(std::function<std::vector<ui::FluentMenuItem>()> resolve);
     bool AppendDeferredBaseItems();
@@ -178,6 +194,7 @@ public:
     void NotePatchedDisplay() { menu_com_items_ = com_items_; menu_static_verbs_ = static_verbs_; }
     void CloseMenu() noexcept {
         menu_open_ = false;
+        fold_layout_valid_ = false;
         shown_.clear();
         may_grow_at_open_ = false;
         deferred_base_items_ = {};
@@ -226,6 +243,13 @@ private:
     std::function<std::vector<ui::FluentMenuItem>()> deferred_base_items_;
     bool deferred_base_items_pending_ = false;
     std::vector<ui::FluentMenuItem> shown_;  // rows on screen (BuildOpenDisplay)
+    std::vector<ui::FluentMenuItem> ShownWithPinnedHere(const std::vector<ui::FluentMenuItem>& fresh) const;
+    // Folded menu: placements and 「最近用过」 frozen at the open, the pin
+    // slots and command->row table of the menu on screen.
+    ContextMenuPrefs fold_layout_;
+    bool fold_layout_valid_ = false;
+    std::vector<std::wstring> fold_recent_;
+    mutable FoldSession fold_;
     bool may_grow_at_open_ = false;          // MayGrowAfterOpen at the first frame
     uint64_t late_since_ = 0;                // first withheld late row (0 = none)
     CtxReconcileStats reconcile_stats_;      // committed: late rows so far, greyed now
@@ -257,6 +281,14 @@ private:
         uint64_t since = 0;
     };
     Draining draining_;
+    // The click owns its original query even if another menu opens. Keep
+    // only the requested leaf, never the popup or its callbacks.
+    struct ArchiveClick {
+        ops::ShellMenuItem leaf;
+        std::wstring parent;
+        uint64_t since;
+    };
+    std::unordered_map<uint32_t, ArchiveClick> archive_clicks_;
     void StoreLayout(const std::wstring& key, const std::vector<ops::ShellMenuItem>& items,
                      const CtxNames& names,
                      const std::vector<ops::ShellMenuHandlerStatus>& handlers = {});

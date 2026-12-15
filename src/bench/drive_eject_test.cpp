@@ -242,7 +242,106 @@ int ProbeIso(const wchar_t* manifest) {
     return 0;
 }
 
+static int TestVetoReasons() {
+    using namespace pulse::app;
+    using eject_detail::ExplainVeto;
+    int failed = 0;
+    auto check = [&](bool ok, const char* what) {
+        std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", what);
+        if (!ok) ++failed;
+    };
+    DriveVerbResult result;
+    check(ExplainVeto(PNP_VetoOutstandingOpen, L"STORAGE\\Volume\\{test}", result) == ERROR_DEVICE_IN_USE &&
+          result.block == EjectBlock::Handles && result.veto_name.empty(), "volume ID is never reported as an app");
+    check(!eject_detail::ReadBlocker(L"", 0, 1, result) && result.block == EjectBlock::Handles,
+          "unidentified device retains the fallback");
+    check(ExplainVeto(PNP_VetoInsufficientRights, L"", result) == ERROR_ACCESS_DENIED &&
+          ExplainVeto(PNP_VetoNonDisableable, L"", result) == ERROR_NOT_SUPPORTED, "permissions and unsupported devices are not busy");
+    check(ExplainVeto(PNP_VetoAlreadyRemoved, L"", result) == ERROR_DEVICE_NOT_CONNECTED,
+          "already removed device is not busy");
+    ExplainVeto(PNP_VetoPendingClose, L"STORAGE\\Volume\\{test}", result);
+    check(result.block == EjectBlock::Pending && result.veto_name.empty(), "pending close");
+    ExplainVeto(PNP_VetoWindowsApp, L"C:\\folder\\editor.exe", result);
+    check(result.block == EjectBlock::App && result.veto_name == L"editor.exe", "app name without private path");
+    ExplainVeto(PNP_VetoWindowsService, L"ExampleService", result);
+    check(result.block == EjectBlock::Service && result.veto_name == L"ExampleService", "service");
+    ExplainVeto(PNP_VetoDriver, L"ExampleDriver", result);
+    check(result.block == EjectBlock::Driver && result.veto_name == L"ExampleDriver", "driver");
+    eject_detail::SetProgram(result, L"\\Device\\Volume\\Windows\\EXPLORER.EXE", 123);
+    check(result.block == EjectBlock::Explorer && result.veto_name == L"EXPLORER.EXE (PID 123)", "Explorer guidance and PID");
+    pulse::ops::LockOwner owner;
+    owner.image_name = L"editor.exe";
+    owner.pid = 123;
+    owner.start_time.dwLowDateTime = 101;
+    owner.closable = true;
+    DriveEjectRetry retry;
+    retry.volume = L"volume";
+    retry.device = L"device";
+    retry.selected = owner;
+    static int ends = 0;
+    retry.end_owner = [](const auto&) -> DWORD { ++ends; return ERROR_SUCCESS; };
+    auto run = [&](const DriveEjectRetry& selection, const pulse::ops::LockOwner& current, EjectBlock reason, DWORD first) {
+        ends = 0;
+        int requests = 0;
+        DriveVerbResult fresh;
+        fresh.device = L"device";
+        fresh.volume = L"volume";
+        const auto status = eject_detail::RemoveWithRetry(fresh, selection, [&]() -> DWORD {
+            if (++requests == 2) return ERROR_SUCCESS;
+            fresh.owners.push_back(current);
+            fresh.block = reason;
+            return first;
+        }, [] {});
+        return std::pair{status, requests};
+    };
+    check(run({}, owner, EjectBlock::Explorer, ERROR_DEVICE_IN_USE).second == 2 && !ends,
+          "Explorer transient veto retries normal removal once without ending anything");
+    check(run({}, owner, EjectBlock::App, ERROR_DEVICE_IN_USE).second == 1 && !ends,
+          "ordinary application veto requires explicit selection");
+    check(run(retry, owner, EjectBlock::App, ERROR_SUCCESS).second == 1 && !ends,
+          "released device never ends selected process");
+    check(run(retry, owner, EjectBlock::App, ERROR_DEVICE_IN_USE).second == 2 && ends == 1,
+          "confirmed matching blocker calls end once and retries");
+    ++owner.start_time.dwLowDateTime;
+    check(run(retry, owner, EjectBlock::App, ERROR_DEVICE_IN_USE).second == 1 && !ends,
+          "PID reuse does not transfer confirmation");
+    owner = retry.selected;
+    owner.closable = false;
+    check(run(retry, owner, EjectBlock::App, ERROR_DEVICE_IN_USE).second == 1 && !ends,
+          "current protected owner cannot be ended");
+    owner = retry.selected;
+    retry.device = L"replacement";
+    check(run(retry, owner, EjectBlock::App, ERROR_DEVICE_IN_USE).first == ERROR_MEDIA_CHANGED && !ends,
+          "device change cancels selection");
+    owner.pid = GetCurrentProcessId();
+    check(!eject_detail::MayEnd(owner, eject_detail::Clock()), "never ends Pulse itself");
+    return failed ? 1 : 0;
+}
+
+// Read-only replay of a previously recorded Kernel-PnP event. Never request removal.
+static int TestRecordedVeto(const wchar_t* root, ULONGLONG time) {
+    using namespace pulse::app;
+    wchar_t volume[MAX_PATH]{}, device[MAX_DEVICE_ID_LEN]{};
+    if (!time || !GetVolumeNameForVolumeMountPointW(root, volume, ARRAYSIZE(volume))) return 91;
+    DEVINST target{};
+    if (FindEjectTarget(volume, target) != NO_ERROR ||
+        CM_Get_Device_IDW(target, device, ARRAYSIZE(device), 0) != CR_SUCCESS) return 92;
+    DriveVerbResult result;
+    if (!eject_detail::ReadBlocker(device, time - 10000, time + 10000, result)) return 93;
+    std::wprintf(L"[PASS] matched device and event time: %ls\n", result.veto_name.c_str());
+    if (result.owners.empty()) return 95;
+    std::wprintf(L"owners=%zu first eligible=%d\n", result.owners.size(), result.owners.front().closable);
+    DriveVerbResult other;
+    if (eject_detail::ReadBlocker(L"USB\\unrelated", time - 10000, time + 10000, other) ||
+        eject_detail::ReadBlocker(device, time + 10000, time + 20000, other) || !other.veto_name.empty()) return 94;
+    std::wprintf(L"[PASS] unrelated device and stale event rejected\n");
+    return 0;
+}
+
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && !wcscmp(argv[1], L"--veto-reasons")) return TestVetoReasons();
+    if (argc == 4 && !wcscmp(argv[1], L"--recorded-veto"))
+        return TestRecordedVeto(argv[2], _wcstoui64(argv[3], nullptr, 10));
     if ((argc == 3 || argc == 4) && wcscmp(argv[1], L"--probe-iso") == 0) {
         if (argc == 4) { FILE* log = nullptr; _wfreopen_s(&log, argv[3], L"w", stdout); }
         return ProbeIso(argv[2]);

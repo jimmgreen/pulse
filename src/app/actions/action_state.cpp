@@ -87,6 +87,21 @@ const char* SortName(ui::SortColumn column) {
     case ui::SortColumn::MediaAlbum: return "album";
     case ui::SortColumn::MediaDuration: return "length";
     case ui::SortColumn::MediaFps: return "frame_rate";
+    case ui::SortColumn::MediaTrack: return "track";
+    case ui::SortColumn::MediaGenre: return "genre";
+    case ui::SortColumn::MediaYear: return "year";
+    case ui::SortColumn::MediaBitrate: return "bit_rate";
+    case ui::SortColumn::MediaSampleRate: return "sample_rate";
+    case ui::SortColumn::MediaChannels: return "channels";
+    case ui::SortColumn::MediaCodec: return "video_codec";
+    case ui::SortColumn::MediaVertices: return "vertices";
+    case ui::SortColumn::MediaFaces: return "faces";
+    case ui::SortColumn::MediaIso: return "iso";
+    case ui::SortColumn::MediaLens: return "lens";
+    case ui::SortColumn::Extension0: return "extension_0";
+    case ui::SortColumn::Extension1: return "extension_1";
+    case ui::SortColumn::Extension2: return "extension_2";
+    case ui::SortColumn::Extension3: return "extension_3";
     }
     return "name";
 }
@@ -103,6 +118,15 @@ const char* GroupName(int group) {
     case GroupBy::ThisPc: return "this_pc";
     case GroupBy::Network: return "network";
     case GroupBy::AiDup: return "duplicates";
+    case GroupBy::MediaMonth: return "date_taken";
+    case GroupBy::MediaCamera: return "camera";
+    case GroupBy::MediaAlbum: return "album";
+    case GroupBy::MediaArtist: return "artist";
+    case GroupBy::MediaTier: return "resolution";
+    case GroupBy::Extension0: return "extension_0";
+    case GroupBy::Extension1: return "extension_1";
+    case GroupBy::Extension2: return "extension_2";
+    case GroupBy::Extension3: return "extension_3";
     }
     return "none";
 }
