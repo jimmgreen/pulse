@@ -272,6 +272,19 @@ bool MainRenderer::EnsureNoSelectionSvg() {
 }
 
 bool MainRenderer::DrawNoSelectionSvg(const D2D1_RECT_F& bounds, float opacity) {
+    if (glass_style_.Active() && !IsHighContrast()) {
+        // 液态玻璃：「未选择」插图与空文件夹同一套玻璃（emptyart 的 stops 1 变体），按 320:240 放进版面框。
+        const float bw = std::max(0.0f, bounds.right - bounds.left), bh = std::max(0.0f, bounds.bottom - bounds.top);
+        const float aw = std::min(bw, bh * 320.0f / 240.0f);
+        if (aw > 1.0f) {
+            const float ah = aw * 240.0f / 320.0f;
+            const float l = (bounds.left + bounds.right - aw) * 0.5f, t = (bounds.top + bounds.bottom - ah) * 0.5f;
+            const D2D1_COLOR_F ink = glass_base_theme_.accent.a > 0.01f ? glass_base_theme_.accent : D2D1_COLOR_F{};
+            if (glass_style_.Widget(GlassWidget::Track, D2D1::RectF(l, t, l + aw, t + ah), {}, ink,
+                                    std::clamp(opacity, 0.01f, 1.0f), 1, L"emptyart"))
+                return true;
+        }
+    }
     if (!EnsureNoSelectionSvg()) return false;
     ComPtr<ID2D1SvgElement> root;
     no_selection_svg_->GetRoot(&root);

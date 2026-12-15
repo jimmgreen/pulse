@@ -597,89 +597,99 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
             return true;
         }
         if (label == L"emptyart") {
-            // 空文件夹的插图，按液态玻璃重画：强调色玻璃的文件夹背板 + 露出来的一张纸 + 一片清透玻璃前盖
-            // （弯折它身后的背板和纸），旁边浮着几颗玻璃水珠。rect = 插图框（512:360），color = 强调色，
-            // position = 整体不透明度。
+            // 空状态插图，按液态玻璃重画。rect = 插图框，color = 强调色，position = 整体不透明度。
+            //   stops 0：空文件夹（512:360）——强调色玻璃背板 + 一张纸 + 清透玻璃前袋，旁边浮几颗水珠。
+            //   stops 1：详情面板「未选择」（320:240）——强调色玻璃文件块 + 一张清透玻璃信息卡（三行属性）。
             const float a = position > 0.0f ? std::min(position, 1.0f) : 1.0f;
             const float u = rect.h / 125.0f;
             const float cx = rect.x + rect.w * 0.5f;
             const lg::Color tone = color.a > 0.0f ? lg::Color{color.r, color.g, color.b, 1.0f} : lg::Color::Hex(0x237ff4);
             const auto deep = lg::Color{0.0f, 0.02f, 0.06f, 1.0f};
+            const auto ink = lg::Color{0.10f, 0.14f, 0.24f, 1.0f};
             const lg::Color paper = dark ? lg::Color::Hex(0xe9edf5) : white;
+            const auto lift = [&](float k) {
+                return lg::Color{tone.r + (1.0f - tone.r) * k, tone.g + (1.0f - tone.g) * k, tone.b + (1.0f - tone.b) * k, 1.0f};
+            };
+            // 强调色实色玻璃块（上亮下沉 + Tinted 玻璃只加光）
+            const auto tinted = [&](lg::Rect r, float rad) {
+                painter.FillRoundedRectLinear(r, rad, lift(0.45f), lift(0.08f));
+                lg::GlassPaint g;
+                g.shape = {r, rad};
+                g.material = lg::Material::Tinted(tone);
+                g.rest_height = std::min(r.h, 48.0f);
+                g.dark = dark;
+                g.surface = theme.bg;
+                lg::PaintGlass(painter, c.root, g);
+            };
+            // 清透玻璃片：不再用会糊成奶白的磨砂材质，身后的东西直接透出来，只罩一层很薄的亮面 + 内沿光 + 发丝边
+            const auto clear = [&](lg::Rect r, float rad) {
+                painter.FillRoundedRect({r.x, r.y + 2.0f * u, r.w, r.h}, rad, Opacity(deep, dark ? 0.22f : 0.06f));
+                painter.FillRoundedRectLinear(r, rad, Opacity(white, dark ? 0.16f : 0.42f), Opacity(white, dark ? 0.05f : 0.14f));
+                painter.FillRoundedRectLinear({r.x + 2.0f * u, r.y + 1.5f * u, r.w - 4.0f * u, std::min(r.h * 0.42f, 18.0f * u)},
+                                              std::max(1.0f, rad - 2.0f * u), Opacity(white, dark ? 0.16f : 0.55f), Opacity(white, 0.0f));
+                painter.DrawInnerLight(r, rad, Opacity(white, dark ? 0.45f : 1.0f), Opacity(deep, dark ? 0.30f : 0.08f));
+                painter.StrokeRoundedRect(r, rad, dark ? Opacity(white, 0.22f) : Opacity(white, 0.95f), 1.0f);
+            };
+            const auto drop = [&](float x, float y, float d, bool accent_drop) {
+                const lg::Rect r{x - d * 0.5f, y - d * 0.5f, d, d};
+                const float rad = d * 0.5f;
+                painter.FillRoundedRect({r.x, r.y + 1.2f * u, r.w, r.h}, rad, Opacity(deep, dark ? 0.30f : 0.08f));
+                if (accent_drop) {
+                    tinted(r, rad);
+                    return;
+                }
+                painter.FillRoundedRectLinear(r, rad, Opacity(white, dark ? 0.20f : 0.80f), Opacity(white, dark ? 0.05f : 0.30f));
+                painter.DrawInnerLight(r, rad, Opacity(white, dark ? 0.50f : 1.0f), Opacity(deep, dark ? 0.30f : 0.10f));
+                painter.StrokeRoundedRect(r, rad, dark ? Opacity(white, 0.16f) : Opacity(ink, 0.10f), 0.75f);
+            };
+            const lg::Color line = Opacity(ink, 0.16f);
+            painter.PushOpacity(a);
+            if (stops == 1) {
+                const float bw = 50.0f * u, bh = 62.0f * u;           // 文件块
+                const float cw = 96.0f * u, ch = 62.0f * u;           // 信息卡
+                const float total = bw * 0.62f + cw;
+                const float bx = cx - total * 0.5f, by = rect.y + 18.0f * u;
+                const lg::Rect block{bx, by, bw, bh};
+                const lg::Rect card{bx + bw * 0.62f, by + 26.0f * u, cw, ch};
+                painter.FillRoundedRectRadial({bx - 6.0f * u, card.y + ch - 6.0f * u, total + 12.0f * u, 14.0f * u}, 7.0f * u,
+                                              {cx, card.y + ch + 1.0f * u}, total * 0.55f,
+                                              Opacity(deep, dark ? 0.42f : 0.12f), Opacity(deep, 0.0f), 0.0f);
+                tinted(block, 12.0f * u);
+                // 文件块上的折角与两道白线
+                painter.FillRoundedRect({block.x + bw - 16.0f * u, block.y + 5.0f * u, 11.0f * u, 11.0f * u}, 3.5f * u, Opacity(white, 0.55f));
+                painter.FillRoundedRect({block.x + 9.0f * u, block.y + 12.0f * u, bw * 0.38f, 4.0f * u}, 2.0f * u, Opacity(white, 0.75f));
+                painter.FillRoundedRect({block.x + 9.0f * u, block.y + 21.0f * u, bw * 0.24f, 4.0f * u}, 2.0f * u, Opacity(white, 0.55f));
+                clear(card, 14.0f * u);
+                for (int row = 0; row < 3; ++row) {
+                    const float y = card.y + 14.0f * u + row * 15.0f * u;
+                    const lg::Rect dot{card.x + 12.0f * u, y - 1.5f * u, 7.0f * u, 7.0f * u};
+                    if (row == 0) tinted(dot, 3.5f * u);
+                    else painter.FillRoundedRect(dot, 3.5f * u, Opacity(dark ? white : ink, dark ? 0.30f : 0.18f));
+                    const lg::Color l = dark ? Opacity(white, row == 0 ? 0.55f : 0.30f) : Opacity(ink, row == 0 ? 0.30f : 0.16f);
+                    painter.FillRoundedRect({card.x + 25.0f * u, y, cw * (row == 0 ? 0.50f : row == 1 ? 0.62f : 0.40f), 4.0f * u}, 2.0f * u, l);
+                }
+                drop(card.x + cw + 8.0f * u, card.y - 10.0f * u, 12.0f * u, false);
+                drop(card.x + cw + 16.0f * u, card.y + 8.0f * u, 7.0f * u, true);
+                drop(block.x - 7.0f * u, block.y + 6.0f * u, 6.0f * u, false);
+                painter.PopOpacity();
+                return true;
+            }
             const float fw = 104.0f * u, fh = 78.0f * u;
             const float fx = cx - fw * 0.5f - 10.0f * u, fy = rect.y + 20.0f * u;
             const lg::Rect tab{fx, fy, 40.0f * u, 18.0f * u};
             const lg::Rect back{fx, fy + 8.0f * u, fw, fh - 8.0f * u};
             const lg::Rect sheet{fx + 12.0f * u, fy + 1.0f * u, fw - 30.0f * u, 46.0f * u};
             const lg::Rect front{fx - 3.0f * u, fy + 32.0f * u, fw + 6.0f * u, fh - 30.0f * u};
-            const lg::Color top{tone.r + (1.0f - tone.r) * 0.45f, tone.g + (1.0f - tone.g) * 0.45f,
-                                tone.b + (1.0f - tone.b) * 0.45f, 1.0f};
-            painter.PushOpacity(a);
-            // 落在地上的软影
             painter.FillRoundedRectRadial({fx - 8.0f * u, fy + fh - 2.0f * u, fw + 16.0f * u, 14.0f * u}, 7.0f * u,
                                           {cx - 10.0f * u, fy + fh + 5.0f * u}, fw * 0.55f,
                                           Opacity(deep, dark ? 0.45f : 0.14f), Opacity(deep, 0.0f), 0.0f);
-            // 背板：强调色实色玻璃（页签 + 板身）
-            painter.FillRoundedRect(tab, 7.0f * u, top);
-            painter.FillRoundedRectLinear(back, 12.0f * u, top,
-                                          lg::Color{tone.r + (1.0f - tone.r) * 0.1f, tone.g + (1.0f - tone.g) * 0.1f, tone.b + (1.0f - tone.b) * 0.1f, 1.0f});
-            {
-                lg::GlassPaint g;
-                g.shape = {back, 12.0f * u};
-                g.material = lg::Material::Tinted(tone);
-                g.rest_height = std::min(back.h, 48.0f);
-                g.dark = dark;
-                g.surface = theme.bg;
-                lg::PaintGlass(painter, c.root, g);
-            }
-            // 一张纸
+            painter.FillRoundedRect(tab, 7.0f * u, lift(0.45f));
+            tinted(back, 12.0f * u);
             painter.FillRoundedRect({sheet.x, sheet.y + 1.5f * u, sheet.w, sheet.h}, 6.0f * u, Opacity(deep, 0.14f));
             painter.FillRoundedRect(sheet, 6.0f * u, paper);
-            const lg::Color line = Opacity(lg::Color{0.10f, 0.14f, 0.24f, 1.0f}, 0.16f);
             painter.FillRoundedRect({sheet.x + 10.0f * u, sheet.y + 10.0f * u, sheet.w * 0.55f, 4.0f * u}, 2.0f * u, line);
             painter.FillRoundedRect({sheet.x + 10.0f * u, sheet.y + 19.0f * u, sheet.w * 0.36f, 4.0f * u}, 2.0f * u, line);
-            // 前盖：清透玻璃，弯折身后的背板和纸，再罩一层薄霜
-            const lg::GlassOverlay under[] = {
-                {lg::OverlayKind::Rect, back, 12.0f * u, tone},
-                {lg::OverlayKind::Rect, sheet, 6.0f * u, paper}};
-            {
-                lg::GlassPaint g;
-                g.shape = {front, 14.0f * u};
-                g.material = material;
-                g.material.tinted = false;
-                g.mode = lg::KitMode::Refract;
-                g.rest_height = 48.0f;
-                g.dark = dark;
-                g.surface = theme.bg;
-                g.overlays = under;
-                g.overlay_count = 2;
-                lg::PaintGlass(painter, c.root, g);
-            }
-            painter.FillRoundedRectLinear(front, 14.0f * u, Opacity(white, dark ? 0.12f : 0.30f), Opacity(white, dark ? 0.03f : 0.08f));
-            painter.DrawInnerLight(front, 14.0f * u, Opacity(white, dark ? 0.50f : 1.0f), Opacity(deep, dark ? 0.40f : 0.10f));
-            painter.StrokeRoundedRect(front, 14.0f * u, dark ? Opacity(white, 0.20f) : Opacity(white, 0.95f), 1.0f);
-            // 浮着的水珠：清透三颗 + 一颗强调色
-            const auto drop = [&](float x, float y, float d, bool tinted) {
-                const lg::Rect r{x - d * 0.5f, y - d * 0.5f, d, d};
-                const float rad = d * 0.5f;
-                painter.FillRoundedRect({r.x, r.y + 1.2f * u, r.w, r.h}, rad, Opacity(deep, dark ? 0.35f : 0.10f));
-                if (tinted) {
-                    painter.FillRoundedRect(r, rad, tone);
-                    lg::GlassPaint t;
-                    t.shape = {r, rad};
-                    t.material = lg::Material::Tinted(tone);
-                    t.rest_height = d;
-                    t.dark = dark;
-                    t.surface = theme.bg;
-                    lg::PaintGlass(painter, c.root, t);
-                    return;
-                }
-                painter.PushRoundedClip(r, rad);
-                painter.FillRoundedRectLinear(r, rad, Opacity(white, dark ? 0.22f : 0.75f), Opacity(white, dark ? 0.06f : 0.25f));
-                painter.PopRoundedClip();
-                painter.DrawInnerLight(r, rad, Opacity(white, dark ? 0.50f : 1.0f), Opacity(deep, dark ? 0.35f : 0.12f));
-                painter.StrokeRoundedRect(r, rad, dark ? Opacity(white, 0.16f) : Opacity(lg::Color{0.10f, 0.14f, 0.24f, 1.0f}, 0.10f), 0.75f);
-            };
+            clear(front, 14.0f * u);
             drop(fx + fw + 12.0f * u, fy + 4.0f * u, 16.0f * u, false);
             drop(fx + fw + 22.0f * u, fy + 26.0f * u, 9.0f * u, true);
             drop(fx + fw + 1.0f * u, fy - 9.0f * u, 6.0f * u, false);
