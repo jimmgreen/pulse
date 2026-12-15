@@ -368,7 +368,7 @@ void GroupWheel::EnsureFormats(IDWriteFactory* dwrite, IDWriteTextFormat* base) 
     if (f_seg_ && f_seg_ != base) f_seg_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
 }
 
-void GroupWheel::DrawRow(ID2D1DeviceContext* dc, const Theme& theme, int index, float alpha) {
+void GroupWheel::DrawRow(ID2D1DeviceContext* dc, const Theme& theme, int index, float alpha, bool lg_glass) {
     const float s = scale_;
     const float d = static_cast<float>(index) - p_;
     const float deg = d * kStepDeg;
@@ -396,8 +396,9 @@ void GroupWheel::DrawRow(ID2D1DeviceContext* dc, const Theme& theme, int index, 
     const float left = drum.left + inset, right = drum.right - inset;
     // Icon badge.
     const D2D1_RECT_F badge = D2D1::RectF(left, -16.0f * s, left + 32.0f * s, 16.0f * s);
-    g_ink.Fill(badge, 8.0f * s, GwAlpha(theme.text, 0.06f * op));
-    const D2D1_COLOR_F icon_color = GwAlpha(cur ? theme.accent : theme.text_secondary, op);
+    // 玻璃模式与菜单一致：图标直接画，不垫小方块；当前行的图标用正文色。
+    if (!lg_glass) g_ink.Fill(badge, 8.0f * s, GwAlpha(theme.text, 0.06f * op));
+    const D2D1_COLOR_F icon_color = GwAlpha(cur ? (lg_glass ? theme.text : theme.accent) : theme.text_secondary, op);
     command_icons::Draw(dc, g_ink.Use(icon_color), stroke_, static_cast<command_icons::Icon>(o.icon),
                         command_icons::CenteredBounds(badge, 18.0f * s));
     // Pill on the right.
@@ -543,7 +544,11 @@ void GroupWheel::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTex
     const float cy = (drum.top + drum.bottom) * 0.5f;
     const D2D1_RECT_F card = D2D1::RectF(drum.left + 12.0f * s, cy - 29.0f * s, drum.right - 12.0f * s, cy + 29.0f * s);
     const bool card_hot = hover_step_ == 0 && !dragging_;
-    g_ink.Fill(card, 10.0f * s, GwAlpha(theme.accent, (card_hot ? 0.16f : 0.10f) * a));
+    // 玻璃模式：与菜单（lg::Menu / List）同一套行样式——中间一行是静止的选中胶囊，指针下的
+    // 上下行是一层淡高亮；没有强调色描边和左侧色条。
+    const bool lg_glass = optical && painter && painter->Glass().Active();
+    if (lg_glass) painter->Glass().Widget(GlassWidget::MenuItem, card, {.enabled = true, .hovered = card_hot, .selected = true});
+    else g_ink.Fill(card, 10.0f * s, GwAlpha(theme.accent, (card_hot ? 0.16f : 0.10f) * a));
     // A row above or below under the pointer: a click rolls to it.
     if (hover_step_ != 0 && hover_step_ != kNoHover && !dragging_) {
         const float row = std::round(Clamp(t_)) + static_cast<float>(hover_step_);
@@ -553,19 +558,22 @@ void GroupWheel::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTex
             const float k = persp / (persp - radius_px * (std::cos(rad) - 1.0f));
             const float yc = cy + radius_px * std::sin(rad) * k;
             const float half = 21.0f * s * std::cos(rad) * k;
-            g_ink.Fill(D2D1::RectF(card.left, yc - half, card.right, yc + half), 8.0f * s,
-                       GwAlpha(theme.text, 0.045f * a));
+            const D2D1_RECT_F hot = D2D1::RectF(card.left, yc - half, card.right, yc + half);
+            if (!lg_glass || !painter->Glass().Widget(GlassWidget::MenuItem, hot, {.enabled = true, .hovered = true}))
+                g_ink.Fill(hot, 8.0f * s, GwAlpha(theme.text, 0.045f * a));
         }
     }
-    g_ink.Stroke(card, 10.0f * s, GwAlpha(theme.accent, 0.38f * a), std::max(1.0f, s));
-    g_ink.Fill(D2D1::RectF(card.left - 1.0f * s, card.top + 14.0f * s, card.left + 3.0f * s, card.bottom - 14.0f * s),
-               2.0f * s, GwAlpha(theme.accent, a));
+    if (!lg_glass) {
+        g_ink.Stroke(card, 10.0f * s, GwAlpha(theme.accent, 0.38f * a), std::max(1.0f, s));
+        g_ink.Fill(D2D1::RectF(card.left - 1.0f * s, card.top + 14.0f * s, card.left + 3.0f * s, card.bottom - 14.0f * s),
+                   2.0f * s, GwAlpha(theme.accent, a));
+    }
     std::vector<int> order(static_cast<size_t>(Count()));
     for (int i = 0; i < Count(); ++i) order[static_cast<size_t>(i)] = i;
     std::sort(order.begin(), order.end(), [&](int l, int r) {
         return std::abs(static_cast<float>(l) - p_) > std::abs(static_cast<float>(r) - p_);
     });
-    for (int i : order) DrawRow(dc, theme, i, a);
+    for (int i : order) DrawRow(dc, theme, i, a, lg_glass);
     dc->PopAxisAlignedClip();
 
     // Preview: colour wash cross-fades; headers and skeleton rows fade out then in.
@@ -638,7 +646,7 @@ void GroupWheel::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTex
         else stage(shown_, fading ? a * std::clamp((elapsed - 120.0f) / 150.0f, 0.0f, 1.0f) : a);
         dc->PopAxisAlignedClip();
     }
-    if (data_.sort_controls) DrawControls(theme, a);
+    if (data_.sort_controls) DrawControls(theme, a, lg_glass ? painter : nullptr);
     // The shared painter was used by other surfaces earlier in the frame.
     // Bind the footer to this flyout's palette, not their temporary themes.
     if (painter && painter->BeginFrame(theme, IsHighContrast())) {
@@ -674,7 +682,7 @@ D2D1_RECT_F GroupWheel::SegmentRect(int k, int i) const noexcept {
                        x0 + w * static_cast<float>(i + 1) - 2.0f * s, top + 22.0f * s);
 }
 
-void GroupWheel::DrawControls(const Theme& theme, float alpha) {
+void GroupWheel::DrawControls(const Theme& theme, float alpha, fluent::Painter* glass) {
     const float s = scale_;
     const int centre = CentreIndex();
     const auto& o = data_.options[static_cast<size_t>(std::clamp(centre, 0, Count() - 1))];
@@ -683,17 +691,21 @@ void GroupWheel::DrawControls(const Theme& theme, float alpha) {
         const std::wstring& label = k == 0 ? data_.direction_text : data_.folder_text;
         g_ink.Text(f_small_, label, D2D1::RectF(bar.left + 2.0f * s, bar.top - 17.0f * s, bar.right, bar.top - 1.0f * s),
                    GwAlpha(theme.text_secondary, alpha));
-        g_ink.Fill(bar, 8.0f * s, GwAlpha(theme.text, 0.05f * alpha));
         const int n = k == 0 ? 2 : 3;
         const int selected = k == 0 ? (data_.desc ? 1 : 0) : std::clamp(data_.folder, 0, 2);
+        // 玻璃模式：库的 lg::Segmented（与布局面板、设置里的分段一样），字由这里写在上面。
+        const bool segmented = glass && glass->Glass().Widget(GlassWidget::Segmented, bar, {.enabled = true},
+                                                              {}, static_cast<float>(selected), n);
+        if (!segmented) g_ink.Fill(bar, 8.0f * s, GwAlpha(theme.text, 0.05f * alpha));
         for (int i = 0; i < n; ++i) {
             const D2D1_RECT_F r = SegmentRect(k, i);
             const bool on = i == selected;
-            if (on) g_ink.Fill(r, 6.0f * s, GwAlpha(theme.accent, 0.18f * alpha));
+            if (segmented) {
+            } else if (on) g_ink.Fill(r, 6.0f * s, GwAlpha(theme.accent, 0.18f * alpha));
             else if (seg_hot_ == k * 4 + i) g_ink.Fill(r, 6.0f * s, GwAlpha(theme.text, 0.06f * alpha));
             std::wstring t = k == 0 ? (i == 0 ? L"\x2191 " : L"\x2193 ") + o.directions[static_cast<size_t>(i)]
                                     : data_.folder_names[static_cast<size_t>(i)];
-            g_ink.Text(f_seg_, t, r, GwAlpha(on ? theme.accent : theme.text_secondary, alpha));
+            g_ink.Text(f_seg_, t, r, GwAlpha(on ? (segmented ? theme.text : theme.accent) : theme.text_secondary, alpha));
         }
     }
 }

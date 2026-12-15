@@ -1314,7 +1314,9 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
                 m.optics = lg::GlassOptics::Kit;
                 m.tint = 0.6f;
                 m.tinted = false;
-                m.color = {dark ? 0.0f : 1.0f, dark ? 0.0f : 1.0f, dark ? 0.0f : 1.0f, 0.0f};
+                // 暗页不用自动的黑（Pulse 的暗窗透着深蓝灰的壁纸，60% 黑会压成一块黑板）：用菜单
+                // 合成底同一种石墨灰 #1c1c1e 一系，略提亮，弹出面在窗口里和独立菜单看起来是一样的。
+                m.color = dark ? lg::Color{0.13f, 0.135f, 0.155f, 1.0f} : lg::Color{1.0f, 1.0f, 1.0f, 0.0f};
                 m.saturation = 1.5f;
                 m.dispersion = 0.0f;
                 m.cursor_light = false;

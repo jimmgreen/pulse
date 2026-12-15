@@ -112,7 +112,7 @@ private:
     int CentreIndex() const noexcept;
     D2D1_RECT_F DrumRect() const noexcept;
     void EnsureFormats(IDWriteFactory* dwrite, IDWriteTextFormat* base_format);
-    void DrawRow(ID2D1DeviceContext* dc, const Theme& theme, int index, float alpha);
+    void DrawRow(ID2D1DeviceContext* dc, const Theme& theme, int index, float alpha, bool lg_glass = false);
     void DrawPreview(ID2D1DeviceContext* dc, const Theme& theme, const D2D1_RECT_F& pv,
                      int index, float alpha);
     void DrawFooter(ID2D1DeviceContext* dc, fluent::Painter* painter);
@@ -122,7 +122,7 @@ private:
     // Sort segments: k = 0 direction (2 buttons), 1 folder (3 buttons); i < 0 = whole bar.
     D2D1_RECT_F SegmentRect(int k, int i) const noexcept;
     float ControlsHeight() const noexcept;
-    void DrawControls(const Theme& theme, float alpha);
+    void DrawControls(const Theme& theme, float alpha, fluent::Painter* glass = nullptr);
     void ReleaseFormats();
 
     GroupWheelData data_;

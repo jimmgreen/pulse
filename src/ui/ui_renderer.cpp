@@ -1579,6 +1579,20 @@ bool MainRenderer::DrawInFrameFlyout(const D2D1_RECT_F& card, float radius, Them
     // The scene's painter glass flag has already been restored at that point.
     const bool native = flyout_native_backdrop_ && live_glass_ && live_glass_->Attached();
     if (!flyout_settings_.menus || !compositor_) return false;
+    // 玻璃控件开着时，窗口里的弹出面（排序 / 分组转盘、地址建议、悬停卡、通知）与菜单是同一种
+    // 样子：LiquidGlassUI lg::Popup 的 pane 玻璃（60% 中性色、磨砂、细线、投影）。不再走
+    // Pulse 自己的磨砂底板（暗色下近乎一块黑板）。
+    if (glass_style_.Active() && !IsHighContrast()) {
+        auto* dc = compositor_->Dc();
+        const bool faded = opacity < 0.999f;
+        if (faded) dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                                        D2D1::IdentityMatrix(), (std::max)(0.0f, opacity)), nullptr);
+        // 矮的（提示条、小药丸）用 Tooltip：同一种 pane 玻璃，不带菜单的大投影。
+        const GlassWidget kind = card.bottom - card.top < 44.0f * scale_ ? GlassWidget::Tooltip : GlassWidget::Menu;
+        const bool drawn = glass_style_.Widget(kind, card, {}, {}, radius);
+        if (faded) dc->PopLayer();
+        if (drawn) return true;
+    }
     if (!flyout_backdrop_pixels_ && !native && !glass_style_.Active()) return false;
     // Popup policy reads Windows preferences and battery status; never poll those on every video frame.
     static thread_local ULONGLONG policy_due = 0;
