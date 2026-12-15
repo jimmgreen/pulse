@@ -271,6 +271,20 @@ target_link_libraries(pulse_desktop_host PRIVATE
 )
 add_dependencies(pulse_desktop pulse_desktop_host)
 
+# Localized MSVC /showIncludes can leave Ninja with zero tracked headers.
+# Keep both sides of the DesktopGroup ABI in sync even in that case.
+if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
+    foreach(_target IN ITEMS pulse_desktop_model pulse_desktop_mount_gfx pulse_desktop_host pulse_desktop)
+        get_target_property(_sources ${_target} SOURCES)
+        foreach(_src IN LISTS _sources)
+            if(_src MATCHES "[.]cpp$" AND NOT _src MATCHES "^[$]<")
+                set_property(SOURCE "${_src}" APPEND PROPERTY OBJECT_DEPENDS
+                    "${CMAKE_CURRENT_SOURCE_DIR}/host/model/desktop_model.h")
+            endif()
+        endforeach()
+    endforeach()
+endif()
+
 # Standalone memory-capped background video wallpaper transcoder (Media Foundation only, zero FFmpeg).
 add_executable(pulse_wallpaper_transcoder
     transcoder/transcoder_main.cpp
