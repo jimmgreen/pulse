@@ -2067,7 +2067,11 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                         const int layout=swatch.pictogram==P::LayoutSideBySide?0:swatch.pictogram==P::LayoutStacked?1:
                             swatch.pictogram==P::LayoutColumns?2:swatch.pictogram==P::LayoutFour?3:swatch.pictogram==P::LayoutThree?4:swatch.pictogram==P::LayoutCascade?5:
                             swatch.pictogram==P::LayoutMainRight?6:swatch.pictogram==P::LayoutMainTop?7:8;
-                        ComPtr<ID2D1SolidColorBrush> diagram_brush; dc->CreateSolidColorBrush(ink,&diagram_brush);
+                        // 玻璃模式：示意图是玻璃屏幕上的几扇玻璃小窗（当前窗是强调色实色玻璃，颜色映到邻窗边上）。
+                        const bool glass_diagram = painter_.Glass().Active() && painter_.Glass().Widget(GlassWidget::Lens,
+                            tile, action, it->enabled ? active_row_theme->accent : active_row_theme->text_disabled,
+                            static_cast<float>(layout + 1), 0, L"arrange");
+                        ComPtr<ID2D1SolidColorBrush> diagram_brush; if (!glass_diagram) dc->CreateSolidColorBrush(ink,&diagram_brush);
                         if (diagram_brush.get()) DrawWindowLayoutDiagram(dc,
                             D2D1::RectF(center_x-29*scale_,tile.top+5*scale_,center_x+29*scale_,tile.top+41*scale_),
                             layout,diagram_brush.get(),scale_,it->enabled ? active_row_theme->accent : active_row_theme->text_disabled,true);

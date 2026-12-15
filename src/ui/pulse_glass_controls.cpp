@@ -517,6 +517,74 @@ void PaintTagBadge(Hosted<lg::Badge>& badge, lg::Painter& painter, const lg::The
     badge.Render(painter, theme, rect, state);
 }
 
+// 窗口排列的小示意图：一块玻璃“屏幕”上摆着几扇玻璃小窗——当前窗是强调色的实色玻璃
+// （库会把它的颜色映到相邻小窗朝向它的边上），其余是中性的清透玻璃；悬停时玻璃微微
+// 鼓起（按压量 0.35），按下再压一点。布局与 window_layout_diagram.h 的 9 种一致。
+void PaintArrangeDiagram(lg::Painter& painter, const lg::Control& owner, const lg::Material& base, lg::Rect tile,
+                         const fluent::ControlState& state, lg::Color accent, int layout, bool dark) {
+    const float alpha = state.enabled ? 1.0f : 0.45f;
+    const float lift = !state.enabled ? 0.0f : state.pressed ? 0.75f : state.hovered ? 0.35f : 0.0f;
+    const lg::Color white = lg::Color::Hex(0xffffff);
+    const lg::Color ink = dark ? white : lg::Color::Hex(0x0b0b0c);
+    auto glass = [&](lg::Rect r, float rad, const lg::Material& m, lg::Color fallback) {
+        lg::GlassPaint g;
+        g.shape = {r, rad};
+        g.material = m;
+        g.dark = dark;
+        g.alpha = alpha;
+        g.press = lift;
+        g.rest_height = std::max(r.h, 14.0f);
+        if (!lg::PaintGlass(painter, owner, g)) painter.FillRoundedRect(r, rad, Opacity(fallback, fallback.a * alpha));
+    };
+    // 屏幕：一层薄玻璃（暗页烟灰，亮页白），细影。
+    const lg::Rect screen{tile.x + tile.w * 0.5f - 29.0f, tile.y + 5.0f, 58.0f, 36.0f};
+    lg::Material frame = base;
+    frame.optics = lg::GlassOptics::Kit;
+    frame.tinted = false;
+    frame.color = dark ? lg::Color{0.42f, 0.46f, 0.54f, 1.0f} : white;
+    frame.tint = dark ? 0.36f : 0.55f;
+    frame.shadow *= 0.5f;
+    glass(screen, 7.0f, frame, dark ? lg::Color{1, 1, 1, 0.08f} : lg::Color{1, 1, 1, 0.7f});
+    // 小窗。
+    lg::Material lit = lg::Material::Tinted(accent);
+    lit.shadow *= 0.4f;
+    lg::Material plain = base;
+    plain.optics = lg::GlassOptics::Kit;
+    plain.tinted = false;
+    plain.color = dark ? lg::Color{0.62f, 0.66f, 0.74f, 1.0f} : lg::Color::Hex(0xb8beca);
+    plain.tint = dark ? 0.42f : 0.62f;
+    plain.shadow *= 0.3f;
+    const float inset = 3.5f, gap = 2.5f;
+    const float iw = screen.w - 2.0f * inset + gap, ih = screen.h - 2.0f * inset + gap;
+    int index = 0;
+    auto window = [&](float x, float y, float w, float h) {
+        const lg::Rect r{screen.x + inset + x * iw, screen.y + inset + y * ih, w * iw - gap, h * ih - gap};
+        const bool current = layout == 5 ? index == 2 : index == 0;
+        glass(r, 3.0f, current ? lit : plain, current ? accent : Opacity(ink, 0.22f));
+        ++index;
+        return r;
+    };
+    switch (layout) {
+    case 0: window(0, 0, .5f, 1); window(.5f, 0, .5f, 1); break;
+    case 1: window(0, 0, 1, .5f); window(0, .5f, 1, .5f); break;
+    case 2: for (int i = 0; i < 3; ++i) window(i / 3.0f, 0, 1 / 3.0f, 1); break;
+    case 3: for (int i = 0; i < 4; ++i) window((i % 2) * .5f, (i / 2) * .5f, .5f, .5f); break;
+    case 4: window(0, 0, .6f, 1); window(.6f, 0, .4f, .5f); window(.6f, .5f, .4f, .5f); break;
+    case 5: for (int i = 0; i < 3; ++i) window(i * .16f, i * .16f, .68f, .68f); break;
+    case 6: window(.4f, 0, .6f, 1); window(0, 0, .4f, .5f); window(0, .5f, .4f, .5f); break;
+    case 7: window(0, 0, 1, .6f); window(0, .6f, .5f, .4f); window(.5f, .6f, .5f, .4f); break;
+    default: {
+        // 合并窗口：一扇大窗，顶上一排标签。
+        const lg::Rect r = window(0, 0, 1, 1);
+        const lg::Color line = Opacity(white, 0.78f * alpha);
+        const float y = r.y + 8.0f;
+        painter.FillRect({r.x + 2.0f, y, r.w - 4.0f, 1.0f}, line);
+        for (int t = 1; t < 3; ++t) painter.FillRect({r.x + r.w * t / 3.0f, r.y + 2.0f, 1.0f, 6.0f}, line);
+        break;
+    }
+    }
+}
+
 struct PulseGlassControls::Impl final : lg::rt::Host {
     lg::Theme theme{};
     lg::StackPanel& root;
@@ -631,6 +699,10 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
     const auto ink = dark ? white : lg::Color::Hex(0x0b0b0c);
     const auto neutral = dark ? lg::Color::Hex(0x3c3c3e) : white;
     const auto accent = color.a > 0.0f ? color : lg::Color::Hex(0x237ff4);
+    if (kind == GlassWidget::Lens && label == L"arrange") {
+        PaintArrangeDiagram(painter, c.root, material, rect, state, accent, static_cast<int>(std::lround(position)) - 1, dark);
+        return true;
+    }
     switch (kind) {
     case GlassWidget::Action: {
         auto lens = material;
@@ -1279,9 +1351,10 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
                 painter.FillRoundedRect(rect, r, neutral);
                 painter.StrokeRoundedRect(rect, r, dark ? lg::Color{1, 1, 1, 0.10f} : lg::Color{0, 0, 0, 0.05f}, 0.5f);
             }
+            // 悬停：lg::Menu 的高亮——正文色 10%（按下 14%）。
             if (active && !state.selected && !state.checked)
-                painter.FillRoundedRect(rect, r, dark ? lg::Color{1, 1, 1, state.pressed ? 0.10f : 0.06f}
-                                                      : lg::Color{0, 0, 0, state.pressed ? 0.08f : 0.045f});
+                painter.FillRoundedRect(rect, r, dark ? lg::Color{1, 1, 1, state.pressed ? 0.14f : 0.10f}
+                                                      : lg::Color{0, 0, 0, state.pressed ? 0.12f : 0.085f});
             return true;
         }
         const lg::Rect edge{rect.x + 0.25f, rect.y + 0.25f, rect.w - 0.5f, rect.h - 0.5f};
