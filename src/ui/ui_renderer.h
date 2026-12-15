@@ -1119,7 +1119,12 @@ public:
     void BuildWindowGlassScene(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                                WindowGlassScene& out) const;
 #endif
-    void InvalidateWallpaper() { material_.Invalidate(); glass_wallpaper_.reset(); }
+    void InvalidateWallpaper() {
+        material_.Invalidate();
+        glass_wallpaper_.reset();
+        wallpaper_path_.clear();
+        wallpaper_path_resolved_ = false;
+    }
 
     HitTestResult HitTest(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                           float x, float y) const;
@@ -1574,6 +1579,11 @@ private:
     std::shared_ptr<InFrameFlyoutGlass> in_frame_flyout_;
     WindowGlassSettings flyout_settings_{};
     WindowMaterial material_;
+    // Windows builds without a DWM backdrop sample the desktop wallpaper so the
+    // Mica/Acrylic tiles still change the window. Resolved once per wallpaper.
+    const std::wstring& WallpaperPath();
+    std::wstring wallpaper_path_;
+    bool wallpaper_path_resolved_ = false;
     std::shared_ptr<WindowGlassPlate> window_glass_;
     std::shared_ptr<MainLiveGlass> live_glass_;
     std::shared_ptr<WindowUnderlaySource> underlay_source_;

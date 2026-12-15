@@ -767,7 +767,10 @@ if(PULSE_APP_SOURCES)
         target_sources(pulse PRIVATE src/bench/ui_module_audit_test.cpp)
         target_sources(pulse PRIVATE src/bench/tray_completion_test.cpp)
     endif()
-    target_sources(pulse PRIVATE src/app/pulse.rc src/common/ffmpeg_tool.cpp src/common/picker_owner_guard.cpp src/common/picker_layout_settings.cpp src/common/menu_icon.cpp)
+    # pulse_manifest.rc embeds a requireAdministrator manifest (see
+    # src/app/pulse_admin.manifest); the linker must not add its own.
+    target_sources(pulse PRIVATE src/app/pulse.rc src/app/pulse_manifest.rc src/common/ffmpeg_tool.cpp
+        src/common/picker_owner_guard.cpp src/common/picker_layout_settings.cpp src/common/menu_icon.cpp)
     if(PULSE_TEST_HOOKS_EFFECTIVE)
         target_sources(pulse PRIVATE src/bench/volume_removal_live_test.cpp)
         set_property(SOURCE src/app/drive_eject_ui.cpp APPEND PROPERTY COMPILE_DEFINITIONS PULSE_WITH_TEST_HOOKS=1)
@@ -902,6 +905,7 @@ target_link_options(pulse PRIVATE /MAP)
     # and their own imports out of the loader's work at every cold start.
     target_link_libraries(pulse PRIVATE delayimp)
     target_link_options(pulse PRIVATE
+        /MANIFEST:NO
         /DELAYLOAD:version.dll /DELAYLOAD:netapi32.dll /DELAYLOAD:mpr.dll
         /DELAYLOAD:winhttp.dll /DELAYLOAD:crypt32.dll /DELAYLOAD:secur32.dll /DELAYLOAD:ws2_32.dll
         /DELAYLOAD:setupapi.dll /DELAYLOAD:cfgmgr32.dll /DELAYLOAD:rstrtmgr.dll
