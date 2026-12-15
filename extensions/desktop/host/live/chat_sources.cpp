@@ -334,7 +334,11 @@ private:
             }
             return;
         }
-        if (IsHungAppWindow(main)) return;
+        // Avoid synchronous UIA traversal during tray activation and interaction.
+        // The foreground hook schedules a fresh read when the user switches away.
+        DWORD active_pid = 0;
+        if (HWND active = GetForegroundWindow()) GetWindowThreadProcessId(active, &active_pid);
+        if (active_pid == pid || IsHungAppWindow(main)) return;
         if (pid != wechat_hook_pid_) {
             if (wechat_hook_) UnhookWinEvent(wechat_hook_);
             wechat_hook_ = SetWinEventHook(EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_VALUECHANGE, nullptr, &Runner::OnEvent, pid, 0,

@@ -4663,6 +4663,14 @@ private:
             return;
         }
         render::DockWindowSnapshot snap;
+        // A tray restore can leave the surface occluded. Never send a synchronous
+        // PrintWindow request to WeChat just because screen capture missed it.
+        if (mode == render::WindowCaptureMode::PreferScreenFallbackPrint) {
+            std::wstring image;
+            DWORD owner_pid = 0;
+            if (live::ResolveWindowProcess(fg, owner_pid, image) && IsWeChatProgram(image))
+                mode = render::WindowCaptureMode::PassiveScreenOnly;
+        }
         if (render::CaptureWindowSnapshotForDock(fg, snap, 1200, mode,
                                                  mount_.Hwnd())) {
             RememberWindowSnap(fg, std::move(snap), IsZoomed(fg) != FALSE, now_ms);
