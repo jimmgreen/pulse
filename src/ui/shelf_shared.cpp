@@ -685,7 +685,8 @@ void DrawShelfReleaseButton(ID2D1DeviceContext* dc, Compositor* comp,
     if (out_bottom_y) *out_bottom_y = sp.bottom;
     if (!dc || !br) return;
     auto B = [&](const D2D1_COLOR_F& c) { br->SetColor(c); return br; };
-    const float r = 9.0f * scale;
+    // LiquidGlassUI 按钮是胶囊。
+    const float r = (sp.bottom - sp.top) * 0.5f;
     const int c = d.release_copy_count;
     const int m = d.release_move_count;
     const int total = c + m;
@@ -750,9 +751,6 @@ void DrawShelfReleaseButton(ID2D1DeviceContext* dc, Compositor* comp,
                 D2D1::LinearGradientBrushProperties(D2D1::Point2F(sp.left, sp.top), D2D1::Point2F(sp.left, mid)),
                 sc.Get(), &gb)) && gb)
             dc->FillRectangle(D2D1::RectF(sp.left, sp.top, sp.right, mid), gb.Get());
-        dc->DrawLine(D2D1::Point2F(sp.left + r * 0.6f, sp.top + 0.5f * scale),
-                     D2D1::Point2F(sp.right - r * 0.6f, sp.top + 0.5f * scale),
-                     B(Rgba(0xFFFFFF, 0.18f)), 1.0f * scale);
     }
     if (usable && hot_go) dc->FillRectangle(go_rc, B(Rgba(0xFFFFFF, 0.13f)));
     if (hot_dd) dc->FillRectangle(dd_rc, B(Rgba(0xFFFFFF, 0.13f)));
@@ -823,8 +821,8 @@ void DrawShelfReleaseButton(ID2D1DeviceContext* dc, Compositor* comp,
         const float ring = 2.5f * scale;
         dc->FillRoundedRectangle(D2D1::RoundedRect(
             D2D1::RectF(cb.left - ring, cb.top - ring, cb.right + ring, cb.bottom + ring),
-            8.0f * scale + ring, 8.0f * scale + ring), B(ring_color));
-        dc->FillRoundedRectangle(D2D1::RoundedRect(cb, 8.0f * scale, 8.0f * scale), B(p.warn));
+            (cb.bottom - cb.top) * 0.5f + ring, (cb.bottom - cb.top) * 0.5f + ring), B(ring_color));
+        dc->FillRoundedRectangle(D2D1::RoundedRect(cb, (cb.bottom - cb.top) * 0.5f, (cb.bottom - cb.top) * 0.5f), B(p.warn));
         DrawOneLine(comp, badge_fmt, B(Rgba(0x2A1800)), cf, cb, DWRITE_TEXT_ALIGNMENT_CENTER);
     }
 
@@ -956,7 +954,7 @@ void DrawShelfDropLayer(ID2D1DeviceContext* dc, Compositor* comp,
         const float cx = (h.left + h.right) * 0.5f, cy = (h.top + h.bottom) * 0.5f;
         const float sc = 1.0f + 0.032f * on;
         dc->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc, D2D1::Point2F(cx, cy)) * old);
-        const float r = 10.0f * s;
+        const float r = 14.0f * s;
         const D2D1_RECT_F inset = D2D1::RectF(h.left + 0.75f * s, h.top + 0.75f * s,
                                               h.right - 0.75f * s, h.bottom - 0.75f * s);
         if (active) {

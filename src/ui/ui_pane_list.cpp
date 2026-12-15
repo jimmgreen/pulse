@@ -8889,7 +8889,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                                     : WithAlpha(hue, darkTheme ? 0.15f : 0.09f);
                                 edge = WithAlpha(hue, glassChip ? (darkTheme ? 0.50f : 0.42f) : (darkTheme ? 0.28f : 0.20f));
                             }
-                            const float chipRadius = 4.0f * scale_;
+                            const float chipRadius = chipH * 0.5f;  // LiquidGlassUI Chip：胶囊。
                             MakeBrush(dc, fill, brFillInput_);
                             FillRoundedRect(dc, brFillInput_.get(), left, chipTop, chipBoxW, chipH, chipRadius);
                             MakeBrush(dc, edge, brTagDot_);
@@ -9075,7 +9075,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                                     12.0f * scale_;
                 const float top = nameRc.top + 25.0f * scale_;
                 MakeBrush(dc, WithAlpha(theme.accent, 0.12f), brFillInput_);
-                FillRoundedRect(dc, brFillInput_.get(), nameRc.left, top, chipW, chipH, 4.0f * scale_);
+                FillRoundedRect(dc, brFillInput_.get(), nameRc.left, top, chipW, chipH, chipH * 0.5f);
                 MakeBrush(dc, theme.accent, brAccent_);
                 DrawTextRect(dc, chip_fmt, brAccent_.get(), chip, nameRc.left + 6.0f * scale_, top,
                              chipW - 12.0f * scale_ + 1.0f, chipH);

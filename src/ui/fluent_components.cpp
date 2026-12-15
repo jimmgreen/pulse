@@ -3452,7 +3452,7 @@ void Painter::DrawTag(const TagSpec& spec) {
         background = WithAlpha(color, 0.13f);
         foreground = shades.dark2;
     }
-    const float radius = std::min(Px(4.0f), Height(spec.bounds) * 0.25f);
+    const float radius = Height(spec.bounds) * 0.5f;  // LiquidGlassUI Chip：标签一律胶囊。
     if (GlassMode() && Glass().Active()) {
         // Liquid glass: a frosted capsule tinted by the tag colour with a
         // bright rim, flat enough to read as a label rather than a grey button.
