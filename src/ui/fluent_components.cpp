@@ -3397,6 +3397,11 @@ void Painter::DrawBadge(const BadgeSpec& spec) {
     }
     const float radius = spec.corner >= 0.0f ? (std::min)(spec.corner, Height(spec.bounds) * 0.5f)
                                              : Height(spec.bounds) * 0.5f;
+    // 玻璃模式：带字的徽标就是库的 lg::Badge（一滴着色玻璃，字在玻璃下面），字由它来画。
+    if (!high_contrast_ && !spec.text.empty() && Glass().Active() &&
+        Glass().Widget(GlassWidget::Count, spec.bounds, {}, background, 0.0f, 0, spec.text)) {
+        return;
+    }
     if (!Glass().Widget(GlassWidget::Badge, spec.bounds, {}, background)) {
         FillRoundedRect(spec.bounds, radius, background);
         if (border.a > 0.0f) {
@@ -3458,6 +3463,12 @@ void Painter::DrawTag(const TagSpec& spec) {
         foreground = shades.dark2;
     }
     const float radius = Height(spec.bounds) * 0.5f;  // LiquidGlassUI Chip：标签一律胶囊。
+    // 玻璃模式：标签（分支、标记）就是库的 lg::Badge——标签色的一滴玻璃，字在玻璃下面被边缘
+    // 折弯，由它来画；不再是手画的色片 + 描边。
+    if (!high_contrast_ && Glass().Active() &&
+        Glass().Widget(GlassWidget::Count, spec.bounds, {}, color, 0.0f, 0, spec.text)) {
+        return;
+    }
     if (GlassMode() && Glass().Active()) {
         // Liquid glass: a frosted capsule tinted by the tag colour with a
         // bright rim, flat enough to read as a label rather than a grey button.

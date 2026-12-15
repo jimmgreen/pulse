@@ -229,7 +229,7 @@ lg::Color MixRgb(lg::Color a, lg::Color b, float t) {
 
 // 精修玻璃按钮：细发丝边 + 柔和投影 + 上亮下透的霜面 + 一弯顶缘高光，不再是厚斜面白胶囊。
 // colored：实色（主按钮 / 危险）——颜色压低饱和、上浅下深，顶部一层薄光泽。
-void PaintRefinedButton(lg::Painter& painter, lg::Rect r, const fluent::ControlState& state, bool dark,
+[[maybe_unused]] void PaintRefinedButton(lg::Painter& painter, lg::Rect r, const fluent::ControlState& state, bool dark,
                         lg::Color color, bool colored) {
     // 不可用的主按钮 / 危险按钮不留一块灰色实底：退成同一层中性细玻璃，只是变淡。
     if (!state.enabled) colored = false;
@@ -379,44 +379,41 @@ void DrawTravellingSwitch(lg::Painter& painter, lg::Control& owner, lg::Rect rec
 }
 } // namespace
 
-// ---- 活的按钮 ----
-// 画廊里的 lg::Button 是活的：悬停时玻璃按宽、高两根欠阻尼弹簧错相长大（像液滴晃一下），
-// 边缘光跟着指针走；按下时压扁、光从按点涌进玻璃（GLOW）再散开；安静钮的那滴玻璃从 0.72
-// 倍凝到原大并带一点回弹。Pulse 以前每帧都画一个静止的终态，所以“死死的”。这里给悬停 /
-// 按下 / 正在回弹的按钮各留一份弹簧，按真实时间推进；帧泵在动画期间请宿主窗口重画。
-// 弹簧参数取库里的同一组（kit::kHoverX/Y、kPress、kCondense）。
-struct ButtonMotion {
-    lg::kit::Spring grow_x, grow_y;   // 0..1 悬停
-    lg::kit::Spring press;            // 0..1 按下
-    lg::kit::Spring presence;         // 0..1 安静钮的玻璃；caption 的红色
-    lg::kit::Spring light_x, light_y; // 指针处的高光，相对矩形 0..1
-    float glow = 0.0f;                // 按下时的光，按下即满、松开后衰减
-    bool was_pressed = false;
-
-    void Snap(bool hot, bool down, float pres, lg::Point light) {
-        grow_x.Snap(hot ? 1.0f : 0.0f);
-        grow_y.Snap(hot ? 1.0f : 0.0f);
-        press.Snap(down ? 1.0f : 0.0f);
-        presence.Snap(pres);
-        light_x.Snap(light.x);
-        light_y.Snap(light.y);
-        glow = 0.0f;
-        was_pressed = down;
+// ---- 活的库按钮 ----
+// 按钮就是 LiquidGlassUI 的 lg::Button 本身（画廊里那一颗），不再是 Pulse 手画的近似：
+// 玻璃折射与边缘光、悬停时宽高两根欠阻尼弹簧错相鼓起、边缘光跟着指针倾斜、按下时
+// 放大 + 光从按点涌进玻璃（GLOW）再扩散淡去、按住拖动时玻璃跟手拉长（PULL）、安静钮
+// 的玻璃从中心凝出（0.72 → 1，带回弹）、选中色（关闭珠的红）用库的 chosen 弹簧渐变。
+// Pulse 以前把这些弹簧每帧钉死在一个固定值上（Hosted::Render），所以是“死”的。现在悬停 /
+// 按下 / 正在回弹的按钮各占一颗常驻的库按钮：真实的指针事件原样喂给它，弹簧按真实时间
+// 推进，帧泵在动画期间请宿主窗口重画。点击仍由 Pulse 自己的命中测试处理。
+class LiveButton final : public lg::Button {
+public:
+    // 回到静止（新占用一个槽时）。宿主此时 motion_scale = 0，库的弹簧全部 Snap。
+    void Reset(lg::Rect rect) {
+        if (pressed_) EndPress();
+        if (hovered_) OnMouseLeave();
+        Arrange(rect);
+        TickMotion(0.0f);
     }
-    bool Step(bool hot, bool down, float pres, lg::Point light, float dt) {
-        static constexpr lg::kit::SpringParam kCondense{15.0f, 0.62f};
-        static constexpr lg::kit::SpringParam kLight{14.0f, 0.9f};
-        bool moving = false;
-        moving |= grow_x.Step(hot ? 1.0f : 0.0f, lg::kit::kHoverX, dt);
-        moving |= grow_y.Step(hot ? 1.0f : 0.0f, lg::kit::kHoverY, dt);
-        moving |= press.Step(down ? 1.0f : 0.0f, lg::kit::kPress, dt);
-        moving |= presence.Step(pres, kCondense, dt);
-        moving |= light_x.Step(light.x, kLight, dt);
-        moving |= light_y.Step(light.y, kLight, dt);
-        if (down && !was_pressed) glow = 1.0f;
-        else if (!down && glow > 0.0f) glow = std::max(0.0f, glow - dt * 2.6f);
-        was_pressed = down;
-        return moving || (glow > 0.0f && !down);
+    // 喂入这一帧的悬停 / 按下 / 指针（相对按钮，DIP），推进 dt 秒，画出来。返回是否还在动。
+    bool Frame(lg::Painter& painter, const lg::Theme& theme, lg::Rect rect, const fluent::ControlState& state,
+               bool has_pointer, lg::Point pointer, float dt) {
+        Enabled(state.enabled);
+        Arrange(rect);
+        const lg::Point local = has_pointer ? lg::Point{pointer.x - rect.x, pointer.y - rect.y}
+                                            : lg::Point{rect.w * 0.5f, rect.h * 0.5f};
+        const bool hov = state.enabled && (state.hovered || state.pressed);
+        const bool prs = state.enabled && state.pressed;
+        if (hov && !hovered_) OnMouseEnter();
+        if (hov) OnMouseMove(local, prs ? 1u : 0u);
+        if (prs && !pressed_) OnMouseDown(local, 1u);
+        if (!prs && pressed_) EndPress();
+        if (!hov && hovered_) OnMouseLeave();
+        const bool moving = TickMotion(dt);
+        lg::Button::Prepare(painter, theme);
+        lg::Button::Draw(painter, theme);
+        return moving;
     }
 };
 
@@ -505,6 +502,21 @@ float SystemMotion() {
     return motion;
 }
 
+// 库的 lg::Badge：一滴着色玻璃，文字在玻璃下面、被边缘折弯，背后的东西柔和地透出来；
+// 文字静止居中（不循环滚动）。浅淡的中性底色时用页面的中性玻璃色、正文墨色。
+void PaintTagBadge(Hosted<lg::Badge>& badge, lg::Painter& painter, const lg::Theme& theme, lg::Rect rect,
+                   const fluent::ControlState& state, lg::Color color, std::wstring_view label, bool dark) {
+    const float lum = color.r * 0.299f + color.g * 0.587f + color.b * 0.114f;
+    const float sat = std::max({color.r, color.g, color.b}) - std::min({color.r, color.g, color.b});
+    const bool neutral = sat < 0.12f;
+    const lg::Color white = lg::Color::Hex(0xffffff);
+    const lg::Color paint = neutral ? (dark ? lg::Color::Hex(0x3c3c3e) : white) : lg::Color{color.r, color.g, color.b, 1.0f};
+    const lg::Color ink = neutral ? (dark ? white : lg::Color::Hex(0x0b0b0c))
+                                  : (lum > 0.72f ? lg::Color::Hex(0x0b0b0c) : white);
+    badge.Speed(0.0f).Coverage(neutral ? 0.62f : 0.84f).Paint(paint).Ink(ink).Text(label);
+    badge.Render(painter, theme, rect, state);
+}
+
 struct PulseGlassControls::Impl final : lg::rt::Host {
     lg::Theme theme{};
     lg::StackPanel& root;
@@ -522,6 +534,7 @@ struct PulseGlassControls::Impl final : lg::rt::Host {
     Hosted<lg::Chip>& chip = root.Add<Hosted<lg::Chip>>();
     Hosted<lg::Divider>& divider = root.Add<Hosted<lg::Divider>>();
     Hosted<lg::Badge>& count = root.Add<Hosted<lg::Badge>>();
+    Hosted<lg::Badge>& tag = root.Add<Hosted<lg::Badge>>();
     Hosted<lg::Search>& search = root.Add<Hosted<lg::Search>>();
     Hosted<lg::Segmented>& pair = root.Add<Hosted<lg::Segmented>>();
     Hosted<lg::Segmented>& quad = root.Add<Hosted<lg::Segmented>>();
@@ -533,7 +546,7 @@ struct PulseGlassControls::Impl final : lg::rt::Host {
 
     static constexpr int kLive = 12;
     struct LiveSlot {
-        ButtonMotion m;
+        LiveButton* button = nullptr;
         lg::Rect rect{};
         bool used = false;
         double t = 0.0;
@@ -568,6 +581,7 @@ struct PulseGlassControls::Impl final : lg::rt::Host {
     }
 
     explicit Impl(lg::StackPanel& owner) : root(owner) {
+        for (auto& slot : live) slot.button = &root.Add<LiveButton>();
         check.SizeClass(lg::CheckboxSize::Small);
         radio.Item(L"").SizeClass(lg::CheckboxSize::Small);
         toggle.SizeClass(lg::SwitchSize::Small);
@@ -720,8 +734,8 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
         if (state.focused) painter.StrokeRoundedRect(rect, radius, Opacity(accent, 0.85f), 1.6f);
         return true;
     case GlassWidget::Count:
-        c.count.Paint(accent).Ink(white).Text(label);
-        c.count.Render(painter, theme, rect, state);
+        // 计数徽标与标签（分支 / 标记 / 键帽）：库的 lg::Badge。
+        PaintTagBadge(c.count, painter, c.theme, rect, state, color.a > 0.0f ? color : accent, label, dark);
         return true;
     case GlassWidget::Chip:
         c.chip.Material(material);
@@ -1378,6 +1392,10 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
     case GlassWidget::Accent:
         break;
     }
+    if (kind == GlassWidget::Badge && !label.empty() && color.a > 0.0f) {
+        PaintTagBadge(c.tag, painter, c.theme, rect, state, color, label, dark);
+        return true;
+    }
     if (kind == GlassWidget::Badge) {
         // 精修徽标 / 键帽：给定的色片 + 顶缘薄光 + 发丝边；不再用着色玻璃按钮（深色里会成黑胶囊）。
         const auto shade = lg::Color{0.02f, 0.04f, 0.10f, 1.0f};
@@ -1393,140 +1411,73 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
                                   dark ? Opacity(white, 0.13f) : Opacity(shade, 0.09f), 1.0f);
         return true;
     }
-    // 活的精修玻璃按钮（见 ButtonMotion）。
-    //   Button：常驻的细玻璃胶囊；Quiet：静止无玻璃，悬停时一滴细玻璃从中心凝出；
-    //   Accent：实色玻璃（色 a ≥ 0.5）；只有一层悬停淡色（a < 0.5，主窗口标题栏的工具钮）
-    //   时按安静钮处理；label "caption"：标题栏三颗珠，常驻，悬停时关闭珠渐变成给定的红。
+    // 库的 lg::Button（见 LiveButton）：
+    //   Button：常驻的玻璃胶囊；Quiet：静止无玻璃，悬停时一滴玻璃凝出；
+    //   Accent：着色玻璃（色 a ≥ 0.5）；只有一层悬停淡色（a < 0.5，主窗口标题栏工具钮）时按
+    //   安静钮处理，选中的淡强调色交给库的 Selected；
+    //   label "caption"：标题栏三颗珠，常驻；悬停时关闭珠用库的 Selected 渐变成给定的红。
     const bool caption = label == L"caption";
     bool quiet = kind == GlassWidget::Quiet;
-    bool colored = false;
+    auto lens = material;
+    lens.shadow *= 0.46f;
+    if (dark) {
+        // 库的覆盖色在暗页自动取黑（画廊的暗台是近黑的 #121315）；Pulse 的暗窗是透着壁纸的
+        // 深蓝灰，黑色覆盖会把玻璃变成一个个黑洞。暗页改用画廊暗色胶囊的烟灰（#3c3c3e 一系，
+        // 略带冷调），覆盖率降低，让背后的颜色透过玻璃。
+        lens.color = lg::Color{0.42f, 0.46f, 0.54f, 1.0f};
+        lens.tint = std::min(lens.tint, 0.42f);
+    }
     if (kind == GlassWidget::Accent && !caption) {
-        if (color.a >= 0.5f) colored = true;
-        else quiet = true;
+        if (color.a >= 0.5f) {
+            lens = lg::Material::Tinted(color);
+            lens.shadow *= 0.35f;
+        } else {
+            quiet = true;
+        }
     }
     const bool hot = state.enabled && (state.hovered || state.pressed);
-    const bool down = state.enabled && state.pressed;
-    const bool chosen = quiet && (state.selected || state.checked);
-    const bool red_tint = caption && color.a > 0.0f;
-    // 安静钮的玻璃：悬停 / 按下 / 选中时在；caption 的 presence 是红色的量。
-    const float pres_target = caption ? (red_tint && hot ? 1.0f : 0.0f)
-                            : (quiet ? ((active || chosen) ? 1.0f : 0.0f) : 1.0f);
+    const bool chosen = caption ? hot && color.a > 0.0f : quiet && (state.selected || state.checked);
+    lg::Color chosen_tint{0.0f, 0.0f, 0.0f, 0.0f};
+    if (chosen && color.a > 0.0f) chosen_tint = {color.r, color.g, color.b, caption ? 1.0f : std::max(color.a, 0.6f)};
     const float motion = SystemMotion();
     lg::Point ptr{};
     HWND top = nullptr;
     const bool has_ptr = PointerUnits(painter, &top, &ptr);
-    bool in_reach = has_ptr;
     const float reach = std::max(rect.h, 12.0f);
-    in_reach = in_reach && ptr.x >= rect.x - reach && ptr.x <= rect.x + rect.w + reach &&
-           ptr.y >= rect.y - reach && ptr.y <= rect.y + rect.h + reach;
-    lg::Point light{0.5f, 0.0f};
-    if (in_reach && hot) {
-        light = {std::clamp((ptr.x - rect.x) / std::max(rect.w, 1.0f), 0.0f, 1.0f),
-                 std::clamp((ptr.y - rect.y) / std::max(rect.h, 1.0f), 0.0f, 1.0f)};
-    }
+    const bool in_reach = has_ptr && ptr.x >= rect.x - reach && ptr.x <= rect.x + rect.w + reach &&
+                          ptr.y >= rect.y - reach && ptr.y <= rect.y + rect.h + reach;
     int slot = c.FindLive(rect);
     const bool fresh = slot < 0 && motion > 0.0f && hot && has_ptr;
     if (fresh) slot = c.AllocLive();
-    ButtonMotion still;
-    ButtonMotion* m = &still;
+    if (slot < 0) {
+        // 静止的按钮共用一颗（弹簧落定的样子与画廊静止时相同）。
+        c.button.Quiet(quiet).Selected(chosen, chosen_tint).Material(lens);
+        if (quiet && !hot && !chosen) return true;
+        c.button.Render(painter, c.theme, rect, state);
+        return true;
+    }
+    auto& sl = c.live[slot];
+    LiveButton& b = *sl.button;
+    const double now = NowSeconds();
+    b.Quiet(quiet).Selected(chosen, chosen_tint).Material(lens);
     float dt = 0.0f;
-    if (slot >= 0) {
-        auto& sl = c.live[slot];
-        m = &sl.m;
-        const double now = NowSeconds();
-        // 很久没画过的槽（宿主停画了它）当作新的：不要从半路的旧状态接着演。
-        if (fresh || now - sl.t > 0.25) {
-            sl.used = true;
-            // 从静止开始演：安静钮从无到有，常驻钮从原大开始长。
-            m->Snap(false, false, quiet ? (chosen ? 1.0f : 0.0f) : (caption ? 0.0f : 1.0f), light);
-        } else {
-            dt = static_cast<float>(std::clamp(now - sl.t, 0.0, 0.05));
-        }
-        if (has_ptr && hot) sl.hwnd = top;
-        sl.t = now;
-        sl.rect = rect;
-        const bool moving = motion <= 0.0f ? (m->Snap(hot, down, pres_target, light), false)
-                                           : m->Step(hot, down, pres_target, light, dt);
-        if (moving) RequestFrame(sl.hwnd, true);
-        else if (hot && in_reach) RequestFrame(sl.hwnd, false);
-        if (!moving && !hot && !chosen) sl.used = false;
+    // 新占用的槽、或很久没画过的槽（宿主停画了它）：从静止开始演，不从半路的旧状态接着演。
+    if (fresh || now - sl.t > 0.25) {
+        sl.used = true;
+        c.theme.motion_scale = 0.0f;
+        b.Reset(rect);
     } else {
-        m->Snap(hot, down, pres_target, light);
+        dt = static_cast<float>(std::clamp(now - sl.t, 0.0, 0.05));
     }
-    const float pres = std::clamp(m->presence.x, 0.0f, 1.2f);
-    if (quiet && pres <= 0.002f && m->glow <= 0.0f) return true;
-    // 形变：悬停按高度的 8% 长大（≤ 6 DIP，宽高各走各的弹簧），按下压扁（宽 +3%，高 −8%），
-    // 安静钮再乘上凝出的比例（0.72 → 1，带回弹）。
-    // 标题栏珠子照画廊 Window Frame：悬停的那颗鼓得更明显（≈ 高度的 16%）。
-    const float grow = std::min(rect.h * (caption ? 0.16f : lg::kit::kHoverGrow), lg::kit::kMaxGrowPx);
-    const float pr = std::clamp(m->press.x, -0.3f, 1.3f);
-    float w = rect.w + grow * m->grow_x.x * (rect.w > rect.h * 1.5f ? 0.8f : 1.0f);
-    float h = rect.h + grow * m->grow_y.x;
-    w *= 1.0f + 0.03f * pr;
-    h *= 1.0f - 0.08f * pr;
-    if (quiet) {
-        const float k = 0.72f + 0.28f * pres;
-        w *= k;
-        h *= k;
-    }
-    const float cx = rect.x + rect.w * 0.5f;
-    const lg::Rect r{cx - w * 0.5f, cy - h * 0.5f, w, h};
-    const float rad = std::min(r.w, r.h) * 0.5f;
-    const auto shade = lg::Color{0.02f, 0.04f, 0.10f, 1.0f};
-    painter.PushOpacity(quiet ? std::clamp(pres, 0.0f, 1.0f) : 1.0f);
-    fluent::ControlState look = state;
-    if (quiet) look.hovered = true;           // 凝出的那滴就是悬停态的细玻璃
-    if (caption && !hot) look.hovered = false;
-    if (caption && red_tint) {
-        PaintRefinedButton(painter, r, look, dark, color, false);
-        if (pres > 0.002f) {
-            painter.PushOpacity(std::clamp(pres, 0.0f, 1.0f));
-            PaintRefinedButton(painter, r, look, dark, color, true);
-            painter.PopOpacity();
-        }
-    } else if (quiet && !dark) {
-        // 浅色里，画廊悬停时凝出的是一颗深色的小玻璃珠（参考图标题栏），而不是一块白片。
-        painter.PushRoundedClip(r, rad);
-        painter.FillRoundedRectLinear(r, rad, Opacity(shade, chosen && !hot ? 0.07f : 0.11f),
-                                      Opacity(shade, chosen && !hot ? 0.04f : 0.065f));
-        painter.FillRoundedRectRadial(r, rad, {r.x + r.w * 0.5f, r.y + r.h + rad * 0.6f}, std::max(r.w, r.h) * 0.6f,
-                                      Opacity(white, 0.30f), Opacity(white, 0.0f), 0.5f);
-        painter.PopRoundedClip();
-        painter.DrawInnerLight(r, rad, Opacity(white, 0.85f), Opacity(shade, 0.10f));
-        painter.StrokeRoundedRect({r.x + 0.5f, r.y + 0.5f, r.w - 1.0f, r.h - 1.0f}, rad - 0.5f,
-                                  Opacity(shade, 0.09f), 1.0f);
-    } else {
-        PaintRefinedButton(painter, r, look, dark, color, colored);
-    }
-    if (quiet && chosen && color.a > 0.0f) {
-        // 选中的安静钮（设置 / 托盘打开）：珠里一层给定的强调色淡底。
-        painter.PushRoundedClip(r, rad);
-        painter.FillRoundedRect(r, rad, color);
-        painter.PopRoundedClip();
-    }
-    // 边缘光跟着指针：一团柔和的白光贴在指针所在的那一侧（只在悬停时）。
-    const float lit = std::clamp(std::min(m->grow_x.x, m->grow_y.x), 0.0f, 1.0f);
-    if (lit > 0.01f && state.enabled) {
-        const lg::Point at{r.x + r.w * m->light_x.x, r.y + r.h * m->light_y.x};
-        painter.PushRoundedClip(r, rad);
-        painter.FillRoundedRectRadial(r, rad, at, std::max(r.h * 1.1f, std::min(r.w, r.h * 3.0f) * 0.5f),
-                                      Opacity(white, (colored || (caption && pres > 0.5f) ? 0.20f : dark ? 0.17f : 0.34f) * lit),
-                                      Opacity(white, 0.0f), 0.0f);
-        painter.PopRoundedClip();
-    }
-    // GLOW：按下时光从玻璃里亮起，松开后向外散开淡去。
-    if (m->glow > 0.0f && state.enabled) {
-        const float g = m->glow;
-        const float spread = 0.35f + 0.9f * (1.0f - g);
-        const lg::Color gc = colored ? MixRgb(color, white, 0.35f)
-                           : (caption && pres > 0.5f) ? MixRgb(color, white, 0.25f)
-                           : dark ? white : lg::Color::Hex(0x9fc4ff);
-        painter.DrawGlow(r, rad, Opacity(gc, (dark || colored ? 0.30f : 0.42f) * g), spread);
-        painter.PushRoundedClip(r, rad);
-        painter.FillRoundedRect(r, rad, Opacity(white, (colored ? 0.10f : dark ? 0.07f : 0.16f) * g));
-        painter.PopRoundedClip();
-    }
-    painter.PopOpacity();
+    if (has_ptr && hot) sl.hwnd = top;
+    sl.t = now;
+    sl.rect = rect;
+    c.theme.motion_scale = motion;
+    const bool moving = b.Frame(painter, c.theme, rect, state, in_reach, ptr, dt);
+    c.theme.motion_scale = 0.0f;
+    if (moving) RequestFrame(sl.hwnd, true);
+    else if (hot && in_reach) RequestFrame(sl.hwnd, false);   // 边缘光跟着指针：指针动就重画
+    if (!moving && !hot) sl.used = false;
     return true;
 }
 } // namespace pulse::ui
