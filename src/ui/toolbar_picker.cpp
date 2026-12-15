@@ -3,6 +3,7 @@
 #include "toolbar_picker.h"
 
 #include "glass_painter.h"
+#include "pulse_glass_style.h"
 #include "typography.h"
 #include "ui_compositor.h"
 #include "ui_motion.h"
@@ -1175,6 +1176,11 @@ compositor_.DrawTextLayout(origin, layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
         dc->SetTransform(old);
     }
 
+    // Liquid-glass controls from the library; false = draw the flat fallback.
+    bool G(GlassWidget kind, const D2D1_RECT_F& r, glass::ControlState st = {}, D2D1_COLOR_F color = {}) {
+        return painter_.Glass().Widget(kind, r, st, color);
+    }
+
     // Built before any layer is pushed (SetTarget inside a layer is not allowed).
     ComPtr<ID2D1Effect> MakeShadow(const D2D1_RECT_F& card, float radius) {
         ComPtr<ID2D1Effect> shadow;
@@ -1242,17 +1248,31 @@ compositor_.DrawTextLayout(origin, layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
             painter_.FillRoundedRect(r, radius, Alpha(card_color_, alpha));
         }
+        // Liquid glass: a pinned tool is a frosted glass card; one that is not pinned (and the
+        // add tile) stays an open dashed outline that gathers a glass droplet under the pointer.
+        // Fading tiles (filtered out, page switch) keep the flat look so they can fade.
+        const bool glass_ok = alpha >= 0.98f;
+        const glass::ControlState tile_state{.hovered = hot, .pressed = pressed};
         if (add) {
-            if (hot) painter_.FillRoundedRect(r, radius, Alpha(pal.hover, alpha));
+            if (hot && !(glass_ok && G(GlassWidget::Quiet, r, tile_state)))
+                painter_.FillRoundedRect(r, radius, Alpha(pal.hover, alpha));
             dc->DrawRoundedRectangle(D2D1::RoundedRect(inner, radius, radius), BrushOf(Alpha(pal.acc_line, alpha)),
                                      1.0f, Dashes());
         } else if (on) {
-            D2D1_COLOR_F fill = pal.tile;
-            if (hot) fill = Mix(fill, Alpha(pal.text, 0.16f), 0.3f);
-            painter_.FillRoundedRect(r, radius, Alpha(fill, alpha));
-            painter_.StrokeRoundedRect(inner, radius, Alpha(pal.line2, alpha), 1.0f);
+            if (glass_ok && G(GlassWidget::Sheet, r, tile_state)) {
+                // On the flat (non-optical) dark card the glass would show the library's own blue page
+                // through it; settle it towards the card so the tiles sit on this popover.
+                if (!optical_ && dark_) painter_.FillRoundedRect(r, S(21.0f), Alpha(pal.card, 0.5f));
+                if (hot) painter_.FillRoundedRect(r, S(21.0f), Alpha(pal.text, dark_ ? 0.06f : 0.035f));
+            } else {
+                D2D1_COLOR_F fill = pal.tile;
+                if (hot) fill = Mix(fill, Alpha(pal.text, 0.16f), 0.3f);
+                painter_.FillRoundedRect(r, radius, Alpha(fill, alpha));
+                painter_.StrokeRoundedRect(inner, radius, Alpha(pal.line2, alpha), 1.0f);
+            }
         } else {
-            painter_.FillRoundedRect(r, radius, Alpha(hot ? pal.hover : pal.tile_off, alpha));
+            if (!hot || !(glass_ok && G(GlassWidget::Quiet, r, tile_state)))
+                painter_.FillRoundedRect(r, radius, Alpha(hot ? pal.hover : pal.tile_off, alpha));
             dc->DrawRoundedRectangle(D2D1::RoundedRect(inner, radius, radius),
                                      BrushOf(Alpha(hot ? pal.acc_line : pal.dash, alpha)), 1.0f, Dashes());
         }
@@ -1313,7 +1333,8 @@ compositor_.DrawTextLayout(origin, layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
             const bool brk_hot = hover_.part == Part::Break && hover_.index == static_cast<int>(i);
             if (brk == 1 || (brk == 0 && hot)) {
                 const D2D1_RECT_F br = BreakRect(r);
-                if (brk_hot) painter_.FillRoundedRect(br, S(4.0f), Alpha(pal.hover, alpha * 1.6f));
+                if (brk_hot && !(alpha >= 0.98f && G(GlassWidget::Quiet, br, {.hovered = true})))
+                    painter_.FillRoundedRect(br, S(4.0f), Alpha(pal.hover, alpha * 1.6f));
                 else if (brk == 1) painter_.FillRoundedRect(br, S(4.0f), Alpha(pal.accent, alpha * 0.14f));
                 const float cx = std::round((br.left + br.right) * 0.5f);
                 const D2D1_COLOR_F bar = brk == 1 ? pal.accent : brk_hot ? pal.text : pal.faint;
@@ -1329,13 +1350,18 @@ compositor_.DrawTextLayout(origin, layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 const float q = motion::EaseOutBack(Clamp01(static_cast<float>(now - anim.switch_at) / 260.0f));
                 k = t->toggle_on ? q : 1.0f - q;
             }
-            const float hgt = sw.bottom - sw.top;
-            const D2D1_COLOR_F track = Mix(pal.dash, pal.accent, Clamp01(k));
-            painter_.FillRoundedRect(sw, hgt * 0.5f, Alpha(track, alpha));
-            const float knob = S(9.0f);
-            const float kx = sw.left + S(2.0f) + S(9.0f) * k;
-            const float ky = sw.top + S(2.0f);
-            painter_.FillRoundedRect(D2D1::RectF(kx, ky, kx + knob, ky + knob), knob * 0.5f, Alpha(HexColor(0xFFFFFF), alpha));
+            glass::ControlState sw_state{.hovered = hover_.part == Part::Switch && hover_.index == static_cast<int>(i),
+                                         .checked = t->toggle_on};
+            sw_state.check_progress = Clamp01(k);
+            if (!(alpha >= 0.98f && G(GlassWidget::Switch, sw, sw_state, pal.accent))) {
+                const float hgt = sw.bottom - sw.top;
+                const D2D1_COLOR_F track = Mix(pal.dash, pal.accent, Clamp01(k));
+                painter_.FillRoundedRect(sw, hgt * 0.5f, Alpha(track, alpha));
+                const float knob = S(9.0f);
+                const float kx = sw.left + S(2.0f) + S(9.0f) * k;
+                const float ky = sw.top + S(2.0f);
+                painter_.FillRoundedRect(D2D1::RectF(kx, ky, kx + knob, ky + knob), knob * 0.5f, Alpha(HexColor(0xFFFFFF), alpha));
+            }
         }
         dc->SetTransform(old);
     }
@@ -1392,14 +1418,17 @@ compositor_.DrawTextLayout(origin, layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
         const int lo = spec_->selection_cap_min, hi = spec_->selection_cap_max;
         const D2D1_RECT_F a = CapSegRect(lo), z = CapSegRect(hi);
         const D2D1_RECT_F track = D2D1::RectF(a.left - S(2.0f), a.top - S(2.0f), z.right + S(2.0f), z.bottom + S(2.0f));
-        painter_.FillRoundedRect(track, S(7.0f), pal.hover);
+        if (!G(GlassWidget::Track, track)) painter_.FillRoundedRect(track, S(7.0f), pal.hover);
         for (int n = lo; n <= hi; ++n) {
             const D2D1_RECT_F r = CapSegRect(n);
             const bool on = n == spec_->selection_cap;
             const bool hot = hover_.part == Part::Cap && hover_.index == n;
             if (on) {
-                painter_.FillRoundedRect(r, S(5.5f), pal.plate);
-                painter_.StrokeRoundedRect(r, S(5.5f), pal.line2, 1.0f);
+                if (!G(GlassWidget::Segment, r, {.hovered = hot, .selected = true})) {
+                    painter_.FillRoundedRect(r, S(5.5f), pal.plate);
+                    painter_.StrokeRoundedRect(r, S(5.5f), pal.line2, 1.0f);
+                }
+            } else if (hot && G(GlassWidget::Quiet, r, {.hovered = true})) {
             } else if (hot) {
                 painter_.FillRoundedRect(r, S(5.5f), pal.hover);
             }
@@ -1468,6 +1497,7 @@ compositor_.DrawTextLayout(origin, layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
         if (optical) theme = MakeTheme(light, accent_);
         const Palette pal = Colors(theme, optical ? light : dark_);
         card_color_ = pal.card;
+        optical_ = optical;
         painter_.BeginFrame(theme);
         if (!optical) painter_.FillRoundedRect(card, radius, pal.card);
         painter_.StrokeRoundedRect(D2D1::RectF(card.left + 0.5f, card.top + 0.5f, card.right - 0.5f, card.bottom - 0.5f),
@@ -1490,18 +1520,22 @@ compositor_.DrawTextLayout(origin, layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
         painter_.DrawText(spec_->title, D2D1::RectF(card.left + S(kPadX), card.top + S(kTitleY), card.right - S(80.0f),
                           card.top + S(kTitleY + kTitleH)), title_fmt_.get(), pal.text);
         const D2D1_RECT_F done = DoneRect();
-        if (hover_.part == Part::Done) painter_.FillRoundedRect(done, S(6.0f), pressed_.part == Part::Done ? Alpha(pal.hover, 1.6f) : pal.hover);
+        if (hover_.part == Part::Done && !G(GlassWidget::Quiet, done, {.hovered = true, .pressed = pressed_.part == Part::Done}))
+            painter_.FillRoundedRect(done, S(6.0f), pressed_.part == Part::Done ? Alpha(pal.hover, 1.6f) : pal.hover);
         if (show_focus_ && focus_.part == Part::Done) painter_.StrokeRoundedRect(done, S(6.0f), pal.accent, S(1.5f));
         painter_.DrawText(spec_->done_text, done, label_fmt_.get(), pal.accent, glass::HorizontalAlignment::Center);
 
         // Tabs: a sliding plate behind the active one, counts in pills.
         const D2D1_RECT_F tabs = TabsRect();
-        painter_.FillRoundedRect(tabs, S(9.0f), pal.hover);
+        // Liquid glass: a glass track with the library's segment bead sliding behind the active tab.
+        if (!G(GlassWidget::Track, tabs)) painter_.FillRoundedRect(tabs, S(9.0f), pal.hover);
         const D2D1_RECT_F plate = D2D1::RectF(tab_x_.v, tabs.top + S(2.0f), tab_x_.v + tab_w_.v, tabs.bottom - S(2.0f));
-        painter_.FillRoundedRect(D2D1::RectF(plate.left, plate.top + S(1.0f), plate.right, plate.bottom + S(1.0f)), S(7.0f),
-                                 HexColor(0x000000, dark_ ? 0.25f : 0.08f));
-        painter_.FillRoundedRect(plate, S(7.0f), pal.plate);
-        painter_.StrokeRoundedRect(plate, S(7.0f), pal.line2, 0.75f);
+        if (!G(GlassWidget::Segment, plate, {.selected = true})) {
+            painter_.FillRoundedRect(D2D1::RectF(plate.left, plate.top + S(1.0f), plate.right, plate.bottom + S(1.0f)), S(7.0f),
+                                     HexColor(0x000000, dark_ ? 0.25f : 0.08f));
+            painter_.FillRoundedRect(plate, S(7.0f), pal.plate);
+            painter_.StrokeRoundedRect(plate, S(7.0f), pal.line2, 0.75f);
+        }
         for (int i = 0; i < kPages; ++i) {
             const D2D1_RECT_F tr = TabRect(i);
             const std::wstring& name = i == kTools ? spec_->tools_tab : i == kSel ? spec_->sel_tab : spec_->apps_tab;
@@ -1535,8 +1569,11 @@ compositor_.DrawTextLayout(origin, layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
                     desc_fmt_.get(), note ? pal.accent : pal.sub);
         if (page_ == kTools) {
             const D2D1_RECT_F sr = SearchRect();
-            painter_.FillRoundedRect(sr, S(7.0f), pal.hover);
-            if (search_focus_) painter_.StrokeRoundedRect(sr, S(7.0f), pal.accent, 1.0f);
+            // The same raised glass capsule as the window's search boxes; no accent ring.
+            if (!G(GlassWidget::Button, sr, {.hovered = hover_.part == Part::Search, .focused = search_focus_})) {
+                painter_.FillRoundedRect(sr, S(7.0f), pal.hover);
+                if (search_focus_) painter_.StrokeRoundedRect(sr, S(7.0f), pal.accent, 1.0f);
+            }
             Glyph(L"\xE721", D2D1::Point2F(sr.left + S(15.0f), (sr.top + sr.bottom) * 0.5f), S(13.0f), pal.faint);
             const D2D1_RECT_F text = D2D1::RectF(sr.left + S(28.0f), sr.top, sr.right - S(8.0f), sr.bottom);
             if (query_.empty()) {
@@ -1570,7 +1607,8 @@ compositor_.DrawTextLayout(origin, layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
             painter_.FillRoundedRect(D2D1::RectF(card.left + S(kPadX), kr.top - S(5.0f), card.right - S(kPadX),
                                                  kr.top - S(5.0f) + 0.75f), 0.0f, pal.line2);
             const bool hot = hover_.part == Part::Keys;
-            if (hot) painter_.FillRoundedRect(kr, S(7.0f), pressed_.part == Part::Keys ? Alpha(pal.hover, 1.6f) : pal.hover);
+            if (hot && !G(GlassWidget::Quiet, kr, {.hovered = true, .pressed = pressed_.part == Part::Keys}))
+                painter_.FillRoundedRect(kr, S(7.0f), pressed_.part == Part::Keys ? Alpha(pal.hover, 1.6f) : pal.hover);
             if (show_focus_ && focus_.part == Part::Keys) painter_.StrokeRoundedRect(kr, S(7.0f), pal.accent, S(1.5f));
             const float cy = (kr.top + kr.bottom) * 0.5f;
             Glyph(L"\xE765", D2D1::Point2F(kr.left + S(16.0f), cy), S(14.0f), hot ? pal.text : pal.sub);
@@ -1579,7 +1617,7 @@ compositor_.DrawTextLayout(origin, layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
             if (!spec_->keys_hint.empty()) {
                 const float kw = std::ceil(typography::MeasureLine(&compositor_, tiny_fmt_.get(), spec_->keys_hint)) + S(12.0f);
                 const D2D1_RECT_F kb = D2D1::RectF(kr.right - S(8.0f) - kw, cy - S(9.0f), kr.right - S(8.0f), cy + S(9.0f));
-                painter_.StrokeRoundedRect(kb, S(5.0f), pal.line2, 1.0f);
+                if (!G(GlassWidget::Key, kb)) painter_.StrokeRoundedRect(kb, S(5.0f), pal.line2, 1.0f);
                 painter_.DrawText(spec_->keys_hint, D2D1::RectF(kb.left, kb.top - S(2.0f), kb.right, kb.bottom + S(2.0f)),
                                   tiny_fmt_.get(), pal.sub, glass::HorizontalAlignment::Center);
             }
@@ -1598,7 +1636,8 @@ compositor_.DrawTextLayout(origin, layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
             const float track = grid.bottom - grid.top - S(8.0f);
             const float thumb = std::max(S(24.0f), track * grid_h_.v / content);
             const float y = grid.top + S(4.0f) + (track - thumb) * (scroll_ / std::max(1.0f, content - grid_h_.v));
-            painter_.FillRoundedRect(D2D1::RectF(grid.right - S(4.0f), y, grid.right - S(1.5f), y + thumb), S(1.5f), pal.dash);
+            const D2D1_RECT_F bar = D2D1::RectF(grid.right - S(4.0f), y, grid.right - S(1.5f), y + thumb);
+            if (!G(GlassWidget::ScrollThumb, bar, {}, pal.dash)) painter_.FillRoundedRect(bar, S(1.5f), pal.dash);
         }
         dc->PopAxisAlignedClip();
 
@@ -1901,6 +1940,7 @@ compositor_.DrawTextLayout(origin, layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
     TileDrag drag_;
     Spring1 grid_h_, tab_x_, tab_w_, tilt_;
     D2D1_COLOR_F card_color_{};
+    bool optical_ = false;
     int note_page_ = kApps;
     int page_ = 0;
     int from_page_ = 0;

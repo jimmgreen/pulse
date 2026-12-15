@@ -7,6 +7,9 @@
 #include "../ui/dialog_glass_link.h"
 #include "global_search_window.h"
 #include "app_hosted_edit.h"
+#include "app_commands.h"
+#include "../ui/toolbar_picker.h"
+namespace pulse::ui { HWND ProbeToolbarPicker(const wchar_t*, POINT*, const wchar_t*); }
 #include <thread>
 void Render(pulse::AppState&);
 
@@ -134,6 +137,25 @@ static int RunOwnedDialogGlassProbe(pulse::AppState& s, const std::filesystem::p
         <<s.compositor.SaveSnapshot((out/L"toolbar-search.png").c_str())<<std::endl;
     ExitAddressSearch(s);
     for (int i=0;i<4;++i) Render(s);
+    // Customize-toolbar picker, light and dark, after its open animation.
+    {
+        static std::filesystem::path picker_png; static int picker_ticks;
+        const bool dark_before=s.darkMode;
+        for (int pass=0;pass<2;++pass) {
+            s.darkMode=pass==1; picker_ticks=0;
+            picker_png=out/(pass?L"toolbar-picker-dark.png":L"toolbar-picker-light.png");
+            const UINT_PTR timer=SetTimer(nullptr,0,120,[](HWND,UINT,UINT_PTR,DWORD) {
+                if (++picker_ticks<6) return;
+                if (picker_ticks==6) ui::ProbeToolbarPicker(nullptr,nullptr,picker_png.c_str());
+                ui::CloseToolbarPicker();
+            });
+            ShowToolbarCustomize(s);
+            KillTimer(nullptr,timer);
+            probe.log<<"toolbar-picker pass="<<pass<<" saved="<<std::filesystem::exists(picker_png)<<std::endl;
+        }
+        s.darkMode=dark_before;
+        for (int i=0;i<4;++i) Render(s);
+    }
     // PULSE_TEST_SEARCH_PLAIN: no background image, the way most people run it.
     const bool plain=GetEnvironmentVariableW(L"PULSE_TEST_SEARCH_PLAIN",nullptr,0)>0;
     GlobalSearchWindow search; search.SetAppearance(dk,ui::WindowEffect::LiquidGlass,plain?std::wstring():image,s.accentColor);
