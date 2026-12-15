@@ -177,9 +177,6 @@ int wmain(int argc, wchar_t** argv) {
     Check(Contrast(dark.accent,dark.surface_card)>=4.5f,"resolved dark accent remains legible");
     Check(std::abs(light.accent.r-HexColor(0x5867C8).r)<0.0001f,"light custom accent is preserved");
     Check(light.fill_selected.a!=light.fill_selected_inactive.a,"focused and inactive selections remain distinct");
-    const auto high=MakeHighContrastTheme();
-    Check(high.surface_card.a==1.0f && high.text.a==1.0f && high.fill_selected.a==1.0f,
-          "high-contrast surfaces and selection stay opaque");
     const int theme_failures=failures;
     Check(FromGlyph(L"\xE8A7")==Icon::OpenExternal,"open-in-new-window is not a document icon");
     Check(FromGlyph(L"\xE734")==Icon::Star && FromGlyph(L"\xE735")==Icon::StarFilled,

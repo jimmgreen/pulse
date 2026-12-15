@@ -124,7 +124,7 @@ float Approach(float value, float target, float step) {
 // ---- State ------------------------------------------------------------------
 
 bool QuickPreviewWindow::Immersive() const noexcept {
-    return options_.immersive && !embedded_ && media_kind_ != 0 && !TextHighContrast();
+    return options_.immersive && !embedded_ && media_kind_ != 0;
 }
 
 bool QuickPreviewWindow::GalleryActive() const noexcept {

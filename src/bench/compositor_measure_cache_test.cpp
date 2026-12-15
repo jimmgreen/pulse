@@ -33,7 +33,6 @@ int wmain(int argc, wchar_t** argv) {
             if (!auxiliary.Init(auxiliary_window)) return 2;
             auxiliary.RecreateTextFormats(1.0f);
             const bool preserved = generation == typography::Generation();
-            TextContrastScope text_contrast_scope(IsHighContrast());
             const auto start = std::chrono::steady_clock::now();
             double actual = 0;
             for (const auto& line : text) actual += typography::MeasureLine(&main, main.TextFormat(), line);

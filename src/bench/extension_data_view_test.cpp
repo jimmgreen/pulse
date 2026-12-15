@@ -166,18 +166,17 @@ void Render(const std::filesystem::path& output, bool dark, float scale) {
                 painter.SetCompositor(&compositor);
                 compositor.RecreateTextFormats(scale);
                 painter.InvalidateTypography();
-                const auto high_contrast = ui::MakeHighContrastTheme();
                 auto* recovered = compositor.Dc();
                 if (recovered) {
                     recovered->BeginDraw();
-                    recovered->Clear(high_contrast.bg);
-                    painter.BeginFrame(high_contrast);
-                    view.Draw(painter, compositor, high_contrast, state);
+                    recovered->Clear(theme.bg);
+                    painter.BeginFrame(theme);
+                    view.Draw(painter, compositor, theme, state);
                     const auto draw_result = recovered->EndDraw();
                     if (FAILED(draw_result)) std::printf("recovered draw HRESULT=0x%08lX\n", static_cast<unsigned long>(draw_result));
-                    Check(SUCCEEDED(draw_result), "shared high-contrast rendering survives compositor recovery");
+                    Check(SUCCEEDED(draw_result), "shared rendering survives compositor recovery");
                     Check(view.Selection() == "row-2000", "graphics recovery preserves local selection model");
-                    Check(Capture(compositor, output / "data-high-contrast-recovered.png"), "capture recovered high-contrast data view");
+                    Check(Capture(compositor, output / "data-dark-recovered.png"), "capture recovered data view");
                 } else Check(false, "recovered compositor exposes drawing context");
             }
         }

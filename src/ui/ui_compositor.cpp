@@ -494,11 +494,11 @@ void Compositor::SynchronizeEditSelection(HWND hwnd, UINT msg, WPARAM wParam, LP
 }
 
 bool Compositor::LumaTextEnabled() const noexcept {
-    return LumaTextAvailable() && typography::UseLumaTextForUi() && !TextHighContrast();
+    return LumaTextAvailable() && typography::UseLumaTextForUi();
 }
 
 bool Compositor::CustomEditEnabled() const noexcept {
-    return LumaTextAvailable() && !TextHighContrast();
+    return LumaTextAvailable();
 }
 
 const LumaTextStats* Compositor::GetLumaTextStats() const noexcept {

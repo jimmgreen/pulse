@@ -965,7 +965,6 @@ void Render(AppState& s) {
     const ui::LumaTextStats luma_before = luma_stats ? *luma_stats : ui::LumaTextStats{};
     dc->BeginDraw();
 
-    ui::TextContrastScope text_contrast_scope(false, !ui::TextOptimizationBaselineForTest());
     SyncGlassThreadLifecycle(s, /*assume_visible=*/false, /*defer_commit=*/true);
     const D2D1_RECT_F rect = D2D1::RectF(0, 0, static_cast<float>(s.compositor.Width()),
                                          static_cast<float>(s.compositor.Height()));

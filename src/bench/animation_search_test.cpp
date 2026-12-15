@@ -190,7 +190,7 @@ struct SwitcherProbe {
     unsigned frames = 0;
     void Draw() {
         auto* dc = compositor.Dc();
-        const auto theme = pulse::ui::IsHighContrast() ? pulse::ui::MakeHighContrastTheme() : pulse::ui::MakeTheme(dark, D2D1::ColorF(0x2588EE));
+        const auto theme = pulse::ui::MakeTheme(dark, D2D1::ColorF(0x2588EE));
         dc->BeginDraw(); dc->Clear(theme.bg);
         if (cards) switcher.Draw(dc, compositor.DwriteFactory(), compositor.TextFormat(), theme);
         else mru.Draw(dc, compositor.DwriteFactory(), compositor.TextFormat(), theme);

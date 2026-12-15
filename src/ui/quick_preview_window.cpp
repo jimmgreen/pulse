@@ -3009,7 +3009,6 @@ void QuickPreviewWindow::Render() {
     auto* dc = compositor_.Dc();
     dc->BeginDraw();
     const ChromePalette palette = Palette();
-    const TextContrastScope text_contrast_scope(false, !TextOptimizationBaselineForTest());
     // System colours are COLORREFs (0x00BBGGRR): Palette() converts them.
     const D2D1_COLOR_F background = palette.bg;
     const D2D1_COLOR_F foreground = palette.ink;

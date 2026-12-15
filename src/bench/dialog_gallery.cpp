@@ -36,21 +36,19 @@ LRESULT CALLBACK GalleryWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
 struct Variant {
     const wchar_t* name;
     bool dark;
-    bool high_contrast;
 };
 
 constexpr Variant kVariants[] = {
-    {L"light", false, false},
-    {L"dark", true, false},
-    {L"hc", false, true},
+    {L"light", false},
+    {L"dark", true},
 };
 
 Theme ThemeFor(const Variant& v) {
-    return v.high_contrast ? MakeHighContrastTheme() : MakeTheme(v.dark, HexColor(0x0078D4));
+    return MakeTheme(v.dark, HexColor(0x0078D4));
 }
 
 bool RenderScene(Compositor& compositor, glass::Painter& painter, const Theme& theme,
-                 bool high_contrast, float scale, int width, int height,
+                 float scale, int width, int height,
                  const std::wstring& output,
                  const std::function<void()>& draw) {
     compositor.Resize(width, height);
@@ -237,7 +235,7 @@ int RunGallery(const std::wstring& out_dir, bool transfer_only = false) {
                 const std::wstring out = out_dir + L"\\" + scene.name + L"_" + variant.name +
                                          suffix + L".png";
                 const bool ok = RenderScene(
-                    compositor, painter, theme, variant.high_contrast, scale,
+                    compositor, painter, theme, scale,
                     static_cast<int>(layout.width + 0.99f), static_cast<int>(layout.height + 0.99f),
                     out, [&] {
                         DrawConfirmDialog(compositor, painter, theme, spec, layout, formats,

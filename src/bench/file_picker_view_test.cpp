@@ -150,8 +150,7 @@ bool RenderFooter(Compositor& compositor, glass::Painter& painter, float scale, 
     chrome.show_focus = true;
     const FolderPickerChromeLayout layout = LayoutPickerChrome(
         static_cast<float>(width), static_cast<float>(height), chrome, painter, scale);
-    const bool hc = theme_index == 2;
-    const Theme theme = hc ? MakeHighContrastTheme() : MakeTheme(theme_index == 1, HexColor(0x0078D4));
+    const Theme theme = MakeTheme(theme_index == 1, HexColor(0x0078D4));
     auto* dc = compositor.Dc();
     dc->BeginDraw();
     dc->Clear(theme.bg);
@@ -242,8 +241,7 @@ bool RenderShowcase(Compositor& compositor, glass::Painter& painter, float scale
                               (layout.new_folder.top + layout.new_folder.bottom) / 2) == kPickNewFolder, "new folder hit", scale, 0);
     Check(!Overlaps(layout.undo_jump, layout.new_folder) && !Overlaps(layout.last_location, layout.undo_jump),
           "strip items do not overlap", scale, 0);
-    const bool hc = theme_index == 2;
-    const Theme theme = hc ? MakeHighContrastTheme() : MakeTheme(theme_index == 1, HexColor(0x527D70));
+    const Theme theme = MakeTheme(theme_index == 1, HexColor(0x527D70));
     auto* dc = compositor.Dc();
     dc->BeginDraw();
     dc->Clear(theme.bg);
@@ -410,9 +408,8 @@ void CheckPulseSelection(Compositor& compositor, const std::wstring& output) {
                     Check(!Overlaps(l.pulse_band, filter), "selection row does not overlap following filter controls", scale, variant);
                 Check(!Overlaps(l.pulse_band, l.footer), "selection row does not overlap footer", scale, variant);
             }
-            for (int theme_index = 0; theme_index < 3; ++theme_index) {
-                const bool hc = theme_index == 2;
-                const auto theme = hc ? MakeHighContrastTheme() : MakeTheme(theme_index == 1, HexColor(0x527D70));
+            for (int theme_index = 0; theme_index < 2; ++theme_index) {
+                const auto theme = MakeTheme(theme_index == 1, HexColor(0x527D70));
                 compositor.Resize(static_cast<int>(width * scale), static_cast<int>(640 * scale));
                 auto* dc = compositor.Dc();
                 dc->BeginDraw(); dc->Clear(theme.bg); painter.BeginFrame(theme);
@@ -582,9 +579,8 @@ void CheckSaveDraft(Compositor& compositor, const std::wstring& output) {
                     !Overlaps(l.conflict_text, l.overwrite_back), "final overwrite retains distinct banner actions", scale, variant);
                 check_hit(l.rename, kPickRename, true); check_hit(l.overwrite_back, kPickOverwriteBack, true);
             }
-            for (int theme_index = 0; theme_index < 3; ++theme_index) {
-                const bool hc = theme_index == 2;
-                const auto theme = hc ? MakeHighContrastTheme() : MakeTheme(theme_index == 1, HexColor(0x527D70));
+            for (int theme_index = 0; theme_index < 2; ++theme_index) {
+                const auto theme = MakeTheme(theme_index == 1, HexColor(0x527D70));
                 compositor.Resize(static_cast<int>(width * scale), static_cast<int>(640 * scale));
                 auto* dc = compositor.Dc(); dc->BeginDraw(); dc->Clear(theme.bg); painter.BeginFrame(theme);
                 DrawPickerChrome(compositor, painter, theme, c, l);
@@ -750,9 +746,8 @@ int wmain(int argc, wchar_t** argv) {
                         if (any.right > any.left && c.formats.back().any)
                             Check(any.left >= l.format_more.right, "any format stays to right of More", scale, variant);
                     }
-                    for (int theme_index = 0; theme_index < 3; ++theme_index) {
-                        const bool hc = theme_index == 2;
-                        const auto theme = hc ? MakeHighContrastTheme() : MakeTheme(theme_index == 1, HexColor(0x527D70));
+                    for (int theme_index = 0; theme_index < 2; ++theme_index) {
+                        const auto theme = MakeTheme(theme_index == 1, HexColor(0x527D70));
                         compositor.Resize(static_cast<int>(width * scale), static_cast<int>(640 * scale));
                         auto* dc = compositor.Dc(); dc->BeginDraw(); dc->Clear(theme.bg); painter.BeginFrame(theme);
                         DrawPickerChrome(compositor, painter, theme, c, l);
@@ -810,7 +805,7 @@ int wmain(int argc, wchar_t** argv) {
                 compositor.RecreateTextFormats(scale);
                 glass::Painter painter(&compositor);
                 painter.SetScale(scale);
-                for (const float width : {420.0f, 640.0f, 1000.0f}) for (int t = 0; t < 3; ++t) {
+                for (const float width : {420.0f, 640.0f, 1000.0f}) for (int t = 0; t < 2; ++t) {
                     PickerJumpPanel jump;
                     jump.open = true;
                     for (int i = 0; i < 20; ++i) jump.rows.push_back({kJumpOpen, L"Folder", L"C:\\Folder"});
@@ -886,7 +881,7 @@ int wmain(int argc, wchar_t** argv) {
                             "option hit returns host control id", scale, 2);
                     }
                     compositor.Resize(static_cast<UINT>(width * scale), static_cast<UINT>(640 * scale));
-                    const auto theme = t == 2 ? MakeHighContrastTheme() : MakeTheme(t == 1, HexColor(0x527D70));
+                    const auto theme = MakeTheme(t == 1, HexColor(0x527D70));
                     auto* dc = compositor.Dc(); dc->BeginDraw(); dc->Clear(theme.bg); painter.BeginFrame(theme);
                     DrawPickerChrome(compositor, painter, theme, c, l);
                     Check(SUCCEEDED(dc->EndDraw()), "options and tray render", scale, 2);
@@ -963,7 +958,7 @@ int wmain(int argc, wchar_t** argv) {
             std::printf("options failures=%d\n", g_failures);
             return g_failures ? 1 : 0;
         }
-        const wchar_t* theme_names[] = {L"light", L"dark", L"hc"};
+        const wchar_t* theme_names[] = {L"light", L"dark"};
         const wchar_t* mode_names[] = {L"folder", L"image", L"file"};
         for (const float scale : {1.0f, 1.5f, 2.0f}) {
             compositor.RecreateTextFormats(scale);
@@ -977,7 +972,7 @@ int wmain(int argc, wchar_t** argv) {
                 }
             }
             if (scale == 1.5f) {
-                const wchar_t* names[] = {L"light", L"dark", L"hc"};
+                const wchar_t* names[] = {L"light", L"dark"};
                 // Overflowing open-folder strip: mouse-wheel / chevron horizontal scrolling.
                 for (int t = 0; t < 2; ++t) {
                     const int sw = static_cast<int>(900.0f * scale), sh = static_cast<int>(300.0f * scale);
@@ -1031,17 +1026,17 @@ int wmain(int argc, wchar_t** argv) {
                     if (!RenderShowcase(compositor, painter, scale, t, false, open, false, true)) ++g_failures;
                     else ++written;
                 }
-                for (int t = 0; t < 3; ++t) {
+                for (int t = 0; t < 2; ++t) {
                     const auto multi = output + L"\\jump_" + names[t] + L"_multi.png";
                     if (!RenderShowcase(compositor, painter, scale, t, false, multi, false, false, true)) ++g_failures;
                     else ++written;
                 }
-                for (int t = 0; t < 3; ++t) {
+                for (int t = 0; t < 2; ++t) {
                     const auto panel = output + L"\\jump_" + names[t] + L"_panel.png";
                     if (!RenderShowcase(compositor, painter, scale, t, false, panel, true)) ++g_failures;
                     else ++written;
                 }
-                for (int t = 0; t < 3; ++t) for (const bool overwrite : {false, true}) {
+                for (int t = 0; t < 2; ++t) for (const bool overwrite : {false, true}) {
                     const auto out = output + L"\\jump_" + names[t] + (overwrite ? L"_conflict" : L"") + L".png";
                     if (!RenderShowcase(compositor, painter, scale, t, overwrite, out)) ++g_failures;
                     else ++written;
@@ -1050,7 +1045,7 @@ int wmain(int argc, wchar_t** argv) {
             for (const PickerMode mode : {PickerMode::Folder, PickerMode::Image, PickerMode::File}) {
                 CheckLayout(painter, scale, mode);
                 if (scale == 2.0f) continue;
-                for (int t = 0; t < 3; ++t) {
+                for (int t = 0; t < 2; ++t) {
                     const std::wstring out = output + L"\\chrome_" + mode_names[static_cast<int>(mode)] +
                         L"_" + theme_names[t] + (scale > 1.0f ? L"_150" : L"") + L".png";
                     const bool ok = RenderFooter(compositor, painter, scale, mode, t, out);

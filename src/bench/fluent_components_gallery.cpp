@@ -7,7 +7,6 @@ namespace {
 
 using pulse::ui::Compositor;
 using pulse::ui::HexColor;
-using pulse::ui::MakeHighContrastTheme;
 using pulse::ui::MakeTheme;
 using pulse::ui::Theme;
 using namespace pulse::ui::glass;
@@ -32,10 +31,9 @@ ControlState State(bool hovered = false, bool pressed = false, bool enabled = tr
     return state;
 }
 
-bool DrawGallery(Compositor& compositor, bool dark, bool high_contrast,
+bool DrawGallery(Compositor& compositor, bool dark,
                   const wchar_t* output, float canvas_scale = 1.0f) {
-    Theme theme = high_contrast ? MakeHighContrastTheme()
-                                : MakeTheme(dark, HexColor(0x0078D4));
+    Theme theme = MakeTheme(dark, HexColor(0x0078D4));
     Painter painter(&compositor);
     painter.SetScale(1.0f);
 
@@ -46,9 +44,7 @@ bool DrawGallery(Compositor& compositor, bool dark, bool high_contrast,
     dc->BeginDraw();
     dc->Clear(theme.bg);
     painter.BeginFrame(theme);
-    painter.DrawText(high_contrast ? L"QFluent visual contract - high contrast"
-                                   : dark ? L"QFluent visual contract - dark"
-                                          : L"QFluent visual contract - light",
+    painter.DrawText(dark ? L"QFluent visual contract - dark" : L"QFluent visual contract - light",
                      Rect(32, 18, 520, 32), compositor.HeaderFormat(), theme.text);
 
     const wchar_t* labels[] = {L"Normal", L"Hover", L"Pressed", L"Disabled"};
@@ -198,10 +194,9 @@ bool DrawGallery(Compositor& compositor, bool dark, bool high_contrast,
     return compositor.SaveSnapshot(output);
 }
 
-bool DrawCompositeGallery(Compositor& compositor, bool dark, bool high_contrast,
+bool DrawCompositeGallery(Compositor& compositor, bool dark,
                            const wchar_t* output, float canvas_scale = 1.0f) {
-    Theme theme = high_contrast ? MakeHighContrastTheme()
-                                : MakeTheme(dark, HexColor(0x0078D4));
+    Theme theme = MakeTheme(dark, HexColor(0x0078D4));
     Painter painter(&compositor);
     painter.SetScale(1.0f);
 
@@ -212,10 +207,8 @@ bool DrawCompositeGallery(Compositor& compositor, bool dark, bool high_contrast,
     dc->BeginDraw();
     dc->Clear(theme.bg);
     painter.BeginFrame(theme);
-    const D2D1_COLOR_F toolbar_fill = high_contrast ? theme.bg
-                                      : dark ? HexColor(0x171717) : HexColor(0xF3F3F3);
-    const D2D1_COLOR_F sidebar_fill = high_contrast ? theme.bg
-                                      : dark ? HexColor(0x181818) : HexColor(0xF3F3F3);
+    const D2D1_COLOR_F toolbar_fill = dark ? HexColor(0x171717) : HexColor(0xF3F3F3);
+    const D2D1_COLOR_F sidebar_fill = dark ? HexColor(0x181818) : HexColor(0xF3F3F3);
 
     painter.FillRoundedRect(Rect(0, 0, 1000, 44), 0, theme.header_bg);
     painter.DrawText(L"Pulse", Rect(16, 0, 86, 44), compositor.HeaderFormat(), theme.text);
@@ -432,40 +425,33 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         return 2;
     }
     compositor.RecreateTextFormats(1.0f);
-    const bool dark_ok = DrawGallery(compositor, true, false,
+    const bool dark_ok = DrawGallery(compositor, true,
                                      L"build-fluent-verify\\fluent_gallery_dark.png");
-    const bool light_ok = DrawGallery(compositor, false, false,
+    const bool light_ok = DrawGallery(compositor, false,
                                       L"build-fluent-verify\\fluent_gallery_light.png");
-    const bool high_contrast_ok = DrawGallery(
-        compositor, false, true,
-        L"build-fluent-verify\\fluent_gallery_high_contrast.png");
     const bool composite_dark_ok = DrawCompositeGallery(
-        compositor, true, false,
+        compositor, true,
         L"build-fluent-verify\\fluent_composite_dark.png");
     const bool composite_light_ok = DrawCompositeGallery(
-        compositor, false, false,
+        compositor, false,
         L"build-fluent-verify\\fluent_composite_light.png");
-    const bool composite_high_contrast_ok = DrawCompositeGallery(
-        compositor, false, true,
-        L"build-fluent-verify\\fluent_composite_high_contrast.png");
     compositor.Resize(1536, 1080);
     const bool dark_150_ok = DrawGallery(
-        compositor, true, false,
+        compositor, true,
         L"build-fluent-verify\\fluent_gallery_dark_150.png", 1.5f);
     const bool light_150_ok = DrawGallery(
-        compositor, false, false,
+        compositor, false,
         L"build-fluent-verify\\fluent_gallery_light_150.png", 1.5f);
     const bool composite_dark_150_ok = DrawCompositeGallery(
-        compositor, true, false,
+        compositor, true,
         L"build-fluent-verify\\fluent_composite_dark_150.png", 1.5f);
     const bool composite_light_150_ok = DrawCompositeGallery(
-        compositor, false, false,
+        compositor, false,
         L"build-fluent-verify\\fluent_composite_light_150.png", 1.5f);
     compositor.Shutdown();
     DestroyWindow(hwnd);
     CoUninitialize();
-    return dark_ok && light_ok && high_contrast_ok && composite_dark_ok &&
-                   composite_light_ok && composite_high_contrast_ok &&
+    return dark_ok && light_ok && composite_dark_ok && composite_light_ok &&
                    dark_150_ok && light_150_ok && composite_dark_150_ok &&
                    composite_light_150_ok ? 0 : 4;
 }

@@ -22,12 +22,6 @@ int main() {
     };
     check("COLORREF helper preserves asymmetric channels", ColorFromRef(RGB(38, 59, 80)), RGB(38, 59, 80));
     check("ordinary RGB hex tokens remain unchanged", HexColor(0x3399ff), RGB(51, 153, 255));
-    const auto theme = MakeHighContrastTheme();
-    check("HC window", theme.bg, GetSysColor(COLOR_WINDOW));
-    check("HC text", theme.text, GetSysColor(COLOR_WINDOWTEXT));
-    check("HC selection", theme.selection_bg, GetSysColor(COLOR_HIGHLIGHT));
-    check("HC hover", theme.fill_hover, GetSysColor(COLOR_HIGHLIGHT));
-    check("HC selected outline", theme.list_selected_outline, GetSysColor(COLOR_HIGHLIGHTTEXT));
     std::printf("[RESULT] failures=%d system_settings_modified=0\n", failures);
     return failures ? 1 : 0;
 }

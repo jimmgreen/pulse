@@ -66,10 +66,6 @@ std::wstring ShortAppName(std::wstring name) {
     return name;
 }
 
-bool HighContrast() {
-    return TextHighContrast();
-}
-
 bool Inside(const D2D1_RECT_F& rect, POINT point) {
     return point.x >= rect.left && point.x < rect.right &&
         point.y >= rect.top && point.y < rect.bottom;

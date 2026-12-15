@@ -1586,7 +1586,6 @@ bool GlassMenu::RenderSurface(const GlassMenuModel& model, int hover_row, int ho
     // glyphs (worst on CJK) once composited by UpdateLayeredWindow.
     const D2D1_TEXT_ANTIALIAS_MODE old_text_aa = dc->GetTextAntialiasMode();
     dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-    const TextContrastScope text_contrast_scope(false);
     dc->BeginDraw();
     dc->Clear(D2D1::ColorF(0, 0, 0, 0));
 
@@ -2847,7 +2846,6 @@ bool GlassMenu::RenderTip(const std::wstring& text) {
     dc->SetTarget(tip.target.get());
     const D2D1_TEXT_ANTIALIAS_MODE old_text_aa = dc->GetTextAntialiasMode();
     dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-    const TextContrastScope text_contrast_scope(false);
     dc->BeginDraw();
     dc->Clear(D2D1::ColorF(0, 0, 0, 0));
     const Theme theme = MakeTheme(dark_, accent_);
