@@ -562,7 +562,83 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
             }
             return true;
         }
-        if (label == L"crumb") {
+        if (label == L"tip") {
+            // LiquidGlassUI TeachingTip（teaching_tip.cpp Draw）：强调色实色玻璃小珠（d 12）贴在气泡下沿，
+            // 和磨砂面板之间留一道液体细颈（smooth-min 融合，k = 24 × 0.9，颈宽 12 × 2.12）。面板本身由
+            // Pulse 的浮层玻璃画，所以分两遍：stops 0 = 只画细颈（面板之前，按颈带裁剪的融合磨砂），
+            // stops 1 = 珠子（面板之后）。rect = 气泡，position = 珠心离气泡左缘（DIP），color = 强调色。
+            constexpr float kBead = 12.0f, kGap = 3.0f, kPanelR = 20.0f;
+            const float bx = rect.x + std::clamp(position, kPanelR + kBead, rect.w - kPanelR - kBead);
+            const lg::Rect bead{bx - kBead * 0.5f, rect.y + rect.h + kGap, kBead, kBead};
+            const lg::GlassShape bead_shape{bead, kBead * 0.5f};
+            const lg::GlassShape panel_shape{rect, kPanelR};
+            const float k = 24.0f * 0.9f, neck_w = kBead * 2.12f;
+            if (stops == 0) {
+                lg::Material base = material;
+                base.tint = 0.6f;
+                base.tinted = false;
+                base.color = {dark ? 0.0f : 1.0f, dark ? 0.0f : 1.0f, dark ? 0.0f : 1.0f, 0.0f};
+                base.saturation = 1.5f;
+                base.dispersion = 0.0f;
+                base.cursor_light = false;
+                base.line = dark ? lg::Color{1, 1, 1, 0.79f * 0.3f} : lg::Color{0, 0, 0, 0.08f * 0.3f};
+                lg::GlassPaint p;
+                p.shape = panel_shape;
+                p.material = base;
+                p.dark = dark;
+                p.surface = theme.bg;
+                p.has_lens = true;
+                p.neighbors = &bead_shape;
+                p.neighbor_count = 1;
+                p.smooth_k = k;
+                p.neck_x = bx;
+                p.neck_w = neck_w;
+                lg::kit::LayerLook look;
+                look.tint = 0.6f;
+                look.refraction = base.refraction;
+                look.dispersion = 0.0f;
+                look.light = 0.0f;
+                look.shadow = 0.0f;
+                p.lens = lg::kit::LayerLens(48.0f, 0.0f, look);
+                p.lens.blur_center = 0.89f * base.frost_lod;
+                p.lens.blur_edge = std::min(1.0f, 0.89f * 1.15f) * base.frost_lod;
+                p.lens.bend_curve = 12.0f;
+                p.lens.bend_depth = 0.7f;
+                p.lens.shadow_opacity = 0.0f;
+                // 只要颈：面板下沿往上一点到珠子中线，面板自己随后盖上。
+                const lg::Rect band{bx - neck_w, rect.y + rect.h - 2.0f, neck_w * 2.0f, kGap + kBead * 0.5f + 2.0f};
+                painter.PushRoundedClip(band, 0.0f);
+                const bool ok = lg::PaintGlass(painter, c.root, p);
+                painter.PopRoundedClip();
+                return ok;
+            }
+            const float rad = kBead * 0.5f;
+            painter.FillRoundedRect(bead, rad, accent);   // 实色底：玻璃只加光，不洗白
+            lg::GlassPaint g;
+            g.shape = bead_shape;
+            g.material = material;
+            g.material.optics = lg::GlassOptics::Kit;
+            g.material.tinted = true;
+            g.material.color = accent;
+            g.rest_height = kBead * 2.0f;
+            g.dark = dark;
+            g.surface = theme.bg;
+            lg::kit::LayerLook look;
+            look.tint = g.material.tint;
+            look.refraction = g.material.refraction;
+            look.dispersion = g.material.dispersion;
+            look.magnify = g.material.magnify;
+            look.light = g.material.light;
+            look.shadow = g.material.shadow;
+            look.clear_blur = g.material.clear_blur;
+            look.clear_blur_edge = g.material.clear_blur_edge;
+            g.has_lens = true;
+            g.lens = lg::kit::LayerLens(g.rest_height, 0.0f, look);
+            lg::PaintGlass(painter, c.root, g);
+            return true;
+        }
+        if (label == L"crumb" || label == L"bead") {
+            // bead：LiquidGlassUI IconView 的 Bead（空状态的徽记，position = 1），同一套外观。
             // LiquidGlassUI Breadcrumb 的清透玻璃胶囊（breadcrumb.cpp Draw）。悬停胶囊落在地址栏的玻璃
             // 字段里，那里不再叠一层取样玻璃，所以只画胶囊的光学外观：软影 → 霜 → 内凹高光 + 细亮边。
             //   position = 出现程度 0..1（水珠 → 横向展开到字宽，k = 0.55 + 0.45 g）；滑动的拉长由 Pulse 的

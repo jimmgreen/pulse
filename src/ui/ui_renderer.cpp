@@ -5120,13 +5120,17 @@ void MainRenderer::DrawTeachBubble(const WindowViewModel& vm, const D2D1_RECT_F&
     const TeachBubbleLayout t = TeachBubbleIn(rect, ContentRect(rect.right, rect.bottom), status_height_, scale_);
     if (t.card.right - t.card.left < 200.0f * scale_) return;
     const bool liquid = glass_style_.Active() && !IsHighContrast();
-    const float r = (liquid ? 22.0f : 8.0f) * scale_;   // 液态玻璃：大圆角气泡
+    const float r = (liquid ? 20.0f : 8.0f) * scale_;   // 液态玻璃：大圆角气泡（TeachingTip 面板 20）
     auto theme = base_theme;
+    // LiquidGlassUI TeachingTip：气泡下沿凝着一颗强调色玻璃珠，和面板之间一道液体细颈（指向状态栏）。
+    const float tip_x = (t.card.right - t.card.left) * 0.5f / scale_;
+    const bool tip_neck = liquid && glass_style_.Widget(GlassWidget::Track, t.card, {}, theme.accent, tip_x, 0, L"tip");
     if (!DrawInFrameFlyout(t.card, r, theme)) {
         MakeBrush(dc, theme.surface_flyout, brFillHover_);
         FillRoundedRect(dc, brFillHover_.get(), t.card.left, t.card.top,
                         t.card.right - t.card.left, t.card.bottom - t.card.top, r);
     }
+    if (tip_neck) glass_style_.Widget(GlassWidget::Track, t.card, {}, theme.accent, tip_x, 1, L"tip");
     if (!liquid) {   // 玻璃气泡自带亮边，不再加强调色描边
         MakeBrush(dc, WithAlpha(theme.accent, 0.55f), brStrokeCard_);
         dc->DrawRoundedRectangle(D2D1::RoundedRect(t.card, r, r), brStrokeCard_.get(), 1.0f * scale_);

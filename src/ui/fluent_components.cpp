@@ -4598,7 +4598,9 @@ void Painter::DrawEmptyState(const EmptyStateSpec& spec) {
         return;
     }
 
-    const float icon_size = Px(52.0f);
+    // LiquidGlassUI EmptyState：清透玻璃珠托着图标（IconView Bead，28 + 16 边距），标题用前景色，说明次要色。
+    const bool lg_empty = Glass().Active() && !high_contrast_;
+    const float icon_size = Px(lg_empty ? 60.0f : 52.0f);
     const float title_height = Px(24.0f);
     const float message_height = spec.message.empty() ? 0.0f : Px(20.0f);
     const float gap = Px(10.0f);
@@ -4609,7 +4611,8 @@ void Painter::DrawEmptyState(const EmptyStateSpec& spec) {
         center_x - icon_size * 0.5f, top,
         center_x + icon_size * 0.5f, top + icon_size);
 
-    if (!Glass().Widget(GlassWidget::Button, icon_bounds, {}))
+    if (!(lg_empty && Glass().Widget(GlassWidget::Track, icon_bounds, {}, {}, 1.0f, 0, L"bead")) &&
+        !Glass().Widget(GlassWidget::Button, icon_bounds, {}))
         FillRoundedRect(icon_bounds, icon_size * 0.5f,
                         high_contrast_ ? theme_->surface_flyout : theme_->fill_hover);
     if (high_contrast_)
@@ -4620,13 +4623,13 @@ void Painter::DrawEmptyState(const EmptyStateSpec& spec) {
     const D2D1_RECT_F title_bounds = D2D1::RectF(
         center_x - text_width * 0.5f, icon_bounds.bottom + gap,
         center_x + text_width * 0.5f, icon_bounds.bottom + gap + title_height);
-    DrawText(spec.title, title_bounds, BodyFormat(), theme_->text_secondary,
-             HorizontalAlignment::Center);
+    DrawText(spec.title, title_bounds, lg_empty ? SectionFormat() : BodyFormat(),
+             lg_empty ? theme_->text : theme_->text_secondary, HorizontalAlignment::Center);
     if (!spec.message.empty()) {
         DrawText(spec.message,
                  D2D1::RectF(title_bounds.left, title_bounds.bottom,
                             title_bounds.right, title_bounds.bottom + message_height),
-                 CaptionFormat(), theme_->text_disabled, HorizontalAlignment::Center);
+                 CaptionFormat(), lg_empty ? theme_->text_secondary : theme_->text_disabled, HorizontalAlignment::Center);
     }
 }
 

@@ -510,6 +510,11 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                 : compact_nav
                 ? D2D1::RectF(rc.left + 26.0f * scale_, rc.top + 4.0f * scale_, rc.left + 26.0f * scale_ + bw, rc.top + 20.0f * scale_)
                 : D2D1::RectF(rc.right - 10.0f * scale_ - bw, mid - 9.0f * scale_, rc.right - 10.0f * scale_, mid + 9.0f * scale_);
+            const D2D1_COLOR_F badge_ink = i == 8 ? theme.accent : nav_dark ? D2D1::ColorF(0xE6716B) : D2D1::ColorF(0xC2413A);
+            // LiquidGlassUI Badge：一滴着色玻璃，白字在玻璃里（收起时的小圆点仍是实色点）。
+            if (!dot && glass_style_.Workspace() && !IsHighContrast() &&
+                glass_style_.Widget(GlassWidget::Count, badge, {}, badge_ink, 0.0f, 0, count))
+                continue;
             if (glass_style_.Workspace() && !IsHighContrast()) {
                 // NavigationView badge: a bright ring lifts the count off the glass.
                 const float ring = 1.5f * scale_;
@@ -543,7 +548,9 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                                       mid + 10.0f * scale_);
             spec.text = label;
             spec.kind = fluent::BadgeKind::Accent;
-            painter_.DrawBadge(spec);
+            if (!(glass_style_.Workspace() && !IsHighContrast() &&
+                  glass_style_.Widget(GlassWidget::Count, spec.bounds, {}, theme.accent, 0.0f, 0, label)))
+                painter_.DrawBadge(spec);
         }
     }
     if (glass_mode) {

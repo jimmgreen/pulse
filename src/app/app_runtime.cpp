@@ -3951,16 +3951,22 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     }
     // No hover tips while a marquee owns the pointer.
     vm.tooltip_text = s.listSelection.BandActive() ? std::wstring{} : path::FriendlyPathText(s.tooltipText);
-    if (s.teachTip >= 0) {
+    // Shot hook: PULSE_SHOT_TEACH=<0..5> shows that teaching bubble.
+    static const int shot_teach = [] {
+        wchar_t v[8]{};
+        return GetEnvironmentVariableW(L"PULSE_SHOT_TEACH", v, ARRAYSIZE(v)) ? _wtoi(v) : -1;
+    }();
+    const int teach_tip = s.teachTip >= 0 ? s.teachTip : shot_teach >= 0 && shot_teach < 6 ? shot_teach : -1;
+    if (teach_tip >= 0) {
         using I = l10n::StringId;
         static constexpr I kTitles[] = {I::TeachMiddleTitle, I::TeachTrayTitle, I::TeachCompareTitle,
                                         I::TeachSearchTitle, I::TeachSidebarTitle, I::TeachPreviewTitle};
         static constexpr I kBodies[] = {I::TeachMiddleBody, I::TeachTrayBody, I::TeachCompareBody,
                                         I::TeachSearchBody, I::TeachSidebarBody, I::TeachPreviewBody};
         vm.teach.visible = true;
-        vm.teach.title = l10n::Get(kTitles[s.teachTip]);
-        vm.teach.body = l10n::Get(kBodies[s.teachTip]);
-        vm.teach.primary = s.teachTip == 2 ? l10n::Get(I::TeachTry) + L" \u2192" : l10n::Get(I::TeachGotIt);
+        vm.teach.title = l10n::Get(kTitles[teach_tip]);
+        vm.teach.body = l10n::Get(kBodies[teach_tip]);
+        vm.teach.primary = teach_tip == 2 ? l10n::Get(I::TeachTry) + L" \u2192" : l10n::Get(I::TeachGotIt);
         vm.teach.never = l10n::Get(I::TeachNever);
     }
     vm.tooltip_x = static_cast<float>(s.hoverPoint.x);
