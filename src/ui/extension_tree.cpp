@@ -6,7 +6,7 @@
 #include "../common/localization.h"
 #include "../app/frame_pump.h"
 #include "../app/partial_redraw.h"
-#include "FluentTokens.h"
+#include "GlassTokens.h"
 #include "edit_host.h"
 #include "extension_data_view.h"
 #include "extension_tree.h"
@@ -14,7 +14,7 @@
 #include "extension_tree_layout.h"
 #include "extension_tree_extra_controls.h"
 #include "glass_painter.h"
-#include "fluent_menu.h"
+#include "glass_menu.h"
 #include "typography.h"
 #include "ui_motion.h"
 #include "window_helpers.h"
@@ -89,7 +89,7 @@ struct ExtensionTreeView::Impl {
     ExtensionTreeView *owner{};
     Compositor compositor;
     glass::Painter painter{&compositor};
-    std::shared_ptr<FluentMenu> menu;
+    std::shared_ptr<GlassMenu> menu;
     HWND hovered{}, pressed{};
     int hover_part = -1, pressed_part = -1;
     static constexpr UINT_PTR TooltipTimer = 0x7154;
@@ -575,10 +575,10 @@ struct ExtensionTreeView::Impl {
             return;
         auto node = *item->node;
         unsigned revision = generation;
-        std::vector<FluentMenuItem> choices;
+        std::vector<GlassMenuItem> choices;
         int selected = static_cast<int>(SendMessageW(window, CB_GETCURSEL, 0, 0));
         for (size_t index = 0; index < node.options.size(); ++index) {
-            FluentMenuItem choice;
+            GlassMenuItem choice;
             choice.command = static_cast<int>(index) + 1;
             choice.text = Wide(node.options[index]);
             // Like Pulse's own dropdowns: the check alone marks the choice (radio adds a dot to every row).
@@ -586,7 +586,7 @@ struct ExtensionTreeView::Impl {
             choices.push_back(std::move(choice));
         }
         if (!menu) {
-            menu = std::make_shared<FluentMenu>();
+            menu = std::make_shared<GlassMenu>();
             if (!menu->Create(host, &compositor, scale)) {
                 menu.reset();
                 return;
@@ -615,7 +615,7 @@ struct ExtensionTreeView::Impl {
         auto node = *item->node;
         auto revision = generation;
         if (!menu) {
-            menu = std::make_shared<FluentMenu>();
+            menu = std::make_shared<GlassMenu>();
             if (!menu->Create(host, &compositor, scale)) {
                 menu.reset();
                 return;
@@ -629,7 +629,7 @@ struct ExtensionTreeView::Impl {
         GetWindowRect(window, &anchor);
         std::vector<const std::vector<extensions::UiMenuItem> *> path{&node.menu};
         while (host && generation == revision && !path.empty()) {
-            std::vector<FluentMenuItem> entries;
+            std::vector<GlassMenuItem> entries;
             std::map<int, const extensions::UiMenuItem *> commands;
             std::function<bool(const extensions::UiMenuItem &)> enabled = [&](const auto &entry) {
                 if (!entry.enabled)
@@ -644,7 +644,7 @@ struct ExtensionTreeView::Impl {
             };
             int command = 1;
             for (const auto &entry : *path.back()) {
-                FluentMenuItem row;
+                GlassMenuItem row;
                 row.command = command;
                 row.text = Wide(entry.text);
                 row.glyph = Wide(entry.glyph);

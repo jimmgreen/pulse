@@ -340,15 +340,15 @@ bool QuickPreviewWindow::PlaybackWheel(POINT point, float steps) {
     PostAction(QuickPreviewAction::SavePlaybackAudio, &item_);
     return true;
 }
-std::vector<FluentMenuItem> QuickPreviewWindow::PlaybackTrackItems(
+std::vector<GlassMenuItem> QuickPreviewWindow::PlaybackTrackItems(
     bool subtitles, const VideoPreview::State& state) const {
     const auto& tracks = subtitles ? state.subtitle_tracks : state.audio_tracks;
     const bool available = state.ready && SUCCEEDED(state.error) &&
         (subtitles ? state.can_select_subtitle : state.can_select_audio);
     const int selected = subtitles ? state.subtitle_track : state.audio_track;
-    std::vector<FluentMenuItem> items;
+    std::vector<GlassMenuItem> items;
     if (!state.ffmpeg && (subtitles ? state.ffmpeg_subtitles_available : state.ffmpeg_available)) {
-        FluentMenuItem item;
+        GlassMenuItem item;
         item.command = kEnableTrackPlayback;
         item.text = l10n::Get(subtitles ? l10n::StringId::PreviewEnableSubtitles
                                         : l10n::StringId::PreviewEnableAudioTracks);
@@ -357,7 +357,7 @@ std::vector<FluentMenuItem> QuickPreviewWindow::PlaybackTrackItems(
         items.push_back(std::move(item));
     }
     if (!available) {
-        FluentMenuItem item;
+        GlassMenuItem item;
         item.text = l10n::Get(subtitles && !state.ffmpeg_subtitles_available
             ? (state.ffmpeg_available ? l10n::StringId::PreviewSubtitlePackUnsupported
                                       : l10n::StringId::PreviewSubtitlePackHint)
@@ -366,7 +366,7 @@ std::vector<FluentMenuItem> QuickPreviewWindow::PlaybackTrackItems(
         items.push_back(std::move(item));
     }
     if (subtitles) {
-        FluentMenuItem item;
+        GlassMenuItem item;
         item.command = 1;
         item.text = l10n::Get(l10n::StringId::PreviewSubtitlesOff);
         item.enabled = available;
@@ -375,7 +375,7 @@ std::vector<FluentMenuItem> QuickPreviewWindow::PlaybackTrackItems(
         items.push_back(std::move(item));
     }
     for (size_t i = 0; i < tracks.size(); ++i) {
-        FluentMenuItem item;
+        GlassMenuItem item;
         item.command = static_cast<int>(i) + 2;
         item.text = tracks[i].label;
         item.enabled = available && tracks[i].supported;

@@ -71,7 +71,7 @@ ui::dialog_glass::Policy PopupGlassPolicy(const AppState& app, bool cached) {
 void RegisterDialogGlassOwner(AppState& s) {
 #ifdef PULSE_WINDOW_GLASS
     using namespace ui::dialog_glass;
-    ui::local_menu_glass::binder = [](ui::FluentMenu& menu, ui::Compositor& source, HWND anchor, bool complete) {
+    ui::local_menu_glass::binder = [](ui::GlassMenu& menu, ui::Compositor& source, HWND anchor, bool complete) {
         menu.SetNativeAcrylic(false);
         const HWND window = source.Hwnd();
         const auto* host = FindHost(window, GetAncestor(anchor ? anchor : window, GA_ROOT));

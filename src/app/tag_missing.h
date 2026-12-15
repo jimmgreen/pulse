@@ -13,7 +13,7 @@ namespace pulse {
 std::vector<std::wstring> MissingTaggedPaths(const app::ColorTag& tag);
 // The tag menu's 找不到的文件 (N) ▸ 从标签中移除 / 重新定位…; nothing when none
 // is missing.
-void AppendMissingTagMenu(const app::ColorTag& tag, std::vector<ui::FluentMenuItem>& items,
+void AppendMissingTagMenu(const app::ColorTag& tag, std::vector<ui::GlassMenuItem>& items,
                           int clean_command, int relocate_command);
 // Takes the missing items off these tags (the snack undoes).
 void CleanMissingTagged(AppState& s, const std::vector<std::wstring>& tag_ids);

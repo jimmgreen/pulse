@@ -5,7 +5,7 @@
 #include "jump_match.h"
 #include "../common/localization.h"
 #include "../index/index_client.h"
-#include "../ui/FluentTokens.h"
+#include "../ui/GlassTokens.h"
 #include "../ui/edit_host.h"
 #include "../ui/shell_icons.h"
 #include "../ui/typography.h"

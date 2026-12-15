@@ -8,7 +8,7 @@
 // Text goes through Compositor::DrawTextLayout, so it uses LumaText whenever
 // the UI does; high contrast falls back to DirectWrite and system colours.
 #include "quick_preview_window.h"
-#include "FluentTokens.h"
+#include "GlassTokens.h"
 #include "text_contrast_scope.h"
 #include "command_icons.h"
 #include "legacy_icons.h"

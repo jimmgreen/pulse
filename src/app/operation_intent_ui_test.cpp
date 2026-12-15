@@ -157,7 +157,7 @@ static bool RunOperationHistoryTest() {
     check(!s.ops.UndoTask(first) && s.ops.CanUndoTask(second) &&
         std::filesystem::exists(root / L"first.txt") && std::filesystem::exists(root / L"second.txt"),
         "stale task undo never undoes the newer task");
-    s.menu = std::make_unique<ui::FluentMenu>();
+    s.menu = std::make_unique<ui::GlassMenu>();
     const bool graphics = s.compositor.Init(s.hwnd) && s.menu->Create(s.hwnd, &s.compositor, 1.0f);
     check(graphics && s.menu->SaveDebugSnapshot(L"bench_data/operation_history_menu.png",
         BuildOperationHistoryMenu(s, s.ops.RecentStatuses())), "real completed history menu snapshot");

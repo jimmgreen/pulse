@@ -414,7 +414,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     WNDCLASSW window_class{};
     window_class.hInstance = instance;
     window_class.lpfnWndProc = GalleryWndProc;
-    window_class.lpszClassName = L"PulseFluentGallery";
+    window_class.lpszClassName = L"PulseGlassGallery";
     RegisterClassW(&window_class);
 
     HWND hwnd = CreateWindowExW(0, window_class.lpszClassName, L"Pulse Fluent Gallery",

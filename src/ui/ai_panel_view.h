@@ -8,7 +8,7 @@
 #pragma once
 #include "ai_panel_icons.h"
 #include "flyout_plate_painter.h"
-#include "FluentTokens.h"
+#include "GlassTokens.h"
 #include "glass_painter.h"
 
 #include <d2d1_1.h>
@@ -718,7 +718,7 @@ struct AiPanelViewModel {
     AiSendState send = AiSendState::Dim;
     // 思考强度 popover over the model button, as the model takes it: its
     // levels on the slider, a switch, or 始终思考 with no control. A model
-    // without thinking has none: the button opens the model list (a FluentMenu).
+    // without thinking has none: the button opens the model list (a GlassMenu).
     bool menu_open = false;
     AiEffortMode effort_mode = AiEffortMode::Levels;
     std::array<std::wstring, 7> effort_names;     // Fixed: [0] 始终思考

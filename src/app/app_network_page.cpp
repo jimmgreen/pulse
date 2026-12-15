@@ -18,7 +18,7 @@
 #include "../fs/fs_enum.h"
 #include "../ui/confirm_dialog.h"
 #include "../ui/connect_server_dialog.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 
 #include <winnetwk.h>
 
@@ -460,13 +460,13 @@ void ShowConnectServerMenu(AppState& s) {
     POINT pt{static_cast<LONG>(anchor.left), static_cast<LONG>(anchor.bottom)};
     ClientToScreen(s.hwnd, &pt);
     const auto row = [](int command, l10n::StringId text, const wchar_t* glyph) {
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = command;
         item.text = l10n::Get(text);
         item.glyph = glyph;
         return item;
     };
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     items.push_back(row(app::CmdConnectServer, l10n::StringId::ConnectServerMenu, L"\xE968"));
     items.push_back(row(app::CmdMapNetworkDrive, l10n::StringId::MapNetworkDrive, L"\xE8CE"));
     items.push_back(row(app::CmdAddNetworkPlace, l10n::StringId::NetworkAddWindowsPlace, L"\xE710"));
@@ -775,15 +775,15 @@ void ApplyNetworkPrefs(AppState& s) {
     fs::SetShowHiddenShares(s.appPrefs.show_hidden_shares);
 }
 
-void AppendNetworkMoreItems(AppState& s, std::vector<ui::FluentMenuItem>& items) {
+void AppendNetworkMoreItems(AppState& s, std::vector<ui::GlassMenuItem>& items) {
     const auto row = [](int command, l10n::StringId text, const wchar_t* glyph) {
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = command;
         item.text = l10n::Get(text);
         item.glyph = glyph;
         return item;
     };
-    std::vector<ui::FluentMenuItem> own;
+    std::vector<ui::GlassMenuItem> own;
     own.push_back(row(app::CmdLanRescan, l10n::StringId::NetworkRescan, L"\xE72C"));
     own.push_back(row(app::CmdNetworkClearRecent, l10n::StringId::NetworkClearRecent, L"\xE81C"));
     own.back().enabled = s.appPrefs.network_recent_enabled && !Recent(s).Items().empty();

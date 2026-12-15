@@ -27,7 +27,7 @@ int MenuTreePreferencesTests() {
     Check(ca.size() == 2 && cb.size() == 1 && ca[0].key != cb[0].key && ca[0].source != cb[0].source,
           "same labels and verbs under different parents and registry sources have separate keys");
     if (ca.size()!=2 || cb.size()!=1) return 1;
-    const auto subtree = [](const auto& rows, const wchar_t* name) -> const ui::FluentMenuItem* {
+    const auto subtree = [](const auto& rows, const wchar_t* name) -> const ui::GlassMenuItem* {
         for (const auto& row:rows) if(row.text==name)return &row; return nullptr;
     };
     Check(prefs.SetNodeEnabled(ca[0].key,false), "child visibility accepts stable catalog identity");

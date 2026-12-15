@@ -1,5 +1,5 @@
 #include "../common/localization.h"
-#include "../ui/FluentTokens.h"
+#include "../ui/GlassTokens.h"
 #include "../ui/extension_tree.h"
 #include "../ui/glass_painter.h"
 #include <cstdio>

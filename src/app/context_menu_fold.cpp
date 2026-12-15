@@ -71,10 +71,10 @@ bool IsTail(BuiltinMenuItem item) {
            item == BuiltinMenuItem::Undo;
 }
 
-bool IsFixedRow(const ui::FluentMenuItem& row) {
+bool IsFixedRow(const ui::GlassMenuItem& row) {
     if (row.command == CmdOpen) return true;
     return std::any_of(row.quick_swatches.begin(), row.quick_swatches.end(),
-                       [](const ui::FluentMenuSwatch& s) { return s.command == CmdCut; });
+                       [](const ui::GlassMenuSwatch& s) { return s.command == CmdCut; });
 }
 
 // Explorer's "在终端中打开" next to Pulse's own 终端 row: one is enough.
@@ -86,14 +86,14 @@ bool IsTerminalDuplicate(const std::wstring& lower_text) {
     return false;
 }
 
-void CollectCommands(const ui::FluentMenuItem& row, const std::wstring& key, FoldSession& session) {
+void CollectCommands(const ui::GlassMenuItem& row, const std::wstring& key, FoldSession& session) {
     if (row.command) session.command_keys[row.command] = key;
     for (const auto& swatch : row.quick_swatches) if (swatch.command) session.command_keys[swatch.command] = key;
     for (const auto& child : row.children) CollectCommands(child, key, session);
 }
 
 struct Row {
-    ui::FluentMenuItem item;
+    ui::GlassMenuItem item;
     enum Kind { Fixed, Tail, Foldable } kind = Foldable;
     std::wstring key;
     std::wstring node;
@@ -102,8 +102,8 @@ struct Row {
     bool open_with = false;
 };
 
-ui::FluentMenuItem Heading(const std::wstring& text) {
-    ui::FluentMenuItem h;
+ui::GlassMenuItem Heading(const std::wstring& text) {
+    ui::GlassMenuItem h;
     h.heading = true;
     h.text = text;
     h.enabled = true;
@@ -189,7 +189,7 @@ MenuPlacement FoldEffectivePlacement(const ContextMenuPrefs& prefs, const std::w
     return FoldDefaultTop(key, group, open_with, prefs.menu_layout) ? MenuPlacement::Top : MenuPlacement::More;
 }
 
-std::vector<ui::FluentMenuItem> FoldContextMenu(std::vector<ui::FluentMenuItem> display,
+std::vector<ui::GlassMenuItem> FoldContextMenu(std::vector<ui::GlassMenuItem> display,
                                                 size_t shell_begin,
                                                 const std::vector<FoldShellInfo>& shell,
                                                 const FoldContext& context, FoldSession& session) {
@@ -328,7 +328,7 @@ std::vector<ui::FluentMenuItem> FoldContextMenu(std::vector<ui::FluentMenuItem> 
     // One 📌 per row key (标签's swatch strip and 标签… share one; the strip
     // owns its row's width, so the pin goes to the next row of the key).
     const auto decorate = [&](Row& row, bool in_more, std::unordered_set<std::wstring>& pinned) {
-        ui::FluentMenuItem& item = row.item;
+        ui::GlassMenuItem& item = row.item;
         if (item.heading) return; // keep the extension header's own gear
         item.detail_inline = true;
         // Room for the longest state this row can show while open, so a pin
@@ -371,7 +371,7 @@ std::vector<ui::FluentMenuItem> FoldContextMenu(std::vector<ui::FluentMenuItem> 
         }
     };
 
-    std::vector<ui::FluentMenuItem> out;
+    std::vector<ui::GlassMenuItem> out;
     out.reserve(top.size() + tail.size() + 2);
     std::unordered_set<std::wstring> keyed;
     const auto push_top = [&](size_t index) {
@@ -382,7 +382,7 @@ std::vector<ui::FluentMenuItem> FoldContextMenu(std::vector<ui::FluentMenuItem> 
         out.push_back(std::move(row.item));
     };
 
-    ui::FluentMenuItem manage;
+    ui::GlassMenuItem manage;
     manage.command = CmdSettingsContextMenu;
     manage.placement_key = L"pulse:context-settings";
     manage.text = l10n::Get(l10n::StringId::ManageContext);
@@ -415,7 +415,7 @@ std::vector<ui::FluentMenuItem> FoldContextMenu(std::vector<ui::FluentMenuItem> 
     }
 
     // 「更多」.
-    ui::FluentMenuItem more_row;
+    ui::GlassMenuItem more_row;
     more_row.text = l10n::Get(l10n::StringId::CtxMenuMore);
     more_row.placement_key = L"pulse:context-more";
     more_row.glyph = kGlyphMore;
@@ -435,7 +435,7 @@ std::vector<ui::FluentMenuItem> FoldContextMenu(std::vector<ui::FluentMenuItem> 
     }
     more_row.shortcut = std::to_wstring(folded) + (context.pending ? L" \x2026" : L"");
 
-    std::vector<ui::FluentMenuItem>& children = more_row.children;
+    std::vector<ui::GlassMenuItem>& children = more_row.children;
     std::unordered_set<std::wstring> in_recent;
     std::unordered_set<std::wstring> more_seen;
     // 「最近用过」: up to three, frozen at the open, not repeated below.
@@ -478,7 +478,7 @@ std::vector<ui::FluentMenuItem> FoldContextMenu(std::vector<ui::FluentMenuItem> 
         }
     }
     if (!children.empty()) children.back().separator_after = true;
-    ui::FluentMenuItem hint;
+    ui::GlassMenuItem hint;
     hint.text = l10n::Get(l10n::StringId::CtxMenuMoreHint);
     hint.enabled = false;
     hint.secondary = true;

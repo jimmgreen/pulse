@@ -99,7 +99,7 @@ bool Activates(int kind) { return kind == 0 || kind == 2 || kind == 6; }
 void CALLBACK CloseMenu(HWND, UINT, UINT_PTR, DWORD) {
     EnumThreadWindows(GetCurrentThreadId(), [](HWND hwnd, LPARAM) -> BOOL {
         wchar_t cls[100]{}; GetClassNameW(hwnd, cls, 100);
-        if (wcscmp(cls, L"PulseFluentMenu") == 0 && IsWindowVisible(hwnd)) {
+        if (wcscmp(cls, L"PulseGlassMenu") == 0 && IsWindowVisible(hwnd)) {
             ++menus; PostMessageW(hwnd, WM_KEYDOWN, VK_ESCAPE, 0);
         }
         return TRUE;

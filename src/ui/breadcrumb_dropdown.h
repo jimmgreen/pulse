@@ -1,6 +1,6 @@
 #pragma once
 
-#include "fluent_menu.h"
+#include "glass_menu.h"
 #include "ui_view_model.h"
 #include "../app/breadcrumb_cache.h"
 #include "../app/breadcrumb_revision.h"
@@ -27,7 +27,7 @@
 namespace pulse::ui {
 
 struct BreadcrumbAncestorMenu {
-    std::vector<FluentMenuItem> items;
+    std::vector<GlassMenuItem> items;
     std::vector<std::wstring> paths;
 };
 
@@ -38,7 +38,7 @@ inline BreadcrumbAncestorMenu BuildBreadcrumbAncestors(
     const auto ancestors = SplitBreadcrumb(path);
     for (size_t i = 0; i + 1 < ancestors.size(); ++i) {
         if (allow && !allow(ancestors[i].path)) continue;
-        FluentMenuItem item;
+        GlassMenuItem item;
         item.command = static_cast<int>(result.paths.size()) + 1;
         item.text = ancestors[i].text;
         item.glyph = L"\xE8B7";
@@ -56,7 +56,7 @@ inline std::shared_ptr<app::BreadcrumbCache> SharedBreadcrumbCache() {
 }
 
 struct BreadcrumbMenuTimer {
-    FluentMenu* menu = nullptr;
+    GlassMenu* menu = nullptr;
     std::shared_ptr<app::BreadcrumbJob> job;
     bool refreshed = false;
 };
@@ -198,13 +198,13 @@ inline std::shared_ptr<app::BreadcrumbJob> StartBreadcrumbChildrenJob(
     return job;
 }
 
-inline std::vector<FluentMenuItem> BuildBreadcrumbChildrenItems(
+inline std::vector<GlassMenuItem> BuildBreadcrumbChildrenItems(
     const app::BreadcrumbJob& job,
     const std::wstring& query,
     const std::function<bool(const std::wstring&)>& allow = nullptr) {
-    std::vector<FluentMenuItem> items;
+    std::vector<GlassMenuItem> items;
     if (!job.ready || job.failed) {
-        FluentMenuItem item;
+        GlassMenuItem item;
         item.enabled = false;
         item.text = l10n::Get(!job.ready ? l10n::StringId::LoadingEllipsis
                                          : l10n::StringId::DirectoryUnavailable);
@@ -219,13 +219,13 @@ inline std::vector<FluentMenuItem> BuildBreadcrumbChildrenItems(
         const auto& name = job.folders[i].first;
         if (!query.empty() && std::search(name.begin(), name.end(), query.begin(), query.end(),
             [](wchar_t a, wchar_t b) { return towlower(a) == towlower(b); }) == name.end()) continue;
-        FluentMenuItem item;
+        GlassMenuItem item;
         item.command = static_cast<int>(i + 1);
         item.text = name;
         items.push_back(std::move(item));
     }
     if (!any_allowed) {
-        FluentMenuItem item;
+        GlassMenuItem item;
         item.enabled = false;
         item.text = l10n::Get(l10n::StringId::EmptyFolder);
         items.push_back(std::move(item));
@@ -237,14 +237,14 @@ inline std::vector<FluentMenuItem> BuildBreadcrumbChildrenItems(
 
 template<class TrackFn>
 inline std::wstring TrackBreadcrumbChildrenMenu(
-    FluentMenu& menu,
+    GlassMenu& menu,
     const std::wstring& path,
     POINT screen_pt,
     TrackFn&& track,
     std::function<bool(const std::wstring&)> allow = nullptr,
     bool log_timing = false) {
     auto job = detail::StartBreadcrumbChildrenJob(path, log_timing);
-    FluentMenu::FilterFn filter = [job, allow = std::move(allow)](const std::wstring& query) {
+    GlassMenu::FilterFn filter = [job, allow = std::move(allow)](const std::wstring& query) {
         std::lock_guard lock(job->mutex);
         return detail::BuildBreadcrumbChildrenItems(*job, query, allow);
     };
@@ -263,7 +263,7 @@ inline std::wstring TrackBreadcrumbChildrenMenu(
     menu.SetFilterPlaceholder(L"");
     menu.SetFilterMinWidth(180.0f);
     menu.SetMaxVisibleRows(10);
-    const int command = track(FluentMenu::CardOrigin(screen_pt), filter(L""), filter);
+    const int command = track(GlassMenu::CardOrigin(screen_pt), filter(L""), filter);
 
     std::wstring selected;
     {

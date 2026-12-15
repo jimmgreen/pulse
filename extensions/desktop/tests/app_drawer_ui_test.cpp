@@ -723,7 +723,7 @@ struct DesktopAppDrawerUiTestPeer {
             const auto win32_opt = cat.FindItem(L"Microsoft.VSCode");
             std::vector<std::string> move_ids;
             const auto win32_menu = BuildAppDrawerItemMenu(*win32_opt, cat, /*is_pinned_to_dock=*/false, move_ids);
-            auto find_cmd = [](const std::vector<ui::FluentMenuItem>& list, int cmd) -> const ui::FluentMenuItem* {
+            auto find_cmd = [](const std::vector<ui::GlassMenuItem>& list, int cmd) -> const ui::GlassMenuItem* {
                 for (const auto& it : list) {
                     if (it.command == cmd) return &it;
                     for (const auto& ch : it.children) {

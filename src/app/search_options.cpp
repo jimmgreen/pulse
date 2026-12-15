@@ -21,8 +21,8 @@ bool Within(std::wstring_view path, std::wstring_view parent) {
     return path == parent || (path.size() > parent.size() && path.starts_with(parent) &&
         (parent.ends_with(L'\\') || path[parent.size()] == L'\\'));
 }
-ui::FluentMenuItem MenuItem(int command, I label, bool checked = false) {
-    ui::FluentMenuItem item;
+ui::GlassMenuItem MenuItem(int command, I label, bool checked = false) {
+    ui::GlassMenuItem item;
     item.command = command; item.text = l10n::Get(label); item.checked = checked;
     if (checked) item.glyph = L"\xE73E";
     return item;
@@ -154,7 +154,7 @@ void ShowSearchOptions(AppState& s, bool management) {
     for (;;) {
         auto* tab = ActiveTab(s);
         const bool editing = s.addressSearching && !management;
-        std::vector<ui::FluentMenuItem> items;
+        std::vector<ui::GlassMenuItem> items;
         items.push_back(MenuItem(3, I::SearchPinyin, s.appPrefs.search_pinyin));
         items.back().toggle = true;
         items.back().glyph = L"\xE8D2";
@@ -162,7 +162,7 @@ void ShowSearchOptions(AppState& s, bool management) {
         items.back().separator_after = true;
         items.push_back(MenuItem(5, I::ContentIndexManage));
         if (editing) {
-            ui::FluentMenuItem manage;
+            ui::GlassMenuItem manage;
             manage.command = 5;
             manage.text = l10n::Get(I::ContentIndexManage) + L"…";
             manage.glyph = L"\xE713";
@@ -170,7 +170,7 @@ void ShowSearchOptions(AppState& s, bool management) {
             items.push_back(std::move(manage));
             const auto layout = ui::LayoutAddressSearch(s.renderer.SearchBarRect(static_cast<float>(s.compositor.Width())), s.scale);
             if (layout.scope.left == layout.scope.right) {
-                ui::FluentMenuItem scope;
+                ui::GlassMenuItem scope;
                 scope.text = l10n::Get(s.addressSearchCurrent ? I::LocationCurrent : I::LocationIndexed);
                 scope.children.push_back(MenuItem(20, I::LocationIndexed, !s.addressSearchCurrent));
                 scope.children.push_back(MenuItem(21, I::LocationCurrent, s.addressSearchCurrent));
@@ -186,14 +186,14 @@ void ShowSearchOptions(AppState& s, bool management) {
         POINT anchor{};
         if (s.addressSearching) {
             const auto layout = ui::LayoutAddressSearch(s.renderer.SearchBarRect(static_cast<float>(s.compositor.Width())), s.scale);
-            ui::FluentMenuModel popup_layout;
+            ui::GlassMenuModel popup_layout;
             popup_layout.SetItems(items);
             popup_layout.Layout(s.compositor.DwriteFactory(), s.scale);
             anchor = {static_cast<LONG>(layout.options.right - popup_layout.WidthPx()), static_cast<LONG>(layout.options.bottom + 4*s.scale)};
             ClientToScreen(s.hwnd, &anchor);
         } else GetCursorPos(&anchor);
-        anchor.x -= ui::FluentMenu::kShadowMargin;
-        anchor.y -= ui::FluentMenu::kShadowMargin;
+        anchor.x -= ui::GlassMenu::kShadowMargin;
+        anchor.y -= ui::GlassMenu::kShadowMargin;
         wchar_t debug_path[32768]{};
         if (s.shot.active && s.isolatedTest && GetEnvironmentVariableW(L"PULSE_TEST_OPTIONS_SHOT", debug_path, ARRAYSIZE(debug_path))) {
             s.menu->SetTheme(s.darkMode, s.accentColor);

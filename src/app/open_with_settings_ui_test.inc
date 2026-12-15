@@ -37,7 +37,7 @@ void RunOpenWithSettingsUiChecks(pulse::AppState& state, const std::filesystem::
     check(found != roots.end() && found->configurable, "real controller makes Word available to the settings organizer");
     if (found == roots.end() || !found->configurable) return;
     const auto key = found->key;
-    ui::FluentMenu menu;
+    ui::GlassMenu menu;
     check(menu.Create(state.hwnd, &state.compositor, state.scale), "dynamic app organizer uses production popup renderer");
     menu.SetTheme(state.darkMode, state.accentColor);
     auto invoke = [&](bool visible) {
@@ -69,7 +69,7 @@ void RunOpenWithSettingsUiChecks(pulse::AppState& state, const std::filesystem::
         l10n::SetLanguage(locale);
         for (float scale : {1.0f, 1.5f, 2.0f}) for (bool dark : {false, true}) {
             state.compositor.RecreateTextFormats(scale);
-            ui::FluentMenu snapshot;
+            ui::GlassMenu snapshot;
             if (!snapshot.Create(state.hwnd, &state.compositor, scale)) {
                 check(false, "organizer scaled renderer creation"); continue;
             }

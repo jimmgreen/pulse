@@ -10,7 +10,7 @@
 // (FoldSession::here) - the level under the pointer never moves.
 #pragma once
 #include "context_menu_prefs.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include <functional>
 #include <string>
 #include <unordered_map>
@@ -31,7 +31,7 @@ struct FoldShellInfo {
 
 // Which Pulse item a row is (context_menu.cpp's BuiltinItemForMenuRow, set
 // when that file is linked; test binaries without it fold rows by label).
-using FoldBuiltinOfFn = BuiltinMenuItem (*)(const ui::FluentMenuItem&);
+using FoldBuiltinOfFn = BuiltinMenuItem (*)(const ui::GlassMenuItem&);
 inline FoldBuiltinOfFn g_fold_builtin_of = nullptr;
 
 constexpr int kCtxPinCommandBase = 0x7E000000;
@@ -80,7 +80,7 @@ MenuPlacement FoldEffectivePlacement(const ContextMenuPrefs& prefs, const std::w
 // `display`: base rows, then the Explorer rows from `shell_begin` on (no
 // manage row yet). Returns the folded first level with the manage row in
 // 「更多」, or last when nothing folds.
-std::vector<ui::FluentMenuItem> FoldContextMenu(std::vector<ui::FluentMenuItem> display,
+std::vector<ui::GlassMenuItem> FoldContextMenu(std::vector<ui::GlassMenuItem> display,
                                                 size_t shell_begin,
                                                 const std::vector<FoldShellInfo>& shell,
                                                 const FoldContext& context, FoldSession& session);

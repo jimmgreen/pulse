@@ -8,14 +8,14 @@ int BaseFlyoutReplacementTests() {
     app::ContextMenuController controller;
     auto old_child = MenuRow(901, L"Existing type");
     auto new_child = MenuRow(902, L"Loaded type");
-    ui::FluentMenuItem flyout; flyout.text = L"New fixture"; flyout.children = {old_child};
+    ui::GlassMenuItem flyout; flyout.text = L"New fixture"; flyout.children = {old_child};
     auto sibling = MenuRow(903, L"Sibling");
-    std::vector<ui::FluentMenuItem> base = {flyout, sibling};
+    std::vector<ui::GlassMenuItem> base = {flyout, sibling};
     controller.OpenMenu(base);
     bool changed = false;
     const auto initial = controller.BuildOpenDisplay(prefs, base, changed);
     int attempts = 0;
-    auto reject = [&](std::vector<ui::FluentMenuItem> candidate) {
+    auto reject = [&](std::vector<ui::GlassMenuItem> candidate) {
         ++attempts;
         Check(candidate[0].children.size() == 2 && candidate[0].children[1].command == 902,
               "replacement prepares new children before asking renderer");
@@ -57,7 +57,7 @@ int ShellMenuIconsTests() {
     second.text = L"Vendor group"; second.children = {leaf};
     app::ShellMenuEntry root;
     root.text = L"Vendor"; root.children = {second};
-    std::vector<ui::FluentMenuItem> display;
+    std::vector<ui::GlassMenuItem> display;
     app::AppendShellSection(display, {root});
     Check(display.size() == 1 && !display[0].icon && display[0].vector_icon == ui::StoreIcon::None,
           "missing provider image stays missing without invented category icon");

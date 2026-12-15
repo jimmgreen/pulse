@@ -90,7 +90,7 @@
 #include "../fs/fs_snapshot.h"
 #include "../fs/fs_watch.h"
 #include "../fs/fs_net_cache.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/advanced_search_dialog.h"
 #include "../ui/typography.h"
 #include "../ui/ui_motion.h"
@@ -141,8 +141,8 @@ bool RunTagDeleteViewTest();
 namespace pulse::app { bool RunSearchRoutingTest(); bool RunTabTransferTest(); }
 
 namespace pulse::ui {
-struct FluentMenuTestPeer {
-    static bool SeedCachedEditor(FluentMenu& menu) {
+struct GlassMenuTestPeer {
+    static bool SeedCachedEditor(GlassMenu& menu) {
         HWND external = menu.external_edit_;
         menu.external_edit_ = nullptr;
         const bool created = menu.EnsureFilterEdit();
@@ -150,18 +150,18 @@ struct FluentMenuTestPeer {
         menu.external_edit_ = external;
         return created;
     }
-    static bool ExternalEditorLayout(const FluentMenu& menu, HWND editor) {
+    static bool ExternalEditorLayout(const GlassMenu& menu, HWND editor) {
         return menu.external_edit_ == editor && menu.FilterHeaderPx() == 0 &&
             (!menu.edit_ || !IsWindowVisible(menu.edit_)) &&
             menu.base_y_ + menu.kShadowMargin >= menu.anchor_rect_.bottom &&
             IsWindowVisible(editor);
     }
-    static bool ScopeLayout(const FluentMenu& menu, float left, float bottom) {
+    static bool ScopeLayout(const GlassMenu& menu, float left, float bottom) {
         return menu.open_ && !menu.external_edit_ && !menu.filter_fn_ && !menu.anchor_to_rect_ &&
             std::abs(menu.base_x_ + menu.kShadowMargin - left) < 2 &&
             std::abs(menu.base_y_ + menu.kShadowMargin - bottom) < 2;
     }
-    static bool DriveHistoryInteraction(FluentMenu& menu, int mode) {
+    static bool DriveHistoryInteraction(GlassMenu& menu, int mode) {
         const HWND edit = menu.external_edit_ ? menu.external_edit_ : menu.edit_;
         if (!menu.open_ || !edit || menu.animating_out_) return false;
         if (mode == 2) SetWindowTextW(edit, L"new-unmatched-query-72941");
@@ -171,14 +171,14 @@ struct FluentMenuTestPeer {
     }
     static bool SaveHistorySnapshot(HWND window, Compositor& compositor,
                                     const std::wstring& path, bool dark, float scale) {
-        FluentMenu menu;
+        GlassMenu menu;
         if (!menu.Create(window, &compositor, scale)) return false;
         menu.SetTheme(dark, D2D1::ColorF(0x0078D4));
         menu.SetMaxVisibleRows(9);
         menu.SetFilterMinWidth(440.0f);
-        std::vector<FluentMenuItem> items;
+        std::vector<GlassMenuItem> items;
         for (int i = 0; i < 12; ++i) {
-            FluentMenuItem item;
+            GlassMenuItem item;
             item.command = 10 + i;
             item.trailing_command = 100 + i;
             item.text = i == 1 ? L"很长的历史搜索查询 project specification draft" : L"项目搜索 " + std::to_wstring(i + 1);
@@ -189,13 +189,13 @@ struct FluentMenuTestPeer {
         return menu.SaveDebugSnapshot(path.c_str(), std::move(items), 1);
     }
     static bool CheckHistoryRows(float scale) {
-        FluentMenu menu;
+        GlassMenu menu;
         menu.scale_ = scale;
-        FluentMenuItem item;
+        GlassMenuItem item;
         item.command = 10;
         item.trailing_command = 20;
         item.text = L"History query";
-        menu.model_.SetItems(std::vector<FluentMenuItem>(51, item));
+        menu.model_.SetItems(std::vector<GlassMenuItem>(51, item));
         menu.model_.Layout(nullptr, scale, 400.0f * scale);
         menu.SetMaxVisibleRows(9);
         if (std::abs(menu.BodyHeightPx() - 332.0f * scale) > 0.01f) return false;
@@ -212,11 +212,11 @@ struct FluentMenuTestPeer {
         menu.model_.Layout(nullptr, scale, 400.0f * scale);
         return menu.InvokeAt(0, trailing_x) == 0 && menu.InvokeRow(0) == 0;
     }
-    static void FillOverflowMenu(FluentMenu& menu, float scale, int count) {
+    static void FillOverflowMenu(GlassMenu& menu, float scale, int count) {
         menu.scale_ = scale;
-        std::vector<FluentMenuItem> items;
+        std::vector<GlassMenuItem> items;
         for (int i = 0; i < count; ++i) {
-            FluentMenuItem item;
+            GlassMenuItem item;
             item.command = 10 + i;
             item.text = L"Context verb " + std::to_wstring(i + 1);
             item.separator_after = i % 7 == 6;
@@ -227,7 +227,7 @@ struct FluentMenuTestPeer {
     }
     static uint64_t ScrollbarFadeFullMs() { return glass::ScrollbarFade::kExpandMs; }
     static bool CheckOverflowFit(float scale) {
-        FluentMenu menu;
+        GlassMenu menu;
         FillOverflowMenu(menu, scale, 6);
         menu.ApplyHeightLimit(400.0f * scale);
         if (menu.overflow_ || menu.BarSpec().enabled ||
@@ -240,7 +240,7 @@ struct FluentMenuTestPeer {
             menu.MaxScrollPx() > 0.0f && menu.scroll_y_ == 0.0f;
     }
     static bool CheckOverflowPointer(float scale) {
-        FluentMenu menu;
+        GlassMenu menu;
         FillOverflowMenu(menu, scale, 60);
         menu.ApplyHeightLimit(400.0f * scale);
         menu.open_ = true;
@@ -272,7 +272,7 @@ struct FluentMenuTestPeer {
         return ok;
     }
     static bool CheckOverflowKeysAndWheel(float scale) {
-        FluentMenu menu;
+        GlassMenu menu;
         FillOverflowMenu(menu, scale, 60);
         menu.ApplyHeightLimit(400.0f * scale);
         menu.UpdateHover(59);
@@ -287,7 +287,7 @@ struct FluentMenuTestPeer {
         return menu.hover_row_ == -1; // scrolling drops the stale hover
     }
     static bool CheckOverflowRowSteps(float scale) {
-        FluentMenu menu;
+        GlassMenu menu;
         FillOverflowMenu(menu, scale, 60);
         menu.ApplyHeightLimit(400.0f * scale);
         // One whole row per step: the next row's top lines up with the viewport.
@@ -300,7 +300,7 @@ struct FluentMenuTestPeer {
     }
     static bool SaveOverflowSnapshot(HWND window, Compositor& compositor,
                                      const std::wstring& path, bool dark, float scale) {
-        FluentMenu menu;
+        GlassMenu menu;
         if (!menu.Create(window, &compositor, scale)) return false;
         menu.SetTheme(dark, D2D1::ColorF(0x0078D4));
         const wchar_t* verbs[] = { L"打开", L"在新标签页中打开", L"在新窗口中打开", L"打开方式",
@@ -309,9 +309,9 @@ struct FluentMenuTestPeer {
             L"重命名", L"属性" };
         const wchar_t* glyphs[] = { L"\xE8E5", L"\xE8A7", L"\xE8C8", L"\xE8C6", L"\xE77F",
             L"\xE8AC", L"\xE74D", L"\xE946" };
-        std::vector<FluentMenuItem> items;
+        std::vector<GlassMenuItem> items;
         for (int i = 0; i < 15; ++i) {
-            FluentMenuItem item;
+            GlassMenuItem item;
             item.command = 10 + i;
             item.text = verbs[i];
             item.glyph = glyphs[i % 8];
@@ -331,15 +331,15 @@ struct FluentMenuTestPeer {
         return menu.overflow_ && menu.SaveDebugSnapshot(path.c_str(), std::move(items), -1);
     }
     static bool CheckSubmenuColors(float scale) {
-        FluentMenu menu;
+        GlassMenu menu;
         menu.scale_ = scale;
-        FluentMenuItem strip;
+        GlassMenuItem strip;
         for (int i = 0; i < 8; ++i) {
-            FluentMenuSwatch swatch;
+            GlassMenuSwatch swatch;
             swatch.command = 90 + i;
             strip.quick_swatches.push_back(swatch);
         }
-        FluentMenuItem clear;
+        GlassMenuItem clear;
         clear.command = 120;
         clear.text = L"No color dot";
         menu.first_sub_.model.SetItems({strip, clear});
@@ -1566,7 +1566,7 @@ void CALLBACK DriveHistoryInteractionTimer(HWND, UINT, UINT_PTR timer, DWORD) {
             static_cast<float>(state.compositor.Width())), state.scale).scope;
         POINT expected{static_cast<LONG>(scope.left), static_cast<LONG>(scope.bottom)};
         ClientToScreen(state.hwnd, &expected);
-        history_layout_ok = ui::FluentMenuTestPeer::ScopeLayout(*state.menu,
+        history_layout_ok = ui::GlassMenuTestPeer::ScopeLayout(*state.menu,
             static_cast<float>(expected.x), static_cast<float>(expected.y) + static_cast<int>(4 * state.scale));
         history_interaction_driven = true;
         state.menu->Dismiss();
@@ -1576,7 +1576,7 @@ void CALLBACK DriveHistoryInteractionTimer(HWND, UINT, UINT_PTR timer, DWORD) {
     if (history_interaction_mode == 4 && history_interaction_state && history_interaction_state->menu) {
         auto& state = *history_interaction_state;
         HWND edit = state.hwndAddressEdit;
-        Check(ui::FluentMenuTestPeer::SeedCachedEditor(*state.menu), L"live focus: reproduce previously used menu editor");
+        Check(ui::GlassMenuTestPeer::SeedCachedEditor(*state.menu), L"live focus: reproduce previously used menu editor");
         SetFocus(edit);
         SetWindowTextW(edit, L"");
         std::wstring query;
@@ -1613,7 +1613,7 @@ void CALLBACK DriveHistoryInteractionTimer(HWND, UINT, UINT_PTR timer, DWORD) {
         TickAddressSearch(state, state.addressLiveDue);
         Check(GetFocus() == edit && GetWindowTextLengthW(edit) == 2,
               L"live focus: committed Unicode query retains focus");
-        history_layout_ok = ui::FluentMenuTestPeer::ExternalEditorLayout(*state.menu, edit);
+        history_layout_ok = ui::GlassMenuTestPeer::ExternalEditorLayout(*state.menu, edit);
         history_interaction_driven = true;
         state.menu->Dismiss();
         KillTimer(nullptr, timer);
@@ -1621,10 +1621,10 @@ void CALLBACK DriveHistoryInteractionTimer(HWND, UINT, UINT_PTR timer, DWORD) {
     }
     if (history_interaction_state && history_interaction_state->menu) {
         auto& state = *history_interaction_state;
-        history_layout_ok = ui::FluentMenuTestPeer::ExternalEditorLayout(*state.menu, state.hwndAddressEdit);
+        history_layout_ok = ui::GlassMenuTestPeer::ExternalEditorLayout(*state.menu, state.hwndAddressEdit);
     }
     if (history_interaction_state && history_interaction_state->menu &&
-        ui::FluentMenuTestPeer::DriveHistoryInteraction(
+        ui::GlassMenuTestPeer::DriveHistoryInteraction(
             *history_interaction_state->menu, history_interaction_mode)) {
         history_interaction_driven = true;
         KillTimer(nullptr, timer);
@@ -2144,11 +2144,11 @@ void TestMenuModel() {
                 snapshot_compositor.RecreateTextFormats(scale);
                 const auto path = snapshot_dir + L"\\history-menu-" +
                     (dark ? L"dark-" : L"light-") + (scale == 1.0f ? L"100.png" : L"150.png");
-                Check(ui::FluentMenuTestPeer::SaveHistorySnapshot(snapshot_window,
+                Check(ui::GlassMenuTestPeer::SaveHistorySnapshot(snapshot_window,
                     snapshot_compositor, path, dark, scale), L"menu: history visual snapshot saved");
                 const auto overflow_path = snapshot_dir + L"\\overflow-menu-" +
                     (dark ? L"dark-" : L"light-") + (scale == 1.0f ? L"100.png" : L"150.png");
-                Check(ui::FluentMenuTestPeer::SaveOverflowSnapshot(snapshot_window,
+                Check(ui::GlassMenuTestPeer::SaveOverflowSnapshot(snapshot_window,
                     snapshot_compositor, overflow_path, dark, scale),
                     L"menu overflow: visual snapshot saved");
             }
@@ -2159,28 +2159,28 @@ void TestMenuModel() {
     }
     if (snapshot_window) DestroyWindow(snapshot_window);
     }
-    Check(ui::FluentMenuTestPeer::CheckHistoryRows(1.0f),
+    Check(ui::GlassMenuTestPeer::CheckHistoryRows(1.0f),
           L"menu: history actions and scrolling at 100 percent DPI");
-    Check(ui::FluentMenuTestPeer::CheckHistoryRows(1.5f),
+    Check(ui::GlassMenuTestPeer::CheckHistoryRows(1.5f),
           L"menu: history actions and scrolling at 150 percent DPI");
     for (float scale : {1.0f, 1.5f}) {
         const bool hi = scale != 1.0f;
-        Check(ui::FluentMenuTestPeer::CheckOverflowFit(scale), hi
+        Check(ui::GlassMenuTestPeer::CheckOverflowFit(scale), hi
             ? L"menu overflow: a menu taller than the screen stays on it with a scrollbar (#67, 150%)"
             : L"menu overflow: a menu taller than the screen stays on it with a scrollbar (#67, 100%)");
-        Check(ui::FluentMenuTestPeer::CheckOverflowPointer(scale), hi
+        Check(ui::GlassMenuTestPeer::CheckOverflowPointer(scale), hi
             ? L"menu overflow: the shared scrollbar drags without invoking a row; rows hit-test through the scroll (150%)"
             : L"menu overflow: the shared scrollbar drags without invoking a row; rows hit-test through the scroll (100%)");
-        Check(ui::FluentMenuTestPeer::CheckOverflowKeysAndWheel(scale), hi
+        Check(ui::GlassMenuTestPeer::CheckOverflowKeysAndWheel(scale), hi
             ? L"menu overflow: keyboard selection stays in view; scrolling clamps (150%)"
             : L"menu overflow: keyboard selection stays in view; scrolling clamps (100%)");
-        Check(ui::FluentMenuTestPeer::CheckOverflowRowSteps(scale), hi
+        Check(ui::GlassMenuTestPeer::CheckOverflowRowSteps(scale), hi
             ? L"menu overflow: row steps land on a row top (150%)"
             : L"menu overflow: row steps land on a row top (100%)");
     }
-    Check(ui::FluentMenuTestPeer::CheckSubmenuColors(1.0f),
+    Check(ui::GlassMenuTestPeer::CheckSubmenuColors(1.0f),
           L"menu: all submenu color dots hover and dispatch at 100 percent DPI");
-    Check(ui::FluentMenuTestPeer::CheckSubmenuColors(1.5f),
+    Check(ui::GlassMenuTestPeer::CheckSubmenuColors(1.5f),
           L"menu: all submenu color dots hover and dispatch at 150 percent DPI");
     const auto breadcrumb = BuildBreadcrumbMenu(true);
     const std::vector<int> breadcrumb_commands{CmdOpenInNewTab, CmdOpen, CmdCopyPath,
@@ -2247,21 +2247,21 @@ void TestMenuModel() {
           recycle_place[1].command == CmdEmptyRecycle,
           L"menu: recycle quick access pin opens and empties");
     {
-        std::vector<ui::FluentMenuItem> en_place;
-        ui::FluentMenuItem open_en;
+        std::vector<ui::GlassMenuItem> en_place;
+        ui::GlassMenuItem open_en;
         open_en.command = CmdOpenRecycle;
         open_en.text = L"Open";
         en_place.push_back(std::move(open_en));
-        ui::FluentMenuItem empty_en;
+        ui::GlassMenuItem empty_en;
         empty_en.command = CmdEmptyRecycle;
         empty_en.text = L"Empty Recycle Bin";
         en_place.push_back(std::move(empty_en));
-        ui::FluentMenuModel en_model;
+        ui::GlassMenuModel en_model;
         en_model.SetItems(std::move(en_place));
         en_model.Layout(dwrite.get(), 1.0f);
         ui::ComPtr<IDWriteTextFormat> fmt;
         ui::typography::CreateTextFormat(dwrite.get(),
-            {ui::typography::FontRole::Text, ui::FluentMenuModel::kLabelDip,
+            {ui::typography::FontRole::Text, ui::GlassMenuModel::kLabelDip,
              DWRITE_FONT_WEIGHT_NORMAL}, &fmt);
         float text_w = 0.0f;
         if (fmt.get()) {
@@ -2274,12 +2274,12 @@ void TestMenuModel() {
             text_w = (std::max)(metrics.width, metrics.widthIncludingTrailingWhitespace);
         }
         // DrawMenuItem chrome since c7b98c6: inset 6 + pad 10 + icon 16 + gap 8,
-        // then pad 10 + inset 6 (FluentMenuModel::Layout reserves the same).
+        // then pad 10 + inset 6 (GlassMenuModel::Layout reserves the same).
         Check(static_cast<float>(en_model.WidthPx()) + 0.5f >= 56.0f + text_w,
               L"menu: Empty Recycle Bin fits in the flyout");
     }
 
-    ui::FluentMenuModel model;
+    ui::GlassMenuModel model;
     model.SetItems(items);
     model.Layout(dwrite.get(), 1.0f);    int seps = 0;
     for (const auto& it : items) if (it.separator_after) ++seps;
@@ -2287,7 +2287,7 @@ void TestMenuModel() {
     Check(model.HeightPx() == expect_h, L"menu: layout height = rows*36 + separators");
     {
         // #27: the compact list density gives 26 DIP menu rows; out-of-range values clamp.
-        ui::FluentMenuModel compact;
+        ui::GlassMenuModel compact;
         compact.SetItems(items);
         compact.SetRowHeightDip(static_cast<float>(app::MenuRowHeightDip(28)));
         compact.Layout(dwrite.get(), 1.0f);
@@ -2307,7 +2307,7 @@ void TestMenuModel() {
 
     auto long_undo = BuildItemMenu(true,
         L"撤销删除 万锦学校一期_结施_1#创新融合中心及运动场馆(运动场馆).dwg");
-    ui::FluentMenuModel wide;
+    ui::GlassMenuModel wide;
     wide.SetItems(std::move(long_undo));
     wide.Layout(dwrite.get(), 1.0f);
     Check(wide.WidthPx() <= 320, L"menu: long undo label does not stretch the flyout");
@@ -2332,7 +2332,7 @@ void TestMenuModel() {
     Check(path_items.size() >= 3 && path_items[0].shortcut_inline &&
           path_items[1].shortcut_inline && !path_items.back().shortcut_inline,
           L"menu: search paths use inline captions, result count remains trailing");
-    ui::FluentMenuModel path_model;
+    ui::GlassMenuModel path_model;
     path_model.SetItems(path_items);
     path_model.Layout(dwrite.get(), 1.0f, 2600.0f);
     const float short_column = path_model.InlineLabelWidthPx();
@@ -2413,13 +2413,13 @@ void TestMenuModel() {
           virtual_bg.back().command != CmdFolderProperties,
           L"menu: search offers path sorting without folder properties");
     options.indexed_search = true;
-    std::vector<ui::FluentMenuItem> search_menu;
+    std::vector<ui::GlassMenuItem> search_menu;
     AppendBackgroundViewCommands(search_menu, options);
     Check(search_menu[1].children[0].enabled && !search_menu[1].children[2].enabled &&
           !search_menu[1].children[4].enabled,
           L"menu: indexed search disables unsupported type and path sorts");
     for (float scale : { 1.0f, 1.5f, 2.0f }) {
-        ui::FluentMenuModel sort_model;
+        ui::GlassMenuModel sort_model;
         sort_model.SetItems(sort);
         sort_model.Layout(dwrite.get(), scale);
         bool hit_tests_ok = true;
@@ -2430,7 +2430,7 @@ void TestMenuModel() {
               L"menu: sort flyout layout and hit testing at 100/150/200 percent DPI");
     }
     options.can_sort = false;
-    std::vector<ui::FluentMenuItem> curated;
+    std::vector<ui::GlassMenuItem> curated;
     AppendBackgroundViewCommands(curated, options);
     Check(!curated[1].enabled && std::none_of(curated[1].children.begin(),
           curated[1].children.end(), [](const auto& item) { return item.enabled || item.radio; }),
@@ -2496,18 +2496,18 @@ void TestShellMenuMerge() {
           fly.back().children[0].command == CmdShellComBase + 20 &&
           fly.back().children[1].text == L"压缩为 7z",
           L"shellmenu: 软件子菜单保留为一级飞出");
-    ui::FluentMenuModel fly_model;
+    ui::GlassMenuModel fly_model;
     fly_model.SetItems(fly);
     Check(fly_model.At((int)fly_base) &&
           fly_model.At((int)fly_base)->children.size() == 2 &&
           fly_model.At((int)fly_base)->shortcut.empty(),
           L"shellmenu: 飞出行带 children、不占用 shortcut 列");
 
-    ui::FluentMenuModel patch_model;
-    ui::FluentMenuItem patch_a;
+    ui::GlassMenuModel patch_model;
+    ui::GlassMenuItem patch_a;
     patch_a.command = CmdShellComBase + 1;
     patch_a.text = L"合并 PDF";
-    ui::FluentMenuItem patch_b;
+    ui::GlassMenuItem patch_b;
     patch_b.command = CmdShellComBase + 2;
     patch_b.text = L"打印";
     patch_model.SetItems({ patch_a, patch_b });
@@ -5704,7 +5704,7 @@ void TestSplitLayout() {
     {
         auto& layout = add_fake("window.layout", L"分栏布局", L"窗口");          // 0
         for (const wchar_t* choice : { L"单栏", L"左右两栏", L"四宫格" }) {
-            ui::FluentMenuItem row;
+            ui::GlassMenuItem row;
             row.command = CmdLayoutSingle;
             row.text = choice;
             layout.choices.push_back(std::move(row));
@@ -7160,7 +7160,7 @@ void TestQuickAccessLibraries() {
     library.library_folders = {L"C:\\Shared", library.path};
     state.sidebar.quick_access = {library};
     state.places.quick_access_paths = {library.path};
-    std::vector<ui::FluentMenuItem> menu;
+    std::vector<ui::GlassMenuItem> menu;
     AppendKnownFolderMenu(state, menu, documents);
     Check(menu.size() == 2 && menu[0].children.size() == 3 && !menu[0].children[0].enabled &&
           menu[0].children[1].enabled && !menu[0].children[2].enabled &&
@@ -7240,7 +7240,7 @@ void TestQuickAccess() {
         AppState state;
         state.places.persist = false;
         state.ctxMenuPrefs.persist = false;
-        std::vector<ui::FluentMenuItem> menu;
+        std::vector<ui::GlassMenuItem> menu;
         AppendQuickAccessCommand(state, menu, {L"C:\\one", L"C:\\two"});
         Check(menu.size() == 1 && menu[0].command == CmdPinQuickAccess &&
               menu[0].text == L"固定到快速访问", L"quick access: menu label and pin command");
@@ -8749,7 +8749,7 @@ void TestOptionalColumns() {
     BackgroundViewOptions folder_options;
     BackgroundViewOptions search_options;
     search_options.show_path = true;
-    auto has_command = [](const std::vector<ui::FluentMenuItem>& items, int command) {
+    auto has_command = [](const std::vector<ui::GlassMenuItem>& items, int command) {
         return std::any_of(items.begin(), items.end(), [&](const auto& item) { return item.command == command; });
     };
     folder_options.sort_column = SortColumn::Created;

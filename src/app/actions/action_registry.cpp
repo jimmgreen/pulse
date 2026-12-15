@@ -120,7 +120,7 @@ bool NeedPanes(AppState& s, ActionView& v) {
 std::wstring OnOff(bool on) { return Text(on ? I::AiSetOn : I::AiSetOff); }
 
 // The radio row's label of a choice list ("" when none is current).
-std::wstring Current(const std::vector<ui::FluentMenuItem>& rows) {
+std::wstring Current(const std::vector<ui::GlassMenuItem>& rows) {
     for (const auto& row : rows)
         if (row.radio) return row.text;
     return {};
@@ -278,7 +278,7 @@ void FillTags(AppState& s, ActionView& v) {
     if (!NeedSelection(s, v)) return;
     if (s.places.tags.empty()) { Off(v, I::ActWhyNoTags); return; }
     for (const auto& tag : s.places.tags) {
-        ui::FluentMenuItem row;
+        ui::GlassMenuItem row;
         row.text = tag.name;
         v.choices.push_back(std::move(row));
     }
@@ -335,8 +335,8 @@ void SelectNone(AppState& s) {
 
 // ---- P4: the rest of the inventory -------------------------------------------
 
-ui::FluentMenuItem ChoiceRow(std::wstring text, bool radio = false) {
-    ui::FluentMenuItem row;
+ui::GlassMenuItem ChoiceRow(std::wstring text, bool radio = false) {
+    ui::GlassMenuItem row;
     row.text = std::move(text);
     row.radio_group = true;
     row.radio = radio;
@@ -452,7 +452,7 @@ constexpr std::pair<SidebarSectionId, I> kSectionRows[] = {
 
 void FillSections(AppState& s, ActionView& v) {
     for (const auto& [id, name] : kSectionRows) {
-        ui::FluentMenuItem row;
+        ui::GlassMenuItem row;
         row.text = Text(name);
         row.checked = ((s.sidebarCollapsedMask >> static_cast<int>(id)) & 1u) == 0;
         v.choices.push_back(std::move(row));
@@ -517,7 +517,7 @@ void FillAliasDisplay(AppState&, ActionView& v) {
     constexpr I labels[] = {I::AliasDisplayBoth, I::AliasDisplayOnly, I::AliasDisplayReal};
     const int current = static_cast<int>(AliasStore::Instance().Display());
     for (int i = 0; i < 3; ++i) {
-        ui::FluentMenuItem row = ChoiceRow(Text(labels[i]), current == i);
+        ui::GlassMenuItem row = ChoiceRow(Text(labels[i]), current == i);
         row.command = CmdAliasDisplayBase + i;
         v.choices.push_back(std::move(row));
     }
@@ -630,7 +630,7 @@ void RunGitCommand(AppState& s, int command) {
 
 // 用其他程序打开: the toolbar's 用 … 打开 rows for the selection, to pick from.
 void ShowToolbarAppMenu(AppState& s) {
-    std::vector<ui::FluentMenuItem> items = ToolbarAppMenuItems(s);
+    std::vector<ui::GlassMenuItem> items = ToolbarAppMenuItems(s);
     if (items.empty() || !EnsureMenu(s)) return;
     const int cmd = s.menu->TrackPopup(BelowAddress(s), std::move(items));
     if (cmd) RunToolbarAppMenuCommand(s, cmd);
@@ -997,7 +997,7 @@ ActionView SettingView(AppState& s, const SetDef& d, int index) {
     if (!IsSwitch(d)) {
         const int current = ChoiceIndex(d, now);
         for (size_t i = 0; i < d.choices.size() && d.choices[i].key; ++i) {
-            ui::FluentMenuItem row;
+            ui::GlassMenuItem row;
             row.text = Text(d.choices[i].label);
             row.radio_group = true;
             row.radio = static_cast<int>(i) == current;

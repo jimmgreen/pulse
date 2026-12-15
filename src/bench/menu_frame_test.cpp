@@ -1,5 +1,5 @@
 // Real menu render workload; compile the same harness against saved/new menu sources.
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/text_contrast_scope.h"
 #include <algorithm>
 #include <chrono>
@@ -10,9 +10,9 @@
 #include <iterator>
 #include <string>
 namespace pulse::ui {
-struct FluentMenuTestPeer {
+struct GlassMenuTestPeer {
     struct OutsideFocusFixture {
-        FluentMenu* menu = nullptr;
+        GlassMenu* menu = nullptr;
         HWND other = nullptr;
         bool switched = false;
         bool watchdog = false;
@@ -43,12 +43,12 @@ struct FluentMenuTestPeer {
         int result = 2;
         {
             Compositor compositor;
-            FluentMenu menu;
+            GlassMenu menu;
             SetForegroundWindow(owner);
             if (GetForegroundWindow() == owner && compositor.Init(owner) && menu.Create(owner, &compositor, 1.0f)) {
                 OutsideFocusFixture fixture{&menu, other};
                 SetWindowLongPtrW(owner, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&fixture));
-                FluentMenuItem item;
+                GlassMenuItem item;
                 item.text = L"Fixture action";
                 item.command = 101;
                 SetTimer(owner, 1, 125, &TransferFocus);
@@ -85,7 +85,7 @@ struct FluentMenuTestPeer {
                 -30000, -30000, 200, 100, parent, nullptr, wc.hInstance, nullptr);
         };
         const HWND other = window(nullptr), owner = window(nullptr);
-        FluentMenu menu; menu.owner_ = owner; menu.hwnd_ = window(owner);
+        GlassMenu menu; menu.owner_ = owner; menu.hwnd_ = window(owner);
         int failures = 0;
         const auto check = [&](bool ok, const char* label) {
             std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", label); if (!ok) ++failures;
@@ -104,7 +104,7 @@ struct FluentMenuTestPeer {
         DestroyWindow(owner); DestroyWindow(other);
         return failures ? 1 : 0;
     }
-    static void Prepare(FluentMenu& menu, const std::vector<FluentMenuItem>& items) {
+    static void Prepare(GlassMenu& menu, const std::vector<GlassMenuItem>& items) {
         menu.model_.SetItems(items);
         menu.model_.Layout(menu.compositor_->DwriteFactory(), menu.scale_, 280.0f * menu.scale_);
         menu.first_sub_.model.SetItems(items);
@@ -117,7 +117,7 @@ struct FluentMenuTestPeer {
     }
     // Render actual command glyphs over the worst opposite-polarity backdrop.
     // Sample a blank stretch of the same row and the strongest glyph interior.
-    static double Contrast(const FluentMenu::Surface& surface, int y, int line, bool dark) {
+    static double Contrast(const GlassMenu::Surface& surface, int y, int line, bool dark) {
         if (!surface.bits || surface.w < 60 || y - line < 0 || y + line >= surface.h) return 0;
         const auto luma = [&](int x, int row) {
             const auto* p = static_cast<const BYTE*>(surface.bits) + (row * surface.w + x) * 4;
@@ -130,20 +130,20 @@ struct FluentMenuTestPeer {
         const double bg = luma(surface.w * 3 / 4, y);
         double ink = bg;
         for (int j = y - line; j <= y + line; ++j) {
-            for (int i = FluentMenu::kShadowMargin + 10; i < surface.w * 2 / 3; ++i) {
+            for (int i = GlassMenu::kShadowMargin + 10; i < surface.w * 2 / 3; ++i) {
                 const double v = luma(i, j);
                 ink = dark ? (std::max)(ink, v) : (std::min)(ink, v);
             }
         }
         return ((std::max)(bg, ink) + .05) / ((std::min)(bg, ink) + .05);
     }
-    static int Popup(FluentMenu& menu) {
+    static int Popup(GlassMenu& menu) {
         int failed = 0;
         auto check = [&](bool pass, const char* message) {
             std::printf("[%s] %s\n", pass ? "PASS" : "FAIL", message);
             if (!pass) ++failed;
         };
-        std::vector<FluentMenuItem> items(4);
+        std::vector<GlassMenuItem> items(4);
         for (int i = 0; i < 4; ++i) {
             items[i].command = 200 + i;
             items[i].text = L"Open file \x6587\x4ef6 " + std::to_wstring(i);
@@ -224,7 +224,7 @@ struct FluentMenuTestPeer {
         SetWindowLongPtrW(owner, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&menu));
         const auto watchdog = SetTimer(owner, 101, 5000, [](HWND w, UINT, UINT_PTR id, DWORD) {
             KillTimer(w, id);
-            reinterpret_cast<FluentMenu*>(GetWindowLongPtrW(w, GWLP_USERDATA))->Dismiss();
+            reinterpret_cast<GlassMenu*>(GetWindowLongPtrW(w, GWLP_USERDATA))->Dismiss();
         });
         if (!watchdog) return 1;
         auto parent = items[0];
@@ -242,7 +242,7 @@ struct FluentMenuTestPeer {
         menu.SetMaterialPainter({});
         return failed;
     }
-    static bool Draw(FluentMenu& menu, int kind) {
+    static bool Draw(GlassMenu& menu, int kind) {
         if (kind == 0) return menu.Render();
         if (kind == 1) return menu.RenderSub();
         return menu.RenderTip(L"Menu tooltip\nSecond line\n\x6587\x4ef6\x64cd\x4f5c");
@@ -251,9 +251,9 @@ struct FluentMenuTestPeer {
 }
 int wmain(int argc, wchar_t** argv) {
     using namespace pulse::ui;
-    if (argc == 2 && std::wstring_view(argv[1]) == L"--focus-return") return FluentMenuTestPeer::FocusReturn(true);
-    if (argc == 2 && std::wstring_view(argv[1]) == L"--focus-return-live") return FluentMenuTestPeer::FocusReturn(false);
-    if (argc == 2 && std::wstring_view(argv[1]) == L"--outside-focus-live") return FluentMenuTestPeer::OutsideFocus();
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--focus-return") return GlassMenuTestPeer::FocusReturn(true);
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--focus-return-live") return GlassMenuTestPeer::FocusReturn(false);
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--outside-focus-live") return GlassMenuTestPeer::OutsideFocus();
     const bool popup = argc == 2 && std::wstring_view(argv[1]) == L"--glass-popup";
     if (popup) {
         const auto name = L"PulseMenuGlass_" + std::to_wstring(GetCurrentProcessId());
@@ -272,7 +272,7 @@ int wmain(int argc, wchar_t** argv) {
     {
         Compositor compositor;
         if (!owner || !compositor.Init(owner)) return 2;
-        FluentMenu menu;
+        GlassMenu menu;
         const float scale = argc > 2 ? static_cast<float>(_wtof(argv[2])) : 1.0f;
         compositor.RecreateTextFormats(scale);
         if (!compositor.SmallFormat() || !compositor.DwriteFactory() || !compositor.Dc()) {
@@ -285,13 +285,13 @@ int wmain(int argc, wchar_t** argv) {
             std::printf("[FAIL] menu.Create\n");
             return 2;
         }
-        if (popup) return FluentMenuTestPeer::Popup(menu) ? 1 : 0;
+        if (popup) return GlassMenuTestPeer::Popup(menu) ? 1 : 0;
         const bool dark = argc > 3 && std::wstring(argv[3]) == L"dark";
         const bool dpi_only = argc > 4 && std::wstring(argv[4]) == L"dpi-only";
         menu.SetTheme(dark, D2D1::ColorF(0.2f, 0.4f, 0.8f));
-        std::vector<FluentMenuItem> items;
+        std::vector<GlassMenuItem> items;
         for (int i = 0; i < 16; ++i) {
-            FluentMenuItem item;
+            GlassMenuItem item;
             item.command = i + 1;
             item.text = L"Menu action \x6587\x4ef6 " + std::to_wstring(i);
             item.enabled = i != 3;
@@ -316,12 +316,12 @@ int wmain(int argc, wchar_t** argv) {
                     same && restored ? "PASS" : "FAIL", dpi, same, restored);
             }
         }
-        FluentMenuTestPeer::Prepare(menu, items);
+        GlassMenuTestPeer::Prepare(menu, items);
         const char* names[] = {"main", "submenu", "tooltip"};
         for (int kind = 0; kind < 3; ++kind) {
             if (dpi_only) {
                 compositor.Dc()->SetDpi(144, 192);
-                const bool drawn = FluentMenuTestPeer::Draw(menu, kind);
+                const bool drawn = GlassMenuTestPeer::Draw(menu, kind);
                 float x = 0, y = 0; compositor.Dc()->GetDpi(&x, &y);
                 const bool restored = x == 144 && y == 192;
                 if (!drawn || !restored) ++failures;
@@ -329,7 +329,7 @@ int wmain(int argc, wchar_t** argv) {
                 continue;
             }
             int warmup_failures = 0;
-            for (int i = 0; i < 10; ++i) if (!FluentMenuTestPeer::Draw(menu, kind)) ++warmup_failures;
+            for (int i = 0; i < 10; ++i) if (!GlassMenuTestPeer::Draw(menu, kind)) ++warmup_failures;
             if (warmup_failures) {
                 failures += warmup_failures;
                 std::printf("[FAIL] %s warmup: %d/10; timing skipped\n", names[kind], warmup_failures);
@@ -338,7 +338,7 @@ int wmain(int argc, wchar_t** argv) {
             for (int round = 0; round < 5; ++round) {
                 int draw_failures = 0;
                 const auto start = std::chrono::steady_clock::now();
-                for (int i = 0; i < 100; ++i) if (!FluentMenuTestPeer::Draw(menu, kind)) ++draw_failures;
+                for (int i = 0; i < 100; ++i) if (!GlassMenuTestPeer::Draw(menu, kind)) ++draw_failures;
                 const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
                 if (draw_failures) {
                     failures += draw_failures;
@@ -351,7 +351,7 @@ int wmain(int argc, wchar_t** argv) {
         // The menu must restore an outer frame snapshot, including tooltip draws.
         const TextContrastScope outer(true);
         for (int kind = 0; kind < 3; ++kind) {
-            const bool drawn = FluentMenuTestPeer::Draw(menu, kind);
+            const bool drawn = GlassMenuTestPeer::Draw(menu, kind);
             const bool restored = TextHighContrast();
             if (!drawn || !restored) {
                 ++failures;

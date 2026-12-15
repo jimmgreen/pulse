@@ -55,7 +55,7 @@
 #include "app_details_tree.h"
 #include "details_column_menu.h"
 #include "../ui/lumatext_renderer.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/toolbar_picker.h"
 #include "../ui/drag_drop.h"
 #include "../ops/virtual_file_drop.h"
@@ -442,26 +442,26 @@ bool PressDetailsPanel(AppState* s, HWND hwnd, const ui::HitTestResult& hit, con
     }
     if (hit.region == ui::HitTestResult::DetailsMore) {
         if (EnsureMenu(*s)) {
-            std::vector<ui::FluentMenuItem> items;
-            ui::FluentMenuItem terminal;
+            std::vector<ui::GlassMenuItem> items;
+            ui::GlassMenuItem terminal;
             terminal.command = app::CmdOpenTerminal;
             terminal.text = l10n::Get(l10n::StringId::OpenInTerminal);
             terminal.glyph = L"\xE756";
             items.push_back(std::move(terminal));
             if (vm.details.is_dir) {
-                ui::FluentMenuItem size;
+                ui::GlassMenuItem size;
                 size.command = app::CmdDetailsComputeSize;
                 size.text = l10n::Get(l10n::StringId::ComputeSize);
                 size.glyph = L"\xE8EF";
                 items.push_back(std::move(size));
             }
-            ui::FluentMenuItem props;
+            ui::GlassMenuItem props;
             props.command = app::CmdProperties;
             props.text = l10n::Get(l10n::StringId::Properties);
             props.glyph = L"\xE946";
             props.separator_after = true;
             items.push_back(std::move(props));
-            ui::FluentMenuItem shell;
+            ui::GlassMenuItem shell;
             shell.command = app::CmdDetailsShellMenu;
             shell.text = l10n::Get(l10n::StringId::SystemMenu);
             shell.glyph = L"\xE712";

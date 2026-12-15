@@ -1,11 +1,11 @@
 #include "popup_foreground.h"
 #include "edit_host.h"
 #include "dialog_recovery_test.h"
-#include "FluentTokens.h"
+#include "GlassTokens.h"
 // color_picker.cpp — QFluent DropDownColorPickerButton popup replica.
 //
 // 1:1 recreation of QFluentKit's DropDownColorPickerButton popup, rendered
-// with Direct2D on a WS_EX_LAYERED window (FluentMenu surface pattern):
+// with Direct2D on a WS_EX_LAYERED window (GlassMenu surface pattern):
 //   - 256x256 hue/saturation square (CPU-baked bitmap, V=255), rounded 5.6,
 //     inner stroke rgba(0,0,0,15), picker ring r=8/w=3 colored by the
 //     QFluent rule (black when s>153 or 40<h<180, else #FFFDFE).
@@ -13,8 +13,8 @@
 //     per-channel groove gradients (ColorChannelSlider geometry: groove 10px,
 //     radius 5, 11px side insets) and SliderHandle thumbs (outer r=11
 //     #454545/white with 1px ring, inner accent dot r=5, 6.5 on hover).
-//   - RGB/HSV combo (shared FluentMenu dropdown), lowercase #aarrggbb hex
-//     field, native EDIT overlays for text input (FluentMenu filter-edit
+//   - RGB/HSV combo (shared GlassMenu dropdown), lowercase #aarrggbb hex
+//     field, native EDIT overlays for text input (GlassMenu filter-edit
 //     pattern), separator, transparent Accept/Close glyph buttons.
 //   - 120ms fade + 10px horizontal slide, 170ms OutCubic (QFluent execAt).
 // Card metrics (DIP): width 292, inner 256, margins 18/14/8, spacing 10.
@@ -22,7 +22,7 @@
 #include "pulse_glass_color_picker.h"
 
 #include "glass_painter.h"
-#include "fluent_menu.h"
+#include "glass_menu.h"
 #include "ui_compositor.h"
 #include "lumatext_renderer.h"
 #include "typography.h"
@@ -116,11 +116,11 @@ std::wstring FormatHexColor(uint32_t argb, bool with_alpha) {
 namespace {
 
 // d2d1.lib does not export the effect CLSIDs; define the shadow one locally
-// (CLSID_D2D1Shadow from d2d1effects.h), same as fluent_menu.cpp.
+// (CLSID_D2D1Shadow from d2d1effects.h), same as glass_menu.cpp.
 constexpr GUID kShadowEffectClsid = { 0xC67EA361, 0x1863, 0x4e69,
     { 0x89, 0xDB, 0x69, 0x5D, 0x3E, 0x9D, 0x5B, 0x53 } };
 
-constexpr wchar_t kClassName[] = L"PulseFluentColorPicker";
+constexpr wchar_t kClassName[] = L"PulseGlassColorPicker";
 
 // Card metrics in DIPs (QFluent DropDownColorPickerPopup layout).
 constexpr float kCardW = 292.0f;
@@ -135,7 +135,7 @@ constexpr float kLabelW = 12.0f;
 constexpr float kCardH = 14.0f + kHueSize + kSpacing + kBrightH + kSpacing + kRowH
     + kSpacing + (3.0f * kRowH + 2.0f * kSpacing) + kSpacing + kRowH
     + kSpacing + 1.0f + kSpacing + kRowH + 8.0f; // 599
-constexpr int kShadow = FluentMenu::kShadowMargin;
+constexpr int kShadow = GlassMenu::kShadowMargin;
 
 // Hit parts.
 constexpr int kPartNone = 0;
@@ -156,7 +156,7 @@ struct State {
     HWND owner = nullptr;
     Compositor* compositor = nullptr;
     PopupForeground foreground;
-    FluentMenu* menu = nullptr;
+    GlassMenu* menu = nullptr;
     float scale = 1.0f;
     bool dark = true;
     D2D1_COLOR_F accent{};
@@ -705,7 +705,7 @@ bool Render(State& s) {
     dc->GetTarget(&old_target);
     dc->SetTarget(bmp.get());
     // Grayscale text AA: ClearType coverage survives premultiplied readback as
-    // ghosted glyph fringes under UpdateLayeredWindow (same as FluentMenu).
+    // ghosted glyph fringes under UpdateLayeredWindow (same as GlassMenu).
     const D2D1_TEXT_ANTIALIAS_MODE old_text_aa = dc->GetTextAntialiasMode();
     dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     dc->BeginDraw();
@@ -930,7 +930,7 @@ void OpenModeCombo(State& s) {
         Repaint(s);
         return;
     }
-    std::vector<FluentMenuItem> items(2);
+    std::vector<GlassMenuItem> items(2);
     items[0].command = 1;
     items[0].text = L"RGB";
     items[0].checked = !s.hsv_mode;
@@ -1403,7 +1403,7 @@ void TestColorPickerFallback(HWND owner, float scale, bool dark, const std::wstr
 }
 #endif
 
-bool ColorPickerPopup::Pick(HWND owner, Compositor* compositor, FluentMenu* menu,
+bool ColorPickerPopup::Pick(HWND owner, Compositor* compositor, GlassMenu* menu,
                             float scale, POINT screen_pt, uint32_t initial_rgb, bool dark,
                             uint32_t& result_rgb) {
     if (!compositor || !compositor->Dc()) return false;

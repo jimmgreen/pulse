@@ -30,8 +30,8 @@ std::wstring ShortName(std::wstring text) {
     }
     return text;
 }
-ui::FluentMenuItem Label(I text) {
-    ui::FluentMenuItem item;
+ui::GlassMenuItem Label(I text) {
+    ui::GlassMenuItem item;
     item.text = l10n::Get(text);
     item.enabled = false;
     return item;
@@ -41,9 +41,9 @@ ContextTreePage BuildSettingsContextTreePage(const ContextMenuPrefs& prefs,
     const std::wstring& parent_key, const std::wstring& root_key) {
     ContextTreePage page;
     int next = 1;
-    auto action = [&](std::vector<ui::FluentMenuItem>& rows, I text, ContextTreeActionKind kind,
+    auto action = [&](std::vector<ui::GlassMenuItem>& rows, I text, ContextTreeActionKind kind,
                       const std::wstring& key, bool enabled = true, bool visible = true) {
-        ui::FluentMenuItem row;
+        ui::GlassMenuItem row;
         row.command = next++;
         row.text = l10n::Get(text);
         row.enabled = enabled;
@@ -70,7 +70,7 @@ ContextTreePage BuildSettingsContextTreePage(const ContextMenuPrefs& prefs,
     if (children.empty()) page.items.push_back(Label(I::ContextTreeEmpty));
     for (size_t index = 0; index < children.size(); ++index) {
         const auto& child = children[index];
-        ui::FluentMenuItem row;
+        ui::GlassMenuItem row;
         row.text = ShortName(child.text);
         row.checked = NodeShown(prefs, child);
         row.detail = l10n::Get(!child.configurable ? I::ContextTreeAmbiguous

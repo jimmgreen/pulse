@@ -72,7 +72,7 @@ bool CaptureMenu(HWND window,const std::filesystem::path& path) {
 }
 HWND Menu() {
     HWND found=nullptr; EnumWindows([](HWND w,LPARAM p)->BOOL {DWORD process=0;GetWindowThreadProcessId(w,&process);wchar_t c[64]{};GetClassNameW(w,c,64);
-        if(process==GetCurrentProcessId() && IsWindowVisible(w) && std::wstring_view(c)==L"PulseFluentMenu") {*reinterpret_cast<HWND*>(p)=w;return FALSE;}return TRUE;
+        if(process==GetCurrentProcessId() && IsWindowVisible(w) && std::wstring_view(c)==L"PulseGlassMenu") {*reinterpret_cast<HWND*>(p)=w;return FALSE;}return TRUE;
     },reinterpret_cast<LPARAM>(&found));return found;
 }
 HWND Confirmation() {

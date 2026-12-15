@@ -1,6 +1,6 @@
 #ifdef PULSE_WITH_SELFTEST
 #include "../app/app_commands.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include <filesystem>
 #include <fstream>
 #include <cstdio>
@@ -59,7 +59,7 @@ bool RunTagColorCommandTest() {
         check(s.hwnd != nullptr, "private hidden owner created");
         if (!s.hwnd) continue;
         // The seam replaces modal presentation only; production menu model and dispatch run below.
-        s.menu = std::make_unique<ui::FluentMenu>();
+        s.menu = std::make_unique<ui::GlassMenu>();
         for (size_t i = 0; i < custom_count; ++i) s.appPrefs.custom_tag_colors.push_back(0x102030u + static_cast<uint32_t>(i));
         PaletteScope palette_scope(s);
         check(TagColorPalette(s).size() == 7 + custom_count, "production palette contains seven defaults plus custom colors");
@@ -73,7 +73,7 @@ bool RunTagColorCommandTest() {
             const uint32_t expected = mode == 2 ? 0xABC123u : mode == 0 || mode == 3 ? before_palette[index] : before_palette[0];
             int step = 0, picks = 0;
             CreateTagPickerTestIo io;
-            io.menu = [&](const std::vector<ui::FluentMenuItem>& initial, auto rebuild) {
+            io.menu = [&](const std::vector<ui::GlassMenuItem>& initial, auto rebuild) {
                 const auto items = rebuild(label);
                 check(initial.size() == 3 && items.size() == 3, "production rebuild exposes strip/create/custom rows");
                 if (items.size() != 3) return CreateTagPickerChoice{};

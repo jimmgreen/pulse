@@ -2,7 +2,7 @@
 // In-app Git, the window side: status requests (throttled, off the UI
 // thread), row marks for the list, the branch in the status bar, toolbar pins,
 // details panel summary/actions, and the Branch & Sync / Source Control UI.
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/ui_view_model.h"
 #include <windows.h>
 #include <string>
@@ -28,7 +28,7 @@ void AppendGitStatusText(const AppState& s, const app::Tab& tab, std::wstring& t
 // The plain full Git state of one row ("含 99 处改动", "两边都改了"); empty when unchanged.
 std::wstring GitRowStateText(const AppState& s, const app::Tab& tab, const std::wstring& path, bool is_dir);
 // A Git flyout after "Open in Terminal" for a folder in a repository.
-void AppendGitMenu(const AppState& s, const app::Tab& tab, std::vector<ui::FluentMenuItem>& items);
+void AppendGitMenu(const AppState& s, const app::Tab& tab, std::vector<ui::GlassMenuItem>& items);
 // Runs a kCmdGit* command for the repository at `root`; false for any other.
 bool HandleGitCommand(AppState& s, int command, const std::wstring& root);
 // The sidebar Project row's menu; false when `path` is not that row's repository.

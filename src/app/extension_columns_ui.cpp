@@ -15,7 +15,7 @@
 #include "extensions/vfs_registry.h"
 #include "../common/localization.h"
 #include "../common/string_ids.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/ui_renderer.h"
 #include <algorithm>
 #include <cwchar>
@@ -412,14 +412,14 @@ uint64_t ExtensionColumnsRevision() { return cols::Registry::Instance().Revision
 
 uint64_t ExtensionVfsRevision() { return extensions::vfs::VfsRegistry::Instance().Revision(); }
 
-std::vector<ui::FluentMenuItem> BuildExtensionColumnMenuRows(const std::vector<std::wstring>& hidden,
+std::vector<ui::GlassMenuItem> BuildExtensionColumnMenuRows(const std::vector<std::wstring>& hidden,
                                                              const std::vector<std::wstring>& shown_keys) {
-    std::vector<ui::FluentMenuItem> rows;
+    std::vector<ui::GlassMenuItem> rows;
     const auto providers = AllProviders();
     int index = 0;
     for (const auto& info : providers) {
         const std::wstring key = info.Key();
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = kExtensionColumnToggleBase + index++;
         item.text = info.title;
         item.detail = PackageText(info.kind == cols::Kind::Column ? l10n::StringId::ExtensionColumnFrom

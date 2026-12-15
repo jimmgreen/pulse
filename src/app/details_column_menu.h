@@ -5,7 +5,7 @@
 // choice is global (AppPrefs::details_columns). The builder and the toggle
 // are windowless so the self-test can check them without a GUI.
 #pragma once
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include <windows.h>
 #include <cstdint>
 #include <string>
@@ -24,7 +24,7 @@ inline constexpr int kDetailsColumnsReset = 33100;
 // `visible` holds the columns the pane currently draws (1 << ColumnKind); a
 // chosen column outside it gets a reason badge ("No room", or "Not in search"
 // for created / accessed in search results).
-std::vector<ui::FluentMenuItem> BuildDetailsColumnMenu(uint32_t mask, uint32_t visible = 0xFFFFFFFFu,
+std::vector<ui::GlassMenuItem> BuildDetailsColumnMenu(uint32_t mask, uint32_t visible = 0xFFFFFFFFu,
                                                        bool search = false);
 // The mask after choosing `command`; unknown commands leave it unchanged.
 uint32_t ApplyDetailsColumnCommand(uint32_t mask, int command);

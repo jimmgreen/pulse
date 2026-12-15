@@ -4,7 +4,7 @@
 #include "../ui/quick_preview_command.h"
 #include <optional>
 
-namespace pulse::ui { struct ToolbarCustomizeSpec; struct ToolbarPickerTile; struct FluentMenuItem; class FluentMenu;
+namespace pulse::ui { struct ToolbarCustomizeSpec; struct ToolbarPickerTile; struct GlassMenuItem; class GlassMenu;
                       struct LayoutPanelState; enum class LayoutPanelSegment : int; enum class LayoutPart : int; }
 namespace pulse::app { struct SelectionCaps; struct DriveVerbResult; }
 
@@ -12,7 +12,7 @@ namespace pulse {
 bool EnsureMenu(AppState& s);
 // Liquid-glass plate for a menu; frame_material: the caller also samples the
 // main window's frame under it. Returns whether the menu is optical glass.
-bool BindPopupMenuGlass(AppState& s, ui::FluentMenu& menu, bool frame_material);
+bool BindPopupMenuGlass(AppState& s, ui::GlassMenu& menu, bool frame_material);
 void CopySelectedPath(AppState& s);
 void CreateNewItem(AppState& s, bool folder);
 void QueueTagAds(AppState& s, std::vector<app::TagAdsUpdate> updates);
@@ -48,8 +48,8 @@ void ShowCreateTagPicker(AppState& s, POINT screen_pt);
 #ifdef PULSE_WITH_SELFTEST
 struct CreateTagPickerChoice { int command = 0; std::wstring name; bool committed = false; };
 struct CreateTagPickerTestIo {
-    std::function<CreateTagPickerChoice(const std::vector<ui::FluentMenuItem>&,
-        std::function<std::vector<ui::FluentMenuItem>(const std::wstring&)>)> menu;
+    std::function<CreateTagPickerChoice(const std::vector<ui::GlassMenuItem>&,
+        std::function<std::vector<ui::GlassMenuItem>(const std::wstring&)>)> menu;
     std::function<bool(uint32_t&)> color;
 };
 CreateTagPickerTestIo* SetCreateTagPickerTestIo(CreateTagPickerTestIo* io);
@@ -76,10 +76,10 @@ void RenameSelected(AppState& s);
 bool UnpinSelectedNetworks(AppState& s);
 // WM_DRIVE_VERB: an eject / disconnect finished (drive_verbs.h).
 void ApplyDriveVerbResult(AppState& s, const app::DriveVerbResult& result);
-void ApplyWorkspacePinLabel(std::vector<ui::FluentMenuItem>& items, AppState& s);
-std::vector<ui::FluentMenuItem> BuildFinderItemMenu(
+void ApplyWorkspacePinLabel(std::vector<ui::GlassMenuItem>& items, AppState& s);
+std::vector<ui::GlassMenuItem> BuildFinderItemMenu(
         AppState& s, bool can_undo, const std::wstring& undo_label);
-bool AppendNativeCommandRows(AppState& state, std::vector<ui::FluentMenuItem>& items);
+bool AppendNativeCommandRows(AppState& state, std::vector<ui::GlassMenuItem>& items);
 std::wstring CommonExtension(const app::Tab& tab,
                                     const std::vector<int>& indices);
 // Registry/COM cache key for the selection: ".ext", ":folder", ":drive", or "".
@@ -104,8 +104,8 @@ void MaybePrefetchHoverCtxMenu(AppState& s);
 void PumpShellMenuMessages(AppState& s);
 void WaitForShellMenuReady(AppState& s);
 void ScheduleFolderRefresh(AppState& s);
-std::vector<ui::FluentMenuItem> ExplorerMenu(
-    AppState& s, const std::vector<ui::FluentMenuItem>& base);
+std::vector<ui::GlassMenuItem> ExplorerMenu(
+    AppState& s, const std::vector<ui::GlassMenuItem>& base);
 void RefreshOpenCtxMenu(AppState& s, bool user_reflow = false);
 bool HandleShellMenuCommand(AppState& s, int cmd);
 // from_chip: the selection chip's ⋯ (adds the pinned-app rows on top).
@@ -162,7 +162,7 @@ void ShowToolbarPinMenu(AppState& s, int slot, POINT screen);
 void ShowToolbarViewMenu(AppState& s, ui::HitTestResult::Region region, POINT screen);
 // A pinned app (index into toolbar_apps): separator after it, unpin, 自定义工具栏.
 void ShowToolbarAppPinMenu(AppState& s, size_t app, POINT screen);
-std::vector<ui::FluentMenuItem> BuildToolbarMoreItems(AppState& s);
+std::vector<ui::GlassMenuItem> BuildToolbarMoreItems(AppState& s);
 void ShowToolbarMore(AppState& s);
 // Toolbar selection chip, linked to the Pulse item menu: the first plain
 // built-in commands of the item menu as the user configured it (order and
@@ -226,7 +226,7 @@ bool ResolveToolbarAppDrop(AppState& s, const ui::WindowViewModel& vm, const ui:
                            DWORD allowed, DWORD& effect);
 // Selection chip ⋯: 用 <pinned app> 打开 rows and a 固定到工具栏 ▸ flyout of
 // suggested apps; RunToolbarAppMenuCommand handles their ids.
-std::vector<ui::FluentMenuItem> ToolbarAppMenuItems(AppState& s);
+std::vector<ui::GlassMenuItem> ToolbarAppMenuItems(AppState& s);
 bool RunToolbarAppMenuCommand(AppState& s, int command);
 // The 自定义工具栏 sheet's 固定的软件 section: pinned apps, two suggestions
 // for this folder and 添加软件…; Apply returns true when the pins changed.

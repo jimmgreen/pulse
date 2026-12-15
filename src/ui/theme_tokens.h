@@ -1,7 +1,7 @@
 #pragma once
 // theme_tokens.h - The color tokens a theme pack (manifest contributes.themes)
 // may set, by their public JSON names. One list for the manifest parser, the
-// runtime palette (FluentTokens.h ApplyThemePalette, same order) and the JSON
+// runtime palette (GlassTokens.h ApplyThemePalette, same order) and the JSON
 // schema (extension_manifest_test checks the schema against it). New tokens are
 // appended; existing names never change, so packs keep working.
 #include <cstddef>

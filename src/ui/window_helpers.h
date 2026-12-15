@@ -1,6 +1,6 @@
 #pragma once
 
-#include "FluentTokens.h"
+#include "GlassTokens.h"
 #include "dialog_lifecycle.h"
 #include "glass_painter.h"
 #include "ui_compositor.h"

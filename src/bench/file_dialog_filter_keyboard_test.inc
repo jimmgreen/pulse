@@ -22,7 +22,7 @@ bool StepFileType(HWND window, HWND edit, DWORD ui_thread, DWORD ui_pid, UINT ke
         EnumThreadWindows(ui_thread, [](HWND candidate, LPARAM arg) -> BOOL {
             wchar_t name[64]{};
             GetClassNameW(candidate, name, ARRAYSIZE(name));
-            if (IsWindowVisible(candidate) && std::wstring_view(name) == L"PulseFluentMenu") {
+            if (IsWindowVisible(candidate) && std::wstring_view(name) == L"PulseGlassMenu") {
                 *reinterpret_cast<HWND*>(arg) = candidate;
                 return FALSE;
             }

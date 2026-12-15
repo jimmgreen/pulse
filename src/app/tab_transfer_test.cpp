@@ -679,14 +679,14 @@ bool RunTabTransferTest() {
                 AppendWindowTransferCommands(menu, {}, true);
                 check(menu.size() == plain, "without another window the item menu has no window flyouts");
                 AppendWindowTransferCommands(menu, {folder_c, L"\\\\?\\D:\\"}, false);
-                const auto copy_path = std::find_if(menu.begin(), menu.end(), [](const ui::FluentMenuItem& row) {
+                const auto copy_path = std::find_if(menu.begin(), menu.end(), [](const ui::GlassMenuItem& row) {
                     return row.command == CmdCopyPath;
                 });
                 const size_t at = static_cast<size_t>(copy_path - menu.begin());
                 if (check(menu.size() == plain + 2 && copy_path != menu.end() && at >= 2,
                           "the two flyouts come right before 复制路径")) {
-                    const ui::FluentMenuItem& copy = menu[at - 2];
-                    const ui::FluentMenuItem& move = menu[at - 1];
+                    const ui::GlassMenuItem& copy = menu[at - 2];
+                    const ui::GlassMenuItem& move = menu[at - 1];
                     check(copy.command == CmdNone && copy.enabled && copy.text == l10n::Get(l10n::StringId::TransferCopyTo) &&
                               copy.children.size() == 2 && copy.children[0].command == CmdCopyToWindowBase &&
                               copy.children[1].command == CmdCopyToWindowBase + 1,
@@ -701,7 +701,7 @@ bool RunTabTransferTest() {
                 }
                 auto panes_menu = BuildItemMenu(false, L"");
                 AppendWindowTransferCommands(panes_menu, {folder_b, folder_c}, true, 1, true);
-                const auto copy_to = std::find_if(panes_menu.begin(), panes_menu.end(), [](const ui::FluentMenuItem& row) {
+                const auto copy_to = std::find_if(panes_menu.begin(), panes_menu.end(), [](const ui::GlassMenuItem& row) {
                     return row.children.size() == 3 && row.children[0].command == CmdCopyToWindowBase;
                 });
                 check(copy_to != panes_menu.end() && copy_to->children[0].separator_after &&

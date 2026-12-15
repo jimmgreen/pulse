@@ -9,7 +9,7 @@
 #include "app_navigation.h"
 #include "app_state.h"
 #include "../common/localization.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/ui_view_model.h"
 #include "../ui/ui_renderer.h"
 #include <algorithm>
@@ -21,7 +21,7 @@ namespace {
 using Action = ui::PackAction;
 using Id = l10n::StringId;
 int Value(Action action) { return static_cast<int>(action); }
-int Menu(AppState& s, int field, std::vector<ui::FluentMenuItem> items) {
+int Menu(AppState& s, int field, std::vector<ui::GlassMenuItem> items) {
     if (!EnsureMenu(s)) return 0;
     s.menu->SetTheme(s.darkMode, s.accentColor);
     const auto rect = s.renderer.SettingsStoreField(field);
@@ -82,7 +82,7 @@ bool ExtensionStoreDetailAction(AppState& s, int action) {
         const auto& installed = view.installed[index];
         if (installed.development_index >= 0)
             return app::DeveloperRowMenu(s, ExtensionStoreRoot(s), installed.development_index, DeveloperTakenIds(s));
-        ui::FluentMenuItem uninstall, rollback;
+        ui::GlassMenuItem uninstall, rollback;
         uninstall.command = 1; uninstall.text = l10n::Get(Id::StoreUninstall);
         uninstall.enabled = installed.can_uninstall; uninstall.vector_icon = ui::StoreIcon::Trash;
         rollback.command = 2; rollback.text = l10n::Get(Id::StoreRollback);

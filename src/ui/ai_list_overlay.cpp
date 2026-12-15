@@ -5,7 +5,7 @@
 #include "ai_panel_draw.h"
 
 #include "typography.h"
-#include "FluentTokens.h"
+#include "GlassTokens.h"
 #include "ui_compositor.h"
 
 #include <algorithm>

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "FluentTokens.h"
+#include "GlassTokens.h"
 
 namespace pulse::ui {
 namespace text_contrast_detail {

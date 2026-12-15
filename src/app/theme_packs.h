@@ -2,7 +2,7 @@
 // theme_packs.h - Theme packs (manifest contributes.themes): which installed
 // themes there are, which one is active, choosing one, and the theme template
 // developers start from. The colors and optional geometry metrics are laid over
-// every window by ui::MakeTheme (FluentTokens.h ActiveThemePalette).
+// every window by ui::MakeTheme (GlassTokens.h ActiveThemePalette).
 #include "../ui/theme_look.h"
 #include "../ui/window_effect_support.h"
 #include "../ui/window_glass_settings.h"

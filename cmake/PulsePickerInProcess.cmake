@@ -1,7 +1,7 @@
 # Controlled in-process proof only; include after shared Pulse libraries/functions.
 option(PULSE_PICKER_JUMP_UI_TEST_HOOKS "Enable owned picker jump integration probes" OFF)
 if(PULSE_PICKER_JUMP_UI_TEST_HOOKS)
-    set_property(SOURCE src/ui/folder_picker_dialog.cpp src/ui/fluent_menu.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    set_property(SOURCE src/ui/folder_picker_dialog.cpp src/ui/glass_menu.cpp APPEND PROPERTY COMPILE_DEFINITIONS
         PULSE_PICKER_JUMP_UI_TEST_HOOKS=1 PULSE_WITH_TEST_HOOKS=1)
 endif()
 # Both picker hosts compile the same index client. Trees with a separate
@@ -49,7 +49,7 @@ set(PULSE_PICKER_INPROCESS_SOURCES
     src/ui/dialog_lifecycle.cpp
     src/ui/edit_host.cpp
     src/ui/glass_painter.cpp
-    src/ui/fluent_menu.cpp src/ui/native_menu_surface.cpp
+    src/ui/glass_menu.cpp src/ui/native_menu_surface.cpp
     src/ui/tab_shape.cpp
     src/ui/typography.cpp
     src/ui/ui_compositor.cpp

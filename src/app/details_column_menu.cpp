@@ -25,7 +25,7 @@ Shown VisibleColumns(AppState& s, int index) {
     return ui::browser::VisibleColumns(columns, slot.pane);
 }
 
-std::wstring AskViewName(ui::FluentMenu& menu, POINT anchor) {
+std::wstring AskViewName(ui::GlassMenu& menu, POINT anchor) {
     auto make = [](const std::wstring& text) {
         auto save = mc::Item(mc::kSave, I::Save, L"\xE74E");
         save.enabled = text.find_first_not_of(L" \t\r\n") != std::wstring::npos && text.size() <= 64;

@@ -3,13 +3,13 @@
 // 1:1 recreation of QFluentKit's DropDownColorPickerButton popup (hue/sat
 // square, brightness slider, RGB/HSV mode combo, hex field, per-channel
 // gradient sliders, accept/cancel buttons) rendered with Direct2D on a
-// layered window, following the FluentMenu surface/present pattern.
+// layered window, following the GlassMenu surface/present pattern.
 // Layout metrics and visuals mirror QFluentKit sources (ColorPicker.cpp,
 // Dialog/ColorDialog.cpp, Slider.cpp). The tag editor only stores RGB, so
 // the alpha channel edited in the UI is not part of the result.
 #pragma once
 
-#include "FluentTokens.h"
+#include "GlassTokens.h"
 
 #include <windows.h>
 #include <cstdint>
@@ -18,7 +18,7 @@
 namespace pulse::ui {
 
 class Compositor;
-class FluentMenu;
+class GlassMenu;
 
 // Qt-style HSV units used by the picker UI: h 0..359, s/v 0..255.
 struct HsvColor {
@@ -41,9 +41,9 @@ public:
     // Modal; returns true when the user accepts (check button / Enter).
     // initial_rgb / result_rgb are 0xRRGGBB. The popup appears at screen_pt
     // (tag menu position), clamped to the work area. menu supplies the
-    // RGB/HSV mode dropdown (shared app FluentMenu); may be nullptr, in
+    // RGB/HSV mode dropdown (shared app GlassMenu); may be nullptr, in
     // which case the combo toggles the mode directly.
-    static bool Pick(HWND owner, Compositor* compositor, FluentMenu* menu, float scale,
+    static bool Pick(HWND owner, Compositor* compositor, GlassMenu* menu, float scale,
                      POINT screen_pt, uint32_t initial_rgb, bool dark, uint32_t& result_rgb);
 
     // GUI verification: render the popup frame to a PNG without showing it.

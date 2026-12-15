@@ -4,7 +4,7 @@
 #include "dialog_edit_surface.h"
 #include "../common/windows_compat.h"
 #include "connect_server_dialog.h"
-#include "FluentTokens.h"
+#include "GlassTokens.h"
 #include "glass_painter.h"
 #include "typography.h"
 #include "ui_compositor.h"

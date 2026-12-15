@@ -21,7 +21,7 @@ static int RunStandaloneGlassProbe(pulse::AppState& s, const wchar_t* output) {
     struct PanelProbe { const wchar_t* cls{}; HWND window{}; int ticks{}; bool live{}, transparent{}, center{}, native{}; };
     static thread_local PanelProbe panel;
     bool modal_ok = true;
-    const wchar_t* names[]{L"PulseFluentColorPicker", L"PulseQuickAccessEditor", L"PulseTagManager"};
+    const wchar_t* names[]{L"PulseGlassColorPicker", L"PulseQuickAccessEditor", L"PulseTagManager"};
     for (int i=0; i<3; ++i) {
         panel = {}; panel.cls = names[i];
         auto timer = SetTimer(nullptr, 0, 40, [](HWND,UINT,UINT_PTR id,DWORD) {

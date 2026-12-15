@@ -4,7 +4,7 @@
 #include "../../app/extensions/package_revision.h"
 #include "../../app/extensions/package_store.h"
 #include "../../common/json_value.h"
-#include "../../ui/FluentTokens.h"
+#include "../../ui/GlassTokens.h"
 #include "../../ui/icon_theme_cache.h"
 
 #include <windows.h>

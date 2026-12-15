@@ -1,6 +1,6 @@
 foreach(variant IN ITEMS baseline modified)
     if(variant STREQUAL "baseline")
-        set(baseline "${CMAKE_CURRENT_SOURCE_DIR}/bench_data/animation-closeout-20261125/theme-original/src/ui/FluentTokens.h")
+        set(baseline "${CMAKE_CURRENT_SOURCE_DIR}/bench_data/animation-closeout-20261125/theme-original/src/ui/GlassTokens.h")
         if(NOT EXISTS "${baseline}")
             continue()
         endif()

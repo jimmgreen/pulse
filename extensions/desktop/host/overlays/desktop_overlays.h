@@ -28,7 +28,7 @@
 #include "host/render/desktop_renderer.h"
 #include "host/video/video_wallpaper_types.h"
 #include "ipc/desktop_ipc.h"
-#include "../../../../src/ui/fluent_menu.h"
+#include "../../../../src/ui/glass_menu.h"
 
 #include <cstdint>
 #include <functional>
@@ -523,7 +523,7 @@ public:
                                const std::vector<model::AppDrawerRawItem>& apps,
                                const model::AppDrawerState& state,
                                const std::unordered_map<std::wstring, DecodedAppIcon>* synthetic_icons = nullptr);
-    int TrackOverlayFluentMenu(POINT screen_pt, std::vector<ui::FluentMenuItem> items);
+    int TrackOverlayGlassMenu(POINT screen_pt, std::vector<ui::GlassMenuItem> items);
 
 private:
     friend struct DesktopMenuPolicyTestPeer;
@@ -572,7 +572,7 @@ private:
     void Render();
     void RenderSubmenu();
 
-    std::vector<ui::FluentMenuItem> BuildSharedMenuItems();
+    std::vector<ui::GlassMenuItem> BuildSharedMenuItems();
     void TrackSharedMenu();
     bool EnsureSharedMenu();
     std::unique_ptr<ui::Compositor> shared_menu_compositor_;
@@ -606,7 +606,7 @@ private:
     void ShowPopupEditContextMenu(HWND edit_hwnd, POINT screen_pt);
     static LRESULT CALLBACK PopupEditSubclassProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam,
                                                   UINT_PTR subclass_id, DWORD_PTR ref_data) noexcept;
-    std::unique_ptr<ui::FluentMenu> shared_menu_;
+    std::unique_ptr<ui::GlassMenu> shared_menu_;
     uint64_t shared_menu_material_key_ = 0;
     const render::WallpaperBackdrop* shared_menu_source_ = nullptr;
     ID2D1DeviceContext* shared_menu_source_dc_ = nullptr;
@@ -909,7 +909,7 @@ private:
     void CopyTextToClipboard(const std::wstring& text);
     void SetAppDrawerStatusNotice(const std::wstring& text, uint64_t duration_ms = 2200);
 
-    // Pulse hosted child EDIT (EditHost + LumaTextRenderer + FluentMenu context menu)
+    // Pulse hosted child EDIT (EditHost + LumaTextRenderer + GlassMenu context menu)
     HWND popup_edit_hwnd_ = nullptr;
     HFONT popup_edit_font_14_ = nullptr;
     HFONT popup_edit_font_13_ = nullptr;

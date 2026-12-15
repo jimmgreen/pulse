@@ -76,31 +76,31 @@ bool Contains(const std::string& haystack, const char* needle) {
     return haystack.find(needle) != std::string::npos;
 }
 
-pulse::ui::FluentMenuItem MenuRow(int command, const wchar_t* text, bool separator = false) {
-    pulse::ui::FluentMenuItem row;
+pulse::ui::GlassMenuItem MenuRow(int command, const wchar_t* text, bool separator = false) {
+    pulse::ui::GlassMenuItem row;
     row.command = command;
     row.text = text;
     row.separator_after = separator;
     return row;
 }
 
-pulse::ui::FluentMenuItem MenuFlyout(const wchar_t* text, std::vector<int> commands) {
-    pulse::ui::FluentMenuItem row;
+pulse::ui::GlassMenuItem MenuFlyout(const wchar_t* text, std::vector<int> commands) {
+    pulse::ui::GlassMenuItem row;
     row.text = text;
     for (int command : commands)
         row.children.push_back(MenuRow(command, (L"c" + std::to_wstring(command)).c_str()));
     return row;
 }
 
-bool SameShape(const std::vector<pulse::ui::FluentMenuItem>& a,
-               const std::vector<pulse::ui::FluentMenuItem>& b) {
+bool SameShape(const std::vector<pulse::ui::GlassMenuItem>& a,
+               const std::vector<pulse::ui::GlassMenuItem>& b) {
     if (a.size() != b.size()) return false;
     for (size_t i = 0; i < a.size(); ++i)
         if (a[i].separator_after != b[i].separator_after) return false;
     return true;
 }
 
-int RowIndex(const std::vector<pulse::ui::FluentMenuItem>& rows, const wchar_t* text) {
+int RowIndex(const std::vector<pulse::ui::GlassMenuItem>& rows, const wchar_t* text) {
     for (size_t i = 0; i < rows.size(); ++i)
         if (rows[i].text == text) return static_cast<int>(i);
     return -1;
@@ -691,12 +691,12 @@ int wmain(int argc, wchar_t** argv) {
         // Previously shown commands retain their relative order; late rows join their canonical group.
         using app::CmdShellComBase;
         const int predicted = static_cast<int>(CmdShellComBase + 0x7F00);
-        std::vector<ui::FluentMenuItem> shown_rows = {
+        std::vector<ui::GlassMenuItem> shown_rows = {
             MenuRow(1, L"Open"), MenuRow(2, L"Copy", true), MenuRow(predicted, L"Scan"),
             MenuFlyout(L"Zip", { predicted + 1 }), MenuRow(3, L"Manage") };
         shown_rows[3].separator_after = true;
-        ui::FluentMenuItem late_flyout = MenuFlyout(L"Git", { 8100, 8101 });
-        const std::vector<ui::FluentMenuItem> fresh = {
+        ui::GlassMenuItem late_flyout = MenuFlyout(L"Git", { 8100, 8101 });
+        const std::vector<ui::GlassMenuItem> fresh = {
             MenuRow(1, L"Open"), MenuRow(2, L"Copy", true),
             MenuFlyout(L"zip", { 8020, 8021 }), MenuRow(8040, L"Late"), late_flyout,
             MenuRow(3, L"Manage") };
@@ -718,7 +718,7 @@ int wmain(int argc, wchar_t** argv) {
         Check(stats.late == 2 && stats.greyed == 1,
               "the reconciliation counts late and greyed rows");
 
-        const std::vector<ui::FluentMenuItem> matched = {
+        const std::vector<ui::GlassMenuItem> matched = {
             MenuRow(1, L"Open"), MenuRow(2, L"Copy", true), MenuRow(8031, L"Scan"),
             MenuFlyout(L"Zip", { 8020 }), MenuRow(3, L"Manage") };
         auto settled = app::ReconcileCtxDisplay(shown_rows, matched, &stats);
@@ -731,13 +731,13 @@ int wmain(int argc, wchar_t** argv) {
               "rows appended once are not appended again");
 
         // Any partial order of arrivals: every subset of the shell rows.
-        const std::vector<ui::FluentMenuItem> pool = {
+        const std::vector<ui::GlassMenuItem> pool = {
             MenuRow(8031, L"Scan"), MenuFlyout(L"Zip", { 8020 }), MenuRow(8040, L"Late"),
             late_flyout, MenuRow(8050, L"Send") };
         bool prefix = true;
         bool counted = true;
         for (unsigned mask = 0; mask < (1u << pool.size()); ++mask) {
-            std::vector<ui::FluentMenuItem> part = { MenuRow(1, L"Open"), MenuRow(2, L"Copy", true) };
+            std::vector<ui::GlassMenuItem> part = { MenuRow(1, L"Open"), MenuRow(2, L"Copy", true) };
             uint32_t unpredicted = 0;
             for (size_t k = 0; k < pool.size(); ++k) {
                 if (!(mask & (1u << k))) continue;
@@ -767,7 +767,7 @@ int wmain(int argc, wchar_t** argv) {
         operations.invoke = [&](uint32_t, uint32_t id, std::wstring, std::wstring) { invoked = id; };
         app::ContextMenuController controller;
         controller.SetShellOperations(std::move(operations));
-        const std::vector<ui::FluentMenuItem> base = { MenuRow(1, L"Open"), MenuRow(2, L"Copy") };
+        const std::vector<ui::GlassMenuItem> base = { MenuRow(1, L"Open"), MenuRow(2, L"Copy") };
         bool changed = false;
 
         controller.StartQuery(prefs, nullptr, { L"C:\\f\\a.psd" }, false, L".psd", false, {}, {});
@@ -912,7 +912,7 @@ int wmain(int argc, wchar_t** argv) {
         Check(filtered.size() == 2 && filtered[0].text == duplicate.text &&
               filtered[1].text == duplicate.text,
               "an explicit preference hides the Chinese label before append");
-        std::vector<ui::FluentMenuItem> display;
+        std::vector<ui::GlassMenuItem> display;
         app::AppendShellSection(display, filtered);
         Check(display.size() == 1 && display[0].text == duplicate.text &&
               display[0].command == duplicate.command,

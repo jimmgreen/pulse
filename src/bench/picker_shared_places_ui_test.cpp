@@ -317,7 +317,7 @@ int RunPickerSharedPlacesUiTest() {
                         EnumThreadWindows(GetWindowThreadProcessId(window, nullptr), [](HWND candidate, LPARAM value) -> BOOL {
                             wchar_t name[64]{};
                             GetClassNameW(candidate, name, 64);
-                            if (!IsWindowVisible(candidate) || std::wstring_view(name) != L"PulseFluentMenu") return TRUE;
+                            if (!IsWindowVisible(candidate) || std::wstring_view(name) != L"PulseGlassMenu") return TRUE;
                             *reinterpret_cast<HWND*>(value) = candidate;
                             return FALSE;
                         }, reinterpret_cast<LPARAM>(&popup));
@@ -537,7 +537,7 @@ int RunPickerPlacesActionsUiTest() {
                 EnumThreadWindows(GetWindowThreadProcessId(window, nullptr), [](HWND candidate, LPARAM value) -> BOOL {
                     wchar_t name[64]{};
                     GetClassNameW(candidate, name, 64);
-                    if (IsWindowVisible(candidate) && std::wstring(name) == L"PulseFluentMenu") {
+                    if (IsWindowVisible(candidate) && std::wstring(name) == L"PulseGlassMenu") {
                         auto& result = *reinterpret_cast<Menus*>(value);
                         if (!result.first) result.first = candidate;
                         ++result.count;

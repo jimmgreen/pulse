@@ -10,7 +10,7 @@
 #include "../common/json_value.h"
 #include "../common/localization.h"
 #include "../ui/extension_store_view.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/ui_renderer.h"
 #include "../ui/ui_view_model.h"
 #include <cmath>
@@ -42,10 +42,10 @@ int PopupChoice(AppState& s, int action, const std::vector<std::wstring>& labels
     } else {
         ClientToScreen(s.hwnd, &anchor);
     }
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     items.reserve(labels.size());
     for (size_t i = 0; i < labels.size(); ++i) {
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = static_cast<int>(i) + 1;
         item.text = labels[i];
         item.radio_group = true;

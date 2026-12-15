@@ -1,5 +1,5 @@
 #include "../ui/edit_host.h"
-#include "../ui/FluentTokens.h"
+#include "../ui/GlassTokens.h"
 #include "../ui/ui_renderer.h"
 // app_hosted_edit.cpp — extracted from app_main.cpp.
 #include "app_internal.h"
@@ -22,7 +22,7 @@
 #include "../ui/address_search_layout.h"
 #include "../ui/command_icons.h"
 #include "../ui/lumatext_renderer.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/drag_drop.h"
 #include "../ui/file_operation_dialog.h"
 #include "../ui/batch_rename_dialog.h"
@@ -1211,7 +1211,7 @@ std::wstring ActiveAddressCopyText(const AppState& s) {
 }
 } // namespace
 
-std::vector<ui::FluentMenuItem> BuildAddressEditContextMenu(HWND hwnd) {
+std::vector<ui::GlassMenuItem> BuildAddressEditContextMenu(HWND hwnd) {
     DWORD sel_start = 0, sel_end = 0;
     if (hwnd) {
         SendMessageW(hwnd, EM_GETSEL, reinterpret_cast<WPARAM>(&sel_start), reinterpret_cast<LPARAM>(&sel_end));
@@ -1225,7 +1225,7 @@ std::vector<ui::FluentMenuItem> BuildAddressEditContextMenu(HWND hwnd) {
 
     const auto make_item = [](int cmd, l10n::StringId label, const wchar_t* glyph,
                               const wchar_t* shortcut, bool enabled, wchar_t mnemonic) {
-        ui::FluentMenuItem it;
+        ui::GlassMenuItem it;
         it.command = cmd;
         it.text = l10n::Get(label);
         it.glyph = glyph;
@@ -1235,7 +1235,7 @@ std::vector<ui::FluentMenuItem> BuildAddressEditContextMenu(HWND hwnd) {
         return it;
     };
 
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     items.reserve(6);
     items.push_back(make_item(app::CmdUndo, l10n::StringId::Undo, L"\xE7A7", L"Ctrl+Z",
                               can_undo, app::BuiltinMenuMnemonic(app::CmdUndo)));
@@ -1299,14 +1299,14 @@ void ShowAddressEditContextMenu(AppState& s, HWND hwnd, POINT screen_pt) {
     }
 }
 
-std::vector<ui::FluentMenuItem> BuildAddressBarContextMenu(const AppState& s) {
+std::vector<ui::GlassMenuItem> BuildAddressBarContextMenu(const AppState& s) {
     const std::wstring copy_text = ActiveAddressCopyText(s);
     const bool can_paste = IsClipboardFormatAvailable(CF_UNICODETEXT) != 0;
 
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     items.reserve(4);
 
-    ui::FluentMenuItem edit;
+    ui::GlassMenuItem edit;
     edit.command = kCmdEditAddress;
     edit.text = l10n::Get(l10n::StringId::EditAddress);
     edit.glyph = L"\xE8AC";
@@ -1314,7 +1314,7 @@ std::vector<ui::FluentMenuItem> BuildAddressBarContextMenu(const AppState& s) {
     edit.separator_after = true;
     items.push_back(std::move(edit));
 
-    ui::FluentMenuItem copy_path;
+    ui::GlassMenuItem copy_path;
     copy_path.command = app::CmdCopyPath;
     copy_path.text = l10n::Get(l10n::StringId::CopyPath);
     copy_path.glyph = ui::command_icons::kGlyphCopyPath;
@@ -1323,7 +1323,7 @@ std::vector<ui::FluentMenuItem> BuildAddressBarContextMenu(const AppState& s) {
     copy_path.mnemonic = app::BuiltinMenuMnemonic(app::CmdCopyPath);
     items.push_back(std::move(copy_path));
 
-    ui::FluentMenuItem paste;
+    ui::GlassMenuItem paste;
     paste.command = app::CmdPaste;
     paste.text = l10n::Get(l10n::StringId::Paste);
     paste.glyph = L"\xE77F";
@@ -1334,7 +1334,7 @@ std::vector<ui::FluentMenuItem> BuildAddressBarContextMenu(const AppState& s) {
     items.push_back(std::move(paste));
 
     // The two bands drop the refresh button: F5 and this row remain.
-    ui::FluentMenuItem refresh;
+    ui::GlassMenuItem refresh;
     refresh.command = app::CmdRefresh;
     refresh.text = l10n::Get(l10n::StringId::Refresh);
     refresh.glyph = L"\xE72C";

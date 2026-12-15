@@ -6,7 +6,7 @@
 #include "../common/windows_compat.h"
 #include "dialog_lifecycle.h"
 #include "extension_tree.h"
-#include "FluentTokens.h"
+#include "GlassTokens.h"
 #include "glass_painter.h"
 #include "ui_compositor.h"
 #include "window_helpers.h"

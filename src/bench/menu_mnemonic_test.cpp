@@ -1,10 +1,10 @@
 // menu_mnemonic_test.cpp - Keyboard access keys in the Fluent context menu.
 //
 // Pure checks: raw "&X" parsing, RSP_CTX_ITEMS packing, row matching and
-// Explorer's keys for the built-in rows. GUI checks: a real FluentMenu on a
+// Explorer's keys for the built-in rows. GUI checks: a real GlassMenu on a
 // real compositor receives posted key messages in its modal loop, so these
 // exercise the same dispatch path as a user pressing keys over the menu.
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ipc/ctx_menu_util.h"
 #include "../ipc/protocol.h"
 #include "../app/context_menu.h"
@@ -19,8 +19,8 @@
 #include <vector>
 
 namespace pulse::ui {
-struct FluentMenuTestPeer {
-    static bool ReadAlignedChevrons(FluentMenu& menu) {
+struct GlassMenuTestPeer {
+    static bool ReadAlignedChevrons(GlassMenu& menu) {
         menu.open_t_ms_ = -1.f;
         menu.hover_row_ = -1;
         if (!menu.Render() || !menu.surf_.bits) return false;
@@ -61,8 +61,8 @@ struct FluentMenuTestPeer {
     // flyout. Cutting across a neighbour row inside the aim triangle, or
     // touching the open row's own pin, must not close the child; a pointer
     // that settles elsewhere schedules the close instead of doing it at once.
-    static bool AimKeepsChildFlyout(FluentMenu& menu) {
-        const auto point = [&](const FluentMenuModel& model, int row, float from_right_dip) {
+    static bool AimKeepsChildFlyout(GlassMenu& menu) {
+        const auto point = [&](const GlassMenuModel& model, int row, float from_right_dip) {
             const float right = static_cast<float>(menu.ShadowMargin() + model.WidthPx());
             return POINT{static_cast<LONG>(right - from_right_dip * menu.scale_),
                          menu.ShadowMargin() + static_cast<int>(model.RowTopPx(row) + model.RowHeightPx(row) * 0.5f)};
@@ -91,7 +91,7 @@ struct FluentMenuTestPeer {
         menu.OnSubMouse(point(menu.first_sub_.model, 1, 150.f), false); // away from the flyout
         return child->parent_row == 0 && menu.first_sub_.close_pending && menu.first_sub_.close_delay_ms < 161.0;
     }
-    static bool MoveNativeBlock(FluentMenu& menu) {
+    static bool MoveNativeBlock(GlassMenu& menu) {
         menu.OpenSubmenu(1, 0);
         if (menu.first_sub_.parent_row != 1 || !IsWindowVisible(menu.first_sub_.hwnd)) return false;
         auto base = menu.model_.Items();
@@ -107,8 +107,8 @@ struct FluentMenuTestPeer {
             menu.model_.Count() != 8) return false;
         return menu.ReplaceItems(std::move(base), true) && menu.model_.Count() == 2;
     }
-    static bool PinHeaderFromMore(FluentMenu& menu, bool row_popover) {
-        const auto point = [&](const FluentMenuModel& model, int row, bool trailing) {
+    static bool PinHeaderFromMore(GlassMenu& menu, bool row_popover) {
+        const auto point = [&](const GlassMenuModel& model, int row, bool trailing) {
             const auto* item = model.At(row);
             const float right = static_cast<float>(menu.ShadowMargin() + model.WidthPx());
             return POINT{trailing ? static_cast<LONG>(glass::MenuTrailingActionRight(
@@ -160,15 +160,15 @@ struct FluentMenuTestPeer {
     }
 
     static bool TrailingAction(float scale) {
-        FluentMenu menu;
+        GlassMenu menu;
         menu.scale_ = scale;
-        FluentMenuItem row;
+        GlassMenuItem row;
         row.text = L"显示/隐藏桌面图标";
         row.command = 100;
         row.trailing_command = 101;
         row.trailing_glyph = L"\xE718";
         row.trailing_glyph_always = true;
-        FluentMenuModel model, without;
+        GlassMenuModel model, without;
         model.SetItems({row});
         row.trailing_command = 0;
         without.SetItems({row});
@@ -180,13 +180,13 @@ struct FluentMenuTestPeer {
             menu.InvokeAt(model, 0, left + model.WidthPx() * 0.55f) == 100 &&
             menu.InvokeAt(model, 0, right - 18.0f * scale) == 101;
     }
-    static bool LateSection(FluentMenu& menu, bool keyboard_targeted) {
+    static bool LateSection(GlassMenu& menu, bool keyboard_targeted) {
         menu.keyboard_targeted_ = keyboard_targeted;
         if (menu.CanPlaceLateRows() == keyboard_targeted) return false;
         if (keyboard_targeted) return menu.model_.Count() == 2;
         auto items = menu.model_.Items();
         for (int n = 0; n < 6; ++n) {
-            FluentMenuItem row;
+            GlassMenuItem row;
             row.command = 8020 + n;
             row.text = L"Software " + std::to_wstring(n);
             items.insert(std::prev(items.end()), std::move(row));
@@ -200,21 +200,21 @@ struct FluentMenuTestPeer {
     }
 
     static bool CompactStrip(float scale) {
-        FluentMenu menu;
+        GlassMenu menu;
         menu.scale_ = scale;
-        FluentMenuItem strip;
+        GlassMenuItem strip;
         for (int i = 0; i < 4; ++i) {
-            FluentMenuSwatch swatch;
+            GlassMenuSwatch swatch;
             swatch.command = 100 + i;
             swatch.glyph = L"x";
             strip.quick_swatches.push_back(swatch);
         }
-        FluentMenuModel narrow, wide;
+        GlassMenuModel narrow, wide;
         narrow.SetItems({strip});
         wide.SetItems({strip});
         narrow.Layout(nullptr, scale, 170.0f * scale);
         wide.Layout(nullptr, scale, 320.0f * scale);
-        const auto first = [&](const FluentMenuModel& model, int wanted) {
+        const auto first = [&](const GlassMenuModel& model, int wanted) {
             for (int x = 0; x < model.WidthPx(); ++x)
                 if (menu.HitTestSwatch(model, 0, static_cast<float>(menu.ShadowMargin() + x)) == wanted) return x;
             return -1;
@@ -224,7 +224,7 @@ struct FluentMenuTestPeer {
         return a >= 0 && b > a && b < narrow.WidthPx() &&
             c >= 0 && d > c && d < wide.WidthPx() && d - c > b - a;
     }
-    static void HoverAt(FluentMenu& menu, HWND hwnd, POINT point) {
+    static void HoverAt(GlassMenu& menu, HWND hwnd, POINT point) {
         auto* previous = menu.sub_;
         menu.sub_ = &menu.first_sub_;
         if (hwnd == menu.hwnd_) menu.OnMouse(point, false);
@@ -235,8 +235,8 @@ struct FluentMenuTestPeer {
         }
         menu.sub_ = previous;
     }
-    static void SaveCascade(FluentMenu& menu) {
-        std::vector<std::pair<const FluentMenu::Surface*, POINT>> surfaces = {
+    static void SaveCascade(GlassMenu& menu) {
+        std::vector<std::pair<const GlassMenu::Surface*, POINT>> surfaces = {
             {&menu.surf_, {menu.base_x_, menu.base_y_}},
             {&menu.first_sub_.surf, {menu.first_sub_.x, menu.first_sub_.y}}};
         for (const auto& state : menu.deeper_subs_)
@@ -289,12 +289,12 @@ void Check(bool ok, const char* label) {
     if (!ok) ++failures;
 }
 
-using pulse::ui::FluentMenu;
-using pulse::ui::FluentMenuItem;
-using pulse::ui::FluentMenuSwatch;
+using pulse::ui::GlassMenu;
+using pulse::ui::GlassMenuItem;
+using pulse::ui::GlassMenuSwatch;
 
-FluentMenuItem Row(int command, const wchar_t* text, wchar_t key = 0, bool enabled = true) {
-    FluentMenuItem item;
+GlassMenuItem Row(int command, const wchar_t* text, wchar_t key = 0, bool enabled = true) {
+    GlassMenuItem item;
     item.command = command;
     item.text = text;
     item.mnemonic = key;
@@ -303,17 +303,17 @@ FluentMenuItem Row(int command, const wchar_t* text, wchar_t key = 0, bool enabl
 }
 
 // Layout of an item menu: built-in rows, icon strip, then Explorer rows.
-std::vector<FluentMenuItem> SampleMenu() {
-    std::vector<FluentMenuItem> items;
+std::vector<GlassMenuItem> SampleMenu() {
+    std::vector<GlassMenuItem> items;
     items.push_back(Row(1, L"Open", L'O'));
-    FluentMenuItem strip;
+    GlassMenuItem strip;
     strip.quick_swatches = {
         { 2, {}, false, false, L"\xE8C6", L'T' },
         { 3, {}, false, false, L"\xE8C8", L'C' },
     };
     items.push_back(strip);
     items.push_back(Row(10, L"\x64A4\x6D88", L'U', false));             // disabled undo
-    FluentMenuItem send_to = Row(0, L"\x53D1\x9001\x5230(N)");          // 发送到(N)
+    GlassMenuItem send_to = Row(0, L"\x53D1\x9001\x5230(N)");          // 发送到(N)
     send_to.children = { Row(8101, L"Desktop (D)"), Row(8102, L"Documents (O)") };
     items.push_back(send_to);
     items.push_back(Row(8000, L"\x7F16\x8F91(E)"));                    // 编辑(E)
@@ -323,7 +323,7 @@ std::vector<FluentMenuItem> SampleMenu() {
 }
 
 void PureChecks() {
-    pulse::ui::FluentMenuModel model;
+    pulse::ui::GlassMenuModel model;
     auto heading = Row(0, L"Hold Shift to arrange all monitors");
     heading.heading = true;
     model.SetItems({Row(1, L"Arrange"), heading, Row(2, L"Done")});
@@ -333,9 +333,9 @@ void PureChecks() {
     Check(model.HitTestRow(model.RowTopPx(0) + model.RowHeightPx(0)/2) == 0 &&
           model.NextEnabled(0, 1) == 2, "action hover remains available and keyboard skips headings");
     for (float scale : {1.0f, 1.25f, 1.5f}) {
-        Check(pulse::ui::FluentMenuTestPeer::TrailingAction(scale),
+        Check(pulse::ui::GlassMenuTestPeer::TrailingAction(scale),
               "plugin label and its trailing pin invoke different commands");
-        Check(pulse::ui::FluentMenuTestPeer::CompactStrip(scale),
+        Check(pulse::ui::GlassMenuTestPeer::CompactStrip(scale),
               "four quick actions fit the menu and their hit spacing adapts to actual width");
     }
     using pulse::ipc::MenuMnemonic;
@@ -399,7 +399,7 @@ void PureChecks() {
 }
 
 HWND g_owner = nullptr;
-FluentMenu* g_menu = nullptr;
+GlassMenu* g_menu = nullptr;
 int g_owner_keys = 0;
 int g_ime_probe = -1; // 1 = owner had an input context while the menu was open
 constexpr UINT_PTR kWatchdog = 77;
@@ -423,7 +423,7 @@ bool g_pointer_available = true;
 BOOL CALLBACK CollectMenuWindows(HWND hwnd, LPARAM data) {
     wchar_t name[64]{};
     GetClassNameW(hwnd, name, 64);
-    if (IsWindowVisible(hwnd) && std::wstring_view(name) == L"PulseFluentMenu")
+    if (IsWindowVisible(hwnd) && std::wstring_view(name) == L"PulseGlassMenu")
         reinterpret_cast<std::vector<HWND>*>(data)->push_back(hwnd);
     return TRUE;
 }
@@ -456,11 +456,11 @@ LRESULT CALLBACK OwnerProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             const BOOL moved = SetCursorPos(screen_point.x, screen_point.y);
             if (!moved) {
                 g_pointer_available = false;
-                pulse::ui::FluentMenuTestPeer::HoverAt(*g_menu, target, {40, 38});
+                pulse::ui::GlassMenuTestPeer::HoverAt(*g_menu, target, {40, 38});
             } else {
                 PostMessageW(target, WM_MOUSEMOVE, 0, point);
             }
-            if (g_mouse_stage == 3) pulse::ui::FluentMenuTestPeer::SaveCascade(*g_menu);
+            if (g_mouse_stage == 3) pulse::ui::GlassMenuTestPeer::SaveCascade(*g_menu);
             if (g_mouse_click || g_mouse_stage == 3) PostMessageW(target, WM_LBUTTONUP, 0, point);
             ++g_mouse_stage;
         }
@@ -469,24 +469,24 @@ LRESULT CALLBACK OwnerProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     if (msg == WM_TIMER && wparam == kWatchdog && g_menu) g_menu->Dismiss(); // never hang the test
     if (msg == kImeProbe) g_ime_probe = HasInputContext(hwnd) ? 1 : 0;
     if (msg == kLateSectionProbe && g_menu) {
-        g_late_section_ok = pulse::ui::FluentMenuTestPeer::LateSection(*g_menu, wparam != 0);
+        g_late_section_ok = pulse::ui::GlassMenuTestPeer::LateSection(*g_menu, wparam != 0);
         if (wparam || !g_late_section_ok) g_menu->Dismiss();
         return 0;
     }
     if (msg == kArrowProbe && g_menu) {
-        g_arrow_ok = pulse::ui::FluentMenuTestPeer::ReadAlignedChevrons(*g_menu);
+        g_arrow_ok = pulse::ui::GlassMenuTestPeer::ReadAlignedChevrons(*g_menu);
         g_menu->Dismiss();
     }
     if (msg == kAimProbe && g_menu) {
-        g_aim_ok = pulse::ui::FluentMenuTestPeer::AimKeepsChildFlyout(*g_menu);
+        g_aim_ok = pulse::ui::GlassMenuTestPeer::AimKeepsChildFlyout(*g_menu);
         g_menu->Dismiss();
     }
     if (msg == kNativeMoveProbe && g_menu) {
-        g_native_move_ok = pulse::ui::FluentMenuTestPeer::MoveNativeBlock(*g_menu);
+        g_native_move_ok = pulse::ui::GlassMenuTestPeer::MoveNativeBlock(*g_menu);
         g_menu->Dismiss();
     }
     if (msg == kPinCascadeProbe && g_menu) {
-        g_pin_cascade_ok = pulse::ui::FluentMenuTestPeer::PinHeaderFromMore(*g_menu, wparam != 0);
+        g_pin_cascade_ok = pulse::ui::GlassMenuTestPeer::PinHeaderFromMore(*g_menu, wparam != 0);
         if (!g_pin_cascade_ok) g_menu->Dismiss();
     }
     return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -494,17 +494,17 @@ LRESULT CALLBACK OwnerProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
 
 // A typed-name menu like the window identity and new-tag menus: a swatch
 // strip with no command of its own, then one command row.
-std::vector<FluentMenuItem> NamingMenu() {
-    std::vector<FluentMenuItem> items;
-    FluentMenuItem colors;
+std::vector<GlassMenuItem> NamingMenu() {
+    std::vector<GlassMenuItem> items;
+    GlassMenuItem colors;
     for (int i = 0; i < 3; ++i) {
-        FluentMenuSwatch swatch;
+        GlassMenuSwatch swatch;
         swatch.command = 10 + i;
         swatch.color = D2D1::ColorF(0.2f * static_cast<float>(i), 0.5f, 0.8f);
         colors.quick_swatches.push_back(swatch);
     }
     items.push_back(std::move(colors));
-    FluentMenuItem automatic;
+    GlassMenuItem automatic;
     automatic.command = 1;
     automatic.text = L"Automatic";
     items.push_back(std::move(automatic));
@@ -512,7 +512,7 @@ std::vector<FluentMenuItem> NamingMenu() {
 }
 
 // Posts the keys, then runs the real modal menu; returns the invoked command.
-int Press(FluentMenu& menu, POINT at, std::initializer_list<std::pair<UINT, WPARAM>> keys) {
+int Press(GlassMenu& menu, POINT at, std::initializer_list<std::pair<UINT, WPARAM>> keys) {
     g_owner_keys = 0;
     for (const auto& key : keys) PostMessageW(g_owner, key.first, key.second, 0);
     SetTimer(g_owner, kWatchdog, 3000, nullptr);
@@ -587,7 +587,7 @@ void GuiChecks(bool nested_only = false, float scale = 1.0f, bool dark = false, 
             verbose.shortcut = L"Ctrl+Z";
             verbose.detail_inline = true;
             verbose.detail_reserve = L"Pinned to the first level";
-            pulse::ui::FluentMenuModel compact, bounded;
+            pulse::ui::GlassMenuModel compact, bounded;
             compact.SetItems({brief});
             bounded.SetItems({brief, verbose});
             compact.Layout(compositor.DwriteFactory(), dpi_scale);
@@ -595,7 +595,7 @@ void GuiChecks(bool nested_only = false, float scale = 1.0f, bool dark = false, 
             Check(compact.WidthPx() < bounded.WidthPx() && bounded.WidthPx() <= static_cast<int>(320 * dpi_scale) &&
                   bounded.Truncated(1), "width follows text, but long names and pin state are capped");
         }
-        FluentMenu menu;
+        GlassMenu menu;
         menu.SetTheme(dark, D2D1::ColorF(0.2f, 0.4f, 0.8f));
         g_menu = &menu;
         Check(menu.Create(g_owner, &compositor, scale), "create real Fluent menu");

@@ -863,14 +863,14 @@ void StageManager::ShowCardMenu(uint32_t group, POINT screen) {
     using Id = l10n::StringId;
     const bool up = model_.OnStage(group);   // a stage bar item, not a card
     const bool seats = options_.seats > 1;
-    std::vector<ui::FluentMenuItem> items;
-    ui::FluentMenuItem show;
+    std::vector<ui::GlassMenuItem> items;
+    ui::GlassMenuItem show;
     show.command = 1;
     show.text = l10n::Get(Id::StageMenuShow);
     show.glyph = L"\xE8A7";
     items.push_back(show);
     if (seats) {   // one seat: 显示 already leaves it alone on the stage
-        ui::FluentMenuItem solo;
+        ui::GlassMenuItem solo;
         solo.command = 5;
         solo.text = l10n::Get(Id::StageMenuSolo);
         solo.shortcut = up ? std::wstring() : std::wstring(l10n::Get(Id::StageMenuCtrlClick));
@@ -879,14 +879,14 @@ void StageManager::ShowCardMenu(uint32_t group, POINT screen) {
         items.push_back(solo);
     }
     if (up) {
-        ui::FluentMenuItem back;
+        ui::GlassMenuItem back;
         back.command = 6;
         back.text = l10n::Get(Id::StageMenuBack);
         back.glyph = L"\xE72B";
         back.separator_after = true;
         items.push_back(back);
     } else {
-        ui::FluentMenuItem join;
+        ui::GlassMenuItem join;
         join.command = 2;
         join.text = l10n::Get(Id::StageMenuJoin);
         join.shortcut = l10n::Get(Id::StageMenuShiftClick);
@@ -897,7 +897,7 @@ void StageManager::ShowCardMenu(uint32_t group, POINT screen) {
     }
     // Combos: the stage's apps locked together (one seat, up and back together), or a group split into its apps.
     if (up && seats && model_.StageGroups().size() >= 2) {
-        ui::FluentMenuItem lock;
+        ui::GlassMenuItem lock;
         lock.command = 7;
         lock.text = l10n::Get(Id::StageMenuLock);
         lock.glyph = L"\xE71B";
@@ -905,7 +905,7 @@ void StageManager::ShowCardMenu(uint32_t group, POINT screen) {
         items.push_back(lock);
     }
     if (apps.size() >= 2) {
-        ui::FluentMenuItem split;
+        ui::GlassMenuItem split;
         split.command = 8;
         split.text = l10n::Get(Id::StageMenuSplit);
         split.glyph = L"\xE8C6";
@@ -913,7 +913,7 @@ void StageManager::ShowCardMenu(uint32_t group, POINT screen) {
         items.push_back(split);
     }
     wchar_t buf[256]{};
-    ui::FluentMenuItem close;
+    ui::GlassMenuItem close;
     close.command = 3;
     swprintf_s(buf, l10n::Get(Id::StageMenuClose).c_str(), static_cast<int>(g->windows.size()));
     close.text = buf;
@@ -923,7 +923,7 @@ void StageManager::ShowCardMenu(uint32_t group, POINT screen) {
     std::wstring name;
     if (apps.size() == 1) {
         name = NameFor(apps.front());
-        ui::FluentMenuItem out;
+        ui::GlassMenuItem out;
         out.command = 4;
         swprintf_s(buf, l10n::Get(Id::StageMenuExclude).c_str(), name.c_str());
         out.text = buf;

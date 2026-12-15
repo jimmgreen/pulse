@@ -1,10 +1,10 @@
 # Both variants use the same real HWND/D2D harness and shared dependencies.
 foreach(animation_dialog_variant IN ITEMS baseline modified rollback)
-    set(animation_menu_source src/ui/fluent_menu.cpp)
+    set(animation_menu_source src/ui/glass_menu.cpp)
     if(animation_dialog_variant STREQUAL "baseline")
-        set(animation_menu_source "${CMAKE_CURRENT_SOURCE_DIR}/bench_data/animation-refine-20261124/original/src/ui/fluent_menu.cpp")
+        set(animation_menu_source "${CMAKE_CURRENT_SOURCE_DIR}/bench_data/animation-refine-20261124/original/src/ui/glass_menu.cpp")
     elseif(animation_dialog_variant STREQUAL "rollback")
-        set(animation_menu_source "${CMAKE_CURRENT_SOURCE_DIR}/bench_data/animation-refine-20261124/dialogs/rollback-copy/src/ui/fluent_menu.cpp")
+        set(animation_menu_source "${CMAKE_CURRENT_SOURCE_DIR}/bench_data/animation-refine-20261124/dialogs/rollback-copy/src/ui/glass_menu.cpp")
     endif()
     if(NOT EXISTS "${animation_menu_source}" AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${animation_menu_source}")
         continue()

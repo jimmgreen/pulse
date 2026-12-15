@@ -10,7 +10,7 @@
 #include "../app/batch_rename_presets.h"
 #include "../app/batch_rename_ai.h"
 #include "../app/batch_rename_content.h"
-#include "FluentTokens.h"
+#include "GlassTokens.h"
 #include "glass_painter.h"
 #include "svg_path_icon.h"
 #include "typography.h"

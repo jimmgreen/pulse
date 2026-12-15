@@ -17,7 +17,7 @@ inline float WindowShellCornerRadiusDip(HWND hwnd) noexcept {
 inline bool LiveGlassEnabled(const WindowGlassSettings& s) noexcept {
     return s.rate != 0 && !MainLiveGlass::IsBatteryStatic(s.battery);
 }
-inline void BindNativeMenuGlass(FluentMenu& menu, const WindowGlassSettings& settings, bool dark) {
+inline void BindNativeMenuGlass(GlassMenu& menu, const WindowGlassSettings& settings, bool dark) {
     const WindowGlassSettings popup_settings = FrostedPopupGlassSettings(settings);
     menu.SetGlassSurface(true);
     menu.SetNativeAcrylic(true, [popup_settings, dark](HWND hwnd) -> std::unique_ptr<NativeMenuBackdrop> {
@@ -60,11 +60,11 @@ public:
     }
 };
 namespace local_menu_glass {
-inline void ConfigureMaterial(FluentMenu& menu, Compositor& source, bool complete, const WindowGlassSettings& settings) {
+inline void ConfigureMaterial(GlassMenu& menu, Compositor& source, bool complete, const WindowGlassSettings& settings) {
     const WindowGlassSettings popup_settings = FrostedPopupGlassSettings(settings);
     const HWND window = source.Hwnd();
     struct State {
-        FluentMenu& menu;
+        GlassMenu& menu;
         Compositor& source;
         uint64_t seen = 0;
         std::vector<std::unique_ptr<MenuFlyoutGlass>> levels;

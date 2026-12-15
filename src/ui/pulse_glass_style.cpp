@@ -4,7 +4,7 @@
 #include "ui_view_model.h"
 #include "pulse_glass_controls.h"
 #include "glass_painter.h"
-#include "FluentTokens.h"
+#include "GlassTokens.h"
 #include <d2d1_3.h>
 #include <wrl/client.h>
 #include <lg/GlassHost.h>
@@ -296,7 +296,7 @@ bool PulseGlassStyle::Widget(GlassWidget kind, D2D1_RECT_F rect, const glass::Co
     const bool prepare_host = use_host && !s.painted && !s.controls_ready;
     const auto target_size = prepare_host ? s.dc->GetSize() : D2D1_SIZE_F{};
     if (kind == GlassWidget::Menu) {
-        // lg::Popup 的投影：落在弹出窗口留出的透明边里（fluent_menu 的 20 px），
+        // lg::Popup 的投影：落在弹出窗口留出的透明边里（glass_menu 的 20 px），
         // 挖掉卡片本身，免得压暗已经画好的磨砂底。
         Microsoft::WRL::ComPtr<ID2D1Factory> factory;
         s.dc->GetFactory(&factory);

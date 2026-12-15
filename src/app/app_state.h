@@ -10,7 +10,7 @@
 #endif
 #include "../ui/notification_toast.h"
 #include "../ui/ui_view_model.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/drag_drop.h"
 #include "../ui/file_operation_dialog.h"
 #include "../ui/quick_preview_window.h"
@@ -855,7 +855,7 @@ struct AppState : AppCoreOwner {
     AiAssistantState aiAssistant;   // Pulse 助手 (ai_assistant.h)
 
     // Stage 1B-2: Fluent menus, OLE drag & drop, breadcrumb segments.
-    std::unique_ptr<ui::FluentMenu> menu;
+    std::unique_ptr<ui::GlassMenu> menu;
     ui::WindowDropTarget* dropTarget = nullptr; // ref held by RegisterDragDrop
     int breadcrumbHover = -1;
     int hoverRegion = 0;

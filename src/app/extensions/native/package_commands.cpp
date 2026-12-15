@@ -39,30 +39,30 @@ bool Matches(std::wstring_view query, const std::wstring& title, std::string_vie
 }
 }
 
-std::vector<ui::FluentMenuItem> PackageEntries(std::wstring_view query) {
-    std::vector<ui::FluentMenuItem> rows;
+std::vector<ui::GlassMenuItem> PackageEntries(std::wstring_view query) {
+    std::vector<ui::GlassMenuItem> rows;
     for (size_t package = 0; package < PackageCount(); ++package) {
         auto contributed = EntriesForPackage(package, query);
         rows.insert(rows.end(), std::make_move_iterator(contributed.begin()), std::make_move_iterator(contributed.end()));
     }
     return rows;
 }
-std::vector<ui::FluentMenuItem> EntriesForPackage(size_t package, std::wstring_view query) {
-    std::vector<ui::FluentMenuItem> rows;
+std::vector<ui::GlassMenuItem> EntriesForPackage(size_t package, std::wstring_view query) {
+    std::vector<ui::GlassMenuItem> rows;
     const Manifest* manifest = PackageManifest(package);
     if (!manifest) return rows;
     const int command_base = CurrentCommandBase(package);
     if (!command_base) return rows;
     if (!manifest->native) return rows;
     if (PackageEnabled(package)) {
-        ui::FluentMenuItem open;
+        ui::GlassMenuItem open;
         open.text = Wide(manifest->id) + L" · " + Wide(manifest->name);
         open.shortcut = l10n::Get(l10n::StringId::Open);
         open.tooltip = open.text;
         open.command = command_base + (kPanelCommand - kCommandBase);
         if (Matches(query, open.text, manifest->id)) rows.push_back(std::move(open));
     }
-    ui::FluentMenuItem toggle;
+    ui::GlassMenuItem toggle;
     toggle.text = Wide(manifest->id) + L" · " + Wide(manifest->name);
     toggle.shortcut = l10n::Get(PackageEnabled(package) ? l10n::StringId::ExtensionPackageDisable
         : l10n::StringId::ExtensionPackageEnable);

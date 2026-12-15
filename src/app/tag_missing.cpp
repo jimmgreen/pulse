@@ -4,7 +4,7 @@
 #include "app_commands.h"
 #include "tag_view.h"
 #include "../common/localization.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 
 #include <algorithm>
 #include <cwctype>
@@ -106,19 +106,19 @@ std::vector<std::wstring> MissingTaggedPaths(const app::ColorTag& tag) {
     return missing;
 }
 
-void AppendMissingTagMenu(const app::ColorTag& tag, std::vector<ui::FluentMenuItem>& items,
+void AppendMissingTagMenu(const app::ColorTag& tag, std::vector<ui::GlassMenuItem>& items,
                           int clean_command, int relocate_command) {
     const size_t count = MissingTaggedPaths(tag).size();
     if (count == 0) return;
-    ui::FluentMenuItem menu;
+    ui::GlassMenuItem menu;
     menu.text = Formatted(l10n::StringId::TagMissingMenu, static_cast<int>(count));
     menu.glyph = L"\xE7BA";   // warning
-    ui::FluentMenuItem relocate;
+    ui::GlassMenuItem relocate;
     relocate.command = relocate_command;
     relocate.text = l10n::Get(l10n::StringId::TagMissingRelocate);
     relocate.glyph = L"\xE8DA";   // open folder
     menu.children.push_back(std::move(relocate));
-    ui::FluentMenuItem clean;
+    ui::GlassMenuItem clean;
     clean.command = clean_command;
     clean.text = l10n::Get(l10n::StringId::TagMissingClean);
     clean.glyph = L"\xE74D";

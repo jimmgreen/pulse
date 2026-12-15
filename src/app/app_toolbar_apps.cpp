@@ -10,7 +10,7 @@
 #include "../common/localization.h"
 #include "../ui/toolbar_pin_drag.h"
 #include "../ui/drag_drop.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/toolbar_picker.h"
 
 #include <shlobj.h>
@@ -351,8 +351,8 @@ bool ResolveToolbarAppDrop(AppState& s, const ui::WindowViewModel& vm, const ui:
     return true;
 }
 
-std::vector<ui::FluentMenuItem> ToolbarAppMenuItems(AppState& s) {
-    std::vector<ui::FluentMenuItem> items;
+std::vector<ui::GlassMenuItem> ToolbarAppMenuItems(AppState& s) {
+    std::vector<ui::GlassMenuItem> items;
     MenuSuggestions().clear();
     const app::Tab* tab = ActiveTab(s);
     if (!tab || IsRecycleTab(tab) || tab->SelectedCount() == 0) return items;
@@ -362,7 +362,7 @@ std::vector<ui::FluentMenuItem> ToolbarAppMenuItems(AppState& s) {
         const app::ToolbarAppInfo info = AppNow(s, i);
         const app::AppFit fit = types.total > 0 ? CountFit(s, info.exe, types).Fit() : app::AppFit::Neutral;
         if (fit == app::AppFit::None) continue;
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = app::CmdToolbarAppBase + static_cast<int>(i);
         item.text = Fill(Text(l10n::StringId::ShellOpenApp), L"{app}", info.name);
         item.icon = info.icon;
@@ -380,11 +380,11 @@ std::vector<ui::FluentMenuItem> ToolbarAppMenuItems(AppState& s) {
         auto& suggestions = MenuSuggestions();
         suggestions = app::SuggestToolbarApps(exts, exclude, 6);
         if (!suggestions.empty()) {
-            ui::FluentMenuItem pin;
+            ui::GlassMenuItem pin;
             pin.text = Text(l10n::StringId::PinToToolbar);
             pin.glyph = L"\xE718";
             for (size_t i = 0; i < suggestions.size(); ++i) {
-                ui::FluentMenuItem child;
+                ui::GlassMenuItem child;
                 child.command = app::CmdToolbarPinAppBase + static_cast<int>(i);
                 child.text = suggestions[i].name;
                 child.icon = suggestions[i].icon;

@@ -15,7 +15,7 @@
 #include "../ui/ui_compositor.h"
 #include "../ui/confirm_dialog.h"
 #include "../ui/file_operation_dialog.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/git_window.h"
 #include "../ui/shortcut_help.h"
 #include "../ui/text_diff_window.h"
@@ -164,11 +164,11 @@ bool RunScenes(const std::filesystem::path& root, const std::wstring& prefix, D2
     }
     // Menus render through their own surfaces: SaveDebugSnapshot draws the real menu.
     Compositor compositor;
-    FluentMenu menu;
+    GlassMenu menu;
     const std::wstring dump = Env(L"PULSE_TEST_FRAME_DUMP");
     if (compositor.Init(g_owner) && menu.Create(g_owner, &compositor, 1.5f)) {
         menu.SetTheme(dark, accent);
-        std::vector<FluentMenuItem> items(6);
+        std::vector<GlassMenuItem> items(6);
         const wchar_t* texts[] = {L"打开", L"复制", L"剪切", L"重命名", L"属性", L"删除"};
         const wchar_t* glyphs[] = {L"\xE8E5", L"\xE8C8", L"\xE8C6", L"\xE8AC", L"\xE946", L"\xE74D"};
         for (int i = 0; i < 6; ++i) {

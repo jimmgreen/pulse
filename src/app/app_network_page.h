@@ -12,7 +12,7 @@ namespace pulse {
 struct AppState;
 namespace app { struct Tab; }
 namespace fs { struct DirEntry; }
-namespace ui { struct FluentMenuItem; }
+namespace ui { struct GlassMenuItem; }
 struct NetworkPageLoad;
 
 // The network page and a server's share list put 连接服务器 where 新建 is.
@@ -50,7 +50,7 @@ void SetLanCacheMode(AppState& s, int mode);
 void ApplyNetworkPrefs(AppState& s);
 // The network page's ⋯ items (重新发现 / 清除最近访问 / 显示隐藏共享 /
 // 局域网发现设置…), put before the toolbar's own.
-void AppendNetworkMoreItems(AppState& s, std::vector<ui::FluentMenuItem>& items);
+void AppendNetworkMoreItems(AppState& s, std::vector<ui::GlassMenuItem>& items);
 
 // Status bar hint on the network page: "局域网 3 台设备 · 2 分钟前"; empty when
 // there is nothing to say (the hint falls back to the idle one).

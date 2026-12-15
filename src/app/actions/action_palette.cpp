@@ -82,8 +82,8 @@ constexpr size_t kMaxMixed = 3;
 constexpr size_t kMaxRows = 40;
 constexpr size_t kMaxAskChars = 40;
 
-ui::FluentMenuItem Heading(std::wstring text) {
-    ui::FluentMenuItem row;
+ui::GlassMenuItem Heading(std::wstring text) {
+    ui::GlassMenuItem row;
     row.heading = true;
     row.enabled = false;
     row.text = std::move(text);
@@ -97,8 +97,8 @@ int ActionMatchTier(const ActionView& view, std::wstring_view needle) {
     return folded.empty() ? 0 : MatchView(view, folded).tier;
 }
 
-ui::FluentMenuItem PaletteRow(const ActionView& view) {
-    ui::FluentMenuItem row;
+ui::GlassMenuItem PaletteRow(const ActionView& view) {
+    ui::GlassMenuItem row;
     row.command = PaletteCommand(view.index);
     row.text = view.title;
     row.glyph = view.glyph;
@@ -110,7 +110,7 @@ ui::FluentMenuItem PaletteRow(const ActionView& view) {
     }
     row.shortcut = view.shortcut.empty() ? view.value : view.shortcut;
     for (size_t i = 0; i < view.choices.size() && i + 1 < static_cast<size_t>(kPaletteStride); ++i) {
-        ui::FluentMenuItem choice = view.choices[i];
+        ui::GlassMenuItem choice = view.choices[i];
         if (choice.command == 0) choice.command = PaletteCommand(view.index, static_cast<int>(i));
         choice.children.clear();
         row.children.push_back(std::move(choice));
@@ -119,10 +119,10 @@ ui::FluentMenuItem PaletteRow(const ActionView& view) {
     return row;
 }
 
-std::vector<ui::FluentMenuItem> PaletteRows(const std::vector<ActionView>& views,
+std::vector<ui::GlassMenuItem> PaletteRows(const std::vector<ActionView>& views,
                                             std::wstring_view raw_needle, PaletteMode mode,
                                             const std::vector<int>& used, bool offer_assistant) {
-    std::vector<ui::FluentMenuItem> rows;
+    std::vector<ui::GlassMenuItem> rows;
     const std::wstring_view typed = Trim(raw_needle);
     const std::wstring needle = Fold(typed);
     const auto by_index = [&](int index) -> const ActionView* {
@@ -175,7 +175,7 @@ std::vector<ui::FluentMenuItem> PaletteRows(const std::vector<ActionView>& views
         return a.used_rank < b.used_rank;
     });
     const auto row_of = [](const Hit& h) {
-        ui::FluentMenuItem row = PaletteRow(*h.view);
+        ui::GlassMenuItem row = PaletteRow(*h.view);
         row.match_start = h.match.start;
         row.match_length = h.match.length;
         return row;
@@ -190,7 +190,7 @@ std::vector<ui::FluentMenuItem> PaletteRows(const std::vector<ActionView>& views
     }
 
     if (hits.empty()) {
-        ui::FluentMenuItem none;
+        ui::GlassMenuItem none;
         none.text = Text(I::ActPalNoCommand);
         none.enabled = false;
         none.separator_after = offer_assistant;
@@ -198,7 +198,7 @@ std::vector<ui::FluentMenuItem> PaletteRows(const std::vector<ActionView>& views
         if (!offer_assistant) return rows;
         std::wstring said(typed);
         if (said.size() > kMaxAskChars) said = said.substr(0, kMaxAskChars) + L"\x2026";
-        ui::FluentMenuItem ask;
+        ui::GlassMenuItem ask;
         ask.command = kPaletteAskAssistant;
         ask.text = Text(I::ActPalAskAssistant);
         const size_t at = ask.text.find(L"%s");

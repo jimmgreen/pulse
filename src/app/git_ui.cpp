@@ -10,7 +10,7 @@
 #include "git_terms.h"
 #include "../common/localization.h"
 #include "../ui/confirm_dialog.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -268,8 +268,8 @@ void StartBranchOrStashOp(AppState& s, GitJobKind kind, const std::wstring& root
     }).detach();
 }
 
-ui::FluentMenuItem Row(int command, l10n::StringId text, const wchar_t* glyph, bool enabled) {
-    ui::FluentMenuItem item;
+ui::GlassMenuItem Row(int command, l10n::StringId text, const wchar_t* glyph, bool enabled) {
+    ui::GlassMenuItem item;
     item.command = command;
     item.text = l10n::Get(text);
     item.glyph = glyph;
@@ -278,8 +278,8 @@ ui::FluentMenuItem Row(int command, l10n::StringId text, const wchar_t* glyph, b
 }
 
 // The branch and how far it is from its upstream, as a quiet header.
-ui::FluentMenuItem BranchRow(const std::wstring& root) {
-    ui::FluentMenuItem head;
+ui::GlassMenuItem BranchRow(const std::wstring& root) {
+    ui::GlassMenuItem head;
     const auto status = app::GitStatusFor(root);
     head.text = status ? app::GitBranchLabel(*status) : std::wstring(L"Git");
     head.glyph = L"\xF003";
@@ -288,11 +288,11 @@ ui::FluentMenuItem BranchRow(const std::wstring& root) {
     return head;
 }
 
-std::vector<ui::FluentMenuItem> GitRows(const AppState& s, const std::wstring& root) {
+std::vector<ui::GlassMenuItem> GitRows(const AppState& s, const std::wstring& root) {
     const auto status = app::GitStatusFor(root);
     const bool idle = RootState(root).op == GitJobKind::Status;
     const bool plain = s.appPrefs.git_plain_terms;
-    std::vector<ui::FluentMenuItem> rows;
+    std::vector<ui::GlassMenuItem> rows;
     rows.push_back(Row(kCmdGitSourceControl, plain ? Sid::GitCenterPlain : Sid::GitScMenu, L"\xE7A2", true));
     if (status && status->changed > 0) rows.back().badge_text = std::to_wstring(status->changed);
     rows.push_back(Row(kCmdGitHistory, plain ? Sid::GitHistoryPlain : Sid::GitHistoryGit, L"\xE81C", true));
@@ -432,15 +432,15 @@ void AppendGitStatusText(const AppState& s, const app::Tab& tab, std::wstring& t
     }
 }
 
-void AppendGitMenu(const AppState& s, const app::Tab& tab, std::vector<ui::FluentMenuItem>& items) {
+void AppendGitMenu(const AppState& s, const app::Tab& tab, std::vector<ui::GlassMenuItem>& items) {
     if (tab.git_root.empty()) return;
-    ui::FluentMenuItem git;
+    ui::GlassMenuItem git;
     git.text = l10n::Get(Sid::Git);
     git.glyph = L"\xF003";
     git.children.push_back(BranchRow(tab.git_root));
     for (auto& row : GitRows(s, tab.git_root)) git.children.push_back(std::move(row));
     auto at = std::find_if(items.begin(), items.end(),
-                           [](const ui::FluentMenuItem& item) { return item.command == app::CmdOpenTerminal; });
+                           [](const ui::GlassMenuItem& item) { return item.command == app::CmdOpenTerminal; });
     if (at == items.end()) {
         if (!items.empty()) items.back().separator_after = true;
         items.push_back(std::move(git));
@@ -536,7 +536,7 @@ bool ShowGitProjectMenu(AppState& s, const std::wstring& path, POINT screen_pt) 
     if (s.places.IsStarred(path) || s.places.IsQuickAccessPinned(path)) return false;  // their own menus
     if (!EnsureMenu(s)) return true;
     const std::wstring root = tab->git_root;
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     items.push_back(BranchRow(root));
     for (auto& row : GitRows(s, root)) items.push_back(std::move(row));
     const int command = s.menu->TrackPopup(screen_pt, std::move(items));

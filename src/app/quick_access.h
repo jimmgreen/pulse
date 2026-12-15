@@ -3,7 +3,7 @@
 
 namespace pulse {
 std::vector<std::wstring> QuickAccessTargets(const app::Tab* tab, bool background);
-void AppendQuickAccessCommand(AppState& s, std::vector<ui::FluentMenuItem>& items,
+void AppendQuickAccessCommand(AppState& s, std::vector<ui::GlassMenuItem>& items,
                               const std::vector<std::wstring>& paths);
 bool HandleQuickAccessCommand(AppState& s, int command,
                               const std::vector<std::wstring>& paths);
@@ -16,7 +16,7 @@ void ShowQuickAccessEditor(AppState& s, POINT point);
 // Built-in folder links (桌面, 下载, 文档, 图片, 音乐, 视频): 位置 › 更改位置… /
 // 还原默认位置, and 管理库… for the ones in a Windows library. The handler
 // returns true when `command` was one of these.
-void AppendKnownFolderMenu(const AppState& s, std::vector<ui::FluentMenuItem>& items, int builtin);
+void AppendKnownFolderMenu(const AppState& s, std::vector<ui::GlassMenuItem>& items, int builtin);
 bool HandleKnownFolderMenuCommand(AppState& s, int command, int builtin, POINT point);
 // Layout key of each row of the quick-access sidebar group (see
 // MergeQuickAccessOrder); empty for rows that do not move (the Git project row).
@@ -45,8 +45,8 @@ void ClearWorkspaceActions(AppState& s);
 void RenameWorkspace(AppState& s, int index);
 void RemoveWorkspaceWithUndo(AppState& s, int index);
 void UndoWorkspaceRemoval(AppState& s);
-std::vector<ui::FluentMenuItem> BuildWorkspaceMenuItems(AppState& s, int index);
-std::vector<ui::FluentMenuItem> BuildWorkspacePaneMenuItems(const AppState& s, int workspace, int pane);
+std::vector<ui::GlassMenuItem> BuildWorkspaceMenuItems(AppState& s, int index);
+std::vector<ui::GlassMenuItem> BuildWorkspacePaneMenuItems(const AppState& s, int workspace, int pane);
 void ShowWorkspacePaneMenu(AppState& s, int workspace, int pane, POINT point);
 void ShowWorkspaceMenu(AppState& s, int index, POINT point);
 // Handle a right-click on a Pulse pin or a Windows-imported network location.

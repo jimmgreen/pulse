@@ -4,7 +4,7 @@
 #include "../ui/window_switcher_view.h"
 #include "../ui/pulse_glass_style.h"
 #include "../ui/ui_view_model.h"
-#include "../ui/FluentTokens.h"
+#include "../ui/GlassTokens.h"
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <cstdio>

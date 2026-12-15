@@ -8,7 +8,7 @@
 #include "../common/json_utils.h"
 #include "../common/json_value.h"
 #include "../common/localization.h"
-#include "../ui/FluentTokens.h"
+#include "../ui/GlassTokens.h"
 
 #include <algorithm>
 #include <array>

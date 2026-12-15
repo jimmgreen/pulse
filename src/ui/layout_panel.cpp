@@ -26,7 +26,7 @@ constexpr float kSectionDip = 38.0f;       // h6: 14 margin + 16 line + 8
 constexpr float kToggleDip = 62.0f;
 constexpr float kToggleGapDip = 6.0f;
 constexpr float kRowDip = 36.0f;           // .orow: 10 margin + 26 segment
-constexpr int kShadowMarginPx = 20;          // = FluentMenu::kShadowMargin
+constexpr int kShadowMarginPx = 20;          // = GlassMenu::kShadowMargin
 constexpr UINT_PTR kHoverTimer = 1;
 constexpr UINT_PTR kGlassOpenTimer = 2;
 constexpr ULONGLONG kGlassOpenBudgetMs = 110;
@@ -1037,7 +1037,7 @@ void LayoutPanel::Render() {
     const float line_w = (std::max)(1.0f, std::floor(s));
     dc->BeginDraw();
     dc->SetTransform(D2D1::Matrix3x2F::Identity());
-    // Same card as FluentMenu / the color picker: drop shadow from the card
+    // Same card as GlassMenu / the color picker: drop shadow from the card
     // silhouette, then Painter::DrawMenuSurface (fill, radius, border).
     // With its own shadow margin the flyout owns its corners: the same large
     // glass radius as the dialogs (22 DIP), not the 8 DIP menu corner.

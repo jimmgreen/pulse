@@ -1,6 +1,6 @@
 #pragma once
 #include "context_menu_prefs.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include <map>
 
 namespace pulse::app {
@@ -11,7 +11,7 @@ struct ContextTreeAction {
     bool visible = true;
 };
 struct ContextTreePage {
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     std::map<int, ContextTreeAction> actions;
 };
 enum class ContextTreeActionResult { None, Navigated, Changed, Rejected };

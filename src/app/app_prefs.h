@@ -302,7 +302,7 @@ struct AppPrefs {
     // none / acrylic-material / mica / mica-alt  (legacy dwm-blur → acrylic)
     ui::WindowGlassSettings window_glass;
     std::wstring window_effect = L"mica-alt";
-    // Menus blur the window under them (WinUI in-app acrylic); see FluentMenu.
+    // Menus blur the window under them (WinUI in-app acrylic); see GlassMenu.
     bool menu_acrylic = true;
     std::wstring background_image;
     // Interface transparency 0..90 (json panel_transparency). 25/50/75 match the

@@ -6,7 +6,7 @@
 #include "../common/volume_path.h"
 #include "edit_host.h"
 #include "dialog_edit_surface.h"
-#include "FluentTokens.h"
+#include "GlassTokens.h"
 #include "legacy_icons.h"
 #include "command_icons.h"
 #include "../common/windows_compat.h"
@@ -286,9 +286,9 @@ void QuickPreviewWindow::ShowArchiveSortMenu(const D2D1_RECT_F& anchor) {
     static constexpr StringId kKeys[4] = {StringId::ArcColName, StringId::ArcColSize, StringId::ArcColModified,
                                           StringId::ColumnType};
     const int current = static_cast<int>(archive_.Sort());
-    std::vector<FluentMenuItem> items;
+    std::vector<GlassMenuItem> items;
     for (int i = 0; i < 4; ++i) {
-        FluentMenuItem item;
+        GlassMenuItem item;
         item.command = kArchiveSortFirst + i;
         item.text = pulse::l10n::Get(kKeys[i]);
         item.radio_group = true;
@@ -297,7 +297,7 @@ void QuickPreviewWindow::ShowArchiveSortMenu(const D2D1_RECT_F& anchor) {
         items.push_back(std::move(item));
     }
     for (int i = 0; i < 2; ++i) {
-        FluentMenuItem item;
+        GlassMenuItem item;
         item.command = i == 0 ? kArchiveSortAscending : kArchiveSortDescending;
         item.text = pulse::l10n::Get(i == 0 ? StringId::SortAscending : StringId::SortDescending);
         item.radio_group = true;
@@ -1385,9 +1385,9 @@ void QuickPreviewWindow::ShowSizeMenu(POINT screen) {
         StringId::PreviewSizeLarge, StringId::PreviewSizeMaximized, StringId::PreviewSizeFullScreen};
     static constexpr const wchar_t* kKeys[5] = {L"", L"Ctrl+1", L"Ctrl+2", L"Ctrl+3", L"F"};
     const int current = fullscreen_ ? 4 : std::clamp(options_.size_mode, 0, 4);
-    std::vector<FluentMenuItem> items;
+    std::vector<GlassMenuItem> items;
     for (int i = 0; i < 5; ++i) {
-        FluentMenuItem item;
+        GlassMenuItem item;
         item.command = kSizeCmdFirst + i;
         item.text = pulse::l10n::Get(kLabels[i]);
         item.shortcut = kKeys[i];
@@ -1396,7 +1396,7 @@ void QuickPreviewWindow::ShowSizeMenu(POINT screen) {
         item.separator_after = i == 4;
         items.push_back(std::move(item));
     }
-    FluentMenuItem remember;
+    GlassMenuItem remember;
     remember.command = kSizeCmdRemember;
     remember.text = pulse::l10n::Get(StringId::PreviewRememberSize);
     remember.glyph = L"\xE81C";
@@ -2180,11 +2180,11 @@ void QuickPreviewWindow::ShowContextMenu(POINT screen) {
     const bool archive_entry = native_kind_ == NativeKind::Archive &&
         !CanApplyPreviewFileAction(archive_.IsFolderListing(), archive_.HasSelection());
     const bool file_verbs = !archive_entry && message_owner_ && command_message_ != 0 && !target.path.empty();
-    std::vector<FluentMenuItem> items;
+    std::vector<GlassMenuItem> items;
     const auto add = [&](int command, StringId label, const wchar_t* glyph,
                          const wchar_t* shortcut, bool enabled = true,
                          bool separator_after = false) {
-        FluentMenuItem item;
+        GlassMenuItem item;
         item.command = command;
         item.text = pulse::l10n::Get(label);
         item.glyph = glyph;
@@ -2202,7 +2202,7 @@ void QuickPreviewWindow::ShowContextMenu(POINT screen) {
         ToggleLabels(labels);
         const bool second = ToggleSecond();
         for (int i = 0; i < 2; ++i) {
-            FluentMenuItem item;
+            GlassMenuItem item;
             item.command = kViewCmdFirst + i;
             item.text = labels[i];
             item.radio_group = true;
@@ -2228,7 +2228,7 @@ void QuickPreviewWindow::ShowContextMenu(POINT screen) {
         add(kTextCmdFind, StringId::Search, kSearchGlyph, L"Ctrl+F", true,
             file_verbs && !line_toggle);
         if (line_toggle) {
-            FluentMenuItem item;
+            GlassMenuItem item;
             item.command = kTextCmdLineNumbers;
             item.text = line_numbers_ ? (pulse::l10n::Get(pulse::l10n::StringId::HideLineNumbers).c_str())
                                       : (pulse::l10n::Get(pulse::l10n::StringId::ShowLineNumbers).c_str());
@@ -2263,7 +2263,7 @@ void QuickPreviewWindow::ShowContextMenu(POINT screen) {
             always_on_top_ ? kUnpinGlyph : kPinGlyph, L"T");
         if (media_kind_ != 0) {
             // Photo viewer on / off for pictures and videos (remembered).
-            FluentMenuItem immersive;
+            GlassMenuItem immersive;
             immersive.command = kWindowCmdImmersive;
             immersive.text = pulse::l10n::Get(StringId::QuickLookImmersive);
             immersive.glyph = L"\xE91B";
@@ -2271,7 +2271,7 @@ void QuickPreviewWindow::ShowContextMenu(POINT screen) {
             immersive.checked = options_.immersive;
             items.push_back(std::move(immersive));
             if (Immersive() && GalleryStripWanted()) {
-                FluentMenuItem strip;
+                GlassMenuItem strip;
                 strip.command = kWindowCmdFilmstrip;
                 strip.text = pulse::l10n::Get(StringId::QuickLookCollapseFilmstrip);
                 strip.glyph = L"\xE70D";

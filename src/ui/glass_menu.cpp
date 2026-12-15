@@ -1,12 +1,12 @@
 #include "edit_host.h"
 #include "../common/localization.h"
 #include "../common/windows_compat.h"
-// fluent_menu.cpp — See fluent_menu.h for the contract.
-#include "fluent_menu.h"
+// glass_menu.cpp — See glass_menu.h for the contract.
+#include "glass_menu.h"
 #include "command_icons.h"
 #include "anchored_popup_position.h"
 #include "window_layout_diagram.h"
-#include "FluentTokens.h"
+#include "GlassTokens.h"
 #include "lumatext_renderer.h"
 #include "typography.h"
 #include "window_material.h"
@@ -161,7 +161,7 @@ private:
 constexpr UINT_PTR kAnimTimer = 1;
 constexpr UINT_PTR kMaterialRetryTimer = 2;
 constexpr UINT kPresentedMaterialFrame = WM_APP + 0x51;
-constexpr wchar_t kMenuClass[] = L"PulseFluentMenu";
+constexpr wchar_t kMenuClass[] = L"PulseGlassMenu";
 
 // Menu surfaces use physical pixels on 96-DPI bitmaps. Their compositor may
 // belong to a logical-DIP window, including the global search popup.
@@ -203,26 +203,26 @@ float MeasureWidth(IDWriteFactory2* dwrite, IDWriteTextFormat* format,
 
 // Icon-button strips (glyph swatches) need wider slots and hit targets than
 // the tag color dots that share the quick_swatches mechanism.
-bool SwatchStripHasGlyphs(const FluentMenuItem& it) {
+bool SwatchStripHasGlyphs(const GlassMenuItem& it) {
     for (const auto& s : it.quick_swatches)
         if (!s.glyph.empty()) return true;
     return false;
 }
 
-bool HasLayoutTiles(const FluentMenuItem& it) {
+bool HasLayoutTiles(const GlassMenuItem& it) {
     return !it.quick_swatches.empty() && !it.quick_swatches.front().label.empty();
 }
 
-SwatchButtonStyle ButtonStyle(const FluentMenuItem& it) {
+SwatchButtonStyle ButtonStyle(const GlassMenuItem& it) {
     return it.quick_swatches.empty() ? SwatchButtonStyle::None
                                      : it.quick_swatches.front().button_style;
 }
 
-bool HasLargeButtons(const FluentMenuItem& it) {
+bool HasLargeButtons(const GlassMenuItem& it) {
     return ButtonStyle(it) != SwatchButtonStyle::None;
 }
 
-float SwatchSpacingDip(const FluentMenuItem& it) {
+float SwatchSpacingDip(const GlassMenuItem& it) {
     // Preferred widths for labelled tiles and color pickers. Compact icon
     // actions don't impose a fixed gap or dictate the menu's full width.
     if (ButtonStyle(it) == SwatchButtonStyle::Wide) return 72.0f;
@@ -231,7 +231,7 @@ float SwatchSpacingDip(const FluentMenuItem& it) {
     return SwatchStripHasGlyphs(it) ? 32.0f : 28.0f;
 }
 
-float SwatchHitRadiusDip(const FluentMenuItem& it) {
+float SwatchHitRadiusDip(const GlassMenuItem& it) {
     if (ButtonStyle(it) == SwatchButtonStyle::Wide) return 36.0f;
     if (ButtonStyle(it) == SwatchButtonStyle::Narrow) return 26.0f;
     if (HasLayoutTiles(it)) return 44.0f;
@@ -243,7 +243,7 @@ struct SwatchGeometry {
     float Center(size_t index) const { return first + step * static_cast<float>(index); }
 };
 
-SwatchGeometry LayoutSwatches(const FluentMenuItem& item, float width, float inset, float scale) {
+SwatchGeometry LayoutSwatches(const GlassMenuItem& item, float width, float inset, float scale) {
     const float count = static_cast<float>(item.quick_swatches.size());
     const float room = (std::max)(0.0f, width - 24.0f * scale);
     const bool compact_icons = !HasLayoutTiles(item) && SwatchStripHasGlyphs(item);
@@ -259,13 +259,13 @@ SwatchGeometry LayoutSwatches(const FluentMenuItem& item, float width, float ins
 // When any row keeps a trailing button (pin, gear) at the card edge, every
 // submenu row puts its chevron in the column just left of it, so the arrows
 // line up whether or not their own row has a pin (root menu: 泛泰快传 / 更多).
-bool HasEdgeButtonColumn(const std::vector<FluentMenuItem>& items) {
+bool HasEdgeButtonColumn(const std::vector<GlassMenuItem>& items) {
     for (const auto& item : items)
         if (item.trailing_command && !item.trailing_on_hover) return true;
     return false;
 }
 
-int TrailingCommandAt(const FluentMenuItem* item, float x, float right, float scale) {
+int TrailingCommandAt(const GlassMenuItem* item, float x, float right, float scale) {
     if (!item || !item->enabled || !item->trailing_command) return 0;
     const float edge = glass::MenuTrailingActionRight(right, scale, !item->children.empty());
     if (x >= edge - (item->trailing_vector_icon != StoreIcon::None ? 24.0f : 30.0f) * scale &&
@@ -298,7 +298,7 @@ public:
         scale_ = scale;
         body_widths_.clear();
         caption_widths_.clear();
-        body_ = MakeFormat(factory, FluentMenuModel::kLabelDip * scale);
+        body_ = MakeFormat(factory, GlassMenuModel::kLabelDip * scale);
         caption_ = MakeFormat(factory, 12.0f * scale);
     }
 
@@ -334,16 +334,16 @@ MenuTextMeasurements& MenuMeasurements(IDWriteFactory2* factory, float scale) {
 } // namespace
 
 // ---------------------------------------------------------------------------
-// FluentMenuModel
+// GlassMenuModel
 // ---------------------------------------------------------------------------
-void FluentMenuModel::SetItems(std::vector<FluentMenuItem> items) {
+void GlassMenuModel::SetItems(std::vector<GlassMenuItem> items) {
     items_ = std::move(items);
 }
 
 namespace {
 
 // The row of a visible flyout: same label, state and children (with IDs).
-bool SameFlyoutRow(const FluentMenuItem& a, const FluentMenuItem& b) {
+bool SameFlyoutRow(const GlassMenuItem& a, const GlassMenuItem& b) {
     if (a.group_tint != b.group_tint || a.group_start != b.group_start || a.group_end != b.group_end ||
         a.primary != b.primary || a.trailing_vector_icon != b.trailing_vector_icon || a.vector_icon != b.vector_icon || a.custom_icon != b.custom_icon || a.text != b.text || a.placement_key != b.placement_key || a.detail != b.detail || a.enabled != b.enabled || a.children.size() != b.children.size())
         return false;
@@ -355,7 +355,7 @@ bool SameFlyoutRow(const FluentMenuItem& a, const FluentMenuItem& b) {
     return true;
 }
 
-bool DisplayEqualItem(const FluentMenuItem& a, const FluentMenuItem& b) {
+bool DisplayEqualItem(const GlassMenuItem& a, const GlassMenuItem& b) {
     if (a.group_tint != b.group_tint || a.group_start != b.group_start || a.group_end != b.group_end ||
         a.primary != b.primary || a.trailing_vector_icon != b.trailing_vector_icon || a.vector_icon != b.vector_icon || a.custom_icon != b.custom_icon || a.text != b.text || a.placement_key != b.placement_key || a.enabled != b.enabled ||
         a.toggle != b.toggle || a.secondary != b.secondary || a.checked != b.checked ||
@@ -380,7 +380,7 @@ bool DisplayEqualItem(const FluentMenuItem& a, const FluentMenuItem& b) {
     return true;
 }
 
-void PatchItemCommands(FluentMenuItem& dest, const FluentMenuItem& src) {
+void PatchItemCommands(GlassMenuItem& dest, const GlassMenuItem& src) {
     dest.command = src.command;
     dest.trailing_command = src.trailing_command;
     dest.mnemonic = src.mnemonic;
@@ -403,7 +403,7 @@ wchar_t UpperKey(wchar_t key) {
 
 } // namespace
 
-bool FluentMenuModel::PatchCommands(const std::vector<FluentMenuItem>& src) {
+bool GlassMenuModel::PatchCommands(const std::vector<GlassMenuItem>& src) {
     if (items_.size() != src.size()) return false;
     for (size_t i = 0; i < items_.size(); ++i)
         if (!DisplayEqualItem(items_[i], src[i])) return false;
@@ -412,7 +412,7 @@ bool FluentMenuModel::PatchCommands(const std::vector<FluentMenuItem>& src) {
     return true;
 }
 
-bool FluentMenuModel::PatchInPlace(std::vector<FluentMenuItem> src, IDWriteFactory2* dwrite) {
+bool GlassMenuModel::PatchInPlace(std::vector<GlassMenuItem> src, IDWriteFactory2* dwrite) {
     if (src.size() != items_.size()) return false;
     for (size_t i = 0; i < src.size(); ++i)
         if (src[i].separator_after != items_[i].separator_after ||
@@ -426,7 +426,7 @@ bool FluentMenuModel::PatchInPlace(std::vector<FluentMenuItem> src, IDWriteFacto
     return height_ == height;
 }
 
-bool FluentMenuModel::PatchGrow(std::vector<FluentMenuItem> src, IDWriteFactory2* dwrite) {
+bool GlassMenuModel::PatchGrow(std::vector<GlassMenuItem> src, IDWriteFactory2* dwrite) {
     const size_t shown = items_.size();
     if (shown == 0 || src.size() <= shown) return false;
     for (size_t i = 0; i < shown; ++i)
@@ -440,7 +440,7 @@ bool FluentMenuModel::PatchGrow(std::vector<FluentMenuItem> src, IDWriteFactory2
     return true;
 }
 
-bool FluentMenuModel::Reflow(std::vector<FluentMenuItem> src, IDWriteFactory2* dwrite) {
+bool GlassMenuModel::Reflow(std::vector<GlassMenuItem> src, IDWriteFactory2* dwrite) {
     if (src.empty()) return false;
     items_ = std::move(src);
     locked_width_ = width_;
@@ -449,11 +449,11 @@ bool FluentMenuModel::Reflow(std::vector<FluentMenuItem> src, IDWriteFactory2* d
     return true;
 }
 
-void FluentMenuModel::SetRowHeightDip(float dip) {
+void GlassMenuModel::SetRowHeightDip(float dip) {
     row_dip_ = std::clamp(dip, kMinRowDip, kMaxRowDip);
 }
 
-void FluentMenuModel::Layout(IDWriteFactory2* dwrite, float scale, float min_width_px) {
+void GlassMenuModel::Layout(IDWriteFactory2* dwrite, float scale, float min_width_px) {
     scale_ = std::max(0.25f, scale);
     row_h_ = row_dip_ * scale_;  // theme.row_menu
     pad_v_ = 4.0f * scale_;
@@ -516,7 +516,7 @@ void FluentMenuModel::Layout(IDWriteFactory2* dwrite, float scale, float min_wid
     // stretching the flyout. Command palette passes a larger min_width_px.
     // Transient pin-state captions are measured but must not lift the cap.
     const float max_w = (std::max)(min_width_px, 320.0f * scale_);
-    const bool grouped = std::any_of(items_.begin(), items_.end(), [](const FluentMenuItem& item) {
+    const bool grouped = std::any_of(items_.begin(), items_.end(), [](const GlassMenuItem& item) {
         return item.group_tint || item.primary;
     });
     // The extension menu design has a fixed 264 DIP card; detail text ellipsizes.
@@ -543,16 +543,16 @@ void FluentMenuModel::Layout(IDWriteFactory2* dwrite, float scale, float min_wid
     height_ = (int)std::ceil(h);
 }
 
-const FluentMenuItem* FluentMenuModel::At(int i) const {
+const GlassMenuItem* GlassMenuModel::At(int i) const {
     return (i >= 0 && i < (int)items_.size()) ? &items_[i] : nullptr;
 }
 
-bool FluentMenuModel::Truncated(int i) const {
+bool GlassMenuModel::Truncated(int i) const {
     return i >= 0 && i < (int)truncated_.size() && truncated_[static_cast<size_t>(i)] != 0;
 }
 
-float FluentMenuModel::RowHeightPx(int i) const {
-    const FluentMenuItem* it = At(i);
+float GlassMenuModel::RowHeightPx(int i) const {
+    const GlassMenuItem* it = At(i);
     return it && ButtonStyle(*it) == SwatchButtonStyle::Segment ? 36.0f * scale_
         : it && HasLargeButtons(*it) ? 62.0f * scale_
         : it && HasLayoutTiles(*it) ? 72.0f * scale_ : it && it->heading ? heading_h_
@@ -560,7 +560,7 @@ float FluentMenuModel::RowHeightPx(int i) const {
         : it && !it->detail.empty() && !it->detail_inline ? detail_row_h_ : row_h_;
 }
 
-float FluentMenuModel::RowTopPx(int i) const {
+float GlassMenuModel::RowTopPx(int i) const {
     float y = pad_v_;
     for (int k = 0; k < i && k < (int)items_.size(); ++k) {
         y += RowHeightPx(k);
@@ -569,7 +569,7 @@ float FluentMenuModel::RowTopPx(int i) const {
     return y;
 }
 
-int FluentMenuModel::HitTestRow(float y_px) const {
+int GlassMenuModel::HitTestRow(float y_px) const {
     float y = pad_v_;
     for (int i = 0; i < (int)items_.size(); ++i) {
         const float row = RowHeightPx(i);
@@ -583,7 +583,7 @@ int FluentMenuModel::HitTestRow(float y_px) const {
     return -1;
 }
 
-wchar_t MenuItemMnemonic(const FluentMenuItem& item) {
+wchar_t MenuItemMnemonic(const GlassMenuItem& item) {
     if (item.mnemonic) return UpperKey(item.mnemonic);
     // "编辑(E)" / "打开方式(H)...": shell32's CJK "(&X)" after CleanMenuText.
     std::wstring_view text = item.text;
@@ -599,19 +599,19 @@ wchar_t MenuItemMnemonic(const FluentMenuItem& item) {
     return ascii_key ? UpperKey(key) : 0;
 }
 
-std::vector<MenuMnemonicTarget> FindMenuMnemonic(const std::vector<FluentMenuItem>& items,
+std::vector<MenuMnemonicTarget> FindMenuMnemonic(const std::vector<GlassMenuItem>& items,
                                                  wchar_t key_a, wchar_t key_b) {
     const wchar_t a = UpperKey(key_a);
     const wchar_t b = UpperKey(key_b);
     auto matches = [&](wchar_t key) { return key != 0 && (key == a || key == b); };
     std::vector<MenuMnemonicTarget> out;
     for (size_t i = 0; i < items.size(); ++i) {
-        const FluentMenuItem& item = items[i];
+        const GlassMenuItem& item = items[i];
         if (!item.enabled) continue;
         if ((item.command != 0 || (item.heading && item.trailing_command) || !item.children.empty()) && matches(MenuItemMnemonic(item)))
             out.push_back({ static_cast<int>(i), -1 });
         for (size_t s = 0; s < item.quick_swatches.size(); ++s) {
-            const FluentMenuSwatch& swatch = item.quick_swatches[s];
+            const GlassMenuSwatch& swatch = item.quick_swatches[s];
             if (swatch.command != 0 && matches(UpperKey(swatch.mnemonic)))
                 out.push_back({ static_cast<int>(i), static_cast<int>(s) });
         }
@@ -628,7 +628,7 @@ size_t NextMenuMnemonicTarget(const std::vector<MenuMnemonicTarget>& targets, in
     return 0;
 }
 
-int FluentMenuModel::NextEnabled(int from, int dir) const {
+int GlassMenuModel::NextEnabled(int from, int dir) const {
     if (items_.empty()) return -1;
     int n = (int)items_.size();
     int i = from;
@@ -642,15 +642,15 @@ int FluentMenuModel::NextEnabled(int from, int dir) const {
 }
 
 // ---------------------------------------------------------------------------
-// FluentMenu window
+// GlassMenu window
 // ---------------------------------------------------------------------------
-FluentMenu::SubmenuState::~SubmenuState() {
+GlassMenu::SubmenuState::~SubmenuState() {
     if (hwnd) { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0); DestroyWindow(hwnd); }
     if (surf.dib) DeleteObject(surf.dib);
     if (surf.mem_dc) DeleteDC(surf.mem_dc);
 }
 
-FluentMenu::~FluentMenu() {
+GlassMenu::~GlassMenu() {
     HideSubWindow();
     sub_ = &first_sub_;
     deeper_subs_.clear();
@@ -679,7 +679,7 @@ UINT OwnerDpiForWindow(HWND owner) noexcept {
 
 } // namespace
 
-bool FluentMenu::Create(HWND owner, Compositor* compositor, float scale) {
+bool GlassMenu::Create(HWND owner, Compositor* compositor, float scale) {
     if (compositor_ != compositor) icon_bitmaps_.clear();
     owner_ = owner;
     compositor_ = compositor;
@@ -688,7 +688,7 @@ bool FluentMenu::Create(HWND owner, Compositor* compositor, float scale) {
     return EnsureWindow();
 }
 
-void FluentMenu::ApplyScale(float scale, UINT dpi) {
+void GlassMenu::ApplyScale(float scale, UINT dpi) {
     const float resolved = (std::max)(0.25f, scale);
     scale_dpi_ = dpi;
     if (std::abs(scale_ - resolved) <= 0.001f) {
@@ -704,11 +704,11 @@ void FluentMenu::ApplyScale(float scale, UINT dpi) {
     UpdateTooltip(-1);
 }
 
-void FluentMenu::SetScale(float scale) {
+void GlassMenu::SetScale(float scale) {
     ApplyScale(scale, OwnerDpiForWindow(owner_));
 }
 
-HMONITOR FluentMenu::TargetMonitor(POINT screen_pt) const noexcept {
+HMONITOR GlassMenu::TargetMonitor(POINT screen_pt) const noexcept {
     if (dropdown_) {
         const POINT center{
             dropdown_rect_.left + (dropdown_rect_.right - dropdown_rect_.left) / 2,
@@ -729,7 +729,7 @@ HMONITOR FluentMenu::TargetMonitor(POINT screen_pt) const noexcept {
     return MonitorFromPoint(screen_pt, MONITOR_DEFAULTTONEAREST);
 }
 
-void FluentMenu::SyncScaleForMonitor(HMONITOR monitor) {
+void GlassMenu::SyncScaleForMonitor(HMONITOR monitor) {
     if (!monitor || scale_dpi_ == 0) return;
     const UINT target_dpi = compat::MonitorDpi(monitor);
     if (target_dpi >= 24 && target_dpi != scale_dpi_) {
@@ -737,14 +737,14 @@ void FluentMenu::SyncScaleForMonitor(HMONITOR monitor) {
     }
 }
 
-void FluentMenu::SetTheme(bool dark, D2D1_COLOR_F accent) {
+void GlassMenu::SetTheme(bool dark, D2D1_COLOR_F accent) {
     if (dark_ != dark || accent_.r != accent.r || accent_.g != accent.g ||
         accent_.b != accent.b || accent_.a != accent.a) icon_bitmaps_.clear();
     dark_ = dark;
     accent_ = accent;
 }
 
-void FluentMenu::SetRowHeightDip(float dip) {
+void GlassMenu::SetRowHeightDip(float dip) {
     model_.SetRowHeightDip(dip);
     sub_->model.SetRowHeightDip(dip);
 }
@@ -777,7 +777,7 @@ private:
 
 } // namespace
 
-bool FluentMenu::EnsurePresentationWindow(bool native) {
+bool GlassMenu::EnsurePresentationWindow(bool native) {
     if (hwnd_ && ((GetWindowLongPtrW(hwnd_, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP) != 0) == native)
         return true;
     // NOREDIRECTIONBITMAP is a creation-time property; SetWindowLong drops it.
@@ -807,7 +807,7 @@ bool FluentMenu::EnsurePresentationWindow(bool native) {
     return created;
 }
 
-bool FluentMenu::EnsureWindow() {
+bool GlassMenu::EnsureWindow() {
     if (hwnd_) return true;
     HINSTANCE inst = GetModuleHandleW(nullptr);
     WNDCLASSEXW wc{};
@@ -824,11 +824,11 @@ bool FluentMenu::EnsureWindow() {
     return hwnd_ != nullptr;
 }
 
-LRESULT CALLBACK FluentMenu::MenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    auto* self = reinterpret_cast<FluentMenu*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+LRESULT CALLBACK GlassMenu::MenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto* self = reinterpret_cast<GlassMenu*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (msg == WM_NCCREATE) {
         auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
-        self = reinterpret_cast<FluentMenu*>(cs->lpCreateParams);
+        self = reinterpret_cast<GlassMenu*>(cs->lpCreateParams);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
     }
     if (!self) return DefWindowProcW(hwnd, msg, wParam, lParam);
@@ -1032,11 +1032,11 @@ LRESULT CALLBACK FluentMenu::MenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
             const float y = static_cast<float>(pt.y) - static_cast<float>(self->ShadowMargin());
             const int row = y >= 0 && y < self->sub_->viewport_px
                 ? self->sub_->model.HitTestRow(y + self->sub_->scroll_y) : -1;
-            if (const FluentMenuItem* it = self->sub_->model.At(row)) context = it->context_command;
+            if (const GlassMenuItem* it = self->sub_->model.At(row)) context = it->context_command;
         } else {
             const float y = static_cast<float>(pt.y) - static_cast<float>(self->ShadowMargin()) - self->FilterHeaderPx();
             const int row = y >= 0 && y < self->BodyHeightPx() ? self->model_.HitTestRow(y + self->scroll_y_) : -1;
-            if (const FluentMenuItem* it = self->model_.At(row)) context = it->context_command;
+            if (const GlassMenuItem* it = self->model_.At(row)) context = it->context_command;
         }
         if (context == 0) return 0;
         // The row popover can pin/hide the same row as its trailing button.
@@ -1188,22 +1188,22 @@ LRESULT CALLBACK FluentMenu::MenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-float FluentMenu::BodyHeightPx() const {
+float GlassMenu::BodyHeightPx() const {
     if (overflow_) return body_limit_px_;
     if (max_visible_rows_ <= 0) return static_cast<float>(model_.HeightPx());
     return std::min(body_limit_px_ > 0 ? body_limit_px_ : static_cast<float>(model_.HeightPx()),
         model_.RowTopPx(std::min(max_visible_rows_, model_.Count())) + 4.0f * scale_);
 }
 
-float FluentMenu::ViewportPx() const {
+float GlassMenu::ViewportPx() const {
     return std::max(0.0f, BodyHeightPx());
 }
 
-float FluentMenu::MaxScrollPx() const {
+float GlassMenu::MaxScrollPx() const {
     return std::max(0.0f, static_cast<float>(model_.HeightPx()) - ViewportPx());
 }
 
-void FluentMenu::ApplyHeightLimit(float available_px) {
+void GlassMenu::ApplyHeightLimit(float available_px) {
     overflow_ = false;
     if (max_visible_rows_ > 0) {
         body_limit_px_ = std::max(model_.RowHeightPx(), available_px);
@@ -1218,7 +1218,7 @@ void FluentMenu::ApplyHeightLimit(float available_px) {
     scroll_y_ = std::clamp(scroll_y_, 0.0f, MaxScrollPx());
 }
 
-bool FluentMenu::ScrollTo(float y) {
+bool GlassMenu::ScrollTo(float y) {
     const float clamped = std::clamp(y, 0.0f, MaxScrollPx());
     if (std::abs(clamped - scroll_y_) < 0.01f) return false;
     scroll_y_ = clamped;
@@ -1231,7 +1231,7 @@ bool FluentMenu::ScrollTo(float y) {
     return true;
 }
 
-bool FluentMenu::ScrollRows(int rows) {
+bool GlassMenu::ScrollRows(int rows) {
     if (rows == 0 || model_.Count() == 0) return false;
     // First row whose top is at or below the viewport top; a half-hidden row
     // above it is the one a step up reveals.
@@ -1248,7 +1248,7 @@ bool FluentMenu::ScrollRows(int rows) {
     return ScrollTo(target == 0 ? 0.0f : model_.RowTopPx(target));
 }
 
-glass::ScrollbarSpec FluentMenu::BarSpec() const {
+glass::ScrollbarSpec GlassMenu::BarSpec() const {
     glass::ScrollbarSpec bar;
     const float top = static_cast<float>(ShadowMargin()) + FilterHeaderPx();
     const float right = static_cast<float>(ShadowMargin() + model_.WidthPx()) - 2.0f * scale_;
@@ -1263,7 +1263,7 @@ glass::ScrollbarSpec FluentMenu::BarSpec() const {
     return bar;
 }
 
-bool FluentMenu::BarPress(float x, float y) {
+bool GlassMenu::BarPress(float x, float y) {
     const glass::ScrollbarSpec bar = BarSpec();
     if (!glass::ScrollbarHitTest(bar, x, y)) return false;
     const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_);
@@ -1277,7 +1277,7 @@ bool FluentMenu::BarPress(float x, float y) {
     return true;
 }
 
-bool FluentMenu::BarDrag(float y) {
+bool GlassMenu::BarDrag(float y) {
     if (!bar_drag_) return false;
     const glass::ScrollbarSpec bar = BarSpec();
     const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_);
@@ -1285,11 +1285,11 @@ bool FluentMenu::BarDrag(float y) {
                                                 thumb.bottom - thumb.top, MaxScrollPx(), y, bar_grab_));
 }
 
-void FluentMenu::BarRelease() {
+void GlassMenu::BarRelease() {
     bar_drag_ = false;
 }
 
-bool FluentMenu::TickBar() {
+bool GlassMenu::TickBar() {
     const uint64_t now = ::pulse::ui::motion::NowMs();
     bar_fade_.KeepVisible(true);
     bar_fade_.SetHot(bar_hot_ || bar_drag_, now);
@@ -1310,7 +1310,7 @@ static bool FitOwnerWork(HWND owner, POINT anchor, int width, int margin, float 
     return true;
 }
 
-void FluentMenu::LayoutWindow(POINT screen_pt) {
+void GlassMenu::LayoutWindow(POINT screen_pt) {
     int w = model_.WidthPx() + ShadowMargin() * 2;
     int h = static_cast<int>(std::ceil(BodyHeightPx())) + (int)FilterHeaderPx() + ShadowMargin() * 2;
 
@@ -1422,16 +1422,16 @@ namespace {
 std::atomic<bool> g_menu_acrylic{false};
 }
 
-void FluentMenu::SetAcrylicEnabled(bool enabled) noexcept {
+void GlassMenu::SetAcrylicEnabled(bool enabled) noexcept {
     g_menu_acrylic.store(enabled, std::memory_order_relaxed);
     Compositor::SetFrameCopyEnabled(enabled);
 }
 
-bool FluentMenu::AcrylicEnabled() noexcept {
+bool GlassMenu::AcrylicEnabled() noexcept {
     return g_menu_acrylic.load(std::memory_order_relaxed);
 }
 
-bool FluentMenu::EnsurePlate(Surface& s, const D2D1_RECT_F& card, POINT origin,
+bool GlassMenu::EnsurePlate(Surface& s, const D2D1_RECT_F& card, POINT origin,
                              ID2D1Image* target) {
     ID2D1DeviceContext* dc = compositor_ ? compositor_->Dc() : nullptr;
     const int pw = static_cast<int>(std::ceil(card.right - card.left));
@@ -1463,7 +1463,7 @@ bool FluentMenu::EnsurePlate(Surface& s, const D2D1_RECT_F& card, POINT origin,
     return true;
 }
 
-ID2D1Bitmap* FluentMenu::IconBitmapFor(const common::MenuIconRef& pixels,
+ID2D1Bitmap* GlassMenu::IconBitmapFor(const common::MenuIconRef& pixels,
                                        ID2D1DeviceContext* dc) {
     if (!pixels || !pixels->Valid() || !dc) return nullptr;
     if (!icon_bitmaps_.empty() && icon_bitmaps_.front().context.get() != dc)
@@ -1499,7 +1499,7 @@ ID2D1Bitmap* FluentMenu::IconBitmapFor(const common::MenuIconRef& pixels,
     return icon_bitmaps_.back().bitmap.get();
 }
 
-bool FluentMenu::Surface::Contains(POINT client) const noexcept {
+bool GlassMenu::Surface::Contains(POINT client) const noexcept {
     if (card.right <= card.left || card.bottom <= card.top) return true; // not rendered yet
     const float x = static_cast<float>(client.x) + 0.5f;
     const float y = static_cast<float>(client.y) + 0.5f;
@@ -1510,7 +1510,7 @@ bool FluentMenu::Surface::Contains(POINT client) const noexcept {
     return dx * dx + dy * dy <= r * r;
 }
 
-bool FluentMenu::Render() {
+bool GlassMenu::Render() {
     // While the flyout is open its header row stays visually active even if
     // the pointer moved into the flyout window.
     const int hov = hover_row_ >= 0 ? hover_row_ : first_sub_.parent_row;
@@ -1518,14 +1518,14 @@ bool FluentMenu::Render() {
                          filter_fn_ != nullptr, surf_);
 }
 
-bool FluentMenu::RenderSub() {
+bool GlassMenu::RenderSub() {
     const size_t depth = SubmenuDepth();
     const SubmenuState* child = depth < deeper_subs_.size() ? deeper_subs_[depth].get() : nullptr;
     const int hover = sub_->hover >= 0 ? sub_->hover : child ? child->parent_row : -1;
     return RenderSurface(sub_->model, hover, sub_->hover_swatch, 0.0f, false, sub_->surf);
 }
 
-bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int hover_swatch,
+bool GlassMenu::RenderSurface(const GlassMenuModel& model, int hover_row, int hover_swatch,
                                float header_px, bool draw_filter_field, Surface& s) {
     ID2D1DeviceContext* dc = compositor_ ? compositor_->Dc() : nullptr;
     if (!dc || model.Count() == 0) return false;
@@ -1784,7 +1784,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
         const bool glide = !high_contrast;
         int plate_row = -1;
         if (glide && hover_row >= 0) {
-            const FluentMenuItem* hv = model.At(hover_row);
+            const GlassMenuItem* hv = model.At(hover_row);
             if (hv && hv->enabled && !hv->heading && hv->quick_swatches.empty()) plate_row = hover_row;
         }
         {
@@ -1831,7 +1831,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
         const float body_top = y;
         y += model.RowTopPx(0) - scroll;
         for (int i = 0; i < model.Count(); ++i) {
-            const FluentMenuItem* it = model.At(i);
+            const GlassMenuItem* it = model.At(i);
             // Rows scrolled wholly outside the clipped body are skipped.
             if ((main ? max_visible_rows_ > 0 : SubMaxScrollPx() > 0) &&
                 (y + model.RowHeightPx(i) < body_top - 4.0f * scale_ || y > body_top + body + 4.0f * scale_)) {
@@ -2207,7 +2207,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
     return s.Stage(dc, src_bmp);
 }
 
-bool FluentMenu::Surface::Stage(ID2D1DeviceContext* dc, ID2D1Bitmap1* image) {
+bool GlassMenu::Surface::Stage(ID2D1DeviceContext* dc, ID2D1Bitmap1* image) {
     const auto size = image->GetPixelSize();
     const int width = static_cast<int>(size.width), height = static_cast<int>(size.height);
     // Reuse one readback and top-down DIB per menu, submenu or tooltip.
@@ -2247,7 +2247,7 @@ bool FluentMenu::Surface::Stage(ID2D1DeviceContext* dc, ID2D1Bitmap1* image) {
     return true;
 }
 
-void FluentMenu::AbortNativePresentation() {
+void GlassMenu::AbortNativePresentation() {
     result_ = 0;
     open_ = false;
     animating_out_ = false;
@@ -2261,7 +2261,7 @@ void FluentMenu::AbortNativePresentation() {
     native_acrylic_active_ = false;
 }
 
-void FluentMenu::Present(BYTE alpha, int y_offset_px) {
+void GlassMenu::Present(BYTE alpha, int y_offset_px) {
     if (native_acrylic_active_) {
         const HRESULT hr = surf_.native.Present(compositor_->Dc(), surf_.target.get(), {base_x_, base_y_}, (corner_radius_dip_ > 0.0f ? corner_radius_dip_ : MakeTheme(dark_, accent_).radius_flyout) * scale_);
         if (FAILED(hr)) { LogWindowMaterial("menu native Present hr=0x%08X", static_cast<unsigned>(hr)); AbortNativePresentation(); }
@@ -2285,7 +2285,7 @@ void FluentMenu::Present(BYTE alpha, int y_offset_px) {
         PlaceFilterEdit(y_offset_px);
 }
 
-void FluentMenu::PresentSub(BYTE alpha) {
+void GlassMenu::PresentSub(BYTE alpha) {
     if (native_acrylic_active_) {
         const HRESULT hr = sub_->surf.native.Present(compositor_->Dc(), sub_->surf.target.get(), {sub_->x, sub_->y}, (corner_radius_dip_ > 0.0f ? corner_radius_dip_ : MakeTheme(dark_, accent_).radius_flyout) * scale_);
         if (FAILED(hr)) { LogWindowMaterial("menu native sub Present hr=0x%08X", static_cast<unsigned>(hr)); AbortNativePresentation(); }
@@ -2296,7 +2296,7 @@ void FluentMenu::PresentSub(BYTE alpha) {
         CloseSubmenusFrom(SubmenuDepth());
 }
 
-bool FluentMenu::EnsureSubWindow() {
+bool GlassMenu::EnsureSubWindow() {
     if (sub_->hwnd) return true;
     if (!hwnd_) return false;
     // Same class as the main popup (registered in EnsureWindow); the shared
@@ -2309,19 +2309,19 @@ bool FluentMenu::EnsureSubWindow() {
     return sub_->hwnd != nullptr;
 }
 
-size_t FluentMenu::SubmenuDepth() const {
+size_t GlassMenu::SubmenuDepth() const {
     for (size_t i = 0; i < deeper_subs_.size(); ++i)
         if (deeper_subs_[i].get() == sub_) return i + 1;
     return 0;
 }
 
-FluentMenu::SubmenuState* FluentMenu::SubmenuAt(size_t depth) {
+GlassMenu::SubmenuState* GlassMenu::SubmenuAt(size_t depth) {
     if (depth == 0) return &first_sub_;
     while (deeper_subs_.size() < depth) deeper_subs_.push_back(std::make_unique<SubmenuState>());
     return deeper_subs_[depth - 1].get();
 }
 
-void FluentMenu::SelectDeepestSubmenu() {
+void GlassMenu::SelectDeepestSubmenu() {
     sub_ = &first_sub_;
     for (const auto& state : deeper_subs_) {
         if (state->parent_row < 0) break;
@@ -2329,7 +2329,7 @@ void FluentMenu::SelectDeepestSubmenu() {
     }
 }
 
-void FluentMenu::CloseSubmenusFrom(size_t depth) {
+void GlassMenu::CloseSubmenusFrom(size_t depth) {
     for (size_t i = depth; i <= deeper_subs_.size(); ++i) {
         auto* state = SubmenuAt(i);
         state->parent_row = state->hover = state->hover_swatch = state->pending_row = -1;
@@ -2347,13 +2347,13 @@ void FluentMenu::CloseSubmenusFrom(size_t depth) {
     }
 }
 
-void FluentMenu::HideSubWindow() {
+void GlassMenu::HideSubWindow() {
     sub_pending_row_ = -1;
     CloseSubmenusFrom(0);
     sub_ = &first_sub_;
 }
 
-bool FluentMenu::TickSubMotion() {
+bool GlassMenu::TickSubMotion() {
     if (!sub_->animating || sub_->parent_row < 0) return false;
     const float e = std::chrono::duration<float, std::milli>(
         std::chrono::steady_clock::now() - sub_->anim_start).count();
@@ -2372,7 +2372,7 @@ bool FluentMenu::TickSubMotion() {
     return !done;
 }
 
-HWND FluentMenu::SubmenuWheelTarget(POINT screen_pt) const {
+HWND GlassMenu::SubmenuWheelTarget(POINT screen_pt) const {
     const auto hit = [&](const SubmenuState& state) -> HWND {
         RECT r{};
         if (state.parent_row < 0 || !IsWindowVisible(state.hwnd) || !GetWindowRect(state.hwnd, &r))
@@ -2387,11 +2387,11 @@ HWND FluentMenu::SubmenuWheelTarget(POINT screen_pt) const {
     return hit(first_sub_);
 }
 
-float FluentMenu::SubMaxScrollPx() const {
+float GlassMenu::SubMaxScrollPx() const {
     return (std::max)(0.0f, static_cast<float>(sub_->model.HeightPx()) - sub_->viewport_px);
 }
 
-bool FluentMenu::ScrollSubTo(float offset, bool keep_hover) {
+bool GlassMenu::ScrollSubTo(float offset, bool keep_hover) {
     offset = std::clamp(offset, 0.0f, SubMaxScrollPx());
     if (std::abs(offset - sub_->scroll_y) < 0.01f) return false;
     sub_->scroll_y = offset;
@@ -2403,7 +2403,7 @@ bool FluentMenu::ScrollSubTo(float offset, bool keep_hover) {
     return true;
 }
 
-bool FluentMenu::ScrollSubRows(int rows) {
+bool GlassMenu::ScrollSubRows(int rows) {
     const auto& model = sub_->model;
     if (!rows || model.Count() <= 0 || SubMaxScrollPx() <= 0.0f) return false;
     int first = 0;
@@ -2412,7 +2412,7 @@ bool FluentMenu::ScrollSubRows(int rows) {
     return ScrollSubTo(target == 0 ? 0.0f : model.RowTopPx(target));
 }
 
-void FluentMenu::SetSubKeyboardHover(int row, int swatch) {
+void GlassMenu::SetSubKeyboardHover(int row, int swatch) {
     sub_->hover = row;
     sub_->hover_swatch = swatch;
     if (row >= 0 && SubMaxScrollPx() > 0.0f) {
@@ -2425,7 +2425,7 @@ void FluentMenu::SetSubKeyboardHover(int row, int swatch) {
     if (RenderSub()) PresentSub(255);
 }
 
-glass::ScrollbarSpec FluentMenu::SubBarSpec() const {
+glass::ScrollbarSpec GlassMenu::SubBarSpec() const {
     glass::ScrollbarSpec bar;
     const float top = static_cast<float>(ShadowMargin());
     const float right = static_cast<float>(ShadowMargin() + sub_->model.WidthPx()) - 2.0f * scale_;
@@ -2440,7 +2440,7 @@ glass::ScrollbarSpec FluentMenu::SubBarSpec() const {
     return bar;
 }
 
-bool FluentMenu::SubBarPress(float x, float y) {
+bool GlassMenu::SubBarPress(float x, float y) {
     const auto bar = SubBarSpec();
     if (!glass::ScrollbarHitTest(bar, x, y)) return false;
     const auto thumb = glass::ScrollbarThumbRect(bar, scale_);
@@ -2451,7 +2451,7 @@ bool FluentMenu::SubBarPress(float x, float y) {
     return true;
 }
 
-bool FluentMenu::SubBarDrag(float y) {
+bool GlassMenu::SubBarDrag(float y) {
     const auto bar = SubBarSpec();
     const auto thumb = glass::ScrollbarThumbRect(bar, scale_);
     return ScrollSubTo(glass::ScrollbarDragOffset(bar.viewport.top, bar.viewport.bottom - bar.viewport.top,
@@ -2460,7 +2460,7 @@ bool FluentMenu::SubBarDrag(float y) {
 
 // Opens a cascading flyout for a row, anchored to its parent card's right
 // edge (flips to the left when the work area runs out).
-void FluentMenu::OpenPendingSubmenu(size_t depth, std::chrono::steady_clock::time_point now) {
+void GlassMenu::OpenPendingSubmenu(size_t depth, std::chrono::steady_clock::time_point now) {
     if (sub_->pending_row < 0 ||
         std::chrono::duration<double, std::milli>(now - sub_->pending_since).count() < sub_->pending_delay_ms)
         return;
@@ -2469,11 +2469,11 @@ void FluentMenu::OpenPendingSubmenu(size_t depth, std::chrono::steady_clock::tim
     if (row == sub_->hover) OpenSubmenu(row, depth + 1);
 }
 
-void FluentMenu::OpenSubmenu(int row, size_t depth) {
+void GlassMenu::OpenSubmenu(int row, size_t depth) {
     MenuFirstFrameTimer first_frame("submenu");
     SubmenuState* parent = depth > 0 ? SubmenuAt(depth - 1) : nullptr;
-    const FluentMenuModel& parent_model = parent ? parent->model : model_;
-    const FluentMenuItem* it = parent_model.At(row);
+    const GlassMenuModel& parent_model = parent ? parent->model : model_;
+    const GlassMenuItem* it = parent_model.At(row);
     if (!it || !it->enabled || it->children.empty() || !compositor_) return;
     sub_ = SubmenuAt(depth);
     if (row == sub_->parent_row && !refreshing_sub_) return; // already showing this row's children
@@ -2592,7 +2592,7 @@ void FluentMenu::OpenSubmenu(int row, size_t depth) {
             it->placement_key == L"pulse:context-more", surf_.glass_plate_painted, sub_->surf.glass_plate_painted);
 }
 
-void FluentMenu::CloseSubmenu() {
+void GlassMenu::CloseSubmenu() {
     const bool was_open = sub_->parent_row >= 0;
     const size_t depth = SubmenuDepth();
     const int parent_row = sub_->parent_row;
@@ -2606,13 +2606,13 @@ void FluentMenu::CloseSubmenu() {
     if (was_open && open_ && !animating_out_ && Render()) Present(present_alpha_, present_offset_);
 }
 
-void FluentMenu::OnSubMouse(POINT client_pt, bool button_up) {
+void GlassMenu::OnSubMouse(POINT client_pt, bool button_up) {
     if (!open_ || animating_out_ || sub_->parent_row < 0) return;
     const float y = (float)client_pt.y - (float)ShadowMargin();
     if (glass::ScrollbarHitTest(SubBarSpec(), static_cast<float>(client_pt.x), static_cast<float>(client_pt.y)))
         return;
     int row = y >= 0 && y < sub_->viewport_px ? sub_->model.HitTestRow(y + sub_->scroll_y) : -1;
-    const FluentMenuItem* it = sub_->model.At(row);
+    const GlassMenuItem* it = sub_->model.At(row);
     if (it && (!it->enabled || (it->heading && !it->trailing_command))) {
         row = -1;
         it = nullptr;
@@ -2686,12 +2686,12 @@ void FluentMenu::OnSubMouse(POINT client_pt, bool button_up) {
     }
 }
 
-void FluentMenu::OnMouse(POINT client_pt, bool button_up) {
+void GlassMenu::OnMouse(POINT client_pt, bool button_up) {
     if (!open_ || animating_out_) return;
     float y = (float)client_pt.y - (float)ShadowMargin() - FilterHeaderPx();
     const float body_h = BodyHeightPx();
     int row = y >= 0 && y < body_h ? model_.HitTestRow(y + scroll_y_) : -1;
-    const FluentMenuItem* it = model_.At(row);
+    const GlassMenuItem* it = model_.At(row);
     const int trailing = TrailingCommandAt(it, static_cast<float>(client_pt.x),
         static_cast<float>(ShadowMargin() + model_.WidthPx()), scale_);
     const bool flyout_header = it && it->enabled && !it->children.empty() && !trailing;
@@ -2751,13 +2751,13 @@ void FluentMenu::OnMouse(POINT client_pt, bool button_up) {
 
 // The pointer moves from its previous point into the triangle spanned by that
 // point and the open flyout's near edge (6 px beyond its top and bottom).
-bool FluentMenu::AimingAtFlyout(POINT p) const {
+bool GlassMenu::AimingAtFlyout(POINT p) const {
     if (!has_last_pointer_ || first_sub_.parent_row < 0 || !first_sub_.hwnd) return false;
     return AimingAtWindow(first_sub_.hwnd, last_pointer_, p);
 }
 
 // Same test for any cascade level; `from` is the previous pointer position.
-bool FluentMenu::AimingAtWindow(HWND flyout, POINT from, POINT p) const {
+bool GlassMenu::AimingAtWindow(HWND flyout, POINT from, POINT p) const {
     RECT r{};
     if (!flyout || !GetWindowRect(flyout, &r)) return false;
     const int margin = ShadowMargin();
@@ -2776,9 +2776,9 @@ bool FluentMenu::AimingAtWindow(HWND flyout, POINT from, POINT p) const {
     return !(neg && pos) && (p.x != a.x || p.y != a.y);
 }
 
-void FluentMenu::RefreshFirstSubmenu() {
+void GlassMenu::RefreshFirstSubmenu() {
     const int row = first_sub_.parent_row;
-    const FluentMenuItem* it = model_.At(row);
+    const GlassMenuItem* it = model_.At(row);
     if (row < 0 || !it || it->children.empty()) return;
     const int hover = first_sub_.hover;
     const float scroll = first_sub_.scroll_y;
@@ -2795,7 +2795,7 @@ void FluentMenu::RefreshFirstSubmenu() {
     if (RenderSub()) PresentSub(255);
 }
 
-void FluentMenu::UpdateTooltip(int row, const FluentMenuModel* source) {
+void GlassMenu::UpdateTooltip(int row, const GlassMenuModel* source) {
     const auto& rows = source ? *source : model_;
     const auto* item = rows.At(row);
     // Ellipsized labels (long Explorer verbs) show their full text.
@@ -2840,7 +2840,7 @@ void FluentMenu::UpdateTooltip(int row, const FluentMenuModel* source) {
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 
-bool FluentMenu::RenderTip(const std::wstring& text) {
+bool GlassMenu::RenderTip(const std::wstring& text) {
     ID2D1DeviceContext* dc = compositor_ ? compositor_->Dc() : nullptr;
     IDWriteFactory2* dwrite = compositor_ ? compositor_->DwriteFactory() : nullptr;
     ComPtr<IDWriteTextFormat> scaled_fmt = MakeFormat(dwrite, 12.0f * scale_);
@@ -2926,9 +2926,9 @@ bool FluentMenu::RenderTip(const std::wstring& text) {
     return tip.Stage(dc, tip.target.get());
 }
 
-void FluentMenu::UpdateHover(int row, int swatch) {
+void GlassMenu::UpdateHover(int row, int swatch) {
     if (row >= 0) {
-        const FluentMenuItem* it = model_.At(row);
+        const GlassMenuItem* it = model_.At(row);
         if (it && (!it->enabled || (it->heading && !it->trailing_command))) {
             row = -1;
             swatch = -1;
@@ -2945,7 +2945,7 @@ void FluentMenu::UpdateHover(int row, int swatch) {
     if (row >= 0 && Scrollable()) {
         const float top = model_.RowTopPx(row);
         // The first row of a palette group brings its heading along.
-        const FluentMenuItem* above = model_.At(row - 1);
+        const GlassMenuItem* above = model_.At(row - 1);
         const float reveal = above && above->heading ? model_.RowTopPx(row - 1) : top;
         if (reveal < scroll_y_) scroll_y_ = reveal <= model_.RowTopPx(0) + 0.5f ? 0.0f : reveal;
         if (top + model_.RowHeightPx(row) > scroll_y_ + ViewportPx())
@@ -2955,12 +2955,12 @@ void FluentMenu::UpdateHover(int row, int swatch) {
     if (Render()) Present(present_alpha_, present_offset_);
 }
 
-int FluentMenu::HitTestSwatch(int row, float client_x) const {
+int GlassMenu::HitTestSwatch(int row, float client_x) const {
     return HitTestSwatch(model_, row, client_x);
 }
 
-int FluentMenu::HitTestSwatch(const FluentMenuModel& model, int row, float client_x) const {
-    const FluentMenuItem* item = model.At(row);
+int GlassMenu::HitTestSwatch(const GlassMenuModel& model, int row, float client_x) const {
+    const GlassMenuItem* item = model.At(row);
     if (!item || !item->enabled || item->quick_swatches.empty()) return -1;
     const auto strip = LayoutSwatches(*item, static_cast<float>(model.WidthPx()),
                                      static_cast<float>(ShadowMargin()), scale_);
@@ -2971,18 +2971,18 @@ int FluentMenu::HitTestSwatch(const FluentMenuModel& model, int row, float clien
     return -1;
 }
 
-int FluentMenu::InvokeRow(int row) {
-    const FluentMenuItem* it = model_.At(row);
+int GlassMenu::InvokeRow(int row) {
+    const GlassMenuItem* it = model_.At(row);
     if (!it || !it->enabled) return 0;
     return it->heading ? it->trailing_command : it->command;
 }
 
-int FluentMenu::InvokeAt(int row, float client_x) const {
+int GlassMenu::InvokeAt(int row, float client_x) const {
     return InvokeAt(model_, row, client_x);
 }
 
-int FluentMenu::InvokeAt(const FluentMenuModel& model, int row, float client_x) const {
-    const FluentMenuItem* item = model.At(row);
+int GlassMenu::InvokeAt(const GlassMenuModel& model, int row, float client_x) const {
+    const GlassMenuItem* item = model.At(row);
     if (const int trailing = TrailingCommandAt(item, client_x,
             static_cast<float>(ShadowMargin() + model.WidthPx()), scale_)) return trailing;
     if (!item || !item->enabled || item->quick_swatches.empty())
@@ -2992,7 +2992,7 @@ int FluentMenu::InvokeAt(const FluentMenuModel& model, int row, float client_x) 
     return item->command;
 }
 
-bool FluentMenu::HandleMnemonicKey(const MSG& msg) {
+bool GlassMenu::HandleMnemonicKey(const MSG& msg) {
     if (filter_fn_ || animating_out_ || !open_) return false;
     if (msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN) return false;
     if (GetKeyState(VK_CONTROL) & 0x8000) return false; // Ctrl+C etc. stay app shortcuts
@@ -3014,12 +3014,12 @@ bool FluentMenu::HandleMnemonicKey(const MSG& msg) {
     // Keys go to the flyout only once it has a highlighted row, like native
     // menus: a flyout merely opened by hovering leaves the parent current.
     const bool in_sub = sub_->parent_row >= 0 && sub_->hover >= 0;
-    const FluentMenuModel& model = in_sub ? sub_->model : model_;
+    const GlassMenuModel& model = in_sub ? sub_->model : model_;
     const auto targets = FindMenuMnemonic(model.Items(), latin, layout);
     if (targets.empty()) return true;
     if (targets.size() == 1) {
         const MenuMnemonicTarget target = targets.front();
-        const FluentMenuItem* item = model.At(target.row);
+        const GlassMenuItem* item = model.At(target.row);
         if (!item) return true;
         if (target.swatch >= 0) {
             result_ = item->quick_swatches[static_cast<size_t>(target.swatch)].command;
@@ -3046,7 +3046,7 @@ bool FluentMenu::HandleMnemonicKey(const MSG& msg) {
     return true;
 }
 
-float FluentMenu::FilterHeaderPx() const {
+float GlassMenu::FilterHeaderPx() const {
     if (!filter_fn_ || external_edit_) return 0.0f;
     if (anchor_to_rect_) {
         const float h = static_cast<float>(anchor_rect_.bottom - anchor_rect_.top);
@@ -3055,19 +3055,19 @@ float FluentMenu::FilterHeaderPx() const {
     return 44.0f * scale_;
 }
 
-bool FluentMenu::IsPaletteHwnd(HWND hwnd) const {
+bool GlassMenu::IsPaletteHwnd(HWND hwnd) const {
     if (!hwnd) return false;
     if (hwnd == hwnd_ || hwnd == edit_ || hwnd == external_edit_ || hwnd == first_sub_.hwnd) return true;
     for (const auto& state : deeper_subs_) if (hwnd == state->hwnd) return true;
     return false;
 }
 
-std::wstring FluentMenu::FilterPlaceholder() const {
+std::wstring GlassMenu::FilterPlaceholder() const {
     return filter_placeholder_.empty()
         ? pulse::l10n::Get(pulse::l10n::StringId::TabMenuSearch) : filter_placeholder_;
 }
 
-bool FluentMenu::EnsureFilterEdit() {
+bool GlassMenu::EnsureFilterEdit() {
     if (!filter_fn_ || !hwnd_ || external_edit_) return false;
     // The menu outlives settings changes: follow the interface font size.
     if (!edit_font_ || edit_font_generation_ != typography::Generation() ||
@@ -3099,7 +3099,7 @@ bool FluentMenu::EnsureFilterEdit() {
     return true;
 }
 
-void FluentMenu::ApplyFilterLead() {
+void GlassMenu::ApplyFilterLead() {
     if (!edit_) return;
     if (filter_lead_.empty()) {
         RemovePropW(edit_, L"Pulse.EditLead");
@@ -3119,7 +3119,7 @@ void FluentMenu::ApplyFilterLead() {
     else SetPropW(edit_, L"Pulse.EditTail", const_cast<wchar_t*>(filter_lead_hint_.c_str()));
 }
 
-RECT FluentMenu::FilterEditBoundsPx(float card_drop) const {
+RECT GlassMenu::FilterEditBoundsPx(float card_drop) const {
     const float s = scale_, margin = static_cast<float>(ShadowMargin());
     const float header = FilterHeaderPx();
     const float left = margin + (anchor_to_rect_ ? 12.0f : 42.0f) * s;
@@ -3133,7 +3133,7 @@ RECT FluentMenu::FilterEditBoundsPx(float card_drop) const {
     return {x, y, x + (std::max)(40L, std::lround(right - left)), y + line_h};
 }
 
-void FluentMenu::PlacePaintedFilterEdit(const RECT& bounds) {
+void GlassMenu::PlacePaintedFilterEdit(const RECT& bounds) {
     RECT old{};
     GetWindowRect(edit_, &old);
     MapWindowPoints(nullptr, hwnd_, reinterpret_cast<POINT*>(&old), 2);
@@ -3142,7 +3142,7 @@ void FluentMenu::PlacePaintedFilterEdit(const RECT& bounds) {
                  bounds.bottom - bounds.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 
-void FluentMenu::PlaceFilterEdit(int y_offset_px) {
+void GlassMenu::PlaceFilterEdit(int y_offset_px) {
     if (!edit_ || !filter_fn_ || external_edit_ || filter_parent_painted_) return;
     const float s = scale_;
     int x = 0, y = 0, w = 40, cell_h = 18;
@@ -3174,11 +3174,11 @@ void FluentMenu::PlaceFilterEdit(int y_offset_px) {
     SetWindowPos(edit_, HWND_TOP, client.x, client.y, w, line_h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 
-void FluentMenu::HideFilterEdit() {
+void GlassMenu::HideFilterEdit() {
     if (edit_ && IsWindow(edit_)) ShowWindow(edit_, SW_HIDE);
 }
 
-void FluentMenu::SyncFilterFromEdit() {
+void GlassMenu::SyncFilterFromEdit() {
     const HWND edit = external_edit_ ? external_edit_ : edit_;
     if (!edit || !filter_fn_) return;
     const int length = GetWindowTextLengthW(edit);
@@ -3193,7 +3193,7 @@ void FluentMenu::SyncFilterFromEdit() {
     RefreshFilter();
 }
 
-bool FluentMenu::TakeEmptyFilterKey(const std::wstring& typed) {
+bool GlassMenu::TakeEmptyFilterKey(const std::wstring& typed) {
     if (!filter_query_.empty() || typed.size() != 1) return false;
     for (const auto& [key, command] : empty_filter_keys_) {
         if (key != typed[0]) continue;
@@ -3204,9 +3204,9 @@ bool FluentMenu::TakeEmptyFilterKey(const std::wstring& typed) {
     return false;
 }
 
-LRESULT CALLBACK FluentMenu::ExternalFilterEditProc(HWND hwnd, UINT msg, WPARAM wParam,
+LRESULT CALLBACK GlassMenu::ExternalFilterEditProc(HWND hwnd, UINT msg, WPARAM wParam,
         LPARAM lParam, UINT_PTR, DWORD_PTR data) {
-    auto* self = reinterpret_cast<FluentMenu*>(data);
+    auto* self = reinterpret_cast<GlassMenu*>(data);
     if (msg == WM_IME_STARTCOMPOSITION) self->filter_composing_ = true;
     if (msg == WM_IME_ENDCOMPOSITION) self->filter_composing_ = false;
     if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && self->HandleFilterKey(msg, wParam))
@@ -3220,9 +3220,9 @@ LRESULT CALLBACK FluentMenu::ExternalFilterEditProc(HWND hwnd, UINT msg, WPARAM 
     return result;
 }
 
-LRESULT CALLBACK FluentMenu::FilterEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
+LRESULT CALLBACK GlassMenu::FilterEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
                                             UINT_PTR, DWORD_PTR dwRefData) {
-    auto* self = reinterpret_cast<FluentMenu*>(dwRefData);
+    auto* self = reinterpret_cast<GlassMenu*>(dwRefData);
     if (!self) return DefSubclassProc(hwnd, msg, wParam, lParam);
     // Menu-specific: IME state, navigation keys and live filtering.
     if (msg == WM_IME_STARTCOMPOSITION) self->filter_composing_ = true;
@@ -3261,7 +3261,7 @@ LRESULT CALLBACK FluentMenu::FilterEditProc(HWND hwnd, UINT msg, WPARAM wParam, 
     return result;
 }
 
-bool FluentMenu::AppendFilterChar(wchar_t ch) {
+bool GlassMenu::AppendFilterChar(wchar_t ch) {
     if (!filter_fn_ || ch < 32 || ch == 127) return false;
     if (TakeEmptyFilterKey(std::wstring(1, ch))) return true;
     filter_query_.push_back(ch);
@@ -3269,7 +3269,7 @@ bool FluentMenu::AppendFilterChar(wchar_t ch) {
     return true;
 }
 
-void FluentMenu::PasteFilterText() {
+void GlassMenu::PasteFilterText() {
     if (!filter_fn_ || !OpenClipboard(hwnd_ ? hwnd_ : owner_)) return;
     HANDLE data = GetClipboardData(CF_UNICODETEXT);
     if (data) {
@@ -3284,7 +3284,7 @@ void FluentMenu::PasteFilterText() {
     CloseClipboard();
 }
 
-bool FluentMenu::HandleFilterKey(UINT msg, WPARAM wParam) {
+bool GlassMenu::HandleFilterKey(UINT msg, WPARAM wParam) {
     if (filter_composing_) return false;
     if (!filter_fn_ || animating_out_) return false;
     if (msg == WM_CHAR || msg == WM_SYSCHAR)
@@ -3314,7 +3314,7 @@ bool FluentMenu::HandleFilterKey(UINT msg, WPARAM wParam) {
             return true;
         }
         if (wParam == VK_RETURN || wParam == VK_RIGHT) {
-            const FluentMenuItem* child = sub_->model.At(sub_->hover);
+            const GlassMenuItem* child = sub_->model.At(sub_->hover);
             if (child && child->enabled && !child->children.empty()) {
                 OpenSubmenu(sub_->hover, SubmenuDepth() + 1);
                 SetSubKeyboardHover(sub_->model.FirstEnabled());
@@ -3326,7 +3326,7 @@ bool FluentMenu::HandleFilterKey(UINT msg, WPARAM wParam) {
         }
     }
     if (wParam == VK_RIGHT || wParam == VK_RETURN) {
-        const FluentMenuItem* row = hover_row_ >= 0 ? model_.At(hover_row_) : nullptr;
+        const GlassMenuItem* row = hover_row_ >= 0 ? model_.At(hover_row_) : nullptr;
         bool caret_at_end = true;  // → still moves the caret inside the text
         if (wParam == VK_RIGHT) {
             const HWND edit = external_edit_ ? external_edit_ : edit_;
@@ -3361,7 +3361,7 @@ bool FluentMenu::HandleFilterKey(UINT msg, WPARAM wParam) {
     if (wParam == VK_RETURN) {
         int cmd = 0;
         if (hover_row_ >= 0) {
-            const FluentMenuItem* it = model_.At(hover_row_);
+            const GlassMenuItem* it = model_.At(hover_row_);
             cmd = it && it->enabled && hover_swatch_ >= 0 &&
                           static_cast<size_t>(hover_swatch_) < it->quick_swatches.size()
                       ? it->quick_swatches[static_cast<size_t>(hover_swatch_)].command
@@ -3394,7 +3394,7 @@ bool FluentMenu::HandleFilterKey(UINT msg, WPARAM wParam) {
     return false;
 }
 
-void FluentMenu::HideRootWindow() {
+void GlassMenu::HideRootWindow() {
     ResetMaterialRefresh();
     if (!hwnd_ || !IsWindow(hwnd_)) return;
     const HWND foreground = GetForegroundWindow();
@@ -3409,7 +3409,7 @@ void FluentMenu::HideRootWindow() {
     ShowWindow(hwnd_, SW_HIDE);
 }
 
-int FluentMenu::RunModalLoop() {
+int GlassMenu::RunModalLoop() {
     MSG msg{};
     const HWND initial_foreground = GetForegroundWindow();
     const HWND owner_root = owner_ ? GetAncestor(owner_, GA_ROOT) : nullptr;
@@ -3659,7 +3659,7 @@ int FluentMenu::RunModalLoop() {
                         swallow = true;
                     } else if (!filter_fn_ && msg.wParam == VK_RETURN) {
                         if (sub_->parent_row >= 0) {
-                            const FluentMenuItem* child = sub_->model.At(sub_->hover);
+                            const GlassMenuItem* child = sub_->model.At(sub_->hover);
                             if (child && child->enabled && !child->children.empty()) {
                                 OpenSubmenu(sub_->hover, SubmenuDepth() + 1);
                                 SetSubKeyboardHover(sub_->model.FirstEnabled());
@@ -3668,7 +3668,7 @@ int FluentMenu::RunModalLoop() {
                                 Dismiss();
                             }
                         } else if (hover_row_ >= 0) {
-                            const FluentMenuItem* hov = model_.At(hover_row_);
+                            const GlassMenuItem* hov = model_.At(hover_row_);
                             if (hov && hov->enabled && !hov->children.empty()) {
                                 OpenSubmenu(hover_row_);
                                 SetSubKeyboardHover(sub_->model.FirstEnabled());
@@ -3733,7 +3733,7 @@ int FluentMenu::RunModalLoop() {
     return result_;
 }
 
-int FluentMenu::TrackDropdown(RECT control_rect, std::vector<FluentMenuItem> items) {
+int GlassMenu::TrackDropdown(RECT control_rect, std::vector<GlassMenuItem> items) {
     SetDropdownRect(control_rect);
     for (auto& item : items) {
         if (item.checked) item.glyph = L"\xE73E";
@@ -3741,7 +3741,7 @@ int FluentMenu::TrackDropdown(RECT control_rect, std::vector<FluentMenuItem> ite
     return TrackPopup({control_rect.left, control_rect.bottom}, std::move(items));
 }
 
-int FluentMenu::TrackPopup(POINT screen_pt, std::vector<FluentMenuItem> items,
+int GlassMenu::TrackPopup(POINT screen_pt, std::vector<GlassMenuItem> items,
                            FilterFn filter, bool top_center) {
     struct MaterialSession {
         std::function<void(bool)> track;
@@ -3985,13 +3985,13 @@ int FluentMenu::TrackPopup(POINT screen_pt, std::vector<FluentMenuItem> items,
     return popup_result;
 }
 
-void FluentMenu::RefreshFilter() {
+void GlassMenu::RefreshFilter() {
     if (!filter_fn_ || !compositor_) return;
     auto items = filter_fn_(filter_query_);
     scroll_y_ = 0.0f;
     UpdateTooltip(-1);
     if (items.empty()) {
-        FluentMenuItem none;
+        GlassMenuItem none;
         none.text = filter_query_.empty() ? pulse::l10n::Get(pulse::l10n::StringId::MenuTypeSearch).c_str() : pulse::l10n::Get(pulse::l10n::StringId::MenuNoMatch).c_str();
         none.enabled = false;
         items.push_back(std::move(none));
@@ -4007,17 +4007,17 @@ void FluentMenu::RefreshFilter() {
     // an external search field owns input, selection and IME composition.
 }
 
-void FluentMenu::RequestFilterRefresh() {
+void GlassMenu::RequestFilterRefresh() {
     if (hwnd_ && open_) PostMessageW(hwnd_, WM_APP, 0, 0);
 }
 
-void FluentMenu::NotifyMaterialFrame() {
+void GlassMenu::NotifyMaterialFrame() {
     if (!open_ || !hwnd_ || (!material_painter_ && !popup_ink_provider_) || material_retry_pending_) return;
     // Coalesce emitted frames, not time. A 16ms USER timer halves 120Hz updates.
     if (PostMessageW(hwnd_, kPresentedMaterialFrame, 0, 0)) material_retry_pending_ = true;
 }
 
-void FluentMenu::RequestMaterialRefresh() {
+void GlassMenu::RequestMaterialRefresh() {
     if (!hwnd_ || material_retry_pending_ || material_retries_left_ == 0) return;
     if (SetTimer(hwnd_, kMaterialRetryTimer, 16, nullptr)) {
         --material_retries_left_;
@@ -4025,36 +4025,36 @@ void FluentMenu::RequestMaterialRefresh() {
     }
 }
 
-void FluentMenu::ResetMaterialRefresh() {
+void GlassMenu::ResetMaterialRefresh() {
     if (hwnd_) KillTimer(hwnd_, kMaterialRetryTimer);
     material_retry_pending_ = false;
     material_retries_left_ = 16;
 }
 
-float FluentMenu::ReflowMs() const {
+float GlassMenu::ReflowMs() const {
     return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - reflow_.start).count();
 }
 
-float FluentMenu::BumpMs() const {
+float GlassMenu::BumpMs() const {
     return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - reflow_.bump_start).count();
 }
 
-float FluentMenu::ReflowSlide() const {
+float GlassMenu::ReflowSlide() const {
     return ::pulse::ui::motion::SpringProgress(::pulse::ui::motion::spring::Smooth, ReflowMs());
 }
 
-float FluentMenu::ReflowShiftPx(int row) const {
+float GlassMenu::ReflowShiftPx(int row) const {
     if (!reflow_.active || row < 0 || row >= static_cast<int>(reflow_.from_dy.size())) return 0.0f;
     return reflow_.from_dy[static_cast<size_t>(row)] * (1.0f - ReflowSlide());
 }
 
-float FluentMenu::ReflowBodyPx() const {
+float GlassMenu::ReflowBodyPx() const {
     const float to = BodyHeightPx();
     if (!reflow_.active) return to;
     return reflow_.from_body + (to - reflow_.from_body) * ReflowSlide();
 }
 
-bool FluentMenu::TickReflow() {
+bool GlassMenu::TickReflow() {
     if (!reflow_.active) return false;
     const float settle = static_cast<float>(::pulse::ui::motion::SpringSettleMs(::pulse::ui::motion::spring::Smooth));
     if (ReflowMs() >= (std::max)(kReflowGlowDelayMs + 1100.0f, settle) && (reflow_.bump_row < 0 || BumpMs() >= 420.0f))
@@ -4062,12 +4062,12 @@ bool FluentMenu::TickReflow() {
     return true;
 }
 
-bool FluentMenu::TryReflow(std::vector<FluentMenuItem>& items, bool animate) {
-    const std::vector<FluentMenuItem>& old = model_.Items();
+bool GlassMenu::TryReflow(std::vector<GlassMenuItem>& items, bool animate) {
+    const std::vector<GlassMenuItem>& old = model_.Items();
     const size_t n = old.size(), m = items.size();
     if (n == 0 || m == 0 || n * m > 40000) return false;
     // Rows match by label (longest common run); the rest were inserted or removed.
-    const auto same = [](const FluentMenuItem& a, const FluentMenuItem& b) {
+    const auto same = [](const GlassMenuItem& a, const GlassMenuItem& b) {
         if (!a.placement_key.empty() || !b.placement_key.empty()) return a.placement_key == b.placement_key;
         return a.heading == b.heading && a.quick_swatches.empty() == b.quick_swatches.empty() && a.text == b.text;
     };
@@ -4093,7 +4093,7 @@ bool FluentMenu::TryReflow(std::vector<FluentMenuItem>& items, bool animate) {
     const size_t matched = at(0, 0);
     if (matched == n && matched == m) return false;      // same rows: patched in place
     if (matched == n && new_of_old[n - 1] == static_cast<int>(n - 1)) return false;  // appended: PatchGrow
-    const auto is_native_caption = [](const FluentMenuItem& row) {
+    const auto is_native_caption = [](const GlassMenuItem& row) {
         return row.placement_key.starts_with(L"native-caption:");
     };
     bool native_move = false;
@@ -4107,7 +4107,7 @@ bool FluentMenu::TryReflow(std::vector<FluentMenuItem>& items, bool animate) {
     bool refresh_sub = false;
     if (parent >= 0 && native_move && new_parent < 0) HideSubWindow();
     if (parent >= 0 && new_parent >= 0) {
-        const FluentMenuItem& next = items[static_cast<size_t>(new_parent)];
+        const GlassMenuItem& next = items[static_cast<size_t>(new_parent)];
         const bool deeper_open = !deeper_subs_.empty() && deeper_subs_.front()->parent_row >= 0;
         if (!SameFlyoutRow(old[static_cast<size_t>(parent)], next)) {
             if (!old[static_cast<size_t>(parent)].instant_flyout || !next.instant_flyout || next.children.empty() ||
@@ -4160,13 +4160,13 @@ bool FluentMenu::TryReflow(std::vector<FluentMenuItem>& items, bool animate) {
     return true;
 }
 
-bool FluentMenu::CanPlaceLateRows() const noexcept {
+bool GlassMenu::CanPlaceLateRows() const noexcept {
     return !keyboard_targeted_ && !(has_last_pointer_ && hover_row_ >= 0) &&
         first_sub_.parent_row < 0 && !bar_drag_ && drag_row_ < 0 &&
         !(GetAsyncKeyState(VK_LBUTTON) & 0x8000) && !(HIWORD(GetQueueStatus(QS_MOUSEBUTTON)) & QS_MOUSEBUTTON);
 }
 
-bool FluentMenu::ReplaceItems(std::vector<FluentMenuItem> items, bool animate_reflow) {
+bool GlassMenu::ReplaceItems(std::vector<GlassMenuItem> items, bool animate_reflow) {
     if (!open_ || animating_out_ || filter_fn_ || !compositor_ || items.empty()) return false;
     if (TryReflow(items, animate_reflow)) return true;
     // A flyout owns a copy of its parent row's children (and the controller
@@ -4174,9 +4174,9 @@ bool FluentMenu::ReplaceItems(std::vector<FluentMenuItem> items, bool animate_re
     // that row must stay exactly as shown.
     bool refresh_sub = false;
     if (first_sub_.parent_row >= 0) {
-        const FluentMenuItem* parent = model_.At(first_sub_.parent_row);
+        const GlassMenuItem* parent = model_.At(first_sub_.parent_row);
         if (!parent || first_sub_.parent_row >= static_cast<int>(items.size())) return false;
-        const FluentMenuItem& next = items[static_cast<size_t>(first_sub_.parent_row)];
+        const GlassMenuItem& next = items[static_cast<size_t>(first_sub_.parent_row)];
         if (!SameFlyoutRow(*parent, next)) {
             // 「更多」 re-lays its open flyout (its 📌 toggles, late rows),
             // unless a deeper flyout of it is open.
@@ -4201,7 +4201,7 @@ bool FluentMenu::ReplaceItems(std::vector<FluentMenuItem> items, bool animate_re
     if (items.size() == static_cast<size_t>(model_.Count())) {
         // A flyout's count (「更多」) that changed bumps, as in a reflow; the
         // pending "…" coming off is no change.
-        const auto count_of = [](const FluentMenuItem& row) {
+        const auto count_of = [](const GlassMenuItem& row) {
             std::wstring digits;
             if (row.children.empty()) return digits;
             for (const wchar_t c : row.shortcut) {
@@ -4215,7 +4215,7 @@ bool FluentMenu::ReplaceItems(std::vector<FluentMenuItem> items, bool animate_re
         for (const auto& row : model_.Items()) counts.push_back(count_of(row));
         if (!model_.PatchInPlace(std::move(items), compositor_->DwriteFactory())) return false;
         for (size_t i = 0; i < counts.size() && motion_ && !Scrollable(); ++i) {
-            const FluentMenuItem* row = model_.At(static_cast<int>(i));
+            const GlassMenuItem* row = model_.At(static_cast<int>(i));
             if (!row || counts[i].empty() || count_of(*row).empty() || count_of(*row) == counts[i]) continue;
             if (!reflow_.active) {
                 reflow_ = {};
@@ -4237,17 +4237,17 @@ bool FluentMenu::ReplaceItems(std::vector<FluentMenuItem> items, bool animate_re
         LayoutWindow(popup_pt_);
         if ((base_y_ != top || base_x_ != left) && first_sub_.parent_row >= 0) HideSubWindow();
     }
-    if (const FluentMenuItem* it = model_.At(hover_row_); it && !it->enabled &&
+    if (const GlassMenuItem* it = model_.At(hover_row_); it && !it->enabled &&
         hover_row_ != first_sub_.parent_row)
         hover_row_ = -1;
     if (sub_pending_row_ >= 0) {
-        const FluentMenuItem* pending = model_.At(sub_pending_row_);
+        const GlassMenuItem* pending = model_.At(sub_pending_row_);
         if (!pending || pending->children.empty() || !pending->enabled) sub_pending_row_ = -1;
     }
     // The pointer rests on a row that just got its flyout (a predicted row
     // whose live answer arrived): open it after the usual dwell, as if the
     // pointer had just arrived.
-    if (const FluentMenuItem* it = model_.At(hover_row_);
+    if (const GlassMenuItem* it = model_.At(hover_row_);
         it && it->enabled && !it->children.empty() && first_sub_.parent_row < 0 &&
         sub_pending_row_ != hover_row_) {
         sub_pending_row_ = hover_row_;
@@ -4260,7 +4260,7 @@ bool FluentMenu::ReplaceItems(std::vector<FluentMenuItem> items, bool animate_re
     return true;
 }
 
-void FluentMenu::Dismiss() {
+void GlassMenu::Dismiss() {
     if (!open_) return;
     UpdateTooltip(-1);
     HideFilterEdit();
@@ -4276,8 +4276,8 @@ void FluentMenu::Dismiss() {
     anim_start_ = std::chrono::steady_clock::now();
 }
 
-bool FluentMenu::SaveDebugSnapshot(const wchar_t* png_path,
-                                   std::vector<FluentMenuItem> items, int hover_row) {
+bool GlassMenu::SaveDebugSnapshot(const wchar_t* png_path,
+                                   std::vector<GlassMenuItem> items, int hover_row) {
     if (!compositor_ || items.empty()) return false;
     acrylic_active_ = false;  // snapshots are not on screen: keep them solid
     model_.SetItems(std::move(items));

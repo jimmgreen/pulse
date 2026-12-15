@@ -14,7 +14,7 @@
 #include "../ui/ui_renderer.h"
 #include "shell_tag_registry.h"
 #include "../ui/confirm_dialog.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include <initializer_list>
 #include <future>
 #include <thread>
@@ -47,9 +47,9 @@ uint64_t NowFileTime() {
 }
 int DialogMenu(AppState& s,std::initializer_list<std::pair<int,I>> choices) {
     if(!EnsureMenu(s)) return 0;
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     for(const auto& [command,title]:choices) {
-        ui::FluentMenuItem item;item.command=command;item.text=l10n::Get(title);items.push_back(std::move(item));
+        ui::GlassMenuItem item;item.command=command;item.text=l10n::Get(title);items.push_back(std::move(item));
     }
     s.menu->SetTheme(s.darkMode,s.accentColor);
     POINT point{};GetCursorPos(&point);

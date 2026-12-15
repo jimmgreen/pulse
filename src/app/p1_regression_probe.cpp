@@ -11,7 +11,7 @@
 
 namespace pulse::ui {
 struct P1MenuTestPeer {
-    static bool Seed(FluentMenu& menu, const std::vector<FluentMenuItem>& items) {
+    static bool Seed(GlassMenu& menu, const std::vector<GlassMenuItem>& items) {
         if (!menu.EnsureWindow()) return false;
         menu.model_.SetItems(items);
         menu.model_.Layout(menu.compositor_->DwriteFactory(), 1.0f);
@@ -20,12 +20,12 @@ struct P1MenuTestPeer {
         menu.OpenSubmenu(0);
         return menu.first_sub_.parent_row == 0;
     }
-    static int ChildCommand(FluentMenu& menu) { return menu.InvokeAt(menu.first_sub_.model, 0, 50.0f); }
-    static int RootChildCommand(FluentMenu& menu) { return menu.model_.At(0)->children[0].command; }
-    static void Close(FluentMenu& menu) { menu.CloseSubmenu(); }
-    static void Reopen(FluentMenu& menu) { menu.OpenSubmenu(0); }
-    static int Click(FluentMenu& menu) {
-        const int y = FluentMenu::kShadowMargin + static_cast<int>(menu.first_sub_.model.RowTopPx(0) + 5);
+    static int ChildCommand(GlassMenu& menu) { return menu.InvokeAt(menu.first_sub_.model, 0, 50.0f); }
+    static int RootChildCommand(GlassMenu& menu) { return menu.model_.At(0)->children[0].command; }
+    static void Close(GlassMenu& menu) { menu.CloseSubmenu(); }
+    static void Reopen(GlassMenu& menu) { menu.OpenSubmenu(0); }
+    static int Click(GlassMenu& menu) {
+        const int y = GlassMenu::kShadowMargin + static_cast<int>(menu.first_sub_.model.RowTopPx(0) + 5);
         menu.OnSubMouse({50, y}, true);
         return menu.result_;
     }
@@ -50,12 +50,12 @@ int RunMenuIdentityChecks(AppState& s, FILE* log) {
         failures += !ok;
     };
     for (const bool reorder : {false, true}) {
-        ui::FluentMenu menu;
+        ui::GlassMenu menu;
         check(menu.Create(s.hwnd, &s.compositor, 1.0f), "M14 create real Windows popup");
-        ui::FluentMenuItem parent, a, b;
+        ui::GlassMenuItem parent, a, b;
         parent.text = L"Shell fixture"; a.text = L"A"; a.command = 10; b.text = L"B"; b.command = 11;
         parent.children = {a, b};
-        std::vector<ui::FluentMenuItem> old{parent}, fresh{parent};
+        std::vector<ui::GlassMenuItem> old{parent}, fresh{parent};
         fresh[0].children[0].command = 11;
         fresh[0].children[1].command = 10;
         if (reorder) std::reverse(fresh[0].children.begin(), fresh[0].children.end());

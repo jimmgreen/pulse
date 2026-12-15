@@ -23,7 +23,7 @@
 #include "../../fs/bitlocker_volume.h"
 #include "../../fs/cloud_state.h"
 #include "../../fs/fs_enum.h"
-#include "../../ui/fluent_menu.h"
+#include "../../ui/glass_menu.h"
 
 #include <winnetwk.h>
 
@@ -309,16 +309,16 @@ bool ShellRows(AppState& s, std::vector<ShellRow>& out) {
     WaitForShellMenuReady(s);
     s.context_menu.OpenMenu({});
     bool changed = false;
-    const std::vector<ui::FluentMenuItem> rows = s.context_menu.BuildDisplay(s.ctxMenuPrefs, {}, changed);
+    const std::vector<ui::GlassMenuItem> rows = s.context_menu.BuildDisplay(s.ctxMenuPrefs, {}, changed);
     s.context_menu.CloseMenu();
     if (changed) s.ctxMenuPrefs.Save();
-    for (const ui::FluentMenuItem& row : rows) {
+    for (const ui::GlassMenuItem& row : rows) {
         if (VerbKey(row.text).empty()) continue;
         ShellRow top;
         top.label = top.leaf = VerbKey(row.text);
         top.command = row.command;
         top.enabled = row.enabled;
-        for (const ui::FluentMenuItem& child : row.children) {
+        for (const ui::GlassMenuItem& child : row.children) {
             if (VerbKey(child.text).empty()) continue;
             top.children.push_back(VerbKey(child.text));
             ShellRow sub;

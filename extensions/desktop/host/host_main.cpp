@@ -1856,9 +1856,9 @@ public:
         stage_.SetNotify(mount_.Hwnd(), kMsgStageWindows);
         stage_.SetWake([this]() { KickStageTimer(); });
         stage_.SetSnapshotFallback([this](HWND w, stage::StageImage& out) { return StageSnapshotFallback(w, out); });
-        stage_.SetMenuHandler([this](POINT at, std::vector<pulse::ui::FluentMenuItem> items) {
+        stage_.SetMenuHandler([this](POINT at, std::vector<pulse::ui::GlassMenuItem> items) {
             overlays_.SetAppearance(state_.settings.dark_mode, EffectiveAccentArgb());
-            return overlays_.TrackOverlayFluentMenu(at, std::move(items));
+            return overlays_.TrackOverlayGlassMenu(at, std::move(items));
         });
         stage_.SetExcludeHandler([this](const std::wstring& app, const std::wstring& name) {
             auto& keys = state_.settings.stage_excluded_apps;

@@ -4,7 +4,7 @@
 #include "change_tracking_polling.h"
 #include "../common/localization.h"
 #include "../common/text_format.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/ui_renderer.h"
 #include <algorithm>
 #include <cwctype>
@@ -401,10 +401,10 @@ bool HandleChangeClick(AppState& s, const ui::HitTestResult& hit, POINT point) {
     if (hit.region == R::ChangeMore) { LoadChangeView(s, *tab, RootOf(*tab), true); return true; }
     if (hit.region != R::ChangeTimeFilter && hit.region != R::ChangeTypeFilter) return false;
     if (!EnsureMenu(s)) return true;
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     const bool time = hit.region == R::ChangeTimeFilter;
     for (int i = 0; i < (time ? 3 : 7); ++i) {
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = i + 1;
         item.text = time ? DaysText(i == 0 ? 1 : i == 1 ? 3 : 7) : KindText(i == 0 ? UINT32_MAX : i - 1);
         items.push_back(std::move(item));

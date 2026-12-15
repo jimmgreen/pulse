@@ -11,7 +11,7 @@
 #include "ai_panel_view.h"
 #include "ai_panel_draw.h"
 
-#include "FluentTokens.h"
+#include "GlassTokens.h"
 #include "ui_compositor.h"
 #include "ui_motion.h"
 #include "window_glass_theme.h"

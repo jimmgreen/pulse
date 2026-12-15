@@ -1,6 +1,6 @@
 #pragma once
 
-#include "fluent_menu.h"
+#include "glass_menu.h"
 #include "folder_picker_model.h"
 #include "../common/localization.h"
 #include "../common/picker_places_snapshot.h"
@@ -9,7 +9,7 @@
 namespace pulse::ui {
 
 // Commands 100+i and 200+i retain the original snapshot/hidden-path indices.
-inline std::vector<FluentMenuItem> BuildPickerPlacesMenu(
+inline std::vector<GlassMenuItem> BuildPickerPlacesMenu(
     const picker_places::Snapshot& snapshot, const std::wstring& path,
     const std::vector<std::wstring>& hidden_paths, bool mutations_available,
     bool is_folder = true, const std::wstring& host_app_name = {}, bool pinned_to_app = false,
@@ -17,7 +17,7 @@ inline std::vector<FluentMenuItem> BuildPickerPlacesMenu(
     using Id = l10n::StringId;
     constexpr wchar_t group_prefix[] = L"pulse:star-group:";
     const auto item = [](int command, Id text, bool enabled = true) {
-        FluentMenuItem row;
+        GlassMenuItem row;
         row.command = command;
         row.text = l10n::Get(text);
         row.enabled = enabled;
@@ -31,7 +31,7 @@ inline std::vector<FluentMenuItem> BuildPickerPlacesMenu(
     const std::wstring group_id = group_path ? path.substr(std::size(group_prefix) - 1) : std::wstring();
     const auto group = std::find_if(snapshot.starred_groups.begin(), snapshot.starred_groups.end(),
         [&](const auto& entry) { return entry.id == group_id; });
-    std::vector<FluentMenuItem> rows;
+    std::vector<GlassMenuItem> rows;
     // A 常用 row is removed (command 18), not hidden: hiding is for fixed places.
     if (!path.empty() && !removable_common) {
         rows.push_back(item(1, Id::PickerHidePlace, hidden_paths.size() < 64));
@@ -40,7 +40,7 @@ inline std::vector<FluentMenuItem> BuildPickerPlacesMenu(
     auto restore = item(0, Id::PickerRestorePlaces, !hidden_paths.empty());
     restore.mnemonic = L'R';
     for (size_t i = 0; i < std::min<size_t>(64, hidden_paths.size()); ++i) {
-        FluentMenuItem row;
+        GlassMenuItem row;
         row.command = 200 + static_cast<int>(i);
         row.text = hidden_paths[i];
         row.tooltip = hidden_paths[i];
@@ -77,7 +77,7 @@ inline std::vector<FluentMenuItem> BuildPickerPlacesMenu(
     if (starred && folder) {
         auto move = item(0, Id::FavoritesGroupMoveTo, mutations_available);
         for (size_t i = 0; i < std::min<size_t>(64, snapshot.starred_groups.size()); ++i) {
-            FluentMenuItem target;
+            GlassMenuItem target;
             target.command = 100 + static_cast<int>(i);
             target.text = snapshot.starred_groups[i].name;
             target.enabled = mutations_available && !snapshot.starred_groups[i].id.empty() &&
@@ -101,7 +101,7 @@ inline std::vector<FluentMenuItem> BuildPickerPlacesMenu(
     if (folder && !host_app_name.empty()) {
         std::wstring text = l10n::Get(pinned_to_app ? Id::PickerUnpinFromApp : Id::PickerPinToApp);
         if (const auto pos = text.find(L"{name}"); pos != std::wstring::npos) text.replace(pos, 6, host_app_name);
-        FluentMenuItem pin_row;
+        GlassMenuItem pin_row;
         pin_row.command = pinned_to_app ? 17 : 16;
         pin_row.text = std::move(text);
         pin_row.glyph = pinned_to_app ? L"\xE77A" : L"\xE718";

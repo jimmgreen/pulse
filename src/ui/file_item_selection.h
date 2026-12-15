@@ -1,5 +1,5 @@
 #pragma once
-#include "FluentTokens.h"
+#include "GlassTokens.h"
 #include "theme_look.h"
 #include "pulse_glass_style.h"
 #include <d2d1_1.h>

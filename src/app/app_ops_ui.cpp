@@ -8,7 +8,7 @@
 #include "app_messages.h"
 #include "app_vfs_ops.h"
 #include "../ui/lumatext_renderer.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/drag_drop.h"
 #include "../ui/file_operation_dialog.h"
 #include "../ui/file_operation_progress_state.h"
@@ -1428,15 +1428,15 @@ void HandleOperationHistoryAction(AppState& s, uint64_t task_id, int action) {
     s.operationWindow->Show(true);
 }
 
-std::vector<ui::FluentMenuItem> BuildOperationHistoryMenu(AppState& s, const std::vector<ops::OpStatus>& history) {
-    std::vector<ui::FluentMenuItem> items;
-    ui::FluentMenuItem heading;
+std::vector<ui::GlassMenuItem> BuildOperationHistoryMenu(AppState& s, const std::vector<ops::OpStatus>& history) {
+    std::vector<ui::GlassMenuItem> items;
+    ui::GlassMenuItem heading;
     heading.text = l10n::Get(l10n::StringId::OpHistory); heading.heading = true;
     items.push_back(std::move(heading));
     for (size_t i = 0; i < history.size(); ++i) {
         const auto& status = history[i];
         const int base = 100 + static_cast<int>(i) * 3;
-        ui::FluentMenuItem row;
+        ui::GlassMenuItem row;
         row.text = status.summary.empty() ? status.source_label : status.summary;
         if (row.text.empty()) row.text = l10n::Get(l10n::StringId::OpDetails);
         row.glyph = status.phase == ops::OpPhase::Failed ? L"\xEA39" : L"\xE73E";
@@ -1445,25 +1445,25 @@ std::vector<ui::FluentMenuItem> BuildOperationHistoryMenu(AppState& s, const std
         if (row.shortcut.empty() && !locations.destinations.empty())
             row.shortcut = ClipboardPath(fs::ParentPath(locations.destinations.front()));
         row.tooltip = row.shortcut;
-        ui::FluentMenuItem details;
+        ui::GlassMenuItem details;
         details.command = base; details.text = l10n::Get(l10n::StringId::OpDetails);
         row.children.push_back(std::move(details));
-        ui::FluentMenuItem locate;
+        ui::GlassMenuItem locate;
         locate.command = base + 1; locate.text = l10n::Get(l10n::StringId::OpLocateResults);
         locate.enabled = !locations.destinations.empty();
         row.children.push_back(std::move(locate));
-        ui::FluentMenuItem undo;
+        ui::GlassMenuItem undo;
         undo.command = base + 2; undo.text = l10n::Get(l10n::StringId::Undo);
         undo.enabled = s.ops.CanUndoTask(status.task_id);
         row.children.push_back(std::move(undo));
         items.push_back(std::move(row));
     }
     if (history.empty()) {
-        ui::FluentMenuItem empty;
+        ui::GlassMenuItem empty;
         empty.text = l10n::Get(l10n::StringId::NoRecent); empty.enabled = false;
         items.push_back(std::move(empty));
     }
-    ui::FluentMenuItem clear;
+    ui::GlassMenuItem clear;
     clear.command = 1; clear.text = l10n::Get(l10n::StringId::OpClearCompleted);
     clear.enabled = !history.empty(); items.push_back(std::move(clear));
     return items;
@@ -1472,27 +1472,27 @@ std::vector<ui::FluentMenuItem> BuildOperationHistoryMenu(AppState& s, const std
 // Several operations run at once (ops lanes): the pill lists each with its own
 // pause / resume and cancel; details open the one the operation window follows.
 static void ShowRunningOperationsMenu(AppState& s, const std::vector<ops::OpStatus>& running, uint64_t shown_task) {
-    std::vector<ui::FluentMenuItem> items;
-    ui::FluentMenuItem heading;
+    std::vector<ui::GlassMenuItem> items;
+    ui::GlassMenuItem heading;
     heading.text = l10n::Get(l10n::StringId::OpRunningNow); heading.heading = true;
     items.push_back(std::move(heading));
     for (size_t i = 0; i < running.size(); ++i) {
         const auto& status = running[i];
         const int base = 1000 + static_cast<int>(i) * 3;
         const bool paused = status.phase == ops::OpPhase::Paused || status.pause_requested;
-        ui::FluentMenuItem row;
+        ui::GlassMenuItem row;
         row.text = status.summary.empty() ? status.source_label : status.summary;
         if (row.text.empty()) row.text = l10n::Get(l10n::StringId::OpDetails);
         if (status.percent >= 0.0f) row.shortcut = std::to_wstring(static_cast<int>(status.percent)) + L"%";
         row.tooltip = ClipboardPath(status.destination_dir);
-        ui::FluentMenuItem pause;
+        ui::GlassMenuItem pause;
         pause.command = base; pause.text = l10n::Get(paused ? l10n::StringId::OpResume : l10n::StringId::OpPause);
         pause.enabled = status.can_pause;
         row.children.push_back(std::move(pause));
-        ui::FluentMenuItem cancel;
+        ui::GlassMenuItem cancel;
         cancel.command = base + 1; cancel.text = l10n::Get(l10n::StringId::Cancel);
         row.children.push_back(std::move(cancel));
-        ui::FluentMenuItem details;
+        ui::GlassMenuItem details;
         details.command = base + 2; details.text = l10n::Get(l10n::StringId::OpDetails);
         details.enabled = status.task_id == shown_task;
         row.children.push_back(std::move(details));

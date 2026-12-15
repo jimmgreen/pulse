@@ -5,7 +5,7 @@
 #include "../common/json_value.h"
 #include "../common/windows_compat.h"
 #include <cmath>
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/folder_picker_dialog.h"
 #include "../bench/picker_interaction_test_api.h"
 #include <filesystem>
@@ -39,7 +39,7 @@ void CALLBACK ProbeMenuTimer(HWND, UINT, UINT_PTR timer, DWORD) {
     KillTimer(probe_owner, timer);
     EnumThreadWindows(GetCurrentThreadId(), [](HWND hwnd, LPARAM) -> BOOL {
         wchar_t name[80]{}; GetClassNameW(hwnd, name, 80);
-        if (!wcscmp(name, L"PulseFluentMenu") && IsWindowVisible(hwnd)) {
+        if (!wcscmp(name, L"PulseGlassMenu") && IsWindowVisible(hwnd)) {
             PostMessageW(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(65, 40));
             PostMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(65, 40));
             PostMessageW(hwnd, WM_LBUTTONUP, 0, MAKELPARAM(65, 40));
@@ -51,7 +51,7 @@ void CALLBACK ProbeTimeout(HWND, UINT, UINT_PTR timer, DWORD) {
     KillTimer(probe_owner, timer);
     EnumThreadWindows(GetCurrentThreadId(), [](HWND hwnd, LPARAM) -> BOOL {
         wchar_t name[80]{}; GetClassNameW(hwnd,name,80);
-        if (!wcscmp(name,L"PulseFluentMenu")) PostMessageW(hwnd,WM_KEYDOWN,VK_ESCAPE,0);
+        if (!wcscmp(name,L"PulseGlassMenu")) PostMessageW(hwnd,WM_KEYDOWN,VK_ESCAPE,0);
         return TRUE;
     },0);
 }
@@ -133,7 +133,7 @@ int RunExtensionStoreOperationsTest(pulse::AppState& s, const wchar_t* directory
         for(size_t i=0;tab && i<tab->EntryCount();++i)if(tab->EntryAt(i).name==file){tab->SelectOnly(static_cast<int>(i));selected=true;break;}
         if(!check(selected,"select actual fixture file"))return uint64_t{0};
         // Settings commits re-register the plugin's commands asynchronously; wait for this one.
-        ui::FluentMenuItem chosen;
+        ui::GlassMenuItem chosen;
         Await([&]{
             for(const auto& row:extensions::native::ContextMenuCommandRows(s))
                 if(extensions::native::CommandIdentity(s,row.command)==id){chosen=row;return true;}

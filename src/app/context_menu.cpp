@@ -54,9 +54,9 @@ constexpr const wchar_t* kGlyphViewMenu = L"\xE8A9";
 constexpr const wchar_t* kGlyphSortMenu = L"\xE8CB";
 constexpr const wchar_t* kGlyphGroupMenu = L"\xF168";
 
-ui::FluentMenuItem Item(int cmd, const wchar_t* text, const wchar_t* glyph,
+ui::GlassMenuItem Item(int cmd, const wchar_t* text, const wchar_t* glyph,
                         const wchar_t* shortcut = nullptr, bool enabled = true) {
-    ui::FluentMenuItem it;
+    ui::GlassMenuItem it;
     it.command = cmd;
     it.text = text;
     it.glyph = glyph;
@@ -72,7 +72,7 @@ ui::FluentMenuItem Item(int cmd, const wchar_t* text, const wchar_t* glyph,
     return it;
 }
 
-ui::FluentMenuItem UndoItem(bool can_undo, const std::wstring& undo_label) {
+ui::GlassMenuItem UndoItem(bool can_undo, const std::wstring& undo_label) {
     auto it = Item(CmdUndo,
         can_undo && !undo_label.empty() ? undo_label.c_str()
                                         : l10n::Get(l10n::StringId::Undo).c_str(),
@@ -83,16 +83,16 @@ ui::FluentMenuItem UndoItem(bool can_undo, const std::wstring& undo_label) {
 
 } // namespace
 
-std::vector<ui::FluentMenuItem> BuildItemMenu(bool can_undo, const std::wstring& undo_label,
+std::vector<ui::GlassMenuItem> BuildItemMenu(bool can_undo, const std::wstring& undo_label,
                                               bool folder, bool native_explorer,
                                               ui::SwatchButtonStyle button_style) {
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     items.push_back(Item(CmdOpen, l10n::Get(l10n::StringId::Open).c_str(), kGlyphOpen));
 
     // 剪切/复制/删除/重命名 live on their shortcuts; collapse them into one
     // icon-button row (like the tag swatch strip) to make room for the
     // Explorer verbs merged below.
-    ui::FluentMenuItem strip;
+    ui::GlassMenuItem strip;
     strip.command = CmdNone; // row itself does nothing; buttons carry commands
     strip.enabled = true;
     strip.quick_swatches = {
@@ -200,7 +200,7 @@ BuiltinMenuItem BuiltinItemForCommand(int command) {
 namespace {
 // 查看 / 排序方式 / 分组 are command-less flyout headers built by
 // AppendBackgroundViewCommands; their glyph is what identifies them.
-BuiltinMenuItem BuiltinItemForRow(const ui::FluentMenuItem& item) {
+BuiltinMenuItem BuiltinItemForRow(const ui::GlassMenuItem& item) {
     if (item.command != CmdNone) return BuiltinItemForCommand(item.command);
     if (item.children.empty()) return BuiltinMenuItem::Count;
     const int child = item.children.front().command;
@@ -219,7 +219,7 @@ BuiltinMenuItem BuiltinItemForRow(const ui::FluentMenuItem& item) {
 }
 } // namespace
 
-BuiltinMenuItem BuiltinItemForMenuRow(const ui::FluentMenuItem& item) {
+BuiltinMenuItem BuiltinItemForMenuRow(const ui::GlassMenuItem& item) {
     return BuiltinItemForRow(item);
 }
 
@@ -230,7 +230,7 @@ const bool kFoldClassifierSet = (g_fold_builtin_of = &BuiltinItemForMenuRow, tru
 namespace {
 // Consecutive rows owned by one movable item (the tag swatches and 标签...,
 // the three selection commands) move as one block.
-void ReorderBuiltinRows(std::vector<ui::FluentMenuItem>& items, const BuiltinMenuOrder& order) {
+void ReorderBuiltinRows(std::vector<ui::GlassMenuItem>& items, const BuiltinMenuOrder& order) {
     struct Block { size_t first, count, rank; };
     auto rank_of = [&](BuiltinMenuItem item) {
         const auto it = std::find(order.begin(), order.end(), item);
@@ -255,7 +255,7 @@ void ReorderBuiltinRows(std::vector<ui::FluentMenuItem>& items, const BuiltinMen
     std::vector<bool> slot_separator(blocks.size());
     for (size_t b = 0; b < blocks.size(); ++b)
         slot_separator[b] = items[blocks[b].first + blocks[b].count - 1].separator_after;
-    std::vector<ui::FluentMenuItem> out;
+    std::vector<ui::GlassMenuItem> out;
     out.reserve(items.size());
     size_t next = 0;
     for (size_t i = 0; i < items.size();) {
@@ -273,18 +273,18 @@ void ReorderBuiltinRows(std::vector<ui::FluentMenuItem>& items, const BuiltinMen
 }
 } // namespace
 
-void ApplyBuiltinMenuPrefs(std::vector<ui::FluentMenuItem>& items,
+void ApplyBuiltinMenuPrefs(std::vector<ui::GlassMenuItem>& items,
                            const ContextMenuPrefs& prefs,
                            BuiltinMenuSurface surface) {
     if (surface < BuiltinMenuSurface::Count && prefs.BuiltinOrderCustom(surface))
         ReorderBuiltinRows(items, prefs.BuiltinOrder(surface));
     if (prefs.builtin_hidden == 0 || items.empty()) return;
-    auto hidden = [&](const ui::FluentMenuItem& item) {
+    auto hidden = [&](const ui::GlassMenuItem& item) {
         const BuiltinMenuItem owner = BuiltinItemForRow(item);
         return owner != BuiltinMenuItem::Count && !prefs.BuiltinVisible(owner);
     };
     bool last_dropped = hidden(items.back());
-    std::vector<ui::FluentMenuItem> kept;
+    std::vector<ui::GlassMenuItem> kept;
     kept.reserve(items.size());
     for (auto& item : items) {
         if (hidden(item)) {
@@ -306,12 +306,12 @@ void ApplyBuiltinMenuPrefs(std::vector<ui::FluentMenuItem>& items,
     items = std::move(kept);
 }
 
-void AppendWindowTransferCommands(std::vector<ui::FluentMenuItem>& items,
+void AppendWindowTransferCommands(std::vector<ui::GlassMenuItem>& items,
                                   const std::vector<std::wstring>& folders, bool can_move,
                                   size_t pane_count, bool choose_folder) {
     if (folders.empty()) return;
     const auto flyout = [&](int base, int picked, l10n::StringId label, const wchar_t* glyph) {
-        ui::FluentMenuItem header = Item(CmdNone, l10n::Get(label).c_str(), glyph);
+        ui::GlassMenuItem header = Item(CmdNone, l10n::Get(label).c_str(), glyph);
         for (size_t i = 0; i < folders.size() && i < kMaxWindowTransferTargets; ++i) {
             const std::wstring shown = path::FriendlyPathText(folders[i]);
             const size_t slash = shown.find_last_of(L'\\');
@@ -334,11 +334,11 @@ void AppendWindowTransferCommands(std::vector<ui::FluentMenuItem>& items,
     auto copy = flyout(CmdCopyToWindowBase, CmdCopyToPicked, l10n::StringId::TransferCopyTo, kGlyphCopy);
     auto move = flyout(CmdMoveToWindowBase, CmdMoveToPicked, l10n::StringId::TransferMoveTo, kGlyphCut);
     move.enabled = can_move;
-    auto at = std::find_if(items.begin(), items.end(), [](const ui::FluentMenuItem& row) {
+    auto at = std::find_if(items.begin(), items.end(), [](const ui::GlassMenuItem& row) {
         return row.command == CmdCopyPath;
     });
     if (at == items.end())
-        at = std::find_if(items.begin(), items.end(), [](const ui::FluentMenuItem& row) {
+        at = std::find_if(items.begin(), items.end(), [](const ui::GlassMenuItem& row) {
             return row.command == CmdProperties || row.command == CmdUndo;
         });
     at = items.insert(at, std::move(copy));
@@ -364,26 +364,26 @@ std::wstring RecentChangesMenuPath(const Tab& tab, bool background) {
     return path + entry.name;
 }
 
-void AppendRecentChangesCommand(std::vector<ui::FluentMenuItem>& items,
+void AppendRecentChangesCommand(std::vector<ui::GlassMenuItem>& items,
                                 const std::wstring& path) {
     if (path.empty() || fs::IsVirtualPath(path)) return;
     auto item = Item(CmdViewRecentChanges, l10n::Get(l10n::StringId::ChangeView).c_str(), L"\xE81C");
     // Where the settings preview shows it (builtin_menu_items.cpp): right
     // after the cut / copy / delete / rename strip on an item, right above
     // 撤销 on the blank area, so moved rows land where the preview says.
-    const auto strip = std::find_if(items.begin(), items.end(), [](const ui::FluentMenuItem& row) {
+    const auto strip = std::find_if(items.begin(), items.end(), [](const ui::GlassMenuItem& row) {
         return row.command == CmdNone && row.children.empty() && !row.quick_swatches.empty();
     });
     if (strip != items.end()) { items.insert(strip + 1, std::move(item)); return; }
-    const auto undo = std::find_if(items.begin(), items.end(), [](const ui::FluentMenuItem& row) {
+    const auto undo = std::find_if(items.begin(), items.end(), [](const ui::GlassMenuItem& row) {
         return row.command == CmdUndo;
     });
     items.insert(undo, std::move(item));
 }
 
-std::vector<ui::FluentMenuItem> BuildRecycleItemMenu(bool can_undo,
+std::vector<ui::GlassMenuItem> BuildRecycleItemMenu(bool can_undo,
                                                      const std::wstring& undo_label) {
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     items.push_back(Item(CmdRestoreRecycle, l10n::Get(l10n::StringId::Restore).c_str(), kGlyphUndo));
     items.push_back(Item(CmdDelete, l10n::Get(l10n::StringId::PermanentDelete).c_str(), kGlyphDelete, L"Del"));
     items.back().separator_after = true;
@@ -393,10 +393,10 @@ std::vector<ui::FluentMenuItem> BuildRecycleItemMenu(bool can_undo,
     return items;
 }
 
-std::vector<ui::FluentMenuItem> BuildRecycleBackgroundMenu(bool can_undo,
+std::vector<ui::GlassMenuItem> BuildRecycleBackgroundMenu(bool can_undo,
                                                            const std::wstring& undo_label,
                                                            bool can_empty) {
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     items.push_back(Item(CmdEmptyRecycle, l10n::Get(l10n::StringId::EmptyRecycleBin).c_str(),
                          kGlyphRecycle, nullptr, can_empty));
     items.push_back(Item(CmdRestoreAllRecycle, l10n::Get(l10n::StringId::RestoreAll).c_str(),
@@ -406,8 +406,8 @@ std::vector<ui::FluentMenuItem> BuildRecycleBackgroundMenu(bool can_undo,
     return items;
 }
 
-std::vector<ui::FluentMenuItem> BuildRecyclePlaceMenu(bool can_empty) {
-    std::vector<ui::FluentMenuItem> items;
+std::vector<ui::GlassMenuItem> BuildRecyclePlaceMenu(bool can_empty) {
+    std::vector<ui::GlassMenuItem> items;
     items.push_back(Item(CmdOpenRecycle, l10n::Get(l10n::StringId::Open).c_str(), kGlyphOpen));
     items.push_back(Item(CmdEmptyRecycle, l10n::Get(l10n::StringId::EmptyRecycleBin).c_str(),
                          kGlyphRecycle, nullptr, can_empty));
@@ -415,9 +415,9 @@ std::vector<ui::FluentMenuItem> BuildRecyclePlaceMenu(bool can_empty) {
 }
 
 
-std::vector<ui::FluentMenuItem> BuildBackgroundMenu(bool can_paste, bool can_undo,
+std::vector<ui::GlassMenuItem> BuildBackgroundMenu(bool can_paste, bool can_undo,
                                                     const std::wstring& undo_label, bool native_explorer) {
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     items.push_back(Item(CmdNewFolder, l10n::Get(l10n::StringId::NewFolder).c_str(), kGlyphNewFolder, L"Ctrl+Shift+N"));
     items.push_back(Item(CmdNewTextFile, l10n::Get(l10n::StringId::NewTextDocument).c_str(), kGlyphNewFile));
     items.back().separator_after = true;
@@ -439,8 +439,8 @@ std::vector<ui::FluentMenuItem> BuildBackgroundMenu(bool can_paste, bool can_und
     return items;
 }
 
-std::vector<ui::FluentMenuItem> BuildBreadcrumbMenu(bool filesystem) {
-    std::vector<ui::FluentMenuItem> items;
+std::vector<ui::GlassMenuItem> BuildBreadcrumbMenu(bool filesystem) {
+    std::vector<ui::GlassMenuItem> items;
     items.push_back(Item(CmdOpenInNewTab, l10n::Get(l10n::StringId::OpenNewTab).c_str(), kGlyphOpenInNewTab));
     items.push_back(Item(CmdOpen, l10n::Get(l10n::StringId::Open).c_str(), kGlyphOpen));
     items.back().separator_after = true;
@@ -454,8 +454,8 @@ std::vector<ui::FluentMenuItem> BuildBreadcrumbMenu(bool filesystem) {
     return items;
 }
 
-std::vector<ui::FluentMenuItem> BuildSidebarDriveMenu(const SidebarDriveMenuOptions& options) {
-    std::vector<ui::FluentMenuItem> items;
+std::vector<ui::GlassMenuItem> BuildSidebarDriveMenu(const SidebarDriveMenuOptions& options) {
+    std::vector<ui::GlassMenuItem> items;
     items.push_back(Item(CmdOpen, l10n::Get(l10n::StringId::Open).c_str(), kGlyphOpen));
     if (options.locked)
         items.push_back(Item(CmdUnlockDrive, l10n::Get(l10n::StringId::UnlockDrive).c_str(), L"\xE785"));
@@ -481,7 +481,7 @@ std::vector<ui::FluentMenuItem> BuildSidebarDriveMenu(const SidebarDriveMenuOpti
     return items;
 }
 
-std::vector<ui::FluentMenuItem> BuildSortMenu(const BackgroundViewOptions& options) {
+std::vector<ui::GlassMenuItem> BuildSortMenu(const BackgroundViewOptions& options) {
     auto sort = Item(CmdNone, l10n::Get(l10n::StringId::SortBy).c_str(), L"\xE8CB",
                      nullptr, options.can_sort);
     struct SortRow { int command; ui::SortColumn column; l10n::StringId label; };
@@ -533,13 +533,13 @@ std::vector<ui::FluentMenuItem> BuildSortMenu(const BackgroundViewOptions& optio
     return std::move(sort.children);
 }
 
-ui::FluentMenuItem BuildShortcutHints() {
+ui::GlassMenuItem BuildShortcutHints() {
     auto item = Item(CmdShortcutHelp, l10n::Get(l10n::StringId::ShortcutHints).c_str(), L"\xE765");  // keyboard
     item.shortcut = ShownShortcut(L"Ctrl+/");  // app_input: Ctrl+/ opens the same dialog
     return item;
 }
 
-ui::FluentMenuItem BuildGroupMenu(const BackgroundViewOptions& options) {
+ui::GlassMenuItem BuildGroupMenu(const BackgroundViewOptions& options) {
     auto group = Item(CmdNone, l10n::Get(l10n::StringId::GroupBy).c_str(), kGlyphGroupMenu,
                       nullptr, options.can_group);
     struct GroupRow { int command; int value; l10n::StringId label; };
@@ -571,7 +571,7 @@ ui::FluentMenuItem BuildGroupMenu(const BackgroundViewOptions& options) {
     return group;
 }
 
-void AppendBackgroundViewCommands(std::vector<ui::FluentMenuItem>& items,
+void AppendBackgroundViewCommands(std::vector<ui::GlassMenuItem>& items,
                                   const BackgroundViewOptions& options) {
     auto view = Item(CmdNone, l10n::Get(l10n::StringId::View).c_str(), kGlyphViewMenu);
     view.children = BuildViewMenu(options.view_mode, options.details_panel, options.filesystem, options.wall, options.auto_wall);
@@ -591,15 +591,15 @@ void AppendBackgroundViewCommands(std::vector<ui::FluentMenuItem>& items,
     }
 }
 
-std::vector<ui::FluentMenuItem> BuildNewMenu() {
-    std::vector<ui::FluentMenuItem> items;
+std::vector<ui::GlassMenuItem> BuildNewMenu() {
+    std::vector<ui::GlassMenuItem> items;
     items.push_back(Item(CmdNewFolder, l10n::Get(l10n::StringId::Folder).c_str(), kGlyphNewFolder, L"Ctrl+Shift+N"));
     items.push_back(Item(CmdNewTextFile, l10n::Get(l10n::StringId::TextDocument).c_str(), kGlyphNewFile));
     items.push_back(Item(CmdNewMarkdownFile, l10n::Get(l10n::StringId::MarkdownDocument).c_str(), kGlyphNewFile));
     return items;
 }
 
-std::vector<ui::FluentMenuItem> BuildSplitMenu(int current_preset) {
+std::vector<ui::GlassMenuItem> BuildSplitMenu(int current_preset) {
     struct Row {
         int cmd;
         const wchar_t* shortcut;
@@ -613,7 +613,7 @@ std::vector<ui::FluentMenuItem> BuildSplitMenu(int current_preset) {
         { CmdLayoutThree,         L"Ctrl+Alt+3", l10n::StringId::LayoutThree,      ui::glass::MenuPictogram::LayoutThree },
         { CmdLayoutFourGrid,      L"Ctrl+Alt+4", l10n::StringId::LayoutFour,       ui::glass::MenuPictogram::LayoutFour },
     };
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     for (const auto& row : kRows) {
         auto it = Item(row.cmd, l10n::Get(row.label).c_str(), L"", row.shortcut);
         it.radio_group = true;
@@ -626,7 +626,7 @@ std::vector<ui::FluentMenuItem> BuildSplitMenu(int current_preset) {
     return items;
 }
 
-std::vector<ui::FluentMenuItem> BuildViewMenu(ui::ViewMode current_mode, bool details_panel,
+std::vector<ui::GlassMenuItem> BuildViewMenu(ui::ViewMode current_mode, bool details_panel,
                                               bool can_apply_all, bool wall, bool auto_wall) {
     static constexpr l10n::StringId labels[] = {
         l10n::StringId::ViewExtraLarge, l10n::StringId::ViewLarge,
@@ -641,7 +641,7 @@ std::vector<ui::FluentMenuItem> BuildViewMenu(ui::ViewMode current_mode, bool de
         L"\xF5D5", L"\xF5D6", L"\xE80A", L"\xF5D7",
         L"\xEA37", L"\xE8A5", L"\xF5D8", L"\xF5D9"
     };
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     items.reserve(10);
     const bool wall_shown = wall && (current_mode == ui::ViewMode::MediumIcons ||
         current_mode == ui::ViewMode::LargeIcons || current_mode == ui::ViewMode::ExtraLargeIcons);
@@ -761,14 +761,14 @@ bool LooksLikeFilesystemPath(const std::wstring& text) {
     return t.find(L'\\') != std::wstring::npos;
 }
 
-std::vector<ui::FluentMenuItem> BuildCommandPalette(const std::wstring& query,
-                                                    std::vector<ui::FluentMenuItem> commands,
+std::vector<ui::GlassMenuItem> BuildCommandPalette(const std::wstring& query,
+                                                    std::vector<ui::GlassMenuItem> commands,
                                                     const std::vector<std::wstring>& recent_paths,
                                                     const std::vector<index::Hit>& hits,
                                                     bool project_only,
                                                     size_t total,
                                                     const std::wstring& current_path) {
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     const OmnibarQuery parsed = ParseOmnibarQuery(query, project_only);
     const std::wstring& needle = parsed.needle;
     const bool command_mode = parsed.kind == OmnibarQuery::Kind::Command;

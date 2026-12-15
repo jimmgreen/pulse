@@ -1,5 +1,5 @@
 #include "../picker_inprocess/picker_ui_api_v2.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #ifdef PULSE_REMOTE_PROVIDER_TEST
 #include "../shell_bridge/file_dialog_remote_provider.h"
 #endif
@@ -1043,7 +1043,7 @@ HRESULT WINAPI Callback(void* opaque, const PulsePickerUiV2Event* event) {
                     for(unsigned i=0;i<1000 && IsWindow(window);++i) {
                         EnumThreadWindows(ui_thread,[](HWND hwnd,LPARAM out)->BOOL {
                             wchar_t name[64]{};GetClassNameW(hwnd,name,64);
-                            if(IsWindowVisible(hwnd) && std::wstring_view(name)==L"PulseFluentMenu") {*reinterpret_cast<HWND*>(out)=hwnd;return FALSE;}return TRUE;
+                            if(IsWindowVisible(hwnd) && std::wstring_view(name)==L"PulseGlassMenu") {*reinterpret_cast<HWND*>(out)=hwnd;return FALSE;}return TRUE;
                         },reinterpret_cast<LPARAM>(&menu));
                         if(menu)break;std::this_thread::sleep_for(std::chrono::milliseconds(10));
                     }
@@ -1100,7 +1100,7 @@ HRESULT WINAPI Callback(void* opaque, const PulsePickerUiV2Event* event) {
                     for(unsigned retry=0;retry<500 && IsWindow(window);++retry) {
                         EnumThreadWindows(ui_thread,[](HWND candidate,LPARAM output)->BOOL {
                             wchar_t name[64]{},title[64]{};GetClassNameW(candidate,name,64);GetWindowTextW(candidate,title,64);
-                            if(IsWindowVisible(candidate) && std::wstring_view(name)==L"PulseFluentMenu" && std::wstring_view(title)==L"PulseMenu") {
+                            if(IsWindowVisible(candidate) && std::wstring_view(name)==L"PulseGlassMenu" && std::wstring_view(title)==L"PulseMenu") {
                                 *reinterpret_cast<HWND*>(output)=candidate;return FALSE;
                             }return TRUE;
                         },reinterpret_cast<LPARAM>(&menu));
@@ -1113,7 +1113,7 @@ HRESULT WINAPI Callback(void* opaque, const PulsePickerUiV2Event* event) {
                     // padding/shadow instead of the last item.
                     RECT bounds{};if(!GetClientRect(menu,&bounds)){stopped("popup-bounds");return;}
                     const LONG shadow=(GetWindowLongPtrW(menu,GWL_EXSTYLE)&WS_EX_LAYERED) ?
-                        -pulse::ui::FluentMenu::CardOrigin({0,0}).y : 0;
+                        -pulse::ui::GlassMenu::CardOrigin({0,0}).y : 0;
                     const LONG y=shadow+MulDiv(bounds.bottom-2*shadow,static_cast<int>(2*(step+1)+1),8);
                     const LPARAM point=MAKELPARAM(bounds.right/2,y);
                     std::printf("MASK_CLICK step=%u height=%ld shadow=%ld y=%ld\n",step,bounds.bottom,shadow,y);
@@ -1217,7 +1217,7 @@ HRESULT WINAPI Callback(void* opaque, const PulsePickerUiV2Event* event) {
                     for(unsigned i=0;i<1000 && IsWindow(window);++i) {
                         EnumThreadWindows(window_thread,[](HWND hwnd,LPARAM value)->BOOL {
                             wchar_t name[64]{};GetClassNameW(hwnd,name,64);
-                            if(IsWindowVisible(hwnd) && std::wstring_view(name)==L"PulseFluentMenu") { *reinterpret_cast<HWND*>(value)=hwnd;return FALSE; }return TRUE;
+                            if(IsWindowVisible(hwnd) && std::wstring_view(name)==L"PulseGlassMenu") { *reinterpret_cast<HWND*>(value)=hwnd;return FALSE; }return TRUE;
                         },reinterpret_cast<LPARAM>(&menu));
                         if(menu) break;std::this_thread::sleep_for(std::chrono::milliseconds(10));
                     }

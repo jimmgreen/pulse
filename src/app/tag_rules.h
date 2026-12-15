@@ -20,7 +20,7 @@ void HandleTagRuleHits(AppState& s);
 void AcceptTagRuleSuggestion(AppState& s);
 // The tag menu's 自动规则 ▸ (its rules, click removes one; 新建规则…).
 // Commands: new_command, and rule_base + n for the menu's n-th rule.
-void AppendTagRulesMenu(const app::ColorTag& tag, std::vector<ui::FluentMenuItem>& items,
+void AppendTagRulesMenu(const app::ColorTag& tag, std::vector<ui::GlassMenuItem>& items,
                         int new_command, int rule_base);
 // Runs a command from that submenu; false when it is not one.
 bool HandleTagRulesCommand(AppState& s, const std::wstring& tag_id, int command, int new_command,

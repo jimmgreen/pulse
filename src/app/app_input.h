@@ -5,7 +5,7 @@
 #include "app_list_selection.h"
 
 namespace pulse {
-std::vector<ui::FluentMenuItem> BuildTitleTabOverflowItems(AppState& state);
+std::vector<ui::GlassMenuItem> BuildTitleTabOverflowItems(AppState& state);
 void ShowTitleTabOverflow(AppState& state, POINT anchor);
 bool HandleBrowserNavigation(AppState& s, LPARAM command);
 bool DeferFileMouseActivation(AppState& s, POINT client);

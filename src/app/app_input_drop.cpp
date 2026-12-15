@@ -55,7 +55,7 @@
 #include "app_details_tree.h"
 #include "details_column_menu.h"
 #include "../ui/lumatext_renderer.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/toolbar_picker.h"
 #include "../ui/drag_drop.h"
 #include "../ui/bandizip_fast_drop.h"

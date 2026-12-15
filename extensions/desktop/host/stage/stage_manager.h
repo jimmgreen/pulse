@@ -16,7 +16,7 @@
 #include "host/stage/stage_view.h"
 #include "host/stage/stage_windows.h"
 #include "host/render/tile_liquid_glass.h"
-#include "../../../../src/ui/fluent_menu.h"
+#include "../../../../src/ui/glass_menu.h"
 
 #include <functional>
 #include <memory>
@@ -63,7 +63,7 @@ public:
     // bends on the desktop.
     void SetGlassWallpaper(std::shared_ptr<const StageImage> wallpaper, const RECT& covers);
     // The host's own menus (so a card's menu looks like every other Pulse menu); returns the picked command.
-    using MenuFn = std::function<int(POINT, std::vector<ui::FluentMenuItem>)>;
+    using MenuFn = std::function<int(POINT, std::vector<ui::GlassMenuItem>)>;
     void SetMenuHandler(MenuFn fn) { menu_ = std::move(fn); }
     // The user left an app out of 台前调度 from its card's menu (the host saves it and calls SetExcluded).
     using ExcludeFn = std::function<void(const std::wstring& app, const std::wstring& name)>;

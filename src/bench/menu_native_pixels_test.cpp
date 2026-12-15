@@ -1,6 +1,6 @@
 // Real Fluent upload and Painter render; no visible window or desktop switching.
-#include "../ui/fluent_menu.h"
-#include "../ui/FluentTokens.h"
+#include "../ui/glass_menu.h"
+#include "../ui/GlassTokens.h"
 #include "../shell_host/ctx_handlers.h"
 #include "../ipc/shell_client.h"
 #include <cstdio>
@@ -8,8 +8,8 @@
 #include <fstream>
 namespace pulse::app { std::wstring GetPulseDataDir() { return {}; } }
 namespace pulse::ui {
-struct FluentMenuTestPeer {
-    static int Draw(FluentMenu& menu, Compositor& compositor, const common::MenuIconRef& pixels,
+struct GlassMenuTestPeer {
+    static int Draw(GlassMenu& menu, Compositor& compositor, const common::MenuIconRef& pixels,
                     const char* name, const wchar_t* output) {
         auto* dc = compositor.Dc(); dc->SetDpi(96,96);
         std::vector<shell::CtxItemOut> sent(1); sent[0].icon=pixels;
@@ -60,21 +60,21 @@ int wmain(int argc,wchar_t** argv) {
     HWND owner=CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP|WS_EX_NOACTIVATE,wc.lpszClassName,L"",WS_POPUP,0,0,800,600,nullptr,nullptr,wc.hInstance,nullptr);
     int failures=0;
     {
-        Compositor compositor;FluentMenu menu;
+        Compositor compositor;GlassMenu menu;
         if(!owner||!compositor.Init(owner)||!menu.Create(owner,&compositor,1))return 2;
         for(unsigned edge:{16u,20u,24u,28u,32u}) {
             auto p=std::make_shared<pulse::common::MenuIconPixels>();p->width=p->height=edge;p->bgra.resize(edge*edge*4);
             for(unsigned y=0;y<edge;++y)for(unsigned x=0;x<edge;++x) {
                 auto i=(y*edge+x)*4; p->bgra[i]=p->bgra[i+1]=p->bgra[i+2]=((x+y)%2)?255:0;p->bgra[i+3]=255;
             }
-            failures+=FluentMenuTestPeer::Draw(menu,compositor,p,"opaque one-pixel checker",nullptr);
+            failures+=GlassMenuTestPeer::Draw(menu,compositor,p,"opaque one-pixel checker",nullptr);
         }
         for(int a=1;a<argc;++a) {
             auto p=std::make_shared<pulse::common::MenuIconPixels>();std::ifstream f(argv[a],std::ios::binary);
             f.read(reinterpret_cast<char*>(&p->width),4);f.read(reinterpret_cast<char*>(&p->height),4);
             if(!f||p->width>64||p->height>64)return 2;
             p->bgra.resize(p->width*p->height*4);f.read(reinterpret_cast<char*>(p->bgra.data()),p->bgra.size());if(!f||!p->Valid())return 2;
-            failures+=FluentMenuTestPeer::Draw(menu,compositor,p,"native captured icon",(std::wstring(argv[a])+L".rendered.bgra").c_str());
+            failures+=GlassMenuTestPeer::Draw(menu,compositor,p,"native captured icon",(std::wstring(argv[a])+L".rendered.bgra").c_str());
         }
     }
     DestroyWindow(owner);CoUninitialize();SetThreadDesktop(previous);CloseDesktop(desktop);

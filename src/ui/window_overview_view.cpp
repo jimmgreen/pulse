@@ -1,6 +1,6 @@
 #include "window_overview_view.h"
 #include "window_layout_diagram.h"
-#include "FluentTokens.h"
+#include "GlassTokens.h"
 #include "typography.h"
 #include "window_switcher_view.h"
 

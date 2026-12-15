@@ -1,4 +1,4 @@
-// FluentTokens.h — Win11 Fluent design tokens (ui.md §3).
+// GlassTokens.h — Win11 Fluent design tokens (ui.md §3).
 // Dark / light / high-contrast instances; runtime switches by pointer.
 #pragma once
 #include <d2d1_3.h>

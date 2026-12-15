@@ -13,7 +13,7 @@
 #include "../common/json_value.h"
 #include "../common/localization.h"
 #include "../common/utf8_file.h"
-#include "../ui/FluentTokens.h"
+#include "../ui/GlassTokens.h"
 #include "../ui/theme_tokens.h"
 
 #include <algorithm>

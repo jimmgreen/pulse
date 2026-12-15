@@ -63,7 +63,7 @@ void ShowBreadcrumbChildren(AppState& s, std::wstring path, POINT screen_pt) {
     s.context_menu.Close();
     const std::wstring selected = ui::TrackBreadcrumbChildrenMenu(
         *s.menu, path, screen_pt,
-        [&](POINT pt, std::vector<ui::FluentMenuItem> items, ui::FluentMenu::FilterFn fn) {
+        [&](POINT pt, std::vector<ui::GlassMenuItem> items, ui::GlassMenu::FilterFn fn) {
             return s.menu->TrackPopup(pt, std::move(items), std::move(fn));
         },
         nullptr, s.isolatedTest);
@@ -78,10 +78,10 @@ void ShowCloudPlaceMenu(AppState& s, const std::wstring& path, POINT screen_pt) 
     if (!EnsureMenu(s)) return;
     s.context_menu.Close();
     const bool filesystem = !path.empty() && !fs::IsVirtualPath(path);
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     if (!path.empty()) items = app::BuildBreadcrumbMenu(filesystem);
     if (!items.empty()) items.back().separator_after = true;
-    ui::FluentMenuItem hide;
+    ui::GlassMenuItem hide;
     hide.command = kHideCloud;
     hide.text = l10n::Get(l10n::StringId::SidebarHideCloud);
     items.push_back(std::move(hide));

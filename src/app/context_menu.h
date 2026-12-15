@@ -6,7 +6,7 @@
 // without a GUI.
 #pragma once
 #include <functional>
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/view_layout.h"
 #include "../ui/ui_view_model.h"
 #include "context_menu_prefs.h"
@@ -18,7 +18,7 @@
 
 namespace pulse::app {
 
-// Command ids returned by FluentMenu::TrackPopup for the built-in verbs.
+// Command ids returned by GlassMenu::TrackPopup for the built-in verbs.
 enum MenuCmd : int {
     CmdNone = 0,
     CmdOpen = 1,
@@ -236,7 +236,7 @@ inline wchar_t BuiltinMenuMnemonic(int command) {
 // Context menu for a selected entry: 打开 + icon strip (cut/copy/delete/
 // rename) + built-in verbs + undo. Explorer rows are appended afterwards via
 // AppendShellSection (they grow the menu downward so open rows never move).
-std::vector<ui::FluentMenuItem> BuildItemMenu(bool can_undo, const std::wstring& undo_label,
+std::vector<ui::GlassMenuItem> BuildItemMenu(bool can_undo, const std::wstring& undo_label,
                                               bool folder = false, bool native_explorer = false,
                                               ui::SwatchButtonStyle button_style = ui::SwatchButtonStyle::None);
 
@@ -250,28 +250,28 @@ std::optional<native_explorer::Request> NativeExplorerMenuRequest(int command,
 BuiltinMenuItem BuiltinItemForCommand(int command);
 // The Pulse item a menu row belongs to (command-less flyout headers by their
 // glyph or first child), Count for none.
-BuiltinMenuItem BuiltinItemForMenuRow(const ui::FluentMenuItem& item);
+BuiltinMenuItem BuiltinItemForMenuRow(const ui::GlassMenuItem& item);
 // Drops the built-in rows the user hid on the 右键菜单 page from an item or
 // background menu, before the Explorer section is appended. A dropped row's
 // separator moves to the row above it, so groups stay apart without doubling.
 // With a surface, the movable rows first take the user's order for it: they
 // trade places among the slots they occupy and each slot keeps its separator.
-void ApplyBuiltinMenuPrefs(std::vector<ui::FluentMenuItem>& items,
+void ApplyBuiltinMenuPrefs(std::vector<ui::GlassMenuItem>& items,
                            const ContextMenuPrefs& prefs,
                            BuiltinMenuSurface surface = BuiltinMenuSurface::Count);
 
 struct Tab;
 // Uses snapshot metadata only; never probes the filesystem on the UI thread.
 std::wstring RecentChangesMenuPath(const Tab& tab, bool background);
-void AppendRecentChangesCommand(std::vector<ui::FluentMenuItem>& items,
+void AppendRecentChangesCommand(std::vector<ui::GlassMenuItem>& items,
                                 const std::wstring& path);
 
 // Appends the merged Explorer section at the very bottom: separator, then one
 // row per entry. Software submenus become one-level flyout headers (children
-// on FluentMenuItem); other rows stay flat. Drops entries whose text
+// on GlassMenuItem); other rows stay flat. Drops entries whose text
 // duplicates an existing row (case-insensitive). Hard safety cap is 48; the
 // user-facing default (32) is applied earlier by ApplyExplorerPrefs.
-void AppendShellSection(std::vector<ui::FluentMenuItem>& items,
+void AppendShellSection(std::vector<ui::GlassMenuItem>& items,
                         const std::vector<ShellMenuEntry>& entries);
 
 // Factory denylist + per-item overrides + compress-into-flyout + order + cap.
@@ -292,12 +292,12 @@ static_assert(CmdCopyToWindowBase + kMaxWindowTransferTargets <= CmdMoveToWindow
 // 复制到 / 移动到: the first `pane_count` folders are the other panes of this
 // window (a separator after them), then the other windows' folders; with
 // `choose_folder` a last 选择文件夹… row (CmdCopyToPicked / CmdMoveToPicked).
-void AppendWindowTransferCommands(std::vector<ui::FluentMenuItem>& items,
+void AppendWindowTransferCommands(std::vector<ui::GlassMenuItem>& items,
                                   const std::vector<std::wstring>& folders, bool can_move,
                                   size_t pane_count = 0, bool choose_folder = false);
 
 // Context menu for empty list space (creation / paste / terminal / undo).
-std::vector<ui::FluentMenuItem> BuildBackgroundMenu(bool can_paste, bool can_undo,
+std::vector<ui::GlassMenuItem> BuildBackgroundMenu(bool can_paste, bool can_undo,
                                                     const std::wstring& undo_label, bool native_explorer = false);
 struct BackgroundViewOptions {
     ui::ViewMode view_mode = ui::ViewMode::Details;
@@ -316,23 +316,23 @@ struct BackgroundViewOptions {
     bool group_virtual = false; // multi-folder view (search, tag, recycle): Location instead of Tag
     bool can_apply_group_all = false; // real folder: offer "apply grouping to all folders"
 };
-void AppendBackgroundViewCommands(std::vector<ui::FluentMenuItem>& items,
+void AppendBackgroundViewCommands(std::vector<ui::GlassMenuItem>& items,
                                   const BackgroundViewOptions& options);
-std::vector<ui::FluentMenuItem> BuildSortMenu(const BackgroundViewOptions& options);
+std::vector<ui::GlassMenuItem> BuildSortMenu(const BackgroundViewOptions& options);
 // "Group by" submenu item (children: name, date, type, size, none).
-ui::FluentMenuItem BuildGroupMenu(const BackgroundViewOptions& options);
-ui::FluentMenuItem BuildShortcutHints();
-std::vector<ui::FluentMenuItem> BuildRecycleItemMenu(bool can_undo,
+ui::GlassMenuItem BuildGroupMenu(const BackgroundViewOptions& options);
+ui::GlassMenuItem BuildShortcutHints();
+std::vector<ui::GlassMenuItem> BuildRecycleItemMenu(bool can_undo,
                                                      const std::wstring& undo_label);
-std::vector<ui::FluentMenuItem> BuildRecycleBackgroundMenu(bool can_undo,
+std::vector<ui::GlassMenuItem> BuildRecycleBackgroundMenu(bool can_undo,
                                                            const std::wstring& undo_label,
                                                            bool can_empty);
-std::vector<ui::FluentMenuItem> BuildRecyclePlaceMenu(bool can_empty);
+std::vector<ui::GlassMenuItem> BuildRecyclePlaceMenu(bool can_empty);
 
-// Toolbar "新建▾" dropdown (reuses the same FluentMenu component).
-std::vector<ui::FluentMenuItem> BuildNewMenu();
+// Toolbar "新建▾" dropdown (reuses the same GlassMenu component).
+std::vector<ui::GlassMenuItem> BuildNewMenu();
 
-std::vector<ui::FluentMenuItem> BuildBreadcrumbMenu(bool filesystem);
+std::vector<ui::GlassMenuItem> BuildBreadcrumbMenu(bool filesystem);
 
 struct SidebarDriveMenuOptions {
     bool locked = false;
@@ -341,13 +341,13 @@ struct SidebarDriveMenuOptions {
     bool workspace_pinned = false;
     const wchar_t* eject_glyph = L"\xE88E";
 };
-std::vector<ui::FluentMenuItem> BuildSidebarDriveMenu(const SidebarDriveMenuOptions& options);
+std::vector<ui::GlassMenuItem> BuildSidebarDriveMenu(const SidebarDriveMenuOptions& options);
 
 // Split-button layout presets.
-std::vector<ui::FluentMenuItem> BuildSplitMenu(int current_preset);
+std::vector<ui::GlassMenuItem> BuildSplitMenu(int current_preset);
 // can_apply_all: real folder, offer "apply view and sort to all folders".
 // wall: the icon view is a photo wall (its row is the checked one).
-std::vector<ui::FluentMenuItem> BuildViewMenu(ui::ViewMode current_mode,
+std::vector<ui::GlassMenuItem> BuildViewMenu(ui::ViewMode current_mode,
                                               bool details_panel = false,
                                               bool can_apply_all = false,
                                               bool wall = false, bool auto_wall = false);
@@ -366,8 +366,8 @@ bool LooksLikeFilesystemPath(const std::wstring& text);
 // `commands` are the action registry's rows for the query
 // (actions::PaletteRows); they lead, then index hits and recent folders.
 // Command mode ("> ...") lists the commands only.
-std::vector<ui::FluentMenuItem> BuildCommandPalette(const std::wstring& query,
-                                                    std::vector<ui::FluentMenuItem> commands,
+std::vector<ui::GlassMenuItem> BuildCommandPalette(const std::wstring& query,
+                                                    std::vector<ui::GlassMenuItem> commands,
                                                     const std::vector<std::wstring>& recent_paths,
                                                     const std::vector<index::Hit>& hits,
                                                     bool project_only,

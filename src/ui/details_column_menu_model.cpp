@@ -23,8 +23,8 @@ constexpr ColumnRow kRows[] = {
 
 constexpr uint32_t Bit(K kind) { return 1u << static_cast<uint32_t>(kind); }
 
-ui::FluentMenuItem CheckRow(int command, I label, bool checked, bool enabled) {
-    ui::FluentMenuItem item;
+ui::GlassMenuItem CheckRow(int command, I label, bool checked, bool enabled) {
+    ui::GlassMenuItem item;
     item.command = command;
     item.text = l10n::Get(label);
     item.checked = checked;
@@ -36,9 +36,9 @@ ui::FluentMenuItem CheckRow(int command, I label, bool checked, bool enabled) {
 
 } // namespace
 
-std::vector<ui::FluentMenuItem> BuildDetailsColumnMenu(uint32_t mask, uint32_t visible, bool search) {
+std::vector<ui::GlassMenuItem> BuildDetailsColumnMenu(uint32_t mask, uint32_t visible, bool search) {
     mask = ui::NormalizeDetailsColumns(mask);
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     items.reserve(std::size(kRows) + 2);
     items.push_back(CheckRow(kDetailsColumnToggleBase + static_cast<int>(K::Name),
                              I::ColumnName, true, false));
@@ -61,7 +61,7 @@ std::vector<ui::FluentMenuItem> BuildDetailsColumnMenu(uint32_t mask, uint32_t v
         items.push_back(std::move(item));
     }
     items.back().separator_after = true;
-    ui::FluentMenuItem reset;
+    ui::GlassMenuItem reset;
     reset.command = kDetailsColumnsReset;
     reset.text = l10n::Get(I::DetailsColumnsReset);
     reset.enabled = mask != ui::kDetailsColumnsDefault;

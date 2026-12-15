@@ -1,4 +1,4 @@
-// fluent_menu.h — Fluent context menu / dropdown (ui.md §4 右键菜单/下拉, §6 动效).
+// glass_menu.h — Fluent context menu / dropdown (ui.md §4 右键菜单/下拉, §6 动效).
 //
 // Rendering: an independent WS_EX_LAYERED popup with per-pixel alpha. The
 // menu surface and items are drawn with ui::glass::Painter (DrawMenuSurface
@@ -17,7 +17,7 @@
 // The same component serves the right-click menu and the toolbar "新建▾"
 // dropdown.
 //
-// FluentMenuModel is the windowless layout/hit-test half; the console
+// GlassMenuModel is the windowless layout/hit-test half; the console
 // self-test drives it directly with a standalone DWrite factory.
 #pragma once
 #include "store_icons.h"
@@ -39,7 +39,7 @@ namespace pulse::ui {
 // Three layouts for the context menu's edit-action strip, in settings order.
 enum class SwatchButtonStyle : unsigned char { None = 0, Wide = 1, Narrow = 2, Segment = 3 };
 
-struct FluentMenuSwatch {
+struct GlassMenuSwatch {
     int command = 0;
     D2D1_COLOR_F color{};
     bool checked = false;
@@ -57,7 +57,7 @@ struct FluentMenuSwatch {
     bool custom_color = false;   // color-wheel dot that opens a custom picker
 };
 
-struct FluentMenuItem {
+struct GlassMenuItem {
     int command = 0;              // app-defined verb id; 0 is never returned
     std::wstring text;
     // Optional second line under the label (caption, secondary colour): the
@@ -77,14 +77,14 @@ struct FluentMenuItem {
     bool radio_group = false;      // reserve a leading selection-dot column (left of the icon)
     glass::MenuPictogram pictogram = glass::MenuPictogram::None;
     D2D1_COLOR_F swatch_color{};
-    std::vector<FluentMenuSwatch> quick_swatches;
+    std::vector<GlassMenuSwatch> quick_swatches;
     // The swatches are the choice itself (标签页颜色), not a quiet extra on a
     // file menu: full colour at a size you can aim at.
     bool palette_choice = false;
     // Non-empty => the row is a one-level flyout header (software-owned
     // Explorer submenu). Hover/click/→ opens the flyout; the row itself never
     // returns a command. Children may not nest further.
-    std::vector<FluentMenuItem> children;
+    std::vector<GlassMenuItem> children;
     float glyph_scale = 1.0f;      // Per-item visual scale inside the fixed icon slot.
     bool accent_glyph = false;     // Glyph drawn in the accent colour (assistant hand-off).
     bool shortcut_inline = false; // Search paths follow a shared, compact filename column.
@@ -134,7 +134,7 @@ struct FluentMenuItem {
 
 // Access key of a row: explicit mnemonic, else trailing "(X)" / "（X）" in text
 // (ignoring a final "..." or "…"). Upper-cased; 0 when the row has none.
-wchar_t MenuItemMnemonic(const FluentMenuItem& item);
+wchar_t MenuItemMnemonic(const GlassMenuItem& item);
 // One access-key match: a row (swatch == -1) or one of its quick swatches.
 struct MenuMnemonicTarget {
     int row = -1;
@@ -143,7 +143,7 @@ struct MenuMnemonicTarget {
 // Enabled rows / swatches whose access key equals key_a or key_b
 // (case-insensitive), in visual order. Rows qualify when they carry a command
 // or a flyout; command-less strips only through their swatches.
-std::vector<MenuMnemonicTarget> FindMenuMnemonic(const std::vector<FluentMenuItem>& items,
+std::vector<MenuMnemonicTarget> FindMenuMnemonic(const std::vector<GlassMenuItem>& items,
                                                  wchar_t key_a, wchar_t key_b = 0);
 // Several rows sharing a key: index of the first match after (row, swatch),
 // wrapping to 0. Native menus cycle the highlight this way without invoking.
@@ -151,9 +151,9 @@ size_t NextMenuMnemonicTarget(const std::vector<MenuMnemonicTarget>& targets, in
                               int swatch);
 
 // Windowless menu layout + hit-testing (theme.row_menu = 36 DIP rows by default).
-class FluentMenuModel {
+class GlassMenuModel {
 public:
-    void SetItems(std::vector<FluentMenuItem> items);
+    void SetItems(std::vector<GlassMenuItem> items);
     // Row height in DIPs (clamped to kMinRowDip..kMaxRowDip); applies on the next Layout.
     void SetRowHeightDip(float dip);
     static constexpr float kDefaultRowDip = 36.0f;
@@ -170,25 +170,25 @@ public:
     float RowHeightPx() const { return row_h_; }
     float RowHeightPx(int i) const;   // row i's height: heading rows are shorter
     int Count() const { return (int)items_.size(); }
-    const std::vector<FluentMenuItem>& Items() const { return items_; }
-    const FluentMenuItem* At(int i) const;
+    const std::vector<GlassMenuItem>& Items() const { return items_; }
+    const GlassMenuItem* At(int i) const;
     // True when row i's label is wider than the menu and gets ellipsized.
     bool Truncated(int i) const;
     // Copy command ids from src when display text/structure matches. No layout.
-    bool PatchCommands(const std::vector<FluentMenuItem>& src);
+    bool PatchCommands(const std::vector<GlassMenuItem>& src);
     // Takes src when it has as many rows with the same separators (labels,
     // states and flyouts may differ): the height stays, the width is kept and
     // a longer label ellipsizes. False, changing nothing, for any other shape.
-    bool PatchInPlace(std::vector<FluentMenuItem> src, IDWriteFactory2* dwrite);
+    bool PatchInPlace(std::vector<GlassMenuItem> src, IDWriteFactory2* dwrite);
     // Takes src when it is the shown rows (same separators, except that the
     // last may gain one) with more rows after them: every shown row keeps its
     // place, the menu grows downwards and widens only for a longer new label.
     // False, changing nothing, for any other shape.
-    bool PatchGrow(std::vector<FluentMenuItem> src, IDWriteFactory2* dwrite);
+    bool PatchGrow(std::vector<GlassMenuItem> src, IDWriteFactory2* dwrite);
     // Takes src whatever its shape at the shown width (a longer label
     // ellipsizes): rows pinned from the context menu's 「更多」 join or leave
-    // the first level. FluentMenu animates the move.
-    bool Reflow(std::vector<FluentMenuItem> src, IDWriteFactory2* dwrite);
+    // the first level. GlassMenu animates the move.
+    bool Reflow(std::vector<GlassMenuItem> src, IDWriteFactory2* dwrite);
     // Content y (px) of row i's top edge.
     float RowTopPx(int i) const;
     int HitTestRow(float y_px) const;                 // -1 = not on a row
@@ -196,7 +196,7 @@ public:
     int FirstEnabled() const { return NextEnabled(-1, 1); }
 
 private:
-    std::vector<FluentMenuItem> items_;
+    std::vector<GlassMenuItem> items_;
     float scale_ = 1.0f;
     float row_dip_ = kDefaultRowDip;
     float row_h_ = 32.0f;
@@ -212,17 +212,17 @@ private:
 };
 
 // The popup window. One instance per app, reused across invocations.
-class FluentMenu {
-    friend struct FluentMenuTestPeer;
+class GlassMenu {
+    friend struct GlassMenuTestPeer;
     friend struct LiveFlyoutReadback;
 #ifdef PULSE_WITH_SELFTEST
     friend struct P1MenuTestPeer;
 #endif
 public:
-    FluentMenu() = default;
-    ~FluentMenu();
-    FluentMenu(const FluentMenu&) = delete;
-    FluentMenu& operator=(const FluentMenu&) = delete;
+    GlassMenu() = default;
+    ~GlassMenu();
+    GlassMenu(const GlassMenu&) = delete;
+    GlassMenu& operator=(const GlassMenu&) = delete;
 
     // owner: main window. compositor supplies the D2D device + DWrite factory
     // (drawing happens on the UI thread between its own BeginDraw/EndDraw).
@@ -291,13 +291,13 @@ public:
 
     // Modal; returns the invoked command id, or 0 when dismissed.
     // If filter is set, typing rebuilds the item list (Ctrl+K command palette).
-    using FilterFn = std::function<std::vector<FluentMenuItem>(const std::wstring& query)>;
-    int TrackPopup(POINT screen_pt, std::vector<FluentMenuItem> items,
+    using FilterFn = std::function<std::vector<GlassMenuItem>(const std::wstring& query)>;
+    int TrackPopup(POINT screen_pt, std::vector<GlassMenuItem> items,
                    FilterFn filter = nullptr, bool top_center = false);
-    int TrackDropdown(RECT control_rect, std::vector<FluentMenuItem> items);
+    int TrackDropdown(RECT control_rect, std::vector<GlassMenuItem> items);
 
     // Renders the menu to a PNG without showing it (GUI verification helper).
-    bool SaveDebugSnapshot(const wchar_t* png_path, std::vector<FluentMenuItem> items,
+    bool SaveDebugSnapshot(const wchar_t* png_path, std::vector<GlassMenuItem> items,
                            int hover_row = -1);
 
     int DraggedCommand() const { return dragged_command_; }
@@ -321,7 +321,7 @@ public:
     // use an immediate reflow; explicit pin/unpin keeps the row animation: the
     // shown rows slide, a new one grows in with an accent glow, the card
     // follows and a changed flyout count bumps; the open flyout stays put.
-    bool ReplaceItems(std::vector<FluentMenuItem> items, bool animate_reflow = true);
+    bool ReplaceItems(std::vector<GlassMenuItem> items, bool animate_reflow = true);
     bool CanPlaceLateRows() const noexcept;
     // A clicked command the handler accepts runs with the menu kept open (the
     // context menu's 📌); the handler may call ReplaceItems. One popup only.
@@ -441,7 +441,7 @@ private:
     void HideRootWindow();
     void SyncFilterFromEdit();
     bool IsPaletteHwnd(HWND hwnd) const;
-    bool RenderSurface(const FluentMenuModel& model, int hover_row, int hover_swatch,
+    bool RenderSurface(const GlassMenuModel& model, int hover_row, int hover_swatch,
                        float header_px, bool draw_filter_field, Surface& s);
     // Device bitmap for a row's app icon, created on first use and kept in
     // a bounded cache across popups, invalidated with its device/theme/DPI.
@@ -494,17 +494,17 @@ private:
     bool BarDrag(float y);             // true when the rows moved
     void BarRelease();
     bool TickBar();                    // modal-loop tick; true while it animates
-    void UpdateTooltip(int row, const FluentMenuModel* source = nullptr);
+    void UpdateTooltip(int row, const GlassMenuModel* source = nullptr);
     bool RenderTip(const std::wstring& text);   // tooltip text -> tip_surf_
     int HitTestSwatch(int row, float client_x) const;
-    int HitTestSwatch(const FluentMenuModel& model, int row, float client_x) const;
+    int HitTestSwatch(const GlassMenuModel& model, int row, float client_x) const;
     int InvokeRow(int row);        // returns command or 0
     // Letter/digit keys in an ordinary (non-filter) menu: access-key dispatch.
     // Returns true when the key belongs to the menu (always for printable keys,
     // so typing never leaks into the window behind the popup).
     bool HandleMnemonicKey(const MSG& msg);
     int InvokeAt(int row, float client_x) const;
-    int InvokeAt(const FluentMenuModel& model, int row, float client_x) const;
+    int InvokeAt(const GlassMenuModel& model, int row, float client_x) const;
     float FilterHeaderPx() const;
     bool AppendFilterChar(wchar_t ch);
     bool TakeEmptyFilterKey(const std::wstring& typed);
@@ -526,7 +526,7 @@ private:
 
     int drag_row_ = -1, dragged_command_ = 0;
     POINT drag_start_{}, drag_point_{};
-    FluentMenuModel model_;
+    GlassMenuModel model_;
     FilterFn filter_fn_;
     std::wstring filter_query_;
     std::wstring filter_placeholder_;
@@ -612,7 +612,7 @@ private:
         ~SubmenuState();
         HWND hwnd = nullptr;
         Surface surf;
-        FluentMenuModel model;
+        GlassMenuModel model;
         int parent_row = -1;
         int hover = -1;
         int hover_swatch = -1;
@@ -694,7 +694,7 @@ private:
         std::chrono::steady_clock::time_point bump_start;
     };
     ReflowMotion reflow_;
-    bool TryReflow(std::vector<FluentMenuItem>& items, bool animate);  // true: taken
+    bool TryReflow(std::vector<GlassMenuItem>& items, bool animate);  // true: taken
     float ReflowMs() const;
     float BumpMs() const;
     float ReflowSlide() const;          // 0..1, Smooth spring

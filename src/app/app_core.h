@@ -15,7 +15,7 @@ namespace pulse::app { class CloudFolderWatchSet; class RecycleShellWatch; class
 #include "../index/network_agent_client.h"
 #include "../ops/ops_manager.h"
 #include "ops_notify_gate.h"
-#include "../ui/FluentTokens.h"
+#include "../ui/GlassTokens.h"
 #include "../ui/render_caches.h"
 #include "app_change_tracking.h"
 #include "app_model.h"

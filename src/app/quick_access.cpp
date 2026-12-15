@@ -85,8 +85,8 @@ void ApplyQuickAccessEditorRows(AppState& s, const std::vector<ui::QuickAccessEd
     s.places.SetQuickAccessLayout(keys, app::BuiltinQuickAccessDefaultKeys(s.sidebar.quick_access));
 }
 
-ui::FluentMenuItem EditQuickAccessMenuItem() {
-    ui::FluentMenuItem item;
+ui::GlassMenuItem EditQuickAccessMenuItem() {
+    ui::GlassMenuItem item;
     item.command = kEditQuickAccessCommand;
     item.text = l10n::Get(l10n::StringId::QuickAccessEdit);
     item.glyph = L"\xE70F";
@@ -291,7 +291,7 @@ std::vector<std::wstring> QuickAccessTargets(const app::Tab* tab, bool backgroun
     return paths;
 }
 
-void AppendQuickAccessCommand(AppState& s, std::vector<ui::FluentMenuItem>& items,
+void AppendQuickAccessCommand(AppState& s, std::vector<ui::GlassMenuItem>& items,
                               const std::vector<std::wstring>& paths) {
     if (paths.empty()) return;
     const bool all_pinned = std::all_of(paths.begin(), paths.end(),
@@ -302,7 +302,7 @@ void AppendQuickAccessCommand(AppState& s, std::vector<ui::FluentMenuItem>& item
         s.ctxMenuPrefs.Save();
     const auto pref = s.ctxMenuPrefs.item_enabled.find(key);
     if (pref != s.ctxMenuPrefs.item_enabled.end() && !pref->second) return;
-    ui::FluentMenuItem item;
+    ui::GlassMenuItem item;
     item.command = all_pinned ? app::CmdUnpinQuickAccess : app::CmdPinQuickAccess;
     item.text = l10n::Get(all_pinned ? l10n::StringId::UnpinQuickAccess
                                     : l10n::StringId::PinQuickAccess);
@@ -336,23 +336,23 @@ bool HandleQuickAccessCommand(AppState& s, int command,
 
 void ShowQuickAccessMenu(AppState& s, const std::wstring& path, POINT point) {
     if (!EnsureMenu(s)) return;
-    ui::FluentMenuItem open;
+    ui::GlassMenuItem open;
     open.command = app::CmdOpen;
     open.text = l10n::Get(l10n::StringId::Open);
     open.glyph = L"\xE8B7";
     // #58-2: a plain click navigates the focused pane; a new tab is one
     // gesture away, and the menu says which.
-    ui::FluentMenuItem new_tab;
+    ui::GlassMenuItem new_tab;
     new_tab.command = app::CmdOpenInNewTab;
     new_tab.text = l10n::Get(l10n::StringId::OpenNewTab);
     new_tab.shortcut = l10n::Get(l10n::StringId::QuickAccessNewTabHint);
     new_tab.glyph = L"\xE8A7";
-    ui::FluentMenuItem remove;
+    ui::GlassMenuItem remove;
     remove.command = app::CmdUnpinQuickAccess;
     remove.text = l10n::Get(l10n::StringId::UnpinQuickAccess);
     remove.glyph = L"\xE77A";
     remove.separator_after = true;
-    std::vector<ui::FluentMenuItem> items{open, new_tab, remove, EditQuickAccessMenuItem()};
+    std::vector<ui::GlassMenuItem> items{open, new_tab, remove, EditQuickAccessMenuItem()};
     app::ApplyBuiltinMenuPrefs(items, s.ctxMenuPrefs, app::BuiltinMenuSurface::Item);
     const int command = s.menu->TrackPopup(point, std::move(items));
     if (command == app::CmdOpen) NavigateTo(s, path);
@@ -516,26 +516,26 @@ void ShowLibraryEditor(AppState& s, int builtin, POINT point) {
 
 } // namespace
 
-void AppendKnownFolderMenu(const AppState& s, std::vector<ui::FluentMenuItem>& items, int builtin) {
+void AppendKnownFolderMenu(const AppState& s, std::vector<ui::GlassMenuItem>& items, int builtin) {
     const GUID* id = app::BuiltinQuickAccessKnownFolderId(builtin);
     const app::SidebarEntry* entry = BuiltinEntry(s, builtin);
     if (!id || !entry || entry->path.empty()) return;
     if (!items.empty()) items.back().separator_after = true;
-    ui::FluentMenuItem location;
+    ui::GlassMenuItem location;
     location.text = l10n::Get(l10n::StringId::FolderLocationMenu);
     location.glyph = L"\xE81D";
-    ui::FluentMenuItem where;
+    ui::GlassMenuItem where;
     where.command = kLocationInfoCommand;
     where.text = shell_libraries::StripLongPrefix(entry->path);
     where.glyph = L"\xE8B7";
     where.enabled = false;
     where.secondary = true;
     where.separator_after = true;
-    ui::FluentMenuItem change;
+    ui::GlassMenuItem change;
     change.command = kLocationChangeCommand;
     change.text = l10n::Get(l10n::StringId::FolderLocationChange);
     change.glyph = L"\xE8DE";
-    ui::FluentMenuItem restore;
+    ui::GlassMenuItem restore;
     restore.command = kLocationRestoreCommand;
     restore.text = l10n::Get(l10n::StringId::FolderLocationRestore);
     restore.glyph = L"\xE777";
@@ -544,7 +544,7 @@ void AppendKnownFolderMenu(const AppState& s, std::vector<ui::FluentMenuItem>& i
     location.children = {where, change, restore};
     items.push_back(std::move(location));
     if (!entry->library_folders.empty()) {
-        ui::FluentMenuItem manage;
+        ui::GlassMenuItem manage;
         manage.command = kLibraryManageCommand;
         manage.text = l10n::Get(l10n::StringId::LibraryManage);
         manage.glyph = L"\xE8F1";
@@ -585,7 +585,7 @@ void ShowQuickAccessAddMenu(AppState& s, POINT point) {
     if (tab && !IsRecycleTab(tab) && !tab->current_path.empty() &&
         !fs::IsVirtualPath(tab->current_path))
         here = tab->current_path;
-    ui::FluentMenuItem current;
+    ui::GlassMenuItem current;
     current.command = kAddCurrent;
     current.text = l10n::Get(l10n::StringId::QuickAccessAddCurrent);
     current.glyph = L"\xE8B7";
@@ -598,14 +598,14 @@ void ShowQuickAccessAddMenu(AppState& s, POINT point) {
                (current.shortcut.back() == L'\\' || current.shortcut.back() == L'/'))
             current.shortcut.pop_back();
     }
-    ui::FluentMenuItem choose;
+    ui::GlassMenuItem choose;
     choose.command = kChoose;
     choose.text = l10n::Get(l10n::StringId::QuickAccessChooseFolder);
     choose.glyph = L"\xED25";
-    ui::FluentMenuItem edit = EditQuickAccessMenuItem();
+    ui::GlassMenuItem edit = EditQuickAccessMenuItem();
     edit.separator_after = true;
     // Files belong in Starred; say so where people look for it.
-    ui::FluentMenuItem hint;
+    ui::GlassMenuItem hint;
     hint.command = kFilesHint;
     hint.text = l10n::Get(l10n::StringId::QuickAccessFilesHint);
     hint.glyph = L"\xE734";
@@ -699,12 +699,12 @@ void UndoWorkspaceRemoval(AppState& s) {
     InvalidateRect(s.hwnd, nullptr, FALSE);
 }
 
-std::vector<ui::FluentMenuItem> BuildWorkspaceMenuItems(AppState& s, int index) {
+std::vector<ui::GlassMenuItem> BuildWorkspaceMenuItems(AppState& s, int index) {
     if (index < 0 || index >= static_cast<int>(s.places.workspaces.size())) return {};
     using I = l10n::StringId;
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     auto add = [&](int command, I text, bool enabled = true) {
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = command; item.text = l10n::Get(text); item.enabled = enabled;
         items.push_back(std::move(item));
     };
@@ -724,13 +724,13 @@ std::vector<ui::FluentMenuItem> BuildWorkspaceMenuItems(AppState& s, int index) 
     const auto palette = TagColorPalette(s);
     for (size_t i : {size_t{0}, size_t{1}, size_t{3}, size_t{2}, size_t{5}, size_t{4}, size_t{6}}) {
         if (i >= palette.size()) continue;
-        ui::FluentMenuSwatch swatch;
+        ui::GlassMenuSwatch swatch;
         swatch.command = 100 + static_cast<int>(i);
         swatch.checked = palette[i] == s.places.workspaces[static_cast<size_t>(index)].color_rgb;
         swatch.color = ui::HexColor(palette[i]);
         items[5].quick_swatches.push_back(std::move(swatch));
     }
-    ui::FluentMenuSwatch custom;
+    ui::GlassMenuSwatch custom;
     custom.command = 6;
     custom.custom_color = true;
     items[5].quick_swatches.push_back(std::move(custom));
@@ -771,23 +771,23 @@ void ShowWorkspaceMenu(AppState& s, int index, POINT point) {
     InvalidateRect(s.hwnd, nullptr, FALSE);
 }
 
-std::vector<ui::FluentMenuItem> BuildWorkspacePaneMenuItems(const AppState& s, int workspace, int pane) {
+std::vector<ui::GlassMenuItem> BuildWorkspacePaneMenuItems(const AppState& s, int workspace, int pane) {
     if (workspace < 0 || workspace >= static_cast<int>(s.places.workspaces.size())) return {};
     const auto& saved = s.places.workspaces[static_cast<size_t>(workspace)];
     const int pane_count = saved.pane_paths.empty() ? 1 : static_cast<int>(saved.pane_paths.size());
     if (pane < 0 || pane >= pane_count) return {};
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     for (auto [command, text] : {std::pair{1, l10n::StringId::Open},
                                  std::pair{2, l10n::StringId::OpenNewTab},
                                  std::pair{3, l10n::StringId::CopyPath}}) {
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = command;
         item.text = l10n::Get(text);
         items.push_back(std::move(item));
     }
     for (auto [command, text] : {std::pair{4, l10n::StringId::WorkspaceMoveUp},
                                  std::pair{5, l10n::StringId::WorkspaceMoveDown}}) {
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = command;
         item.text = l10n::Get(text);
         item.enabled = command == 4 ? pane > 0 : pane + 1 < pane_count;
@@ -829,9 +829,9 @@ bool ShowNetworkPlaceMenu(AppState& s, const std::wstring& path, POINT point) {
     // rename or delete. The scan already verified the folder managed by Windows.
     constexpr int kManageWindowsLocations = 0x7E01;
     const auto local_folder = kind == Menu::WindowsLocation ? SystemNetworkLocationsFolder(s) : std::wstring{};
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     auto append = [&](int id, l10n::StringId label, const wchar_t* glyph) {
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = id;
         item.text = l10n::Get(label);
         item.glyph = glyph;

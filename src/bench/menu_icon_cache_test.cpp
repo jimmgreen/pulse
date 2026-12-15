@@ -1,5 +1,5 @@
 // Persistent GPU icon cache contracts. All HWND work stays on a private desktop.
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -7,7 +7,7 @@
 
 namespace pulse::app { std::wstring GetPulseDataDir() { return {}; } }
 namespace pulse::ui {
-struct FluentMenuTestPeer {
+struct GlassMenuTestPeer {
     static common::MenuIconRef Pixels(unsigned color, unsigned edge = 16) {
         auto pixels = std::make_shared<common::MenuIconPixels>();
         pixels->width = pixels->height = edge;
@@ -44,7 +44,7 @@ struct FluentMenuTestPeer {
         cpu->Unmap();
         return same;
     }
-    static inline FluentMenu* active = nullptr;
+    static inline GlassMenu* active = nullptr;
     static inline int popup_stage = 0;
     static inline bool submenu_shown = false;
     static void CALLBACK SelectFixture(HWND, UINT, UINT_PTR timer, DWORD) {
@@ -63,11 +63,11 @@ struct FluentMenuTestPeer {
         popup_stage = 2;
         if (active->IsOpen()) active->Dismiss(); // A failed hit test must still close the fixture.
     }
-    static bool Popup(FluentMenu& menu, const common::MenuIconRef& pixels) {
-        FluentMenuItem header;
+    static bool Popup(GlassMenu& menu, const common::MenuIconRef& pixels) {
+        GlassMenuItem header;
         header.text = L"Fixture";
         header.icon = pixels;
-        FluentMenuItem child;
+        GlassMenuItem child;
         child.command = 1001;
         child.text = L"Select fixture";
         child.icon = pixels;
@@ -82,7 +82,7 @@ struct FluentMenuTestPeer {
         active = nullptr;
         return command == 1001 && popup_stage == 2 && submenu_shown;
     }
-    static int Run(FluentMenu& menu, HWND owner, Compositor& compositor) {
+    static int Run(GlassMenu& menu, HWND owner, Compositor& compositor) {
         int failures = 0;
         const auto check = [&](bool ok, const char* label) {
             std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", label);
@@ -156,7 +156,7 @@ struct FluentMenuTestPeer {
         menu.SetTheme(!menu.dark_, menu.accent_);
         auto retry = Pixels(0xFFCC88);
         // Inject the memoized failure state, not a fake GPU success or a weakened assertion.
-        FluentMenu::IconBitmap failed;
+        GlassMenu::IconBitmap failed;
         failed.pixels = retry;
         dc->AddRef();
         failed.context.p = dc;
@@ -187,7 +187,7 @@ struct FluentMenuTestPeer {
         const int height_15x = menu.model_.HeightPx();
         check(std::abs(menu.Scale() - 1.5f) < 0.001f && icon_15x && icon_15x != icon_1x.get() &&
             width_15x > width_1x && height_15x > height_1x,
-            "SetScale rescales cached FluentMenu layout and invalidates icon uploads across DPI changes");
+            "SetScale rescales cached GlassMenu layout and invalidates icon uploads across DPI changes");
         menu.SetScale(1.0f);
         std::printf("RESULT failures=%d\n", failures);
         return failures;
@@ -211,13 +211,13 @@ int main() {
     int failures = 1;
     {
         pulse::ui::Compositor compositor;
-        pulse::ui::FluentMenu menu;
+        pulse::ui::GlassMenu menu;
         if (owner && compositor.Init(owner)) {
             compositor.RecreateTextFormats(1);
             if (menu.Create(owner, &compositor, 1)) {
                 menu.SetActivateOnOpen(false);
                 menu.SetTheme(false, D2D1::ColorF(0.2f, 0.4f, 0.8f));
-                failures = pulse::ui::FluentMenuTestPeer::Run(menu, owner, compositor);
+                failures = pulse::ui::GlassMenuTestPeer::Run(menu, owner, compositor);
             }
         }
     }

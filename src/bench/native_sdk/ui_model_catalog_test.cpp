@@ -38,7 +38,7 @@ void CALLBACK MenuKeyboard(HWND, UINT, UINT_PTR timer, DWORD) {
         [](HWND window, LPARAM value) -> BOOL {
             wchar_t name[64]{};
             GetClassNameW(window, name, 64);
-            if (IsWindowVisible(window) && std::wstring_view(name) == L"PulseFluentMenu") {
+            if (IsWindowVisible(window) && std::wstring_view(name) == L"PulseGlassMenu") {
                 *reinterpret_cast<HWND *>(value) = window;
                 return FALSE;
             }
@@ -155,7 +155,7 @@ int wmain(int argc, wchar_t **argv) {
                     SendMessageW(control, WM_KEYDOWN, VK_RETURN, 0);
                 if (timer)
                     KillTimer(nullptr, timer);
-                check(timer && menu_found && events["menu"] == 1, "real FluentMenu selection reaches command callback");
+                check(timer && menu_found && events["menu"] == 1, "real GlassMenu selection reaches command callback");
             }
             if (type == PULSE_UI_MODEL_INFO_BAR) {
                 SendMessageW(control, WM_KEYDOWN, VK_RIGHT, 0);

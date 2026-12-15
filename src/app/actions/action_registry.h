@@ -7,7 +7,7 @@
 // (action_inventory.h); rows sharing one (the settings) differ by `key`.
 #pragma once
 
-#include "../../ui/fluent_menu.h"
+#include "../../ui/glass_menu.h"
 
 #include <string>
 #include <string_view>
@@ -55,7 +55,7 @@ struct ActionView {
     std::wstring why;             // !enabled: what is missing (先选中一个文件)
     // Non-empty: pick one. A row with a command runs that menu command; a
     // row with command 0 runs RunAction(index, its position).
-    std::vector<ui::FluentMenuItem> choices;
+    std::vector<ui::GlassMenuItem> choices;
     // False: the assistant's only (it takes arguments the palette has no
     // field for, and another row already does it by hand).
     bool palette = true;
@@ -83,10 +83,10 @@ enum class PaletteMode {
 // The rows for `needle` (already without ">"). `used` holds the actions run
 // this session, newest first. Commands mode with an empty needle lists the
 // used ones and the fixed 常用 rows. The no-match assistant suggestion is optional.
-std::vector<ui::FluentMenuItem> PaletteRows(const std::vector<ActionView>& views,
+std::vector<ui::GlassMenuItem> PaletteRows(const std::vector<ActionView>& views,
                                             std::wstring_view needle, PaletteMode mode,
                                             const std::vector<int>& used, bool offer_assistant);
 // The view's palette row (its choices renumbered to palette commands).
-ui::FluentMenuItem PaletteRow(const ActionView& view);
+ui::GlassMenuItem PaletteRow(const ActionView& view);
 
 } // namespace pulse::app::actions

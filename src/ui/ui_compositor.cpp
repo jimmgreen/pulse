@@ -5,7 +5,7 @@
 #include "../common/localization.h"
 #include "lumatext_renderer.h"
 #include "typography.h"
-#include "FluentTokens.h"
+#include "GlassTokens.h"
 #include "text_contrast_scope.h"
 #ifdef PULSE_STARTUP_TRACE_DIAGNOSTICS
 #include "../app/startup_trace.h"

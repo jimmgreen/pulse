@@ -68,7 +68,7 @@ struct ActiveIconTheme {
     Match Resolve(std::wstring_view name, bool is_dir, bool is_open = false) const;
 };
 
-// Active icon theme publication (mirrors ActiveThemePalette in FluentTokens.h).
+// Active icon theme publication (mirrors ActiveThemePalette in GlassTokens.h).
 uint64_t ActiveIconThemeRevision() noexcept;
 std::shared_ptr<const ActiveIconTheme> ActiveIconThemeSnapshot();
 void SetActiveIconTheme(std::shared_ptr<const ActiveIconTheme> theme);

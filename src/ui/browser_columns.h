@@ -47,7 +47,7 @@ struct ColumnHost {
     std::function<std::wstring()> ask_name;
 };
 
-inline void TrackColumns(FluentMenu& menu, POINT anchor, int clicked, const std::wstring& key,
+inline void TrackColumns(GlassMenu& menu, POINT anchor, int clicked, const std::wstring& key,
                          const auto& prefs, const ColumnHost& host) {
     bool advanced = false;
     while (host.valid()) {

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../../../../src/ui/FluentTokens.h"
+#include "../../../../src/ui/GlassTokens.h"
 #include "../../../../src/ui/edit_host.h"
 #include "../../../../src/ui/typography.h"
 

@@ -5,7 +5,7 @@
 #include "../common/display_path.h"
 #include "../common/localization.h"
 #include "keymap.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/ui_renderer.h"
 #include <algorithm>
 #include <chrono>
@@ -306,8 +306,8 @@ bool ListSubfoldersBounded(const std::wstring& dir, std::vector<std::wstring>& n
     return job->ok;
 }
 
-ui::FluentMenuItem DisabledItem(l10n::StringId id) {
-    ui::FluentMenuItem item;
+ui::GlassMenuItem DisabledItem(l10n::StringId id) {
+    ui::GlassMenuItem item;
     item.text = l10n::Get(id);
     item.enabled = false;
     return item;
@@ -319,9 +319,9 @@ void ShowSubfolderMenu(AppState& s, const std::wstring& folder, POINT screen) {
     if (!EnsureMenu(s)) return;
     std::vector<std::wstring> names;
     const bool ok = ListSubfoldersBounded(folder, names);
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     for (size_t i = 0; i < names.size() && i < kSubfolderMax; ++i) {
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = kSubfolderBase + static_cast<int>(i);
         item.text = names[i];
         item.glyph = kFolderGlyph;
@@ -339,13 +339,13 @@ void ShowSubfolderMenu(AppState& s, const std::wstring& folder, POINT screen) {
 // Right-click on the bar's empty part: icons only, hide.
 void ShowFavoritesBarMenu(AppState& s, POINT screen) {
     if (!EnsureMenu(s)) return;
-    std::vector<ui::FluentMenuItem> items;
-    ui::FluentMenuItem icons;
+    std::vector<ui::GlassMenuItem> items;
+    ui::GlassMenuItem icons;
     icons.command = kIconOnlyCommand;
     icons.text = l10n::Get(l10n::StringId::FavoritesBarIconOnly);
     icons.checked = s.appPrefs.favorites_bar_icon_only;
     items.push_back(std::move(icons));
-    ui::FluentMenuItem hide;
+    ui::GlassMenuItem hide;
     hide.command = kHideCommand;
     hide.text = l10n::Get(l10n::StringId::FavoritesBarHide);
     hide.glyph = L"\xED1A";   // hide
@@ -360,8 +360,8 @@ void ShowFavoritesBarMenu(AppState& s, POINT screen) {
     }
 }
 
-ui::FluentMenuItem FavoriteMenuItem(const app::StarredItem& item, size_t index) {
-    ui::FluentMenuItem out;
+ui::GlassMenuItem FavoriteMenuItem(const app::StarredItem& item, size_t index) {
+    ui::GlassMenuItem out;
     out.command = kFavoriteMenuBase + static_cast<int>(index);
     out.text = app::TabTitle(item.path);
     out.glyph = item.kind == app::PlaceItemKind::File ? kFileGlyph : kFolderGlyph;
@@ -377,7 +377,7 @@ void OpenFavoriteCommand(AppState& s, int cmd) {
 
 // The bar's entries from `first` as menu rows: a group is a flyout of its
 // members, a separator a menu separator.
-void AppendFavoriteRows(const AppState& s, std::vector<ui::FluentMenuItem>& items, size_t first) {
+void AppendFavoriteRows(const AppState& s, std::vector<ui::GlassMenuItem>& items, size_t first) {
     const auto& list = s.places.starred_items;
     const auto rows = BarRows(s);
     for (size_t r = first; r < rows.size(); ++r) {
@@ -388,7 +388,7 @@ void AppendFavoriteRows(const AppState& s, std::vector<ui::FluentMenuItem>& item
         }
         if (row.kind == app::StarredRow::Kind::Group) {
             const app::StarredGroup* group = s.places.FindStarredGroup(row.group);
-            ui::FluentMenuItem flyout;
+            ui::GlassMenuItem flyout;
             flyout.text = group ? group->name : std::wstring{};
             flyout.glyph = kGroupGlyph;
             for (size_t member : row.members) flyout.children.push_back(FavoriteMenuItem(list[member], member));
@@ -402,7 +402,7 @@ void AppendFavoriteRows(const AppState& s, std::vector<ui::FluentMenuItem>& item
 // »: the favorites without room on the bar, in list order.
 void ShowFavoritesOverflow(AppState& s, int first, POINT screen) {
     if (!EnsureMenu(s)) return;
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     AppendFavoriteRows(s, items, static_cast<size_t>(std::max(first, 0)));
     if (items.empty()) return;
     OpenFavoriteCommand(s, s.menu->TrackPopup(screen, std::move(items)));
@@ -412,12 +412,12 @@ void ShowFavoritesOverflow(AppState& s, int first, POINT screen) {
 void ShowGroupDropdown(AppState& s, const std::wstring& id, POINT screen) {
     if (!EnsureMenu(s)) return;
     const auto& list = s.places.starred_items;
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     for (size_t i = 0; i < list.size(); ++i)
         if (list[i].group == id && IsFolder(list[i])) items.push_back(FavoriteMenuItem(list[i], i));
     if (items.empty()) return;
     items.back().separator_after = true;
-    ui::FluentMenuItem all;
+    ui::GlassMenuItem all;
     all.command = kOpenAllCommand;
     all.text = l10n::Get(l10n::StringId::FavoritesGroupOpenAll);
     all.glyph = L"\xE8A7";   // open in new window
@@ -435,9 +435,9 @@ void ShowFavoritesDropdown(AppState& s, POINT screen) {
     const std::wstring here = tab && !tab->current_path.empty() && !fs::IsVirtualPath(tab->current_path)
         ? tab->current_path : std::wstring{};
     const bool starred = !here.empty() && s.places.IsStarred(here);
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     if (!here.empty()) {
-        ui::FluentMenuItem star;
+        ui::GlassMenuItem star;
         star.command = kStarHereCommand;
         star.text = l10n::Get(starred ? l10n::StringId::FavoritesUnstarHere : l10n::StringId::FavoritesStarHere);
         star.glyph = starred ? L"\xE735" : L"\xE734";
@@ -447,7 +447,7 @@ void ShowFavoritesDropdown(AppState& s, POINT screen) {
     AppendFavoriteRows(s, items, 0);
     if (s.places.starred_items.empty()) items.push_back(DisabledItem(l10n::StringId::NoStarred));
     items.back().separator_after = true;
-    ui::FluentMenuItem show;
+    ui::GlassMenuItem show;
     show.command = kShowCommand;
     show.text = l10n::Get(l10n::StringId::FavoritesBarShow);
     show.shortcut = app::ShownShortcut(L"Ctrl+Shift+B");
@@ -781,19 +781,19 @@ void ShowStarredGroupMenu(AppState& s, const std::wstring& id, POINT screen) {
     const auto build = [&s, id](const std::wstring& query) {
         if (!query.empty() && s.places.RenameStarredGroup(id, query)) InvalidateRect(s.hwnd, nullptr, FALSE);
         const app::StarredGroup* current = s.places.FindStarredGroup(id);
-        std::vector<ui::FluentMenuItem> items;
-        ui::FluentMenuItem all;
+        std::vector<ui::GlassMenuItem> items;
+        ui::GlassMenuItem all;
         all.command = kOpenAllCommand;
         all.text = l10n::Get(l10n::StringId::FavoritesGroupOpenAll);
         all.glyph = L"\xE8A7";
         all.separator_after = true;
         items.push_back(std::move(all));
-        ui::FluentMenuItem line;
+        ui::GlassMenuItem line;
         line.command = kSeparatorCommand;
         line.text = l10n::Get(current && current->separator_after ? l10n::StringId::FavoritesSeparatorRemove
                                                                    : l10n::StringId::FavoritesSeparatorAdd);
         items.push_back(std::move(line));
-        ui::FluentMenuItem ungroup;
+        ui::GlassMenuItem ungroup;
         ungroup.command = kUngroupCommand;
         ungroup.text = l10n::Get(l10n::StringId::FavoritesGroupUngroup);
         ungroup.glyph = L"\xE8C6";   // cut apart

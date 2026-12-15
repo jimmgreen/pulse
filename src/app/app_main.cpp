@@ -71,7 +71,7 @@ namespace pulse { void OpenTextDiffForTest(AppState&, const std::wstring&, const
 #include "../common/runtime_log.h"
 #include "../index/filename_pinyin.h"
 #include "../common/windows_compat.h"
-#include "../ui/FluentTokens.h"
+#include "../ui/GlassTokens.h"
 #include "quick_access.h"
 #include "tag_manager.h"
 #include "../ui/connect_server_dialog.h"
@@ -101,7 +101,7 @@ namespace pulse { void OpenTextDiffForTest(AppState&, const std::wstring&, const
 #include "../ui/ui_renderer.h"
 #include "../ui/preview_grab_cursor.h"
 #include "../ui/thumbnail_disk_cache.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/drag_drop.h"
 #include "../ui/file_operation_dialog.h"
 #include "../ui/batch_rename_dialog.h"
@@ -2412,7 +2412,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             }
         }
         // Process wide: every window's menus and frame copies follow it.
-        ui::FluentMenu::SetAcrylicEnabled(s->appPrefs.menu_acrylic && !s->safeMode);
+        ui::GlassMenu::SetAcrylicEnabled(s->appPrefs.menu_acrylic && !s->safeMode);
         s->renderer.SetRowHeightDip(static_cast<float>(
             app::EffectiveRowHeightDip(s->appPrefs.row_height, s->appPrefs.ui_font_scale)));
         ui::SetHideKnownExtensions(!s->appPrefs.show_file_extensions);
@@ -7216,7 +7216,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
 
     if (state.menushot) {
         // Render the built-in item menu to a PNG (GUI verification for 1B-2).
-        ui::FluentMenu m;
+        ui::GlassMenu m;
         bool ok = m.Create(hwnd, &state.compositor, state.scale);
         if (ok && state.menushot_search && state.pane && state.pane->ActiveTab()) {
             // BuildFinderItemMenu only checks current_path for the search bit.
@@ -7289,7 +7289,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
             if (GetEnvironmentVariableW(L"PULSE_TEST_SPLIT_MENU", quick_menu, ARRAYSIZE(quick_menu)) == 1) {
                 debug_items = app::BuildSplitMenu(static_cast<int>(app::LayoutPreset::TwoVertical));
                 debug_items.back().separator_after = true;
-                ui::FluentMenuItem compare;
+                ui::GlassMenuItem compare;
                 compare.command = app::CmdCompareToggle;
                 compare.text = l10n::Get(l10n::StringId::CompareMenu);
                 compare.glyph = L"\xE89F";

@@ -2,7 +2,7 @@
 #include "dialog_lifecycle.h"
 #include "edit_host.h"
 #include "dialog_edit_surface.h"
-#include "FluentTokens.h"
+#include "GlassTokens.h"
 #include "glass_painter.h"
 #include "store_icons.h"
 #include "typography.h"

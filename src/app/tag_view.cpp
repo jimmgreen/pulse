@@ -10,7 +10,7 @@
 #include "saved_search.h"
 #include "tag_query.h"
 #include "../common/localization.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include <algorithm>
 #include <unordered_set>
 
@@ -64,12 +64,12 @@ void HandleTagQueryChip(AppState& s, int index, POINT screen_pt) {
     constexpr int kRemove = 34010;
     constexpr int kOpenFolder = 34011;
     constexpr int kAddBase = 34100;    // + tag index
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     if (index < term_count) {
         static constexpr l10n::StringId kLabels[] = {
             l10n::StringId::TagTermAll, l10n::StringId::TagTermAny, l10n::StringId::TagTermNot };
         for (int k = 0; k < 3; ++k) {
-            ui::FluentMenuItem item;
+            ui::GlassMenuItem item;
             item.command = kKindBase + k;
             item.text = l10n::Get(kLabels[k]);
             item.radio_group = true;
@@ -77,18 +77,18 @@ void HandleTagQueryChip(AppState& s, int index, POINT screen_pt) {
             items.push_back(std::move(item));
         }
         items.back().separator_after = true;
-        ui::FluentMenuItem remove;
+        ui::GlassMenuItem remove;
         remove.command = kRemove;
         remove.text = l10n::Get(l10n::StringId::TagTermRemove);
         remove.glyph = L"\xE711";
         items.push_back(std::move(remove));
     } else if (has_location && index == term_count) {
-        ui::FluentMenuItem open;
+        ui::GlassMenuItem open;
         open.command = kOpenFolder;
         open.text = l10n::Get(l10n::StringId::TagLocationOpen);
         open.glyph = L"\xE8B7";
         items.push_back(std::move(open));
-        ui::FluentMenuItem remove;
+        ui::GlassMenuItem remove;
         remove.command = kRemove;
         remove.text = l10n::Get(l10n::StringId::TagTermRemove);
         remove.glyph = L"\xE711";
@@ -123,7 +123,7 @@ void HandleTagQueryChip(AppState& s, int index, POINT screen_pt) {
         for (int i = 0; i < static_cast<int>(s.places.tags.size()); ++i) {
             const auto& tag = s.places.tags[static_cast<size_t>(i)];
             if (query.Contains(tag.id)) continue;
-            ui::FluentMenuItem item;
+            ui::GlassMenuItem item;
             item.command = kAddBase + i;
             item.text = tag.name;
             item.has_swatch = true;

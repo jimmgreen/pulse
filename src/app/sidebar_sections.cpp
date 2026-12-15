@@ -11,7 +11,7 @@
 #include "tag_library.h"
 #include "favorites_bar.h"
 #include "../common/localization.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 
 namespace pulse {
 namespace {
@@ -95,11 +95,11 @@ void SetEverySidebarSectionCollapsed(AppState& s, bool collapsed) {
 void ShowSidebarSectionsMenu(AppState& s, POINT screen_pt) {
     if (!EnsureMenu(s)) return;
     const uint32_t hidden = SidebarHiddenMaskWithBar(s);
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     items.reserve(kSectionCount + 2);
     // Listed in display order, so the menu matches the sidebar after a reorder.
     for (int i : app::NormalizeSidebarOrder(s.sidebarOrder)) {
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = kToggleBase + i;
         item.text = SectionTitle(i);
         item.checked = ((hidden >> i) & 1u) == 0;
@@ -109,11 +109,11 @@ void ShowSidebarSectionsMenu(AppState& s, POINT screen_pt) {
         items.push_back(std::move(item));
     }
     items.back().separator_after = true;
-    ui::FluentMenuItem expand;
+    ui::GlassMenuItem expand;
     expand.command = kExpandAll;
     expand.text = l10n::Get(I::SidebarExpandAll);
     items.push_back(std::move(expand));
-    ui::FluentMenuItem collapse;
+    ui::GlassMenuItem collapse;
     collapse.command = kCollapseAll;
     collapse.text = l10n::Get(I::SidebarCollapseAll);
     items.push_back(std::move(collapse));
@@ -136,9 +136,9 @@ void ShowSidebarSectionsMenu(AppState& s, POINT screen_pt) {
 void ShowSidebarSectionMenu(AppState& s, int section, POINT screen_pt) {
     if (section < 0 || section >= kSectionCount) return;
     if (!EnsureMenu(s)) return;
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     if (IsQuickAccessSection(section)) {
-        ui::FluentMenuItem edit;
+        ui::GlassMenuItem edit;
         edit.command = kEditQuickAccess;
         edit.text = l10n::Get(I::QuickAccessEdit);
         edit.glyph = L"\xE70F";
@@ -155,7 +155,7 @@ void ShowSidebarSectionMenu(AppState& s, int section, POINT screen_pt) {
             const auto entry = std::find_if(s.sidebar.quick_access.begin(), s.sidebar.quick_access.end(),
                 [&](const app::SidebarEntry& e) { return e.builtin == builtin; });
             if (entry == s.sidebar.quick_access.end()) continue;
-            ui::FluentMenuItem item;
+            ui::GlassMenuItem item;
             item.command = kBuiltinBase + builtin;
             item.text = entry->label;
             item.checked = ((s.sidebarQuickAccessHiddenMask >> builtin) & 1u) == 0;
@@ -165,33 +165,33 @@ void ShowSidebarSectionMenu(AppState& s, int section, POINT screen_pt) {
         if (!items.empty()) items.back().separator_after = true;
     }
     if (section == static_cast<int>(app::SidebarSectionId::Tags)) {
-        ui::FluentMenuItem manage;
+        ui::GlassMenuItem manage;
         manage.command = kManageTags;
         manage.text = l10n::Get(I::TagManage);
         manage.glyph = L"\xE713";
         items.push_back(std::move(manage));
-        ui::FluentMenuItem new_group;
+        ui::GlassMenuItem new_group;
         new_group.command = kNewTagGroup;
         new_group.text = l10n::Get(I::TagNewGroup);
         new_group.glyph = L"\xE8B7";
         items.push_back(std::move(new_group));
         // 标签库 ▸ 导入… / 导出… (another PC gets the groups and favorites too).
-        ui::FluentMenuItem import_tags;
+        ui::GlassMenuItem import_tags;
         import_tags.command = kImportTags;
         import_tags.text = l10n::Get(I::TagLibraryImport);
         import_tags.glyph = L"\xE8B5";
         items.push_back(std::move(import_tags));
-        ui::FluentMenuItem export_tags;
+        ui::GlassMenuItem export_tags;
         export_tags.command = kExportTags;
         export_tags.text = l10n::Get(I::TagLibraryExport);
         export_tags.glyph = L"\xEDE1";
         export_tags.enabled = !s.places.tags.empty();
         items.push_back(std::move(export_tags));
-        ui::FluentMenuItem mode;
+        ui::GlassMenuItem mode;
         mode.text = l10n::Get(I::TagSidebarMode);
         static constexpr I kModes[] = { I::TagModeFavoritesGroups, I::TagModeAllGroups, I::TagModeFavorites };
         for (int i = 0; i < 3; ++i) {
-            ui::FluentMenuItem item;
+            ui::GlassMenuItem item;
             item.command = kTagModeBase + i;
             item.text = l10n::Get(kModes[i]);
             item.radio_group = true;
@@ -204,22 +204,22 @@ void ShowSidebarSectionMenu(AppState& s, int section, POINT screen_pt) {
     // A header-less section has nothing to fold: its rows are the section.
     if (!app::IsHeaderlessSection(static_cast<app::SidebarSectionId>(section))) {
         const bool collapsed = ((s.sidebarCollapsedMask >> section) & 1u) != 0;
-        ui::FluentMenuItem fold;
+        ui::GlassMenuItem fold;
         fold.command = collapsed ? kExpandSection : kCollapseSection;
         fold.text = l10n::Get(collapsed ? I::SidebarExpandSection : I::SidebarCollapseSection);
         items.push_back(std::move(fold));
     }
-    ui::FluentMenuItem hide;
+    ui::GlassMenuItem hide;
     hide.command = kHideSection;
     hide.text = l10n::Get(I::SidebarHideSection);
     items.push_back(std::move(hide));
     // #80: hidden sections come back from any section menu too, not only from
     // the empty space below the sections, which a full sidebar may not have.
-    ui::FluentMenuItem restore;
+    ui::GlassMenuItem restore;
     const uint32_t hidden = SidebarHiddenMaskWithBar(s);
     for (int id : app::NormalizeSidebarOrder(s.sidebarOrder)) {
         if (((hidden >> id) & 1u) == 0) continue;
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = kToggleBase + id;
         item.text = SectionTitle(id);
         restore.children.push_back(std::move(item));

@@ -19,7 +19,7 @@
 #include "../common/json_value.h"
 #include "../common/localization.h"
 #include "../ui/edit_host.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/settings_page_ids.h"
 #include "../ui/typography.h"
 #include "../ui/ui_renderer.h"
@@ -788,7 +788,7 @@ void SetThinking(AppState& s, ai::ThinkLevel level) {
     AiAssistantPrefsChanged(s);
 }
 
-int Dropdown(AppState& s, int index, std::vector<ui::FluentMenuItem> items) {
+int Dropdown(AppState& s, int index, std::vector<ui::GlassMenuItem> items) {
     if (!EnsureMenu(s)) return 0;
     s.menu->SetTheme(s.darkMode, s.accentColor);
     const auto r = s.renderer.SettingsDropdownBounds(BuildVm(s, false), index,
@@ -807,9 +807,9 @@ void ModelMenu(AppState& s, AsstPageUi& u) {
     const std::string current = ai::LoadSettings().assistant.model;
     std::vector<std::string> ids = ai::ListedModels(AiAgentBaseUrl());
     if (!current.empty() && std::find(ids.begin(), ids.end(), current) == ids.end()) ids.insert(ids.begin(), current);
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     for (size_t i = 0; i < ids.size(); ++i) {
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = static_cast<int>(i) + 1;
         item.text = json::Wide(ids[i]);
         if (ai::IsChatOnlyModel(AiAgentBaseUrl(), ids[i])) item.badge_text = Text(I::AsstChatOnly);
@@ -819,7 +819,7 @@ void ModelMenu(AppState& s, AsstPageUi& u) {
     }
     if (!items.empty()) items.back().separator_after = true;
     const int manual = static_cast<int>(ids.size()) + 1;
-    ui::FluentMenuItem typed;
+    ui::GlassMenuItem typed;
     typed.command = manual;
     typed.text = Text(I::AsstModelManual);
     typed.glyph = L"\xE70F";
@@ -1098,9 +1098,9 @@ void VoiceServiceMenu(AppState& s, AsstPageUi& u) {
     size_t n = 0;
     const ai::VoicePreset* presets = ai::VoicePresets(n);
     static constexpr I kSubs[] = {I::AsstVoiceSubSilicon, I::AsstVoiceSubOpenAi, I::AsstVoiceSubCustom};
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     for (size_t i = 0; i < n; ++i) {
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = static_cast<int>(i) + 1;
         item.text = VoiceServiceName(presets[i].id);
         item.shortcut = Text(kSubs[(std::min)(i, std::size(kSubs) - 1)]);
@@ -1111,7 +1111,7 @@ void VoiceServiceMenu(AppState& s, AsstPageUi& u) {
     const int remove = static_cast<int>(n) + 1;
     if (set) {
         items.back().separator_after = true;
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = remove;
         item.text = Text(I::AiVoiceRemove);
         item.glyph = L"\xE74D";
@@ -1143,9 +1143,9 @@ void VoiceModelMenu(AppState& s, AsstPageUi& u) {
     ai::VoicePrefs voice = LoadVoice();
     std::vector<std::string> ids = u.voice_models;
     if (!voice.model.empty() && std::find(ids.begin(), ids.end(), voice.model) == ids.end()) ids.insert(ids.begin(), voice.model);
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     for (size_t i = 0; i < ids.size() && i < 60; ++i) {
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = static_cast<int>(i) + 1;
         item.text = json::Wide(ids[i]);
         item.radio_group = true;
@@ -1154,7 +1154,7 @@ void VoiceModelMenu(AppState& s, AsstPageUi& u) {
     }
     if (u.voice_listing) {
         if (!items.empty()) items.back().separator_after = true;
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.text = Text(I::AiVoiceTesting);
         item.enabled = false;
         items.push_back(std::move(item));
@@ -1187,9 +1187,9 @@ void VoiceMicMenu(AppState& s, AsstPageUi& u) {
     ReadMics(u);
     ai::VoicePrefs voice = LoadVoice();
     const std::wstring want = json::Wide(voice.mic);
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     {
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = 1;
         item.text = Text(I::AiVoiceMicDefault);
         item.radio_group = true;
@@ -1198,7 +1198,7 @@ void VoiceMicMenu(AppState& s, AsstPageUi& u) {
         items.push_back(std::move(item));
     }
     for (size_t i = 0; i < u.mics.size(); ++i) {
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = static_cast<int>(i) + 2;
         item.text = u.mics[i].name;
         item.radio_group = true;

@@ -646,9 +646,9 @@ int RunSettingsDropdownTest(AppState& s,const wchar_t* output) {
         HandleSettingsControl(s,hit);
         SetEnvironmentVariableW(L"PULSE_TEST_DROPDOWN_SHOT",nullptr);
         log<<"control left="<<origin.x<<" bottom="<<origin.y<<" popup="<<popup.left<<","<<popup.top<<","<<popup.right<<","<<popup.bottom<<std::endl;
-        check(popup.left+ui::FluentMenu::kShadowMargin==origin.x,"popup left edge aligns with control instead of click position");
-        check(popup.top+ui::FluentMenu::kShadowMargin==origin.y+static_cast<int>(std::lround(4*s.scale)),"popup opens below control with a consistent gap");
-        check(popup.right-popup.left-2*ui::FluentMenu::kShadowMargin>=static_cast<int>(std::lround(control.right-control.left)),"popup is at least as wide as the control");
+        check(popup.left+ui::GlassMenu::kShadowMargin==origin.x,"popup left edge aligns with control instead of click position");
+        check(popup.top+ui::GlassMenu::kShadowMargin==origin.y+static_cast<int>(std::lround(4*s.scale)),"popup opens below control with a consistent gap");
+        check(popup.right-popup.left-2*ui::GlassMenu::kShadowMargin>=static_cast<int>(std::lround(control.right-control.left)),"popup is at least as wide as the control");
     }
     check(s.appPrefs.language==L"zh-CN","language selection still applies");
     check(s.appPrefs.window_effect==ui::WindowEffectId(ui::WindowEffect::None),"window effect selection still applies");

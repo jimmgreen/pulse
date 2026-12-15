@@ -39,17 +39,17 @@ namespace pulse {
 namespace {
 using I=l10n::StringId;
 using H=ui::HitTestResult;
-ui::FluentMenuItem Item(int command,I title,bool checked=false) {
-    ui::FluentMenuItem item;item.command=command;item.text=l10n::Get(title);item.checked=checked;
+ui::GlassMenuItem Item(int command,I title,bool checked=false) {
+    ui::GlassMenuItem item;item.command=command;item.text=l10n::Get(title);item.checked=checked;
     return item;
 }
 
-int Popup(AppState& s,std::vector<ui::FluentMenuItem> items) {
+int Popup(AppState& s,std::vector<ui::GlassMenuItem> items) {
     if(!EnsureMenu(s)) return 0;
     s.menu->SetTheme(s.darkMode,s.accentColor);
     POINT pt{};GetCursorPos(&pt);return s.menu->TrackPopup(pt,std::move(items));
 }
-int Dropdown(AppState& s, int index, std::vector<ui::FluentMenuItem> items) {
+int Dropdown(AppState& s, int index, std::vector<ui::GlassMenuItem> items) {
     if(!EnsureMenu(s)) return 0;
     s.menu->SetTheme(s.darkMode,s.accentColor);
     const auto r=s.renderer.SettingsDropdownBounds(BuildVm(s,false),index,
@@ -107,7 +107,7 @@ constexpr SettingDestination destinations[]={
     {I::Exclusions,1,2},{I::ServerFolders,1,2},{I::SettingsContextMenu,2,0},{I::SettingsContextLargeIcons,2,0},{I::SettingsOpenWithMru,2,0},{I::SettingsDuplicates,4,0},{I::QuickPreview,5,4},{I::PreviewPacks,8,0},{I::DownloadSourceTitle,8,0},
     {I::SettingsAboutDiagnostics,3,0},{I::SettingsShowPerformance,3,0},{I::SettingsHints,3,0},{I::SettingsHintsReset,3,0},{I::SettingsTransfer,3,0},{I::SettingsAutoUpdate,3,0},
 };
-std::vector<ui::FluentMenuItem> FilterSettings(const std::wstring& query) {
+std::vector<ui::GlassMenuItem> FilterSettings(const std::wstring& query) {
     std::wstring needle=query;std::transform(needle.begin(),needle.end(),needle.begin(),towlower);
     std::vector<std::wstring> tokens;
     for (size_t start = 0; start < needle.size();) {
@@ -117,7 +117,7 @@ std::vector<ui::FluentMenuItem> FilterSettings(const std::wstring& query) {
         if (end > start) tokens.push_back(needle.substr(start, end - start));
         start = end;
     }
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     const I pages[]={I::SettingsAppearance,I::SettingsSearchIndex,I::SettingsContextMenu,I::SettingsAboutDiagnostics,I::SettingsDuplicates,I::QuickPreview,
                      I::SettingsContextMenu,I::KeyboardShortcuts,I::PreviewPacks,I::SettingsFileList,I::SettingsPageTabs,
                      I::SettingsPageSystem,I::SettingsPageFileOps};
@@ -274,7 +274,7 @@ void ContentOptions(AppState& s) {
     auto config = s.contentSearch.GetConfig();
     if (config.roots.empty()) return;
     const I encodings[]={I::ContentIndexAutoEncoding,I::ContentIndexUtf8Encoding,I::ContentIndexSystemEncoding,I::ContentIndexGbEncoding};
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     // Where unscoped searches look (content_scope_mode.h). Only the shared
     // all-drives configuration has a choice; picked roots are the scope.
     if (config.shared_scope) {
@@ -282,7 +282,7 @@ void ContentOptions(AppState& s) {
             return l10n::IsChinese() ? l10n::HantText(chinese) : std::wstring(english);
         };
         auto scope=[&](int command,std::wstring text,bool selected) {
-            ui::FluentMenuItem item;item.command=command;item.text=std::move(text);
+            ui::GlassMenuItem item;item.command=command;item.text=std::move(text);
             item.radio_group=true;item.radio=selected;items.push_back(std::move(item));
         };
         const bool all=s.appPrefs.content_scope==static_cast<int>(app::ContentScopeMode::AllDrives);
@@ -335,7 +335,7 @@ void SysCtxOrganizeTree(AppState& s, const std::wstring& root_key = {}) {
     for (;;) {
         auto page = app::BuildSettingsContextTreePage(s.ctxMenuPrefs, parent, root_key);
         if (!notice.empty()) {
-            ui::FluentMenuItem row; row.text = notice; row.enabled = false; row.separator_after = true;
+            ui::GlassMenuItem row; row.text = notice; row.enabled = false; row.separator_after = true;
             page.items.insert(page.items.begin(), std::move(row));
         }
         if (!EnsureMenu(s)) return;
@@ -366,9 +366,9 @@ void SysCtxRowMenu(AppState& s,int row) {
     const std::wstring key=model.RowRegistryPath(row),file=model.RowFile(row);
     const std::wstring pulse_key=model.RowPulseKey(row);
     const std::wstring tree_root=model.RowPulseTreeRoot(row);
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     auto add=[&](int command,const wchar_t* text,bool enabled) {
-        ui::FluentMenuItem item;item.command=command;item.text=text;item.enabled=enabled;items.push_back(std::move(item));
+        ui::GlassMenuItem item;item.command=command;item.text=text;item.enabled=enabled;items.push_back(std::move(item));
     };
     const size_t slash=file.find_last_of(L"\\/");
     const std::wstring folder=slash==std::wstring::npos ? std::wstring() : file.substr(0,slash);
@@ -406,11 +406,11 @@ void SysCtxOpenFolder(AppState& s,const std::wstring& file) {
 }
 // 全部还原…: confirm in a menu first; it may need one UAC.
 void SysCtxRestoreAll(AppState& s) {
-    std::vector<ui::FluentMenuItem> items;
-    ui::FluentMenuItem item;item.command=1;
+    std::vector<ui::GlassMenuItem> items;
+    ui::GlassMenuItem item;item.command=1;
     item.text=l10n::Get(l10n::StringId::UndoEveryChangeMadeSincePulseStarted).c_str();
     items.push_back(std::move(item));
-    ui::FluentMenuItem cancel;cancel.command=0;cancel.text=l10n::Get(l10n::StringId::Cancel).c_str();items.push_back(std::move(cancel));
+    ui::GlassMenuItem cancel;cancel.command=0;cancel.text=l10n::Get(l10n::StringId::Cancel).c_str();items.push_back(std::move(cancel));
     if(Popup(s,std::move(items))==1) s.settings.SystemCtx().RestoreAll();
 }
 void SysCtxAction(AppState& s,int index) {
@@ -737,7 +737,7 @@ bool HandleSettingsControl(AppState& s,const H& hit) {
             const I names[]={I::UpdateSourceAuto,I::UpdateSourceGitHub,I::UpdateSourceMirror1,I::UpdateSourceMirror2};
             const I descs[]={I::UpdateSourceAutoDesc,I::UpdateSourceGitHubDesc,I::UpdateSourceMirror1Desc,I::UpdateSourceMirror2Desc};
             const uint32_t current=s.settings.Packs().download_source;
-            std::vector<ui::FluentMenuItem> items;
+            std::vector<ui::GlassMenuItem> items;
             for(const uint32_t value:order) {
                 auto item=Item(static_cast<int>(value)+1,names[value],value==current);
                 const int ms=probe_row[value]>=0 ? app::SourceProbeResult(probe_row[value]) : app::kSourceProbeNotRun;
@@ -814,13 +814,13 @@ bool HandleSettingsControl(AppState& s,const H& hit) {
     case H::SettingsGlobalSearchHotkey: SetFocus(s.hwnd);s.settings.BeginGlobalSearchHotkeyCapture();break;
     case H::SettingsTheme: SetThemeMode(s,hit.index);break;
     case H::SettingsDropdown: {
-        std::vector<ui::FluentMenuItem> items;
+        std::vector<ui::GlassMenuItem> items;
         if(hit.index==ui::kSettingsDropdownOpenWithMru) {
             const int active=s.ctxMenuPrefs.open_with_mru;
             items.push_back(Item(1,I::ChangeAll,active==-1));
             items.push_back(Item(2,I::Off,active==0));
             for(int cap=1;cap<=8;++cap) {
-                ui::FluentMenuItem item;
+                ui::GlassMenuItem item;
                 item.command=cap+2; item.text=std::to_wstring(cap); item.checked=cap==active;
                 items.push_back(std::move(item));
             }
@@ -833,7 +833,7 @@ bool HandleSettingsControl(AppState& s,const H& hit) {
             const std::wstring active=s.appPrefs.ui_icon_theme;
             items.push_back(Item(1,I::IconThemeBuiltin,active.empty()));
             for(size_t i=0;i<themes.size();++i) {
-                ui::FluentMenuItem item;item.command=static_cast<int>(i)+2;item.checked=themes[i].key==active;
+                ui::GlassMenuItem item;item.command=static_cast<int>(i)+2;item.checked=themes[i].key==active;
                 item.text=themes[i].name==themes[i].package_name ? themes[i].name : themes[i].name+L"  ·  "+themes[i].package_name;
                 items.push_back(std::move(item));
             }
@@ -847,7 +847,7 @@ bool HandleSettingsControl(AppState& s,const H& hit) {
             const std::wstring active=s.appPrefs.ui_theme;
             items.push_back(Item(1,I::ThemePackBuiltin,active.empty()));
             for(size_t i=0;i<themes.size();++i) {
-                ui::FluentMenuItem item;item.command=static_cast<int>(i)+2;item.checked=themes[i].key==active;
+                ui::GlassMenuItem item;item.command=static_cast<int>(i)+2;item.checked=themes[i].key==active;
                 item.text=PackageNameRepeatsTheme(themes[i]) ? themes[i].name : themes[i].name+L"  ·  "+themes[i].package_name;
                 items.push_back(std::move(item));
             }

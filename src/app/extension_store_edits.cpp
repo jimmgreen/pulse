@@ -3,7 +3,7 @@
 #include "../common/json_value.h"
 #include "../common/localization.h"
 #include "../ui/edit_host.h"
-#include "../ui/FluentTokens.h"
+#include "../ui/GlassTokens.h"
 #include "../ui/typography.h"
 #include "../ui/ui_renderer.h"
 #include "../ui/ui_view_model.h"

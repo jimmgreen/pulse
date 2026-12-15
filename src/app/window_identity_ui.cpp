@@ -3,8 +3,8 @@
 #include "app_internal.h"
 #include "../common/localization.h"
 #include "../common/windows_compat.h"
-#include "../ui/FluentTokens.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/GlassTokens.h"
+#include "../ui/glass_menu.h"
 #include "app_window_title.h"
 #include "window_identity.h"
 #include "taskbar_progress.h"
@@ -186,7 +186,7 @@ bool HandleWindowIdentityDoubleClick(AppState& s, const ui::HitTestResult& hit, 
 
 void ShowWindowIdentityMenu(AppState& s, POINT screen) {
     if (!s.hwnd || !EnsureMenu(s)) return;
-    ui::FluentMenu& menu = *s.menu;
+    ui::GlassMenu& menu = *s.menu;
     const std::wstring before = WindowDisplayName(s);
     const int color = s.identity.color;
     const bool typed_name = !s.identity.name.empty();
@@ -195,10 +195,10 @@ void ShowWindowIdentityMenu(AppState& s, POINT screen) {
     menu.SetSelectAllOnOpen(true);
     menu.SetFilterMinWidth(260.0f);
     const auto build = [&](const std::wstring&) {
-        std::vector<ui::FluentMenuItem> items;
-        ui::FluentMenuItem colors;
+        std::vector<ui::GlassMenuItem> items;
+        ui::GlassMenuItem colors;
         for (int i = 0; i < app::kWindowColorCount; ++i) {
-            ui::FluentMenuSwatch swatch;
+            ui::GlassMenuSwatch swatch;
             swatch.command = kCmdColorBase + i;
             swatch.color = ui::HexColor(app::kWindowColors[i]);
             swatch.checked = i == color;
@@ -206,13 +206,13 @@ void ShowWindowIdentityMenu(AppState& s, POINT screen) {
         }
         colors.separator_after = true;
         items.push_back(std::move(colors));
-        ui::FluentMenuItem automatic;
+        ui::GlassMenuItem automatic;
         automatic.command = kCmdAutoName;
         automatic.text = l10n::Get(l10n::StringId::WindowAutoName);
         automatic.glyph = L"\uE72C";  // Refresh
         automatic.enabled = typed_name;
         items.push_back(std::move(automatic));
-        ui::FluentMenuItem overview;  // M7e: every window at once
+        ui::GlassMenuItem overview;  // M7e: every window at once
         overview.command = kCmdOverview;
         overview.text = l10n::Get(l10n::StringId::WindowOverviewTitle);
         overview.glyph = L"\xF5D4";  // WinOverview (E8A9 is the icon view's grid)

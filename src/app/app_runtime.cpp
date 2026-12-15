@@ -49,7 +49,7 @@
 #include "about_info.h"
 #include "../ui/lumatext_renderer.h"
 #include "../ui/link_type_text.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/preview_format_catalog.h"
 #include "../ui/drag_drop.h"
 #include "../ui/toolbar_picker.h"

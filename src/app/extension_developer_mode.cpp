@@ -14,7 +14,7 @@
 #include "../common/localization.h"
 #include "../ui/confirm_dialog.h"
 #include "../ui/extension_store_view.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include <windows.h>
 #include <algorithm>
 #include <fstream>
@@ -115,7 +115,7 @@ void ShowMessage(AppState& s, const std::wstring& title, const std::wstring& mes
     spec.tone = ui::ConfirmTone::Warning;
     ui::ShowConfirmDialogEx(s.hwnd, spec, s.darkMode, s.accentColor);
 }
-int Menu(AppState& s, std::vector<ui::FluentMenuItem> items) {
+int Menu(AppState& s, std::vector<ui::GlassMenuItem> items) {
     if (!EnsureMenu(s)) return 0;
     s.menu->SetTheme(s.darkMode, s.accentColor);
     POINT anchor{};
@@ -321,7 +321,7 @@ void FillDeveloperRows(AppState&, const fs::path& store_root, ui::ExtensionStore
 bool DeveloperButtonAction(AppState& s, const fs::path& store_root, const std::vector<std::string>& taken_ids) {
     if (store_root.empty()) return true;
     const bool enabled = DeveloperModeSetting(store_root);
-    ui::FluentMenuItem toggle, load, open;
+    ui::GlassMenuItem toggle, load, open;
     toggle.command = 1; toggle.text = Text(Id::StoreDeveloperMode); toggle.toggle = true; toggle.checked = enabled;
     toggle.separator_after = true;
     load.command = 2; load.text = Text(Id::StoreDeveloperLoadFolder); load.enabled = enabled; load.glyph = L"\xE8DA";  // OpenLocal
@@ -359,7 +359,7 @@ bool DeveloperRowMenu(AppState& s, const fs::path& store_root, int development_i
     const auto entry = entries[static_cast<size_t>(development_index)];
     auto& state = State(store_root);
     std::wstring last_error = state.error_id == entry.id ? LocalizedDeveloperError(state.error, state.error_detail) : StartupError(entry.id);
-    ui::FluentMenuItem reload, open, copy, remove;
+    ui::GlassMenuItem reload, open, copy, remove;
     reload.command = 1; reload.text = Text(Id::StoreDevReload); reload.glyph = L"\xE72C";  // Refresh
     reload.enabled = DeveloperModeSetting(store_root);
     open.command = 2; open.text = Text(Id::StoreDevOpenFolder); open.glyph = L"\xE838";

@@ -8,26 +8,26 @@
 
 namespace {
 
-const pulse::ui::FluentMenuItem* FoldMoreRow(const std::vector<pulse::ui::FluentMenuItem>& rows) {
+const pulse::ui::GlassMenuItem* FoldMoreRow(const std::vector<pulse::ui::GlassMenuItem>& rows) {
     for (const auto& row : rows)
         if (row.instant_flyout && !row.children.empty()) return &row;
     return nullptr;
 }
 
-std::wstring FoldMoreCount(const std::vector<pulse::ui::FluentMenuItem>& rows) {
+std::wstring FoldMoreCount(const std::vector<pulse::ui::GlassMenuItem>& rows) {
     const auto* more = FoldMoreRow(rows);
     return more ? more->shortcut : L"-";
 }
 
-const pulse::ui::FluentMenuItem* FoldChild(const pulse::ui::FluentMenuItem* more, const wchar_t* text) {
+const pulse::ui::GlassMenuItem* FoldChild(const pulse::ui::GlassMenuItem* more, const wchar_t* text) {
     if (!more) return nullptr;
     for (const auto& child : more->children)
         if (child.text == text) return &child;
     return nullptr;
 }
 
-pulse::ui::FluentMenuItem FoldBase(int command, const wchar_t* text, bool separator = false) {
-    pulse::ui::FluentMenuItem row = MenuRow(command, text, separator);
+pulse::ui::GlassMenuItem FoldBase(int command, const wchar_t* text, bool separator = false) {
+    pulse::ui::GlassMenuItem row = MenuRow(command, text, separator);
     row.glyph = L"\xE8C8";  // a Pulse row: folded by its label in this binary
     return row;
 }
@@ -51,7 +51,7 @@ int ContextMenuFoldTests() {
         app::ContextMenuController group_controller;
         bool changed = false, top = false;
         std::wstring label;
-        ui::FluentMenuItem caption;
+        ui::GlassMenuItem caption;
         caption.text = L"7-Zip";
         caption.placement_key = L"native-caption:5:zip-a7-Zip";
         caption.heading = caption.group_start = caption.group_tint = true;
@@ -109,7 +109,7 @@ int ContextMenuFoldTests() {
     prefs.SetRowPlacement(L"p:alpha", app::MenuPlacement::Top);
     app::ContextMenuController controller;
     bool changed = false;
-    const std::vector<ui::FluentMenuItem> base_rows{
+    const std::vector<ui::GlassMenuItem> base_rows{
         FoldBase(11, L"Alpha"), FoldBase(12, L"Beta", true), FoldBase(13, L"Gamma")};
     controller.OpenMenu(base_rows);
     const auto open = controller.BuildOpenDisplay(prefs, controller.base_items(), changed);

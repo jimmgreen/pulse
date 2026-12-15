@@ -13,7 +13,7 @@
 #include "tag_manager_panel.h"
 
 #include "glass_painter.h"
-#include "fluent_menu.h"
+#include "glass_menu.h"
 #include "typography.h"
 #include "ui_compositor.h"
 
@@ -68,7 +68,7 @@ constexpr size_t kMaxVisibleRows = 10;
 constexpr float kFooterGap = 10.0f;
 constexpr float kFooterH = 32.0f;
 constexpr float kPadBottom = 14.0f;
-constexpr int kShadow = FluentMenu::kShadowMargin;
+constexpr int kShadow = GlassMenu::kShadowMargin;
 
 enum class Part { None, Filter, Row, Check, Star, Merge, Group, Delete, Done };
 

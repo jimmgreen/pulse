@@ -105,9 +105,9 @@ void ShowAddressSearchHistory(AppState& s) {
         repeat = false;
         const auto entries = s.searchHistory.entries;
         auto items_for = [&](const std::wstring& filter) {
-            std::vector<ui::FluentMenuItem> items;
+            std::vector<ui::GlassMenuItem> items;
             auto header = [&](l10n::StringId id) {
-                ui::FluentMenuItem item;
+                ui::GlassMenuItem item;
                 item.text = l10n::Get(id);
                 item.enabled = false;
                 item.heading = true;
@@ -127,7 +127,7 @@ void ShowAddressSearchHistory(AppState& s) {
                         ? swprintf_s(text.data(), text.size(), l10n::Get(format).c_str(), scope.c_str(), query.c_str())
                         : swprintf_s(text.data(), text.size(), l10n::Get(format).c_str(), query.c_str());
                     text.resize(written > 0 ? static_cast<size_t>(written) : 0);
-                    ui::FluentMenuItem item;
+                    ui::GlassMenuItem item;
                     item.command = command;
                     item.text = std::move(text);
                     item.glyph = glyph;
@@ -152,7 +152,7 @@ void ShowAddressSearchHistory(AppState& s) {
                         ? swprintf_s(text.data(), text.size(), l10n::Get(l10n::StringId::SearchSuggestSmartOnly).c_str(), filters.c_str())
                         : swprintf_s(text.data(), text.size(), l10n::Get(l10n::StringId::SearchSuggestSmart).c_str(), rest.c_str(), filters.c_str());
                     text.resize(written > 0 ? static_cast<size_t>(written) : 0);
-                    ui::FluentMenuItem item;
+                    ui::GlassMenuItem item;
                     item.command = 13;
                     item.text = std::move(text);
                     item.glyph = L"\xE71C";
@@ -160,11 +160,11 @@ void ShowAddressSearchHistory(AppState& s) {
                     items.insert(items.end() - (s.addressSearchCurrent && !s.addressSearchRoot.empty() ? 3 : 2), std::move(item));
                 }
             }
-            std::vector<ui::FluentMenuItem> history;
+            std::vector<ui::GlassMenuItem> history;
             for (size_t i = 0; i < entries.size(); ++i) {
                 const auto scope = ScopeLabel(entries[i]);
                 if (!filter.empty() && !Contains(entries[i].query, filter) && !Contains(scope, filter)) continue;
-                ui::FluentMenuItem item;
+                ui::GlassMenuItem item;
                 item.command = 100 + static_cast<int>(i);
                 item.trailing_command = 1000 + static_cast<int>(i);
                 item.text = entries[i].query;
@@ -188,14 +188,14 @@ void ShowAddressSearchHistory(AppState& s) {
             } else if (query.empty()) {
                 // Only an empty box reports missing history; while typing it is just noise.
                 header(l10n::StringId::SearchHistory);
-                ui::FluentMenuItem empty;
+                ui::GlassMenuItem empty;
                 empty.text = l10n::Get(l10n::StringId::SearchHistoryEmpty);
                 empty.enabled = false;
                 items.push_back(std::move(empty));
             }
             if (!entries.empty() && filter.empty()) {
                 items.back().separator_after = true;
-                ui::FluentMenuItem clear;
+                ui::GlassMenuItem clear;
                 clear.command = 2;
                 clear.secondary = true;
                 clear.text = l10n::Get(l10n::StringId::SearchHistoryClear);

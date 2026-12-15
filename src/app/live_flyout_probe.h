@@ -4,10 +4,10 @@
 // process on the same private desktop; never capture the user's active screen.
 namespace pulse::ui {
 struct LiveFlyoutReadback {
-    static bool Native(const FluentMenu& menu) {
+    static bool Native(const GlassMenu& menu) {
         return menu.native_acrylic_active_ && menu.surf_.native.Ready();
     }
-    static bool Save(FluentMenu& menu, const std::filesystem::path& path) {
+    static bool Save(GlassMenu& menu, const std::filesystem::path& path) {
         const auto& b = menu.surf_;
         if (!IsWindowVisible(menu.hwnd_) || !b.bits || b.w <= 0 || b.h <= 0) return false;
         std::ofstream f(path, std::ios::binary);

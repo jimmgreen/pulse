@@ -10,7 +10,7 @@
 #include "tag_missing.h"
 #include "../common/localization.h"
 #include "../ui/confirm_dialog.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/tag_manager_panel.h"
 
 #include <algorithm>
@@ -124,7 +124,7 @@ constexpr int kColorBase = 33400;      // + palette index
 constexpr int kDeleteSelected = 33500;
 constexpr int kCleanMissing = 33510;
 
-ui::FluentMenuItem GroupSubmenu(const AppState& s, const std::vector<std::wstring>& ids) {
+ui::GlassMenuItem GroupSubmenu(const AppState& s, const std::vector<std::wstring>& ids) {
     // The current group gets the dot only when every selected tag shares it.
     std::wstring shared;
     bool same = true;
@@ -134,26 +134,26 @@ ui::FluentMenuItem GroupSubmenu(const AppState& s, const std::vector<std::wstrin
         if (i == 0) shared = group;
         else if (group != shared) same = false;
     }
-    ui::FluentMenuItem move;
+    ui::GlassMenuItem move;
     move.text = l10n::Get(l10n::StringId::TagMoveToGroup);
     move.glyph = L"\xE8B7";
     for (int i = 0; i < static_cast<int>(s.places.tag_groups.size()) && i < 64; ++i) {
         const auto& group = s.places.tag_groups[static_cast<size_t>(i)];
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = kGroupBase + i;
         item.text = group.name;
         item.radio_group = true;
         item.radio = same && group.id == shared;
         move.children.push_back(std::move(item));
     }
-    ui::FluentMenuItem none;
+    ui::GlassMenuItem none;
     none.command = kNoGroup;
     none.text = l10n::Get(l10n::StringId::TagNoGroup);
     none.radio_group = true;
     none.radio = same && shared.empty();
     none.separator_after = true;
     move.children.push_back(std::move(none));
-    ui::FluentMenuItem create;
+    ui::GlassMenuItem create;
     create.command = kNewGroup;
     create.text = l10n::Get(l10n::StringId::TagNewGroup);
     create.glyph = L"\xE710";
@@ -161,14 +161,14 @@ ui::FluentMenuItem GroupSubmenu(const AppState& s, const std::vector<std::wstrin
     return move;
 }
 
-ui::FluentMenuItem MergeSubmenu(const AppState& s, const std::vector<std::wstring>& ids) {
-    ui::FluentMenuItem merge;
+ui::GlassMenuItem MergeSubmenu(const AppState& s, const std::vector<std::wstring>& ids) {
+    ui::GlassMenuItem merge;
     merge.text = l10n::Get(l10n::StringId::TagMergeInto);
     merge.glyph = L"\xE8B8";
     for (int i = 0; i < static_cast<int>(ids.size()) && i < 64; ++i) {
         const app::ColorTag* tag = s.places.FindTag(ids[static_cast<size_t>(i)]);
         if (!tag) continue;
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = kMergeBase + i;
         item.text = tag->name;
         item.has_swatch = true;
@@ -211,16 +211,16 @@ void ApplyMenuCommand(AppState& s, int command, const std::vector<std::wstring>&
 // Right-click with several tags selected: merge, group, color, delete.
 void ShowManyTagsMenu(AppState& s, const std::vector<std::wstring>& ids, POINT pt) {
     if (!EnsureMenu(s)) return;
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     items.push_back(MergeSubmenu(s, ids));
     items.push_back(GroupSubmenu(s, ids));
-    ui::FluentMenuItem color;
+    ui::GlassMenuItem color;
     color.text = l10n::Get(l10n::StringId::TagColorMenu);
     color.glyph = L"\xE790";
     const auto& palette = TagColorPalette(s);
     for (int i = 0; i < static_cast<int>(palette.size()); ++i) {
         const uint32_t rgb = palette[static_cast<size_t>(i)];
-        ui::FluentMenuItem swatch;
+        ui::GlassMenuItem swatch;
         swatch.command = kColorBase + i;
         wchar_t hex[8]{};
         swprintf_s(hex, L"#%06X", rgb);
@@ -236,13 +236,13 @@ void ShowManyTagsMenu(AppState& s, const std::vector<std::wstring>& ids, POINT p
     for (const auto& id : ids)
         if (const app::ColorTag* tag = s.places.FindTag(id)) missing += static_cast<int>(MissingTaggedPaths(*tag).size());
     if (missing > 0) {
-        ui::FluentMenuItem clean;
+        ui::GlassMenuItem clean;
         clean.command = kCleanMissing;
         clean.text = l10n::Get(l10n::StringId::TagMissingCleanSelected);
         clean.glyph = L"\xE7BA";
         items.push_back(std::move(clean));
     }
-    ui::FluentMenuItem remove;
+    ui::GlassMenuItem remove;
     remove.command = kDeleteSelected;
     remove.text = l10n::Get(l10n::StringId::Delete);
     remove.glyph = L"\xE74D";
@@ -288,13 +288,13 @@ void ShowTagManager(AppState& s, POINT screen_pt) {
             break;
         case ui::TagManagerAction::Merge:
             if (EnsureMenu(s)) {
-                std::vector<ui::FluentMenuItem> items = MergeSubmenu(s, selected).children;
+                std::vector<ui::GlassMenuItem> items = MergeSubmenu(s, selected).children;
                 ApplyMenuCommand(s, s.menu->TrackPopup(pt, std::move(items)), selected, pt);
             }
             break;
         case ui::TagManagerAction::Group:
             if (EnsureMenu(s)) {
-                std::vector<ui::FluentMenuItem> items = GroupSubmenu(s, selected).children;
+                std::vector<ui::GlassMenuItem> items = GroupSubmenu(s, selected).children;
                 ApplyMenuCommand(s, s.menu->TrackPopup(pt, std::move(items)), selected, pt);
             }
             break;

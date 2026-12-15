@@ -1,7 +1,7 @@
 #pragma once
 
 #include "app_model.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 
 #include <functional>
 #include <vector>
@@ -29,11 +29,11 @@ public:
     void SetCallbacks(Callbacks callbacks) { callbacks_ = std::move(callbacks); }
 
     void ToggleGroupCollapse(WindowTabs& tabs, int group_id);
-    void ShowGroupMenu(WindowTabs& tabs, int group_id, POINT screen_pt, ui::FluentMenu& menu);
-    void ShowTabMenu(WindowTabs& tabs, int tab_index, POINT screen_pt, ui::FluentMenu& menu);
+    void ShowGroupMenu(WindowTabs& tabs, int group_id, POINT screen_pt, ui::GlassMenu& menu);
+    void ShowTabMenu(WindowTabs& tabs, int tab_index, POINT screen_pt, ui::GlassMenu& menu);
     // The rows ShowTabMenu opens with (also the PULSE_SHOT_TAB_MENU shot).
     // closes_window: 关闭 closes the window rather than the tab.
-    std::vector<ui::FluentMenuItem> BuildTabMenu(WindowTabs& tabs, int tab_index, bool* closes_window = nullptr);
+    std::vector<ui::GlassMenuItem> BuildTabMenu(WindowTabs& tabs, int tab_index, bool* closes_window = nullptr);
 
     // A tab menu command on tab `tab_index` without the menu (the action
     // table: the command palette and the assistant). CmdTabNameSave and
@@ -50,7 +50,7 @@ private:
     TabGroup* FindGroup(WindowTabs& tabs, int id) const;
     uint32_t FirstUnusedColor(const WindowTabs& tabs) const;
     void CreateGroupAndEdit(WindowTabs& tabs, int tab_index, POINT screen_pt,
-                            ui::FluentMenu& menu);
+                            ui::GlassMenu& menu);
     void RemoveGroup(WindowTabs& tabs, int group_id) const;
     void ClosingTabs(const WindowTabs& tabs, std::vector<size_t> indices) const;
     void PruneEmptyGroups(WindowTabs& tabs) const;

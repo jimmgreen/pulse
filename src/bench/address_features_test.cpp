@@ -7,24 +7,24 @@
 #include <functional>
 
 namespace pulse::ui {
-struct FluentMenuTestPeer {
-    static bool ScrollLast(FluentMenu& menu) {
+struct GlassMenuTestPeer {
+    static bool ScrollLast(GlassMenu& menu) {
         menu.ScrollTo(menu.MaxScrollPx());
         return menu.scroll_y_ > 0 && menu.model_.RowTopPx(menu.model_.Count() - 1) - menu.scroll_y_ < menu.ViewportPx();
     }
-    static bool Snapshot(FluentMenu& menu, const std::wstring& path) {
-        std::vector<FluentMenuItem> items;
+    static bool Snapshot(GlassMenu& menu, const std::wstring& path) {
+        std::vector<GlassMenuItem> items;
         for (int i = 0; i < menu.model_.Count(); ++i) items.push_back(*menu.model_.At(i));
         return menu.SaveDebugSnapshot(path.c_str(), std::move(items), 0);
     }
-    static bool Ready(FluentMenu& menu, int count) { return count > 0 ? menu.model_.Count() == count && menu.model_.At(0)->enabled : menu.model_.Count() == 1 && menu.model_.At(0)->text == l10n::Get(count == 0 ? l10n::StringId::EmptyFolder : l10n::StringId::DirectoryUnavailable); }
-    static bool Compact(FluentMenu& menu, bool many) {
+    static bool Ready(GlassMenu& menu, int count) { return count > 0 ? menu.model_.Count() == count && menu.model_.At(0)->enabled : menu.model_.Count() == 1 && menu.model_.At(0)->text == l10n::Get(count == 0 ? l10n::StringId::EmptyFolder : l10n::StringId::DirectoryUnavailable); }
+    static bool Compact(GlassMenu& menu, bool many) {
         std::cout << "menu width=" << menu.model_.WidthPx() << " body=" << menu.BodyHeightPx()
                   << " surface=" << menu.surf_.w << "x" << menu.surf_.h << " rows=" << menu.model_.Count() << std::endl;
         return menu.model_.WidthPx() >= 180 * menu.scale_ && menu.model_.WidthPx() <= 320 * menu.scale_ + 1 &&
             (!many || (menu.MaxScrollPx() > 0 && menu.BodyHeightPx() <= menu.model_.RowTopPx(10) + 4 * menu.scale_));
     }
-    static bool Choose(FluentMenu& menu, const std::wstring& name) {
+    static bool Choose(GlassMenu& menu, const std::wstring& name) {
         for (int i = 0; i < menu.model_.Count(); ++i) {
             const auto* item = menu.model_.At(i);
             if (item->enabled && item->text == name) {
@@ -138,7 +138,7 @@ int main() {
     menu_step = [&] {
         if (selected) return;
         if (s.menu && s.menu->IsOpen()) {
-            selected |= ui::FluentMenuTestPeer::Choose(*s.menu, L"Sample Folder");
+            selected |= ui::GlassMenuTestPeer::Choose(*s.menu, L"Sample Folder");
             if (!selected && GetTickCount64() > deadline) {
                 s.menu->Dismiss();
                 menu_step = {};
@@ -164,12 +164,12 @@ int main() {
         const auto start = GetTickCount64();
         menu_step = [&] {
             if (ready || !s.menu || !s.menu->IsOpen()) return;
-            if (ui::FluentMenuTestPeer::Ready(*s.menu, count)) {
+            if (ui::GlassMenuTestPeer::Ready(*s.menu, count)) {
                 ready = true;
-                compact = ui::FluentMenuTestPeer::Compact(*s.menu, count > 10);
+                compact = ui::GlassMenuTestPeer::Compact(*s.menu, count > 10);
                 std::cout << "data ready ms=" << GetTickCount64() - start << std::endl;
-                check(ui::FluentMenuTestPeer::Snapshot(*s.menu, L"build/address-menu-" + std::to_wstring(count) + L"-" + std::to_wstring(static_cast<int>(scale * 100)) + L".png"), "save bounded directory menu image");
-                if (count > 10) check(ui::FluentMenuTestPeer::ScrollLast(*s.menu), "last directory reachable by scrolling");
+                check(ui::GlassMenuTestPeer::Snapshot(*s.menu, L"build/address-menu-" + std::to_wstring(count) + L"-" + std::to_wstring(static_cast<int>(scale * 100)) + L".png"), "save bounded directory menu image");
+                if (count > 10) check(ui::GlassMenuTestPeer::ScrollLast(*s.menu), "last directory reachable by scrolling");
                 s.menu->Dismiss();
             } else if (GetTickCount64() - start > 4000) { ready = true; s.menu->Dismiss(); }
         };
@@ -181,7 +181,7 @@ int main() {
     }
     }
     if (s.menu) {
-        std::vector<ui::FluentMenuItem> items{{1, L"Sample Folder"}, {2, L"Other Folder"}};
+        std::vector<ui::GlassMenuItem> items{{1, L"Sample Folder"}, {2, L"Other Folder"}};
         check(s.menu->SaveDebugSnapshot(L"build/address-folders-menu.png", items, 0), "save directory menu image");
     }
     DestroyWindow(s.hwndAddressEdit);

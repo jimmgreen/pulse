@@ -1,14 +1,14 @@
 #pragma once
 #include "browser_column_prefs.h"
 #include "../ui/ui_renderer.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../common/localization.h"
 
 namespace pulse::app::media_menu {
 using Renderer = ui::MainRenderer;
 using K = Renderer::ColumnKind;
 using I = l10n::StringId;
-using Row = ui::FluentMenuItem;
+using Row = ui::GlassMenuItem;
 using Rows = std::vector<Row>;
 
 inline constexpr int kProfile = 34300, kHideHere = 34305, kMediaReset = 34306, kMediaEnabled = 34307;

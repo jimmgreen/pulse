@@ -1,15 +1,15 @@
 #include "../app/context_menu.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../shell_host/ctx_menu_icon.h"
 #include <filesystem>
 #include <cstdio>
 namespace pulse::app { std::wstring GetPulseDataDir() { return {}; } }
 namespace pulse::ui {
-struct FluentMenuTestPeer {
-    static bool NewFlyoutRefresh(FluentMenu& menu, const std::filesystem::path& output) {
-        FluentMenuItem header; header.text = L"新建";
+struct GlassMenuTestPeer {
+    static bool NewFlyoutRefresh(GlassMenu& menu, const std::filesystem::path& output) {
+        GlassMenuItem header; header.text = L"新建";
         for (const auto* title : {L"文件夹", L"文本文档", L"Markdown 文档", L"正在读取系统新建项…"}) {
-            FluentMenuItem row; row.text = title; row.command = 8000 + static_cast<int>(header.children.size());
+            GlassMenuItem row; row.text = title; row.command = 8000 + static_cast<int>(header.children.size());
             row.enabled = header.children.size() != 3; header.children.push_back(std::move(row));
         }
         auto next = header; next.children.back().text = L"系统模板"; next.children.back().enabled = true;
@@ -82,11 +82,11 @@ int wmain(int argc, wchar_t** argv) {
         shell[0].children[0].icon = provider_icon;
         shell[0].children[2].icon = provider_icon;
         shell[0].children[2].children[0].icon = provider_icon;
-        std::vector<pulse::ui::FluentMenuItem> rows;
+        std::vector<pulse::ui::GlassMenuItem> rows;
         pulse::app::AppendShellSection(rows, shell);
         for (float scale : {1.0f, 1.5f, 2.0f}) for (bool dark : {false, true}) {
             compositor.RecreateTextFormats(scale);
-            pulse::ui::FluentMenu menu;
+            pulse::ui::GlassMenu menu;
             if (!menu.Create(owner, &compositor, scale)) { ++failures; continue; }
             menu.SetTheme(dark, D2D1::ColorF(0.2f, 0.4f, 0.8f));
             auto save = [&](const wchar_t* level, const auto& items) {
@@ -97,7 +97,7 @@ int wmain(int argc, wchar_t** argv) {
                     static_cast<int>(scale * 100), dark ? "dark" : "light");
                 failures += !ok;
             };
-            if (scale == 1.0f && !dark && !pulse::ui::FluentMenuTestPeer::NewFlyoutRefresh(menu, output)) ++failures;
+            if (scale == 1.0f && !dark && !pulse::ui::GlassMenuTestPeer::NewFlyoutRefresh(menu, output)) ++failures;
             save(L"root", rows);
             save(L"submenu", rows[0].children);
             save(L"third", rows[0].children[2].children);

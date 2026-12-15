@@ -1,4 +1,4 @@
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../common/localization.h"
 #include <windows.h>
 #include <cstdio>
@@ -7,8 +7,8 @@
 #include <vector>
 
 namespace pulse::ui {
-struct FluentMenuTestPeer {
-    static inline FluentMenu* current = nullptr;
+struct GlassMenuTestPeer {
+    static inline GlassMenu* current = nullptr;
     static inline std::chrono::steady_clock::time_point selected;
     static inline bool fired = false, visible_at_select = false, motion_at_select = false;
     static void CALLBACK Select(HWND owner, UINT, UINT_PTR id, DWORD) {
@@ -24,15 +24,15 @@ struct FluentMenuTestPeer {
         Compositor compositor;
         if (!compositor.Init(owner)) return 2;
         compositor.RecreateTextFormats(1.0f);
-        FluentMenu menu;
+        GlassMenu menu;
         if (!menu.Create(owner, &compositor, 1.0f)) return 2;
         menu.SetTheme(false, D2D1::ColorF(0.2f, 0.4f, 0.8f));
-        std::vector<FluentMenuItem> items;
+        std::vector<GlassMenuItem> items;
         for (int i = 0; i < 12; ++i) {
-            FluentMenuItem item; item.command = i + 1; item.text = L"Readable action " + std::to_wstring(i + 1);
+            GlassMenuItem item; item.command = i + 1; item.text = L"Readable action " + std::to_wstring(i + 1);
             if (IsHighContrast() && i == 1) {
                 item.glyph = L"\xE8A5"; item.shortcut = L"Ctrl+2"; item.detail = L"Selected detail";
-                FluentMenuItem child; child.command = 202; child.text = L"Nested action";
+                GlassMenuItem child; child.command = 202; child.text = L"Nested action";
                 item.children.push_back(std::move(child));
             }
             if (IsHighContrast() && i == 11) item.enabled = false;
@@ -88,7 +88,7 @@ int wmain(int argc, wchar_t** argv) {
     wc.lpszClassName = L"PulseAnimationDialogOwner"; RegisterClassW(&wc);
     HWND owner = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"Isolated animation test",
         WS_POPUP | WS_VISIBLE, 80, 80, 720, 540, nullptr, nullptr, wc.hInstance, nullptr);
-    const int result = owner ? pulse::ui::FluentMenuTestPeer::Run(owner, argv[1]) : 2;
+    const int result = owner ? pulse::ui::GlassMenuTestPeer::Run(owner, argv[1]) : 2;
     if (owner) DestroyWindow(owner);
     if (SUCCEEDED(apartment)) CoUninitialize();
     SetThreadDesktop(original);

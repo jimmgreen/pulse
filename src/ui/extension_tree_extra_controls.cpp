@@ -626,7 +626,7 @@ void ResolveMenuPreviewGlyph(const extensions::UiMenuItem& item, std::wstring_vi
 }
 
 // Previews that declare a tinted group, a detail line, a primary row or the context frame use the host
-// right-click menu metrics (fluent_menu and the store's menu preview): 28 DIP rows, 40 DIP with a detail
+// right-click menu metrics (glass_menu and the store's menu preview): 28 DIP rows, 40 DIP with a detail
 // line, a group opens with a 26 DIP caption and spaces its rows by 2 DIP. Plain previews keep the original
 // 30/26 DIP preview metrics.
 bool MenuPreviewHostMetrics(const extensions::UiNode& node) {

@@ -134,8 +134,8 @@ ShellMenuEntry ComEntry(const ops::ShellMenuItem& item, int command = 0) {
     return entry;
 }
 
-ui::FluentMenuItem ShellDisplayEntry(const ShellMenuEntry& entry) {
-    ui::FluentMenuItem row;
+ui::GlassMenuItem ShellDisplayEntry(const ShellMenuEntry& entry) {
+    ui::GlassMenuItem row;
     row.command = entry.command;
     row.text = entry.text;
     if (entry.node_configurable) row.placement_key = entry.node_key;
@@ -152,7 +152,7 @@ ui::FluentMenuItem ShellDisplayEntry(const ShellMenuEntry& entry) {
 
 } // namespace
 
-void AppendShellSection(std::vector<ui::FluentMenuItem>& items,
+void AppendShellSection(std::vector<ui::GlassMenuItem>& items,
                         const std::vector<ShellMenuEntry>& entries) {
     context_diagnostics::Batch diagnostic(L"append-shell");
     if (entries.empty()) return;
@@ -171,15 +171,15 @@ void AppendShellSection(std::vector<ui::FluentMenuItem>& items,
         const std::wstring key = lower(e.text);
         if (!seen.insert(key).second) { diagnostic.Row(L"drop-duplicate-label", e.text); continue; }
         if (added == 0 && !items.empty()) items.back().separator_after = true;
-        ui::FluentMenuItem row = ShellDisplayEntry(e);
+        ui::GlassMenuItem row = ShellDisplayEntry(e);
         if (header && row.children.empty()) continue;
         items.push_back(std::move(row));
         ++added;
     }
 }
 
-std::vector<ui::FluentMenuItem> ReconcileCtxDisplay(
-    const std::vector<ui::FluentMenuItem>& shown, const std::vector<ui::FluentMenuItem>& fresh,
+std::vector<ui::GlassMenuItem> ReconcileCtxDisplay(
+    const std::vector<ui::GlassMenuItem>& shown, const std::vector<ui::GlassMenuItem>& fresh,
     CtxReconcileStats* stats, bool append_late) {
     auto lower = [](const std::wstring& text) {
         std::wstring out = text;
@@ -192,7 +192,7 @@ std::vector<ui::FluentMenuItem> ReconcileCtxDisplay(
     const size_t missing = shown.size();
     std::vector<size_t> shown_at(fresh.size(), missing);
     CtxReconcileStats result;
-    std::vector<ui::FluentMenuItem> out = shown;
+    std::vector<ui::GlassMenuItem> out = shown;
     for (size_t i = 0; i < out.size(); ++i) {
         const bool separator = shown[i].separator_after;
         const std::wstring key = shown[i].placement_key.empty() ? lower(shown[i].text) : shown[i].placement_key;
@@ -234,7 +234,7 @@ std::vector<ui::FluentMenuItem> ReconcileCtxDisplay(
         std::vector<std::vector<size_t>> slots(out.size() + 1);
         for (size_t j = 0; j < fresh.size(); ++j)
             if (shown_at[j] == missing && !fresh[j].text.empty()) slots[insert_before[j]].push_back(j);
-        std::vector<ui::FluentMenuItem> merged;
+        std::vector<ui::GlassMenuItem> merged;
         merged.reserve(out.size() + result.late);
         for (size_t i = 0; i <= out.size(); ++i) {
             for (size_t j : slots[i]) merged.push_back(fresh[j]);
@@ -544,7 +544,7 @@ void ContextMenuController::WaitUntilReady(
 
 namespace {
 // Pulse's own 新建 flyout (the toolbar New menu's rows) is in the base menu.
-bool HasPulseNewMenu(const std::vector<ui::FluentMenuItem>& base_items) {
+bool HasPulseNewMenu(const std::vector<ui::GlassMenuItem>& base_items) {
     for (const auto& row : base_items) {
         for (const auto& child : row.children) {
             if (child.command == CmdNewMarkdownFile ||
@@ -561,13 +561,13 @@ bool IsNativeNewEntry(const ShellMenuEntry& entry) {
 }
 } // namespace
 
-std::vector<ui::FluentMenuItem> ContextMenuController::BuildDisplay(
-    ContextMenuPrefs& prefs, const std::vector<ui::FluentMenuItem>& base_items,
+std::vector<ui::GlassMenuItem> ContextMenuController::BuildDisplay(
+    ContextMenuPrefs& prefs, const std::vector<ui::GlassMenuItem>& base_items,
     bool& prefs_changed) const {
     context_diagnostics::Batch diagnostic(L"build-display");
     diagnostic.Number(L"token", token_);
     diagnostic.Row(com_predicted_ ? L"cache-predicted" : L"live-layout");
-    std::vector<ui::FluentMenuItem> display = base_items;
+    std::vector<ui::GlassMenuItem> display = base_items;
     auto entries = ComposeEntries(prefs, prefs_changed);
     // The same entries already sit in Pulse's 新建 flyout; one 新建 is enough.
     if (HasPulseNewMenu(base_items)) {
@@ -642,8 +642,8 @@ bool ContextMenuController::MayGrowAfterOpen() const {
                        [](const CtxHandlerStat& stat) { return !stat.done; });
 }
 
-std::vector<ui::FluentMenuItem> ContextMenuController::BuildOpenDisplay(
-    ContextMenuPrefs& prefs, const std::vector<ui::FluentMenuItem>& base_items,
+std::vector<ui::GlassMenuItem> ContextMenuController::BuildOpenDisplay(
+    ContextMenuPrefs& prefs, const std::vector<ui::GlassMenuItem>& base_items,
     bool& prefs_changed) {
     fold_layout_ = ContextMenuPrefs{};
     fold_layout_.persist = false;
@@ -660,7 +660,7 @@ std::vector<ui::FluentMenuItem> ContextMenuController::BuildOpenDisplay(
     return display;
 }
 
-std::vector<ui::FluentMenuItem> ContextMenuController::ReconcileDisplay(
+std::vector<ui::GlassMenuItem> ContextMenuController::ReconcileDisplay(
     ContextMenuPrefs& prefs, bool& prefs_changed, uint64_t now, bool allow_growth, bool explicit_reflow) {
     if (shown_.empty()) return {};  // not a menu BuildOpenDisplay made
     const auto fresh = BuildDisplay(prefs, base_items_, prefs_changed);
@@ -698,12 +698,12 @@ std::vector<ui::FluentMenuItem> ContextMenuController::ReconcileDisplay(
 // Apply explicit moves in both directions without disturbing unrelated rows.
 // Newly pinned rows take their fresh places; unpinned rows leave at once. Every other
 // row stays where it is (ReconcileCtxDisplay maps the fresh contents).
-std::vector<ui::FluentMenuItem> ContextMenuController::ShownWithPinnedHere(
-    const std::vector<ui::FluentMenuItem>& fresh) const {
-    std::vector<ui::FluentMenuItem> shown = shown_;
+std::vector<ui::GlassMenuItem> ContextMenuController::ShownWithPinnedHere(
+    const std::vector<ui::GlassMenuItem>& fresh) const {
+    std::vector<ui::GlassMenuItem> shown = shown_;
     if (!fold_layout_valid_) return shown;
     // The key of a row pinned from 「更多」 (folded at the open), else null.
-    const auto moved_key = [&](const ui::FluentMenuItem& row) -> const std::wstring* {
+    const auto moved_key = [&](const ui::GlassMenuItem& row) -> const std::wstring* {
         if (!IsCtxPinCommand(row.context_command)) return nullptr;
         const size_t slot = CtxPinSlot(row.context_command);
         if (slot >= fold_.pin_keys.size()) return nullptr;
@@ -725,7 +725,7 @@ std::vector<ui::FluentMenuItem> ContextMenuController::ShownWithPinnedHere(
         shown.erase(shown.begin() + static_cast<std::ptrdiff_t>(i));
         returned_to_more = true;
     }
-    const auto find_shown = [&](const ui::FluentMenuItem& row) {
+    const auto find_shown = [&](const ui::GlassMenuItem& row) {
         const std::wstring want = lower(row.text);
         for (size_t i = 0; i < shown.size(); ++i) {
             if (!row.placement_key.empty()) {
@@ -735,7 +735,7 @@ std::vector<ui::FluentMenuItem> ContextMenuController::ShownWithPinnedHere(
         return shown.size();
     };
     if (returned_to_more) {
-        const auto is_more = [](const ui::FluentMenuItem& row) { return row.placement_key == L"pulse:context-more"; };
+        const auto is_more = [](const ui::GlassMenuItem& row) { return row.placement_key == L"pulse:context-more"; };
         const auto more = std::find_if(fresh.begin(), fresh.end(), is_more);
         if (more != fresh.end() && std::none_of(shown.begin(), shown.end(), is_more)) {
             // In an unfolded menu the very first unpin creates More. Insert it
@@ -773,8 +773,8 @@ std::vector<ui::FluentMenuItem> ContextMenuController::ShownWithPinnedHere(
 }
 
 bool ContextMenuController::TryReplaceBaseFlyout(const std::wstring& text,
-    std::vector<ui::FluentMenuItem> children, ContextMenuPrefs& prefs,
-    const std::function<bool(std::vector<ui::FluentMenuItem>)>& accept) {
+    std::vector<ui::GlassMenuItem> children, ContextMenuPrefs& prefs,
+    const std::function<bool(std::vector<ui::GlassMenuItem>)>& accept) {
     if (!menu_open_ || shown_.empty() || !accept) return false;
     auto next_base = base_items_;
     const auto found = std::find_if(next_base.begin(), next_base.end(), [&](const auto& row) {
@@ -795,7 +795,7 @@ bool ContextMenuController::TryReplaceBaseFlyout(const std::wstring& text,
     return true;
 }
 
-void ContextMenuController::CommitDisplay(std::vector<ui::FluentMenuItem> shown) {
+void ContextMenuController::CommitDisplay(std::vector<ui::GlassMenuItem> shown) {
     context_diagnostics::Batch diagnostic(L"commit-display");
     diagnostic.Number(L"token", token_);
     diagnostic.Number(L"rows", shown.size());
@@ -1492,7 +1492,7 @@ uint32_t ContextMenuController::FindLiveComId(const std::wstring& verb,
     return ResolveLiveComId(snapshot, {});
 }
 
-void ContextMenuController::OpenMenu(std::vector<ui::FluentMenuItem> base_items) {
+void ContextMenuController::OpenMenu(std::vector<ui::GlassMenuItem> base_items) {
     deferred_base_items_ = {};
     deferred_base_items_pending_ = false;
     base_items_ = std::move(base_items);
@@ -1571,12 +1571,12 @@ void ContextMenuController::RecordUsage(int command) const {
     if (!key.empty()) MenuUsage::Instance().Record(key);
 }
 
-void ContextMenuController::DeferBaseItems(std::function<std::vector<ui::FluentMenuItem>()> resolve) {
+void ContextMenuController::DeferBaseItems(std::function<std::vector<ui::GlassMenuItem>()> resolve) {
     deferred_base_items_ = std::move(resolve);
 }
 
-void InsertNativeContextRows(std::vector<ui::FluentMenuItem>& items,
-                             std::vector<ui::FluentMenuItem> rows) {
+void InsertNativeContextRows(std::vector<ui::GlassMenuItem>& items,
+                             std::vector<ui::GlassMenuItem> rows) {
     if (rows.empty()) return;
     auto at = std::find_if(items.begin(), items.end(), [](const auto& row) { return row.command == CmdCopyPath; });
     if (at == items.end())

@@ -505,7 +505,7 @@ PickerWindowGlass::Mode PickerWindowGlass::Draw(Compositor& c, const WindowGlass
     }
     return p.mode;
 }
-void PickerWindowGlass::ConfigureMenu(FluentMenu& menu, Compositor& c, const WindowGlassSettings& settings, bool dark) const {
+void PickerWindowGlass::ConfigureMenu(GlassMenu& menu, Compositor& c, const WindowGlassSettings& settings, bool dark) const {
     const auto mode = impl_ ? impl_->mode : Mode::Solid;
     SampledLuma luma{};
     const bool eff_dark = (CopySampledLuma(luma) && luma.valid) ? luma.resolved_light_ink : dark;

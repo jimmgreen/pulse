@@ -90,7 +90,7 @@ int main() {
     FilterPickerHiddenPlaces(restored, hidden);
     check(contains(restored, L"C:\\one") && !contains(restored, L"C:\\two"),
         "restoring one hidden path leaves the other hidden");
-    const auto find = [](const std::vector<FluentMenuItem>& rows, int command) -> const FluentMenuItem* {
+    const auto find = [](const std::vector<GlassMenuItem>& rows, int command) -> const GlassMenuItem* {
         for (const auto& row : rows) {
             if (row.command == command) return &row;
             for (const auto& child : row.children) if (child.command == command) return &child;

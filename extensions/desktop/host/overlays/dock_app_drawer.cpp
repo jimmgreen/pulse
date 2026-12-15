@@ -268,13 +268,13 @@ bool SaveWicBitmapToPng(IWICImagingFactory* wic, IWICBitmapSource* source, UINT 
 // Pure Testable Native Fluent Context Menu Builders
 // ---------------------------------------------------------------------------
 
-std::vector<ui::FluentMenuItem> BuildAppDrawerItemMenu(
+std::vector<ui::GlassMenuItem> BuildAppDrawerItemMenu(
     const model::AppDrawerItem& item,
     const model::AppDrawerCatalog& catalog,
     bool is_pinned_to_dock,
     std::vector<std::string>& out_move_cat_ids) {
     out_move_cat_ids.clear();
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     items.reserve(10);
 
     const bool has_local_target = !item.raw.target_path.empty();
@@ -284,7 +284,7 @@ std::vector<ui::FluentMenuItem> BuildAppDrawerItemMenu(
     const bool has_copy_path = has_local_target || !item.raw.launch_uri.empty();
 
     auto mk = [](int cmd, std::wstring text, const wchar_t* glyph, bool enabled = true, bool sep = false) {
-        ui::FluentMenuItem it;
+        ui::GlassMenuItem it;
         it.command = cmd;
         it.text = std::move(text);
         if (glyph && *glyph) it.glyph = glyph;
@@ -311,7 +311,7 @@ std::vector<ui::FluentMenuItem> BuildAppDrawerItemMenu(
 
     // 6. Move to category submenu (all 9 built-in + custom categories + Reset Auto + New Category)
     {
-        ui::FluentMenuItem move_sub;
+        ui::GlassMenuItem move_sub;
         move_sub.text = L"移动到分类";
         move_sub.glyph = L"\xE8DE";
         move_sub.enabled = true;
@@ -321,7 +321,7 @@ std::vector<ui::FluentMenuItem> BuildAppDrawerItemMenu(
         for (const auto& cat : all_cats) {
             const int idx = static_cast<int>(out_move_cat_ids.size());
             out_move_cat_ids.push_back(cat.id);
-            ui::FluentMenuItem c;
+            ui::GlassMenuItem c;
             c.command = kAppCmdMoveCatBase + idx;
             c.text = cat.name;
             if (cat.glyph != 0) c.glyph.assign(1, cat.glyph);
@@ -353,24 +353,24 @@ std::vector<ui::FluentMenuItem> BuildAppDrawerItemMenu(
     return items;
 }
 
-std::vector<ui::FluentMenuItem> BuildAppDrawerCategoryMenu(std::string_view category_id) {
-    std::vector<ui::FluentMenuItem> items;
+std::vector<ui::GlassMenuItem> BuildAppDrawerCategoryMenu(std::string_view category_id) {
+    std::vector<ui::GlassMenuItem> items;
     const bool is_custom = model::IsCustomAppDrawerCategory(category_id);
     if (is_custom) {
-        ui::FluentMenuItem ren;
+        ui::GlassMenuItem ren;
         ren.command = kAppCmdRenameCat;
         ren.text = L"重命名分类…";
         ren.glyph = L"\xE8AC";
         items.push_back(std::move(ren));
 
-        ui::FluentMenuItem del;
+        ui::GlassMenuItem del;
         del.command = kAppCmdDeleteCat;
         del.text = L"删除分类";
         del.glyph = L"\xE74D";
         del.separator_after = true;
         items.push_back(std::move(del));
     }
-    ui::FluentMenuItem create;
+    ui::GlassMenuItem create;
     create.command = kAppCmdNewCat;
     create.text = L"新建分类…";
     create.glyph = L"\xE710";
@@ -378,7 +378,7 @@ std::vector<ui::FluentMenuItem> BuildAppDrawerCategoryMenu(std::string_view cate
     return items;
 }
 
-std::vector<ui::FluentMenuItem> BuildAppDrawerSortMenu(model::AppDrawerSortMode current_sort) {
+std::vector<ui::GlassMenuItem> BuildAppDrawerSortMenu(model::AppDrawerSortMode current_sort) {
     static constexpr model::AppDrawerSortMode kModes[5] = {
         model::AppDrawerSortMode::Smart,
         model::AppDrawerSortMode::NameAsc,
@@ -386,10 +386,10 @@ std::vector<ui::FluentMenuItem> BuildAppDrawerSortMenu(model::AppDrawerSortMode 
         model::AppDrawerSortMode::RecentUsed,
         model::AppDrawerSortMode::RecentInstalled,
     };
-    std::vector<ui::FluentMenuItem> out;
+    std::vector<ui::GlassMenuItem> out;
     out.reserve(5);
     for (int i = 0; i < 5; ++i) {
-        ui::FluentMenuItem it;
+        ui::GlassMenuItem it;
         it.command = kAppCmdSortBase + i;
         it.text = std::wstring(model::AppDrawerSortModeLabel(kModes[i]));
         it.radio_group = true;
@@ -399,14 +399,14 @@ std::vector<ui::FluentMenuItem> BuildAppDrawerSortMenu(model::AppDrawerSortMode 
     return out;
 }
 
-std::vector<ui::FluentMenuItem> BuildAppDrawerEmptyMenu(const model::AppDrawerState& state,
+std::vector<ui::GlassMenuItem> BuildAppDrawerEmptyMenu(const model::AppDrawerState& state,
                                                         size_t hidden_count) {
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     items.reserve(6);
 
     // Sort submenu
     {
-        ui::FluentMenuItem sort_sub;
+        ui::GlassMenuItem sort_sub;
         sort_sub.text = L"排序方式";
         sort_sub.glyph = L"\xE8CB";
         sort_sub.children = BuildAppDrawerSortMenu(state.sort_mode);
@@ -420,11 +420,11 @@ std::vector<ui::FluentMenuItem> BuildAppDrawerEmptyMenu(const model::AppDrawerSt
             model::AppDrawerViewMode::GroupedByCat,
             model::AppDrawerViewMode::GroupedByAlpha,
         };
-        ui::FluentMenuItem view_sub;
+        ui::GlassMenuItem view_sub;
         view_sub.text = L"分组视图";
         view_sub.glyph = L"\xE8A9";
         for (int i = 0; i < 3; ++i) {
-            ui::FluentMenuItem c;
+            ui::GlassMenuItem c;
             c.command = kAppCmdViewBase + i;
             c.text = std::wstring(model::AppDrawerViewModeLabel(kViews[i]));
             c.radio_group = true;
@@ -436,7 +436,7 @@ std::vector<ui::FluentMenuItem> BuildAppDrawerEmptyMenu(const model::AppDrawerSt
 
     // New category
     {
-        ui::FluentMenuItem create;
+        ui::GlassMenuItem create;
         create.command = kAppCmdNewCat;
         create.text = L"新建分类…";
         create.glyph = L"\xE710";
@@ -445,7 +445,7 @@ std::vector<ui::FluentMenuItem> BuildAppDrawerEmptyMenu(const model::AppDrawerSt
 
     // Show hidden toggle
     {
-        ui::FluentMenuItem hid;
+        ui::GlassMenuItem hid;
         hid.command = kAppCmdToggleShowHidden;
         hid.text = L"显示隐藏的应用 (" + std::to_wstring(hidden_count) + L")";
         hid.glyph = L"\xED1A";
@@ -457,7 +457,7 @@ std::vector<ui::FluentMenuItem> BuildAppDrawerEmptyMenu(const model::AppDrawerSt
 
     // Refresh
     {
-        ui::FluentMenuItem ref;
+        ui::GlassMenuItem ref;
         ref.command = kAppCmdRefresh;
         ref.text = L"刷新应用列表";
         ref.glyph = L"\xE72C";
@@ -466,7 +466,7 @@ std::vector<ui::FluentMenuItem> BuildAppDrawerEmptyMenu(const model::AppDrawerSt
 
     // Reset default categories
     {
-        ui::FluentMenuItem rst;
+        ui::GlassMenuItem rst;
         rst.command = kAppCmdResetCategories;
         rst.text = L"恢复默认分类";
         rst.glyph = L"\xE777";
@@ -476,17 +476,17 @@ std::vector<ui::FluentMenuItem> BuildAppDrawerEmptyMenu(const model::AppDrawerSt
     return items;
 }
 
-std::vector<ui::FluentMenuItem> BuildAppDrawerViewManageMenu(const model::AppDrawerState& state,
+std::vector<ui::GlassMenuItem> BuildAppDrawerViewManageMenu(const model::AppDrawerState& state,
                                                              size_t hidden_count) {
     static constexpr model::AppDrawerViewMode kViews[3] = {
         model::AppDrawerViewMode::CategoryTabs,
         model::AppDrawerViewMode::GroupedByCat,
         model::AppDrawerViewMode::GroupedByAlpha,
     };
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     items.reserve(7);
     for (int i = 0; i < 3; ++i) {
-        ui::FluentMenuItem v;
+        ui::GlassMenuItem v;
         v.command = kAppCmdViewBase + i;
         v.text = std::wstring(model::AppDrawerViewModeLabel(kViews[i]));
         v.radio_group = true;
@@ -495,7 +495,7 @@ std::vector<ui::FluentMenuItem> BuildAppDrawerViewManageMenu(const model::AppDra
         items.push_back(std::move(v));
     }
     {
-        ui::FluentMenuItem hid;
+        ui::GlassMenuItem hid;
         hid.command = kAppCmdToggleShowHidden;
         hid.text = L"显示隐藏的应用 (" + std::to_wstring(hidden_count) + L")";
         hid.glyph = L"\xED1A";
@@ -505,21 +505,21 @@ std::vector<ui::FluentMenuItem> BuildAppDrawerViewManageMenu(const model::AppDra
         items.push_back(std::move(hid));
     }
     {
-        ui::FluentMenuItem create;
+        ui::GlassMenuItem create;
         create.command = kAppCmdNewCat;
         create.text = L"新建分类…";
         create.glyph = L"\xE710";
         items.push_back(std::move(create));
     }
     {
-        ui::FluentMenuItem ref;
+        ui::GlassMenuItem ref;
         ref.command = kAppCmdRefresh;
         ref.text = L"刷新应用列表";
         ref.glyph = L"\xE72C";
         items.push_back(std::move(ref));
     }
     {
-        ui::FluentMenuItem rst;
+        ui::GlassMenuItem rst;
         rst.command = kAppCmdResetCategories;
         rst.text = L"恢复默认分类";
         rst.glyph = L"\xE777";
@@ -2039,7 +2039,7 @@ void DesktopOverlayController::HandleAppDrawerLeftDown(int card_x, int card_y) {
     if (PtInRectF(lo.more_btn_rect, fx, fy)) {
         POINT anchor{ToPx(card_screen_x_ + static_cast<int>(std::lround(lo.more_btn_rect.left))),
                      ToPx(card_screen_y_ + static_cast<int>(std::lround(lo.more_btn_rect.bottom + 4.0f)))};
-        const int cmd = TrackOverlayFluentMenu(
+        const int cmd = TrackOverlayGlassMenu(
             anchor, BuildAppDrawerEmptyMenu(app_drawer_.catalog.State(), app_drawer_.catalog.HiddenCount()));
         if (cmd != kAppCmdNone) {
             ExecuteAppDrawerMenuCommand(cmd, nullptr, {}, {});
@@ -2171,7 +2171,7 @@ void DesktopOverlayController::HandleAppDrawerRightClick(int card_x, int card_y)
                                      : false;
         std::vector<std::string> move_cat_ids;
         auto menu_items = BuildAppDrawerItemMenu(item_copy, app_drawer_.catalog, pinned_dock, move_cat_ids);
-        const int cmd = TrackOverlayFluentMenu(screen_px, std::move(menu_items));
+        const int cmd = TrackOverlayGlassMenu(screen_px, std::move(menu_items));
         if (cmd != kAppCmdNone) {
             ExecuteAppDrawerMenuCommand(cmd, &item_copy, move_cat_ids, {});
         }
@@ -2184,7 +2184,7 @@ void DesktopOverlayController::HandleAppDrawerRightClick(int card_x, int card_y)
         !lo.side_rows[static_cast<size_t>(side_idx)].is_add) {
         const std::string cat_id = lo.side_rows[static_cast<size_t>(side_idx)].id;
         auto menu_items = BuildAppDrawerCategoryMenu(cat_id);
-        const int cmd = TrackOverlayFluentMenu(screen_px, std::move(menu_items));
+        const int cmd = TrackOverlayGlassMenu(screen_px, std::move(menu_items));
         if (cmd != kAppCmdNone) {
             ExecuteAppDrawerMenuCommand(cmd, nullptr, {}, cat_id);
         }
@@ -2193,7 +2193,7 @@ void DesktopOverlayController::HandleAppDrawerRightClick(int card_x, int card_y)
 
     // 3. Empty area right-click
     auto menu_items = BuildAppDrawerEmptyMenu(app_drawer_.catalog.State(), app_drawer_.catalog.HiddenCount());
-    const int cmd = TrackOverlayFluentMenu(screen_px, std::move(menu_items));
+    const int cmd = TrackOverlayGlassMenu(screen_px, std::move(menu_items));
     if (cmd != kAppCmdNone) {
         ExecuteAppDrawerMenuCommand(cmd, nullptr, {}, {});
     }

@@ -3650,10 +3650,10 @@ bool FileOperationWindow::Shown() const {
     return hwnd_ && !closing_ && (opening_ || IsWindowVisible(hwnd_));
 }
 
-std::vector<FluentMenuItem> FileOperationWindow::MoreItems() const {
-    std::vector<FluentMenuItem> items;
-    auto add = [&](int command, l10n::StringId id, const wchar_t* glyph = L"") -> FluentMenuItem& {
-        FluentMenuItem item;
+std::vector<GlassMenuItem> FileOperationWindow::MoreItems() const {
+    std::vector<GlassMenuItem> items;
+    auto add = [&](int command, l10n::StringId id, const wchar_t* glyph = L"") -> GlassMenuItem& {
+        GlassMenuItem item;
         item.command = command;
         item.text = l10n::Get(id);
         item.glyph = glyph;
@@ -3690,14 +3690,14 @@ void FileOperationWindow::RunMoreAction(int command) {
 }
 
 void FileOperationWindow::ShowMoreMenu() {
-    FluentMenu menu;
+    GlassMenu menu;
     if (!menu.Create(hwnd_, &compositor_, scale_)) return;
     menu.SetTheme(dark_, accent_);
     const auto labels = MakeTransferLabels(status_, detailed_, FailureView());
     const auto chrome = MakeTransferChrome(scale_, static_cast<float>(compositor_.Width()),
         static_cast<float>(compositor_.Height()), painter_, labels);
     auto items = MoreItems();
-    FluentMenuModel model;
+    GlassMenuModel model;
     model.SetItems(items);
     model.Layout(compositor_.DwriteFactory(), scale_);
     POINT point{static_cast<LONG>(chrome.more.left),

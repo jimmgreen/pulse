@@ -3,7 +3,7 @@
 #ifdef PULSE_THEME_BASELINE_HEADER
 #include PULSE_THEME_BASELINE_HEADER
 #else
-#include "../ui/FluentTokens.h"
+#include "../ui/GlassTokens.h"
 #endif
 
 int main() {

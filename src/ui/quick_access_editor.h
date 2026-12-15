@@ -7,7 +7,7 @@
 // pinned folders. The panel only edits the rows; the caller stores them.
 #pragma once
 
-#include "FluentTokens.h"
+#include "GlassTokens.h"
 
 #include <windows.h>
 #include <cstddef>

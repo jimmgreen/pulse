@@ -10,7 +10,7 @@
 #include "../common/json_utils.h"
 #include "../common/localization.h"
 #include "../common/utf8_file.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 
 #include <algorithm>
 #include <atomic>
@@ -354,16 +354,16 @@ void AcceptTagRuleSuggestion(AppState& s) {
         if (s.places.FindTag(id)) ApplyDropTags(s, {id}, paths);
 }
 
-void AppendTagRulesMenu(const app::ColorTag& tag, std::vector<ui::FluentMenuItem>& items,
+void AppendTagRulesMenu(const app::ColorTag& tag, std::vector<ui::GlassMenuItem>& items,
                         int new_command, int rule_base) {
     Load();
-    ui::FluentMenuItem menu;
+    ui::GlassMenuItem menu;
     menu.text = l10n::Get(l10n::StringId::TagRulesMenu);
     menu.glyph = L"\xE945";   // lightning bolt
     int n = 0;
     for (const auto& rule : g_rules) {
         if (rule.tag_id != tag.id) continue;
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = rule_base + n++;
         item.text = RuleLabel(rule);
         item.glyph = L"\xE711";   // ✕: click removes it
@@ -371,7 +371,7 @@ void AppendTagRulesMenu(const app::ColorTag& tag, std::vector<ui::FluentMenuItem
         if (n >= 32) break;
     }
     if (!menu.children.empty()) menu.children.back().separator_after = true;
-    ui::FluentMenuItem create;
+    ui::GlassMenuItem create;
     create.command = new_command;
     create.text = l10n::Get(l10n::StringId::TagRuleNew);
     create.glyph = L"\xE710";
@@ -410,13 +410,13 @@ bool HandleTagRulesCommand(AppState& s, const std::wstring& tag_id, int command,
     auto rebuild = [](const std::wstring& query) {
         const std::wstring pattern = NormalizePattern(query);
         const std::wstring what = pattern.empty() ? l10n::Get(l10n::StringId::TagRuleAnyFile) : pattern;
-        std::vector<ui::FluentMenuItem> list;
-        ui::FluentMenuItem ask;
+        std::vector<ui::GlassMenuItem> list;
+        ui::GlassMenuItem ask;
         ask.command = kAsk;
         ask.text = what + L" · " + l10n::Get(l10n::StringId::TagRuleAskMode);
         ask.glyph = L"\xE946";
         list.push_back(std::move(ask));
-        ui::FluentMenuItem automatic;
+        ui::GlassMenuItem automatic;
         automatic.command = kAuto;
         automatic.text = what + L" · " + l10n::Get(l10n::StringId::TagRuleAutoMode);
         automatic.glyph = L"\xE945";

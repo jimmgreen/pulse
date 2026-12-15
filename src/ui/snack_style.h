@@ -5,7 +5,7 @@
 // soft flyout shadow and a hairline edge.
 #include <d2d1_1.h>
 
-#include "FluentTokens.h"
+#include "GlassTokens.h"
 
 namespace pulse::ui {
 struct SnackPalette {

@@ -17,7 +17,7 @@ namespace pulse::ui {
 struct FileOperationWindowTestAccess {
     static void More(FileOperationWindow& window, int command) { window.RunMoreAction(command); }
     static bool MoreShot(FileOperationWindow& window, const std::filesystem::path& path) {
-        FluentMenu menu;
+        GlassMenu menu;
         if (!menu.Create(window.hwnd_, &window.compositor_, window.scale_)) return false;
         menu.SetTheme(window.dark_, window.accent_);
         return menu.SaveDebugSnapshot(path.c_str(), window.MoreItems());
@@ -94,7 +94,7 @@ void Check(bool pass, const char* label) {
 }
 
 void CALLBACK ChooseMoreDestination(HWND, UINT, UINT_PTR timer, DWORD) {
-    HWND menu = FindWindowW(L"PulseFluentMenu", nullptr);
+    HWND menu = FindWindowW(L"PulseGlassMenu", nullptr);
     if (!menu || !IsWindowVisible(menu)) return;
     KillTimer(nullptr, timer);
     PostMessageW(menu, WM_KEYDOWN, L'D', 0);

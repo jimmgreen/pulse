@@ -15,7 +15,7 @@
 #include "../common/windows_compat.h"
 #include "fluent_color_svg.h"
 #include "glass_painter.h"
-#include "fluent_menu.h"
+#include "glass_menu.h"
 #include "typography.h"
 #include "ui_compositor.h"
 
@@ -72,7 +72,7 @@ constexpr float kFooterGap = 10.0f;
 constexpr float kFooterH = 32.0f;
 constexpr float kPadBottom = 14.0f;
 constexpr float kDragStartDip = 4.0f;
-constexpr int kShadow = FluentMenu::kShadowMargin;
+constexpr int kShadow = GlassMenu::kShadowMargin;
 
 enum class Part { None, Reset, Add, Done, Row, Check, Remove };
 

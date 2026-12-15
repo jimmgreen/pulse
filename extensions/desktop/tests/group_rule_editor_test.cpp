@@ -1,7 +1,7 @@
 #include "host/overlays/group_rule_editor.h"
 #include "desktop_panel_capture.h"
 #include "../../../src/common/localization.h"
-#include "../../../src/ui/FluentTokens.h"
+#include "../../../src/ui/GlassTokens.h"
 
 #include <algorithm>
 #include <cstdio>

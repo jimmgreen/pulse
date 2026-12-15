@@ -3849,7 +3849,7 @@ void DesktopRenderer::CaptureMenuUnderlay(POINT anchor_screen_px,
         surface_px_.y + (surface_px_.h > 0 ? surface_px_.h : static_cast<int>(height_))};
     // A card outside this snapshot falls back to the wallpaper alone (WallpaperBackdrop::DrawMenuMaterial),
     // which reads as a different material, so it covers the root card and one submenu wherever they land:
-    // two of the widest menu cards (320 DIP, FluentMenuModel::Layout) across, and the full height, since a
+    // two of the widest menu cards (320 DIP, GlassMenuModel::Layout) across, and the full height, since a
     // long submenu is lined up with its row and only clamped to the work area. Near the right edge the menu
     // shifts back inside the work area and the submenu opens on its left, so the window slides back with
     // them instead of being cut off at the edge.

@@ -191,7 +191,7 @@ int RunOrderFlow(const std::filesystem::path& destination) {
         KillTimer(hwnd, id);
         EnumThreadWindows(GetCurrentThreadId(), [](HWND candidate, LPARAM) -> BOOL {
             wchar_t name[64]{}; GetClassNameW(candidate, name, 64);
-            if (IsWindowVisible(candidate) && std::wstring_view(name) == L"PulseFluentMenu") {
+            if (IsWindowVisible(candidate) && std::wstring_view(name) == L"PulseGlassMenu") {
                 PostMessageW(candidate, WM_KEYDOWN, VK_ESCAPE, 0); return FALSE;
             }
             return TRUE;

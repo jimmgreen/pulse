@@ -18,9 +18,9 @@ LRESULT DefPresentedHostedEditProc(AppState* s, HWND hwnd, UINT msg, WPARAM wp, 
 HBRUSH HostedEditRasterBrush(AppState& s, HDC dc, HWND edit);
 void ShowAddressEditor(AppState& s);
 void HideAddressEditor(AppState& s, bool navigate);
-std::vector<ui::FluentMenuItem> BuildAddressEditContextMenu(HWND hwnd);
+std::vector<ui::GlassMenuItem> BuildAddressEditContextMenu(HWND hwnd);
 void ShowAddressEditContextMenu(AppState& s, HWND hwnd, POINT screen_pt);
-std::vector<ui::FluentMenuItem> BuildAddressBarContextMenu(const AppState& s);
+std::vector<ui::GlassMenuItem> BuildAddressBarContextMenu(const AppState& s);
 void ShowAddressBarContextMenu(AppState& s, POINT screen_pt);
 // True when the click chose a 别名 suggestion (and so is consumed).
 bool DismissPathEditorOutside(AppState& s, int x, int y);

@@ -1,14 +1,14 @@
-#include "ui/fluent_menu.h"
+#include "ui/glass_menu.h"
 #include <cstdio>
 
 namespace pulse::ui {
-struct FluentMenuTestPeer {
-    static bool Init(FluentMenu& menu) { return menu.EnsureWindow(); }
-    static HWND Window(const FluentMenu& menu) { return menu.hwnd_; }
-    static bool Pending(const FluentMenu& menu) { return menu.material_retry_pending_; }
-    static unsigned Budget(const FluentMenu& menu) { return menu.material_retries_left_; }
-    static void Hide(FluentMenu& menu) { menu.HideRootWindow(); }
-    static void Recreate(FluentMenu& menu) {
+struct GlassMenuTestPeer {
+    static bool Init(GlassMenu& menu) { return menu.EnsureWindow(); }
+    static HWND Window(const GlassMenu& menu) { return menu.hwnd_; }
+    static bool Pending(const GlassMenu& menu) { return menu.material_retry_pending_; }
+    static unsigned Budget(const GlassMenu& menu) { return menu.material_retries_left_; }
+    static void Hide(GlassMenu& menu) { menu.HideRootWindow(); }
+    static void Recreate(GlassMenu& menu) {
         DestroyWindow(menu.hwnd_);
         menu.hwnd_ = nullptr;
         menu.EnsureWindow();
@@ -17,8 +17,8 @@ struct FluentMenuTestPeer {
 }
 
 int main() {
-    using pulse::ui::FluentMenu;
-    using Peer = pulse::ui::FluentMenuTestPeer;
+    using pulse::ui::GlassMenu;
+    using Peer = pulse::ui::GlassMenuTestPeer;
     int failed = 0;
     auto check = [&](bool ok, const char* label) {
         std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", label);
@@ -26,7 +26,7 @@ int main() {
     };
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     {
-        FluentMenu menu;
+        GlassMenu menu;
         check(Peer::Init(menu) && !IsWindowVisible(Peer::Window(menu)), "create hidden real menu window");
         menu.RequestMaterialRefresh();
         const unsigned left = Peer::Budget(menu);

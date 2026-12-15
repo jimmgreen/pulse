@@ -3,7 +3,7 @@
 // Layout and drawing of the Pulse confirm dialog, separate from its window so
 // the dialog gallery can render it offscreen.
 
-#include "FluentTokens.h"
+#include "GlassTokens.h"
 #include "confirm_dialog.h"
 #include "glass_painter.h"
 #include "ui_compositor.h"

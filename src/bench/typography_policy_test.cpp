@@ -1,7 +1,7 @@
 #include "../ui/typography.h"
 #include "../ui/ellipsis_layout_cache.h"
 #include "../ui/glass_painter.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/edit_host.h"
 #include "../ui/file_name_breaks.h"
 #include "../common/localization.h"
@@ -20,18 +20,18 @@ struct PainterTestPeer {
 }
 
 namespace pulse::ui {
-struct FluentMenuTestPeer {
-    static HWND EnsureHiddenFilter(FluentMenu& menu) {
+struct GlassMenuTestPeer {
+    static HWND EnsureHiddenFilter(GlassMenu& menu) {
         if (!menu.EnsureWindow()) return nullptr;
-        menu.filter_fn_ = [](const std::wstring&) { return std::vector<FluentMenuItem>{}; };
+        menu.filter_fn_ = [](const std::wstring&) { return std::vector<GlassMenuItem>{}; };
         return menu.EnsureFilterEdit() ? menu.edit_ : nullptr;
     }
     static bool CheckSnapshotReplacement() {
         Compositor compositor;
-        FluentMenu menu;
+        GlassMenu menu;
         menu.compositor_ = &compositor;
         menu.open_ = true;
-        FluentMenuItem parent{1, L"Parent"};
+        GlassMenuItem parent{1, L"Parent"};
         parent.children = {{10, L"A"}, {11, L"B"}};
         menu.model_.SetItems({parent});
         menu.first_sub_.model.SetItems(parent.children);
@@ -54,31 +54,31 @@ struct FluentMenuTestPeer {
         menu.open_ = false;
         return ok;
     }
-    static HWND Filter(FluentMenu& menu) {
+    static HWND Filter(GlassMenu& menu) {
         menu.filter_fn_ = [](const std::wstring&) {
-            return std::vector<FluentMenuItem>{{1, L"A long reusable menu command label"}};
+            return std::vector<GlassMenuItem>{{1, L"A long reusable menu command label"}};
         };
         menu.model_.SetItems(menu.filter_fn_(L""));
         menu.model_.Layout(menu.compositor_->DwriteFactory(), menu.scale_);
         return menu.EnsureFilterEdit() ? menu.edit_ : nullptr;
     }
-    static void Show(FluentMenu& menu) {
+    static void Show(GlassMenu& menu) {
         SetWindowPos(menu.hwnd_, nullptr, -30000, -30000, 500, 160,
             SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         SetWindowPos(menu.edit_, nullptr, 10, 10, 400, 32,
             SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
-    static void Reopen(FluentMenu& menu) {
+    static void Reopen(GlassMenu& menu) {
         ShowWindow(menu.hwnd_, SW_HIDE);
         menu.EnsureFilterEdit();
         Show(menu);
     }
     // A pixel of the card's top padding (no row content) as {R, G, B}; the DIB
     // is premultiplied BGRA and the card is opaque.
-    static void CardCenter(const FluentMenu& menu, int rgb[3]) {
-        CardPixel(menu, menu.surf_.w / 2, FluentMenu::kShadowMargin + 3, rgb);
+    static void CardCenter(const GlassMenu& menu, int rgb[3]) {
+        CardPixel(menu, menu.surf_.w / 2, GlassMenu::kShadowMargin + 3, rgb);
     }
-    static void CardPixel(const FluentMenu& menu, int x, int y, int rgb[3]) {
+    static void CardPixel(const GlassMenu& menu, int x, int y, int rgb[3]) {
         const auto* px = static_cast<const unsigned char*>(menu.surf_.bits) +
                          (static_cast<size_t>(y) * menu.surf_.w + x) * 4;
         rgb[0] = px[2]; rgb[1] = px[1]; rgb[2] = px[0];
@@ -91,11 +91,11 @@ struct FluentMenuTestPeer {
             WS_POPUP | WS_VISIBLE, -30000, -30000, 600, 400, nullptr, nullptr,
             GetModuleHandleW(nullptr), nullptr);
         {
-            FluentMenu::SetAcrylicEnabled(true);
+            GlassMenu::SetAcrylicEnabled(true);
             Compositor compositor;
             if (!host || !compositor.Init(host)) {
                 fails += check(false, "create acrylic test window");
-                FluentMenu::SetAcrylicEnabled(false);
+                GlassMenu::SetAcrylicEnabled(false);
                 if (host) DestroyWindow(host);
                 return fails;
             }
@@ -106,7 +106,7 @@ struct FluentMenuTestPeer {
             compositor.Present();
             fails += check(compositor.FrameCopy() != nullptr, "present keeps a frame copy while menu acrylic is on");
 
-            FluentMenu menu;
+            GlassMenu menu;
             fails += check(menu.Create(host, &compositor, 1.0f), "create acrylic test menu");
             menu.SetTheme(false, D2D1::ColorF(0.2f, 0.4f, 0.8f));
             menu.model_.SetItems({{1, L"Open"}, {2, L"Copy path"}, {3, L"Properties"}});
@@ -147,12 +147,12 @@ struct FluentMenuTestPeer {
 
             // Hanging past the bottom-right corner: the part outside the
             // window continues the same material instead of a flat plate.
-            menu.base_x_ = client.x + 560 - FluentMenu::kShadowMargin;
-            menu.base_y_ = client.y + 370 - FluentMenu::kShadowMargin;
+            menu.base_x_ = client.x + 560 - GlassMenu::kShadowMargin;
+            menu.base_y_ = client.y + 370 - GlassMenu::kShadowMargin;
             int inside[3]{}, outside[3]{};
             const bool edge_ok = menu.Render() && menu.surf_.plate.get() != nullptr;
             if (edge_ok) {
-                const int m = FluentMenu::kShadowMargin;
+                const int m = GlassMenu::kShadowMargin;
                 CardPixel(menu, m + 10, m + 3, inside);
                 CardPixel(menu, menu.surf_.w - m - 12, menu.surf_.h - m - 4, outside);
             }
@@ -182,7 +182,7 @@ struct FluentMenuTestPeer {
                 {false, 0.0f, {0x30, 0x3B, 0x50}, "light acrylic menu over black keeps body text at 4.5:1"},
             };
             for (const auto& w : worst) {
-                FluentMenu::SetAcrylicEnabled(true);
+                GlassMenu::SetAcrylicEnabled(true);
                 dc->BeginDraw();
                 dc->Clear(D2D1::ColorF(w.back, w.back, w.back, 1.0f));
                 dc->EndDraw();
@@ -201,7 +201,7 @@ struct FluentMenuTestPeer {
                 fails += check(ok && ratio >= 4.5, w.label);
             }
 
-            FluentMenu::SetAcrylicEnabled(false);
+            GlassMenu::SetAcrylicEnabled(false);
             compositor.Present();
             fails += check(compositor.FrameCopy() == nullptr, "turning menu acrylic off drops the frame copy");
         }
@@ -312,20 +312,20 @@ int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && std::wstring(argv[1]) == L"--menu-filter-cue") {
         const std::wstring group = L"标签页组名称…";
         const std::wstring search = L"搜索命令、文件夹…";
-        FluentMenu menu;
+        GlassMenu menu;
         const auto cue = [](HWND edit) {
             wchar_t text[256]{};
             SendMessageW(edit, EM_GETCUEBANNER, reinterpret_cast<WPARAM>(text), std::size(text));
             return std::wstring(text);
         };
         menu.SetFilterPlaceholder(group);
-        const HWND edit = FluentMenuTestPeer::EnsureHiddenFilter(menu);
+        const HWND edit = GlassMenuTestPeer::EnsureHiddenFilter(menu);
         Check(edit && cue(edit) == group, "new edit displays tab group name cue");
         menu.SetFilterPlaceholder(search);
-        Check(edit && FluentMenuTestPeer::EnsureHiddenFilter(menu) == edit && cue(edit) == search,
+        Check(edit && GlassMenuTestPeer::EnsureHiddenFilter(menu) == edit && cue(edit) == search,
               "reused edit restores the search cue");
         menu.SetFilterPlaceholder(group);
-        Check(edit && FluentMenuTestPeer::EnsureHiddenFilter(menu) == edit && cue(edit) == group,
+        Check(edit && GlassMenuTestPeer::EnsureHiddenFilter(menu) == edit && cue(edit) == group,
               "reused edit displays tab group name cue again");
         return failures ? 1 : 0;
     }
@@ -368,7 +368,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (argc == 2 && std::wstring(argv[1]) == L"--advance-cache") return AdvanceCacheRegression();
     if (argc == 2 && std::wstring(argv[1]) == L"--menu-identity") {
-        Check(FluentMenuTestPeer::CheckSnapshotReplacement(),
+        Check(GlassMenuTestPeer::CheckSnapshotReplacement(),
             "open flyout rejects swapped/shifted/reordered snapshots; reopen uses accepted IDs");
         return failures ? 1 : 0;
     }
@@ -382,7 +382,7 @@ int wmain(int argc, wchar_t** argv) {
         if (!compositor.DwriteFactory()) return 1;
         glass::Painter painter(&compositor);
         const auto theme = MakeTheme(true, D2D1::ColorF(0.2f, 0.4f, 0.8f));
-        FluentMenuModel model;
+        GlassMenuModel model;
         model.SetItems({{1, L"Reusable menu command"}});
         typography::SetUiFontScale(100);
         pulse::l10n::SetLanguage(L"zh-CN");
@@ -392,18 +392,18 @@ int wmain(int argc, wchar_t** argv) {
         Check(compositor.FileNameFormat() && glass::PainterTestPeer::Nav(painter) &&
             std::abs(glass::PainterTestPeer::Nav(painter)->GetFontSize() -
                      compositor.FileNameFormat()->GetFontSize()) < 0.01f &&
-            std::abs(compositor.FileNameFormat()->GetFontSize() - FluentMenuModel::kLabelDip) < 0.01f,
+            std::abs(compositor.FileNameFormat()->GetFontSize() - GlassMenuModel::kLabelDip) < 0.01f,
             "menu labels use the file list name size");
         IDWriteTextFormat* chevron = glass::PainterTestPeer::MenuChevron(painter);
         Check(chevron && compositor.IconFormat() &&
-            chevron->GetFontSize() <= FluentMenuModel::kLabelDip &&
+            chevron->GetFontSize() <= GlassMenuModel::kLabelDip &&
             chevron->GetFontSize() < compositor.IconFormat()->GetFontSize(),
             "submenu chevron is no larger than the menu labels");
         {
             // An open context menu patches in place or grows below; no shown
             // row moves (右键菜单优化方案 §4.1).
-            FluentMenuModel menu;
-            std::vector<FluentMenuItem> shown = {{1, L"打开"}, {2, L"复制"},
+            GlassMenuModel menu;
+            std::vector<GlassMenuItem> shown = {{1, L"打开"}, {2, L"复制"},
                 {3, L"Scan with Defender"}, {4, L"管理右键项…"}};
             shown[1].separator_after = true;
             shown[2].separator_after = true;
@@ -429,7 +429,7 @@ int wmain(int argc, wchar_t** argv) {
             auto grown = late;
             grown[3].separator_after = true;
             grown.push_back({9, L"Git GUI"});
-            FluentMenuItem flyout{0, L"Git"};
+            GlassMenuItem flyout{0, L"Git"};
             flyout.children = {{8100, L"Git Bash"}, {8101, L"Open with Code"}};
             grown.push_back(flyout);
             bool still = true;
@@ -494,18 +494,18 @@ int wmain(int argc, wchar_t** argv) {
             }
         }
         typography::SetUiFontScale(100);
-        FluentMenu menu;
+        GlassMenu menu;
         Check(menu.Create(owner, &compositor, 1.0f), "create real reusable filter menu");
-        HWND edit = FluentMenuTestPeer::Filter(menu);
+        HWND edit = GlassMenuTestPeer::Filter(menu);
         Check(edit != nullptr, "create real filter editor through menu lifecycle");
         if (edit) {
             typography::SetUiFontScale(125);
-            Check(FluentMenuTestPeer::Filter(menu) == edit, "filter editor is reused after generation change");
+            Check(GlassMenuTestPeer::Filter(menu) == edit, "filter editor is reused after generation change");
             LOGFONTW font{};
             HFONT handle = reinterpret_cast<HFONT>(SendMessageW(edit, WM_GETFONT, 0, 0));
             Check(GetObjectW(handle, sizeof(font), &font) && font.lfHeight == -18,
                 "reused filter native font refreshes to 125 percent");
-            FluentMenuTestPeer::Show(menu);
+            GlassMenuTestPeer::Show(menu);
             SetEnvironmentVariableW(L"PULSE_TEST_LUMATEXT_PRESENT_FAILURE", L"1");
             SendMessageW(edit, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"fallback 中文"));
             SetEnvironmentVariableW(L"PULSE_TEST_LUMATEXT_PRESENT_FAILURE", nullptr);
@@ -519,14 +519,14 @@ int wmain(int argc, wchar_t** argv) {
             SendMessageW(edit, WM_UNDO, 0, 0);
             GetWindowTextW(edit, text, 64);
             Check(std::wstring(text) == L"fallback 中文", "real menu native fallback preserves undo");
-            FluentMenuTestPeer::Reopen(menu);
+            GlassMenuTestPeer::Reopen(menu);
             Check(GetPropW(edit, L"Pulse.NativeEditFallback") != nullptr,
                 "reopening the menu preserves the working native fallback");
         }
         typography::SetUiFontScale(100);
     }
     DestroyWindow(owner);
-    FluentMenuTestPeer::CheckAcrylicPlate([](bool ok, const char* label) {
+    GlassMenuTestPeer::CheckAcrylicPlate([](bool ok, const char* label) {
         Check(ok, label);
         return ok ? 0 : 1;
     });

@@ -1,6 +1,6 @@
 #pragma once
 #include "commands_adapter.h"
-#include "../../../ui/fluent_menu.h"
+#include "../../../ui/glass_menu.h"
 #include <string_view>
 namespace pulse { struct AppState; }
 namespace pulse::extensions::native {
@@ -8,11 +8,11 @@ void WarmCommandProjectionCache(AppState&);
 void WarmSevenZipMenuPreferences(AppState&);
 bool SevenZipMenuPreferencesReady();
 std::vector<PackageCommandSummary> KnownPackageCommands(AppState&, size_t package);
-std::vector<ui::FluentMenuItem> CommandRows(AppState&, std::wstring_view query = {});
+std::vector<ui::GlassMenuItem> CommandRows(AppState&, std::wstring_view query = {});
 // Context menu: like CommandRows, plus each command's detail line and its package
 // group (a caption above the rows, or one submenu row when the group asks for it).
 // any_selection keeps commands the current selection disables (settings previews).
-std::vector<ui::FluentMenuItem> ContextMenuCommandRows(AppState&,
+std::vector<ui::GlassMenuItem> ContextMenuCommandRows(AppState&,
     bool* waiting_for_seven_zip = nullptr, std::string_view only_package = {}, bool any_selection = false);
 bool HandleContributedCommand(AppState&, int);
 bool HandleDynamicMenuCommand(AppState&, int);
@@ -27,7 +27,7 @@ bool HandleExtensionFileOpen(AppState&, std::string_view package_id, std::string
                              const std::wstring& path, bool force_preview = false);
 std::vector<std::wstring> FallbackOpenExtensions();
 bool HandleContributedShortcut(AppState&, WPARAM key);
-std::vector<ui::FluentMenuItem> PinnedCommandRows(AppState&);
+std::vector<ui::GlassMenuItem> PinnedCommandRows(AppState&);
 // PULSE_COMMAND_TOOLBAR: pins each flagged command once (command_pins_host.cpp).
 void ApplyToolbarSuggestions(AppState&, const std::vector<CommandInfo>&);
 std::wstring CommandIdentity(AppState&, int);

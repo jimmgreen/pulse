@@ -1,7 +1,7 @@
 // Included only by the isolated, private-desktop settings review hook.
 #include "menu_usage.h"
 namespace {
-thread_local pulse::ui::FluentMenu* tree_test_menu = nullptr;
+thread_local pulse::ui::GlassMenu* tree_test_menu = nullptr;
 thread_local HWND tree_test_dialog = nullptr;
 void CALLBACK TreeMenuWatchdog(HWND, UINT, UINT_PTR, DWORD) {
     if (tree_test_menu) tree_test_menu->Dismiss();
@@ -10,7 +10,7 @@ void CALLBACK TreeDialogWatchdog(HWND, UINT, UINT_PTR, DWORD) {
     if (IsWindow(tree_test_dialog)) PostMessageW(tree_test_dialog, WM_CLOSE, 0, 0);
 }
 
-bool TreeCommandKeys(const std::vector<pulse::ui::FluentMenuItem>& rows, int command,
+bool TreeCommandKeys(const std::vector<pulse::ui::GlassMenuItem>& rows, int command,
                      std::vector<WPARAM>& keys) {
     size_t enabled_before = 0;
     for (const auto& row : rows) {
@@ -43,9 +43,9 @@ void RunSystemCtxTreeUiChecks(pulse::AppState& state, const std::filesystem::pat
         ContextMenuPrefs fold_prefs;
         fold_prefs.persist = false;
         auto row = [](int command, const wchar_t* text) {
-            ui::FluentMenuItem it; it.command = command; it.text = text; return it;
+            ui::GlassMenuItem it; it.command = command; it.text = text; return it;
         };
-        const std::vector<ui::FluentMenuItem> rows = {
+        const std::vector<ui::GlassMenuItem> rows = {
             row(CmdOpen, L"Open"), row(CmdCopyPath, L"Copy path"), row(CmdOpenTerminal, L"Terminal"),
             row(CmdProperties, L"Properties"), row(CmdUndo, L"Undo"),
             row(CmdShellComBase + 1, L"Send to"), row(CmdShellComBase + 2, L"7-Zip") };
@@ -130,7 +130,7 @@ void RunSystemCtxTreeUiChecks(pulse::AppState& state, const std::filesystem::pat
     check(children.size() == 3, "real controller discovers second and third levels");
     if (children.size() != 3) return;
     const auto alpha = children[0].key, beta = children[1].key, nested = children[2].key;
-    ui::FluentMenu menu;
+    ui::GlassMenu menu;
     check(menu.Create(state.hwnd, &state.compositor, state.scale), "settings organizer uses real menu renderer");
     menu.SetTheme(state.darkMode, state.accentColor);
     std::wstring parent;
@@ -189,7 +189,7 @@ void RunSystemCtxTreeUiChecks(pulse::AppState& state, const std::filesystem::pat
         l10n::SetLanguage(locale);
         for (float scale : {1.0f, 2.0f}) for (bool dark : {false, true}) {
             state.compositor.RecreateTextFormats(scale);
-            ui::FluentMenu screenshot;
+            ui::GlassMenu screenshot;
             screenshot.Create(state.hwnd, &state.compositor, scale);
             screenshot.SetTheme(dark, state.accentColor);
             const auto page = BuildSettingsContextTreePage(prefs, root_key);

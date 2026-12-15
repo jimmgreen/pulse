@@ -161,12 +161,12 @@ int EffectiveMode(const Entry& entry, int desired) {
 // The real context-menu rows of one package (ContextMenuCommandRows, with the user's placement and
 // hidden commands applied) as menuPreview items: a heading starts a tinted group, a tinted row with
 // children is the collapsed submenu, plain rows stay flat.
-std::string PreviewGlyph(const ui::FluentMenuItem& item) {
+std::string PreviewGlyph(const ui::GlassMenuItem& item) {
     if (item.custom_icon) return "icon:#" + std::to_string(item.custom_icon);
     if (item.vector_icon != ui::StoreIcon::None) return "icon:#" + std::to_string(ui::StoreIconToId(item.vector_icon));
     return {};
 }
-UiMenuItem PreviewItem(const ui::FluentMenuItem& item, const std::string& group) {
+UiMenuItem PreviewItem(const ui::GlassMenuItem& item, const std::string& group) {
     UiMenuItem out;
     out.text = Utf8(item.text);
     out.detail = Utf8(item.detail);

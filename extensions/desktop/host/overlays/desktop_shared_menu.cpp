@@ -85,7 +85,7 @@ uint64_t BuildSharedMenuMaterialKey(bool native_acrylic, bool dark, bool liquid_
            (static_cast<uint64_t>(gh) << 32);
 }
 
-void AssignSharedMenuGlassPainter(ui::FluentMenu* menu,
+void AssignSharedMenuGlassPainter(ui::GlassMenu* menu,
                                   const render::WallpaperBackdrop* source,
                                   const model::BeautifySettings& glass_cfg) {
     if (!menu || !source) return;
@@ -375,7 +375,7 @@ void DesktopOverlayController::SyncHostedPopupEditChanged() {
     }
 }
 
-int DesktopOverlayController::TrackOverlayFluentMenu(POINT screen_pt, std::vector<ui::FluentMenuItem> items) {
+int DesktopOverlayController::TrackOverlayGlassMenu(POINT screen_pt, std::vector<ui::GlassMenuItem> items) {
     if (items.empty() || shared_menu_tracking_) return 0;
 
     const auto appearance = render::ReadSystemAppearance();
@@ -457,7 +457,7 @@ void DesktopOverlayController::ShowPopupEditContextMenu(HWND edit_hwnd, POINT sc
     };
     const auto mk = [](int cmd, const wchar_t* label, const wchar_t* glyph,
                        const wchar_t* shortcut, bool enabled) {
-        ui::FluentMenuItem it;
+        ui::GlassMenuItem it;
         it.command = cmd;
         it.text = label;
         it.glyph = glyph;
@@ -466,7 +466,7 @@ void DesktopOverlayController::ShowPopupEditContextMenu(HWND edit_hwnd, POINT sc
         return it;
     };
 
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     items.reserve(6);
     items.push_back(mk(kEditUndo, L"撤销", L"\xE7A7", L"Ctrl+Z", can_undo));
     items.back().separator_after = true;
@@ -477,7 +477,7 @@ void DesktopOverlayController::ShowPopupEditContextMenu(HWND edit_hwnd, POINT sc
     items.back().separator_after = true;
     items.push_back(mk(kEditSelectAll, L"全选", L"\xE8B3", L"Ctrl+A", can_select_all));
 
-    const int cmd = TrackOverlayFluentMenu(screen_pt, std::move(items));
+    const int cmd = TrackOverlayGlassMenu(screen_pt, std::move(items));
 
     if (!popup_edit_hwnd_ || popup_edit_hwnd_ != edit_hwnd || !IsWindow(edit_hwnd)) return;
     if (hwnd_ && IsWindowVisible(hwnd_)) {
@@ -839,7 +839,7 @@ bool DesktopOverlayController::EnsureSharedMenu() {
     SetWindowPos(hwnd_, HWND_NOTOPMOST, 0, 0, 0, 0,
         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     if (!EnsureUiCompositor()) return false;
-    auto menu = std::make_unique<ui::FluentMenu>();
+    auto menu = std::make_unique<ui::GlassMenu>();
     if (!menu->Create(hwnd_, shared_menu_compositor_.get(), scale_)) return false;
 
     menu->SetTopmost(false);
@@ -852,7 +852,7 @@ bool DesktopOverlayController::EnsureSharedMenu() {
     return true;
 }
 
-std::vector<ui::FluentMenuItem> DesktopOverlayController::BuildSharedMenuItems() {
+std::vector<ui::GlassMenuItem> DesktopOverlayController::BuildSharedMenuItems() {
     // Stable command identities also survive an async patch rejected while a
     // flyout is visible. Never reinterpret an already displayed command index.
     auto command = [this](const MenuRow& row) {
@@ -875,8 +875,8 @@ std::vector<ui::FluentMenuItem> DesktopOverlayController::BuildSharedMenuItems()
             if (id.starts_with(prefix)) return true;
         return id == "move-to-loose" || id == "tile-bg:material" || id == "sub:tile-color" || id == "sub:tile-image";
     };
-    std::function<ui::FluentMenuItem(const MenuRow&)> convert = [&](const MenuRow& row) {
-        ui::FluentMenuItem item;
+    std::function<ui::GlassMenuItem(const MenuRow&)> convert = [&](const MenuRow& row) {
+        ui::GlassMenuItem item;
         item.text = row.label;
         item.glyph = row.icon_glyph ? std::wstring(1, row.icon_glyph) : std::wstring{};
         item.enabled = row.enabled;
@@ -899,7 +899,7 @@ std::vector<ui::FluentMenuItem> DesktopOverlayController::BuildSharedMenuItems()
             for (int i = 0; i < 5; ++i) {
                 MenuRow action;
                 action.command_id = commands[i];
-                ui::FluentMenuSwatch swatch;
+                ui::GlassMenuSwatch swatch;
                 swatch.command = command(action);
                 swatch.glyph.assign(1, glyphs[i]);
                 item.quick_swatches.push_back(std::move(swatch));
@@ -911,7 +911,7 @@ std::vector<ui::FluentMenuItem> DesktopOverlayController::BuildSharedMenuItems()
                 const auto& tag = menu_spec_.tag_palette[ti];
                 MenuRow action;
                 action.command_id = tag.id == menu_spec_.current_tag_id ? "tag:clear" : "tag:" + ipc::WideToUtf8(tag.id);
-                ui::FluentMenuSwatch swatch;
+                ui::GlassMenuSwatch swatch;
                 swatch.command = command(action);
                 swatch.color = MenuColor(tag.argb);
                 swatch.checked = tag.id == menu_spec_.current_tag_id;
@@ -922,7 +922,7 @@ std::vector<ui::FluentMenuItem> DesktopOverlayController::BuildSharedMenuItems()
             for (const auto& c : row.color_swatches) {
                 MenuRow action;
                 action.command_id = c.command_id;
-                ui::FluentMenuSwatch swatch;
+                ui::GlassMenuSwatch swatch;
                 swatch.command = command(action);
                 swatch.color = MenuColor(c.argb);
                 swatch.checked = c.checked;
@@ -935,7 +935,7 @@ std::vector<ui::FluentMenuItem> DesktopOverlayController::BuildSharedMenuItems()
         }
         return item;
     };
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     for (const auto& row : menu_rows_) items.push_back(convert(row));
     return items;
 }

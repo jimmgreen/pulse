@@ -447,7 +447,7 @@ void ShowAddressSearchScope(AppState& s) {
         return;
     }
     if (!s.addressSearching || !EnsureMenu(s)) return;
-    std::vector<ui::FluentMenuItem> items(3);
+    std::vector<ui::GlassMenuItem> items(3);
     items[0].command = 1;
     items[0].text = l10n::Get(l10n::StringId::LocationCurrent);
     items[0].enabled = !s.addressSearchRoot.empty();
@@ -465,8 +465,8 @@ void ShowAddressSearchScope(AppState& s) {
         s.renderer.SearchBarRect(static_cast<float>(s.compositor.Width())), s.scale);
     POINT anchor{static_cast<LONG>(layout.scope.left), static_cast<LONG>(layout.scope.bottom)};
     ClientToScreen(s.hwnd, &anchor);
-    anchor.x -= ui::FluentMenu::kShadowMargin;
-    anchor.y += static_cast<LONG>(4 * s.scale) - ui::FluentMenu::kShadowMargin;
+    anchor.x -= ui::GlassMenu::kShadowMargin;
+    anchor.y += static_cast<LONG>(4 * s.scale) - ui::GlassMenu::kShadowMargin;
     s.addressIgnoreKillFocus = true;
     const int command = s.menu->TrackPopup(anchor, std::move(items));
     if (command == 3) {

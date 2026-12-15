@@ -9,7 +9,7 @@
 #include "../common/windows_compat.h"
 #include "../ui/drag_drop.h"
 #include "../ui/confirm_dialog.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/floating_shelf_window.h"
 #include "../ui/ui_renderer.h"
 
@@ -314,10 +314,10 @@ public:
     void Menu(AppState& s, POINT p, const RECT* button = nullptr, bool align_right = false) {
         if (!EnsureMenu(s)) return;
         enum { kNew = 1, kRename, kPromote, kDelete, kClear, kFloat, kColor = 20, kSwitch = 100 };
-        std::vector<ui::FluentMenuItem> menu;
+        std::vector<ui::GlassMenuItem> menu;
         std::vector<uint64_t> ids;
-        auto add = [&](int cmd, std::wstring text) -> ui::FluentMenuItem& {
-            ui::FluentMenuItem item;
+        auto add = [&](int cmd, std::wstring text) -> ui::GlassMenuItem& {
+            ui::GlassMenuItem item;
             item.command = cmd;
             item.text = std::move(text);
             return menu.emplace_back(std::move(item));
@@ -341,7 +341,7 @@ public:
         add(kFloat, l10n::Get(Visible() ? I::ShelfDockTip : I::ShelfPopoutTip));
         auto& colors = add(0, l10n::Get(I::ShelfColorTip));
         for (size_t i = 0; i < std::size(app::kShelfPaletteRgb); ++i) {
-            ui::FluentMenuItem item;
+            ui::GlassMenuItem item;
             item.command = kColor + static_cast<int>(i);
             item.text = std::to_wstring(i + 1);
             item.has_swatch = true;
@@ -433,7 +433,7 @@ private:
     // they open behind it. A non-empty button rect anchors the menu to it
     // (flipping above near the bottom of the screen) instead of the point.
     int TrackShelfMenu(AppState& s, POINT p, const RECT* button, bool align_right,
-                       const std::vector<ui::FluentMenuItem>& menu) {
+                       const std::vector<ui::GlassMenuItem>& menu) {
         const bool topmost = Visible();
         if (topmost) s.menu->SetTopmost(true);
         if (button && button->right > button->left && button->bottom > button->top)
@@ -445,9 +445,9 @@ private:
 
     void ReleaseMenu(AppState& s, const RECT& button) {
         if (!EnsureMenu(s)) return;
-        std::vector<ui::FluentMenuItem> menu;
+        std::vector<ui::GlassMenuItem> menu;
         const auto add = [&](int cmd, std::wstring text, bool radio = false) {
-            ui::FluentMenuItem item;
+            ui::GlassMenuItem item;
             item.command = cmd;
             item.text = std::move(text);
             item.radio_group = radio;

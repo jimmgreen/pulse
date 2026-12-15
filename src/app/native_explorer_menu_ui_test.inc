@@ -12,7 +12,7 @@ void RunNativeExplorerMenuUiChecks(pulse::AppState& state,
         l10n::SetLanguage(locale);
         for (float scale : {1.0f, 1.5f, 2.0f}) for (bool dark : {false, true}) {
             state.compositor.RecreateTextFormats(scale);
-            ui::FluentMenu menu;
+            ui::GlassMenu menu;
             if (!menu.Create(state.hwnd, &state.compositor, scale)) {
                 check(false, "native Explorer menu renderer creation");
                 continue;

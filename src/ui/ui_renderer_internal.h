@@ -161,7 +161,7 @@ void ClearTextWidthCache() {
     constexpr float kTagQueryRowDip = 40.0f;      // tag view condition bar
     constexpr float kTagQueryRefineDip = 32.0f;   // its 细分 row, when there is one
     // d2d1.lib does not export the effect CLSIDs; define the shadow one locally.
-    // (CLSID_D2D1Shadow from d2d1effects.h; same idiom as fluent_menu.cpp.)
+    // (CLSID_D2D1Shadow from d2d1effects.h; same idiom as glass_menu.cpp.)
     constexpr GUID kShadowEffectClsid = { 0xC67EA361, 0x1863, 0x4e69,
         { 0x89, 0xDB, 0x69, 0x5D, 0x3E, 0x9D, 0x5B, 0x53 } };
     // Segoe Fluent Icons codepoints (fall back to text if font missing).

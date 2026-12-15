@@ -17,7 +17,7 @@
 // switches back to it (QuickPreviewOptions::immersive, saved by the app).
 #include "quick_preview_window.h"
 #include "preview_resource_budget.h"
-#include "FluentTokens.h"
+#include "GlassTokens.h"
 #include "text_contrast_scope.h"
 #include "command_icons.h"
 #include "legacy_icons.h"

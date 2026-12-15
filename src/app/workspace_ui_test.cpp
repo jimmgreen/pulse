@@ -154,11 +154,11 @@ int RunWorkspaceUiTest(pulse::AppState& s, const wchar_t* output) {
             RemoveWindowSubclass(edit, probe, 99);
         }
         if (EnsureMenu(s)) {
-            ui::FluentMenuItem action, shift, minimum;
+            ui::GlassMenuItem action, shift, minimum;
             action.text = l10n::Get(l10n::StringId::SettingsSecArrangeWindows); action.command = 1;
             shift.text = l10n::Get(l10n::StringId::ArrangeHint); shift.heading = true;
             minimum.text = l10n::Get(l10n::StringId::ArrangeSingleHint); minimum.heading = true;
-            const std::vector<ui::FluentMenuItem> items{action, shift, minimum};
+            const std::vector<ui::GlassMenuItem> items{action, shift, minimum};
             bool captured = s.menu->SaveDebugSnapshot((base/L"hint-idle.png").c_str(), items);
             captured &= s.menu->SaveDebugSnapshot((base/L"hint-shift-hover.png").c_str(), items, 1);
             captured &= s.menu->SaveDebugSnapshot((base/L"hint-minimum-hover.png").c_str(), items, 2);

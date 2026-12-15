@@ -20,7 +20,7 @@ struct PopupProbe {
     bool saw_fluent = false, saw_native = false, dispatched = false, timed_out = false;
 };
 PopupProbe *active_popup = nullptr;
-BOOL CALLBACK FindOwnedFluentMenu(HWND window, LPARAM context) {
+BOOL CALLBACK FindOwnedGlassMenu(HWND window, LPARAM context) {
     auto *result = reinterpret_cast<HWND *>(context);
     DWORD process = 0;
     DWORD thread = GetWindowThreadProcessId(window, &process);
@@ -29,7 +29,7 @@ BOOL CALLBACK FindOwnedFluentMenu(HWND window, LPARAM context) {
     wchar_t name[64]{};
     GetClassNameW(window, name, 64);
     HWND owner = GetWindow(window, GW_OWNER);
-    if (std::wcscmp(name, L"PulseFluentMenu") == 0 && active_popup &&
+    if (std::wcscmp(name, L"PulseGlassMenu") == 0 && active_popup &&
         (owner == active_popup->owner || owner == active_popup->root)) {
         *result = window;
         return FALSE;
@@ -51,7 +51,7 @@ void CALLBACK DrivePopup(HWND, UINT, UINT_PTR timer, DWORD) {
     if (probe->dispatched && probe->action != PopupAction::Recursive)
         return;
     HWND popup = nullptr;
-    EnumThreadWindows(GetCurrentThreadId(), FindOwnedFluentMenu, reinterpret_cast<LPARAM>(&popup));
+    EnumThreadWindows(GetCurrentThreadId(), FindOwnedGlassMenu, reinterpret_cast<LPARAM>(&popup));
     if (!popup)
         return;
     probe->saw_fluent = true;
@@ -758,15 +758,15 @@ int main(int argc, char** argv) {
     Check(view.Create(parent, menu_tree, {}, false, {}, 1), "create tree for real Select popup interaction");
     view.SetBounds({0, 0, 400, 200});
     auto selected_popup = ExercisePopup(view, PopupAction::SelectSecond);
-    Check(selected_popup.saw_fluent && !selected_popup.timed_out, "Select opens actual thread-owned FluentMenu");
+    Check(selected_popup.saw_fluent && !selected_popup.timed_out, "Select opens actual thread-owned GlassMenu");
     Check(!selected_popup.saw_native, "Select never opens native ComboBox dropdown");
-    Check(view.StateValue("selection") == "1", "FluentMenu Down and Enter update selection state");
+    Check(view.StateValue("selection") == "1", "GlassMenu Down and Enter update selection state");
     auto cancelled_popup = ExercisePopup(view, PopupAction::Cancel);
     Check(cancelled_popup.saw_fluent && !cancelled_popup.timed_out, "Select popup receives Escape through modal loop");
-    Check(view.StateValue("selection") == "1", "FluentMenu cancellation preserves selection");
+    Check(view.StateValue("selection") == "1", "GlassMenu cancellation preserves selection");
     auto closing_popup = ExercisePopup(view, PopupAction::CloseView);
     Check(closing_popup.saw_fluent && !closing_popup.timed_out,
-          "close view while real FluentMenu is open returns safely");
+          "close view while real GlassMenu is open returns safely");
     Check(!view.Hwnd(), "closing popup owner revokes tree and child controls");
     extensions::UiTree expanded;
     expanded.state = {{"query", ""},       {"level", "0"},   {"radio", "false"}, {"segment", "0"},
@@ -1080,7 +1080,7 @@ int main(int argc, char** argv) {
     size_t before_menu = commands.size();
     auto recursive_probe = ExercisePopup(view, PopupAction::Recursive, "menu_button");
     Check(recursive_probe.saw_fluent && !recursive_probe.timed_out && recursive_probe.steps == 5,
-          "real recursive FluentMenu supports Escape back to parent level");
+          "real recursive GlassMenu supports Escape back to parent level");
     Check(commands.size() == before_menu + 1 && commands.back() == "allowed",
           "nested menu leaf executes authorized command once");
     view.Close();

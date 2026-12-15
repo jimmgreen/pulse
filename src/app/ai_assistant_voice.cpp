@@ -16,7 +16,7 @@
 #include "../common/json_value.h"
 #include "../common/localization.h"
 #include "../ui/ai_panel_voice.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/ui_motion.h"
 #include "../ui/ui_renderer.h"
 #include "../ui/ui_view_model.h"
@@ -410,9 +410,9 @@ void PickMic(AppState& s, AiVoiceUi& u) {
     D2D1_RECT_F box{};
     if (!s.renderer.AiPanel().VoiceAnchor(P::VoiceMicPick, box) || !EnsureMenu(s)) return;
     u.mics = ai::ListVoiceMics(&u.default_mic);
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     {
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = 1;
         item.text = Text(I::AiVoiceMicDefault);
         item.checked = u.prefs.mic.empty();
@@ -421,7 +421,7 @@ void PickMic(AppState& s, AiVoiceUi& u) {
     }
     const std::wstring want = json::Wide(u.prefs.mic);
     for (size_t i = 0; i < u.mics.size(); ++i) {
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = static_cast<int>(i) + 2;
         item.text = u.mics[i].name;
         item.checked = !want.empty() && u.mics[i].id == want;

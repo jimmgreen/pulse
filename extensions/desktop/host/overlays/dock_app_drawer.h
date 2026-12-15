@@ -16,7 +16,7 @@
 #include "host/model/app_drawer_catalog.h"
 #include "host/model/desktop_model.h"
 #include "host/overlays/app_drawer_scanner.h"
-#include "../../../../src/ui/fluent_menu.h"
+#include "../../../../src/ui/glass_menu.h"
 
 #include <cstdint>
 #include <list>
@@ -80,21 +80,21 @@ enum class AppDrawerInlineMode : uint8_t {
 };
 
 // Pure testable Fluent menu builders.
-std::vector<ui::FluentMenuItem> BuildAppDrawerItemMenu(
+std::vector<ui::GlassMenuItem> BuildAppDrawerItemMenu(
     const model::AppDrawerItem& item,
     const model::AppDrawerCatalog& catalog,
     bool is_pinned_to_dock,
     std::vector<std::string>& out_move_cat_ids);
 
-std::vector<ui::FluentMenuItem> BuildAppDrawerCategoryMenu(std::string_view category_id);
+std::vector<ui::GlassMenuItem> BuildAppDrawerCategoryMenu(std::string_view category_id);
 
-std::vector<ui::FluentMenuItem> BuildAppDrawerEmptyMenu(
+std::vector<ui::GlassMenuItem> BuildAppDrawerEmptyMenu(
     const model::AppDrawerState& state,
     size_t hidden_count);
 
-std::vector<ui::FluentMenuItem> BuildAppDrawerSortMenu(model::AppDrawerSortMode current_sort);
+std::vector<ui::GlassMenuItem> BuildAppDrawerSortMenu(model::AppDrawerSortMode current_sort);
 
-std::vector<ui::FluentMenuItem> BuildAppDrawerViewManageMenu(
+std::vector<ui::GlassMenuItem> BuildAppDrawerViewManageMenu(
     const model::AppDrawerState& state,
     size_t hidden_count);
 

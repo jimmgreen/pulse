@@ -9,15 +9,15 @@ int NestedMenuControllerTests() {
     app::ShellMenuEntry third; third.text = L"Third"; third.children = {leaf};
     app::ShellMenuEntry second; second.text = L"Second"; second.children = {third};
     app::ShellMenuEntry root; root.text = L"Vendor"; root.children = {second};
-    auto is_tree = [](const std::vector<ui::FluentMenuItem>& rows, int command) {
-        const std::vector<ui::FluentMenuItem>* level = &rows;
+    auto is_tree = [](const std::vector<ui::GlassMenuItem>& rows, int command) {
+        const std::vector<ui::GlassMenuItem>* level = &rows;
         for (int depth = 0; depth < 3; ++depth) {
             if (level->empty() || (depth > 0 && level->size() != 1) || (*level)[0].children.empty()) return false;
             level = &(*level)[0].children;
         }
         return level->size() == 1 && (*level)[0].command == command;
     };
-    std::vector<ui::FluentMenuItem> display;
+    std::vector<ui::GlassMenuItem> display;
     app::AppendShellSection(display, {root});
     Check(is_tree(display, 8123), "nested conversion retains four levels and leaf command");
     app::ContextMenuPrefs prefs; prefs.persist = false;

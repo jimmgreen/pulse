@@ -1,5 +1,5 @@
 #include "tab_mru_view.h"
-#include "FluentTokens.h"
+#include "GlassTokens.h"
 #include "pulse_glass_style.h"
 #include "typography.h"
 #include "window_switcher_view.h"

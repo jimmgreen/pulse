@@ -6,7 +6,7 @@
 // so only these two bands live here, separate from the window so tests can
 // lay them out offscreen.
 
-#include "FluentTokens.h"
+#include "GlassTokens.h"
 #include "glass_painter.h"
 #include "folder_picker_model.h"
 #include "ui_compositor.h"

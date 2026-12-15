@@ -1,5 +1,5 @@
 // Model-only regression checks for the menu measurement cache.
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/typography.h"
 #include <cstdio>
 
@@ -14,10 +14,10 @@ int main() {
         std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", label);
         failures += !ok;
     };
-    FluentMenuItem row;
+    GlassMenuItem row;
     row.command = 1;
     row.text = L"Menu measurement sample";
-    FluentMenuModel model;
+    GlassMenuModel model;
     const auto width = [&](float scale) {
         model.SetItems({row});
         model.Layout(factory.get(), scale);

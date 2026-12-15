@@ -510,7 +510,7 @@ target_link_libraries(pulse_dialogs_test PRIVATE uuid pulse_fs_watch pulse_runti
 
 # Conflict dialog: hovering a cut-off path shows it whole (#55).
 add_executable(pulse_conflict_dialog_test
-    src/ui/fluent_menu.cpp src/ui/native_menu_surface.cpp src/ui/edit_host.cpp src/ui/window_material.cpp
+    src/ui/glass_menu.cpp src/ui/native_menu_surface.cpp src/ui/edit_host.cpp src/ui/window_material.cpp
     src/bench/conflict_dialog_test.cpp
     src/bench/localization_test.rc
     src/ui/file_operation_dialog.cpp
@@ -2127,7 +2127,7 @@ add_dependencies(pulse_transfer_audit_test pulse_elevated_test_host)
 
 add_executable(pulse_typography_policy_test src/bench/typography_policy_test.cpp src/bench/child_edit_test.rc
     src/ui/typography.cpp src/ui/ui_compositor.cpp src/ui/edit_host.cpp
-    src/ui/glass_painter.cpp src/ui/fluent_menu.cpp src/ui/native_menu_surface.cpp src/ui/tab_shape.cpp
+    src/ui/glass_painter.cpp src/ui/glass_menu.cpp src/ui/native_menu_surface.cpp src/ui/tab_shape.cpp
     src/ui/window_material.cpp)
 target_compile_definitions(pulse_typography_policy_test PRIVATE PULSE_TEST_LUMATEXT_PRESENT_FAILURE=1)
 target_link_options(pulse_typography_policy_test PRIVATE /MANIFEST:NO)
@@ -2138,7 +2138,7 @@ pulse_enable_lumatext(pulse_typography_policy_test)
 # Context-menu access keys: pure matching rules plus the real Fluent modal loop.
 add_executable(pulse_menu_mnemonic_test src/bench/menu_mnemonic_test.cpp src/bench/child_edit_test.rc
     src/ui/typography.cpp src/ui/ui_compositor.cpp src/ui/edit_host.cpp
-    src/ui/glass_painter.cpp src/ui/fluent_menu.cpp src/ui/native_menu_surface.cpp src/ui/tab_shape.cpp
+    src/ui/glass_painter.cpp src/ui/glass_menu.cpp src/ui/native_menu_surface.cpp src/ui/tab_shape.cpp
     src/ui/window_material.cpp)
 target_include_directories(pulse_menu_mnemonic_test PRIVATE "${CMAKE_BINARY_DIR}/generated")
 target_link_options(pulse_menu_mnemonic_test PRIVATE /MANIFEST:NO)
@@ -2957,12 +2957,12 @@ endif()
 # Measure actual independent menu rendering with shared dependencies.
 foreach(menu_frame_variant IN ITEMS test before)
     if(menu_frame_variant STREQUAL "before")
-        set(menu_frame_source "${CMAKE_CURRENT_SOURCE_DIR}/build/menu_frame_before/fluent_menu.cpp")
+        set(menu_frame_source "${CMAKE_CURRENT_SOURCE_DIR}/build/menu_frame_before/glass_menu.cpp")
         if(NOT EXISTS "${menu_frame_source}")
             continue()
         endif()
     else()
-        set(menu_frame_source src/ui/fluent_menu.cpp src/ui/native_menu_surface.cpp)
+        set(menu_frame_source src/ui/glass_menu.cpp src/ui/native_menu_surface.cpp)
     endif()
     set(menu_frame_target pulse_menu_frame_${menu_frame_variant})
     add_executable(${menu_frame_target} EXCLUDE_FROM_ALL src/bench/menu_frame_test.cpp src/bench/child_edit_test.rc
@@ -3252,7 +3252,7 @@ set(PULSE_EXTENSION_PANEL_RENDER_SOURCES
     src/ui/extension_data_controller.cpp
     src/ui/extension_data_accessibility.cpp
     src/ui/edit_host.cpp
-    src/ui/fluent_menu.cpp src/ui/native_menu_surface.cpp
+    src/ui/glass_menu.cpp src/ui/native_menu_surface.cpp
     src/ui/window_material.cpp
     src/ui/glass_painter.cpp
     src/ui/tab_shape.cpp

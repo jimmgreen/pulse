@@ -1,11 +1,11 @@
 #pragma once
 
-#include "FluentTokens.h"
+#include "GlassTokens.h"
 #include "confirm_dialog.h"
 #include "glass_painter.h"
 #include "ui_compositor.h"
 #include "operation_flight.h"
-#include "fluent_menu.h"
+#include "glass_menu.h"
 #include "../ops/ops_manager.h"
 
 #include <chrono>
@@ -115,7 +115,7 @@ private:
     bool TickSuccessDismiss(ULONGLONG now);
     bool Shown() const;
     void CreateCardFormats();
-    std::vector<FluentMenuItem> MoreItems() const;
+    std::vector<GlassMenuItem> MoreItems() const;
     void RunMoreAction(int command);
     void ShowMoreMenu();
     bool SampleGraph(ULONGLONG now);

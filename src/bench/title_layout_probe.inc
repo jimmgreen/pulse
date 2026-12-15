@@ -1,7 +1,7 @@
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 namespace pulse::ui {
-struct FluentMenuTestPeer {
-    static HWND Window(FluentMenu& menu) { return menu.hwnd_; }
+struct GlassMenuTestPeer {
+    static HWND Window(GlassMenu& menu) { return menu.hwnd_; }
 };
 struct TitleLayoutTestAccess {
     static bool ContentIdle(MainRenderer& r) {
@@ -169,7 +169,7 @@ int RunTitleLayoutProbe(pulse::AppState& s) {
         SetTimer(s.hwnd,0x7474,80,[](HWND owner,UINT,UINT_PTR timer,DWORD){
             auto* state=reinterpret_cast<AppState*>(GetWindowLongPtrW(owner,GWLP_USERDATA));
             if(!state||!state->menu)return;
-            const auto popup=ui::FluentMenuTestPeer::Window(*state->menu);if(!popup||!IsWindowVisible(popup))return;
+            const auto popup=ui::GlassMenuTestPeer::Window(*state->menu);if(!popup||!IsWindowVisible(popup))return;
             KillTimer(owner,timer);PostMessageW(popup,WM_KEYDOWN,VK_HOME,0);PostMessageW(popup,WM_KEYDOWN,VK_RETURN,0);
         });
         ShowTitleTabOverflow(s,POINT{100,60});KillTimer(s.hwnd,0x7474);

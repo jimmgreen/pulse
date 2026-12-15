@@ -415,7 +415,7 @@ int RunExtensionStoreFlowTest(pulse::AppState& s, const wchar_t* output_dir) {
         SetSevenZipState(s, "cmd" + std::to_string(command), "true");
     expect("placement0", "true", [](const auto& z) { return !z.submenu && z.commands == 0x3f; },
         "real plugin registers top-level context commands");
-    std::vector<ui::FluentMenuItem> contributed;
+    std::vector<ui::GlassMenuItem> contributed;
     const bool contributed_ready = selected_archive && wait([&](const auto&) {
         contributed = extensions::native::ContextMenuCommandRows(s);
         return std::any_of(contributed.begin(), contributed.end(), [](const auto& row) {
@@ -443,7 +443,7 @@ int RunExtensionStoreFlowTest(pulse::AppState& s, const wchar_t* output_dir) {
                     << " vector=" << static_cast<int>(row.vector_icon) << " custom=" << row.custom_icon << " glyph=" << !row.glyph.empty()
                     << " sep=" << row.separator_after << " text=" << json::Utf8(row.text) << '\n';
         const bool menu_ready = EnsureMenu(s);
-        check(menu_ready, "reuse production FluentMenu for real contribution snapshots");
+        check(menu_ready, "reuse production GlassMenu for real contribution snapshots");
         auto full_menu = BuildFinderItemMenu(s, false, L"");
         AppendNativeCommandRows(s, full_menu);
         const auto group_at = std::find_if(full_menu.begin(), full_menu.end(), [](const auto& row) { return row.group_start; });
@@ -467,7 +467,7 @@ int RunExtensionStoreFlowTest(pulse::AppState& s, const wchar_t* output_dir) {
     check(reselected_archive, "restore real archive selection after settings gear navigation");
     expect("placement1", "true", [](const auto& z) { return z.submenu; },
         "real plugin re-registers commands as submenu");
-    std::vector<ui::FluentMenuItem> submenu_rows;
+    std::vector<ui::GlassMenuItem> submenu_rows;
     const bool submenu_ready = reselected_archive && wait([&](const auto&) {
         contributed = extensions::native::ContextMenuCommandRows(s);
         for (const auto& row : contributed) if (!row.children.empty() && row.group_tint) {

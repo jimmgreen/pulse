@@ -1,5 +1,5 @@
 #include "store_icons.h"
-#include "FluentTokens.h"
+#include "GlassTokens.h"
 #include "command_icons.h"
 #include "../app/extensions/icon_registry.h"
 #include <wrl/client.h>

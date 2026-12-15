@@ -76,7 +76,7 @@
 #include "folder_picker_view.h"
 #include "confirm_dialog.h"
 #include "breadcrumb_dropdown.h"
-#include "fluent_menu.h"
+#include "glass_menu.h"
 #include "typography.h"
 #include "ui_renderer.h"
 #include "picker_window_glass.h"
@@ -1282,7 +1282,7 @@ private:
             while (!query.empty() && std::iswspace(query.back())) query.pop_back();
             if (query.rfind(L"*.", 0) == 0) query.erase(0, 2);
             else if (!query.empty() && query.front() == L'.') query.erase(0, 1);
-            std::vector<FluentMenuItem> items;
+            std::vector<GlassMenuItem> items;
             for (size_t i = 0; i < options_.filters.size() && i < 64; ++i) {
                 const auto& filter = options_.filters[i];
                 const auto name = PickerFilterName(filter);
@@ -1291,7 +1291,7 @@ private:
                     lower(name).find(query) == std::wstring::npos &&
                     std::none_of(extensions.begin(), extensions.end(), [&](const std::wstring& e) { return e.rfind(query, 0) == 0; }))
                     continue;
-                FluentMenuItem item;
+                GlassMenuItem item;
                 item.command = static_cast<int>(i) + 1;
                 item.text = labels[i];
                 if (name != labels[i]) { item.detail = name; item.detail_inline = true; }
@@ -2552,9 +2552,9 @@ private:
         if (!IncomingFilesReady()) return;
         SyncPulseSelection();
         const auto snapshot = chrome_.pulse_selection;
-        std::vector<FluentMenuItem> items;
+        std::vector<GlassMenuItem> items;
         for (size_t i = 0; i < snapshot.size(); ++i) {
-            FluentMenuItem item; item.command = static_cast<int>(i) + 1;
+            GlassMenuItem item; item.command = static_cast<int>(i) + 1;
             item.text = snapshot[i].text; item.detail = snapshot[i].path; item.enabled = snapshot[i].enabled;
             items.push_back(std::move(item));
         }
@@ -2809,8 +2809,8 @@ private:
             }
             if (right && open && (use || target.effect != DROPEFFECT_NONE)) {
                 const auto generation = generation_;
-                std::vector<FluentMenuItem> items;
-                FluentMenuItem item; item.command = 1; item.text = l10n::Get(l10n::StringId::PickerUseIncomingFiles);
+                std::vector<GlassMenuItem> items;
+                GlassMenuItem item; item.command = 1; item.text = l10n::Get(l10n::StringId::PickerUseIncomingFiles);
                 item.enabled = CanUseIncoming(sources, false) && PickerUseFilesEffect(allowed); items.push_back(item);
                 const auto copy = ResolveFilesystemDrop(sources, point, MK_CONTROL, allowed, preferred, true, false);
                 const auto move = ResolveFilesystemDrop(sources, point, MK_SHIFT, allowed, preferred, true, false);
@@ -3804,7 +3804,7 @@ private:
     void ShowSidebarGroupMenu(int index, POINT point) {
         if (index < 0 || index >= static_cast<int>(vm_.sidebar.size())) return;
         const SidebarGroup group = vm_.sidebar[static_cast<size_t>(index)];
-        std::vector<FluentMenuItem> items;
+        std::vector<GlassMenuItem> items;
         items.push_back(Item(1, l10n::Get(group.collapsed ? l10n::StringId::PickerGroupExpand : l10n::StringId::PickerGroupCollapse)));
         items.push_back(Item(3, l10n::Get(l10n::StringId::PickerGroupHide), L"\xED1A"));
         items.back().separator_after = true;
@@ -3816,13 +3816,13 @@ private:
                 items.push_back(std::move(row));
             }
         }
-        FluentMenuItem caption = Item(0, l10n::Get(l10n::StringId::PickerGroupsShown), L"", false);
+        GlassMenuItem caption = Item(0, l10n::Get(l10n::StringId::PickerGroupsShown), L"", false);
         items.push_back(std::move(caption));
         std::vector<int> ids;
         for (const auto& g : vm_.sidebar) {
             // Empty groups are not drawn, so offering them would only confuse.
             if (g.id == kGroupHiddenNotice || g.header.empty() || (g.items.empty() && !g.hidden)) continue;
-            FluentMenuItem row = Item(10 + static_cast<int>(ids.size()), g.header);
+            GlassMenuItem row = Item(10 + static_cast<int>(ids.size()), g.header);
             row.toggle = true;
             row.checked = !g.hidden;
             items.push_back(std::move(row));
@@ -4344,9 +4344,9 @@ private:
         const auto key = save_draft_key_;
         // Refresh the clock once on opening, then use the exact preview the user picked.
         RefreshNamingActions();
-        std::vector<FluentMenuItem> items;
+        std::vector<GlassMenuItem> items;
         for (size_t i = 0; i < chrome_.save_suggestions.size(); ++i) {
-            FluentMenuItem item; item.command = static_cast<int>(i) + 1;
+            GlassMenuItem item; item.command = static_cast<int>(i) + 1;
             item.text = chrome_.save_suggestions[i].text; item.detail = chrome_.save_suggestions[i].label;
             items.push_back(std::move(item));
         }
@@ -5202,7 +5202,7 @@ private:
         }
     }
     void ShowMoreOptions() {
-        std::vector<FluentMenuItem> items;
+        std::vector<GlassMenuItem> items;
         for (size_t i = chrome_layout_.option_chips.size(); i < chrome_.options.size(); ++i) {
             const auto& option = chrome_.options[i];
             auto caption = option.text;
@@ -5709,10 +5709,10 @@ private:
     void ShowOpenFolderMenu() {
         // Preserve the displayed order and paths while the dropdown pumps messages.
         const auto folders = chrome_.open_folders;
-        std::vector<FluentMenuItem> items;
+        std::vector<GlassMenuItem> items;
         items.reserve(folders.size());
         for (size_t i = 0; i < folders.size(); ++i) {
-            FluentMenuItem item;
+            GlassMenuItem item;
             item.command = static_cast<int>(i) + 1;
             item.text = folders[i].label;
             item.detail = path::FriendlyPathText(folders[i].path);
@@ -6486,7 +6486,7 @@ private:
     }
 
     void ShowTimeMenu(const D2D1_RECT_F& anchor) {
-        std::vector<FluentMenuItem> items;
+        std::vector<GlassMenuItem> items;
         items.push_back(Radio(1, l10n::Get(l10n::StringId::DateAny), !options_.only_new && time_filter_ == 0));
         items.push_back(Radio(2, l10n::Get(l10n::StringId::DateToday), !options_.only_new && time_filter_ == 1));
         items.push_back(Radio(3, l10n::Get(l10n::StringId::DateThisWeek), !options_.only_new && time_filter_ == 2));
@@ -6514,7 +6514,7 @@ private:
     }
 
     void ShowCompactFilters(const D2D1_RECT_F& anchor) {
-        std::vector<FluentMenuItem> items;
+        std::vector<GlassMenuItem> items;
         bool any_only = true;
         for (const auto& filter : options_.filters) if (!PickerFilterIsAny(filter)) any_only = false;
         if (!any_only) {
@@ -6750,7 +6750,7 @@ private:
     }
 
     void ShowSortSyncMenu(const D2D1_RECT_F& anchor) {
-        std::vector<FluentMenuItem> items;
+        std::vector<GlassMenuItem> items;
         auto sort_item = SortMenu();
         auto group_item = GroupMenu();
         for (auto& c : sort_item.children) items.push_back(std::move(c));
@@ -7598,9 +7598,9 @@ private:
                 top.y + static_cast<LONG>(r.bottom - r.top)};
     }
 
-    static FluentMenuItem Item(int command, const std::wstring& text, const wchar_t* glyph = L"",
+    static GlassMenuItem Item(int command, const std::wstring& text, const wchar_t* glyph = L"",
                                bool enabled = true) {
-        FluentMenuItem item;
+        GlassMenuItem item;
         item.command = command;
         item.text = text;
         item.glyph = glyph;
@@ -7608,8 +7608,8 @@ private:
         return item;
     }
 
-    static FluentMenuItem Radio(int command, const std::wstring& text, bool on) {
-        FluentMenuItem item;
+    static GlassMenuItem Radio(int command, const std::wstring& text, bool on) {
+        GlassMenuItem item;
         item.command = command;
         item.text = text;
         item.radio_group = true;
@@ -7636,8 +7636,8 @@ private:
         }
     }
 
-    int TrackPickerPopup(POINT point, std::vector<FluentMenuItem> items,
-                         FluentMenu::FilterFn filter = nullptr) {
+    int TrackPickerPopup(POINT point, std::vector<GlassMenuItem> items,
+                         GlassMenu::FilterFn filter = nullptr) {
         DismissHover();
         const HWND previous = GetFocus();
         ConfigurePickerMenu();
@@ -7646,7 +7646,7 @@ private:
         return command;
     }
 
-    int TrackPickerDropdown(RECT anchor, std::vector<FluentMenuItem> items) {
+    int TrackPickerDropdown(RECT anchor, std::vector<GlassMenuItem> items) {
         DismissHover();
         const HWND previous = GetFocus();
         ConfigurePickerMenu();
@@ -7655,14 +7655,14 @@ private:
         return command;
     }
 
-    int TrackAt(POINT client, std::vector<FluentMenuItem> items) {
+    int TrackAt(POINT client, std::vector<GlassMenuItem> items) {
         ClientToScreen(hwnd_, &client);
         menu_.SetTheme(dark_, accent_);
         return TrackPickerPopup(client, std::move(items));
     }
 
-    FluentMenuItem SortMenu() const {
-        FluentMenuItem sort = Item(0, l10n::Get(l10n::StringId::SortBy).c_str(), L"\xE8CB");
+    GlassMenuItem SortMenu() const {
+        GlassMenuItem sort = Item(0, l10n::Get(l10n::StringId::SortBy).c_str(), L"\xE8CB");
         static constexpr l10n::StringId labels[] = {l10n::StringId::ColumnName, l10n::StringId::ColumnModified,
             l10n::StringId::ColumnSize, l10n::StringId::ColumnType};
         for (int i = 0; i < 4; ++i)
@@ -7682,8 +7682,8 @@ private:
     }
 
     // Shared group-by choices; tags require a complete catalog from Pulse.
-    FluentMenuItem GroupMenu() const {
-        FluentMenuItem group = Item(0, l10n::Get(l10n::StringId::GroupBy).c_str(), L"\xF168", !current_.empty());
+    GlassMenuItem GroupMenu() const {
+        GlassMenuItem group = Item(0, l10n::Get(l10n::StringId::GroupBy).c_str(), L"\xF168", !current_.empty());
         static constexpr l10n::StringId kLabels[] = {l10n::StringId::GroupNone, l10n::StringId::GroupByName,
             l10n::StringId::GroupByDate, l10n::StringId::GroupByType, l10n::StringId::GroupBySize,
             l10n::StringId::GroupByTag, l10n::StringId::Location};
@@ -7695,14 +7695,14 @@ private:
         return group;
     }
 
-    FluentMenuItem HiddenItem(int command) const {
-        FluentMenuItem hidden = Item(command, l10n::Get(l10n::StringId::ShowHiddenItems).c_str(), L"\xE7B3");
+    GlassMenuItem HiddenItem(int command) const {
+        GlassMenuItem hidden = Item(command, l10n::Get(l10n::StringId::ShowHiddenItems).c_str(), L"\xE7B3");
         hidden.toggle = true;
         hidden.checked = options_.show_hidden;
         return hidden;
     }
 
-    void AppendDisplayItems(std::vector<FluentMenuItem>& items) const {
+    void AppendDisplayItems(std::vector<GlassMenuItem>& items) const {
         auto extensions = Item(50, l10n::Get(l10n::StringId::ToolbarToolExtensions));
         extensions.toggle = true; extensions.checked = spec_.show_file_extensions;
         items.push_back(std::move(extensions));
@@ -7873,15 +7873,15 @@ private:
 
     // The pane's "…" button: everything the old toolbar row offered.
     void ShowViewMenu(const D2D1_RECT_F& anchor) {
-        std::vector<FluentMenuItem> items;
-        FluentMenuItem create = Item(1, l10n::Get(l10n::StringId::NewFolder).c_str(), L"\xE8F4",
+        std::vector<GlassMenuItem> items;
+        GlassMenuItem create = Item(1, l10n::Get(l10n::StringId::NewFolder).c_str(), L"\xE8F4",
                                      !InArchive() && !current_.empty() && !waiting_);
         create.shortcut = L"Ctrl+Shift+N";
         create.separator_after = true;
         items.push_back(std::move(create));
         items.push_back(SortMenu());
         items.push_back(GroupMenu());
-        FluentMenuItem hidden = HiddenItem(2);
+        GlassMenuItem hidden = HiddenItem(2);
         items.push_back(std::move(hidden));
         AppendDisplayItems(items);
         items.back().separator_after = true;
@@ -7907,7 +7907,7 @@ private:
     }
     void ShowFilterMenu(const D2D1_RECT_F& anchor) {
         if (options_.filters.empty()) return;
-        std::vector<FluentMenuItem> items;
+        std::vector<GlassMenuItem> items;
         for (size_t i = 0; i < options_.filters.size(); ++i)
             items.push_back(Radio(static_cast<int>(i) + 1, options_.filters[i].label,
                                   i == options_.filter_index));
@@ -7996,7 +7996,7 @@ private:
         menu_.SetSelectAllOnOpen(true);
         menu_.SetFilterPlaceholder(l10n::Get(label).c_str());
         const auto rows = [](const std::wstring& name) {
-            return std::vector<FluentMenuItem>{Item(1, l10n::Get(l10n::StringId::ConfirmDefault).c_str(), L"", !name.empty())};
+            return std::vector<GlassMenuItem>{Item(1, l10n::Get(l10n::StringId::ConfirmDefault).c_str(), L"", !name.empty())};
         };
         ClientToScreen(hwnd_, &client);
         const int command = TrackPickerPopup(client, rows(value), rows);
@@ -8061,7 +8061,7 @@ private:
         menu_.SetTheme(dark_, accent_);
         const std::wstring selected = TrackBreadcrumbChildrenMenu(
             menu_, path, anchor,
-            [this](POINT pt, std::vector<FluentMenuItem> items, FluentMenu::FilterFn fn) {
+            [this](POINT pt, std::vector<GlassMenuItem> items, GlassMenu::FilterFn fn) {
                 return TrackPickerPopup(pt, std::move(items), std::move(fn));
             },
             std::move(allow));
@@ -8070,7 +8070,7 @@ private:
     }
 
     void ShowAddressMenu(std::wstring path, POINT point) {
-        std::vector<FluentMenuItem> items;
+        std::vector<GlassMenuItem> items;
         items.push_back(Item(1, l10n::Get(l10n::StringId::EditAddress).c_str(), L"\xE8AC"));
         items.back().shortcut = L"Ctrl+L";
         items.push_back(Item(2, l10n::Get(l10n::StringId::CopyPath).c_str(), L"\xE8C8", !path.empty()));
@@ -8178,7 +8178,7 @@ private:
         const bool enters_archive = OpensArchive(entry);
         const bool container = entry.kind == PickerEntryKind::Folder || entry.kind == PickerEntryKind::Drive || enters_archive;
         if (InArchive()) {
-            std::vector<FluentMenuItem> items;
+            std::vector<GlassMenuItem> items;
             items.push_back(Item(1, l10n::Get(container ? l10n::StringId::Open : l10n::StringId::PickerSelect).c_str(), L"\xE838"));
             if (TrackAt(client, std::move(items)) == 1 && !done_) OpenEntry(index);
             return;
@@ -8187,7 +8187,7 @@ private:
         const bool all_starred = !chosen_places.empty() && std::all_of(chosen_places.begin(), chosen_places.end(), [&](const auto& item) {
             return std::any_of(pulse_places_.starred_items.begin(), pulse_places_.starred_items.end(), [&](const auto& star) { return SamePickerPath(star.path, item.path); });
         });
-        std::vector<FluentMenuItem> items;
+        std::vector<GlassMenuItem> items;
         items.push_back(Item(1, enters_archive ? l10n::Get(l10n::StringId::PickerEnterArchive).c_str()
                          : container ? l10n::Get(l10n::StringId::Open).c_str()
                                           : l10n::Get(l10n::StringId::PickerSelect).c_str(),
@@ -8249,7 +8249,7 @@ private:
     }
 
     void ShowBlankMenu(POINT client) {
-        std::vector<FluentMenuItem> items;
+        std::vector<GlassMenuItem> items;
         items.push_back(Item(4, l10n::Get(l10n::StringId::Paste).c_str(), L"\xE77F", CanPaste()));
         items.back().shortcut = L"Ctrl+V";
         items.back().separator_after = true;
@@ -8564,7 +8564,7 @@ private:
         const auto layout = renderer_.AddressSearchLayoutFor(renderer_.SearchBarRect(RendererWidth()));
         const bool scope = region == HitTestResult::AddressSearchScope;
         const bool mode = region == HitTestResult::AddressSearchMode || region == HitTestResult::AddressSearchContent;
-        std::vector<FluentMenuItem> items;
+        std::vector<GlassMenuItem> items;
         if (!mode) items.push_back(Radio(1, l10n::Get(l10n::StringId::ThisFolderNoSubfolders).c_str(), true));
         if (!scope) items.push_back(Radio(2, l10n::Get(l10n::StringId::FileNamesOnlyNoContents).c_str(), true));
         menu_.SetTheme(dark_, accent_);
@@ -8861,7 +8861,7 @@ private:
             Relayout(); Invalidate(); return;
         }
         if (id == kPickSelectionMore) {
-            std::vector<FluentMenuItem> items;
+            std::vector<GlassMenuItem> items;
             const auto paths = selection_tag_paths_;
             for (size_t i = 0; i < paths.size(); ++i) {
                 auto item = Item(static_cast<int>(i + 1), chrome_.selected_names[i] + L"  ·  " + chrome_.selected_sources[i], L"\xE711");
@@ -8965,7 +8965,7 @@ private:
                 }
                 const auto control=spec_.custom_controls[index];
                 const auto generation=embedded_state_.generation;
-                std::vector<FluentMenuItem> items;
+                std::vector<GlassMenuItem> items;
                 for(size_t i=0;i<control.items.size();++i) {
                     const auto& item=control.items[i];if(!(item.state&2)) continue;
                     auto row=Radio(static_cast<int>(i)+1,FormatCustomControlCaption(item.label),control.kind==3 && control.has_selected && item.id==control.selected_item_id);
@@ -11062,7 +11062,7 @@ private:
     unsigned client_perf_syncs_ = 0, client_perf_redraws_ = 0;
     size_t client_perf_count_visits_ = 0;
 #endif
-    FluentMenu menu_;
+    GlassMenu menu_;
     WindowViewModel vm_;
     FolderPickerChrome chrome_;
     FolderPickerChromeLayout chrome_layout_;

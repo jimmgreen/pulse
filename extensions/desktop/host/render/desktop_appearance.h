@@ -1,7 +1,7 @@
 #pragma once
 
 #include "host/model/desktop_model.h"
-#include "../../../../src/ui/FluentTokens.h"
+#include "../../../../src/ui/GlassTokens.h"
 #include "../../../../src/ui/window_material.h"
 
 #include <algorithm>

@@ -24,9 +24,9 @@ constexpr uint32_t kPalette[] = {
     0x00B7C3, 0x0078D4, 0x8661C5, 0xE3008C,
 };
 
-ui::FluentMenuItem MenuItem(int command, const wchar_t* text,
+ui::GlassMenuItem MenuItem(int command, const wchar_t* text,
                             const wchar_t* glyph = nullptr) {
-    ui::FluentMenuItem item;
+    ui::GlassMenuItem item;
     item.command = command;
     item.text = text;
     if (glyph) item.glyph = glyph;
@@ -125,7 +125,7 @@ uint32_t TabController::FirstUnusedColor(const WindowTabs& tabs) const {
 }
 
 void TabController::CreateGroupAndEdit(WindowTabs& tabs, int tab_index, POINT screen_pt,
-                                       ui::FluentMenu& menu) {
+                                       ui::GlassMenu& menu) {
     if (tab_index < 0 || tab_index >= static_cast<int>(tabs.items.size())) return;
     if (tabs.items[static_cast<size_t>(tab_index)]->pinned) return;
     TabGroup group;
@@ -138,7 +138,7 @@ void TabController::CreateGroupAndEdit(WindowTabs& tabs, int tab_index, POINT sc
 }
 
 void TabController::ShowGroupMenu(WindowTabs& tabs, int group_id, POINT screen_pt,
-                                  ui::FluentMenu& menu) {
+                                  ui::GlassMenu& menu) {
     TabGroup* group = FindGroup(tabs, group_id);
     if (!group) return;
     const int id = group->id;
@@ -151,10 +151,10 @@ void TabController::ShowGroupMenu(WindowTabs& tabs, int group_id, POINT screen_p
             current->name = query;
             Changed();
         }
-        std::vector<ui::FluentMenuItem> items;
-        ui::FluentMenuItem colors;
+        std::vector<ui::GlassMenuItem> items;
+        ui::GlassMenuItem colors;
         for (int i = 0; i < static_cast<int>(std::size(kPalette)); ++i) {
-            ui::FluentMenuSwatch swatch;
+            ui::GlassMenuSwatch swatch;
             swatch.command = CmdTabColorBase + i;
             swatch.color = ui::HexColor(kPalette[i]);
             swatch.checked = current && current->color_rgb == kPalette[i];
@@ -271,22 +271,22 @@ void TabController::TogglePin(WindowTabs& tabs, int index) {
     Changed();
 }
 
-std::vector<ui::FluentMenuItem> TabController::BuildTabMenu(WindowTabs& tabs, int tab_index,
+std::vector<ui::GlassMenuItem> TabController::BuildTabMenu(WindowTabs& tabs, int tab_index,
                                                             bool* closes_window_out) {
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     if (tab_index < 0 || tab_index >= static_cast<int>(tabs.items.size())) return items;
     LayoutTab& tab = *tabs.items[static_cast<size_t>(tab_index)];
     items.push_back(MenuItem(CmdTabNewRight, TabText(Text::TabNewRight), L"\xE710"));
     items.push_back(MenuItem(CmdTabDuplicate, TabText(Text::TabDuplicate), L"\xE8C8"));
     items.push_back(MenuItem(CmdTabRename,
         pulse::l10n::Get(pulse::l10n::StringId::TabRename).c_str(), L"\xE8AC"));
-    ui::FluentMenuItem colors;
+    ui::GlassMenuItem colors;
     colors.text = pulse::l10n::Get(pulse::l10n::StringId::TabColor);
     colors.glyph = L"\xE790";
-    ui::FluentMenuItem palette;
+    ui::GlassMenuItem palette;
     palette.palette_choice = true;
     for (int i = 0; i < static_cast<int>(std::size(kPalette)); ++i) {
-        ui::FluentMenuSwatch swatch;
+        ui::GlassMenuSwatch swatch;
         swatch.command = CmdTabColorBase + i;
         swatch.color = ui::HexColor(kPalette[i]);
         swatch.checked = tab.marker_rgb == kPalette[i];
@@ -303,7 +303,7 @@ std::vector<ui::FluentMenuItem> TabController::BuildTabMenu(WindowTabs& tabs, in
         items.push_back(MenuItem(CmdTabAddToNewGroup,
             TabText(tabs.tab_groups.empty() ? Text::TabCreateGroup : Text::TabNewGroup), L"\xE8F4"));
         if (!tabs.tab_groups.empty()) {
-            ui::FluentMenuItem join;
+            ui::GlassMenuItem join;
             join.text = TabText(Text::TabJoinGroup);
             join.glyph = L"\xE71B";
             for (size_t i = 0; i < tabs.tab_groups.size(); ++i) {
@@ -332,7 +332,7 @@ std::vector<ui::FluentMenuItem> TabController::BuildTabMenu(WindowTabs& tabs, in
 }
 
 void TabController::ShowTabMenu(WindowTabs& tabs, int tab_index, POINT screen_pt,
-                                ui::FluentMenu& menu) {
+                                ui::GlassMenu& menu) {
     if (tab_index < 0 || tab_index >= static_cast<int>(tabs.items.size())) return;
     LayoutTab& tab = *tabs.items[static_cast<size_t>(tab_index)];
     bool closes_window = false;
@@ -349,7 +349,7 @@ void TabController::ShowTabMenu(WindowTabs& tabs, int tab_index, POINT screen_pt
         menu.SetFilterMinWidth(320.0f);
         const auto build = [&](const std::wstring& query) {
             draft = query;
-            return std::vector<ui::FluentMenuItem>{
+            return std::vector<ui::GlassMenuItem>{
                 MenuItem(CmdTabNameSave, pulse::l10n::Get(pulse::l10n::StringId::TabNameSave).c_str()),
                 MenuItem(CmdTabNameReset, pulse::l10n::Get(pulse::l10n::StringId::TabNameReset).c_str())};
         };

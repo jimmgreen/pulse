@@ -805,7 +805,7 @@ __declspec(noinline) static int RunWindowManagementFullTest(AppState &original, 
             }
             const auto snapshot = std::filesystem::path(report_path).parent_path();
             {
-                ui::FluentMenu menu;
+                ui::GlassMenu menu;
                 if (menu.Create(s.hwnd, &s.compositor, s.scale)) {
                     menu.SetTheme(s.darkMode, s.accentColor);
                     log.Check(menu.SaveDebugSnapshot((snapshot / L"tray-menu-zero.png").c_str(), zero),
@@ -815,7 +815,7 @@ __declspec(noinline) static int RunWindowManagementFullTest(AppState &original, 
                 } else log.Check(false, "disabled tray menu snapshot renderer creates");
             }
             for (bool dark : {false, true}) for (float scale : {1.0f, 1.5f, 2.0f}) {
-                ui::FluentMenu menu;
+                ui::GlassMenu menu;
                 const bool created = menu.Create(s.hwnd, &s.compositor, scale);
                 log.Check(created, "tray Fluent menu creates at target DPI");
                 if (!created) continue;
@@ -849,7 +849,7 @@ __declspec(noinline) static int RunWindowManagementFullTest(AppState &original, 
                 EnumThreadWindows(GetCurrentThreadId(), [](HWND hwnd, LPARAM) -> BOOL {
                     wchar_t name[64]{};
                     GetClassNameW(hwnd, name, ARRAYSIZE(name));
-                    if (wcscmp(name, L"PulseFluentMenu") == 0 && IsWindowVisible(hwnd)) {
+                    if (wcscmp(name, L"PulseGlassMenu") == 0 && IsWindowVisible(hwnd)) {
                         tray_popup_seen = true;
                         GetWindowRect(hwnd, &tray_popup_bounds);
                         PostMessageW(hwnd, WM_KEYDOWN, VK_ESCAPE, 0);
@@ -871,7 +871,7 @@ __declspec(noinline) static int RunWindowManagementFullTest(AppState &original, 
                 std::fprintf(log.file, "[INFO] tray anchor=(%ld,%ld) popup=(%ld,%ld,%ld,%ld)\n",
                     anchor.x, anchor.y, tray_popup_bounds.left, tray_popup_bounds.top,
                     tray_popup_bounds.right, tray_popup_bounds.bottom);
-                log.Check(tray_popup_seen && tray_popup_bounds.bottom + ui::FluentMenu::CardOrigin({0, 0}).y <= anchor.y &&
+                log.Check(tray_popup_seen && tray_popup_bounds.bottom + ui::GlassMenu::CardOrigin({0, 0}).y <= anchor.y &&
                     std::abs((tray_popup_bounds.left + tray_popup_bounds.right) / 2 - anchor.x) <= 1,
                     "real tray popup is centered above its anchor rather than below pointer");
             }
@@ -919,7 +919,7 @@ __declspec(noinline) static int RunWindowManagementFullTest(AppState &original, 
                     const HWND active = GetForegroundWindow();
                     wchar_t name[64]{};
                     GetClassNameW(active, name, ARRAYSIZE(name));
-                    foreground_popup_seen = wcscmp(name, L"PulseFluentMenu") == 0;
+                    foreground_popup_seen = wcscmp(name, L"PulseGlassMenu") == 0;
                     topmost_popup_seen = (GetWindowLongPtrW(active, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
                     handoff_allowed = foreground_popup_seen && AllowSetForegroundWindow(foreign_process) != FALSE;
                     PostMessageW(foreign_window, WM_APP + 1, 0, 0);
@@ -930,7 +930,7 @@ __declspec(noinline) static int RunWindowManagementFullTest(AppState &original, 
                     watchdog_fired = true;
                     EnumThreadWindows(GetCurrentThreadId(), [](HWND hwnd, LPARAM) -> BOOL {
                         wchar_t name[64]{}; GetClassNameW(hwnd, name, ARRAYSIZE(name));
-                        if (wcscmp(name, L"PulseFluentMenu") == 0) PostMessageW(hwnd, WM_KEYDOWN, VK_ESCAPE, 0);
+                        if (wcscmp(name, L"PulseGlassMenu") == 0) PostMessageW(hwnd, WM_KEYDOWN, VK_ESCAPE, 0);
                         return TRUE;
                     }, 0);
                 });
@@ -1150,14 +1150,14 @@ __declspec(noinline) static int RunWindowManagementFullTest(AppState &original, 
                   "unbound arrangement action routes after assignment");
         log.Check(app::ExplorerShortcut(L'N', true, false, false).action == app::ExplorerKeyAction::NewWindow,
                   "Ctrl+N opens a new window");
-        ui::FluentMenuItem heading;
+        ui::GlassMenuItem heading;
         heading.heading = true;
-        ui::FluentMenuItem row;
-        ui::FluentMenuSwatch tile;
+        ui::GlassMenuItem row;
+        ui::GlassMenuSwatch tile;
         tile.command = 1;
         tile.label = L"Layout";
         row.quick_swatches.push_back(tile);
-        ui::FluentMenuModel model;
+        ui::GlassMenuModel model;
         model.SetItems({heading, row});
         model.Layout(nullptr, 1.0f);
         log.Check(model.RowHeightPx(1) == 72.0f && model.FirstEnabled() == 1,

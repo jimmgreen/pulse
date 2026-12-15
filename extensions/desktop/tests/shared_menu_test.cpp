@@ -409,7 +409,7 @@ int wmain(int argc, wchar_t** argv) {
             const auto path = std::filesystem::path(argv[1]) / (L"menu-" + std::to_wstring(kind) + L"-" +
                 std::to_wstring(dark) + L"-" + std::to_wstring(dpi) + L".png");
             const bool ok = overlays.SaveContextMenuSnapshot(path.c_str(), spec, settings, dark != 0);
-            std::printf("[%s] shared FluentMenu kind=%d dark=%d dpi=%d\n", ok ? "PASS" : "FAIL", kind, dark, dpi);
+            std::printf("[%s] shared GlassMenu kind=%d dark=%d dpi=%d\n", ok ? "PASS" : "FAIL", kind, dark, dpi);
             failed += !ok;
             failed += ok && !SnapshotHasContent(path, dark != 0);
         }
@@ -436,7 +436,7 @@ int wmain(int argc, wchar_t** argv) {
         while (overlays.IsOpen() && GetMessageW(&tracking, nullptr, 0, 0) > 0) DispatchMessageW(&tracking);
         KillTimer(nullptr, timer);
         const bool dispatched = invoked == "rename-group";
-        std::printf("[%s] actual FluentMenu keyboard command dispatch\n", dispatched ? "PASS" : "FAIL");
+        std::printf("[%s] actual GlassMenu keyboard command dispatch\n", dispatched ? "PASS" : "FAIL");
         failed += !dispatched;
         overlays.SetAppearance(true, 0xFF0078D4u);
         overlays.OpenContextMenu(group, settings);

@@ -22,14 +22,14 @@ ui::glass::MenuPictogram WindowArrangePictogram(app::WindowArrangeLayout layout)
     const auto i = static_cast<unsigned>(layout);
     return icons[i < 8 ? i : 0];
 }
-std::vector<ui::FluentMenuItem> WindowArrangementMenuItems() {
-    std::vector<ui::FluentMenuItem> items;
+std::vector<ui::GlassMenuItem> WindowArrangementMenuItems() {
+    std::vector<ui::GlassMenuItem> items;
     for (int row = 0; row < 3; ++row) {
-        ui::FluentMenuItem tiles;
+        ui::GlassMenuItem tiles;
         for (int col = 0; col < 3; ++col) {
             const int i = row * 3 + col;
             const auto layout = static_cast<app::WindowArrangeLayout>(i);
-            ui::FluentMenuSwatch tile;
+            ui::GlassMenuSwatch tile;
             tile.command = 10 + i;
             tile.label = l10n::Get(i == 8 ? l10n::StringId::ArrangeMerge : WindowArrangeLabel(layout));
             tile.pictogram = i == 8 ? ui::glass::MenuPictogram::WindowMerge : WindowArrangePictogram(layout);
@@ -40,12 +40,12 @@ std::vector<ui::FluentMenuItem> WindowArrangementMenuItems() {
     }
     return items;
 }
-std::vector<ui::FluentMenuItem> TrayMenuItems(AppState &s) {
+std::vector<ui::GlassMenuItem> TrayMenuItems(AppState &s) {
     using I = l10n::StringId;
     using P = ui::glass::MenuPictogram;
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     auto add = [&](int command, I label, const wchar_t *glyph, P pictogram = P::None) {
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = command;
         item.text = l10n::Get(label);
         item.glyph = glyph;
@@ -62,7 +62,7 @@ std::vector<ui::FluentMenuItem> TrayMenuItems(AppState &s) {
     arrange.enabled = count >= 2;
     for (int i = 0; arrange.enabled && i < 6; ++i) {
         const auto layout = static_cast<app::WindowArrangeLayout>(i);
-        ui::FluentMenuItem child;
+        ui::GlassMenuItem child;
         child.command = 10 + i;
         child.text = l10n::Get(WindowArrangeLabel(layout));
         child.pictogram = WindowArrangePictogram(layout);
@@ -92,7 +92,7 @@ int TrackTrayMenu(AppState &s, POINT screen, HWND owner) {
     using MonitorDpi = HRESULT(WINAPI*)(HMONITOR, MONITOR_DPI_TYPE, UINT*, UINT*);
     const auto monitor_dpi = reinterpret_cast<MonitorDpi>(compat::ScalingApi("GetDpiForMonitor"));
     if (monitor_dpi) monitor_dpi(MonitorFromPoint(screen, MONITOR_DEFAULTTONEAREST), MDT_EFFECTIVE_DPI, &dpi_x, &dpi_y);
-    ui::FluentMenu menu;
+    ui::GlassMenu menu;
     if (!menu.Create(owner, &s.compositor, static_cast<float>(dpi_x) / 96.0f)) return 0;
     menu.SetTopmost(true);
     menu.SetActivateOnOpen(true);
@@ -112,9 +112,9 @@ int PickWindowArrangement(AppState &s, POINT screen) {
 void ShowWindowManagementMenu(AppState &s, POINT screen) {
     if (!EnsureMenu(s))
         return;
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     auto add = [&](int cmd, l10n::StringId label, const wchar_t *glyph, const wchar_t *key = L"") {
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = cmd;
         item.text = l10n::Get(label);
         item.glyph = glyph;
@@ -133,10 +133,10 @@ void ShowWindowManagementMenu(AppState &s, POINT screen) {
     if (auto *tab = ActiveTab(s))
         items.back().text += L" · " + app::TabTitle(tab->current_path);
     items.back().separator_after = true;
-    ui::FluentMenuItem heading;
+    ui::GlassMenuItem heading;
     heading.heading = true;
     heading.text = l10n::Get(l10n::StringId::SettingsSecArrangeWindows);
-    ui::FluentMenuItem count;
+    ui::GlassMenuItem count;
     count.heading = true;
     count.text = l10n::Get(l10n::StringId::ArrangeCount);
     size_t tabs = 0;
@@ -151,7 +151,7 @@ void ShowWindowManagementMenu(AppState &s, POINT screen) {
     heading.shortcut = std::move(count.text);
     items.push_back(std::move(heading));
     for (auto& item : WindowArrangementMenuItems()) items.push_back(std::move(item));
-    ui::FluentMenuItem hint;
+    ui::GlassMenuItem hint;
     hint.heading = true;
     hint.text = l10n::Get(l10n::StringId::ArrangeHint);
     items.push_back(hint);

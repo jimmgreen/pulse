@@ -22,7 +22,7 @@
 #include "../fs/fs_enum.h"
 #include "jump_history.h"
 #include "jump_match.h"
-#include "../ui/FluentTokens.h"
+#include "../ui/GlassTokens.h"
 #include "../ui/command_icons.h"
 #include "resource.h"
 #include "../ui/empty_state_layout.h"
@@ -35,7 +35,7 @@
 #include "../ui/quick_preview_window.h"
 #include "../ui/name_highlight.h"
 #include "../ui/icon_size_slider.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/address_search_control.h"
 #include "../ui/ui_motion.h"
 #include "../common/path_utils.h"
@@ -270,7 +270,7 @@ struct GlobalSearchWindow::Impl {
     ui::Compositor compositor;
     ui::PulseGlassStyle search_glass;
     ui::glass::Painter painter;
-    ui::FluentMenu result_menu;
+    ui::GlassMenu result_menu;
     bool result_menu_open = false;
     ui::WindowMaterial material;
     HWND material_owner = nullptr; // Hint only: never change this independent popup's Win32 owner.
@@ -1275,15 +1275,15 @@ struct GlobalSearchWindow::Impl {
     void SearchScopeMenu() {
         if (!EnsureTarget() || !result_menu.Create(hwnd, &compositor, scale)) return;
         result_menu.SetTheme(dark, accent_color);
-        std::vector<ui::FluentMenuItem> items;
+        std::vector<ui::GlassMenuItem> items;
         for (size_t i = 0; i < scopes.size(); ++i) {
-            ui::FluentMenuItem item;
+            ui::GlassMenuItem item;
             item.command = static_cast<int>(i) + 1; item.text = scopes[i].label; item.glyph = scopes[i].glyph;
             item.checked = browse_folder.empty() && scope == static_cast<int>(i);
             item.radio = item.checked; item.radio_group = true; items.push_back(std::move(item));
         }
         const auto bounds = SearchFieldLayout().scope;
-        POINT point{Px(bounds.left) - ui::FluentMenu::kShadowMargin, Px(bounds.bottom + 4) - ui::FluentMenu::kShadowMargin};
+        POINT point{Px(bounds.left) - ui::GlassMenu::kShadowMargin, Px(bounds.bottom + 4) - ui::GlassMenu::kShadowMargin};
         ClientToScreen(hwnd, &point);
         result_menu_open = true;
         ui::local_menu_glass::Configure(result_menu, compositor, false);
@@ -1338,22 +1338,22 @@ struct GlobalSearchWindow::Impl {
         return labels[static_cast<int>(group)];
     }
     POINT MenuPoint(D2D1_RECT_F anchor) const {
-        POINT point{Px(anchor.left) - ui::FluentMenu::kShadowMargin, Px(anchor.bottom + 4) - ui::FluentMenu::kShadowMargin};
+        POINT point{Px(anchor.left) - ui::GlassMenu::kShadowMargin, Px(anchor.bottom + 4) - ui::GlassMenu::kShadowMargin};
         ClientToScreen(hwnd, &point);
         return point;
     }
     void SortMenu() {
         if (command_mode || !EnsureTarget() || !result_menu.Create(hwnd, &compositor, scale)) return;
         result_menu.SetTheme(dark, accent_color);
-        std::vector<ui::FluentMenuItem> items;
-        ui::FluentMenuItem heading;
+        std::vector<ui::GlassMenuItem> items;
+        ui::GlassMenuItem heading;
         heading.heading = true; heading.text = Text(StringId::SortBy); heading.shortcut = L"Alt+S";
         items.push_back(std::move(heading));
         constexpr StringId details[] = {StringId::GlobalSearchSortRelevanceDesc, StringId::SortHintName, StringId::SortHintModified,
             StringId::SortHintSize, StringId::SortHintType, StringId::GlobalSearchSortPathDesc};
         for (int i = 0; i < app::kGlobalSearchSortCount; ++i) {
             const auto sort = static_cast<app::GlobalSearchSort>(i);
-            ui::FluentMenuItem item;
+            ui::GlassMenuItem item;
             item.command = i + 1; item.text = Text(SortLabel(sort)); item.detail = Text(details[i]);
             item.radio_group = true; item.radio = item.checked = sort == sort_order;
             if (item.checked && sort != app::GlobalSearchSort::Relevance) item.shortcut = DirectionLabel(sort, sort_desc);
@@ -1361,22 +1361,22 @@ struct GlobalSearchWindow::Impl {
         }
         items.back().separator_after = true;
         const bool ordered = sort_order != app::GlobalSearchSort::Relevance;
-        ui::FluentMenuItem direction;
+        ui::GlassMenuItem direction;
         direction.text = Text(StringId::SortWheelDirection); direction.enabled = ordered;
         direction.shortcut = ordered ? DirectionLabel(sort_order, sort_desc) : std::wstring{};
         for (int i = 0; i < 2; ++i) {
-            ui::FluentMenuItem item;
+            ui::GlassMenuItem item;
             item.command = 11 + i; item.text = DirectionLabel(sort_order, i == 1);
             item.radio_group = true; item.radio = item.checked = sort_desc == (i == 1);
             direction.children.push_back(std::move(item));
         }
         items.push_back(std::move(direction));
-        ui::FluentMenuItem folders;
+        ui::GlassMenuItem folders;
         constexpr StringId folder_labels[] = {StringId::SortWheelFolderTop, StringId::SortWheelFolderMixed, StringId::SortWheelFolderFollow};
         folders.text = Text(StringId::SortWheelFolders); folders.enabled = ordered;
         folders.shortcut = ordered ? Text(folder_labels[static_cast<int>(folder_order)]) : std::wstring{};
         for (int i = 0; i < app::kGlobalSearchFoldersCount; ++i) {
-            ui::FluentMenuItem item;
+            ui::GlassMenuItem item;
             item.command = 21 + i; item.text = Text(folder_labels[i]);
             item.radio_group = true; item.radio = item.checked = static_cast<int>(folder_order) == i;
             folders.children.push_back(std::move(item));
@@ -1408,8 +1408,8 @@ struct GlobalSearchWindow::Impl {
     void GroupMenu() {
         if (command_mode || !EnsureTarget() || !result_menu.Create(hwnd, &compositor, scale)) return;
         result_menu.SetTheme(dark, accent_color);
-        std::vector<ui::FluentMenuItem> items;
-        ui::FluentMenuItem heading;
+        std::vector<ui::GlassMenuItem> items;
+        ui::GlassMenuItem heading;
         heading.heading = true; heading.text = Text(StringId::GroupBy); heading.shortcut = L"Alt+G";
         items.push_back(std::move(heading));
         constexpr StringId details[] = {StringId::GlobalSearchGroupMatchDesc, StringId::GlobalSearchGroupTypeDesc,
@@ -1417,7 +1417,7 @@ struct GlobalSearchWindow::Impl {
             StringId::GlobalSearchGroupNoneDesc};
         for (int i = 0; i < app::kGlobalSearchGroupCount; ++i) {
             const auto group = static_cast<app::GlobalSearchGroup>(i);
-            ui::FluentMenuItem item;
+            ui::GlassMenuItem item;
             item.command = 31 + i; item.text = Text(GroupLabel(group));
             item.detail = group == app::GlobalSearchGroup::Match && content_mode ? Text(StringId::GlobalSearchGroupNoneDesc) : Text(details[i]);
             item.radio_group = true; item.radio = item.checked = group == group_by;
@@ -1425,7 +1425,7 @@ struct GlobalSearchWindow::Impl {
         }
         if (context.show_apps && !content_mode) {
             items.back().separator_after = true;
-            ui::FluentMenuItem apps_first;
+            ui::GlassMenuItem apps_first;
             apps_first.command = 41; apps_first.text = Text(StringId::GlobalSearchAppsFirst);
             apps_first.toggle = true; apps_first.checked = context.apps_first;
             items.push_back(std::move(apps_first));
@@ -1433,7 +1433,7 @@ struct GlobalSearchWindow::Impl {
         if (FoldableGroups()) {
             items.back().separator_after = true;
             const bool all_closed = std::all_of(groups.begin(), groups.end(), [&](const Group& g) { return !g.foldable || Collapsed(g.key); });
-            ui::FluentMenuItem fold;
+            ui::GlassMenuItem fold;
             fold.command = 40; fold.text = Text(all_closed ? StringId::GlobalSearchExpandAll : StringId::GlobalSearchCollapseAll);
             fold.shortcut = all_closed ? L"Ctrl+\x2192" : L"Ctrl+\x2190";
             items.push_back(std::move(fold));
@@ -2909,9 +2909,9 @@ struct GlobalSearchWindow::Impl {
         if (selected < 0 || selected >= static_cast<int>(rows.size()) || stale) return;
         if (!EnsureTarget() || !result_menu.Create(hwnd, &compositor, scale)) return;
         result_menu.SetTheme(dark, accent_color);
-        std::vector<ui::FluentMenuItem> items;
+        std::vector<ui::GlassMenuItem> items;
         const auto add = [&](int id, StringId text, const wchar_t* glyph, const wchar_t* shortcut = L"") {
-            ui::FluentMenuItem item;
+            ui::GlassMenuItem item;
             item.command = id; item.text = Text(text); item.glyph = glyph; item.shortcut = shortcut;
             items.push_back(std::move(item));
         };
@@ -2925,8 +2925,8 @@ struct GlobalSearchWindow::Impl {
         if (handoff) add(6, StringId::GlobalSearchHandoff, L"\xE721", L"Shift+Enter");
         const auto menu_generation = generation;
         const auto menu_path = rows[static_cast<size_t>(selected)].path;
-        point.x -= ui::FluentMenu::kShadowMargin;
-        point.y -= ui::FluentMenu::kShadowMargin;
+        point.x -= ui::GlassMenu::kShadowMargin;
+        point.y -= ui::GlassMenu::kShadowMargin;
         result_menu_open = true;
         ui::local_menu_glass::Configure(result_menu, compositor, false);
         const int chosen = result_menu.TrackPopup(point, std::move(items));

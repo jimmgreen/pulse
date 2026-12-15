@@ -20,7 +20,7 @@
 #include "../common/localization.h"
 #include "../ui/edit_host.h"
 #include "../ui/edit_choice_navigation.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/settings_page_ids.h"
 #include "../ui/typography.h"
 #include "../ui/ui_motion.h"
@@ -936,7 +936,7 @@ bool HasTip(ui::AiPanelPart part) {
            part == P::MenuReset || part == P::MenuSlider || AiVoiceHasTip(part);
 }
 
-// The model list: the shared FluentMenu (the dropdown of Pulse's other menus),
+// The model list: the shared GlassMenu (the dropdown of Pulse's other menus),
 // under the model button or the 思考强度 popover's 「model ›」. The popover
 // stays open behind it.
 void PickModel(AppState& s, const D2D1_RECT_F& box) {
@@ -946,9 +946,9 @@ void PickModel(AppState& s, const D2D1_RECT_F& box) {
     // Before the service listed anything: the chosen one alone.
     const std::vector<std::string> alone{CurrentModel()};
     const std::vector<std::string> rows = listed.empty() ? alone : listed;
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     {
-        ui::FluentMenuItem head;
+        ui::GlassMenuItem head;
         head.heading = true;
         head.enabled = false;   // a caption: never hovered or picked
         head.text = Text(I::AiAsstModelHeading);
@@ -956,7 +956,7 @@ void PickModel(AppState& s, const D2D1_RECT_F& box) {
     }
     const std::string current = CurrentModel();
     for (size_t i = 0; i < rows.size(); ++i) {
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = static_cast<int>(i) + 1;
         item.text = json::Wide(rows[i]);
         item.checked = rows[i] == current;
@@ -971,7 +971,7 @@ void PickModel(AppState& s, const D2D1_RECT_F& box) {
     items.back().separator_after = true;
     constexpr int kManage = 100000;
     {
-        ui::FluentMenuItem manage;
+        ui::GlassMenuItem manage;
         manage.command = kManage;
         manage.text = Text(I::AiAsstServiceSettings);
         manage.glyph = L"\xE713";
@@ -1006,16 +1006,16 @@ void RegenMenu(AppState& s, int block) {
     std::vector<std::string> others;
     for (const std::string& m : Listed())
         if (m != current && others.size() < 2) others.push_back(m);
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     const auto heading = [&](I id) {
-        ui::FluentMenuItem h;
+        ui::GlassMenuItem h;
         h.heading = true;
         h.enabled = false;
         h.text = Text(id);
         items.push_back(std::move(h));
     };
     const auto row = [&](int command, I id, const wchar_t* glyph) {
-        ui::FluentMenuItem it;
+        ui::GlassMenuItem it;
         it.command = command;
         it.text = Text(id);
         it.glyph = glyph;
@@ -1028,7 +1028,7 @@ void RegenMenu(AppState& s, int block) {
     items.back().separator_after = true;
     heading(I::AiRegenModel);
     for (size_t i = 0; i < others.size(); ++i) {
-        ui::FluentMenuItem it;
+        ui::GlassMenuItem it;
         it.command = kModel0 + static_cast<int>(i);
         it.text = json::Wide(others[i]);
         it.glyph = L"\xE950";
@@ -1616,7 +1616,7 @@ bool AiAssistantIsOpen(const AppState& s) { return s.aiAssistant.open; }
 void AiChipContextMenu(AppState& s, POINT screen_pt) {
     if (!AiAssistantEnabled(s) || !EnsureMenu(s)) return;
     s.menu->SetTheme(s.darkMode, s.accentColor);
-    std::vector<ui::FluentMenuItem> items(2);
+    std::vector<ui::GlassMenuItem> items(2);
     items[0].command = 1;
     items[0].text = Text(s.aiAssistant.open ? I::AiChipCollapse : I::AiChipOpen);
     items[0].glyph = L"\xF5C2";
@@ -2339,10 +2339,10 @@ bool AiAssistantContextMenu(AppState& s, int x, int y) {
     if (!target && !has && (block < 0 || !view.OverText(fx, fy))) return false;
     if (!EnsureMenu(s)) return false;
     if (a.menu_open || AiVoiceMenuOpen(s)) CloseMenu(s);
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     items.reserve(8);   // `add` hands out pointers into it
     const auto add = [&](int command, std::wstring text, const wchar_t* glyph, const wchar_t* key = L"") {
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = command;
         item.text = std::move(text);
         item.glyph = glyph;
@@ -2365,7 +2365,7 @@ bool AiAssistantContextMenu(AppState& s, int x, int y) {
         add(10, Text(I::Copy), L"\xE8C8", L"Ctrl+C");
         add(11, Text(I::AiMenuCopyMarkdown), L"\xE943")->separator_after = true;
         add(12, Text(I::AiMenuSelectAnswer), L"\xE8B3", L"Ctrl+A");
-        ui::FluentMenuItem* quote = add(13, Text(I::AiMenuQuote), L"\xE8BD");
+        ui::GlassMenuItem* quote = add(13, Text(I::AiMenuQuote), L"\xE8BD");
         quote->enabled = has;
         if (!query.empty()) {
             quote->separator_after = true;

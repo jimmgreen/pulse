@@ -25,7 +25,7 @@ static bool CheckMediaMenuCommands() {
     auto view = mc::Resolve(prefs, path, 2);
     const auto fields = mc::FieldList(2, view, true);
     const auto music = mc::Build(prefs, path, 2, 0, 0, true, fields);
-    auto row = [](const auto& rows, int slot) -> const FluentMenuItem* {
+    auto row = [](const auto& rows, int slot) -> const GlassMenuItem* {
         for (const auto& r : rows) if (r.command == mc::kField + kMediaSlotBase + slot) return &r;
         return nullptr;
     };
@@ -113,16 +113,16 @@ static bool CheckMixedModels(const std::filesystem::path& root) {
 }
 
 // Exercise the native popup message loop, without moving the system pointer.
-static bool CheckMediaMenuInput(FluentMenu& menu, Compositor& compositor) {
+static bool CheckMediaMenuInput(GlassMenu& menu, Compositor& compositor) {
     namespace mc = app::media_menu;
     app::AppPrefs prefs;
     const std::wstring path = L"C:\\music";
     const auto fields = mc::FieldList(2, mc::Resolve(prefs, path, 2), true);
     auto rows = [&] { return mc::Build(prefs, path, 2, UINT32_MAX, 0, true, fields); };
-    FluentMenuModel model;
+    GlassMenuModel model;
     model.SetItems(rows());
     model.Layout(compositor.DwriteFactory(), 1.f);
-    struct Probe { FluentMenu* popup; FluentMenuModel* model; };
+    struct Probe { GlassMenu* popup; GlassMenuModel* model; };
     static thread_local Probe probe;
     probe = {&menu, &model};
     std::vector<int> toggled;
@@ -196,7 +196,7 @@ struct ColumnResizeUiTest {
                     return true;
                 };
                 {
-                    FluentMenu menu;
+                    GlassMenu menu;
                     check(menu.Create(hwnd, &compositor, 1.0f), "create native column menu");
                     if (GetEnvironmentVariableW(L"PULSE_MEDIA_MENU_INPUT", nullptr, 0))
                         check(CheckMediaMenuInput(menu, compositor), "native popup: two live toggles then drag without a third toggle");

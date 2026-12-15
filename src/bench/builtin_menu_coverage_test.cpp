@@ -32,9 +32,9 @@ std::vector<int> Tab::SelectedIndices() const { std::abort(); }
 namespace {
 using namespace pulse;
 using namespace pulse::app;
-using Menu = std::vector<ui::FluentMenuItem>;
-ui::FluentMenuItem Row(int command) {
-    ui::FluentMenuItem row; row.command = command; row.text = L"fixture"; return row;
+using Menu = std::vector<ui::GlassMenuItem>;
+ui::GlassMenuItem Row(int command) {
+    ui::GlassMenuItem row; row.command = command; row.text = L"fixture"; return row;
 }
 bool Has(const Menu& rows, int command) {
     for (const auto& row : rows) {
@@ -52,15 +52,15 @@ bool WellFormed(const Menu& rows) {
     }
     return true;
 }
-ui::FluentMenuItem NewFlyout() {
+ui::GlassMenuItem NewFlyout() {
     auto row = Row(CmdNone); row.glyph = L"\xE710"; row.children = BuildNewMenu();
     row.children.push_back(Row(CmdShellNewBase)); return row;
 }
-ui::FluentMenuItem GitFlyout() {
+ui::GlassMenuItem GitFlyout() {
     auto row = Row(CmdNone); row.glyph = L"\xE8B7";
     row.children = {Row(kCmdGitSourceControl), Row(kCmdGitPull), Row(kCmdGitPush), Row(kCmdGitRefresh)}; return row;
 }
-ui::FluentMenuItem GitFlyoutBranchGlyph() {
+ui::GlassMenuItem GitFlyoutBranchGlyph() {
     auto row = Row(CmdNone); row.glyph = L"\xF003";
     row.children = {Row(kCmdGitSourceControl), Row(kCmdGitHistory), Row(kCmdGitBranches),
                     Row(kCmdGitSync), Row(kCmdGitPull), Row(kCmdGitPush), Row(kCmdGitRefresh)};

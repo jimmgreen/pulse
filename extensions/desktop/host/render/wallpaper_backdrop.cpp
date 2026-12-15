@@ -2036,7 +2036,7 @@ bool WallpaperBackdrop::DrawMenuMaterial(ID2D1DeviceContext* dc, const D2D1_RECT
         const float floor_extra = (external_live && external_live->sharp_bmp) ? 0.10f : 0.0f;
         const text_contrast::Srgb veil_rgb = dark ? text_contrast::Srgb{0.11f, 0.115f, 0.135f}
                                                   : text_contrast::Srgb{0.975f, 0.98f, 0.99f};
-        // The inks FluentMenu uses on glass (white .94 / near-black .92).
+        // The inks GlassMenu uses on glass (white .94 / near-black .92).
         const uint32_t ink = dark ? 0xF0FFFFFFu : 0xEB0F1217u;
         const float floor_a = (dark ? 0.28f : 0.32f) + 0.08f * op_k + 0.04f * user_frost + floor_extra;
         const float veil_a = text_contrast::SolveGlassVeilAlpha(behind, veil_rgb, ink, tcfg.vibrancy,

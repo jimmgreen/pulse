@@ -251,7 +251,7 @@ private:
     void RenderTheme(ID2D1DeviceContext* dc, const Theme& theme, const std::function<void(std::wstring_view, const D2D1_RECT_F&,
                      IDWriteTextFormat*, const D2D1_COLOR_F&, DWRITE_TEXT_ALIGNMENT)>& text_at);
     Hit HitTestTheme(float x, float y) const;
-    // Transparent border around the card for the drop shadow (FluentMenu's
+    // Transparent border around the card for the drop shadow (GlassMenu's
     // kShadowMargin); 0 when the swap chain is opaque.
     float Margin() const noexcept { return static_cast<float>(margin_); }
     D2D1_RECT_F CardRect() const;

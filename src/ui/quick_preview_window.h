@@ -12,7 +12,7 @@
 #include "tree_view.h"
 #include "preview_handler_host.h"
 #include "window_material.h"
-#include "fluent_menu.h"
+#include "glass_menu.h"
 #include "video_preview.h"
 #include "audio_waveform.h"
 #include "quick_preview_command.h"
@@ -224,7 +224,7 @@ private:
     float PlaybackVolume() const noexcept { return static_cast<float>(options_.volume_percent) / 100.0f; }
     void FinishPlaybackVolumeDrag();
     void DragPlaybackVolume(float x);
-    std::vector<FluentMenuItem> PlaybackTrackItems(bool subtitles, const VideoPreview::State& state) const;
+    std::vector<GlassMenuItem> PlaybackTrackItems(bool subtitles, const VideoPreview::State& state) const;
     void ShowPlaybackTracks(bool subtitles, POINT point);
     bool PlaybackWheel(POINT client, float steps);  // wheel over the volume controls
     // Card shown instead of a black frame when no decoder handles the video track.
@@ -852,7 +852,7 @@ private:
     HWND find_edit_ = nullptr;
     HFONT find_edit_font_ = nullptr;
     HBRUSH find_edit_brush_ = nullptr;
-    FluentMenu text_menu_;
+    GlassMenu text_menu_;
     glass::Painter find_painter_;
 };
 

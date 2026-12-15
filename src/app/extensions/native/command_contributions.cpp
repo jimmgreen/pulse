@@ -276,8 +276,8 @@ std::vector<CommandInfo> AllCommandEntries(AppState& owner, bool* waiting_for_se
     std::erase_if(result, [&owner](const CommandInfo& info) { return !CommandVisible(owner, info.identity); });
     return result;
 }
-ui::FluentMenuItem Row(const CommandInfo& info) {
-    ui::FluentMenuItem row;
+ui::GlassMenuItem Row(const CommandInfo& info) {
+    ui::GlassMenuItem row;
     row.command = info.token; row.text = Wide(info.title); row.tooltip = Wide(info.identity);
     if (info.identity.starts_with("native:")) row.placement_key = Wide(info.identity);
     row.enabled = info.enabled;
@@ -383,7 +383,7 @@ struct ExtensionShortcutProviderRegistrar {
         app::SetExtensionShortcutProvider(&CollectExtensionShortcuts);
     }
 } g_extension_shortcut_provider_registrar;
-void AssignGroupIcon(ui::FluentMenuItem& parent, uint32_t group_icon, const std::string& package_id) {
+void AssignGroupIcon(ui::GlassMenuItem& parent, uint32_t group_icon, const std::string& package_id) {
     if (group_icon != 0) {
         if (ui::IsCustomExtensionIcon(group_icon)) parent.custom_icon = group_icon;
         else parent.vector_icon = ui::StoreIconFromId(group_icon);
@@ -503,9 +503,9 @@ std::vector<PackageCommandSummary> KnownPackageCommands(AppState& owner, size_t 
     }
     return out;
 }
-std::vector<ui::FluentMenuItem> CommandRows(AppState& owner, std::wstring_view query) {
+std::vector<ui::GlassMenuItem> CommandRows(AppState& owner, std::wstring_view query) {
     ContextMenuHookRegistry::Instance().ClearOwnerEphemeral(owner.hwnd);
-    std::vector<ui::FluentMenuItem> rows;
+    std::vector<ui::GlassMenuItem> rows;
     for (const auto& info : AllCommandEntries(owner)) {
         if (!info.enabled) continue;
         auto row = Row(info);
@@ -516,7 +516,7 @@ std::vector<ui::FluentMenuItem> CommandRows(AppState& owner, std::wstring_view q
     }
     return rows;
 }
-std::vector<ui::FluentMenuItem> ContextMenuCommandRows(AppState& owner, bool* waiting_for_seven_zip,
+std::vector<ui::GlassMenuItem> ContextMenuCommandRows(AppState& owner, bool* waiting_for_seven_zip,
                                                      std::string_view only_package, bool any_selection) {
     std::vector<CommandInfo> commands;
     for (auto& info : AllCommandEntries(owner, waiting_for_seven_zip, only_package, !any_selection)) {
@@ -526,8 +526,8 @@ std::vector<ui::FluentMenuItem> ContextMenuCommandRows(AppState& owner, bool* wa
         if (!owner.ctxMenuPrefs.ExtensionCommandVisible(info.identity)) continue;
         commands.push_back(std::move(info));
     }
-    std::vector<ui::FluentMenuItem> rows;
-    auto push_with_separators = [](std::vector<ui::FluentMenuItem>& dst, ui::FluentMenuItem&& row, uint32_t flags) {
+    std::vector<ui::GlassMenuItem> rows;
+    auto push_with_separators = [](std::vector<ui::GlassMenuItem>& dst, ui::GlassMenuItem&& row, uint32_t flags) {
         if ((flags & PULSE_COMMAND_SEPARATOR_BEFORE) != 0 && !dst.empty()) dst.back().separator_after = true;
         dst.push_back(std::move(row));
     };
@@ -545,7 +545,7 @@ std::vector<ui::FluentMenuItem> ContextMenuCommandRows(AppState& owner, bool* wa
             continue;
         }
         if (placement == app::ExtensionMenuPlacement::Submenu) {
-            std::vector<ui::FluentMenuItem> members;
+            std::vector<ui::GlassMenuItem> members;
             uint32_t group_icon = 0;
             bool same_nonempty_group = !head.group.empty();
             for (size_t k = i; k < commands.size(); ++k) {
@@ -557,14 +557,14 @@ std::vector<ui::FluentMenuItem> ContextMenuCommandRows(AppState& owner, bool* wa
                 row.detail = Wide(commands[k].detail);
                 push_with_separators(members, std::move(row), commands[k].flags);
             }
-            ui::FluentMenuItem parent;
+            ui::GlassMenuItem parent;
             parent.text = same_nonempty_group ? Wide(head.group) : PackageDisplayName(head.package);
             parent.placement_key = L"native-group:" + Wide(head.package);
             AssignGroupIcon(parent, group_icon, head.package);
             parent.group_tint = parent.group_start = parent.group_end = true;
             if (const int command = SettingsCommand(owner, head.package)) {
                 if (!members.empty()) members.back().separator_after = true;
-                ui::FluentMenuItem settings;
+                ui::GlassMenuItem settings;
                 settings.command = command; settings.text = l10n::Get(l10n::StringId::Settings);
                 settings.vector_icon = ui::StoreIcon::Gear;
                 members.push_back(std::move(settings));
@@ -580,7 +580,7 @@ std::vector<ui::FluentMenuItem> ContextMenuCommandRows(AppState& owner, bool* wa
             push_with_separators(rows, std::move(row), head.flags);
             continue;
         }
-        std::vector<ui::FluentMenuItem> members;
+        std::vector<ui::GlassMenuItem> members;
         bool submenu = false;
         uint32_t group_icon = 0;
         for (size_t k = i; k < commands.size(); ++k) {
@@ -593,14 +593,14 @@ std::vector<ui::FluentMenuItem> ContextMenuCommandRows(AppState& owner, bool* wa
             push_with_separators(members, std::move(row), commands[k].flags);
         }
         if (submenu) {
-            ui::FluentMenuItem parent;
+            ui::GlassMenuItem parent;
             parent.text = Wide(head.group);
             parent.placement_key = L"native-group:" + Wide(head.package) + L":" + Wide(head.group);
             AssignGroupIcon(parent, group_icon, head.package);
             parent.group_tint = parent.group_start = parent.group_end = true;
             if (const int command = SettingsCommand(owner, head.package)) {
                 if (!members.empty()) members.back().separator_after = true;
-                ui::FluentMenuItem settings;
+                ui::GlassMenuItem settings;
                 settings.command = command; settings.text = l10n::Get(l10n::StringId::Settings);
                 settings.vector_icon = ui::StoreIcon::Gear;
                 members.push_back(std::move(settings));
@@ -608,7 +608,7 @@ std::vector<ui::FluentMenuItem> ContextMenuCommandRows(AppState& owner, bool* wa
             parent.children = std::move(members);
             rows.push_back(std::move(parent));
         } else {
-            ui::FluentMenuItem caption;
+            ui::GlassMenuItem caption;
             caption.heading = true; caption.text = Wide(head.group);
             caption.placement_key = L"native-caption:" + std::to_wstring(head.package.size()) +
                                     L":" + Wide(head.package) + Wide(head.group);
@@ -866,14 +866,14 @@ std::wstring CommandIdentity(AppState& owner, int token) {
     const auto identity = CommandsAdapter::Identity(owner.hwnd, token);
     return CommandVisible(owner, identity) ? Wide(identity) : std::wstring{};
 }
-std::vector<ui::FluentMenuItem> PinnedCommandRows(AppState& owner) {
+std::vector<ui::GlassMenuItem> PinnedCommandRows(AppState& owner) {
     const auto commands = AllCommandEntries(owner);
     ApplyToolbarSuggestions(owner, commands);
-    std::vector<ui::FluentMenuItem> rows;
+    std::vector<ui::GlassMenuItem> rows;
     for (const auto& id : owner.appPrefs.toolbar_tools) {
         if (!id.starts_with(L"native:")) continue;
         if (id == kDesktopAiCommandWide && !AiAssistantEnabled(owner)) continue;
-        ui::FluentMenuItem row; row.text = id; row.enabled = false; row.tooltip = id;
+        ui::GlassMenuItem row; row.text = id; row.enabled = false; row.tooltip = id;
         for (const auto& command : commands) if (Wide(command.identity) == id) { row = Row(command); break; }
         rows.push_back(std::move(row));
     }

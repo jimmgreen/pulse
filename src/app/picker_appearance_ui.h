@@ -1,6 +1,6 @@
 #pragma once
 #include "picker_appearance.h"
-#include "../ui/FluentTokens.h"
+#include "../ui/GlassTokens.h"
 
 namespace pulse::app {
 inline PickerAppearanceColors ResolveSystemPickerAppearanceColors(const PickerAppearanceSnapshot& appearance) noexcept {

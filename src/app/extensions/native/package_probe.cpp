@@ -106,7 +106,7 @@ bool RunPackageProbe(AppState& owner, const std::wstring& directory) {
                 auto rows = CommandRows(owner);
                 bool commands_ok = rows.size() == 3 && CommandRows(owner, L"解压").size() == 2;
                 const int token = rows.empty() ? 0 : rows.front().command;
-                ui::FluentMenu menu;
+                ui::GlassMenu menu;
                 commands_ok = commands_ok && menu.Create(owner.hwnd, &owner.compositor, owner.scale) &&
                     menu.SaveDebugSnapshot((output / "archive-commands.png").c_str(), BuildToolbarMoreItems(owner));
                 DispatchMenuCommand(owner, token + 0x10000000);
@@ -184,7 +184,7 @@ bool RunPackageProbe(AppState& owner, const std::wstring& directory) {
     check(rows.size() == 6 && rows[0].text != rows[2].text && !rows[0].shortcut.empty() &&
         !rows[1].shortcut.empty() && rows[0].shortcut != rows[1].shortcut,
         "same-name packages retain distinct identities and visible open or disable actions");
-    ui::FluentMenu menu;
+    ui::GlassMenu menu;
     check(menu.Create(owner.hwnd, &owner.compositor, owner.scale) &&
         menu.SaveDebugSnapshot((output / "installed-palette.png").c_str(), rows), "capture ordinary native package entry points");
     const auto open = [&](size_t slot) {

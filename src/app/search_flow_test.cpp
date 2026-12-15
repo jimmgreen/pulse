@@ -50,7 +50,7 @@ int RunSearchManagementTest(AppState& s,const wchar_t* output) {
             return TRUE;
         },reinterpret_cast<LPARAM>(&menu));
         if(step++==0 && menu) {
-            const int y=ui::FluentMenu::kShadowMargin+static_cast<int>(99*state->scale);
+            const int y=ui::GlassMenu::kShadowMargin+static_cast<int>(99*state->scale);
             PostMessageW(menu,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(50,y));
             PostMessageW(menu,WM_LBUTTONUP,0,MAKELPARAM(50,y));
         } else {
@@ -401,7 +401,7 @@ int RunContentHistoryTest(AppState& s, const wchar_t* output) {
         }, reinterpret_cast<LPARAM>(&menu));
         KillTimer(hwnd, timer);
         if (menu) {
-            const int y = ui::FluentMenu::kShadowMargin + static_cast<int>(58 * menu_scale);
+            const int y = ui::GlassMenu::kShadowMargin + static_cast<int>(58 * menu_scale);
             PostMessageW(menu, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(80, y));
             PostMessageW(menu, WM_LBUTTONUP, 0, MAKELPARAM(80, y));
             clicked = true;
@@ -793,9 +793,9 @@ void CALLBACK DriveToolbarInteraction(HWND, UINT, UINT_PTR timer, DWORD) {
         // end, and a 5 DIP separator. Derive row height from the real window
         // so the selected density and pre-existing pointer hover do not matter.
         const float scale=p.state->scale;
-        const float row=(bounds.bottom-2*ui::FluentMenu::kShadowMargin-13*scale)/2;
+        const float row=(bounds.bottom-2*ui::GlassMenu::kShadowMargin-13*scale)/2;
         const int x=(bounds.right-bounds.left)/2;
-        const int y=static_cast<int>(ui::FluentMenu::kShadowMargin+4*scale+
+        const int y=static_cast<int>(ui::GlassMenu::kShadowMargin+4*scale+
             row*(p.menu_choice+0.5f)+(p.menu_choice?5*scale:0));
         if (!p.screenshot.empty()) p.captured = CaptureLiveMenu(menu, p.screenshot);
         p.menu_seen = true;
@@ -809,7 +809,7 @@ void CALLBACK DriveToolbarInteraction(HWND, UINT, UINT_PTR timer, DWORD) {
             static_cast<int>((toggle.filter.left+toggle.filter.right)/2),static_cast<int>((toggle.filter.top+toggle.filter.bottom)/2)));
         RedrawWindow(p.state->hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW);
         for(int hovered:{0,1,0,1}) {
-            const int hover_y=static_cast<int>(ui::FluentMenu::kShadowMargin+4*scale+row*(hovered+0.5f)+(hovered?5*scale:0));
+            const int hover_y=static_cast<int>(ui::GlassMenu::kShadowMargin+4*scale+row*(hovered+0.5f)+(hovered?5*scale:0));
             SendMessageW(menu,WM_MOUSEMOVE,0,MAKELPARAM(x,hover_y));
         }
         p.hover_processed=p.state->menu->IsOpen();
@@ -868,7 +868,7 @@ void CALLBACK DriveToolbarMenuDrag(HWND,UINT,UINT_PTR timer,DWORD) {
     KillTimer(nullptr,timer);p.seen=true;
     RECT bounds{};GetClientRect(menu,&bounds);
     const int x=(bounds.right-bounds.left)/2;
-    const int y=static_cast<int>(ui::FluentMenu::kShadowMargin+16*p.state->scale);
+    const int y=static_cast<int>(ui::GlassMenu::kShadowMargin+16*p.state->scale);
     if(!p.screenshot.empty())CaptureLiveMenu(menu,p.screenshot);
     SendMessageW(menu,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(x,y));
     SendMessageW(menu,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(x+static_cast<int>(5*p.state->scale),y));
@@ -1141,7 +1141,7 @@ int RunToolbarInteractionTest(AppState& s, const wchar_t* output) {
             ToolbarMenuDragProbe probe;probe.state=&s;probe.started=GetTickCount64();
             toolbar_menu_drag_probe=&probe;
             const auto timer=SetTimer(nullptr,0,150,DriveToolbarMenuDrag);
-            ui::FluentMenuItem item;item.command=35099;item.text=L"Toolbar click fixture";item.drag_command=1;
+            ui::GlassMenuItem item;item.command=35099;item.text=L"Toolbar click fixture";item.drag_command=1;
             POINT anchor=first;ClientToScreen(s.hwnd,&anchor);
             const int result=s.menu->TrackPopup(anchor,{item});
             KillTimer(nullptr,timer);toolbar_menu_drag_probe=nullptr;
@@ -1454,7 +1454,7 @@ static int RunAddressContextMenuTest(AppState& s, const wchar_t* output) {
         g_address_menu_probe = nullptr;
         check(probe.fluent_open && !probe.native_menu_found &&
               s.addressEditing && s.hwndAddressEdit && IsWindowVisible(s.hwndAddressEdit),
-              "right-clicking blank address bar opens FluentMenu and Edit address activates editor");
+              "right-clicking blank address bar opens GlassMenu and Edit address activates editor");
     }
 
     // 2. Edit-mode context menu state transitions & visual debug snapshots.
@@ -1511,7 +1511,7 @@ static int RunAddressContextMenuTest(AppState& s, const wchar_t* output) {
         SendMessageW(s.hwndAddressEdit, EM_GETSEL, reinterpret_cast<WPARAM>(&s0), reinterpret_cast<LPARAM>(&s1));
         check(p_all.fluent_open && !p_all.native_menu_found && p_all.editor_kept_alive &&
               s.addressEditing && s0 == 0 && s1 == 13,
-              "WM_CONTEXTMENU opens FluentMenu (never #32768), keeps editor alive, and Select all selects text");
+              "WM_CONTEXTMENU opens GlassMenu (never #32768), keeps editor alive, and Select all selects text");
 
         AddressMenuProbe p_del;
         invoke_key(L'D', p_del);
@@ -1558,7 +1558,7 @@ static int RunAddressContextMenuTest(AppState& s, const wchar_t* output) {
         KillTimer(nullptr, timer);
         g_address_menu_probe = nullptr;
         check(p_search.fluent_open && !p_search.native_menu_found && s.addressSearching,
-              "address search editor also uses FluentMenu and stays active after Esc dismiss");
+              "address search editor also uses GlassMenu and stays active after Esc dismiss");
         HideAddressEditor(s, false);
     }
 

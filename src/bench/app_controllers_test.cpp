@@ -23,7 +23,7 @@
 #include "../common/path_utils.h"
 #include "../ui/panel_metrics.h"
 #include "../ui/window_effect_support.h"
-#include "../ui/FluentTokens.h"
+#include "../ui/GlassTokens.h"
 #include "../index/index_client.h"
 #include "../index/network_agent_client.h"
 #include "../app/entry_sort.h"
@@ -1384,8 +1384,8 @@ bool TestOpenWithFlyoutReplacesStatic() {
     controller.CompleteStaticVerbs(L".dwg", {edit, open_as, promoted, second}, controller.cache_generation());
     controller.StartQuery(prefs, nullptr, {L"C:\\a.dwg"}, false, L".dwg", false,
         [](const auto& path) { return path; }, {});
-    auto find = [](const std::vector<pulse::ui::FluentMenuItem>& rows,
-                   const std::wstring& text) -> const pulse::ui::FluentMenuItem* {
+    auto find = [](const std::vector<pulse::ui::GlassMenuItem>& rows,
+                   const std::wstring& text) -> const pulse::ui::GlassMenuItem* {
         for (const auto& row : rows)
             if (row.text == text) return &row;
         return nullptr;
@@ -3152,7 +3152,7 @@ int wmain(int argc, wchar_t** argv) {
         17, com_items, GetTickCount64());
     passed &= Report("context menu final COM snapshot finishes the session",
         completion.accepted && !completion.partial && completion.cache_key == L".txt");
-    pulse::ui::FluentMenuItem base_item;
+    pulse::ui::GlassMenuItem base_item;
     base_item.command = 1;
     base_item.text = L"Base";
     bool prefs_changed = false;
@@ -3164,7 +3164,7 @@ int wmain(int argc, wchar_t** argv) {
         for (const auto& row : display)
             com_key = com_key || (row.text == L"Custom action" && row.mnemonic == L'U');
         passed &= Report("context menu keeps the Explorer access key on merged COM rows", com_key);
-        std::vector<pulse::ui::FluentMenuItem> rows;
+        std::vector<pulse::ui::GlassMenuItem> rows;
         pulse::app::ShellMenuEntry header;
         header.text = L"Send to";
         header.mnemonic = L'N';
@@ -3247,7 +3247,7 @@ int wmain(int argc, wchar_t** argv) {
         cache_menu.SeedComItemsFromCache();
         bool cache_changed = false;
         const auto cached_display = cache_menu.BuildDisplay(
-            cache_prefs, { pulse::ui::FluentMenuItem{} }, cache_changed);
+            cache_prefs, { pulse::ui::GlassMenuItem{} }, cache_changed);
         bool packaged_survived = false;
         for (const auto& row : cached_display)
             if (row.text == L"WinRAR") packaged_survived = true;

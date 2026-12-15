@@ -58,7 +58,7 @@
 #include "app_details_tree.h"
 #include "details_column_menu.h"
 #include "../ui/lumatext_renderer.h"
-#include "../ui/fluent_menu.h"
+#include "../ui/glass_menu.h"
 #include "../ui/toolbar_picker.h"
 #include "../ui/drag_drop.h"
 #include "../ops/virtual_file_drop.h"
@@ -164,15 +164,15 @@ std::wstring TabListParent(const AppState& state, size_t index) {
 // or 收进列表): 「N 个标签」, Ctrl+1..9 on the first nine, the parent folder
 // under same-named tabs, × on hover, then 新建标签. Otherwise only the tabs
 // the strip could not show.
-std::vector<ui::FluentMenuItem> BuildTitleTabOverflowItems(AppState& state) {
+std::vector<ui::GlassMenuItem> BuildTitleTabOverflowItems(AppState& state) {
     const auto vm = BuildVm(state, false);
     const auto hidden = state.renderer.HiddenTitleTabs(vm, static_cast<float>(state.compositor.Width()));
     size_t open = 0;
     for (const auto& tab : vm.tabs) open += tab.hidden ? 0 : 1;
     const bool full = !hidden.empty() && hidden.size() == open;
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     if (full) {
-        ui::FluentMenuItem head;
+        ui::GlassMenuItem head;
         head.heading = true;
         wchar_t buf[64]{};
         swprintf_s(buf, l10n::Get(l10n::StringId::TabListCount).c_str(), static_cast<int>(open));
@@ -183,7 +183,7 @@ std::vector<ui::FluentMenuItem> BuildTitleTabOverflowItems(AppState& state) {
     for (const int index : hidden) {
         if (index < 0 || static_cast<size_t>(index) >= vm.tabs.size()) continue;
         const auto& tab = vm.tabs[static_cast<size_t>(index)];
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = index + 1;
         item.text = tab.title;
         item.glyph = tab.pinned ? L"\xE718" : L"\xE8B7";
@@ -211,7 +211,7 @@ std::vector<ui::FluentMenuItem> BuildTitleTabOverflowItems(AppState& state) {
     }
     if (full && !items.empty()) {
         items.back().separator_after = true;
-        ui::FluentMenuItem add;
+        ui::GlassMenuItem add;
         add.command = kTabListNewTab;
         add.text = l10n::Get(l10n::StringId::TabListNew);
         add.glyph = L"\xE710";
@@ -219,7 +219,7 @@ std::vector<ui::FluentMenuItem> BuildTitleTabOverflowItems(AppState& state) {
         items.push_back(std::move(add));
         // 恢复关闭的标签 (or the window closed last, as Ctrl+Shift+T) and 关闭其他标签.
         const auto reopen = app::NextToReopen(state.core.closed_tabs, state.core.closed_windows);
-        ui::FluentMenuItem restore;
+        ui::GlassMenuItem restore;
         restore.command = kTabListRestore;
         restore.text = l10n::Get(reopen == app::ReopenKind::Window ? l10n::StringId::ActReopenClosed
                                                                    : l10n::StringId::TabListRestore);
@@ -229,7 +229,7 @@ std::vector<ui::FluentMenuItem> BuildTitleTabOverflowItems(AppState& state) {
         items.push_back(std::move(restore));
         size_t closable = 0;
         for (const auto& tab : vm.tabs) closable += (!tab.hidden && !tab.active && !tab.pinned) ? 1 : 0;
-        ui::FluentMenuItem others;
+        ui::GlassMenuItem others;
         others.command = kTabListCloseOthers;
         others.text = l10n::Get(l10n::StringId::TabListCloseOthers);
         others.glyph = L"\xE711";
@@ -239,7 +239,7 @@ std::vector<ui::FluentMenuItem> BuildTitleTabOverflowItems(AppState& state) {
         if (open > 8) {
             // Many tabs (mockup .tip): where to give them a row of their own.
             items.back().separator_after = true;
-            ui::FluentMenuItem tip;
+            ui::GlassMenuItem tip;
             tip.command = kTabListTip;
             tip.text = l10n::Get(l10n::StringId::TabListTip);
             tip.glyph = L"\xE713";
@@ -320,9 +320,9 @@ void ShowTitleButtonMenu(AppState& state, int kind, POINT anchor) {
     for (size_t i = 0; i < shown.size(); ++i)
         if (buttons[shown[i]].id == app::kTitleButtonIds[static_cast<size_t>(kind)]) at = i;
     if (at == shown.size()) return;
-    std::vector<ui::FluentMenuItem> items;
+    std::vector<ui::GlassMenuItem> items;
     const auto add = [&](int command, std::wstring text, bool enabled, bool separator_after = false) {
-        ui::FluentMenuItem item;
+        ui::GlassMenuItem item;
         item.command = command;
         item.text = std::move(text);
         item.enabled = enabled;
@@ -383,7 +383,7 @@ void ShowTitleTabOverflow(AppState& state, POINT anchor, const RECT* button) {
         tab_rows += (item.command > 0 && item.command < kTabListClose) ? 1 : 0;
         full = full || item.command == kTabListNewTab;
     }
-    ui::FluentMenu::FilterFn filter;
+    ui::GlassMenu::FilterFn filter;
     if (full && tab_rows > 8) {
         filter = [all = items](const std::wstring& query) {
             if (query.empty()) return all;
@@ -392,7 +392,7 @@ void ShowTitleTabOverflow(AppState& state, POINT anchor, const RECT* button) {
                 return text;
             };
             const std::wstring needle = lower(query);
-            std::vector<ui::FluentMenuItem> out;
+            std::vector<ui::GlassMenuItem> out;
             for (const auto& item : all) {
                 const bool tab = item.command > 0 && item.command < kTabListClose;
                 if (tab && lower(item.text + L"\n" + item.detail).find(needle) == std::wstring::npos) continue;

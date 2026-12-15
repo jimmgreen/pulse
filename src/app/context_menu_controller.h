@@ -18,8 +18,8 @@
 
 namespace pulse::app {
 
-void InsertNativeContextRows(std::vector<ui::FluentMenuItem>& items,
-                             std::vector<ui::FluentMenuItem> rows);
+void InsertNativeContextRows(std::vector<ui::GlassMenuItem>& items,
+                             std::vector<ui::GlassMenuItem> rows);
 
 // What one reconciliation did to an open menu (ReconcileCtxDisplay).
 struct CtxReconcileStats {
@@ -38,8 +38,8 @@ struct CtxReconcileStats {
 // user's call (管理右键项). The shown rows keep their separators, except that
 // the last one gains one before appended rows. With `append_late` off the
 // late rows are only counted (withheld) and the shown rows just patched.
-std::vector<ui::FluentMenuItem> ReconcileCtxDisplay(
-    const std::vector<ui::FluentMenuItem>& shown, const std::vector<ui::FluentMenuItem>& fresh,
+std::vector<ui::GlassMenuItem> ReconcileCtxDisplay(
+    const std::vector<ui::GlassMenuItem>& shown, const std::vector<ui::GlassMenuItem>& fresh,
     CtxReconcileStats* stats = nullptr, bool append_late = true);
 
 class ContextMenuController {
@@ -74,24 +74,24 @@ public:
     void Close();
     void WaitUntilReady(HWND hwnd, const std::function<void()>& pump_messages,
                         uint32_t timeout_ms = 15000);
-    std::vector<ui::FluentMenuItem> BuildDisplay(ContextMenuPrefs& prefs,
-        const std::vector<ui::FluentMenuItem>& base_items, bool& prefs_changed) const;
+    std::vector<ui::GlassMenuItem> BuildDisplay(ContextMenuPrefs& prefs,
+        const std::vector<ui::GlassMenuItem>& base_items, bool& prefs_changed) const;
     // First frame of a menu: BuildDisplay. Keeps what is on screen; while the
     // menu is open, updates go through ReconcileDisplay so no row moves.
-    std::vector<ui::FluentMenuItem> BuildOpenDisplay(ContextMenuPrefs& prefs,
-        const std::vector<ui::FluentMenuItem>& base_items, bool& prefs_changed);
+    std::vector<ui::GlassMenuItem> BuildOpenDisplay(ContextMenuPrefs& prefs,
+        const std::vector<ui::GlassMenuItem>& base_items, bool& prefs_changed);
     // The current rows mapped onto the open menu (ReconcileCtxDisplay). Pass
     // the result to CommitDisplay once the menu took it. Late rows wait for
     // the complete answer or kLateBatchMs after the first of them, so a cold
     // menu grows in one step rather than once per partial answer. An actively
     // targeted menu can patch existing commands without inserting new rows.
     static constexpr uint64_t kLateBatchMs = 350;
-    std::vector<ui::FluentMenuItem> ReconcileDisplay(ContextMenuPrefs& prefs, bool& prefs_changed,
+    std::vector<ui::GlassMenuItem> ReconcileDisplay(ContextMenuPrefs& prefs, bool& prefs_changed,
                                                      uint64_t now, bool allow_growth = true, bool explicit_reflow = false);
-    void CommitDisplay(std::vector<ui::FluentMenuItem> shown);
+    void CommitDisplay(std::vector<ui::GlassMenuItem> shown);
     bool TryReplaceBaseFlyout(const std::wstring& text,
-        std::vector<ui::FluentMenuItem> children, ContextMenuPrefs& prefs,
-        const std::function<bool(std::vector<ui::FluentMenuItem>)>& accept);
+        std::vector<ui::GlassMenuItem> children, ContextMenuPrefs& prefs,
+        const std::function<bool(std::vector<ui::GlassMenuItem>)>& accept);
     // True while shell rows can still arrive that the first frame could not
     // predict: no stored layout for the key, a handler that never finished
     // under it, or static verbs still being read for the first time. Such
@@ -175,7 +175,7 @@ public:
     // extension by what it adds.
     std::map<std::wstring, std::vector<std::wstring>> ComHandlerLabels() const;
 
-    void OpenMenu(std::vector<ui::FluentMenuItem> base_items);
+    void OpenMenu(std::vector<ui::GlassMenuItem> base_items);
     // Folded menu (#ctx-pin-plus). A 📌 command of the open menu: flips the
     // row between the first level and 「更多」 in `prefs` (shown as a row
     // state; the menu changes shape at its next open). `text` gets the label.
@@ -188,7 +188,7 @@ public:
     void RecordUsage(int command) const;
     std::wstring UsageKeyForCommand(int command) const;
     // A deferred provider may add rows, but may not reposition existing rows.
-    void DeferBaseItems(std::function<std::vector<ui::FluentMenuItem>()> resolve);
+    void DeferBaseItems(std::function<std::vector<ui::GlassMenuItem>()> resolve);
     bool AppendDeferredBaseItems();
     bool DeferredBaseItemsPending() const noexcept { return deferred_base_items_pending_; }
     void NotePatchedDisplay() { menu_com_items_ = com_items_; menu_static_verbs_ = static_verbs_; }
@@ -201,7 +201,7 @@ public:
         deferred_base_items_pending_ = false;
     }
     bool menu_open() const noexcept { return menu_open_; }
-    const std::vector<ui::FluentMenuItem>& base_items() const noexcept {
+    const std::vector<ui::GlassMenuItem>& base_items() const noexcept {
         return base_items_;
     }
 
@@ -239,11 +239,11 @@ private:
     std::vector<StaticVerb> menu_static_verbs_;
     bool display_snapshot_valid_ = false;
     std::wstring extension_;
-    std::vector<ui::FluentMenuItem> base_items_;
-    std::function<std::vector<ui::FluentMenuItem>()> deferred_base_items_;
+    std::vector<ui::GlassMenuItem> base_items_;
+    std::function<std::vector<ui::GlassMenuItem>()> deferred_base_items_;
     bool deferred_base_items_pending_ = false;
-    std::vector<ui::FluentMenuItem> shown_;  // rows on screen (BuildOpenDisplay)
-    std::vector<ui::FluentMenuItem> ShownWithPinnedHere(const std::vector<ui::FluentMenuItem>& fresh) const;
+    std::vector<ui::GlassMenuItem> shown_;  // rows on screen (BuildOpenDisplay)
+    std::vector<ui::GlassMenuItem> ShownWithPinnedHere(const std::vector<ui::GlassMenuItem>& fresh) const;
     // Folded menu: placements and 「最近用过」 frozen at the open, the pin
     // slots and command->row table of the menu on screen.
     ContextMenuPrefs fold_layout_;

@@ -10,7 +10,7 @@
 namespace pulse {
 struct AppState;
 namespace ui {
-struct FluentMenuItem;
+struct GlassMenuItem;
 struct SidebarGroup;
 struct SidebarItem;
 }
@@ -43,7 +43,7 @@ void SetExtensionRevisionSource(ExtensionRevisionSource source) noexcept;
 // Column menu rows for the registered providers (popup-local commands
 // kExtensionColumnToggleBase + n); empty without providers.
 inline constexpr int kExtensionColumnToggleBase = 33200;
-std::vector<ui::FluentMenuItem> BuildExtensionColumnMenuRows(const std::vector<std::wstring>& hidden,
+std::vector<ui::GlassMenuItem> BuildExtensionColumnMenuRows(const std::vector<std::wstring>& hidden,
                                                              const std::vector<std::wstring>& shown_keys);
 // The hidden list after choosing `command`; false when it is not one of those rows.
 bool ApplyExtensionColumnCommand(std::vector<std::wstring>& hidden, int command);

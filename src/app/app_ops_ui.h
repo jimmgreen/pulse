@@ -92,7 +92,7 @@ void PinAndShowOperationWindow(AppState& s);
 void HandleUndoHistoryAction(AppState& s, uint64_t task_id, bool undone, bool locate);
 void HandleOperationStatusAction(AppState& s, int action);
 void HandleOperationHistoryAction(AppState& s, uint64_t task_id, int action);
-std::vector<ui::FluentMenuItem> BuildOperationHistoryMenu(AppState& s, const std::vector<ops::OpStatus>& history);
+std::vector<ui::GlassMenuItem> BuildOperationHistoryMenu(AppState& s, const std::vector<ops::OpStatus>& history);
 void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog);
 void NoteOperationFinishedFailure(AppState& s, const ops::FinishedTask& finished);
 void DeferOperationAutoShow(AppState& s);
