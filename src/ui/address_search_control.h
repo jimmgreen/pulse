@@ -16,6 +16,9 @@ struct AddressSearchControlState {
     std::wstring scope_label;
     AddressSearchPart hover = AddressSearchPart::None;
     bool clear_glass = false;
+    // A raised glass capsule (the library lens, same glass as the chips and keycaps)
+    // instead of the inset field; the quick search window's box.
+    bool search_capsule = false;
 };
 inline AddressSearchLayout LayoutAddressSearchControl(D2D1_RECT_F field, float scale, bool options = true) {
     auto layout = LayoutAddressSearch(field, scale);
@@ -38,7 +41,9 @@ void DrawAddressSearchControl(glass::Painter& painter, ID2D1DeviceContext* dc,
     glass::ControlState field_state{};
     field_state.focused = state.focused; field_state.hovered = state.hover == AddressSearchPart::Field;
     D2D1_COLOR_F edit_fill{};
-    painter.DrawTextFieldFrame(field, field_state, true, state.clear_glass ? &edit_fill : nullptr);
+    if (!state.search_capsule ||
+        !painter.Glass().Widget(GlassWidget::Button, field, {.hovered = field_state.hovered}))
+        painter.DrawTextFieldFrame(field, field_state, true, state.clear_glass ? &edit_fill : nullptr);
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
     if (FAILED(dc->CreateSolidColorBrush(theme.text, &brush))) return;
     // Scope and mode sit inside the field's glass: quiet buttons that only gather a

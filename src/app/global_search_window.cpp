@@ -2207,6 +2207,7 @@ layout->SetDrawingEffect(accent.Get(), {static_cast<UINT32>(start), static_cast<
         AddHot(layout.scope, HotSearchScope); AddHot(layout.mode, HotMode); AddHot(layout.close, HotSearchClear);
         ui::AddressSearchControlState control;
         control.clear_glass = glass_edit;
+        control.search_capsule = true;
         control.focused = GetFocus() == edit; control.content = content_mode;
         control.current = !ScopePath().empty();
         control.scope_label = browse_folder.empty() && scope >= 0 && scope < static_cast<int>(scopes.size())

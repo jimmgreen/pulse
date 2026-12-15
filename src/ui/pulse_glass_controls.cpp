@@ -911,9 +911,9 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
         c.swatch.Render(painter, theme, rect, state);
         return true;
     case GlassWidget::Search:
-        // lg::Search 自己画悬停和按压；只在编辑时补一圈焦点光。
+        // lg::Search 自己画悬停和按压；聚焦不再补一圈强调色描边（那是 Fluent 的焦点线），
+        // 光标和库的玻璃本身就说明它在编辑。
         c.search.Render(painter, theme, rect, state);
-        if (state.focused) painter.StrokeRoundedRect(rect, radius, Opacity(accent, 0.85f), 1.6f);
         return true;
     case GlassWidget::Count:
         // 计数徽标与标签（分支 / 标记 / 键帽）：库的 lg::Badge。
