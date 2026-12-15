@@ -3,6 +3,7 @@
 #include "../ui/window_live_glass.h"
 #include "../ui/high_contrast_state.h"
 #include "../ui/window_material.h"
+#include "../ui/typography.h"
 #include <windowsx.h>
 #include <algorithm>
 #include <utility>
@@ -69,11 +70,9 @@ bool CompanionBar::Create(HINSTANCE instance) noexcept {
         nullptr, nullptr, instance_, this);
     if (!hwnd_) return false;
 
-    NONCLIENTMETRICSW ncm{};
-    ncm.cbSize = sizeof(ncm);
-    if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0)) {
-        font_ = CreateFontIndirectW(&ncm.lfMessageFont);
-    }
+    // The chips are native buttons, so they need the interface font handed to
+    // them; the system message font would ignore Settings > Interface font.
+    font_ = ui::typography::CreateEditFont(static_cast<float>(WindowDpi(hwnd_)) / 96.0f, 12.5f);
     return true;
 }
 

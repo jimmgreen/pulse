@@ -318,10 +318,12 @@ void GroupWheel::ReleaseFormats() {
 }
 
 void GroupWheel::EnsureFormats(IDWriteFactory* dwrite, IDWriteTextFormat* base) {
-    // Text follows Settings > Interface font size; the cache key carries it too.
+    // Text follows Settings > Interface font size and family; the cache key
+    // carries both, so switching the interface font rebuilds the formats.
     const float text_scale = scale_ * typography::UiFontScale();
+    const std::wstring text_family = typography::EffectiveTextFamily();
     if (f_name_ && f_small_ && f_head_ && f_seg_ &&
-        std::abs(format_scale_ - text_scale) < 0.001f) {
+        std::abs(format_scale_ - text_scale) < 0.001f && format_family_ == text_family) {
         wchar_t saved[LOCALE_NAME_MAX_LENGTH]{};
         if (SUCCEEDED(f_name_->GetLocaleName(saved, LOCALE_NAME_MAX_LENGTH)) &&
             wcscmp(saved, typography::LocaleName()) == 0) return;
@@ -332,6 +334,7 @@ void GroupWheel::EnsureFormats(IDWriteFactory* dwrite, IDWriteTextFormat* base) 
     GwRelease(f_kbd_);
     GwRelease(f_seg_);
     format_scale_ = text_scale;
+    format_family_ = text_family;
     wchar_t family[128] = L"Segoe UI";
     wchar_t locale[LOCALE_NAME_MAX_LENGTH] = L"zh-cn";
     if (base) {
