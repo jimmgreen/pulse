@@ -17,7 +17,7 @@ struct AddressSearchControlState {
     AddressSearchPart hover = AddressSearchPart::None;
     bool clear_glass = false;
     // A raised glass capsule (the library lens, same glass as the chips and keycaps)
-    // instead of the inset field; the quick search window's box.
+    // instead of the inset field; quick search and the toolbar search box.
     bool search_capsule = false;
 };
 inline AddressSearchLayout LayoutAddressSearchControl(D2D1_RECT_F field, float scale, bool options = true) {

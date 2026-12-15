@@ -6,6 +6,7 @@
 #include "../ui/batch_rename_dialog.h"
 #include "../ui/dialog_glass_link.h"
 #include "global_search_window.h"
+#include "app_hosted_edit.h"
 #include <thread>
 void Render(pulse::AppState&);
 
@@ -126,6 +127,13 @@ static int RunOwnedDialogGlassProbe(pulse::AppState& s, const std::filesystem::p
         if (!lenient && (!probe.captured || !probe.optical || !probe.field_visible || !probe.field_typed || s.compositor.TrackingFlyoutFrames())) return 26+kind;
         }
     }
+    // The toolbar search box while searching (same control as quick search's box).
+    ShowAddressSearch(s);
+    for (int i=0;i<16;++i) { Render(s); Sleep(20); }
+    probe.log<<"toolbar-search searching="<<s.addressSearching<<" saved="
+        <<s.compositor.SaveSnapshot((out/L"toolbar-search.png").c_str())<<std::endl;
+    ExitAddressSearch(s);
+    for (int i=0;i<4;++i) Render(s);
     // PULSE_TEST_SEARCH_PLAIN: no background image, the way most people run it.
     const bool plain=GetEnvironmentVariableW(L"PULSE_TEST_SEARCH_PLAIN",nullptr,0)>0;
     GlobalSearchWindow search; search.SetAppearance(dk,ui::WindowEffect::LiquidGlass,plain?std::wstring():image,s.accentColor);

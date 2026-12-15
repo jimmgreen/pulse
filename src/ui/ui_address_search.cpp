@@ -93,6 +93,7 @@ void MainRenderer::DrawAddressSearchChrome(const WindowViewModel& vm, float w, c
             ? (std::max)(drawn.close.left, drawn.close.right - 24.0f * scale_) : drawn.close.right;
         AddressSearchControlState control;
         control.clear_glass = !picker_box && painter_.GlassMode();
+        control.search_capsule = !picker_box && glass_style_.Active();
         control.focused = vm.address_searching;
         control.current = vm.address_search_current; control.content = vm.address_search_content;
         control.scope_label = vm.address_search_scope_label; control.scope_animation = vm.address_scope_animation;
@@ -141,6 +142,9 @@ void MainRenderer::DrawAddressSearchChrome(const WindowViewModel& vm, float w, c
             ? app::ChordDisplay(shortcuts.front()) : std::wstring{};
         search.trailing_keycap = keycap;
         search.suppress_text = true;
+        // Liquid glass: the same raised capsule as quick search, not the inset field.
+        search.share_glass_surface = glass_style_.Active() && !EmbeddedPickerLayout() &&
+            glass_style_.Widget(GlassWidget::Button, field, {.hovered = state.hovered});
         painter_.DrawTextField(search);
         MakeBrush(compositor_->Dc(),theme.text_secondary,brTextSecondary_);
         const float text_left=field.left+36*scale_;
