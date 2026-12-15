@@ -214,6 +214,16 @@ std::wstring UiFontFamily() {
     return g_ui_font_family;
 }
 
+std::wstring EffectiveTextFamily() {
+    std::wstring chosen;
+    {
+        std::lock_guard lock(g_family_mutex);
+        chosen = g_ui_font_family;
+    }
+    if (!chosen.empty()) return chosen;
+    return LanguageTextFamily();
+}
+
 bool IsUiFontFamilyInstalled(IDWriteFactory2* factory, std::wstring_view family) {
     if (family.empty()) return false;
     const std::wstring name(family);

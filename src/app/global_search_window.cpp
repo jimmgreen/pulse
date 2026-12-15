@@ -1885,7 +1885,7 @@ struct GlobalSearchWindow::Impl {
         }
         if (EnsureTarget()) {
             edit_format.Reset();
-            write_factory->CreateTextFormat(ui::typography::PreferredTextFamily(), nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+            write_factory->CreateTextFormat(ui::typography::EffectiveTextFamily().c_str(), nullptr, DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
                 static_cast<float>(ui::typography::EditFontPixels(scale)), l10n::LocaleName(), &edit_format);
         }
@@ -1972,8 +1972,15 @@ struct GlobalSearchWindow::Impl {
         ComPtr<IDWriteTextFormat> format;
         // Glyph icons keep their slots; text follows Settings > Interface font size.
         const bool icon_face = std::wstring_view(face).find(L"Icons") != std::wstring_view::npos;
+        const bool symbol_face = std::wstring_view(face).find(L"Symbol") != std::wstring_view::npos;
+        // Icons and symbol glyphs keep their own faces; every text run follows
+        // Settings > Interface font, including callers that still pass the
+        // historical "Segoe UI" default.
+        const std::wstring family_storage =
+            (icon_face || symbol_face) ? std::wstring() : ui::typography::EffectiveTextFamily();
+        const wchar_t* family = (icon_face || symbol_face) ? face : family_storage.c_str();
         const float text_size = icon_face ? size : size * ui::typography::UiFontScale();
-        if (FAILED(write_factory->CreateTextFormat(face, nullptr, bold ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+        if (FAILED(write_factory->CreateTextFormat(family, nullptr, bold ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, text_size, l10n::LocaleName(), &format))) return;
         format->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_EMERGENCY_BREAK : DWRITE_WORD_WRAPPING_NO_WRAP);
         format->SetTextAlignment(alignment);
@@ -2106,7 +2113,7 @@ struct GlobalSearchWindow::Impl {
         ComPtr<IDWriteTextFormat> format;
         ComPtr<IDWriteTextLayout> layout;
         DWRITE_TEXT_METRICS metrics{};
-        if (SUCCEEDED(write_factory->CreateTextFormat(L"Segoe UI", nullptr, bold ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+        if (SUCCEEDED(write_factory->CreateTextFormat(ui::typography::EffectiveTextFamily().c_str(), nullptr, bold ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * ui::typography::UiFontScale(),
             l10n::LocaleName(), &format)) &&
             SUCCEEDED(write_factory->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), format.Get(), 4000, 40, &layout)))

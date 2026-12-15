@@ -1194,7 +1194,7 @@ void DialogJump::Impl::Place() {
         if (!bar.comp->Init(bar.hwnd)) bar.comp.reset();
     }
     if (bar.comp && !edit_format && bar.comp->DwriteFactory()) {
-        bar.comp->DwriteFactory()->CreateTextFormat(ui::typography::PreferredTextFamily(), nullptr,
+        bar.comp->DwriteFactory()->CreateTextFormat(ui::typography::EffectiveTextFamily().c_str(), nullptr,
                                                     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
                                                     DWRITE_FONT_STRETCH_NORMAL,
                                                     static_cast<float>(ui::typography::EditFontPixels(scale, 13.0f)),

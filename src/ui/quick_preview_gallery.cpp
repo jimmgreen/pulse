@@ -755,7 +755,7 @@ void QuickPreviewWindow::DrawGalleryPanel(ID2D1DeviceContext* dc, float alpha) {
     if (!gallery_badge_format_.get() || gallery_badge_scale_ != s) {
         gallery_badge_format_.reset();
         if (compositor_.DwriteFactory())
-            compositor_.DwriteFactory()->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            compositor_.DwriteFactory()->CreateTextFormat(typography::EffectiveTextFamily().c_str(), nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 9.5f * s, L"", &gallery_badge_format_);
         gallery_badge_scale_ = s;
     }

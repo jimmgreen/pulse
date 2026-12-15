@@ -59,6 +59,10 @@ float UiFontScale() noexcept;
 // formats after a change (Generation() moves when the family changes).
 void SetUiFontFamily(std::wstring family);
 std::wstring UiFontFamily();
+// Family UI text should actually use right now: the chosen family when it is
+// set, otherwise the language default. For call sites that must create their
+// own IDWriteTextFormat/HFONT instead of going through CreateTextFormat.
+std::wstring EffectiveTextFamily();
 bool IsUiFontFamilyInstalled(IDWriteFactory2* factory, std::wstring_view family);
 
 // Installed UI-capable font families for the settings picker. The first entry
