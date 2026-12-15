@@ -114,7 +114,7 @@ bool ConfirmRemoveAiPack(AppState& s) {
         s.notification_toast.ShowError(s.hwnd, Text(StringId::AiPackToastTitle), Text(StringId::AiPackRemoveFailed));
         return false;
     }
-    s.notification_toast.SetKind(ui::fluent::InfoBarKind::Success);
+    s.notification_toast.SetKind(ui::glass::InfoBarKind::Success);
     s.notification_toast.Show(s.hwnd, Text(StringId::AiPackRemoved), std::wstring{}, false);
     return true;
 }
@@ -156,7 +156,7 @@ void TickAiPackInstall(AppState& s) {
     if (outcome == app::PackInstallOutcome::Installed) {
         app::ForgetVerifiedAiPack();
         if (silent) return;
-        s.notification_toast.SetKind(ui::fluent::InfoBarKind::Success);
+        s.notification_toast.SetKind(ui::glass::InfoBarKind::Success);
         s.notification_toast.Show(s.hwnd, Text(StringId::AiPackInstalledTitle), Text(StringId::AiPackInstalledMessage),
                                   false);
     } else if (outcome == app::PackInstallOutcome::Failed && !silent) {

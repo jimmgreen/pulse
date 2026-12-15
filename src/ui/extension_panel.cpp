@@ -1,6 +1,6 @@
 #include <atomic>
 #include "extension_panel.h"
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "typography.h"
 #include "window_helpers.h"
 #include <windowsx.h>
@@ -43,7 +43,7 @@ struct ExtensionPanel::Impl {
     ExtensionPanelSpec spec;
     ExtensionTreeView tree;
     Compositor compositor;
-    fluent::Painter painter{&compositor};
+    glass::Painter painter{&compositor};
     ComPtr<IDWriteTextFormat> title_format;
     ComPtr<IDWriteTextFormat> body_format;
     ComPtr<IDWriteTextFormat> field_label_format;
@@ -348,12 +348,12 @@ struct ExtensionPanel::Impl {
         if (!HideHeaderChrome()) DrawWrapped(spec.title, title_format.get(), {24.0f * scale, 24.0f * scale,
             Width() - 52.0f * scale, 76.0f * scale},
             ExtensionPanelTitleColor(spec.title_tone, high_contrast, theme.accent, theme.bg, theme.text));
-        fluent::ControlState close_state;
+        glass::ControlState close_state;
         close_state.hovered = hover == kClose;
         close_state.pressed = pressed == kClose;
         close_state.focused = focus == static_cast<int>(spec.buttons.size()) && GetFocus() == hwnd;
         close_state.keyboard_focus = close_state.focused && keyboard_focus;
-        if (!HideHeaderChrome()) painter.DrawTitleBarButton(CloseRect(), fluent::TitleBarButtonRole::Close, {}, close_state);
+        if (!HideHeaderChrome()) painter.DrawTitleBarButton(CloseRect(), glass::TitleBarButtonRole::Close, {}, close_state);
         if (!HideHeaderChrome() && close_state.focused && keyboard_focus) painter.DrawFocusRing(CloseRect(), 4.0f * scale);
         compositor.Dc()->PushAxisAlignedClip({0, BodyTop(), Width(), Height()}, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         DrawWrapped(spec.description, body_format.get(), {24.0f * scale, BodyTop() - scroll,
@@ -374,8 +374,8 @@ struct ExtensionPanel::Impl {
             DrawWrapped(spec.groups[i].description, field_label_format.get(), description, theme.text_secondary, 16.0f * scale);
         }
         for (size_t i = 0; i < spec.buttons.size(); ++i) {
-            fluent::ButtonSpec button;
-            button.kind = spec.primary_button == i ? fluent::ButtonKind::Primary : fluent::ButtonKind::Standard;
+            glass::ButtonSpec button;
+            button.kind = spec.primary_button == i ? glass::ButtonKind::Primary : glass::ButtonKind::Standard;
             button.bounds = ButtonRect(i);
             const std::wstring label = FitTextEnd(spec.buttons[i], button.bounds.right - button.bounds.left - 4.0f * scale,
                 [&](std::wstring_view text) { return painter.MeasureButtonWidth(text); });
@@ -389,7 +389,7 @@ struct ExtensionPanel::Impl {
         }
         compositor.Dc()->PopAxisAlignedClip();
         if (MaxScroll() > 0) {
-            fluent::ScrollbarSpec scrollbar;
+            glass::ScrollbarSpec scrollbar;
             scrollbar.viewport = {0, BodyTop(), Width(), Height()};
             scrollbar.offset = scroll;
             scrollbar.viewport_extent = Height() - BodyTop();

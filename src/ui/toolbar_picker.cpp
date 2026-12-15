@@ -2,7 +2,7 @@
 #include "../common/windows_compat.h"
 #include "toolbar_picker.h"
 
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "typography.h"
 #include "ui_compositor.h"
 #include "ui_motion.h"
@@ -1412,7 +1412,7 @@ private:
                 painter_.FillRoundedRect(r, S(5.5f), pal.hover);
             }
             if (show_focus_ && focus_.part == Part::Cap && focus_.index == n) painter_.StrokeRoundedRect(r, S(5.5f), pal.accent, S(1.5f));
-            painter_.DrawText(std::to_wstring(n), r, small_fmt_.get(), on || hot ? pal.text : pal.sub, fluent::HorizontalAlignment::Center);
+            painter_.DrawText(std::to_wstring(n), r, small_fmt_.get(), on || hot ? pal.text : pal.sub, glass::HorizontalAlignment::Center);
         }
         painter_.DrawText(spec_->cap_hint, D2D1::RectF(track.right + S(12.0f), kr.top, kr.right - S(8.0f), kr.bottom),
                           tiny_fmt_.get(), pal.faint);
@@ -1501,7 +1501,7 @@ private:
         const D2D1_RECT_F done = DoneRect();
         if (hover_.part == Part::Done) painter_.FillRoundedRect(done, S(6.0f), pressed_.part == Part::Done ? Alpha(pal.hover, 1.6f) : pal.hover);
         if (show_focus_ && focus_.part == Part::Done) painter_.StrokeRoundedRect(done, S(6.0f), pal.accent, S(1.5f));
-        painter_.DrawText(spec_->done_text, done, label_fmt_.get(), pal.accent, fluent::HorizontalAlignment::Center);
+        painter_.DrawText(spec_->done_text, done, label_fmt_.get(), pal.accent, glass::HorizontalAlignment::Center);
 
         // Tabs: a sliding plate behind the active one, counts in pills.
         const D2D1_RECT_F tabs = TabsRect();
@@ -1527,7 +1527,7 @@ private:
             const D2D1_RECT_F pill = D2D1::RectF(x + name_w + S(6.0f), cy - S(8.0f), x + name_w + S(6.0f) + pill_w, cy + S(8.0f));
             painter_.FillRoundedRect(pill, S(8.0f), active ? Alpha(pal.accent, 0.16f) : pal.hover);
             painter_.DrawText(count, D2D1::RectF(pill.left, pill.top - S(2.0f), pill.right, pill.bottom + S(2.0f)), tiny_fmt_.get(),
-                              active ? pal.accent : pal.sub, fluent::HorizontalAlignment::Center);
+                              active ? pal.accent : pal.sub, glass::HorizontalAlignment::Center);
             if (show_focus_ && focus_.part == Part::Tab && focus_.index == i) painter_.StrokeRoundedRect(tr, S(7.0f), pal.accent, S(1.5f));
         }
 
@@ -1590,7 +1590,7 @@ private:
                 const D2D1_RECT_F kb = D2D1::RectF(kr.right - S(8.0f) - kw, cy - S(9.0f), kr.right - S(8.0f), cy + S(9.0f));
                 painter_.StrokeRoundedRect(kb, S(5.0f), pal.line2, 1.0f);
                 painter_.DrawText(spec_->keys_hint, D2D1::RectF(kb.left, kb.top - S(2.0f), kb.right, kb.bottom + S(2.0f)),
-                                  tiny_fmt_.get(), pal.sub, fluent::HorizontalAlignment::Center);
+                                  tiny_fmt_.get(), pal.sub, glass::HorizontalAlignment::Center);
             }
         }
 
@@ -1600,7 +1600,7 @@ private:
         DrawPage(pal, page_, 0.0f, 1.0f, now);
         if (page_ == kTools && pages_[kTools].visible == 0)
             painter_.DrawText(spec_->empty_text, D2D1::RectF(grid.left, grid.top + S(30.0f), grid.right, grid.top + S(50.0f)),
-                              small_fmt_.get(), pal.faint, fluent::HorizontalAlignment::Center);
+                              small_fmt_.get(), pal.faint, glass::HorizontalAlignment::Center);
         // Scroll hint: a thin thumb when the page is taller than the popover.
         const float content = S(pages_[page_].content_h + 10.0f);
         if (content > grid_h_.v + 1.0f) {
@@ -1879,7 +1879,7 @@ private:
     HWND owner_ = nullptr;
     ToolbarCustomizeSpec* spec_ = nullptr;
     Compositor compositor_;
-    fluent::Painter painter_{&compositor_};
+    glass::Painter painter_{&compositor_};
     IconBitmaps icons_;
     ComPtr<IDWriteTextFormat> title_fmt_, label_fmt_, small_fmt_, tiny_fmt_, head_fmt_;
     ComPtr<IDWriteTextFormat> tile_fmt_, desc_fmt_, note_fmt_;

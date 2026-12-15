@@ -853,7 +853,7 @@ private:
     HFONT find_edit_font_ = nullptr;
     HBRUSH find_edit_brush_ = nullptr;
     FluentMenu text_menu_;
-    fluent::Painter find_painter_;
+    glass::Painter find_painter_;
 };
 
 } // namespace pulse::ui

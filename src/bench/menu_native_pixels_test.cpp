@@ -22,14 +22,14 @@ struct FluentMenuTestPeer {
         std::printf("[%s] host/client icon IPC roundtrip %s\n",roundtrip?"PASS":"FAIL",name);
         if(!roundtrip)return 1;
         const float scale=static_cast<float>(pixels->width)/16;
-        fluent::Painter painter(&compositor); painter.SetScale(scale);
+        glass::Painter painter(&compositor); painter.SetScale(scale);
         const auto theme=MakeTheme(false,D2D1::ColorF(0.2f,0.4f,0.8f));
         ComPtr<ID2D1Bitmap1> target,cpu;
         const auto fmt=D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED);
         if(FAILED(dc->CreateBitmap(D2D1::SizeU(256,96),nullptr,0,D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,fmt,96,96),&target)))return 1;
         dc->SetTarget(target.get()); dc->BeginDraw(); dc->Clear(D2D1::ColorF(0,0.0f));
         if(!painter.BeginFrame(theme))return 1;
-        fluent::MenuItemSpec spec; spec.bounds=D2D1::RectF(0,0,256,32*scale);
+        glass::MenuItemSpec spec; spec.bounds=D2D1::RectF(0,0,256,32*scale);
         spec.icon_bitmap=menu.IconBitmapFor(received[0].icon,dc); painter.DrawMenuItem(spec);
         if(FAILED(dc->EndDraw()))return 1;
         if(FAILED(dc->CreateBitmap(D2D1::SizeU(256,96),nullptr,0,D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_CPU_READ|D2D1_BITMAP_OPTIONS_CANNOT_DRAW,fmt,96,96),&cpu))||FAILED(cpu->CopyFromBitmap(nullptr,target.get(),nullptr)))return 1;

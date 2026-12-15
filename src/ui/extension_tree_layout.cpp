@@ -517,8 +517,8 @@ float ExtensionTreeLayout::Place(const UiNode &node, float x, float y, float wid
     placements_[&node] = {{card_x, card_y, card_x + card_width, card_y + height}, own_ancestors};
     return visible ? height : 0;
 }
-fluent::ScrollbarSpec ExtensionTreeLayout::Scrollbar(const UiNode *node, bool expanded) const {
-    fluent::ScrollbarSpec bar;
+glass::ScrollbarSpec ExtensionTreeLayout::Scrollbar(const UiNode *node, bool expanded) const {
+    glass::ScrollbarSpec bar;
     auto entry = viewports_.find(node);
     if (entry == viewports_.end())
         return bar;
@@ -537,7 +537,7 @@ const UiNode *ExtensionTreeLayout::HitScrollbar(float x, float y) const {
     const UiNode *found = nullptr;
     size_t depth = 0;
     for (const auto &[node, view] : viewports_) {
-        if (view.visible && Contains(view.clip, x, y) && fluent::ScrollbarHitTest(Scrollbar(node), x, y) &&
+        if (view.visible && Contains(view.clip, x, y) && glass::ScrollbarHitTest(Scrollbar(node), x, y) &&
             (!found || view.depth >= depth)) {
             found = node;
             depth = view.depth;
@@ -607,8 +607,8 @@ bool ExtensionTreeLayout::Drag(const UiNode *node, float y, float grab) {
     if (entry == viewports_.end())
         return false;
     auto bar = Scrollbar(node, true);
-    auto thumb = fluent::ScrollbarThumbRect(bar, scale_);
-    float next = fluent::ScrollbarDragOffset(bar.viewport.top, bar.viewport_extent, thumb.bottom - thumb.top,
+    auto thumb = glass::ScrollbarThumbRect(bar, scale_);
+    float next = glass::ScrollbarDragOffset(bar.viewport.top, bar.viewport_extent, thumb.bottom - thumb.top,
                                              std::max(0.0f, bar.content_extent - bar.viewport_extent), y, grab);
     bool changed = next != entry->second.offset;
     entry->second.offset = next;

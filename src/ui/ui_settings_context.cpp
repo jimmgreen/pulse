@@ -108,13 +108,13 @@ void MainRenderer::DrawSettingsPulseMenu(const WindowViewModel& vm,const D2D1_RE
                 const std::wstring text=L" · "+std::to_wstring(off);
                 const float w=CellTextWidth(text,true);
                 painter_.DrawText(text,D2D1::RectF(cr-w-2*s,r.top,cr+2*s,r.bottom),compositor_->SmallFormat(),amber,
-                                  fluent::HorizontalAlignment::Right);
+                                  glass::HorizontalAlignment::Right);
                 cr-=w;
             }
             const std::wstring count=std::to_wstring(total);
             const float cw=CellTextWidth(count,true);
             painter_.DrawText(count,D2D1::RectF(cr-cw-2*s,r.top,cr+2*s,r.bottom),compositor_->SmallFormat(),theme.text_secondary,
-                              fluent::HorizontalAlignment::Right);
+                              glass::HorizontalAlignment::Right);
             painter_.DrawText(l10n::Get(kTabs[i]),D2D1::RectF(r.left+36*s,r.top,cr-cw-6*s,r.bottom),compositor_->TextFormat(),theme.text);
         }
         hline(l.pulse_group[1].left+6*s,l.pulse_group[1].right-6*s,l.pulse_group[1].top-6*s,theme.stroke_divider);
@@ -143,7 +143,7 @@ void MainRenderer::DrawSettingsPulseMenu(const WindowViewModel& vm,const D2D1_RE
                 painter_.FillRoundedRect(value,5*s,hot ? theme.fill_hover : theme.fill_input);
                 painter_.StrokeRoundedRect(value,5*s,theme.stroke_card,1);
                 painter_.DrawText(l10n::Get(kStyles[style]),value,compositor_->SmallFormat(),theme.text,
-                                  fluent::HorizontalAlignment::Center);
+                                  glass::HorizontalAlignment::Center);
             }
             painter_.DrawText(l10n::Get(I::SettingsContextLargeIcons),D2D1::RectF(r.left+36*s,r.top,value.left-8*s,r.bottom),
                               compositor_->SmallFormat(),theme.text);
@@ -155,7 +155,7 @@ void MainRenderer::DrawSettingsPulseMenu(const WindowViewModel& vm,const D2D1_RE
                           compositor_->SmallFormat(),theme.text);
         const int cap=vm.settings_open_with_mru;
         const std::wstring value=cap<0 ? l10n::Get(I::ChangeAll) : cap==0 ? l10n::Get(I::Off) : std::to_wstring(cap);
-        fluent::ButtonSpec choice{};
+        glass::ButtonSpec choice{};
         choice.bounds=l.context_open_with_mru_choice;
         choice.text=value;
         choice.drop_down=true;
@@ -212,7 +212,7 @@ void MainRenderer::DrawSettingsPulseMenu(const WindowViewModel& vm,const D2D1_RE
                 painter_.StrokeRoundedRect(r,13*s,on ? WithAlpha(theme.accent,0.55f) : theme.stroke_card,1);
             }
             painter_.DrawText(l10n::Get(kPresetName[i]),r,compositor_->SmallFormat(),
-                              on ? theme.text : i==3 ? theme.text_disabled : theme.text_secondary,fluent::HorizontalAlignment::Center);
+                              on ? theme.text : i==3 ? theme.text_disabled : theme.text_secondary,glass::HorizontalAlignment::Center);
         }
         hline(card_rc.left,card_rc.right,l.pulse_rows_top.top,theme.stroke_divider);
     }
@@ -247,16 +247,16 @@ void MainRenderer::DrawSettingsPulseMenu(const WindowViewModel& vm,const D2D1_RE
             DrawIconText(badge_right-w-20*s,mid-8*s,16*s,16*s,L"\xE72E",L"",theme.text_secondary,0.7f);
             badge_right-=w+30*s;
         } else {
-            fluent::ControlState state{};state.checked=on;state.hovered=hot;
+            glass::ControlState state{};state.checked=on;state.hovered=hot;
             const auto sw=D2D1::RectF(badge_right-44*s,mid-11*s,badge_right,mid+11*s);
             painter_.DrawSwitch(sw,L"",state);
             badge_right=sw.left-10*s;
         }
         const float text_left=r.left+50*s;
-        auto badge=[&](std::wstring_view text,fluent::BadgeKind kind) {
+        auto badge=[&](std::wstring_view text,glass::BadgeKind kind) {
             const float w=painter_.MeasureBadgeWidth(text);
             if(badge_right-w<text_left+120*s) return;  // the title keeps priority
-            fluent::BadgeSpec spec;
+            glass::BadgeSpec spec;
             spec.bounds=D2D1::RectF(badge_right-w,mid-10*s,badge_right,mid+10*s);
             spec.text=text;
             spec.kind=kind;
@@ -268,14 +268,14 @@ void MainRenderer::DrawSettingsPulseMenu(const WindowViewModel& vm,const D2D1_RE
         if(hit>=0 && on && vm.settings_context_tab!=2 && row.item!=app::BuiltinMenuItem::Properties &&
            row.item!=app::BuiltinMenuItem::FolderProperties && row.item!=app::BuiltinMenuItem::Undo) {
             const bool in_more=(vm.settings_builtin_more & app::BuiltinMenuBit(row.item))!=0;
-            badge(l10n::Get(in_more ? I::CtxMenuMore : I::CtxMenuPlaceTop),in_more ? fluent::BadgeKind::Neutral : fluent::BadgeKind::Accent);
+            badge(l10n::Get(in_more ? I::CtxMenuMore : I::CtxMenuPlaceTop),in_more ? glass::BadgeKind::Neutral : glass::BadgeKind::Accent);
         }
         if(row.shortcut && *row.shortcut) {
             const std::wstring key=app::ShownShortcut(row.shortcut);  // the user's key
-            if(!key.empty()) badge(key,fluent::BadgeKind::Keycap);
+            if(!key.empty()) badge(key,glass::BadgeKind::Keycap);
         }
-        if(hit>=0 && vm.settings_context_tab!=2 && app::BuiltinMenuShared(row.item)) badge(l10n::Get(I::ContextShared),fluent::BadgeKind::Accent);
-        if(row.submenu) badge(l10n::Get(l10n::StringId::Submenu).c_str(),fluent::BadgeKind::Neutral);
+        if(hit>=0 && vm.settings_context_tab!=2 && app::BuiltinMenuShared(row.item)) badge(l10n::Get(I::ContextShared),glass::BadgeKind::Accent);
+        if(row.submenu) badge(l10n::Get(l10n::StringId::Submenu).c_str(),glass::BadgeKind::Neutral);
         const auto label=app::BuiltinMenuRowLabel(row);
         painter_.DrawText(label,D2D1::RectF(text_left,r.top,std::max(text_left+40*s,badge_right-6*s),r.bottom),compositor_->TextFormat(),
                           on ? theme.text : theme.text_secondary);
@@ -288,7 +288,7 @@ void MainRenderer::DrawSettingsPulseMenu(const WindowViewModel& vm,const D2D1_RE
         if (glass) glass_style_.Widget(GlassWidget::Divider, t, {}, {}, 0, 0, sysctx_text::TabPreview());
         else {
             painter_.FillRoundedRect(t,6*s,theme.fill_selected);
-            painter_.DrawText(sysctx_text::TabPreview(),t,compositor_->TextFormat(),theme.text,fluent::HorizontalAlignment::Center);
+            painter_.DrawText(sysctx_text::TabPreview(),t,compositor_->TextFormat(),theme.text,glass::HorizontalAlignment::Center);
             hline(l.pulse_side.left,l.pulse_side.right,t.bottom+8*s,theme.stroke_divider);
         }
         if(const auto& n=l.pulse_side_note;n.bottom>n.top) {

@@ -29,12 +29,12 @@ struct FluentMenuTestPeer {
         const float scale = menu.scale_;
         const auto column = [&](float row_right) {
             return static_cast<int>(std::lround(
-                fluent::MenuChevronRight(row_right, scale) - fluent::kMenuChevronWidthDip * scale * 0.5f));
+                glass::MenuChevronRight(row_right, scale) - glass::kMenuChevronWidthDip * scale * 0.5f));
         };
         // The 📌 keeps the card edge on every row; a pinned submenu row moves
         // its chevron just left of the pin, More keeps the edge column.
         const int edge_center = column(static_cast<float>(right));
-        const int pinned_center = column(static_cast<float>(right) - fluent::kMenuPinnedChevronInsetDip * scale);
+        const int pinned_center = column(static_cast<float>(right) - glass::kMenuPinnedChevronInsetDip * scale);
         const int radius = static_cast<int>(std::ceil(8.f * scale));
         const auto measure = [&](int row, int center) {
             int count = 0, sum_x = 0;
@@ -53,9 +53,9 @@ struct FluentMenuTestPeer {
         (void)edge_center;
         return open_with >= 0.f && more >= 0.f &&
             std::abs(open_with - more) < 0.75f &&
-            pinned_center + radius < fluent::MenuTrailingActionRight(static_cast<float>(right), scale, true) - 26.f * scale &&
-            fluent::MenuTrailingActionRight(static_cast<float>(right), scale, true) ==
-                fluent::MenuTrailingActionRight(static_cast<float>(right), scale, false);
+            pinned_center + radius < glass::MenuTrailingActionRight(static_cast<float>(right), scale, true) - 26.f * scale &&
+            glass::MenuTrailingActionRight(static_cast<float>(right), scale, true) ==
+                glass::MenuTrailingActionRight(static_cast<float>(right), scale, false);
     }
     // Cascade depth 2: the pointer leaves the open row towards its child
     // flyout. Cutting across a neighbour row inside the aim triangle, or
@@ -111,7 +111,7 @@ struct FluentMenuTestPeer {
         const auto point = [&](const FluentMenuModel& model, int row, bool trailing) {
             const auto* item = model.At(row);
             const float right = static_cast<float>(menu.ShadowMargin() + model.WidthPx());
-            return POINT{trailing ? static_cast<LONG>(fluent::MenuTrailingActionRight(
+            return POINT{trailing ? static_cast<LONG>(glass::MenuTrailingActionRight(
                 right, menu.scale_, item && !item->children.empty()) - 12.f * menu.scale_)
                                   : static_cast<LONG>(menu.ShadowMargin() + 40),
                          menu.ShadowMargin() + static_cast<int>(model.RowTopPx(row) + model.RowHeightPx(row) * 0.5f)};

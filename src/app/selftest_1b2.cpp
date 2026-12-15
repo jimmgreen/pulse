@@ -225,7 +225,7 @@ struct FluentMenuTestPeer {
         menu.model_.SetItems(std::move(items));
         menu.model_.Layout(nullptr, scale, 300.0f * scale);
     }
-    static uint64_t ScrollbarFadeFullMs() { return fluent::ScrollbarFade::kExpandMs; }
+    static uint64_t ScrollbarFadeFullMs() { return glass::ScrollbarFade::kExpandMs; }
     static bool CheckOverflowFit(float scale) {
         FluentMenu menu;
         FillOverflowMenu(menu, scale, 6);
@@ -253,7 +253,7 @@ struct FluentMenuTestPeer {
         // The shared scrollbar: a press away from it is not a bar press; one
         // low on its track jumps there without invoking a row; dragging
         // follows the pointer; releasing ends the drag and keeps the menu.
-        const fluent::ScrollbarSpec bar = menu.BarSpec();
+        const glass::ScrollbarSpec bar = menu.BarSpec();
         const float bx = (bar.viewport.left + bar.viewport.right) * 0.5f;
         ok = ok && !menu.BarPress(menu.kShadowMargin + 40.0f, bar.viewport.bottom - 2.0f);
         ok = ok && menu.BarPress(bx, bar.viewport.bottom - 2.0f) && menu.bar_drag_;
@@ -5679,11 +5679,11 @@ void TestSplitLayout() {
           L"menu: split radio marks current preset on the leading edge");
     Check(splitMenu[1].text.find(L"●") == std::wstring::npos,
           L"menu: split selection is not a text bullet");
-    Check(splitMenu[0].pictogram == ui::fluent::MenuPictogram::LayoutSingle &&
-          splitMenu[1].pictogram == ui::fluent::MenuPictogram::LayoutSideBySide &&
-          splitMenu[2].pictogram == ui::fluent::MenuPictogram::LayoutStacked &&
-          splitMenu[3].pictogram == ui::fluent::MenuPictogram::LayoutThree &&
-          splitMenu[4].pictogram == ui::fluent::MenuPictogram::LayoutFour,
+    Check(splitMenu[0].pictogram == ui::glass::MenuPictogram::LayoutSingle &&
+          splitMenu[1].pictogram == ui::glass::MenuPictogram::LayoutSideBySide &&
+          splitMenu[2].pictogram == ui::glass::MenuPictogram::LayoutStacked &&
+          splitMenu[3].pictogram == ui::glass::MenuPictogram::LayoutThree &&
+          splitMenu[4].pictogram == ui::glass::MenuPictogram::LayoutFour,
           L"menu: split presets use distinct layout pictograms");
     // The palette's command rows come from the action registry; these views
     // stand in for ListActions (an app state is not needed for the rows).

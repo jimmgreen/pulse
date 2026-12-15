@@ -1,10 +1,10 @@
 #pragma once
 // Shared Branch & Sync popover (mockup scene 4): used from the main window's
 // toolbar/status-bar Git chip and the Source Control window's branch button.
-// Borderless popup hosted with Compositor + fluent::Painter; all git queries run
+// Borderless popup hosted with Compositor + glass::Painter; all git queries run
 // on a worker thread, and write actions close the popup before invoking the
 // host callback so confirmation dialogs sit cleanly on the owner window.
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "ui_compositor.h"
 #include "../app/git_branches.h"
 
@@ -106,7 +106,7 @@ private:
     HBRUSH edit_brush_ = nullptr;
     std::wstring edit_cue_;
     Compositor compositor_;
-    fluent::Painter painter_;
+    glass::Painter painter_;
     float scale_ = 1.0f;
     bool dark_ = false;
     bool plain_terms_ = true;

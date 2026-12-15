@@ -4,7 +4,7 @@
 #include "../common/windows_compat.h"
 #include "advanced_search_dialog.h"
 #include "FluentTokens.h"
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "fluent_menu.h"
 #include "folder_picker_dialog.h"
 #include "svg_path_icon.h"
@@ -1311,7 +1311,7 @@ private:
             pal_.text2 = theme.text_secondary;
             pal_.text3 = Alpha(theme.text, 0.68f);
             pal_.line2 = theme.stroke_divider;
-            pal_.accent = fluent::AccentSubtleInk(theme.accent, eff_dark);
+            pal_.accent = glass::AccentSubtleInk(theme.accent, eff_dark);
         }
         ID2D1DeviceContext* dc = compositor_.Dc();
         if (FAILED(dc->CreateSolidColorBrush(pal_.text, &brush_))) brush_ = nullptr;
@@ -1349,15 +1349,15 @@ private:
                 Text(l10n::Get(mode_labels[i]), kF13, D2D1::RectF(r.left + X(32), r.top, r.right, r.bottom), c);
             }
             const D2D1_RECT_F close = CloseRect();
-            fluent::ControlState close_state{};
+            glass::ControlState close_state{};
             close_state.hovered = hover_ == kHitClose;
             close_state.pressed = pressed_ == kHitClose && hover_ == kHitClose;
-            painter_.DrawTitleBarButton(close, fluent::TitleBarButtonRole::Close, {}, close_state);
+            painter_.DrawTitleBarButton(close, glass::TitleBarButtonRole::Close, {}, close_state);
 
             // Fields (shared look: focus = 2 px accent line at the bottom).
             auto field = [&](const D2D1_RECT_F& bounds, HWND edit, I placeholder) {
                 if (!Visible(bounds) || !edit) return;
-                fluent::TextFieldSpec spec;
+                glass::TextFieldSpec spec;
                 spec.bounds = bounds;
                 spec.hosted_edit = !dialog_glass::HasOpticalPixels(hwnd_);
                 // The EDIT draws its own text and cue banner (natively, or through
@@ -1429,23 +1429,23 @@ private:
                 Fill(D2D1::RectF(0, footer_top_, W, footer_top_ + hair), 0.0f, pal_.line2);
             }
             DrawFooterSummary(count_rect_.right);
-            fluent::ButtonSpec clear;
+            glass::ButtonSpec clear;
             clear.bounds = clear_rect_;
             clear.text = l10n::Get(I::ClearAll);
-            clear.kind = fluent::ButtonKind::Transparent;
+            clear.kind = glass::ButtonKind::Transparent;
             clear.state.hovered = hover_ == kHitClear;
             clear.state.pressed = pressed_ == kHitClear;
             painter_.DrawButton(clear);
-            fluent::ButtonSpec cancel;
+            glass::ButtonSpec cancel;
             cancel.bounds = cancel_rect_;
             cancel.text = l10n::Get(I::Cancel);
             cancel.state.hovered = hover_ == kHitCancel;
             cancel.state.pressed = pressed_ == kHitCancel;
             painter_.DrawButton(cancel);
-            fluent::ButtonSpec search;
+            glass::ButtonSpec search;
             search.bounds = search_rect_;
             search.text = l10n::Get(I::AdvSearchRun);
-            search.kind = fluent::ButtonKind::Primary;
+            search.kind = glass::ButtonKind::Primary;
             search.state.hovered = hover_ == kHitSearch;
             search.state.pressed = pressed_ == kHitSearch;
             search.state.enabled = !scope_error_ && !regex_error_;
@@ -1672,7 +1672,7 @@ private:
     HFONT font_ = nullptr;
     HBRUSH edit_brush_ = nullptr;
     Compositor compositor_;
-    fluent::Painter painter_;
+    glass::Painter painter_;
     app::AdvancedSearchSpec spec_;
     AdvancedSearchDialogResult result_;
     AdvancedSearchCountRequest count_request_;

@@ -580,11 +580,11 @@ private:
     // keeps hwnd_'s one DComp binding to itself; its device context also paints Pulse controls into the overlay.
     HWND ui_device_hwnd_ = nullptr;
     float ui_compositor_scale_ = 0.0f;
-    ui::fluent::Painter ui_painter_;
+    ui::glass::Painter ui_painter_;
     bool EnsureUiCompositor();
     // The drawer's 大小 control, drawn with Pulse's own segmented control after the frame (PaintPulseControls).
     struct PulseSegment { D2D1_RECT_F rect{}; std::wstring text; bool selected = false; bool hovered = false; };
-    // Every overlay button is Pulse's own (fluent::Painter::DrawButton), painted after the frame like the
+    // Every overlay button is Pulse's own (glass::Painter::DrawButton), painted after the frame like the
     // segmented control. PulseButton records one and its click region; offline snapshots get a fluent look-alike.
     struct PulseButtonRecord { D2D1_RECT_F rect{}; std::wstring text; bool primary = false; bool hovered = false; bool enabled = true; };
     std::vector<PulseButtonRecord> pulse_buttons_;

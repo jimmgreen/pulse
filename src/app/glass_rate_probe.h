@@ -23,7 +23,7 @@ static int RunGlassRateProbe(AppState& s, const wchar_t* output) {
             SetWindowPos(s.hwnd, nullptr, 10, 10, width, 1000, SWP_NOACTIVATE | SWP_NOZORDER);
             s.compositor.Resize(width, 1000);
             const auto rect = D2D1::RectF(0, 0, static_cast<float>(width), 1000);
-            ui::fluent::Painter painter(&s.compositor);
+            ui::glass::Painter painter(&s.compositor);
             auto layout = [&] {
                 return ui::MakeSettingsLayout(BuildVm(s, false), rect, scale,
                     s.renderer.TitleBarHeight(), 28 * scale, &painter);

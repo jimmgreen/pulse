@@ -27,24 +27,24 @@ std::wstring WindowText(HWND window) {
 bool Contains(D2D1_RECT_F bounds, float x, float y) {
     return x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom;
 }
-fluent::ButtonKind ButtonKind(const std::string &kind) {
-    return kind == "primary"             ? fluent::ButtonKind::Primary
-           : kind == "danger"            ? fluent::ButtonKind::Danger
-           : kind == "transparent"       ? fluent::ButtonKind::Transparent
-           : kind == "toggle"            ? fluent::ButtonKind::Toggle
-           : kind == "transparentToggle" ? fluent::ButtonKind::TransparentToggle
-                                         : fluent::ButtonKind::Standard;
+glass::ButtonKind ButtonKind(const std::string &kind) {
+    return kind == "primary"             ? glass::ButtonKind::Primary
+           : kind == "danger"            ? glass::ButtonKind::Danger
+           : kind == "transparent"       ? glass::ButtonKind::Transparent
+           : kind == "toggle"            ? glass::ButtonKind::Toggle
+           : kind == "transparentToggle" ? glass::ButtonKind::TransparentToggle
+                                         : glass::ButtonKind::Standard;
 }
-fluent::InfoBarKind InfoKind(const std::string &kind) {
-    return kind == "success"   ? fluent::InfoBarKind::Success
-           : kind == "warning" ? fluent::InfoBarKind::Warning
-           : kind == "error"   ? fluent::InfoBarKind::Error
-           : kind == "neutral" ? fluent::InfoBarKind::Neutral
-                               : fluent::InfoBarKind::Informational;
+glass::InfoBarKind InfoKind(const std::string &kind) {
+    return kind == "success"   ? glass::InfoBarKind::Success
+           : kind == "warning" ? glass::InfoBarKind::Warning
+           : kind == "error"   ? glass::InfoBarKind::Error
+           : kind == "neutral" ? glass::InfoBarKind::Neutral
+                               : glass::InfoBarKind::Informational;
 }
 struct InfoSpec {
     std::wstring title, message, glyph, actions[2];
-    fluent::InfoBarSpec spec;
+    glass::InfoBarSpec spec;
     InfoSpec(const UiNode &node, D2D1_RECT_F bounds) {
         title = Wide(node.text);
         message = Wide(node.message);
@@ -62,8 +62,8 @@ struct InfoSpec {
     }
 };
 } // namespace
-IDWriteTextFormat *ExtensionTextFormat(const UiNode &node, fluent::Painter &painter) {
-    using Ramp = fluent::Painter::TextRamp;
+IDWriteTextFormat *ExtensionTextFormat(const UiNode &node, glass::Painter &painter) {
+    using Ramp = glass::Painter::TextRamp;
     const auto &role = node.text_role;
     return painter.RampFormat(role == "caption"      ? Ramp::Caption
                               : role == "section"    ? Ramp::Section
@@ -91,7 +91,7 @@ bool IsExtensionDataControl(const UiNode &node) {
     return node.type == UiNodeType::VirtualList || node.type == UiNodeType::Tree || node.type == UiNodeType::DataTable;
 }
 float MeasureExtensionControl(const UiNode &node, std::wstring_view text, float width, float scale,
-                              fluent::Painter &painter) {
+                              glass::Painter &painter) {
     float height = std::max(32, node.min_height) * scale;
     height = std::max(height, MeasureExtensionExtraControl(node, width, scale, painter));
     if (node.type == UiNodeType::SplitPane)
@@ -111,12 +111,12 @@ float MeasureExtensionControl(const UiNode &node, std::wstring_view text, float 
     if (node.type == UiNodeType::EmptyState)
         height = std::max(height, 180 * scale);
     if (node.type == UiNodeType::Slider)
-        height = std::max(height, fluent::StepSliderHeight(scale) +
+        height = std::max(height, glass::StepSliderHeight(scale) +
                                       (extensions::ContinuousSlider(node) ? 24.0f * scale : node.options.empty() ? 0.0f : painter.MeasureWrappedCaptionHeight(L"0", width)));
     return height;
 }
 int ExtensionControlPart(const UiNode &node, D2D1_RECT_F bounds, float x, float y, float scale,
-                         fluent::Painter &painter) {
+                         glass::Painter &painter) {
     if (!Contains(bounds, x, y))
         return -1;
     if (node.type == UiNodeType::Tabs || node.type == UiNodeType::Segmented) {
@@ -142,7 +142,7 @@ int ExtensionControlPart(const UiNode &node, D2D1_RECT_F bounds, float x, float 
     return extra >= 0 ? extra : 0;
 }
 bool DrawExtensionControl(const UiNode &node, const ExtensionControlVisual &value, Compositor &compositor,
-                          fluent::Painter &painter, const Theme &theme) {
+                          glass::Painter &painter, const Theme &theme) {
     auto state = value.state;
     auto bounds = value.bounds;
     auto *dc = compositor.Dc();
@@ -156,7 +156,7 @@ bool DrawExtensionControl(const UiNode &node, const ExtensionControlVisual &valu
     case UiNodeType::Button:
     case UiNodeType::MenuButton:
     case UiNodeType::Select: {
-        fluent::ButtonSpec spec;
+        glass::ButtonSpec spec;
         spec.bounds = bounds;
         spec.text = label;
         spec.glyph = glyph;
@@ -176,7 +176,7 @@ bool DrawExtensionControl(const UiNode &node, const ExtensionControlVisual &valu
         break;
     }
     case UiNodeType::SplitButton: {
-        fluent::SplitButtonSpec spec;
+        glass::SplitButtonSpec spec;
         spec.bounds = bounds;
         spec.text = label;
         spec.glyph = glyph;
@@ -190,7 +190,7 @@ bool DrawExtensionControl(const UiNode &node, const ExtensionControlVisual &valu
         break;
     }
     case UiNodeType::TextInput: {
-        fluent::TextFieldSpec spec;
+        glass::TextFieldSpec spec;
         spec.bounds = bounds;
         spec.state = state;
         spec.hosted_edit = true;
@@ -224,7 +224,7 @@ bool DrawExtensionControl(const UiNode &node, const ExtensionControlVisual &valu
         painter.DrawSwitch(bounds, label, state);
         break;
     case UiNodeType::Slider: {
-        fluent::StepSliderSpec spec;
+        glass::StepSliderSpec spec;
         spec.bounds = bounds;
         spec.state = state;
         if (extensions::ContinuousSlider(node)) {
@@ -238,24 +238,24 @@ bool DrawExtensionControl(const UiNode &node, const ExtensionControlVisual &valu
             painter.DrawText(Wide(node.text), {bounds.left,bounds.top,bounds.right-104*scale,bounds.top+22*scale}, compositor.TextFormat(), theme.text);
             wchar_t caption[96]{}; swprintf_s(caption,L"%.2f",current);
             std::wstring exact(caption); if(!node.helper.empty())exact+=L" "+Wide(node.helper);
-            painter.DrawText(exact,{bounds.right-104*scale,bounds.top,bounds.right,bounds.top+22*scale},compositor.SmallFormat(),theme.text,fluent::HorizontalAlignment::Right);
+            painter.DrawText(exact,{bounds.right-104*scale,bounds.top,bounds.right,bounds.top+22*scale},compositor.SmallFormat(),theme.text,glass::HorizontalAlignment::Right);
             painter.DrawStepSlider(spec); break;
         }
         spec.stops = node.stops;
         spec.position = static_cast<float>(SendMessageW(value.window, TBM_GETPOS, 0, 0));
         // Options name the stops: a caption under each one, the current stop in the text color.
         if (!node.options.empty())
-            spec.bounds.bottom = std::min(bounds.bottom, bounds.top + fluent::StepSliderHeight(scale));
+            spec.bounds.bottom = std::min(bounds.bottom, bounds.top + glass::StepSliderHeight(scale));
         painter.DrawStepSlider(spec);
         const int stops = std::max(node.stops, 2);
         const int current = static_cast<int>(std::lround(spec.position));
         for (int index = 0; index < stops && index < static_cast<int>(node.options.size()); ++index) {
-            const float x = fluent::StepSliderStopX(spec.bounds, stops, static_cast<float>(index), scale);
+            const float x = glass::StepSliderStopX(spec.bounds, stops, static_cast<float>(index), scale);
             const float half = 60 * scale;
             auto cell = D2D1::RectF(x - half, spec.bounds.bottom, x + half, bounds.bottom);
-            auto align = fluent::HorizontalAlignment::Center;
-            if (index == 0) { cell.left = bounds.left; cell.right = bounds.left + 2 * half; align = fluent::HorizontalAlignment::Left; }
-            if (index + 1 == stops) { cell.right = bounds.right; cell.left = bounds.right - 2 * half; align = fluent::HorizontalAlignment::Right; }
+            auto align = glass::HorizontalAlignment::Center;
+            if (index == 0) { cell.left = bounds.left; cell.right = bounds.left + 2 * half; align = glass::HorizontalAlignment::Left; }
+            if (index + 1 == stops) { cell.right = bounds.right; cell.left = bounds.right - 2 * half; align = glass::HorizontalAlignment::Right; }
             painter.DrawText(Wide(node.options[static_cast<size_t>(index)]), cell, compositor.SmallFormat(),
                              !state.enabled ? theme.text_disabled : index == current ? theme.text : theme.text_secondary,
                              align);
@@ -282,7 +282,7 @@ bool DrawExtensionControl(const UiNode &node, const ExtensionControlVisual &valu
             part.hovered = state.hovered && value.hover_part == static_cast<int>(index);
             part.pressed = state.pressed && value.pressed_part == static_cast<int>(index);
             if (node.type == UiNodeType::Tabs) {
-                fluent::TabSpec spec;
+                glass::TabSpec spec;
                 spec.bounds = cell;
                 spec.text = caption;
                 auto tab_glyph = Wide(node.children[index].glyph);
@@ -291,16 +291,16 @@ bool DrawExtensionControl(const UiNode &node, const ExtensionControlVisual &valu
                 spec.show_close = !node.children[index].close_command.empty();
                 painter.DrawTab(spec);
             } else {
-                fluent::SegmentedItemSpec spec;
+                glass::SegmentedItemSpec spec;
                 spec.bounds = cell;
                 spec.text = caption;
                 spec.state = part;
                 spec.state.keyboard_focus = false;
                 spec.shared_track = true;
-                spec.position = count == 1           ? fluent::SegmentPosition::Single
-                                : index == 0         ? fluent::SegmentPosition::First
-                                : index + 1 == count ? fluent::SegmentPosition::Last
-                                                     : fluent::SegmentPosition::Middle;
+                spec.position = count == 1           ? glass::SegmentPosition::Single
+                                : index == 0         ? glass::SegmentPosition::First
+                                : index + 1 == count ? glass::SegmentPosition::Last
+                                                     : glass::SegmentPosition::Middle;
                 painter.DrawSegmentedItem(spec);
                 // Keep the ring inside this plate, not across its neighbour's
                 // edge (the generic focus ring expands its supplied bounds).
@@ -316,7 +316,7 @@ bool DrawExtensionControl(const UiNode &node, const ExtensionControlVisual &valu
             first = static_cast<int>(SendMessageW(value.window, LB_GETTOPINDEX, 0, 0));
         dc->PushAxisAlignedClip(bounds, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         for (int index = std::max(0, first); index < static_cast<int>(node.options.size()); ++index) {
-            fluent::ListRowSpec row;
+            glass::ListRowSpec row;
             row.bounds = {bounds.left, bounds.top + (index - first) * 32 * scale, bounds.right,
                           bounds.top + (index - first + 1) * 32 * scale};
             row.state = state;
@@ -332,7 +332,7 @@ bool DrawExtensionControl(const UiNode &node, const ExtensionControlVisual &valu
         break;
     }
     case UiNodeType::Progress: {
-        fluent::ProgressSpec spec;
+        glass::ProgressSpec spec;
         spec.bounds = bounds;
         spec.value = static_cast<float>(SendMessageW(value.window, PBM_GETPOS, 0, 0)) / 100;
         spec.paused = node.progress_state == "paused";
@@ -349,7 +349,7 @@ bool DrawExtensionControl(const UiNode &node, const ExtensionControlVisual &valu
         break;
     }
     case UiNodeType::Badge: {
-        fluent::BadgeSpec spec;
+        glass::BadgeSpec spec;
         spec.bounds = bounds;
         // A badge is a 22 DIP pill centred in its row, not the full 32 DIP control height.
         if (!node.dot && bounds.bottom - bounds.top > 24.0f * value.scale) {
@@ -359,12 +359,12 @@ bool DrawExtensionControl(const UiNode &node, const ExtensionControlVisual &valu
         }
         spec.text = label;
         spec.dot = node.dot;
-        spec.kind = node.badge_kind == "accent"    ? fluent::BadgeKind::Accent
-                    : node.badge_kind == "success" ? fluent::BadgeKind::Success
-                    : node.badge_kind == "warning" ? fluent::BadgeKind::Warning
-                    : node.badge_kind == "danger"  ? fluent::BadgeKind::Danger
-                    : node.badge_kind == "keycap"  ? fluent::BadgeKind::Keycap
-                                                   : fluent::BadgeKind::Neutral;
+        spec.kind = node.badge_kind == "accent"    ? glass::BadgeKind::Accent
+                    : node.badge_kind == "success" ? glass::BadgeKind::Success
+                    : node.badge_kind == "warning" ? glass::BadgeKind::Warning
+                    : node.badge_kind == "danger"  ? glass::BadgeKind::Danger
+                    : node.badge_kind == "keycap"  ? glass::BadgeKind::Keycap
+                                                   : glass::BadgeKind::Neutral;
         painter.DrawBadge(spec);
         break;
     }
@@ -408,14 +408,14 @@ bool DrawExtensionControl(const UiNode &node, const ExtensionControlVisual &valu
                 inner.left += icon_side + 5.0f * scale;
             }
             if (inner.right > inner.left) {
-                painter.DrawText(label, inner, compositor.SmallFormat(), fg, fluent::HorizontalAlignment::Center);
+                painter.DrawText(label, inner, compositor.SmallFormat(), fg, glass::HorizontalAlignment::Center);
             }
             if (state.keyboard_focus) {
                 painter.DrawFocusRing(bounds, radius);
             }
             break;
         }
-        fluent::TagSpec spec;
+        glass::TagSpec spec;
         spec.bounds = bounds;
         spec.text = label;
         spec.color = chip_color;
@@ -431,7 +431,7 @@ bool DrawExtensionControl(const UiNode &node, const ExtensionControlVisual &valu
         break;
     }
     case UiNodeType::SidebarItem: {
-        fluent::SidebarItemSpec spec;
+        glass::SidebarItemSpec spec;
         spec.bounds = bounds;
         spec.text = label;
         spec.glyph = glyph;
@@ -444,7 +444,7 @@ bool DrawExtensionControl(const UiNode &node, const ExtensionControlVisual &valu
         break;
     }
     case UiNodeType::Breadcrumb: {
-        fluent::BreadcrumbSegmentSpec spec;
+        glass::BreadcrumbSegmentSpec spec;
         spec.bounds = bounds;
         spec.text = label;
         spec.glyph = glyph;
@@ -456,7 +456,7 @@ bool DrawExtensionControl(const UiNode &node, const ExtensionControlVisual &valu
         break;
     }
     case UiNodeType::EmptyState: {
-        fluent::EmptyStateSpec spec;
+        glass::EmptyStateSpec spec;
         spec.bounds = bounds;
         spec.glyph = glyph;
         spec.title = label;
@@ -478,8 +478,8 @@ bool DrawExtensionControl(const UiNode &node, const ExtensionControlVisual &valu
                              : node.text_role == "section" ? compositor.HeaderFormat()
                                                            : compositor.TextFormat(),
                              color,
-                             node.alignment == "center" ? fluent::HorizontalAlignment::Center
-                                                        : fluent::HorizontalAlignment::Right);
+                             node.alignment == "center" ? glass::HorizontalAlignment::Center
+                                                        : glass::HorizontalAlignment::Right);
         } else {
             // Text shorter than its control-height box is centred in it, so a label lines up with
             // the field beside it in a grid row.
@@ -490,8 +490,8 @@ bool DrawExtensionControl(const UiNode &node, const ExtensionControlVisual &valu
                                        bounds.top + std::max(0.0f, (bounds.bottom - bounds.top - measured) / 2)};
             if (node.alignment != "left") {
                 painter.DrawText(text, {bounds.left, origin.y, bounds.right, origin.y + measured}, format, color,
-                                 node.alignment == "center" ? fluent::HorizontalAlignment::Center
-                                                            : fluent::HorizontalAlignment::Right);
+                                 node.alignment == "center" ? glass::HorizontalAlignment::Center
+                                                            : glass::HorizontalAlignment::Right);
             } else {
                 painter.DrawWrapped(format, text, origin, width, color);
             }
@@ -503,7 +503,7 @@ bool DrawExtensionControl(const UiNode &node, const ExtensionControlVisual &valu
         bool horizontal = node.orientation == "horizontal";
         float at = (horizontal ? bounds.left : bounds.top) +
                    ((horizontal ? bounds.right - bounds.left : bounds.bottom - bounds.top) - 8 * scale) * ratio;
-        fluent::SplitterSpec spec;
+        glass::SplitterSpec spec;
         spec.bounds = horizontal ? D2D1::RectF(at, bounds.top, at + 8 * scale, bounds.bottom)
                                  : D2D1::RectF(bounds.left, at, bounds.right, at + 8 * scale);
         spec.vertical = horizontal;

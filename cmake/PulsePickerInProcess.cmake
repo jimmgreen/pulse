@@ -48,7 +48,7 @@ set(PULSE_PICKER_INPROCESS_SOURCES
     src/ui/file_operation_dialog.cpp
     src/ui/dialog_lifecycle.cpp
     src/ui/edit_host.cpp
-    src/ui/fluent_components.cpp
+    src/ui/glass_painter.cpp
     src/ui/fluent_menu.cpp src/ui/native_menu_surface.cpp
     src/ui/tab_shape.cpp
     src/ui/typography.cpp

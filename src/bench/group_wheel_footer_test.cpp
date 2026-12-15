@@ -1,6 +1,6 @@
 #include "../common/windows_compat.h"
 #include "../ui/group_wheel.h"
-#include "../ui/fluent_components.h"
+#include "../ui/glass_painter.h"
 #include "../ui/FluentTokens.h"
 #include <algorithm>
 #include <cstdio>
@@ -33,7 +33,7 @@ void TestGroupWheelFooter(const std::filesystem::path& output) {
             const auto theme = ui::MakeTheme(true, D2D1::ColorF(0x0078d4));
             auto* dc = compositor.Dc();
             ui::GroupWheel wheel;
-            ui::fluent::Painter footer_painter(&compositor);
+            ui::glass::Painter footer_painter(&compositor);
             footer_painter.SetScale(scale);
             auto unrelated_theme = theme;
             unrelated_theme.text.a = unrelated_theme.accent_text.a = 0.0f;

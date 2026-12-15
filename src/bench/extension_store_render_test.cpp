@@ -119,7 +119,7 @@ bool IconPixels(Compositor& comp) {
     readback->Unmap(); return all;
 }
 bool FormatChipMetrics(Compositor& comp) {
-    fluent::Painter painter(&comp);
+    glass::Painter painter(&comp);
     bool ok=true;
     for(float scale:{1.0f,1.5f}) {
         comp.RecreateTextFormats(scale); painter.SetScale(scale);

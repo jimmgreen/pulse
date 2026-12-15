@@ -2,7 +2,7 @@
 
 #include "FluentTokens.h"
 #include "confirm_dialog.h"
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "ui_compositor.h"
 #include "operation_flight.h"
 #include "fluent_menu.h"
@@ -139,7 +139,7 @@ private:
     HWND hwnd_ = nullptr;
     HWND owner_ = nullptr;
     Compositor compositor_;
-    fluent::Painter painter_;
+    glass::Painter painter_;
     FileOperationCallbacks callbacks_;
     ops::OpStatus status_;
     void ObservePresentation(unsigned kind, ULONGLONG now, ULONGLONG elapsed = 0);

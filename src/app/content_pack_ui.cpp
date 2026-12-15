@@ -50,7 +50,7 @@ void ShowProgress(AppState& s, int step) {
     std::wstring message = Zh(L"正在下载（约 %s）", L"Downloading (about %s)");
     message = Fill(message, DownloadSize());
     if (step > 0) message += L" \x00B7 " + std::to_wstring(step * 10) + L"%";
-    s.notification_toast.SetKind(ui::fluent::InfoBarKind::Informational);
+    s.notification_toast.SetKind(ui::glass::InfoBarKind::Informational);
     s.notification_toast.Show(s.hwnd, Zh(L"内容搜索增强包", L"Content search pack"), std::move(message));
 }
 
@@ -177,7 +177,7 @@ void TickContentPackInstall(AppState& s) {
     if (outcome == app::PackInstallOutcome::Installed) {
         app::ForgetVerifiedContentPack();
         if (silent) return;
-        s.notification_toast.SetKind(ui::fluent::InfoBarKind::Success);
+        s.notification_toast.SetKind(ui::glass::InfoBarKind::Success);
         s.notification_toast.Show(s.hwnd, Zh(L"内容搜索增强包已安装", L"Content search pack installed"),
                                   Zh(L"现在可以搜索文件内容和查找重复文件了。",
                                      L"You can now search file contents and find duplicates."), false);

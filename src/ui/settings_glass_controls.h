@@ -1,6 +1,6 @@
 #pragma once
 
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "ui_motion.h"
 #include "ui_view_model.h"
 
@@ -9,7 +9,7 @@ namespace pulse::ui {
 // All timing belongs to the renderer, not to an individual widget instance:
 // LiquidGlassUI reuses one physical switch for all rows in a frame.
 struct SettingsGlassControls {
-    fluent::Painter& painter;
+    glass::Painter& painter;
     const WindowViewModel& vm;
     std::unordered_map<int, motion::RectMotion>& motions;
     uint64_t frame;
@@ -41,7 +41,7 @@ struct SettingsGlassControls {
         return fraction;
     }
 
-    void Switch(fluent::ControlState& state, Group group, int index, uint64_t identity = 0) const {
+    void Switch(glass::ControlState& state, Group group, int index, uint64_t identity = 0) const {
         state.pressed = state.enabled && state.hovered && vm.button_pressed;
         if (painter.Glass().Active())
             state.check_progress = Fraction(group, index, state.checked, state.enabled, identity);

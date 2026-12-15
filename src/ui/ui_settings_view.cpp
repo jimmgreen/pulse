@@ -67,8 +67,8 @@ private:
 
 // The shared scrollbar over the content's right edge (thin at rest, full
 // width with its track under the pointer); drawing and dragging share it.
-fluent::ScrollbarSpec SettingsScrollbar(const SettingsLayout& lay, float scale, const WindowViewModel& vm) {
-    fluent::ScrollbarSpec bar;
+glass::ScrollbarSpec SettingsScrollbar(const SettingsLayout& lay, float scale, const WindowViewModel& vm) {
+    glass::ScrollbarSpec bar;
     bar.viewport = D2D1::RectF(lay.content.right - 12.0f * scale, lay.content.top,
                                lay.content.right - 2.0f * scale, lay.content.bottom);
     bar.viewport_extent = lay.content.bottom - lay.content.top;
@@ -193,7 +193,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
     const auto draw_search = [&] {
         apply_nav_band(lay.search_box);
         const auto search_hint = l10n::Get(l10n::StringId::SettingsFind);
-        fluent::TextFieldSpec search;
+        glass::TextFieldSpec search;
         search.bounds = lay.search_box;
         search.leading_glyph = kIconSearch;
         search.compact_leading_glyph = true;
@@ -525,7 +525,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             painter_.FillRoundedRect(badge, (badge.bottom - badge.top) * 0.5f, i == 8 ? theme.accent
                                      : nav_dark ? D2D1::ColorF(0xE6716B) : D2D1::ColorF(0xC2413A));
             if (!dot) painter_.DrawText(count, badge, compositor_->SmallFormat(), D2D1::ColorF(0xFFFFFF),
-                                        fluent::HorizontalAlignment::Center);
+                                        glass::HorizontalAlignment::Center);
         }
         if (((i == kSettingsPageAssistant && vm.settings_assistant_new) || i == kSettingsPageUiLayout) && compact_nav &&
             glass_style_.Workspace() && !IsHighContrast()) {
@@ -543,11 +543,11 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             const std::wstring& label = pulse::l10n::Get(pulse::l10n::StringId::SettingsNavNew);
             const float bw = painter_.MeasureBadgeWidth(label);
             const float mid = (rc.top + rc.bottom) * 0.5f;
-            fluent::BadgeSpec spec;
+            glass::BadgeSpec spec;
             spec.bounds = D2D1::RectF(rc.right - 10.0f * scale_ - bw, mid - 10.0f * scale_, rc.right - 10.0f * scale_,
                                       mid + 10.0f * scale_);
             spec.text = label;
-            spec.kind = fluent::BadgeKind::Accent;
+            spec.kind = glass::BadgeKind::Accent;
             if (!(glass_style_.Workspace() && !IsHighContrast() &&
                   glass_style_.Widget(GlassWidget::Count, spec.bounds, {}, theme.accent, 0.0f, 0, label)))
                 painter_.DrawBadge(spec);
@@ -567,7 +567,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             D2D1::RectF(lay.content.left+20*scale_, lay.content_origin+76*scale_, lay.content.right-20*scale_, lay.content_origin+120*scale_), compositor_->TextFormat(), theme.text_secondary);
         if (vm.settings_search_results.empty()) {
             const auto clear_text = l10n::Get(l10n::StringId::Clear);
-            fluent::ButtonSpec clear;
+            glass::ButtonSpec clear;
             clear.bounds = lay.search_empty_clear;
             clear.text = clear_text;
             clear.state.hovered = IsHovered(vm, HitTestResult::SettingsSearchClear);
@@ -711,15 +711,15 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             const float ty = card.top + 120.0f * scale_;
             painter_.DrawText(l10n::Get(l10n::StringId::NativeExtensionSettingsEmpty),
                 D2D1::RectF(card.left, ty, card.right, ty + 24.0f * scale_), compositor_->TextFormat(), theme.text,
-                fluent::HorizontalAlignment::Center);
+                glass::HorizontalAlignment::Center);
             painter_.DrawText(l10n::Get(l10n::StringId::NativeExtensionSettingsEmptyDesc),
                 D2D1::RectF(card.left, ty + 28.0f * scale_, card.right, ty + 48.0f * scale_), compositor_->SmallFormat(),
-                theme.text_secondary, fluent::HorizontalAlignment::Center);
-            fluent::ControlState go{};
+                theme.text_secondary, glass::HorizontalAlignment::Center);
+            glass::ControlState go{};
             go.hovered = IsHovered(vm, HitTestResult::SettingsPackAction, static_cast<int>(PackAction::StoreBrowse));
             go.pressed = go.hovered && vm.button_pressed;
             painter_.DrawButton({lay.native_empty_store, l10n::Get(l10n::StringId::StoreBrowse), {},
-                fluent::ButtonKind::Primary, go});
+                glass::ButtonKind::Primary, go});
         } else if (card.bottom - card.top > 150.0f * scale_) {
             if (!glass_style_.Widget(painter_.GlassWorkspace() ? GlassWidget::Sheet : GlassWidget::Card, card, {}))
                 painter_.FillRoundedRect(card, theme.radius_control * scale_, theme.surface_card);
@@ -749,7 +749,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
     } else if (vm.settings_page == 1) {
         DrawSettingsCore(vm, rect, theme);
         if (vm.settings_expanded & 2u) {
-        fluent::InfoBarSpec info;
+        glass::InfoBarSpec info;
         info.bounds = lay.index_info;
         info.title = pulse::l10n::Get((vm.settings_index_service || vm.settings_index_installed)
             ? pulse::l10n::StringId::SettingsFullIndex
@@ -759,8 +759,8 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             : pulse::l10n::Get(vm.settings_index_installed
                 ? pulse::l10n::StringId::SettingsServiceWaiting
                 : pulse::l10n::StringId::SettingsUserIndexDesc);
-        info.kind = vm.settings_index_error.empty() ? fluent::InfoBarKind::Informational
-                                                     : fluent::InfoBarKind::Error;
+        info.kind = vm.settings_index_error.empty() ? glass::InfoBarKind::Informational
+                                                     : glass::InfoBarKind::Error;
         if (!vm.settings_index_error.empty()) info.message = vm.settings_index_error;
         else if (vm.settings_index_migrating)
             info.message = pulse::l10n::Get(pulse::l10n::StringId::IndexMigratingShort);
@@ -800,11 +800,11 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                 : pulse::l10n::StringId::InstallService),
         };
         for (int i = 0; i < 3; ++i) {
-            fluent::ControlState st{};
+            glass::ControlState st{};
             st.enabled = (i == 2 || vm.settings_index_service) && (!vm.settings_index_migrating || i == 1);
             st.hovered = st.enabled && IsHovered(vm, HitTestResult::SettingsIndexAction, i);
             painter_.DrawButton({ lay.index_action[i], actions[i], {},
-                                  i == 2 ? fluent::ButtonKind::Primary : fluent::ButtonKind::Standard,
+                                  i == 2 ? glass::ButtonKind::Primary : glass::ButtonKind::Standard,
                                   st });
         }
 
@@ -823,7 +823,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                 FillRoundedRect(dc, brFillHover_.get(), row.left, row.top,
                                 row.right - row.left, row.bottom - row.top, 6.0f * scale_);
             }
-            fluent::ControlState check{};
+            glass::ControlState check{};
             check.checked = volume.checked;
             check.enabled = volume.enabled && !volume.pending;
             check.hovered = IsHovered(vm, HitTestResult::SettingsIndexVolume, static_cast<int>(i));
@@ -859,13 +859,13 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                      pulse::l10n::Get(pulse::l10n::StringId::Exclusions),
                      lay.content.left + pad, lay.index_exclude_action.top + 5.0f * scale_,
                      160.0f * scale_, 22.0f * scale_);
-        fluent::ControlState add_exclude{};
+        glass::ControlState add_exclude{};
         add_exclude.enabled = vm.settings_index_service;
         add_exclude.hovered = add_exclude.enabled &&
             IsHovered(vm, HitTestResult::SettingsIndexExcludeAction, 0);
         painter_.DrawButton({ lay.index_exclude_action,
                               pulse::l10n::Get(pulse::l10n::StringId::AddFolder), {},
-                              fluent::ButtonKind::Primary, add_exclude });
+                              glass::ButtonKind::Primary, add_exclude });
         if (vm.settings_index_system_known &&
             lay.index_system_card.bottom > lay.index_system_card.top) {
             draw_card(lay.index_system_card);
@@ -915,7 +915,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             DrawTextRect(dc, compositor_->SmallFormat(), brTextSecondary_.get(),
                          pulse::l10n::Get(pulse::l10n::StringId::SettingsSystemFoldersDesc),
                          text_left, row.top + 33.0f * scale_, text_w, 18.0f * scale_);
-            fluent::ControlState sw{};
+            glass::ControlState sw{};
             sw.checked = on;
             sw.enabled = service;
             sw.hovered = service && IsHovered(vm, HitTestResult::SettingsIndexExcludeAction, 1);
@@ -929,7 +929,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                 const auto& chip = lay.index_system_chip[g];
                 if (chip.right <= chip.left) continue;
                 painter_.DrawBadge({ chip, pulse::l10n::Get(SystemGroupLabel(g)),
-                                     on ? fluent::BadgeKind::Accent : fluent::BadgeKind::Neutral });
+                                     on ? glass::BadgeKind::Accent : glass::BadgeKind::Neutral });
             }
             {
                 const auto& more = lay.index_system_more;
@@ -964,7 +964,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                                     group.right - group.left, group.bottom - group.top - 4.0f * scale_,
                                     6.0f * scale_);
                 }
-                fluent::ControlState check{};
+                glass::ControlState check{};
                 check.checked = on && SystemGroupEnabled(vm, g);
                 check.enabled = group_enabled;
                 check.hovered = group_enabled && IsHovered(vm, HitTestResult::SettingsIndexExcludeAction, 10 + g);
@@ -982,7 +982,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                     const float bx = group.right - 8.0f * scale_ - bw;
                     painter_.DrawBadge({ D2D1::RectF(bx, group.top + 15.0f * scale_, bx + bw,
                                                      group.top + 37.0f * scale_),
-                                         always, fluent::BadgeKind::Neutral });
+                                         always, glass::BadgeKind::Neutral });
                 }
                 MakeBrush(dc, theme.text_secondary, brTextSecondary_);
                 DrawTextRect(dc, compositor_->SmallFormat(), brTextSecondary_.get(), SystemGroupDetail(g),
@@ -1007,7 +1007,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                                                 art_bottom);
             const float svg_opacity = 1.0f;
             if (!DrawExcludeEmptySvg(art, svg_opacity)) {
-                fluent::EmptyStateSpec fallback;
+                glass::EmptyStateSpec fallback;
                 fallback.bounds = art;
                 fallback.glyph = L"\xE738";
                 fallback.title = pulse::l10n::Get(pulse::l10n::StringId::NoExcludedFolders);
@@ -1021,7 +1021,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                 painter_.DrawText(
                     pulse::l10n::Get(pulse::l10n::StringId::NoExcludedFoldersDesc),
                     caption, compositor_->SmallFormat(), theme.text_secondary,
-                    fluent::HorizontalAlignment::Center);
+                    glass::HorizontalAlignment::Center);
             }
         }
         for (size_t i = 0; i < vm.settings_index_excluded_paths.size() &&
@@ -1040,13 +1040,13 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                          row.left + 16.0f * scale_, row.top + 17.0f * scale_,
                          std::max(40.0f * scale_, remove_rc.left - 8.0f * scale_ -
                                   (row.left + 16.0f * scale_)), 22.0f * scale_);
-            fluent::ControlState remove{};
+            glass::ControlState remove{};
             remove.enabled = vm.settings_index_service;
             remove.hovered = remove.enabled &&
                 IsHovered(vm, HitTestResult::SettingsIndexExcludeRemove, static_cast<int>(i));
             painter_.DrawButton({ remove_rc,
                                   pulse::l10n::Get(pulse::l10n::StringId::Remove), {},
-                                  fluent::ButtonKind::Standard, remove });
+                                  glass::ButtonKind::Standard, remove });
         }
 
         const float network_header_y = lay.network_action[0].top + 5.0f * scale_;
@@ -1059,11 +1059,11 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             pulse::l10n::Get(pulse::l10n::StringId::Rescan),
         };
         for (int i = 0; i < 2; ++i) {
-            fluent::ControlState state{};
+            glass::ControlState state{};
             state.enabled = i == 0 || !vm.settings_network_roots.empty();
             state.hovered = state.enabled && IsHovered(vm, HitTestResult::SettingsNetworkAction, i);
             painter_.DrawButton({ lay.network_action[i], network_actions[i], {},
-                                  i == 0 ? fluent::ButtonKind::Primary : fluent::ButtonKind::Standard,
+                                  i == 0 ? glass::ButtonKind::Primary : glass::ButtonKind::Standard,
                                   state });
         }
         if (vm.settings_network_roots.empty()) {
@@ -1098,13 +1098,13 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                                          : row.right - 12.0f * scale_) -
                                         (row.left + 16.0f * scale_)),
                          18.0f * scale_);
-            fluent::ControlState remove{};
+            glass::ControlState remove{};
             remove.enabled = true;
             remove.hovered = remove.enabled &&
                 IsHovered(vm, HitTestResult::SettingsNetworkRemove, static_cast<int>(i));
             painter_.DrawButton({ lay.network_remove[i],
                                   pulse::l10n::Get(pulse::l10n::StringId::Remove), {},
-                                  fluent::ButtonKind::Standard, remove });
+                                  glass::ButtonKind::Standard, remove });
         }
         }
     } else if (vm.settings_page == 2) {
@@ -1164,7 +1164,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                 pulse::l10n::StringId::AboutHomepage,
             };
             for (int i = 0; i < 2; ++i) {
-                fluent::ControlState state{};
+                glass::ControlState state{};
                 state.enabled = true;
                 state.hovered = IsHovered(vm, HitTestResult::SettingsAboutAction, i);
                 // "Copy info" confirms in place (check + "Copied") instead of a toast.
@@ -1174,7 +1174,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                                      pulse::l10n::Get(copied ? pulse::l10n::StringId::CopiedShort
                                                              : kAboutActions[i]),
                                      copied ? std::wstring_view(L"\xE73E") : std::wstring_view{},
-                                     fluent::ButtonKind::Standard, state});
+                                     glass::ButtonKind::Standard, state});
             }
         }
 
@@ -1288,7 +1288,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                          pulse::l10n::Get(pulse::l10n::StringId::SettingsShowPerformanceDesc),
                          row.left + px, row.top + 30.0f * scale_,
                          row.right - row.left - px - 64.0f * scale_, 18.0f * scale_);
-            fluent::ControlState st{};
+            glass::ControlState st{};
             st.checked = vm.settings_show_performance;
             st.hovered = IsHovered(vm, HitTestResult::SettingsToggle, 4);
             controls.Switch(st, SettingsGlassControls::Group::Toggle, 4);
@@ -1304,13 +1304,13 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             pulse::l10n::StringId::ExportDiagnostics,
         };
         for (int i = 0; i < 3; ++i) {
-            fluent::ControlState state{};
+            glass::ControlState state{};
             state.enabled = !vm.settings_diagnostics_exporting;
             state.hovered = state.enabled &&
                 IsHovered(vm, HitTestResult::SettingsDiagnosticsAction, i);
             painter_.DrawButton({lay.diagnostics_action[i],
                 pulse::l10n::Get(kDiagnosticsActions[i]), {},
-                fluent::ButtonKind::Standard, state});
+                glass::ButtonKind::Standard, state});
         }
 
         if (lay.transfer_card.bottom > lay.transfer_card.top) {
@@ -1360,7 +1360,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             for (int i = 0; i < 3; ++i) {
                 const D2D1_RECT_F& button = lay.transfer_action[i];
                 if (button.right <= button.left) continue;
-                fluent::ControlState state{};
+                glass::ControlState state{};
                 state.enabled = !vm.settings_transfer_busy;
                 state.hovered = state.enabled &&
                     IsHovered(vm, HitTestResult::SettingsDiagnosticsAction, 3 + i);
@@ -1368,7 +1368,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                 painter_.DrawButton({button,
                     pulse::l10n::Get(restart ? pulse::l10n::StringId::SettingsRestartNow
                                              : kTransferActions[i]), {},
-                    restart ? fluent::ButtonKind::Primary : fluent::ButtonKind::Standard, state});
+                    restart ? glass::ButtonKind::Primary : glass::ButtonKind::Standard, state});
             }
         }
 
@@ -1406,7 +1406,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             const float sw_right = hints.right - 16.0f * scale_;
             tip_row(hints, L"\xE82F", pulse::l10n::Get(pulse::l10n::StringId::SettingsHints),
                     pulse::l10n::Get(pulse::l10n::StringId::SettingsHintsDesc), sw_right - switch_w - 12.0f * scale_);
-            fluent::ControlState st{};
+            glass::ControlState st{};
             st.checked = vm.settings_show_hints;
             st.hovered = IsHovered(vm, HitTestResult::SettingsToggle, 24);
             controls.Switch(st, SettingsGlassControls::Group::Toggle, 24);
@@ -1432,11 +1432,11 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                     pulse::l10n::Get(vm.settings_tips_seen ? pulse::l10n::StringId::SettingsHintsResetDesc
                                                            : pulse::l10n::StringId::HintsResetDone),
                     lay.hints_reset_button.left - 8.0f * scale_);
-            fluent::ControlState bs{};
+            glass::ControlState bs{};
             bs.enabled = vm.settings_tips_seen;
             bs.hovered = bs.enabled && IsHovered(vm, HitTestResult::SettingsToggle, 25);
             painter_.DrawButton({lay.hints_reset_button, pulse::l10n::Get(pulse::l10n::StringId::HintsResetButton), {},
-                fluent::ButtonKind::Standard, bs});
+                glass::ButtonKind::Standard, bs});
         }
 
         draw_card(lay.update_card);
@@ -1461,21 +1461,21 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         DrawTextRect(dc, compositor_->SmallFormat(), brTextSecondary_.get(),
                      vm.settings_update_status,
                      ux, lay.update_card.top + (upd_glass ? 64.0f : 66.0f) * scale_, uw, (upd_glass ? 20.0f : 38.0f) * scale_);
-        fluent::ControlState check{};
+        glass::ControlState check{};
         check.enabled = vm.settings_update_enabled && !vm.settings_update_checking &&
             !vm.settings_update_downloading && !vm.settings_update_installing;
         check.hovered = check.enabled && IsHovered(vm, HitTestResult::SettingsUpdateAction, 0);
         painter_.DrawButton({lay.update_action[0],
             pulse::l10n::Get(pulse::l10n::StringId::CheckForUpdates), {},
-            fluent::ButtonKind::Standard, check});
+            glass::ButtonKind::Standard, check});
         if (vm.settings_update_available) {
-            fluent::ControlState download{};
+            glass::ControlState download{};
             download.enabled = !vm.settings_update_installing;
             download.hovered = IsHovered(vm, HitTestResult::SettingsUpdateAction, 1);
             painter_.DrawButton({lay.update_action[1],
                 pulse::l10n::Get(vm.settings_update_downloading ? pulse::l10n::StringId::Cancel :
                     pulse::l10n::StringId::DownloadUpdate), {},
-                fluent::ButtonKind::Primary, download});
+                glass::ButtonKind::Primary, download});
         }
         if (lay.update_auto_row.bottom > lay.update_auto_row.top) {
             // Same row as the diagnostics card's performance switch.
@@ -1502,7 +1502,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                          pulse::l10n::Get(pulse::l10n::StringId::SettingsAutoUpdateDesc),
                          row.left + ax, row.top + 30.0f * scale_,
                          row.right - row.left - ax - 64.0f * scale_, 18.0f * scale_);
-            fluent::ControlState st{};
+            glass::ControlState st{};
             st.checked = vm.settings_update_auto;
             st.hovered = hovered;
             controls.Switch(st, SettingsGlassControls::Group::Toggle, 31);
@@ -1537,11 +1537,11 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             DrawTextRect(dc, compositor_->SmallFormat(), brTextSecondary_.get(),
                          pulse::l10n::Get(pulse::l10n::StringId::ReleaseNotesDesc),
                          x0, card.top + 38.0f * scale_, head_w, 22.0f * scale_);
-            fluent::ControlState all{};
+            glass::ControlState all{};
             all.enabled = true;
             all.hovered = IsHovered(vm, HitTestResult::SettingsAboutAction, 2);
             painter_.DrawButton({lay.release_all, pulse::l10n::Get(pulse::l10n::StringId::ReleaseAll),
-                                 {}, fluent::ButtonKind::Standard, all});
+                                 {}, glass::ButtonKind::Standard, all});
             const auto* notes = vm.settings_release_notes;
             IDWriteTextFormat* small_fmt = compositor_->SmallFormat();
             const auto measure_small = [&](const std::wstring& t) {
@@ -1572,11 +1572,11 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                     if (note.current) {
                         const std::wstring badge = pulse::l10n::Get(pulse::l10n::StringId::ReleaseCurrent);
                         const float bw = painter_.MeasureBadgeWidth(badge);
-                        fluent::BadgeSpec spec{};
+                        glass::BadgeSpec spec{};
                         spec.bounds = D2D1::RectF(after, row.top + 8.0f * scale_, after + bw,
                                                   row.top + 28.0f * scale_);
                         spec.text = badge;
-                        spec.kind = fluent::BadgeKind::Accent;
+                        spec.kind = glass::BadgeKind::Accent;
                         painter_.DrawBadge(spec);
                         after += bw + 12.0f * scale_;
                     }
@@ -1599,7 +1599,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                 const float badge_h = kReleaseBadgeHeightDip * scale_;
                 const auto draw_badge = [&](ReleaseTag tag, const std::wstring& label, float x, float y) {
                     const float bw = painter_.MeasureBadgeWidth(label);
-                    fluent::BadgeSpec spec{};
+                    glass::BadgeSpec spec{};
                     spec.bounds = D2D1::RectF(x, y, x + bw, y + badge_h);
                     spec.text = label;
                     StyleReleaseBadge(spec, tag, dark_ui, painter_.HighContrast());
@@ -1704,7 +1704,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                         glass_style_.Draw(GlassPart::Hover, cells[i]);
                     painter_.DrawText(l10n::Get(names[i]), cells[i], compositor_->TextFormat(),
                         vm.dup_scanning ? theme.text_disabled : i == value ? theme.text : theme.text_secondary,
-                        fluent::HorizontalAlignment::Center);
+                        glass::HorizontalAlignment::Center);
                 }
             };
             segmented(lay.dup_scope, kScopeG, vm.dup_scope, HitTestResult::SettingsDupScope);
@@ -1726,19 +1726,19 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                     chosen ? vm.dup_folder : pulse::l10n::Get(pulse::l10n::StringId::DupFolderPlaceholder),
                     field.left + 40.0f * scale_, row + 4.0f * scale_,
                     (std::max)(0.0f, lay.dup_browse.left - field.left - 50.0f * scale_), 32.0f * scale_);
-                fluent::ControlState browse{};
+                glass::ControlState browse{};
                 browse.enabled = !vm.dup_scanning;
                 browse.hovered = browse.enabled && IsHovered(vm, HitTestResult::SettingsDupBrowse);
                 painter_.DrawButton({lay.dup_browse, pulse::l10n::Get(pulse::l10n::StringId::DupBrowse), {},
-                    fluent::ButtonKind::Standard, browse});
+                    glass::ButtonKind::Standard, browse});
             } else if (vm.dup_scope == 1) {
                 for (size_t i = 0; i < vm.dup_drives.size() && i < lay.dup_drives.size(); ++i) {
-                    fluent::ControlState chip{};
+                    glass::ControlState chip{};
                     chip.checked = vm.dup_drives[i].selected;
                     chip.selected = vm.dup_drives[i].selected;
                     chip.enabled = !vm.dup_scanning;
                     chip.hovered = chip.enabled && IsHovered(vm, HitTestResult::SettingsDupDrive, static_cast<int>(i));
-                    painter_.DrawButton({lay.dup_drives[i], vm.dup_drives[i].label, {}, fluent::ButtonKind::Toggle, chip});
+                    painter_.DrawButton({lay.dup_drives[i], vm.dup_drives[i].label, {}, glass::ButtonKind::Toggle, chip});
                 }
             } else {
                 // All local disks: say what that covers, on the field's line.
@@ -1751,17 +1751,17 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                     lay.dup_scope[0].left + 28.0f * scale_, row + 4.0f * scale_,
                     lay.dup_scope[2].right - lay.dup_scope[0].left - 28.0f * scale_, 32.0f * scale_);
             }
-            fluent::ControlState scan{};
+            glass::ControlState scan{};
             scan.enabled = vm.dup_can_scan && !vm.dup_scanning;
             scan.hovered = scan.enabled && IsHovered(vm, HitTestResult::SettingsDupScan);
             painter_.DrawButton({lay.dup_scan, pulse::l10n::Get(pulse::l10n::StringId::DupScan), {},
-                fluent::ButtonKind::Primary, scan});
+                glass::ButtonKind::Primary, scan});
             if (vm.dup_scanning) {
-                fluent::ControlState cancel{};
+                glass::ControlState cancel{};
                 cancel.enabled = true;
                 cancel.hovered = IsHovered(vm, HitTestResult::SettingsDupCancel);
                 painter_.DrawButton({lay.dup_cancel, pulse::l10n::Get(pulse::l10n::StringId::Cancel), {},
-                    fluent::ButtonKind::Standard, cancel});
+                    glass::ButtonKind::Standard, cancel});
             }
             // Nothing scanned yet: a quiet empty state with the three checks a
             // match passes, instead of a bare page.
@@ -1784,10 +1784,10 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                 const float ty = by + 2.0f * rr + 16.0f * scale_;
                 painter_.DrawText(l10n::Get(l10n::StringId::ActFindDuplicates),
                     D2D1::RectF(opts.left, ty, opts.right, ty + 24.0f * scale_), compositor_->TextFormat(), theme.text,
-                    fluent::HorizontalAlignment::Center);
+                    glass::HorizontalAlignment::Center);
                 painter_.DrawText(l10n::Get(l10n::StringId::DupEmptyDesc),
                     D2D1::RectF(opts.left, ty + 26.0f * scale_, opts.right, ty + 46.0f * scale_), compositor_->SmallFormat(),
-                    theme.text_secondary, fluent::HorizontalAlignment::Center);
+                    theme.text_secondary, glass::HorizontalAlignment::Center);
                 static constexpr l10n::StringId kSteps[] = {l10n::StringId::DupFS1, l10n::StringId::DupFS2, l10n::StringId::DupFS3};
                 float w[3]{}, total = 0.0f;
                 const float chev = 22.0f * scale_;
@@ -1806,7 +1806,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                     painter_.StrokeRoundedRect(chip, 15.0f * scale_,
                         painter_.GlassWorkspace() ? D2D1::ColorF(1, 1, 1, dk ? 0.14f : 0.80f) : theme.stroke_card);
                     painter_.DrawText(l10n::Get(kSteps[k]), chip, compositor_->SmallFormat(), theme.text_secondary,
-                        fluent::HorizontalAlignment::Center);
+                        glass::HorizontalAlignment::Center);
                     sx += w[k];
                     if (k < 2) {
                         DrawUilIcon(static_cast<wchar_t>(0x100 + static_cast<int>(command_icons::Icon::ChevronRight)),
@@ -1842,19 +1842,19 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                     glass_style_.Draw(GlassPart::Hover,cells[i]);
                 painter_.DrawText(l10n::Get(kScope[i]),cells[i],compositor_->TextFormat(),
                     vm.dup_scanning ? theme.text_disabled : i == vm.dup_scope ? theme.text : theme.text_secondary,
-                    fluent::HorizontalAlignment::Center);
+                    glass::HorizontalAlignment::Center);
             }
         } else {
             painter_.DrawSegmentedTrack(D2D1::RectF(lay.dup_scope[0].left, lay.dup_scope[0].top, lay.dup_scope[2].right, lay.dup_scope[2].bottom));
             if (vm.dup_scope >= 0 && vm.dup_scope < 3) DrawSettingsSegmentPlate(120001, vm.dup_scope, lay.dup_scope[vm.dup_scope], !vm.dup_scanning);
             for (int i = 0; i < 3; ++i) {
-                fluent::SegmentedItemSpec segment;
+                glass::SegmentedItemSpec segment;
                 segment.bounds = lay.dup_scope[i];
                 segment.shared_track = true;
                 segment.text = pulse::l10n::Get(kScope[i]);
-                segment.position = i == 0 ? fluent::SegmentPosition::First
-                                 : i == 2 ? fluent::SegmentPosition::Last
-                                          : fluent::SegmentPosition::Middle;
+                segment.position = i == 0 ? glass::SegmentPosition::First
+                                 : i == 2 ? glass::SegmentPosition::Last
+                                          : glass::SegmentPosition::Middle;
                 segment.state.selected = vm.dup_scope == i;
                 segment.suppress_plate = segment.state.selected;
                 segment.state.enabled = !vm.dup_scanning;
@@ -1872,22 +1872,22 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                          lay.content.left + pad + 16.0f * scale_, lay.dup_browse.top,
                          lay.dup_browse.left - lay.content.left - pad - 28.0f * scale_,
                          32.0f * scale_);
-            fluent::ControlState browse{};
+            glass::ControlState browse{};
             browse.enabled = !vm.dup_scanning;
             browse.hovered = browse.enabled && IsHovered(vm, HitTestResult::SettingsDupBrowse);
             painter_.DrawButton({lay.dup_browse,
                 pulse::l10n::Get(pulse::l10n::StringId::DupBrowse), {},
-                fluent::ButtonKind::Standard, browse});
+                glass::ButtonKind::Standard, browse});
         } else if (vm.dup_scope == 1) {
             for (size_t i = 0; i < vm.dup_drives.size() && i < lay.dup_drives.size(); ++i) {
-                fluent::ControlState chip{};
+                glass::ControlState chip{};
                 chip.checked = vm.dup_drives[i].selected;
                 chip.selected = vm.dup_drives[i].selected;
                 chip.enabled = !vm.dup_scanning;
                 chip.hovered = chip.enabled &&
                     IsHovered(vm, HitTestResult::SettingsDupDrive, static_cast<int>(i));
                 painter_.DrawButton({lay.dup_drives[i], vm.dup_drives[i].label, {},
-                    fluent::ButtonKind::Toggle, chip});
+                    glass::ButtonKind::Toggle, chip});
             }
         }
         static constexpr pulse::l10n::StringId kMin[] = {
@@ -1925,19 +1925,19 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                     glass_style_.Draw(GlassPart::Hover,cells[i]);
                 painter_.DrawText(l10n::Get(kMin[i]),cells[i],compositor_->TextFormat(),
                     vm.dup_scanning ? theme.text_disabled : i == vm.dup_min_size ? theme.text : theme.text_secondary,
-                    fluent::HorizontalAlignment::Center);
+                    glass::HorizontalAlignment::Center);
             }
         } else {
             painter_.DrawSegmentedTrack(D2D1::RectF(lay.dup_min_size[0].left, lay.dup_min_size[0].top, lay.dup_min_size[2].right, lay.dup_min_size[2].bottom));
             if (vm.dup_min_size >= 0 && vm.dup_min_size < 3) DrawSettingsSegmentPlate(120002, vm.dup_min_size, lay.dup_min_size[vm.dup_min_size], !vm.dup_scanning);
             for (int i = 0; i < 3; ++i) {
-                fluent::SegmentedItemSpec segment;
+                glass::SegmentedItemSpec segment;
                 segment.bounds = lay.dup_min_size[i];
                 segment.shared_track = true;
                 segment.text = pulse::l10n::Get(kMin[i]);
-                segment.position = i == 0 ? fluent::SegmentPosition::First
-                                 : i == 2 ? fluent::SegmentPosition::Last
-                                          : fluent::SegmentPosition::Middle;
+                segment.position = i == 0 ? glass::SegmentPosition::First
+                                 : i == 2 ? glass::SegmentPosition::Last
+                                          : glass::SegmentPosition::Middle;
                 segment.state.selected = vm.dup_min_size == i;
                 segment.suppress_plate = segment.state.selected;
                 segment.state.enabled = !vm.dup_scanning;
@@ -1946,16 +1946,16 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                 painter_.DrawSegmentedItem(segment);
             }
         }
-        fluent::ControlState scan{};
+        glass::ControlState scan{};
         scan.enabled = vm.dup_can_scan && !vm.dup_scanning;
         scan.hovered = scan.enabled && IsHovered(vm, HitTestResult::SettingsDupScan);
         painter_.DrawButton({lay.dup_scan, pulse::l10n::Get(pulse::l10n::StringId::DupScan), {},
-            fluent::ButtonKind::Primary, scan});
-        fluent::ControlState cancel{};
+            glass::ButtonKind::Primary, scan});
+        glass::ControlState cancel{};
         cancel.enabled = vm.dup_scanning;
         cancel.hovered = cancel.enabled && IsHovered(vm, HitTestResult::SettingsDupCancel);
         painter_.DrawButton({lay.dup_cancel, pulse::l10n::Get(pulse::l10n::StringId::Cancel), {},
-            fluent::ButtonKind::Standard, cancel});
+            glass::ButtonKind::Standard, cancel});
         }
         if (vm.dup_show_progress) {
             draw_card(lay.dup_progress);
@@ -1969,7 +1969,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                          lay.dup_progress.left + 16.0f * scale_, lay.dup_progress.top + 28.0f * scale_,
                          lay.dup_progress.right - lay.dup_progress.left - 32.0f * scale_,
                          16.0f * scale_);
-            fluent::ProgressSpec bar;
+            glass::ProgressSpec bar;
             bar.bounds = D2D1::RectF(lay.dup_progress.left + 16.0f * scale_,
                                      lay.dup_progress.bottom - 18.0f * scale_,
                                      lay.dup_progress.right - 16.0f * scale_,
@@ -2009,7 +2009,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                     card.left + inner + 88.0f * scale_, fy + file_h);
                 const D2D1_RECT_F open_rc = D2D1::RectF(card.left + inner + 92.0f * scale_, fy,
                     card.right - inner, fy + file_h);
-                fluent::ControlState radio{};
+                glass::ControlState radio{};
                 radio.checked = file.keep;
                 radio.enabled = !vm.dup_scanning;
                 radio.hovered = radio.enabled &&
@@ -2029,28 +2029,28 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             }
             if (g < lay.dup_group_delete.size() &&
                 VisibleInContent(lay.dup_group_delete[g], lay.content)) {
-                fluent::ControlState del{};
+                glass::ControlState del{};
                 del.enabled = !vm.dup_scanning;
                 del.hovered = del.enabled &&
                     IsHovered(vm, HitTestResult::SettingsDupGroupDelete, static_cast<int>(g));
                 painter_.DrawButton({lay.dup_group_delete[g],
                     pulse::l10n::Get(pulse::l10n::StringId::DupDeleteExtras), {},
-                    fluent::ButtonKind::Standard, del});
+                    glass::ButtonKind::Standard, del});
             }
         }
         if (vm.dup_show_delete_all) {
-            fluent::ControlState all{};
+            glass::ControlState all{};
             all.enabled = !vm.dup_scanning;
             all.hovered = all.enabled && IsHovered(vm, HitTestResult::SettingsDupDeleteAll);
             painter_.DrawButton({lay.dup_delete_all, vm.dup_delete_all, {},
-                fluent::ButtonKind::Primary, all});
+                glass::ButtonKind::Primary, all});
         }
     }
     dc->PopAxisAlignedClip();
 
     const float view = lay.content.bottom - lay.content.top;
     if (lay.content_h > view + 1.0f) {
-        fluent::ScrollbarSpec bar = SettingsScrollbar(lay, scale_, vm);
+        glass::ScrollbarSpec bar = SettingsScrollbar(lay, scale_, vm);
         bar.offset = vm.settings_scroll;
         painter_.DrawScrollbar(bar);
     }
@@ -2254,10 +2254,10 @@ bool MainRenderer::SettingsScrollbarGeometry(const WindowViewModel& vm, float wi
     const float view = (std::max)(0.0f, lay.content.bottom - lay.content.top);
     max_scroll = (std::max)(0.0f, lay.content_h - view);
     if (lay.content_h <= view + 1.0f) return false;   // DrawSettings draws no bar
-    fluent::ScrollbarSpec bar = SettingsScrollbar(lay, scale_, vm);
+    glass::ScrollbarSpec bar = SettingsScrollbar(lay, scale_, vm);
     bar.offset = vm.settings_scroll;
     track = bar.viewport;
-    thumb = fluent::ScrollbarThumbRect(bar, scale_);
+    thumb = glass::ScrollbarThumbRect(bar, scale_);
     return max_scroll > 0.0f && thumb.bottom > thumb.top;
 }
 

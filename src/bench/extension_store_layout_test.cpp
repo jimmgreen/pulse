@@ -1,5 +1,5 @@
 // Standalone geometry/hit regression test; no AppCore, HWND or installation service.
-// Minimum link inputs: this file, fluent_components.cpp, typography.cpp,
+// Minimum link inputs: this file, glass_painter.cpp, typography.cpp,
 // ui_compositor.cpp, lumatext_renderer.cpp (without PULSE_HAS_LUMATEXT), tab_shape.cpp,
 // preview_format_catalog.cpp, localization.cpp, zh_hant.cpp,
 // text resource tables; /Gy /OPT:REF allows unrelated renderer helpers to be discarded.
@@ -38,7 +38,7 @@ int main(int argc, char** argv) {
     using S=ExtensionStoreView::State;
     l10n::Initialize(GetModuleHandleW(nullptr),L"en-US");
     if (argc == 2 && std::strcmp(argv[1], "--status-notices") == 0) {
-        using K = fluent::InfoBarKind;
+        using K = glass::InfoBarKind;
         ExtensionStoreView notices;
         notices.state = S::Offline;
         Check(store_text::Notice(notices, true, false).kind == K::Warning, "offline fallback is a warning");

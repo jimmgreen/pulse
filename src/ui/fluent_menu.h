@@ -1,7 +1,7 @@
 // fluent_menu.h — Fluent context menu / dropdown (ui.md §4 右键菜单/下拉, §6 动效).
 //
 // Rendering: an independent WS_EX_LAYERED popup with per-pixel alpha. The
-// menu surface and items are drawn with ui::fluent::Painter (DrawMenuSurface
+// menu surface and items are drawn with ui::glass::Painter (DrawMenuSurface
 // / DrawMenuItem) into an offscreen D2D bitmap on the *main* compositor's
 // device, plus a CLSID_D2D1Shadow drop shadow, then pushed to the window via
 // UpdateLayeredWindow. Rounded 8px corners come from the alpha channel.
@@ -21,7 +21,7 @@
 // self-test drives it directly with a standalone DWrite factory.
 #pragma once
 #include "store_icons.h"
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "ui_motion.h"
 #include "native_menu_surface.h"
 #include "../common/menu_icon.h"
@@ -53,7 +53,7 @@ struct FluentMenuSwatch {
     // (File Explorer command-bar style) at one of two widths; None is the
     // original compact icon-only strip.
     SwatchButtonStyle button_style = SwatchButtonStyle::None;
-    fluent::MenuPictogram pictogram = fluent::MenuPictogram::None;
+    glass::MenuPictogram pictogram = glass::MenuPictogram::None;
     bool custom_color = false;   // color-wheel dot that opens a custom picker
 };
 
@@ -75,7 +75,7 @@ struct FluentMenuItem {
     bool secondary = false;
     bool radio = false;            // selected single-choice item: filled dot, never a checkmark
     bool radio_group = false;      // reserve a leading selection-dot column (left of the icon)
-    fluent::MenuPictogram pictogram = fluent::MenuPictogram::None;
+    glass::MenuPictogram pictogram = glass::MenuPictogram::None;
     D2D1_COLOR_F swatch_color{};
     std::vector<FluentMenuSwatch> quick_swatches;
     // The swatches are the choice itself (标签页颜色), not a quiet extra on a
@@ -464,7 +464,7 @@ private:
     bool ScrollSubTo(float offset, bool keep_hover = false);
     bool ScrollSubRows(int rows);
     void SetSubKeyboardHover(int row, int swatch = -1);
-    fluent::ScrollbarSpec SubBarSpec() const;
+    glass::ScrollbarSpec SubBarSpec() const;
     bool SubBarPress(float x, float y);
     bool SubBarDrag(float y);
     bool RenderSub();
@@ -488,8 +488,8 @@ private:
     void ApplyHeightLimit(float available_px);
     bool ScrollTo(float y);         // clamps; true when the rows moved
     bool ScrollRows(int rows);      // whole rows, top row aligned like native menus
-    // The shared scrollbar (fluent::ScrollbarSpec) over the rows' right edge.
-    fluent::ScrollbarSpec BarSpec() const;
+    // The shared scrollbar (glass::ScrollbarSpec) over the rows' right edge.
+    glass::ScrollbarSpec BarSpec() const;
     bool BarPress(float x, float y);   // true when the press grabbed the bar
     bool BarDrag(float y);             // true when the rows moved
     void BarRelease();
@@ -518,7 +518,7 @@ private:
     HWND owner_ = nullptr;
     HWND hwnd_ = nullptr;
     Compositor* compositor_ = nullptr;
-    fluent::Painter painter_;
+    glass::Painter painter_;
     float scale_ = 1.0f;
     UINT scale_dpi_ = 0; // owner/target monitor DPI when scale_ was last applied
     bool dark_ = false;
@@ -586,7 +586,7 @@ private:
     float scroll_y_ = 0.0f;
     float body_limit_px_ = 0.0f;
     bool overflow_ = false;
-    fluent::ScrollbarFade bar_fade_;
+    glass::ScrollbarFade bar_fade_;
     bool bar_hot_ = false;         // pointer on the scrollbar
     bool bar_drag_ = false;
     float bar_grab_ = 0.0f;        // pointer offset along the thumb

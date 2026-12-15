@@ -110,7 +110,7 @@ float MainRenderer::AssistantThinkPositionAt(const WindowViewModel& vm, const D2
     const int stops = asst_text::ThinkSegments(vm.settings_assistant);
     const D2D1_RECT_F& r = lay.assistant.think_slider;
     if (stops < 2 || r.right <= r.left) return -1.0f;
-    return fluent::StepSliderPositionAt(r, stops, x, scale_);
+    return glass::StepSliderPositionAt(r, stops, x, scale_);
 }
 
 HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F& rect, float x, float y) const {
@@ -1413,7 +1413,7 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
         std::vector<SidebarGroupBand> bands;
         SidebarFavoritesLayout favorites;
         LayoutSidebar(vm, sb, scale_, slots, &bands, &favorites);
-        if (ContainsPt(favorites.clip, x, y) && fluent::ScrollbarHitTest(favorites.bar, x, y)) {
+        if (ContainsPt(favorites.clip, x, y) && glass::ScrollbarHitTest(favorites.bar, x, y)) {
             r.region = HitTestResult::Scrollbar;
             r.sub_index = kSidebarFavoritesScrollbar;
             return r;
@@ -1931,7 +1931,7 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 paneRc.right - 8 * scale_, paneRc.top + pane_header_height_ + EmbeddedPickerRecentHeight() + banner - 4 * scale_);
             PaneBannerParts parts;
             BuildPaneBanner(paneVm, bar, paneIndex, parts);
-            const fluent::InfoBarLayout lay = painter_.LayoutInfoBar(parts.bar);
+            const glass::InfoBarLayout lay = painter_.LayoutInfoBar(parts.bar);
             for (int i = 0; i < 2; ++i) {
                 if (parts.regions[i] == HitTestResult::None || !ContainsPt(lay.actions[i], x, y)) continue;
                 out.region = parts.regions[i];

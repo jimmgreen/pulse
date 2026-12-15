@@ -108,12 +108,12 @@ PulseStatus NavigateOrRevealNormalizedPath(AppState& app, const std::wstring& ra
     return PULSE_ERROR_ARGUMENT;
 }
 
-ui::fluent::InfoBarKind MapInfoBarKind(uint32_t kind) noexcept {
+ui::glass::InfoBarKind MapInfoBarKind(uint32_t kind) noexcept {
     switch (kind) {
-    case PULSE_NOTICE_SUCCESS: return ui::fluent::InfoBarKind::Success;
-    case PULSE_NOTICE_WARNING: return ui::fluent::InfoBarKind::Warning;
-    case PULSE_NOTICE_ERROR: return ui::fluent::InfoBarKind::Error;
-    default: return ui::fluent::InfoBarKind::Informational;
+    case PULSE_NOTICE_SUCCESS: return ui::glass::InfoBarKind::Success;
+    case PULSE_NOTICE_WARNING: return ui::glass::InfoBarKind::Warning;
+    case PULSE_NOTICE_ERROR: return ui::glass::InfoBarKind::Error;
+    default: return ui::glass::InfoBarKind::Informational;
     }
 }
 

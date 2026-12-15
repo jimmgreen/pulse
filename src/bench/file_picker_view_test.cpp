@@ -63,7 +63,7 @@ FolderPickerChrome MakeChrome(PickerMode mode) {
     return c;
 }
 
-void CheckLayout(fluent::Painter& painter, float scale, PickerMode mode) {
+void CheckLayout(glass::Painter& painter, float scale, PickerMode mode) {
     const int m = static_cast<int>(mode);
     const FolderPickerChrome chrome = MakeChrome(mode);
     for (const float w_dip : {640.0f, 1000.0f, 1600.0f}) {
@@ -138,7 +138,7 @@ void CheckLayout(fluent::Painter& painter, float scale, PickerMode mode) {
     }
 }
 
-bool RenderFooter(Compositor& compositor, fluent::Painter& painter, float scale, PickerMode mode,
+bool RenderFooter(Compositor& compositor, glass::Painter& painter, float scale, PickerMode mode,
                   int theme_index, const std::wstring& out, float filter_turn = 0.0f) {
     const int width = static_cast<int>(1000.0f * scale);
     const int height = static_cast<int>((kPickerTitleDip + 120.0f + PickerFooterDip(mode)) * scale);
@@ -162,7 +162,7 @@ bool RenderFooter(Compositor& compositor, fluent::Painter& painter, float scale,
 }
 
 // The jump-bar chrome (HTML 跳转条): program title, open folders, target line, conflict.
-bool RenderShowcase(Compositor& compositor, fluent::Painter& painter, float scale, int theme_index,
+bool RenderShowcase(Compositor& compositor, glass::Painter& painter, float scale, int theme_index,
                     bool overwrite, const std::wstring& out, bool jump = false, bool open = false, bool multi = false) {
     const int width = static_cast<int>(1000.0f * scale), height = static_cast<int>(640.0f * scale);
     compositor.Resize(width, height);
@@ -306,7 +306,7 @@ void CheckPulseSelection(Compositor& compositor, const std::wstring& output) {
     const auto visible = [](const D2D1_RECT_F& r) { return r.right > r.left && r.bottom > r.top; };
     for (const float scale : {1.0f, 1.5f, 2.0f}) {
         compositor.RecreateTextFormats(scale);
-        fluent::Painter painter(&compositor);
+        glass::Painter painter(&compositor);
         painter.SetScale(scale);
         for (const float width : {420.0f, 640.0f, 1120.0f}) for (int variant = 0; variant < 6; ++variant) {
             std::printf("SELECTION_CASE width=%.0f dpi=%.0f variant=%d\n", width, scale * 100, variant);
@@ -431,7 +431,7 @@ void CheckSaveDraft(Compositor& compositor, const std::wstring& output) {
     const auto visible = [](const D2D1_RECT_F& r) { return r.right > r.left && r.bottom > r.top; };
     for (const float scale : {1.0f, 1.5f, 2.0f}) {
         compositor.RecreateTextFormats(scale);
-        fluent::Painter painter(&compositor);
+        glass::Painter painter(&compositor);
         painter.SetScale(scale);
         for (const float width : {420.0f, 640.0f, 1120.0f}) for (int variant = 0; variant < 8; ++variant) {
             std::printf("SAVE_DRAFT_CASE width=%.0f dpi=%.0f variant=%d\n", width, scale * 100, variant);
@@ -603,7 +603,7 @@ void CheckSaveDraft(Compositor& compositor, const std::wstring& output) {
 void CheckSelectionFooter(Compositor& compositor) {
     for (bool dark : {false, true}) for (float scale : {1.0f, 1.25f, 1.5f, 2.0f}) {
         compositor.RecreateTextFormats(scale);
-        auto theme = MakeTheme(dark, HexColor(0x527D70)); fluent::Painter painter(&compositor); painter.SetScale(scale);
+        auto theme = MakeTheme(dark, HexColor(0x527D70)); glass::Painter painter(&compositor); painter.SetScale(scale);
         for (float width : {420.0f, 680.0f, 1000.0f, 1440.0f}) for (int count : {0, 1, 2, 20}) {
             auto c = MakeChrome(PickerMode::File);
             c.selected_names.clear(); c.selected_sources.clear();
@@ -681,7 +681,7 @@ int wmain(int argc, wchar_t** argv) {
         if (formats_only) {
             for (float scale : {1.0f, 1.5f, 2.0f}) {
                 compositor.RecreateTextFormats(scale);
-                fluent::Painter painter(&compositor);
+                glass::Painter painter(&compositor);
                 painter.SetScale(scale);
                 for (float pane_height : {0.0f, 20.0f, 78.0f, 120.0f, 220.0f, 280.0f, 500.0f}) {
                     const auto bounds = D2D1::RectF(20 * scale, 40 * scale, 400 * scale, (40 + pane_height) * scale);
@@ -769,7 +769,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         if(labels_only) {
             for(float scale:{1.0f,1.5f,2.0f}) {
-                compositor.RecreateTextFormats(scale);fluent::Painter painter(&compositor);painter.SetScale(scale);
+                compositor.RecreateTextFormats(scale);glass::Painter painter(&compositor);painter.SetScale(scale);
                 for(float width:{640.0f,1000.0f}) {
                     auto chrome=MakeChrome(PickerMode::File);chrome.primary_text=std::wstring(1024,L'W');chrome.filename_label=std::wstring(1024,L'F');
                     const auto layout=LayoutPickerChrome(width*scale,640*scale,chrome,painter,scale);
@@ -808,7 +808,7 @@ int wmain(int argc, wchar_t** argv) {
         if (options_only) {
             for (const float scale : {1.0f, 1.5f, 2.0f}) {
                 compositor.RecreateTextFormats(scale);
-                fluent::Painter painter(&compositor);
+                glass::Painter painter(&compositor);
                 painter.SetScale(scale);
                 for (const float width : {420.0f, 640.0f, 1000.0f}) for (int t = 0; t < 3; ++t) {
                     PickerJumpPanel jump;
@@ -967,7 +967,7 @@ int wmain(int argc, wchar_t** argv) {
         const wchar_t* mode_names[] = {L"folder", L"image", L"file"};
         for (const float scale : {1.0f, 1.5f, 2.0f}) {
             compositor.RecreateTextFormats(scale);
-            fluent::Painter painter(&compositor);
+            glass::Painter painter(&compositor);
             painter.SetScale(scale);
             if (scale == 1.5f) {
                 for (const float turn : {0.5f, 1.0f}) {
@@ -1066,7 +1066,7 @@ int wmain(int argc, wchar_t** argv) {
             constexpr float gw_dip = 900.0f, gh_dip = 600.0f;
             const UINT gw_px = static_cast<UINT>(gw_dip * gscale);
             const UINT gh_px = static_cast<UINT>(gh_dip * gscale);
-            fluent::Painter painter(&compositor);
+            glass::Painter painter(&compositor);
             compositor.Resize(gw_px, gh_px);
             compositor.RecreateTextFormats(gscale);
             painter.SetScale(gscale);

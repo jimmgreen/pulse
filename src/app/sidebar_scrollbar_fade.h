@@ -1,9 +1,9 @@
 #pragma once
-#include "../ui/fluent_components.h"
+#include "../ui/glass_painter.h"
 
 namespace pulse::app {
 
 // The sidebar scrollbar (#44) uses the shared scrollbar fade.
-using ScrollbarFade = ui::fluent::ScrollbarFade;
+using ScrollbarFade = ui::glass::ScrollbarFade;
 
 } // namespace pulse::app

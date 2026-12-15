@@ -1,7 +1,7 @@
 #include "pulse_glass_controls.h"
 
 #ifdef PULSE_NATIVE_GLASS_UI
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "../common/windows_compat.h"
 #include <lg/Badge.h>
 #include <lg/Button.h>
@@ -50,7 +50,7 @@ template<class T>
 class Hosted final : public T {
 public:
     void Render(lg::Painter& painter, const lg::Theme& theme, lg::Rect rect,
-                const fluent::ControlState& state) {
+                const glass::ControlState& state) {
         this->Enabled(state.enabled);
         if constexpr (std::is_same_v<T, lg::RadioGroup>) {
             this->SingleChecked(state.checked);
@@ -138,7 +138,7 @@ public:
         SizeClass(lg::GlassSize::Small);
         OnAction([this](Settle settle) { settle_ = std::move(settle); });
     }
-    void Render(lg::Painter& painter, lg::Theme& theme, lg::Rect rect, const fluent::ControlState& state,
+    void Render(lg::Painter& painter, lg::Theme& theme, lg::Rect rect, const glass::ControlState& state,
                 int want, std::wstring_view label, int icon, const lg::Material& material) {
         Material(material);
         Icon(icon == 1 ? lg::Icon::KitSparkle : lg::Icon::None);
@@ -229,7 +229,7 @@ lg::Color MixRgb(lg::Color a, lg::Color b, float t) {
 
 // 精修玻璃按钮：细发丝边 + 柔和投影 + 上亮下透的霜面 + 一弯顶缘高光，不再是厚斜面白胶囊。
 // colored：实色（主按钮 / 危险）——颜色压低饱和、上浅下深，顶部一层薄光泽。
-[[maybe_unused]] void PaintRefinedButton(lg::Painter& painter, lg::Rect r, const fluent::ControlState& state, bool dark,
+[[maybe_unused]] void PaintRefinedButton(lg::Painter& painter, lg::Rect r, const glass::ControlState& state, bool dark,
                         lg::Color color, bool colored) {
     // 不可用的主按钮 / 危险按钮不留一块灰色实底：退成同一层中性细玻璃，只是变淡。
     if (!state.enabled) colored = false;
@@ -279,7 +279,7 @@ lg::Color MixRgb(lg::Color a, lg::Color b, float t) {
 }
 
 // 精修复选框：5 DIP 圆角的小玻璃片；勾上时是上浅下深的强调色片 + 白勾。
-void PaintRefinedCheck(lg::Painter& painter, lg::Rect r, const fluent::ControlState& state, bool dark,
+void PaintRefinedCheck(lg::Painter& painter, lg::Rect r, const glass::ControlState& state, bool dark,
                        lg::Color accent) {
     const auto white = lg::Color::Hex(0xffffff);
     const auto shade = lg::Color{0.02f, 0.04f, 0.10f, 1.0f};
@@ -397,7 +397,7 @@ public:
         TickMotion(0.0f);
     }
     // 喂入这一帧的悬停 / 按下 / 指针（相对按钮，DIP），推进 dt 秒，画出来。返回是否还在动。
-    bool Frame(lg::Painter& painter, const lg::Theme& theme, lg::Rect rect, const fluent::ControlState& state,
+    bool Frame(lg::Painter& painter, const lg::Theme& theme, lg::Rect rect, const glass::ControlState& state,
                bool has_pointer, lg::Point pointer, float dt) {
         Enabled(state.enabled);
         Arrange(rect);
@@ -569,7 +569,7 @@ float SystemMotion() {
 // 库的 lg::Badge：一滴着色玻璃，文字在玻璃下面、被边缘折弯，背后的东西柔和地透出来；
 // 文字静止居中（不循环滚动）。浅淡的中性底色时用页面的中性玻璃色、正文墨色。
 void PaintTagBadge(Hosted<lg::Badge>& badge, lg::Painter& painter, const lg::Theme& theme, lg::Rect rect,
-                   const fluent::ControlState& state, lg::Color color, std::wstring_view label, bool dark) {
+                   const glass::ControlState& state, lg::Color color, std::wstring_view label, bool dark) {
     const float lum = color.r * 0.299f + color.g * 0.587f + color.b * 0.114f;
     const float sat = std::max({color.r, color.g, color.b}) - std::min({color.r, color.g, color.b});
     const bool neutral = sat < 0.12f;
@@ -586,7 +586,7 @@ void PaintTagBadge(Hosted<lg::Badge>& badge, lg::Painter& painter, const lg::The
 // （库会把它的颜色映到相邻小窗朝向它的边上），其余是中性的清透玻璃；悬停时玻璃微微
 // 鼓起（按压量 0.35），按下再压一点。布局与 window_layout_diagram.h 的 9 种一致。
 void PaintArrangeDiagram(lg::Painter& painter, const lg::Control& owner, const lg::Material& base, lg::Rect tile,
-                         const fluent::ControlState& state, lg::Color accent, int layout, bool dark) {
+                         const glass::ControlState& state, lg::Color accent, int layout, bool dark) {
     const float alpha = state.enabled ? 1.0f : 0.45f;
     const float lift = !state.enabled ? 0.0f : state.pressed ? 0.75f : state.hovered ? 0.35f : 0.0f;
     const lg::Color white = lg::Color::Hex(0xffffff);
@@ -791,7 +791,7 @@ PulseGlassControls::PulseGlassControls(lg::StackPanel& owner) : impl_(std::make_
 PulseGlassControls::~PulseGlassControls() = default;
 
 bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, const lg::Material& material,
-                               GlassWidget kind, lg::Rect rect, const fluent::ControlState& state,
+                               GlassWidget kind, lg::Rect rect, const glass::ControlState& state,
                                lg::Color color, float position, int stops, std::wstring_view label) {
     if (rect.w < 1.0f || rect.h < 1.0f) return false;
     auto& c = *impl_;
@@ -1556,7 +1556,7 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
             const lg::Rect bead{rect.x + 26.0f - d * 0.5f, cy - d * 0.5f, d, d};
             auto lens = material;
             lens.shadow *= 0.46f;
-            fluent::ControlState rest = state;
+            glass::ControlState rest = state;
             rest.enabled = true;
             rest.hovered = rest.pressed = rest.focused = false;
             c.button.Material(lens);

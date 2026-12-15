@@ -1,7 +1,7 @@
 #include "../ui/archive_preview.h"
 #include "../ui/table_view.h"
 #include "../ui/preview_notice.h"
-#include "../ui/fluent_components.h"
+#include "../ui/glass_painter.h"
 #include "../ui/ui_compositor.h"
 #include <wincodec.h>
 #include <wrl/client.h>
@@ -144,7 +144,7 @@ void Run(pulse::ui::Compositor& compositor, bool dark, float scale, const wchar_
         !table.IsSpreadsheet() && table.PlainText()==L"a\tb\n1\t2\n" && !table.TakePendingSheetRequest(requested),
         "CSV rows and source mode remain independent of spreadsheet loading state");
     // Quick preview shows these through the shared InfoNote.
-    fluent::Painter painter;
+    glass::Painter painter;
     painter.SetCompositor(&compositor);
     painter.SetScale(scale);
     for (const auto* error : {L"svg-unsupported:text", L"image-preview-incomplete:frame-limit", L"docx-reading"}) {
@@ -157,7 +157,7 @@ void Run(pulse::ui::Compositor& compositor, bool dark, float scale, const wchar_
         Check(painter.BeginFrame(theme),"begin notice frame");
         const float wide=painter.InfoNoteHeight(text,1000*scale);
         const float narrow=painter.InfoNoteHeight(text,notice.right-notice.left);
-        fluent::InfoNoteSpec spec{};
+        glass::InfoNoteSpec spec{};
         spec.bounds=D2D1::RectF(notice.left,notice.top,notice.right,notice.top+(std::min)(narrow,notice.bottom-notice.top));
         spec.text=text;
         painter.DrawInfoNote(spec);

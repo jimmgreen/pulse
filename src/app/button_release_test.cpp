@@ -26,7 +26,7 @@ int RunButtonReleaseTest(pulse::AppState& s, const wchar_t* output) {
         if (region == H::SettingsDisclosure && index == 1) {
             // Layout coordinates already include scroll; measure from an unscrolled VM.
             vm.settings_scroll = 0;
-            ui::fluent::Painter painter(&s.compositor);
+            ui::glass::Painter painter(&s.compositor);
             const auto layout = ui::MakeSettingsLayout(vm, bounds, s.scale,
                 s.renderer.TitleBarHeight(), 28*s.scale, &painter);
             const auto& row = layout.disclosure[1];

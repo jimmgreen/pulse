@@ -20,7 +20,7 @@ struct SettingsFrame {
 // not the store, extension controls, or every search match a second time.
 SettingsFrame LayoutSettingsFrame(const WindowViewModel& vm, const D2D1_RECT_F& window,
                                   float scale, float title_h, float status_h,
-                                  const fluent::Painter* painter) {
+                                  const glass::Painter* painter) {
     // The docked 助手 column takes the left edge (vm.settings_inset_left), or
     // the right edge with 侧边栏位置 右侧 (vm.settings_inset_right).
     const float right_edge = (std::max)(window.left, window.right - vm.settings_inset_right);
@@ -116,7 +116,7 @@ float MainRenderer::SettingsSearchScroll(const WindowViewModel& vm, int index, f
 
 SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& window,
                                   float scale, float title_h, float status_h,
-                                  const fluent::Painter* painter) {
+                                  const glass::Painter* painter) {
     const auto frame = LayoutSettingsFrame(vm, window, scale, title_h, status_h, painter);
     SettingsLayout l;
     l.body = frame.body;

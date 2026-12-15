@@ -3,7 +3,7 @@
 #ifdef PULSE_NATIVE_GLASS_UI
 #include "ui_view_model.h"
 #include "pulse_glass_controls.h"
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "FluentTokens.h"
 #include <d2d1_3.h>
 #include <wrl/client.h>
@@ -224,7 +224,7 @@ void PulseGlassStyle::BeginControls(ID2D1DeviceContext* dc, bool dark, float sca
     }
 }
 
-bool PulseGlassStyle::Widget(GlassWidget kind, D2D1_RECT_F rect, const fluent::ControlState& state,
+bool PulseGlassStyle::Widget(GlassWidget kind, D2D1_RECT_F rect, const glass::ControlState& state,
                              D2D1_COLOR_F color, float position, int stops, std::wstring_view label) {
     if (!state_ || rect.right <= rect.left || rect.bottom <= rect.top) return false;
     auto& s = *state_;

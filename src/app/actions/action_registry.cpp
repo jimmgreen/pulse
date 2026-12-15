@@ -57,7 +57,7 @@ namespace pulse::app::actions {
 namespace {
 
 using I = l10n::StringId;
-using P = ui::fluent::MenuPictogram;
+using P = ui::glass::MenuPictogram;
 
 std::wstring Text(I id) { return l10n::Get(id).c_str(); }
 

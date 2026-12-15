@@ -385,7 +385,7 @@ private:
     HWND hwnd_ = nullptr;
     HWND owner_ = nullptr;
     Compositor compositor_;
-    fluent::Painter painter_{&compositor_};
+    glass::Painter painter_{&compositor_};
     ConfirmDialogFormats formats_;
     ConfirmDialogLayout layout_;
     ConfirmDialogVisual visual_;

@@ -1,6 +1,6 @@
 #include "shelf_shared.h"
 #include "pulse_glass_style.h"
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "typography.h"
 #include "window_helpers.h"
 #include "../common/localization.h"
@@ -918,7 +918,7 @@ int HitTestShelfDropLayer(const ShelfDropGeom& g, float x, float y, bool content
 bool DrawShelfBasin(PulseGlassStyle* glass, const D2D1_RECT_F& r, float radius, float scale,
                     float level, float rim, const D2D1_COLOR_F& liquid) {
     if (!glass || r.right - r.left < 8.0f || r.bottom - r.top < 8.0f) return false;
-    fluent::ControlState state;
+    glass::ControlState state;
     state.check_progress = rim;
     const int tenths = static_cast<int>(std::lround(radius / std::max(0.01f, scale) * 10.0f));
     return glass->Widget(GlassWidget::Track, r, state, liquid, level, std::max(1, tenths), L"basin");

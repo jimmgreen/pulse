@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../../../../src/ui/fluent_components.h"
+#include "../../../../src/ui/glass_painter.h"
 #include "../../../../src/ui/high_contrast_state.h"
 #include <algorithm>
 
@@ -8,7 +8,7 @@ namespace pulse::desktop::overlays {
 
 // Desktop overlays draw in DIPs, sometimes on a translated composite target.
 // Reuse their own painter, never the main window's backdrop or device.
-inline ui::PulseGlassStyle& BeginDesktopControls(ui::fluent::Painter& painter,
+inline ui::PulseGlassStyle& BeginDesktopControls(ui::glass::Painter& painter,
                                                  ID2D1DeviceContext* dc, bool light_ink) {
     auto& glass = painter.Glass();
 #ifdef PULSE_NATIVE_GLASS_UI

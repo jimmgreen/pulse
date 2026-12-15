@@ -15,7 +15,7 @@ void MainRenderer::DrawSettingsAi(const WindowViewModel& vm, const D2D1_RECT_F& 
     const auto lay = MakeSettingsLayout(vm, rect, scale_, title_bar_height_, status_height_, &painter_);
     const AiPageLayout& o = lay.ai;
     const float s = scale_;
-    // The badges' success / warning inks (fluent_components.cpp), by theme.
+    // The badges' success / warning inks (glass_painter.cpp), by theme.
     const bool dark = theme.bg.r + theme.bg.g + theme.bg.b < 1.5f;
     auto hex = [](uint32_t rgb) {
         return D2D1::ColorF(((rgb >> 16) & 0xFF) / 255.0f, ((rgb >> 8) & 0xFF) / 255.0f, (rgb & 0xFF) / 255.0f, 1.0f);
@@ -44,9 +44,9 @@ void MainRenderer::DrawSettingsAi(const WindowViewModel& vm, const D2D1_RECT_F& 
     };
     auto hovered = [&](int target) { return IsHovered(vm, H::SettingsAi, target); };
     auto button = [&](D2D1_RECT_F r, std::wstring_view label, int target,
-                      fluent::ButtonKind kind = fluent::ButtonKind::Standard) {
+                      glass::ButtonKind kind = glass::ButtonKind::Standard) {
         if (r.right <= r.left) return;
-        fluent::ControlState state{};
+        glass::ControlState state{};
         state.hovered = hovered(target);
         painter_.DrawButton({r, label, {}, kind, state});
     };
@@ -78,7 +78,7 @@ void MainRenderer::DrawSettingsAi(const WindowViewModel& vm, const D2D1_RECT_F& 
     }
     row_text(o.enable_row, L"\xE99A", ai_text::EnableTitle(), v->status, o.toggle.left);
     {
-        fluent::ControlState state{};
+        glass::ControlState state{};
         state.checked = v->enabled;
         state.hovered = hovered(kAiToggle);
         painter_.DrawSwitch(o.toggle, L"", state);
@@ -135,18 +135,18 @@ void MainRenderer::DrawSettingsAi(const WindowViewModel& vm, const D2D1_RECT_F& 
                 const wchar_t* label = ai_text::GroupTag(g.tag);
                 const float w = painter_.MeasureBadgeWidth(label);
                 if (x + w <= right) {
-                    fluent::BadgeSpec badge;
+                    glass::BadgeSpec badge;
                     badge.bounds = D2D1::RectF(x, r.top + 14*s, x + w, r.top + 34*s);
                     badge.text = label;
-                    badge.kind = g.tag == AiGroupTag::DefaultOn ? fluent::BadgeKind::Accent
-                               : g.tag == AiGroupTag::AsksOutside ? fluent::BadgeKind::Danger : fluent::BadgeKind::Warning;
+                    badge.kind = g.tag == AiGroupTag::DefaultOn ? glass::BadgeKind::Accent
+                               : g.tag == AiGroupTag::AsksOutside ? glass::BadgeKind::Danger : glass::BadgeKind::Warning;
                     painter_.DrawBadge(badge);
                 }
             }
             painter_.DrawWrappedCaption(g.desc, D2D1::Point2F(r.left + 54*s, r.top + 36*s), right - r.left - 54*s,
                                         theme.text_secondary);
             if (!g.locked) {
-                fluent::ControlState state{};
+                glass::ControlState state{};
                 state.checked = g.on;
                 state.hovered = hovered(target);
                 painter_.DrawSwitch(o.group_toggles[i], L"", state);
@@ -219,7 +219,7 @@ void MainRenderer::DrawSettingsAi(const WindowViewModel& vm, const D2D1_RECT_F& 
                                 : call.tone == AiCallTone::Failed ? theme.danger
                                 : call.tone == AiCallTone::Declined ? warning : theme.text_secondary;
         painter_.DrawText(call.outcome, D2D1::RectF(r.right - 16*s - outcome_w, r.top + 8*s, r.right - 16*s, line_bottom),
-                          compositor_->SmallFormat(), tone, fluent::HorizontalAlignment::Right);
+                          compositor_->SmallFormat(), tone, glass::HorizontalAlignment::Right);
     }
     if (o.more_calls.bottom > o.more_calls.top)
         painter_.DrawWrappedCaption(ai_text::MoreCalls(v->more_calls), D2D1::Point2F(o.more_calls.left + 16*s, o.more_calls.top + 6*s),

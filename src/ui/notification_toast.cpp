@@ -118,7 +118,7 @@ void NotificationToast::Show(HWND owner, std::wstring title, std::wstring messag
     key_.clear();
     pressed_action_ = -1;
     duration_ = 6000;
-    kind_ = persistent ? fluent::InfoBarKind::Warning : fluent::InfoBarKind::Informational;
+    kind_ = persistent ? glass::InfoBarKind::Warning : glass::InfoBarKind::Informational;
     action_message_ = action_message;
     visible_ = true;
     hovered_ = pressed_close_ = pressed_card_ = false;
@@ -157,9 +157,9 @@ void NotificationToast::ShowError(HWND owner, std::wstring title, std::wstring m
     // Same corner and card as every other toast; an error waits to be read
     // and closed (the close button or Esc) instead of timing out.
     Show(owner, std::move(title), std::move(message), true);
-    kind_ = fluent::InfoBarKind::Error;
+    kind_ = glass::InfoBarKind::Error;
 }
-void NotificationToast::ShowActionCard(HWND owner, fluent::InfoBarKind kind, std::wstring title, std::wstring message,
+void NotificationToast::ShowActionCard(HWND owner, glass::InfoBarKind kind, std::wstring title, std::wstring message,
                                        std::vector<SnackAction> actions) {
     Show(owner, std::move(title), std::move(message), true);
     kind_ = kind;
@@ -431,8 +431,8 @@ void NotificationToast::Draw(Compositor& compositor, const Theme& theme, float s
     }
     if (pose.content_alpha <= 0.0f) return;
     scope.Fade(pose.content_alpha);
-    const bool toned = kind_ == fluent::InfoBarKind::Error ||
-                       (kind_ == fluent::InfoBarKind::Warning && !actions_.empty());
+    const bool toned = kind_ == glass::InfoBarKind::Error ||
+                       (kind_ == glass::InfoBarKind::Warning && !actions_.empty());
     if (toned && !high_contrast && on_glass) {
         // 玻璃上不描色边（玻璃边缘里不放直线）：整张卡染一层很淡的状态色，图标负责说明语气。
         D2D1_COLOR_F tint = painter_.StatusToneColor(kind_);
@@ -477,10 +477,10 @@ void NotificationToast::Draw(Compositor& compositor, const Theme& theme, float s
             const float bw = (std::max)(px(72.0f), painter_.MeasureButtonWidth(actions_[i].label));
             const D2D1_RECT_F button = D2D1::RectF(bx, by, (std::min)(bx + bw, card_.right - pad), by + button_h);
             action_rects_[i] = button;
-            fluent::ButtonSpec spec;
+            glass::ButtonSpec spec;
             spec.bounds = button;
             spec.text = actions_[i].label;
-            spec.kind = i == 0 && !high_contrast ? fluent::ButtonKind::Primary : fluent::ButtonKind::Standard;
+            spec.kind = i == 0 && !high_contrast ? glass::ButtonKind::Primary : glass::ButtonKind::Standard;
             spec.state.hovered = visible_ && Contains(button, cx, cy);
             spec.state.pressed = pressed_action_ == static_cast<int>(i);
             painter_.DrawButton(spec);

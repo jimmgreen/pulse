@@ -334,7 +334,7 @@ TransferLabels MakeTransferLabels(const ops::OpStatus& status, bool detailed,
 }
 
 TransferChrome MakeTransferChrome(float scale, float width, float height,
-                                  const fluent::Painter& painter, const TransferLabels& labels) {
+                                  const glass::Painter& painter, const TransferLabels& labels) {
     TransferChrome chrome;
     const float title = ScaleDip(scale, kCaptionH);
     // 最小化 / 关闭是两颗挨在一起的圆珠（画廊 Window Frame）：每格 32 DIP、离右边 6 DIP，
@@ -1291,7 +1291,7 @@ private:
             painter_.FillRoundedRect(pill, ScaleDip(s, 2.0f), pill_fill);
             painter_.DrawText(badge, pill, file_badge_format_.get(),
                               high_contrast ? theme.accent_text : HexColor(0xFFFFFF),
-                              fluent::HorizontalAlignment::Center, pill_fill);
+                              glass::HorizontalAlignment::Center, pill_fill);
         }
     }
 
@@ -1452,7 +1452,7 @@ private:
                 const float sink = pressed ? 2.1f*s : 0.0f;
                 painter_.DrawText(key, D2D1::RectF(key_box.left, key_box.top+sink, key_box.right, key_box.bottom+sink),
                                   key_format_.get(), theme.text,
-                                  fluent::HorizontalAlignment::Center);
+                                  glass::HorizontalAlignment::Center);
             }
             const float tx = x + 38*s;
             const float title_y = wide ? mid - 24*s : mid - 12*s;
@@ -1531,7 +1531,7 @@ private:
         painter_.FillRoundedRect(key_box, ScaleDip(s, 8.0f), WithAlpha(theme.text, dark_ ? 0.06f : 0.045f));
         painter_.StrokeRoundedRect(key_box, ScaleDip(s, 8.0f),
                                    high_contrast ? theme.stroke_divider : WithAlpha(theme.text, dark_ ? 0.08f : 0.11f));
-        painter_.DrawText(key, key_box, key_format_.get(), text3, fluent::HorizontalAlignment::Center);
+        painter_.DrawText(key, key_box, key_format_.get(), text3, glass::HorizontalAlignment::Center);
     }
 
     void Render() {
@@ -1561,10 +1561,10 @@ private:
         const D2D1_COLOR_F text3 = WithAlpha(theme.text, eff_dark ? 0.544f : 0.48f);
         const bool moving = conflict_.type == ops::OpType::Move;
 
-        fluent::ControlState close_state{};
+        glass::ControlState close_state{};
         close_state.hovered = hover_ == 7;
         close_state.pressed = pressed_ == 7 && hover_ == 7;
-        painter_.DrawTitleBarButton(CloseRect(), fluent::TitleBarButtonRole::Close, {}, close_state);
+        painter_.DrawTitleBarButton(CloseRect(), glass::TitleBarButtonRole::Close, {}, close_state);
 
         // Headline, then route subtitle (and n / m when there are more).
         DrawEllipsizedText(compositor_, head_format_.get(),
@@ -1657,7 +1657,7 @@ private:
 
         // Bottom row: apply-to-all checkbox on the left, Cancel button on the right.
         if (ShowsApplyAll()) {
-            fluent::ControlState check{};
+            glass::ControlState check{};
             check.checked = apply_all_;
             check.hovered = hover_ == 4;
             check.pressed = pressed_ == 4 && hover_ == 4;
@@ -1667,12 +1667,12 @@ private:
                 pulse::format::GroupedInt(conflict_.remaining - 1) + l10n::Get(conflict_.remaining_is_snapshot ? l10n::StringId::OpApplyKnownEnd : l10n::StringId::OpApplyRestEnd);
             painter_.DrawCheckBox(ApplyRect(), label, check);
         }
-        fluent::ControlState cancel_state{};
+        glass::ControlState cancel_state{};
         cancel_state.hovered = hover_ == 6;
         cancel_state.pressed = pressed_ == 6 && hover_ == 6;
         cancel_state.focused = keyboard_focus_ && focus_ == (ShowsApplyAll() ? 4 : 3);
         cancel_state.keyboard_focus = cancel_state.focused;
-        painter_.DrawButton({ CancelRect(), l10n::Get(l10n::StringId::Cancel), {}, fluent::ButtonKind::Standard,
+        painter_.DrawButton({ CancelRect(), l10n::Get(l10n::StringId::Cancel), {}, glass::ButtonKind::Standard,
                               cancel_state });
         SetPathTip(1, PathRect(0));
         SetPathTip(2, PathRect(1));
@@ -1864,7 +1864,7 @@ private:
     HWND owner_ = nullptr;
     HWND tooltip_ = nullptr;
     Compositor compositor_;
-    fluent::Painter painter_{ &compositor_ };
+    glass::Painter painter_{ &compositor_ };
     ops::ConflictItemInfo conflict_;
     std::wstring source_dir_;
     std::wstring destination_dir_;
@@ -2132,10 +2132,10 @@ private:
         const D2D1_COLOR_F stroke = high_contrast ? theme.text
             : eff_dark ? HexColor(0xFFFFFF, 0.0698f) : HexColor(0x000000, 0.0578f);
 
-        fluent::ControlState close_state{};
+        glass::ControlState close_state{};
         close_state.hovered = hover_ == 4;
         close_state.pressed = pressed_ == 4;
-        painter_.DrawTitleBarButton(CloseRect(), fluent::TitleBarButtonRole::Close, {}, close_state);
+        painter_.DrawTitleBarButton(CloseRect(), glass::TitleBarButtonRole::Close, {}, close_state);
 
         DrawEllipsizedText(compositor_, head_format_.get(), Rect(s, kPad, 18, kW - kPad - 64, 24), Headline(),
                            theme.text);
@@ -2205,7 +2205,7 @@ private:
 
         const int focus_target = keyboard_focus_ ? FocusTarget(focus_) : -1;
         auto state = [&](int hit, int target) {
-            fluent::ControlState st{};
+            glass::ControlState st{};
             st.hovered = hover_ == hit;
             st.pressed = pressed_ == hit;
             st.focused = focus_target == target;
@@ -2214,11 +2214,11 @@ private:
         };
         if (info_.offer_recycle)
             painter_.DrawButton({ ButtonRect(0), l10n::Get(l10n::StringId::PermDeleteSwitchToBin), {},
-                                  fluent::ButtonKind::Transparent, state(1, 0) });
-        painter_.DrawButton({ ButtonRect(1), l10n::Get(l10n::StringId::Cancel), {}, fluent::ButtonKind::Standard,
+                                  glass::ButtonKind::Transparent, state(1, 0) });
+        painter_.DrawButton({ ButtonRect(1), l10n::Get(l10n::StringId::Cancel), {}, glass::ButtonKind::Standard,
                               state(2, 1) });
         painter_.DrawButton({ ButtonRect(2), l10n::Get(l10n::StringId::PermanentDelete), {},
-                              fluent::ButtonKind::Danger, state(3, 2) });
+                              glass::ButtonKind::Danger, state(3, 2) });
         pulse::ui::EndSurface(compositor_);
     }
 
@@ -2333,7 +2333,7 @@ private:
     HWND hwnd_ = nullptr;
     HWND owner_ = nullptr;
     Compositor compositor_;
-    fluent::Painter painter_{ &compositor_ };
+    glass::Painter painter_{ &compositor_ };
     PermanentDeleteInfo info_;
     std::vector<Item> items_;
     size_t files_ = 0;
@@ -2764,10 +2764,10 @@ private:
             : eff_dark ? HexColor(0xFFFFFF, 0.06f) : HexColor(0x000000, 0.045f);
         const bool keyboard = keyboard_focus_;
 
-        fluent::ControlState close_state{};
+        glass::ControlState close_state{};
         close_state.hovered = hover_ == 4;
         close_state.pressed = pressed_ == 4;
-        painter_.DrawTitleBarButton(CloseRect(), fluent::TitleBarButtonRole::Close, {}, close_state);
+        painter_.DrawTitleBarButton(CloseRect(), glass::TitleBarButtonRole::Close, {}, close_state);
 
         const std::wstring leaf = LeafName(info_.path);
         DrawEllipsizedText(compositor_, head_format_.get(), Rect(s, kPad, 18, kW - kPad - 64, 24),
@@ -2851,7 +2851,7 @@ private:
         }
 
         auto state = [&](int hit, int target) {
-            fluent::ControlState st{};
+            glass::ControlState st{};
             st.hovered = hover_ == hit;
             st.pressed = pressed_ == hit;
             st.focused = keyboard && focus_ == target;
@@ -2859,12 +2859,12 @@ private:
             return st;
         };
         if (info_.can_skip)
-            painter_.DrawButton({ SkipRect(), l10n::Get(l10n::StringId::LockSkip), {}, glass ? fluent::ButtonKind::Standard : fluent::ButtonKind::Transparent,
+            painter_.DrawButton({ SkipRect(), l10n::Get(l10n::StringId::LockSkip), {}, glass ? glass::ButtonKind::Standard : glass::ButtonKind::Transparent,
                                   state(1, 0) });
         if (info_.can_end)
             painter_.DrawButton({ EndRect(), l10n::Get(l10n::StringId::LockedItemEndRetry), {},
-                                  fluent::ButtonKind::Standard, state(3, 2) });
-        painter_.DrawButton({ CancelRect(), l10n::Get(l10n::StringId::Cancel), {}, fluent::ButtonKind::Standard,
+                                  glass::ButtonKind::Standard, state(3, 2) });
+        painter_.DrawButton({ CancelRect(), l10n::Get(l10n::StringId::Cancel), {}, glass::ButtonKind::Standard,
                               state(2, 3) });
         pulse::ui::EndSurface(compositor_);
     }
@@ -3001,7 +3001,7 @@ private:
     HWND hwnd_ = nullptr;
     HWND owner_ = nullptr;
     Compositor compositor_;
-    fluent::Painter painter_{ &compositor_ };
+    glass::Painter painter_{ &compositor_ };
     LockedItemInfo info_;
     std::vector<bool> gone_;
     std::vector<HWND> windows_;
@@ -4233,14 +4233,14 @@ void FileOperationWindow::Render() {
     }
 
     // Title-bar buttons.
-    fluent::ControlState minimize{};
+    glass::ControlState minimize{};
     minimize.hovered = hover_ == 2;
     minimize.pressed = pressed_ == 2;
-    painter_.DrawTitleBarButton(chrome.minimize, fluent::TitleBarButtonRole::Minimize, {}, minimize);
-    fluent::ControlState close{};
+    painter_.DrawTitleBarButton(chrome.minimize, glass::TitleBarButtonRole::Minimize, {}, minimize);
+    glass::ControlState close{};
     close.hovered = hover_ == 1;
     close.pressed = pressed_ == 1;
-    painter_.DrawTitleBarButton(chrome.close, fluent::TitleBarButtonRole::Close, {}, close);
+    painter_.DrawTitleBarButton(chrome.close, glass::TitleBarButtonRole::Close, {}, close);
 
     const double live_speed = status_.speed_basis == ops::OpSpeedBasis::Items
         ? status_.items_per_second : status_.bytes_per_second;
@@ -4339,7 +4339,7 @@ void FileOperationWindow::Render() {
             const D2D1_COLOR_F on_accent = high_contrast ? theme.bg : HexColor(0xFFFFFF);
             if (done) DrawStoreIcon(dc, StoreIcon::Check, Rect(s, x + 3.0f, y + 3.0f, 10.0f, 10.0f), on_accent, 2.0f);
             else painter_.DrawText(std::to_wstring(i + 1), Rect(s, x, y - 1.0f, step_dot, step_dot + 2.0f), label_format_.get(),
-                                   on ? on_accent : text3, fluent::HorizontalAlignment::Center);
+                                   on ? on_accent : text3, glass::HorizontalAlignment::Center);
             x += step_dot + 6.0f;
             DrawEllipsizedText(compositor_, label_format_.get(), Rect(s, x, y - 1.0f, label_w[i], 18.0f),
                                status_.external_steps[i], on ? theme.text : done ? theme.text_secondary : text3);
@@ -4463,14 +4463,14 @@ void FileOperationWindow::Render() {
                     ? l10n::Get(l10n::StringId::OpCountBytes) + pulse::format::ByteSize(status_.scanned_bytes) + L")"
                     : l10n::Get(l10n::StringId::OpCountSuffix);
                 painter_.DrawText(found, right_box, value_format_.get(), theme.text_secondary,
-                                  fluent::HorizontalAlignment::Right);
+                                  glass::HorizontalAlignment::Right);
             } else if (status_.total_items > 0) {
                 std::wstring found = pulse::format::GroupedInt(status_.total_items);
                 found += (byte_basis || scanning) && status_.total_bytes > 0
                     ? l10n::Get(l10n::StringId::OpCountBytes) + pulse::format::ByteSize(status_.total_bytes) + L")"
                     : l10n::Get(l10n::StringId::OpCountSuffix);
                 painter_.DrawText(found, right_box, value_format_.get(), theme.text_secondary,
-                                  fluent::HorizontalAlignment::Right);
+                                  glass::HorizontalAlignment::Right);
             }
         } else {
             const bool muted = failed || paused || cancelling;
@@ -4497,11 +4497,11 @@ void FileOperationWindow::Render() {
             std::wstring state;
             if (completed) {
                 painter_.DrawText(took, right_box, speed_format_.get(), theme.text,
-                                  fluent::HorizontalAlignment::Right);
+                                  glass::HorizontalAlignment::Right);
                 if (average > 0.0) {
                     painter_.DrawText(l10n::Get(l10n::StringId::OpAverageLead) + FormatSpeedText(shown_basis, average),
                                       Rect(s, dip_w - kPadX - 220.0f, hero_y + 26.0f, 220.0f, 18.0f),
-                                      label_format_.get(), theme.text_secondary, fluent::HorizontalAlignment::Right);
+                                      label_format_.get(), theme.text_secondary, glass::HorizontalAlignment::Right);
                 }
             } else if (failed) {
                 if (!unknown_terminal_progress) state = l10n::Get(l10n::StringId::OpIncomplete);
@@ -4513,16 +4513,16 @@ void FileOperationWindow::Render() {
             else if (finishing_copy) state = time_text;
             else if (status_.external && status_.external_linked != 0)
                 painter_.DrawText(l10n::Get(l10n::StringId::OpTaskWritingPrefix) + pulse::format::GroupedInt(item_count) +
-                                  items_suffix, right_box, speed_format_.get(), theme.text, fluent::HorizontalAlignment::Right);
+                                  items_suffix, right_box, speed_format_.get(), theme.text, glass::HorizontalAlignment::Right);
             else if (status_.speed_basis == ops::OpSpeedBasis::None) state.clear();
             // A folder delete counts top-level folders in items_per_second; while the
             // children are what is being counted, show their rate (as the details do).
             else if ((child_work ? average : live_speed) <= 0.0) state = l10n::Get(l10n::StringId::OpEstimating);
             else painter_.DrawText(FormatSpeedText(shown_basis, child_work ? average : live_speed), right_box, speed_format_.get(),
-                                   theme.text, fluent::HorizontalAlignment::Right);
+                                   theme.text, glass::HorizontalAlignment::Right);
             if (!state.empty())
                 painter_.DrawText(state, right_box, value_format_.get(), paused ? warn_color : theme.text_secondary,
-                                  fluent::HorizontalAlignment::Right);
+                                  glass::HorizontalAlignment::Right);
             if (!completed && !failed && !cancelling && status_.speed_basis != ops::OpSpeedBasis::None) {
                 const std::wstring sub = status_.external && status_.external_linked != 0
                     ? l10n::Get(l10n::StringId::OpTaskThroughPulse) : paused || waiting ? std::wstring()
@@ -4532,7 +4532,7 @@ void FileOperationWindow::Render() {
                 // Paused or waiting: the remaining count is already the line under the graph.
                 if (!sub.empty() && sub != state) {
                     painter_.DrawText(sub, Rect(s, dip_w - kPadX - 220.0f, hero_y + 26.0f, 220.0f, 18.0f),
-                                      label_format_.get(), theme.text_secondary, fluent::HorizontalAlignment::Right);
+                                      label_format_.get(), theme.text_secondary, glass::HorizontalAlignment::Right);
                 }
             }
         }
@@ -4549,13 +4549,13 @@ void FileOperationWindow::Render() {
         if (!compact_progress && !glass_preparing && !glass_transfer) painter_.FillRoundedRect(plot, radius, track);
         const bool clipped = PushRoundedClip(dc, plot, radius);
         if (indeterminate) {
-            fluent::ProgressSpec bar{};
+            glass::ProgressSpec bar{};
             bar.bounds = capsule;
             bar.indeterminate = true;
             bar.animation_progress = static_cast<float>(now % 1700) / 1700.0f;
             painter_.DrawProgressBar(bar);
         } else if (compact_progress) {
-            fluent::ProgressSpec bar{};
+            glass::ProgressSpec bar{};
             bar.bounds = capsule;
             bar.value = unknown_terminal_progress ? 0.0f : fraction;
             bar.muted = failed || cancelling;
@@ -4587,7 +4587,7 @@ void FileOperationWindow::Render() {
                     dc->FillEllipse(D2D1::Ellipse(points.back(), ScaleDip(s, 3.0f), ScaleDip(s, 3.0f)),
                                     dot_brush.get());
             } else {
-                fluent::ProgressSpec bar{};
+                glass::ProgressSpec bar{};
                 bar.bounds = capsule;
                 bar.value = unknown_terminal_progress ? 0.0f : fraction;
                 bar.muted = paused || waiting || failed || cancelling;
@@ -4648,7 +4648,7 @@ void FileOperationWindow::Render() {
                                scanning ? theme.text_secondary : theme.text);
             if (!counter.empty())
                 painter_.DrawText(counter, Rect(s, dip_w - kPadX - counter_w, metadata_y, counter_w, row_h),
-                                  label_format_.get(), text3, fluent::HorizontalAlignment::Right);
+                                  label_format_.get(), text3, glass::HorizontalAlignment::Right);
             std::wstring second;
             if (child_work) second = remain_line;
             else if (!status_.enumeration_complete) {
@@ -4709,7 +4709,7 @@ void FileOperationWindow::Render() {
                     painter_.FillRoundedRect(button, ScaleDip(s, 8.0f),
                                              WithAlpha(theme.text, down ? 0.06f : (dark_ ? 0.06f : 0.037f)));
                 painter_.DrawText(retry_label, button, label_format_.get(), link,
-                                  fluent::HorizontalAlignment::Center);
+                                  glass::HorizontalAlignment::Center);
                 action_left -= retry_w + 4.0f;
             } else if (row.state == FailureRow::State::Retrying || done) {
                 const std::wstring& label = done ? done_label : retrying_label;
@@ -4717,7 +4717,7 @@ void FileOperationWindow::Render() {
                 const D2D1_COLOR_F color = done ? ok_color : theme.text_secondary;
                 const float right = action_left - 2.0f;
                 painter_.DrawText(label, Rect(s, right - w, y, w, kFailRowH), label_format_.get(), color,
-                                  fluent::HorizontalAlignment::Right);
+                                  glass::HorizontalAlignment::Right);
                 if (done)
                     painter_.DrawGlyphWithFormat(L"\xE73E", Rect(s, right - w - 18.0f, y, 14, kFailRowH), color,
                                                  glyph_format_.get());
@@ -4837,7 +4837,7 @@ void FileOperationWindow::Render() {
             const float state_w = state.empty() ? 0.0f : TextWidth(factory, label_format_.get(), state) / s + 2.0f;
             if (!state.empty())
                 painter_.DrawText(state, Rect(s, right - state_w, y + 4.0f, state_w, 18.0f), label_format_.get(),
-                                  task_choice ? warn_color : theme.text_secondary, fluent::HorizontalAlignment::Right);
+                                  task_choice ? warn_color : theme.text_secondary, glass::HorizontalAlignment::Right);
             const float name_x = kPadX + 26.0f;
             const std::wstring name = task.source_label.empty()
                 ? l10n::Get(l10n::StringId::OpSourceShort) : task.source_label;
@@ -4855,7 +4855,7 @@ void FileOperationWindow::Render() {
                                    Rect(s, name_x, y + 23.0f, (std::max)(right - name_x, 0.0f), 16.0f),
                                    l10n::Get(reason), text3);
             } else {
-                fluent::ProgressSpec bar{};
+                glass::ProgressSpec bar{};
                 bar.bounds = Rect(s, name_x, y + 28.0f, (std::max)(right - name_x, 0.0f), 4.0f);
                 bar.value = pct < 0.0f ? 0.0f : std::clamp(pct / 100.0f, 0.0f, 1.0f);
                 bar.paused = task_paused || task_choice;
@@ -4899,29 +4899,29 @@ void FileOperationWindow::Render() {
     }
 
     if (labels.show_keep_open) {
-        fluent::ControlState keep_state{};
+        glass::ControlState keep_state{};
         keep_state.hovered = hover_ == kHitKeepOpen;
         keep_state.pressed = pressed_ == kHitKeepOpen;
-        painter_.DrawButton({chrome.keep_open, labels.keep_open, {}, fluent::ButtonKind::Transparent, keep_state});
+        painter_.DrawButton({chrome.keep_open, labels.keep_open, {}, glass::ButtonKind::Transparent, keep_state});
     }
-    fluent::ControlState detail_state{};
+    glass::ControlState detail_state{};
     detail_state.hovered = hover_ == 5;
     detail_state.pressed = pressed_ == 5;
     if (labels.show_details) painter_.DrawButton({ chrome.details, labels.details,
-        detailed_ ? L"\xE70E" : L"\xE70D", fluent::ButtonKind::Transparent, detail_state });
+        detailed_ ? L"\xE70E" : L"\xE70D", glass::ButtonKind::Transparent, detail_state });
     if (labels.show_details) {
-        fluent::ControlState more_state{};
+        glass::ControlState more_state{};
         more_state.hovered = hover_ == 11;
         more_state.pressed = pressed_ == 11;
-        painter_.DrawButton({chrome.more, {}, L"\xE712", fluent::ButtonKind::Transparent, more_state});
+        painter_.DrawButton({chrome.more, {}, L"\xE712", glass::ButtonKind::Transparent, more_state});
     }
     if (labels.show_pause) {
-        fluent::ControlState pause_state{};
+        glass::ControlState pause_state{};
         pause_state.enabled = status_.active && !failed && !cancelling && !waiting;
         pause_state.hovered = hover_ == 3;
         pause_state.pressed = pressed_ == 3;
         painter_.DrawButton({ chrome.pause, labels.pause, labels.pause_glyph,
-                              paused ? fluent::ButtonKind::Primary : fluent::ButtonKind::Standard,
+                              paused ? glass::ButtonKind::Primary : glass::ButtonKind::Standard,
                               pause_state });
     }
     if (status_.external && status_.active && !labels.show_details && !status_.external_note.empty()) {
@@ -4932,62 +4932,62 @@ void FileOperationWindow::Render() {
                            status_.external_note, theme.text_secondary);
     }
     if (labels.show_background) {
-        fluent::ControlState state{};
+        glass::ControlState state{};
         state.hovered = hover_ == kHitBackground;
         state.pressed = pressed_ == kHitBackground;
         painter_.DrawButton({chrome.background, l10n::Get(l10n::StringId::OpContinueInBackground), {},
-                             fluent::ButtonKind::Transparent, state});
+                             glass::ButtonKind::Transparent, state});
     }
     if (labels.show_copy_details) {
-        fluent::ControlState state{};
+        glass::ControlState state{};
         state.hovered = hover_ == kHitCopyDetails;
         state.pressed = pressed_ == kHitCopyDetails;
         painter_.DrawButton({chrome.copy_details, l10n::Get(l10n::StringId::OpCopyDetails), {},
-                             fluent::ButtonKind::Transparent, state});
+                             glass::ButtonKind::Transparent, state});
     }
     for (size_t i = 0; i < labels.actions.size(); ++i) {
-        fluent::ControlState state{};
+        glass::ControlState state{};
         state.hovered = hover_ == kHitTaskAction + static_cast<int>(i);
         state.pressed = pressed_ == kHitTaskAction + static_cast<int>(i);
         painter_.DrawButton({chrome.actions[i], labels.actions[i], {},
-            static_cast<int>(i) == labels.primary_action ? fluent::ButtonKind::Primary : fluent::ButtonKind::Standard, state});
+            static_cast<int>(i) == labels.primary_action ? glass::ButtonKind::Primary : glass::ButtonKind::Standard, state});
     }
     if (labels.show_retry) {
-        fluent::ControlState retry_state{};
+        glass::ControlState retry_state{};
         retry_state.hovered = hover_ == 6;
         retry_state.pressed = pressed_ == 6;
         retry_state.enabled = labels.actions_enabled;
         painter_.DrawButton({ chrome.retry, labels.retry, {},
-                              fluent::ButtonKind::Primary, retry_state });
+                              glass::ButtonKind::Primary, retry_state });
     }
     if (labels.show_skip) {
-        fluent::ControlState skip_state{};
+        glass::ControlState skip_state{};
         skip_state.hovered = hover_ == 7;
         skip_state.pressed = pressed_ == 7;
         skip_state.enabled = labels.actions_enabled;
         painter_.DrawButton({ chrome.skip, labels.skip, {},
-                              fluent::ButtonKind::Transparent, skip_state });
+                              glass::ButtonKind::Transparent, skip_state });
     }
     if (labels.show_open) {
-        fluent::ControlState open_state{};
+        glass::ControlState open_state{};
         open_state.hovered = hover_ == kHitOpen;
         open_state.pressed = pressed_ == kHitOpen;
-        painter_.DrawButton({ chrome.open, labels.open, {}, fluent::ButtonKind::Standard, open_state });
+        painter_.DrawButton({ chrome.open, labels.open, {}, glass::ButtonKind::Standard, open_state });
     }
     if (labels.show_item_skip) {
-        fluent::ControlState state{};
+        glass::ControlState state{};
         state.enabled = status_.current_item_token != 0 && status_.phase != ops::OpPhase::Cancelling;
         state.hovered = hover_ == kHitItemSkip;
         state.pressed = pressed_ == kHitItemSkip;
         painter_.DrawButton({chrome.item_skip, l10n::Get(l10n::StringId::OpSkipCurrentItem), {},
-            fluent::ButtonKind::Standard, state});
+            glass::ButtonKind::Standard, state});
     }
-    fluent::ControlState cancel_state{};
+    glass::ControlState cancel_state{};
     cancel_state.enabled = !cancelling;
     cancel_state.hovered = hover_ == 4;
     cancel_state.pressed = pressed_ == 4;
     painter_.DrawButton({ chrome.cancel, labels.cancel, {},
-                          labels.cancel_primary ? fluent::ButtonKind::Primary : fluent::ButtonKind::Standard,
+                          labels.cancel_primary ? glass::ButtonKind::Primary : glass::ButtonKind::Standard,
                           cancel_state });
     pulse::ui::EndSurface(compositor_);
     const ULONGLONG render_end = GetTickCount64();

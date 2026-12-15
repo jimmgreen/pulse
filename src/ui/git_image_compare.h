@@ -1,7 +1,7 @@
 #pragma once
 // Git image diff support: background WIC decoding to premultiplied PBGRA and
 // interactive before/after slider comparison rendering.
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "ui_compositor.h"
 #include <cstdint>
 #include <string_view>
@@ -41,7 +41,7 @@ GitImageCompareLayout LayoutGitImageCompare(const D2D1_RECT_F& bounds,
 
 float GitImageSplitFromX(const GitImageCompareLayout& lay, float x);
 
-void DrawGitImageCompare(ID2D1DeviceContext* dc, fluent::Painter& painter,
+void DrawGitImageCompare(ID2D1DeviceContext* dc, glass::Painter& painter,
                          IDWriteTextFormat* small_fmt, ID2D1SolidColorBrush* brush,
                          const Theme& theme, float scale, const D2D1_RECT_F& bounds,
                          ID2D1Bitmap* old_bmp, const DecodedGitImage* old_meta,

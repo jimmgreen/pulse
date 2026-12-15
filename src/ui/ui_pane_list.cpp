@@ -596,7 +596,7 @@ void MainRenderer::DrawPaneSizeSlider(const PaneViewModel& pane, int pane_index,
         painter_.FillRoundedRect(pill, 11.0f * scale_, WithAlpha(theme.surface_card, a));
         painter_.StrokeRoundedRect(pill, 11.0f * scale_, WithAlpha(theme.stroke_card, a));
         painter_.DrawText(std::to_wstring(static_cast<int>(dip + 0.5f)), pill, compositor_->SmallFormat(),
-                          WithAlpha(theme.text, a), fluent::HorizontalAlignment::Center);
+                          WithAlpha(theme.text, a), glass::HorizontalAlignment::Center);
     }
 }
 
@@ -3613,7 +3613,7 @@ D2D1_COLOR_F MainRenderer::ExtensionToneInk(uint32_t tone, const Theme& theme, D
         return c;
     }
     case 2: return theme.accent;
-    case 3: return painter_.StatusToneColor(fluent::InfoBarKind::Success);
+    case 3: return painter_.StatusToneColor(glass::InfoBarKind::Success);
     case 4: return painter_.CapacityInk(CapacityLevel::Warning);
     case 5: return painter_.CapacityInk(CapacityLevel::Critical);
     default: return normal;
@@ -4238,7 +4238,7 @@ void MainRenderer::DrawPane(const WindowViewModel& vm, const D2D1_RECT_F& rect, 
         }
         for (int i = 0; i < static_cast<int>(vm.splitters.size()); ++i) {
             const auto& sp = vm.splitters[static_cast<size_t>(i)];
-            fluent::SplitterSpec spec;
+            glass::SplitterSpec spec;
             spec.bounds = sp.hit_rect;
             spec.vertical = sp.vertical;
             const bool on_swap = vm.hover_region == static_cast<int>(HitTestResult::Splitter) &&
@@ -4278,7 +4278,7 @@ void MainRenderer::DrawPaneEmptyState(const WindowViewModel& vm, const PaneViewM
         if (layout.show_art) DrawNoSelectionSvg(layout.art, 1.0f);
         painter_.DrawText(pulse::l10n::Get(pulse::l10n::StringId::SearchIncomplete),
                           layout.title, compositor_->HeaderFormat(), theme.text,
-                          fluent::HorizontalAlignment::Center);
+                          glass::HorizontalAlignment::Center);
         return;
     }
     if (pane.is_changes) {
@@ -4309,7 +4309,7 @@ void MainRenderer::DrawPaneEmptyState(const WindowViewModel& vm, const PaneViewM
         painter_.DrawText(pulse::l10n::Get(first == 0 ? pulse::l10n::StringId::EmptyFilterTry
                                                                : pulse::l10n::StringId::NoMatches),
                           layout.title, compositor_->HeaderFormat(), theme.text,
-                          fluent::HorizontalAlignment::Center);
+                          glass::HorizontalAlignment::Center);
         for (int i = 0; i < count; ++i) {
             const D2D1_RECT_F& rc = layout.buttons[i];
             if (rc.right - rc.left < 40.0f * scale_) break;
@@ -4322,7 +4322,7 @@ void MainRenderer::DrawPaneEmptyState(const WindowViewModel& vm, const PaneViewM
             painter_.DrawText(pulse::l10n::Get(action == 0 ? pulse::l10n::StringId::HintActSearchSub
                                                            : pulse::l10n::StringId::EmptyActClearFilter),
                               rc, compositor_->SmallFormat(), theme.accent,   // accent_text is for accent fills
-                              fluent::HorizontalAlignment::Center);
+                              glass::HorizontalAlignment::Center);
         }
         return;
     }
@@ -4334,7 +4334,7 @@ void MainRenderer::DrawPaneEmptyState(const WindowViewModel& vm, const PaneViewM
         painter_.DrawText(pulse::l10n::Get(count > 0 ? pulse::l10n::StringId::EmptySearchTry
                                                      : pulse::l10n::StringId::NoMatches),
                           layout.title, compositor_->HeaderFormat(), theme.text,
-                          fluent::HorizontalAlignment::Center);
+                          glass::HorizontalAlignment::Center);
         for (int i = 0; i < count; ++i) {
             const D2D1_RECT_F& rc = layout.buttons[i];
             if (rc.right - rc.left < 40.0f * scale_) break;
@@ -4348,13 +4348,13 @@ void MainRenderer::DrawPaneEmptyState(const WindowViewModel& vm, const PaneViewM
                 actions[i] == app::SearchEmptyAction::SearchContent ? pulse::l10n::StringId::EmptyActContent :
                 pulse::l10n::StringId::EmptyActEverywhere;
             painter_.DrawText(pulse::l10n::Get(label), rc, compositor_->SmallFormat(), theme.accent,
-                              fluent::HorizontalAlignment::Center);
+                              glass::HorizontalAlignment::Center);
         }
         return;
     }
     if (!pane.is_file_system) {
         if (pane.is_recycle) {
-            fluent::EmptyStateSpec empty;
+            glass::EmptyStateSpec empty;
             empty.bounds = bounds;
             empty.glyph = L"\xE75C";
             empty.title = pulse::l10n::Get(pulse::l10n::StringId::RecycleEmpty);
@@ -4366,7 +4366,7 @@ void MainRenderer::DrawPaneEmptyState(const WindowViewModel& vm, const PaneViewM
             const PaneEmptyLayout layout = MakePaneEmptyLayout(bounds, scale_, false);
             const float svg_opacity = 1.0f;
             if (!DrawCuratedEmptyStateSvg(pane.is_starred, layout.art, svg_opacity)) {
-                fluent::EmptyStateSpec fallback;
+                glass::EmptyStateSpec fallback;
                 fallback.bounds = bounds;
                 fallback.glyph = pane.is_starred ? L"\xE735" : L"\xE823";
                 fallback.title = pulse::l10n::Get(pane.is_starred
@@ -4383,11 +4383,11 @@ void MainRenderer::DrawPaneEmptyState(const WindowViewModel& vm, const PaneViewM
                 : pane.recent_filter != 0 ? pulse::l10n::StringId::TryOtherType
                                           : pulse::l10n::StringId::NoRecentMessage);
             painter_.DrawText(title, layout.title, compositor_->HeaderFormat(), theme.text,
-                              fluent::HorizontalAlignment::Center);
+                              glass::HorizontalAlignment::Center);
             if (layout.show_message) {
                 painter_.DrawText(message, layout.message, compositor_->SmallFormat(),
                                   theme.text_secondary,
-                                  fluent::HorizontalAlignment::Center);
+                                  glass::HorizontalAlignment::Center);
             }
             return;
         }
@@ -4397,7 +4397,7 @@ void MainRenderer::DrawPaneEmptyState(const WindowViewModel& vm, const PaneViewM
             MakePaneEmptyLayout(bounds, scale_, false, 320.0f / 240.0f);
         const float svg_opacity = 1.0f;
         if (!DrawNoSelectionSvg(layout.art, svg_opacity)) {
-            fluent::EmptyStateSpec fallback;
+            glass::EmptyStateSpec fallback;
             fallback.bounds = bounds;
             fallback.glyph = kIconFile;
             fallback.title = pulse::l10n::Get(pulse::l10n::StringId::NoContent);
@@ -4407,7 +4407,7 @@ void MainRenderer::DrawPaneEmptyState(const WindowViewModel& vm, const PaneViewM
         painter_.DrawText(pane.dup_empty_title.empty() ? pulse::l10n::Get(pulse::l10n::StringId::NoContent)
                                                        : pane.dup_empty_title,
                           layout.title, compositor_->HeaderFormat(), theme.text,
-                          fluent::HorizontalAlignment::Center);
+                          glass::HorizontalAlignment::Center);
         return;
     }
 
@@ -4423,11 +4423,11 @@ void MainRenderer::DrawPaneEmptyState(const WindowViewModel& vm, const PaneViewM
     }
     painter_.DrawText(pulse::l10n::Get(pulse::l10n::StringId::FolderEmpty), layout.title,
                       compositor_->HeaderFormat(), theme.text,
-                      fluent::HorizontalAlignment::Center);
+                      glass::HorizontalAlignment::Center);
     if (layout.show_message) {
         painter_.DrawText(pulse::l10n::Get(pulse::l10n::StringId::FolderEmptyMessage), layout.message,
                           compositor_->SmallFormat(), theme.text_secondary,
-                          fluent::HorizontalAlignment::Center);
+                          glass::HorizontalAlignment::Center);
     }
     if (layout.show_action) {
         const bool hovered = vm.hover_region == static_cast<int>(HitTestResult::PaneEmptyNewFolder) &&
@@ -4439,7 +4439,7 @@ void MainRenderer::DrawPaneEmptyState(const WindowViewModel& vm, const PaneViewM
         painter_.DrawText(pulse::l10n::Get(pulse::l10n::StringId::NewFolder),
             D2D1::RectF(layout.action.left + 8.0f * scale_, layout.action.top,
                         layout.action.right - iconW, layout.action.bottom),
-            compositor_->SmallFormat(), theme.text, fluent::HorizontalAlignment::Center);
+            compositor_->SmallFormat(), theme.text, glass::HorizontalAlignment::Center);
         MakeBrush(compositor_->Dc(), theme.stroke_divider, brStrokeDivider_);
         compositor_->Dc()->DrawLine(
             D2D1::Point2F(layout.action.right - iconW, layout.action.top + 6.0f * scale_),
@@ -4841,7 +4841,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
                                                             : HitTestResult::PaneMediumIcons;
             const bool hot = (focused || split) && vm.hover_region == static_cast<int>(selected) &&
                              vm.hover_control_index == pane_index;
-            fluent::ControlState segment{};
+            glass::ControlState segment{};
             segment.selected = true;
             segment.hovered = hot;
             segment.pressed = hot && vm.button_pressed;
@@ -4976,7 +4976,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
             PaneBannerParts parts;
             BuildPaneBanner(pane, D2D1::RectF(x + 8 * scale_, y, x + w - 8 * scale_, y + bannerH - 4 * scale_),
                             pane_index, parts);
-            fluent::InfoBarSpec& bar = parts.bar;
+            glass::InfoBarSpec& bar = parts.bar;
             const bool here = vm.hover_pane_index == pane_index;
             for (int i = 0; i < 2; ++i)
                 if (parts.regions[i] != HitTestResult::None && here && IsHovered(vm, parts.regions[i], parts.indices[i]))
@@ -4985,7 +4985,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
                 IsHovered(vm, HitTestResult::PaneBannerButton, static_cast<int>(PaneBannerAction::Dismiss));
             painter_.DrawInfoBar(bar);
             if (pane.compare_active && !pane.is_content_search) {
-                const fluent::InfoBarLayout lay = painter_.LayoutInfoBar(bar);
+                const glass::InfoBarLayout lay = painter_.LayoutInfoBar(bar);
                 {
                     const bool dark_bg = 0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f;
                     IDWriteTextFormat* chip_fmt = compositor_->SmallFormat();
@@ -5050,24 +5050,24 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
             pulse::l10n::StringId::FilterFiles,
         };
         for (int i = 0; i < 3; ++i) {
-            fluent::SegmentedItemSpec segment;
+            glass::SegmentedItemSpec segment;
             segment.bounds = RecentFilterRect(bounds, pane_header_height_ + EmbeddedPickerRecentHeight() + bannerH, scale_, i);
             segment.shared_track = true;
             segment.text = pulse::l10n::Get(labels[i]);
-            segment.position = i == 0 ? fluent::SegmentPosition::First
-                             : i == 2 ? fluent::SegmentPosition::Last
-                                      : fluent::SegmentPosition::Middle;
+            segment.position = i == 0 ? glass::SegmentPosition::First
+                             : i == 2 ? glass::SegmentPosition::Last
+                                      : glass::SegmentPosition::Middle;
             segment.state.selected = pane.recent_filter == i;
             segment.state.hovered = IsHovered(vm, HitTestResult::RecentFilter, i) &&
                                     vm.hover_pane_index == pane_index;
             painter_.DrawSegmentedItem(segment);
         }
         const D2D1_RECT_F clear = RecentClearRect(bounds, pane_header_height_ + EmbeddedPickerRecentHeight() + bannerH, scale_);
-        fluent::ControlState clear_state;
+        glass::ControlState clear_state;
         clear_state.enabled = pane.recent_total > 0;
         clear_state.hovered = IsHovered(vm, HitTestResult::RecentClear, pane_index);
         painter_.DrawButton({ clear, {}, kIconDelete,
-            fluent::ButtonKind::Transparent, clear_state, true });
+            glass::ButtonKind::Transparent, clear_state, true });
         y += kRecentControlsDip * scale_;
     }
 
@@ -5078,11 +5078,11 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
         float widths[5]{};
         SearchFilterChipWidthsPx(painter_, scale_, labels, widths);
         for (int i = 0; i < 5; ++i) {
-            fluent::ButtonSpec chip;
+            glass::ButtonSpec chip;
             chip.bounds = SearchFilterRect(bounds, pane_header_height_ + EmbeddedPickerRecentHeight() + bannerH, scale_, i, widths);
             chip.text = labels[i];
             if (i == 4) chip.glyph = kSearchAdvancedGlyph;
-            chip.kind = fluent::ButtonKind::Toggle;
+            chip.kind = glass::ButtonKind::Toggle;
             chip.drop_down = i < 3;
             chip.state.hovered = IsHovered(vm, HitTestResult::SearchFilter, i) &&
                                  vm.hover_pane_index == pane_index;
@@ -5203,7 +5203,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
         const std::wstring labels[] = { pane.change_time_label, pane.change_type_label, pulse::l10n::Get(pulse::l10n::StringId::ChangeMore) };
         for (int i = 0; i < 3; ++i) {
             if (i == 2 && !pane.change_has_more) continue;
-            fluent::ButtonSpec button;
+            glass::ButtonSpec button;
             const float cw = std::max(0.0f, (w - 16 * scale_) / 3);
             button.bounds = D2D1::RectF(x + 8 * scale_ + i * cw, y + 2 * scale_, x + 8 * scale_ + (i + 1) * cw - 4 * scale_, y + 32 * scale_);
             button.text = labels[i];
@@ -5726,10 +5726,10 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
         const bool show_hint = bar.right - bar.left > 320.0f * scale_;
         const float hint_width = show_hint ? 116.0f * scale_ : 0.0f;
         painter_.DrawText(text, D2D1::RectF(bar.left + 34 * scale_, bar.top, bar.right - 12 * scale_ - hint_width, bar.bottom),
-            compositor_->SmallFormat(), pane.drop_parent ? accent_ink : theme.text_secondary, fluent::HorizontalAlignment::Left);
+            compositor_->SmallFormat(), pane.drop_parent ? accent_ink : theme.text_secondary, glass::HorizontalAlignment::Left);
         if (show_hint) painter_.DrawText(pulse::l10n::Get(pulse::l10n::StringId::DragDropPause),
             D2D1::RectF(bar.right - hint_width, bar.top, bar.right - 12 * scale_, bar.bottom),
-            compositor_->SmallFormat(), theme.text_secondary, fluent::HorizontalAlignment::Right);
+            compositor_->SmallFormat(), theme.text_secondary, glass::HorizontalAlignment::Right);
         if (pane.drop_parent && pane.drop_parent_progress >= 0) {
             const float progress = std::clamp(pane.drop_parent_progress, 0.0f, 1.0f);
             painter_.FillRoundedRect(D2D1::RectF(bar.left + 4 * scale_, bar.bottom - 4 * scale_,
@@ -6417,7 +6417,7 @@ void MainRenderer::DrawPaneWallHint(const PaneViewModel& vm, const D2D1_RECT_F& 
                            D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
     const bool overCard = hover_region == static_cast<int>(HitTestResult::PaneWallHint);
-    fluent::ControlState automatic;
+    glass::ControlState automatic;
     automatic.checked = vm.wall_hint_checked;
     automatic.hovered = overCard && hover_index == 3;
     if (a < 1.0f) dc->PushLayer(D2D1::LayerParameters1(r.automatic, nullptr,
@@ -6840,9 +6840,9 @@ void MainRenderer::DrawRenameHint(const PaneViewModel& vm, const D2D1_RECT_F& fi
     float top = field.bottom + 6.0f * scale_;
     if (top + h > view.bottom - 2.0f * scale_ && field.top - 6.0f * scale_ - h >= view.top)
         top = field.top - 6.0f * scale_ - h;
-    fluent::InfoNoteSpec note{};
+    glass::InfoNoteSpec note{};
     note.bounds = D2D1::RectF(left, top, left + w, top + h);
-    note.kind = fluent::InfoBarKind::Informational;
+    note.kind = glass::InfoBarKind::Informational;
     note.text = vm.rename_hint;
     note.opacity = a;
     painter_.DrawInfoNote(note);
@@ -8367,14 +8367,14 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                         if (!e.badge.empty()) {
                             painter_.DrawTag({sysRc, e.badge, e.badge_color});
                         } else if (staged_pill) {
-                            fluent::TagSpec pill;
+                            glass::TagSpec pill;
                             pill.bounds = sysRc;
                             pill.text = staged_text;
                             pill.color = theme.accent;
                             pill.bordered = false;
                             painter_.DrawTag(pill);
                         } else if (git_pill) {
-                            fluent::TagSpec pill;
+                            glass::TagSpec pill;
                             pill.bounds = sysRc;
                             pill.text = gitBadgeText;
                             pill.color = GitMarkColor(gitMark, theme.bg.r < 0.5f);
@@ -8390,7 +8390,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                             std::min(trail.badge.right, px + budget.extension_pills[pi].width_dip * scale_),
                             trail.badge.bottom);
                         if (prc.right > prc.left + 2.0f) {
-                            fluent::TagSpec pill;
+                            glass::TagSpec pill;
                             pill.bounds = prc;
                             pill.text = ext_deco.pills[pi].text;
                             pill.color = ExtensionDecoratorInk(
@@ -8406,7 +8406,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                 }
                 if (device_chip_w > 0.0f && trail.badge.right > trail.badge.left) {
                     const bool locked = (e.device & fs::kPcDeviceLocked) != 0;
-                    fluent::TagSpec chip;
+                    glass::TagSpec chip;
                     chip.bounds = trail.badge;
                     chip.bounds.right = std::min(trail.badge.right, trail.badge.left + device_chip_w);
                     chip.text = device_chip;
@@ -8414,7 +8414,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     chip.bordered = false;
                     painter_.DrawTag(chip);
                     if (device_chip2_w > 0.0f && chip.bounds.right + 4.0f * scale_ + device_chip2_w <= trail.badge.right + 0.5f) {
-                        fluent::TagSpec plain = chip;
+                        glass::TagSpec plain = chip;
                         plain.bounds.left = chip.bounds.right + 4.0f * scale_;
                         plain.bounds.right = plain.bounds.left + device_chip2_w;
                         plain.text = device_chip2;
@@ -8423,7 +8423,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     }
                 }
                 if (staged_pill && trail.badge.right > trail.badge.left) {
-                    fluent::TagSpec pill;
+                    glass::TagSpec pill;
                     pill.bounds = trail.badge;
                     pill.text = staged_text;
                     pill.color = theme.accent;
@@ -8431,7 +8431,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     painter_.DrawTag(pill);
                 }
                 if (git_pill && trail.badge.right > trail.badge.left) {
-                    fluent::TagSpec pill;
+                    glass::TagSpec pill;
                     pill.bounds = trail.badge;
                     pill.text = gitBadgeText;
                     pill.color = GitMarkColor(gitMark, theme.bg.r < 0.5f);
@@ -9370,7 +9370,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
     if (vm.rename_index >= 0 && vm.ViewIndex(vm.rename_index) >= 0) {
         // On top of the neighbouring cells it overlaps in icon and tile views.
         dc->PushAxisAlignedClip(D2D1::RectF(x, y, x + w, y + h), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        fluent::ControlState fieldState{};
+        glass::ControlState fieldState{};
         fieldState.focused = true;
         const D2D1_RECT_F field = RenameFieldRect(vm, viewport, vm.rename_index);
         if (vm.rename_shake_ms >= 0) RequestMotionFrame();
@@ -9463,14 +9463,14 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
         dc->PopAxisAlignedClip();
     }
     {
-        fluent::ScrollbarSpec vbar = PaneScrollbarSpec(vm, viewport,
+        glass::ScrollbarSpec vbar = PaneScrollbarSpec(vm, viewport,
             layout.ContentHeight() + ScrollPastEndRoom(scroll_past_end_, vm, viewport, layout, scale_), scale_);
         if (split_mode) vbar.viewport.bottom = (std::max)(vbar.viewport.top, vbar.viewport.bottom - 5.0f * scale_);
         if (dim_pane) vbar.opacity *= 0.45f + 0.55f * std::clamp(vbar.expand_progress, 0.0f, 1.0f);
         painter_.DrawScrollbar(vbar);
     }
     if (vm.view_mode == ViewMode::List && layout.MaxScrollX() > 0.0f) {
-        fluent::ScrollbarSpec hbar = PaneHScrollbarSpec(vm, viewport, layout.MaxScrollX(), scale_);
+        glass::ScrollbarSpec hbar = PaneHScrollbarSpec(vm, viewport, layout.MaxScrollX(), scale_);
         if (split_mode) {
             hbar.viewport.left += 5.0f * scale_;
             hbar.viewport.right = (std::max)(hbar.viewport.left, hbar.viewport.right - 5.0f * scale_);
@@ -9705,9 +9705,9 @@ void MainRenderer::DrawGroupHeaders(const PaneViewModel& vm, const ViewLayout& l
 
 // The file list's bars are the shared fluent scrollbar, like settings and
 // the sidebar: thin at rest, full width with its track while hovered or dragged.
-fluent::ScrollbarSpec PaneScrollbarSpec(const PaneViewModel& vm, const D2D1_RECT_F& list,
+glass::ScrollbarSpec PaneScrollbarSpec(const PaneViewModel& vm, const D2D1_RECT_F& list,
                                         float content_h, float scale) {
-    fluent::ScrollbarSpec bar;
+    glass::ScrollbarSpec bar;
     bar.viewport = D2D1::RectF(list.right - 12.0f * scale, list.top, list.right - 2.0f * scale, list.bottom);
     bar.offset = vm.scroll_y;
     bar.viewport_extent = list.bottom - list.top;
@@ -9717,9 +9717,9 @@ fluent::ScrollbarSpec PaneScrollbarSpec(const PaneViewModel& vm, const D2D1_RECT
     return bar;
 }
 
-fluent::ScrollbarSpec PaneHScrollbarSpec(const PaneViewModel& vm, const D2D1_RECT_F& list,
+glass::ScrollbarSpec PaneHScrollbarSpec(const PaneViewModel& vm, const D2D1_RECT_F& list,
                                          float max_scroll_x, float scale) {
-    fluent::ScrollbarSpec bar;
+    glass::ScrollbarSpec bar;
     bar.horizontal = true;
     bar.viewport = D2D1::RectF(list.left, list.bottom - 12.0f * scale, list.right, list.bottom - 2.0f * scale);
     bar.offset = vm.scroll_x;
@@ -9747,7 +9747,7 @@ bool MainRenderer::PaneScrollbarGeometry(const PaneViewModel& vm, const D2D1_REC
     const float past_end = ScrollPastEndRoom(scroll_past_end_, vm, list, layout, scale_);
     max_scroll = layout.MaxScrollY() + past_end;
     // The drawn bar's thumb (DrawScrollbar), a little wider to grab.
-    const D2D1_RECT_F drawn = fluent::ScrollbarThumbRect(
+    const D2D1_RECT_F drawn = glass::ScrollbarThumbRect(
         PaneScrollbarSpec(vm, list, layout.ContentHeight() + past_end, scale_), scale_);
     if (drawn.bottom <= drawn.top) return false;
     track = D2D1::RectF(list.right - 14 * scale_, list.top, list.right, list.bottom);

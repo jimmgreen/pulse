@@ -1,6 +1,6 @@
 // bloom_accent_picker.cpp — Motion circular picker springs + D2D draw.
 #include "bloom_accent_picker.h"
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "ui_compositor.h"
 #include <d2d1_3.h>
 #include <algorithm>

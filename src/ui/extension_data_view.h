@@ -1,7 +1,7 @@
 #pragma once
 #include "../app/extensions/ui_tree.h"
 #include "extension_data_accessibility.h"
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include <set>
 #include <string>
 #include <vector>
@@ -32,7 +32,7 @@ class ExtensionDataView {
     Event DoubleClick(float x, float y);
     Event KeyDown(WPARAM key);
     bool Wheel(int delta, bool horizontal = false);
-    void Draw(fluent::Painter &painter, Compositor &compositor, const Theme &theme, const fluent::ControlState &state);
+    void Draw(glass::Painter &painter, Compositor &compositor, const Theme &theme, const glass::ControlState &state);
     size_t VisibleRowCount() const { return rows_.size(); }
     size_t LastDrawnRowCount() const { return drawn_rows_; }
     float ScrollOffset() const { return scroll_; }
@@ -61,7 +61,7 @@ class ExtensionDataView {
     float HeaderHeight() const;
     float ContentWidth() const;
     D2D1_RECT_F Body() const;
-    fluent::ScrollbarSpec Bar(bool horizontal) const;
+    glass::ScrollbarSpec Bar(bool horizontal) const;
     int HitRow(float x, float y) const;
     Event SelectIndex(int index);
     Event Activate(int index);

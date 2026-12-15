@@ -52,7 +52,7 @@ void MainRenderer::DrawAddressSearchChrome(const WindowViewModel& vm, float w, c
         const float key = painter_.MeasureBadgeWidth(L"Ctrl+K");
         if (right - left >= key + 90.0f * scale_) {
             painter_.DrawBadge({D2D1::RectF(right - key, center - 9.0f * scale_, right, center + 9.0f * scale_),
-                                L"Ctrl+K", fluent::BadgeKind::Keycap});
+                                L"Ctrl+K", glass::BadgeKind::Keycap});
             right -= key + 6.0f * scale_;
         }
         MakeBrush(compositor_->Dc(), ink, brTextSecondary_);
@@ -75,7 +75,7 @@ void MainRenderer::DrawAddressSearchChrome(const WindowViewModel& vm, float w, c
             kIconSearch,L"",theme.text_secondary,true,true);
         return;
     }
-    fluent::ControlState state{};
+    glass::ControlState state{};
     state.focused = vm.address_searching;
     state.hovered = IsHovered(vm, HitTestResult::AddressSearch);
     const D2D1_COLOR_F saved_text_bg = text_background_;
@@ -115,7 +115,7 @@ void MainRenderer::DrawAddressSearchChrome(const WindowViewModel& vm, float w, c
             const std::wstring& esc = l10n::Get(l10n::StringId::PickerSearchEscBack);
             const float cap = (std::min)(painter_.MeasureBadgeWidth(esc), layout.close.right - layout.close.left);
             painter_.DrawBadge({D2D1::RectF(layout.close.right - cap, layout.close.top, layout.close.right, layout.close.bottom),
-                esc, fluent::BadgeKind::Keycap});
+                esc, glass::BadgeKind::Keycap});
         }
         if (!vm.address_editing) {
             const auto text = vm.address_search_text.empty()
@@ -130,7 +130,7 @@ void MainRenderer::DrawAddressSearchChrome(const WindowViewModel& vm, float w, c
 
 
     } else {
-        fluent::TextFieldSpec search;
+        glass::TextFieldSpec search;
         search.bounds = field;
         search.state = state;
         search.placeholder = toolbar.navigation_tier == NavigationTier::Narrow || vm.address_search_placeholder.empty()

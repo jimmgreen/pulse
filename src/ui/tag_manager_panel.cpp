@@ -12,7 +12,7 @@
 #include "popup_foreground.h"
 #include "tag_manager_panel.h"
 
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "fluent_menu.h"
 #include "typography.h"
 #include "ui_compositor.h"
@@ -84,7 +84,7 @@ struct State {
     PopupForeground foreground;
     float scale = 1.0f;
     Theme theme{};
-    fluent::Painter painter;
+    glass::Painter painter;
     const TagManagerText* text = nullptr;
     std::vector<TagManagerRow>* rows = nullptr;
     TagManagerView* view = nullptr;
@@ -311,7 +311,7 @@ void DrawRow(State& s, ID2D1DeviceContext* dc, int position, const D2D1_RECT_F& 
     }
     if (s.keyboard_focus && s.focus == position) s.painter.DrawFocusRing(pill, radius);
 
-    fluent::ControlState check;
+    glass::ControlState check;
     check.checked = item.selected;
     check.hovered = hovered && s.hot.part == Part::Check;
     s.painter.DrawCheckBox(CheckRect(s, row), {}, check);
@@ -334,7 +334,7 @@ void DrawRow(State& s, ID2D1DeviceContext* dc, int position, const D2D1_RECT_F& 
     const D2D1_COLOR_F count_ink = item.missing > 0 ? DangerInk(dark) : s.theme.text_secondary;
     s.painter.DrawText(count, D2D1::RectF(count_left, row.top, count_right, row.bottom),
                        s.compositor->SmallFormat(), count_ink,
-                       fluent::HorizontalAlignment::Right, background);
+                       glass::HorizontalAlignment::Right, background);
 
     const float left = row.left + Px(s, 54.0f);
     const float right = count_left - Px(s, 8.0f);
@@ -342,13 +342,13 @@ void DrawRow(State& s, ID2D1DeviceContext* dc, int position, const D2D1_RECT_F& 
                             D2D1_ANTIALIAS_MODE_ALIASED);
     const float name_w = typography::MeasureLine(s.compositor, s.compositor->TextFormat(), item.name);
     s.painter.DrawText(item.name, D2D1::RectF(left, row.top, left + name_w + Px(s, 4.0f), row.bottom),
-                       s.compositor->TextFormat(), s.theme.text, fluent::HorizontalAlignment::Left,
+                       s.compositor->TextFormat(), s.theme.text, glass::HorizontalAlignment::Left,
                        background);
     if (!item.group.empty()) {
         const float gx = left + name_w + Px(s, 10.0f);
         s.painter.DrawText(item.group, D2D1::RectF(gx, row.top, right, row.bottom),
                            s.compositor->SmallFormat(), s.theme.text_secondary,
-                           fluent::HorizontalAlignment::Left, background);
+                           glass::HorizontalAlignment::Left, background);
     }
     dc->PopAxisAlignedClip();
 
@@ -364,9 +364,9 @@ void DrawRow(State& s, ID2D1DeviceContext* dc, int position, const D2D1_RECT_F& 
 }
 
 void DrawPanelButton(State& s, const D2D1_RECT_F& bounds, std::wstring_view label,
-                     std::wstring_view glyph, fluent::ButtonKind kind, Part part, bool bordered,
+                     std::wstring_view glyph, glass::ButtonKind kind, Part part, bool bordered,
                      int index = -1, bool checked = false) {
-    fluent::ButtonSpec spec;
+    glass::ButtonSpec spec;
     spec.bounds = bounds;
     spec.text = label;
     spec.glyph = glyph;
@@ -440,7 +440,7 @@ bool Render(State& s) {
 
     const D2D1_COLOR_F background = s.theme.surface_flyout;
     s.painter.DrawText(s.text->title, s.r_title, s.compositor->TextFormat(), s.theme.text,
-                       fluent::HorizontalAlignment::Left, background);
+                       glass::HorizontalAlignment::Left, background);
     {
         const int active = static_cast<int>(s.view->filter);
         const D2D1_RECT_F bar = D2D1::RectF(s.r_filter[0].left, s.r_filter[0].top, s.r_filter[3].right, s.r_filter[0].bottom);
@@ -449,7 +449,7 @@ bool Render(State& s) {
         for (int i = 0; i < 4; ++i) {
             if (!whole) {
                 DrawPanelButton(s, s.r_filter[i], FilterLabel(s, i), {},
-                                fluent::ButtonKind::TransparentToggle, Part::Filter, false, i, active == i);
+                                glass::ButtonKind::TransparentToggle, Part::Filter, false, i, active == i);
                 continue;
             }
             const bool hot = s.hot.part == Part::Filter && s.hot.index == i;
@@ -457,18 +457,18 @@ bool Render(State& s) {
                 s.painter.Glass().Draw(GlassPart::Hover, s.r_filter[i], s.press.part == Part::Filter && s.press.index == i);
             s.painter.DrawText(FilterLabel(s, i), s.r_filter[i], s.compositor->TextFormat(),
                                active == i ? s.theme.text : s.theme.text_secondary,
-                               fluent::HorizontalAlignment::Center, background);
+                               glass::HorizontalAlignment::Center, background);
         }
     }
     s.painter.DrawText(s.text->hint, s.r_hint, s.compositor->SmallFormat(),
-                       s.theme.text_secondary, fluent::HorizontalAlignment::Left, background);
+                       s.theme.text_secondary, glass::HorizontalAlignment::Left, background);
 
     dc->PushAxisAlignedClip(s.r_list, D2D1_ANTIALIAS_MODE_ALIASED);
     if (s.visible.empty()) {
         const D2D1_RECT_F first = D2D1::RectF(s.r_list.left, s.r_list.top, s.r_list.right,
                                               s.r_list.top + RowPx(s));
         s.painter.DrawText(s.text->empty, first, s.compositor->SmallFormat(),
-                           s.theme.text_secondary, fluent::HorizontalAlignment::Center,
+                           s.theme.text_secondary, glass::HorizontalAlignment::Center,
                            background);
     }
     for (int p = 0; p < VisibleCount(s); ++p) {
@@ -494,13 +494,13 @@ bool Render(State& s) {
 
     if (!s.painter.Glass().Active())   // 玻璃下不画直线分隔，和文件对话框一致
         s.painter.FillRoundedRect(s.r_divider, 0.0f, s.theme.stroke_divider);
-    DrawPanelButton(s, s.r_merge, s.text->merge, L"\xE8B8", fluent::ButtonKind::Standard,
+    DrawPanelButton(s, s.r_merge, s.text->merge, L"\xE8B8", glass::ButtonKind::Standard,
                     Part::Merge, true);
-    DrawPanelButton(s, s.r_group, s.text->group, L"\xE8B7", fluent::ButtonKind::Standard,
+    DrawPanelButton(s, s.r_group, s.text->group, L"\xE8B7", glass::ButtonKind::Standard,
                     Part::Group, true);
-    DrawPanelButton(s, s.r_delete, s.text->remove, L"\xE74D", fluent::ButtonKind::Standard,
+    DrawPanelButton(s, s.r_delete, s.text->remove, L"\xE74D", glass::ButtonKind::Standard,
                     Part::Delete, true);
-    DrawPanelButton(s, s.r_done, s.text->done, {}, fluent::ButtonKind::Primary, Part::Done, true);
+    DrawPanelButton(s, s.r_done, s.text->done, {}, glass::ButtonKind::Primary, Part::Done, true);
 
     HRESULT hr = dc->EndDraw();
     dc->SetTextAntialiasMode(old_text_aa);
@@ -962,15 +962,15 @@ TagManagerAction TagManagerPopup::Edit(HWND owner, Compositor* compositor, float
         SetForegroundWindow(s.hwnd);
         if (!view.reopen) {
             const auto t0 = std::chrono::steady_clock::now();
-            constexpr fluent::MotionSpec slide{ 170.0f, fluent::EasingCurve::OutCubic };
+            constexpr glass::MotionSpec slide{ 170.0f, glass::EasingCurve::OutCubic };
             for (;;) {
                 const float elapsed = static_cast<float>(
                     std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - t0).count());
                 if (elapsed >= slide.duration_ms) break;
-                const float p = fluent::EvaluateMotion(slide, elapsed);
+                const float p = glass::EvaluateMotion(slide, elapsed);
                 const int dy = -static_cast<int>(
-                    std::lround((1.0f - p) * fluent::motion::MenuTravelDip * s.scale));
+                    std::lround((1.0f - p) * glass::motion::MenuTravelDip * s.scale));
                 const BYTE alpha = static_cast<BYTE>(
                     std::clamp(elapsed / 120.0f, 0.0f, 1.0f) * 255.0f);
                 Present(s, alpha, dy);

@@ -31,7 +31,7 @@ int RunQuickLookSettingsTest(pulse::AppState& s, const wchar_t* output) {
     if (active) {
         active->current_path = L"pulse:settings:packs";
         s.settings.SelectPage(5); s.settingsExpanded |= 4u;
-        ui::fluent::Painter click_painter(&s.compositor); click_painter.SetScale(s.scale);
+        ui::glass::Painter click_painter(&s.compositor); click_painter.SetScale(s.scale);
         const auto click_rect = D2D1::RectF(0, 0, static_cast<float>(s.compositor.Width()), static_cast<float>(s.compositor.Height()));
         auto layout = [&] {
             return ui::MakeSettingsLayout(BuildVm(s, false), click_rect, s.scale,
@@ -72,7 +72,7 @@ int RunQuickLookSettingsTest(pulse::AppState& s, const wchar_t* output) {
             check(found, "settings search exposes Quick Look and its format, pack, and system headings");
         }
     }
-    ui::fluent::Painter painter(&s.compositor);
+    ui::glass::Painter painter(&s.compositor);
     for (const auto* language : {L"zh-CN", L"en-US"}) for (const int font : {100, 125})
     for (const float scale : {1.0f, 1.5f, 2.0f}) for (const int width : {760, 1280}) {
         l10n::SetLanguage(language);

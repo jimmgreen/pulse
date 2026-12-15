@@ -29,7 +29,7 @@ constexpr float kComfortableLines = 4.0f;
 
 float Dip(float scale, float value) { return value * scale; }
 
-float ButtonWidth(const fluent::Painter& painter, const std::wstring& text, float scale) {
+float ButtonWidth(const glass::Painter& painter, const std::wstring& text, float scale) {
     return std::max(painter.MeasureButtonWidth(text), Dip(scale, kButtonMinW));
 }
 
@@ -212,7 +212,7 @@ std::wstring ConfirmClipboardText(const ConfirmDialogSpec& spec) {
 }
 
 ConfirmDialogLayout LayoutConfirmDialog(const ConfirmDialogSpec& spec,
-                                        const fluent::Painter& painter,
+                                        const glass::Painter& painter,
                                         IDWriteFactory2* factory,
                                         const ConfirmDialogFormats& formats, float scale) {
     ConfirmDialogLayout l;
@@ -332,7 +332,7 @@ void DrawDialogParagraph(Compositor& compositor, IDWriteTextFormat* format,
                               D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
-void DrawConfirmDialog(Compositor& compositor, fluent::Painter& painter, const Theme& theme,
+void DrawConfirmDialog(Compositor& compositor, glass::Painter& painter, const Theme& theme,
                        const ConfirmDialogSpec& spec, const ConfirmDialogLayout& l,
                        const ConfirmDialogFormats& formats, const ConfirmDialogVisual& visual,
                        bool dark, bool high_contrast, bool prepared_surface) {
@@ -343,10 +343,10 @@ void DrawConfirmDialog(Compositor& compositor, fluent::Painter& painter, const T
     if (!high_contrast && !prepared_surface)
         glass.Widget(GlassWidget::Menu, D2D1::RectF(0, 0, l.width, l.height), {}, {}, 8.0f);
 
-    fluent::ControlState close_state{};
+    glass::ControlState close_state{};
     close_state.hovered = visual.hover == kConfirmClose;
     close_state.pressed = visual.pressed == kConfirmClose;
-    painter.DrawTitleBarButton(l.close, fluent::TitleBarButtonRole::Close, {}, close_state);
+    painter.DrawTitleBarButton(l.close, glass::TitleBarButtonRole::Close, {}, close_state);
 
     const float rise = Dip(scale, 6.0f);
     {
@@ -383,7 +383,7 @@ void DrawConfirmDialog(Compositor& compositor, fluent::Painter& painter, const T
             const bool more_row = truncated && i + 1 == rows.size();
             const int row_id = kConfirmRowBase + static_cast<int>(i);
             if (l.checkable) {
-                fluent::ControlState check{};
+                glass::ControlState check{};
                 check.checked = ConfirmRowChecked(spec, i);
                 check.hovered = visual.hover == row_id;
                 check.pressed = visual.pressed == row_id && check.hovered;
@@ -432,7 +432,7 @@ void DrawConfirmDialog(Compositor& compositor, fluent::Painter& painter, const T
     }
 
     auto state_for = [&](int id) {
-        fluent::ControlState state{};
+        glass::ControlState state{};
         state.hovered = visual.hover == id;
         state.pressed = visual.pressed == id;
         state.keyboard_focus = visual.show_focus && visual.focus == id && !visual.focus_glide;
@@ -446,27 +446,27 @@ void DrawConfirmDialog(Compositor& compositor, fluent::Painter& painter, const T
         RiseIn in(compositor, visual.footer_in, rise);
         if (!spec.single_button) {
             AroundCentre press(compositor, Centre(l.cancel), pressed_scale(kConfirmCancel), 0.0f);
-            painter.DrawButton({l.cancel, spec.cancel_text, {}, fluent::ButtonKind::Standard,
+            painter.DrawButton({l.cancel, spec.cancel_text, {}, glass::ButtonKind::Standard,
                                 state_for(kConfirmCancel)});
         }
         if (!spec.secondary_text.empty()) {
             AroundCentre press(compositor, Centre(l.secondary), pressed_scale(kConfirmSecondary),
                                0.0f);
-            fluent::ControlState secondary_state = state_for(kConfirmSecondary);
+            glass::ControlState secondary_state = state_for(kConfirmSecondary);
             secondary_state.enabled = ConfirmAnyChecked(spec);
             painter.DrawButton({l.secondary, spec.secondary_text, {},
-                                fluent::ButtonKind::Standard, secondary_state});
+                                glass::ButtonKind::Standard, secondary_state});
         }
         // Check box dialogs: nothing ticked, nothing to confirm.
         const bool any_checked = ConfirmAnyChecked(spec);
         {
             AroundCentre press(compositor, Centre(l.primary), pressed_scale(kConfirmPrimary),
                                0.0f);
-            fluent::ControlState primary_state = state_for(kConfirmPrimary);
+            glass::ControlState primary_state = state_for(kConfirmPrimary);
             primary_state.enabled = any_checked;
             painter.DrawButton({l.primary, spec.confirm_text, {},
-                                spec.danger ? fluent::ButtonKind::Danger
-                                            : fluent::ButtonKind::Primary,
+                                spec.danger ? glass::ButtonKind::Danger
+                                            : glass::ButtonKind::Primary,
                                 primary_state});
         }
         // The focus ring travelling between buttons (the window springs focus_rect).

@@ -11,7 +11,7 @@
 #include "../app/batch_rename_ai.h"
 #include "../app/batch_rename_content.h"
 #include "FluentTokens.h"
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "svg_path_icon.h"
 #include "typography.h"
 #include "ui_compositor.h"
@@ -1722,7 +1722,7 @@ private:
 
     // ---------------------------------------------------------------- render
 
-    fluent::ControlState StateFor(Hit hit, bool enabled = true, bool selected = false) const {
+    glass::ControlState StateFor(Hit hit, bool enabled = true, bool selected = false) const {
         return {.enabled = enabled, .hovered = enabled && Hov(hit),
                 .pressed = enabled && press_ == hit && Hov(hit), .selected = selected};
     }
@@ -1868,10 +1868,10 @@ private:
 
         // Close: the dialogs' caption button, at the top of the taller header.
         const D2D1_RECT_F close = R(W_ - X(kCaptionBeadEdge + kCaptionBeadWidth), 0, X(kCaptionBeadWidth), X(kDialogTitleBarHeight));
-        fluent::ControlState close_state{};
+        glass::ControlState close_state{};
         close_state.hovered = Hov({H::Close});
         close_state.pressed = press_ == Hit{H::Close} && Hov({H::Close});
-        painter_.DrawTitleBarButton(close, fluent::TitleBarButtonRole::Close, {}, close_state);
+        painter_.DrawTitleBarButton(close, glass::TitleBarButtonRole::Close, {}, close_state);
         Reg(close, {H::Close});
 
         if (!ShowAiTools()) return;
@@ -2213,7 +2213,7 @@ private:
             Field* f = FindField(kPresetField, 0);
             const bool focus = f && GetFocus() == f->hwnd;
             // 与步骤里的输入框同一个库的 Field（浅凹的玻璃薄片），不再是手画的底色 + 描边。
-            fluent::ControlState field_state{};
+            glass::ControlState field_state{};
             field_state.focused = focus;
             if (fade_ < 1 || !painter_.Glass().Widget(GlassWidget::Field, box, field_state, pal_.accent)) {
                 Fill(box, X(7), pal_.field);
@@ -2354,8 +2354,8 @@ private:
             const float cx = card.left + X(10 + 8), cy = (card.top + card.bottom) * 0.5f;
             // 玻璃：库的列表行（悬停淡淡一层、选中是静止的中性胶囊）+ 库的 Radio，
             // 不再是强调色底 + 蓝边的手画卡片和手画圆环。
-            fluent::ControlState row_state = StateFor({H::CFormat, k}, !busy, on);
-            fluent::ControlState dot_state = row_state;
+            glass::ControlState row_state = StateFor({H::CFormat, k}, !busy, on);
+            glass::ControlState dot_state = row_state;
             dot_state.checked = on;
             dot_state.selected = false;
             const bool lib = fade_ >= 1 && painter_.Glass().Widget(GlassWidget::MenuItem, card, row_state) &&
@@ -3125,7 +3125,7 @@ private:
             if (f) {
                 const D2D1_RECT_F box = D2D1::RectF(name.left - X(4), lt + X(1), name.right, lb - X(1));
                 const bool focus = GetFocus() == f->hwnd;
-                fluent::ControlState field_state{};
+                glass::ControlState field_state{};
                 field_state.focused = focus;
                 if (fade_ < 1 || !painter_.Glass().Widget(GlassWidget::Field, box, field_state, pal_.accent)) {
                     Fill(box, X(7), pal_.field);
@@ -3941,7 +3941,7 @@ private:
     HBRUSH brush_field_ = nullptr;
     HBRUSH brush_ai_ = nullptr;
     mutable Compositor compositor_;   // const draw helpers lay out and draw text
-    fluent::Painter painter_;
+    glass::Painter painter_;
     std::array<IDWriteTextFormat*, static_cast<size_t>(Fmt::Count)> formats_{};
     ID2D1DeviceContext* dc_ = nullptr;
     ID2D1SolidColorBrush* brush_ = nullptr;

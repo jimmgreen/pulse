@@ -665,7 +665,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     if (searchOverlay || !plates || (vm.address_editing && !vm.address_searching)) tm.crumbs.Reset();
     {
         if (!searchOverlay) {
-            fluent::ControlState address_state{};
+            glass::ControlState address_state{};
             address_state.focused = vm.address_editing && !vm.address_searching;
             address_state.hovered = !vm.address_editing && IsHovered(vm, HitTestResult::AddressBar);
             if (clear_address && address_state.focused) {
@@ -760,7 +760,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             const auto r=layout.navigation[i];
             if (r.right<=r.left) continue;
             const bool enabled=i==0 ? vm.can_go_back : i==1 ? vm.can_go_forward : true;
-            fluent::ButtonSpec button;
+            glass::ButtonSpec button;
             button.bounds = r; button.glyph = nav_glyphs[i];
             button.state.enabled = enabled;
             if (i == 2 && vm.drag_folders_active && !vm.pane.drag_parent_path.empty()) {
@@ -1187,7 +1187,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             segment(layout.sort,HitTestResult::ToolbarSort,false);
             if (view_pair) {
                 const auto selected_ink = kit_view_sel ? (vm.dark ? HexColor(0xF3F6FB) : HexColor(0x1A2232))
-                    : native_track ? fluent::AccentSubtleInk(theme.accent, dark_ui) : theme.text;
+                    : native_track ? glass::AccentSubtleInk(theme.accent, dark_ui) : theme.text;
                 DrawPaneHeaderIcon(layout.view_details,PaneHeaderIcon::View,details ? selected_ink : theme.text);
                 DrawPaneHeaderIcon(layout.view_icons,PaneHeaderIcon::MediumIcons,icons ? selected_ink : theme.text);
             }
@@ -1249,10 +1249,10 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     const std::wstring label=connect ? pulse::l10n::Get(pulse::l10n::StringId::ConnectServer) : NewButtonLabel();
     const std::wstring primary_glyph=connect ? std::wstring(L"\xE968") : std::wstring(NewButtonGlyph());
     const D2D1_RECT_F newArrow=NewArrowSegment(layout.create,compact);
-    fluent::ButtonSpec create;
+    glass::ButtonSpec create;
     create.bounds=layout.create; create.text=compact ? std::wstring_view{} : std::wstring_view{label};
     // Concept v6 .newbtn: accent tint and accent ink, the label 13 semibold.
-    create.glyph=primary_glyph.c_str(); create.kind=fluent::ButtonKind::AccentSubtle;
+    create.glyph=primary_glyph.c_str(); create.kind=glass::ButtonKind::AccentSubtle;
     create.text_format=compositor_->TabActiveFormat();
     create.drop_down=true;
     // This PC, Pulse views: nothing can be created there.
@@ -1266,7 +1266,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     // fused by a thin neck; the half under the pointer swells on its own.
     bool split_drawn=false;
     if (kit_create && !IsHighContrast() && newArrow.left > layout.create.left && newArrow.right > newArrow.left) {
-        fluent::ControlState split_state{};
+        glass::ControlState split_state{};
         split_state.enabled=primary_enabled;
         split_state.hovered=newMainHot || newArrowHot;
         split_drawn=glass_style_.Widget(GlassWidget::Split,layout.create,split_state,theme.accent,
@@ -1278,7 +1278,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                 : (vm.dark ? HexColor(0xF3F6FB) : HexColor(0x1A2232));
             painter_.DrawText(create.text,D2D1::RectF(layout.create.left+33*scale_,layout.create.top,
                                   newArrow.left-4*scale_,layout.create.bottom),
-                              compositor_->TabActiveFormat(),label_ink,fluent::HorizontalAlignment::Left);
+                              compositor_->TabActiveFormat(),label_ink,glass::HorizontalAlignment::Left);
         }
     } else {
     painter_.DrawButton(create);
@@ -1303,7 +1303,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             : glass_cta ? AutoAccentText(primary_fill)
             // A white (or smoke) glass pill: the pill's own ink, never a wallpaper-tinted grey.
             : kit_create ? (vm.dark ? HexColor(0xF3F6FB) : HexColor(0x1A2232))
-            : fluent::AccentSubtleInk(theme.accent,vm.dark);
+            : glass::AccentSubtleInk(theme.accent,vm.dark);
         DrawIconText(layout.create.left+8*scale_,layout.create.top,20*scale_,layout.create.bottom-layout.create.top,
                      primary_glyph.c_str(),L"",primary_ink);
     }
@@ -1312,7 +1312,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
         auto divider=IsHighContrast() ? theme.text
             : painter_.GlassMode() && !kit_create && primary_enabled
                 ? AutoAccentText(GlassPrimaryCtaFill(theme.accent, newMainHot, false, true, dark_ui))
-                : fluent::AccentSubtleInk(theme.accent,vm.dark);
+                : glass::AccentSubtleInk(theme.accent,vm.dark);
         divider.a*=0.3f;
         ComPtr<ID2D1SolidColorBrush> divider_brush;
         dc->CreateSolidColorBrush(divider,&divider_brush);
@@ -1404,11 +1404,11 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
         } else if (slot.right-slot.left > 31.0f*scale_ && !pin.name.empty() && !split_pin) {
             // A labelled pin (命令栏在底部 with 按钮文字): icon and name, as 排序 draws them.
             if (bg.a > 0.0f) painter_.FillRoundedRect(b,theme.radius_control*scale_,bg);
-            fluent::ButtonSpec named;
+            glass::ButtonSpec named;
             named.bounds=b;
             named.text=pin.name;
             named.glyph=pin.glyph;
-            named.kind=fluent::ButtonKind::Transparent;
+            named.kind=glass::ButtonKind::Transparent;
             named.bordered=false;
             named.skip_glyph=true;
             named.state.enabled=pin.enabled;
@@ -1442,7 +1442,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             painter_.FillRoundedRect(badge_rc, bh * 0.5f, pin.enabled ? theme.accent : theme.text_disabled);
             painter_.DrawText(btxt, D2D1::RectF(badge_rc.left, badge_rc.top - 3.0f * scale_, badge_rc.right,
                                                 badge_rc.bottom + 3.0f * scale_),
-                              compositor_->SmallFormat(), theme.accent_text, fluent::HorizontalAlignment::Center,
+                              compositor_->SmallFormat(), theme.accent_text, glass::HorizontalAlignment::Center,
                               pin.enabled ? theme.accent : theme.text_disabled);
         }
     }
@@ -1513,7 +1513,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             // The caption box is taller than the pill; let it overhang so the
             // digits are not clipped.
             painter_.DrawText(count,D2D1::RectF(badge.left,badge.top-3*scale_,badge.right,badge.bottom+3*scale_),
-                              compositor_->SmallFormat(),theme.accent_text,fluent::HorizontalAlignment::Center,theme.accent);
+                              compositor_->SmallFormat(),theme.accent_text,glass::HorizontalAlignment::Center,theme.accent);
         }
     } else {
         tm.folded=0;
@@ -1533,12 +1533,12 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     }
     const auto command = [&](D2D1_RECT_F bounds, const wchar_t* glyph, l10n::StringId label,
                              HitTestResult::Region region, bool dropdown, float turn = 0.0f) {
-        fluent::ButtonSpec button;
+        glass::ButtonSpec button;
         button.bounds=bounds;
         button.glyph=glyph;
         button.icon_only=bounds.right-bounds.left < 60*scale_;
         button.text=button.icon_only ? std::wstring_view{} : std::wstring_view{l10n::Get(label)};
-        button.kind=fluent::ButtonKind::Transparent;
+        button.kind=glass::ButtonKind::Transparent;
         button.bordered=false;
         button.drop_down=dropdown && !button.icon_only;
         button.chevron_turn=turn;
@@ -1568,7 +1568,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     } else if (!filter_field) {
         command(layout.filter,kIconFilter,l10n::StringId::ToolbarFilter,HitTestResult::FilterBox,false);
     } else {
-        fluent::TextFieldSpec field;
+        glass::TextFieldSpec field;
         field.bounds=layout.filter;
         field.placeholder=l10n::Get(l10n::StringId::FilterPlaceholder);
         field.text=vm.pane.filter_text;

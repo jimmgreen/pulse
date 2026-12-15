@@ -1,5 +1,5 @@
 #include "../common/windows_compat.h"
-#include "../ui/fluent_components.h"
+#include "../ui/glass_painter.h"
 
 #include <windows.h>
 
@@ -10,7 +10,7 @@ using pulse::ui::HexColor;
 using pulse::ui::MakeHighContrastTheme;
 using pulse::ui::MakeTheme;
 using pulse::ui::Theme;
-using namespace pulse::ui::fluent;
+using namespace pulse::ui::glass;
 
 LRESULT CALLBACK GalleryWndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == WM_DESTROY) {

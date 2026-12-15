@@ -503,7 +503,7 @@ void PollFileClipboardPaste(AppState& s) {
         swprintf_s(error, l10n::Get(l10n::StringId::ErrorCodeFormat).c_str(), code);
         s.notification_toast.Show(s.hwnd, l10n::Get(l10n::StringId::OpCopyFailed),
                                   request->stage.failed_source + L"\n" + error, false);
-        s.notification_toast.SetKind(ui::fluent::InfoBarKind::Error);
+        s.notification_toast.SetKind(ui::glass::InfoBarKind::Error);
         return;
     }
     std::vector<std::wstring> sources;

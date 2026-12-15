@@ -140,7 +140,7 @@ void Render(const std::filesystem::path& output, bool dark, float scale) {
         if (ready) {
             compositor.Resize(width, height);
             compositor.RecreateTextFormats(scale);
-            ui::fluent::Painter painter(&compositor);
+            ui::glass::Painter painter(&compositor);
             painter.SetScale(scale);
             const auto theme = ui::MakeTheme(dark, D2D1::ColorF(0.1f, 0.4f, 0.8f));
             ui::ExtensionDataView view;
@@ -151,7 +151,7 @@ void Render(const std::filesystem::path& output, bool dark, float scale) {
             dc->BeginDraw();
             dc->Clear(theme.bg);
             painter.BeginFrame(theme);
-            ui::fluent::ControlState state;
+            ui::glass::ControlState state;
             state.focused = state.keyboard_focus = true;
             view.Draw(painter, compositor, theme, state);
             Check(SUCCEEDED(dc->EndDraw()), "virtual rows render with existing ListRow and ColumnHeader specs");

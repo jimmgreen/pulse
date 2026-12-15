@@ -15,8 +15,8 @@ l10n::StringId WindowArrangeLabel(app::WindowArrangeLayout layout) {
     const auto i = static_cast<unsigned>(layout);
     return ids[i < 8 ? i : 0];
 }
-ui::fluent::MenuPictogram WindowArrangePictogram(app::WindowArrangeLayout layout) {
-    using P = ui::fluent::MenuPictogram;
+ui::glass::MenuPictogram WindowArrangePictogram(app::WindowArrangeLayout layout) {
+    using P = ui::glass::MenuPictogram;
     constexpr P icons[] = {P::LayoutSideBySide, P::LayoutStacked, P::LayoutColumns,
                            P::LayoutFour, P::LayoutThree, P::LayoutCascade, P::LayoutMainRight, P::LayoutMainTop};
     const auto i = static_cast<unsigned>(layout);
@@ -32,7 +32,7 @@ std::vector<ui::FluentMenuItem> WindowArrangementMenuItems() {
             ui::FluentMenuSwatch tile;
             tile.command = 10 + i;
             tile.label = l10n::Get(i == 8 ? l10n::StringId::ArrangeMerge : WindowArrangeLabel(layout));
-            tile.pictogram = i == 8 ? ui::fluent::MenuPictogram::WindowMerge : WindowArrangePictogram(layout);
+            tile.pictogram = i == 8 ? ui::glass::MenuPictogram::WindowMerge : WindowArrangePictogram(layout);
             tile.mnemonic = static_cast<wchar_t>(L'1' + i);
             tiles.quick_swatches.push_back(std::move(tile));
         }
@@ -42,7 +42,7 @@ std::vector<ui::FluentMenuItem> WindowArrangementMenuItems() {
 }
 std::vector<ui::FluentMenuItem> TrayMenuItems(AppState &s) {
     using I = l10n::StringId;
-    using P = ui::fluent::MenuPictogram;
+    using P = ui::glass::MenuPictogram;
     std::vector<ui::FluentMenuItem> items;
     auto add = [&](int command, I label, const wchar_t *glyph, P pictogram = P::None) {
         ui::FluentMenuItem item;
@@ -124,11 +124,11 @@ void ShowWindowManagementMenu(AppState &s, POINT screen) {
     // Own shapes (command_icons): NewWindow, WinOverview, TabToWindow;
     // E78B / E8A7 both drew 用其他程序打开's arrow, E8A9 the icon view's grid.
     add(1, l10n::StringId::ActNewWindow, L"\xF5D3", L"Ctrl+N");
-    items.back().pictogram = ui::fluent::MenuPictogram::WindowNew;
+    items.back().pictogram = ui::glass::MenuPictogram::WindowNew;
     add(2, l10n::StringId::WindowOverviewTitle, L"\xF5D4", L"Ctrl+Shift+O");
-    items.back().pictogram = ui::fluent::MenuPictogram::WindowOverview;
+    items.back().pictogram = ui::glass::MenuPictogram::WindowOverview;
     add(3, l10n::StringId::ActTabToWindow, L"\xF5D2", L"Ctrl+Shift+M");
-    items.back().pictogram = ui::fluent::MenuPictogram::WindowDetach;
+    items.back().pictogram = ui::glass::MenuPictogram::WindowDetach;
     items.back().enabled = s.window_tabs.items.size() > 1;
     if (auto *tab = ActiveTab(s))
         items.back().text += L" · " + app::TabTitle(tab->current_path);

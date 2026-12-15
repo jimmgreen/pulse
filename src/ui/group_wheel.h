@@ -55,7 +55,7 @@ struct GroupWheelData {
     std::array<std::wstring, 3> folder_names;
 };
 
-namespace fluent { class Painter; }
+namespace glass { class Painter; }
 
 class GroupWheel {
 public:
@@ -104,7 +104,7 @@ public:
     bool Tick(uint64_t now_ms);
     // `painter` (the renderer's, begun for this frame) draws the footer buttons.
     void Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTextFormat* base_format,
-              const Theme& theme, fluent::Painter* painter, const FlyoutPlatePainter& plate = {});
+              const Theme& theme, glass::Painter* painter, const FlyoutPlatePainter& plate = {});
 
 private:
     int Count() const noexcept { return static_cast<int>(data_.options.size()); }
@@ -115,14 +115,14 @@ private:
     void DrawRow(ID2D1DeviceContext* dc, const Theme& theme, int index, float alpha, bool lg_glass = false);
     void DrawPreview(ID2D1DeviceContext* dc, const Theme& theme, const D2D1_RECT_F& pv,
                      int index, float alpha);
-    void DrawFooter(ID2D1DeviceContext* dc, fluent::Painter* painter);
+    void DrawFooter(ID2D1DeviceContext* dc, glass::Painter* painter);
     // Drum row offset under the pointer (0 = centre card); kNoHover when none.
     static constexpr int kNoHover = 1000;
     int RowStepAt(float x, float y) const noexcept;
     // Sort segments: k = 0 direction (2 buttons), 1 folder (3 buttons); i < 0 = whole bar.
     D2D1_RECT_F SegmentRect(int k, int i) const noexcept;
     float ControlsHeight() const noexcept;
-    void DrawControls(const Theme& theme, float alpha, fluent::Painter* glass = nullptr);
+    void DrawControls(const Theme& theme, float alpha, glass::Painter* glass = nullptr);
     void ReleaseFormats();
 
     GroupWheelData data_;

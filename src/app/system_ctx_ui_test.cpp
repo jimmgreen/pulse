@@ -59,7 +59,7 @@ int RunSystemCtxUiTest(pulse::AppState& s, const wchar_t* output) {
     const auto language = l10n::preference();
     const auto original_width = s.compositor.Width(), original_height = s.compositor.Height();
     const float original_scale = s.scale;
-    ui::fluent::Painter painter(&s.compositor);
+    ui::glass::Painter painter(&s.compositor);
     for (const auto* locale : {L"zh-CN", L"en-US"}) {
         l10n::SetLanguage(locale);
         for (float scale : {1.0f, 1.5f, 2.0f}) {

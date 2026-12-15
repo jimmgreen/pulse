@@ -63,7 +63,7 @@ inline std::wstring MoreCalls(size_t n) {
 } // namespace ai_text
 
 inline float LayoutSettingsAi(SettingsLayout& l, const WindowViewModel& vm, float s, float y,
-                              const fluent::Painter* painter) {
+                              const glass::Painter* painter) {
     AiPageLayout& o = l.ai;
     o = {};
     const AiPageView* v = vm.settings_ai.get();

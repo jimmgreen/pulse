@@ -1,16 +1,16 @@
 // Included inside ui_renderer_internal.h's anonymous namespace.
 // Default file manager card helpers shared by layout, drawing and tests.
-struct IntegrationBadgeInfo { std::wstring text; fluent::BadgeKind kind = fluent::BadgeKind::Neutral; };
+struct IntegrationBadgeInfo { std::wstring text; glass::BadgeKind kind = glass::BadgeKind::Neutral; };
 // Desired integration choices are retained independently of the master switch.
 inline bool IntegrationHasProblem(const WindowViewModel& vm) {
     return vm.settings_integration_state==2 || vm.settings_integration_state==3;
 }
 inline IntegrationBadgeInfo MakeIntegrationBadge(const WindowViewModel& vm) {
     using I=l10n::StringId;
-    if(vm.settings_integration_state==3) return {l10n::Get(I::IntegrationFailed),fluent::BadgeKind::Danger};
-    if(vm.settings_integration_state==2) return {l10n::Get(I::IntegrationPartial),fluent::BadgeKind::Warning};
-    if(!vm.settings_integration_enabled) return {l10n::Get(I::IntegrationOff),fluent::BadgeKind::Neutral};
-    return {l10n::Get(I::IntegrationOn),fluent::BadgeKind::Success};
+    if(vm.settings_integration_state==3) return {l10n::Get(I::IntegrationFailed),glass::BadgeKind::Danger};
+    if(vm.settings_integration_state==2) return {l10n::Get(I::IntegrationPartial),glass::BadgeKind::Warning};
+    if(!vm.settings_integration_enabled) return {l10n::Get(I::IntegrationOff),glass::BadgeKind::Neutral};
+    return {l10n::Get(I::IntegrationOn),glass::BadgeKind::Success};
 }
 inline std::wstring IntegrationProblemTitle(const WindowViewModel& vm) {
     using I=l10n::StringId;
@@ -111,7 +111,7 @@ inline SettingsSectionInfo SectionInfo(l10n::StringId title) {
 inline constexpr float kSectionSideMinPage = 900.0f;  // DIP of page width that earns the side column
 
 float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float scale,
-                            float y, const fluent::Painter* painter) {
+                            float y, const glass::Painter* painter) {
     using I = l10n::StringId;
     // Wide pages: the section titles take a column of their own and the cards
     // sit right of it, so the extra width is structure instead of empty card.
@@ -1064,7 +1064,7 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
 }
 
 float LayoutSettingsContent(SettingsLayout& l, const WindowViewModel& vm, float scale,
-                           float y, const fluent::Painter* painter) {
+                           float y, const glass::Painter* painter) {
     const float left=l.content.left+20*scale,right=l.content.right-20*scale;
     const bool narrow=right-left<560*scale;
     auto row=[&](float h) { auto r=D2D1::RectF(left,y,right,y+h*scale);y=r.bottom;return r; };
@@ -1239,16 +1239,16 @@ inline std::wstring Summary(const WindowViewModel& vm) {
 inline std::wstring Found(const std::wstring& path) {
     return std::wstring(l10n::Get(l10n::StringId::Found).c_str()) + path;
 }
-struct Badge { std::wstring text; fluent::BadgeKind kind = fluent::BadgeKind::Neutral; };
+struct Badge { std::wstring text; glass::BadgeKind kind = glass::BadgeKind::Neutral; };
 inline Badge ContentBadge(const WindowViewModel& vm) {
     switch (vm.settings_content_pack_state) {
-    case 0: return {l10n::Get(l10n::StringId::ContentPackBundled).c_str(), fluent::BadgeKind::Success};
-    case 1: return {l10n::Get(l10n::StringId::Installed).c_str(), fluent::BadgeKind::Success};
-    case 3: case 4: return {l10n::Get(l10n::StringId::ContentPackRepair).c_str(), fluent::BadgeKind::Warning};
-    default: return {l10n::Get(l10n::StringId::NotInstalled).c_str(), fluent::BadgeKind::Neutral};
+    case 0: return {l10n::Get(l10n::StringId::ContentPackBundled).c_str(), glass::BadgeKind::Success};
+    case 1: return {l10n::Get(l10n::StringId::Installed).c_str(), glass::BadgeKind::Success};
+    case 3: case 4: return {l10n::Get(l10n::StringId::ContentPackRepair).c_str(), glass::BadgeKind::Warning};
+    default: return {l10n::Get(l10n::StringId::NotInstalled).c_str(), glass::BadgeKind::Neutral};
     }
 }
-inline Badge OcrBadge() { return {l10n::Get(l10n::StringId::PackPlanned).c_str(), fluent::BadgeKind::Neutral}; }
+inline Badge OcrBadge() { return {l10n::Get(l10n::StringId::PackPlanned).c_str(), glass::BadgeKind::Neutral}; }
 inline const wchar_t* PrimaryLabel(bool available, bool installed, bool installing) {
     if (installing) return l10n::Get(l10n::StringId::Cancel).c_str();
     if (installed) return Remove();
@@ -1269,10 +1269,10 @@ inline bool AiUsable(const WindowViewModel& vm) { return vm.settings_ai_pack_sta
 inline bool AiAvailable(const WindowViewModel& vm) { return vm.settings_ai_pack_state != 5; }
 inline Badge AiBadge(const WindowViewModel& vm) {
     switch (vm.settings_ai_pack_state) {
-    case 0: return {l10n::Get(l10n::StringId::ContentPackBundled).c_str(), fluent::BadgeKind::Success};
-    case 1: return {l10n::Get(l10n::StringId::Installed).c_str(), fluent::BadgeKind::Success};
-    case 3: case 4: return {l10n::Get(l10n::StringId::ContentPackRepair).c_str(), fluent::BadgeKind::Warning};
-    default: return {l10n::Get(l10n::StringId::NotInstalled).c_str(), fluent::BadgeKind::Neutral};
+    case 0: return {l10n::Get(l10n::StringId::ContentPackBundled).c_str(), glass::BadgeKind::Success};
+    case 1: return {l10n::Get(l10n::StringId::Installed).c_str(), glass::BadgeKind::Success};
+    case 3: case 4: return {l10n::Get(l10n::StringId::ContentPackRepair).c_str(), glass::BadgeKind::Warning};
+    default: return {l10n::Get(l10n::StringId::NotInstalled).c_str(), glass::BadgeKind::Neutral};
     }
 }
 inline const wchar_t* AiPrimary(const WindowViewModel& vm) {
@@ -1294,12 +1294,12 @@ inline std::wstring UpdateLabel(bool installed, bool installing, const std::wstr
 }
 inline Badge PackBadge(bool available, bool installed, bool installing, bool enabled, const std::wstring& version) {
     if (installing) return {installed ? l10n::Get(l10n::StringId::Updating).c_str() : l10n::Get(l10n::StringId::Installing).c_str(),
-                            fluent::BadgeKind::Accent};
-    if (!installed) return {l10n::Pick(available ? L"未安装" : L"尚未发布", available ? L"Not installed" : L"Not published"), fluent::BadgeKind::Neutral};
-    if (!enabled) return {l10n::Get(l10n::StringId::Off).c_str(), fluent::BadgeKind::Neutral};
+                            glass::BadgeKind::Accent};
+    if (!installed) return {l10n::Pick(available ? L"未安装" : L"尚未发布", available ? L"Not installed" : L"Not published"), glass::BadgeKind::Neutral};
+    if (!enabled) return {l10n::Get(l10n::StringId::Off).c_str(), glass::BadgeKind::Neutral};
     std::wstring text = l10n::Get(l10n::StringId::Installed).c_str();
     if (!version.empty()) text += L" " + version;
-    return {text, fluent::BadgeKind::Success};
+    return {text, glass::BadgeKind::Success};
 }
 // The user's own FFmpeg is selected and valid: the pack is not used at all.
 inline bool MediaLocalInUse(const WindowViewModel& vm) {
@@ -1307,7 +1307,7 @@ inline bool MediaLocalInUse(const WindowViewModel& vm) {
 }
 inline Badge MediaBadge(const WindowViewModel& vm) {
     if (MediaLocalInUse(vm))
-        return {l10n::Get(l10n::StringId::MediaPackUnused).c_str(), fluent::BadgeKind::Neutral};
+        return {l10n::Get(l10n::StringId::MediaPackUnused).c_str(), glass::BadgeKind::Neutral};
     return PackBadge(vm.settings_pack_media_available, vm.settings_pack_media_installed,
         vm.settings_pack_installing, true, vm.settings_pack_version);
 }
@@ -1434,11 +1434,11 @@ inline std::wstring SpeedRowStatus(int ms) {
 namespace store_text {
 struct StatusNotice {
     std::wstring_view text;
-    fluent::InfoBarKind kind = fluent::InfoBarKind::Informational;
+    glass::InfoBarKind kind = glass::InfoBarKind::Informational;
 };
 inline StatusNotice Notice(const ExtensionStoreView& view, bool browse, bool installed) {
     using N = ExtensionStoreView::NoticeKind;
-    using K = fluent::InfoBarKind;
+    using K = glass::InfoBarKind;
     if (!view.notice.empty()) {
         const auto kind = view.notice_kind == N::Error ? K::Error : view.notice_kind == N::Warning ? K::Warning
             : view.notice_kind == N::Success ? K::Success : K::Informational;
@@ -1452,7 +1452,7 @@ inline StatusNotice Notice(const ExtensionStoreView& view, bool browse, bool ins
 inline StatusNotice RestartNotice(const ExtensionStoreView& view) {
     const bool installed = view.install_completed && view.pending_restart;
     return {l10n::Get(installed ? l10n::StringId::ExtensionStoreInstalledRestart : l10n::StringId::StoreRestart),
-        installed ? fluent::InfoBarKind::Success : fluent::InfoBarKind::Warning};
+        installed ? glass::InfoBarKind::Success : glass::InfoBarKind::Warning};
 }
 inline bool CanRestart(const ExtensionStoreView& view) { return !view.installed_busy; }
 inline const std::wstring& State(const ExtensionStoreView& view) {
@@ -1493,7 +1493,7 @@ inline const std::wstring& InstalledBadge(const InstalledExtensionItem& item) {
 #include "settings_layout_store.h"
 
 float LayoutSettingsInstalled(SettingsLayout& l, const WindowViewModel& vm, float s,
-                              float y, const fluent::Painter* painter) {
+                              float y, const glass::Painter* painter) {
     using I = l10n::StringId;
     const auto& view = vm.settings_store_view;
     const float left = l.content.left + 20*s, right = l.content.right - 20*s;
@@ -1728,7 +1728,7 @@ inline int HitTestSettingsStore(const SettingsLayout& l, const WindowViewModel& 
 }
 
 float LayoutSettingsPacks(SettingsLayout& l, const WindowViewModel& vm, float scale,
-                          float y, const fluent::Painter* painter) {
+                          float y, const glass::Painter* painter) {
     const float left = l.content.left + 20*scale, right = l.content.right - 20*scale;
     auto row = [&](float h) { auto r = D2D1::RectF(left, y, right, y + h*scale); y = r.bottom; return r; };
     auto button_w = [&](std::wstring_view text) { return painter ? painter->MeasureButtonWidth(text) : 96*scale; };

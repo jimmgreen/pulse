@@ -769,9 +769,9 @@ void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool h
         return FitTextEnd(text, width, [&](std::wstring_view t) { return Measure(t, format); });
     };
     auto button = [&](const D2D1_RECT_F& rc, const std::wstring& text, std::wstring_view glyph,
-                      fluent::ButtonKind kind, bool enabled, HitKind id, int row = -1) {
+                      glass::ButtonKind kind, bool enabled, HitKind id, int row = -1) {
         if (!painter_ok || rc.right <= rc.left) return;
-        fluent::ButtonSpec spec{};
+        glass::ButtonSpec spec{};
         spec.bounds = rc;
         spec.text = text;
         spec.glyph = glyph;
@@ -791,9 +791,9 @@ void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool h
         const D2D1_RECT_F track = D2D1::RectF(hist_scope_all_.left, hist_scope_all_.top, track_r, hist_scope_all_.bottom);
         painter_.DrawSegmentedTrack(track);
 
-        auto seg = [&](const D2D1_RECT_F& rc, Sid pid, Sid gid, bool sel, fluent::SegmentPosition pos, HitKind id) {
+        auto seg = [&](const D2D1_RECT_F& rc, Sid pid, Sid gid, bool sel, glass::SegmentPosition pos, HitKind id) {
             if (rc.right <= rc.left) return;
-            fluent::SegmentedItemSpec sp{};
+            glass::SegmentedItemSpec sp{};
             sp.bounds = rc;
             sp.text = GitStr(plain_terms_, pid, gid);
             sp.position = pos;
@@ -806,13 +806,13 @@ void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool h
         };
         const bool has_path = hist_scope_path_.right > hist_scope_path_.left;
         seg(hist_scope_all_, Sid::GitHistAllPlain, Sid::GitHistAllGit,
-            hist_scope_ == app::GitHistoryFilter::Scope::All, fluent::SegmentPosition::First, HitKind::HistScopeAll);
+            hist_scope_ == app::GitHistoryFilter::Scope::All, glass::SegmentPosition::First, HitKind::HistScopeAll);
         if (has_path) {
             seg(hist_scope_path_, Sid::GitHistPathPlain, Sid::GitHistPathGit,
-                hist_scope_ == app::GitHistoryFilter::Scope::CurrentPath, fluent::SegmentPosition::Middle, HitKind::HistScopePath);
+                hist_scope_ == app::GitHistoryFilter::Scope::CurrentPath, glass::SegmentPosition::Middle, HitKind::HistScopePath);
         }
         seg(hist_scope_mine_, Sid::GitHistMinePlain, Sid::GitHistMineGit,
-            hist_scope_ == app::GitHistoryFilter::Scope::Mine, fluent::SegmentPosition::Last, HitKind::HistScopeMine);
+            hist_scope_ == app::GitHistoryFilter::Scope::Mine, glass::SegmentPosition::Last, HitKind::HistScopeMine);
 
         if (hist_search_rc_.right > hist_search_rc_.left) {
             painter_.DrawTextFieldFrame(hist_search_rc_,
@@ -864,9 +864,9 @@ void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool h
         const std::wstring bt = GitFmtCount(
             GitStr(plain_terms_, Sid::GitHistRemoteBannerPlain, Sid::GitHistRemoteBannerGit), hist_behind_);
         if (painter_ok) {
-            fluent::InfoNoteSpec note{};
+            glass::InfoNoteSpec note{};
             note.bounds = hist_banner_rc_;
-            note.kind = fluent::InfoBarKind::Informational;
+            note.kind = glass::InfoBarKind::Informational;
             note.text = bt;
             note.single_line = true;
             // The text stops 8 px before the pull button the window draws itself.
@@ -875,7 +875,7 @@ void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool h
             painter_.DrawInfoNote(note);
         }
         button(hist_pull_rc_, GitStr(plain_terms_, Sid::GitFetchUpdatesPlain, Sid::GitPull),
-               L"\xE896", fluent::ButtonKind::Primary, !op_busy_, HitKind::HistPullBanner);
+               L"\xE896", glass::ButtonKind::Primary, !op_busy_, HitKind::HistPullBanner);
     }
 
     const bool has_wip = set_.Total() > 0;
@@ -885,7 +885,7 @@ void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool h
 
     if (total_rows == 0) {
         if (painter_ok) {
-            fluent::EmptyStateSpec empty{};
+            glass::EmptyStateSpec empty{};
             empty.bounds = hist_tl_rc_;
             empty.glyph = L"\xE81C";
             empty.title = hist_loading_ ? Str(Sid::GitScLoading) : Str(Sid::GitHistNoCommits);
@@ -1043,7 +1043,7 @@ void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool h
                 auto draw_ref_tag = [&](const std::wstring& txt, const D2D1_COLOR_F& col) {
                     const float tw = (std::min)(110.0f * s, painter_.MeasureTagWidth(txt));
                     if (subj_right - tw < text_x0 + 80.0f * s) return;
-                    fluent::TagSpec tag{};
+                    glass::TagSpec tag{};
                     tag.bounds = D2D1::RectF(subj_right - tw, y + 6.0f * s, subj_right, y + 24.0f * s);
                     // TagSpec 只存 wstring_view：fit() 的临时串必须活到 DrawTag 之后，
                     // 否则悬空指针会读到别处的字符串（曾显示成 "Segoe UI Variable"）。
@@ -1084,7 +1084,7 @@ void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool h
 
         const float tl_content = static_cast<float>(total_rows) * row_h;
         if (painter_ok && tl_content > hist_tl_rc_.bottom - hist_tl_rc_.top) {
-            fluent::ScrollbarSpec bar{hist_tl_rc_, hist_list_scroll_, hist_tl_rc_.bottom - hist_tl_rc_.top, tl_content};
+            glass::ScrollbarSpec bar{hist_tl_rc_, hist_list_scroll_, hist_tl_rc_.bottom - hist_tl_rc_.top, tl_content};
             bar.expand_progress = (hover_.kind == HitKind::HistListBar || drag_bar_ == 3) ? 1.0f : 0.0f;
             painter_.DrawScrollbar(bar);
         }
@@ -1100,7 +1100,7 @@ void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool h
     const float rw = (std::max)(200.0f * s, hist_right_.right - hist_right_.left - 32.0f * s);
 
     if (hist_detail_mode_ == HistDetailMode::TreeBrowser) {
-        button(hist_back_rc_, Str(Sid::GitHistBackToDetail), {}, fluent::ButtonKind::Transparent, true, HitKind::HistBackToDetail);
+        button(hist_back_rc_, Str(Sid::GitHistBackToDetail), {}, glass::ButtonKind::Transparent, true, HitKind::HistBackToDetail);
         const std::wstring ttl = GitFmt(Str(Sid::GitHistTreeTitle), L"{hash}", sel_c.short_hash);
         text_at(ttl, D2D1::RectF(rx, hist_back_rc_.bottom + 6.0f * s, rx + rw, hist_back_rc_.bottom + 28.0f * s),
                 ui_bold_.get(), theme.text);
@@ -1127,7 +1127,7 @@ void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool h
             if ((hot || hot_r) && painter_ok) {
                 painter_.FillRoundedRect(rrc, 4.0f * s, hot_r ? theme.accent : theme.surface_card);
                 painter_.DrawText(rst_t, rrc, small_.get(), hot_r ? theme.accent_text : link_ink,
-                                  fluent::HorizontalAlignment::Center);
+                                  glass::HorizontalAlignment::Center);
             }
         }
         dc->PopAxisAlignedClip();
@@ -1135,11 +1135,11 @@ void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool h
     }
 
     if (hist_detail_mode_ == HistDetailMode::InlineDiff) {
-        button(hist_back_rc_, Str(Sid::GitHistBackToDetail), {}, fluent::ButtonKind::Transparent, true, HitKind::HistBackToDetail);
+        button(hist_back_rc_, Str(Sid::GitHistBackToDetail), {}, glass::ButtonKind::Transparent, true, HitKind::HistBackToDetail);
         if (!hist_file_restore_rects_.empty()) {
             button(hist_file_restore_rects_[0],
                    GitStr(plain_terms_, Sid::GitHistRestoreFilePlain, Sid::GitHistRestoreFileGit),
-                   L"\xE7A7", fluent::ButtonKind::Standard, !op_busy_, HitKind::HistFileRestore, -1);
+                   L"\xE7A7", glass::ButtonKind::Standard, !op_busy_, HitKind::HistFileRestore, -1);
         }
         text_at(fit(hist_diff_path_ + L"  (" + sel_c.short_hash + L" → " +
                     GitStr(plain_terms_, Sid::GitDiffNowSidePlain, Sid::GitDiffWorkSideGit) + L")",
@@ -1263,9 +1263,9 @@ void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool h
             const bool hd = hover_.kind == HitKind::HistFileDiff && hover_.row == idx;
             const bool hr = hover_.kind == HitKind::HistFileRestore && hover_.row == idx;
             painter_.FillRoundedRect(drc, 4.0f * s, hd ? theme.fill_pressed : theme.surface_card);
-            painter_.DrawText(d_t, drc, small_.get(), link_ink, fluent::HorizontalAlignment::Center);
+            painter_.DrawText(d_t, drc, small_.get(), link_ink, glass::HorizontalAlignment::Center);
             painter_.FillRoundedRect(rrc, 4.0f * s, hr ? theme.accent : theme.surface_card);
-            painter_.DrawText(r_t, rrc, small_.get(), hr ? theme.accent_text : link_ink, fluent::HorizontalAlignment::Center);
+            painter_.DrawText(r_t, rrc, small_.get(), hr ? theme.accent_text : link_ink, glass::HorizontalAlignment::Center);
         } else if (!cf.is_binary) {
             const std::wstring stat = L"+" + std::to_wstring(cf.added) + L" \u2212" + std::to_wstring(cf.deleted);
             text_at(stat, D2D1::RectF(frc.right - 74.0f * s, frc.top, frc.right - 6.0f * s, frc.bottom),
@@ -1276,20 +1276,20 @@ void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool h
 
     // Bottom 4 actions
     button(hist_btn_files_, GitStr(plain_terms_, Sid::GitHistViewFilesPlain, Sid::GitHistViewFilesGit),
-           L"\xE8B7", fluent::ButtonKind::Standard, !hist_detail_loading_, HitKind::HistBtnFiles);
+           L"\xE8B7", glass::ButtonKind::Standard, !hist_detail_loading_, HitKind::HistBtnFiles);
     button(hist_btn_compare_, GitStr(plain_terms_, Sid::GitHistCompareNowPlain, Sid::GitHistCompareNowGit),
-           L"\xE8AB", fluent::ButtonKind::Standard, !hist_files_.empty(), HitKind::HistBtnCompare);
+           L"\xE8AB", glass::ButtonKind::Standard, !hist_files_.empty(), HitKind::HistBtnCompare);
     button(hist_btn_branch_, GitStr(plain_terms_, Sid::GitHistBranchHerePlain, Sid::GitHistBranchHereGit),
-           L"\xF003", fluent::ButtonKind::Standard, !op_busy_, HitKind::HistBtnBranch);
+           L"\xF003", glass::ButtonKind::Standard, !op_busy_, HitKind::HistBtnBranch);
     button(hist_btn_reset_, GitStr(plain_terms_, Sid::GitHistResetPlain, Sid::GitHistResetGit),
-           L"\xE7A7", fluent::ButtonKind::Danger, !op_busy_ && !sel_c.is_remote_only, HitKind::HistBtnReset);
+           L"\xE7A7", glass::ButtonKind::Danger, !op_busy_ && !sel_c.is_remote_only, HitKind::HistBtnReset);
 
     if (hist_creating_branch_ && painter_ok) {
         painter_.DrawTextFieldFrame(hist_branch_box_, {true, false, false, true}, true);
         PaintGlassEdit(hist_branch_edit_);
-        button(hist_branch_ok_, Str(Sid::ConfirmDefault), {}, fluent::ButtonKind::Primary,
+        button(hist_branch_ok_, Str(Sid::ConfirmDefault), {}, glass::ButtonKind::Primary,
                !op_busy_ && !HistBranchInputText().empty(), HitKind::HistBranchCreateOk);
-        button(hist_branch_cancel_, Str(Sid::Cancel), {}, fluent::ButtonKind::Standard,
+        button(hist_branch_cancel_, Str(Sid::Cancel), {}, glass::ButtonKind::Standard,
                true, HitKind::HistBranchCreateCancel);
     }
 }
@@ -1307,7 +1307,7 @@ GitWindow::Hit GitWindow::HitTestHistory(float x, float y) const {
         const int total_rows = static_cast<int>(hist_commits_.size()) + offset;
         const float row_h = 54.0f * scale_;
         const float tl_content = static_cast<float>(total_rows) * row_h;
-        fluent::ScrollbarSpec bar{hist_tl_rc_, hist_list_scroll_, hist_tl_rc_.bottom - hist_tl_rc_.top, tl_content};
+        glass::ScrollbarSpec bar{hist_tl_rc_, hist_list_scroll_, hist_tl_rc_.bottom - hist_tl_rc_.top, tl_content};
         if (OnScrollbar(bar, x, y) && tl_content > hist_tl_rc_.bottom - hist_tl_rc_.top)
             return {HitKind::HistListBar, -1};
         const int vr = static_cast<int>((y - hist_tl_rc_.top + hist_list_scroll_) / row_h);
@@ -1380,8 +1380,8 @@ bool GitWindow::OnClickHistory(const Hit& hit, float, float y) {
         const float row_h = 54.0f * scale_;
         const size_t total_rows = hist_commits_.size() + (set_.Total() > 0 ? 1u : 0u);
         const float tl_content = static_cast<float>(total_rows) * row_h;
-        fluent::ScrollbarSpec bar{hist_tl_rc_, hist_list_scroll_, hist_tl_rc_.bottom - hist_tl_rc_.top, tl_content};
-        const D2D1_RECT_F thumb = fluent::ScrollbarThumbRect(bar, scale_, HighContrastOn());
+        glass::ScrollbarSpec bar{hist_tl_rc_, hist_list_scroll_, hist_tl_rc_.bottom - hist_tl_rc_.top, tl_content};
+        const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_, HighContrastOn());
         drag_bar_ = 3;
         drag_grab_ = (y >= thumb.top && y < thumb.bottom) ? (y - thumb.top) : (thumb.bottom - thumb.top) * 0.5f;
         SetCapture(hwnd_);

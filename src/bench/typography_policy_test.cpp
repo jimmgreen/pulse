@@ -1,6 +1,6 @@
 #include "../ui/typography.h"
 #include "../ui/ellipsis_layout_cache.h"
-#include "../ui/fluent_components.h"
+#include "../ui/glass_painter.h"
 #include "../ui/fluent_menu.h"
 #include "../ui/edit_host.h"
 #include "../ui/file_name_breaks.h"
@@ -11,7 +11,7 @@
 #include <chrono>
 #include <limits>
 
-namespace pulse::ui::fluent {
+namespace pulse::ui::glass {
 struct PainterTestPeer {
     static IDWriteTextFormat* Body(const Painter& painter) { return painter.BodyFormat(); }
     static IDWriteTextFormat* Nav(const Painter& painter) { return painter.NavFormat(); }
@@ -380,7 +380,7 @@ int wmain(int argc, wchar_t** argv) {
         Compositor compositor;
         Check(owner && compositor.Init(owner), "create typography test compositor");
         if (!compositor.DwriteFactory()) return 1;
-        fluent::Painter painter(&compositor);
+        glass::Painter painter(&compositor);
         const auto theme = MakeTheme(true, D2D1::ColorF(0.2f, 0.4f, 0.8f));
         FluentMenuModel model;
         model.SetItems({{1, L"Reusable menu command"}});
@@ -389,12 +389,12 @@ int wmain(int argc, wchar_t** argv) {
         typography::InvalidateCaches();
         Check(painter.BeginFrame(theme), "warm painter frame initializes its own font cache");
         compositor.RecreateTextFormats(1.0f);
-        Check(compositor.FileNameFormat() && fluent::PainterTestPeer::Nav(painter) &&
-            std::abs(fluent::PainterTestPeer::Nav(painter)->GetFontSize() -
+        Check(compositor.FileNameFormat() && glass::PainterTestPeer::Nav(painter) &&
+            std::abs(glass::PainterTestPeer::Nav(painter)->GetFontSize() -
                      compositor.FileNameFormat()->GetFontSize()) < 0.01f &&
             std::abs(compositor.FileNameFormat()->GetFontSize() - FluentMenuModel::kLabelDip) < 0.01f,
             "menu labels use the file list name size");
-        IDWriteTextFormat* chevron = fluent::PainterTestPeer::MenuChevron(painter);
+        IDWriteTextFormat* chevron = glass::PainterTestPeer::MenuChevron(painter);
         Check(chevron && compositor.IconFormat() &&
             chevron->GetFontSize() <= FluentMenuModel::kLabelDip &&
             chevron->GetFontSize() < compositor.IconFormat()->GetFontSize(),
@@ -449,23 +449,23 @@ int wmain(int argc, wchar_t** argv) {
                 !menu.PatchGrow(shorter, compositor.DwriteFactory()) && menu.Count() == 6,
                 "growing refuses moved separators and never shrinks the menu");
         }
-        const float original_size = fluent::PainterTestPeer::Body(painter)->GetFontSize();
+        const float original_size = glass::PainterTestPeer::Body(painter)->GetFontSize();
         model.Layout(compositor.DwriteFactory(), 1.0f);
         const int original_width = model.WidthPx();
         typography::SetUiFontScale(125);
         Check(painter.BeginFrame(theme), "scaled painter frame refreshes its own font cache");
         model.Layout(compositor.DwriteFactory(), 1.0f);
         std::printf("scale values: body %.2f -> %.2f, menu %d -> %d, truncated=%d\n", original_size,
-            fluent::PainterTestPeer::Body(painter)->GetFontSize(), original_width, model.WidthPx(), model.Truncated(0));
-        Check(std::abs(fluent::PainterTestPeer::Body(painter)->GetFontSize() - original_size * 1.25f) < 0.01f &&
+            glass::PainterTestPeer::Body(painter)->GetFontSize(), original_width, model.WidthPx(), model.Truncated(0));
+        Check(std::abs(glass::PainterTestPeer::Body(painter)->GetFontSize() - original_size * 1.25f) < 0.01f &&
             model.WidthPx() > original_width, "warm painter and menu layout follow font scale without manual painter invalidation");
         pulse::l10n::SetLanguage(L"zh-TW");
         typography::InvalidateCaches(); // same language-change entry point as the application.
         Check(painter.BeginFrame(theme), "language painter frame refreshes its own font cache");
         wchar_t locale[32]{};
-        fluent::PainterTestPeer::Body(painter)->GetLocaleName(locale, 32);
+        glass::PainterTestPeer::Body(painter)->GetLocaleName(locale, 32);
         wchar_t family[128]{};
-        fluent::PainterTestPeer::Body(painter)->GetFontFamilyName(family, 128);
+        glass::PainterTestPeer::Body(painter)->GetFontFamilyName(family, 128);
         IDWriteTextFormat* expected = nullptr;
         typography::CreateTextFormat(compositor.DwriteFactory(), {}, &expected);
         wchar_t expected_family[128]{};

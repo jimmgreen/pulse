@@ -3,7 +3,7 @@
 #include "edit_host.h"
 #include "dialog_edit_surface.h"
 #include "FluentTokens.h"
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "store_icons.h"
 #include "typography.h"
 #include "ui_compositor.h"
@@ -506,15 +506,15 @@ private:
         painter_.DrawText(title, DipRect(scale_, kPad, 0.0f, kDlgW - 64.0f, kTitleH),
                           compositor_.SmallFormat(), theme.text);
 
-        fluent::ControlState close_state{};
+        glass::ControlState close_state{};
         close_state.hovered = hover_ == kHitClose;
         close_state.pressed = pressed_ == kHitClose;
-        painter_.DrawTitleBarButton(CloseRect(), fluent::TitleBarButtonRole::Close, {}, close_state);
+        painter_.DrawTitleBarButton(CloseRect(), glass::TitleBarButtonRole::Close, {}, close_state);
         // 玻璃下标题栏不画通栏直线（和文件对话框、标签管理一致）。
         if (!painter_.Glass().Active())
             painter_.FillRoundedRect(DipRect(scale_, 0.0f, kTitleH, kDlgW, 1.0f), 0.0f, theme.stroke_divider);
 
-        fluent::CommandSearchBoxSpec search_spec{};
+        glass::CommandSearchBoxSpec search_spec{};
         search_spec.bounds = FieldRect();
         search_spec.placeholder = spec_->placeholder.empty()
             ? l10n::Get(l10n::StringId::StoreCatSearch)
@@ -533,7 +533,7 @@ private:
         if (filtered_.empty()) {
             painter_.DrawText(l10n::Get(l10n::StringId::GlobalSearchNoResults), viewport,
                               compositor_.TextFormat(), theme.text_secondary,
-                              fluent::HorizontalAlignment::Center);
+                              glass::HorizontalAlignment::Center);
         } else {
             const float row_px = row_h_ * scale_;
             const float scroll_pad = MaxScrollPx() > 0.0f ? 10.0f * scale_ : 0.0f;
@@ -585,10 +585,10 @@ private:
                     const float badge_w = painter_.MeasureBadgeWidth(item.shortcut);
                     const float badge_h = 20.0f * scale_;
                     const float cy = (row_bounds.top + row_bounds.bottom) * 0.5f;
-                    fluent::BadgeSpec badge{};
+                    glass::BadgeSpec badge{};
                     badge.bounds = D2D1::RectF(right_x - badge_w, cy - badge_h * 0.5f, right_x, cy + badge_h * 0.5f);
                     badge.text = item.shortcut;
-                    badge.kind = fluent::BadgeKind::Keycap;
+                    badge.kind = glass::BadgeKind::Keycap;
                     painter_.DrawBadge(badge);
                     right_x = badge.bounds.left - 8.0f * scale_;
                 }
@@ -612,7 +612,7 @@ private:
         dc->PopAxisAlignedClip();
 
         if (MaxScrollPx() > 0.0f) {
-            fluent::ScrollbarSpec sb{};
+            glass::ScrollbarSpec sb{};
             sb.viewport = viewport;
             sb.offset = scroll_px_;
             sb.viewport_extent = viewport.bottom - viewport.top;
@@ -803,7 +803,7 @@ private:
     HBRUSH edit_brush_ = nullptr;
     const QuickPickDialogSpec* spec_ = nullptr;
     Compositor compositor_;
-    fluent::Painter painter_;
+    glass::Painter painter_;
     std::wstring query_;
     std::vector<RankedRow> filtered_;
     std::string chosen_id_;

@@ -2,9 +2,9 @@
 // 界面 quick panel (ui_modes_mockup flyout()): the three starting points with
 // mini previews, display toggles and the sidebar / commands / address /
 // panes / details-pane / density segments. Borderless popup hosted like GitBranchPopup (Compositor +
-// fluent::Painter). It only draws a LayoutPanelState and reports clicks; the
+// glass::Painter). It only draws a LayoutPanelState and reports clicks; the
 // host changes the preferences and calls Update() with the new state.
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "panel_metrics.h"
 #include "ui_compositor.h"
 
@@ -260,7 +260,7 @@ private:
     HWND hwnd_ = nullptr;
     HWND owner_ = nullptr;
     Compositor compositor_;
-    fluent::Painter painter_;
+    glass::Painter painter_;
     float scale_ = 1.0f;
     bool dark_ = false;
     D2D1_COLOR_F accent_{0.0f, 0.47f, 0.83f, 1.0f};

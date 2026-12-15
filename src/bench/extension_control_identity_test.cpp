@@ -1,7 +1,7 @@
 #include "../common/localization.h"
 #include "../ui/FluentTokens.h"
 #include "../ui/extension_tree.h"
-#include "../ui/fluent_components.h"
+#include "../ui/glass_painter.h"
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -50,7 +50,7 @@ bool Reference(HWND window, int width, int height, float scale, bool dark, D2D1_
     }
     compositor.Resize(width, height);
     compositor.RecreateTextFormats(scale);
-    ui::fluent::Painter painter(&compositor);
+    ui::glass::Painter painter(&compositor);
     painter.SetScale(scale);
     auto* dc = compositor.Dc();
     const auto theme = ui::MakeTheme(dark, accent);
@@ -63,21 +63,21 @@ bool Reference(HWND window, int width, int height, float scale, bool dark, D2D1_
         const float top = 8.0f + static_cast<float>(row) * 44.0f * scale;
         return D2D1::RectF(8, top, static_cast<float>(width - 8), top + 32 * scale);
     };
-    ui::fluent::ButtonSpec button;
+    ui::glass::ButtonSpec button;
     button.bounds = bounds(0);
     button.text = L"Primary action";
-    button.kind = ui::fluent::ButtonKind::Primary;
+    button.kind = ui::glass::ButtonKind::Primary;
     painter.DrawButton(button);
-    ui::fluent::ControlState checked;
+    ui::glass::ControlState checked;
     checked.checked = true;
     painter.DrawCheckBox(bounds(1), L"Check option", checked);
     painter.DrawSwitch(bounds(2), L"Switch option", checked);
-    ui::fluent::ButtonSpec select;
+    ui::glass::ButtonSpec select;
     select.bounds = bounds(3);
     select.text = L"First choice";
     select.drop_down = true;
     painter.DrawButton(select);
-    ui::fluent::ProgressSpec progress;
+    ui::glass::ProgressSpec progress;
     progress.bounds = bounds(4);
     progress.value = 0.75f;
     painter.DrawProgressBar(progress);

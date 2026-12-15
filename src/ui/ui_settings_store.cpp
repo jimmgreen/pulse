@@ -17,7 +17,7 @@ using A = PackAction;
 bool Present(D2D1_RECT_F r) { return r.right > r.left && r.bottom > r.top; }
 D2D1_RECT_F Inset(D2D1_RECT_F r, float x, float y) { return {r.left+x,r.top+y,r.right-x,r.bottom-y}; }
 struct StorePainter {
-    fluent::Painter& p;
+    glass::Painter& p;
     ID2D1DeviceContext* dc;
     Compositor* comp;
     const Theme& t;
@@ -90,13 +90,13 @@ struct StorePainter {
     }
     void Button(D2D1_RECT_F r,std::wstring_view v,A a,bool primary=false,bool enabled=true) {
         if(!Present(r)||v.empty())return;
-        fluent::ControlState state{};state.enabled=enabled;state.hovered=enabled&&Hot(a);
+        glass::ControlState state{};state.enabled=enabled;state.hovered=enabled&&Hot(a);
         state.pressed = state.hovered && vm.button_pressed;
-        p.DrawButton({r,v,{},primary?fluent::ButtonKind::Primary:fluent::ButtonKind::Standard,state});
+        p.DrawButton({r,v,{},primary?glass::ButtonKind::Primary:glass::ButtonKind::Standard,state});
     }
     void Switch(D2D1_RECT_F r, bool checked, A a, bool enabled, uint64_t identity) {
         if (!Present(r) || !VisibleInContent(r, viewport, 8*s)) return;
-        fluent::ControlState state{};
+        glass::ControlState state{};
         state.checked = checked;
         state.enabled = enabled;
         state.hovered = enabled && Hot(a);
@@ -110,14 +110,14 @@ struct StorePainter {
         if(dot&&(r.right-r.left)>24*s) {
             const float cy=(r.top+r.bottom)/2;
             p.FillRoundedRect({r.left+9*s,cy-3*s,r.left+15*s,cy+3*s},3*s,color);
-            p.DrawText(value,{r.left+12*s,r.top,r.right,r.bottom},comp->SmallFormat(),color,fluent::HorizontalAlignment::Center);
+            p.DrawText(value,{r.left+12*s,r.top,r.right,r.bottom},comp->SmallFormat(),color,glass::HorizontalAlignment::Center);
         } else {
-            p.DrawText(value,r,comp->SmallFormat(),color,fluent::HorizontalAlignment::Center);
+            p.DrawText(value,r,comp->SmallFormat(),color,glass::HorizontalAlignment::Center);
         }
     }
     void Combo(D2D1_RECT_F r,std::wstring_view label,A a,bool enabled=true) {
         if(!Present(r))return;
-        fluent::ControlState state{};
+        glass::ControlState state{};
         state.enabled = enabled;
         state.hovered = enabled && Hot(a);
         state.pressed = state.hovered && vm.button_pressed;
@@ -126,7 +126,7 @@ struct StorePainter {
         Text(label,{r.left+10*s,r.top,r.right-27*s,r.bottom},true,&color);
         Icon(StoreIcon::ChevronDown,{r.right-22*s,(r.top+r.bottom)/2-7*s,r.right-8*s,(r.top+r.bottom)/2+7*s},color);
     }
-    void Note(std::wstring_view value,D2D1_RECT_F r,fluent::InfoBarKind kind) {
+    void Note(std::wstring_view value,D2D1_RECT_F r,glass::InfoBarKind kind) {
         if(!Present(r))return;
         auto color=p.StatusToneColor(kind);p.FillRoundedRect(Inset(r,-12*s,-6*s),6*s,WithAlpha(color,.08f));Caption(value,r,t.text_secondary);
     }
@@ -148,7 +148,7 @@ struct StorePainter {
         auto item=[&](StoreIcon icon,std::wstring_view title,std::wstring_view detail,std::wstring_view shortcut,
                       float left,bool child,bool grouped,bool primary,uint32_t custom_icon) {
             const float height=(detail.empty()?28:40)*s;
-            fluent::MenuItemSpec spec{};spec.bounds={left,y,r.right,y+height};
+            glass::MenuItemSpec spec{};spec.bounds={left,y,r.right,y+height};
             spec.text=title;spec.detail=detail;spec.shortcut=shortcut;
             if(IsCustomExtensionIcon(custom_icon)) spec.custom_icon=custom_icon;
             else spec.vector_icon=icon;
@@ -181,7 +181,7 @@ struct StorePainter {
             }
         } else {
             const auto color=MixColor(t.accent,t.text_secondary,.35f);
-            p.DrawText(name,{r.left+16*s,y+2*s,r.right-34*s,y+24*s},p.RampFormat(fluent::Painter::TextRamp::Section),color);
+            p.DrawText(name,{r.left+16*s,y+2*s,r.right-34*s,y+24*s},p.RampFormat(glass::Painter::TextRamp::Section),color);
             Icon(StoreIcon::Gear,{r.right-28*s,y+7*s,r.right-16*s,y+19*s},t.text_secondary);
             y+=26*s;
             for(size_t ri=0;ri<rows.size();++ri) {
@@ -199,7 +199,7 @@ struct StorePainter {
         p.FillRoundedRect(r,8*s,selected?WithAlpha(t.accent,.095f):Hot(a)?t.fill_hover:t.surface_card);
         p.StrokeRoundedRect(r,8*s,selected?WithAlpha(t.accent,.6f):t.stroke_card);
         const D2D1_RECT_F radio{r.left+12*s,r.top+15*s,r.left+26*s,r.top+29*s};
-        fluent::ControlState state{};state.checked=selected;state.hovered=Hot(a);
+        glass::ControlState state{};state.checked=selected;state.hovered=Hot(a);
         p.DrawRadioButton(radio,L"",state,14.0f);
         p.DrawText(title,{r.left+36*s,r.top+8*s,r.right-10*s,r.top+32*s},comp->HeaderFormat(),t.text);
         Caption(desc,{r.left+36*s,r.top+34*s,r.right-10*s,r.bottom-6*s},t.text_secondary);
@@ -217,7 +217,7 @@ A Offset(A a,size_t i){return static_cast<A>(static_cast<int>(a)+static_cast<int
 void DrawExtensionDetailHeader(StorePainter& p, const SettingsLayout::DetailHeader& d,
                                const WindowViewModel::NativeSettingsHeader& h, A back) {
     const float s = p.s;
-    auto green=p.p.StatusToneColor(fluent::InfoBarKind::Success);
+    auto green=p.p.StatusToneColor(glass::InfoBarKind::Success);
     if(p.Hot(back))p.p.FillRoundedRect(d.crumb,5*s,p.t.fill_hover);
     p.Icon(StoreIcon::ChevronLeft,{d.crumb.left+4*s,d.crumb.top+7*s,d.crumb.left+18*s,d.crumb.bottom-7*s},p.t.text_secondary);
     auto crumb=d.crumb;crumb.left+=24*s;p.Text(l10n::Get(I::StoreTitle),crumb,true);
@@ -244,8 +244,8 @@ void DrawExtensionDetailHeader(StorePainter& p, const SettingsLayout::DetailHead
     if(!h.version.empty())p.Pill(d.badges[2],h.version,p.t.text_secondary);
     if(!h.status_text.empty()&&Present(d.status_pill)) {
         const auto tone=h.status_kind==2?green
-                       :h.status_kind==3?p.p.StatusToneColor(fluent::InfoBarKind::Warning)
-                       :h.status_kind==4?p.p.StatusToneColor(fluent::InfoBarKind::Error)
+                       :h.status_kind==3?p.p.StatusToneColor(glass::InfoBarKind::Warning)
+                       :h.status_kind==4?p.p.StatusToneColor(glass::InfoBarKind::Error)
                                         :p.t.text_secondary;
         p.Pill(d.status_pill,h.status_text,tone,false,h.status_kind>=2);
     }
@@ -394,7 +394,7 @@ void DrawExtensionDetailTabs(StorePainter& p, const SettingsLayout::DetailHeader
             if (!glass_tabs) p.p.FillRoundedRect(Inset(r,0,4*s),6*s,p.t.fill_hover);
             else if (i != selected) p.controls.HoverTab(r);
         }
-        p.p.DrawText(title,r,i==selected?p.comp->HeaderFormat():p.comp->TextFormat(),i==selected?p.t.text:p.t.text_secondary,fluent::HorizontalAlignment::Center);
+        p.p.DrawText(title,r,i==selected?p.comp->HeaderFormat():p.comp->TextFormat(),i==selected?p.t.text:p.t.text_secondary,glass::HorizontalAlignment::Center);
         if(!glass_tabs && i==selected)p.p.FillRoundedRect({r.left+12*s,r.bottom-3*s,r.right-12*s,r.bottom},1.5f*s,p.t.accent);
     }
 }
@@ -405,7 +405,7 @@ void MainRenderer::DrawStoreSearchFrame(D2D1_RECT_F bounds, const Theme& theme) 
     if (GetPropW(compositor_->Hwnd(), L"Pulse.Probe.StoreSearchBackdrop")) return;
 #endif
     store_edit_fore_ = theme.text;
-    fluent::ControlState state{};
+    glass::ControlState state{};
     state.focused = store_search_edit_ && GetFocus() == store_search_edit_;
     painter_.DrawTextFieldFrame(bounds, state, true, &store_edit_back_);
     if (!store_search_edit_ || !(GetWindowLongPtrW(store_search_edit_, GWL_STYLE) & WS_VISIBLE)) return;
@@ -459,14 +459,14 @@ void MainRenderer::DrawSettingsStore(const WindowViewModel& vm,const D2D1_RECT_F
     StorePainter p{painter_, compositor_->Dc(), compositor_, theme, vm, scale_,
                    {painter_, vm, settings_segment_motion_, motion_frame_, motion_now_, motion_frame_wanted_}, l.content};
     const float s=scale_;const auto& v=vm.settings_store_view;
-    auto green=painter_.StatusToneColor(fluent::InfoBarKind::Success);
+    auto green=painter_.StatusToneColor(glass::InfoBarKind::Success);
     DrawStoreSearchFrame(l.store_search, theme);
     p.Icon(StoreIcon::Search,{l.store_search.left+10*s,l.store_search.top+9*s,l.store_search.left+26*s,l.store_search.top+25*s},theme.text_secondary);
     constexpr StoreIcon chip_icons[ExtensionStoreView::kCategoryCount]={StoreIcon::None,StoreIcon::Box,StoreIcon::Image,
         StoreIcon::TextSearch,StoreIcon::Sparkle,StoreIcon::Palette};
     const bool glass_chips = p.controls.Tabs(SettingsGlassControls::Rail::Categories, l.store_chips,
                                               ExtensionStoreView::kCategoryCount, v.category);
-    const auto chip_ink = glass_chips ? fluent::AccentSubtleInk(theme.accent, ThemeIsDark(theme)) : theme.accent;
+    const auto chip_ink = glass_chips ? glass::AccentSubtleInk(theme.accent, ThemeIsDark(theme)) : theme.accent;
     for(int i=0;i<ExtensionStoreView::kCategoryCount;++i) {
         auto r=l.store_chips[i];const bool active=v.category==i;
         if (glass_chips) {
@@ -485,7 +485,7 @@ void MainRenderer::DrawSettingsStore(const WindowViewModel& vm,const D2D1_RECT_F
             p.Icon(chip_icons[i],{r.left+11*s,cy-6.5f*s,r.left+24*s,cy+6.5f*s},active?chip_ink:theme.text_secondary);
             tr.left+=15*s;
         }
-        painter_.DrawText(store_view::Chip(i),tr,compositor_->SmallFormat(),active?chip_ink:theme.text_secondary,fluent::HorizontalAlignment::Center);
+        painter_.DrawText(store_view::Chip(i),tr,compositor_->SmallFormat(),active?chip_ink:theme.text_secondary,glass::HorizontalAlignment::Center);
     }
     const bool failed=v.state==ExtensionStoreView::State::Failed;
     p.Button(l.store_refresh,l10n::Get(failed?I::RecoveryRetry:I::Refresh),failed?A::StoreRetry:A::StoreRefresh,failed,store_text::CanRefresh(v));
@@ -763,7 +763,7 @@ void MainRenderer::DrawExtensionDetail(const WindowViewModel& vm, const D2D1_REC
     const int item_index = store_view::ActiveDetailItem(v);
     if (item_index < 0 || item_index >= static_cast<int>(v.items.size())) return;
     const auto& item = v.items[static_cast<size_t>(item_index)];
-    const auto green = painter_.StatusToneColor(fluent::InfoBarKind::Success);
+    const auto green = painter_.StatusToneColor(glass::InfoBarKind::Success);
 
     WindowViewModel::NativeSettingsHeader header;
     header.name = item.name;

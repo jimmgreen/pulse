@@ -1,5 +1,5 @@
 #pragma once
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "../common/localization.h"
 #include <algorithm>
 #include <wrl/client.h>
@@ -15,14 +15,14 @@ inline constexpr I scope_titles[] = {I::StartupScopeYes, I::StartupScopeNo};
 inline constexpr I scope_bodies[] = {I::StartupScopeYesDesc, I::StartupScopeNoDesc};
 inline constexpr I note_titles[] = {I::StartupKnowRestart, I::StartupKnowUser, I::StartupKnowProvider, I::StartupKnowRestore};
 inline constexpr I note_bodies[] = {I::StartupKnowRestartDesc, I::StartupKnowUserDesc, I::StartupKnowProviderDesc, I::StartupKnowRestoreDesc};
-inline float TitleHeight(const fluent::Painter* painter, I title, float width, float scale) {
+inline float TitleHeight(const glass::Painter* painter, I title, float width, float scale) {
     return painter ? painter->MeasureWrappedSectionHeight(l10n::Get(title), width) : 36*scale;
 }
-inline float BlockHeight(const fluent::Painter* painter, I title, I body, float width, float scale) {
+inline float BlockHeight(const glass::Painter* painter, I title, I body, float width, float scale) {
     return TitleHeight(painter, title, width, scale) + scale +
         (painter ? painter->MeasureWrappedCaptionHeight(l10n::Get(body), width) : 54*scale);
 }
-inline StartupDialogInfoLayout Layout(float left, float right, float top, float scale, const fluent::Painter* painter) {
+inline StartupDialogInfoLayout Layout(float left, float right, float top, float scale, const glass::Painter* painter) {
     StartupDialogInfoLayout result;
     const bool compact = right-left < 600*scale;
     // Match the HTML row text gutter; the intro owns its inset background.
@@ -66,7 +66,7 @@ inline StartupDialogInfoLayout Layout(float left, float right, float top, float 
     result.bottom=y+6*scale;
     return result;
 }
-inline void Draw(ID2D1DeviceContext* dc, fluent::Painter& painter, const Theme& theme,
+inline void Draw(ID2D1DeviceContext* dc, glass::Painter& painter, const Theme& theme,
                  const StartupDialogInfoLayout& layout, float scale, bool enabled) {
     if(layout.bottom<=0) return;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;

@@ -247,7 +247,7 @@ inline void LayoutSearch(SettingsLayout& l,float s,float font,float& y) {
 
 inline void LayoutStatusBanner(D2D1_RECT_F& surface, D2D1_RECT_F& text, D2D1_RECT_F* restart,
     std::wstring_view message, float left, float right, float s, float font, float& y,
-    const fluent::Painter* painter, std::wstring_view action_label = {}) {
+    const glass::Painter* painter, std::wstring_view action_label = {}) {
     if (message.empty() || right - left < 68*s) return;
     const float text_left = left + 36*s; // space for the standard InfoBar glyph
     const float text_right = right - 12*s;
@@ -275,7 +275,7 @@ inline void LayoutStatusBanner(D2D1_RECT_F& surface, D2D1_RECT_F& text, D2D1_REC
 }
 
 inline void LayoutStatusBanners(SettingsLayout& l, const ExtensionStoreView& view, bool browse, bool installed,
-    bool package_needs_restart, float left, float right, float s, float font, float& y, const fluent::Painter* painter) {
+    bool package_needs_restart, float left, float right, float s, float font, float& y, const glass::Painter* painter) {
     // A catalog notice (cache shown, store unreachable) offers 刷新 inside the banner itself.
     const bool notice_action = view.notice_refresh && !view.notice.empty();
     LayoutStatusBanner(l.store_notice_surface, l.store_notice, notice_action ? &l.store_notice_button : nullptr,
@@ -296,7 +296,7 @@ inline int ActiveDetailItem(const ExtensionStoreView& view) {
 
 // Browse: the store home.
 float LayoutSettingsStore(SettingsLayout& l, const WindowViewModel& vm, float s,
-                          float y, const fluent::Painter* painter) {
+                          float y, const glass::Painter* painter) {
     using I = l10n::StringId;
     const auto& view = vm.settings_store_view;
     const float left = l.content.left + 20*s, right = l.content.right - 20*s;
@@ -847,7 +847,7 @@ std::wstring ExtensionDetailSubtitle(bool official, const std::wstring& summary)
 float LayoutExtensionDetailHeader(SettingsLayout::DetailHeader& d, bool enabled, bool official,
                                  const std::wstring& version, const std::wstring& summary,
                                  float left, float right, float y, float s, float font,
-                                 const fluent::Painter* painter,
+                                 const glass::Painter* painter,
                                  bool installed = true, std::wstring_view action_label = {},
                                  std::wstring_view status_text = {}) {
     using I = l10n::StringId;
@@ -936,7 +936,7 @@ float LayoutExtensionDetailHeader(SettingsLayout::DetailHeader& d, bool enabled,
 inline float LayoutExtensionDetailTabsCustom(SettingsLayout::DetailHeader& d,
                                              const std::wstring* titles, const int* actions, int count,
                                              float left, float right, float y, float s, float font,
-                                             const fluent::Painter* painter) {
+                                             const glass::Painter* painter) {
     count = (std::clamp)(count, 0, SettingsLayout::DetailHeader::kMaxTabs);
     d.tab_count = count;
     float x = left;
@@ -959,7 +959,7 @@ inline float LayoutExtensionDetailTabsCustom(SettingsLayout::DetailHeader& d,
 inline float LayoutExtensionDetailTabsSpec(SettingsLayout::DetailHeader& d,
                                            const l10n::StringId* labels, const int* actions, int count,
                                            float left, float right, float y, float s, float font,
-                                           const fluent::Painter* painter) {
+                                           const glass::Painter* painter) {
     count = (std::clamp)(count, 0, SettingsLayout::DetailHeader::kMaxTabs);
     std::wstring titles[SettingsLayout::DetailHeader::kMaxTabs];
     for (int i = 0; i < count; ++i) {
@@ -969,7 +969,7 @@ inline float LayoutExtensionDetailTabsSpec(SettingsLayout::DetailHeader& d,
     return LayoutExtensionDetailTabsCustom(d, titles, actions, count, left, right, y, s, font, painter);
 }
 float LayoutExtensionDetailTabs(SettingsLayout::DetailHeader& d, int count, float left, float right,
-                               float y, float s, float font, const fluent::Painter* painter) {
+                               float y, float s, float font, const glass::Painter* painter) {
     using I = l10n::StringId;
     static constexpr I ids[] = {I::SzTabSettings, I::SzTabMenu, I::SzTabFormats, I::SzTabAbout};
     int actions[4]{};
@@ -980,7 +980,7 @@ float LayoutExtensionDetailTabs(SettingsLayout::DetailHeader& d, int count, floa
 
 // Generic store detail / showcase page for any catalog or local extension.
 float LayoutExtensionDetail(SettingsLayout& l, const WindowViewModel& vm, float s,
-                            float y, const fluent::Painter* painter) {
+                            float y, const glass::Painter* painter) {
     using I = l10n::StringId;
     const auto& view = vm.settings_store_view;
     const int item_index = store_view::ActiveDetailItem(view);

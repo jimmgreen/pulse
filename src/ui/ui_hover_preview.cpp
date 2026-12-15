@@ -530,7 +530,7 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
     };
     const auto text = [&](std::wstring_view value, const D2D1_RECT_F& r, IDWriteTextFormat* format,
                           const D2D1_COLOR_F& color) {
-        painter_.DrawText(value, r, format, color, fluent::HorizontalAlignment::Left, palette.plate);
+        painter_.DrawText(value, r, format, color, glass::HorizontalAlignment::Left, palette.plate);
     };
 
     // Both kinds share the same name, type and facts. A metadata-only card
@@ -632,7 +632,7 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
             if (h >= label_h)
                 painter_.DrawText(l10n::Get(l10n::StringId::EmptyFile),
                     D2D1::RectF(content.left, label_top, content.right, label_top + label_h),
-                    compositor_->SmallFormat(), palette.text_secondary, fluent::HorizontalAlignment::Center, palette.plate);
+                    compositor_->SmallFormat(), palette.text_secondary, glass::HorizontalAlignment::Center, palette.plate);
         }
         if (easing) hover_frame_ms_ = 16;
         draw_info(show_well ? well.bottom + kGap * s : card.top + kBareTop * s, {});
@@ -992,7 +992,7 @@ void MainRenderer::DrawHoverFolderCard(const HoverPreviewView& view, const D2D1_
     };
     const auto text = [&](std::wstring_view value, const D2D1_RECT_F& r, IDWriteTextFormat* format,
                           const D2D1_COLOR_F& color,
-                          fluent::HorizontalAlignment align = fluent::HorizontalAlignment::Left) {
+                          glass::HorizontalAlignment align = glass::HorizontalAlignment::Left) {
         painter_.DrawText(value, r, format, color, align, palette.plate);
     };
 
@@ -1018,7 +1018,7 @@ void MainRenderer::DrawHoverFolderCard(const HoverPreviewView& view, const D2D1_
             text(format::ByteSize(used) + l10n::Get(l10n::StringId::Used).c_str(), head, compositor_->TextFormat(),
                  palette.text);
             text(l10n::Get(l10n::StringId::Of).c_str() + format::ByteSize(view.drive_total), head, compositor_->SmallFormat(),
-                 palette.text_secondary, fluent::HorizontalAlignment::Right);
+                 palette.text_secondary, glass::HorizontalAlignment::Right);
             const D2D1_RECT_F bar = D2D1::RectF(head.left, well.top + 33.0f * s, head.right, well.top + 41.0f * s);
             const float fraction = static_cast<float>(static_cast<double>(used) / static_cast<double>(view.drive_total));
             painter_.DrawCapacityBar(bar, fraction, palette.accent, 1.0f, view.drive_free);
@@ -1108,7 +1108,7 @@ void MainRenderer::DrawHoverFolderCard(const HoverPreviewView& view, const D2D1_
                 if (more_tile) {
                     fill(tile, 4.0f * s, D2D1::ColorF(0x000000, 0.45f));
                     text(L"+" + Thousands(pictures - static_cast<uint32_t>(media.size()) + 1), tile,
-                         compositor_->TextFormat(), D2D1::ColorF(0xFFFFFF), fluent::HorizontalAlignment::Center);
+                         compositor_->TextFormat(), D2D1::ColorF(0xFFFFFF), glass::HorizontalAlignment::Center);
                 }
             }
         } else {
@@ -1151,7 +1151,7 @@ void MainRenderer::DrawHoverFolderCard(const HoverPreviewView& view, const D2D1_
                      compositor_->TextFormat(), palette.text);
                 if (!side.empty())
                     text(side, D2D1::RectF(row.right - 10.0f * s - side_w, row.top, row.right - 10.0f * s, row.bottom),
-                         compositor_->SmallFormat(), palette.text_secondary, fluent::HorizontalAlignment::Right);
+                         compositor_->SmallFormat(), palette.text_secondary, glass::HorizontalAlignment::Right);
             }
             dc->PopAxisAlignedClip();
             if (hover_scroll_max_ > 0.0f) {
@@ -1321,7 +1321,7 @@ void MainRenderer::DrawHoverFolderCard(const HoverPreviewView& view, const D2D1_
             : l10n::Get(l10n::StringId::SpaceForQuickLook).c_str();
         text(keys, D2D1::RectF(card.left + 14.0f * s, strip.bottom + 3.0f * s, card.right - 14.0f * s,
                                strip.bottom + 3.0f * s + hint_h),
-             compositor_->SmallFormat(), palette.text_secondary, fluent::HorizontalAlignment::Right);
+             compositor_->SmallFormat(), palette.text_secondary, glass::HorizontalAlignment::Right);
     }
     if (view.size_running && !hover_frame_ms_) hover_frame_ms_ = 250;
 }

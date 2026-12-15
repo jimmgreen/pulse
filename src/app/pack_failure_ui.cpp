@@ -140,10 +140,10 @@ void ShowPackFailure(AppState& s, FailedPack pack, app::PackFailure failure, DWO
     g_failure = failure;
     g_error = error;
     std::vector<ui::SnackAction> actions;
-    auto kind = ui::fluent::InfoBarKind::Error;
+    auto kind = ui::glass::InfoBarKind::Error;
     switch (failure) {
     case app::PackFailure::Mismatch:
-        kind = ui::fluent::InfoBarKind::Warning;
+        kind = ui::glass::InfoBarKind::Warning;
         actions = {{l10n::Get(StringId::CheckForUpdates), WM_PACK_CHECK_UPDATE},
                    {l10n::Get(StringId::PackActionDetails), WM_PACK_DETAILS}};
         break;

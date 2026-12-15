@@ -71,7 +71,7 @@ void TickLegacyContentCleanup(AppState& s) {
     std::wstring message = Zh(L"已删除旧版本留下的内容索引数据库，释放了 ", L"Deleted the content index database left by an older version and freed ");
     message += size;
     message += Zh(L"。内容搜索现在直接读取文件，不再需要它。", L". Content search now reads files directly and no longer needs it.");
-    s.notification_toast.SetKind(ui::fluent::InfoBarKind::Success);
+    s.notification_toast.SetKind(ui::glass::InfoBarKind::Success);
     s.notification_toast.Show(s.hwnd, Zh(L"已清理旧的内容索引", L"Old content index removed"), std::move(message));
 }
 } // namespace

@@ -46,23 +46,23 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
         return metrics.widthIncludingTrailingWhitespace;
     };
     auto push_button = [&](const D2D1_RECT_F& r, std::wstring_view text, std::wstring_view glyph, int hit, bool enabled,
-                           fluent::ButtonKind kind = fluent::ButtonKind::Standard, bool checked = false) {
+                           glass::ButtonKind kind = glass::ButtonKind::Standard, bool checked = false) {
         if (r.right <= r.left) return;
-        fluent::ControlState state{};
+        glass::ControlState state{};
         state.enabled = enabled;
         state.hovered = enabled && hot(hit);
         state.checked = checked;
         // A pressed tool (按键查找 listening, a popover open) reads as a toggle.
-        if (checked && kind == fluent::ButtonKind::Standard) kind = fluent::ButtonKind::Toggle;
+        if (checked && kind == glass::ButtonKind::Standard) kind = glass::ButtonKind::Toggle;
         const bool small_glyph = !glyph.empty() && !text.empty();
-        fluent::ButtonSpec spec{r, text, glyph, kind, state};
+        glass::ButtonSpec spec{r, text, glyph, kind, state};
         spec.icon_only = text.empty();
         spec.skip_glyph = small_glyph;
         painter_.DrawButton(spec);
         if (small_glyph) {
             const float mid = (r.top + r.bottom) * 0.5f;
             const D2D1_COLOR_F color = !enabled ? theme.text_disabled
-                : kind == fluent::ButtonKind::Primary || (kind == fluent::ButtonKind::Toggle && checked) ? theme.accent_text
+                : kind == glass::ButtonKind::Primary || (kind == glass::ButtonKind::Toggle && checked) ? theme.accent_text
                                                                                                        : theme.text;
             DrawIconText(r.left + 8 * s, mid - 10 * s, 20 * s, 20 * s, std::wstring(glyph), L"", color, 0.72f);
         }
@@ -89,7 +89,7 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
                                          WithAlpha(edge, 0.6f));
             }
             painter_.DrawText(caps[i], D2D1::RectF(r.left + 2 * s, r.top, r.right - 2 * s, r.bottom), small_fmt, ink,
-                              fluent::HorizontalAlignment::Center);
+                              glass::HorizontalAlignment::Center);
             x += w + 3 * s;
         }
         return x - 3 * s;
@@ -99,7 +99,7 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
     painter_.DrawWrappedCaption(shortcuts_text::Lead(), D2D1::Point2F(o.lead.left, o.lead.top), o.lead.right - o.lead.left,
                                 theme.text_secondary);
     if (o.search.right > o.search.left && v) {
-        fluent::TextFieldSpec field{};
+        glass::TextFieldSpec field{};
         field.bounds = o.search;
         field.leading_glyph = kIconSearch;
         field.compact_leading_glyph = true;
@@ -146,11 +146,11 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
             DrawIconText(mid_x - 8 * s, mid_y - 8 * s, 16 * s, 16 * s, kIconClose, L"x", theme.text_secondary, 0.55f);
         }
     }
-    push_button(o.find, shortcuts_text::Find(), L"\xE7C8", kScFind, v != nullptr, fluent::ButtonKind::Standard,
+    push_button(o.find, shortcuts_text::Find(), L"\xE7C8", kScFind, v != nullptr, glass::ButtonKind::Standard,
                 v && v->finding);
-    push_button(o.tester, shortcuts_text::Tester(), L"\xE765", kScTester, v != nullptr, fluent::ButtonKind::Standard,
+    push_button(o.tester, shortcuts_text::Tester(), L"\xE765", kScTester, v != nullptr, glass::ButtonKind::Standard,
                 v && v->pop.kind == ShortcutPopView::Tester);
-    push_button(o.more, L"", L"\xE712", kScMore, v != nullptr, fluent::ButtonKind::Standard,
+    push_button(o.more, L"", L"\xE712", kScMore, v != nullptr, glass::ButtonKind::Standard,
                 v && v->pop.kind == ShortcutPopView::More);
     if (!v) return;
 
@@ -188,7 +188,7 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
                 glass_style_.Widget(GlassWidget::Chip, r, {.hovered = over}, {}, 0, 0, v->chips[i].text)) continue;
             painter_.FillRoundedRect(r, (r.bottom - r.top) * 0.5f, WithAlpha(c, over ? 0.22f : 0.13f));
             painter_.DrawText(v->chips[i].text, D2D1::RectF(r.left + 7 * s, r.top, r.right - 7 * s, r.bottom), small_fmt,
-                              dark ? theme.text : c, fluent::HorizontalAlignment::Center);
+                              dark ? theme.text : c, glass::HorizontalAlignment::Center);
         }
         // 重新检测: a quiet caption button.
         const auto& r = o.recheck;
@@ -219,7 +219,7 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
             }
             D2D1_COLOR_F ink = on ? theme.text : theme.text_secondary;
             if (i == 1 && v->counts[1] > 0) ink = v->red ? red : amber;
-            painter_.DrawText(shortcuts_text::FilterChip(*v, i), r, small_fmt, ink, fluent::HorizontalAlignment::Center);
+            painter_.DrawText(shortcuts_text::FilterChip(*v, i), r, small_fmt, ink, glass::HorizontalAlignment::Center);
         }
         push_button(o.reset_all, shortcuts_text::ResetAll(), L"\xE777", kScResetAll, v->any_modified);
     }
@@ -227,7 +227,7 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
     // ---- cards ----------------------------------------------------------------------
     if (o.empty.right > o.empty.left)
         painter_.DrawText(shortcuts_text::Empty(), o.empty, compositor_->TextFormat(), theme.text_secondary,
-                          fluent::HorizontalAlignment::Center);
+                          glass::HorizontalAlignment::Center);
     for (const auto& card : o.cards) {
         if (card.rect.bottom < l.content.top || card.rect.top > l.content.bottom) continue;
         const auto& group = v->groups[static_cast<size_t>(card.group)];
@@ -262,7 +262,7 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
                 const float mid = (card.head.top + card.head.bottom) * 0.5f;
                 const auto badge = D2D1::RectF(bx, mid - 9 * s, bx + (std::max)(18 * s, SysCtxTextWidth(&painter_, n, s) - 8 * s), mid + 9 * s);
                 painter_.FillRoundedRect(badge, 9 * s, level_color(group.level));
-                painter_.DrawText(n, badge, small_fmt, D2D1::ColorF(0xFFFFFF), fluent::HorizontalAlignment::Center);
+                painter_.DrawText(n, badge, small_fmt, D2D1::ColorF(0xFFFFFF), glass::HorizontalAlignment::Center);
             }
             painter_.FillRoundedRect(D2D1::RectF(card.head.left + 12 * s, card.head.bottom - 1, card.head.right - 12 * s, card.head.bottom),
                                      0, theme.stroke_divider);
@@ -313,7 +313,7 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
                     return;
                 }
                 painter_.FillRoundedRect(t, 9 * s, subtle);
-                painter_.DrawText(text, t, small_fmt, theme.text_secondary, fluent::HorizontalAlignment::Center);
+                painter_.DrawText(text, t, small_fmt, theme.text_secondary, glass::HorizontalAlignment::Center);
                 tx += w + 4 * s;
             };
             if (row.global) tag(shortcuts_text::GlobalTag());
@@ -334,13 +334,13 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
                     draw_caps(row.bindings[k].caps, kr.left + 4 * s, mid, row.bindings[k].level, row.fixed);
                     if (k + 1 < rl.keys.size())
                         painter_.DrawText(L"/", D2D1::RectF(kr.right, r.top, rl.keys[k + 1].left, r.bottom), small_fmt,
-                                          theme.text_disabled, fluent::HorizontalAlignment::Center);
+                                          theme.text_disabled, glass::HorizontalAlignment::Center);
                 }
                 if (row.bindings.empty()) {
                     const float w = SysCtxTextWidth(&painter_, shortcuts_text::Unassigned(), s);
                     const float right = rl.add.right > rl.add.left ? rl.add.left - 4 * s : r.right - 36 * s;
                     painter_.DrawText(shortcuts_text::Unassigned(), D2D1::RectF(right - w, r.top, right, r.bottom), small_fmt,
-                                      theme.text_secondary, fluent::HorizontalAlignment::Right);
+                                      theme.text_secondary, glass::HorizontalAlignment::Right);
                 }
             }
             if (row.fixed && !rl.keys.empty())
@@ -386,7 +386,7 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
             const float mid = (o.pop_box.top + o.pop_box.bottom) * 0.5f;
             if (p.caps.empty()) {
                 painter_.DrawText(shortcuts_text::PressKeys(), o.pop_box, compositor_->TextFormat(), theme.text_secondary,
-                                  fluent::HorizontalAlignment::Center);
+                                  glass::HorizontalAlignment::Center);
             } else {
                 const float w = ShortcutCapsWidth(&painter_, p.caps, s);
                 draw_caps(p.caps, (o.pop_box.left + o.pop_box.right - w) * 0.5f, mid, p.waiting ? 0 : p.level, false);
@@ -395,14 +395,14 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
         static constexpr const wchar_t* kMods[] = {L"Ctrl", L"Alt", L"Shift"};
         static constexpr uint8_t kModBits[] = {0x2, 0x1, 0x4};
         for (int i = 0; i < 3; ++i)
-            push_button(o.pop_mods[i], kMods[i], L"", kScPopModBase + i, true, fluent::ButtonKind::Toggle,
+            push_button(o.pop_mods[i], kMods[i], L"", kScPopModBase + i, true, glass::ButtonKind::Toggle,
                         (p.range_mods & kModBits[i]) != 0);
         for (size_t i = 0; i < o.pop_digits.size() && i < p.digit_labels.size(); ++i) {
             const auto& r = o.pop_digits[i];
             const uint8_t level = i < p.digit_levels.size() ? p.digit_levels[i] : 0;
             const D2D1_COLOR_F c = level_color(level);
             painter_.FillRoundedRect(r, 5 * s, WithAlpha(c, level >= 2 ? 0.20f : 0.12f));
-            painter_.DrawText(p.digit_labels[i], r, small_fmt, level >= 2 ? c : theme.text, fluent::HorizontalAlignment::Center);
+            painter_.DrawText(p.digit_labels[i], r, small_fmt, level >= 2 ? c : theme.text, glass::HorizontalAlignment::Center);
         }
         if (o.pop_verdict.right > o.pop_verdict.left) {
             const D2D1_COLOR_F c = level_color(p.level);
@@ -420,7 +420,7 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
             const auto& r = o.pop_steps[i];
             const auto dot = D2D1::RectF(r.left, r.top + 1 * s, r.left + 18 * s, r.top + 19 * s);
             painter_.FillRoundedRect(dot, 9 * s, subtle);
-            painter_.DrawText(std::to_wstring(i + 1), dot, small_fmt, theme.text_secondary, fluent::HorizontalAlignment::Center);
+            painter_.DrawText(std::to_wstring(i + 1), dot, small_fmt, theme.text_secondary, glass::HorizontalAlignment::Center);
             painter_.DrawWrappedCaption(p.steps[i], D2D1::Point2F(r.left + 24 * s, r.top), r.right - r.left - 24 * s, theme.text);
         }
         if (o.pop_suggest_label.right > o.pop_suggest_label.left)
@@ -430,14 +430,14 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
             const bool over = hot(kScPopSuggestBase + static_cast<int>(i));
             painter_.FillRoundedRect(r, 6 * s, WithAlpha(theme.accent, over ? 0.18f : 0.08f));
             painter_.StrokeRoundedRect(r, 6 * s, WithAlpha(theme.accent, 0.45f), 1);
-            painter_.DrawText(p.suggestions[i], r, small_fmt, theme.text, fluent::HorizontalAlignment::Center);
+            painter_.DrawText(p.suggestions[i], r, small_fmt, theme.text, glass::HorizontalAlignment::Center);
         }
-        push_button(o.pop_ignore, shortcuts_text::Ignore(), L"", kScPopIgnore, true, fluent::ButtonKind::Transparent);
-        push_button(o.pop_record, shortcuts_text::Record(), L"", kScPopRecord, true, fluent::ButtonKind::Transparent);
-        push_button(o.pop_reset, shortcuts_text::Reset(), L"", kScPopReset, true, fluent::ButtonKind::Transparent);
-        push_button(o.pop_remove, shortcuts_text::Remove(), L"", kScPopRemove, true, fluent::ButtonKind::Transparent);
+        push_button(o.pop_ignore, shortcuts_text::Ignore(), L"", kScPopIgnore, true, glass::ButtonKind::Transparent);
+        push_button(o.pop_record, shortcuts_text::Record(), L"", kScPopRecord, true, glass::ButtonKind::Transparent);
+        push_button(o.pop_reset, shortcuts_text::Reset(), L"", kScPopReset, true, glass::ButtonKind::Transparent);
+        push_button(o.pop_remove, shortcuts_text::Remove(), L"", kScPopRemove, true, glass::ButtonKind::Transparent);
         push_button(o.pop_cancel, shortcuts_text::Cancel(), L"", kScPopClose, true);
-        push_button(o.pop_save, p.save_label, L"", kScPopSave, p.can_save, fluent::ButtonKind::Primary);
+        push_button(o.pop_save, p.save_label, L"", kScPopSave, p.can_save, glass::ButtonKind::Primary);
         if (optical) {
             painter_.BeginFrame(page_theme, IsHighContrast());
             theme = page_theme;
@@ -458,7 +458,7 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
         if (o.toast_undo.right > o.toast_undo.left) {
             if (hot(kScToastUndo)) painter_.FillRoundedRect(o.toast_undo, 6 * s, WithAlpha(ink, 0.12f));
             painter_.DrawText(shortcuts_text::Undo(), o.toast_undo, title_format,
-                              optical ? surface.accent : (dark ? D2D1::ColorF(0x005FB8) : D2D1::ColorF(0x7CC4FF)), fluent::HorizontalAlignment::Center);
+                              optical ? surface.accent : (dark ? D2D1::ColorF(0x005FB8) : D2D1::ColorF(0x7CC4FF)), glass::HorizontalAlignment::Center);
         }
     }
 }

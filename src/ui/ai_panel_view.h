@@ -9,7 +9,7 @@
 #include "ai_panel_icons.h"
 #include "flyout_plate_painter.h"
 #include "FluentTokens.h"
-#include "fluent_components.h"
+#include "glass_painter.h"
 
 #include <d2d1_1.h>
 #include <dwrite.h>
@@ -823,7 +823,7 @@ public:
     void SetFlyoutPainter(FlyoutPlatePainter paint) { flyout_paint_ = std::move(paint); }
     // 玻璃模式下的 LiquidGlassUI 面板（Pane）和控件，由渲染器提供；返回 false 时走原来的平面画法。
     using GlassPanePainter = std::function<bool(const D2D1_RECT_F&)>;
-    using GlassWidgetPainter = std::function<bool(GlassWidget, const D2D1_RECT_F&, const fluent::ControlState&,
+    using GlassWidgetPainter = std::function<bool(GlassWidget, const D2D1_RECT_F&, const glass::ControlState&,
                                                   D2D1_COLOR_F, float, int, std::wstring_view)>;
     void SetGlassPainters(GlassPanePainter pane, GlassWidgetPainter widget) {
         glass_pane_paint_ = std::move(pane);
@@ -1017,7 +1017,7 @@ private:
     FlyoutPlatePainter flyout_paint_;
     GlassPanePainter glass_pane_paint_;
     GlassWidgetPainter glass_widget_paint_;
-    bool GlassControl(GlassWidget kind, const D2D1_RECT_F& r, const fluent::ControlState& state,
+    bool GlassControl(GlassWidget kind, const D2D1_RECT_F& r, const glass::ControlState& state,
                       D2D1_COLOR_F color = {}, float position = 0.0f, int stops = 0,
                       std::wstring_view label = {}) const {
         return glass_widget_paint_ && glass_widget_paint_(kind, r, state, color, position, stops, label);
@@ -1048,8 +1048,8 @@ private:
     // fade and drag as settings and the sidebar): the conversation or the
     // welcome. `spec` is as last drawn; `drawn` is reset each frame.
     struct Bar {
-        fluent::ScrollbarSpec spec;
-        fluent::ScrollbarFade fade;
+        glass::ScrollbarSpec spec;
+        glass::ScrollbarFade fade;
         bool drawn = false;
     };
     std::array<Bar, 1> bars_{};
@@ -1058,7 +1058,7 @@ private:
     float drag_grab_ = 0.0f;         // pointer offset along the thumb
     float bar_scale_ = 1.0f;
     uint64_t bar_now_ = 0;
-    fluent::Painter bar_painter_;
+    glass::Painter bar_painter_;
     int BarAt(float x, float y) const;
     // Draws bar `which` over `viewport` (its hit zone and track) and records it.
     void DrawBar(int which, const D2D1_RECT_F& viewport, float offset, float view, float content);

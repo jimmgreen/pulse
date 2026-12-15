@@ -512,7 +512,7 @@ static bool StageExternalSourcesOrReport(AppState& s,
         s.notification_toast.Show(s.hwnd,
             l10n::Get(effect == DROPEFFECT_MOVE ? l10n::StringId::OpMoveFailed : l10n::StringId::OpCopyFailed),
             result.source + L"\n" + error, false);
-        s.notification_toast.SetKind(ui::fluent::InfoBarKind::Error);
+        s.notification_toast.SetKind(ui::glass::InfoBarKind::Error);
         return false;
     }
     return true;
@@ -586,7 +586,7 @@ void CompleteVirtualFileDrop(AppState& s, bool ok, const std::wstring& destinati
     if (!ok) {
         if (s.hwnd) {
             s.notification_toast.Show(s.hwnd, l10n::Get(l10n::StringId::OpCopyFailed), destination, false);
-            s.notification_toast.SetKind(ui::fluent::InfoBarKind::Error);
+            s.notification_toast.SetKind(ui::glass::InfoBarKind::Error);
         }
         return;
     }
@@ -1476,7 +1476,7 @@ DWORD DropExecute(AppState& s, const std::vector<std::wstring>& sources,
             swprintf_s(error, l10n::Get(l10n::StringId::ErrorCodeFormat).c_str(), static_cast<DWORD>(ERROR_FILE_NOT_FOUND));
             s.notification_toast.Show(s.hwnd, l10n::Get(l10n::StringId::OpCopyFailed),
                 *lost + L"\n" + error, false);
-            s.notification_toast.SetKind(ui::fluent::InfoBarKind::Error);
+            s.notification_toast.SetKind(ui::glass::InfoBarKind::Error);
         }
         return true;
     };
@@ -1689,7 +1689,7 @@ DWORD DropExecute(AppState& s, const std::vector<std::wstring>& sources,
             s.notification_toast.Show(s.hwnd,
                 l10n::Get(effect == DROPEFFECT_MOVE ? l10n::StringId::OpMoveFailed : l10n::StringId::OpCopyFailed),
                 result.source + L"\n" + error, false);
-            s.notification_toast.SetKind(ui::fluent::InfoBarKind::Error);
+            s.notification_toast.SetKind(ui::glass::InfoBarKind::Error);
             return DROPEFFECT_NONE;
         }
     } else submit(sources);

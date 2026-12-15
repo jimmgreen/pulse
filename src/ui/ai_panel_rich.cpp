@@ -952,7 +952,7 @@ void AiPanelView::DrawRich(Compositor* compositor, const AiRichDoc& doc, const A
         const float by = box.table ? r.bottom - 1.0f * s - 6.0f * s - 26.0f * s : r.top + 1.0f * s + 4.0f * s;
         const D2D1_RECT_F br = D2D1::RectF(r.right - 1.0f * s - 6.0f * s - bw, by, r.right - 1.0f * s - 6.0f * s, by + 26.0f * s);
         const bool hot = is_hot(box.table ? AiPanelPart::TableCopy : AiPanelPart::CodeCopy, box.target);
-        fluent::ControlState copy_state;
+        glass::ControlState copy_state;
         copy_state.hovered = hot;
         if (hot && !(pal.glass && GlassControl(GlassWidget::Quiet, br, copy_state))) c.Fill(br, 6.0f * s, pal.hover);
         const D2D1_COLOR_F ink = copied ? pal.ok : hot ? pal.text : pal.text2;
@@ -1353,7 +1353,7 @@ bool AiPanelView::BeginBoxScroll(int index, float x) {
     if (!rich_ || index < 0 || static_cast<size_t>(index) >= rich_->box_bars.size()) return false;
     const auto& bar = rich_->box_bars[static_cast<size_t>(index)];
     const float left = bar.left + (bar.width - bar.thumb) * rich_->box_scroll[bar.key] / bar.max_offset;
-    drag_grab_ = fluent::ScrollbarGrabOffset(left, bar.thumb, x);
+    drag_grab_ = glass::ScrollbarGrabOffset(left, bar.thumb, x);
     rich_->dragged_box = bar.key;
     scroll_drag_ = 2;
     DragBoxScroll(x);
@@ -1365,7 +1365,7 @@ bool AiPanelView::DragBoxScroll(float x) {
     for (const auto& bar : rich_->box_bars) {
         if (bar.key != rich_->dragged_box) continue;
         float& offset = rich_->box_scroll[bar.key];
-        const float next = fluent::ScrollbarDragOffset(bar.left, bar.width, bar.thumb, bar.max_offset, x, drag_grab_);
+        const float next = glass::ScrollbarDragOffset(bar.left, bar.width, bar.thumb, bar.max_offset, x, drag_grab_);
         if (offset == next) return false;
         offset = next;
         return true;
@@ -1425,7 +1425,7 @@ void AiPanelView::DrawSelectionBar(Compositor* compositor, const AiPanelViewMode
     const auto button = [&](const std::wstring& t, AiIcon icon, float bwid, AiPanelPart part, D2D1_RECT_F& out) {
         out = D2D1::RectF(bx, box.top + 3.0f * s, bx + bwid, box.bottom - 3.0f * s);
         const bool hot = vm.hover.part == part;
-        fluent::ControlState bar_state;
+        glass::ControlState bar_state;
         bar_state.hovered = hot;
         if (hot && !(pal.glass && GlassControl(GlassWidget::Quiet, out, bar_state)))
             c.Fill(out, pal.glass ? (out.bottom - out.top) * 0.5f : 6.0f * s, pal.hover);

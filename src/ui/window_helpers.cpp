@@ -680,7 +680,7 @@ UINT CenterOwnedWindowDip(HWND hwnd, HWND owner, float width_dip, float height_d
         });
 }
 
-void BeginSurface(Compositor& compositor, fluent::Painter& painter,
+void BeginSurface(Compositor& compositor, glass::Painter& painter,
                   Theme& theme, bool dark, bool high_contrast,
                   bool backdrop_enabled, float scale, DialogOpticalPlate optical_plate) {
     auto* dc = compositor.Dc();

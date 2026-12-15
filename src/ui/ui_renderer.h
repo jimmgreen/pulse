@@ -1728,7 +1728,7 @@ private:
     Compositor* compositor_ = nullptr;
     float expanded_overflow_px_ = 0.0f;
     int expanded_overflow_index_ = -1;
-    fluent::Painter painter_;
+    glass::Painter painter_;
     // Icon and thumbnail caches (render_caches.h): shared through AppCore, or
     // owned when the renderer stands alone. The member names alias into them.
     std::unique_ptr<RenderCaches> owned_caches_;
@@ -2312,9 +2312,9 @@ private:
 
 // The file list's scrollbars (the shared fluent control); the app's drag
 // geometry and the renderer draw from the same spec.
-fluent::ScrollbarSpec PaneScrollbarSpec(const PaneViewModel& vm, const D2D1_RECT_F& list,
+glass::ScrollbarSpec PaneScrollbarSpec(const PaneViewModel& vm, const D2D1_RECT_F& list,
                                         float content_h, float scale);
-fluent::ScrollbarSpec PaneHScrollbarSpec(const PaneViewModel& vm, const D2D1_RECT_F& list,
+glass::ScrollbarSpec PaneHScrollbarSpec(const PaneViewModel& vm, const D2D1_RECT_F& list,
                                          float max_scroll_x, float scale);
 
 } // namespace pulse::ui

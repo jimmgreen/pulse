@@ -136,7 +136,7 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
     }
 
     // The splitter runs along the edge that faces the list: left, or top.
-    fluent::SplitterSpec resizeSplitter;
+    glass::SplitterSpec resizeSplitter;
     resizeSplitter.bounds = bottom
         ? D2D1::RectF(card.left, card.top - 4.0f * s, card.right, card.top + 4.0f * s)
         : D2D1::RectF(card.left - 4.0f * s, card.top, card.left + 4.0f * s, card.bottom);
@@ -287,9 +287,9 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
             draw_kv(layout.kv_rows[1], l10n::StringId::PickerSaveToTrayInTrayLabel, count_val, theme.text);
             draw_kv(layout.kv_rows[2], l10n::StringId::PickerSaveDestDisk, d.save_disk_text, theme.text);
             if (layout.banner.right > layout.banner.left) {
-                fluent::InfoNoteSpec note{};
+                glass::InfoNoteSpec note{};
                 note.bounds = layout.banner;
-                note.kind = fluent::InfoBarKind::Warning;
+                note.kind = glass::InfoBarKind::Warning;
                 note.text = l10n::Get(l10n::StringId::PickerSaveToTrayTempHint);
                 painter_.DrawInfoNote(note);
             }
@@ -321,9 +321,9 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
             draw_kv(layout.kv_rows[3], l10n::StringId::PickerSaveDestPerm, d.save_perm_text, d.save_perm_ok ? ok_ink : warn_ink);
             draw_kv(layout.kv_rows[4], l10n::StringId::PickerSaveDestSync, d.save_sync_text, theme.text_secondary);
             if (layout.banner.right > layout.banner.left && !d.save_banner_text.empty()) {
-                fluent::InfoNoteSpec note{};
+                glass::InfoNoteSpec note{};
                 note.bounds = layout.banner;
-                note.kind = d.save_clash ? fluent::InfoBarKind::Warning : fluent::InfoBarKind::Success;
+                note.kind = d.save_clash ? glass::InfoBarKind::Warning : glass::InfoBarKind::Success;
                 note.text = d.save_banner_text;
                 painter_.DrawInfoNote(note);
             }
@@ -334,7 +334,7 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
             draw_text(l10n::Get(l10n::StringId::PickerSaveAfterHeading), layout.subheading, compositor_->SmallFormat(), theme.text_secondary);
             const auto draw_after = [&](const D2D1_RECT_F& row, l10n::StringId label, bool checked, HitTestResult::Region region) {
                 if (row.right <= row.left || row.bottom <= row.top) return;
-                fluent::ControlState st{};
+                glass::ControlState st{};
                 st.enabled = d.save_after_available;
                 st.checked = checked;
                 st.hovered = st.enabled && IsHovered(vm, region);
@@ -366,7 +366,7 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
             (content.left + content.right + artWidth) * 0.5f, top + artHeight);
         const float svgOpacity = 1.0f;
         if (!DrawNoSelectionSvg(art, svgOpacity)) {
-            fluent::EmptyStateSpec empty;
+            glass::EmptyStateSpec empty;
             empty.bounds = content;
             empty.glyph = kIconFile;
             empty.title = pulse::l10n::Get(pulse::l10n::StringId::DetailsNoSelection);
@@ -401,9 +401,9 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
         line(path::FriendlyPathText(d.path), layout.location, theme.text_secondary);
         const auto action = [&](D2D1_RECT_F bounds, l10n::StringId label, HitTestResult::Region region) {
             if (bounds.right <= bounds.left || bounds.bottom <= bounds.top) return;
-            fluent::ControlState state;
+            glass::ControlState state;
             state.hovered = IsHovered(vm, region);
-            painter_.DrawButton({bounds, {}, {}, fluent::ButtonKind::Standard, state});
+            painter_.DrawButton({bounds, {}, {}, glass::ButtonKind::Standard, state});
             bounds.left += 8.0f * s; bounds.right -= 8.0f * s;
             line(l10n::Get(label), bounds, theme.text);
         };
@@ -418,7 +418,7 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
             const auto draw_kbd_hint = [&](const std::wstring& key, const std::wstring& desc) {
                 const float kw = std::max(22.0f * s, painter_.MeasureBadgeWidth(key));
                 if (hx + kw > layout.footer_hint.right) return;
-                painter_.DrawBadge({{hx, hy + 1.0f * s, hx + kw, hy + hh - 1.0f * s}, key, fluent::BadgeKind::Keycap});
+                painter_.DrawBadge({{hx, hy + 1.0f * s, hx + kw, hy + hh - 1.0f * s}, key, glass::BadgeKind::Keycap});
                 hx += kw + 4.0f * s;
                 const float dw = MeasureLayoutText(compositor_, compositor_->DwriteFactory(), compositor_->SmallFormat(), desc);
                 if (hx < layout.footer_hint.right) {
@@ -825,12 +825,12 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
             break;
         }
         case 1: { // 属性: writable checkboxes + 高级… on one row
-            fluent::ControlState roState;
+            glass::ControlState roState;
             roState.checked = (d.attrs & FILE_ATTRIBUTE_READONLY) != 0;
             roState.hovered = IsHovered(vm, HitTestResult::DetailsAttrToggle, 0);
             painter_.DrawCheckBox(hit.attr_readonly,
                 pulse::l10n::Get(pulse::l10n::StringId::ReadOnly), roState);
-            fluent::ControlState hidState;
+            glass::ControlState hidState;
             hidState.checked = (d.attrs & FILE_ATTRIBUTE_HIDDEN) != 0;
             hidState.hovered = IsHovered(vm, HitTestResult::DetailsAttrToggle, 1);
             painter_.DrawCheckBox(hit.attr_hidden,

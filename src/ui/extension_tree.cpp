@@ -13,7 +13,7 @@
 #include "extension_tree_controls.h"
 #include "extension_tree_layout.h"
 #include "extension_tree_extra_controls.h"
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "fluent_menu.h"
 #include "typography.h"
 #include "ui_motion.h"
@@ -88,7 +88,7 @@ struct ExtensionTreeView::Impl {
     };
     ExtensionTreeView *owner{};
     Compositor compositor;
-    fluent::Painter painter{&compositor};
+    glass::Painter painter{&compositor};
     std::shared_ptr<FluentMenu> menu;
     HWND hovered{}, pressed{};
     int hover_part = -1, pressed_part = -1;
@@ -545,10 +545,10 @@ struct ExtensionTreeView::Impl {
         if (SUCCEEDED(CreateExtensionDataAccessible(window, std::move(access), &raw)))
             item->accessible = std::shared_ptr<IAccessible>(raw, [](IAccessible *value) { value->Release(); });
     }
-    fluent::ScrollbarSpec Scrollbar() const {
+    glass::ScrollbarSpec Scrollbar() const {
         RECT client{};
         GetClientRect(host, &client);
-        fluent::ScrollbarSpec bar;
+        glass::ScrollbarSpec bar;
         bar.viewport = {static_cast<float>(client.right) - 14 * scale, 0, static_cast<float>(client.right),
                         static_cast<float>(client.bottom)};
         bar.offset = static_cast<float>(scroll);
@@ -560,9 +560,9 @@ struct ExtensionTreeView::Impl {
     }
     void DragScrollbar(float y) {
         auto bar = Scrollbar();
-        auto thumb = fluent::ScrollbarThumbRect(bar, scale, high_contrast);
+        auto thumb = glass::ScrollbarThumbRect(bar, scale, high_contrast);
         scroll = static_cast<int>(std::lround(
-            fluent::ScrollbarDragOffset(bar.viewport.top, bar.viewport_extent, thumb.bottom - thumb.top,
+            glass::ScrollbarDragOffset(bar.viewport.top, bar.viewport_extent, thumb.bottom - thumb.top,
                                         std::max(0.0f, bar.content_extent - bar.viewport_extent), y, bar_grab)));
         scroll_remaining = 0;
         scroll_pump.Disarm();
@@ -757,7 +757,7 @@ struct ExtensionTreeView::Impl {
         if (!item || !item->visible || item->node->tooltip.empty())
             return;
         const auto text = Wide(item->node->tooltip);
-        auto *format = painter.RampFormat(fluent::Painter::TextRamp::Caption);
+        auto *format = painter.RampFormat(glass::Painter::TextRamp::Caption);
         const float advance = typography::MeasureAdvance(compositor.DwriteFactory(), format, text);
         const float width = std::min(320.0f * scale, advance + 18.0f * scale);
         const float height = 30.0f * scale;
@@ -865,7 +865,7 @@ struct ExtensionTreeView::Impl {
             ++drawn_items;
             const auto &node = *item.node;
             const auto bounds = item.bounds;
-            fluent::ControlState visual;
+            glass::ControlState visual;
             visual.enabled = IsWindowEnabled(item.window) != FALSE;
             visual.hovered = hovered == item.window;
             visual.pressed = pressed == item.window;
@@ -983,7 +983,7 @@ struct ExtensionTreeView::Impl {
             POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
             MapWindowPoints(window, self->host, &point, 1);
             bool on_bar =
-                fluent::ScrollbarHitTest(self->Scrollbar(), static_cast<float>(point.x), static_cast<float>(point.y));
+                glass::ScrollbarHitTest(self->Scrollbar(), static_cast<float>(point.x), static_cast<float>(point.y));
             if (on_bar || self->bar_drag || self->nested_drag ||
                 self->layout.HitScrollbar(static_cast<float>(point.x), static_cast<float>(point.y))) {
                 return SendMessageW(self->host, message, wparam, MAKELPARAM(point.x, point.y));
@@ -1069,13 +1069,13 @@ struct ExtensionTreeView::Impl {
             if(message==WM_LBUTTONDOWN || (message==WM_MOUSEMOVE && item->continuous_dragging)) {
                 if(message==WM_LBUTTONDOWN){item->continuous_start=extensions::SliderText(current);item->continuous_dragging=true;SetFocus(window);SetCapture(window);}
                 POINT point{GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)};MapWindowPoints(window,self->host,&point,1);
-                const double fraction=fluent::StepSliderPositionAt(item->bounds,2,static_cast<float>(point.x),self->scale);
+                const double fraction=glass::StepSliderPositionAt(item->bounds,2,static_cast<float>(point.x),self->scale);
                 update(minimum+(maximum-minimum)*fraction);return 0;
             }
             if((message==WM_LBUTTONUP || message==WM_CAPTURECHANGED || message==WM_CANCELMODE || message==WM_KILLFOCUS) && item->continuous_dragging) {
                 if(message==WM_LBUTTONUP) {
                     POINT point{GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)};MapWindowPoints(window,self->host,&point,1);
-                    const double fraction=fluent::StepSliderPositionAt(item->bounds,2,static_cast<float>(point.x),self->scale);
+                    const double fraction=glass::StepSliderPositionAt(item->bounds,2,static_cast<float>(point.x),self->scale);
                     update(minimum+(maximum-minimum)*fraction);
                 }
                 item->continuous_dragging=false;
@@ -1117,7 +1117,7 @@ struct ExtensionTreeView::Impl {
                         return 0;
                     next = static_cast<int>(std::lround((at - divider / 2) * 100 / std::max(1.0f, length - divider)));
                 } else
-                    next = static_cast<int>(std::lround(fluent::StepSliderPositionAt(
+                    next = static_cast<int>(std::lround(glass::StepSliderPositionAt(
                         item->bounds, item->node->stops, static_cast<float>(point.x), self->scale)));
                 if (message == WM_LBUTTONDOWN) {
                     SetFocus(window);
@@ -1425,17 +1425,17 @@ struct ExtensionTreeView::Impl {
             if (auto node = self->layout.HitScrollbar(x, y)) {
                 self->nested_drag = node;
                 auto bar = self->layout.Scrollbar(node, true);
-                auto thumb = fluent::ScrollbarThumbRect(bar, self->scale, self->high_contrast);
-                self->bar_grab = fluent::ScrollbarGrabOffset(thumb.top, thumb.bottom - thumb.top, y);
+                auto thumb = glass::ScrollbarThumbRect(bar, self->scale, self->high_contrast);
+                self->bar_grab = glass::ScrollbarGrabOffset(thumb.top, thumb.bottom - thumb.top, y);
                 SetCapture(window);
                 self->layout.Drag(node, y, self->bar_grab);
                 self->Layout();
                 return 0;
             }
             auto bar = self->Scrollbar();
-            if (fluent::ScrollbarHitTest(bar, x, y)) {
-                auto thumb = fluent::ScrollbarThumbRect(bar, self->scale, self->high_contrast);
-                self->bar_grab = fluent::ScrollbarGrabOffset(thumb.top, thumb.bottom - thumb.top, y);
+            if (glass::ScrollbarHitTest(bar, x, y)) {
+                auto thumb = glass::ScrollbarThumbRect(bar, self->scale, self->high_contrast);
+                self->bar_grab = glass::ScrollbarGrabOffset(thumb.top, thumb.bottom - thumb.top, y);
                 self->bar_drag = true;
                 SetCapture(window);
                 self->DragScrollbar(y);
@@ -1453,7 +1453,7 @@ struct ExtensionTreeView::Impl {
                 self->DragScrollbar(y);
                 return 0;
             }
-            bool hot = fluent::ScrollbarHitTest(self->Scrollbar(), x, y);
+            bool hot = glass::ScrollbarHitTest(self->Scrollbar(), x, y);
             if (hot != self->bar_hot) {
                 self->bar_hot = hot;
                 InvalidateRect(window, nullptr, FALSE);
@@ -1945,7 +1945,7 @@ struct ExtensionTreeView::Impl {
             const auto text = Wide(node.text);
             const float advance = text.empty() ? 0.0f
                 : typography::MeasureAdvance(compositor.DwriteFactory(),
-                                             painter.RampFormat(fluent::Painter::TextRamp::Body), text);
+                                             painter.RampFormat(glass::Painter::TextRamp::Body), text);
             return advance + (16.0f + (node.glyph.empty() ? 0.0f : 22.0f) + (node.separator ? 18.0f : 0.0f) + 4.0f) * scale;
         };
         options.min_content_width = [&](const UiNode &node) {
@@ -1957,7 +1957,7 @@ struct ExtensionTreeView::Impl {
             for (const auto &option : node.options) {
                 const auto text = Wide(option);
                 if (text.empty()) continue;
-                for (const auto ramp : {fluent::Painter::TextRamp::Section, fluent::Painter::TextRamp::Body})
+                for (const auto ramp : {glass::Painter::TextRamp::Section, glass::Painter::TextRamp::Body})
                     widest = (std::max)(widest, typography::MeasureAdvance(compositor.DwriteFactory(), painter.RampFormat(ramp), text));
             }
             return widest <= 0.0f ? 0.0f : (widest + 24.0f * scale) * static_cast<float>(node.options.size());

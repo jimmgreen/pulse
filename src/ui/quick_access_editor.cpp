@@ -14,7 +14,7 @@
 
 #include "../common/windows_compat.h"
 #include "fluent_color_svg.h"
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "fluent_menu.h"
 #include "typography.h"
 #include "ui_compositor.h"
@@ -98,7 +98,7 @@ struct State {
     float scale = 1.0f;
     bool dark = true;
     Theme theme{};
-    fluent::Painter painter;
+    glass::Painter painter;
     const QuickAccessEditorText* text = nullptr;
     std::vector<QuickAccessEditorRow>* rows = nullptr;
     QuickAccessEditorResult result = QuickAccessEditorResult::Cancelled;
@@ -338,7 +338,7 @@ void DrawRow(State& s, ID2D1DeviceContext* dc, size_t index, const D2D1_RECT_F& 
         }
     }
 
-    fluent::ControlState check;
+    glass::ControlState check;
     check.enabled = item.builtin;
     check.checked = item.builtin ? item.visible : true;
     check.hovered = hovered && item.builtin;
@@ -364,7 +364,7 @@ void DrawRow(State& s, ID2D1DeviceContext* dc, size_t index, const D2D1_RECT_F& 
     s.painter.DrawText(measured.label,
                        D2D1::RectF(left, row.top, left + measured.label_w + Px(s, 4.0f), row.bottom),
                        s.compositor->TextFormat(), dim ? s.theme.text_secondary : s.theme.text,
-                       fluent::HorizontalAlignment::Left, background);
+                       glass::HorizontalAlignment::Left, background);
     float lead_w = 0.0f;
     if (lead) {
         lead_w = LeadBadgeWidth(s);
@@ -372,7 +372,7 @@ void DrawRow(State& s, ID2D1DeviceContext* dc, size_t index, const D2D1_RECT_F& 
         const D2D1_RECT_F badge = D2D1::RectF(bx, cy - Px(s, 9.0f), bx + lead_w, cy + Px(s, 9.0f));
         s.painter.FillRoundedRect(badge, Px(s, 4.0f), WithAlpha(s.theme.accent, s.dark ? 0.22f : 0.12f));
         s.painter.DrawText(s.text->lead_badge, badge, s.compositor->SmallFormat(), s.theme.accent,
-                           fluent::HorizontalAlignment::Center, background);
+                           glass::HorizontalAlignment::Center, background);
         lead_w += Px(s, 6.0f);
     }
     if (!measured.detail.empty()) {
@@ -380,7 +380,7 @@ void DrawRow(State& s, ID2D1DeviceContext* dc, size_t index, const D2D1_RECT_F& 
         s.painter.DrawText(measured.detail,
                            D2D1::RectF(dx, row.top, dx + measured.detail_w + Px(s, 4.0f), row.bottom),
                            s.compositor->SmallFormat(), s.theme.text_secondary,
-                           fluent::HorizontalAlignment::Left, background);
+                           glass::HorizontalAlignment::Left, background);
     }
     dc->PopAxisAlignedClip();
 
@@ -400,8 +400,8 @@ void DrawRow(State& s, ID2D1DeviceContext* dc, size_t index, const D2D1_RECT_F& 
 }
 
 void DrawPanelButton(State& s, const D2D1_RECT_F& bounds, std::wstring_view label,
-                std::wstring_view glyph, fluent::ButtonKind kind, Part part, bool bordered) {
-    fluent::ButtonSpec spec;
+                std::wstring_view glyph, glass::ButtonKind kind, Part part, bool bordered) {
+    glass::ButtonSpec spec;
     spec.bounds = bounds;
     spec.text = label;
     spec.glyph = glyph;
@@ -468,11 +468,11 @@ bool Render(State& s) {
 
     const D2D1_COLOR_F background = s.theme.surface_flyout;
     s.painter.DrawText(s.text->title, s.r_title, s.compositor->TextFormat(), s.theme.text,
-                       fluent::HorizontalAlignment::Left, background);
-    DrawPanelButton(s, s.r_reset, s.text->reset, {}, fluent::ButtonKind::Transparent, Part::Reset,
+                       glass::HorizontalAlignment::Left, background);
+    DrawPanelButton(s, s.r_reset, s.text->reset, {}, glass::ButtonKind::Transparent, Part::Reset,
                false);
     s.painter.DrawText(s.text->hint, s.r_hint, s.compositor->SmallFormat(),
-                       s.theme.text_secondary, fluent::HorizontalAlignment::Left, background);
+                       s.theme.text_secondary, glass::HorizontalAlignment::Left, background);
 
     dc->PushAxisAlignedClip(s.r_list, D2D1_ANTIALIAS_MODE_ALIASED);
     for (size_t i = 0; i < RowCount(s); ++i) {
@@ -496,9 +496,9 @@ bool Render(State& s) {
     }
 
     s.painter.FillRoundedRect(s.r_divider, 0.0f, s.theme.stroke_divider);
-    DrawPanelButton(s, s.r_add, s.text->add_folder, L"\xE710", fluent::ButtonKind::Standard,
+    DrawPanelButton(s, s.r_add, s.text->add_folder, L"\xE710", glass::ButtonKind::Standard,
                Part::Add, true);
-    DrawPanelButton(s, s.r_done, s.text->done, {}, fluent::ButtonKind::Primary, Part::Done, true);
+    DrawPanelButton(s, s.r_done, s.text->done, {}, glass::ButtonKind::Primary, Part::Done, true);
 
     HRESULT hr = dc->EndDraw();
     dc->SetTextAntialiasMode(old_text_aa);
@@ -910,15 +910,15 @@ QuickAccessEditorResult QuickAccessEditorPopup::Edit(HWND owner, Compositor* com
         ShowWindow(s.hwnd, SW_SHOW);
         SetForegroundWindow(s.hwnd);
         const auto t0 = std::chrono::steady_clock::now();
-        constexpr fluent::MotionSpec slide{ 170.0f, fluent::EasingCurve::OutCubic };
+        constexpr glass::MotionSpec slide{ 170.0f, glass::EasingCurve::OutCubic };
         for (;;) {
             const float elapsed = static_cast<float>(
                 std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - t0).count());
             if (elapsed >= slide.duration_ms) break;
-            const float p = fluent::EvaluateMotion(slide, elapsed);
+            const float p = glass::EvaluateMotion(slide, elapsed);
             const int dy = -static_cast<int>(
-                std::lround((1.0f - p) * fluent::motion::MenuTravelDip * s.scale));
+                std::lround((1.0f - p) * glass::motion::MenuTravelDip * s.scale));
             const BYTE alpha = static_cast<BYTE>(
                 std::clamp(elapsed / 120.0f, 0.0f, 1.0f) * 255.0f);
             Present(s, alpha, dy);

@@ -2,7 +2,7 @@
 #include "group_wheel_placement.h"
 #include <wrl/client.h>
 #include "FluentTokens.h"
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "high_contrast_state.h"
 #include "snack_style.h"
 #include "command_icons.h"
@@ -464,7 +464,7 @@ void GroupWheel::DrawPreview(ID2D1DeviceContext* dc, const Theme& theme, const D
     blob(0.76f, 0.80f, 0.55f, 0.62f, o.hue2);
 }
 
-void GroupWheel::DrawFooter(ID2D1DeviceContext* dc, fluent::Painter* painter) {
+void GroupWheel::DrawFooter(ID2D1DeviceContext* dc, glass::Painter* painter) {
     apply_all_rect_ = {};
     cancel_rect_ = ok_rect_ = {};
     if (!painter) return;
@@ -487,8 +487,8 @@ void GroupWheel::DrawFooter(ID2D1DeviceContext* dc, fluent::Painter* painter) {
     ok_rect_ = D2D1::RectF(right - ok_w, top, right, bottom);
     cancel_rect_ = D2D1::RectF(ok_rect_.left - 8.0f * s - cancel_w, top, ok_rect_.left - 8.0f * s, bottom);
     auto button = [&](const D2D1_RECT_F& r, const std::wstring& text, const wchar_t* key,
-                      fluent::ButtonKind kind, int id) {
-        fluent::ButtonSpec spec;
+                      glass::ButtonKind kind, int id) {
+        glass::ButtonSpec spec;
         spec.bounds = r;
         spec.text = text;
         spec.keycap = key;
@@ -497,8 +497,8 @@ void GroupWheel::DrawFooter(ID2D1DeviceContext* dc, fluent::Painter* painter) {
         spec.state.pressed = footer_pressed_ == id && footer_hot_ == id;
         painter->DrawButton(spec);
     };
-    button(cancel_rect_, data_.cancel_text, kEsc, fluent::ButtonKind::Standard, kFooterCancel);
-    button(ok_rect_, data_.apply_text, kEnter, fluent::ButtonKind::Primary, kFooterApply);
+    button(cancel_rect_, data_.cancel_text, kEsc, glass::ButtonKind::Standard, kFooterCancel);
+    button(ok_rect_, data_.apply_text, kEnter, glass::ButtonKind::Primary, kFooterApply);
     // Left: "apply to all folders" (not for session-only groups).
     const bool apply_all = data_.options.empty() ||
         data_.options[static_cast<size_t>(std::lround(Clamp(t_)))].apply_all;
@@ -508,10 +508,10 @@ void GroupWheel::DrawFooter(ID2D1DeviceContext* dc, fluent::Painter* painter) {
                                  cancel_rect_.left - 12.0f * s - left);
         if (w > 40.0f * s) {
             apply_all_rect_ = D2D1::RectF(left, top, left + w, bottom);
-            fluent::ButtonSpec spec;
+            glass::ButtonSpec spec;
             spec.bounds = apply_all_rect_;
             spec.text = data_.apply_all_text;
-            spec.kind = fluent::ButtonKind::Transparent;
+            spec.kind = glass::ButtonKind::Transparent;
             spec.state.hovered = apply_all_hot_;
             painter->DrawButton(spec);
         }
@@ -520,7 +520,7 @@ void GroupWheel::DrawFooter(ID2D1DeviceContext* dc, fluent::Painter* painter) {
 }
 
 void GroupWheel::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTextFormat* base_format,
-                      const Theme& base_theme, fluent::Painter* painter, const FlyoutPlatePainter& plate) {
+                      const Theme& base_theme, glass::Painter* painter, const FlyoutPlatePainter& plate) {
     Theme theme = base_theme;
     if (!dc || !dwrite || !Visible() || data_.options.empty()) return;
     const float a = animate_ ? fade_value_ : 1.0f;
@@ -691,7 +691,7 @@ D2D1_RECT_F GroupWheel::SegmentRect(int k, int i) const noexcept {
                        x0 + w * static_cast<float>(i + 1) - 2.0f * s, top + 22.0f * s);
 }
 
-void GroupWheel::DrawControls(const Theme& theme, float alpha, fluent::Painter* glass) {
+void GroupWheel::DrawControls(const Theme& theme, float alpha, glass::Painter* glass) {
     const float s = scale_;
     const int centre = CentreIndex();
     const auto& o = data_.options[static_cast<size_t>(std::clamp(centre, 0, Count() - 1))];

@@ -523,9 +523,9 @@ GitBranchPopup::Hit GitBranchPopup::HitTest(float x, float y) const {
     if (InsideRect(foot_new_, x, y)) return {HitKind::FootNewBranch, -1};
     if (InsideRect(foot_hist_, x, y)) return {HitKind::FootHistory, -1};
     if (InsideRect(list_rc_, x, y)) {
-        fluent::ScrollbarSpec bar{list_rc_, scroll_y_, list_rc_.bottom - list_rc_.top, list_content_h_};
+        glass::ScrollbarSpec bar{list_rc_, scroll_y_, list_rc_.bottom - list_rc_.top, list_content_h_};
         // ScrollbarHitTest covers the whole viewport; only its right-edge strip is the bar.
-        if (fluent::ScrollbarHitTest(bar, x, y) && x >= list_rc_.right - 14.0f * scale_ &&
+        if (glass::ScrollbarHitTest(bar, x, y) && x >= list_rc_.right - 14.0f * scale_ &&
             list_content_h_ > list_rc_.bottom - list_rc_.top)
             return {HitKind::ListBar, -1};
         for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
@@ -549,10 +549,10 @@ void GitBranchPopup::OnClick(const Hit& hit, float x, float y) {
         if (search_edit_) SetFocus(search_edit_);
         break;
     case HitKind::ListBar: {
-        fluent::ScrollbarSpec bar{list_rc_, scroll_y_, list_rc_.bottom - list_rc_.top, list_content_h_};
-        const D2D1_RECT_F thumb = fluent::ScrollbarThumbRect(bar, scale_, HighContrastOn());
+        glass::ScrollbarSpec bar{list_rc_, scroll_y_, list_rc_.bottom - list_rc_.top, list_content_h_};
+        const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_, HighContrastOn());
         drag_bar_ = true;
-        drag_grab_ = fluent::ScrollbarGrabOffset(thumb.top, thumb.bottom - thumb.top, y);
+        drag_grab_ = glass::ScrollbarGrabOffset(thumb.top, thumb.bottom - thumb.top, y);
         SetCapture(hwnd_);
         break;
     }
@@ -704,7 +704,7 @@ void GitBranchPopup::Render() {
             app::GitStr(plain_terms_, Sid::GitBranchChangesPillPlain, Sid::GitBranchChangesPillGit),
             overview_.changed_count);
         const float pw = painter_.MeasureTagWidth(pill);
-        fluent::TagSpec tag{};
+        glass::TagSpec tag{};
         tag.bounds = D2D1::RectF(w - pad - pw, cur_rc_.top + 8.0f * s, w - pad, cur_rc_.top + 28.0f * s);
         tag.text = pill;
         tag.color = D2D1::ColorF(ink_dark ? 0xF5B941 : 0xC77D02);
@@ -736,8 +736,8 @@ void GitBranchPopup::Render() {
 
     if (painter_ok) {
         auto btn = [&](const D2D1_RECT_F& rc, const std::wstring& txt, std::wstring_view glyph,
-                       fluent::ButtonKind kind, HitKind id, bool icon_only = false) {
-            fluent::ButtonSpec spec{};
+                       glass::ButtonKind kind, HitKind id, bool icon_only = false) {
+            glass::ButtonSpec spec{};
             spec.bounds = rc;
             spec.text = txt;
             spec.glyph = glyph;
@@ -748,12 +748,12 @@ void GitBranchPopup::Render() {
             spec.state.pressed = pressed_.kind == id && hover_.kind == id;
             painter_.DrawButton(spec);
         };
-        btn(sync_btn_, l10n::Get(Sid::GitSyncLabel), L"\xE895", fluent::ButtonKind::Primary, HitKind::SyncBtn);
+        btn(sync_btn_, l10n::Get(Sid::GitSyncLabel), L"\xE895", glass::ButtonKind::Primary, HitKind::SyncBtn);
         btn(pull_btn_, app::GitStr(plain_terms_, Sid::GitFetchUpdatesPlain, Sid::GitPull),
-            L"\xE896", fluent::ButtonKind::Standard, HitKind::PullBtn);
+            L"\xE896", glass::ButtonKind::Standard, HitKind::PullBtn);
         btn(push_btn_, app::GitStr(plain_terms_, Sid::GitUploadPlain, Sid::GitPush),
-            L"\xE898", fluent::ButtonKind::Standard, HitKind::PushBtn);
-        btn(fetch_btn_, {}, L"\xE72C", fluent::ButtonKind::Standard, HitKind::FetchBtn, true);
+            L"\xE898", glass::ButtonKind::Standard, HitKind::PushBtn);
+        btn(fetch_btn_, {}, L"\xE72C", glass::ButtonKind::Standard, HitKind::FetchBtn, true);
     }
     brush_->SetColor(theme.stroke_divider);
     dc->FillRectangle(D2D1::RectF(0, cur_rc_.bottom - line_w, w, cur_rc_.bottom), brush_.get());
@@ -834,7 +834,7 @@ void GitBranchPopup::Render() {
             }
         }
         if (painter_ok && list_content_h_ > list_rc_.bottom - list_rc_.top) {
-            fluent::ScrollbarSpec bar{list_rc_, scroll_y_, list_rc_.bottom - list_rc_.top, list_content_h_};
+            glass::ScrollbarSpec bar{list_rc_, scroll_y_, list_rc_.bottom - list_rc_.top, list_content_h_};
             bar.expand_progress = (hover_.kind == HitKind::ListBar || drag_bar_) ? 1.0f : 0.0f;
             painter_.DrawScrollbar(bar);
         }
@@ -847,21 +847,21 @@ void GitBranchPopup::Render() {
     brush_->SetColor(theme.stroke_divider);
     dc->FillRectangle(D2D1::RectF(0, foot_rc_.top, w, foot_rc_.top + line_w), brush_.get());
     if (painter_ok) {
-        fluent::ButtonSpec b1{};
+        glass::ButtonSpec b1{};
         b1.bounds = foot_new_;
         b1.text = l10n::Get(Sid::GitNewBranch);
         b1.glyph = L"\xE710";
-        b1.kind = fluent::ButtonKind::Standard;
+        b1.kind = glass::ButtonKind::Standard;
         b1.state.enabled = true;
         b1.state.hovered = hover_.kind == HitKind::FootNewBranch;
         b1.state.pressed = pressed_.kind == HitKind::FootNewBranch && hover_.kind == HitKind::FootNewBranch;
         painter_.DrawButton(b1);
 
-        fluent::ButtonSpec b2{};
+        glass::ButtonSpec b2{};
         b2.bounds = foot_hist_;
         b2.text = app::GitStr(plain_terms_, Sid::GitHistoryPlain, Sid::GitHistoryGit);
         b2.glyph = L"\xE81C";
-        b2.kind = fluent::ButtonKind::Transparent;
+        b2.kind = glass::ButtonKind::Transparent;
         b2.state.enabled = true;
         b2.state.hovered = hover_.kind == HitKind::FootHistory;
         b2.state.pressed = pressed_.kind == HitKind::FootHistory && hover_.kind == HitKind::FootHistory;
@@ -987,10 +987,10 @@ LRESULT GitBranchPopup::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam
         const float x = static_cast<float>(GET_X_LPARAM(lparam));
         const float y = static_cast<float>(GET_Y_LPARAM(lparam));
         if (drag_bar_) {
-            fluent::ScrollbarSpec bar{list_rc_, scroll_y_, list_rc_.bottom - list_rc_.top, list_content_h_};
-            const D2D1_RECT_F thumb = fluent::ScrollbarThumbRect(bar, scale_, HighContrastOn());
+            glass::ScrollbarSpec bar{list_rc_, scroll_y_, list_rc_.bottom - list_rc_.top, list_content_h_};
+            const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_, HighContrastOn());
             const float max_offset = (std::max)(0.0f, list_content_h_ - (list_rc_.bottom - list_rc_.top));
-            ScrollTo(fluent::ScrollbarDragOffset(list_rc_.top, list_rc_.bottom - list_rc_.top,
+            ScrollTo(glass::ScrollbarDragOffset(list_rc_.top, list_rc_.bottom - list_rc_.top,
                                                  thumb.bottom - thumb.top, max_offset, y, drag_grab_));
             InvalidateRect(hwnd_, nullptr, FALSE);
             return 0;

@@ -187,7 +187,7 @@ struct FluentMenuTestPeer {
                 check(!menu.surf_.Contains({margin, margin}) && menu.surf_.Contains({margin + 32, y}) &&
                       !menu.first_sub_.surf.Contains({margin - 1, y}) && menu.first_sub_.surf.Contains({margin + 32, y}),
                       "root and child exclude rounded corners and shadow");
-                const float pin = fluent::MenuTrailingActionRight(static_cast<float>(margin + menu.model_.WidthPx()),
+                const float pin = glass::MenuTrailingActionRight(static_cast<float>(margin + menu.model_.WidthPx()),
                                                                   scale, false) - 12 * scale;
                 check(menu.InvokeAt(3, pin) == 310 && menu.InvokeAt(menu.first_sub_.model, 3, pin) == 310 &&
                       menu.InvokeAt(3, static_cast<float>(margin + 32)) == 203 && !menu.InvokeAt(2, pin),

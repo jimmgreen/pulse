@@ -3,7 +3,7 @@
 // icon, name with the executable name, a status chip and one summary line;
 // a box with what happened and what to do; a later-success note.
 #pragma once
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "ui_view_model.h"
 #include <algorithm>
 #include <string>
@@ -38,7 +38,7 @@ inline float LaterTextWidth(float row_width, float scale) {
     return (std::max)(40.0f * scale, row_width - (TextLeft() + kSide + kLaterIcon) * scale);
 }
 
-inline float BoxHeight(const fluent::Painter& painter, const WindowViewModel::DialogTakeoverRow& row, float row_width, float scale) {
+inline float BoxHeight(const glass::Painter& painter, const WindowViewModel::DialogTakeoverRow& row, float row_width, float scale) {
     if (row.detail.empty()) return 0.0f;
     const auto [what, todo] = SplitDetail(row.detail);
     const float width = BoxTextWidth(row_width, scale);
@@ -48,7 +48,7 @@ inline float BoxHeight(const fluent::Painter& painter, const WindowViewModel::Di
 }
 
 // Pixel height of `row` in a row `row_width` pixels wide.
-inline float RowHeight(const fluent::Painter& painter, const WindowViewModel::DialogTakeoverRow& row, float row_width, float scale) {
+inline float RowHeight(const glass::Painter& painter, const WindowViewModel::DialogTakeoverRow& row, float row_width, float scale) {
     float h = (kPad + kHead + kPad) * scale;
     if (const float box = BoxHeight(painter, row, row_width, scale); box > 0.0f) h += kBoxTop * scale + box;
     if (!row.later.empty()) h += kLaterTop * scale + painter.MeasureWrappedCaptionHeight(row.later, LaterTextWidth(row_width, scale));

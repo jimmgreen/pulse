@@ -1895,7 +1895,7 @@ GitWindow::Hit GitWindow::HitTest(float x, float y) const {
     if (Inside(restore_deleted_btn_, x, y)) return {HitKind::DiffRestoreDeleted, -1};
 
     if (Inside(list_, x, y)) {
-        fluent::ScrollbarSpec bar{list_, list_scroll_, list_.bottom - list_.top, ListContentHeight()};
+        glass::ScrollbarSpec bar{list_, list_scroll_, list_.bottom - list_.top, ListContentHeight()};
         if (OnScrollbar(bar, x, y) && ListContentHeight() > list_.bottom - list_.top)
             return {HitKind::ListBar, -1};
         const int row = static_cast<int>((y - list_.top + list_scroll_) / ListRowHeight());
@@ -1922,7 +1922,7 @@ GitWindow::Hit GitWindow::HitTest(float x, float y) const {
             if (Inside(hb.discard_rc, x, y)) return {HitKind::HunkDiscard, -1, hb.hunk_index};
             if (Inside(hb.stage_rc, x, y)) return {HitKind::HunkStage, -1, hb.hunk_index};
         }
-        fluent::ScrollbarSpec bar{diff_body_, diff_scroll_, diff_body_.bottom - diff_body_.top, DiffContentHeight()};
+        glass::ScrollbarSpec bar{diff_body_, diff_scroll_, diff_body_.bottom - diff_body_.top, DiffContentHeight()};
         if (OnScrollbar(bar, x, y) && DiffContentHeight() > diff_body_.bottom - diff_body_.top)
             return {HitKind::DiffBar, -1};
         return {HitKind::DiffBody, -1};
@@ -2041,11 +2041,11 @@ void GitWindow::OnClick(const Hit& hit, float x, float y) {
     case HitKind::DiffBar: {
         const bool list = hit.kind == HitKind::ListBar;
         const D2D1_RECT_F view = list ? list_ : diff_body_;
-        fluent::ScrollbarSpec bar{view, list ? list_scroll_ : diff_scroll_, view.bottom - view.top,
+        glass::ScrollbarSpec bar{view, list ? list_scroll_ : diff_scroll_, view.bottom - view.top,
                                   list ? ListContentHeight() : DiffContentHeight()};
-        const D2D1_RECT_F thumb = fluent::ScrollbarThumbRect(bar, scale_, GitHighContrast());
+        const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_, GitHighContrast());
         drag_bar_ = list ? 1 : 2;
-        drag_grab_ = fluent::ScrollbarGrabOffset(thumb.top, thumb.bottom - thumb.top, y);
+        drag_grab_ = glass::ScrollbarGrabOffset(thumb.top, thumb.bottom - thumb.top, y);
         SetCapture(hwnd_);
         break;
     }
@@ -2178,9 +2178,9 @@ void GitWindow::Render() {
         return FitTextEnd(text, width, body_w);
     };
     auto button = [&](const D2D1_RECT_F& rc, const std::wstring& text, std::wstring_view glyph,
-                      fluent::ButtonKind kind, bool enabled, HitKind id, bool icon_only = false, bool drop = false) {
+                      glass::ButtonKind kind, bool enabled, HitKind id, bool icon_only = false, bool drop = false) {
         if (!painter_ok || rc.right <= rc.left) return;
-        fluent::ButtonSpec spec{};
+        glass::ButtonSpec spec{};
         spec.bounds = rc;
         spec.text = text;
         spec.glyph = glyph;
@@ -2209,16 +2209,16 @@ void GitWindow::Render() {
                     theme.text_secondary);
         }
         if (painter_ok) {
-            auto caption = [&](const D2D1_RECT_F& rc, fluent::TitleBarButtonRole role, Caption id) {
-                fluent::ControlState st{};
+            auto caption = [&](const D2D1_RECT_F& rc, glass::TitleBarButtonRole role, Caption id) {
+                glass::ControlState st{};
                 st.hovered = caption_hover_ == id;
                 st.pressed = caption_pressed_ == id && caption_hover_ == id;
                 painter_.DrawTitleBarButton(rc, role, {}, st);
             };
-            caption(caption_min_, fluent::TitleBarButtonRole::Minimize, Caption::Minimize);
-            caption(caption_max_, IsZoomed(hwnd_) ? fluent::TitleBarButtonRole::Restore
-                                                  : fluent::TitleBarButtonRole::Maximize, Caption::Maximize);
-            caption(caption_close_, fluent::TitleBarButtonRole::Close, Caption::Close);
+            caption(caption_min_, glass::TitleBarButtonRole::Minimize, Caption::Minimize);
+            caption(caption_max_, IsZoomed(hwnd_) ? glass::TitleBarButtonRole::Restore
+                                                  : glass::TitleBarButtonRole::Maximize, Caption::Maximize);
+            caption(caption_close_, glass::TitleBarButtonRole::Close, Caption::Close);
         }
     }
     // ---- Views & command bar ----
@@ -2234,7 +2234,7 @@ void GitWindow::Render() {
             auto tab = [&](const D2D1_RECT_F& rc, const std::wstring& txt, std::wstring_view glyph, GitViewTab id,
                            HitKind hit) {
                 if (rc.right <= rc.left) return;
-                fluent::SegmentedItemSpec sp{};
+                glass::SegmentedItemSpec sp{};
                 sp.bounds = rc;
                 sp.text = txt;
                 sp.glyph = glyph;
@@ -2255,23 +2255,23 @@ void GitWindow::Render() {
 
         if (top_stash_rc_.right > top_stash_rc_.left) {
             button(top_stash_rc_, compact ? std::wstring() : GitStr(plain_terms_, Sid::GitStashPlain, Sid::GitStashGit),
-                   L"\xE7B8", fluent::ButtonKind::Transparent, !op_busy_ && set_.Total() > 0, HitKind::TopStash, compact);
+                   L"\xE7B8", glass::ButtonKind::Transparent, !op_busy_ && set_.Total() > 0, HitKind::TopStash, compact);
             const std::wstring stl = GitStr(plain_terms_, Sid::GitStashListPlain, Sid::GitStashListGit) +
                                      (stash_count_ > 0 ? L" (" + std::to_wstring(stash_count_) + L")" : L"");
-            button(top_stash_list_rc_, compact ? std::wstring() : stl, L"\xE8F1", fluent::ButtonKind::Transparent, true,
+            button(top_stash_list_rc_, compact ? std::wstring() : stl, L"\xE8F1", glass::ButtonKind::Transparent, true,
                    HitKind::TopStashList, compact);
         }
 
         const std::wstring br_t = set_.branch.empty() ? (set_.head.empty() ? L"HEAD" : set_.head) : set_.branch;
         // Button padding 8+8, icon 20+4, chevron 16+4.
         const float br_text_w = top_branch_rc_.right - top_branch_rc_.left - 60.0f * s;
-        button(top_branch_rc_, fit_body(br_t, br_text_w), L"\xF003", fluent::ButtonKind::Standard, true,
+        button(top_branch_rc_, fit_body(br_t, br_text_w), L"\xF003", glass::ButtonKind::Standard, true,
                HitKind::TopBranch, false, true);
 
         std::wstring sync_t = Str(Sid::GitSyncLabel);
         if (set_.behind > 0) sync_t += L" \u2193" + std::to_wstring(set_.behind);
         if (set_.ahead > 0) sync_t += L" \u2191" + std::to_wstring(set_.ahead);
-        button(top_sync_rc_, icon_only(top_sync_rc_) ? std::wstring() : sync_t, L"\xE895", fluent::ButtonKind::Standard,
+        button(top_sync_rc_, icon_only(top_sync_rc_) ? std::wstring() : sync_t, L"\xE895", glass::ButtonKind::Standard,
                !op_busy_, HitKind::TopSync, icon_only(top_sync_rc_));
 
         // Repository | view options: the short divider the main toolbar puts between groups.
@@ -2279,8 +2279,8 @@ void GitWindow::Render() {
         fill(D2D1::RectF(dx, toolbar_.top + 15.0f * s, dx + line_w, toolbar_.bottom - 15.0f * s), theme.stroke_divider);
         button(top_terms_rc_,
                icon_only(top_terms_rc_) ? std::wstring() : Str(plain_terms_ ? Sid::GitTermsPlain : Sid::GitTermsTechnical),
-               L"\xE8C1", fluent::ButtonKind::Transparent, true, HitKind::TopTerms, icon_only(top_terms_rc_));
-        button(refresh_rc_, {}, L"\xE72C", fluent::ButtonKind::Transparent, !op_busy_, HitKind::TopRefresh, true);
+               L"\xE8C1", glass::ButtonKind::Transparent, true, HitKind::TopTerms, icon_only(top_terms_rc_));
+        button(refresh_rc_, {}, L"\xE72C", glass::ButtonKind::Transparent, !op_busy_, HitKind::TopRefresh, true);
     }
     // History and conflicts start their own bars under the command bar.
     if (active_tab_ != GitViewTab::Changes)
@@ -2293,7 +2293,7 @@ void GitWindow::Render() {
     } else {
         // ---- Changes tab: Left panel (on the window, like Pulse's sidebar) ----
         if (painter_ok) {
-            fluent::ControlState field{};
+            glass::ControlState field{};
             field.focused = edit_ && GetFocus() == edit_;
             field.hovered = hover_.kind == HitKind::Field;
             // A tall multi-line box: the same refined glass well as every other field
@@ -2323,10 +2323,10 @@ void GitWindow::Render() {
             } else {
                 commit_text = GitStr(plain_terms_, Sid::GitSaveVersionPlain, Sid::GitScCommit);
             }
-            button(commit_rc_, commit_text, L"\xE73E", fluent::ButtonKind::Primary, CanCommit(), HitKind::Commit);
-            button(commit_push_rc_, {}, L"\xE898", fluent::ButtonKind::Standard, CanCommit(), HitKind::CommitPush, true);
+            button(commit_rc_, commit_text, L"\xE73E", glass::ButtonKind::Primary, CanCommit(), HitKind::Commit);
+            button(commit_push_rc_, {}, L"\xE898", glass::ButtonKind::Standard, CanCommit(), HitKind::CommitPush, true);
 
-            fluent::ControlState amend{};
+            glass::ControlState amend{};
             amend.enabled = set_.HasHead() && !op_busy_;
             amend.checked = amend_;
             amend.hovered = hover_.kind == HitKind::Amend;
@@ -2344,10 +2344,10 @@ void GitWindow::Render() {
             const std::wstring_view key = L"Ctrl+Enter";
             const float key_w = painter_.MeasureBadgeWidth(key);
             const float key_cy = (who_rc_.top + who_rc_.bottom) * 0.5f;
-            fluent::BadgeSpec keycap{};
+            glass::BadgeSpec keycap{};
             keycap.bounds = D2D1::RectF(who_rc_.right - key_w, key_cy - 9.0f * s, who_rc_.right, key_cy + 9.0f * s);
             keycap.text = key;
-            keycap.kind = fluent::BadgeKind::Keycap;
+            keycap.kind = glass::BadgeKind::Keycap;
             const float who_right = keycap.bounds.left - 8.0f * s;
             text_at(fit(who_text, who_right - who_rc_.left, small_.get()),
                     D2D1::RectF(who_rc_.left, who_rc_.top, who_right, who_rc_.bottom), small_.get(), theme.text_secondary);
@@ -2363,7 +2363,7 @@ void GitWindow::Render() {
                     ui_.get(), theme.text_secondary);
         } else if (rows_.empty()) {
             if (painter_ok) {
-                fluent::EmptyStateSpec empty{};
+                glass::EmptyStateSpec empty{};
                 empty.bounds = D2D1::RectF(list_.left + 12.0f * s, list_.top + 30.0f * s, list_.right - 12.0f * s,
                                            (std::min)(list_.bottom, list_.top + 230.0f * s));
                 empty.glyph = L"\xE73E";
@@ -2394,21 +2394,21 @@ void GitWindow::Render() {
                     if (painter_ok) {
                         const std::wstring count = std::to_wstring(List(r.section).size());
                         const float bw = painter_.MeasureBadgeWidth(count);
-                        fluent::BadgeSpec badge{};
+                        glass::BadgeSpec badge{};
                         const float by = (g.row.top + g.row.bottom) * 0.5f + 1.0f * s;
                         badge.bounds = D2D1::RectF(tx + tw + 8.0f * s, by - 9.0f * s, tx + tw + 8.0f * s + bw, by + 9.0f * s);
                         badge.text = count;
-                        badge.kind = r.section == Section::Conflicts ? fluent::BadgeKind::Danger : fluent::BadgeKind::Neutral;
+                        badge.kind = r.section == Section::Conflicts ? glass::BadgeKind::Danger : glass::BadgeKind::Neutral;
                         painter_.DrawBadge(badge);
                     }
                     if (g.action.right > g.action.left) {
                         const std::wstring act = r.section == Section::Staged
                             ? GitStr(plain_terms_, Sid::GitUnstageAllPlain, Sid::GitScUnstageAll)
                             : GitStr(plain_terms_, Sid::GitStageAllPlain, Sid::GitScStageAll);
-                        fluent::ButtonSpec spec{};
+                        glass::ButtonSpec spec{};
                         spec.bounds = g.action;
                         spec.text = act;
-                        spec.kind = fluent::ButtonKind::Transparent;
+                        spec.kind = glass::ButtonKind::Transparent;
                         spec.state.enabled = !op_busy_;
                         spec.state.hovered = !op_busy_ && hover_.kind == HitKind::SectionAction && hover_.row == i;
                         spec.state.pressed = spec.state.hovered && pressed_.kind == HitKind::SectionAction;
@@ -2424,7 +2424,7 @@ void GitWindow::Render() {
                                                          hover_.kind == HitKind::RowDiscard || hover_.kind == HitKind::RowReveal);
                 if (painter_ok && (selected || hovered)) {
                     // The file list's own row: selection fill with the accent edge, hover wash.
-                    fluent::ListRowSpec row_spec{};
+                    glass::ListRowSpec row_spec{};
                     row_spec.bounds = D2D1::RectF(g.row.left - 4.0f * s, g.row.top + 1.0f * s, g.row.right + 4.0f * s,
                                                   g.row.bottom - 1.0f * s);
                     row_spec.state.selected = selected;
@@ -2432,7 +2432,7 @@ void GitWindow::Render() {
                     painter_.DrawListRowBackground(row_spec);
                 }
                 if (painter_ok) {
-                    fluent::ControlState check{};
+                    glass::ControlState check{};
                     check.enabled = !op_busy_;
                     check.checked = r.section == Section::Staged;
                     check.hovered = hover_.kind == HitKind::RowCheck && hover_.row == i;
@@ -2464,10 +2464,10 @@ void GitWindow::Render() {
                 }
                 if (show_actions) {
                     auto row_icon = [&](const D2D1_RECT_F& rc, std::wstring_view glyph, HitKind id) {
-                        fluent::ButtonSpec spec{};
+                        glass::ButtonSpec spec{};
                         spec.bounds = rc;
                         spec.glyph = glyph;
-                        spec.kind = fluent::ButtonKind::Transparent;
+                        spec.kind = glass::ButtonKind::Transparent;
                         spec.icon_only = true;
                         spec.state.hovered = hover_.kind == id && hover_.row == i;
                         spec.state.pressed = spec.state.hovered && pressed_.kind == id;
@@ -2485,7 +2485,7 @@ void GitWindow::Render() {
                     const ui::GitMark mark = app::GitChangeMark(c->kind);
                     const std::wstring lbl = PlainKindText(c->kind, plain_terms_);
                     if (plain_terms_) {
-                        fluent::TagSpec tag{};
+                        glass::TagSpec tag{};
                         tag.bounds = g.letter;
                         tag.text = lbl;
                         tag.color = GitMarkColor(mark, dark_);
@@ -2497,7 +2497,7 @@ void GitWindow::Render() {
                 }
             }
             if (painter_ok && ListContentHeight() > list_.bottom - list_.top) {
-                fluent::ScrollbarSpec bar{list_, list_scroll_, list_.bottom - list_.top, ListContentHeight()};
+                glass::ScrollbarSpec bar{list_, list_scroll_, list_.bottom - list_.top, ListContentHeight()};
                 bar.expand_progress = (hover_.kind == HitKind::ListBar || drag_bar_ == 1) ? 1.0f : 0.0f;
                 painter_.DrawScrollbar(bar);
             }
@@ -2570,8 +2570,8 @@ void GitWindow::Render() {
                                                       mode_sbs_rc_.right + 2.0f * s, mode_sbs_rc_.bottom + 2.0f * s);
                 painter_.DrawSegmentedTrack(track);
                 auto seg_item = [&](const D2D1_RECT_F& rc, const std::wstring& txt, bool sel_on, HitKind id,
-                                    fluent::SegmentPosition pos) {
-                    fluent::SegmentedItemSpec sp{};
+                                    glass::SegmentPosition pos) {
+                    glass::SegmentedItemSpec sp{};
                     sp.bounds = rc;
                     sp.text = txt;
                     sp.position = pos;
@@ -2581,12 +2581,12 @@ void GitWindow::Render() {
                     painter_.DrawTrackSegment(sp);
                 };
                 seg_item(mode_inline_rc_, GitStr(plain_terms_, Sid::GitInlinePlain, Sid::GitInlineGit),
-                         !sbs_mode_, HitKind::DiffModeInline, fluent::SegmentPosition::First);
+                         !sbs_mode_, HitKind::DiffModeInline, glass::SegmentPosition::First);
                 seg_item(mode_sbs_rc_, GitStr(plain_terms_, Sid::GitSbsPlain, Sid::GitSbsGit),
-                         sbs_mode_, HitKind::DiffModeSbs, fluent::SegmentPosition::Last);
+                         sbs_mode_, HitKind::DiffModeSbs, glass::SegmentPosition::Last);
             }
             if (blame_rc_.right > blame_rc_.left && painter_ok) {
-                fluent::ControlState sw{};
+                glass::ControlState sw{};
                 sw.enabled = true;
                 sw.checked = blame_mode_;
                 sw.hovered = hover_.kind == HitKind::DiffBlameToggle;
@@ -2599,7 +2599,7 @@ void GitWindow::Render() {
             const wchar_t* stage_glyph = sel_section_ == Section::Staged ? L"\xE738"
                                          : sel_section_ == Section::Conflicts ? L"\xE73E" : L"\xE710";
             const bool stage_icon = stage_btn_.right - stage_btn_.left <= 33.0f * s;
-            button(stage_btn_, stage_icon ? std::wstring() : Str(stage_id), stage_glyph, fluent::ButtonKind::Standard,
+            button(stage_btn_, stage_icon ? std::wstring() : Str(stage_id), stage_glyph, glass::ButtonKind::Standard,
                    !op_busy_, HitKind::DiffStage, stage_icon);
             if (discard_btn_.right > discard_btn_.left) {
                 const Sid disc_id = sel->kind == GitChangeKind::Untracked
@@ -2609,7 +2609,7 @@ void GitWindow::Render() {
                     : (plain_terms_ ? Sid::GitDiscardPlain : Sid::GitScDiscard);
                 // A standard button: what it throws away is confirmed in a dialog first.
                 const bool disc_icon = discard_btn_.right - discard_btn_.left <= 33.0f * s;
-                button(discard_btn_, disc_icon ? std::wstring() : Str(disc_id), L"\xE7A7", fluent::ButtonKind::Standard,
+                button(discard_btn_, disc_icon ? std::wstring() : Str(disc_id), L"\xE7A7", glass::ButtonKind::Standard,
                        !op_busy_, HitKind::DiffDiscard, disc_icon);
             }
         }
@@ -2633,7 +2633,7 @@ void GitWindow::Render() {
             if (restore_deleted_btn_.right > restore_deleted_btn_.left) {
                 button(restore_deleted_btn_,
                        GitStr(plain_terms_, Sid::GitRestoreDeletedPlain, Sid::GitRestoreDeletedGit),
-                       L"\xE7A7", fluent::ButtonKind::Primary, !op_busy_, HitKind::DiffRestoreDeleted);
+                       L"\xE7A7", glass::ButtonKind::Primary, !op_busy_, HitKind::DiffRestoreDeleted);
             }
         } else if (diff_loading_ && urows_.empty() && !has_new_img_ && !has_old_img_) {
             centered(Str(Sid::DiffComputing), theme.text_secondary);
@@ -2859,7 +2859,7 @@ void GitWindow::Render() {
             }
 
             if (painter_ok && DiffContentHeight() > diff_body_.bottom - diff_body_.top) {
-                fluent::ScrollbarSpec bar{diff_body_, diff_scroll_, diff_body_.bottom - diff_body_.top, DiffContentHeight()};
+                glass::ScrollbarSpec bar{diff_body_, diff_scroll_, diff_body_.bottom - diff_body_.top, DiffContentHeight()};
                 bar.expand_progress = (hover_.kind == HitKind::DiffBar || drag_bar_ == 2) ? 1.0f : 0.0f;
                 painter_.DrawScrollbar(bar);
             }
@@ -3283,28 +3283,28 @@ LRESULT GitWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
                 const bool list = drag_bar_ == 1;
                 const D2D1_RECT_F view = list ? list_ : diff_body_;
                 const float content = list ? ListContentHeight() : DiffContentHeight();
-                fluent::ScrollbarSpec bar{view, list ? list_scroll_ : diff_scroll_, view.bottom - view.top, content};
-                const D2D1_RECT_F thumb = fluent::ScrollbarThumbRect(bar, scale_, GitHighContrast());
+                glass::ScrollbarSpec bar{view, list ? list_scroll_ : diff_scroll_, view.bottom - view.top, content};
+                const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_, GitHighContrast());
                 const float max_offset = (std::max)(0.0f, content - (view.bottom - view.top));
-                const float offset = fluent::ScrollbarDragOffset(view.top, view.bottom - view.top,
+                const float offset = glass::ScrollbarDragOffset(view.top, view.bottom - view.top,
                                                                  thumb.bottom - thumb.top, max_offset, y, drag_grab_);
                 if (list) ScrollListTo(offset);
                 else ScrollDiffTo(offset);
             } else if (drag_bar_ == 3) {
                 const float rh = 54.0f * scale_;
                 const float content = static_cast<float>(hist_commits_.size() + (set_.Total() > 0 ? 1 : 0)) * rh;
-                fluent::ScrollbarSpec bar{hist_tl_rc_, hist_list_scroll_, hist_tl_rc_.bottom - hist_tl_rc_.top, content};
-                const D2D1_RECT_F thumb = fluent::ScrollbarThumbRect(bar, scale_, GitHighContrast());
+                glass::ScrollbarSpec bar{hist_tl_rc_, hist_list_scroll_, hist_tl_rc_.bottom - hist_tl_rc_.top, content};
+                const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_, GitHighContrast());
                 const float max_offset = (std::max)(0.0f, content - (hist_tl_rc_.bottom - hist_tl_rc_.top));
-                hist_list_scroll_ = std::clamp(fluent::ScrollbarDragOffset(hist_tl_rc_.top, hist_tl_rc_.bottom - hist_tl_rc_.top,
+                hist_list_scroll_ = std::clamp(glass::ScrollbarDragOffset(hist_tl_rc_.top, hist_tl_rc_.bottom - hist_tl_rc_.top,
                                                                            thumb.bottom - thumb.top, max_offset, y, drag_grab_),
                                                0.0f, max_offset);
                 InvalidateRect(hwnd_, nullptr, FALSE);
             } else if (drag_bar_ == 5) {
-                fluent::ScrollbarSpec bar{cf_body_, cf_body_scroll_, cf_body_.bottom - cf_body_.top, cf_body_content_h_};
-                const D2D1_RECT_F thumb = fluent::ScrollbarThumbRect(bar, scale_, GitHighContrast());
+                glass::ScrollbarSpec bar{cf_body_, cf_body_scroll_, cf_body_.bottom - cf_body_.top, cf_body_content_h_};
+                const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_, GitHighContrast());
                 const float max_offset = (std::max)(0.0f, cf_body_content_h_ - (cf_body_.bottom - cf_body_.top));
-                cf_body_scroll_ = std::clamp(fluent::ScrollbarDragOffset(cf_body_.top, cf_body_.bottom - cf_body_.top,
+                cf_body_scroll_ = std::clamp(glass::ScrollbarDragOffset(cf_body_.top, cf_body_.bottom - cf_body_.top,
                                                                          thumb.bottom - thumb.top, max_offset, y, drag_grab_),
                                              0.0f, max_offset);
                 InvalidateRect(hwnd_, nullptr, FALSE);

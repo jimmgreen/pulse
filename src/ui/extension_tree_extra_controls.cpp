@@ -30,13 +30,13 @@ std::wstring WideExtra(std::string_view value) {
         static_cast<int>(value.size()), result.data(), count);
     return result;
 }
-fluent::BadgeKind BadgeKind(const std::string& value) {
-    if (value == "accent") return fluent::BadgeKind::Accent;
-    if (value == "success") return fluent::BadgeKind::Success;
-    if (value == "warning") return fluent::BadgeKind::Warning;
-    if (value == "danger") return fluent::BadgeKind::Danger;
-    if (value == "keycap") return fluent::BadgeKind::Keycap;
-    return fluent::BadgeKind::Neutral;
+glass::BadgeKind BadgeKind(const std::string& value) {
+    if (value == "accent") return glass::BadgeKind::Accent;
+    if (value == "success") return glass::BadgeKind::Success;
+    if (value == "warning") return glass::BadgeKind::Warning;
+    if (value == "danger") return glass::BadgeKind::Danger;
+    if (value == "keycap") return glass::BadgeKind::Keycap;
+    return glass::BadgeKind::Neutral;
 }
 
 // A canvas `text size=` format: the UI text family at an exact pixel size, so labels scale with the
@@ -203,7 +203,7 @@ void ForEachCanvasStatement(std::string_view script, Fn&& fn) {
 }
 
 void DrawExtensionCanvas(const extensions::UiNode& node, const ExtensionControlVisual& visual,
-                         Compositor& compositor, fluent::Painter& painter, const Theme& theme) {
+                         Compositor& compositor, glass::Painter& painter, const Theme& theme) {
     auto* dc = compositor.Dc();
     if (!dc) return;
     const auto bounds = visual.bounds;
@@ -461,9 +461,9 @@ void DrawExtensionCanvas(const extensions::UiNode& node, const ExtensionControlV
                     : role == "section" ? compositor.HeaderFormat()
                     : compositor.TextFormat();
             const auto align_kw = get_kw("align");
-            const auto align = align_kw == "center" ? fluent::HorizontalAlignment::Center
-                             : align_kw == "right" ? fluent::HorizontalAlignment::Right
-                             : fluent::HorizontalAlignment::Left;
+            const auto align = align_kw == "center" ? glass::HorizontalAlignment::Center
+                             : align_kw == "right" ? glass::HorizontalAlignment::Right
+                             : glass::HorizontalAlignment::Left;
             const float px_x = ox + tx * sx;
             const float px_y = oy + ty * sy;
             const float px_w = (std::max)(8.0f, max_w * sx);
@@ -481,7 +481,7 @@ void DrawExtensionCanvas(const extensions::UiNode& node, const ExtensionControlV
     }
     if (command_budget == 0 && !node.text.empty()) {
         painter.DrawText(WideExtra(node.text), bounds, compositor.SmallFormat(),
-                         theme.text_secondary, fluent::HorizontalAlignment::Center);
+                         theme.text_secondary, glass::HorizontalAlignment::Center);
     }
 
     dc->PopAxisAlignedClip();
@@ -608,7 +608,7 @@ ID2D1Bitmap* LoadExtensionImageBitmap(ID2D1DeviceContext* dc, std::wstring_view 
 
 // Glyph for a preview menu row: "icon:<name>" resolves through the icon registry, anything else is a
 // font glyph; a checked row without a glyph shows the check mark.
-void ResolveMenuPreviewGlyph(const extensions::UiMenuItem& item, std::wstring_view glyph_w, fluent::MenuItemSpec& spec) {
+void ResolveMenuPreviewGlyph(const extensions::UiMenuItem& item, std::wstring_view glyph_w, glass::MenuItemSpec& spec) {
     if (!item.glyph.empty()) {
         std::string_view g = item.glyph;
         if (g.starts_with("icon:")) {
@@ -645,7 +645,7 @@ float HostMenuRowDip(const extensions::UiMenuItem& item) {
 
 struct MenuPreviewDraw {
     Compositor& compositor;
-    fluent::Painter& painter;
+    glass::Painter& painter;
     const Theme& theme;
     bool enabled = true;
 };
@@ -663,7 +663,7 @@ float WalkHostMenuPreview(const extensions::UiNode& node, D2D1_RECT_F card, floa
     };
     const auto host_row = [&](StoreIcon icon, std::wstring_view text, std::wstring_view shortcut, bool submenu) {
         if (draw) {
-            fluent::MenuItemSpec spec;
+            glass::MenuItemSpec spec;
             spec.bounds = {card.left, y, card.right, y + 28.0f * s};
             spec.text = text;
             spec.shortcut = shortcut;
@@ -683,7 +683,7 @@ float WalkHostMenuPreview(const extensions::UiNode& node, D2D1_RECT_F card, floa
         if (draw) {
             const auto text = WideExtra(item.text), detail = WideExtra(item.detail);
             const auto shortcut = WideExtra(item.shortcut), glyph = WideExtra(item.glyph);
-            fluent::MenuItemSpec spec;
+            glass::MenuItemSpec spec;
             spec.bounds = {left, y, card.right, y + h};
             spec.text = text;
             spec.detail = detail;
@@ -759,7 +759,7 @@ float WalkHostMenuPreview(const extensions::UiNode& node, D2D1_RECT_F card, floa
                 const auto caption = WideExtra(item.group);
                 const auto color = MixColor(draw->theme.accent, draw->theme.text_secondary, 0.35f);
                 draw->painter.DrawText(caption, {card.left + 16.0f * s, y + 2.0f * s, card.right - 34.0f * s, y + 24.0f * s},
-                                       draw->painter.RampFormat(fluent::Painter::TextRamp::Section), color);
+                                       draw->painter.RampFormat(glass::Painter::TextRamp::Section), color);
                 if (auto* dc = draw->compositor.Dc()) {
                     DrawStoreIcon(dc, StoreIcon::Gear, {card.right - 28.0f * s, y + 7.0f * s, card.right - 16.0f * s, y + 19.0f * s},
                                   draw->theme.text_secondary);
@@ -782,7 +782,7 @@ float WalkHostMenuPreview(const extensions::UiNode& node, D2D1_RECT_F card, floa
     return y - card.top;
 }
 
-float MenuPreviewContentHeight(const extensions::UiNode& node, float width, float scale, fluent::Painter& painter) {
+float MenuPreviewContentHeight(const extensions::UiNode& node, float width, float scale, glass::Painter& painter) {
     float h = 0.0f;
     const auto title_w = WideExtra(node.text);
     const auto detail_w = WideExtra(node.detail);
@@ -824,7 +824,7 @@ bool OptionCardInlineArt(const extensions::UiNode& art) {
     return art.min_height > 0 && art.min_height <= kOptionInlineArtMax;
 }
 float OptionInlineTileHeight(const extensions::UiNode& node, const extensions::UiNode& art, float width, float scale,
-                             const fluent::Painter& painter) {
+                             const glass::Painter& painter) {
     const float side = static_cast<float>(art.min_height) * scale;
     const float lead = 12.0f * scale + side + 12.0f * scale, trail = (node.state.empty() ? 12.0f : 42.0f) * scale;
     const float text_w = (std::max)(40.0f * scale, (width > 0.0f ? width : 220.0f * scale) - lead - trail);
@@ -834,7 +834,7 @@ float OptionInlineTileHeight(const extensions::UiNode& node, const extensions::U
 }
 void DrawExtensionOptionInlineTile(const extensions::UiNode& node, const extensions::UiNode& art,
                                    const ExtensionControlVisual& visual, bool picked, Compositor& compositor,
-                                   fluent::Painter& painter, const Theme& theme) {
+                                   glass::Painter& painter, const Theme& theme) {
     const auto bounds = visual.bounds;
     const float scale = (std::max)(0.25f, visual.scale);
     const float side = static_cast<float>(art.min_height) * scale;
@@ -849,7 +849,7 @@ void DrawExtensionOptionInlineTile(const extensions::UiNode& node, const extensi
     DrawExtensionCanvas(art, art_visual, compositor, painter, theme);
     float right = bounds.right - pad;
     if (!node.state.empty() || node.selected) {
-        fluent::ControlState ind_state = visual.state;
+        glass::ControlState ind_state = visual.state;
         ind_state.checked = picked;
         const D2D1_RECT_F ind_rc{right - 20.0f * scale, mid - 10.0f * scale, right, mid + 10.0f * scale};
         if (node.option_kind == "toggle") painter.DrawCheckBox(ind_rc, L"", ind_state);
@@ -866,7 +866,7 @@ void DrawExtensionOptionInlineTile(const extensions::UiNode& node, const extensi
     const D2D1_COLOR_F sub_ink = visual.state.enabled ? theme.text_secondary : theme.text_disabled;
     if (!title_w.empty()) {
         painter.DrawText(title_w, D2D1::RectF(left, top, right, top + 21.0f * scale),
-                         painter.RampFormat(fluent::Painter::TextRamp::BodyStrong), ink);
+                         painter.RampFormat(glass::Painter::TextRamp::BodyStrong), ink);
     }
     if (!detail_w.empty()) {
         painter.DrawWrappedCaption(detail_w, D2D1::Point2F(left, top + 23.0f * scale), (std::max)(1.0f, right - left), sub_ink);
@@ -880,7 +880,7 @@ void DrawExtensionOptionInlineTile(const extensions::UiNode& node, const extensi
 // corner, semibold title with the badge on its right, wrapped detail.
 void DrawExtensionOptionTile(const extensions::UiNode& node, const extensions::UiNode& art,
                              const ExtensionControlVisual& visual, bool picked, Compositor& compositor,
-                             fluent::Painter& painter, const Theme& theme) {
+                             glass::Painter& painter, const Theme& theme) {
     const auto bounds = visual.bounds;
     const float scale = (std::max)(0.25f, visual.scale);
     const float pad = 10.0f * scale;
@@ -896,7 +896,7 @@ void DrawExtensionOptionTile(const extensions::UiNode& node, const extensions::U
     art_visual.dark = visual.dark;
     DrawExtensionCanvas(art, art_visual, compositor, painter, theme);
     if (!node.state.empty() || node.selected) {
-        fluent::ControlState ind_state = visual.state;
+        glass::ControlState ind_state = visual.state;
         ind_state.checked = picked;
         const D2D1_RECT_F ind_rc{bounds.right - 27.0f * scale, bounds.top + 9.0f * scale, bounds.right - 9.0f * scale,
                                  bounds.top + 27.0f * scale};
@@ -923,14 +923,14 @@ void DrawExtensionOptionTile(const extensions::UiNode& node, const extensions::U
         const float bw = painter.MeasureBadgeWidth(badge_w);
         if (bw > 0.0f && right - left > bw + 24.0f * scale) {
             painter.DrawBadge({D2D1::RectF(right - bw, top, right, top + 20.0f * scale), badge_w,
-                               picked ? fluent::BadgeKind::Accent : fluent::BadgeKind::Neutral});
+                               picked ? glass::BadgeKind::Accent : glass::BadgeKind::Neutral});
             title_right = right - bw - 8.0f * scale;
         }
     }
     const auto title_w = WideExtra(node.text);
     if (!title_w.empty() && title_right > left) {
         painter.DrawText(title_w, D2D1::RectF(left, top - 1.0f * scale, title_right, top + 21.0f * scale),
-                         painter.RampFormat(fluent::Painter::TextRamp::Section), ink);
+                         painter.RampFormat(glass::Painter::TextRamp::Section), ink);
     }
     const auto detail_w = WideExtra(node.detail);
     if (!detail_w.empty() && right > bounds.left + pad) {
@@ -943,7 +943,7 @@ void DrawExtensionOptionTile(const extensions::UiNode& node, const extensions::U
 }
 
 void DrawExtensionOptionCard(const extensions::UiNode& node, const ExtensionControlVisual& visual,
-                             Compositor& compositor, fluent::Painter& painter, const Theme& theme) {
+                             Compositor& compositor, glass::Painter& painter, const Theme& theme) {
     const auto bounds = visual.bounds;
     const float scale = (std::max)(0.25f, visual.scale);
     const float radius = 8.0f * scale;
@@ -973,7 +973,7 @@ void DrawExtensionOptionCard(const extensions::UiNode& node, const ExtensionCont
     const float right = bounds.right - 14.0f * scale;
     const float top = bounds.top + 12.0f * scale;
     if (!node.state.empty() || node.selected) {
-        fluent::ControlState ind_state = visual.state;
+        glass::ControlState ind_state = visual.state;
         ind_state.checked = picked;
         const D2D1_RECT_F ind_rc{left, top, left + 20.0f * scale, top + 20.0f * scale};
         if (node.option_kind == "toggle") {
@@ -1001,7 +1001,7 @@ void DrawExtensionOptionCard(const extensions::UiNode& node, const ExtensionCont
         if (bw > 0.0f && right - left > bw + 24.0f * scale) {
             const float bh = 20.0f * scale;
             painter.DrawBadge({D2D1::RectF(right - bw, top, right, top + bh), badge_w,
-                               picked ? fluent::BadgeKind::Accent : fluent::BadgeKind::Neutral});
+                               picked ? glass::BadgeKind::Accent : glass::BadgeKind::Neutral});
             title_right = right - bw - 8.0f * scale;
         }
     }
@@ -1023,7 +1023,7 @@ void DrawExtensionOptionCard(const extensions::UiNode& node, const ExtensionCont
 }
 
 void DrawExtensionSettingsRow(const extensions::UiNode& node, const ExtensionControlVisual& visual,
-                              Compositor& compositor, fluent::Painter& painter, const Theme& theme) {
+                              Compositor& compositor, glass::Painter& painter, const Theme& theme) {
     const auto bounds = visual.bounds;
     const float scale = (std::max)(0.25f, visual.scale);
     const float radius = 8.0f * scale;
@@ -1077,7 +1077,7 @@ void DrawExtensionSettingsRow(const extensions::UiNode& node, const ExtensionCon
         if (bw > 0.0f && avail_w > bw + 48.0f * scale) {
             badge_reserve = bw + 8.0f * scale;
             const float bh = 20.0f * scale;
-            painter.DrawBadge({D2D1::RectF(right - bw, top, right, top + bh), badge_w, fluent::BadgeKind::Neutral});
+            painter.DrawBadge({D2D1::RectF(right - bw, top, right, top + bh), badge_w, glass::BadgeKind::Neutral});
         }
     }
     if (!title_w.empty()) {
@@ -1095,7 +1095,7 @@ void DrawExtensionSettingsRow(const extensions::UiNode& node, const ExtensionCon
 }
 
 void DrawExtensionImage(const extensions::UiNode& node, const ExtensionControlVisual& visual,
-                        Compositor& compositor, fluent::Painter& painter, const Theme& theme) {
+                        Compositor& compositor, glass::Painter& painter, const Theme& theme) {
     auto* dc = compositor.Dc();
     const auto bounds = visual.bounds;
     const float scale = (std::max)(0.25f, visual.scale);
@@ -1164,7 +1164,7 @@ void DrawExtensionImage(const extensions::UiNode& node, const ExtensionControlVi
     }
     if (!drawn && !node.text.empty()) {
         painter.DrawText(WideExtra(node.text), inner, compositor.SmallFormat(),
-                         theme.text_secondary, fluent::HorizontalAlignment::Center);
+                         theme.text_secondary, glass::HorizontalAlignment::Center);
     }
     if (!node.command.empty() && visual.state.keyboard_focus) {
         painter.DrawFocusRing(bounds, radius);
@@ -1172,7 +1172,7 @@ void DrawExtensionImage(const extensions::UiNode& node, const ExtensionControlVi
 }
 
 void DrawExtensionMenuPreview(const extensions::UiNode& node, const ExtensionControlVisual& visual,
-                              Compositor& compositor, fluent::Painter& painter, const Theme& theme) {
+                              Compositor& compositor, glass::Painter& painter, const Theme& theme) {
     const auto bounds = visual.bounds;
     const float scale = (std::max)(0.25f, visual.scale);
     float y = bounds.top;
@@ -1200,7 +1200,7 @@ void DrawExtensionMenuPreview(const extensions::UiNode& node, const ExtensionCon
         return;
     }
     if (node.menu.empty()) {
-        painter.DrawText(L"-", card, compositor.SmallFormat(), theme.text_secondary, fluent::HorizontalAlignment::Center);
+        painter.DrawText(L"-", card, compositor.SmallFormat(), theme.text_secondary, glass::HorizontalAlignment::Center);
         return;
     }
 
@@ -1216,7 +1216,7 @@ void DrawExtensionMenuPreview(const extensions::UiNode& node, const ExtensionCon
         const auto item_text = WideExtra(item.text);
         const auto item_shortcut = WideExtra(item.shortcut);
         const auto item_glyph = WideExtra(item.glyph);
-        fluent::MenuItemSpec spec;
+        glass::MenuItemSpec spec;
         spec.bounds = row;
         spec.text = item_text;
         spec.shortcut = item_shortcut;
@@ -1286,7 +1286,7 @@ bool ExtensionCanvasPoint(const extensions::UiNode& node, D2D1_RECT_F bounds, fl
 }
 
 float MeasureExtensionExtraControl(const extensions::UiNode& node, float width, float scale,
-    fluent::Painter& painter) {
+    glass::Painter& painter) {
     float height = 0;
     switch (node.type) {
     case UiNodeType::TrayCard: height = 76 * scale; break;
@@ -1358,7 +1358,7 @@ int HitExtensionExtraControlPart(const extensions::UiNode& node, D2D1_RECT_F bou
     return 0;
 }
 bool DrawExtensionExtraControl(const extensions::UiNode& node, const ExtensionControlVisual& visual,
-    Compositor& compositor, fluent::Painter& painter, const Theme& theme) {
+    Compositor& compositor, glass::Painter& painter, const Theme& theme) {
     const auto text = WideExtra(node.text), glyph = WideExtra(node.glyph), detail = WideExtra(node.detail);
     const auto summary = WideExtra(node.summary);
     const auto bounds = visual.bounds;
@@ -1380,7 +1380,7 @@ bool DrawExtensionExtraControl(const extensions::UiNode& node, const ExtensionCo
         DrawExtensionMenuPreview(node, visual, compositor, painter, theme);
         return true;
     case UiNodeType::TrayCard: {
-        fluent::TrayCardSpec spec;
+        glass::TrayCardSpec spec;
         spec.bounds = bounds; spec.summary = summary.empty() ? text : summary; spec.detail = detail;
         spec.item_count = node.item_count; spec.move_intent = node.move_intent; spec.state = state;
         painter.DrawTrayCard(spec);
@@ -1388,7 +1388,7 @@ bool DrawExtensionExtraControl(const extensions::UiNode& node, const ExtensionCo
     }
     case UiNodeType::CommandSearch: {
         const auto placeholder = WideExtra(node.placeholder), keycap = WideExtra(node.keycap);
-        fluent::CommandSearchBoxSpec spec;
+        glass::CommandSearchBoxSpec spec;
         spec.bounds = bounds; spec.placeholder = placeholder; spec.keycap = keycap; spec.state = state;
         spec.hosted_edit = true;
         spec.suppress_text = visual.window && (GetWindowTextLengthW(visual.window) > 0 || state.focused);
@@ -1396,14 +1396,14 @@ bool DrawExtensionExtraControl(const extensions::UiNode& node, const ExtensionCo
         return true;
     }
     case UiNodeType::SidebarSection: {
-        fluent::SidebarSectionHeaderSpec spec;
+        glass::SidebarSectionHeaderSpec spec;
         spec.bounds = bounds; spec.text = text; spec.glyph = glyph; spec.state = state;
         spec.expanded = state.checked;
         painter.DrawSidebarSectionHeader(spec);
         return true;
     }
     case UiNodeType::DriveItem: {
-        fluent::DriveSidebarItemSpec spec;
+        glass::DriveSidebarItemSpec spec;
         spec.bounds = bounds; spec.name = text; spec.detail = detail; spec.glyph = glyph; spec.state = state;
         spec.capacity = node.capacity / 100.0f;
         spec.free_bytes = node.free_bytes < 0 ? kCapacityUnknownFree : static_cast<uint64_t>(node.free_bytes);
@@ -1414,7 +1414,7 @@ bool DrawExtensionExtraControl(const extensions::UiNode& node, const ExtensionCo
     }
     case UiNodeType::PaneHeader: {
         const auto filter = WideExtra(node.filter_text);
-        fluent::PaneHeaderSpec spec;
+        glass::PaneHeaderSpec spec;
         spec.bounds = bounds; spec.title = text; spec.summary = summary; spec.filter_text = filter;
         spec.filter_state = spec.sort_state = state;
         spec.filter_state.enabled = state.enabled && !node.filter_command.empty();
@@ -1429,7 +1429,7 @@ bool DrawExtensionExtraControl(const extensions::UiNode& node, const ExtensionCo
     case UiNodeType::FileRow: {
         const auto modified = WideExtra(node.modified), type = WideExtra(node.file_type);
         const auto size = WideExtra(node.file_size), status = WideExtra(node.status_text);
-        fluent::FileRowContentSpec spec;
+        glass::FileRowContentSpec spec;
         spec.bounds = bounds; spec.name = text; spec.modified = modified; spec.type = type;
         spec.size = size; spec.glyph = glyph; spec.status = status; spec.state = state;
         spec.state.selected = state.selected || node.selected; spec.cut = node.cut; spec.status_kind = BadgeKind(node.badge_kind);
@@ -1445,7 +1445,7 @@ bool DrawExtensionExtraControl(const extensions::UiNode& node, const ExtensionCo
     }
     case UiNodeType::StagingTray: {
         const auto helper = WideExtra(node.helper), count = WideExtra(node.count_label), action = WideExtra(node.action_text);
-        fluent::StagingTrayPanelSpec spec;
+        glass::StagingTrayPanelSpec spec;
         spec.bounds = bounds; spec.title = text; spec.helper = helper; spec.count_label = count;
         spec.action_text = action; spec.item_count = node.item_count; spec.state = state;
         spec.action_hovered = state.hovered && visual.hover_part == 0;
@@ -1454,14 +1454,14 @@ bool DrawExtensionExtraControl(const extensions::UiNode& node, const ExtensionCo
         return true;
     }
     case UiNodeType::StagingItem: {
-        fluent::StagingItemSpec spec;
+        glass::StagingItemSpec spec;
         spec.bounds = bounds; spec.name = text; spec.state = state; spec.missing = node.missing;
         painter.DrawStagingItem(spec);
         return true;
     }
     case UiNodeType::StatusBar: {
         const auto center = WideExtra(node.center_text), right = WideExtra(node.right_text);
-        fluent::StatusBarSpec spec;
+        glass::StatusBarSpec spec;
         spec.bounds = bounds; spec.left_text = text; spec.center_text = center; spec.right_text = right;
         spec.ready = node.ready;
         painter.DrawStatusBar(spec);
@@ -1471,10 +1471,10 @@ bool DrawExtensionExtraControl(const extensions::UiNode& node, const ExtensionCo
         painter.DrawTooltip(bounds, text);
         return true;
     case UiNodeType::TitleBarButton: {
-        const auto role = node.title_bar_role == "minimize" ? fluent::TitleBarButtonRole::Minimize
-            : node.title_bar_role == "maximize" ? fluent::TitleBarButtonRole::Maximize
-            : node.title_bar_role == "restore" ? fluent::TitleBarButtonRole::Restore
-            : node.title_bar_role == "close" ? fluent::TitleBarButtonRole::Close : fluent::TitleBarButtonRole::Custom;
+        const auto role = node.title_bar_role == "minimize" ? glass::TitleBarButtonRole::Minimize
+            : node.title_bar_role == "maximize" ? glass::TitleBarButtonRole::Maximize
+            : node.title_bar_role == "restore" ? glass::TitleBarButtonRole::Restore
+            : node.title_bar_role == "close" ? glass::TitleBarButtonRole::Close : glass::TitleBarButtonRole::Custom;
         painter.DrawTitleBarButton(bounds, role, glyph, state);
         return true;
     }

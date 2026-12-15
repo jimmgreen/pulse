@@ -101,9 +101,9 @@ D2D1_RECT_F ExtensionDataView::Body() const {
         body.bottom = (std::max)(body.top, body.bottom - 14 * scale_);
     return body;
 }
-fluent::ScrollbarSpec ExtensionDataView::Bar(bool horizontal) const {
+glass::ScrollbarSpec ExtensionDataView::Bar(bool horizontal) const {
     const auto body = Body();
-    fluent::ScrollbarSpec bar;
+    glass::ScrollbarSpec bar;
     bar.horizontal = horizontal;
     bar.expand_progress = 1;
     bar.viewport = horizontal ? D2D1::RectF(body.left, body.bottom, body.right, bounds_.bottom)
@@ -267,10 +267,10 @@ ExtensionDataView::Event ExtensionDataView::PointerDown(float x, float y) {
         return {};
     for (bool horizontal : {false, true}) {
         const auto bar = Bar(horizontal);
-        if (bar.content_extent > bar.viewport_extent && fluent::ScrollbarHitTest(bar, x, y)) {
-            const auto thumb = fluent::ScrollbarThumbRect(bar, scale_);
+        if (bar.content_extent > bar.viewport_extent && glass::ScrollbarHitTest(bar, x, y)) {
+            const auto thumb = glass::ScrollbarThumbRect(bar, scale_);
             drag_axis_ = horizontal ? 2 : 1;
-            grab_ = fluent::ScrollbarGrabOffset(horizontal ? thumb.left : thumb.top,
+            grab_ = glass::ScrollbarGrabOffset(horizontal ? thumb.left : thumb.top,
                                                 horizontal ? thumb.right - thumb.left : thumb.bottom - thumb.top,
                                                 horizontal ? x : y);
             return PointerMove(x, y);
@@ -302,8 +302,8 @@ ExtensionDataView::Event ExtensionDataView::PointerMove(float x, float y) {
         return {};
     const bool horizontal = drag_axis_ == 2;
     const auto bar = Bar(horizontal);
-    const auto thumb = fluent::ScrollbarThumbRect(bar, scale_);
-    const auto offset = fluent::ScrollbarDragOffset(
+    const auto thumb = glass::ScrollbarThumbRect(bar, scale_);
+    const auto offset = glass::ScrollbarDragOffset(
         horizontal ? bar.viewport.left : bar.viewport.top,
         horizontal ? bar.viewport.right - bar.viewport.left : bar.viewport.bottom - bar.viewport.top,
         horizontal ? thumb.right - thumb.left : thumb.bottom - thumb.top,
@@ -390,8 +390,8 @@ ExtensionDataView::Event ExtensionDataView::KeyDown(WPARAM key) {
         next += direction;
     return SelectIndex(next);
 }
-void ExtensionDataView::Draw(fluent::Painter &painter, Compositor &compositor, const Theme &theme,
-                             const fluent::ControlState &state) {
+void ExtensionDataView::Draw(glass::Painter &painter, Compositor &compositor, const Theme &theme,
+                             const glass::ControlState &state) {
     drawn_rows_ = 0;
     auto *dc = compositor.Dc();
     if (!dc || bounds_.right <= bounds_.left || bounds_.bottom <= bounds_.top)
@@ -405,7 +405,7 @@ void ExtensionDataView::Draw(fluent::Painter &painter, Compositor &compositor, c
             break;
         ++drawn_rows_;
         const auto &row = rows_[index];
-        fluent::ListRowSpec spec;
+        glass::ListRowSpec spec;
         spec.bounds = D2D1::RectF(body.left, top, body.right, top + RowHeight());
         spec.state = state;
         spec.state.enabled = state.enabled && row.data->enabled;
@@ -449,12 +449,12 @@ void ExtensionDataView::Draw(fluent::Painter &painter, Compositor &compositor, c
         for (size_t i = 0; i < node_.data_columns.size(); ++i) {
             const auto &column = node_.data_columns[i];
             const auto text = WideData(column.text);
-            fluent::ColumnHeaderSpec spec;
+            glass::ColumnHeaderSpec spec;
             spec.bounds = D2D1::RectF(left, bounds_.top, left + column.width * scale_, body.top);
             spec.text = text;
             spec.state.enabled = state.enabled;
             if (sort_column_ == static_cast<int>(i))
-                spec.sort = sort_descending_ ? fluent::SortDirection::Descending : fluent::SortDirection::Ascending;
+                spec.sort = sort_descending_ ? glass::SortDirection::Descending : glass::SortDirection::Ascending;
             painter.DrawColumnHeader(spec);
             left = spec.bounds.right;
         }

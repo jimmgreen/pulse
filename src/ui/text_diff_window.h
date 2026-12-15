@@ -5,7 +5,7 @@
 // side-by-side or unified diff with character highlights, minimap, status bar.
 
 #include "ui_compositor.h"
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "../app/text_diff.h"
 
 #include <atomic>
@@ -96,7 +96,7 @@ private:
 
     HWND hwnd_ = nullptr;
     Compositor compositor_;
-    fluent::Painter painter_;
+    glass::Painter painter_;
     float scale_ = 1.0f;
     bool dark_ = false;
     D2D1_COLOR_F accent_{0.0f, 0.47f, 0.83f, 1.0f};

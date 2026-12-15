@@ -41,6 +41,10 @@
 #include "known_extensions.h"
 
 namespace pulse::ui {
+// 旧名 fluent:: 已改为 glass::（glass_painter.h，只画液态玻璃库控件）。别人尚未提交的
+// ui_settings_core.cpp 还写着 fluent::，这一行只为它保留；那份改动落地后删除。
+namespace fluent = glass;
+
 
 namespace {
 
@@ -755,7 +759,7 @@ void ClearTextWidthCache() {
 
     struct SidebarFavoritesLayout {
         D2D1_RECT_F viewport{}, clip{};
-        fluent::ScrollbarSpec bar{};
+        glass::ScrollbarSpec bar{};
     };
 
     struct SidebarSpace {
@@ -796,13 +800,13 @@ void ClearTextWidthCache() {
 
     // on_right (侧边栏位置 右侧): the bar hugs the sidebar's inner (left) edge;
     // at the outer edge it would sit under the window's resize border.
-    fluent::ScrollbarSpec SidebarScrollbarSpec(const WindowViewModel& vm,
+    glass::ScrollbarSpec SidebarScrollbarSpec(const WindowViewModel& vm,
                                                const D2D1_RECT_F& sb, float scale, bool on_right = false) {
         SidebarMetrics m = MakeSidebarMetrics(scale);
         m.available_width = sb.right - sb.left - 2.0f * m.pad;
         const float tray_height = std::min(ExpandedTrayHeight(vm, m), TrayHeightCap(vm, sb, scale));
         const float bottom = std::max(sb.top, sb.bottom - tray_height - 2.0f * TrayGap(tray_height, m));
-        fluent::ScrollbarSpec bar;
+        glass::ScrollbarSpec bar;
         bar.viewport = on_right ? D2D1::RectF(sb.left + 2.0f * scale, sb.top, sb.left + 12.0f * scale, bottom)
                                 : D2D1::RectF(sb.right - 12.0f * scale, sb.top, sb.right - 2.0f * scale, bottom);
         bar.viewport_extent = bottom - sb.top;
@@ -1408,17 +1412,17 @@ void ClearTextWidthCache() {
         std::wstring labels[2];
         HitTestResult::Region regions[2] = {HitTestResult::None, HitTestResult::None};
         int indices[2] = {-1, -1};
-        fluent::InfoBarSpec bar{};
+        glass::InfoBarSpec bar{};
     };
 
     void BuildPaneBanner(const PaneViewModel& pane, const D2D1_RECT_F& bounds, int pane_index,
                          PaneBannerParts& out) {
         out.bar.bounds = bounds;
-        out.bar.kind = static_cast<fluent::InfoBarKind>(std::clamp(pane.banner_kind, 0, 4));
+        out.bar.kind = static_cast<glass::InfoBarKind>(std::clamp(pane.banner_kind, 0, 4));
         out.bar.show_close = false;
         if (pane.compare_active && !pane.is_content_search) {
             // Counts are drawn as colored chips by the caller, so narrow panes still fit.
-            out.bar.kind = fluent::InfoBarKind::Neutral;
+            out.bar.kind = glass::InfoBarKind::Neutral;
             out.labels[0] = pulse::l10n::Get(pane.compare_diff_only ? pulse::l10n::StringId::CompareShowAll
                                                                     : pulse::l10n::StringId::CompareDiffOnly);
             out.labels[1] = pulse::l10n::Get(pulse::l10n::StringId::CompareExit);
@@ -1559,7 +1563,7 @@ void ClearTextWidthCache() {
     inline constexpr int kSearchFilterOrder[5] = {4, 0, 1, 2, 3};
     inline constexpr const wchar_t* kSearchAdvancedGlyph = L"\xE9E9";
 
-    void SearchFilterChipWidthsPx(const fluent::Painter& painter, float scale,
+    void SearchFilterChipWidthsPx(const glass::Painter& painter, float scale,
                                   const std::wstring labels[5], float widths[5]) {
         const float cap = 220.0f * scale;
         const float min_w = 32.0f * scale;
@@ -2647,18 +2651,18 @@ StatusBarMetrics MakeStatusBarMetrics(const WindowViewModel& vm, const D2D1_RECT
     return m;
 }
 
-fluent::BadgeKind IndexVolumeBadgeKind(const std::wstring& state) {
+glass::BadgeKind IndexVolumeBadgeKind(const std::wstring& state) {
     // `state` is the Simplified text reported by the index service (the view
     // model keeps it next to the localized label); Traditional is accepted too.
     const auto has = [&state](const wchar_t* simplified) {
         return state.find(simplified) != std::wstring::npos ||
                state.find(pulse::l10n::Cn(simplified)) != std::wstring::npos;
     };
-    if (has(L"失败")) return fluent::BadgeKind::Danger;
-    if (has(L"非 NTFS") || has(L"不支持")) return fluent::BadgeKind::Warning;
-    if (has(L"正在") || has(L"等待")) return fluent::BadgeKind::Accent;
-    if (has(L"就绪") || has(L"实时")) return fluent::BadgeKind::Success;
-    return fluent::BadgeKind::Neutral;
+    if (has(L"失败")) return glass::BadgeKind::Danger;
+    if (has(L"非 NTFS") || has(L"不支持")) return glass::BadgeKind::Warning;
+    if (has(L"正在") || has(L"等待")) return glass::BadgeKind::Accent;
+    if (has(L"就绪") || has(L"实时")) return glass::BadgeKind::Success;
+    return glass::BadgeKind::Neutral;
 }
 
 // Containing folder of a full item path, for the search-results path column.
@@ -3553,7 +3557,7 @@ struct SettingsLayout {
 
 SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                                   float scale, float title_h, float status_h,
-                                  const fluent::Painter* painter);
+                                  const glass::Painter* painter);
 
 namespace {
 
@@ -3584,7 +3588,7 @@ constexpr float kReleaseLineGapDip = 6.0f;
 float ReleaseTextWidth(float row_w, float scale) {
     return (std::max)(40.0f * scale, row_w - (kReleaseTextInsetDip + kReleaseTextRightDip) * scale);
 }
-float ReleaseLineHeight(const fluent::Painter* painter, const std::wstring& line, float width,
+float ReleaseLineHeight(const glass::Painter* painter, const std::wstring& line, float width,
                         float scale) {
     const float h = painter ? painter->MeasureWrappedCaptionHeight(line, width) : 0.0f;
     return h > 0.0f ? h : 20.0f * scale;
@@ -3625,7 +3629,7 @@ inline bool ReleaseLineHeading(const ReleaseNoteView& note, size_t k) {
 }
 
 // The widest tag of the note plus a gap; 0 for an untagged note.
-inline float ReleaseTagColumn(const fluent::Painter* painter, const ReleaseNoteView& note, float scale) {
+inline float ReleaseTagColumn(const glass::Painter* painter, const ReleaseNoteView& note, float scale) {
     float widest = 0.0f;
     for (size_t k = 0; painter && k < note.lines.size(); ++k)
         if (ReleaseLineTagged(note, k))
@@ -3640,7 +3644,7 @@ struct ReleaseLineBox {
     float Total() const { return gap_above + text_h + legend_h; }
 };
 
-inline ReleaseLineBox MeasureReleaseLine(const fluent::Painter* painter, const ReleaseNoteView& note,
+inline ReleaseLineBox MeasureReleaseLine(const glass::Painter* painter, const ReleaseNoteView& note,
                                          size_t k, float text_w, float tag_col,
                                          const ReleaseTagSummary& summary, float scale) {
     ReleaseLineBox box;
@@ -3661,21 +3665,21 @@ inline ReleaseLineBox MeasureReleaseLine(const fluent::Painter* painter, const R
 }
 
 // 新功能 accent, 新设置 purple, 改进 green, 修复 amber; high contrast keeps system colours.
-inline void StyleReleaseBadge(fluent::BadgeSpec& spec, ReleaseTag tag, bool dark, bool high_contrast) {
+inline void StyleReleaseBadge(glass::BadgeSpec& spec, ReleaseTag tag, bool dark, bool high_contrast) {
     spec.use_custom_colors = false;
     switch (tag) {
-    case ReleaseTag::New: spec.kind = fluent::BadgeKind::Accent; break;
-    case ReleaseTag::Improved: spec.kind = fluent::BadgeKind::Success; break;
-    case ReleaseTag::Fixed: spec.kind = fluent::BadgeKind::Warning; break;
+    case ReleaseTag::New: spec.kind = glass::BadgeKind::Accent; break;
+    case ReleaseTag::Improved: spec.kind = glass::BadgeKind::Success; break;
+    case ReleaseTag::Fixed: spec.kind = glass::BadgeKind::Warning; break;
     case ReleaseTag::Setting:
-        spec.kind = high_contrast ? fluent::BadgeKind::Accent : fluent::BadgeKind::Neutral;
+        spec.kind = high_contrast ? glass::BadgeKind::Accent : glass::BadgeKind::Neutral;
         if (!high_contrast) {
             spec.use_custom_colors = true;
             spec.custom_background = dark ? D2D1::ColorF(0x352A55) : D2D1::ColorF(0xEEE6FF);
             spec.custom_foreground = dark ? D2D1::ColorF(0xC9AEFF) : D2D1::ColorF(0x6B2FD6);
         }
         break;
-    default: spec.kind = fluent::BadgeKind::Neutral; break;
+    default: spec.kind = glass::BadgeKind::Neutral; break;
     }
 }
 
@@ -4098,7 +4102,7 @@ D2D1_RECT_F ChangeTitleRect(const D2D1_RECT_F& bounds, float text_right, float h
     const float left = std::min(text_right - width, bounds.left + 14.0f * scale + title_inset + title_width);
     return D2D1::RectF(left, bounds.top, left + width, bounds.top + height);
 }
-void DrawChangeBadge(Compositor* compositor, fluent::Painter&, const ChangeBadge& badge,
+void DrawChangeBadge(Compositor* compositor, glass::Painter&, const ChangeBadge& badge,
                      D2D1_RECT_F rc, const Theme& theme, float scale) {
     if (!HasChangeBadge(badge) || rc.right <= rc.left) return;
     auto* dc = compositor->Dc();

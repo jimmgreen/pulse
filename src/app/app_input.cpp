@@ -1635,7 +1635,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 float maxScroll = 0.0f;
                 // The shared drag rule: the thumb stays where it was grabbed.
                 auto dragV = [&] {
-                    return ui::fluent::ScrollbarDragOffset(track.top, track.bottom - track.top,
+                    return ui::glass::ScrollbarDragOffset(track.top, track.bottom - track.top,
                         thumb.bottom - thumb.top, maxScroll, static_cast<float>(my), s->scrollbarGrabOffset);
                 };
                 if (s->scrollbarSettings) {
@@ -1657,7 +1657,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     RequestInteractiveDragFrame(*s, false);
                 } else if (!s->scrollbarSidebar && s->scrollbarHorizontal &&
                     HorizontalScrollbarGeometry(*s, dragVm.pane, track, thumb, maxScroll)) {
-                    tab->scroll_x = ui::fluent::ScrollbarDragOffset(track.left, track.right - track.left,
+                    tab->scroll_x = ui::glass::ScrollbarDragOffset(track.left, track.right - track.left,
                         thumb.right - thumb.left, maxScroll, static_cast<float>(mx), s->scrollbarGrabOffset);
                     RequestInteractiveDragFrame(*s, false);
                 } else if (!s->scrollbarSidebar && !s->scrollbarHorizontal &&
@@ -2976,9 +2976,9 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
                 const float thumbStart = horizontal ? thumb.left : thumb.top;
                 const float thumbLength = horizontal ? thumb.right - thumb.left : thumb.bottom - thumb.top;
                 const bool outside = pointer < thumbStart || pointer >= thumbStart + thumbLength;
-                s->scrollbarGrabOffset = ui::fluent::ScrollbarGrabOffset(thumbStart, thumbLength, pointer);
+                s->scrollbarGrabOffset = ui::glass::ScrollbarGrabOffset(thumbStart, thumbLength, pointer);
                 if (outside) {
-                    const float value = ui::fluent::ScrollbarDragOffset(horizontal ? track.left : track.top,
+                    const float value = ui::glass::ScrollbarDragOffset(horizontal ? track.left : track.top,
                         horizontal ? track.right - track.left : track.bottom - track.top,
                         thumbLength, maxScroll, pointer, s->scrollbarGrabOffset);
                     if (s->scrollbarSettings) s->settings.SetScroll(value, maxScroll);

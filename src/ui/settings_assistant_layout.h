@@ -37,8 +37,8 @@ inline const std::wstring& ConnBadge(const AssistantPageView& v) {
     using I = l10n::StringId;
     return T(v.conn == AsstConn::Failed ? I::AsstBadgeFailed : I::AiConnStatusOn);
 }
-inline fluent::BadgeKind ConnBadgeKind(const AssistantPageView& v) {
-    return v.conn == AsstConn::Failed ? fluent::BadgeKind::Danger : fluent::BadgeKind::Success;
+inline glass::BadgeKind ConnBadgeKind(const AssistantPageView& v) {
+    return v.conn == AsstConn::Failed ? glass::BadgeKind::Danger : glass::BadgeKind::Success;
 }
 // The header's buttons, right to left.
 inline int HeadButtons(const AssistantPageView& v, l10n::StringId (&out)[3], int (&targets)[3]) {
@@ -105,9 +105,9 @@ inline const std::wstring& VoiceBadge(const AssistantPageView& v) {
     if (v.voice_stage != AsstVoiceStage::Set && !v.voice_saved) return T(I::NotSet);
     return T(v.voice_has_key ? I::AsstVoiceSetBadge : I::AsstVoiceNoKey);
 }
-inline fluent::BadgeKind VoiceBadgeKind(const AssistantPageView& v) {
-    if (v.voice_stage != AsstVoiceStage::Set && !v.voice_saved) return fluent::BadgeKind::Neutral;
-    return v.voice_has_key ? fluent::BadgeKind::Success : fluent::BadgeKind::Warning;
+inline glass::BadgeKind VoiceBadgeKind(const AssistantPageView& v) {
+    if (v.voice_stage != AsstVoiceStage::Set && !v.voice_saved) return glass::BadgeKind::Neutral;
+    return v.voice_has_key ? glass::BadgeKind::Success : glass::BadgeKind::Warning;
 }
 // The service drop-down's text: 选择服务… until one is picked.
 inline const std::wstring& VoiceChoice(const AssistantPageView& v) {
@@ -156,7 +156,7 @@ inline const std::wstring& McpBadge(const AssistantPageView& v) {
 } // namespace asst_text
 
 inline float LayoutSettingsAssistant(SettingsLayout& l, const WindowViewModel& vm, float s, float y,
-                                     const fluent::Painter* painter) {
+                                     const glass::Painter* painter) {
     using I = l10n::StringId;
     AssistantPageLayout& o = l.assistant;
     o = {};
@@ -304,7 +304,7 @@ inline float LayoutSettingsAssistant(SettingsLayout& l, const WindowViewModel& v
             const float slider_w = (std::clamp)(field_w - value_w - gap, 128.0f * s, 200.0f * s);
             o.think_row = row(asst_text::ThinkCaption(v), inner_right - value_w - gap - slider_w);
             o.think_value = place(o.think_row, inner_right, value_w, 24.0f);
-            o.think_slider = place(o.think_row, inner_right - value_w - gap, slider_w, fluent::StepSliderHeight(s) / s);
+            o.think_slider = place(o.think_row, inner_right - value_w - gap, slider_w, glass::StepSliderHeight(s) / s);
         } else if (v.think == AsstThink::Toggle) {
             o.think_row = row(asst_text::ThinkCaption(v), inner_right - 42.0f * s);
             o.think_toggle = place(o.think_row, inner_right, 42.0f * s);
@@ -355,7 +355,7 @@ inline float LayoutSettingsAssistant(SettingsLayout& l, const WindowViewModel& v
                 o.think_value = place(controls, inner_right, o.think_value.right-o.think_value.left, 24);
             if (o.think_slider.right > o.think_slider.left)
                 o.think_slider = place(controls, o.think_value.left-12*s, o.think_value.left-second-66*s,
-                                       fluent::StepSliderHeight(s)/s);
+                                       glass::StepSliderHeight(s)/s);
             if (o.think_toggle.right > o.think_toggle.left)
                 o.think_toggle = place(controls, second+96*s, 42*s);
             const float key_end = left + w - 16*s;
@@ -549,7 +549,7 @@ inline int HitTestSettingsAssistant(const SettingsLayout& l, const WindowViewMod
     if (in(o.model_buttons[1])) return kAsstModelCancel;
     if (in(o.think_slider)) {
         const int stops = asst_text::ThinkSegments(v);
-        const float at = fluent::StepSliderPositionAt(o.think_slider, stops, x, o.scale);
+        const float at = glass::StepSliderPositionAt(o.think_slider, stops, x, o.scale);
         return kAsstThinkBase + std::clamp(static_cast<int>(std::lround(at)), 0, stops - 1);
     }
     if (in(o.think_toggle)) return kAsstThinkToggle;

@@ -229,7 +229,7 @@ void ExerciseTabStyleAndWheel(AppState& s) {
         const auto vm = BuildVm(s, false);
         const D2D1_RECT_F wide = D2D1::RectF(0, 0, static_cast<float>(s.compositor.Width()),
                                               static_cast<float>(s.compositor.Height()));
-        ui::fluent::Painter painter(&s.compositor);
+        ui::glass::Painter painter(&s.compositor);
         painter.SetScale(s.scale);
         const auto lay_wide = ui::MakeSettingsLayout(vm, wide, s.scale, s.renderer.TitleBarHeight(), 28.0f * s.scale, &painter);
         const auto& c0 = lay_wide.tab_active_style_choices[0];

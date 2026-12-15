@@ -26,7 +26,7 @@
 #include "../ops/clipboard.h"
 #include "quick_preview_sizing.h"
 #include "../common/transport_preview.h"
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "lumatext_renderer.h"
 #include "syntax_highlight.h"
 #include "typography.h"
@@ -2452,7 +2452,7 @@ void QuickPreviewWindow::DrawFindBar(ID2D1DeviceContext* dc, const D2D1_RECT_F& 
     ComPtr<ID2D1SolidColorBrush> fill;
     dc->CreateSolidColorBrush(ThemePackColorOr("surfaceSheet", dark_, dark_ ? D2D1::ColorF(0x1F1F1F) : D2D1::ColorF(0xEDEDED)), &fill);
     if (fill.get()) dc->FillRectangle(bar, fill.get());
-    fluent::TextFieldSpec field{};
+    glass::TextFieldSpec field{};
     field.bounds = FindFieldRect();
     field.leading_glyph = kSearchGlyph;
     field.compact_leading_glyph = true;
@@ -3095,9 +3095,9 @@ void QuickPreviewWindow::Render() {
             const float avail = (std::max)(0.0f, height - top - margin * 2.0f);
             const float note_h = (std::min)(find_painter_.InfoNoteHeight(*notice, right - margin), avail);
             if (note_h >= 24.0f * scale_) {
-                fluent::InfoNoteSpec spec{};
+                glass::InfoNoteSpec spec{};
                 spec.bounds = D2D1::RectF(margin, top + margin, right, top + margin + note_h);
-                spec.kind = fluent::InfoBarKind::Informational;
+                spec.kind = glass::InfoBarKind::Informational;
                 spec.text = *notice;
                 find_painter_.DrawInfoNote(spec);
                 preview_notice_height_ = note_h + margin * 2.0f;

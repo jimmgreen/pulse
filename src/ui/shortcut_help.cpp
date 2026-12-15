@@ -1,6 +1,6 @@
 #include "dialog_glass_link.h"
 #include "shortcut_help.h"
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "pulse_glass_style.h"
 #include "window_material.h"
 #include "../common/windows_compat.h"

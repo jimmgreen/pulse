@@ -1,4 +1,4 @@
-#include "../ui/fluent_components.h"
+#include "../ui/glass_painter.h"
 #include "../ui/pulse_glass_color_picker.h"
 #include "../ui/tab_mru_view.h"
 #include "../ui/window_switcher_view.h"
@@ -136,7 +136,7 @@ void ExerciseColorPicker(ID2D1DeviceContext* dc, bool dark, float scale) {
 void ExerciseWidgets(PulseGlassStyle& style, float scale) {
     const auto tint = D2D1::ColorF(0x1770df);
     const auto draw = [&](GlassWidget kind, float x, float y, float w, float h, int state) {
-        fluent::ControlState control{};
+        glass::ControlState control{};
         control.checked = state == 1 || state == 2;
         control.hovered = state == 1;
         control.pressed = state == 2;
@@ -154,7 +154,7 @@ void ExerciseWidgets(PulseGlassStyle& style, float scale) {
               draw(GlassWidget::Segment, 270, y, 46, 26, state) &&
               draw(GlassWidget::Button, 328, y, 56, 26, state), "slider, segment, button states");
     }
-    fluent::ControlState moving{};
+    glass::ControlState moving{};
     moving.checked = true;
     moving.check_progress = 0.5f;
     Check(style.Widget(GlassWidget::Switch, {440, 100, 482, 122}, moving, tint), "mid-transition liquid switch");

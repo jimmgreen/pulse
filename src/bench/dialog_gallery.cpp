@@ -14,7 +14,7 @@
 #include "../app/extensions/transfer_confirmation.h"
 #include "../ui/confirm_dialog.h"
 #include "../ui/confirm_dialog_view.h"
-#include "../ui/fluent_components.h"
+#include "../ui/glass_painter.h"
 
 #include <shellapi.h>
 #include <windows.h>
@@ -49,7 +49,7 @@ Theme ThemeFor(const Variant& v) {
     return v.high_contrast ? MakeHighContrastTheme() : MakeTheme(v.dark, HexColor(0x0078D4));
 }
 
-bool RenderScene(Compositor& compositor, fluent::Painter& painter, const Theme& theme,
+bool RenderScene(Compositor& compositor, glass::Painter& painter, const Theme& theme,
                  bool high_contrast, float scale, int width, int height,
                  const std::wstring& output,
                  const std::function<void()>& draw) {
@@ -188,7 +188,7 @@ int RunGallery(const std::wstring& out_dir, bool transfer_only = false) {
     const float scales[] = {1.0f, 1.5f};
     for (const float scale : scales) {
         compositor.RecreateTextFormats(scale);
-        fluent::Painter painter(&compositor);
+        glass::Painter painter(&compositor);
         painter.SetScale(scale);
         const std::wstring suffix = scale > 1.0f ? L"_150" : L"";
         for (const Variant& variant : kVariants) {

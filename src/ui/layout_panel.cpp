@@ -528,7 +528,7 @@ static void FitGlassSegments(float left, float right, float scale, int count,
     }
 }
 
-static bool DrawGlassSegments(fluent::Painter& painter,
+static bool DrawGlassSegments(glass::Painter& painter,
                               const std::array<D2D1_RECT_F, kLayoutPanelMaxOptions>& items,
                               int count, int selected, std::wstring_view labels = {}) {
     if (!painter.GlassWorkspace()) return false;
@@ -1135,9 +1135,9 @@ void LayoutPanel::Render() {
                        DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING) {
         if (!fmt || txt.empty() || rc.right <= rc.left) return;
         if (optical) {
-            const auto ha = align == DWRITE_TEXT_ALIGNMENT_CENTER ? fluent::HorizontalAlignment::Center
-                : align == DWRITE_TEXT_ALIGNMENT_TRAILING ? fluent::HorizontalAlignment::Right
-                : fluent::HorizontalAlignment::Left;
+            const auto ha = align == DWRITE_TEXT_ALIGNMENT_CENTER ? glass::HorizontalAlignment::Center
+                : align == DWRITE_TEXT_ALIGNMENT_TRAILING ? glass::HorizontalAlignment::Right
+                : glass::HorizontalAlignment::Left;
             painter_.DrawText(txt, rc, fmt, col, ha);
             return;
         }
@@ -1226,7 +1226,7 @@ void LayoutPanel::Render() {
         if (glass && state_.chips.empty()) {
             // 与窗口管理菜单的排列格子同一种做法：格子是库的安静钮（悬停凝出一滴玻璃、选中是静止的
             // 中性胶囊），上面是玻璃屏幕和几扇玻璃小窗示意这种布局（内容区是强调色）。
-            fluent::ControlState st;
+            glass::ControlState st;
             st.hovered = lin > 0.5f;
             st.selected = on;
             if (painter_.Glass().Widget(GlassWidget::Lens, rc, st, theme.accent, static_cast<float>(10 + i), 0, L"arrange")) {
@@ -1344,7 +1344,7 @@ void LayoutPanel::Render() {
         const bool unified = DrawGlassSegments(painter_, rcs, n, state_.segments[static_cast<size_t>(r)], labels);
         if (!unified) painter_.DrawSegmentedTrack(D2D1::RectF(rcs[0].left, top, rcs[static_cast<size_t>(n - 1)].right, top + kSegHeightDip * s));
         for (int k = 0; k < n && !(unified && !labels.empty()); ++k) {
-            fluent::SegmentedItemSpec item{};
+            glass::SegmentedItemSpec item{};
             item.bounds = rcs[static_cast<size_t>(k)];
             const std::wstring text = l10n::Get(kSegmentText[r][k]);
             item.text = text;
@@ -1352,8 +1352,8 @@ void LayoutPanel::Render() {
             item.text_format = seg_.get();
             item.selected_format = seg_bold_.get();
             item.neutral_selected = true;
-            item.position = k == 0 ? fluent::SegmentPosition::First
-                          : k == n - 1 ? fluent::SegmentPosition::Last : fluent::SegmentPosition::Middle;
+            item.position = k == 0 ? glass::SegmentPosition::First
+                          : k == n - 1 ? glass::SegmentPosition::Last : glass::SegmentPosition::Middle;
             item.state.selected = state_.segments[static_cast<size_t>(r)] == k;
             item.state.enabled = (state_.disabled[static_cast<size_t>(r)] & (1u << k)) == 0;
             item.state.checked = item.state.selected;
@@ -1364,7 +1364,7 @@ void LayoutPanel::Render() {
                     painter_.Glass().Draw(GlassPart::Hover, item.bounds, item.state.pressed);
                 painter_.DrawText(text, item.bounds, item.state.selected ? seg_bold_.get() : seg_.get(),
                     !item.state.enabled ? theme.text_disabled : item.state.selected ? theme.text : theme.text_secondary,
-                    fluent::HorizontalAlignment::Center);
+                    glass::HorizontalAlignment::Center);
             } else painter_.DrawTrackSegment(item);
         }
     }
@@ -1396,7 +1396,7 @@ void LayoutPanel::Render() {
     {
         brush_->SetColor(theme.stroke_divider);
         dc->FillRectangle(D2D1::RectF(cl + line_w, footer_y_, w - line_w, footer_y_ + line_w), brush_.get());
-        fluent::ButtonSpec more{};
+        glass::ButtonSpec more{};
         more.bounds = more_rc_;
         const std::wstring more_text = l10n::Get(Sid::LayoutPanelMoreSettings);
         more.text = more_text;
@@ -1405,12 +1405,12 @@ void LayoutPanel::Render() {
         more.state.hovered = hover_.kind == HitKind::MoreSettings;
         more.state.pressed = more.state.hovered && pressed_.kind == HitKind::MoreSettings;
         painter_.DrawButton(more);
-        fluent::ButtonSpec edit{};
+        glass::ButtonSpec edit{};
         edit.bounds = edit_rc_;
         const std::wstring edit_text = l10n::Get(Sid::UilEditLayoutBtn);
         edit.text = edit_text;
         edit.glyph = L"\xE8AC";
-        edit.kind = fluent::ButtonKind::Primary;
+        edit.kind = glass::ButtonKind::Primary;
         edit.text_format = lead_bold_.get();
         edit.state.hovered = hover_.kind == HitKind::Edit;
         edit.state.pressed = edit.state.hovered && pressed_.kind == HitKind::Edit;
@@ -1806,7 +1806,7 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
         const bool unified = DrawGlassSegments(painter_, rcs, n, state_.segments[static_cast<size_t>(r)], labels);
         if (!unified) painter_.DrawSegmentedTrack(D2D1::RectF(rcs[0].left, top, rcs[static_cast<size_t>(n - 1)].right, top + 26.0f * s));
         for (int k = 0; k < n && !(unified && !labels.empty()); ++k) {
-            fluent::SegmentedItemSpec item{};
+            glass::SegmentedItemSpec item{};
             item.bounds = rcs[static_cast<size_t>(k)];
             const std::wstring text = l10n::Get(kSegmentText[r][k]);
             item.text = text;
@@ -1814,8 +1814,8 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
             item.text_format = seg_.get();
             item.selected_format = seg_bold_.get();
             item.neutral_selected = true;
-            item.position = k == 0 ? fluent::SegmentPosition::First
-                          : k == n - 1 ? fluent::SegmentPosition::Last : fluent::SegmentPosition::Middle;
+            item.position = k == 0 ? glass::SegmentPosition::First
+                          : k == n - 1 ? glass::SegmentPosition::Last : glass::SegmentPosition::Middle;
             item.state.selected = state_.segments[static_cast<size_t>(r)] == k;
             item.state.enabled = (state_.disabled[static_cast<size_t>(r)] & (1u << k)) == 0;
             item.state.checked = item.state.selected;
@@ -1826,7 +1826,7 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
                     painter_.Glass().Draw(GlassPart::Hover, item.bounds, item.state.pressed);
                 painter_.DrawText(text, item.bounds, item.state.selected ? seg_bold_.get() : seg_.get(),
                     !item.state.enabled ? theme.text_disabled : item.state.selected ? theme.text : theme.text_secondary,
-                    fluent::HorizontalAlignment::Center);
+                    glass::HorizontalAlignment::Center);
             } else painter_.DrawTrackSegment(item);
         }
     }
@@ -1962,7 +1962,7 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
         brush_->SetColor(theme.stroke_divider);
         dc->FillRectangle(D2D1::RectF(card.left + in, footer_y_, card.right - in, footer_y_ + line_w), brush_.get());
         if (state_.changed > 0) {
-            fluent::ButtonSpec restore{};
+            glass::ButtonSpec restore{};
             restore.bounds = restore_rc_;
             const std::wstring restore_text = l10n::Get(Sid::LayoutPanelRestore);
             restore.text = restore_text;
@@ -1973,7 +1973,7 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
             painter_.DrawButton(restore);
         }
         if (export_rc_.right > export_rc_.left) {
-            fluent::ButtonSpec pack{};
+            glass::ButtonSpec pack{};
             pack.bounds = export_rc_;
             const std::wstring pack_text = l10n::Get(Sid::UilExportPack);
             pack.text = pack_text;
@@ -1983,12 +1983,12 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
             pack.state.pressed = pack.state.hovered && pressed_.kind == HitKind::ExportPack;
             painter_.DrawButton(pack);
         }
-        fluent::ButtonSpec done{};
+        glass::ButtonSpec done{};
         done.bounds = done_rc_;
         const std::wstring done_text = l10n::Get(Sid::ToolbarDone);
         done.text = done_text;
         done.text_format = lead_bold_.get();
-        done.kind = fluent::ButtonKind::Primary;
+        done.kind = glass::ButtonKind::Primary;
         done.state.hovered = hover_.kind == HitKind::Done;
         done.state.pressed = done.state.hovered && pressed_.kind == HitKind::Done;
         painter_.DrawButton(done);

@@ -57,7 +57,7 @@ void MainRenderer::DrawProviderMark(std::string_view id, std::wstring_view name,
         DrawIconText(box.left, box.top, side, side, letter.c_str(), L"", theme.text, 0.62f);
         return;
     }
-    painter_.DrawText(letter, box, compositor_->TextFormat(), theme.text, fluent::HorizontalAlignment::Center);
+    painter_.DrawText(letter, box, compositor_->TextFormat(), theme.text, glass::HorizontalAlignment::Center);
 }
 
 // Settings > AI 助手 (kSettingsPageAssistant). Geometry: LayoutSettingsAssistant;
@@ -106,7 +106,7 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
     const float s = scale_;
     const bool dark = theme.bg.r + theme.bg.g + theme.bg.b < 1.5f;
     const D2D1_COLOR_F success = dark ? D2D1::ColorF(0x45D7A4) : D2D1::ColorF(0x107C5A);
-    const D2D1_COLOR_F danger = painter_.StatusToneColor(fluent::InfoBarKind::Error);
+    const D2D1_COLOR_F danger = painter_.StatusToneColor(glass::InfoBarKind::Error);
     auto hovered = [&](int target) { return IsHovered(vm, H::SettingsAssistant, target); };
     auto text = [&](std::wstring_view value, D2D1_RECT_F r, bool is_small = false) {
         painter_.DrawText(value, r, is_small ? compositor_->SmallFormat() : compositor_->TextFormat(),
@@ -137,16 +137,16 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
         FillRect(dc, brStrokeDivider_.get(), r.left + 16*s, r.bottom, r.right - r.left - 32*s, 1);
     };
     auto button = [&](D2D1_RECT_F r, std::wstring_view label, int target,
-                      fluent::ButtonKind kind = fluent::ButtonKind::Standard, bool enabled = true) {
+                      glass::ButtonKind kind = glass::ButtonKind::Standard, bool enabled = true) {
         if (r.right <= r.left) return;
-        fluent::ControlState state{};
+        glass::ControlState state{};
         state.enabled = enabled;
         state.hovered = enabled && hovered(target);
         painter_.DrawButton({r, label, {}, kind, state});
     };
-    auto badge = [&](D2D1_RECT_F r, std::wstring_view label, fluent::BadgeKind kind) {
+    auto badge = [&](D2D1_RECT_F r, std::wstring_view label, glass::BadgeKind kind) {
         if (r.right <= r.left) return;
-        fluent::BadgeSpec spec;
+        glass::BadgeSpec spec;
         spec.bounds = r;
         spec.text = label;
         spec.kind = kind;
@@ -185,7 +185,7 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
     asst_edit_hint_ = theme.text_secondary;
     auto field = [&](D2D1_RECT_F r, bool focused, AsstField which) {
         if (r.right <= r.left) return;
-        fluent::ControlState state{};
+        glass::ControlState state{};
         state.focused = focused;
         painter_.DrawTextFieldFrame(r, state, true);
         // Text inside the frame: 10 DIP in, clear of the key field's eye.
@@ -203,7 +203,7 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
     card(o.enabled_row);
     head(o.enabled_row, L"\xE713", asst_text::T(I::AsstEnabledTitle), asst_text::T(I::AsstEnabledDesc), o.enabled_toggle.left);
     {
-        fluent::ControlState state{};
+        glass::ControlState state{};
         state.checked = v.enabled;
         state.hovered = hovered(kAsstEnabled);
         painter_.DrawSwitch(o.enabled_toggle, L"", state);
@@ -224,7 +224,7 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
         const D2D1_RECT_F& h = o.head;
         if (v.stage == AsstStage::Pick) {
             head(h, L"\xF5C2", asst_text::HeadTitle(v), asst_text::HeadCaption(v), controls_left_head);
-            if (!v.in_use) badge(o.head_badge, asst_text::T(I::AsstNotConnectedBadge), fluent::BadgeKind::Neutral);
+            if (!v.in_use) badge(o.head_badge, asst_text::T(I::AsstNotConnectedBadge), glass::BadgeKind::Neutral);
         } else {
             DrawProviderMark(v.id, v.name, D2D1::RectF(h.left + 14*s, h.top + 12*s, h.left + 42*s, h.top + 40*s), theme);
             head(h, nullptr, v.name, asst_text::HeadCaption(v), controls_left_head);
@@ -236,7 +236,7 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
         for (int i = 0; i < n; ++i) {
             const bool testing = targets[i] == kAsstTest && v.conn == AsstConn::Testing;
             button(o.head_buttons[i], asst_text::T(testing ? I::AsstConnecting : labels[i]), targets[i],
-                   fluent::ButtonKind::Standard, !testing);
+                   glass::ButtonKind::Standard, !testing);
         }
     }
     if (v.stage == AsstStage::Pick) {
@@ -264,10 +264,10 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
                 name_format = compositor_->SmallFormat();
             painter_.DrawText(FitLine(compositor_, name_format, tile.name, text_w),
                               D2D1::RectF(t.left + 6*s, t.top + 44*s, t.right - 6*s, t.top + 64*s),
-                              name_format, theme.text, fluent::HorizontalAlignment::Center);
+                              name_format, theme.text, glass::HorizontalAlignment::Center);
             painter_.DrawText(FitLine(compositor_, compositor_->SmallFormat(), tile.sub, text_w),
                               D2D1::RectF(t.left + 6*s, t.top + 64*s, t.right - 6*s, t.top + 82*s),
-                              compositor_->SmallFormat(), theme.text_secondary, fluent::HorizontalAlignment::Center);
+                              compositor_->SmallFormat(), theme.text_secondary, glass::HorizontalAlignment::Center);
             if (tile.current) {
                 const auto center = D2D1::Point2F(t.right - 11*s, t.top + 11*s);
                 MakeBrush(dc, theme.accent, brAccent_);
@@ -316,14 +316,14 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
              failed ? &danger : nullptr);
         const bool ready = (!v.needs_key || v.key_typed) && (!v.custom || v.url_typed) && !v.connecting;
         button(o.connect, asst_text::T(v.connecting ? I::AsstConnecting : I::AsstConnectBtn), kAsstConnect,
-               fluent::ButtonKind::Primary, ready);
+               glass::ButtonKind::Primary, ready);
     } else {
         divider_below(o.head);
         if (o.fresh_row.bottom > o.fresh_row.top) {
             // 连接正常 · 120 毫秒 · 读到 12 个模型…: right after connecting.
             const D2D1_RECT_F& r = o.fresh_row;
             const float mid = r.top + 24*s;
-            const D2D1_COLOR_F dot = v.fresh_manual ? painter_.StatusToneColor(fluent::InfoBarKind::Warning) : success;
+            const D2D1_COLOR_F dot = v.fresh_manual ? painter_.StatusToneColor(glass::InfoBarKind::Warning) : success;
             painter_.FillRoundedRect(D2D1::RectF(r.left + 25*s, mid - 4*s, r.left + 33*s, mid + 4*s), 4*s, dot);
             painter_.DrawWrappedCaption(v.fresh, D2D1::Point2F(r.left + 54*s, r.top + 14*s), r.right - 16*s - r.left - 54*s,
                                         theme.text);
@@ -334,10 +334,10 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
              v.model_editing ? o.model_field.left : o.model_choice.left);
         if (v.model_editing) {
             field(o.model_field, true, AsstField::Model);
-            button(o.model_buttons[0], asst_text::T(I::Save), kAsstModelSave, fluent::ButtonKind::Primary);
+            button(o.model_buttons[0], asst_text::T(I::Save), kAsstModelSave, glass::ButtonKind::Primary);
             button(o.model_buttons[1], asst_text::T(I::Cancel), kAsstModelCancel);
         } else if (o.model_choice.right > o.model_choice.left) {
-            fluent::ButtonSpec control{};
+            glass::ButtonSpec control{};
             control.bounds = o.model_choice;
             const std::wstring& placeholder = asst_text::T(I::AsstModelNone);
             control.text = v.model.empty() ? std::wstring_view(placeholder) : std::wstring_view(v.model);
@@ -352,7 +352,7 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
             head(o.think_row, L"\xEA80", asst_text::ThinkTitle(v), asst_text::ThinkCaption(v), o.think_slider.left);
             const int chosen = asst_text::ThinkChecked(v);
             const bool held = v.think_drag >= 0.0f;
-            fluent::StepSliderSpec slider;
+            glass::StepSliderSpec slider;
             slider.bounds = o.think_slider;
             slider.stops = n;
             slider.position = AssistantThinkPosition(n, chosen, v.think_drag);
@@ -364,7 +364,7 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
             divider_below(o.think_row);
         } else if (v.think == AsstThink::Toggle) {
             head(o.think_row, L"\xEA80", asst_text::ThinkTitle(v), asst_text::ThinkCaption(v), o.think_toggle.left);
-            fluent::ControlState state{};
+            glass::ControlState state{};
             state.checked = v.think_chosen > 0;
             state.hovered = hovered(kAsstThinkToggle);
             painter_.DrawSwitch(o.think_toggle, L"", state);
@@ -386,7 +386,7 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
              v.url_editing ? o.url_field.left : o.url_buttons[0].left);
         if (v.url_editing) {
             field(o.url_field, true, AsstField::Url);
-            button(o.url_buttons[0], asst_text::T(I::Save), kAsstUrlSave, fluent::ButtonKind::Primary, v.url_typed);
+            button(o.url_buttons[0], asst_text::T(I::Save), kAsstUrlSave, glass::ButtonKind::Primary, v.url_typed);
             button(o.url_buttons[1], asst_text::T(I::Cancel), kAsstUrlCancel);
         } else {
             button(o.url_buttons[0], asst_text::T(I::AsstEdit), kAsstUrlEdit);
@@ -423,7 +423,7 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
     // A drop-down button with a service's mark (or none) before its text.
     auto choice = [&](D2D1_RECT_F r, std::wstring_view label, int target, std::string_view mark, bool muted = false) {
         if (r.right <= r.left) return;
-        fluent::ButtonSpec control{};
+        glass::ButtonSpec control{};
         control.bounds = r;
         control.drop_down = true;
         control.state.hovered = hovered(target);
@@ -480,7 +480,7 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
         button(o.voice_cancel, asst_text::T(I::Cancel), kAsstVoiceCancel);
         const bool ready = (v.voice_key_typed || v.voice_shared) && (!v.voice_custom || v.voice_url_typed) && !v.voice_testing;
         button(o.voice_connect, asst_text::T(v.voice_testing ? I::AsstConnecting : I::AsstVoiceConnectBtn), kAsstVoiceConnect,
-               fluent::ButtonKind::Primary, ready);
+               glass::ButtonKind::Primary, ready);
     } else if (v.voice_stage == AsstVoiceStage::Set) {
         divider_below(o.voice_head);
         sub_row(o.voice_key_row, asst_text::T(I::AsstKey), asst_text::VoiceKeyCaption(v), o.voice_rekey.left);
@@ -496,15 +496,15 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
                                                 o.voice_pause[2].right, o.voice_pause[2].bottom));
         if (v.voice_pause >= 0 && v.voice_pause < 3) DrawSettingsSegmentPlate(100001, v.voice_pause, o.voice_pause[v.voice_pause]);
         for (int i = 0; i < 3; ++i) {
-            fluent::SegmentedItemSpec item{};
+            glass::SegmentedItemSpec item{};
             item.bounds = o.voice_pause[i];
             item.text = asst_text::PauseLabel(i);
             item.state.checked = i == v.voice_pause;
             item.suppress_plate = item.state.checked;
             item.state.hovered = hovered(kAsstVoicePauseBase + i);
             item.shared_track = true;
-            item.position = i == 0 ? fluent::SegmentPosition::First
-                : i == 2 ? fluent::SegmentPosition::Last : fluent::SegmentPosition::Middle;
+            item.position = i == 0 ? glass::SegmentPosition::First
+                : i == 2 ? glass::SegmentPosition::Last : glass::SegmentPosition::Middle;
             painter_.DrawSegmentedItem(item);
         }
         divider_below(o.voice_pause_row);
@@ -521,7 +521,7 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
     card(o.hist_card);
     head(o.hist_row, L"\xE81C", asst_text::T(I::AiHistSaveRow), asst_text::T(I::AiHistSaveDesc), o.hist_toggle.left);
     {
-        fluent::ControlState state{};
+        glass::ControlState state{};
         state.checked = v.history;
         state.hovered = hovered(kAsstHistToggle);
         painter_.DrawSwitch(o.hist_toggle, L"", state);
@@ -533,15 +533,15 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
                                                 o.hist_keep[3].bottom));
         if (v.history_keep >= 0 && v.history_keep < 4) DrawSettingsSegmentPlate(100002, v.history_keep, o.hist_keep[v.history_keep]);
         for (int i = 0; i < 4; ++i) {
-            fluent::SegmentedItemSpec item{};
+            glass::SegmentedItemSpec item{};
             item.bounds = o.hist_keep[i];
             item.text = asst_text::KeepLabel(i);
             item.state.checked = i == v.history_keep;
             item.suppress_plate = item.state.checked;
             item.state.hovered = hovered(kAsstHistKeepBase + i);
             item.shared_track = true;
-            item.position = i == 0 ? fluent::SegmentPosition::First
-                : i == 3 ? fluent::SegmentPosition::Last : fluent::SegmentPosition::Middle;
+            item.position = i == 0 ? glass::SegmentPosition::First
+                : i == 3 ? glass::SegmentPosition::Last : glass::SegmentPosition::Middle;
             painter_.DrawSegmentedItem(item);
         }
     }
@@ -551,7 +551,7 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
     else painter_.DrawText(asst_text::T(I::AsstMcpSection), o.mcp_section, compositor_->TextFormat(), theme.text);
     card(o.mcp_card);
     head(o.mcp_card, L"\xE99A", asst_text::T(I::AiPackTitle), asst_text::T(I::AsstMcpDesc), o.mcp_button.left);
-    badge(o.mcp_badge, asst_text::McpBadge(v), v.mcp_installed ? fluent::BadgeKind::Success : fluent::BadgeKind::Neutral);
+    badge(o.mcp_badge, asst_text::McpBadge(v), v.mcp_installed ? glass::BadgeKind::Success : glass::BadgeKind::Neutral);
     button(o.mcp_button, asst_text::T(I::AsstMcpManage), kAsstMcp);
     text(asst_text::T(I::AsstMcpMeta), o.mcp_meta, true);
 }

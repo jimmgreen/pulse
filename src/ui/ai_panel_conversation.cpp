@@ -283,7 +283,7 @@ void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewMode
     const auto visible = [&](float y0, float y1) { return y1 > area.top && y0 < area.bottom; };
     // LiquidGlassUI 控件的状态（悬停 / 按下）。
     const auto gstate = [&](AiPanelPart part, int i) {
-        fluent::ControlState st;
+        glass::ControlState st;
         st.hovered = hot(part, i);
         st.pressed = down(part, i);
         return st;
@@ -369,7 +369,7 @@ void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewMode
         }
         const D2D1_COLOR_F fill = style == 1 ? pal.red : pal.accent;
         // 玻璃模式：LiquidGlassUI 的胶囊按钮；主按钮是强调色（危险为红）玻璃，不可用时置灰。
-        fluent::ControlState bst;
+        glass::ControlState bst;
         bst.hovered = h;
         bst.pressed = d;
         bst.enabled = !off;
@@ -479,7 +479,7 @@ void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewMode
     const auto check_box = [&](const D2D1_RECT_F& r, bool on, bool hover, bool pressed, float check) {
         if (pal.glass) {
             // 玻璃模式：LiquidGlassUI 的复选框。
-            fluent::ControlState cs;
+            glass::ControlState cs;
             cs.hovered = hover;
             cs.pressed = pressed;
             cs.checked = on;

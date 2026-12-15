@@ -236,22 +236,22 @@ AiPanelView::Palette MakePalette(const Theme& theme, bool dark) {
 // (light +30%, dark 5.5% white), the resting composer firmer still.
 // 玻璃弹层里的分档滑条（板内不再叠玻璃）：LiquidGlassUI Slider 的静止形态——
 // 4 DIP 淡墨轨道、强调色已选段、档位小点、磨砂白药丸滑块（细线 + 柔影）。
-void DrawSlabStepSlider(const Ctx& c, const fluent::StepSliderSpec& spec, const AiPanelView::Palette& p, bool dark,
+void DrawSlabStepSlider(const Ctx& c, const glass::StepSliderSpec& spec, const AiPanelView::Palette& p, bool dark,
                         float scale) {
     const int count = (std::max)(spec.stops, 2);
     const D2D1_RECT_F& b = spec.bounds;
     const float s = scale;
     const float cy = std::round((b.top + b.bottom) * 0.5f);
-    const float x0 = fluent::StepSliderStopX(b, count, 0.0f, s);
-    const float x1 = fluent::StepSliderStopX(b, count, static_cast<float>(count - 1), s);
-    const float x = fluent::StepSliderStopX(b, count, spec.position, s);
+    const float x0 = glass::StepSliderStopX(b, count, 0.0f, s);
+    const float x1 = glass::StepSliderStopX(b, count, static_cast<float>(count - 1), s);
+    const float x = glass::StepSliderStopX(b, count, spec.position, s);
     const float t = 4.0f * s;
     c.Fill(D2D1::RectF(x0 - t * 0.5f, cy - t * 0.5f, x1 + t * 0.5f, cy + t * 0.5f), t * 0.5f,
            Alpha(p.text, dark ? 0.16f : 0.10f));
     if (x > x0) c.Fill(D2D1::RectF(x0 - t * 0.5f, cy - t * 0.5f, x, cy + t * 0.5f), t * 0.5f, p.accent);
     const float d = 1.5f * s;
     for (int i = 0; i < count; ++i) {
-        const float sx = fluent::StepSliderStopX(b, count, static_cast<float>(i), s);
+        const float sx = glass::StepSliderStopX(b, count, static_cast<float>(i), s);
         if (std::fabs(sx - x) < 10.0f * s) continue;
         c.Fill(D2D1::RectF(sx - d, cy - d, sx + d, cy + d), d,
                sx < x ? Alpha(p.on_accent, 0.85f) : Alpha(p.text, dark ? 0.40f : 0.30f));
@@ -561,7 +561,7 @@ void AiPanelView::DrawHeader(Compositor* compositor, const AiPanelViewModel& vm,
         const bool hot = vm.hover.part == b.part;
         const bool down = hot && vm.pressed.part == b.part;
         const bool on = b.part == AiPanelPart::History && vm.history.open;   // .hb.on
-        fluent::ControlState st;
+        glass::ControlState st;
         st.hovered = hot;
         st.pressed = down;
         st.checked = on;
@@ -649,7 +649,7 @@ void AiPanelView::DrawEmptyState(Compositor* compositor, const AiPanelViewModel&
         shown.bottom = (std::min)(shown.bottom, area.bottom);
         go_settings_ = shown.bottom > shown.top ? shown : D2D1_RECT_F{};
         const bool hot = vm.hover.part == AiPanelPart::GoSettings;
-        fluent::ControlState go_state;
+        glass::ControlState go_state;
         go_state.hovered = hot;
         go_state.pressed = hot && vm.pressed.part == AiPanelPart::GoSettings;
         if (!(pal.glass && GlassControl(GlassWidget::Accent, go, go_state, pal.accent)))
@@ -901,7 +901,7 @@ void AiPanelView::DrawComposer(Compositor* compositor, const AiPanelViewModel& v
         model_fit = std::clamp(model_r - (web_search_.right + 6.0f * s) - model_pad - model_ew, 30.0f * s, model_lw);
 
         const bool add_hot = vm.hover.part == AiPanelPart::AddFiles;
-        fluent::ControlState add_state;
+        glass::ControlState add_state;
         add_state.hovered = add_hot;
         add_state.pressed = add_hot && vm.pressed.part == AiPanelPart::AddFiles;
         if (!(base.glass && GlassControl(GlassWidget::Quiet, add_files_, add_state)) && add_hot)
@@ -914,7 +914,7 @@ void AiPanelView::DrawComposer(Compositor* compositor, const AiPanelViewModel& v
         const bool web_hot = vm.hover.part == AiPanelPart::WebSearch;
         const bool web_on = vm.web_search;
         const D2D1_COLOR_F web_accent = vm.dark ? Mix(pal.accent, pal.text, 0.48f) : pal.accent;
-        fluent::ControlState web_state;
+        glass::ControlState web_state;
         web_state.hovered = web_hot;
         web_state.pressed = web_hot && vm.pressed.part == AiPanelPart::WebSearch;
         web_state.checked = web_on;
@@ -947,7 +947,7 @@ void AiPanelView::DrawComposer(Compositor* compositor, const AiPanelViewModel& v
         else if (vm.send == AiSendState::Busy) { fill = pal.text; ink = pal.card; }
         else if (hot) fill = Mix(pal.accent, pal.text, 0.12f);
         // 玻璃模式：发送是 LiquidGlassUI 的强调色玻璃圆钮，不能发送时是置灰的玻璃钮。
-        fluent::ControlState send_state;
+        glass::ControlState send_state;
         send_state.hovered = hot;
         send_state.enabled = vm.send != AiSendState::Dim;
         bool glass_send = false;
@@ -1004,7 +1004,7 @@ void AiPanelView::DrawComposer(Compositor* compositor, const AiPanelViewModel& v
         const float r = model_right;
         model_button_ = D2D1::RectF(r - w, row_mid - 14.0f * s, r, row_mid + 14.0f * s);
         const bool hot = vm.hover.part == AiPanelPart::ModelButton;
-        fluent::ControlState model_state;
+        glass::ControlState model_state;
         model_state.hovered = hot;
         model_state.checked = vm.menu_open;
         if (!(base.glass && GlassControl(GlassWidget::Quiet, model_button_, model_state)) && (hot || vm.menu_open))
@@ -1094,7 +1094,7 @@ void AiPanelView::DrawEffortMenu(Compositor* compositor, const AiPanelViewModel&
     const float pad_x = 16.0f * s;
     const float top_h = 42.0f * s;        // the level (20) and 「model ›」 (21)
     const float gap = 6.0f * s;
-    const float slider_h = fluent::StepSliderHeight(s);
+    const float slider_h = glass::StepSliderHeight(s);
     const float line_h = 16.0f * s;
     // The line keeps one height for every level, so dragging never resizes.
     const float text_w = w - 2.0f * pad_x;
@@ -1152,7 +1152,7 @@ void AiPanelView::DrawEffortMenu(Compositor* compositor, const AiPanelViewModel&
     const D2D1_RECT_F reset = D2D1::RectF(x1 - rb + 6.0f * s, y - 2.0f * s, x1 + 6.0f * s, y - 2.0f * s + rb);
     const bool can_reset = !fixed && shown != std::clamp(vm.effort_default, 0, (levels ? stops : 2) - 1);
     const bool reset_hot = can_reset && vm.hover.part == AiPanelPart::MenuReset;
-    fluent::ControlState reset_state;
+    glass::ControlState reset_state;
     reset_state.hovered = reset_hot;
     reset_state.pressed = reset_hot && vm.pressed.part == AiPanelPart::MenuReset;
     if (reset_hot && !(glass_ && GlassControl(GlassWidget::Quiet, reset, reset_state)))
@@ -1193,7 +1193,7 @@ void AiPanelView::DrawEffortMenu(Compositor* compositor, const AiPanelViewModel&
     const bool body_hot = vm.hover.part == AiPanelPart::MenuSlider;
     const D2D1_COLOR_F well = Mix(pal.card, pal.text, 0.035f);
     if (levels) {
-        fluent::StepSliderSpec spec;
+        glass::StepSliderSpec spec;
         spec.bounds = control;
         spec.stops = stops;
         spec.position = slider_pos_;
@@ -1208,7 +1208,7 @@ void AiPanelView::DrawEffortMenu(Compositor* compositor, const AiPanelViewModel&
         const float sw = 42.0f * s, sh = 32.0f * s;
         c.Text(vm.effort_toggle_label, formats_.body13,
                D2D1::RectF(control.left + 12.0f * s, control.top, control.right - sw - 16.0f * s, control.bottom), pal.text);
-        fluent::ControlState state{};
+        glass::ControlState state{};
         state.checked = chosen > 0;
         state.hovered = body_hot;
         const float sy = std::round((control.top + control.bottom - sh) * 0.5f);
@@ -1239,13 +1239,13 @@ bool AiPanelView::BeginSliderDrag(float x, float y) {
     if (!In(menu_rect_, x, y) || !In(menu_slider_, x, y) || slider_stops_ < 2) return false;
     slider_drag_ = true;
     slider_anim_ = false;
-    slider_pos_ = fluent::StepSliderPositionAt(menu_slider_, slider_stops_, x, bar_scale_);
+    slider_pos_ = glass::StepSliderPositionAt(menu_slider_, slider_stops_, x, bar_scale_);
     return true;
 }
 
 int AiPanelView::DragSlider(float x) {
     if (!slider_drag_) return -1;
-    slider_pos_ = fluent::StepSliderPositionAt(menu_slider_, slider_stops_, x, bar_scale_);
+    slider_pos_ = glass::StepSliderPositionAt(menu_slider_, slider_stops_, x, bar_scale_);
     return static_cast<int>(std::lround(slider_pos_));
 }
 
@@ -1379,7 +1379,7 @@ AiPanelHit AiPanelView::HitTest(float x, float y) const {
         if (In(menu_reset_, x, y)) return {AiPanelPart::MenuReset, -1};
         if (In(menu_slider_, x, y)) {
             if (slider_stops_ < 2) return {AiPanelPart::MenuSlider, toggle_target_};   // the switch row
-            const float at = fluent::StepSliderPositionAt(menu_slider_, slider_stops_, x, bar_scale_);
+            const float at = glass::StepSliderPositionAt(menu_slider_, slider_stops_, x, bar_scale_);
             return {AiPanelPart::MenuSlider, static_cast<int>(std::lround(at))};
         }
         return hit;
@@ -1457,7 +1457,7 @@ void AiPanelView::DrawBar(int which, const D2D1_RECT_F& viewport, float offset, 
 int AiPanelView::BarAt(float x, float y) const {
     auto in = [&](const D2D1_RECT_F& r) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; };
     if (in(menu_rect_) || in(mic_menu_)) return 0;   // a menu covers the conversation there
-    if (bars_[0].drawn && fluent::ScrollbarHitTest(bars_[0].spec, x, y)) return 1;
+    if (bars_[0].drawn && glass::ScrollbarHitTest(bars_[0].spec, x, y)) return 1;
     return 0;
 }
 
@@ -1468,8 +1468,8 @@ bool AiPanelView::BeginScrollDrag(float x, float y) {
         return hit.part == AiPanelPart::BoxScrollbar && BeginBoxScroll(hit.index, x);
     }
     const Bar& b = bars_[static_cast<size_t>(which - 1)];
-    const D2D1_RECT_F thumb = fluent::ScrollbarThumbRect(b.spec, bar_scale_);
-    drag_grab_ = fluent::ScrollbarGrabOffset(thumb.top, thumb.bottom - thumb.top, y);
+    const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(b.spec, bar_scale_);
+    drag_grab_ = glass::ScrollbarGrabOffset(thumb.top, thumb.bottom - thumb.top, y);
     scroll_drag_ = which;
     scroll_hot_ = which;
     DragScroll(x, y);
@@ -1484,9 +1484,9 @@ bool AiPanelView::DragScroll(float x, float y) {
         scroll_drag_ = 0;   // its view went away (the menu closed)
         return false;
     }
-    const D2D1_RECT_F thumb = fluent::ScrollbarThumbRect(b.spec, bar_scale_);
+    const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(b.spec, bar_scale_);
     const float max = (std::max)(0.0f, b.spec.content_extent - b.spec.viewport_extent);
-    const float v = fluent::ScrollbarDragOffset(b.spec.viewport.top, b.spec.viewport.bottom - b.spec.viewport.top,
+    const float v = glass::ScrollbarDragOffset(b.spec.viewport.top, b.spec.viewport.bottom - b.spec.viewport.top,
                                                 thumb.bottom - thumb.top, max, y, drag_grab_);
     if (std::abs(v - scroll_) < 0.01f && !scroll_anim_) return false;
     scroll_ = v;

@@ -778,16 +778,16 @@ void DesktopOverlayController::PaintPulseControls() {
             const size_t count = gallery_segments_.size();
             for (size_t i = 0; i < count; ++i) {
                 const auto& seg = gallery_segments_[i];
-                ui::fluent::SegmentedItemSpec spec;
+                ui::glass::SegmentedItemSpec spec;
                 spec.bounds = px(seg.rect);
                 spec.text = seg.text;
                 spec.state.selected = seg.selected;
                 spec.state.hovered = seg.hovered;
                 spec.shared_track = true;
-                spec.position = count == 1 ? ui::fluent::SegmentPosition::Single
-                              : i == 0 ? ui::fluent::SegmentPosition::First
-                              : i + 1 == count ? ui::fluent::SegmentPosition::Last
-                                               : ui::fluent::SegmentPosition::Middle;
+                spec.position = count == 1 ? ui::glass::SegmentPosition::Single
+                              : i == 0 ? ui::glass::SegmentPosition::First
+                              : i + 1 == count ? ui::glass::SegmentPosition::Last
+                                               : ui::glass::SegmentPosition::Middle;
                 ui_painter_.DrawSegmentedItem(spec);
             }
         }
@@ -799,11 +799,11 @@ void DesktopOverlayController::PaintPulseControls() {
         const ui::Theme theme = ui::MakeTheme(dark_mode_, MenuColor(accent_argb_));
         if (ui_painter_.BeginFrame(theme)) {
             for (const auto& b : pulse_buttons_) {
-                ui::fluent::ButtonSpec spec;
+                ui::glass::ButtonSpec spec;
                 spec.bounds = D2D1::RectF(std::round(b.rect.left * scale_), std::round(b.rect.top * scale_),
                                           std::round(b.rect.right * scale_), std::round(b.rect.bottom * scale_));
                 spec.text = b.text;
-                spec.kind = b.primary ? ui::fluent::ButtonKind::Primary : ui::fluent::ButtonKind::Standard;
+                spec.kind = b.primary ? ui::glass::ButtonKind::Primary : ui::glass::ButtonKind::Standard;
                 spec.state.hovered = b.hovered;
                 spec.state.enabled = b.enabled;
                 ui_painter_.DrawButton(spec);

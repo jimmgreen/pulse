@@ -38,7 +38,7 @@ bool ValidTarget(const State& s) {
 
 void Populate(HWND hwnd, State& s) {
     std::vector<SnackAction> buttons = s.actions;
-    fluent::Painter painter;
+    glass::Painter painter;
     painter.SetCompositor(&s.compositor);
     painter.SetScale(s.scale);
     painter.BeginFrame(s.theme, IsHighContrast());
@@ -63,7 +63,7 @@ void Populate(HWND hwnd, State& s) {
         button.message = kAction;
         button.wparam = static_cast<WPARAM>(i);
     }
-    s.toast.ShowActionCard(hwnd, fluent::InfoBarKind::Success, s.title, s.detail, std::move(buttons));
+    s.toast.ShowActionCard(hwnd, glass::InfoBarKind::Success, s.title, s.detail, std::move(buttons));
 }
 
 void Draw(HWND hwnd, State& s) {

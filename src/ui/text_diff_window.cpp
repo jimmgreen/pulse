@@ -913,16 +913,16 @@ void TextDiffWindow::Render() {
                     theme.text_secondary);
         }
         if (painter_ok) {
-            auto caption = [&](const D2D1_RECT_F& rc, fluent::TitleBarButtonRole role, Caption id) {
-                fluent::ControlState st{};
+            auto caption = [&](const D2D1_RECT_F& rc, glass::TitleBarButtonRole role, Caption id) {
+                glass::ControlState st{};
                 st.hovered = caption_hover_ == id;
                 st.pressed = caption_pressed_ == id && caption_hover_ == id;
                 painter_.DrawTitleBarButton(rc, role, {}, st);
             };
-            caption(caption_min_, fluent::TitleBarButtonRole::Minimize, Caption::Minimize);
-            caption(caption_max_, IsZoomed(hwnd_) ? fluent::TitleBarButtonRole::Restore
-                                                  : fluent::TitleBarButtonRole::Maximize, Caption::Maximize);
-            caption(caption_close_, fluent::TitleBarButtonRole::Close, Caption::Close);
+            caption(caption_min_, glass::TitleBarButtonRole::Minimize, Caption::Minimize);
+            caption(caption_max_, IsZoomed(hwnd_) ? glass::TitleBarButtonRole::Restore
+                                                  : glass::TitleBarButtonRole::Maximize, Caption::Maximize);
+            caption(caption_close_, glass::TitleBarButtonRole::Close, Caption::Close);
         }
     }
 
@@ -934,24 +934,24 @@ void TextDiffWindow::Render() {
         const D2D1_RECT_F track = D2D1::RectF(mode_split_.left, mode_split_.top,
                                               mode_unified_.right, mode_unified_.bottom);
         painter_.DrawSegmentedTrack(track);
-        fluent::SegmentedItemSpec seg{};
+        glass::SegmentedItemSpec seg{};
         const std::wstring split_text = Str(Sid::DiffSideBySide);
         const std::wstring unified_text = Str(Sid::DiffUnified);
         seg.bounds = mode_split_;
         seg.text = split_text;
         seg.shared_track = true;
-        seg.position = fluent::SegmentPosition::First;
+        seg.position = glass::SegmentPosition::First;
         seg.state.selected = seg.state.checked = !unified_;
         seg.state.hovered = hover_ == Hit::ModeSplit;
         painter_.DrawSegmentedItem(seg);
         seg.bounds = mode_unified_;
         seg.text = unified_text;
-        seg.position = fluent::SegmentPosition::Last;
+        seg.position = glass::SegmentPosition::Last;
         seg.state.selected = seg.state.checked = unified_;
         seg.state.hovered = hover_ == Hit::ModeUnified;
         painter_.DrawSegmentedItem(seg);
         auto check = [&](const D2D1_RECT_F& rc, Sid id, bool on, Hit hit) {
-            fluent::ControlState cs{};
+            glass::ControlState cs{};
             cs.checked = on;
             cs.hovered = hover_ == hit;
             cs.pressed = pressed_ == hit;
@@ -961,7 +961,7 @@ void TextDiffWindow::Render() {
         check(ignore_ws_rc_, Sid::DiffIgnoreWs, options_.ignore_whitespace, Hit::IgnoreWs);
         check(ignore_case_rc_, Sid::DiffIgnoreCase, options_.ignore_case, Hit::IgnoreCase);
         const std::wstring swap_text = Str(Sid::DiffSwap);
-        fluent::ButtonSpec button{};
+        glass::ButtonSpec button{};
         button.bounds = swap_rc_;
         button.text = swap_text;
         button.glyph = L"\xE8AB";
@@ -969,7 +969,7 @@ void TextDiffWindow::Render() {
         button.state.pressed = pressed_ == Hit::Swap;
         painter_.DrawButton(button);
         const bool has_hunks = Ready() && !result_.hunks.empty();
-        fluent::ButtonSpec nav{};
+        glass::ButtonSpec nav{};
         nav.icon_only = true;
         nav.bounds = prev_rc_;
         nav.glyph = L"\xE70E";

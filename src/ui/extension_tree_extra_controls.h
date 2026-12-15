@@ -56,9 +56,9 @@ float ExtensionSettingsRowInlineWidths(const extensions::UiNode& node, float inn
                                             [](const extensions::UiNode&) { return 0.0f; });
 }
 bool DrawExtensionExtraControl(const extensions::UiNode& node, const ExtensionControlVisual& visual,
-    Compositor& compositor, fluent::Painter& painter, const Theme& theme);
+    Compositor& compositor, glass::Painter& painter, const Theme& theme);
 float MeasureExtensionExtraControl(const extensions::UiNode& node, float width, float scale,
-    fluent::Painter& painter);
+    glass::Painter& painter);
 // Theme-aware colour token (text, secondary, accent, success, warning, danger, #RRGGBB...).
 bool ResolveExtensionColorToken(std::string_view token, const Theme& theme, bool dark, D2D1_COLOR_F& out) noexcept;
 // Maps a host-pixel point inside a canvas to its script viewBox units (clamped to the box).

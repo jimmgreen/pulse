@@ -26,7 +26,7 @@ int main() {
     s.settings.SelectPage(1);
     const auto output = std::filesystem::absolute(L"../bench_data/shared-settings");
     std::filesystem::create_directories(output);
-    ui::fluent::Painter painter(&s.compositor);
+    ui::glass::Painter painter(&s.compositor);
     for (const auto* language : {L"zh-CN", L"en-US"}) for (float scale : {1.0f, 1.5f, 2.0f}) {
         l10n::SetLanguage(language); s.scale = scale;
         s.compositor.RecreateTextFormats(scale); s.renderer.SetScale(scale); painter.SetScale(scale);

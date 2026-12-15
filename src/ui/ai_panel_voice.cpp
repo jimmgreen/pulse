@@ -271,7 +271,7 @@ void AiPanelView::DrawVoiceMenu(Compositor* compositor, const AiPanelViewModel& 
         const D2D1_RECT_F sel = D2D1::RectF(x1 - 10.0f * s - bw, y + 8.0f * s, x1 - 10.0f * s, y + 32.0f * s);
         const bool sh = hot(AiPanelPart::VoiceMicPick);
         // 玻璃模式：LiquidGlassUI 板内的胶囊按钮。
-        fluent::ControlState sel_state;
+        glass::ControlState sel_state;
         sel_state.hovered = sh;
         if (glass_ && GlassControl(GlassWidget::Button, sel, sel_state)) {
             c.Stroke(sel, 12.0f * s, Alpha(pal.text, 0.10f));

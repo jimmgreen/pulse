@@ -26,7 +26,7 @@
 #include "../ui/command_icons.h"
 #include "resource.h"
 #include "../ui/empty_state_layout.h"
-#include "../ui/fluent_components.h"
+#include "../ui/glass_painter.h"
 #include "../ui/typography.h"
 #include "../ui/svg_bitmap.h"
 #include "../ui/edit_host.h"
@@ -269,7 +269,7 @@ struct GlobalSearchWindow::Impl {
     float empty_art_scale = 0;
     ui::Compositor compositor;
     ui::PulseGlassStyle search_glass;
-    ui::fluent::Painter painter;
+    ui::glass::Painter painter;
     ui::FluentMenu result_menu;
     bool result_menu_open = false;
     ui::WindowMaterial material;
@@ -2192,7 +2192,7 @@ struct GlobalSearchWindow::Impl {
     bool Hovered(Hot kind, int index = 0) const { return hover_kind == kind && hover_index == index; }
 
     // Search uses render-target DPI, so these rectangles and control sizes are already DIPs.
-    bool GlassControl(ui::GlassWidget widget, D2D1_RECT_F rect, ui::fluent::ControlState state = {},
+    bool GlassControl(ui::GlassWidget widget, D2D1_RECT_F rect, ui::glass::ControlState state = {},
                       D2D1_COLOR_F tint = {}, float value = 0.0f) {
         return !adaptive_glass_active && target.Get() == compositor.Dc() &&
             painter.Glass().Widget(widget, rect, state, tint, value);

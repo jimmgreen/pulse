@@ -258,7 +258,7 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
                                                             static_cast<float>(theme_state_.tab), 3, joined);
         if (!whole) painter_.DrawSegmentedTrack(bar);
         for (int i = 0; i < kTabCount && !whole; ++i) {
-            fluent::SegmentedItemSpec item{};
+            glass::SegmentedItemSpec item{};
             item.bounds = tabs[static_cast<size_t>(i)];
             const std::wstring text = l10n::Get(kTabs[i]);
             item.text = text;
@@ -266,8 +266,8 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
             item.text_format = seg_.get();
             item.selected_format = seg_bold_.get();
             item.neutral_selected = true;
-            item.position = i == 0 ? fluent::SegmentPosition::First
-                          : i == kTabCount - 1 ? fluent::SegmentPosition::Last : fluent::SegmentPosition::Middle;
+            item.position = i == 0 ? glass::SegmentPosition::First
+                          : i == kTabCount - 1 ? glass::SegmentPosition::Last : glass::SegmentPosition::Middle;
             item.state.selected = item.state.checked = theme_state_.tab == i;
             item.state.hovered = hover_.kind == HitKind::ThemeTab && hover_.index == i;
             item.state.pressed = item.state.hovered && pressed_ == hover_;
@@ -431,7 +431,7 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
                 static_cast<float>(theme_state_.tune[r]), options, joined);
             if (!whole) painter_.DrawSegmentedTrack(track);
             for (int k = 0; k < options && !(whole && !joined.empty()); ++k) {
-                fluent::SegmentedItemSpec item{};
+                glass::SegmentedItemSpec item{};
                 item.bounds = rcs[static_cast<size_t>(k)];
                 const std::wstring text = l10n::Get(kTuneText[r][k]);
                 item.text = text;
@@ -439,8 +439,8 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
                 item.text_format = seg_.get();
                 item.selected_format = seg_bold_.get();
                 item.neutral_selected = true;
-                item.position = k == 0 ? fluent::SegmentPosition::First
-                              : k == options - 1 ? fluent::SegmentPosition::Last : fluent::SegmentPosition::Middle;
+                item.position = k == 0 ? glass::SegmentPosition::First
+                              : k == options - 1 ? glass::SegmentPosition::Last : glass::SegmentPosition::Middle;
                 item.state.selected = item.state.checked = theme_state_.tune[static_cast<size_t>(r)] == k;
                 item.state.enabled = (theme_state_.tune_disabled[static_cast<size_t>(r)] & (1u << k)) == 0;
                 item.state.hovered = item.state.enabled && hover_.kind == HitKind::Tune && hover_.index == r && hover_.value == k;
@@ -535,7 +535,7 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
     // .ffoot: 安装主题包… and 更多外观设置 (设置 › 外观; 编辑布局 lives in the 界面 flyout).
     brush_->SetColor(theme.stroke_divider);
     dc->FillRectangle(D2D1::RectF(card_rc.left + line_w, footer_y_, card_rc.right - line_w, footer_y_ + line_w), brush_.get());
-    fluent::ButtonSpec install{};
+    glass::ButtonSpec install{};
     install.bounds = install_rc_;
     const std::wstring install_text = l10n::Get(Sid::ThemeFlyInstall);
     install.text = install_text;
@@ -545,7 +545,7 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
     install.state.hovered = hover_.kind == HitKind::Install;
     install.state.pressed = install.state.hovered && pressed_.kind == HitKind::Install;
     painter_.DrawButton(install);
-    fluent::ButtonSpec edit{};
+    glass::ButtonSpec edit{};
     edit.bounds = edit_rc_;
     const std::wstring edit_text = l10n::Get(Sid::ThemeFlyMoreSettings);
     edit.text = edit_text;

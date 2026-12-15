@@ -77,7 +77,7 @@ void MainRenderer::DrawCtxLayerCards(const D2D1_RECT_F& pulse, const D2D1_RECT_F
                 r.right -= width;
             }
             painter_.DrawText(l10n::Get(id), r, selected ? title_format : compositor_->TextFormat(),
-                              selected ? theme.text : theme.text_secondary, fluent::HorizontalAlignment::Center);
+                              selected ? theme.text : theme.text_secondary, glass::HorizontalAlignment::Center);
         };
         label(pulse, I::CtxLayerPulseTitle, !system_current, 0);
         label(system, I::CtxLayerSystemTitle, system_current, system_pending);
@@ -147,9 +147,9 @@ void MainRenderer::DrawCtxLayerCards(const D2D1_RECT_F& pulse, const D2D1_RECT_F
         if (pending > 0) {
             std::wstring text = l10n::Get(I::CtxLayerPending);
             if (const auto at = text.find(L"{n}"); at != std::wstring::npos) text.replace(at, 3, std::to_wstring(pending));
-            fluent::BadgeSpec badge{};
+            glass::BadgeSpec badge{};
             badge.text = text;
-            badge.kind = fluent::BadgeKind::Accent;
+            badge.kind = glass::BadgeKind::Accent;
             const float bw = painter_.MeasureBadgeWidth(text);
             badge.bounds = D2D1::RectF(right - bw, r.top + 8 * s, right, r.top + 30 * s);
             painter_.DrawBadge(badge);
@@ -203,15 +203,15 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
     IDWriteTextFormat* stat_format = sysctx_stat_format_.get() ? sysctx_stat_format_.get() : title_format;
     auto hovered = [&](int index) { return IsHovered(vm, H::SettingsSysCtx, index); };
     auto button = [&](const D2D1_RECT_F& r, std::wstring_view text, std::wstring_view glyph, int hit, bool enabled,
-                      fluent::ButtonKind kind = fluent::ButtonKind::Standard) {
+                      glass::ButtonKind kind = glass::ButtonKind::Standard) {
         if (r.right <= r.left) return;
-        fluent::ControlState state{};
+        glass::ControlState state{};
         state.enabled = enabled;
         state.hovered = enabled && hovered(hit);
         // The stock button glyph is 20 px beside 14 px text; on this page's
         // text buttons it is drawn text-sized in the same slot instead.
-        const bool small_glyph = !glyph.empty() && !text.empty() && kind == fluent::ButtonKind::Standard;
-        fluent::ButtonSpec spec{r, text, glyph, kind, state};
+        const bool small_glyph = !glyph.empty() && !text.empty() && kind == glass::ButtonKind::Standard;
+        glass::ButtonSpec spec{r, text, glyph, kind, state};
         spec.skip_glyph = small_glyph;
         painter_.DrawButton(spec);
         if (small_glyph) {
@@ -316,7 +316,7 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
         painter_.DrawText(sysctx_text::EnabledCaption(), D2D1::RectF(d.switch_row.left, sm + 1 * s, d.switch_row.right - 60 * s, sm + 18 * s),
                           compositor_->SmallFormat(), theme.text_secondary);
         if (d.toggle.right > d.toggle.left) {
-            fluent::ControlState state{};
+            glass::ControlState state{};
             state.checked = row.on;
             state.enabled = ready;
             state.hovered = ready && hovered(kSysCtxDetailSwitch);
@@ -339,7 +339,7 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
             painter_.DrawText(sysctx_text::PulseShownCaption(),
                               D2D1::RectF(d.pulse_row.left, pm + 1 * s, d.pulse_row.right - 60 * s, pm + 18 * s),
                               compositor_->SmallFormat(), theme.text_secondary);
-            fluent::ControlState state{};
+            glass::ControlState state{};
             state.checked = row.pulse == 1;
             state.hovered = hovered(kSysCtxDetailPulse);
             painter_.DrawSwitch(d.pulse_toggle, L"", state);
@@ -407,12 +407,12 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
             if (!off.empty()) {
                 const float w = CellTextWidth(off, true);
                 painter_.DrawText(off, D2D1::RectF(cr - w - 2 * s, r.top, cr + 2 * s, r.bottom), compositor_->SmallFormat(),
-                                  amber, fluent::HorizontalAlignment::Right);
+                                  amber, glass::HorizontalAlignment::Right);
                 cr -= w;
             }
             const float cw = CellTextWidth(count, true);
             painter_.DrawText(count, D2D1::RectF(cr - cw - 2 * s, r.top, cr + 2 * s, r.bottom), compositor_->SmallFormat(),
-                              theme.text_secondary, fluent::HorizontalAlignment::Right);
+                              theme.text_secondary, glass::HorizontalAlignment::Right);
             painter_.DrawText(scene.label, D2D1::RectF(r.left + 36 * s, r.top, cr - cw - 6 * s, r.bottom),
                               compositor_->TextFormat(), theme.text);
         }
@@ -432,10 +432,10 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
                           compositor_->SmallFormat(), theme.text_secondary);
         button(o.clean, sysctx_text::Clean(v->leftovers), L"\xE74D", kSysCtxClean, ready);
         {
-            fluent::ControlState state{};
+            glass::ControlState state{};
             state.enabled = ready;
             state.hovered = ready && hovered(kSysCtxRefresh);
-            painter_.DrawButton({o.refresh, {}, L"\xE72C", fluent::ButtonKind::Transparent, state, true});
+            painter_.DrawButton({o.refresh, {}, L"\xE72C", glass::ButtonKind::Transparent, state, true});
         }
         divider(h.left, h.right, h.bottom);
         auto chip = [&](const D2D1_RECT_F& r, const std::wstring& text, bool on, int hit, float radius) {
@@ -444,7 +444,7 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
                                                                                             : WithAlpha(theme.text, 0.0f));
             painter_.StrokeRoundedRect(r, radius, on ? WithAlpha(theme.accent, 0.55f) : theme.stroke_card, 1);
             painter_.DrawText(text, r, compositor_->SmallFormat(), on ? theme.text : theme.text_secondary,
-                              fluent::HorizontalAlignment::Center);
+                              glass::HorizontalAlignment::Center);
         };
         for (size_t f = 0; f < o.filters.size(); ++f)
             chip(o.filters[f], sysctx_text::Chip(*v, static_cast<int>(f)), static_cast<int>(f) == v->filter,
@@ -480,9 +480,9 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
                 painter_.DrawWrappedCaption(caption, D2D1::Point2F(r.left + 14 * s, r.top + 36 * s), r.right - r.left - 28 * s,
                                             theme.text_secondary);
             };
-            auto badge_at = [&](float& right, float mid, std::wstring_view text, fluent::BadgeKind kind) {
+            auto badge_at = [&](float& right, float mid, std::wstring_view text, glass::BadgeKind kind) {
                 const float w = painter_.MeasureBadgeWidth(text);
-                fluent::BadgeSpec spec;
+                glass::BadgeSpec spec;
                 spec.bounds = D2D1::RectF(right - w, mid - 10 * s, right, mid + 10 * s);
                 spec.text = text;
                 spec.kind = kind;
@@ -538,11 +538,11 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
                 }
                 if (!row.on)
                     badge_at(right, mid, row.pending ? sysctx_text::Queued() : sysctx_text::Off(),
-                             row.pending ? fluent::BadgeKind::Accent : fluent::BadgeKind::Neutral);
-                if (row.pulse_skipped) badge_at(right, mid, sysctx_text::PulseSkipped(), fluent::BadgeKind::Neutral);
+                             row.pending ? glass::BadgeKind::Accent : glass::BadgeKind::Neutral);
+                if (row.pulse_skipped) badge_at(right, mid, sysctx_text::PulseSkipped(), glass::BadgeKind::Neutral);
                 const float value_w = 56 * s;
                 painter_.DrawText(sysctx_text::Ms(row.ms), D2D1::RectF(right - value_w, r.top, right, r.bottom),
-                                  compositor_->SmallFormat(), theme.text_secondary, fluent::HorizontalAlignment::Right);
+                                  compositor_->SmallFormat(), theme.text_secondary, glass::HorizontalAlignment::Right);
                 right -= value_w + 10 * s;
                 const float text_left = r.left + 38 * s;
                 const float bar_w = std::clamp((right - text_left) * 0.3f, 50 * s, 120 * s);
@@ -612,7 +612,7 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
                                           ? std::wstring(sysctx_text::Loading())
                                           : std::wstring(sysctx_text::Empty(v->filter != kSysCtxFilterAll));
             painter_.DrawText(text, o.empty, compositor_->TextFormat(), theme.text_secondary,
-                              fluent::HorizontalAlignment::Center);
+                              glass::HorizontalAlignment::Center);
         }
         const float rh = kSysCtxRowDip * s;
         for (size_t i = 0; i < o.rows.size() && i < v->rows.size(); ++i) {
@@ -635,9 +635,9 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
 
             // Right side: "…", then the switch or why there is none, then badges.
             {
-                fluent::ControlState state{};
+                glass::ControlState state{};
                 state.hovered = hovered(kSysCtxMoreBase + static_cast<int>(i));
-                painter_.DrawButton({o.more[i], {}, L"\xE712", fluent::ButtonKind::Transparent, state, true});
+                painter_.DrawButton({o.more[i], {}, L"\xE712", glass::ButtonKind::Transparent, state, true});
             }
             const float text_left = r.left + (50 + (std::min)(row.depth, uint16_t{3}) * 12) * s;
             const wchar_t* second_line_status = nullptr;
@@ -645,12 +645,12 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
             if (row.deletable && i < o.removes.size()) {
                 // Leftover: 删除 (red) in the switch's place; 撤回 once queued.
                 const D2D1_RECT_F& b = o.removes[i];
-                fluent::ControlState state{};
+                glass::ControlState state{};
                 state.enabled = ready;
                 state.hovered = ready && hovered(kSysCtxRemoveBase + static_cast<int>(i));
-                fluent::ButtonSpec spec{b, row.deleting ? sysctx_text::RowKeep() : sysctx_text::RowDelete(),
+                glass::ButtonSpec spec{b, row.deleting ? sysctx_text::RowKeep() : sysctx_text::RowDelete(),
                                         row.deleting ? L"\xE7A7" : L"\xE74D",
-                                        row.deleting ? fluent::ButtonKind::Standard : fluent::ButtonKind::Danger, state};
+                                        row.deleting ? glass::ButtonKind::Standard : glass::ButtonKind::Danger, state};
                 spec.skip_glyph = true;
                 painter_.DrawButton(spec);
                 const float bm = (b.top + b.bottom) * 0.5f;
@@ -659,13 +659,13 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
                              0.62f);
                 badge_right = b.left - 10 * s;
             } else if (SysCtxPulseOnlyAction(row) && i < o.pulse_buttons.size()) {
-                fluent::ControlState state{};
+                glass::ControlState state{};
                 state.enabled = ready;
                 state.hovered = ready && hovered(kSysCtxPulseBase + static_cast<int>(i));
-                painter_.DrawButton({o.pulse_buttons[i], SysCtxPulseActionText(row), L"", fluent::ButtonKind::Standard, state});
+                painter_.DrawButton({o.pulse_buttons[i], SysCtxPulseActionText(row), L"", glass::ButtonKind::Standard, state});
                 badge_right = o.pulse_buttons[i].left - 10 * s;
             } else if (SysCtxSwitchable(row)) {
-                fluent::ControlState state{};
+                glass::ControlState state{};
                 state.checked = row.on;
                 state.enabled = ready;
                 state.hovered = ready && hovered(kSysCtxRowBase + static_cast<int>(i));
@@ -685,27 +685,27 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
                                  theme.text_secondary, 0.7f);
                 }
             }
-            auto badge = [&](std::wstring_view text, fluent::BadgeKind kind) {
+            auto badge = [&](std::wstring_view text, glass::BadgeKind kind) {
                 const float w = painter_.MeasureBadgeWidth(text);
                 if (badge_right - w < text_left + 120 * s) return;  // the title keeps priority
-                fluent::BadgeSpec spec;
+                glass::BadgeSpec spec;
                 spec.bounds = D2D1::RectF(badge_right - w, mid - 10 * s, badge_right, mid + 10 * s);
                 spec.text = text;
                 spec.kind = kind;
                 painter_.DrawBadge(spec);
                 badge_right -= w + 6 * s;
             };
-            if (SysCtxPulseOnlyAction(row)) badge(sysctx_text::ReadOnly(), fluent::BadgeKind::Neutral);
-            else if (row.machine) badge(sysctx_text::Admin(), fluent::BadgeKind::Warning);
-            else if (SysCtxSwitchable(row)) badge(sysctx_text::NoAdmin(), fluent::BadgeKind::Success);
+            if (SysCtxPulseOnlyAction(row)) badge(sysctx_text::ReadOnly(), glass::BadgeKind::Neutral);
+            else if (row.machine) badge(sysctx_text::Admin(), glass::BadgeKind::Warning);
+            else if (SysCtxSwitchable(row)) badge(sysctx_text::NoAdmin(), glass::BadgeKind::Success);
             // Queued state first: it must not be the badge that runs out of room.
-            if (row.deleting) badge(sysctx_text::WillDelete(), fluent::BadgeKind::Danger);
-            else if (row.pending) badge(sysctx_text::Queued(), fluent::BadgeKind::Accent);
-            if (row.extended) badge(sysctx_text::Shift(), fluent::BadgeKind::Keycap);
-            if (row.place != kSysCtxZoneDefault) badge(sysctx_text::Zone(row.place), fluent::BadgeKind::Neutral);
-            if (row.default_hidden) badge(sysctx_text::DefaultHidden(), fluent::BadgeKind::Neutral);
-            if (row.pulse == 2) badge(sysctx_text::PulseHidden(), fluent::BadgeKind::Neutral);
-            if (row.missing && !row.deleting) badge(sysctx_text::Missing(), fluent::BadgeKind::Danger);
+            if (row.deleting) badge(sysctx_text::WillDelete(), glass::BadgeKind::Danger);
+            else if (row.pending) badge(sysctx_text::Queued(), glass::BadgeKind::Accent);
+            if (row.extended) badge(sysctx_text::Shift(), glass::BadgeKind::Keycap);
+            if (row.place != kSysCtxZoneDefault) badge(sysctx_text::Zone(row.place), glass::BadgeKind::Neutral);
+            if (row.default_hidden) badge(sysctx_text::DefaultHidden(), glass::BadgeKind::Neutral);
+            if (row.pulse == 2) badge(sysctx_text::PulseHidden(), glass::BadgeKind::Neutral);
+            if (row.missing && !row.deleting) badge(sysctx_text::Missing(), glass::BadgeKind::Danger);
 
             const float text_right = (std::max)(text_left + 40 * s, badge_right - 6 * s);
             const D2D1_COLOR_F title_color = row.deleting ? theme.text_secondary : row.missing ? red
@@ -739,7 +739,7 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
             if (on) painter_.FillRoundedRect(r, 6 * s, theme.fill_selected);
             else if (hovered(hit)) painter_.FillRoundedRect(r, 6 * s, theme.fill_hover);
             painter_.DrawText(text, r, compositor_->TextFormat(), on ? theme.text : theme.text_secondary,
-                              fluent::HorizontalAlignment::Center);
+                              glass::HorizontalAlignment::Center);
         };
         tab(o.tab_preview, sysctx_text::TabPreview(), v->side_tab == 0, kSysCtxTabPreview);
         tab(o.tab_detail, sysctx_text::TabDetail(), v->side_tab == 1, kSysCtxTabDetail);
@@ -811,7 +811,7 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
                                   compositor_->TextFormat(), dim || p.change == 1 ? theme.text_secondary : theme.text);
                 if (*tag)
                     painter_.DrawText(tag, D2D1::RectF(r.right - 8 * s - tag_w, r.top, r.right - 8 * s, r.bottom),
-                                      compositor_->SmallFormat(), tag_color, fluent::HorizontalAlignment::Right);
+                                      compositor_->SmallFormat(), tag_color, glass::HorizontalAlignment::Right);
             };
 
             // Menu surface.
@@ -841,7 +841,7 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
             painter_.StrokeRoundedRect(pl.shelf, 8 * s, shelf_target ? WithAlpha(theme.accent, 0.6f) : theme.stroke_card, 1);
             if (shelf_count == 0 && !(shelf_target && pl.gap.bottom > pl.gap.top))
                 painter_.DrawText(sysctx_text::ShelfEmpty(), pl.shelf, compositor_->SmallFormat(), theme.text_secondary,
-                                  fluent::HorizontalAlignment::Center);
+                                  glass::HorizontalAlignment::Center);
 
             for (size_t i = 0; i < pl.items.size() && i < v->preview.size(); ++i) {
                 const auto& r = pl.items[i];
@@ -918,7 +918,7 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
                               compositor_->SmallFormat(), surface.text_secondary);
         }
         button(o.discard, sysctx_text::Discard(), {}, kSysCtxDiscard, ready);
-        button(o.apply, sysctx_text::Apply(), L"\xEA18", kSysCtxApply, ready, fluent::ButtonKind::Primary);
+        button(o.apply, sysctx_text::Apply(), L"\xEA18", kSysCtxApply, ready, glass::ButtonKind::Primary);
         if (optical) painter_.BeginFrame(theme, IsHighContrast());
     }
 }

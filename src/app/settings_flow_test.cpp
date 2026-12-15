@@ -28,7 +28,7 @@ int RunDialogManagementUiTest(pulse::AppState& s,const wchar_t* output) {
     const auto language=l10n::preference();const float original_scale=s.scale;
     const int original_width=s.compositor.Width(),original_height=s.compositor.Height();
     const auto original_management=s.core.dialogManagement;
-    ui::fluent::Painter painter(&s.compositor);
+    ui::glass::Painter painter(&s.compositor);
     auto fixture=[&](int variant) {
         auto vm=BuildVm(s,false);vm.settings_open=true;vm.settings_page=11;vm.settings_scroll=0;
         vm.settings_dialog_available=true;vm.settings_dialog_busy=variant==1 || variant==7;
@@ -286,7 +286,7 @@ int RunDoubleCtrlSettingsTest(pulse::AppState& s, const wchar_t* output) {
     ApplyGlobalSearchSettings(s);
     check(s.core.doubleCtrl.Running(), "double Ctrl input watcher starts when enabled");
     OpenSettingsTab(s, 1);
-    ui::fluent::Painter painter(&s.compositor);
+    ui::glass::Painter painter(&s.compositor);
     const auto bounds = D2D1::RectF(0, 0, static_cast<float>(s.compositor.Width()), static_cast<float>(s.compositor.Height()));
     const auto layout = [&] { return ui::MakeSettingsLayout(BuildVm(s, false), bounds, s.scale, s.renderer.TitleBarHeight(), 28*s.scale, &painter); };
     for (bool expected : {false, true, false}) {
@@ -317,7 +317,7 @@ int RunDialogJumpToggleTest(pulse::AppState& s, const wchar_t* output) {
     };
     s.appPrefs.persist = false;
     OpenSettingsTab(s, 11);
-    ui::fluent::Painter painter(&s.compositor);
+    ui::glass::Painter painter(&s.compositor);
     const auto window = D2D1::RectF(0, 0, static_cast<float>(s.compositor.Width()), static_cast<float>(s.compositor.Height()));
     auto layout = [&] { return ui::MakeSettingsLayout(BuildVm(s, false), window, s.scale, s.renderer.TitleBarHeight(), 28*s.scale, &painter); };
     auto search_vm=BuildVm(s,false);search_vm.settings_page=1;
@@ -456,7 +456,7 @@ int RunNativeSettingsHeaderTest(AppState& s, const wchar_t* output) {
             item.icon=header.icon;item.icon_color=header.icon_color;item.enabled=header.enabled;item.official=header.official;
         }
         const auto window = D2D1::RectF(0, 0, static_cast<float>(width), 900);
-        ui::fluent::Painter painter(&s.compositor);
+        ui::glass::Painter painter(&s.compositor);
         painter.SetScale(scale);
         const auto theme = ui::MakeTheme(vm.dark, s.accentColor);
         painter.BeginFrame(theme);
@@ -584,7 +584,7 @@ int RunSettingsWidthBorderTest(AppState& s, const wchar_t* output) {
     dc->BeginDraw();
     const auto theme = ui::MakeTheme(true, s.accentColor);
     dc->Clear(theme.bg);
-    ui::fluent::Painter painter(&s.compositor);
+    ui::glass::Painter painter(&s.compositor);
     int row = 0;
     for (float scale : {1.0f, 1.25f, 1.5f, 2.0f}) {
         s.compositor.RecreateTextFormats(scale);
@@ -594,7 +594,7 @@ int RunSettingsWidthBorderTest(AppState& s, const wchar_t* output) {
         painter.DrawText(std::to_wstring(static_cast<int>(scale*100)) + L"%",
             D2D1::RectF(16, top, 100, top+40), s.compositor.TextFormat(), theme.text);
         for (int state = 0; state < 4; ++state) {
-            ui::fluent::ControlState control{};
+            ui::glass::ControlState control{};
             control.checked = state==1;
             control.hovered = state==2;
             control.enabled = state!=3;
@@ -946,7 +946,7 @@ int RunSettingsIntegrationUiTest(pulse::AppState& s, const wchar_t* output) {
     const auto language = l10n::preference();
     const float original_scale = s.scale;
     const int original_width = s.compositor.Width(), original_height = s.compositor.Height();
-    ui::fluent::Painter painter(&s.compositor);
+    ui::glass::Painter painter(&s.compositor);
     bool labels = true, separate = true, pill_fits = true, tiles = true, choices_hit = true;
     if (GetEnvironmentVariableW(L"PULSE_TEST_WIN_E_ACTIVATE_ONLY", nullptr, 0)) {
         const auto saved_prefs = s.appPrefs;
@@ -1326,7 +1326,7 @@ int RunSettingsSearchTest(pulse::AppState& s,const wchar_t* output) {
                 check(s.compositor.SaveSnapshot((base/L"last-row-joined.png").c_str()),"joined last-row screenshot saved");
             }
             if(scenario==2 || scenario==6) {
-                ui::fluent::Painter measured(&s.compositor);measured.SetScale(fixture_scale);
+                ui::glass::Painter measured(&s.compositor);measured.SetScale(fixture_scale);
                 const auto layout=ui::MakeSettingsLayout(vm,window,fixture_scale,s.renderer.TitleBarHeight(),28*fixture_scale,&measured);
                 check(layout.tab_layout_card.top<layout.home_folder_card.top,"tab settings precede window settings");
                 check(layout.open_pulse_icon_row[0].right-layout.open_pulse_icon_row[0].left < 150*fixture_scale,"short segment is not stretched");
@@ -1353,7 +1353,7 @@ int RunSettingsSearchTest(pulse::AppState& s,const wchar_t* output) {
         {
             // Exercise Pulse's production switch adapter, including a reversal
             // before the lens lands and a different button dragged into its slot.
-            ui::fluent::Painter painter(&s.compositor);
+            ui::glass::Painter painter(&s.compositor);
             painter.Glass().BeginControls(s.compositor.Dc(), false, s.scale, false);
             const bool native = painter.Glass().Active();
             const bool animate = native && ui::motion::SystemAnimationsEnabled();
@@ -1367,7 +1367,7 @@ int RunSettingsSearchTest(pulse::AppState& s,const wchar_t* output) {
                 ++controls.frame;
                 controls.now = now;
                 wants_frame = false;
-                ui::fluent::ControlState state{};
+                ui::glass::ControlState state{};
                 state.checked = checked;
                 state.enabled = enabled;
                 controls.Switch(state, ui::SettingsGlassControls::Group::Title, 100, static_cast<uint64_t>(kind));
@@ -1558,7 +1558,7 @@ int RunRecentRecordingSettingsTest(pulse::AppState& s, const wchar_t* output) {
         "settings index regression leaves both switches restored");
     OpenSettingsTab(s, 12);
     const auto window = D2D1::RectF(0, 0, static_cast<float>(s.compositor.Width()), static_cast<float>(s.compositor.Height()));
-    ui::fluent::Painter painter(&s.compositor);
+    ui::glass::Painter painter(&s.compositor);
     auto vm = BuildVm(s, false);
     auto layout = ui::MakeSettingsLayout(vm, window, s.scale, s.renderer.TitleBarHeight(), 28*s.scale, &painter);
     s.settings.SetScroll(layout.recent_items_row.top - layout.content.top, s.renderer.SettingsMaxScroll(vm, window.right, window.bottom));
@@ -1605,7 +1605,7 @@ static int RunGlassOpacityDragTest(AppState& s,const wchar_t* output) {
     s.appPrefs.window_glass.opacity=60;
     OpenSettingsTab(s,0);
     const auto window=D2D1::RectF(0,0,static_cast<float>(s.compositor.Width()),static_cast<float>(s.compositor.Height()));
-    ui::fluent::Painter painter(&s.compositor);
+    ui::glass::Painter painter(&s.compositor);
     auto layout=[&] { return ui::MakeSettingsLayout(BuildVm(s,false),window,s.scale,s.renderer.TitleBarHeight(),28*s.scale,&painter); };
     const auto page=layout();
     s.settings.SetScroll(page.glass_slider[0].top-page.content.top-24*s.scale,
@@ -1700,7 +1700,7 @@ int RunSettingsFlowTest(AppState& s,const wchar_t* output) {
     }
     l10n::SetLanguage(L"zh-CN");
     const float original_scale=s.scale;
-    ui::fluent::Painter painter(&s.compositor);
+    ui::glass::Painter painter(&s.compositor);
     for(float scale:{1.0f,1.5f,2.0f}) {
         s.compositor.RecreateTextFormats(scale);s.renderer.SetScale(scale);painter.SetScale(scale);
         for(float width:{720.0f,820.0f,1280.0f,1920.0f}) {

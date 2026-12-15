@@ -141,7 +141,7 @@ float GitImageSplitFromX(const GitImageCompareLayout& lay, float x) {
     return std::clamp((x - lay.image.left) / w, 0.0f, 1.0f);
 }
 
-void DrawGitImageCompare(ID2D1DeviceContext* dc, fluent::Painter& painter,
+void DrawGitImageCompare(ID2D1DeviceContext* dc, glass::Painter& painter,
                          IDWriteTextFormat* small_fmt, ID2D1SolidColorBrush* brush,
                          const Theme& theme, float scale, const D2D1_RECT_F& bounds,
                          ID2D1Bitmap* old_bmp, const DecodedGitImage* old_meta,

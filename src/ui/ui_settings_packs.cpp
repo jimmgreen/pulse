@@ -46,16 +46,16 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
                         r.right - r.left - 8*s, r.bottom - r.top - 4*s, 4*s);
     };
     auto button = [&](D2D1_RECT_F r, std::wstring_view label, PackAction action,
-                      fluent::ButtonKind kind = fluent::ButtonKind::Standard, bool enabled = true) {
+                      glass::ButtonKind kind = glass::ButtonKind::Standard, bool enabled = true) {
         if (r.right <= r.left) return;
-        fluent::ControlState state{};
+        glass::ControlState state{};
         state.enabled = enabled;
         state.hovered = enabled && hovered(action);
         state.pressed = state.hovered && vm.button_pressed;
         painter_.DrawButton({r, label, {}, kind, state});
     };
     auto toggle = [&](D2D1_RECT_F bounds, bool on, PackAction action) {
-        fluent::ControlState state{};
+        glass::ControlState state{};
         state.checked = on;
         state.hovered = hovered(action);
         controls.Switch(state, SettingsGlassControls::Group::Pack, static_cast<int>(action));
@@ -108,7 +108,7 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
             MakeBrush(dc, WithAlpha(color, 0.65f), brStrokeCard_);
             dc->DrawRoundedRectangle(rounded, brStrokeCard_.get(), s, dashStroke_.get());
         }
-        painter_.DrawText(label, bounds, compositor_->SmallFormat(), color, fluent::HorizontalAlignment::Center);
+        painter_.DrawText(label, bounds, compositor_->SmallFormat(), color, glass::HorizontalAlignment::Center);
     };
     // 预览方式: hover card or Space only, then the hover delay.
     auto choice_row = [&](D2D1_RECT_F r, const D2D1_RECT_F* choices, int count, int checked,
@@ -129,14 +129,14 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
                 if (i != checked && hovered(static_cast<PackAction>(static_cast<int>(first)+i)))
                     glass_style_.Draw(GlassPart::Hover, choices[i]);
                 painter_.DrawText(label(i), choices[i], compositor_->TextFormat(),
-                    i == checked ? theme.text : theme.text_secondary, fluent::HorizontalAlignment::Center);
+                    i == checked ? theme.text : theme.text_secondary, glass::HorizontalAlignment::Center);
             }
             return;
         }
         painter_.DrawSegmentedTrack(track);
         if (checked >= 0 && checked < count) DrawSettingsSegmentPlate(110000 + static_cast<int>(first), checked, choices[checked]);
         for (int i = 0; i < count; ++i) {
-            fluent::SegmentedItemSpec item{};
+            glass::SegmentedItemSpec item{};
             item.bounds = choices[i];
             item.text = label(i);
             item.state.checked = i == checked;
@@ -144,8 +144,8 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
             item.state.hovered = hovered(static_cast<PackAction>(static_cast<int>(first) + i));
             item.state.pressed = item.state.hovered && vm.button_pressed;
             item.shared_track = true;
-            item.position = i == 0 ? fluent::SegmentPosition::First
-                : i == count - 1 ? fluent::SegmentPosition::Last : fluent::SegmentPosition::Middle;
+            item.position = i == 0 ? glass::SegmentPosition::First
+                : i == count - 1 ? glass::SegmentPosition::Last : glass::SegmentPosition::Middle;
             painter_.DrawSegmentedItem(item);
         }
     };
@@ -190,7 +190,7 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
                 const auto label_rect = D2D1::RectF(r.left, r.top, r.right - (installed_tab ? 32*s : 0), glass_tabs ? r.bottom : r.bottom-4*s);
                 painter_.DrawText(store_view::Tab(i), label_rect,
                     on ? compositor_->HeaderFormat() : compositor_->TextFormat(),
-                    on || hot ? theme.text : theme.text_secondary, fluent::HorizontalAlignment::Center);
+                    on || hot ? theme.text : theme.text_secondary, glass::HorizontalAlignment::Center);
                 if (installed_tab) {
                     const bool updates = std::any_of(vm.settings_store_view.items.begin(), vm.settings_store_view.items.end(),
                         [](const auto& item) { return item.settings_package >= 0 && item.action_enabled; });
@@ -210,7 +210,7 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
                         }
                     }
                     painter_.DrawText(std::to_wstring(vm.settings_store_view.installed.size()), badge_rect,
-                        compositor_->SmallFormat(), count_color, fluent::HorizontalAlignment::Center);
+                        compositor_->SmallFormat(), count_color, glass::HorizontalAlignment::Center);
                 }
                 if (on && !glass_tabs) {
                     MakeBrush(dc, vm.dark ? MixColor(theme.accent, HexColor(0xFFFFFF), 0.22f) : theme.accent, brAccent_);
@@ -232,13 +232,13 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
             }
             caption(l10n::Get(I::StoreNoMatch),lay.store_no_match,theme.text_secondary);
             button(lay.store_refresh,l10n::Get(I::Refresh),PackAction::InstalledRefresh,
-                fluent::ButtonKind::Standard,store_text::CanRefreshInstalled(view));
+                glass::ButtonKind::Standard,store_text::CanRefreshInstalled(view));
             button(lay.store_install_file,l10n::Get(I::StoreInstallFromFile),PackAction::StoreInstallFromFile,
-                fluent::ButtonKind::Standard,store_text::CanInstallFromFile(view));
+                glass::ButtonKind::Standard,store_text::CanInstallFromFile(view));
             button(lay.store_developer,store_text::Developer(view),PackAction::StoreDeveloper,
-                fluent::ButtonKind::Standard,store_text::CanInstallFromFile(view));
+                glass::ButtonKind::Standard,store_text::CanInstallFromFile(view));
             caption(l10n::Get(view.installed_loading ? I::StoreInstalledLoading : I::StoreInstalledFailed),
-                lay.store_state,view.installed_loading ? theme.text_secondary : painter_.StatusToneColor(fluent::InfoBarKind::Error));
+                lay.store_state,view.installed_loading ? theme.text_secondary : painter_.StatusToneColor(glass::InfoBarKind::Error));
             store_notify::DrawStatusBanners(painter_, lay, view, theme, false, true, hovered(PackAction::StoreRestartNow),
                 hovered(PackAction::StoreNoticeRefresh));
             caption(l10n::Get(I::StoreInstalledEmpty),lay.store_empty,theme.text_secondary);
@@ -271,9 +271,9 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
                 caption(item.id,c.id,theme.text_secondary);
                 caption(item.publisher,c.publisher,theme.text_secondary);
                 caption(item.version,c.version,theme.text_secondary);
-                fluent::BadgeSpec badge{};
+                glass::BadgeSpec badge{};
                 badge.bounds=c.badge; badge.text=store_text::InstalledBadge(item);
-                badge.kind=item.enabled ? fluent::BadgeKind::Success : fluent::BadgeKind::Warning;
+                badge.kind=item.enabled ? glass::BadgeKind::Success : glass::BadgeKind::Warning;
                 painter_.DrawBadge(badge);
                 caption(l10n::Get(I::StoreNativeCode),c.native_code,theme.text_secondary);
                 caption(item.status,c.status,theme.text_secondary);
@@ -281,7 +281,7 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
                 const auto action=[&](PackAction base) { return static_cast<PackAction>(static_cast<int>(base)+static_cast<int>(i)); };
                 const auto switch_bounds = item.enabled ? c.disable : c.enable;
                 if (switch_bounds.right > switch_bounds.left) {
-                    fluent::ControlState state{};
+                    glass::ControlState state{};
                     state.checked = item.enabled;
                     state.enabled = (item.enabled ? item.can_disable : item.can_enable) && !view.installed_busy && i < 10000;
                     state.hovered = state.enabled && hovered(action(item.enabled ? PackAction::InstalledDisableBase : PackAction::InstalledEnableBase));
@@ -296,13 +296,13 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
                     const auto catalog_index = static_cast<int>(catalog - view.items.begin());
                     button(c.settings, l10n::Get(I::Settings),
                         static_cast<PackAction>(static_cast<int>(PackAction::StoreItemSettingsBase) + catalog_index),
-                        fluent::ButtonKind::Standard, store_view::HasSettings(view, *catalog) && catalog_index < 10000);
+                        glass::ButtonKind::Standard, store_view::HasSettings(view, *catalog) && catalog_index < 10000);
                 }
                 if (c.more.right > c.more.left) {
-                    fluent::ControlState state{};
+                    glass::ControlState state{};
                     state.enabled = (item.can_uninstall || item.can_rollback) && !view.installed_busy && i < 10000;
                     state.hovered = state.enabled && hovered(action(PackAction::InstalledMoreBase));
-                    painter_.DrawButton({c.more, L"", {}, fluent::ButtonKind::Standard, state});
+                    painter_.DrawButton({c.more, L"", {}, glass::ButtonKind::Standard, state});
                     DrawStoreIcon(dc, StoreIcon::More,
                         D2D1::RectF(c.more.left+8*s,c.more.top+8*s,c.more.right-8*s,c.more.bottom-8*s),
                         state.enabled ? theme.text_secondary : theme.text_disabled);
@@ -414,15 +414,15 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
         const bool has = (vm.settings_preview_codecs & (1u << i)) != 0;
         const auto status = !detected ? l10n::Get(l10n::StringId::Checking).c_str() : has
             ? l10n::Get(l10n::StringId::Installed).c_str() : l10n::Get(l10n::StringId::NotInstalled).c_str();
-        fluent::BadgeSpec badge;
+        glass::BadgeSpec badge;
         badge.bounds = lay.preview_codec_badge[i]; badge.text = status;
-        badge.kind = !detected ? fluent::BadgeKind::Neutral : has ? fluent::BadgeKind::Success : fluent::BadgeKind::Warning;
+        badge.kind = !detected ? glass::BadgeKind::Neutral : has ? glass::BadgeKind::Success : glass::BadgeKind::Warning;
         painter_.DrawBadge(badge);
         const auto& get = lay.preview_codec_button[i];
         if (get.right > get.left) {
-            fluent::ControlState state{};
+            glass::ControlState state{};
             state.hovered = IsHovered(vm, H::SettingsPreviewStore, i);
-            painter_.DrawButton({get, l10n::Get(l10n::StringId::Get).c_str(), {}, fluent::ButtonKind::Standard, state});
+            painter_.DrawButton({get, l10n::Get(l10n::StringId::Get).c_str(), {}, glass::ButtonKind::Standard, state});
         }
         divider_below(r);
     }
@@ -465,7 +465,7 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
         button(lay.pack_open, pack_text::OpenFolder(), PackAction::OpenFolder);
         if (lay.pack_update_all.right > lay.pack_update_all.left)
             button(lay.pack_update_all, pack_text::UpdateAll(vm.settings_pack_updates), PackAction::UpdateAll,
-                   fluent::ButtonKind::Primary);
+                   glass::ButtonKind::Primary);
     }
 
     // One pack card (geometry from LayoutSettingsPacks' card_layout).
@@ -491,7 +491,7 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
         const bool stacked = c.badge.top > r.top + 30*s;
         text(c.title, D2D1::RectF(text_left, r.top + 12*s,
             stacked ? inner_right : c.badge.left - 12*s, r.top + 40*s));
-        fluent::BadgeSpec spec{};
+        glass::BadgeSpec spec{};
         spec.bounds = c.badge;
         spec.text = c.badge_text.text;
         spec.kind = c.badge_text.kind;
@@ -506,7 +506,7 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
             // Status above a thin bar, both centred on the button's row.
             const float cy = (c.primary.top + c.primary.bottom) * 0.5f;
             text(pack_text::Downloading(c.progress), D2D1::RectF(text_left, cy - 16*s, meta_right, cy + 2*s), true);
-            fluent::ProgressSpec bar;
+            glass::ProgressSpec bar;
             bar.bounds = D2D1::RectF(text_left, cy + 6*s, (std::min)(meta_right, text_left + 320*s), cy + 10*s);
             bar.value = c.progress;
             painter_.DrawProgressBar(bar);
@@ -516,9 +516,9 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
         const bool installed = c.installed && !c.installing;
         if (c.primary.right > c.primary.left)
             button(c.primary, c.primary_label, installed ? c.remove_action : c.install_action,
-                   installed || c.installing || !c.available ? fluent::ButtonKind::Standard : fluent::ButtonKind::Primary,
+                   installed || c.installing || !c.available ? glass::ButtonKind::Standard : glass::ButtonKind::Primary,
                    pack_text::PrimaryEnabled(c.available, c.installed, c.installing));
-        if (updatable) button(c.update, c.update_label, c.update_action, fluent::ButtonKind::Primary);
+        if (updatable) button(c.update, c.update_label, c.update_action, glass::ButtonKind::Primary);
         if (c.notice_box.bottom > c.notice_box.top) {
             const auto& n = c.notice_box;
             MakeBrush(dc, theme.fill_hover, brFillHover_);
@@ -634,7 +634,7 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
         text(pack_text::DownloadSourceTitle(), D2D1::RectF(r.left + 54*s, r.top + 10*s, right, r.top + 34*s));
         painter_.DrawWrappedCaption(pack_text::DownloadSourceDesc(), D2D1::Point2F(r.left + 54*s, r.top + 35*s),
                                     right - r.left - 54*s, theme.text_secondary);
-        fluent::ButtonSpec control{};
+        glass::ButtonSpec control{};
         control.bounds = lay.pack_dl_choice;
         control.text = pack_text::SourceName(vm.settings_pack_download_source);
         control.drop_down = true;
@@ -661,13 +661,13 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
         painter_.DrawWrappedCaption(pack_text::SpeedTestDesc(), D2D1::Point2F(c.left + 54*s, c.top + 35*s),
                                     right - c.left - 54*s, theme.text_secondary);
         button(lay.pack_speed_button, pack_text::SpeedTestButton(vm), PackAction::SpeedTest,
-               fluent::ButtonKind::Standard, !pack_text::SpeedTestRunning(vm));
+               glass::ButtonKind::Standard, !pack_text::SpeedTestRunning(vm));
         const auto& list = lay.pack_speed_list;
         painter_.StrokeRoundedRect(D2D1::RectF(list.left + 0.5f, list.top + 0.5f, list.right - 0.5f, list.bottom - 0.5f),
                                    6*s, theme.stroke_card, 1.0f);
         const bool dark = theme.bg.r + theme.bg.g + theme.bg.b < 1.5f;
         const D2D1_COLOR_F success = dark ? D2D1::ColorF(0x45D7A4) : D2D1::ColorF(0x107C5A);
-        const D2D1_COLOR_F failed = painter_.StatusToneColor(fluent::InfoBarKind::Error);
+        const D2D1_COLOR_F failed = painter_.StatusToneColor(glass::InfoBarKind::Error);
         for (int i = 0; i < 3; ++i) {
             const auto& r = lay.pack_speed_row[i];
             if (i > 0) {
@@ -679,7 +679,7 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
             const D2D1_RECT_F status = D2D1::RectF(r.right - 12*s - 120*s, mid - 10*s, r.right - 12*s, mid + 10*s);
             painter_.DrawText(pack_text::SpeedRowStatus(ms), status, compositor_->SmallFormat(),
                               ms >= 0 ? success : ms == -3 ? failed : theme.text_secondary,
-                              fluent::HorizontalAlignment::Right);
+                              glass::HorizontalAlignment::Right);
             const D2D1_RECT_F bar = D2D1::RectF(status.left - 16*s - 90*s, mid - 2*s, status.left - 16*s, mid + 2*s);
             if (bar.left > r.left + 140*s) {
                 painter_.FillRoundedRect(bar, 2*s, theme.stroke_divider);

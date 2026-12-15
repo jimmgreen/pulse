@@ -1,6 +1,6 @@
 #pragma once
 #include "flyout_plate_painter.h"
-#include "fluent_components.h"
+#include "glass_painter.h"
 
 #include <cstdint>
 #include <string>
@@ -26,11 +26,11 @@ public:
     // reads as the primary): each posts its message and closes the card. It
     // waits to be read like an error; `kind` picks the glyph and tone. The
     // text gets up to four lines.
-    void ShowActionCard(HWND owner, fluent::InfoBarKind kind, std::wstring title, std::wstring message,
+    void ShowActionCard(HWND owner, glass::InfoBarKind kind, std::wstring title, std::wstring message,
                         std::vector<SnackAction> actions);
     // The tone of the card shown by the last Show (its glyph; an error also
     // gets an edge). Show picks warning for persistent cards, else info.
-    void SetKind(fluent::InfoBarKind kind) noexcept { kind_ = kind; }
+    void SetKind(glass::InfoBarKind kind) noexcept { kind_ = kind; }
     // A one-line capsule at the bottom center (M7i): an icon, what happened
     // (`text`) and a quieter `detail`, up to two buttons and a shortcut chip.
     // It goes after `duration_ms` (paused under the cursor); only the buttons
@@ -70,13 +70,13 @@ private:
     };
     Pose CurrentPose(float scale, float target_w, bool high_contrast) const;
     static constexpr UINT_PTR timer = 0x50554C54;
-    fluent::Painter painter_;
+    glass::Painter painter_;
     std::wstring title_, message_;
     UINT action_message_ = 0;
     D2D1_RECT_F card_{}, close_{};
     ULONGLONG born_ = 0, last_tick_ = 0, remaining_ = 0;
     bool visible_ = false, hovered_ = false, pressed_close_ = false, pressed_card_ = false, persistent_ = true;
-    fluent::InfoBarKind kind_ = fluent::InfoBarKind::Warning;
+    glass::InfoBarKind kind_ = glass::InfoBarKind::Warning;
     // The capsule (M7i).
     bool snack_ = false;
     SnackIcon icon_ = SnackIcon::Tab;

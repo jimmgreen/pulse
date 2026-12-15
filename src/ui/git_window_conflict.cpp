@@ -671,9 +671,9 @@ void GitWindow::RenderConflict(ID2D1DeviceContext* dc, const Theme& theme, bool 
         return FitTextEnd(text, width, [&](std::wstring_view t) { return Measure(t, format); });
     };
     auto button = [&](const D2D1_RECT_F& rc, const std::wstring& text, std::wstring_view glyph,
-                      fluent::ButtonKind kind, bool enabled, HitKind id, int row = -1) {
+                      glass::ButtonKind kind, bool enabled, HitKind id, int row = -1) {
         if (!painter_ok || rc.right <= rc.left) return;
-        fluent::ButtonSpec spec{};
+        glass::ButtonSpec spec{};
         spec.bounds = rc;
         spec.text = text;
         spec.glyph = glyph;
@@ -707,7 +707,7 @@ void GitWindow::RenderConflict(ID2D1DeviceContext* dc, const Theme& theme, bool 
             small_.get(), total > 0 && done == total ? cc.ok_ink : theme.text_secondary);
 
     if (painter_ok && cf_prog_rc_.right > cf_prog_rc_.left) {
-        fluent::ProgressSpec ps{};
+        glass::ProgressSpec ps{};
         ps.bounds = cf_prog_rc_;
         ps.value = total > 0 ? static_cast<float>(done) / static_cast<float>(total) : 0.0f;
         painter_.DrawProgressBar(ps);
@@ -715,14 +715,14 @@ void GitWindow::RenderConflict(ID2D1DeviceContext* dc, const Theme& theme, bool 
 
     const bool can_complete = !op_busy_ && (total > 0 ? done == total : merging_);
     button(cf_abort_rc_, GitStr(plain_terms_, Sid::GitConflictAbortPlain, Sid::GitConflictAbortGit),
-           L"\xE711", fluent::ButtonKind::Danger, !op_busy_ && (merging_ || total > 0), HitKind::CfAbort);
+           L"\xE711", glass::ButtonKind::Danger, !op_busy_ && (merging_ || total > 0), HitKind::CfAbort);
     button(cf_complete_rc_, GitStr(plain_terms_, Sid::GitConflictFinishPlain, Sid::GitConflictFinishGit),
-           L"\xE73E", fluent::ButtonKind::Primary, can_complete, HitKind::CfComplete);
+           L"\xE73E", glass::ButtonKind::Primary, can_complete, HitKind::CfComplete);
 
     if (!merging_ && cf_files_.empty()) {
         fill(D2D1::RectF(0, cf_bar_.bottom, static_cast<float>(compositor_.Width()), status_.top), cc.body);
         if (painter_ok) {
-            fluent::EmptyStateSpec empty{};
+            glass::EmptyStateSpec empty{};
             empty.bounds = D2D1::RectF(0, cf_bar_.bottom, static_cast<float>(compositor_.Width()), status_.top);
             empty.glyph = L"\xE73E";
             empty.title = Str(Sid::GitConflictNoMerge);
@@ -765,7 +765,7 @@ void GitWindow::RenderConflict(ID2D1DeviceContext* dc, const Theme& theme, bool 
         const D2D1_RECT_F tag_rc = D2D1::RectF(rc.right - 8.0f * s - tag_w, rc.top + 11.0f * s,
                                                rc.right - 8.0f * s, rc.bottom - 11.0f * s);
         if (painter_ok) {
-            fluent::TagSpec tag{};
+            glass::TagSpec tag{};
             tag.bounds = tag_rc;
             tag.text = tag_t;
             tag.color = res ? cc.ok_ink : cc.warn_ink;
@@ -832,9 +832,9 @@ void GitWindow::RenderConflict(ID2D1DeviceContext* dc, const Theme& theme, bool 
                                             view_top + y - cf_body_scroll_ + 42.0f * s);
     if (painter_ok) {
         const std::wstring hint_text = cf_sel_path_ + L"  ·  " + hint_t;
-        fluent::InfoNoteSpec note{};
+        glass::InfoNoteSpec note{};
         note.bounds = hint_rc;
-        note.kind = fluent::InfoBarKind::Warning;
+        note.kind = glass::InfoBarKind::Warning;
         note.text = hint_text;
         note.single_line = true;
         note.backdrop = cc.body;
@@ -897,7 +897,7 @@ void GitWindow::RenderConflict(ID2D1DeviceContext* dc, const Theme& theme, bool 
 
             const D2D1_RECT_F pick_btn = D2D1::RectF(outer.left, card.bottom + 8.0f * s, outer.right, outer.bottom);
             button(pick_btn, Str(Sid::GitConflictUseThis), L"\xE73E",
-                   is_ours ? fluent::ButtonKind::Primary : fluent::ButtonKind::Standard, !op_busy_, hit_id);
+                   is_ours ? glass::ButtonKind::Primary : glass::ButtonKind::Standard, !op_busy_, hit_id);
         };
 
         draw_bin_card(cf_bin_ours_rc_, true, cf_ours_bmp_.get(), cf_ours_meta_, cf_ours_bytes_, cf_has_ours_,
@@ -906,7 +906,7 @@ void GitWindow::RenderConflict(ID2D1DeviceContext* dc, const Theme& theme, bool 
                       HitKind::CfBinPickTheirs);
 
         if (painter_ok && cf_bin_copy_rc_.right > cf_bin_copy_rc_.left) {
-            fluent::ControlState cs{};
+            glass::ControlState cs{};
             cs.enabled = true;
             cs.checked = cf_save_other_copy_;
             cs.hovered = hover_.kind == HitKind::CfBinSaveCopyToggle;
@@ -927,7 +927,7 @@ void GitWindow::RenderConflict(ID2D1DeviceContext* dc, const Theme& theme, bool 
             const D2D1_COLOR_F fg = active ? theme.accent_text : theme.text;
             painter_.FillRoundedRect(rc, 5.0f * s, bg);
             if (!active) painter_.StrokeRoundedRect(rc, 5.0f * s, theme.stroke_card, line_w);
-            painter_.DrawText(label, rc, small_.get(), fg, fluent::HorizontalAlignment::Center);
+            painter_.DrawText(label, rc, small_.get(), fg, glass::HorizontalAlignment::Center);
         };
 
         for (size_t i = 0; i < cf_hunks_.size() && i < cf_hunk_rects_.size(); ++i) {
@@ -1017,7 +1017,7 @@ void GitWindow::RenderConflict(ID2D1DeviceContext* dc, const Theme& theme, bool 
             if (cf_editing_hunk_ == idx && painter_ok) {
                 painter_.DrawTextFieldFrame(cf_custom_box_, {true, false, false, true}, true);
                 PaintGlassEdit(cf_custom_edit_);
-                button(cf_custom_apply_, Str(Sid::Apply), L"\xE73E", fluent::ButtonKind::Primary, true, HitKind::CfCustomApply);
+                button(cf_custom_apply_, Str(Sid::Apply), L"\xE73E", glass::ButtonKind::Primary, true, HitKind::CfCustomApply);
                 cy = cf_custom_apply_.bottom + 8.0f * s;
             }
 
@@ -1055,11 +1055,11 @@ void GitWindow::RenderConflict(ID2D1DeviceContext* dc, const Theme& theme, bool 
                 mono_.get(), all_picked ? theme.text : theme.text_secondary);
 
         button(cf_apply_file_rc_, Str(Sid::GitConflictApplyFile), L"\xE73E",
-               fluent::ButtonKind::Primary, !op_busy_ && all_picked, HitKind::CfApplyFile);
+               glass::ButtonKind::Primary, !op_busy_ && all_picked, HitKind::CfApplyFile);
     }
 
     if (painter_ok && cf_body_content_h_ > cf_body_.bottom - cf_body_.top) {
-        fluent::ScrollbarSpec bar{cf_body_, cf_body_scroll_, cf_body_.bottom - cf_body_.top, cf_body_content_h_};
+        glass::ScrollbarSpec bar{cf_body_, cf_body_scroll_, cf_body_.bottom - cf_body_.top, cf_body_content_h_};
         bar.expand_progress = (hover_.kind == HitKind::CfBodyBar || drag_bar_ == 5) ? 1.0f : 0.0f;
         painter_.DrawScrollbar(bar);
     }
@@ -1075,7 +1075,7 @@ GitWindow::Hit GitWindow::HitTestConflict(float x, float y) const {
     }
 
     if (Inside(cf_body_, x, y)) {
-        fluent::ScrollbarSpec bar{cf_body_, cf_body_scroll_, cf_body_.bottom - cf_body_.top, cf_body_content_h_};
+        glass::ScrollbarSpec bar{cf_body_, cf_body_scroll_, cf_body_.bottom - cf_body_.top, cf_body_content_h_};
         if (OnScrollbar(bar, x, y) && cf_body_content_h_ > cf_body_.bottom - cf_body_.top)
             return {HitKind::CfBodyBar, -1};
         if (Inside(cf_bin_ours_rc_, x, y)) return {HitKind::CfBinPickOurs, -1};
@@ -1100,8 +1100,8 @@ GitWindow::Hit GitWindow::HitTestConflict(float x, float y) const {
 bool GitWindow::OnClickConflict(const Hit& hit, float, float y) {
     switch (hit.kind) {
     case HitKind::CfBodyBar: {
-        fluent::ScrollbarSpec bar{cf_body_, cf_body_scroll_, cf_body_.bottom - cf_body_.top, cf_body_content_h_};
-        const D2D1_RECT_F thumb = fluent::ScrollbarThumbRect(bar, scale_, HighContrastOn());
+        glass::ScrollbarSpec bar{cf_body_, cf_body_scroll_, cf_body_.bottom - cf_body_.top, cf_body_content_h_};
+        const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_, HighContrastOn());
         drag_bar_ = 5;
         drag_grab_ = (y >= thumb.top && y < thumb.bottom) ? (y - thumb.top) : (thumb.bottom - thumb.top) * 0.5f;
         SetCapture(hwnd_);

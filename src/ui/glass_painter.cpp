@@ -1,7 +1,7 @@
 #include "legacy_icons.h"
 #include "command_icons.h"
 #include "../common/localization.h"
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "pulse_glass_style.h"
 #include "window_glass_theme.h"
 #include "window_action_icon.h"
@@ -15,7 +15,7 @@
 #include <string>
 #include <unordered_map>
 
-namespace pulse::ui::fluent {
+namespace pulse::ui::glass {
 
 namespace {
 
@@ -2113,7 +2113,7 @@ void Painter::DrawTagDotState(D2D1_POINT_2F center, float radius,
 }
 
 D2D1_RECT_F Painter::ScrollbarThumbRect(const ScrollbarSpec& spec) const noexcept {
-    return theme_ ? fluent::ScrollbarThumbRect(spec, scale_, false) : D2D1::RectF();
+    return theme_ ? glass::ScrollbarThumbRect(spec, scale_, false) : D2D1::RectF();
 }
 
 D2D1_RECT_F ScrollbarThumbRect(const ScrollbarSpec& spec, float scale,
@@ -3631,4 +3631,4 @@ float Painter::ListRowContentOpacity(const ListRowSpec& spec) noexcept {
     return spec.cut ? 0.55f : 1.0f;
 }
 
-} // namespace pulse::ui::fluent
+} // namespace pulse::ui::glass

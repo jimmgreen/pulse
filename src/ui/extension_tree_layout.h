@@ -1,6 +1,6 @@
 #pragma once
 #include "../app/extensions/ui_tree.h"
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include <functional>
 #include <map>
 #include <optional>
@@ -35,7 +35,7 @@ class ExtensionTreeLayout {
                   const ExtensionLayoutCallbacks &callbacks, bool scroll_only = false, float bleed_x = 0);
     const std::map<const extensions::UiNode *, Viewport> &Viewports() const { return viewports_; }
     const extensions::UiNode *HitScrollbar(float x, float y) const;
-    fluent::ScrollbarSpec Scrollbar(const extensions::UiNode *node, bool expanded = false) const;
+    glass::ScrollbarSpec Scrollbar(const extensions::UiNode *node, bool expanded = false) const;
     bool HasRootScrollView() const noexcept;
     float RootScrollOffset() const noexcept;
     bool ScrollNestedAt(float x, float y, float delta);

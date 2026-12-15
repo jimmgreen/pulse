@@ -470,7 +470,7 @@ void MainRenderer::SetCompositor(Compositor* comp) {
     // AI 面板在玻璃模式下用的 LiquidGlassUI 面板和控件。
     ai_panel_.SetGlassPainters(
         [this](const D2D1_RECT_F& r) { return glass_style_.Draw(GlassPart::Pane, r); },
-        [this](GlassWidget kind, const D2D1_RECT_F& r, const fluent::ControlState& state, D2D1_COLOR_F color,
+        [this](GlassWidget kind, const D2D1_RECT_F& r, const glass::ControlState& state, D2D1_COLOR_F color,
                float position, int stops, std::wstring_view label) {
             if (glass_style_.Widget(kind, r, state, color, position, stops, label)) return true;
             // 玻璃板（Pane / 弹出面）里不再叠玻璃：按钮、选中的安静按钮和 Chip 换成
@@ -893,7 +893,7 @@ namespace {
 // Width of a toolbar command (icon + label [+ chevron]) sized to its label, so
 // Sort, Filter and Group keep even spacing and each chevron sits 4 DIP after its
 // text. Layout is queried many times per frame (paint, hit tests): small cache.
-float ToolbarCommandWidth(const fluent::Painter& painter, IDWriteTextFormat* format,
+float ToolbarCommandWidth(const glass::Painter& painter, IDWriteTextFormat* format,
                           l10n::StringId id, const wchar_t* glyph, bool drop_down,
                           float scale, float fallback_dip) {
     struct Entry { int id = -1; float scale = 0.0f, font = 0.0f; const void* format = nullptr;
@@ -2379,7 +2379,7 @@ void MainRenderer::DrawButton(const D2D1_RECT_F& rc, const Theme& theme, const D
     // 选中（设置 / 托盘打开）是一层强调色淡底的常驻珠。
     const bool hover_fill = bg.a > 0.0f && bg.r == theme.fill_hover.r && bg.g == theme.fill_hover.g &&
                             bg.b == theme.fill_hover.b && bg.a == theme.fill_hover.a;
-    fluent::ControlState glass_state;
+    glass::ControlState glass_state;
     glass_state.enabled = true;
     glass_state.hovered = hover_fill;
     glass_state.selected = bg.a > 0.0f && !hover_fill;
@@ -2693,7 +2693,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         glass_preview_thumbs_.reset();
     }
     struct GlassFrameGuard {
-        fluent::Painter& painter;
+        glass::Painter& painter;
         bool& active;
         ~GlassFrameGuard() {
             painter.SetGlassMode(false, 0.0f);
@@ -4881,7 +4881,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
             }
         }
         painter_.DrawText(std::to_wstring(tab_first_row_ + 1) + L"/" + std::to_wstring(strip.total_rows - strip.rows + 1),
-            pager.label, compositor_->SmallFormat(), theme.text_secondary, fluent::HorizontalAlignment::Center);
+            pager.label, compositor_->SmallFormat(), theme.text_secondary, glass::HorizontalAlignment::Center);
     }
     x = strip.new_x;
     // New tab button follows the final rest slot (not the sliding tabs); a
@@ -5080,7 +5080,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
             // 玻璃控件；滑动镜片只让邻居微微鼓起。
             const float br = 12.0f * scale_ * (1.0f + 0.07f * (hot_i == i ? 0.0f : prox));
             const D2D1_RECT_F bead = D2D1::RectF(bx - br, by - br, bx + br, by + br);
-            fluent::ControlState st;
+            glass::ControlState st;
             st.hovered = hot_i == i;
             st.pressed = cap_pressed && hot_i == i;
             const float red = i == 2 ? prox : 0.0f;
@@ -5169,7 +5169,7 @@ void MainRenderer::DrawTeachBubble(const WindowViewModel& vm, const D2D1_RECT_F&
     DrawIconText(t.icon.left, t.icon.top, t.icon.right - t.icon.left, t.icon.bottom - t.icon.top,
                  L"\xE82F", L"!", theme.accent, 0.72f);
     painter_.DrawText(vm.teach.title, t.title, compositor_->HeaderFormat(), theme.text,
-                      fluent::HorizontalAlignment::Left);
+                      glass::HorizontalAlignment::Left);
     ComPtr<IDWriteTextLayout> body;
     if (!vm.teach.body.empty() && SUCCEEDED(compositor_->DwriteFactory()->CreateTextLayout(
             vm.teach.body.c_str(), static_cast<UINT32>(vm.teach.body.size()), compositor_->SmallFormat(),
@@ -5181,19 +5181,19 @@ void MainRenderer::DrawTeachBubble(const WindowViewModel& vm, const D2D1_RECT_F&
         compositor_->DrawTextLayout({t.body.left, t.body.top}, body.get(), brTextSecondary_.get(),
                            D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
-    fluent::ControlState closeState;
+    glass::ControlState closeState;
     closeState.hovered = IsHovered(vm, HitTestResult::TeachDismiss);
-    painter_.DrawButton({ t.close, {}, kIconCloseSmall, fluent::ButtonKind::Transparent, closeState, true });
-    fluent::ButtonSpec never;
+    painter_.DrawButton({ t.close, {}, kIconCloseSmall, glass::ButtonKind::Transparent, closeState, true });
+    glass::ButtonSpec never;
     never.bounds = t.never;
     never.text = vm.teach.never;
-    never.kind = fluent::ButtonKind::Transparent;
+    never.kind = glass::ButtonKind::Transparent;
     never.state.hovered = IsHovered(vm, HitTestResult::TeachNever);
     painter_.DrawButton(never);
-    fluent::ButtonSpec primary;
+    glass::ButtonSpec primary;
     primary.bounds = t.primary;
     primary.text = vm.teach.primary;
-    primary.kind = fluent::ButtonKind::Primary;
+    primary.kind = glass::ButtonKind::Primary;
     primary.state.hovered = IsHovered(vm, HitTestResult::TeachPrimary);
     painter_.DrawButton(primary);
     text_background_ = saved_bg;
@@ -5538,7 +5538,7 @@ void MainRenderer::DrawStatusBar(const WindowViewModel& vm, const D2D1_RECT_F& f
         MakeBrush(dc,theme.accent,brAccentText_);
         DrawTextEndEllipsis(compositor_, small_fmt,brAccentText_.get(),progress_text,
             textX,y,textWidth,status_height_);
-        fluent::ProgressSpec progress;
+        glass::ProgressSpec progress;
         progress.bounds=D2D1::RectF(trackX,y,std::min(taskRight,trackX+trackWidth),y+status_height_);
         progress.value=std::clamp(progress_value,0.0f,1.0f);
         progress.indeterminate=progress_value<0.0f;

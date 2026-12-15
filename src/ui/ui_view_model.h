@@ -7,7 +7,7 @@
 #include "media_column_set.h"
 #include "../index/content_result_store.h"
 #include "window_material.h"
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "release_note_view.h"
 #include "extension_store_view.h"
 #include "extension_decorator_types.h"

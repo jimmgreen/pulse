@@ -7,7 +7,7 @@
 #include "dialog_lifecycle.h"
 #include "extension_tree.h"
 #include "FluentTokens.h"
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "ui_compositor.h"
 #include "window_helpers.h"
 #include "store_icons.h"
@@ -52,7 +52,7 @@ struct FormDialog::Impl : std::enable_shared_from_this<Impl> {
     HWND hwnd = nullptr, owner = nullptr;
     FormDialogSpec spec;
     Compositor compositor;
-    fluent::Painter painter;
+    glass::Painter painter;
     ExtensionTreeView tree;
     std::unique_ptr<pulse::PickerOwnerGuard> owner_guard;
     bool dark = false, done = false, running = false;
@@ -187,9 +187,9 @@ struct FormDialog::Impl : std::enable_shared_from_this<Impl> {
             if (!spec.subject_badge.empty()) {
                 const float bw = painter.MeasureBadgeWidth(spec.subject_badge) / scale;
                 if (bw > 0.0f && bw + 24.0f < tw) {
-                    static constexpr fluent::BadgeKind kinds[] = {fluent::BadgeKind::Neutral, fluent::BadgeKind::Accent,
-                        fluent::BadgeKind::Success, fluent::BadgeKind::Warning, fluent::BadgeKind::Danger};
-                    fluent::BadgeSpec badge;
+                    static constexpr glass::BadgeKind kinds[] = {glass::BadgeKind::Neutral, glass::BadgeKind::Accent,
+                        glass::BadgeKind::Success, glass::BadgeKind::Warning, glass::BadgeKind::Danger};
+                    glass::BadgeSpec badge;
                     badge.bounds = DipRect(scale, kPad + content_w - 14.0f - bw, SubjectTop() + (kSubjectH - 22.0f) * 0.5f, bw, 22.0f);
                     badge.text = spec.subject_badge;
                     badge.kind = kinds[std::clamp(spec.subject_badge_kind, 0, 4)];
@@ -256,10 +256,10 @@ struct FormDialog::Impl : std::enable_shared_from_this<Impl> {
                 static_cast<float>(r.right), static_cast<float>(r.bottom)), 0, theme.bg);
         }
         painter.DrawText(spec.title, DipRect(scale, 16, 0, Width() - 70, kTitleH), compositor.SmallFormat(), theme.text);
-        fluent::ControlState close{};
+        glass::ControlState close{};
         close.hovered = hover == kHitClose;
         close.pressed = pressed == kHitClose;
-        painter.DrawTitleBarButton(CloseRect(), fluent::TitleBarButtonRole::Close, {}, close);
+        painter.DrawTitleBarButton(CloseRect(), glass::TitleBarButtonRole::Close, {}, close);
         painter.FillRoundedRect(DipRect(scale, 0, kTitleH, Width(), 1), 0, theme.stroke_divider);
         if (!spec.message.empty())
             painter.DrawWrappedCaption(spec.message, D2D1::Point2F(kPad * scale, MessageTop() * scale),
@@ -267,13 +267,13 @@ struct FormDialog::Impl : std::enable_shared_from_this<Impl> {
         DrawBody(theme);
         for (size_t i = 0; i < spec.buttons.size(); ++i) {
             const int id = kHitButton + static_cast<int>(i);
-            fluent::ControlState state{};
+            glass::ControlState state{};
             state.hovered = hover == id;
             state.pressed = pressed == id;
             state.focused = static_cast<int>(i) == spec.default_button;
-            const auto kind = spec.buttons[i].kind == FormDialogButtonKind::Primary ? fluent::ButtonKind::Primary
-                : spec.buttons[i].kind == FormDialogButtonKind::Danger ? fluent::ButtonKind::Danger
-                : fluent::ButtonKind::Standard;
+            const auto kind = spec.buttons[i].kind == FormDialogButtonKind::Primary ? glass::ButtonKind::Primary
+                : spec.buttons[i].kind == FormDialogButtonKind::Danger ? glass::ButtonKind::Danger
+                : glass::ButtonKind::Standard;
             painter.DrawButton({ButtonRect(i), spec.buttons[i].text, {}, kind, state});
         }
         EndSurface(compositor);

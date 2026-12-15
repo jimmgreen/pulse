@@ -13,7 +13,7 @@
 // - Shared Branch & Sync popover (GitBranchPopup).
 
 #include "ui_compositor.h"
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "git_branch_popup.h"
 #include "git_image_compare.h"
 #include "../app/git_branches.h"
@@ -332,10 +332,10 @@ private:
     void ScrollListTo(float y);
     void ScrollDiffTo(float y);
     void ScrollDiffX(float dx);
-    // On a viewport's scrollbar: fluent::ScrollbarHitTest only says the point is in a
+    // On a viewport's scrollbar: glass::ScrollbarHitTest only says the point is in a
     // scrollable viewport, so this also keeps to the bar's strip at its right edge.
-    bool OnScrollbar(const fluent::ScrollbarSpec& bar, float x, float y) const noexcept {
-        return fluent::ScrollbarHitTest(bar, x, y) && x >= bar.viewport.right - 14.0f * scale_;
+    bool OnScrollbar(const glass::ScrollbarSpec& bar, float x, float y) const noexcept {
+        return glass::ScrollbarHitTest(bar, x, y) && x >= bar.viewport.right - 14.0f * scale_;
     }
     float Measure(std::wstring_view text, IDWriteTextFormat* format) const;
     float MeasureWrappedHeight(std::wstring_view text, float width, IDWriteTextFormat* format) const;
@@ -367,7 +367,7 @@ private:
     HBRUSH edit_brush_ = nullptr;
     std::wstring edit_cue_, hist_search_cue_, hist_branch_cue_;
     Compositor compositor_;
-    fluent::Painter painter_;
+    glass::Painter painter_;
     float scale_ = 1.0f;
     bool dark_ = false;
     bool plain_terms_ = true;

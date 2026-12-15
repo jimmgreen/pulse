@@ -129,7 +129,7 @@ void AiPanelView::DrawHistory(Compositor* compositor, const AiPanelViewModel& vm
                            hot(AiPanelPart::HistRename, index) || hot(AiPanelPart::HistDelete, index));
         // .hi: radius 8; hover, .cur accent-tint with a 3 px accent bar, .del red 8%.
         // 玻璃模式：LiquidGlassUI List 的行（悬停淡层，当前对话是静止的实色胶囊）。
-        fluent::ControlState row_state;
+        glass::ControlState row_state;
         row_state.hovered = over;
         row_state.pressed = down(AiPanelPart::HistRow, index);
         row_state.selected = row.current;
@@ -157,7 +157,7 @@ void AiPanelView::DrawHistory(Compositor* compositor, const AiPanelViewModel& vm
                 const float bw = c.Measure(text, formats_.caption) + 18.0f * s;
                 const D2D1_RECT_F b = D2D1::RectF(right - bw, cy - 13.0f * s, right, cy + 13.0f * s);
                 const bool bh = hot(part, index), bd = down(part, index);
-                fluent::ControlState pill_state;
+                glass::ControlState pill_state;
                 pill_state.hovered = bh;
                 pill_state.pressed = bd;
                 if (red) {
@@ -190,7 +190,7 @@ void AiPanelView::DrawHistory(Compositor* compositor, const AiPanelViewModel& vm
             for (const auto& a : acts) {
                 const D2D1_RECT_F b = D2D1::RectF(bx, cy - 14.0f * s, bx + 28.0f * s, cy + 14.0f * s);
                 const bool bh = hot(a.part, index);
-                fluent::ControlState act_state;
+                glass::ControlState act_state;
                 act_state.hovered = bh;
                 act_state.pressed = bh && down(a.part, index);
                 if (bh && !(pal.glass && GlassControl(GlassWidget::Quiet, b, act_state)))

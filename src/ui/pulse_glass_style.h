@@ -7,7 +7,7 @@ namespace pulse::ui {
 
 struct Theme;
 struct WindowViewModel;
-namespace fluent { struct ControlState; }
+namespace glass { struct ControlState; }
 
 // Pulse keeps its layout, input, text and automation. LiquidGlassUI owns the
 // visual controls, including the material under the content.
@@ -44,7 +44,7 @@ public:
     void Begin(ID2D1DeviceContext* dc, const WindowViewModel& vm, Theme& theme,
                float scale, bool embedded, bool high_contrast);
     void BeginControls(ID2D1DeviceContext* dc, bool dark, float scale, bool disable = false);
-    bool Widget(GlassWidget kind, D2D1_RECT_F rect, const fluent::ControlState& state,
+    bool Widget(GlassWidget kind, D2D1_RECT_F rect, const glass::ControlState& state,
                 D2D1_COLOR_F color = {}, float position = 0.0f, int stops = 0,
                 std::wstring_view label = {});
     bool DrawBackdrop(D2D1_RECT_F bounds);
@@ -58,7 +58,7 @@ public:
 #else
     void Begin(ID2D1DeviceContext*, const WindowViewModel&, Theme&, float, bool, bool) {}
     void BeginControls(ID2D1DeviceContext*, bool, float, bool = false) {}
-    bool Widget(GlassWidget, D2D1_RECT_F, const fluent::ControlState&,
+    bool Widget(GlassWidget, D2D1_RECT_F, const glass::ControlState&,
                 D2D1_COLOR_F = {}, float = 0.0f, int = 0, std::wstring_view = {}) { return false; }
     bool DrawBackdrop(D2D1_RECT_F) { return false; }
     bool Draw(GlassPart, D2D1_RECT_F, bool = false, float = 1.0f) { return false; }

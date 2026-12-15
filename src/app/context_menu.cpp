@@ -604,14 +604,14 @@ std::vector<ui::FluentMenuItem> BuildSplitMenu(int current_preset) {
         int cmd;
         const wchar_t* shortcut;
         l10n::StringId label;
-        ui::fluent::MenuPictogram pictogram;
+        ui::glass::MenuPictogram pictogram;
     };
     static constexpr Row kRows[] = {
-        { CmdLayoutSingle,        L"Ctrl+Alt+1", l10n::StringId::LayoutSingle,     ui::fluent::MenuPictogram::LayoutSingle },
-        { CmdLayoutTwoVertical,   L"Ctrl+Alt+2", l10n::StringId::LayoutVertical,   ui::fluent::MenuPictogram::LayoutSideBySide },
-        { CmdLayoutTwoHorizontal, nullptr,   l10n::StringId::LayoutHorizontal, ui::fluent::MenuPictogram::LayoutStacked },
-        { CmdLayoutThree,         L"Ctrl+Alt+3", l10n::StringId::LayoutThree,      ui::fluent::MenuPictogram::LayoutThree },
-        { CmdLayoutFourGrid,      L"Ctrl+Alt+4", l10n::StringId::LayoutFour,       ui::fluent::MenuPictogram::LayoutFour },
+        { CmdLayoutSingle,        L"Ctrl+Alt+1", l10n::StringId::LayoutSingle,     ui::glass::MenuPictogram::LayoutSingle },
+        { CmdLayoutTwoVertical,   L"Ctrl+Alt+2", l10n::StringId::LayoutVertical,   ui::glass::MenuPictogram::LayoutSideBySide },
+        { CmdLayoutTwoHorizontal, nullptr,   l10n::StringId::LayoutHorizontal, ui::glass::MenuPictogram::LayoutStacked },
+        { CmdLayoutThree,         L"Ctrl+Alt+3", l10n::StringId::LayoutThree,      ui::glass::MenuPictogram::LayoutThree },
+        { CmdLayoutFourGrid,      L"Ctrl+Alt+4", l10n::StringId::LayoutFour,       ui::glass::MenuPictogram::LayoutFour },
     };
     std::vector<ui::FluentMenuItem> items;
     for (const auto& row : kRows) {

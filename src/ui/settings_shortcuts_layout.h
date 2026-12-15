@@ -52,11 +52,11 @@ inline constexpr float kScCapDip = 22.0f;
 inline constexpr float kScGapDip = 12.0f;
 
 // Width of one keycap / one chord drawn as keycaps.
-inline float ShortcutCapWidth(const fluent::Painter* painter, std::wstring_view text, float s) {
+inline float ShortcutCapWidth(const glass::Painter* painter, std::wstring_view text, float s) {
     const float w = painter ? painter->MeasureBadgeWidth(text) - 4.0f * s : static_cast<float>(text.size()) * 8.0f * s + 10.0f * s;
     return (std::max)(kScCapDip * s, w);
 }
-inline float ShortcutCapsWidth(const fluent::Painter* painter, const std::vector<std::wstring>& caps, float s) {
+inline float ShortcutCapsWidth(const glass::Painter* painter, const std::vector<std::wstring>& caps, float s) {
     float w = 0.0f;
     for (const auto& cap : caps) w += ShortcutCapWidth(painter, cap, s);
     if (caps.size() > 1) w += 3.0f * s * static_cast<float>(caps.size() - 1);
@@ -76,7 +76,7 @@ inline void OffsetShortcutRect(D2D1_RECT_F& r, float dy) {
 
 // Lays the popover out from `top`; returns its bottom.
 inline float LayoutShortcutPop(ShortcutsLayout& o, const ShortcutPopView& p, float left, float top, float width,
-                               const fluent::Painter* painter, float s) {
+                               const glass::Painter* painter, float s) {
     const float pad = 14.0f * s;
     const float x0 = left + pad;
     const float x1 = left + width - pad;
@@ -175,7 +175,7 @@ inline float LayoutShortcutPop(ShortcutsLayout& o, const ShortcutPopView& p, flo
 }
 
 inline float LayoutSettingsShortcuts(SettingsLayout& l, const WindowViewModel& vm, float s, float y,
-                                     const fluent::Painter* painter) {
+                                     const glass::Painter* painter) {
     ShortcutsLayout& o = l.shortcuts;
     o = {};
     const ShortcutsView* v = vm.settings_shortcuts.get();

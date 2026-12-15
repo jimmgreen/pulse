@@ -14,7 +14,7 @@ public:
     explicit PulseGlassControls(lg::StackPanel& owner);
     ~PulseGlassControls();
     bool Paint(lg::Painter& painter, const lg::Theme& theme, const lg::Material& material,
-               GlassWidget kind, lg::Rect bounds, const fluent::ControlState& state,
+               GlassWidget kind, lg::Rect bounds, const glass::ControlState& state,
                lg::Color color, float position, int stops, std::wstring_view label);
 private:
     struct Impl;

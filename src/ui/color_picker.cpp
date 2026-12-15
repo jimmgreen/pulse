@@ -21,7 +21,7 @@
 #include "color_picker.h"
 #include "pulse_glass_color_picker.h"
 
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "fluent_menu.h"
 #include "ui_compositor.h"
 #include "lumatext_renderer.h"
@@ -161,7 +161,7 @@ struct State {
     bool dark = true;
     D2D1_COLOR_F accent{};
     Theme theme{};
-    fluent::Painter painter;
+    glass::Painter painter;
     float card_w = kCardW, card_h = kCardH;
 #ifdef PULSE_NATIVE_GLASS_UI
     std::unique_ptr<PulseGlassColorPicker> glass_picker;
@@ -1477,14 +1477,14 @@ bool ColorPickerPopup::Pick(HWND owner, Compositor* compositor, FluentMenu* menu
             ShowWindow(s.hwnd, SW_SHOW);
             SetForegroundWindow(s.hwnd);
             const auto t0 = std::chrono::steady_clock::now();
-            constexpr fluent::MotionSpec slide{ 170.0f, fluent::EasingCurve::OutCubic };
+            constexpr glass::MotionSpec slide{ 170.0f, glass::EasingCurve::OutCubic };
             for (;;) {
                 const float elapsed = static_cast<float>(
                     std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - t0)
                         .count());
                 if (elapsed >= slide.duration_ms) break;
-                const float p = fluent::EvaluateMotion(slide, elapsed);
+                const float p = glass::EvaluateMotion(slide, elapsed);
                 const int dx = static_cast<int>(std::lround((1.0f - p) * 10.0f * s.scale));
                 const BYTE alpha = static_cast<BYTE>(
                     std::clamp(elapsed / 120.0f, 0.0f, 1.0f) * 255.0f);

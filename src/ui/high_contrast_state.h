@@ -40,5 +40,7 @@ inline HighContrastState& SystemHighContrastState() noexcept {
 }
 
 inline bool RefreshHighContrast() noexcept { return SystemHighContrastState().Refresh(); }
-inline bool IsHighContrast() noexcept { return SystemHighContrastState().Read(); }
+// Pulse 只有液态玻璃一种外观：系统高对比度不再切到另一套手绘控件 / 配色。
+// （SystemHighContrastState 仍记录系统状态，供需要知道的地方读取。）
+inline bool IsHighContrast() noexcept { return false; }
 } // namespace pulse::ui

@@ -48,7 +48,7 @@ struct ActionView {
     std::wstring title;
     std::wstring domain;          // the palette's group heading
     std::wstring glyph;
-    ui::fluent::MenuPictogram pictogram = ui::fluent::MenuPictogram::None;
+    ui::glass::MenuPictogram pictogram = ui::glass::MenuPictogram::None;
     std::wstring shortcut;        // the key that runs it now (the user's keymap)
     std::wstring value;           // its current value (名称 ↑, 开), if it has one
     bool enabled = true;

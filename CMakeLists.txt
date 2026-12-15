@@ -374,7 +374,7 @@ target_link_libraries(pulse_d2d_list PRIVATE d3d11 d2d1 dwrite dxgi dcomp dwmapi
 # Fluent component visual contract: dark/light/high-contrast regression PNGs.
 add_executable(pulse_tag_manager_reentry_test EXCLUDE_FROM_ALL
     src/bench/tag_manager_reentry_test.cpp src/ui/tag_manager_panel.cpp
-    src/ui/fluent_components.cpp src/ui/tab_shape.cpp src/ui/typography.cpp
+    src/ui/glass_painter.cpp src/ui/tab_shape.cpp src/ui/typography.cpp
     src/ui/ui_compositor.cpp src/ui/window_helpers.cpp)
 target_link_libraries(pulse_tag_manager_reentry_test PRIVATE
     d3d11 d2d1 dwrite dxgi dcomp dwmapi shcore ole32 windowscodecs comctl32
@@ -384,7 +384,7 @@ target_compile_options(pulse_tag_manager_reentry_test PRIVATE /WX)
 
 add_executable(pulse_fluent_gallery WIN32
     src/bench/fluent_components_gallery.cpp
-    src/ui/fluent_components.cpp
+    src/ui/glass_painter.cpp
     src/ui/tab_shape.cpp
     src/ui/typography.cpp
     src/ui/ui_compositor.cpp
@@ -407,7 +407,7 @@ add_executable(pulse_dialog_gallery WIN32
     src/ui/confirm_dialog_view.cpp
     src/ui/dialog_lifecycle.cpp
     src/ui/edit_host.cpp
-    src/ui/fluent_components.cpp
+    src/ui/glass_painter.cpp
     src/ui/tab_shape.cpp
     src/ui/typography.cpp
     src/ui/ui_compositor.cpp
@@ -432,7 +432,7 @@ add_executable(pulse_confirm_first_frame_test
     src/ui/dialog_lifecycle.cpp
     src/ui/confirm_dialog.cpp
     src/ui/confirm_dialog_view.cpp
-    src/ui/fluent_components.cpp
+    src/ui/glass_painter.cpp
     src/ui/tab_shape.cpp
     src/ui/typography.cpp
     src/ui/ui_compositor.cpp
@@ -455,7 +455,7 @@ add_executable(pulse_file_picker_view_test src/bench/file_picker_view_test.cpp
     src/bench/dialog_gallery.rc
     src/ui/dialog_lifecycle.cpp
     src/ui/edit_host.cpp
-    src/ui/fluent_components.cpp
+    src/ui/glass_painter.cpp
     src/ui/folder_picker_view.cpp
     src/ui/tab_shape.cpp
     src/ui/typography.cpp
@@ -494,7 +494,7 @@ add_executable(pulse_dialogs_test
     src/bench/dialogs_test.cpp
     src/bench/localization_test.rc
     src/ui/confirm_dialog_view.cpp
-    src/ui/fluent_components.cpp
+    src/ui/glass_painter.cpp
     src/ui/folder_picker_loader.cpp
     src/ui/folder_picker_model.cpp
     src/ui/tab_shape.cpp
@@ -516,7 +516,7 @@ add_executable(pulse_conflict_dialog_test
     src/ui/file_operation_dialog.cpp
     src/ui/confirm_dialog_view.cpp
     src/ui/dialog_lifecycle.cpp
-    src/ui/fluent_components.cpp
+    src/ui/glass_painter.cpp
     src/ui/tab_shape.cpp
     src/ui/typography.cpp
     src/ui/ui_compositor.cpp
@@ -565,7 +565,7 @@ add_executable(pulse_batch_rename_present_test
     src/bench/batch_rename_present_test.cpp src/bench/child_edit_test.rc src/bench/localization_test.rc
     src/ui/batch_rename_dialog.cpp src/app/batch_rename.cpp src/app/batch_rename_plan.cpp
     src/app/batch_rename_presets.cpp src/app/batch_rename_ai.cpp src/app/batch_rename_content.cpp src/common/json_value.cpp
-    src/ui/ai_panel_icons.cpp src/fs/fs_enum.cpp src/ui/dialog_lifecycle.cpp src/ui/fluent_components.cpp src/ui/tab_shape.cpp
+    src/ui/ai_panel_icons.cpp src/fs/fs_enum.cpp src/ui/dialog_lifecycle.cpp src/ui/glass_painter.cpp src/ui/tab_shape.cpp
     src/ui/typography.cpp src/ui/ui_compositor.cpp src/ui/window_helpers.cpp src/ui/edit_host.cpp)
 target_compile_definitions(pulse_batch_rename_present_test PRIVATE PULSE_TEST_BATCH_RENAME_PRESENT=1)
 target_link_options(pulse_batch_rename_present_test PRIVATE /MANIFEST:NO)
@@ -962,7 +962,7 @@ add_executable(pulse_group_wheel_footer_test
     src/ui/group_wheel.cpp
     src/ui/snack_style.cpp
     src/ui/window_material.cpp
-    src/ui/fluent_components.cpp
+    src/ui/glass_painter.cpp
     src/ui/tab_shape.cpp
     src/ui/typography.cpp
     src/ui/ui_compositor.cpp)
@@ -2046,7 +2046,7 @@ add_dependencies(pulse_image_preview_integrity_test pulse_preview)
 add_executable(pulse_preview_integrity_ui_test src/bench/preview_integrity_ui_test.cpp
     src/bench/preview_integrity_strings.rc
     src/ui/archive_preview.cpp src/ui/view_layout.cpp src/ui/table_view.cpp src/ui/typography.cpp src/ui/ui_compositor.cpp
-    src/ui/fluent_components.cpp src/ui/tab_shape.cpp src/ui/window_helpers.cpp)
+    src/ui/glass_painter.cpp src/ui/tab_shape.cpp src/ui/window_helpers.cpp)
 target_link_libraries(pulse_preview_integrity_ui_test PRIVATE dwrite d2d1 d3d11 dxgi dcomp dwmapi shcore
     windowscodecs ole32 shell32 shlwapi user32 gdi32 comctl32 pulse_localization)
 pulse_enable_lumatext(pulse_preview_integrity_ui_test)
@@ -2127,7 +2127,7 @@ add_dependencies(pulse_transfer_audit_test pulse_elevated_test_host)
 
 add_executable(pulse_typography_policy_test src/bench/typography_policy_test.cpp src/bench/child_edit_test.rc
     src/ui/typography.cpp src/ui/ui_compositor.cpp src/ui/edit_host.cpp
-    src/ui/fluent_components.cpp src/ui/fluent_menu.cpp src/ui/native_menu_surface.cpp src/ui/tab_shape.cpp
+    src/ui/glass_painter.cpp src/ui/fluent_menu.cpp src/ui/native_menu_surface.cpp src/ui/tab_shape.cpp
     src/ui/window_material.cpp)
 target_compile_definitions(pulse_typography_policy_test PRIVATE PULSE_TEST_LUMATEXT_PRESENT_FAILURE=1)
 target_link_options(pulse_typography_policy_test PRIVATE /MANIFEST:NO)
@@ -2138,7 +2138,7 @@ pulse_enable_lumatext(pulse_typography_policy_test)
 # Context-menu access keys: pure matching rules plus the real Fluent modal loop.
 add_executable(pulse_menu_mnemonic_test src/bench/menu_mnemonic_test.cpp src/bench/child_edit_test.rc
     src/ui/typography.cpp src/ui/ui_compositor.cpp src/ui/edit_host.cpp
-    src/ui/fluent_components.cpp src/ui/fluent_menu.cpp src/ui/native_menu_surface.cpp src/ui/tab_shape.cpp
+    src/ui/glass_painter.cpp src/ui/fluent_menu.cpp src/ui/native_menu_surface.cpp src/ui/tab_shape.cpp
     src/ui/window_material.cpp)
 target_include_directories(pulse_menu_mnemonic_test PRIVATE "${CMAKE_BINARY_DIR}/generated")
 target_link_options(pulse_menu_mnemonic_test PRIVATE /MANIFEST:NO)
@@ -2629,7 +2629,7 @@ add_executable(pulse_content_search_snapshot_test src/bench/content_search_snaps
 add_executable(pulse_advanced_search_query_test src/bench/advanced_search_query_test.cpp
     src/bench/dialog_gallery.rc
     src/ui/dialog_lifecycle.cpp
-    src/ui/advanced_search_dialog.cpp src/ui/edit_host.cpp src/ui/fluent_components.cpp src/ui/ai_panel_icons.cpp
+    src/ui/advanced_search_dialog.cpp src/ui/edit_host.cpp src/ui/glass_painter.cpp src/ui/ai_panel_icons.cpp
     src/ui/tab_shape.cpp src/ui/typography.cpp src/ui/ui_compositor.cpp src/ui/window_helpers.cpp
     src/app/search_query.cpp src/app/search_query_rewrite.cpp
     src/index/index_query.cpp src/index/search_kinds.cpp src/index/filename_pinyin.cpp)
@@ -2966,7 +2966,7 @@ foreach(menu_frame_variant IN ITEMS test before)
     endif()
     set(menu_frame_target pulse_menu_frame_${menu_frame_variant})
     add_executable(${menu_frame_target} EXCLUDE_FROM_ALL src/bench/menu_frame_test.cpp src/bench/child_edit_test.rc
-        src/ui/typography.cpp src/ui/ui_compositor.cpp src/ui/edit_host.cpp src/ui/fluent_components.cpp
+        src/ui/typography.cpp src/ui/ui_compositor.cpp src/ui/edit_host.cpp src/ui/glass_painter.cpp
         ${menu_frame_source} src/ui/tab_shape.cpp src/ui/window_material.cpp)
     target_include_directories(${menu_frame_target} PRIVATE "${CMAKE_BINARY_DIR}/generated" src/ui)
     target_link_options(${menu_frame_target} PRIVATE /MANIFEST:NO)
@@ -3254,7 +3254,7 @@ set(PULSE_EXTENSION_PANEL_RENDER_SOURCES
     src/ui/edit_host.cpp
     src/ui/fluent_menu.cpp src/ui/native_menu_surface.cpp
     src/ui/window_material.cpp
-    src/ui/fluent_components.cpp
+    src/ui/glass_painter.cpp
     src/ui/tab_shape.cpp
     src/ui/typography.cpp
     src/ui/ui_compositor.cpp
@@ -3431,7 +3431,7 @@ pulse_enable_lumatext(pulse_extension_control_identity_test)
 
 add_executable(pulse_extension_data_view_test
     src/bench/extension_data_view_test.cpp src/ui/extension_data_view.cpp
-    src/ui/fluent_components.cpp src/ui/tab_shape.cpp src/ui/typography.cpp
+    src/ui/glass_painter.cpp src/ui/tab_shape.cpp src/ui/typography.cpp
     src/ui/ui_compositor.cpp src/ui/window_helpers.cpp)
 target_link_libraries(pulse_extension_data_view_test PRIVATE
     d3d11 d2d1 dwrite dxgi dcomp dwmapi shcore ole32 windowscodecs comctl32
@@ -3563,7 +3563,7 @@ add_executable(pulse_extension_store_review_test src/bench/extension_store_revie
 target_compile_options(pulse_extension_store_review_test PRIVATE /W4 /WX /permissive- /utf-8)
 
 add_executable(pulse_extension_store_layout_test
-    src/bench/extension_store_layout_test.cpp src/ui/fluent_components.cpp
+    src/bench/extension_store_layout_test.cpp src/ui/glass_painter.cpp
     src/ui/typography.cpp src/ui/ui_compositor.cpp src/ui/tab_shape.cpp
     src/ui/preview_format_catalog.cpp src/common/localization.cpp src/common/zh_hant.cpp
     src/bench/localization_test.rc)
@@ -3943,12 +3943,12 @@ foreach(pulse_vector_target IN LISTS pulse_vector_targets)
             endif()
             target_link_libraries(${pulse_vector_target} PRIVATE cfgmgr32)
         endif()
-        if(pulse_vector_source_text MATCHES "fluent_components\\.cpp" AND
+        if(pulse_vector_source_text MATCHES "glass_painter\\.cpp" AND
            NOT pulse_vector_source_text MATCHES "store_icons\\.cpp")
             target_sources(${pulse_vector_target} PRIVATE src/ui/store_icons.cpp)
         endif()
         # Product tiles live beside the line icons (store_icons.h declares both).
-        if((pulse_vector_source_text MATCHES "fluent_components\\.cpp" OR pulse_vector_source_text MATCHES "store_icons\\.cpp") AND
+        if((pulse_vector_source_text MATCHES "glass_painter\\.cpp" OR pulse_vector_source_text MATCHES "store_icons\\.cpp") AND
            NOT pulse_vector_source_text MATCHES "product_tiles\\.cpp")
             target_sources(${pulse_vector_target} PRIVATE src/ui/product_tiles.cpp)
         endif()

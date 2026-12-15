@@ -69,7 +69,7 @@ static int RunRemainingGlassProbe(AppState& s, const wchar_t* output) {
         AdjustWindowRectEx(&pos,static_cast<DWORD>(GetWindowLongPtrW(s.hwnd,GWL_STYLE)),FALSE,static_cast<DWORD>(GetWindowLongPtrW(s.hwnd,GWL_EXSTYLE)));
         SetWindowPos(s.hwnd,nullptr,10,10,pos.right-pos.left,pos.bottom-pos.top,SWP_NOZORDER|SWP_NOACTIVATE);
         RECT actual{};GetClientRect(s.hwnd,&actual);s.compositor.Resize(actual.right,actual.bottom);
-        auto layout=[&]{u::fluent::Painter p(&s.compositor);return u::MakeSettingsLayout(BuildVm(s,false),client(),s.scale,s.renderer.TitleBarHeight(),28*s.scale,&p);};
+        auto layout=[&]{u::glass::Painter p(&s.compositor);return u::MakeSettingsLayout(BuildVm(s,false),client(),s.scale,s.renderer.TitleBarHeight(),28*s.scale,&p);};
         OpenSettingsTab(s,7);s.settings.SetScroll(0,0);SetFocus(s.hwnd);Render(s);
         const int command=static_cast<int>(app::KeyAction::CopyPath);
         auto recorder=[&]{

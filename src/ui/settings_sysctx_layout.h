@@ -196,31 +196,31 @@ inline const wchar_t* SysCtxPulseActionText(const SysCtxRowView& row) {
 
 // 撤销 / 操作日志 / 全部还原: caption text after a 12 px glyph.
 inline constexpr float kSysCtxHeaderButtonDip = 26.0f;
-inline float SysCtxHeaderButtonWidth(const fluent::Painter* painter, std::wstring_view text, float s) {
+inline float SysCtxHeaderButtonWidth(const glass::Painter* painter, std::wstring_view text, float s) {
     // MeasureTagWidth: caption text + 14 px; the glyph and its gap add 18.
     const float text_w = painter ? painter->MeasureTagWidth(text) : static_cast<float>(text.size()) * 12.0f * s + 14.0f * s;
     return text_w + 18.0f * s;
 }
 
 // A leftover's 删除 / 撤回 button in the switch's place: right-aligned with it.
-inline float SysCtxRowRemoveWidth(const fluent::Painter* painter, const SysCtxRowView& row, float s) {
+inline float SysCtxRowRemoveWidth(const glass::Painter* painter, const SysCtxRowView& row, float s) {
     const std::wstring_view text = row.deleting ? sysctx_text::RowKeep() : sysctx_text::RowDelete();
     return painter ? painter->MeasureButtonWidth(text, L"\xE74D") : 72.0f * s;
 }
 
-inline float SysCtxTextWidth(const fluent::Painter* painter, std::wstring_view text, float s) {
+inline float SysCtxTextWidth(const glass::Painter* painter, std::wstring_view text, float s) {
     // Badge metrics: caption-sized text plus a little padding.
     return painter ? painter->MeasureBadgeWidth(text) : static_cast<float>(text.size()) * 8.0f * s + 14.0f * s;
 }
 
-inline float SysCtxWrappedHeight(const fluent::Painter* painter, std::wstring_view text, float width, float s) {
+inline float SysCtxWrappedHeight(const glass::Painter* painter, std::wstring_view text, float width, float s) {
     if (text.empty()) return 18 * s;
     return (std::max)(18 * s, painter ? painter->MeasureWrappedCaptionHeight(text, width) : 36 * s);
 }
 
 // Details of `row` laid out in [left, right] from `top`; returns the bottom.
 inline float LayoutSysCtxDetail(SysCtxDetailLayout& d, const SysCtxRowView& row, float left, float right, float top,
-                                const fluent::Painter* painter, float s, bool inline_head = false) {
+                                const glass::Painter* painter, float s, bool inline_head = false) {
     d = {};
     float y = top;
     // Under its row the name and icon are already visible: keep only the kind line.
@@ -443,7 +443,7 @@ inline SysCtxPreviewLayout LayoutSysCtxPreview(const SysCtxView& v, const D2D1_R
 // stats, 慢扩展排行, then 禁用标记 | 最近的改动 side by side when there is room.
 // Returns the bottom.
 inline float LayoutSysCtxOverview(SysCtxOverviewLayout& ov, const SysCtxView& v, float left, float right, float top,
-                                  const fluent::Painter* painter, float s) {
+                                  const glass::Painter* painter, float s) {
     const SysCtxOverview& data = v.overview;
     const float gap = 12 * s, pad = 14 * s, title_h = 22 * s;
     auto button_w = [&](std::wstring_view text) { return painter ? painter->MeasureButtonWidth(text, {}) : 72 * s; };
@@ -536,7 +536,7 @@ inline float LayoutSysCtxOverview(SysCtxOverviewLayout& ov, const SysCtxView& v,
 }
 
 inline float LayoutCtxLayers(SettingsLayout& l, D2D1_RECT_F& local, D2D1_RECT_F& system,
-                             float left, float right, float y, float s, const fluent::Painter* painter) {
+                             float left, float right, float y, float s, const glass::Painter* painter) {
     if (painter && painter->GlassWorkspace()) {
         const float w = (std::min)(right - left, 414 * s);
         const bool title_row = right - left - w > 250 * s;
@@ -555,7 +555,7 @@ inline float LayoutCtxLayers(SettingsLayout& l, D2D1_RECT_F& local, D2D1_RECT_F&
 }
 
 inline float LayoutSettingsSysCtx(SettingsLayout& l, const WindowViewModel& vm, float s, float y,
-                                  const fluent::Painter* painter) {
+                                  const glass::Painter* painter) {
     SysCtxLayout& o = l.sysctx;
     o = {};
     o.scale = s;

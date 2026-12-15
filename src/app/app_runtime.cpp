@@ -608,7 +608,7 @@ bool HorizontalScrollbarGeometry(const AppState& s, const ui::PaneViewModel& pan
     maxScroll = s.renderer.MaxScrollXForPane(pane, FocusedPaneRect(s));
     if (maxScroll <= 0.0f || viewW <= 0.0f) return false;
     // The drawn bar (the shared control); its thumb, full height to grab.
-    const D2D1_RECT_F drawn = ui::fluent::ScrollbarThumbRect(
+    const D2D1_RECT_F drawn = ui::glass::ScrollbarThumbRect(
         ui::PaneHScrollbarSpec(pane, track, maxScroll, s.scale), s.scale);
     if (drawn.right <= drawn.left) return false;
     track.top = track.bottom - 12.0f * s.scale;

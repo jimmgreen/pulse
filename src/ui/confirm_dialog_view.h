@@ -5,7 +5,7 @@
 
 #include "FluentTokens.h"
 #include "confirm_dialog.h"
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "ui_compositor.h"
 
 #include <functional>
@@ -94,12 +94,12 @@ int ConfirmControlFor(ConfirmChoice choice, bool has_secondary);
 std::wstring ConfirmClipboardText(const ConfirmDialogSpec& spec);
 
 ConfirmDialogLayout LayoutConfirmDialog(const ConfirmDialogSpec& spec,
-                                        const fluent::Painter& painter,
+                                        const glass::Painter& painter,
                                         IDWriteFactory2* factory,
                                         const ConfirmDialogFormats& formats, float scale);
 int HitTestConfirmDialog(const ConfirmDialogLayout& layout, bool has_secondary,
                          float x, float y);
-void DrawConfirmDialog(Compositor& compositor, fluent::Painter& painter, const Theme& theme,
+void DrawConfirmDialog(Compositor& compositor, glass::Painter& painter, const Theme& theme,
                        const ConfirmDialogSpec& spec, const ConfirmDialogLayout& layout,
                        const ConfirmDialogFormats& formats, const ConfirmDialogVisual& visual,
                        bool dark, bool high_contrast, bool prepared_surface = false);

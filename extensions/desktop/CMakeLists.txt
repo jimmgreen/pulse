@@ -198,7 +198,7 @@ add_library(pulse_desktop_shared_menu STATIC
     ${PULSE_SHARED_SRC}/ui/product_tiles.cpp
     ${PULSE_SHARED_SRC}/ui/fluent_menu.cpp
     ${PULSE_SHARED_SRC}/ui/native_menu_surface.cpp
-    ${PULSE_SHARED_SRC}/ui/fluent_components.cpp
+    ${PULSE_SHARED_SRC}/ui/glass_painter.cpp
     ${PULSE_SHARED_SRC}/ui/ui_compositor.cpp
     ${PULSE_SHARED_SRC}/ui/typography.cpp
     ${PULSE_SHARED_SRC}/ui/edit_host.cpp
@@ -387,7 +387,7 @@ add_executable(pulse_desktop_settings_render_test EXCLUDE_FROM_ALL tests/setting
     "${PULSE_SHARED_SRC}/ui/extension_data_view.cpp" "${PULSE_SHARED_SRC}/ui/extension_data_controller.cpp"
     "${PULSE_SHARED_SRC}/ui/extension_data_accessibility.cpp" "${PULSE_SHARED_SRC}/ui/edit_host.cpp"
     "${PULSE_SHARED_SRC}/ui/fluent_menu.cpp" "${PULSE_SHARED_SRC}/ui/native_menu_surface.cpp"
-    "${PULSE_SHARED_SRC}/ui/window_material.cpp" "${PULSE_SHARED_SRC}/ui/fluent_components.cpp"
+    "${PULSE_SHARED_SRC}/ui/window_material.cpp" "${PULSE_SHARED_SRC}/ui/glass_painter.cpp"
     "${PULSE_SHARED_SRC}/ui/tab_shape.cpp" "${PULSE_SHARED_SRC}/ui/typography.cpp"
     "${PULSE_SHARED_SRC}/ui/ui_compositor.cpp" "${PULSE_SHARED_SRC}/ui/window_helpers.cpp"
     "${PULSE_SHARED_SRC}/ui/lumatext_renderer.cpp" "${PULSE_SHARED_SRC}/ui/store_icons.cpp"

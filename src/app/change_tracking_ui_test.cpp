@@ -169,7 +169,7 @@ bool pulse::app::RunChangeTrackingUiTest() {
             vm.settings_open = true;
             vm.settings_change_tracking = false;
             vm.settings_change_days = 7;
-            fluent::Painter painter(&compositor);
+            glass::Painter painter(&compositor);
             painter.SetScale(scale);
             const auto settings = MakeSettingsLayout(vm, bounds, scale, renderer.TitleBarHeight(), 28 * scale, &painter);
             vm.settings_scroll = std::max(0.0f, settings.change_tracking_row.top - 260 * scale);

@@ -5420,16 +5420,16 @@ private:
         return D2D1::RectF(16 * scale_, y, Width() - (layout == 1 ? 68 : layout ? 28 : 16) * scale_,
             y + std::max(0.0f,CustomRowHeight(index)-2.0f) * scale_);
     }
-    fluent::ScrollbarSpec CustomScrollbar() const {
-        fluent::ScrollbarSpec bar;
+    glass::ScrollbarSpec CustomScrollbar() const {
+        glass::ScrollbarSpec bar;
         bar.viewport = CustomPanel(); bar.viewport.left = bar.viewport.right - 14 * scale_;
         bar.offset = custom_scroll_; bar.viewport_extent = bar.viewport.bottom - bar.viewport.top;
         bar.content_extent = CustomSections().content_height * scale_; bar.expand_progress = 1.0f;
         return bar;
     }
     void DragCustomScrollbar(float y) {
-        const auto bar = CustomScrollbar(); const auto thumb = fluent::ScrollbarThumbRect(bar, scale_);
-        const float offset = fluent::ScrollbarDragOffset(bar.viewport.top, bar.viewport_extent, thumb.bottom - thumb.top,
+        const auto bar = CustomScrollbar(); const auto thumb = glass::ScrollbarThumbRect(bar, scale_);
+        const float offset = glass::ScrollbarDragOffset(bar.viewport.top, bar.viewport_extent, thumb.bottom - thumb.top,
             std::max(0.0f, bar.content_extent - bar.viewport_extent), y, custom_bar_grab_);
         ScrollCustom(offset - custom_scroll_);
     }
@@ -5523,7 +5523,7 @@ private:
                 }
             }
             else {
-                fluent::ControlState visual{}; visual.enabled = (state & 1) != 0;
+                glass::ControlState visual{}; visual.enabled = (state & 1) != 0;
                 const int id = kCustomFocusBase + static_cast<int>(i);
                 visual.hovered = chrome_.hover == id; visual.pressed = chrome_.pressed == id;
                 visual.keyboard_focus = chrome_.show_focus && focus_ == id;
@@ -5541,13 +5541,13 @@ private:
                             const size_t pos_idx = vis_index++;
                             const auto rrect = RadioRect(i, j);
                             if (rrect.right <= rrect.left || rrect.bottom <= rrect.top) continue;
-                            fluent::SegmentedItemSpec seg;
+                            glass::SegmentedItemSpec seg;
                             seg.bounds = rrect;
                             seg.shared_track = true;
-                            seg.position = visible_count <= 1 ? fluent::SegmentPosition::Single
-                                : pos_idx == 0 ? fluent::SegmentPosition::First
-                                : pos_idx + 1 == visible_count ? fluent::SegmentPosition::Last
-                                : fluent::SegmentPosition::Middle;
+                            seg.position = visible_count <= 1 ? glass::SegmentPosition::Single
+                                : pos_idx == 0 ? glass::SegmentPosition::First
+                                : pos_idx + 1 == visible_count ? glass::SegmentPosition::Last
+                                : glass::SegmentPosition::Middle;
                             seg.state.enabled = visual.enabled && (item.state & 1) != 0;
                             seg.state.selected = control.has_selected && control.selected_item_id == item.id;
                             seg.state.hovered = seg.state.enabled && visual.hovered && custom_hover_sub_ == static_cast<int>(j);
@@ -5575,7 +5575,7 @@ private:
                     }
                     continue;
                 }
-                fluent::ButtonSpec button{button_rect,label,{},fluent::ButtonKind::Standard,visual};
+                glass::ButtonSpec button{button_rect,label,{},glass::ButtonKind::Standard,visual};
                 button.drop_down = drop_down;
                 button.text_format = label_format;
                 painter_.DrawButton(button);
@@ -6744,9 +6744,9 @@ private:
         painter_.StrokeRoundedRect(card, 10.0f * scale_, hc ? theme.text : theme.stroke_card, std::max(1.0f, scale_));
         painter_.DrawGlyph(L"\xE73E", {cx - 12.0f * scale_, card.top + 8.0f * scale_, cx + 12.0f * scale_, card.top + 32.0f * scale_}, hc ? theme.text : theme.accent);
         painter_.DrawText(title, {card.left + 12.0f * scale_, card.top + 34.0f * scale_, card.right - 12.0f * scale_, card.top + 56.0f * scale_},
-                          compositor_.HeaderFormat(), hc ? theme.text : theme.accent, fluent::HorizontalAlignment::Center);
+                          compositor_.HeaderFormat(), hc ? theme.text : theme.accent, glass::HorizontalAlignment::Center);
         painter_.DrawText(sub, {card.left + 12.0f * scale_, card.top + 58.0f * scale_, card.right - 12.0f * scale_, card.bottom - 6.0f * scale_},
-                          compositor_.SmallFormat(), theme.text_secondary, fluent::HorizontalAlignment::Center);
+                          compositor_.SmallFormat(), theme.text_secondary, glass::HorizontalAlignment::Center);
     }
 
     void ShowSortSyncMenu(const D2D1_RECT_F& anchor) {
@@ -7483,7 +7483,7 @@ private:
         track = renderer_.PaneListRect(vm_.pane, PaneBounds());
         max_scroll = renderer_.MaxScrollXForPane(vm_.pane, PaneBounds());
         if (max_scroll <= 0.0f || track.right <= track.left) return false;
-        const D2D1_RECT_F drawn = fluent::ScrollbarThumbRect(PaneHScrollbarSpec(vm_.pane, track, max_scroll, scale_), scale_);
+        const D2D1_RECT_F drawn = glass::ScrollbarThumbRect(PaneHScrollbarSpec(vm_.pane, track, max_scroll, scale_), scale_);
         if (drawn.right <= drawn.left) return false;
         track.top = track.bottom - 12.0f * scale_;
         thumb = D2D1::RectF(drawn.left, track.top, drawn.right, track.bottom);
@@ -10677,9 +10677,9 @@ private:
             blank_click_.Begin(blank_press, message == WM_LBUTTONDBLCLK, generation_,
                 static_cast<int>(x), static_cast<int>(y));
             const auto custom_bar = CustomScrollbar();
-            if (fluent::ScrollbarHitTest(custom_bar, x, y)) {
-                const auto thumb = fluent::ScrollbarThumbRect(custom_bar, scale_);
-                custom_bar_grab_ = fluent::ScrollbarGrabOffset(thumb.top, thumb.bottom - thumb.top, y);
+            if (glass::ScrollbarHitTest(custom_bar, x, y)) {
+                const auto thumb = glass::ScrollbarThumbRect(custom_bar, scale_);
+                custom_bar_grab_ = glass::ScrollbarGrabOffset(thumb.top, thumb.bottom - thumb.top, y);
                 custom_bar_drag_ = true; SetCapture(hwnd_); DragCustomScrollbar(y); return 0;
             }
             const Hit& hit = blank_hit;
@@ -11052,7 +11052,7 @@ private:
     bool presented_clear_glass_wash_ = false;
 #endif
     PickerWindowGlass::Mode picker_material_ = PickerWindowGlass::Mode::Solid;
-    fluent::Painter painter_{&compositor_};
+    glass::Painter painter_{&compositor_};
     MainRenderer renderer_;
     bool hit_model_dirty_ = true;
     int checkable_count_cache_ = -1;

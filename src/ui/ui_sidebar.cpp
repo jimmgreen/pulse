@@ -58,9 +58,9 @@ PreviewDrawResult DrawSidebarContentThumbnail(ThumbnailCache& cache, ID2D1Device
     return result;
 }
 
-void DrawSidebarThumbnailCheck(fluent::Painter& painter, const D2D1_RECT_F& bounds,
+void DrawSidebarThumbnailCheck(glass::Painter& painter, const D2D1_RECT_F& bounds,
     const SidebarItem& item, HWND window) {
-    fluent::ControlState check;
+    glass::ControlState check;
     check.enabled = item.icon_thumbnail_check_enabled;
     check.checked = item.icon_thumbnail_checked;
     painter.DrawCheckBox(bounds, {}, check);
@@ -849,7 +849,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                 const float luma = 0.299f * fill.r + 0.587f * fill.g + 0.114f * fill.b;
                 painter_.DrawText(initial, tile, compositor_->TextFormat(),
                                   luma > 0.62f ? HexColor(0x1F2421) : HexColor(0xFFFFFF),
-                                  fluent::HorizontalAlignment::Center, fill);
+                                  glass::HorizontalAlignment::Center, fill);
                 const int panes = static_cast<int>(item.workspace_panes.size());
                 if (panes > 1) {
                     // How many panes the workspace opens, on a chip at the corner.
@@ -860,7 +860,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                     painter_.StrokeRoundedRect(chip, d * 0.5f, theme.stroke_divider);
                     const wchar_t num[2] = {static_cast<wchar_t>(L'0' + (std::min)(panes, 9)), 0};
                     painter_.DrawText(num, chip, compositor_->SmallFormat(), theme.text_secondary,
-                                      fluent::HorizontalAlignment::Center, theme.surface_sheet);
+                                      glass::HorizontalAlignment::Center, theme.surface_sheet);
                 }
                 return true;
             }
@@ -877,7 +877,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                 if (letter >= L'a' && letter <= L'z') letter = static_cast<wchar_t>(letter - L'a' + L'A');
                 const wchar_t text[2] = {letter, 0};
                 painter_.DrawText(text, D2D1::RectF(tile.left, tile.top, tile.right, tile.bottom - 4.0f * scale_),
-                                  compositor_->TextFormat(), theme.text, fluent::HorizontalAlignment::Center);
+                                  compositor_->TextFormat(), theme.text, glass::HorizontalAlignment::Center);
                 if (item.total_bytes > 0) {
                     // Used space, red once the drive is critically full.
                     const D2D1_RECT_F track = D2D1::RectF(tile.left + 4.0f * scale_, tile.bottom - 6.0f * scale_,
@@ -935,7 +935,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                 const D2D1_COLOR_F ink = HexColor(dark_ui ? 0x6AA8F0 : 0x2F74C9);
                 painter_.StrokeRoundedRect(D2D1::RectF(tile.left + 0.5f, tile.top + 0.5f, tile.right - 0.5f, tile.bottom - 0.5f),
                                            5.0f * scale_, ink, 1.3f * scale_);
-                painter_.DrawText(abbr, tile, compositor_->SmallFormat(), ink, fluent::HorizontalAlignment::Center);
+                painter_.DrawText(abbr, tile, compositor_->SmallFormat(), ink, glass::HorizontalAlignment::Center);
                 if (item.status_dot) {
                     const float r = 3.0f * scale_;
                     MakeBrush(dc, theme.surface_sheet, brFillHover_);
@@ -1033,12 +1033,12 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                                            text_w + chev_gap + chev <= slot_w - 2.0f * scale_;
                     if (!show_chev) {
                         painter_.DrawText(title, slot.rc, title_fmt, theme.text_secondary,
-                                          fluent::HorizontalAlignment::Center);
+                                          glass::HorizontalAlignment::Center);
                         continue;
                     }
                     const float x0 = std::round((slot.rc.left + slot.rc.right - (text_w + chev_gap + chev)) * 0.5f);
                     painter_.DrawText(title, D2D1::RectF(x0, slot.rc.top, x0 + text_w + 1.0f, slot.rc.bottom),
-                                      title_fmt, theme.text_secondary, fluent::HorizontalAlignment::Left);
+                                      title_fmt, theme.text_secondary, glass::HorizontalAlignment::Left);
                     const float ccx = x0 + text_w + chev_gap + chev * 0.5f;
                     const float ccy = (slot.rc.top + slot.rc.bottom) * 0.5f;
                     const float arm = chev * 0.32f;
@@ -1146,7 +1146,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                                                                     : D2D1_COLOR_F{0.88f, 0.89f, 0.87f, 1.0f};
                         painter_.FillRoundedRect(b, d * 0.5f, chip);
                         painter_.DrawText(num, b, compositor_->SmallFormat(), theme.text_secondary,
-                                          fluent::HorizontalAlignment::Center, chip);
+                                          glass::HorizontalAlignment::Center, chip);
                     }
                 }
                 continue;
@@ -1397,7 +1397,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
         }
         if (slot.kind == SidebarSlot::Header) {
             apply_band(slot.rc);
-            fluent::SidebarSectionHeaderSpec header;
+            glass::SidebarSectionHeaderSpec header;
             header.bounds = slot.rc;
             std::wstring workspace_header;
             header.text = vm.sidebar[slot.group].header;
@@ -1546,7 +1546,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                          kIconAdd, L"+", btn_ink, 0.72f);
             painter_.DrawText(item.detail,
                 D2D1::RectF(button.left + 30.0f * scale_, button.top, button.right - 6.0f * scale_, button.bottom),
-                compositor_->SmallFormat(), btn_ink, fluent::HorizontalAlignment::Center);
+                compositor_->SmallFormat(), btn_ink, glass::HorizontalAlignment::Center);
             continue;
         }
         if (item.workspace_child_number > 0 && !compact) {
@@ -1560,7 +1560,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                          D2D1::Point2F(left - 9.0f * scale_, slot.rc.bottom + 2.0f * scale_), brStrokeDivider_.get(), scale_);
             const auto badge = D2D1::RectF(left, slot.rc.top + 5.0f * scale_, left + 16.0f * scale_, slot.rc.top + 21.0f * scale_);
             painter_.FillRoundedRect(badge, 3.0f * scale_, WithAlpha(theme.accent, 0.12f));
-            painter_.DrawText(std::to_wstring(item.workspace_child_number), badge, compositor_->SmallFormat(), theme.accent, fluent::HorizontalAlignment::Center);
+            painter_.DrawText(std::to_wstring(item.workspace_child_number), badge, compositor_->SmallFormat(), theme.accent, glass::HorizontalAlignment::Center);
             painter_.DrawText(item.label, D2D1::RectF(left + 22.0f * scale_, slot.rc.top, (std::max)(left + 22.0f * scale_, slot.rc.right - 28.0f * scale_), slot.rc.bottom), compositor_->SmallFormat(), theme.text_secondary);
             const wchar_t* glyph = L"\xE80A";
             switch (item.workspace_child_view) {
@@ -1632,7 +1632,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                 }
             }
         }
-        fluent::ControlState state;
+        glass::ControlState state;
         state.selected = isSelectedSlot(slot);
         state.hovered = IsHovered(vm, HitTestResult::SidebarItem, slot.run) ||
             IsHovered(vm, HitTestResult::SidebarItemAction, slot.run) ||
@@ -1682,7 +1682,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             state.pressed = false;
         }
         if (slot.kind == SidebarSlot::Drive) {
-            fluent::DriveSidebarItemSpec drive;
+            glass::DriveSidebarItemSpec drive;
             drive.bounds = slot.rc;
             drive.name = item.label;
             drive.detail = item.detail;
@@ -1752,7 +1752,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                          std::round(slot.rc.top - 1.0f * scale_),
                          (std::max)(0.0f, slot.rc.right - slot.rc.left - 20.0f * scale_), 1.0f);
             }
-            fluent::SidebarItemSpec row;
+            glass::SidebarItemSpec row;
             row.bounds = slot.rc;
             row.text = item.label;
             row.ellipsize = item.starred_child || item.ellipsize;
@@ -1872,7 +1872,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                     // LiquidGlassUI soft badge: a pill; on dark the ink is lifted toward white so it reads on the tint.
                     const D2D1_COLOR_F badge_ink = dark_ui ? D2D1::ColorF(theme.accent.r + (1.0f - theme.accent.r) * 0.55f, theme.accent.g + (1.0f - theme.accent.g) * 0.55f, theme.accent.b + (1.0f - theme.accent.b) * 0.55f) : theme.accent;
                     painter_.FillRoundedRect(badge, (badge.bottom - badge.top) * 0.5f, WithAlpha(theme.accent, dark_ui ? 0.24f : 0.14f));
-                    painter_.DrawText(item.badge, badge, compositor_->SmallFormat(), badge_ink, fluent::HorizontalAlignment::Center);
+                    painter_.DrawText(item.badge, badge, compositor_->SmallFormat(), badge_ink, glass::HorizontalAlignment::Center);
                 }
                 if (item.workspace_dirty) {
                     const auto drift = WorkspaceDriftRect(slot.rc, scale_);
@@ -1891,7 +1891,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                         if (IsHovered(vm,HitTestResult::SidebarWorkspaceAction,slot.run,action))
                             painter_.FillRoundedRect(button,5.0f*scale_,theme.fill_hover);
                         painter_.DrawText(l10n::Get(action == 2 ? l10n::StringId::WorkspaceUpdate : l10n::StringId::WorkspaceRestore),
-                            button,compositor_->SmallFormat(),IsHighContrast() ? theme.text : warning,fluent::HorizontalAlignment::Center);
+                            button,compositor_->SmallFormat(),IsHighContrast() ? theme.text : warning,glass::HorizontalAlignment::Center);
                     }
                 }
                 const auto rgb = item.workspace_color_rgb;
@@ -1960,7 +1960,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                 cell.top += 2.0f * scale_;
                 cell.bottom = item.workspace_index >= 0 ? cell.top + 24.0f * scale_ : cell.bottom - 2.0f * scale_;
                 if (cell.right > cell.left && cell.bottom > cell.top) {
-                    fluent::ControlState field;
+                    glass::ControlState field;
                     field.focused = true;
                     painter_.DrawTextFieldFrame(cell, field);
                 }
@@ -2312,11 +2312,11 @@ void MainRenderer::DrawTrayDeck(const WindowViewModel& vm, const D2D1_RECT_F& pa
                 painter_.DrawText(pulse::l10n::Get(pulse::l10n::StringId::StagingTrayEmpty),
                     D2D1::RectF(box.left + 8.0f * scale_, mid - 20.0f * scale_,
                                 box.right - 8.0f * scale_, mid),
-                    compositor_->TextFormat(), t1, fluent::HorizontalAlignment::Center);
+                    compositor_->TextFormat(), t1, glass::HorizontalAlignment::Center);
                 painter_.DrawText(pulse::l10n::Get(pulse::l10n::StringId::StagingTrayHelper),
                     D2D1::RectF(box.left + 8.0f * scale_, mid + 1.0f * scale_,
                                 box.right - 8.0f * scale_, mid + 19.0f * scale_),
-                    compositor_->SmallFormat(), t2, fluent::HorizontalAlignment::Center);
+                    compositor_->SmallFormat(), t2, glass::HorizontalAlignment::Center);
             }
         }
     }
@@ -2613,7 +2613,7 @@ void MainRenderer::DrawTrayDeck(const WindowViewModel& vm, const D2D1_RECT_F& pa
             pager_button(f.prev, L"\xE76B", L"\u2039", HitTestResult::TrayPrev);
             pager_button(f.next, kIconChevronRight, L"\u203A", HitTestResult::TrayNext);
             painter_.DrawText(index_text, f.index, compositor_->SmallFormat(),
-                              theme.text_secondary, fluent::HorizontalAlignment::Center);
+                              theme.text_secondary, glass::HorizontalAlignment::Center);
         }
         wchar_t footer[96]{};
         const std::wstring size_text = pulse::format::ByteSize(deck.total_size, true);
@@ -2653,7 +2653,7 @@ void MainRenderer::DrawTrayDeck(const WindowViewModel& vm, const D2D1_RECT_F& pa
             painter_.DrawText(pulse::l10n::Get(pulse::l10n::StringId::TrayCompare), f.compare,
                               compositor_->SmallFormat(),
                               deck.comparing || cmp_hot ? theme.accent : theme.text_secondary,
-                              fluent::HorizontalAlignment::Center);
+                              glass::HorizontalAlignment::Center);
         }
         const bool clear_hovered =
             vm.hover_region == static_cast<int>(HitTestResult::TrayClear);
@@ -2668,7 +2668,7 @@ void MainRenderer::DrawTrayDeck(const WindowViewModel& vm, const D2D1_RECT_F& pa
         }
         painter_.DrawText(pulse::l10n::Get(pulse::l10n::StringId::ClearAll), clear_rc,
                           compositor_->SmallFormat(), theme.danger,
-                          fluent::HorizontalAlignment::Center);
+                          glass::HorizontalAlignment::Center);
     }
 }
 float MainRenderer::SidebarMaxScroll(const WindowViewModel& vm, float window_w,
@@ -2683,7 +2683,7 @@ bool MainRenderer::SidebarScrollbarGeometry(const WindowViewModel& vm, float win
                                             D2D1_RECT_F& thumb, float& max_scroll) const {
     const auto bar = SidebarScrollbarSpec(vm, SidebarRect(window_w, window_h), scale_, SidebarOnRight());
     track = bar.viewport;
-    thumb = fluent::ScrollbarThumbRect(bar, scale_);
+    thumb = glass::ScrollbarThumbRect(bar, scale_);
     max_scroll = bar.enabled ? std::max(0.0f, bar.content_extent - bar.viewport_extent) : 0.0f;
     return max_scroll > 0.0f && thumb.bottom > thumb.top;
 }
@@ -2696,7 +2696,7 @@ bool MainRenderer::SidebarFavoritesScrollbarGeometry(const WindowViewModel& vm, 
     LayoutSidebar(vm, SidebarRect(window_w, window_h), scale_, slots, nullptr, &favorites);
     if (visible) *visible = favorites.clip;
     track = favorites.bar.viewport;
-    thumb = fluent::ScrollbarThumbRect(favorites.bar, scale_);
+    thumb = glass::ScrollbarThumbRect(favorites.bar, scale_);
     max_scroll = std::max(0.0f, favorites.bar.content_extent - favorites.bar.viewport_extent);
     return favorites.bar.enabled && favorites.clip.bottom > favorites.clip.top && thumb.bottom > thumb.top;
 }

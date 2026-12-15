@@ -267,7 +267,7 @@ bool HasEdgeButtonColumn(const std::vector<FluentMenuItem>& items) {
 
 int TrailingCommandAt(const FluentMenuItem* item, float x, float right, float scale) {
     if (!item || !item->enabled || !item->trailing_command) return 0;
-    const float edge = fluent::MenuTrailingActionRight(right, scale, !item->children.empty());
+    const float edge = glass::MenuTrailingActionRight(right, scale, !item->children.empty());
     if (x >= edge - (item->trailing_vector_icon != StoreIcon::None ? 24.0f : 30.0f) * scale &&
         x < edge) return item->trailing_command;
     return 0;
@@ -494,8 +494,8 @@ void FluentMenuModel::Layout(IDWriteFactory2* dwrite, float scale, float min_wid
         }
         if (it.trailing_command && !(it.trailing_on_hover && !it.shortcut.empty())) w += 32.0f * scale_;
         if (it.toggle) w += 52.0f * scale_;
-        if (!it.children.empty()) w += (fluent::kMenuChevronWidthDip + fluent::kMenuChevronGapDip) * scale_; // 22px chevron column + 4px gap
-        if (!it.children.empty() && !it.trailing_command && edge_column) w += fluent::kMenuPinnedChevronInsetDip * scale_;
+        if (!it.children.empty()) w += (glass::kMenuChevronWidthDip + glass::kMenuChevronGapDip) * scale_; // 22px chevron column + 4px gap
+        if (!it.children.empty() && !it.trailing_command && edge_column) w += glass::kMenuPinnedChevronInsetDip * scale_;
         if (it.children.empty() && !it.badge_text.empty()) {
             w += shortcut_gap + measurements.Width(it.badge_text, true) + 14.0f * scale_;
         } else if (!it.shortcut.empty()) {
@@ -937,7 +937,7 @@ LRESULT CALLBACK FluentMenu::MenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 if (self->SubBarDrag(static_cast<float>(pt.y)) && self->RenderSub())
                     self->PresentSub(255);
             } else {
-                const bool hot = fluent::ScrollbarHitTest(self->SubBarSpec(),
+                const bool hot = glass::ScrollbarHitTest(self->SubBarSpec(),
                     static_cast<float>(pt.x), static_cast<float>(pt.y));
                 const bool changed = hot != self->sub_->bar_hot;
                 self->sub_->bar_hot = hot;
@@ -952,7 +952,7 @@ LRESULT CALLBACK FluentMenu::MenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
             if (self->BarDrag(static_cast<float>(pt.y)) && self->Render())
                 self->Present(self->present_alpha_, self->present_offset_);
         } else {
-            self->bar_hot_ = fluent::ScrollbarHitTest(self->BarSpec(),
+            self->bar_hot_ = glass::ScrollbarHitTest(self->BarSpec(),
                 static_cast<float>(pt.x), static_cast<float>(pt.y));
             if (!self->bar_hot_) {
                 self->OnMouse(pt, false);
@@ -1248,8 +1248,8 @@ bool FluentMenu::ScrollRows(int rows) {
     return ScrollTo(target == 0 ? 0.0f : model_.RowTopPx(target));
 }
 
-fluent::ScrollbarSpec FluentMenu::BarSpec() const {
-    fluent::ScrollbarSpec bar;
+glass::ScrollbarSpec FluentMenu::BarSpec() const {
+    glass::ScrollbarSpec bar;
     const float top = static_cast<float>(ShadowMargin()) + FilterHeaderPx();
     const float right = static_cast<float>(ShadowMargin() + model_.WidthPx()) - 2.0f * scale_;
     bar.viewport = D2D1::RectF(right - 12.0f * scale_, top + 4.0f * scale_,
@@ -1264,10 +1264,10 @@ fluent::ScrollbarSpec FluentMenu::BarSpec() const {
 }
 
 bool FluentMenu::BarPress(float x, float y) {
-    const fluent::ScrollbarSpec bar = BarSpec();
-    if (!fluent::ScrollbarHitTest(bar, x, y)) return false;
-    const D2D1_RECT_F thumb = fluent::ScrollbarThumbRect(bar, scale_);
-    bar_grab_ = fluent::ScrollbarGrabOffset(thumb.top, thumb.bottom - thumb.top, y);
+    const glass::ScrollbarSpec bar = BarSpec();
+    if (!glass::ScrollbarHitTest(bar, x, y)) return false;
+    const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_);
+    bar_grab_ = glass::ScrollbarGrabOffset(thumb.top, thumb.bottom - thumb.top, y);
     bar_drag_ = true;
     bar_hot_ = true;
     sub_pending_row_ = -1;
@@ -1279,9 +1279,9 @@ bool FluentMenu::BarPress(float x, float y) {
 
 bool FluentMenu::BarDrag(float y) {
     if (!bar_drag_) return false;
-    const fluent::ScrollbarSpec bar = BarSpec();
-    const D2D1_RECT_F thumb = fluent::ScrollbarThumbRect(bar, scale_);
-    return ScrollTo(fluent::ScrollbarDragOffset(bar.viewport.top, bar.viewport.bottom - bar.viewport.top,
+    const glass::ScrollbarSpec bar = BarSpec();
+    const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_);
+    return ScrollTo(glass::ScrollbarDragOffset(bar.viewport.top, bar.viewport.bottom - bar.viewport.top,
                                                 thumb.bottom - thumb.top, MaxScrollPx(), y, bar_grab_));
 }
 
@@ -1708,7 +1708,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                 const PopupBandInk hb = band_for_y(card.top + (float)header * 0.5f);
                 painter_.SetGlassRowTheme(hb.light_ink ? light_row_theme : dark_row_theme, hb.veil_alpha);
             }
-            fluent::ControlState bar;
+            glass::ControlState bar;
             bar.focused = true;
             painter_.DrawTextFieldFrame(
                 D2D1::RectF(card.left, card.top, card.right, card.top + (float)header), bar);
@@ -1722,7 +1722,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                 input_light_ink = hb.light_ink;
                 painter_.SetGlassRowTheme(hb.light_ink ? light_row_theme : dark_row_theme, hb.veil_alpha);
             }
-            fluent::TextFieldSpec field;
+            glass::TextFieldSpec field;
             field.bounds = D2D1::RectF(card.left + 8.0f * scale_, card.top + 6.0f * scale_,
                                        card.right - 8.0f * scale_, card.top + (float)header - 4.0f * scale_);
             const std::wstring placeholder = FilterPlaceholder();  // the spec holds a view
@@ -1744,7 +1744,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
             filter_painted_ink_ = ColorFromRef(EditTextColor(input_light_ink));
             const RECT r = FilterEditBoundsPx(card_drop);
             if (!animating_out_) PlacePaintedFilterEdit(r);
-            if (!DrawPulsePaintedChildEdit(*compositor_, painter_.RampFormat(fluent::Painter::TextRamp::Body),
+            if (!DrawPulsePaintedChildEdit(*compositor_, painter_.RampFormat(glass::Painter::TextRamp::Body),
                     filter_painted_ink_, D2D1::ColorF(0, 0, 0, 0), edit_,
                     D2D1::RectF(float(r.left), float(r.top), float(r.right), float(r.bottom)))) {
                 SetChildEditParentPainted(edit_, false);
@@ -1863,7 +1863,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                 active_row_theme = rb.light_ink ? &light_row_theme : &dark_row_theme;
                 painter_.SetGlassRowTheme(*active_row_theme, rb.veil_alpha);
             }
-            fluent::MenuItemSpec spec;
+            glass::MenuItemSpec spec;
             spec.bounds = D2D1::RectF((float)ShadowMargin(), y,
                                       (float)(ShadowMargin() + cw), y + row_h);
             spec.text = it->text;
@@ -1912,10 +1912,10 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
             } else if (it->trailing_command) {
                 // The 📌 owns the right edge on every row. A submenu row's
                 // chevron sits just left of it, so the pin column never jogs.
-                spec.bounds.right -= (spec.has_submenu ? fluent::kMenuPinnedChevronInsetDip : 32.0f) * scale_;
+                spec.bounds.right -= (spec.has_submenu ? glass::kMenuPinnedChevronInsetDip : 32.0f) * scale_;
             } else if (spec.has_submenu && HasEdgeButtonColumn(model.Items())) {
                 // No pin of its own, but the menu has a pin column: same arrow column.
-                spec.bounds.right -= fluent::kMenuPinnedChevronInsetDip * scale_;
+                spec.bounds.right -= glass::kMenuPinnedChevronInsetDip * scale_;
             }
             float bump = 1.0f;
             if (reflowing && i == reflow_.bump_row && BumpMs() < 420.0f) {
@@ -1925,7 +1925,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
             }
             if (bump > 1.001f && spec.has_submenu && !it->shortcut.empty()) {
                 // 「更多」's count bumps (1 -> 1.4 -> 1); the rest of the row stays still.
-                fluent::MenuItemSpec count = spec;
+                glass::MenuItemSpec count = spec;
                 spec.shortcut = {};
                 painter_.DrawMenuItem(spec);
                 count.text = {};
@@ -1939,10 +1939,10 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                 count.checked = false;
                 count.toggle = false;
                 count.radio = false;
-                count.pictogram = fluent::MenuPictogram::None;
-                const float chevron_left = fluent::MenuChevronRight(spec.bounds.right, scale_) - fluent::kMenuChevronWidthDip * scale_;
+                count.pictogram = glass::MenuPictogram::None;
+                const float chevron_left = glass::MenuChevronRight(spec.bounds.right, scale_) - glass::kMenuChevronWidthDip * scale_;
                 const float text_w = MenuMeasurements(compositor_->DwriteFactory(), scale_).Width(it->shortcut, true);
-                const auto center = D2D1::Point2F(chevron_left - (fluent::kMenuChevronGapDip + 2.0f) * scale_ - spec.trailing_reserve - text_w * 0.5f,
+                const auto center = D2D1::Point2F(chevron_left - (glass::kMenuChevronGapDip + 2.0f) * scale_ - spec.trailing_reserve - text_w * 0.5f,
                                                   (spec.bounds.top + spec.bounds.bottom) * 0.5f);
                 D2D1_MATRIX_3X2_F old_transform{};
                 dc->GetTransform(&old_transform);
@@ -1965,7 +1965,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                            RowPinFill(it->glyph));
             }
             if (it->trailing_command && it->trailing_vector_icon != StoreIcon::None) {
-                const float right = fluent::MenuTrailingActionRight(static_cast<float>(ShadowMargin() + cw), scale_, spec.has_submenu);
+                const float right = glass::MenuTrailingActionRight(static_cast<float>(ShadowMargin() + cw), scale_, spec.has_submenu);
                 const float top = y + (model.RowHeightPx(i) - 22.0f * scale_) * .5f;
                 const auto button = D2D1::RectF(right - 24.0f * scale_, top, right, top + 22.0f * scale_);
                 const bool hot = i == hover_row && it->enabled;
@@ -1977,7 +1977,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                 DrawStoreIcon(dc, it->trailing_vector_icon, icon, ink, 1.35f*scale_);
             } else if (it->trailing_command && !it->trailing_glyph.empty() &&
                        ((i == hover_row && it->enabled) || it->trailing_glyph_always || it->trailing_lit)) {
-                const float right = fluent::MenuTrailingActionRight(static_cast<float>(ShadowMargin() + cw), scale_, spec.has_submenu);
+                const float right = glass::MenuTrailingActionRight(static_cast<float>(ShadowMargin() + cw), scale_, spec.has_submenu);
                 const float top = y + (model.RowHeightPx(i) - 22.0f * scale_) * .5f;
                 const auto button = D2D1::RectF(right - 26.0f * scale_, top, right, top + 22.0f * scale_);
                 const bool hot = i == hover_row && it->enabled;
@@ -2001,7 +2001,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                     painter_.DrawGlyph(it->trailing_glyph, glyph_box, ink);
                 }
             } else if (it->trailing_command && it->trailing_glyph.empty() && i == hover_row && it->enabled) {
-                const float right = fluent::MenuTrailingActionRight(static_cast<float>(ShadowMargin() + cw), scale_, spec.has_submenu) - 2.0f * scale_;
+                const float right = glass::MenuTrailingActionRight(static_cast<float>(ShadowMargin() + cw), scale_, spec.has_submenu) - 2.0f * scale_;
                 const float glyph_top = y + (model.RowHeightPx(i) - 20.0f * scale_) * 0.5f;
                 painter_.DrawGlyph(L"\xE711", D2D1::RectF(right - 20.0f * scale_,
                     glyph_top, right, glyph_top + 20.0f * scale_), active_row_theme->text_secondary);
@@ -2015,7 +2015,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                     const float center_x = strip.Center(swatch_index);
                     const bool hovered = it->enabled && i == hover_row &&
                                          static_cast<int>(swatch_index) == hover_swatch;
-                    fluent::ControlState action{it->enabled, hovered,
+                    glass::ControlState action{it->enabled, hovered,
                         hovered && s.press.row == i && s.press.swatch == hover_swatch};
                     if (swatch.button_style == SwatchButtonStyle::Segment) {
                         const float half = strip.step * .5f - 2 * scale_;
@@ -2030,8 +2030,8 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                                     swatch.checked ? active_row_theme->accent : D2D1_COLOR_F{}))
                                 painter_.FillRoundedRect(pill, 6 * scale_, fill);
                         }
-                        painter_.DrawText(swatch.label, pill, painter_.RampFormat(fluent::Painter::TextRamp::Caption),
-                                          ink, fluent::HorizontalAlignment::Center);
+                        painter_.DrawText(swatch.label, pill, painter_.RampFormat(glass::Painter::TextRamp::Caption),
+                                          ink, glass::HorizontalAlignment::Center);
                     } else if (swatch.button_style != SwatchButtonStyle::None) {
                         // File Explorer style action: big glyph on top, its
                         // name underneath. The whole tile is the hit target.
@@ -2054,7 +2054,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                             painter_.DrawText(swatch.label,
                                 D2D1::RectF(tile.left + pad, tile.top + 31*scale_,
                                             tile.right - pad, tile.bottom - 1*scale_),
-                                painter_.RampFormat(fluent::Painter::TextRamp::Caption), ink, fluent::HorizontalAlignment::Center);
+                                painter_.RampFormat(glass::Painter::TextRamp::Caption), ink, glass::HorizontalAlignment::Center);
                     } else if (!swatch.label.empty()) {
                         const float half_w = (std::min)(43.0f * scale_, strip.radius);
                         const auto tile = D2D1::RectF(center_x - half_w, center_y - 32*scale_, center_x + half_w, center_y + 32*scale_);
@@ -2063,7 +2063,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                             painter_.StrokeRoundedRect(tile, 7*scale_, active_row_theme->stroke_card);
                         }
                         const auto ink = it->enabled ? active_row_theme->text : active_row_theme->text_disabled;
-                        using P=fluent::MenuPictogram;
+                        using P=glass::MenuPictogram;
                         const int layout=swatch.pictogram==P::LayoutSideBySide?0:swatch.pictogram==P::LayoutStacked?1:
                             swatch.pictogram==P::LayoutColumns?2:swatch.pictogram==P::LayoutFour?3:swatch.pictogram==P::LayoutThree?4:swatch.pictogram==P::LayoutCascade?5:
                             swatch.pictogram==P::LayoutMainRight?6:swatch.pictogram==P::LayoutMainTop?7:8;
@@ -2075,7 +2075,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                         if (diagram_brush.get()) DrawWindowLayoutDiagram(dc,
                             D2D1::RectF(center_x-29*scale_,tile.top+5*scale_,center_x+29*scale_,tile.top+41*scale_),
                             layout,diagram_brush.get(),scale_,it->enabled ? active_row_theme->accent : active_row_theme->text_disabled,true);
-                        painter_.DrawText(swatch.label, D2D1::RectF(tile.left+2*scale_, tile.top+43*scale_, tile.right-2*scale_, tile.bottom), painter_.RampFormat(fluent::Painter::TextRamp::Caption), ink, fluent::HorizontalAlignment::Center);
+                        painter_.DrawText(swatch.label, D2D1::RectF(tile.left+2*scale_, tile.top+43*scale_, tile.right-2*scale_, tile.bottom), painter_.RampFormat(glass::Painter::TextRamp::Caption), ink, glass::HorizontalAlignment::Center);
                     } else if (!swatch.glyph.empty()) {
                         // Icon button: hover pill + Fluent glyph in text color.
                         const float half_w = (std::min)(18.0f * scale_, strip.radius);
@@ -2425,8 +2425,8 @@ void FluentMenu::SetSubKeyboardHover(int row, int swatch) {
     if (RenderSub()) PresentSub(255);
 }
 
-fluent::ScrollbarSpec FluentMenu::SubBarSpec() const {
-    fluent::ScrollbarSpec bar;
+glass::ScrollbarSpec FluentMenu::SubBarSpec() const {
+    glass::ScrollbarSpec bar;
     const float top = static_cast<float>(ShadowMargin());
     const float right = static_cast<float>(ShadowMargin() + sub_->model.WidthPx()) - 2.0f * scale_;
     bar.viewport = D2D1::RectF(right - 12.0f * scale_, top + 4.0f * scale_,
@@ -2442,9 +2442,9 @@ fluent::ScrollbarSpec FluentMenu::SubBarSpec() const {
 
 bool FluentMenu::SubBarPress(float x, float y) {
     const auto bar = SubBarSpec();
-    if (!fluent::ScrollbarHitTest(bar, x, y)) return false;
-    const auto thumb = fluent::ScrollbarThumbRect(bar, scale_);
-    sub_->bar_grab = fluent::ScrollbarGrabOffset(thumb.top, thumb.bottom - thumb.top, y);
+    if (!glass::ScrollbarHitTest(bar, x, y)) return false;
+    const auto thumb = glass::ScrollbarThumbRect(bar, scale_);
+    sub_->bar_grab = glass::ScrollbarGrabOffset(thumb.top, thumb.bottom - thumb.top, y);
     sub_->bar_drag = sub_->bar_hot = true;
     sub_->hover = sub_->hover_swatch = sub_->pending_row = -1;
     SubBarDrag(y);
@@ -2453,8 +2453,8 @@ bool FluentMenu::SubBarPress(float x, float y) {
 
 bool FluentMenu::SubBarDrag(float y) {
     const auto bar = SubBarSpec();
-    const auto thumb = fluent::ScrollbarThumbRect(bar, scale_);
-    return ScrollSubTo(fluent::ScrollbarDragOffset(bar.viewport.top, bar.viewport.bottom - bar.viewport.top,
+    const auto thumb = glass::ScrollbarThumbRect(bar, scale_);
+    return ScrollSubTo(glass::ScrollbarDragOffset(bar.viewport.top, bar.viewport.bottom - bar.viewport.top,
         thumb.bottom - thumb.top, SubMaxScrollPx(), y, sub_->bar_grab));
 }
 
@@ -2609,7 +2609,7 @@ void FluentMenu::CloseSubmenu() {
 void FluentMenu::OnSubMouse(POINT client_pt, bool button_up) {
     if (!open_ || animating_out_ || sub_->parent_row < 0) return;
     const float y = (float)client_pt.y - (float)ShadowMargin();
-    if (fluent::ScrollbarHitTest(SubBarSpec(), static_cast<float>(client_pt.x), static_cast<float>(client_pt.y)))
+    if (glass::ScrollbarHitTest(SubBarSpec(), static_cast<float>(client_pt.x), static_cast<float>(client_pt.y)))
         return;
     int row = y >= 0 && y < sub_->viewport_px ? sub_->model.HitTestRow(y + sub_->scroll_y) : -1;
     const FluentMenuItem* it = sub_->model.At(row);
@@ -3246,7 +3246,7 @@ LRESULT CALLBACK FluentMenu::FilterEditProc(HWND hwnd, UINT msg, WPARAM wParam, 
     } else {
         const D2D1_COLOR_F fg = ColorFromRef(EditTextColor(self->dark_));
         const D2D1_COLOR_F bg = ColorFromRef(EditBackColor(self->dark_));
-        IDWriteTextFormat* format = self->painter_.RampFormat(fluent::Painter::TextRamp::Body);
+        IDWriteTextFormat* format = self->painter_.RampFormat(glass::Painter::TextRamp::Body);
         if (!HandleChildEditMessage(*self->compositor_, format, fg, bg, EditBackBrush(self->edit_brush_),
                                     hwnd, msg, wParam, lParam, result)) {
             result = DefPresentedChildEditProc(*self->compositor_, format, fg, bg, hwnd, msg, wParam, lParam);
@@ -3476,8 +3476,8 @@ int FluentMenu::RunModalLoop() {
                 animating = true;
             } else {
                 // One short opaque container settle; hover motion remains independent.
-                fluent::MotionSpec spec{ 120.0f, fluent::EasingCurve::OutQuad };
-                float t = fluent::EvaluateMotion(spec, (float)elapsed);
+                glass::MotionSpec spec{ 120.0f, glass::EasingCurve::OutQuad };
+                float t = glass::EvaluateMotion(spec, (float)elapsed);
                 if (open_t_ms_ >= 0.0f) {
                     const float kOpenMs = 100.0f;
                     const float e = static_cast<float>(elapsed);
@@ -3490,7 +3490,7 @@ int FluentMenu::RunModalLoop() {
                     Present(255, 0);
                 } else if (t < 1.0f) {
                     const float dip = (anchor_to_rect_ && filter_fn_)
-                        ? 0.0f : fluent::motion::MenuTravelDip * scale_;
+                        ? 0.0f : glass::motion::MenuTravelDip * scale_;
                     Present((BYTE)(255 * t),
                             (int)std::lround(static_cast<float>(slide_sign_) * dip * (1.0f - t)));
                     animating = true;

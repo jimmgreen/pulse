@@ -5,7 +5,7 @@
 #include "../common/windows_compat.h"
 #include "connect_server_dialog.h"
 #include "FluentTokens.h"
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "typography.h"
 #include "ui_compositor.h"
 #include "window_helpers.h"
@@ -301,15 +301,15 @@ private:
         pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, high_contrast, backdrop_enabled_, scale_);
 
         painter_.DrawText(spec_.title, Rect(scale_, 16, 0, 400, kTitleH), compositor_.SmallFormat(), theme.text);
-        fluent::ControlState close_state{};
+        glass::ControlState close_state{};
         close_state.hovered = hover_ == kHitClose;
         close_state.pressed = pressed_ == kHitClose;
-        painter_.DrawTitleBarButton(CloseRect(), fluent::TitleBarButtonRole::Close, {}, close_state);
+        painter_.DrawTitleBarButton(CloseRect(), glass::TitleBarButtonRole::Close, {}, close_state);
         // 玻璃下标题栏不画通栏直线（和文件对话框、标签管理一致）。
         if (!painter_.Glass().Active()) painter_.FillRoundedRect(Rect(scale_, 0, kTitleH, kDlgW, 1), 0, theme.stroke_divider);
 
         painter_.DrawText(spec_.label, LabelRect(), compositor_.SmallFormat(), theme.text_secondary);
-        fluent::ControlState field{};
+        glass::ControlState field{};
         field.focused = GetFocus() == edit_;
         field.hovered = hover_ == kHitField;
         painter_.DrawTextFieldFrame(Field(), field, !dialog_glass::HasOpticalPixels(hwnd_));
@@ -327,7 +327,7 @@ private:
             for (int i = 0; i < static_cast<int>(suggestions_.size()); ++i) {
                 const auto row = SuggestRow(i);
                 const auto& item = suggestions_[static_cast<size_t>(i)];
-                const fluent::ControlState state{.hovered = hover_ == kHitSuggestion + i,
+                const glass::ControlState state{.hovered = hover_ == kHitSuggestion + i,
                     .pressed = pressed_ == kHitSuggestion + i, .selected = selected_ == i};
                 // LG List：选中是静止的选中胶囊，悬停是同圆角的浅底。
                 auto& glass = painter_.Glass();
@@ -339,11 +339,11 @@ private:
                 painter_.DrawText(item.path, D2D1::RectF(row.left + 8 * scale_, row.top, row.right - 150 * scale_, row.bottom),
                                   compositor_.SmallFormat(), theme.text);
                 painter_.DrawText(item.hint, D2D1::RectF(row.right - 150 * scale_, row.top, row.right - 8 * scale_, row.bottom),
-                                  compositor_.SmallFormat(), theme.text_secondary, fluent::HorizontalAlignment::Right);
+                                  compositor_.SmallFormat(), theme.text_secondary, glass::HorizontalAlignment::Right);
             }
 
             const bool pin_enabled = PinEnabled();
-            fluent::ControlState pin{};
+            glass::ControlState pin{};
             pin.enabled = pin_enabled;
             pin.checked = pin_ && pin_enabled;
             pin.hovered = pin_enabled && hover_ == kHitPin;
@@ -351,7 +351,7 @@ private:
             painter_.DrawCheckBox(PinRect(), l10n::Get(l10n::StringId::ConnectServerPinAfter), pin);
 
             const bool map_enabled = MapEnabled();
-            fluent::ControlState map{};
+            glass::ControlState map{};
             map.enabled = map_enabled;
             map.checked = map_ && map_enabled;
             map.hovered = map_enabled && hover_ == kHitMap;
@@ -363,23 +363,23 @@ private:
             }
             for (int i = 0; i < static_cast<int>(spec_.free_letters.size()); ++i) {
                 const wchar_t letter = spec_.free_letters[static_cast<size_t>(i)];
-                fluent::ControlState chip{};
+                glass::ControlState chip{};
                 chip.enabled = map_enabled && map_;
                 chip.checked = letter == letter_;
                 chip.hovered = chip.enabled && hover_ == kHitLetter + i;
                 chip.pressed = chip.enabled && pressed_ == kHitLetter + i;
                 const std::wstring text{letter, L':'};
                 painter_.DrawButton({ LetterRect(i), text, {},
-                                      chip.checked && chip.enabled ? fluent::ButtonKind::Primary : fluent::ButtonKind::Standard,
+                                      chip.checked && chip.enabled ? glass::ButtonKind::Primary : glass::ButtonKind::Standard,
                                       chip });
             }
         }
 
-        fluent::ControlState cancel{};
+        glass::ControlState cancel{};
         cancel.hovered = hover_ == kHitCancel;
         cancel.pressed = pressed_ == kHitCancel;
-        painter_.DrawButton({ CancelRect(), l10n::Get(l10n::StringId::Cancel), {}, fluent::ButtonKind::Standard, cancel });  // LG 中性胶囊
-        fluent::ButtonSpec confirm{ConfirmRect(), spec_.confirm_text, {}, fluent::ButtonKind::Primary,
+        painter_.DrawButton({ CancelRect(), l10n::Get(l10n::StringId::Cancel), {}, glass::ButtonKind::Standard, cancel });  // LG 中性胶囊
+        glass::ButtonSpec confirm{ConfirmRect(), spec_.confirm_text, {}, glass::ButtonKind::Primary,
             {CanConfirm(), hover_ == kHitConfirm, pressed_ == kHitConfirm}};
         confirm.text_format = compositor_.SmallFormat();
         painter_.DrawButton(confirm);
@@ -514,7 +514,7 @@ private:
     HFONT font_ = nullptr;
     HBRUSH edit_brush_ = nullptr;
     Compositor compositor_;
-    fluent::Painter painter_;
+    glass::Painter painter_;
     ConnectServerDialogSpec spec_;
     ConnectServerPreview preview_;
     std::vector<ConnectServerSuggestion> suggestions_;

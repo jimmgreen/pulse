@@ -1,6 +1,6 @@
 #pragma once
 #include "address_search_layout.h"
-#include "fluent_components.h"
+#include "glass_painter.h"
 #include "../common/localization.h"
 #include <wrl/client.h>
 
@@ -32,10 +32,10 @@ inline AddressSearchLayout LayoutAddressSearchControl(D2D1_RECT_F field, float s
 // The active search field shared by the address toolbar and global search.
 // Text/icon callbacks use the owner's existing typography and icon renderer.
 template<class Icon, class Text, class Measure>
-void DrawAddressSearchControl(fluent::Painter& painter, ID2D1DeviceContext* dc,
+void DrawAddressSearchControl(glass::Painter& painter, ID2D1DeviceContext* dc,
     const Theme& theme, D2D1_RECT_F field, const AddressSearchLayout& layout,
     float scale, const AddressSearchControlState& state, Icon&& icon, Text&& text, Measure&& measure) {
-    fluent::ControlState field_state{};
+    glass::ControlState field_state{};
     field_state.focused = state.focused; field_state.hovered = state.hover == AddressSearchPart::Field;
     D2D1_COLOR_F edit_fill{};
     painter.DrawTextFieldFrame(field, field_state, true, state.clear_glass ? &edit_fill : nullptr);
@@ -82,8 +82,8 @@ void DrawAddressSearchControl(fluent::Painter& painter, ID2D1DeviceContext* dc,
     }
     const auto button = [&](D2D1_RECT_F bounds, const wchar_t* glyph, AddressSearchPart part) {
         if (bounds.right <= bounds.left) return;
-        fluent::ButtonSpec spec; spec.bounds = bounds; spec.icon_only = true; spec.skip_glyph = true;
-        spec.kind = fluent::ButtonKind::Transparent; spec.bordered = false; spec.state.hovered = state.hover == part;
+        glass::ButtonSpec spec; spec.bounds = bounds; spec.icon_only = true; spec.skip_glyph = true;
+        spec.kind = glass::ButtonKind::Transparent; spec.bordered = false; spec.state.hovered = state.hover == part;
         painter.DrawButton(spec);
         const float edge = std::min({20 * scale, bounds.right - bounds.left - 4 * scale, bounds.bottom - bounds.top - 4 * scale});
         icon((bounds.left + bounds.right - edge) * .5f, (bounds.top + bounds.bottom - edge) * .5f, edge, edge, glyph, theme.text, .8f);

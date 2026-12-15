@@ -33,7 +33,7 @@ int main() {
     s.settings.BindUi(s.appPrefs, s.ctxMenuPrefs, s.index, s.networkIndex, {});
     const auto output = std::filesystem::absolute(L"../bench_data/global-search-settings-ui");
     std::filesystem::create_directories(output);
-    ui::fluent::Painter painter(&s.compositor);
+    ui::glass::Painter painter(&s.compositor);
     for (const auto* language : {L"zh-CN", L"en-US"}) {
         l10n::SetLanguage(language);
         for (float scale : {1.0f, 1.5f}) for (int width : {720, 1100}) for (bool dark : {false, true}) {
