@@ -82,6 +82,9 @@ private:
     void RebuildStops(bool follow, uint32_t rgb, bool snap);
     void LocalFromPx(float px, float py, float& lx, float& ly) const noexcept;
     float UnitToPx() const noexcept;
+    // 液态玻璃版：收起时只有一颗当前色的玻璃珠，悬停才把 12 色 + 跟随系统的白珠依次弹开。
+    float OpenNow() const noexcept;
+    bool LiquidDot(int dot_index, float open, float& x, float& y, float& d) const noexcept;
     D2D1_POINT_2F Center() const noexcept;
     D2D1_COLOR_F SampleConic(float css_deg) const noexcept;
 
@@ -107,6 +110,9 @@ private:
     std::array<D2D1_COLOR_F, kBloomStopCount> stop_to_{};
     std::array<D2D1_COLOR_F, kBloomStopCount> stop_now_{};
     float stop_t_ = 1.0f;
+    Spring open_{};
+    float open_hold_ = 0.0f;
+    mutable bool liquid_ = false;
 };
 
 } // namespace pulse::ui

@@ -569,7 +569,6 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
             const lg::Color tone = color.a > 0.0f ? color : accent;
             const float ring = std::clamp(position, 0.0f, 1.0f);
             const auto deep = lg::Color{0.0f, 0.02f, 0.06f, 1.0f};
-            if (ring > 0.01f) painter.DrawGlow(rect, br, Opacity(tone, 0.55f * ring), br * 0.9f);
             painter.FillRoundedRect({rect.x, rect.y + 0.8f, rect.w, rect.h}, br, Opacity(deep, dark ? 0.40f : 0.16f));
             // 实色珠：上亮下沉的体积 + 顶部一弯镜面高光 + 内沿光，保持原色饱和（不叠会发灰的 Tinted 层）。
             const auto lift = [&](float k) {

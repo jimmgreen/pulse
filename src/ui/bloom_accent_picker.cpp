@@ -5,6 +5,7 @@
 #include <d2d1_3.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 namespace pulse::ui {
 namespace {
@@ -306,6 +307,35 @@ void BloomAccentPicker::LocalFromPx(float px, float py, float& lx, float& ly) co
     ly = (py - c.y) / u;
 }
 
+float BloomAccentPicker::OpenNow() const noexcept {
+    // PULSE_SHOT_BLOOM=<0..1>：离屏截图时固定展开进度（单帧 --shot 看不到动画）。
+    static const float forced = [] {
+        const char* v = std::getenv("PULSE_SHOT_BLOOM");
+        return v && *v ? static_cast<float>(std::atof(v)) : -1.0f;
+    }();
+    return forced >= 0.0f ? forced : open_.value;
+}
+
+bool BloomAccentPicker::LiquidDot(int i, float open, float& x, float& y, float& d) const noexcept {
+    const float o = std::clamp(open, 0.0f, 1.0f);
+    if (i == 0) {
+        // 中心珠：收起时 34 单位、显示当前色；展开后缩到 22 单位，变成「跟随 Windows」的白珠。
+        x = y = 0.0f;
+        d = 34.0f + (22.0f - 34.0f) * o;
+        return true;
+    }
+    const BloomDotGeom g = BloomDotAt(i);
+    if (g.ring != 2) return false; // 只留一圈 12 色，不再挤 19 颗
+    // 从 12 点钟方向顺时针依次弹出（错开 0.3 的进度），弹簧的过冲让它们略微越过再落位。
+    const float sweep = std::fmod(g.angle + kPi * 0.5f, kTwoPi) / kTwoPi;
+    const float t = (std::max)(0.0f, (open - sweep * 0.3f) / 0.7f);
+    const float r = 50.0f * t;
+    x = std::cos(g.angle) * r;
+    y = std::sin(g.angle) * r;
+    d = 20.0f * (std::min)(t, 1.0f);
+    return d > 0.5f;
+}
+
 bool BloomAccentPicker::Tick(float dt) {
     dt = std::clamp(dt, 0.001f, 0.05f);
     bool live = stop_t_ < 1.0f;
@@ -327,7 +357,27 @@ bool BloomAccentPicker::Tick(float dt) {
     const float hit_r = kDotSize * 0.5f;
     const bool in_disk = pointer_valid_ &&
         (lx * lx + ly * ly) <= (kBloomExampleSize * 0.5f) * (kBloomExampleSize * 0.5f);
+    if (liquid_) {
+        // 指针进盘就展开；离开后停 0.25 s 再收起，免得擦边时来回抖。
+        open_hold_ = (in_disk || pressed_index_ >= 0) ? 0.25f : (std::max)(0.0f, open_hold_ - dt);
+        open_.stiffness = 240.0f;
+        open_.damping = 21.0f;
+        open_.target = open_hold_ > 0.0f ? 1.0f : 0.0f;
+        live = open_.Step(dt) || live;
+        if (open_hold_ > 0.0f && !in_disk && pressed_index_ < 0) live = true; // 等收起倒计时
+    }
+    const float open = OpenNow();
     for (int i = 0; i < kBloomDotCount; ++i) {
+        if (liquid_) {
+            float x = 0.0f, y = 0.0f, d = 0.0f;
+            if (open < 0.55f || !LiquidDot(i, open, x, y, d)) continue;
+            const float dist = std::sqrt((lx - x) * (lx - x) + (ly - y) * (ly - y));
+            if (pointer_valid_ && dist <= d * 0.62f && dist < best) {
+                best = dist;
+                hover_index_ = i;
+            }
+            continue;
+        }
         const BloomDotGeom g = BloomDotAt(i);
         const float px = g.base_x + push_x_[static_cast<size_t>(i)].value;
         const float py = g.base_y + push_y_[static_cast<size_t>(i)].value;
@@ -341,7 +391,7 @@ bool BloomAccentPicker::Tick(float dt) {
 
     for (int i = 0; i < kBloomDotCount; ++i) {
         float tx = 0.0f, ty = 0.0f;
-        if (in_disk) {
+        if (in_disk && !liquid_) {
             const BloomDotGeom g = BloomDotAt(i);
             const float dx = g.base_x - lx;
             const float dy = g.base_y - ly;
@@ -393,6 +443,20 @@ int BloomAccentPicker::HitDot(float x, float y) const {
     int hit = -1;
     float best = 1.0e9f;
     const float hit_r = kDotSize * 0.5f;
+    if (liquid_) {
+        const float open = OpenNow();
+        if (open < 0.55f) return -1; // 收起时不能误点；悬停展开后再选
+        for (int i = 0; i < kBloomDotCount; ++i) {
+            float px = 0.0f, py = 0.0f, d = 0.0f;
+            if (!LiquidDot(i, open, px, py, d)) continue;
+            const float dist = std::sqrt((lx - px) * (lx - px) + (ly - py) * (ly - py));
+            if (dist <= d * 0.62f && dist < best) {
+                best = dist;
+                hit = i;
+            }
+        }
+        return hit;
+    }
     for (int i = 0; i < kBloomDotCount; ++i) {
         const BloomDotGeom g = BloomDotAt(i);
         const float px = g.base_x + push_x_[static_cast<size_t>(i)].value;
@@ -449,11 +513,36 @@ void BloomAccentPicker::Draw(ID2D1DeviceContext* dc, const Theme& theme, PulseGl
     const float outer_r = radius * ring_sc;
     float inner_r = radius * solid_sc;
     if (inner_r > outer_r - 1.5f) inner_r = outer_r - 1.5f;
-    // 液态玻璃：一口浅玻璃凹盆托着 19 颗分开的实色玻璃珠（不再是叠成一朵花的扁平圆）。
-    const float well_r = (std::min)(radius, 58.0f * u);
+    // 液态玻璃：收起时是一颗当前色玻璃珠坐在小玻璃凹盆里；悬停时凹盆张开，12 色珠从中心顺时针弹出。
+    const float open = OpenNow();
+    const float oc = std::clamp(open, 0.0f, 1.08f);
+    const float well_r = (24.0f + (76.0f - 24.0f) * oc) * u; // 张开时盖住整圈色珠（r50 + 珠半径 10 + 凹盆内沿）
     const bool liquid = glass && glass->Widget(GlassWidget::Track,
             {c.x - well_r, c.y - well_r, c.x + well_r, c.y + well_r}, {}, {}, 0.0f, 0, L"well");
+    liquid_ = liquid;
     if (liquid) {
+        const float o = std::clamp(open, 0.0f, 1.0f);
+        for (int pass = 0; pass < kBloomDotCount; ++pass) {
+            const int i = kBloomDotCount - 1 - pass; // 中心珠最后画：色珠从它身后钻出来
+            float x = 0.0f, y = 0.0f, d = 0.0f;
+            if (!LiquidDot(i, open, x, y, d)) continue;
+            const float sc = std::clamp(scale_[static_cast<size_t>(i)].value, 0.85f, 1.25f);
+            d *= sc;
+            D2D1_COLOR_F color = BloomDotColor(i);
+            float ring = std::clamp(ring_op_[static_cast<size_t>(i)].value, 0.0f, 1.0f);
+            if (i == 0) {
+                const D2D1_COLOR_F a = theme.accent;
+                color = D2D1::ColorF(a.r + (1.0f - a.r) * o, a.g + (1.0f - a.g) * o, a.b + (1.0f - a.b) * o, 1.0f);
+                if (follow_) ring = (std::max)(ring, o);
+            } else if (!follow_ && BloomDotRgb(i) == selected_rgb_) {
+                ring = (std::max)(ring, (std::min)(1.0f, d / 20.0f));
+            }
+            const float h = d * 0.5f * u;
+            const D2D1_POINT_2F p = D2D1::Point2F(c.x + x * u, c.y + y * u);
+            glass->Widget(GlassWidget::Track, D2D1::RectF(p.x - h, p.y - h, p.x + h, p.y + h),
+                          {.hovered = sc > 1.02f, .pressed = pressed_index_ == i}, color, ring, 0, L"swatch");
+        }
+        return;
     } else if (glass && glass->Widget(GlassWidget::Button,
             {c.x - radius, c.y - radius, c.x + radius, c.y + radius}, {})) {
         const float width = (std::min)(radius * 0.095f, (std::max)(1.0f, (outer_r - inner_r) * 0.32f));
@@ -502,13 +591,6 @@ void BloomAccentPicker::Draw(ID2D1DeviceContext* dc, const Theme& theme, PulseGl
         const auto color = i == 0 ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f) : BloomDotColor(i);
         const auto bead = D2D1::RectF(p.x - r, p.y - r, p.x + r, p.y + r);
         const float op = std::clamp(ring_op_[static_cast<size_t>(i)].value, 0.0f, 1.0f);
-        if (liquid) {
-            // 珠径 18 单位（环距 20）：彼此分开；悬停最多鼓到 1.3 倍。
-            const float lr = 9.0f * (std::min)(sc, 1.3f) * u;
-            if (glass->Widget(GlassWidget::Track, D2D1::RectF(p.x - lr, p.y - lr, p.x + lr, p.y + lr),
-                    {.hovered = sc > 1.02f, .pressed = pressed_index_ == i}, color, op, 0, L"swatch"))
-                continue;
-        }
         if (!glass || !glass->Widget(GlassWidget::Tag, bead,
                 {.hovered = sc > 1.02f, .pressed = pressed_index_ == i}, color))
             fill_ellipse(p, r, color);
