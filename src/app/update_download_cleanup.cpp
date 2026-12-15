@@ -141,11 +141,11 @@ unsigned CollectOne(const std::wstring& root, const Identity& root_id, const std
     proof.Close();
     return Dispose(directory.value) ? 1u : 0u;
 }
-}
-bool CreateUpdateDownloadPackage(const std::wstring& root, UpdateDownloadPackage& package) {
-    package = {};
-    Handle parent; Identity root_id;
-    if (!Root(root, parent, root_id, true)) return false;
+// Never re-stamp a restored or unrecognised root. Use one independent,
+// bounded alternative that startup cleanup can also find.
+constexpr const wchar_t* kLocalRoots[] = {L"\\PulseUpdateDownloads", L"\\PulseUpdateDownloads.recovery"};
+
+bool CreateInVerifiedRoot(const std::wstring& root, const Identity& root_id, UpdateDownloadPackage& package) {
     std::array<uint8_t, 16> random{};
     if (BCryptGenRandom(nullptr, random.data(), static_cast<ULONG>(random.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) return false;
     std::wstring name; constexpr wchar_t digits[] = L"0123456789abcdef";
@@ -169,6 +169,21 @@ bool CreateUpdateDownloadPackage(const std::wstring& root, UpdateDownloadPackage
     }
     installer.Close(); directory.Close();
     package = {root, directory_path, file_path}; return true;
+}
+}
+bool CreateUpdateDownloadPackage(const std::wstring& root, UpdateDownloadPackage& package) {
+    package = {};
+    Handle parent; Identity root_id;
+    return Root(root, parent, root_id, true) && CreateInVerifiedRoot(root, root_id, package);
+}
+bool CreateLocalUpdateDownloadPackage(const std::wstring& local, UpdateDownloadPackage& package) {
+    package = {};
+    for (const auto* suffix : kLocalRoots) {
+        const auto root = local + suffix;
+        Handle parent; Identity root_id;
+        if (Root(root, parent, root_id, true)) return CreateInVerifiedRoot(root, root_id, package);
+    }
+    return false;
 }
 HANDLE OpenUpdateDownloadPackage(const UpdateDownloadPackage& package, DWORD access, DWORD sharing) {
     const auto slash = package.directory.find_last_of(L'\\');
@@ -223,13 +238,16 @@ UpdateCleanupResult CollectUpdateDownloads(const std::wstring& root, UpdateClean
     }
     return result;
 }
+void CollectLocalUpdateDownloads(const std::wstring& local, UpdateCleanupOptions options) {
+    for (const auto* suffix : kLocalRoots) CollectUpdateDownloads(local + suffix, options);
+}
 void StartUpdateDownloadCleanup() {
     try {
         std::thread([] {
             try {
                 wchar_t local[MAX_PATH]{};
                 if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, local)))
-                    CollectUpdateDownloads(std::wstring(local) + L"\\PulseUpdateDownloads");
+                    CollectLocalUpdateDownloads(local);
             } catch (...) { /* A future startup retries the same durable receipts. */ }
         }).detach();
     } catch (...) { /* The immutable receipt remains available on the next startup. */ }
