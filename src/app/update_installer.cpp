@@ -104,7 +104,7 @@ struct UpdateInstaller::State {
         wchar_t local[MAX_PATH]{};
         if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, local)))
             return ERROR_PATH_NOT_FOUND;
-        if (!CreateUpdateDownloadPackage(std::wstring(local) + L"\\PulseUpdateDownloads", package))
+        if (!CreateLocalUpdateDownloadPackage(local, package))
             return ERROR_ACCESS_DENIED;
         directory = package.directory;
         file = package.file;
