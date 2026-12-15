@@ -3298,7 +3298,7 @@ void Painter::DrawBadge(const BadgeSpec& spec) {
         // (dark) or ice-crystal (light) backing so badges (桌面, Git branch pills)
         // never mix with bright gold/colored wallpapers into muddy low-contrast hues.
         const auto dark_glass_pill = [](const D2D1_COLOR_F& tint) {
-            return BlendOver(tint, RgbaF(0x080D16, 0.56f));
+            return BlendOver(tint, RgbaF(0xFFFFFF, 0.06f));  // 透亮的色片，不垫黑底
         };
         const auto light_glass_pill = [](const D2D1_COLOR_F& tint) {
             return BlendOver(tint, RgbaF(0xFFFFFF, 0.46f));
@@ -3332,15 +3332,13 @@ void Painter::DrawBadge(const BadgeSpec& spec) {
             foreground = dark_ ? HexColor(0xFFF0F0) : HexColor(0x660E0E);
             break;
         case BadgeKind::Keycap:
-            background = dark_ ? BlendOver(RgbaF(0xFFFFFF, 0.10f), RgbaF(0x080D16, 0.38f))
-                               : RgbaF(0xFFFFFF, 0.40f);
+            background = dark_ ? RgbaF(0xFFFFFF, 0.10f) : RgbaF(0xFFFFFF, 0.55f);
             foreground = dark_ ? HexColor(0xFFFFFF, 0.94f) : theme_->text_secondary;
             border = theme_->stroke_card;
             break;
         case BadgeKind::Neutral:
         default:
-            background = dark_ ? BlendOver(RgbaF(0xFFFFFF, 0.12f), RgbaF(0x080D16, 0.40f))
-                               : RgbaF(0xFFFFFF, 0.38f);
+            background = dark_ ? RgbaF(0xFFFFFF, 0.12f) : RgbaF(0xFFFFFF, 0.50f);
             border = dark_ ? RgbaF(0xFFFFFF, 0.24f) : RgbaF(0x060A12, 0.16f);
             foreground = theme_->text;
             break;
@@ -3439,7 +3437,7 @@ void Painter::DrawTag(const TagSpec& spec) {
         foreground = theme_->text;
     } else if (GlassMode()) {
         if (dark_) {
-            background = BlendOver(WithAlpha(color, 0.36f), RgbaF(0x080D16, 0.58f));
+            background = BlendOver(WithAlpha(color, 0.32f), RgbaF(0xFFFFFF, 0.06f));
             foreground = MixColor(color, HexColor(0xFFFFFF), 0.92f);
         } else {
             background = BlendOver(WithAlpha(color, 0.20f), RgbaF(0xFFFFFF, 0.46f));
@@ -3458,7 +3456,7 @@ void Painter::DrawTag(const TagSpec& spec) {
         // bright rim, flat enough to read as a label rather than a grey button.
         const float cap = Height(spec.bounds) * 0.5f;
         const D2D1_COLOR_F frost = dark_
-            ? BlendOver(WithAlpha(color, 0.28f), RgbaF(0x0B1220, 0.52f))
+            ? BlendOver(WithAlpha(color, 0.30f), RgbaF(0xFFFFFF, 0.07f))  // 深色：透亮的色片，不是黑胶囊
             : BlendOver(WithAlpha(color, 0.13f), RgbaF(0xFFFFFF, 0.72f));
         if (!dark_) {
             FillRoundedRect(D2D1::RectF(spec.bounds.left, spec.bounds.top + Px(1.0f),

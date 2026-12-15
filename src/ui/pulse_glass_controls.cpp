@@ -2,6 +2,7 @@
 
 #ifdef PULSE_NATIVE_GLASS_UI
 #include "fluent_components.h"
+#include "../common/windows_compat.h"
 #include <lg/Badge.h>
 #include <lg/Button.h>
 #include <lg/Chip.h>
@@ -220,6 +221,101 @@ lg::Color Fade(lg::Color c, float a) {
     return c;
 }
 
+lg::Color MixRgb(lg::Color a, lg::Color b, float t) {
+    return {a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a};
+}
+
+// 精修玻璃按钮：细发丝边 + 柔和投影 + 上亮下透的霜面 + 一弯顶缘高光，不再是厚斜面白胶囊。
+// colored：实色（主按钮 / 危险）——颜色压低饱和、上浅下深，顶部一层薄光泽。
+void PaintRefinedButton(lg::Painter& painter, lg::Rect r, const fluent::ControlState& state, bool dark,
+                        lg::Color color, bool colored) {
+    // 不可用的主按钮 / 危险按钮不留一块灰色实底：退成同一层中性细玻璃，只是变淡。
+    if (!state.enabled) colored = false;
+    const auto white = lg::Color::Hex(0xffffff);
+    const auto shade = lg::Color{0.02f, 0.04f, 0.10f, 1.0f};
+    const bool on = state.enabled;
+    const bool hot = on && state.hovered && !state.pressed;
+    const bool down = on && state.pressed;
+    const float rad = std::min(r.w, r.h) * 0.5f;
+    painter.PushOpacity(on ? 1.0f : 0.48f);
+    if (!down) {
+        lg::DrawBoxShadow(painter, r, rad, hot ? 2.0f : 1.2f, hot ? 7.0f : 5.0f,
+                          Opacity(shade, dark ? (hot ? 0.42f : 0.32f) : (hot ? 0.13f : 0.09f)));
+    }
+    painter.PushRoundedClip(r, rad);
+    if (colored) {
+        // 去掉刺眼的纯红 / 纯蓝：往灰里收一点，再做上浅下深。
+        const float lum = color.r * 0.299f + color.g * 0.587f + color.b * 0.114f;
+        lg::Color base = MixRgb(color, {lum, lum, lum, 1.0f}, 0.12f);
+        base.a = 1.0f;
+        const lg::Color top = MixRgb(base, white, down ? 0.02f : hot ? 0.20f : 0.13f);
+        const lg::Color low = MixRgb(base, {0, 0, 0, 1}, down ? 0.16f : 0.07f);
+        painter.FillRoundedRectLinear(r, rad, top, low);
+        // 顶部半截薄光泽。
+        painter.FillRoundedRectLinear({r.x, r.y, r.w, r.h * 0.52f}, rad, Opacity(white, down ? 0.04f : 0.16f),
+                                      Opacity(white, 0.0f));
+    } else {
+        float t = dark ? 0.115f : 0.80f, b = dark ? 0.055f : 0.56f;
+        if (hot) { t += dark ? 0.05f : 0.14f; b += dark ? 0.035f : 0.16f; }
+        if (down) { t = dark ? 0.05f : 0.50f; b = dark ? 0.08f : 0.62f; }
+        painter.FillRoundedRectLinear(r, rad, Opacity(white, t), Opacity(white, b));
+    }
+    // 底缘一弯回光：玻璃把下方的光折上来。
+    painter.FillRoundedRectRadial(r, rad, {r.x + r.w * 0.5f, r.y + r.h + rad * 0.6f}, std::max(r.w, r.h) * 0.6f,
+                                  Opacity(white, colored ? 0.10f : (dark ? 0.05f : 0.22f)), Opacity(white, 0.0f),
+                                  0.5f);
+    painter.PopRoundedClip();
+    if (!down) {
+        painter.DrawInnerLight(r, rad, Opacity(white, colored ? 0.42f : (dark ? 0.22f : 0.95f)),
+                               Opacity(shade, colored ? 0.18f : (dark ? 0.30f : 0.05f)));
+    }
+    const lg::Color hair = colored ? Opacity(MixRgb(color, {0, 0, 0, 1}, 0.35f), 0.55f)
+                         : dark ? Opacity(white, hot ? 0.16f : 0.11f)
+                                : Opacity(shade, hot ? 0.14f : 0.105f);
+    painter.StrokeRoundedRect({r.x + 0.5f, r.y + 0.5f, r.w - 1.0f, r.h - 1.0f}, rad - 0.5f, hair, 1.0f);
+    painter.PopOpacity();
+}
+
+// 精修复选框：5 DIP 圆角的小玻璃片；勾上时是上浅下深的强调色片 + 白勾。
+void PaintRefinedCheck(lg::Painter& painter, lg::Rect r, const fluent::ControlState& state, bool dark,
+                       lg::Color accent) {
+    const auto white = lg::Color::Hex(0xffffff);
+    const auto shade = lg::Color{0.02f, 0.04f, 0.10f, 1.0f};
+    const bool on = state.enabled;
+    const bool hot = on && state.hovered;
+    const bool down = on && state.pressed;
+    const float side = std::min(r.w, r.h);
+    r = {r.x + (r.w - side) * 0.5f, r.y + (r.h - side) * 0.5f, side, side};
+    const float rad = std::min(5.0f, side * 0.3f);
+    painter.PushOpacity(on ? 1.0f : 0.45f);
+    if (state.checked) {
+        if (hot && !down) painter.DrawGlow(r, rad, Opacity(accent, 0.22f), 0.45f);
+        lg::DrawBoxShadow(painter, r, rad, 1.0f, 3.0f, Opacity(MixRgb(accent, {0, 0, 0, 1}, 0.4f), dark ? 0.45f : 0.28f));
+        lg::Color base = accent;
+        base.a = 1.0f;
+        painter.FillRoundedRectLinear(r, rad, MixRgb(base, white, down ? 0.0f : hot ? 0.22f : 0.14f),
+                                      MixRgb(base, {0, 0, 0, 1}, down ? 0.18f : 0.08f));
+        painter.DrawInnerLight(r, rad, Opacity(white, 0.45f), Opacity(shade, 0.18f));
+        painter.StrokeRoundedRect({r.x + 0.5f, r.y + 0.5f, r.w - 1.0f, r.h - 1.0f}, rad - 0.5f,
+                                  Opacity(MixRgb(base, {0, 0, 0, 1}, 0.35f), 0.5f), 1.0f);
+        const float ic = side * 0.72f;
+        lg::DrawIcon(painter, lg::Icon::Check, {r.x + (side - ic) * 0.5f, r.y + (side - ic) * 0.5f, ic, ic}, white,
+                     2.2f);
+    } else {
+        // 凹进去的小井：上缘内影、下缘回光，而不是灰色实心方块。
+        const float t = dark ? (hot ? 0.10f : 0.05f) : (hot ? 0.78f : 0.62f);
+        const float b = dark ? (hot ? 0.14f : 0.09f) : (hot ? 0.95f : 0.86f);
+        painter.FillRoundedRectLinear(r, rad, dark ? Opacity(white, t) : Opacity(white, t),
+                                      dark ? Opacity(white, b) : Opacity(white, b));
+        painter.DrawInnerLight(r, rad, Opacity(shade, dark ? 0.40f : 0.10f), Opacity(white, dark ? 0.10f : 0.9f));
+        const lg::Color edge = dark ? Opacity(white, hot ? 0.36f : 0.24f)
+                                    : Opacity(shade, hot ? 0.34f : 0.22f);
+        painter.StrokeRoundedRect({r.x + 0.5f, r.y + 0.5f, r.w - 1.0f, r.h - 1.0f}, rad - 0.5f,
+                                  hot ? MixRgb(edge, accent, 0.45f) : edge, 1.0f);
+    }
+    painter.PopOpacity();
+}
+
 // Lower half of a rounded rectangle (left middle -> bottom -> right middle),
 // shifted down by dy: the keycap skirt outline, as LiquidGlassUI's Kbd draws it.
 int KeyLowerOutline(const lg::Rect& r, float radius, float dy, lg::Point* out, bool reverse) {
@@ -393,8 +489,7 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
         return true;
     }
     case GlassWidget::Check:
-        c.check.Checked(state.checked).AccentColor(accent);
-        c.check.Render(painter, theme, rect, state);
+        PaintRefinedCheck(painter, rect, state, dark, accent);
         return true;
     case GlassWidget::Radio:
         c.radio.AccentColor(accent);
@@ -482,13 +577,38 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
         control.Render(painter, theme, {rect.x - 4.0f, rect.y - 4.0f, rect.w + 8.0f, rect.h + 8.0f}, state);
         return true;
     }
-    case GlassWidget::Field:
+    case GlassWidget::Field: {
         if (rect.w < 32.0f) return false;
-        c.input.Material(material);
-        // 原样的 lg::Input 玻璃，不再盖一层底色；编辑时补焦点光。
-        c.input.Render(painter, theme, rect, state);
-        if (state.focused && !state.keyboard_focus) painter.StrokeRoundedRect(rect, radius, Opacity(accent, 0.85f), 1.6f);
+        // 精修输入框：浅浅凹下去的一片玻璃（上缘内影、下缘回光、发丝边），
+        // 深色里是透亮的薄片，不再是 lg::Input 采样出来的黑底；浅色里不是刺白的实底。
+        const auto shade = lg::Color{0.02f, 0.04f, 0.10f, 1.0f};
+        const bool hot = state.enabled && state.hovered;
+        const bool focus = state.enabled && state.focused;
+        // 宿主把 Field 统一缩放成 32 单位高（scale = h / 32）：换算回真实 DIP，
+        // 才能分清单行（胶囊）与多行（12 DIP 圆角片），并让发丝边保持 1 DIP。
+        static const float ws = (std::max)(1.0f, static_cast<float>(pulse::compat::MonitorDpi(
+                                    MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY))) / 96.0f);
+        const float k = painter.Scale() > 0.0f ? painter.Scale() / ws : 1.0f;   // 1 单位 = k DIP
+        const bool multiline = rect.h * k > 44.0f;
+        const float rad = multiline ? 12.0f / k : radius;
+        const float lw = 1.0f / k;
+        painter.PushOpacity(state.enabled ? 1.0f : 0.5f);
+        if (dark) {
+            painter.FillRoundedRectLinear(rect, rad, Opacity(white, focus ? 0.075f : hot ? 0.07f : 0.05f),
+                                          Opacity(white, focus ? 0.10f : hot ? 0.095f : 0.075f));
+        } else {
+            painter.FillRoundedRectLinear(rect, rad, Opacity(white, focus ? 0.78f : hot ? 0.66f : 0.52f),
+                                          Opacity(white, focus ? 0.90f : hot ? 0.82f : 0.72f));
+        }
+        painter.DrawInnerLight(rect, rad, Opacity(shade, dark ? 0.32f : 0.07f), Opacity(white, dark ? 0.08f : 0.85f));
+        const lg::Color edge = focus ? Opacity(accent, 0.85f)
+                             : dark ? Opacity(white, hot ? 0.18f : 0.12f) : Opacity(shade, hot ? 0.16f : 0.11f);
+        painter.StrokeRoundedRect({rect.x + 0.5f * lw, rect.y + 0.5f * lw, rect.w - lw, rect.h - lw}, rad - 0.5f * lw,
+                                  edge, (focus ? 1.4f : 1.0f) * lw);
+        if (focus) painter.DrawGlow(rect, rad, Opacity(accent, 0.16f), 0.35f / k);
+        painter.PopOpacity();
         return true;
+    }
     case GlassWidget::Sheet: {
         auto finish = material;
         finish.shadow *= 0.36f;
@@ -1095,6 +1215,28 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
         break;
     }
     if (kind == GlassWidget::Quiet && !active && !state.selected && !state.checked) return true;
+    if (kind == GlassWidget::Badge) {
+        // 精修徽标 / 键帽：给定的色片 + 顶缘薄光 + 发丝边；不再用着色玻璃按钮（深色里会成黑胶囊）。
+        const auto shade = lg::Color{0.02f, 0.04f, 0.10f, 1.0f};
+        const float rad = std::min(rect.w, rect.h) * 0.5f;
+        if (!dark) painter.FillRoundedRect({rect.x, rect.y + 0.8f, rect.w, rect.h}, rad, Opacity(shade, 0.06f));
+        painter.FillRoundedRect(rect, rad, color);
+        painter.PushRoundedClip(rect, rad);
+        painter.FillRoundedRectLinear({rect.x, rect.y, rect.w, rect.h * 0.55f}, rad, Opacity(white, dark ? 0.08f : 0.30f),
+                                      Opacity(white, 0.0f));
+        painter.PopRoundedClip();
+        painter.DrawInnerLight(rect, rad, Opacity(white, dark ? 0.16f : 0.70f), Opacity(shade, dark ? 0.20f : 0.05f));
+        painter.StrokeRoundedRect({rect.x + 0.5f, rect.y + 0.5f, rect.w - 1.0f, rect.h - 1.0f}, rad - 0.5f,
+                                  dark ? Opacity(white, 0.13f) : Opacity(shade, 0.09f), 1.0f);
+        return true;
+    }
+    // 圆形图标钮（标题栏三颗珠等）的悬停也用同一层细玻璃，不再是厚黑 / 厚白的斜面珠。
+    const bool round_quiet = kind == GlassWidget::Quiet && std::abs(rect.w - rect.h) < 1.5f && rect.h <= 34.0f;
+    if (kind == GlassWidget::Button || round_quiet ||
+        (kind == GlassWidget::Accent && color.a > 0.0f && rect.h >= 22.0f)) {
+        PaintRefinedButton(painter, rect, state, dark, color, kind == GlassWidget::Accent);
+        return true;
+    }
     const bool colored = kind == GlassWidget::Accent || kind == GlassWidget::Badge;
     auto lens = material;
     lens.shadow *= 0.46f;

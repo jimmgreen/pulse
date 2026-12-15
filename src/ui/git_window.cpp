@@ -1556,14 +1556,20 @@ void GitWindow::LayoutEdits() {
     }
 
     const Theme theme = CurrentTheme();
-    const COLORREF cue_rgb = RGB(static_cast<int>(theme.text_secondary.r * 255.0f),
-                                 static_cast<int>(theme.text_secondary.g * 255.0f),
-                                 static_cast<int>(theme.text_secondary.b * 255.0f));
+    // The cue colour is opaque RGB: flatten the (translucent on glass) secondary ink over
+    // the field so the placeholder reads grey, not as white / black body text.
+    const float cue_a = (std::clamp)(theme.text_secondary.a * 0.72f, 0.0f, 1.0f);
+    const float cue_bg = dark_ ? 0.16f : 0.97f;
+    auto cue_c = [&](float c) { return static_cast<int>((c * cue_a + cue_bg * (1.0f - cue_a)) * 255.0f + 0.5f); };
+    const COLORREF cue_rgb = RGB(cue_c(theme.text_secondary.r), cue_c(theme.text_secondary.g),
+                                 cue_c(theme.text_secondary.b));
     auto set_cue = [&](HWND h, std::wstring& stored, const std::wstring& next) {
-        if (!h || next == stored) return;
+        if (!h) return;
+        const UINT_PTR want = 0x01000000u | cue_rgb;
+        if (next == stored && reinterpret_cast<UINT_PTR>(GetPropW(h, L"Pulse.EditCueColor")) == want) return;
         stored = next;
         SetPropW(h, L"Pulse.EditCue", const_cast<wchar_t*>(stored.c_str()));
-        SetPropW(h, L"Pulse.EditCueColor", reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(0x01000000u | cue_rgb)));
+        SetPropW(h, L"Pulse.EditCueColor", reinterpret_cast<HANDLE>(want));
         InvalidateRect(h, nullptr, TRUE);
     };
 
@@ -2290,19 +2296,10 @@ void GitWindow::Render() {
             fluent::ControlState field{};
             field.focused = edit_ && GetFocus() == edit_;
             field.hovered = hover_.kind == HitKind::Field;
-            // A tall multi-line box: the glass field with a control radius and a
-            // hairline focus edge, not a capsule with a thick accent ring.
-            if (glassy && glass.Draw(GlassPart::Field, field_, field.hovered)) {
-                if (field.focused) {
-                    const float r = (std::min)(25.0f * s, 0.5f * (field_.bottom - field_.top));  // same radius as GlassPart::Field
-                    D2D1_COLOR_F edge = theme.accent;
-                    edge.a = 0.72f;
-                    painter_.StrokeRoundedRect(D2D1::RectF(field_.left + 0.5f, field_.top + 0.5f, field_.right - 0.5f,
-                                                           field_.bottom - 0.5f), r, edge, 1.5f * s);
-                }
-            } else {
-                painter_.DrawTextFieldFrame(field_, field, true);
-            }
+            // A tall multi-line box: the same refined glass well as every other field
+            // (a thin inset sheet, hairline edge, accent edge while editing), not the
+            // thick-bevel GlassPart::Field that read as a black / white slab.
+            painter_.DrawTextFieldFrame(field_, field, true);
             PaintGlassEdit(edit_);
 
             if (suggest_rc_.right > suggest_rc_.left) {

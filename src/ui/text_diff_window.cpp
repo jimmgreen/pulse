@@ -3,9 +3,11 @@
 #include "../common/localization.h"
 #include "../common/windows_compat.h"
 #include "typography.h"
+#include "window_material.h"
 
 #include <dwmapi.h>
 #include <imm.h>
+#include <wincodec.h>
 #include <windowsx.h>
 
 #pragma comment(lib, "imm32.lib")
@@ -19,6 +21,7 @@ namespace {
 constexpr wchar_t kClassName[] = L"PulseTextDiffWindow";
 constexpr UINT kMsgJobDone = WM_APP + 41;
 constexpr UINT_PTR kTooltipTimer = 1;
+constexpr float kTitleH = 44.0f;
 constexpr float kToolbarH = 48.0f;
 constexpr float kHeaderH = 46.0f;
 constexpr float kStatusH = 26.0f;
@@ -167,9 +170,13 @@ bool TextDiffWindow::EnsureWindow(HWND owner) {
     const int height = (std::min)(MulDiv(760, static_cast<int>(dpi), 96), work_h * 9 / 10);
     const int x = work.left + (work_w - width) / 2;
     const int y = work.top + (work_h - height) / 2;
+    // As the Git window: a borderless popup Pulse paints whole (WM_NCCALCSIZE makes it all
+    // client area) that DWM still rounds, shadows and lets the user size.
+    constexpr DWORD kStyle = WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN;
     CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, kClassName, Str(Sid::DiffTitle).c_str(),
-                    WS_OVERLAPPEDWINDOW, x, y, width, height, nullptr, nullptr, instance, this);
+                    kStyle, x, y, width, height, nullptr, nullptr, instance, this);
     if (!hwnd_) return false;
+    SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     if (owner) {
         if (const auto big = reinterpret_cast<HICON>(GetClassLongPtrW(owner, GCLP_HICON)))
             SendMessageW(hwnd_, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(big));
@@ -184,9 +191,8 @@ void TextDiffWindow::Show(HWND owner, const std::wstring& left, const std::wstri
     dark_ = dark;
     accent_ = accent;
     if (!EnsureWindow(owner)) return;
-    const BOOL immersive_dark = dark ? TRUE : FALSE;
-    DwmSetWindowAttribute(hwnd_, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &immersive_dark,
-                          sizeof(immersive_dark));
+    // Rounded corners, dark frame and no classic caption, as the Git window.
+    ApplyWindowEffect(hwnd_, WindowEffect::None, dark_);
     path_[0] = left;
     path_[1] = right;
     for (int i = 0; i < 2; ++i) {
@@ -521,14 +527,24 @@ void TextDiffWindow::Layout() {
     // LiquidGlassUI: the header, code and minimap share one card inset from the
     // window edge; the toolbar floats above it and the status line sits below.
     const float m = painter_.Glass().Active() ? 10.0f * s : 0.0f;
-    toolbar_ = D2D1::RectF(0, 0, w, kToolbarH * s);
+    // Self-drawn title bar: Pulse mark, the window's name and the two files, then the
+    // caption beads (as the Git window). The toolbar sits below it.
+    const float title_h = kTitleH * s;
+    title_ = D2D1::RectF(0, 0, w, title_h);
+    const float cap_w = 32.0f * s;
+    caption_close_ = D2D1::RectF(w - 6.0f * s - cap_w, 0, w - 6.0f * s, title_h);
+    caption_max_ = D2D1::RectF(caption_close_.left - cap_w, 0, caption_close_.left, title_h);
+    caption_min_ = D2D1::RectF(caption_max_.left - cap_w, 0, caption_max_.left, title_h);
+    const float mark = 20.0f * s;
+    logo_rc_ = D2D1::RectF(14.0f * s, (title_h - mark) * 0.5f, 14.0f * s + mark, (title_h + mark) * 0.5f);
+    toolbar_ = D2D1::RectF(0, title_h, w, title_h + kToolbarH * s);
     header_ = D2D1::RectF(m, toolbar_.bottom, w - m, toolbar_.bottom + kHeaderH * s);
     status_ = D2D1::RectF(0, (std::max)(header_.bottom, h - kStatusH * s), w, h);
     body_ = D2D1::RectF(m, header_.bottom, (std::max)(m, w - m - kMinimapW * s),
                         (std::max)(header_.bottom, status_.top - (m > 0.0f ? 4.0f * s : 0.0f)));
     minimap_ = D2D1::RectF(body_.right, header_.bottom, w - m, body_.bottom);
 
-    const float top = 9.0f * s;
+    const float top = toolbar_.top + 9.0f * s;
     const float bottom = top + 30.0f * s;
     float x = 12.0f * s;
     const float seg_pad = 26.0f * s;
@@ -562,6 +578,79 @@ void TextDiffWindow::Layout() {
     right = position_rc_.left - 8.0f * s;
     summary_rc_ = D2D1::RectF((std::max)(swap_rc_.right + 8.0f * s, right - 190.0f * s), top,
                               right, bottom);
+}
+
+TextDiffWindow::Caption TextDiffWindow::CaptionAt(float x, float y) const {
+    if (Inside(caption_close_, x, y)) return Caption::Close;
+    if (Inside(caption_max_, x, y)) return Caption::Maximize;
+    if (Inside(caption_min_, x, y)) return Caption::Minimize;
+    return Caption::None;
+}
+
+LRESULT TextDiffWindow::NcHitTest(LPARAM lparam) const {
+    POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+    ScreenToClient(hwnd_, &pt);
+    if (!IsZoomed(hwnd_)) {
+        // An 8-DIP sizing band just inside the edge, as the Git window.
+        RECT client{};
+        GetClientRect(hwnd_, &client);
+        const int border = (std::max)(6, static_cast<int>(8.0f * scale_));
+        const bool left = pt.x < border, right = pt.x >= client.right - border;
+        const bool top = pt.y < border, bottom = pt.y >= client.bottom - border;
+        if (top && right && pt.x >= static_cast<int>(caption_close_.left) + border) return HTCLOSE;
+        if (top && left) return HTTOPLEFT;
+        if (top && right) return HTTOPRIGHT;
+        if (bottom && left) return HTBOTTOMLEFT;
+        if (bottom && right) return HTBOTTOMRIGHT;
+        if (left) return HTLEFT;
+        if (right) return HTRIGHT;
+        if (top) return HTTOP;
+        if (bottom) return HTBOTTOM;
+    }
+    const float x = static_cast<float>(pt.x), y = static_cast<float>(pt.y);
+    if (y < 0.0f || y >= title_.bottom) return HTCLIENT;
+    switch (CaptionAt(x, y)) {
+    case Caption::Close: return HTCLOSE;
+    case Caption::Maximize: return HTMAXBUTTON;   // keeps Snap Layouts on hover
+    case Caption::Minimize: return HTMINBUTTON;
+    default: break;
+    }
+    return HTCAPTION;
+}
+
+void TextDiffWindow::DoCaption(Caption caption) {
+    if (!hwnd_) return;
+    switch (caption) {
+    case Caption::Minimize: ShowWindow(hwnd_, SW_MINIMIZE); break;
+    case Caption::Maximize: ShowWindow(hwnd_, IsZoomed(hwnd_) ? SW_RESTORE : SW_MAXIMIZE); break;
+    case Caption::Close: PostMessageW(hwnd_, WM_CLOSE, 0, 0); break;
+    default: break;
+    }
+}
+
+// The packaged app icon at 20 DIP, as the Git window's title bar shows it.
+ID2D1Bitmap* TextDiffWindow::Logo() {
+    ID2D1DeviceContext* dc = compositor_.Dc();
+    if (!dc) return nullptr;
+    if (logo_.get() && std::abs(logo_scale_ - scale_) <= 0.001f) return logo_.get();
+    logo_.reset();
+    const int px = (std::max)(16, static_cast<int>(20.0f * scale_ + 0.5f));
+    HICON icon = nullptr;
+    if (FAILED(LoadIconWithScaleDown(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101 /* IDI_PULSE */), px, px, &icon)) ||
+        !icon)
+        return nullptr;
+    ComPtr<IWICImagingFactory> wic;
+    ComPtr<IWICBitmap> bitmap;
+    ComPtr<IWICFormatConverter> converter;
+    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
+        SUCCEEDED(wic->CreateBitmapFromHICON(icon, &bitmap)) && SUCCEEDED(wic->CreateFormatConverter(&converter)) &&
+        SUCCEEDED(converter->Initialize(bitmap.get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr,
+                                        0.0, WICBitmapPaletteTypeMedianCut))) {
+        dc->CreateBitmapFromWicBitmap(converter.get(), nullptr, &logo_);
+    }
+    DestroyIcon(icon);
+    if (logo_.get()) logo_scale_ = scale_;
+    return logo_.get();
 }
 
 TextDiffWindow::Hit TextDiffWindow::HitTest(float x, float y, int* view_row) const {
@@ -788,7 +877,7 @@ void TextDiffWindow::Render() {
     const D2D1_RECT_F card = D2D1::RectF(header_.left, header_.top, minimap_.right, body_.bottom);
     if (glassy) {
         glass.DrawBackdrop(D2D1::RectF(0, 0, w, static_cast<float>(compositor_.Height())));
-        glass.Draw(GlassPart::Toolbar, D2D1::RectF(6.0f * s, 3.0f * s, w - 6.0f * s, toolbar_.bottom - 3.0f * s));
+        glass.Draw(GlassPart::Toolbar, D2D1::RectF(6.0f * s, toolbar_.top + 3.0f * s, w - 6.0f * s, toolbar_.bottom - 3.0f * s));
         glass.Draw(GlassPart::Pane, card);
     }
     auto fill = [&](const D2D1_RECT_F& rc, const D2D1_COLOR_F& color) {
@@ -805,6 +894,37 @@ void TextDiffWindow::Render() {
     auto hline = [&](float y, float x0, float x1) {
         fill(D2D1::RectF(x0, y, x1, y + (std::max)(1.0f, std::floor(s))), theme.stroke_divider);
     };
+
+    // ---- Title bar: mark, name, the two files, caption beads ----
+    fill(title_, pal.panel);
+    {
+        if (ID2D1Bitmap* logo = Logo())
+            dc->DrawBitmap(logo, logo_rc_, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        const float limit = caption_min_.left - 16.0f * s;
+        float tx = logo_rc_.right + 10.0f * s;
+        const std::wstring name_t = Str(Sid::DiffTitle);
+        const float nw = Measure(name_t, ui_bold_.get());
+        text_at(name_t, D2D1::RectF(tx, title_.top, (std::min)(limit, tx + nw + 2.0f), title_.bottom),
+                ui_bold_.get(), theme.text);
+        tx += nw + 12.0f * s;
+        if (!info_[0].name.empty() && tx < limit) {
+            const std::wstring files_t = info_[0].name + L"  \x2194  " + info_[1].name;
+            text_at(files_t, D2D1::RectF(tx, title_.top, limit, title_.bottom), ui_.get(),
+                    theme.text_secondary);
+        }
+        if (painter_ok) {
+            auto caption = [&](const D2D1_RECT_F& rc, fluent::TitleBarButtonRole role, Caption id) {
+                fluent::ControlState st{};
+                st.hovered = caption_hover_ == id;
+                st.pressed = caption_pressed_ == id && caption_hover_ == id;
+                painter_.DrawTitleBarButton(rc, role, {}, st);
+            };
+            caption(caption_min_, fluent::TitleBarButtonRole::Minimize, Caption::Minimize);
+            caption(caption_max_, IsZoomed(hwnd_) ? fluent::TitleBarButtonRole::Restore
+                                                  : fluent::TitleBarButtonRole::Maximize, Caption::Maximize);
+            caption(caption_close_, fluent::TitleBarButtonRole::Close, Caption::Close);
+        }
+    }
 
     // ---- Toolbar ----
     fill(toolbar_, pal.panel);
@@ -1237,6 +1357,64 @@ LRESULT TextDiffWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam
                      SWP_NOACTIVATE | SWP_NOZORDER);
         return 0;
     }
+    case WM_NCCALCSIZE:
+        if (wparam && IsZoomed(hwnd_)) {
+            // No invisible maximized border to inset: fill the monitor's work area.
+            auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+            MONITORINFO monitor{sizeof(monitor)};
+            if (GetMonitorInfoW(MonitorFromRect(&params->rgrc[0], MONITOR_DEFAULTTONEAREST), &monitor))
+                params->rgrc[0] = monitor.rcWork;
+        }
+        return 0;
+    case WM_NCACTIVATE:
+        // -1: update the activation state without painting a classic caption.
+        return DefWindowProcW(hwnd_, message, wparam, -1);
+    case WM_NCHITTEST:
+        return NcHitTest(lparam);
+    case WM_NCMOUSEMOVE: {
+        const Caption next = wparam == HTCLOSE ? Caption::Close : wparam == HTMAXBUTTON ? Caption::Maximize
+                           : wparam == HTMINBUTTON ? Caption::Minimize : Caption::None;
+        if (next != caption_hover_ || hover_ != Hit::None) {
+            caption_hover_ = next;
+            hover_ = Hit::None;
+            hover_row_ = -1;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+        if (!tracking_nc_leave_) {
+            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE | TME_NONCLIENT, hwnd_, 0};
+            tracking_nc_leave_ = TrackMouseEvent(&tme) != FALSE;
+        }
+        break;
+    }
+    case WM_NCMOUSELEAVE:
+        tracking_nc_leave_ = false;
+        if (caption_hover_ != Caption::None || caption_pressed_ != Caption::None) {
+            caption_hover_ = caption_pressed_ = Caption::None;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+        return 0;
+    case WM_NCLBUTTONDOWN:
+    case WM_NCLBUTTONDBLCLK:
+        if (wparam == HTCLOSE || wparam == HTMAXBUTTON || wparam == HTMINBUTTON) {
+            // Ours to draw and run; the default would track a classic button.
+            caption_pressed_ = wparam == HTCLOSE ? Caption::Close : wparam == HTMAXBUTTON ? Caption::Maximize
+                             : Caption::Minimize;
+            caption_hover_ = caption_pressed_;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return 0;
+        }
+        break;
+    case WM_NCLBUTTONUP:
+        if (caption_pressed_ != Caption::None) {
+            const Caption up = wparam == HTCLOSE ? Caption::Close : wparam == HTMAXBUTTON ? Caption::Maximize
+                             : wparam == HTMINBUTTON ? Caption::Minimize : Caption::None;
+            const Caption pressed = caption_pressed_;
+            caption_pressed_ = Caption::None;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            if (up == pressed) DoCaption(pressed);
+            return 0;
+        }
+        break;
     case WM_GETMINMAXINFO: {
         auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
         info->ptMinTrackSize.x = static_cast<LONG>(860.0f * scale_);
@@ -1258,6 +1436,10 @@ LRESULT TextDiffWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam
     case WM_MOUSEMOVE: {
         const float x = static_cast<float>(GET_X_LPARAM(lparam));
         const float y = static_cast<float>(GET_Y_LPARAM(lparam));
+        if (caption_hover_ != Caption::None) {
+            caption_hover_ = Caption::None;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
         if (minimap_drag_) {
             const float h = minimap_.bottom - minimap_.top;
             const float frac = h > 0 ? (y - minimap_.top) / h : 0.0f;

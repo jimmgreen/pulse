@@ -1016,6 +1016,7 @@ void GitWindow::RenderConflict(ID2D1DeviceContext* dc, const Theme& theme, bool 
 
             if (cf_editing_hunk_ == idx && painter_ok) {
                 painter_.DrawTextFieldFrame(cf_custom_box_, {true, false, false, true}, true);
+                PaintGlassEdit(cf_custom_edit_);
                 button(cf_custom_apply_, Str(Sid::Apply), L"\xE73E", fluent::ButtonKind::Primary, true, HitKind::CfCustomApply);
                 cy = cf_custom_apply_.bottom + 8.0f * s;
             }

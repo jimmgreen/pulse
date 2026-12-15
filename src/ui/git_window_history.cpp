@@ -1175,8 +1175,12 @@ void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool h
     }
 
     if (painter_ok) {
-        painter_.FillRoundedRect(hist_meta_rc_, 8.0f * s, hc_pal.card);
-        painter_.StrokeRoundedRect(hist_meta_rc_, 8.0f * s, theme.stroke_card, line_w);
+        // 玻璃下是一张薄薄的透亮卡片，不是深色实底块。
+        const bool meta_glass = painter_.Glass().Active() && !hc;
+        painter_.FillRoundedRect(hist_meta_rc_, 10.0f * s, meta_glass
+            ? (dark_ ? D2D1::ColorF(1, 1, 1, 0.045f) : D2D1::ColorF(1, 1, 1, 0.42f)) : hc_pal.card);
+        painter_.StrokeRoundedRect(hist_meta_rc_, 10.0f * s, meta_glass
+            ? (dark_ ? D2D1::ColorF(1, 1, 1, 0.10f) : D2D1::ColorF(0.02f, 0.04f, 0.10f, 0.08f)) : theme.stroke_card, line_w);
     }
     auto meta_row = [&](float my, const std::wstring& key, const std::wstring& val, const D2D1_COLOR_F& vcol) {
         text_at(key, D2D1::RectF(hist_meta_rc_.left + 12.0f * s, my, hist_meta_rc_.left + 88.0f * s, my + 20.0f * s),
@@ -1270,6 +1274,7 @@ void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool h
 
     if (hist_creating_branch_ && painter_ok) {
         painter_.DrawTextFieldFrame(hist_branch_box_, {true, false, false, true}, true);
+        PaintGlassEdit(hist_branch_edit_);
         button(hist_branch_ok_, Str(Sid::ConfirmDefault), {}, fluent::ButtonKind::Primary,
                !op_busy_ && !HistBranchInputText().empty(), HitKind::HistBranchCreateOk);
         button(hist_branch_cancel_, Str(Sid::Cancel), {}, fluent::ButtonKind::Standard,

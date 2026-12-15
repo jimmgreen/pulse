@@ -34,6 +34,7 @@ public:
     HWND hwnd() const noexcept { return hwnd_; }
 
 private:
+    enum class Caption : uint8_t { None, Minimize, Maximize, Close };  // self-drawn title bar
     enum class Hit {
         None, ModeSplit, ModeUnified, OnlyChanges, IgnoreWs, IgnoreCase, Swap, Prev, Next,
         Body, Minimap
@@ -69,6 +70,10 @@ private:
     void RecreateFormats();
     void EnsureHatch();
     Hit HitTest(float x, float y, int* view_row) const;
+    Caption CaptionAt(float x, float y) const;
+    LRESULT NcHitTest(LPARAM lparam) const;
+    void DoCaption(Caption caption);
+    ID2D1Bitmap* Logo();
     void OnClick(float x, float y, bool shift);
     void ScrollTo(float y);
     void ScrollBy(float dy) { ScrollTo(scroll_y_ + dy); }
@@ -103,6 +108,8 @@ private:
     ComPtr<IDWriteTextFormat> small_;
     ComPtr<ID2D1SolidColorBrush> brush_;
     ComPtr<ID2D1BitmapBrush> hatch_;
+    ComPtr<ID2D1Bitmap> logo_;
+    float logo_scale_ = 0.0f;
     bool hatch_dark_ = false;
     float char_w_ = 8.0f;
 
@@ -144,8 +151,12 @@ private:
     bool minimap_drag_ = false;
     bool tracking_leave_ = false;
     bool tooltip_visible_ = false;
+    Caption caption_hover_ = Caption::None;
+    Caption caption_pressed_ = Caption::None;
+    bool tracking_nc_leave_ = false;
 
     // Layout (pixels)
+    D2D1_RECT_F title_{}, caption_min_{}, caption_max_{}, caption_close_{}, logo_rc_{};
     D2D1_RECT_F toolbar_{}, header_{}, body_{}, minimap_{}, status_{};
     D2D1_RECT_F mode_split_{}, mode_unified_{}, only_changes_rc_{}, ignore_ws_rc_{},
         ignore_case_rc_{}, swap_rc_{}, prev_rc_{}, next_rc_{}, position_rc_{}, summary_rc_{};
