@@ -471,8 +471,8 @@ void MainRenderer::SetCompositor(Compositor* comp) {
     ai_panel_.SetGlassPainters(
         [this](const D2D1_RECT_F& r) { return glass_style_.Draw(GlassPart::Pane, r); },
         [this](GlassWidget kind, const D2D1_RECT_F& r, const fluent::ControlState& state, D2D1_COLOR_F color,
-               float position) {
-            if (glass_style_.Widget(kind, r, state, color, position)) return true;
+               float position, int stops, std::wstring_view label) {
+            if (glass_style_.Widget(kind, r, state, color, position, stops, label)) return true;
             // 玻璃板（Pane / 弹出面）里不再叠玻璃：按钮、选中的安静按钮和 Chip 换成
             // LiquidGlassUI 板内的平面胶囊（淡白层 + 细线），悬停是很淡的一层；
             // 强调色按钮由调用方画实色胶囊。

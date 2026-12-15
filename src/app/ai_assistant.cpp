@@ -2560,6 +2560,30 @@ void StageAiPanelShot(AppState& s) {
         img.size = 196 * 1024;
         a.attachments.push_back(std::move(img));
     }
+    if (wcscmp(mode, L"task") == 0) {
+        // 任务卡：两步完成、第三步进行中、最后一步未到（Steps 珠位 / 凹槽的验证画面）。
+        AiChat& c = Chat(s);
+        c.blocks.clear();
+        auto& u = c.Add(ui::AiBlockKind::User, 0);
+        u.text = L"\u628a\u4e0b\u8f7d\u91cc\u7684\u53d1\u7968\u6309\u6708\u4efd\u5f52\u6863";
+        auto& t = c.Add(ui::AiBlockKind::Task, 0);
+        t.label = Text(I::AiTkPlanLabel);
+        t.meta = Fill(Fill(Text(I::AiTkPlanMetaRun), L"{n}", L"4"), L"{k}", L"3");
+        const wchar_t* titles[] = {L"\u627e\u5230 12 \u5f20\u53d1\u7968", L"\u65b0\u5efa\u6708\u4efd\u6587\u4ef6\u5939",
+                                   L"\u79fb\u52a8\u53d1\u7968", L"\u6574\u7406\u5b8c\u6210"};
+        const ui::AiTaskState states[] = {ui::AiTaskState::Done, ui::AiTaskState::Done, ui::AiTaskState::Running,
+                                          ui::AiTaskState::Todo};
+        for (int i = 0; i < 4; ++i) {
+            ui::AiTaskStepView v;
+            v.title = titles[i];
+            v.state = states[i];
+            if (i == 2) {
+                v.desc = L"7 / 12";
+                v.progress = 0.58f;
+            }
+            t.task.push_back(std::move(v));
+        }
+    }
     if (wcscmp(mode, L"rich_web") == 0 || wcscmp(mode, L"rich_web_answer") == 0 || wcscmp(mode, L"web_on") == 0 ||
         wcscmp(mode, L"float_rich") == 0) {
         AiChat& c = Chat(s);

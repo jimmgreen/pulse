@@ -824,7 +824,7 @@ public:
     // 玻璃模式下的 LiquidGlassUI 面板（Pane）和控件，由渲染器提供；返回 false 时走原来的平面画法。
     using GlassPanePainter = std::function<bool(const D2D1_RECT_F&)>;
     using GlassWidgetPainter = std::function<bool(GlassWidget, const D2D1_RECT_F&, const fluent::ControlState&,
-                                                  D2D1_COLOR_F, float)>;
+                                                  D2D1_COLOR_F, float, int, std::wstring_view)>;
     void SetGlassPainters(GlassPanePainter pane, GlassWidgetPainter widget) {
         glass_pane_paint_ = std::move(pane);
         glass_widget_paint_ = std::move(widget);
@@ -1018,8 +1018,9 @@ private:
     GlassPanePainter glass_pane_paint_;
     GlassWidgetPainter glass_widget_paint_;
     bool GlassControl(GlassWidget kind, const D2D1_RECT_F& r, const fluent::ControlState& state,
-                      D2D1_COLOR_F color = {}, float position = 0.0f) const {
-        return glass_widget_paint_ && glass_widget_paint_(kind, r, state, color, position);
+                      D2D1_COLOR_F color = {}, float position = 0.0f, int stops = 0,
+                      std::wstring_view label = {}) const {
+        return glass_widget_paint_ && glass_widget_paint_(kind, r, state, color, position, stops, label);
     }
     Theme flyout_theme_{};
     bool PaintFlyout(const D2D1_RECT_F& bounds, float radius, Palette& palette);

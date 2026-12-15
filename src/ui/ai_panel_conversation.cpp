@@ -2343,8 +2343,13 @@ void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewMode
                         if (k < 1.0f) conv_anim_ = true;
                         if (st.state == AiTaskState::Running) c.Fill(rowr, 0.0f, Alpha(pal.accent_tint, k));
                         else if (st.state == AiTaskState::Paused) c.Fill(rowr, 0.0f, Alpha(pal.amber_bg, k));
-                        if (i > 0)
-                            c.Fill(D2D1::RectF(pl + 11.0f * s, yy - 9.0f * s, pl + 13.0f * s, yy + 9.0f * s), 0.0f, pal.line);
+                        if (i > 0) {
+                            // LiquidGlassUI Steps：珠与珠之间一道凹槽，上一步完成后液体流满。
+                            const D2D1_RECT_F gr = D2D1::RectF(pl + 10.0f * s, yy - 8.0f * s, pl + 14.0f * s, yy + 6.0f * s);
+                            const bool flowed = b.task[i - 1].state == AiTaskState::Done;
+                            if (!(pal.glass && GlassControl(GlassWidget::Track, gr, {}, pal.accent, flowed ? 1.0f : 0.0f, 0, L"groove")))
+                                c.Fill(D2D1::RectF(pl + 11.0f * s, yy - 9.0f * s, pl + 13.0f * s, yy + 9.0f * s), 0.0f, pal.line);
+                        }
                         const float py = yy + 9.0f * s;
                         const D2D1_POINT_2F mid = D2D1::Point2F(pl + 12.0f * s, py + 12.0f * s);
                         D2D1_COLOR_F circle = pal.hover, ink = pal.text2;
@@ -2355,9 +2360,15 @@ void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewMode
                             circle = Mix(pal.hover, circle, k);
                             ink = Mix(pal.text2, ink, k);
                         }
-                        c.dc->FillEllipse(D2D1::Ellipse(mid, 12.0f * s, 12.0f * s), c.B(circle));
+                        // LiquidGlassUI Steps 的珠位：未到是淡凹坑，当前 / 暂停是实色玻璃珠（带柔光），完成凝成 ✓。
+                        const int node = st.state == AiTaskState::Done ? 2
+                                       : st.state == AiTaskState::Running || st.state == AiTaskState::Paused ? 1 : 0;
+                        const bool lg_node = pal.glass &&
+                            GlassControl(GlassWidget::Track, D2D1::RectF(mid.x - 12.0f * s, mid.y - 12.0f * s, mid.x + 12.0f * s, mid.y + 12.0f * s),
+                                         {}, st.state == AiTaskState::Paused ? pal.amber : pal.accent, 0.0f, node, L"step");
+                        if (!lg_node) c.dc->FillEllipse(D2D1::Ellipse(mid, 12.0f * s, 12.0f * s), c.B(circle));
                         if (st.state == AiTaskState::Done) {
-                            c.Icon(AiIcon::Check, mid.x - 6.5f * s, mid.y - 6.5f * s, 13.0f * s, ink);
+                            if (!lg_node) c.Icon(AiIcon::Check, mid.x - 6.5f * s, mid.y - 6.5f * s, 13.0f * s, ink);
                         } else {
                             TextOptions o;
                             o.align = DWRITE_TEXT_ALIGNMENT_CENTER;
@@ -2392,11 +2403,16 @@ void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewMode
                         }
                         if (sb.bar) {
                             const D2D1_RECT_F br2 = D2D1::RectF(mx, dy + 6.0f * s, mx + mw, dy + 10.0f * s);
-                            c.Fill(br2, 2.0f * s, pal.line);
                             const float p = std::clamp(TweenTo(key + 8 + static_cast<int>(i), st.progress, 250, now_ms), 0.0f, 1.0f);
-                            if (p > 0.0f)
-                                c.Fill(D2D1::RectF(br2.left, br2.top, br2.left + (br2.right - br2.left) * p, br2.bottom), 2.0f * s,
-                                       st.state == AiTaskState::Paused ? pal.amber : pal.accent);
+                            const D2D1_COLOR_F bar_ink = st.state == AiTaskState::Paused ? pal.amber : pal.accent;
+                            // LiquidGlassUI Progress：凹槽 + 液体（与珠位同一套）。
+                            if (!(pal.glass && GlassControl(GlassWidget::Progress, D2D1::RectF(br2.left, br2.top - 1.0f * s, br2.right,
+                                                                                                br2.bottom + 1.0f * s), {}, bar_ink, p))) {
+                                c.Fill(br2, 2.0f * s, pal.line);
+                                if (p > 0.0f)
+                                    c.Fill(D2D1::RectF(br2.left, br2.top, br2.left + (br2.right - br2.left) * p, br2.bottom), 2.0f * s,
+                                           bar_ink);
+                            }
                         }
                         yy += sb.h;
                     }

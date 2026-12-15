@@ -1043,9 +1043,30 @@ void MainRenderer::DrawDriveOverview(const PaneViewModel& pane, const D2D1_RECT_
     IDWriteTextFormat* title_fmt = NameSemiboldFormat();
     if (!factory || !small_fmt || !title_fmt) return;
     const float radius = 8.0f * scale_;
-    painter_.FillRoundedRect(card, radius, theme.surface_card);
-    painter_.StrokeRoundedRect(card, radius, theme.stroke_card);
-    const float left = card.left + 16.0f * scale_;
+    const bool lg_kit = glass_style_.Active() && !IsHighContrast();
+    if (!(lg_kit && glass_style_.Widget(GlassWidget::Card, card, {}))) {
+        painter_.FillRoundedRect(card, radius, theme.surface_card);
+        painter_.StrokeRoundedRect(card, radius, theme.stroke_card);
+    }
+    float left = card.left + 16.0f * scale_;
+    // LiquidGlassUI Gauge：左边一圈 270° 的液态仪表，液体是全部磁盘的已用比例，读数在环心。
+    if (lg_kit && card.right - card.left > 360.0f * scale_) {
+        const float d = std::min(66.0f * scale_, card.bottom - card.top - 14.0f * scale_);
+        const float gx = card.left + 12.0f * scale_, gy = (card.top + card.bottom - d) * 0.5f;
+        const float used = 1.0f - static_cast<float>(static_cast<double>(std::min(ov.free, ov.total)) /
+                                                     static_cast<double>(ov.total));
+        const CapacityLevel level = CapacityLevelFor(used, ov.free);
+        const D2D1_COLOR_F ink = level == CapacityLevel::Normal ? theme.accent : painter_.CapacityInk(level);
+        if (glass_style_.Widget(GlassWidget::Track, D2D1::RectF(gx, gy, gx + d, gy + d), {}, ink,
+                                used * std::clamp(reveal, 0.0f, 1.0f), 0, L"gauge")) {
+            const std::wstring pct = CapacityPercentText(used);
+            const float pw = MeasureTextWidth(factory, title_fmt, pct) + 2.0f * scale_;
+            MakeBrush(dc, theme.text, brText_);
+            DrawTextEndEllipsis(compositor_, title_fmt, brText_.get(), pct, gx + (d - pw) * 0.5f,
+                                gy + d * 0.5f - 11.0f * scale_, pw, 22.0f * scale_);
+            left = gx + d + 14.0f * scale_;
+        }
+    }
     const float right = card.right - 16.0f * scale_;
     const float width = right - left;
     using pulse::l10n::StringId;
@@ -1125,7 +1146,7 @@ void MainRenderer::DrawDriveOverview(const PaneViewModel& pane, const D2D1_RECT_
         if (lx + item_w > right) break;
         const float sw = 8.0f * scale_;
         const float sy = std::round(legend_top + (legend_h - sw) * 0.5f);
-        painter_.FillRoundedRect(D2D1::RectF(lx, sy, lx + sw, sy + sw), 2.0f * scale_,
+        painter_.FillRoundedRect(D2D1::RectF(lx, sy, lx + sw, sy + sw), lg_kit ? sw * 0.5f : 2.0f * scale_,
                                  level == CapacityLevel::Normal ? theme.accent : painter_.CapacityInk(level));
         MakeBrush(dc, theme.text_secondary, brTextSecondary_);
         DrawTextEndEllipsis(compositor_, small_fmt, brTextSecondary_.get(), drive.letter, lx + 14.0f * scale_,

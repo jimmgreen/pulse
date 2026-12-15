@@ -496,6 +496,72 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
         return true;
     }
     case GlassWidget::Track:
+        if (label == L"gauge" || label == L"step" || label == L"groove") {
+            // LiquidGlassUI Gauge / Steps 的凹槽、液体和实色玻璃珠（gauge.cpp / steps.cpp 的同一组值）。
+            // Track 是板内允许的平面件，所以借它的名字走。color = 液体色（a = 0 用强调色）。
+            //   gauge：rect 是环的外框，position = 0..1 的值；270° 凹槽，液体从左下流到当前值，前头一颗珠。
+            //   step：rect 是珠位，stops = 0 未到（淡凹坑）、1 当前（实色珠 + 柔光）、2 完成（实色珠 + ✓）。
+            //   groove：rect 是珠与珠之间的凹槽（横竖都行），position = 0..1 从起点流进去的液体。
+            const float a = state.enabled ? 1.0f : 0.4f;
+            const lg::Color well = dark ? lg::Color{1, 1, 1, 0.08f} : lg::Color{0.10f, 0.14f, 0.24f, 0.07f};
+            const lg::Color spec = dark ? lg::Color{1, 1, 1, 0.07f} : lg::Color{1, 1, 1, 0.85f};
+            const lg::Color shade = dark ? lg::Color{0, 0, 0, 0.45f} : lg::Color{0.10f, 0.14f, 0.24f, 0.10f};
+            const auto bead = [&](lg::Rect b, lg::Color tone, float rest) {
+                const float br = std::min(b.w, b.h) * 0.5f;
+                painter.FillRoundedRect(b, br, Fade(tone, a));
+                lg::GlassPaint g;
+                g.shape = {b, br};
+                g.material = lg::Material::Tinted(tone);
+                g.rest_height = rest;
+                g.dark = dark;
+                g.surface = theme.bg;
+                g.alpha = a;
+                lg::PaintGlass(painter, c.root, g);
+            };
+            if (label == L"gauge") {
+                constexpr float kStart = 135.0f, kSweep = 270.0f, kPi = 3.14159265f;
+                const float T = std::clamp(rect.w * 0.11f, 4.0f, 14.0f);
+                const lg::Point ctr{rect.x + rect.w * 0.5f, rect.y + rect.h * 0.5f};
+                const float r = std::min(rect.w, rect.h) * 0.5f - T * 0.5f - 3.0f;
+                painter.DrawArc(ctr, r, kStart, kSweep, Fade(well, a), T);
+                painter.DrawArc(ctr, r - T * 0.5f + 1.0f, kStart, kSweep, Fade(shade, a), 1.4f);
+                painter.DrawArc(ctr, r + T * 0.5f - 0.8f, kStart, kSweep, Fade(spec, a), 1.2f);
+                const float v = std::clamp(position, 0.0f, 1.0f);
+                if (v > 0.0005f) painter.DrawArc(ctr, r, kStart, kSweep * v, Fade(accent, a), std::max(2.0f, T - 4.0f));
+                const float ang = (kStart + kSweep * v) * kPi / 180.0f;
+                const float br = T * 0.5f + 2.0f;
+                bead({ctr.x + r * std::cos(ang) - br, ctr.y + r * std::sin(ang) - br, br * 2.0f, br * 2.0f}, accent, T * 2.0f + 6.0f);
+                return true;
+            }
+            if (label == L"groove") {
+                const bool vertical = rect.h > rect.w;
+                const float gr = std::min(rect.w, rect.h) * 0.5f;
+                painter.FillRoundedRect(rect, gr, Fade(well, a));
+                painter.DrawInnerLight(rect, gr, Fade(spec, a), Fade(shade, a));
+                const float v = std::clamp(position, 0.0f, 1.0f);
+                if (v > 0.01f) {
+                    const lg::Rect liquid = vertical ? lg::Rect{rect.x, rect.y, rect.w, rect.h * v}
+                                                     : lg::Rect{rect.x, rect.y, rect.w * v, rect.h};
+                    painter.FillRoundedRect(liquid, gr, Fade(accent, a));
+                }
+                return true;
+            }
+            const float R = std::min(rect.w, rect.h) * 0.5f;
+            const lg::Rect node{rect.x + rect.w * 0.5f - R, rect.y + rect.h * 0.5f - R, R * 2.0f, R * 2.0f};
+            if (stops <= 0) {
+                painter.FillRoundedRect(node, R, Fade(well, a));
+                painter.DrawInnerLight(node, R, Fade(spec, a), Fade(shade, a));
+                return true;
+            }
+            if (stops == 1) painter.DrawGlow(node, R, Fade(accent, 0.30f * a), 0.6f);
+            bead(node, accent, 28.0f);
+            if (stops >= 2) {
+                const float ic = R * 1.1f;
+                lg::DrawIcon(painter, lg::Icon::Check, {node.x + R - ic * 0.5f, node.y + R - ic * 0.5f, ic, ic},
+                             Fade(white, a), 2.2f);
+            }
+            return true;
+        }
         if (label == L"basin") {
             // LiquidGlassUI DropZone 的盆（drop_zone.cpp Draw 第 1–4 步）。Track 是板内允许的平面件，
             // 所以拖放区借它的名字走：position = 液面 0..1，check_progress = 描边 / 柔光 0..1，
