@@ -520,8 +520,10 @@ void AiListPainter::Flights(const D2D1_RECT_F& list,
                                              D2D1::IdentityMatrix(), op, nullptr, D2D1_LAYER_OPTIONS1_NONE),
                       nullptr);
         // .ghost: card, box-shadow 0 6 18 rgba(0,0,0,.16), radius 8.
-        c.Shadow(r, 8.0f * s_, 18.0f * s_, 6.0f * s_, Hex(0x000000, dark ? 0.40f : 0.16f));
-        c.Fill(r, 8.0f * s_, card);
+        // 与列表行同形：LiquidGlassUI 列表项胶囊（最大 r16）。
+        const float gr = (std::min)((r.bottom - r.top) * 0.5f, 16.0f * s_);
+        c.Shadow(r, gr, 18.0f * s_, 6.0f * s_, Hex(0x000000, dark ? 0.40f : 0.16f));
+        c.Fill(r, gr, card);
         content(f.name, r);
         dc->PopLayer();
         dc->SetTransform(base);

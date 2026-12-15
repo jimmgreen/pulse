@@ -215,10 +215,13 @@ void AiPanelView::DrawHistory(Compositor* compositor, const AiPanelViewModel& vm
         const D2D1_RECT_F title = D2D1::RectF(tx, cy - 18.5f * s, (std::max)(tx, tr), cy + 0.5f * s);
         if (renaming) {
             // .renaming .tt: card, 1 px accent, radius 5, padding 1 6, margin-left -7.
-            const D2D1_RECT_F tb = D2D1::RectF(tx - 7.0f * s, title.top - 1.0f * s, rr.right - 6.0f * s, title.bottom + 1.0f * s);
-            c.Fill(tb, 5.0f * s, pal.card);
-            c.Stroke(tb, 5.0f * s, pal.accent);
-            const D2D1_RECT_F inner = D2D1::RectF(tb.left + 6.0f * s, tb.top + 1.0f * s, tb.right - 6.0f * s, tb.bottom - 1.0f * s);
+            // 玻璃模式：LiquidGlassUI 输入框是胶囊；左右多留 3 DIP，字仍与标题对齐。
+            const float pad = (pal.glass ? 9.0f : 6.0f) * s;
+            const D2D1_RECT_F tb = D2D1::RectF(tx - 1.0f * s - pad, title.top - 1.0f * s, rr.right - 6.0f * s, title.bottom + 1.0f * s);
+            const float tb_r = pal.glass ? (tb.bottom - tb.top) * 0.5f : 5.0f * s;
+            c.Fill(tb, tb_r, pal.card);
+            c.Stroke(tb, tb_r, pal.accent);
+            const D2D1_RECT_F inner = D2D1::RectF(tb.left + pad, tb.top + 1.0f * s, tb.right - pad, tb.bottom - 1.0f * s);
             const bool whole = inner.top >= hist_list_rect_.top && inner.bottom <= hist_list_rect_.bottom;
             if (settled && whole) hist_rename_rect_ = inner;
             else c.Text(h.rename_text, formats_.body, inner, pal.text);

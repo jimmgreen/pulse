@@ -1416,14 +1416,19 @@ void AiPanelView::DrawSelectionBar(Compositor* compositor, const AiPanelViewMode
     y = std::round(y);
     const D2D1_RECT_F box = D2D1::RectF(x, y, x + w, y + h);
     rc.bar_rect = box;
-    c.Shadow(box, 9.0f * s, 24.0f * s, 8.0f * s, pal.shadow);
-    if (!PaintFlyout(box, 9.0f * s, pal)) c.Fill(box, 9.0f * s, pal.card);
-    c.Stroke(box, 9.0f * s, pal.line);
+    // 玻璃模式：LiquidGlassUI 工具条是胶囊，按钮是板内的安静胶囊（与外圈同心）。
+    const float box_r = pal.glass ? h * 0.5f : 9.0f * s;
+    c.Shadow(box, box_r, 24.0f * s, 8.0f * s, pal.shadow);
+    if (!PaintFlyout(box, box_r, pal)) c.Fill(box, box_r, pal.card);
+    c.Stroke(box, box_r, pal.line);
     float bx = box.left + 3.0f * s;
     const auto button = [&](const std::wstring& t, AiIcon icon, float bwid, AiPanelPart part, D2D1_RECT_F& out) {
         out = D2D1::RectF(bx, box.top + 3.0f * s, bx + bwid, box.bottom - 3.0f * s);
         const bool hot = vm.hover.part == part;
-        if (hot) c.Fill(out, 6.0f * s, pal.hover);
+        fluent::ControlState bar_state;
+        bar_state.hovered = hot;
+        if (hot && !(pal.glass && GlassControl(GlassWidget::Quiet, out, bar_state)))
+            c.Fill(out, pal.glass ? (out.bottom - out.top) * 0.5f : 6.0f * s, pal.hover);
         c.Icon(icon, out.left + 9.0f * s, (out.top + out.bottom) * 0.5f - 7.0f * s, 14.0f * s, pal.text2);
         c.Text(t, formats_.small125, D2D1::RectF(out.left + 29.0f * s, out.top, out.right, out.bottom), pal.text);
         conv_hits_.push_back({out, {part, 0}});
@@ -1474,8 +1479,15 @@ void AiPanelView::DrawQuoteChip(Compositor* compositor, const AiPanelViewModel& 
     Ctx c{compositor, compositor->Dc(), brush_, s};
     const float h = rich_->quote_h - 8.0f * s;
     const D2D1_RECT_F r = D2D1::RectF(left - 2.0f * s, y - 2.0f * s, right + 2.0f * s, y - 2.0f * s + h);
-    c.Fill(r, 9.0f * s, pal.pane);
-    c.Fill(D2D1::RectF(r.left, r.top + 3.0f * s, r.left + 3.0f * s, r.bottom - 3.0f * s), 1.5f * s, pal.accent);
+    if (pal.glass) {
+        // LiquidGlassUI 板内引用块：r14 + 细线，强调竖条收进圆角里。
+        c.Fill(r, 14.0f * s, pal.pane);
+        c.Stroke(r, 14.0f * s, pal.glass_card_line);
+        c.Fill(D2D1::RectF(r.left + 6.0f * s, r.top + 8.0f * s, r.left + 9.0f * s, r.bottom - 8.0f * s), 1.5f * s, pal.accent);
+    } else {
+        c.Fill(r, 9.0f * s, pal.pane);
+        c.Fill(D2D1::RectF(r.left, r.top + 3.0f * s, r.left + 3.0f * s, r.bottom - 3.0f * s), 1.5f * s, pal.accent);
+    }
     const float tx = r.left + 13.0f * s;
     const float tr = r.right - 6.0f * s - 20.0f * s - 8.0f * s;
     auto* f = compositor->DwriteFactory();
@@ -1494,7 +1506,7 @@ void AiPanelView::DrawQuoteChip(Compositor* compositor, const AiPanelViewModel& 
     }
     quote_remove_ = D2D1::RectF(r.right - 6.0f * s - 20.0f * s, r.top + 5.0f * s, r.right - 6.0f * s, r.top + 25.0f * s);
     const bool hot = vm.hover.part == AiPanelPart::QuoteRemove;
-    if (hot) c.Fill(quote_remove_, 5.0f * s, pal.hover);
+    if (hot) c.Fill(quote_remove_, pal.glass ? 10.0f * s : 5.0f * s, pal.hover);
     c.Icon(AiIcon::Close, quote_remove_.left + 4.0f * s, quote_remove_.top + 4.0f * s, 12.0f * s, hot ? pal.text : pal.text3);
     y += rich_->quote_h;
 }

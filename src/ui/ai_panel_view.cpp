@@ -234,6 +234,35 @@ AiPanelView::Palette MakePalette(const Theme& theme, bool dark) {
 // The docked column over a wallpaper or Mica (see Palette::glass): the
 // pane card's fill at `a` and its frame; the welcome cards a little firmer
 // (light +30%, dark 5.5% white), the resting composer firmer still.
+// 玻璃弹层里的分档滑条（板内不再叠玻璃）：LiquidGlassUI Slider 的静止形态——
+// 4 DIP 淡墨轨道、强调色已选段、档位小点、磨砂白药丸滑块（细线 + 柔影）。
+void DrawSlabStepSlider(const Ctx& c, const fluent::StepSliderSpec& spec, const AiPanelView::Palette& p, bool dark,
+                        float scale) {
+    const int count = (std::max)(spec.stops, 2);
+    const D2D1_RECT_F& b = spec.bounds;
+    const float s = scale;
+    const float cy = std::round((b.top + b.bottom) * 0.5f);
+    const float x0 = fluent::StepSliderStopX(b, count, 0.0f, s);
+    const float x1 = fluent::StepSliderStopX(b, count, static_cast<float>(count - 1), s);
+    const float x = fluent::StepSliderStopX(b, count, spec.position, s);
+    const float t = 4.0f * s;
+    c.Fill(D2D1::RectF(x0 - t * 0.5f, cy - t * 0.5f, x1 + t * 0.5f, cy + t * 0.5f), t * 0.5f,
+           Alpha(p.text, dark ? 0.16f : 0.10f));
+    if (x > x0) c.Fill(D2D1::RectF(x0 - t * 0.5f, cy - t * 0.5f, x, cy + t * 0.5f), t * 0.5f, p.accent);
+    const float d = 1.5f * s;
+    for (int i = 0; i < count; ++i) {
+        const float sx = fluent::StepSliderStopX(b, count, static_cast<float>(i), s);
+        if (std::fabs(sx - x) < 10.0f * s) continue;
+        c.Fill(D2D1::RectF(sx - d, cy - d, sx + d, cy + d), d,
+               sx < x ? Alpha(p.on_accent, 0.85f) : Alpha(p.text, dark ? 0.40f : 0.30f));
+    }
+    const float tw = (spec.state.pressed ? 34.0f : 30.0f) * s, th = 20.0f * s;
+    const D2D1_RECT_F thumb = D2D1::RectF(x - tw * 0.5f, cy - th * 0.5f, x + tw * 0.5f, cy + th * 0.5f);
+    c.Shadow(thumb, th * 0.5f, 8.0f * s, 2.0f * s, Hex(0x000000, dark ? 0.34f : 0.14f));
+    c.Fill(thumb, th * 0.5f, dark ? Hex(0xF2F4F8) : Hex(0xFFFFFF));
+    c.Stroke(thumb, th * 0.5f, dark ? Hex(0xFFFFFF, 0.30f) : Hex(0x000000, spec.state.hovered ? 0.12f : 0.08f));
+}
+
 void ApplyGlass(AiPanelView::Palette& p, const Theme& theme, bool dark, float a, D2D1_COLOR_F frame) {
     p.glass = true;
     p.glass_panel = theme.surface_card;
@@ -1170,7 +1199,8 @@ void AiPanelView::DrawEffortMenu(Compositor* compositor, const AiPanelViewModel&
         spec.position = slider_pos_;
         spec.state.hovered = body_hot;
         spec.state.pressed = slider_drag_;
-        bar_painter_.DrawStepSlider(spec);
+        if (glass_) DrawSlabStepSlider(c, spec, pal, vm.dark, bar_scale_);
+        else bar_painter_.DrawStepSlider(spec);
         control = D2D1::RectF(control.left, control.top - 3.0f * s, control.right, control.bottom + 3.0f * s);
     } else if (toggle) {
         // 深度思考 and the shared switch; the whole row flips it.

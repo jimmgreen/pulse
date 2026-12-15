@@ -83,16 +83,18 @@ void AiPanelView::DrawMic(Compositor* compositor, const AiPanelViewModel& vm, co
     const float icon_x = (mic.left + mic.right) * 0.5f - 8.0f * s;
     const float icon_y = (mic.top + mic.bottom) * 0.5f - 8.0f * s;
     if (v.listening) {
-        c.Fill(mic, 8.0f * s, pal.accent);
+        c.Fill(mic, pal.glass ? (mic.bottom - mic.top) * 0.5f : 8.0f * s, pal.accent);
         c.Icon(AiIcon::Mic, icon_x, icon_y, 16.0f * s, pal.on_accent);
         return;   // .composer.listen .vch: opacity 0
     }
     const bool hot = vm.hover.part == AiPanelPart::Mic;
-    if (hot) FillPart(c, group, mic, 8.0f * s, pal.hover);
+    // 玻璃模式：麦克风 + 下拉是一枚 LiquidGlassUI 胶囊，悬停半边跟着胶囊圆角。
+    const float group_r = pal.glass ? (group.bottom - group.top) * 0.5f : 8.0f * s;
+    if (hot) FillPart(c, group, mic, group_r, pal.hover);
     c.Icon(AiIcon::Mic, icon_x, icon_y, 16.0f * s, red ? pal.bad : hot ? pal.text : pal.text2);
     const D2D1_RECT_F chev = D2D1::RectF(mic_menu_.left + dx, mic_menu_.top, mic_menu_.right + dx, mic_menu_.bottom);
     const bool chev_hot = vm.hover.part == AiPanelPart::MicMenu || v.menu_open;
-    if (chev_hot) FillPart(c, group, chev, 8.0f * s, pal.hover);
+    if (chev_hot) FillPart(c, group, chev, group_r, pal.hover);
     c.Icon(AiIcon::ChevronDown, (chev.left + chev.right) * 0.5f - 5.5f * s, (chev.top + chev.bottom) * 0.5f - 5.5f * s,
            11.0f * s, v.menu_open ? pal.text : pal.text3);
 }
