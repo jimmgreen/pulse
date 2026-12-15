@@ -122,6 +122,82 @@ int wmain() {
         Check(ReadInstalledStore(root, snapshot, error) && !snapshot.entries[0].error.empty(), "bad manifest remains visible with per-entry error", error);
         Check(!ReviewStoreChange(root, native.Declaration().id, StoreChangeAction::Enable, review, error) && !ReviewStoreChange(root, native.Declaration().id, StoreChangeAction::Rollback, review, error), "bad active manifest cannot enable or rollback", error);
         Check(ReviewStoreChange(root, native.Declaration().id, StoreChangeAction::Uninstall, review, error) && CommitStoreChange(root, review, {true,false,false}, cancel, result, error) && result.restart_required && fs::exists(manifest) && fs::exists(dll) && fs::exists(root / L"signature-policy.json") && ReadInstalledStore(root, snapshot, error) && snapshot.entries.empty(), "explicit uninstall removes only registry row and retains bad immutable files and policy", error);
+        {
+            // A local unsigned install can exist before any publisher has
+            // been trusted. Recreate that on-disk layout using native fixtures.
+            const auto dev_base = base / L"unsigned-management";
+            const auto dev_root = dev_base / L"extensions";
+            const auto dev_dir = dev_base / L"extensions-dev";
+            fs::create_directories(dev_root);
+            fs::create_directories(dev_dir);
+            const auto dev_policy = dev_root / L"signature-policy.json";
+            const auto dev_mode = dev_dir / L"developer-mode.json";
+            Write(dev_policy, Policy(key.publisher));
+            Install(dev_root, native); Install(dev_root, next);
+            const auto old_sig = dev_root / L"versions" / (native.Revision() + ".sig.json");
+            const auto new_sig = dev_root / L"versions" / (next.Revision() + ".sig.json");
+            fs::remove(old_sig); fs::remove(new_sig); fs::remove(dev_policy);
+            const auto id = next.Declaration().id;
+            const auto reg = dev_root / L"registry.json";
+            const auto disabled = Read(reg);
+            StoreChangeReview dev_review;
+            StoreChangeResult dev_result;
+            Check(!ReviewStoreChange(dev_root, id, StoreChangeAction::Enable, dev_review, error) &&
+                !ReviewStoreChange(dev_root, id, StoreChangeAction::Rollback, dev_review, error) &&
+                Read(reg) == disabled, "missing policy does not authorize unsigned management with developer mode off", error);
+            Write(dev_mode, R"({"formatVersion":1,"enabled":true})");
+            Check(ReviewStoreChange(dev_root, id, StoreChangeAction::Enable, dev_review, error) &&
+                dev_review.policy_revision.empty() && dev_review.publisher_id.empty() &&
+                dev_review.native_code && !dev_review.added_resources.empty(),
+                "developer enable works before publisher policy initialization and discloses permissions", error);
+            Check(!CommitStoreChange(dev_root, dev_review, {}, cancel, dev_result, error) &&
+                error == "store_confirmation_required" && Read(reg) == disabled,
+                "unsigned enable requires explicit approval", error);
+            Check(!CommitStoreChange(dev_root, dev_review, {true,false,true}, cancel, dev_result, error) &&
+                error == "native_confirmation_required" && Read(reg) == disabled,
+                "unsigned enable requires native consent", error);
+            Check(!CommitStoreChange(dev_root, dev_review, {true,true,false}, cancel, dev_result, error) &&
+                error == "resource_confirmation_required" && Read(reg) == disabled,
+                "unsigned enable requires resource consent", error);
+            Write(dev_policy, Policy(key.publisher));
+            Check(!CommitStoreChange(dev_root, dev_review, yes, cancel, dev_result, error) &&
+                error == "store_review_stale" && Read(reg) == disabled,
+                "policy appearing after review makes unsigned authorization stale", error);
+            fs::remove(dev_policy);
+            fs::remove(dev_mode);
+            Check(!CommitStoreChange(dev_root, dev_review, yes, cancel, dev_result, error) &&
+                Read(reg) == disabled, "developer mode revoked after review prevents unsigned enable", error);
+            Write(dev_mode, R"({"formatVersion":1,"enabled":true})");
+            Write(dev_policy, "bad");
+            Check(!ReviewStoreChange(dev_root, id, StoreChangeAction::Enable, dev_review, error) &&
+                Read(reg) == disabled, "malformed existing policy is not treated as absent", error);
+            fs::remove(dev_policy);
+            Write(new_sig, next.SignatureBytes());
+            Check(!ReviewStoreChange(dev_root, id, StoreChangeAction::Enable, dev_review, error) &&
+                Read(reg) == disabled, "signed revision still requires its publisher policy in developer mode", error);
+            fs::remove(new_sig);
+            const auto dev_dll = dev_root / L"binaries" / (next.Declaration().native->sha256 + ".dll");
+            Write(dev_dll, "tampered");
+            Check(!ReviewStoreChange(dev_root, id, StoreChangeAction::Enable, dev_review, error) &&
+                Read(reg) == disabled, "unsigned management still validates the native payload", error);
+            Write(dev_dll, Pe());
+            Check(ReviewStoreChange(dev_root, id, StoreChangeAction::Enable, dev_review, error) &&
+                CommitStoreChange(dev_root, dev_review, yes, cancel, dev_result, error) &&
+                dev_result.changed && !fs::exists(dev_policy),
+                "developer enable succeeds without writing or weakening a signature policy", error);
+            Check(ReviewStoreChange(dev_root, id, StoreChangeAction::Disable, dev_review, error) &&
+                CommitStoreChange(dev_root, dev_review, {true,false,false}, cancel, dev_result, error) &&
+                ReviewStoreChange(dev_root, id, StoreChangeAction::Enable, dev_review, error) &&
+                CommitStoreChange(dev_root, dev_review, yes, cancel, dev_result, error) &&
+                ReadInstalledStore(dev_root, snapshot, error) && snapshot.entries.size() == 1 &&
+                snapshot.entries[0].enabled && !fs::exists(dev_policy),
+                "unsigned extension can be disabled and re-enabled without publisher policy", error);
+            Check(ReviewStoreChange(dev_root, id, StoreChangeAction::Rollback, dev_review, error) &&
+                CommitStoreChange(dev_root, dev_review, yes, cancel, dev_result, error) &&
+                ReadInstalledStore(dev_root, snapshot, error) && snapshot.entries.size() == 1 &&
+                snapshot.entries[0].revision == native.Revision() && !fs::exists(dev_policy),
+                "developer rollback to unsigned revision works without publisher policy", error);
+        }
         const auto multi_root = Root(L"multi"); Install(multi_root, multi);
         Write(multi_root / L"packages" / multi.Revision() / L"extra.txt", "unexpected");
         Check(!ReviewStoreChange(multi_root, multi.Declaration().id, StoreChangeAction::Enable, review, error), "multi-file extra member rejected", error);
