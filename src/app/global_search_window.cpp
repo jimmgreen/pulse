@@ -385,18 +385,18 @@ struct GlobalSearchWindow::Impl {
         return 0;
     }
 
-    ui::Theme Theme() const { return ui::IsHighContrast() ? ui::MakeHighContrastTheme() : ui::MakeTheme(sampled_ink >= 0 ? sampled_ink != 0 : dark, accent_color); }
+    ui::Theme Theme() const { return ui::MakeTheme(sampled_ink >= 0 ? sampled_ink != 0 : dark, accent_color); }
     D2D1_COLOR_F EditBackground() const { return FieldColor(); }
     D2D1_COLOR_F FieldColor() const {
         const auto theme = Theme();
-        return ui::AddressSearchHostedFill(theme, ui::IsHighContrast());
+        return ui::AddressSearchHostedFill(theme, false);
     }
     static UINT32 Rgb(D2D1_COLOR_F color) {
         return (static_cast<UINT32>(std::lround(color.r * 255)) << 16) |
             (static_cast<UINT32>(std::lround(color.g * 255)) << 8) | static_cast<UINT32>(std::lround(color.b * 255));
     }
     ui::WindowEffect EffectiveEffect() const {
-        return !ui::IsHighContrast() && ui::SystemAllowsPopupAcrylic() ? ui::WindowEffect::Acrylic : ui::WindowEffect::None;
+        return ui::SystemAllowsPopupAcrylic() ? ui::WindowEffect::Acrylic : ui::WindowEffect::None;
     }
     static constexpr UINT_PTR kDiagnosticTimer = 0x475344;
     uint64_t diagnostic_until = 0, diagnostic_id = 0;
@@ -1793,7 +1793,7 @@ struct GlobalSearchWindow::Impl {
         target->DrawRoundedRectangle(D2D1::RoundedRect(inner, radius, radius), brush.Get(), stroke);
     }
     void CommandIcon(std::wstring_view glyph, D2D1_RECT_F rect, float size, D2D1_COLOR_F color) {
-        if (adaptive_glass_active && adaptive_draw_enabled && !ui::IsHighContrast()) {
+        if (adaptive_glass_active && adaptive_draw_enabled) {
             const auto res = adaptive_ink.ResolveText(
                 rect, {width, height}, ClassifyInkRole(color),
                 adaptive_base_theme.accent, adaptive_hint_light, active_container_fill);
@@ -1843,7 +1843,7 @@ struct GlobalSearchWindow::Impl {
         ComPtr<IDWriteInlineObject> ellipsis;
         if (SUCCEEDED(write_factory->CreateEllipsisTrimmingSign(format.Get(), &ellipsis))) format->SetTrimming(&trim, ellipsis.Get());
 
-        const bool use_adaptive = adaptive_glass_active && adaptive_draw_enabled && !ui::IsHighContrast();
+        const bool use_adaptive = adaptive_glass_active && adaptive_draw_enabled;
         const bool want_layout = (highlight && !query.empty()) || use_adaptive || (!icon_face && target.Get() == compositor.Dc());
         ComPtr<IDWriteTextLayout> layout;
         if (want_layout) {
@@ -1899,15 +1899,10 @@ struct GlobalSearchWindow::Impl {
             ComPtr<ID2D1SolidColorBrush> accent;
             const bool hl_light = drew_adaptive ? adaptive_res.light_ink : (sampled_ink > 0 || (sampled_ink < 0 && dark));
             const auto hl_mark = ui::GlassAccentInk(adaptive_base_theme.accent, hl_light, drew_adaptive ? (hl_light ? 0.10f : 0.70f) : -1.0f);
-            const auto hl_theme = ui::IsHighContrast() ? ui::MakeHighContrastTheme() : ui::MakeTheme(hl_light, adaptive_base_theme.accent);
+            const auto hl_theme = ui::MakeTheme(hl_light, adaptive_base_theme.accent);
             if (!content_mode) {
                 const auto matches = FilenameHighlightRanges(text);
-                if (ui::IsHighContrast()) {
-                    for (const auto& match : matches) {
-                        layout->SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, {match.start, match.length});
-                        layout->SetUnderline(TRUE, {match.start, match.length});
-                    }
-                } else if (target.Get() == compositor.Dc()) {
+                if (target.Get() == compositor.Dc()) {
                     // This surface uses DIPs; the target applies the monitor DPI.
                     ui::DrawNameHighlightBackground(&compositor, layout.Get(), {rect.left, rect.top},
                         rect, matches, hl_theme, 1.0f);
@@ -1925,10 +1920,7 @@ struct GlobalSearchWindow::Impl {
                     if (word.find(L':') != std::wstring::npos) continue;
                     for (size_t start = 0; start + word.size() <= text.size(); ++start) {
                         if (CompareStringOrdinal(text.data() + start, static_cast<int>(word.size()), word.data(), static_cast<int>(word.size()), TRUE) == CSTR_EQUAL) {
-                            if (ui::IsHighContrast())
-                                layout->SetUnderline(TRUE, {static_cast<UINT32>(start), static_cast<UINT32>(word.size())});
-                            else
-                                layout->SetDrawingEffect(accent.Get(), {static_cast<UINT32>(start), static_cast<UINT32>(word.size())});
+layout->SetDrawingEffect(accent.Get(), {static_cast<UINT32>(start), static_cast<UINT32>(word.size())});
                             layout->SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, {static_cast<UINT32>(start), static_cast<UINT32>(word.size())});
                         }
                     }
@@ -1991,7 +1983,7 @@ struct GlobalSearchWindow::Impl {
         const float w = std::max(22.0f, TextWidth(text, 11) + 12);
         const D2D1_RECT_F rect{right - w, mid - 10, right, mid + 10};
         D2D1_COLOR_F key_fill = fill;
-        if (adaptive_glass_active && !ui::IsHighContrast()) {
+        if (adaptive_glass_active) {
             const auto ks = adaptive_ink.ResolveSurface(rect, {width, height}, adaptive_hint_light, 0.16f, 0.44f, 5.0f);
             key_fill = ks.veil_color;
             FillC(rect, key_fill, 4);
@@ -2136,7 +2128,7 @@ struct GlobalSearchWindow::Impl {
         // Painter/LumaText rasterize at physical pixel sizes on a 96-DPI target.
         target->SetDpi(96, 96);
         painter.SetScale(scale);
-        if (painter.BeginFrame(theme, ui::IsHighContrast())) {
+        if (painter.BeginFrame(theme, false)) {
             painter.DrawTooltip(bounds, metrics.lineCount > 1 ? std::wstring_view{} : std::wstring_view{tip});
             if (metrics.lineCount > 1) {
                 brush->SetColor(theme.text);
@@ -2179,9 +2171,6 @@ struct GlobalSearchWindow::Impl {
         p.accent = theme.accent;
         p.accent_text = dark_ink_surface ? Mix(theme.accent, white, 0.38f) : Mix(theme.accent, black, 0.12f);
         p.mark = MarkColor();
-        if (ui::IsHighContrast()) {
-            p.muted = p.faint = theme.text; p.line = theme.text; p.sel = theme.selection_bg; p.accent_text = theme.accent;
-        }
         return p;
     }
     void AddHot(D2D1_RECT_F rect, Hot kind, int index = 0) {
@@ -2229,7 +2218,7 @@ struct GlobalSearchWindow::Impl {
         painter.SetScale(1);
         auto field_theme = Theme();
         D2D1_COLOR_F field_scrim{0.0f, 0.0f, 0.0f, 0.0f};
-        if (adaptive_glass_active && !ui::IsHighContrast()) {
+        if (adaptive_glass_active) {
             const auto field_surf = adaptive_ink.ResolveSurface(field, {width, height}, adaptive_hint_light, 0.24f, 0.56f, 5.5f);
             field_scrim = field_surf.veil_color;
             search_scrim_fill = field_scrim;
@@ -2245,7 +2234,7 @@ struct GlobalSearchWindow::Impl {
         }
         {
             ScopedAdaptiveSurface field_guard(*this, adaptive_draw_enabled, field_scrim);
-            if (painter.BeginFrame(field_theme, ui::IsHighContrast())) {
+            if (painter.BeginFrame(field_theme, false)) {
                 painter.SetGlassMode(glass_edit);
                 ui::DrawAddressSearchControl(painter, compositor.Dc(), field_theme, field, layout, 1, control,
                     [&](float x, float y, float w, float h, const wchar_t* glyph, D2D1_COLOR_F color, float ratio) {
@@ -2259,7 +2248,7 @@ struct GlobalSearchWindow::Impl {
         const D2D1_RECT_F esc{width - 56, mid - 11, width - 20, mid + 11};
         AddHot(esc, HotEsc);
         D2D1_COLOR_F esc_fill = p.key;
-        if (adaptive_glass_active && !ui::IsHighContrast()) {
+        if (adaptive_glass_active) {
             const auto es = adaptive_ink.ResolveSurface(esc, {width, height}, adaptive_hint_light, 0.16f, 0.44f, 5.0f);
             esc_fill = Hovered(HotEsc) ? WithAlpha(es.veil_color, std::min(0.68f, es.veil_color.a + 0.12f)) : es.veil_color;
             FillC(esc, esc_fill, 5);
@@ -2284,7 +2273,7 @@ struct GlobalSearchWindow::Impl {
     void DrawChip(D2D1_RECT_F rect, const std::wstring& text, bool on, bool hovered, bool enabled, UINT32 dot, const Palette& p,
                   const std::wstring& count = {}, bool dim = false) {
         const float radius = (rect.bottom - rect.top) / 2;
-        if (adaptive_glass_active && !ui::IsHighContrast() && !on) {
+        if (adaptive_glass_active && !on) {
             const auto cs = adaptive_ink.ResolveSurface(rect, {width, height}, adaptive_hint_light, 0.16f, 0.44f, 5.0f);
             float a = cs.veil_color.a;
             if (!enabled || dim) a *= 0.65f;
@@ -2356,7 +2345,7 @@ struct GlobalSearchWindow::Impl {
             y += 30;
         }
         if (plate_target.right > plate_target.left) {
-            scope_motion.SetAnimationsEnabled(animations && !ui::IsHighContrast());
+            scope_motion.SetAnimationsEnabled(animations);
             const auto plate = scope_motion.Update(2, scope, plate_target, frame, ui::motion::NowMs(), ui::motion::spring::Snappy);
             RowSurface(plate, p, true, 6);
             if (!painter.Glass().Refracting())
@@ -2366,22 +2355,21 @@ struct GlobalSearchWindow::Impl {
         for (size_t i = 0; i < scopes.size(); ++i) {
             const auto& item = scopes[i];
             const bool on = static_cast<int>(i) == scope;
-            const bool hc_selected = on && ui::IsHighContrast();
-            const auto selected_ink = hc_selected ? ui::ColorFromRef(GetSysColor(COLOR_HIGHLIGHTTEXT)) : p.text;
+            const auto selected_ink = p.text;
             const bool zero = item.counted && item.count == 0 && !query.empty() && !on;
-            CommandIcon(item.glyph, {22, row_y + 7, 40, row_y + 23}, 14, hc_selected ? selected_ink : on ? p.accent_text : zero ? WithAlpha(p.muted, 0.55f) : p.muted);
+            CommandIcon(item.glyph, {22, row_y + 7, 40, row_y + 23}, 14, on ? p.accent_text : zero ? WithAlpha(p.muted, 0.55f) : p.muted);
             float count_left = side - 20;
             if (item.counted && !query.empty()) {
                 const auto count = std::to_wstring(item.count);
                 const float cw = TextWidth(count, 11.5f);
-                LabelC(count, {side - 20 - cw, row_y, side - 20, row_y + 30}, 11.5f, hc_selected ? selected_ink : on ? p.accent_text : p.faint);
+                LabelC(count, {side - 20 - cw, row_y, side - 20, row_y + 30}, 11.5f, on ? p.accent_text : p.faint);
                 count_left = side - 26 - cw;
             }
             const float label_w = std::min(TextWidth(item.label, 13), count_left - 46);
-            LabelC(item.label, {46, row_y, 46 + std::max(0.0f, label_w) + 1, row_y + 30}, 13, hc_selected ? selected_ink : zero ? p.faint : p.text);
+            LabelC(item.label, {46, row_y, 46 + std::max(0.0f, label_w) + 1, row_y + 30}, 13, zero ? p.faint : p.text);
             if (item.kind == ScopeKind::Current && !current_folder.empty()) {
                 const float sub_left = 46 + label_w + 6;
-                LabelC(LeafName(current_folder), {sub_left, row_y + 1, count_left, row_y + 30}, 11, hc_selected ? selected_ink : p.faint);
+                LabelC(LeafName(current_folder), {sub_left, row_y + 1, count_left, row_y + 30}, 11, p.faint);
             }
             row_y += 30;
         }
@@ -2476,10 +2464,9 @@ struct GlobalSearchWindow::Impl {
         const auto& row = rows[i];
         if (IsMarked(row.path)) RowSurface({left, y, right, y + RowHeight()}, p, true, 8);
         const bool sel = static_cast<int>(i) == selected && ResultSelectionActive();
-        const bool hc_selected = ui::IsHighContrast() && (sel || IsMarked(row.path));
-        const auto text_ink = hc_selected ? ui::ColorFromRef(GetSysColor(COLOR_HIGHLIGHTTEXT)) : p.text;
-        const auto muted_ink = hc_selected ? text_ink : p.muted;
-        const auto faint_ink = hc_selected ? text_ink : p.faint;
+        const auto text_ink = p.text;
+        const auto muted_ink = p.muted;
+        const auto faint_ink = p.faint;
         const float h = RowHeight();
         const bool content_row = content_mode && !showing_recent;
         if (alpha < 1.0f) target->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
@@ -2681,7 +2668,7 @@ struct GlobalSearchWindow::Impl {
                               r - segment + (index + 1) * segment / 2 - 3, y + 25};
         };
         const int selected_view = grid_view ? 1 : 0;
-        if (adaptive_glass_active && !ui::IsHighContrast()) {
+        if (adaptive_glass_active) {
             view_motion.Hide();
             const auto ss = adaptive_ink.ResolveSurface(seg_rect, {width, height}, adaptive_hint_light, 0.16f, 0.44f, 5.0f);
             FillC(seg_rect, ss.veil_color, 7);
@@ -2983,11 +2970,10 @@ struct GlobalSearchWindow::Impl {
                 const float cx = (art.left + art.right) / 2, cy = (art.top + art.bottom) / 2;
                 icons.Draw(compositor.Dc(), {cx - 24, cy - 24, cx + 24, cy + 24}, row.path, row.name, row.directory, attrs);
             }
-            const bool hc_selected = ui::IsHighContrast() && ((static_cast<int>(i) == selected && ResultSelectionActive()) || IsMarked(row.path));
-            const auto selected_ink = hc_selected ? ui::ColorFromRef(GetSysColor(COLOR_HIGHLIGHTTEXT)) : p.text;
+            const auto selected_ink = p.text;
             LabelC(row.name, {x + 8, art.bottom + 4, rect.right - 6, art.bottom + 25}, 13, selected_ink, false, L"Segoe UI", true);
-            LabelC(row.directory ? Text(StringId::Folder) : FormatSize(row.size), {x + 8, art.bottom + 25, rect.right - 6, rect.bottom}, 11.5f, hc_selected ? selected_ink : p.faint);
-            if (IsMarked(row.path)) LabelC(L"\x2713", {x + 12, y + 10, x + 34, y + 32}, 14, hc_selected ? selected_ink : p.accent_text);
+            LabelC(row.directory ? Text(StringId::Folder) : FormatSize(row.size), {x + 8, art.bottom + 25, rect.right - 6, rect.bottom}, 11.5f, p.faint);
+            if (IsMarked(row.path)) LabelC(L"\x2713", {x + 12, y + 10, x + 34, y + 32}, 14, p.accent_text);
         }
         if (rows.empty() && groups.empty()) DrawEmpty(left, right, top, bottom, p);
         grid_thumbnails.EndInterestFrame();
@@ -3070,9 +3056,8 @@ struct GlobalSearchWindow::Impl {
                 const D2D1_RECT_F rect{l, y, r, y + 44};
                 AddHot(rect, HotRow, static_cast<int>(i));
                 if (selected == static_cast<int>(i)) RowSurface(rect, p, true, 8);
-                const bool hc_selected = ui::IsHighContrast() && selected == static_cast<int>(i);
-                const auto selected_ink = hc_selected ? ui::ColorFromRef(GetSysColor(COLOR_HIGHLIGHTTEXT)) : p.text;
-                LabelC(L">", {l + 12, y, l + 36, y + 44}, 18, hc_selected ? selected_ink : p.accent_text);
+                const auto selected_ink = p.text;
+                LabelC(L">", {l + 12, y, l + 36, y + 44}, 18, p.accent_text);
                 LabelC(CommandLabel(commands[i]), {l + 44, y, r - 30, y + 44}, 14, selected_ink);
             }
             if (commands.empty()) DrawEmpty(ListLeft(), ListRight(), ListTop(), ListBottom(), p);
@@ -3097,7 +3082,7 @@ struct GlobalSearchWindow::Impl {
                 const D2D1_RECT_F chip{x, y, x + w, y + 28};
                 AddHot(chip, HotRecentQuery, static_cast<int>(i));
                 D2D1_COLOR_F rc_fill = p.chip;
-                if (adaptive_glass_active && !ui::IsHighContrast()) {
+                if (adaptive_glass_active) {
                     const auto rs = adaptive_ink.ResolveSurface(chip, {width, height}, adaptive_hint_light, 0.16f, 0.44f, 5.0f);
                     rc_fill = Hovered(HotRecentQuery, static_cast<int>(i))
                         ? WithAlpha(rs.veil_color, std::min(0.66f, rs.veil_color.a + 0.10f)) : rs.veil_color;
@@ -3123,7 +3108,7 @@ struct GlobalSearchWindow::Impl {
                 const float y = origin + row_top[static_cast<size_t>(selected)];
                 const D2D1_RECT_F target_rect{lx, y, rx, y + RowHeight()};
                 // The high-contrast foreground changes immediately with the selected row.
-                plate_motion.SetAnimationsEnabled(animations && !ui::IsHighContrast());
+                plate_motion.SetAnimationsEnabled(animations);
                 const auto plate = plate_motion.Update(layout_epoch, selected, target_rect, frame, now, ui::motion::spring::Plate);
                 if (!GlassControl(ui::GlassWidget::MenuItem, plate, {.selected = true}, p.accent)) {
                     FillC(plate, p.sel, 7);
@@ -3362,9 +3347,8 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("target-ready");
             const auto policy = liquid ? ui::dialog_glass::Mode(hwnd, material_owner) : ui::dialog_glass::Policy::Default;
             bool light = dark;
             const auto area = D2D1::RectF(0,0,static_cast<float>(compositor.Width()),static_cast<float>(compositor.Height()));
-            if (!live || !liquid || ui::IsHighContrast()) ui::dialog_glass::Reset(hwnd);
-            const bool optical = live && liquid && !ui::IsHighContrast() &&
-                ui::dialog_glass::Draw(compositor, area, scale, dark, light, material_owner);
+            if (!live || !liquid) ui::dialog_glass::Reset(hwnd);
+            const bool optical = live && liquid && ui::dialog_glass::Draw(compositor, area, scale, dark, light, material_owner);
             sampled_ink = optical ? (light ? 1 : 0) : -1;
             const auto theme = Theme();
             auto p = MakePalette(theme);
@@ -3404,7 +3388,7 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("target-ready");
                 adaptive_ink.Reset();
             }
             auto tint = theme.bg;
-            if (live && policy != ui::dialog_glass::Policy::Solid && !ui::IsHighContrast() && backdrop && compositor.UsesTransparentComposition()) tint.a = dark ? 0.52f : 0.62f;
+            if (live && policy != ui::dialog_glass::Policy::Solid && backdrop && compositor.UsesTransparentComposition()) tint.a = dark ? 0.52f : 0.62f;
             if (!optical) {
                 const bool canvas = workspace && scene.DrawBackdrop({0, 0, width, height});
                 if (canvas) {
@@ -3416,7 +3400,7 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("target-ready");
                     brush->SetColor(tint);
                     target->FillRectangle({0, 0, width, height}, brush.Get());
                 }
-            } else if (adaptive_glass_active && !ui::IsHighContrast()) {
+            } else if (adaptive_glass_active) {
                 const float side = SideWidth();
                 if (side > 0.0f) {
                     const auto side_surf = adaptive_ink.ResolveSurface(
@@ -3429,7 +3413,7 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("target-ready");
                 footer_scrim_fill = foot_surf.veil_color;
                 FillC({0, ListBottom(), width, height}, footer_scrim_fill);
             }
-            glass_edit = live && liquid && !ui::IsHighContrast() && policy == ui::dialog_glass::Policy::Optical;
+            glass_edit = live && liquid && policy == ui::dialog_glass::Policy::Optical;
             DrawHeader(p);
             if (edit) {
                 // The native EDIT owns input, not an opaque rectangle. Compose the

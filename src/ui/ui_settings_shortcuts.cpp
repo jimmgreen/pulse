@@ -439,7 +439,7 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
         push_button(o.pop_cancel, shortcuts_text::Cancel(), L"", kScPopClose, true);
         push_button(o.pop_save, p.save_label, L"", kScPopSave, p.can_save, glass::ButtonKind::Primary);
         if (optical) {
-            painter_.BeginFrame(page_theme, IsHighContrast());
+            painter_.BeginFrame(page_theme, false);
             theme = page_theme;
         }
     }

@@ -2685,7 +2685,7 @@ std::wstring FolderOf(const std::wstring& path) {
 bool DrawAutoTextLayout(Compositor* compositor, IDWriteTextFormat* fmt, ID2D1SolidColorBrush* br,
                         std::wstring_view text, const D2D1_RECT_F& rc, D2D1_DRAW_TEXT_OPTIONS options) {
     if (!compositor || !compositor->DwriteFactory() || !br) return false;
-    const bool native = IsHighContrast() || !typography::UseLumaTextForUi();
+    const bool native = !typography::UseLumaTextForUi();
     if (native && !typography::HasDecimalDigits(text)) return false;
     ComPtr<IDWriteTextLayout> layout;
     if (FAILED(compositor->DwriteFactory()->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), fmt,
@@ -2724,7 +2724,7 @@ void DrawTextEndEllipsis(ID2D1DeviceContext* dc, IDWriteFactory2* factory,
     factory->CreateEllipsisTrimmingSign(layout.get(), &ellipsis);
     layout->SetTrimming(&trimming, ellipsis.get());
     // 已有的省略布局直接交给布局通道，省略位置由原布局决定。
-    if (compositor && !IsHighContrast() && typography::UseLumaTextForUi()) {
+    if (compositor && typography::UseLumaTextForUi()) {
         compositor->DrawTextLayout(D2D1::Point2F(x, y), layout.get(), br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
         return;
     }
@@ -2739,8 +2739,7 @@ void DrawTextEndEllipsis(Compositor* compositor, IDWriteTextFormat* fmt,
     ID2D1SolidColorBrush* br, const std::wstring& text, float x, float y, float w, float h) {
     if (!compositor || !compositor->Dc() || !fmt || !br || text.empty() || w <= 1.0f || h <= 0.0f) return;
     IDWriteFactory2* factory = compositor->DwriteFactory();
-    if (!IsHighContrast() && fmt->GetParagraphAlignment() == DWRITE_PARAGRAPH_ALIGNMENT_CENTER &&
-        compositor->DrawLumaText(text, fmt, D2D1::RectF(x, y, x + w, y + h), br->GetColor(),
+    if (fmt->GetParagraphAlignment() == DWRITE_PARAGRAPH_ALIGNMENT_CENTER && compositor->DrawLumaText(text, fmt, D2D1::RectF(x, y, x + w, y + h), br->GetColor(),
                                  D2D1::ColorF(0, 0.0f), fmt->GetTextAlignment())) {
         return;
     }
@@ -2784,7 +2783,7 @@ void DrawTabTitle(ID2D1DeviceContext* dc, IDWriteFactory2* factory,
         factory->CreateEllipsisTrimmingSign(layout.get(), &ellipsis);
         layout->SetTrimming(&trimming, ellipsis.get());
         // 保留原有词干省略布局，只改变其绘制通道。
-        if (compositor && !IsHighContrast() && typography::UseLumaTextForUi()) {
+        if (compositor && typography::UseLumaTextForUi()) {
             compositor->DrawTextLayout(D2D1::Point2F(left, y), layout.get(), br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
             return;
         }
@@ -2821,7 +2820,7 @@ void DrawTabTitle(Compositor* compositor, IDWriteTextFormat* fmt, ID2D1SolidColo
     if (!compositor || !compositor->Dc() || !fmt || !br || text.empty() || w <= 1.0f || h <= 1.0f) return;
     IDWriteFactory2* factory = compositor->DwriteFactory();
     const auto luma = [&](const std::wstring& s, float left, float width, DWRITE_TEXT_ALIGNMENT alignment) {
-        return !IsHighContrast() && width > 1.0f &&
+        return width > 1.0f &&
             compositor->DrawLumaText(s, fmt, D2D1::RectF(left, y, left + width, y + h),
                                      br->GetColor(), D2D1::ColorF(0, 0.0f), alignment);
     };
@@ -2859,7 +2858,7 @@ void DrawTabTitleFaded(Compositor* compositor, IDWriteTextFormat* fmt, ID2D1Soli
     const float fade = std::min(20.0f * scale, w * 0.4f);
     ComPtr<ID2D1GradientStopCollection> stops;
     ComPtr<ID2D1LinearGradientBrush> mask;
-    if (fullW > w && !IsHighContrast() && fmt->GetReadingDirection() == DWRITE_READING_DIRECTION_LEFT_TO_RIGHT) {
+    if (fullW > w && fmt->GetReadingDirection() == DWRITE_READING_DIRECTION_LEFT_TO_RIGHT) {
         const D2D1_GRADIENT_STOP s[] = {{0.0f, D2D1::ColorF(0, 0, 0, 1.0f)},
                                         {(w - fade) / w, D2D1::ColorF(0, 0, 0, 1.0f)},
                                         {1.0f, D2D1::ColorF(0, 0, 0, 0.0f)}};
@@ -4124,7 +4123,7 @@ void DrawChangeBadge(Compositor* compositor, glass::Painter&, const ChangeBadge&
     if (badge.has_deleted) text.right -= 14 * scale;
     brush->SetColor(color);
     // 变更徽标在 Auto 下使用合成器，其余模式保留原路径。
-    if (!IsHighContrast() && typography::UseLumaTextForUi())
+    if (typography::UseLumaTextForUi())
         DrawTextEndEllipsis(compositor, compositor->SmallFormat(), brush.get(),
             badge.label, text.left, text.top, std::max(0.0f, text.right - text.left), text.bottom - text.top);
     else
@@ -4267,7 +4266,7 @@ inline void DrawSplitChangeStamp(Compositor* compositor, const ChangeBadge& badg
     const D2D1_COLOR_F active_dot = badge.status == 0 ? HexColor(0x2FA36B)
                                   : badge.status == 1 ? HexColor(0x4A9080) : theme.text_disabled;
     const D2D1_COLOR_F inactive_dot = theme.text_disabled;
-    const D2D1_COLOR_F dot_color = IsHighContrast() ? theme.text : D2D1_COLOR_F{
+    const D2D1_COLOR_F dot_color = D2D1_COLOR_F{
         inactive_dot.r + (active_dot.r - inactive_dot.r) * focus_t,
         inactive_dot.g + (active_dot.g - inactive_dot.g) * focus_t,
         inactive_dot.b + (active_dot.b - inactive_dot.b) * focus_t,

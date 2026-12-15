@@ -41,7 +41,7 @@ void Populate(HWND hwnd, State& s) {
     glass::Painter painter;
     painter.SetCompositor(&s.compositor);
     painter.SetScale(s.scale);
-    painter.BeginFrame(s.theme, IsHighContrast());
+    painter.BeginFrame(s.theme, false);
     const float card_width = (std::min)(360.0f * s.scale,
         static_cast<float>(s.compositor.Width()) - 32.0f * s.scale);
     const float budget = (card_width - 60.0f * s.scale -
@@ -75,9 +75,7 @@ void Draw(HWND hwnd, State& s) {
     auto* dc = s.compositor.Dc();
     dc->BeginDraw();
     dc->Clear(s.compositor.UsesTransparentComposition() ? D2D1::ColorF(0, 0) : s.theme.bg);
-    const bool hc = IsHighContrast();
-    if (hc) s.glass.session.reset();
-    s.toast.Draw(s.compositor, s.theme, s.scale, hc,
+    s.toast.Draw(s.compositor, s.theme, s.scale, false,
         [&](const D2D1_RECT_F& card, float radius, Theme&, float opacity) {
             if (opacity < 0.995f) return false; // keep the existing enter/exit fade
             D2D1_MATRIX_3X2_F transform{};
@@ -191,7 +189,7 @@ HWND ShowPickerSavedToast(HWND target, bool dark, D2D1_COLOR_F accent,
     state->policy = glass;
     state->dark = dark;
     state->scale = static_cast<float>(compat::WindowDpi(target)) / 96.0f;
-    state->theme = IsHighContrast() ? MakeHighContrastTheme() : MakeTheme(dark, accent);
+    state->theme = MakeTheme(dark, accent);
     state->title = std::move(title);
     state->detail = std::move(detail);
     if (actions.size() > 2) actions.resize(2);

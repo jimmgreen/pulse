@@ -46,7 +46,6 @@ void LogWindowMaterial(const char* fmt, ...) {
 }
 
 bool SystemAllowsPopupAcrylic() noexcept {
-    if (IsHighContrast()) return false;
     DWORD transparency = 1;
     DWORD size = sizeof(transparency);
     if (RegGetValueW(HKEY_CURRENT_USER,

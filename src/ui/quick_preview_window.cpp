@@ -2430,24 +2430,16 @@ void QuickPreviewWindow::FindNext(int direction) {
 }
 
 Theme QuickPreviewWindow::CurrentTheme() const {
-    HIGHCONTRASTW value{sizeof(value)};
-    const bool high_contrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(value), &value, 0) &&
-        (value.dwFlags & HCF_HIGHCONTRASTON);
     // The main window's accent (SetAccent), so shared controls match it.
-    return high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
+    return MakeTheme(dark_, accent_);
 }
 
 void QuickPreviewWindow::DrawFindBar(ID2D1DeviceContext* dc, const D2D1_RECT_F& bar) {
     if (!dc) return;
-    const bool high_contrast = [] {
-        HIGHCONTRASTW value{sizeof(value)};
-        return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(value), &value, 0) &&
-            (value.dwFlags & HCF_HIGHCONTRASTON);
-    }();
     const Theme theme = CurrentTheme();
     find_painter_.SetCompositor(&compositor_);
     find_painter_.SetScale(scale_);
-    if (!find_painter_.BeginFrame(theme, high_contrast)) return;
+    if (!find_painter_.BeginFrame(theme)) return;
     if (safe_mode_) find_painter_.Glass().Reset();
     ComPtr<ID2D1SolidColorBrush> fill;
     dc->CreateSolidColorBrush(ThemePackColorOr("surfaceSheet", dark_, dark_ ? D2D1::ColorF(0x1F1F1F) : D2D1::ColorF(0xEDEDED)), &fill);

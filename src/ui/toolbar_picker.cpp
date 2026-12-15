@@ -158,7 +158,7 @@ public:
         InitOrder(kTools, spec.pins_order, spec.pins.size());
         InitOrder(kSel, spec.selection_order, spec.selection.size());
         InitOrder(kApps, {}, spec.apps.size());
-        animations_ = motion::SystemAnimationsEnabled() && !IsHighContrast();
+        animations_ = motion::SystemAnimationsEnabled();
         scale_ = static_cast<float>(pulse::compat::WindowDpi(owner ? owner : GetDesktopWindow())) / 96.0f;
         Place();
 
@@ -1067,11 +1067,6 @@ private:
         p.accent_text = theme.accent_text;
         p.acc_line = Alpha(theme.accent, ink_dark ? 0.6f : 0.45f);
         p.plate = ThemePackColorOr("surfaceCard", ink_dark, ink_dark ? HexColor(0x3A3E46) : HexColor(0xFFFFFF));
-        if (IsHighContrast()) {
-            p.tile = p.tile_off = Alpha(theme.bg, 1.0f);
-            p.dash = p.line2 = theme.text;
-            p.plate = theme.fill_selected;
-        }
         return p;
     }
 
@@ -1154,10 +1149,7 @@ private:
         const auto origin = D2D1::Point2F(snapped.left, snapped.top);
         // Painter::DrawText's fast Luma path is single-line. Submit the shaped
         // layout instead so both Luma and DirectWrite honor wrapping/alignment.
-        if (IsHighContrast())
-            compositor_.Dc()->DrawTextLayout(origin, layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-        else
-            compositor_.DrawTextLayout(origin, layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+compositor_.DrawTextLayout(origin, layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
     ID2D1StrokeStyle* Dashes() {
         if (dash_.get()) return dash_.get();
@@ -1436,8 +1428,7 @@ private:
         EnsureFormats();
         const bool moving = Step();
         const uint64_t now = motion::NowMs();
-        const bool hc = IsHighContrast();
-        Theme theme = hc ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
+        Theme theme = MakeTheme(dark_, accent_);
 
         // One short container transition; content never waits for a stagger.
         float alpha = 1.0f, sc = 1.0f, ty = 0.0f;
@@ -1459,7 +1450,7 @@ private:
         dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         const D2D1_RECT_F card = Card();
         const float radius = S(14.0f);
-        if (!hc && (!shadow_.get() || shadow_card_.left != card.left || shadow_card_.top != card.top ||
+        if ((!shadow_.get() || shadow_card_.left != card.left || shadow_card_.top != card.top ||
                     shadow_card_.right != card.right || shadow_card_.bottom != card.bottom ||
                     shadow_scale_ != scale_ || shadow_dark_ != dark_)) {
             shadow_ = MakeShadow(card, radius);
@@ -1471,13 +1462,13 @@ private:
         dc->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc, origin) * D2D1::Matrix3x2F::Translation(0.0f, ty));
         dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                                              D2D1::IdentityMatrix(), alpha), nullptr);
-        if (!hc && shadow_.get()) dc->DrawImage(shadow_.get(), D2D1::Point2F(0.0f, S(8.0f)));
+        if (shadow_.get()) dc->DrawImage(shadow_.get(), D2D1::Point2F(0.0f, S(8.0f)));
         bool light = dark_;
-        const bool optical = !hc && dialog_glass::Draw(compositor_, card, scale_, dark_, light, nullptr, nullptr, radius);
+        const bool optical = dialog_glass::Draw(compositor_, card, scale_, dark_, light, nullptr, nullptr, radius);
         if (optical) theme = MakeTheme(light, accent_);
         const Palette pal = Colors(theme, optical ? light : dark_);
         card_color_ = pal.card;
-        painter_.BeginFrame(theme, hc);
+        painter_.BeginFrame(theme, false);
         if (!optical) painter_.FillRoundedRect(card, radius, pal.card);
         painter_.StrokeRoundedRect(D2D1::RectF(card.left + 0.5f, card.top + 0.5f, card.right - 0.5f, card.bottom - 0.5f),
                                    radius, dark_ ? HexColor(0xFFFFFF, 0.09f) : HexColor(0x000000, 0.10f));

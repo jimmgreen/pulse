@@ -83,7 +83,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
     ID2D1DeviceContext* dc = compositor_->Dc();
     const SettingsLayout lay = MakeSettingsLayout(vm, rect, scale_, title_bar_height_,
                                                   status_height_, &painter_);
-    const bool glass_mode = glass_backdrop_active_ && !IsHighContrast();
+    const bool glass_mode = glass_backdrop_active_;
     // In Liquid Glass mode, the Settings left nav sits directly on the unified
     // ultra-clear L0 shell (using 12 vertical bands for split-backdrop legibility),
     // while the settings content pane uses preset-adaptive L2 crystal glass.
@@ -355,8 +355,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                                                  rc.right + 2.0f * scale_, rc.bottom + 2.0f * scale_);
             // NavigationView hover: a faint frost that follows the pointer along the row.
             const auto pt = settings_nav_pointer_;
-            if (glass_mode && !IsHighContrast() && pt.x >= rc.left && pt.x <= rc.right &&
-                pt.y >= rc.top - 6.0f * scale_ && pt.y <= rc.bottom + 6.0f * scale_) {
+            if (glass_mode && pt.x >= rc.left && pt.x <= rc.right && pt.y >= rc.top - 6.0f * scale_ && pt.y <= rc.bottom + 6.0f * scale_) {
                 const float h = rc.bottom - rc.top, rad = h * 0.5f;
                 const D2D1_GRADIENT_STOP stops[] = {
                     {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, nav_dark ? 0.20f : 0.62f)},
@@ -386,7 +385,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             const D2D1_RECT_F& goal = lay.nav_row[nav_page];
             const float row_h = (std::max)(1.0f, goal.bottom - goal.top);
             const float off = std::fabs((rc.top + rc.bottom) * 0.5f - (goal.top + goal.bottom) * 0.5f);
-            const bool lens_ok = glass_mode && glass_style_.Workspace() && !IsHighContrast();
+            const bool lens_ok = glass_mode && glass_style_.Workspace();
             // Shot hook: PULSE_SHOT_NAV_LENS=<pc> holds the lens open at that amount.
             static const float shot_lens = [] {
                 wchar_t v[16]{};
@@ -419,7 +418,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                 MakeBrush(dc, theme.accent, brFillSelected_);
                 const float bar_h = (std::min)(20.0f * scale_, (rc.bottom - rc.top) * 0.45f);
                 FillRoundedRect(dc, brFillSelected_.get(), rc.left, (rc.top + rc.bottom - bar_h) * 0.5f, 3*scale_, bar_h, 1.5f*scale_);
-            } else if (!IsHighContrast()) {
+            } else {
                 // NavigationView: a drop of accent liquid on the glass pill's
                 // left edge. While the pill glides, the drop's head runs ahead
                 // toward the new row and the tail stays behind (a short column).
@@ -502,7 +501,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             const std::wstring count = std::to_wstring(i == 7 ? vm.settings_shortcut_issues : vm.settings_pack_updates);
             const float bw = (std::max)(18.0f * scale_, painter_.MeasureBadgeWidth(count) - 10.0f * scale_);
             const float mid = (rc.top + rc.bottom) * 0.5f;
-            const bool dot = compact_nav && glass_style_.Workspace() && !IsHighContrast();
+            const bool dot = compact_nav && glass_style_.Workspace();
             // NavigationView, collapsed: the count becomes a ringed dot on the icon's corner.
             const float dot_x = rc.left + (13.0f + 11.0f + 7.0f) * scale_, dot_y = mid - 7.0f * scale_;
             const D2D1_RECT_F badge = dot
@@ -512,10 +511,10 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                 : D2D1::RectF(rc.right - 10.0f * scale_ - bw, mid - 9.0f * scale_, rc.right - 10.0f * scale_, mid + 9.0f * scale_);
             const D2D1_COLOR_F badge_ink = i == 8 ? theme.accent : nav_dark ? D2D1::ColorF(0xE6716B) : D2D1::ColorF(0xC2413A);
             // LiquidGlassUI Badge：一滴着色玻璃，白字在玻璃里（收起时的小圆点仍是实色点）。
-            if (!dot && glass_style_.Workspace() && !IsHighContrast() &&
+            if (!dot && glass_style_.Workspace() && true &&
                 glass_style_.Widget(GlassWidget::Count, badge, {}, badge_ink, 0.0f, 0, count))
                 continue;
-            if (glass_style_.Workspace() && !IsHighContrast()) {
+            if (glass_style_.Workspace()) {
                 // NavigationView badge: a bright ring lifts the count off the glass.
                 const float ring = 1.5f * scale_;
                 painter_.FillRoundedRect(D2D1::RectF(badge.left - ring, badge.top - ring, badge.right + ring, badge.bottom + ring),
@@ -527,8 +526,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             if (!dot) painter_.DrawText(count, badge, compositor_->SmallFormat(), D2D1::ColorF(0xFFFFFF),
                                         glass::HorizontalAlignment::Center);
         }
-        if (((i == kSettingsPageAssistant && vm.settings_assistant_new) || i == kSettingsPageUiLayout) && compact_nav &&
-            glass_style_.Workspace() && !IsHighContrast()) {
+        if (((i == kSettingsPageAssistant && vm.settings_assistant_new) || i == kSettingsPageUiLayout) && compact_nav && glass_style_.Workspace()) {
             // 新, collapsed: an accent dot with the same bright ring.
             const float mid = (rc.top + rc.bottom) * 0.5f;
             const float dot_x = rc.left + (13.0f + 11.0f + 7.0f) * scale_, dot_y = mid - 7.0f * scale_, ring = 1.5f * scale_;
@@ -548,7 +546,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                                       mid + 10.0f * scale_);
             spec.text = label;
             spec.kind = glass::BadgeKind::Accent;
-            if (!(glass_style_.Workspace() && !IsHighContrast() &&
+            if (!(glass_style_.Workspace() && true &&
                   glass_style_.Widget(GlassWidget::Count, spec.bounds, {}, theme.accent, 0.0f, 0, label)))
                 painter_.DrawBadge(spec);
         }
@@ -1602,7 +1600,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                     glass::BadgeSpec spec{};
                     spec.bounds = D2D1::RectF(x, y, x + bw, y + badge_h);
                     spec.text = label;
-                    StyleReleaseBadge(spec, tag, dark_ui, painter_.HighContrast());
+                    StyleReleaseBadge(spec, tag, dark_ui, false);
                     painter_.DrawBadge(spec);
                     return bw;
                 };

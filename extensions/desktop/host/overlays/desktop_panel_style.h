@@ -29,8 +29,7 @@ public:
         dark = use_dark;
         dpi = GetDpiForWindow(window);
         if (!dpi) dpi = 96;
-        theme = ui::IsHighContrast() ? ui::MakeHighContrastTheme()
-                                     : ui::MakeTheme(dark, ui::HexColor(accent_argb & 0xffffffu));
+        theme = ui::MakeTheme(dark, ui::HexColor(accent_argb & 0xffffffu));
         ui::UpdateWindowTheme(window, dark);
         const DWORD corners = DWMWCP_ROUND;
         DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));

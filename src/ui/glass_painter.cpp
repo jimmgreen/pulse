@@ -3282,7 +3282,7 @@ void Painter::DrawStatusBar(const StatusBarSpec& spec) {
     if (spec.ready) {
         const auto center = D2D1::Point2F(left + Px(5.0f),
                                          (spec.bounds.top + spec.bounds.bottom) * 0.5f);
-        DrawTagDot(center, Px(4.0f), dark_ ? HexColor(0x45D7A4) : HexColor(0x107C5A));
+        DrawTagDot(center, 4.0f, dark_ ? HexColor(0x45D7A4) : HexColor(0x107C5A));
         left += Px(14.0f);
     }
     DrawText(spec.left_text,

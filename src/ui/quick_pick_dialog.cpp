@@ -496,9 +496,8 @@ private:
         auto* dc = compositor_.Dc();
         if (!dc) return;
 
-        const bool hc = IsHighContrast();
-        Theme theme = hc ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
-        BeginSurface(compositor_, painter_, theme, dark_, hc, backdrop_, scale_);
+        Theme theme = MakeTheme(dark_, accent_);
+        BeginSurface(compositor_, painter_, theme, dark_, false, backdrop_, scale_);
 
         const std::wstring title = spec_->title.empty()
             ? std::wstring(l10n::Get(l10n::StringId::GlobalSearchSelect))

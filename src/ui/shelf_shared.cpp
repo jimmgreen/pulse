@@ -95,7 +95,7 @@ void DrawOneLine(Compositor* comp, IDWriteTextFormat* fmt, ID2D1SolidColorBrush*
     if (!factory) return;
     auto fg = br->GetColor();
     fg.a *= br->GetOpacity();
-    if (!IsHighContrast() && comp->DrawLumaText(text, fmt, rc, fg, D2D1::ColorF(0, 0.0f), align))
+    if (comp->DrawLumaText(text, fmt, rc, fg, D2D1::ColorF(0, 0.0f), align))
         return;
     ShelfPtr<IDWriteTextLayout> layout;
     if (FAILED(factory->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()),

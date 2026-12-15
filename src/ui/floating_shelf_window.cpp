@@ -89,7 +89,7 @@ void DrawTextBox(Compositor* comp, IDWriteTextFormat* fmt, ID2D1SolidColorBrush*
     if (!two_lines) {
         auto fg = br->GetColor();
         fg.a *= br->GetOpacity();
-        if (!IsHighContrast() && comp->DrawLumaText(text, fmt, rc, fg, D2D1::ColorF(0, 0.0f), align))
+        if (comp->DrawLumaText(text, fmt, rc, fg, D2D1::ColorF(0, 0.0f), align))
             return;
     }
     ShelfPtr<IDWriteTextLayout> layout;
@@ -468,7 +468,7 @@ struct FloatingShelfWindow::Impl {
         const float s = scale;
         const float W = static_cast<float>(w_px), H = static_cast<float>(h_px);
         const Theme th = MakeTheme(dark, accent);
-        ShelfColors p = MakeShelfColors(dark, IsHighContrast(), th);
+        ShelfColors p = MakeShelfColors(dark, false, th);
         auto B = [&](const D2D1_COLOR_F& c) { brush->SetColor(c); return brush.Get(); };
 
         TrayDeckView& d = cached_view;
@@ -512,7 +512,7 @@ struct FloatingShelfWindow::Impl {
         // A detached shelf may straddle another application. An owner frame is valid
         // only when it covers the whole shelf; otherwise DWM samples behind this HWND.
         bool light_ink = dark;
-        const bool glass_available = liquid && !IsHighContrast() && compositor.UsesTransparentComposition();
+        const bool glass_available = liquid && compositor.UsesTransparentComposition();
         const bool sampled = glass_available && glass_owner &&
             dialog_glass::Draw(compositor, shell_rc, scale, dark, light_ink, glass_owner, hwnd, rad);
         const bool owner_material = sampled && dialog_glass::HasCompleteFrame(hwnd);
@@ -532,7 +532,7 @@ struct FloatingShelfWindow::Impl {
         } else if (native_material) {
             const float clarity = static_cast<float>(std::clamp(transparency, 0, 90)) / 90.0f;
             surf.a = (dark ? 0.52f : 0.61f) - 0.16f * clarity;
-        } else if (!liquid && !IsHighContrast() && backdrop && compositor.UsesTransparentComposition()) {
+        } else if (!liquid && backdrop && compositor.UsesTransparentComposition()) {
             // The search window's glass at the default panel transparency (50),
             // thinner or thicker with that slider like the main window's layers;
             // the old 0.72/0.76 read as a solid card next to a Mica window.

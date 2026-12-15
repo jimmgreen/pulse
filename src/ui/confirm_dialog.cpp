@@ -53,7 +53,7 @@ public:
         visual_.focus = ConfirmControlFor(spec_.default_choice, HasSecondary());
         // Any other default is not what the colours suggest, so show it at once.
         visual_.show_focus = visual_.focus != kConfirmPrimary;
-        animations_ = motion::SystemAnimationsEnabled() && !IsHighContrast();
+        animations_ = motion::SystemAnimationsEnabled();
         focus_motion_.SetAnimationsEnabled(animations_);
         scale_ = static_cast<float>(pulse::compat::WindowDpi(owner ? owner : GetDesktopWindow()))
                / 96.0f;
@@ -243,16 +243,15 @@ private:
             painter_.SetScale(scale_);
         }
         if (!compositor_.Dc()) return;
-        const bool high_contrast = IsHighContrast();
-        Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
+        Theme theme = MakeTheme(dark_, accent_);
         const bool backdrop = backdrop_enabled_ && !opaque_capture;
-        if (!high_contrast && backdrop && IsAcrylicBackdrop(hwnd_)) ApplyGlass(theme, dark_);
+        if (backdrop && IsAcrylicBackdrop(hwnd_)) ApplyGlass(theme, dark_);
         const bool moving = StepMotion();
-        BeginSurface(compositor_, painter_, theme, dark_, high_contrast, backdrop,
+        BeginSurface(compositor_, painter_, theme, dark_, false, backdrop,
                      scale_, DialogOpticalPlate::Stable);
-        const bool eff_dark = high_contrast ? dark_ : (0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f);
+        const bool eff_dark = (0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f);
         DrawConfirmDialog(compositor_, painter_, theme, spec_, layout_, formats_, visual_,
-                          eff_dark, high_contrast, true);
+                          eff_dark, false, true);
         EndSurface(compositor_);
         if (moving) SetTimer(hwnd_, kConfirmFrameTimer, 15, nullptr);
     }

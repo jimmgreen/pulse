@@ -40,12 +40,6 @@ std::wstring Fill(std::wstring text, std::wstring_view key, const std::wstring& 
     return text;
 }
 
-bool DiffHighContrast() {
-    HIGHCONTRASTW value{sizeof(value)};
-    return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(value), &value, 0) &&
-           (value.dwFlags & HCF_HIGHCONTRASTON);
-}
-
 struct Palette {
     D2D1_COLOR_F panel, body, add_bg, add_hi, del_bg, del_hi, mod_bg, add_fg, del_fg, mod_fg,
         bar, fold, fold_hover, select;
@@ -143,7 +137,7 @@ bool TextDiffWindow::visible() const noexcept {
 }
 
 Theme TextDiffWindow::CurrentTheme() const {
-    return DiffHighContrast() ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
+    return MakeTheme(dark_, accent_);
 }
 
 bool TextDiffWindow::EnsureWindow(HWND owner) {
@@ -848,7 +842,6 @@ void TextDiffWindow::Render() {
     RECT client{};
     GetClientRect(hwnd_, &client);
     compositor_.Resize((std::max)(1L, client.right), (std::max)(1L, client.bottom));
-    const bool hc = DiffHighContrast();
     // Decide the material before Layout: the glass layout insets the card.
     auto& glass = painter_.Glass();
     glass.BeginControls(compositor_.Dc(), dark_, scale_);
@@ -859,9 +852,6 @@ void TextDiffWindow::Render() {
     Theme theme = CurrentTheme();
     if (glassy) ApplyGlassWindowTheme(theme, dark_);
     Palette pal = MakePalette(dark_, accent_);
-    if (hc) {
-        pal.panel = pal.body = theme.bg;
-    }
     // The backdrop and the glass card replace the flat window colours.
     if (glassy) pal.panel = pal.body = D2D1::ColorF(0, 0.0f);
     const float s = scale_;
@@ -873,7 +863,7 @@ void TextDiffWindow::Render() {
     EnsureHatch();
     painter_.SetCompositor(&compositor_);
     painter_.SetScale(s);
-    const bool painter_ok = painter_.BeginFrame(theme, hc);
+    const bool painter_ok = painter_.BeginFrame(theme, false);
     const D2D1_RECT_F card = D2D1::RectF(header_.left, header_.top, minimap_.right, body_.bottom);
     if (glassy) {
         glass.DrawBackdrop(D2D1::RectF(0, 0, w, static_cast<float>(compositor_.Height())));

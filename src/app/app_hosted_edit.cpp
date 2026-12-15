@@ -216,7 +216,7 @@ HWND CreateHostedEdit(AppState& s, SUBCLASSPROC proc) {
     if (!hwnd) return nullptr;
     SetWindowTheme(hwnd, L"", L"");
     s.renderer.SetHostedEditPainter(DrawMainHostedEdits, &s);
-    ui::SetChildEditParentPainted(hwnd, !s.safeMode && !s.shot_high_contrast && !ui::IsHighContrast() &&
+    ui::SetChildEditParentPainted(hwnd, !s.safeMode && !s.shot_high_contrast &&
         EffectiveWindowEffect(s.appPrefs) == ui::WindowEffect::LiquidGlass);
     SendMessageW(hwnd, WM_SETFONT, (WPARAM)s.editFont, TRUE);
     SetWindowSubclass(hwnd, proc, 1, reinterpret_cast<DWORD_PTR>(&s));

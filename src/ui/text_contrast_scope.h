@@ -37,6 +37,6 @@ private:
 };
 
 inline bool TextHighContrast() noexcept {
-    return text_contrast_detail::current ? *text_contrast_detail::current : IsHighContrast();
+    return text_contrast_detail::current ? *text_contrast_detail::current : false;
 }
 } // namespace pulse::ui

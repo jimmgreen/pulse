@@ -12,7 +12,7 @@ inline ui::PulseGlassStyle& BeginDesktopControls(ui::glass::Painter& painter,
                                                  ID2D1DeviceContext* dc, bool light_ink) {
     auto& glass = painter.Glass();
 #ifdef PULSE_NATIVE_GLASS_UI
-    glass.BeginControls(dc, light_ink, 1.0f, ui::IsHighContrast());
+    glass.BeginControls(dc, light_ink, 1.0f, false);
 #else
     (void)dc;
     (void)light_ink;

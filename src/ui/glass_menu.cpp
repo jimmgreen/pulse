@@ -1566,12 +1566,9 @@ bool GlassMenu::RenderSurface(const GlassMenuModel& model, int hover_row, int ho
     // Open / close transition of the main card (pulse_motion_v2 tokens).
     float card_scale = 1.0f;
     // Keep an opaque container settle; command text never waits for a mask.
-    const bool morphing = false;  // Keep command text readable from the first frame.
     float morph_p = 1.0f;
     if (main && motion_) {
         if (animating_out_) card_scale = 1.0f - 0.03f * close_k_;
-        else if (morphing)
-            morph_p = ::pulse::ui::motion::SpringProgress(::pulse::ui::motion::spring::Open, open_t_ms_);
         else if (open_t_ms_ >= 0.0f)
             card_scale = 0.985f + 0.015f * ::pulse::ui::motion::EaseOutCubic(open_t_ms_ / 100.0f);
     }
@@ -1589,8 +1586,7 @@ bool GlassMenu::RenderSurface(const GlassMenuModel& model, int hover_row, int ho
     // glyphs (worst on CJK) once composited by UpdateLayeredWindow.
     const D2D1_TEXT_ANTIALIAS_MODE old_text_aa = dc->GetTextAntialiasMode();
     dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-    const bool high_contrast = IsHighContrast();
-    const TextContrastScope text_contrast_scope(high_contrast);
+    const TextContrastScope text_contrast_scope(false);
     dc->BeginDraw();
     dc->Clear(D2D1::ColorF(0, 0, 0, 0));
 
@@ -1599,19 +1595,19 @@ bool GlassMenu::RenderSurface(const GlassMenuModel& model, int hover_row, int ho
     const auto drop = (anchor_to_rect_ && header > 0)
         ? D2D1::RectF(card.left, card.top + (float)header, card.right, card.bottom)
         : card;
-    Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
+    Theme theme = MakeTheme(dark_, accent_);
     const float radius = (corner_radius_dip_ > 0.0f ? corner_radius_dip_ : theme.radius_flyout) * scale_;
 
     const POINT material_origin = main ? POINT{base_x_, base_y_} : POINT{sub_->x, sub_->y};
-    const bool supplied_material = material_painter_ && !high_contrast;
+    const bool supplied_material = static_cast<bool>(material_painter_);
     material_level_ = main ? 0 : SubmenuDepth() + 1;
     material_light_ink_ = -1;
     material_bands_valid_ = false;
     material_bands_.fill({});
     bool plate = supplied_material && material_painter_(dc, drop, material_origin, radius, dark_);
-    if (!plate && native_acrylic_active_ && !high_contrast)
+    if (!plate && native_acrylic_active_)
         plate = s.native.PaintForeground(dc, drop, radius, dark_);
-    if (!plate && !material_painter_ && !native_acrylic_requested_ && acrylic_active_ && !high_contrast && drop.right > drop.left && drop.bottom > drop.top) {
+    if (!plate && !material_painter_ && !native_acrylic_requested_ && acrylic_active_ && drop.right > drop.left && drop.bottom > drop.top) {
         const POINT origin = main ? POINT{ base_x_, base_y_ } : POINT{ sub_->x, sub_->y };
         // Baked once for the whole surface a reflow may use, clipped to the card.
         const auto bake = reflowing
@@ -1644,9 +1640,7 @@ bool GlassMenu::RenderSurface(const GlassMenuModel& model, int hover_row, int ho
 
     // Query real-time screen-space per-band ink polarity whenever native glass / live
     // popup backdrop is active (or material_painter_ didn't populate bands already).
-    if (!high_contrast && !material_bands_valid_ && popup_ink_provider_ &&
-        (plate || native_acrylic_active_ || glass_surface_) &&
-        drop.right > drop.left && drop.bottom > drop.top) {
+    if (!material_bands_valid_ && popup_ink_provider_ && (plate || native_acrylic_active_ || glass_surface_) && drop.right > drop.left && drop.bottom > drop.top) {
         const RECT card_screen{
             material_origin.x + static_cast<LONG>(std::floor(drop.left)),
             material_origin.y + static_cast<LONG>(std::floor(drop.top)),
@@ -1659,8 +1653,8 @@ bool GlassMenu::RenderSurface(const GlassMenuModel& model, int hover_row, int ho
         }
     }
 
-    const bool sampled_ink = !high_contrast && (material_bands_valid_ || (plate && material_light_ink_ >= 0));
-    const bool use_glass_rows = !high_contrast && (sampled_ink || native_acrylic_active_ || glass_surface_ || s.glass_plate_painted || glass_pending);
+    const bool sampled_ink = (material_bands_valid_ || (plate && material_light_ink_ >= 0));
+    const bool use_glass_rows = (sampled_ink || native_acrylic_active_ || glass_surface_ || s.glass_plate_painted || glass_pending);
     auto make_glass_row_theme = [&](bool light_ink) -> Theme {
         Theme rt = light_ink == dark_ ? theme : MakeTheme(light_ink, accent_);
         if (light_ink) {
@@ -1692,7 +1686,7 @@ bool GlassMenu::RenderSurface(const GlassMenuModel& model, int hover_row, int ho
     if (sampled_ink) {
         theme = base_band.light_ink ? light_row_theme : dark_row_theme;
     }
-    if (painter_.BeginFrame(theme, high_contrast)) {
+    if (painter_.BeginFrame(theme, false)) {
         if (use_glass_rows) painter_.SetGlassMode(true, base_band.veil_alpha);
         if (drop.right > drop.left && drop.bottom > drop.top) {
             // For both native and owner-frame frost, let the original lens
@@ -1775,13 +1769,13 @@ bool GlassMenu::RenderSurface(const GlassMenuModel& model, int hover_row, int ho
             auto from = gt.list_selected_start, to = gt.list_selected_end;
             from.a *= fade;
             to.a *= fade;
-            if (!high_contrast) painter_.FillHorizontalGradientRect(bounds, 7.0f*scale_, from, to);
+            painter_.FillHorizontalGradientRect(bounds, 7.0f*scale_, from, to);
             first = last;
         }
         // Hover plate: one rounded rect that glides between rows (Plate
         // spring) instead of each row lighting up on its own. High contrast
         // keeps the per-row system highlight.
-        const bool glide = !high_contrast;
+        const bool glide = true;
         int plate_row = -1;
         if (glide && hover_row >= 0) {
             const GlassMenuItem* hv = model.At(hover_row);
@@ -2150,35 +2144,7 @@ bool GlassMenu::RenderSurface(const GlassMenuModel& model, int hover_row, int ho
     // Grow / shrink: scale the finished card about the anchor point in a
     // second pass, so painter code never sees a transform.
     ID2D1Bitmap1* src_bmp = bmp;
-    if (morphing && morph_p < 0.999f) {
-        if (!s.scaled.get() && FAILED(dc->CreateBitmap(target_size, nullptr, 0, props, &s.scaled))) s.scaled.reset();
-        ComPtr<ID2D1Factory> factory;
-        dc->GetFactory(&factory);
-        if (s.scaled.get() && factory.get()) {
-            const float m = static_cast<float>(ShadowMargin());
-            const float fw = static_cast<float>(w), fh = static_cast<float>(h);
-            // Full card plus its shadow margin, reached as the spring lands.
-            const float grow = m * std::clamp(morph_p, 0.0f, 1.0f);
-            const D2D1_RECT_F to = D2D1::RectF(m - grow, m - grow, fw - m + grow, fh - m + grow);
-            auto lerp = [&](float a, float b) { return a + (b - a) * morph_p; };
-            const D2D1_RECT_F mask = D2D1::RectF(lerp(morph_from_.left, to.left), lerp(morph_from_.top, to.top),
-                                                 lerp(morph_from_.right, to.right), lerp(morph_from_.bottom, to.bottom));
-            const float r0 = (morph_from_.bottom - morph_from_.top) * 0.5f;
-            const float clip_r = (std::max)(0.0f, lerp(r0, 8.0f * scale_));
-            ComPtr<ID2D1RoundedRectangleGeometry> geo;
-            if (SUCCEEDED(factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(mask, clip_r, clip_r), &geo)) &&
-                geo.get()) {
-                dc->SetTarget(s.scaled.get());
-                dc->BeginDraw();
-                dc->Clear(D2D1::ColorF(0, 0, 0, 0));
-                dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), geo.get()), nullptr);
-                dc->DrawBitmap(bmp, D2D1::RectF(0.0f, 0.0f, fw, fh), 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
-                dc->PopLayer();
-                if (SUCCEEDED(dc->EndDraw())) src_bmp = s.scaled.get();
-                dc->SetTarget(old_target.get());
-            }
-        }
-    } else if (std::abs(card_scale - 1.0f) > 0.0005f) {
+    if (std::abs(card_scale - 1.0f) > 0.0005f) {
         if (!s.scaled.get() && FAILED(dc->CreateBitmap(target_size, nullptr, 0, props, &s.scaled))) s.scaled.reset();
         if (s.scaled.get()) {
             D2D1_MATRIX_3X2_F old_tf{};
@@ -2881,11 +2847,10 @@ bool GlassMenu::RenderTip(const std::wstring& text) {
     dc->SetTarget(tip.target.get());
     const D2D1_TEXT_ANTIALIAS_MODE old_text_aa = dc->GetTextAntialiasMode();
     dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-    const bool high_contrast = IsHighContrast();
-    const TextContrastScope text_contrast_scope(high_contrast);
+    const TextContrastScope text_contrast_scope(false);
     dc->BeginDraw();
     dc->Clear(D2D1::ColorF(0, 0, 0, 0));
-    const Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
+    const Theme theme = MakeTheme(dark_, accent_);
     // The layered window has nothing behind it: flatten the flyout colour onto bg.
     D2D1_COLOR_F fill = theme.surface_flyout;
     const float a = fill.a;
@@ -2896,7 +2861,7 @@ bool GlassMenu::RenderTip(const std::wstring& text) {
     ComPtr<ID2D1SolidColorBrush> brush;
     dc->CreateSolidColorBrush(fill, &brush);
     if (brush.get()) {
-        if (!painter_.BeginFrame(theme, high_contrast) ||
+        if (!painter_.BeginFrame(theme, false) ||
             !painter_.Glass().Widget(GlassWidget::Tooltip, card, {}, {}, 8.0f * scale_)) {
             dc->FillRoundedRectangle(D2D1::RoundedRect(card, r, r), brush.get());
             brush->SetColor(theme.stroke_card);
@@ -3089,7 +3054,7 @@ bool GlassMenu::EnsureFilterEdit() {
         SendMessageW(edit_, WM_SETFONT, (WPARAM)edit_font_, TRUE);
         SetWindowSubclass(edit_, FilterEditProc, 1, reinterpret_cast<DWORD_PTR>(this));
     }
-    const bool on_glass = (glass_surface_ || native_acrylic_active_) && !IsHighContrast();
+    const bool on_glass = (glass_surface_ || native_acrylic_active_);
     filter_parent_painted_ = on_glass && SetChildEditParentPainted(edit_, true);
     if (!filter_parent_painted_) SetChildEditParentPainted(edit_, false);
     // The same edit is reused by popups with different prompts.
@@ -3893,8 +3858,7 @@ int GlassMenu::TrackPopup(POINT screen_pt, std::vector<GlassMenuItem> items,
     const bool trace_reveal = GetEnvironmentVariableW(L"PULSE_MENU_LATENCY", nullptr, 0) != 0;
     if (trace_reveal) LogWindowMaterial("menu reveal native=%d callback=%d glass=%d painted=%d dib=%d",
         native_acrylic_active_, !!material_painter_, glass_surface_, surf_.glass_plate_painted, surf_.bits != nullptr);
-    if (first_ready && !native_acrylic_active_ && material_painter_ && !IsHighContrast() &&
-        !surf_.glass_plate_painted && surf_.bits) {
+    if (first_ready && !native_acrylic_active_ && material_painter_ && !surf_.glass_plate_painted && surf_.bits) {
         // The owner copy or the popup's final z-order may not be established on
         // the first cold open. Give it one preparation paint at its true z-order
         // with zero window alpha: no flash and no focus or input during warm-up.
@@ -3919,7 +3883,7 @@ int GlassMenu::TrackPopup(POINT screen_pt, std::vector<GlassMenuItem> items,
         return 0;
     }
     open_ = true;
-    if (material_painter_ && !IsHighContrast() && !surf_.glass_plate_painted) RequestMaterialRefresh();
+    if (material_painter_ && !surf_.glass_plate_painted) RequestMaterialRefresh();
     anim_start_ = std::chrono::steady_clock::now();
     Present(255, 0);
     if (!open_) {

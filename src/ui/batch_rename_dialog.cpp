@@ -1763,9 +1763,8 @@ private:
         }
         if (!compositor_.Dc()) return;
         if (!F(Fmt::T13)) CreateFormats();
-        const bool high_contrast = IsHighContrast();
-        Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
-        pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, high_contrast, native_glass_, scale_);
+        Theme theme = MakeTheme(dark_, accent_);
+        pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, false, native_glass_, scale_);
         const bool optical = dialog_glass::HasOpticalPixels(hwnd_);
         glass_ = native_glass_ || optical || painter_.Glass().Active();
         pal_ = MakePal(optical ? theme.text.r > .5f : dark_, theme.accent);
@@ -3705,7 +3704,7 @@ private:
 #if defined(PULSE_TEST_BATCH_RENAME_PRESENT)
             scale_ = BatchRenameScaleForTest();
 #endif
-            animations_ = motion::SystemAnimationsEnabled() && !IsHighContrast();
+            animations_ = motion::SystemAnimationsEnabled();
             native_glass_ = glass_ = pulse::ui::ApplyBackdrop(hwnd_, dark_) && pulse::ui::IsAcrylicBackdrop(hwnd_);
             if (!compositor_.Init(hwnd_)) return -1;
             compositor_.RecreateTextFormats(scale_);

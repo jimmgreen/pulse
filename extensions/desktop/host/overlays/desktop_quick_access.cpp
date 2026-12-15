@@ -423,7 +423,7 @@ struct DesktopQuickAccess::Panel {
         SelectObject(dc, font);
         SetBkMode(dc, TRANSPARENT);
         const COLORREF text = ui::EditTextColor(style.dark);
-        const COLORREF secondary = ui::IsHighContrast() ? text : style.Ink(style.theme.text_secondary);
+        const COLORREF secondary = style.Ink(style.theme.text_secondary);
         const auto label = [&](const std::wstring& value, COLORREF color) {
             SetTextColor(dc, color);
             DrawTextW(dc, value.c_str(), -1, &r, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);

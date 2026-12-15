@@ -499,17 +499,17 @@ inline D2D1_COLOR_F GetAccentColor() noexcept {
 // Text boxes in high contrast use the system window colors, like the rest of the
 // high-contrast theme; otherwise the window's own colors.
 inline COLORREF HcEditText(COLORREF themed) noexcept {
-    return IsHighContrast() ? GetSysColor(COLOR_WINDOWTEXT) : themed;
+    return themed;
 }
 
 inline COLORREF HcEditBack(COLORREF themed) noexcept {
-    return IsHighContrast() ? GetSysColor(COLOR_WINDOW) : themed;
+    return themed;
 }
 
 // WM_CTLCOLOREDIT brush: the system window brush in high contrast (system-owned,
 // never deleted; follows a high-contrast switch while open), else `themed`.
 inline HBRUSH EditBackBrush(HBRUSH themed) noexcept {
-    return IsHighContrast() ? GetSysColorBrush(COLOR_WINDOW) : themed;
+    return themed;
 }
 
 // The common light/dark text-box pair.

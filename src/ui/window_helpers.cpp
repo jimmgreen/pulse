@@ -468,8 +468,7 @@ bool ApplyBackdrop(HWND hwnd, bool dark) { return ApplyBackdrop(hwnd, dark, Wind
 
 bool ApplyBackdrop(HWND hwnd, bool dark, WindowEffect effect) {
     UpdateWindowTheme(hwnd, dark);
-    const bool solid = IsHighContrast() || !SystemTransparencyEnabled() || effect == WindowEffect::None ||
-        dialog_glass::Mode(hwnd) == dialog_glass::Policy::Solid;
+    const bool solid = !SystemTransparencyEnabled() || effect == WindowEffect::None || dialog_glass::Mode(hwnd) == dialog_glass::Policy::Solid;
     if (solid) RemovePropW(hwnd, L"Pulse.DialogBackdropAllowed");
     else SetPropW(hwnd, L"Pulse.DialogBackdropAllowed", reinterpret_cast<HANDLE>(1));
     // These dialogs draw their own title in the client area. As in the main

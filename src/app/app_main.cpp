@@ -705,7 +705,6 @@ static void LogTestFrame(const AppState& s, uint64_t frame_us, uint64_t cpu_us, 
     uint64_t phase[3]{};
     s.glassThread.PhaseMicros(phase);
 #else
-    const bool ext = false;
     const unsigned long long glass = 0, rim = 0;
     const int run = 0, act = 0, paused = 0, bound = 0;
     const uint64_t phase[3]{};
@@ -721,7 +720,7 @@ static void LogTestFrame(const AppState& s, uint64_t frame_us, uint64_t cpu_us, 
     std::fprintf(file, "%.3f,%llu,%llu,%llu,%.0f,%d,%d,%llu,%llu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%llu,%llu,%llu\n",
                  static_cast<double>(now.QuadPart) * 1000.0 / static_cast<double>(freq.QuadPart),
                  static_cast<unsigned long long>(frame_us), static_cast<unsigned long long>(cpu_us),
-                 static_cast<unsigned long long>(draw_us), s.timing.present_ms * 1000.0, partial ? 1 : 0, ext ? 1 : 0,
+                 static_cast<unsigned long long>(draw_us), s.timing.present_ms * 1000.0, partial ? 1 : 0, 0,
                  glass, rim, s.backdropActive ? 1 : 0, s.compositor.UsesTransparentComposition() ? 1 : 0, liquid,
                  run, act, paused, bound, wanted, s.safeMode ? 1 : 0, s.shot.active || s.menushot ? 1 : 0, tracking,
                  popups_live, static_cast<unsigned long long>(phase[0]), static_cast<unsigned long long>(phase[1]),
@@ -833,7 +832,7 @@ static void PrewarmExternalGlassForRestore(AppState& s, int w, int h, bool assum
     if (w <= 0 || h <= 0 || !s.hwnd || IsIconic(s.hwnd)) return;
     POINT origin{};
     if (!ClientToScreen(s.hwnd, &origin) || origin.x <= -10000 || origin.y <= -10000) return;
-    const bool hc = s.shot_high_contrast || ui::IsHighContrast();
+    const bool hc = s.shot_high_contrast;
     if (!ShouldUseExternalGlassThread(s, hc, assume_visible)) return;
     if (s.glassThread.Running() && !s.glassThread.Paused()) return;
     SyncGlassThreadLifecycle(s, hc, assume_visible, /*defer_commit=*/false);
@@ -936,7 +935,7 @@ void Render(AppState& s) {
     const bool awaiting_ext_glass_bind =
 #ifdef PULSE_WINDOW_GLASS
         !s.compositor.HasBackdropSwapChain() &&
-        ShouldUseExternalGlassThread(s, s.shot_high_contrast || ui::IsHighContrast());
+        ShouldUseExternalGlassThread(s, s.shot_high_contrast);
 #else
         false;
 #endif
@@ -970,9 +969,8 @@ void Render(AppState& s) {
     const ui::LumaTextStats luma_before = luma_stats ? *luma_stats : ui::LumaTextStats{};
     dc->BeginDraw();
 
-    const bool system_high_contrast = ui::IsHighContrast();
-    ui::TextContrastScope text_contrast_scope(system_high_contrast, !ui::TextOptimizationBaselineForTest());
-    bool hc = s.shot_high_contrast || system_high_contrast;
+    ui::TextContrastScope text_contrast_scope(false, !ui::TextOptimizationBaselineForTest());
+    bool hc = s.shot_high_contrast;
     SyncGlassThreadLifecycle(s, hc, /*assume_visible=*/false, /*defer_commit=*/true);
     const D2D1_RECT_F rect = D2D1::RectF(0, 0, static_cast<float>(s.compositor.Width()),
                                          static_cast<float>(s.compositor.Height()));
@@ -1269,7 +1267,6 @@ void Render(AppState& s) {
         GetEnvironmentVariableW(L"PULSE_TEST_FRAME_DIAGNOSTICS", nullptr, 0) > 0;
     if (frame_diagnostic_probe) Sleep(120); // deterministic wait-vs-CPU and stack/export regression
 #else
-    constexpr bool frame_diagnostic_probe = false;
 #endif
     auto t1 = std::chrono::steady_clock::now();
     app::hang::EndFrame(sampled_frame_scope.id);
@@ -1286,10 +1283,9 @@ void Render(AppState& s) {
 #ifdef PULSE_SMALL_FILES_LIVE_PROBE
     constexpr bool copy_stall_frame_probe = true;
 #else
-    constexpr bool copy_stall_frame_probe = false;
 #endif
-    if ((frame_us >= 50000 || draw_us >= 50000) && (!s.isolatedTest || frame_diagnostic_probe || copy_stall_frame_probe) &&
-        (frame_diagnostic_probe || slow_frame_records < 1000)) {
+    if ((frame_us >= 50000 || draw_us >= 50000) && (!s.isolatedTest) &&
+        (slow_frame_records < 1000)) {
         if (++slow_frame_records == 1000) {
             app::hang::StopFrameWatch();
             diagnostics::runtime::Event("slow_frame_budget_exhausted", {{"limit", 1000}}, diagnostics::runtime::Level::Warning);
@@ -1730,7 +1726,7 @@ static LRESULT HandleSystemBroadcast(AppState& s, app::SystemBroadcast kind, WPA
             const auto start = GetTickCount64();
             const bool refreshed = ui::RefreshHighContrast();
             diagnostics::runtime::Event("high_contrast_refresh", {{"ok", refreshed},
-                {"enabled", ui::IsHighContrast()}, {"elapsed_ms", GetTickCount64() - start},
+                {"enabled", false}, {"elapsed_ms", GetTickCount64() - start},
                 {"queries", ui::SystemHighContrastState().QueryCount()}});
         }
         if (s.themeOverride == ui::ThemeMode::Auto) s.darkMode = ui::ShouldUseDarkMode(s.themeOverride);
@@ -3064,7 +3060,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
     case WM_GLASS_SWAPCHAIN_READY:
 #ifdef PULSE_WINDOW_GLASS
         if (s) {
-            const bool hc = s->shot_high_contrast || ui::IsHighContrast();
+            const bool hc = s->shot_high_contrast;
             if (ShouldUseExternalGlassThread(*s, hc)) {
                 Microsoft::WRL::ComPtr<IDXGISwapChain1> ready_sc;
                 if (s->compositor.HasBackdropSwapChain() && s->boundGlassSwapChain &&

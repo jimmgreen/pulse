@@ -1603,7 +1603,7 @@ ui::PulseGlassStyle& DockBarIconCache::BeginGlass(ID2D1DeviceContext* dc, bool l
     try {
         // Desktop coordinates are already DIPs. Keep the real sampled wallpaper
         // under the Dock; only the inner lenses belong to LiquidGlassUI.
-        glass_.BeginControls(dc, light_ink, 1.0f, ui::IsHighContrast());
+        glass_.BeginControls(dc, light_ink, 1.0f, false);
     } catch (...) {
         glass_.Reset();
     }

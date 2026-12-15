@@ -1296,15 +1296,14 @@ private:
         }
         if (!compositor_.Dc()) return;
         Theme theme = MakeTheme(dark_, accent_);
-        if (IsHighContrast()) theme = MakeHighContrastTheme();
         painter_.SetCompositor(&compositor_);
         painter_.SetScale(scale_);
-        BeginSurface(compositor_, painter_, theme, dark_, IsHighContrast(), backdrop_, scale_);
+        BeginSurface(compositor_, painter_, theme, dark_, false, backdrop_, scale_);
 
         EnsureFormats();
-        const bool eff_dark = !IsHighContrast() && dialog_glass::HasOpticalPixels(hwnd_)
+        const bool eff_dark = dialog_glass::HasOpticalPixels(hwnd_)
             ? (0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f) : dark_;
-        pal_ = MakePal(eff_dark, IsHighContrast(), theme, backdrop_ && IsAcrylicBackdrop(hwnd_));
+        pal_ = MakePal(eff_dark, false, theme, backdrop_ && IsAcrylicBackdrop(hwnd_));
         auto& glass = painter_.Glass();
         if (glass.Active()) {
             pal_.text = theme.text;

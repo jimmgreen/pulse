@@ -178,7 +178,7 @@ static void RenderHelp(Compositor& compositor, bool dark, D2D1_COLOR_F accent, f
     const auto l = HelpLayout(static_cast<float>(compositor.Width()),
                               static_cast<float>(compositor.Height()), scale, glass);
     bool light = dark;
-    const bool optical = !IsHighContrast() && dialog_glass::Draw(compositor, l.card, scale,
+    const bool optical = dialog_glass::Draw(compositor, l.card, scale,
         dark, light, nullptr, nullptr, 14.0f * scale);
     if (optical && light != dark) {
         dark = light;

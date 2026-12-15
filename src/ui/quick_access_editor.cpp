@@ -289,7 +289,7 @@ const RowText& TextFor(State& s, const QuickAccessEditorRow& item, const D2D1_RE
 // false leaves the row to its tinted glyph (no artwork, high contrast, legacy).
 bool DrawRowArtwork(State& s, ID2D1DeviceContext* dc, const std::wstring& glyph,
                     const D2D1_RECT_F& box, float opacity) {
-    if (IsHighContrast() || compat::LegacyMode()) return false;
+    if (compat::LegacyMode()) return false;
     const int id = FluentSvgIdForGlyph(glyph);
     if (id == 0) return false;
     ComPtr<ID2D1DeviceContext5> dc5;
@@ -454,11 +454,11 @@ bool Render(State& s) {
 
     const bool panel_dark = s.dark;
     bool light = panel_dark;
-    const bool optical = s.hwnd && !IsHighContrast() && dialog_glass::Draw(
+    const bool optical = s.hwnd && dialog_glass::Draw(
         *s.compositor, card, s.scale, panel_dark, light, nullptr, s.hwnd, radius);
     struct RestoreTheme { Theme& target; Theme saved; ~RestoreTheme() { target = saved; } } restore{s.theme,s.theme};
     if (optical) s.theme = MakeTheme(light, s.theme.accent);
-    if (!s.painter.BeginFrame(s.theme, IsHighContrast())) {
+    if (!s.painter.BeginFrame(s.theme, false)) {
         dc->EndDraw();
         dc->SetTextAntialiasMode(old_text_aa);
         dc->SetTarget(old_target.get());
@@ -879,7 +879,7 @@ QuickAccessEditorResult QuickAccessEditorPopup::Edit(HWND owner, Compositor* com
     s.compositor = compositor;
     s.scale = (std::max)(0.5f, scale);
     s.dark = dark;
-    s.theme = IsHighContrast() ? MakeHighContrastTheme() : MakeTheme(dark, accent);
+    s.theme = MakeTheme(dark, accent);
     s.text = &text;
     s.rows = &rows;
     s.painter.SetCompositor(compositor);

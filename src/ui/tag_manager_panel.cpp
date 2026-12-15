@@ -402,7 +402,7 @@ bool Render(State& s) {
 
     const D2D1_RECT_F card = s.r_card;
     // 按 LG Popup 用 24 DIP 大圆角，和文件对话框窗口一致；高对比度保持系统值。
-    const float card_radius_dip = IsHighContrast() ? s.theme.radius_flyout : 24.0f;
+    const float card_radius_dip = 24.0f;
     const float radius = Px(s, card_radius_dip);
     ComPtr<ID2D1CommandList> card_list;
     if (SUCCEEDED(dc->CreateCommandList(&card_list))) {
@@ -423,12 +423,12 @@ bool Render(State& s) {
 
     const bool panel_dark = s.theme.bg.r + s.theme.bg.g + s.theme.bg.b < 1.5f;
     bool light = panel_dark;
-    const bool optical = s.hwnd && !IsHighContrast() && dialog_glass::Draw(
+    const bool optical = s.hwnd && dialog_glass::Draw(
         *s.compositor, card, s.scale, panel_dark, light, nullptr, s.hwnd, radius);
     struct RestoreTheme { Theme& target; Theme saved; ~RestoreTheme() { target = saved; } } restore{s.theme,s.theme};
     if (optical) s.theme = MakeTheme(light, s.theme.accent);
     s.theme.radius_flyout = card_radius_dip;
-    if (!s.painter.BeginFrame(s.theme, IsHighContrast())) {
+    if (!s.painter.BeginFrame(s.theme, false)) {
         dc->EndDraw();
         dc->SetTextAntialiasMode(old_text_aa);
         dc->SetTarget(old_target.get());
@@ -934,7 +934,7 @@ TagManagerAction TagManagerPopup::Edit(HWND owner, Compositor* compositor, float
 
     State s;
     Init(s, compositor, scale,
-         IsHighContrast() ? MakeHighContrastTheme() : MakeTheme(dark, accent), text,
+         MakeTheme(dark, accent), text,
          rows, view, max_favorites);
 
     s.hwnd = s.foreground.Open(owner, s.scale, [&](DWORD ex) {

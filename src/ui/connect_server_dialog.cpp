@@ -296,9 +296,8 @@ private:
             painter_.SetScale(scale_);
         }
         if (!compositor_.Dc()) return;
-        const bool high_contrast = IsHighContrast();
-        Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
-        pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, high_contrast, backdrop_enabled_, scale_);
+        Theme theme = MakeTheme(dark_, accent_);
+        pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, false, backdrop_enabled_, scale_);
 
         painter_.DrawText(spec_.title, Rect(scale_, 16, 0, 400, kTitleH), compositor_.SmallFormat(), theme.text);
         glass::ControlState close_state{};

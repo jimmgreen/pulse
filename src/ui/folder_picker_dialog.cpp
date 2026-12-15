@@ -4452,7 +4452,7 @@ private:
     D2D1_COLOR_F EditForeground() const { return ColorFromRef(EditTextColor(dark_)); }
     D2D1_COLOR_F EditBackground() const { return ColorFromRef(EditBackColor(dark_)); }
     D2D1_COLOR_F EditForegroundFor(HWND edit) const {
-        if (picker_material_ != PickerWindowGlass::Mode::Solid && adaptive_glass_active_ && !IsHighContrast()) {
+        if (picker_material_ != PickerWindowGlass::Mode::Solid && adaptive_glass_active_) {
             const float inv_s = 1.0f / std::max(0.1f, scale_);
             const D2D1_SIZE_F win_dip{std::max(1.0f, Width() * inv_s), std::max(1.0f, Height() * inv_s)};
             if (edit == filename_edit_ && chrome_layout_.filename.right > chrome_layout_.filename.left) {
@@ -4474,7 +4474,7 @@ private:
         return EditForeground();
     }
     bool OpticalEditSurface() const {
-        return picker_material_ != PickerWindowGlass::Mode::Solid && !IsHighContrast();
+        return picker_material_ != PickerWindowGlass::Mode::Solid && true;
     }
     // Child HWND presentation is opaque. Only the parent compositor may
     // combine transparent text pixels with the actual optical pixels below.
@@ -4682,7 +4682,7 @@ private:
         if (basic_picker_rendering_) return;
         // 实色窗口里输入框画在 LiquidGlassUI 玻璃上时，也由父窗口合成文字，
         // 否则原生 EDIT 会在玻璃输入框里盖一块实底矩形。
-        const bool optical = OpticalEditSurface() || (!IsHighContrast() && painter_.Glass().Active());
+        const bool optical = OpticalEditSurface() || (painter_.Glass().Active());
         if (!spec_.pulse_painted_plain_child) {
             for (HWND edit : AllEdits())
                 if (edit) dialog_field::DrawIfOptical(compositor_, edit, EditFormat(edit), EditForegroundFor(edit),
@@ -5451,8 +5451,7 @@ private:
             if (!painter_.Glass().Widget(GlassWidget::Card, panel, {}))
                 painter_.FillRoundedRect(panel, 8 * scale_, theme.surface_card);
         } else {
-            const bool hc = IsHighContrast();
-            if (hc || (chrome_.frame_title_alpha >= 1.0f && chrome_.frame_sheet_alpha >= 1.0f)) {
+            if ((chrome_.frame_title_alpha >= 1.0f && chrome_.frame_sheet_alpha >= 1.0f)) {
                 if (!painter_.Glass().Draw(GlassPart::Shelf, panel))
                     painter_.FillRoundedRect(panel, 0, theme.surface_sheet);
             } else {
@@ -6920,10 +6919,9 @@ private:
         renderer_.SetFrameDamage(partial ? &damage : nullptr);
         if (partial) dc->PushAxisAlignedClip(damage, D2D1_ANTIALIAS_MODE_ALIASED);
         dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
-        const bool hc = IsHighContrast();
-        const Theme theme = hc ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
+        const Theme theme = MakeTheme(dark_, accent_);
         picker_material_ = !basic_picker_rendering_ && spec_.window_effect == WindowEffect::LiquidGlass
-            ? picker_glass_.Draw(compositor_, spec_.window_glass, spec_.glass_background_image, scale_, dark_, hc, spec_.pulse_painted_plain_child)
+            ? picker_glass_.Draw(compositor_, spec_.window_glass, spec_.glass_background_image, scale_, dark_, false, spec_.pulse_painted_plain_child)
             : PickerWindowGlass::Mode::Solid;
         const bool optical = picker_material_ != PickerWindowGlass::Mode::Solid;
         renderer_.SetExternalGlassBackdrop(optical);
@@ -6975,7 +6973,7 @@ private:
         }
         if (partial) SyncViewIfNeeded();
         else SyncVm();
-        vm_.backdrop_enabled = optical || (!hc && compositor_.UsesTransparentComposition() && backdrop_enabled_);
+        vm_.backdrop_enabled = optical || (compositor_.UsesTransparentComposition() && backdrop_enabled_);
         // 滚动条和主窗口一样平时不露：指针在侧栏或列表上、或正在拖动时才显示。
         vm_.sidebar_scrollbar_opacity = scroll_zone_ == 1 || (dragging_scrollbar_ && scrollbar_sidebar_) ? 1.0f : 0.0f;
         vm_.pane.scrollbar_opacity = scroll_zone_ == 2 || (dragging_scrollbar_ && !scrollbar_sidebar_) ? 1.0f : 0.0f;
@@ -7001,7 +6999,7 @@ private:
         const auto motion_now = motion::NowMs();
         const float filter_t = filter_motion_start_ ? std::clamp(
             static_cast<float>(motion_now - filter_motion_start_) / 120.0f, 0.0f, 1.0f) : 1.0f;
-        if (!partial) DrawPickerFrame(theme, hc, filter_t, optical);
+        if (!partial) DrawPickerFrame(theme, false, filter_t, optical);
         if (partial) dc->PopAxisAlignedClip();
         renderer_.SetFrameDamage(nullptr);
         PULSE_PICKER_TRACE_POINT("main-end-draw-before");
@@ -7202,7 +7200,7 @@ private:
         vm_.tooltip_text.clear();
         ResetSidebarTip();
         if (visible && hwnd_ && compositor_.Dc())
-            renderer_.DrawHoverPreview({}, RendererRect(), MakeTheme(dark_, accent_), IsHighContrast());
+            renderer_.DrawHoverPreview({}, RendererRect(), MakeTheme(dark_, accent_), false);
         return repaint;
     }
 
@@ -10223,11 +10221,6 @@ private:
         case WM_CTLCOLOREDIT: {
             const HDC hdc = reinterpret_cast<HDC>(wparam);
             const HWND edit = reinterpret_cast<HWND>(lparam);
-            if (basic_picker_rendering_ && IsHighContrast()) {
-                SetTextColor(hdc, GetSysColor(COLOR_WINDOWTEXT));
-                SetBkColor(hdc, GetSysColor(COLOR_WINDOW));
-                return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_WINDOW));
-            }
             if (HBRUSH matte = dialog_field::Matte(edit, hdc)) return reinterpret_cast<LRESULT>(matte);
             if (OpticalEditSurface() && edit) {
                 const auto fg = EditForegroundFor(edit);

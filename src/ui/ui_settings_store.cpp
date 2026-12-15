@@ -79,7 +79,7 @@ struct StorePainter {
         if(!Present(r))return;
         // Product tiles (archive_ux_mockup.html): known products carry their own artwork,
         // custom vector packages render inside the gradient tile, others render a white line icon.
-        if(solid&&!IsHighContrast()) { DrawProductTile(dc,r,ProductArtFor(icon),color,icon,custom_icon,&t); return; }
+        if(solid) { DrawProductTile(dc,r,ProductArtFor(icon),color,icon,custom_icon,&t); return; }
         const float rad=((r.right-r.left)>64*s?16:(r.right-r.left)>50*s?14:8)*s;
         p.FillRoundedRect(r,rad,solid?color:WithAlpha(color,.09f));
         const float pad=(r.right-r.left)*.25f;

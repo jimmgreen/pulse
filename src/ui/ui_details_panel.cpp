@@ -113,7 +113,7 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
     }
     if (d.has_selection && (!dm.seen || d.path != dm.path)) {
         const bool rapid = dm.last_change && motion_now_ - dm.last_change < kDetailsRapidMs;
-        dm.sweep_at = dm.seen && !rapid && dm.animations && !IsHighContrast() ? motion_now_ : 0;
+        dm.sweep_at = dm.seen && !rapid && dm.animations && true ? motion_now_ : 0;
         dm.seen = true;
         dm.path = d.path;
         dm.last_change = motion_now_;
@@ -183,7 +183,7 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
         // Vector chevron: icon fonts on some machines lack the right-chevron glyph.
         const bool collapsed = isSectionCollapsed(id);
         const bool sec_glass = painter_.GlassMode();
-        const bool sec_liquid = (glass_style_.Active() && !IsHighContrast());
+        const bool sec_liquid = (glass_style_.Active());
         const D2D1_COLOR_F chev_ink = sec_glass ? theme.text : theme.text_secondary;
         const D2D1_COLOR_F title_ink = sec_liquid ? theme.text : sec_glass
             ? (dark_ui ? MixColor(theme.accent, HexColor(0xFFFFFF), 0.44f)
@@ -220,7 +220,7 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
     };
     auto& controls = glass_style_.Active() ? glass_style_ : painter_.Glass();
     // 液态玻璃：面板里的按钮是柔和的胶囊（浅白底、无描边），和画廊的 clear 按钮一致。
-    const bool liquid_btn = (glass_style_.Active() && !IsHighContrast());
+    const bool liquid_btn = (glass_style_.Active());
     const auto soft_pill = [&](const D2D1_RECT_F& rc, bool hot) {
         const float rr = (std::min)(16.0f * s, 0.5f * (rc.bottom - rc.top));
         const D2D1_COLOR_F f = dark_ui ? D2D1::ColorF(1.0f, 1.0f, 1.0f, hot ? 0.12f : 0.06f)
@@ -271,9 +271,8 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
             draw_text(key, {row.left, row.top, row.left + kw, row.bottom}, compositor_->SmallFormat(), theme.text_secondary);
             draw_text(val, {row.left + kw, row.top, row.right, row.bottom}, compositor_->SmallFormat(), val_color);
         };
-        const bool hc = IsHighContrast();
-        const D2D1_COLOR_F ok_ink = hc ? theme.text : (dark_ui ? HexColor(0x6CCB5F) : HexColor(0x0F7B0F));
-        const D2D1_COLOR_F warn_ink = hc ? theme.text : (dark_ui ? HexColor(0xFCE100) : HexColor(0x9D5D00));
+        const D2D1_COLOR_F ok_ink = (dark_ui ? HexColor(0x6CCB5F) : HexColor(0x0F7B0F));
+        const D2D1_COLOR_F warn_ink = (dark_ui ? HexColor(0xFCE100) : HexColor(0x9D5D00));
 
         if (d.picker_save_to_tray) {
             draw_text(l10n::Get(l10n::StringId::PickerSaveToTrayHeading), layout.heading, compositor_->HeaderFormat(), theme.text);

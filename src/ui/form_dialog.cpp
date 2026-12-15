@@ -29,7 +29,6 @@ constexpr int kHitClose = 1, kHitButton = 10;
 constexpr float kHeadingH = 28.0f, kSubjectH = 56.0f;
 // The accent as a foreground on the dialog surface (lighter in dark mode).
 D2D1_COLOR_F AccentForeground(const Theme& theme) {
-    if (IsHighContrast()) return theme.accent;
     const auto& a = theme.accent;
     return theme.bg.r + theme.bg.g + theme.bg.b < 1.5f
         ? D2D1::ColorF(a.r + (1.0f - a.r) * 0.35f, a.g + (1.0f - a.g) * 0.35f, a.b + (1.0f - a.b) * 0.35f, 1.0f) : a;
@@ -135,7 +134,7 @@ struct FormDialog::Impl : std::enable_shared_from_this<Impl> {
 
     void DrawSubjectArt(D2D1_RECT_F box) {
         auto* dc = compositor.Dc();
-        if (spec.subject_kind == FormDialogSubject::Archive && !IsHighContrast()) {
+        if (spec.subject_kind == FormDialogSubject::Archive) {
             DrawProductTile(dc, box, ProductArt::SevenZip, HexColor(0x527D70), StoreIcon::Box);
             return;
         }
@@ -243,9 +242,8 @@ struct FormDialog::Impl : std::enable_shared_from_this<Impl> {
             CreateFormats();
         }
         if (!compositor.Dc()) return;
-        const bool high_contrast = IsHighContrast();
-        Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark, accent);
-        BeginSurface(compositor, painter, theme, dark, high_contrast, backdrop, scale);
+        Theme theme = MakeTheme(dark, accent);
+        BeginSurface(compositor, painter, theme, dark, false, backdrop, scale);
         // Keep a solid backing under the native child, not across the
         // entire sheet (title, archive subject and footer are composed).
         if (!painter.Glass().Active())

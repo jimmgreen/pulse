@@ -198,13 +198,12 @@ void MainRenderer::DrawColumnStrip(const WindowViewModel& vm, const PaneViewMode
     const ColumnStripView& cs = pane.column_strip;
     const bool has_viewport = strip.viewport.right > strip.viewport.left;
     StripPaneMotion& pm = StripMotionFor(this, pane_index);
-    const bool hc = IsHighContrast();
     if (motion_now_ - pm.animations_checked > 2000 || !pm.animations_checked) {
         pm.animations_checked = motion_now_ ? motion_now_ : 1;
         pm.animations = motion::SystemAnimationsEnabled();
         pm.hover.SetAnimationsEnabled(pm.animations);
     }
-    const bool animate = pm.animations && !hc;
+    const bool animate = pm.animations;
     pm.moving = false;
     // Per column: which folder it shows, when its rows came, and the scroll
     // it is drawn at. Columns that went away are forgotten.
@@ -246,7 +245,7 @@ void MainRenderer::DrawColumnStrip(const WindowViewModel& vm, const PaneViewMode
     {
         const float dt = static_cast<float>((std::min<uint64_t>)(motion_now_ - pm.hover_last, 64));
         pm.hover_last = motion_now_;
-        if (hover_slot && !hc) {
+        if (hover_slot) {
             const StripColumnMotion& cm = pm.columns[hover_slot->id];
             if (pm.hover_alpha <= 0.0f) ++pm.hover_context;  // from nothing: appear in place
             pm.hover_key = static_cast<int64_t>(hover_slot->id) * 1000003 + hover_row;
@@ -271,7 +270,7 @@ void MainRenderer::DrawColumnStrip(const WindowViewModel& vm, const PaneViewMode
                 pm.hover.Hide();
         }
         if (pm.hover.Active(motion_now_) || (pm.hover_alpha > 0.0f && pm.hover_alpha < 1.0f)) pm.moving = true;
-        if (pm.hover_alpha > 0.0f && !hc) {
+        if (pm.hover_alpha > 0.0f) {
             // Under the rows, in the column the pointer is over.
             dc->PushAxisAlignedClip(pm.hover_clip, D2D1_ANTIALIAS_MODE_ALIASED);
             if (!glass_style_.Draw(GlassPart::Hover, pm.hover_rect, true, pm.hover_alpha)) {
@@ -361,7 +360,6 @@ void MainRenderer::DrawColumnStripColumn(const WindowViewModel& vm, const PaneVi
 
     StripPaneMotion& pm = StripMotionFor(this, pane_index);
     StripColumnMotion& cm = pm.columns[column_id];
-    const bool hc = IsHighContrast();
     // Drawn at the eased scroll (hit-testing uses the settled one).
     const float scroll = cm.scroll_init ? cm.scroll_shown : ColumnStripScrollPx(column, view_h);
     const float max_scroll = ColumnStripMaxScrollPx(column, view_h);
@@ -375,7 +373,7 @@ void MainRenderer::DrawColumnStripColumn(const WindowViewModel& vm, const PaneVi
                            vm.hover_pane_index == pane_index && vm.hover_sub_index == column_id;
     const auto& entries = *column.snapshot;
     // The highlight glides between rows of the same folder.
-    const bool glide_highlight = !hc && column.highlight_row >= 0;
+    const bool glide_highlight = column.highlight_row >= 0;
     if (glide_highlight) {
         const D2D1_RECT_F target = StripCell(rc, column.highlight_row, scroll, row_height_, scale_, column_header_height_);
         const D2D1_RECT_F plate = cm.highlight.Update(std::hash<std::wstring>{}(column.path), column.highlight_row,
@@ -402,7 +400,6 @@ void MainRenderer::DrawColumnStripColumn(const WindowViewModel& vm, const PaneVi
                                              rc.right - pad, top + row_height_ - 1.0f * scale_);
         const bool highlighted = row == column.highlight_row;
         // The pane's gliding plate draws the hover (high contrast: here).
-        const bool hovered = hc && hover_col && vm.hover_control_index == row;
         // Cascade: fade in and slide from the left, row by row.
         float fade = 1.0f;
         if (cm.born) {
@@ -417,7 +414,7 @@ void MainRenderer::DrawColumnStripColumn(const WindowViewModel& vm, const PaneVi
                                  D2D1::Matrix3x2F::Translation(-kCascadeSlideDip * scale_ * (1.0f - ease), 0.0f));
         }
         const bool own_highlight = highlighted && !glide_highlight;
-        if (own_highlight || hovered) {
+        if (own_highlight) {
             // The path (high contrast): the selection colours with their bar,
             // so it reads against the system palette.
             ComPtr<ID2D1SolidColorBrush>& br = own_highlight ? brFillSelected_ : brFillHover_;
@@ -430,11 +427,6 @@ void MainRenderer::DrawColumnStripColumn(const WindowViewModel& vm, const PaneVi
                 FillRoundedRect(dc, brAccent_.get(), cell.left + 1.0f * scale_,
                                 cell.top + (cell.bottom - cell.top - bar_h) * 0.5f,
                                 3.0f * scale_, bar_h, 1.5f * scale_);
-            }
-            if (own_highlight && hovered) {
-                MakeBrush(dc, theme.fill_hover, brFillHover_);
-                FillRoundedRect(dc, brFillHover_.get(), cell.left, cell.top, cell.right - cell.left,
-                                cell.bottom - cell.top, theme.radius_control * scale_);
             }
         }
         const float ix = cell.left + 8.0f * scale_;
@@ -457,11 +449,11 @@ void MainRenderer::DrawColumnStripColumn(const WindowViewModel& vm, const PaneVi
             DrawLinkOverlay(ix, iy, icon, theme, hidden_alpha);
         if (IsProtectedSystemEntry(entry.attrs)) DrawProtectedBadge(dc, dest, scale_, theme);
         const D2D1_COLOR_F name_color =
-            IsHighContrast() ? theme.text : HiddenEntryNameColor(entry.attrs, theme, theme.text);
+            HiddenEntryNameColor(entry.attrs, theme, theme.text);
         MakeBrush(dc, WithAlpha(name_color, name_color.a * fade), brText_);
         const float tx = ix + icon + 8.0f * scale_;
         const float chevron_w = entry.is_dir && !empty_folder ? 18.0f * scale_ : 0.0f;
-        DrawTextEndEllipsis(compositor_, highlighted && !hc ? FileNameSemiboldFormat() : compositor_->FileNameFormat(),
+        DrawTextEndEllipsis(compositor_, highlighted && true ? FileNameSemiboldFormat() : compositor_->FileNameFormat(),
                             brText_.get(), entry.name,
                             tx, top, std::max(0.0f, cell.right - tx - chevron_w - 4.0f * scale_),
                             row_height_);

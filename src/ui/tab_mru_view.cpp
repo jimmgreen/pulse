@@ -233,9 +233,8 @@ void TabMruView::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTex
         if (!glass || !glass->Draw(GlassPart::Command, row, true, fade * 0.63f)) fill(row, rr, theme.fill_hover);
     }
     const int sel = std::clamp(data_.selected, 0, count - 1);
-    const bool high_contrast = IsHighContrast();
     // High-contrast foreground and background must select the same row in the same frame.
-    ring_.SetAnimationsEnabled(animations_ && !high_contrast);
+    ring_.SetAnimationsEnabled(animations_);
     {
         const D2D1_RECT_F r = ring_.Update(context_, sel, row_rects_[static_cast<size_t>(sel)], frame_, now, kRingSpring);
         if (ring_.Active(now)) moving = true;
@@ -246,19 +245,18 @@ void TabMruView::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTex
         }
     }
 
-    const auto highlight_ink = high_contrast ? ColorFromRef(GetSysColor(COLOR_HIGHLIGHTTEXT)) : theme.text;
+    const auto highlight_ink = theme.text;
     for (int i = 0; i < count; ++i) {
         const D2D1_RECT_F r = row_rects_[static_cast<size_t>(i)];
-        const bool highlighted = high_contrast && (i == sel || (open_ && i == hover_));
-        const auto primary_ink = highlighted ? highlight_ink : theme.text;
-        const auto secondary_ink = highlighted ? highlight_ink : theme.text_secondary;
-        const auto folder_ink = highlighted ? highlight_ink : theme.icon_folder;
+        const auto primary_ink = theme.text;
+        const auto secondary_ink = theme.text_secondary;
+        const auto folder_ink = theme.icon_folder;
         const TabMruRow& row = data_.rows[static_cast<size_t>(i)];
         float x = r.left + 12.0f * s;
         const float cy = (r.top + r.bottom) * 0.5f;
         // Folder: back tab + body, in the folder colour.
         const float fw = 22.0f * s, fh = 19.0f * s, fy = cy - fh * 0.5f;
-        fill(D2D1::RectF(x, fy, x + fw * 0.45f, fy + fh * 0.4f), 2.0f * s, highlighted ? folder_ink : Solid(Fade(folder_ink, 0.75f), theme.bg));
+        fill(D2D1::RectF(x, fy, x + fw * 0.45f, fy + fh * 0.4f), 2.0f * s, Solid(Fade(folder_ink, 0.75f), theme.bg));
         fill(D2D1::RectF(x, fy + fh * 0.18f, x + fw, fy + fh), 2.5f * s, folder_ink);
         x += fw + 12.0f * s;
         float right = r.right - 12.0f * s;

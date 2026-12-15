@@ -2232,16 +2232,14 @@ void ExtensionTreeView::SetTheme(bool dark, D2D1_COLOR_F accent, float scale) {
     auto &self = *impl_;
     if (!std::isfinite(scale) || scale <= 0 || scale > 8)
         return;
-    HIGHCONTRASTW contrast{};
-    contrast.cbSize = sizeof(contrast);
-    SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0);
-    bool high_contrast = (contrast.dwFlags & HCF_HIGHCONTRASTON) != 0;
+    // System high contrast no longer switches the tree to a separate look.
+    const bool high_contrast = false;
     if (self.font && self.dark == dark && self.scale == scale && self.high_contrast == high_contrast &&
         self.accent.r == accent.r && self.accent.g == accent.g && self.accent.b == accent.b &&
         self.accent.a == accent.a)
         return;
     self.accent = accent;
-    self.theme = high_contrast ? MakeHighContrastTheme() : self.theme_override ? *self.theme_override : MakeTheme(dark, accent);
+    self.theme = self.theme_override ? *self.theme_override : MakeTheme(dark, accent);
     if (self.ready) {
         self.compositor.RecreateTextFormats(scale);
         self.painter.SetScale(scale);

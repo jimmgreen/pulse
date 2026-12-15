@@ -630,7 +630,7 @@ void SyncSettingsPagesHost(AppState& owner, const ui::WindowViewModel& vm) {
     lkey.inset_right = vm.settings_inset_right;
     lkey.font_scale = vm.settings_ui_font_scale;
     lkey.window_effect = vm.window_effect;
-    lkey.high_contrast = ui::IsHighContrast();
+    lkey.high_contrast = false;
     lkey.language = owner.appPrefs.language;
     lkey.search_empty = vm.settings_search_query.empty();
     lkey.title_empty = vm.native_settings_title.empty();

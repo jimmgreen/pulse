@@ -209,7 +209,7 @@ bool MainRenderer::EnsureEmptyStateSvg() {
 }
 
 bool MainRenderer::DrawEmptyStateSvg(const D2D1_RECT_F& bounds, float opacity) {
-    if (glass_style_.Active() && !IsHighContrast()) {
+    if (glass_style_.Active()) {
         // 液态玻璃：插图按同一套玻璃重画（pulse_glass_controls 的 emptyart），不再用扁平的 SVG。
         const float aw = std::min(std::max(0.0f, bounds.right - bounds.left), 280.0f * scale_);
         if (aw > 1.0f) {
@@ -272,7 +272,7 @@ bool MainRenderer::EnsureNoSelectionSvg() {
 }
 
 bool MainRenderer::DrawNoSelectionSvg(const D2D1_RECT_F& bounds, float opacity) {
-    if (glass_style_.Active() && !IsHighContrast()) {
+    if (glass_style_.Active()) {
         // 液态玻璃：「未选择」插图与空文件夹同一套玻璃（emptyart 的 stops 1 变体），按 320:240 放进版面框。
         const float bw = std::max(0.0f, bounds.right - bounds.left), bh = std::max(0.0f, bounds.bottom - bounds.top);
         const float aw = std::min(bw, bh * 320.0f / 240.0f);
@@ -1068,7 +1068,7 @@ void MainRenderer::DrawDriveOverview(const PaneViewModel& pane, const D2D1_RECT_
     IDWriteTextFormat* title_fmt = NameSemiboldFormat();
     if (!factory || !small_fmt || !title_fmt) return;
     const float radius = 8.0f * scale_;
-    const bool lg_kit = glass_style_.Active() && !IsHighContrast();
+    const bool lg_kit = glass_style_.Active();
     if (!(lg_kit && glass_style_.Widget(GlassWidget::Card, card, {}))) {
         painter_.FillRoundedRect(card, radius, theme.surface_card);
         painter_.StrokeRoundedRect(card, radius, theme.stroke_card);
@@ -2244,7 +2244,7 @@ bool MainRenderer::PointInItemGrip(const PaneViewModel& vm, const D2D1_RECT_F& f
             case ColumnKind::Type: {
                 text = e.type_text;
                 const auto chip = vm.is_changes ? std::wstring() : TypeChipLabel(e.name,e.is_dir);
-                const float shift = vm.dup_chips ? 8.0f*scale_ : !chip.empty() && TypeChipWidthDip(chip)*scale_ < width*0.6f && !IsHighContrast() ? TypeChipWidthDip(chip)*scale_ : 0.0f;
+                const float shift = vm.dup_chips ? 8.0f*scale_ : !chip.empty() && TypeChipWidthDip(chip)*scale_ < width*0.6f && true ? TypeChipWidthDip(chip)*scale_ : 0.0f;
                 if (shift > 0 && hit_text(chip,left,shift)) return true;
                 left += shift; width -= shift; break;
             }
@@ -2392,7 +2392,7 @@ int MainRenderer::TreeMoreActionAt(const PaneViewModel& vm, const D2D1_RECT_F& f
 }
 ID2D1Effect* MainRenderer::IconDesaturateEffect(float saturation, float opacity) {
     auto* dc = compositor_ ? compositor_->Dc() : nullptr;
-    if (!dc || IsHighContrast()) return nullptr;
+    if (!dc) return nullptr;
     if (icon_color_matrix_dc_ != dc) {
         icon_color_matrix_.reset();
         icon_color_matrix_dc_ = dc;
@@ -2487,7 +2487,7 @@ void MainRenderer::DrawSplitHeaderFolderIcon(const D2D1_RECT_F& rc, float focus_
     ID2D1PathGeometry* front = empty_folder_geometry_[1].get();
     if (!back || !front) return;
     const float t = std::clamp(focus_t, 0.0f, 1.0f);
-    const float opacity = IsHighContrast() ? 1.0f : (0.55f + 0.45f * t);
+    const float opacity = (0.55f + 0.45f * t);
     D2D1_MATRIX_3X2_F previous{};
     dc->GetTransform(&previous);
     dc->SetTransform(D2D1::Matrix3x2F::Scale(size / 24.0f, size / 24.0f) *
@@ -2499,26 +2499,16 @@ void MainRenderer::DrawSplitHeaderFolderIcon(const D2D1_RECT_F& rc, float focus_
                                              D2D1::IdentityMatrix(), opacity, nullptr,
                                              D2D1_LAYER_OPTIONS1_NONE), nullptr);
     }
-    if (IsHighContrast()) {
-        const float stroke = std::max(1.0f, scale_) * 24.0f / size;
-        MakeBrush(dc, theme.text, brEmptyFolder_);
-        dc->DrawGeometry(back, brEmptyFolder_.get(), stroke);
-        MakeBrush(dc, theme.bg, brEmptyFolder_);
-        dc->FillGeometry(front, brEmptyFolder_.get());
-        MakeBrush(dc, theme.text, brEmptyFolder_);
-        dc->DrawGeometry(front, brEmptyFolder_.get(), stroke);
-    } else {
-        // A theme pack's place tone replaces the amber of the focused pane's folder.
-        const int32_t place_rgb = CurrentLookIconTone(static_cast<size_t>(command_icons::Tone::Place));
-        const D2D1_COLOR_F place = HexColor(place_rgb >= 0 ? static_cast<uint32_t>(place_rgb) : 0xFFC54Du);
-        const D2D1_COLOR_F back_place = place_rgb >= 0 ? MixColor(place, HexColor(0x000000), 0.18f) : HexColor(0xE9A823);
-        const D2D1_COLOR_F back_col = MixColor(HexColor(0x8C8C8C), back_place, t);
-        const D2D1_COLOR_F front_col = MixColor(HexColor(0xB5B5B5), place, t);
-        MakeBrush(dc, back_col, brEmptyFolder_);
-        dc->FillGeometry(back, brEmptyFolder_.get());
-        MakeBrush(dc, front_col, brEmptyFolder_);
-        dc->FillGeometry(front, brEmptyFolder_.get());
-    }
+    // A theme pack's place tone replaces the amber of the focused pane's folder.
+    const int32_t place_rgb = CurrentLookIconTone(static_cast<size_t>(command_icons::Tone::Place));
+    const D2D1_COLOR_F place = HexColor(place_rgb >= 0 ? static_cast<uint32_t>(place_rgb) : 0xFFC54Du);
+    const D2D1_COLOR_F back_place = place_rgb >= 0 ? MixColor(place, HexColor(0x000000), 0.18f) : HexColor(0xE9A823);
+    const D2D1_COLOR_F back_col = MixColor(HexColor(0x8C8C8C), back_place, t);
+    const D2D1_COLOR_F front_col = MixColor(HexColor(0xB5B5B5), place, t);
+    MakeBrush(dc, back_col, brEmptyFolder_);
+    dc->FillGeometry(back, brEmptyFolder_.get());
+    MakeBrush(dc, front_col, brEmptyFolder_);
+    dc->FillGeometry(front, brEmptyFolder_.get());
     if (layered) dc->PopLayer();
     dc->SetTransform(previous);
 }
@@ -2615,7 +2605,6 @@ void MainRenderer::DrawEmptyFolderIcon(float x, float y, float size, const Theme
     // Theme has no dark flag: light text means a dark surface.
     const auto& ink = theme.text;
     const bool dark = 0.2126f * ink.r + 0.7152f * ink.g + 0.0722f * ink.b > 0.5f;
-    const bool contrast = IsHighContrast();
     D2D1_MATRIX_3X2_F previous;
     dc->GetTransform(&previous);
     dc->SetTransform(D2D1::Matrix3x2F::Scale(size / unit, size / unit) *
@@ -2627,24 +2616,13 @@ void MainRenderer::DrawEmptyFolderIcon(float x, float y, float size, const Theme
                                              D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                                              D2D1::IdentityMatrix(), opacity, nullptr,
                                              D2D1_LAYER_OPTIONS1_NONE), nullptr);
-    if (contrast) {
-        // High contrast: system colors only, outline in the text color.
-        const float stroke = std::max(1.0f, scale_) * unit / size;
-        MakeBrush(dc, ink, brEmptyFolder_);
-        dc->DrawGeometry(back, brEmptyFolder_.get(), stroke);
-        MakeBrush(dc, theme.bg, brEmptyFolder_);
-        dc->FillGeometry(front, brEmptyFolder_.get());
-        MakeBrush(dc, ink, brEmptyFolder_);
-        dc->DrawGeometry(front, brEmptyFolder_.get(), stroke);
-    } else {
-        MakeBrush(dc, D2D1::ColorF(dark ? 0x5F6E88 : 0x7F8DA6), brEmptyFolder_);
-        dc->FillGeometry(back, brEmptyFolder_.get());
-        MakeBrush(dc, D2D1::ColorF(dark ? 0x8090AB : 0xA3AFC3), brEmptyFolder_);
-        dc->FillGeometry(front, brEmptyFolder_.get());
-        if (large) {
-            MakeBrush(dc, D2D1::ColorF(dark ? 0x9AA8C0 : 0xC3CCDA, 0.7f), brEmptyFolder_);
-            dc->DrawLine({13.0f, 37.2f}, {83.0f, 37.2f}, brEmptyFolder_.get(), 1.6f);
-        }
+    MakeBrush(dc, D2D1::ColorF(dark ? 0x5F6E88 : 0x7F8DA6), brEmptyFolder_);
+    dc->FillGeometry(back, brEmptyFolder_.get());
+    MakeBrush(dc, D2D1::ColorF(dark ? 0x8090AB : 0xA3AFC3), brEmptyFolder_);
+    dc->FillGeometry(front, brEmptyFolder_.get());
+    if (large) {
+        MakeBrush(dc, D2D1::ColorF(dark ? 0x9AA8C0 : 0xC3CCDA, 0.7f), brEmptyFolder_);
+        dc->DrawLine({13.0f, 37.2f}, {83.0f, 37.2f}, brEmptyFolder_.get(), 1.6f);
     }
     if (layered) dc->PopLayer();
     dc->SetTransform(previous);
@@ -3215,11 +3193,8 @@ PreviewDrawResult MainRenderer::DrawEntryThumbnail(ID2D1DeviceContext* dc,
         const bool drive_root = (entry.path.size() == 3 && entry.path[1] == L':') ||
             (entry.path.size() == 7 && entry.path.starts_with(L"\\\\?\\") && entry.path[5] == L':');
         // An icon theme's folder (主题包 文件图标) stays its own, as a contents thumbnail does.
-        const bool card = folder_card_style_ && grid && !entry.is_link && !entry.record_only && !drive_root &&
-                          !IsHighContrast() && !icon_theme_cache_.Covers(entry.name, true);
-        if (!card && (!folder_thumbnails_enabled_ || !grid || entry.is_link || entry.record_only ||
-                      entry.cloud_recall || drive_root || IsHighContrast() ||
-                      icon_theme_cache_.Covers(entry.name, true)))  // an icon theme's folder stays its own
+        const bool card = folder_card_style_ && grid && !entry.is_link && !entry.record_only && !drive_root && !icon_theme_cache_.Covers(entry.name, true);
+        if (!card && (!folder_thumbnails_enabled_ || !grid || entry.is_link || entry.record_only || entry.cloud_recall || drive_root || icon_theme_cache_.Covers(entry.name, true)))  // an icon theme's folder stays its own
             return PreviewDrawResult::Failed;
         // Folder composites need only their on-screen resolution. In particular
         // a 96 px large icon should not consume a 256 px CPU+GPU cache slot.
@@ -3376,11 +3351,10 @@ void MainRenderer::DrawLinkOverlay(float x, float y, float size, const Theme& th
     const float label_width = label.empty() ? 0.0f :
         MeasureLayoutText(compositor_, compositor_->DwriteFactory(), compositor_->SmallFormat(), label) + 8.0f * scale_;
     const auto bounds = LinkPillRect(ink, edge, std::max(ink.left + edge, right_limit), label_width, expansion);
-    const auto background = IsHighContrast() ? theme.bg : theme.accent;
+    const auto background = theme.accent;
     // Accent palettes can contain pale colors: preserve readable contrast.
     const float luminance = 0.2126f * background.r + 0.7152f * background.g + 0.0722f * background.b;
-    const auto foreground = IsHighContrast() ? theme.text :
-        D2D1::ColorF(luminance > 0.62f ? 0x15253B : 0xFFFFFF);
+    const auto foreground = D2D1::ColorF(luminance > 0.62f ? 0x15253B : 0xFFFFFF);
     const bool had_fill = brFillInput_.get() != nullptr;
     const auto previous_fill = had_fill ? brFillInput_->GetColor() : theme.fill_input;
     const auto plate = D2D1::RoundedRect(bounds, edge * 0.5f, edge * 0.5f);
@@ -3472,7 +3446,7 @@ void MainRenderer::DrawThumbnailBadges(const ListEntryView& entry, const D2D1_RE
         MakeBrush(dc, D2D1::ColorF(0, 0.22f), brFillInput_);
         dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(plate_rect.left, plate_rect.top + drop,
             plate_rect.right, plate_rect.bottom + drop), radius, radius), brFillInput_.get());
-        MakeBrush(dc, IsHighContrast() ? theme.bg : WithAlpha(theme.bg, 0.96f), brFillInput_);
+        MakeBrush(dc, WithAlpha(theme.bg, 0.96f), brFillInput_);
         dc->FillRoundedRectangle(D2D1::RoundedRect(plate_rect, radius, radius), brFillInput_.get());
         if (icon.needs_plate) {
             const float inner = std::max(0.0f, radius - ring);
@@ -3493,9 +3467,9 @@ void MainRenderer::DrawThumbnailBadges(const ListEntryView& entry, const D2D1_RE
             const float right = std::round(artwork.right - std::max(0.0f, inset));
             const float bottom = std::round(artwork.bottom - std::max(0.0f, inset));
             const auto chip = D2D1::RectF(right - chip_w, bottom - chip_h, right, bottom);
-            MakeBrush(dc, IsHighContrast() ? theme.bg : D2D1::ColorF(0, 0.6f), brFillInput_);
+            MakeBrush(dc, D2D1::ColorF(0, 0.6f), brFillInput_);
             dc->FillRoundedRectangle(D2D1::RoundedRect(chip, 4.0f * scale_, 4.0f * scale_), brFillInput_.get());
-            MakeBrush(dc, IsHighContrast() ? theme.text : D2D1::ColorF(0xFFFFFF), brFillInput_);
+            MakeBrush(dc, D2D1::ColorF(0xFFFFFF), brFillInput_);
             const auto previous_alignment = format->GetParagraphAlignment();
             format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             DrawTextEndEllipsis(compositor_, format, brFillInput_.get(), icon.format_label,
@@ -3601,12 +3575,11 @@ void MainRenderer::DrawCloudBadge(const ListEntryView& entry, const D2D1_RECT_F&
     dc->FillEllipse(circle, brFillInput_.get());
     MakeBrush(dc, WithAlpha(theme.text, 0.16f * opacity), brFillInput_);
     dc->DrawEllipse(circle, brFillInput_.get(), std::max(1.0f, scale_));
-    const D2D1_COLOR_F ink = IsHighContrast() ? theme.text : look.ink;
+    const D2D1_COLOR_F ink = look.ink;
     DrawIconText(left, top, d, d, look.glyph, L"", WithAlpha(ink, opacity), 0.62f);
 }
 
 D2D1_COLOR_F MainRenderer::ExtensionToneInk(uint32_t tone, const Theme& theme, D2D1_COLOR_F normal) const {
-    if (IsHighContrast()) return tone == 0 || tone == 1 ? normal : theme.text;
     switch (tone) {   // PULSE_COLUMN_TONE_*
     case 1: {         // muted
         D2D1_COLOR_F c = theme.text_disabled;
@@ -3622,7 +3595,6 @@ D2D1_COLOR_F MainRenderer::ExtensionToneInk(uint32_t tone, const Theme& theme, D
 
 D2D1_COLOR_F MainRenderer::ExtensionDecoratorInk(uint32_t tone, uint32_t rgb, const Theme& theme,
                                                  D2D1_COLOR_F normal) const {
-    if (IsHighContrast()) return tone == 0 || tone == 1 ? normal : theme.text;
     if (tone == kDecoratorToneRgb) return HexColor(rgb);
     return ExtensionToneInk(tone, theme, normal);
 }
@@ -3694,7 +3666,7 @@ void MainRenderer::DrawEntryIcon(const ListEntryView& entry, float x, float y, f
                                  bool is_open) {
     const auto dest = D2D1::RectF(x, y, x + size, y + size);
     const auto desat_color = [&](D2D1_COLOR_F c) {
-        if (saturation >= 0.999f || IsHighContrast()) return c;
+        if (saturation >= 0.999f) return c;
         const float lum = 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b;
         const float a = c.a;
         D2D1_COLOR_F out = MixColor(D2D1::ColorF(lum, lum, lum, 1.0f), c, saturation);
@@ -3991,7 +3963,7 @@ void MainRenderer::DrawMorphFrom(const PaneViewModel& vm, const motion::ViewMorp
                 case ColumnKind::Type: {
                     const std::wstring chip = vm.is_changes ? std::wstring() : TypeChipLabel(e.name, e.is_dir);
                     const float chipW = TypeChipWidthDip(chip) * scale_;
-                    const float shift = !chip.empty() && chipW < avail * 0.6f && !IsHighContrast() ? chipW : 0.0f;
+                    const float shift = !chip.empty() && chipW < avail * 0.6f && true ? chipW : 0.0f;
                     draw(e.type_text, left + shift, avail - shift, DWRITE_TEXT_ALIGNMENT_LEADING);
                     break;
                 }
@@ -4113,8 +4085,7 @@ void MainRenderer::DrawSpringRing(ID2D1DeviceContext* dc, const D2D1_RECT_F& ico
 // badge, a magnet snap flashes a guide along the divider.
 void MainRenderer::DrawSplitterKnob(int index, const SplitterView& sp, bool hovered, bool pressed,
                                     bool dark, const Theme& theme) {
-    if (index < 0 || index >= static_cast<int>(splitter_knobs_.size()) || !compositor_ ||
-        !compositor_->Dc() || IsHighContrast())
+    if (index < 0 || index >= static_cast<int>(splitter_knobs_.size()) || !compositor_ || !compositor_->Dc())
         return;
     auto* dc = compositor_->Dc();
     SplitterKnobMotion& m = splitter_knobs_[static_cast<size_t>(index)];
@@ -4209,7 +4180,7 @@ void MainRenderer::DrawPane(const WindowViewModel& vm, const D2D1_RECT_F& rect, 
     const bool target_want = !embedded_ && vm.pane_slots.size() > 1 && vm.layout_controls.zoom_index < 0 &&
                              (vm.toolbar_hovered || IsToolbarCommandRegion(vm.hover_region));
     const float target_goal = target_want ? 1.0f : 0.0f;
-    if (!split_target_primed_ || !motion::SystemAnimationsEnabled() || IsHighContrast()) {
+    if (!split_target_primed_ || !motion::SystemAnimationsEnabled()) {
         split_target_t_ = target_goal;
         split_target_primed_ = true;
         split_target_last_ms_ = motion_now_;
@@ -4247,12 +4218,11 @@ void MainRenderer::DrawPane(const WindowViewModel& vm, const D2D1_RECT_F& rect, 
                                   vm.hover_control_index == i) || on_swap;
             spec.state.pressed = vm.splitter_pressed && spec.state.hovered;
             const bool split_dark = ThemeIsDark(theme);
-            if (IsHighContrast()) painter_.DrawSplitter(spec);
             DrawSplitterKnob(i, sp, spec.state.hovered && !on_swap, spec.state.pressed, split_dark, theme);
             if (spec.state.hovered && !vm.splitter_pressed && sp.swap_rect.right > sp.swap_rect.left &&
                 compositor_ && compositor_->Dc()) {
                 auto* dc = compositor_->Dc();
-                const D2D1_COLOR_F accent_ink = (!IsHighContrast() && split_dark)
+                const D2D1_COLOR_F accent_ink = (split_dark)
                     ? MixColor(theme.accent, HexColor(0xFFFFFF), 0.28f) : theme.accent;
                 const float r = (sp.swap_rect.right - sp.swap_rect.left) * 0.5f;
                 const auto disc = D2D1::Ellipse(D2D1::Point2F(sp.swap_rect.left + r, sp.swap_rect.top + r), r, r);
@@ -4466,7 +4436,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
 
     const bool split = !embedded_ && (vm.pane_slots.size() > 1 || vm.layout_controls.pane_names.size() > 1);
     const bool multi_pane = !embedded_ && vm.pane_slots.size() > 1 && vm.layout_controls.zoom_index < 0;
-    const bool glass_pane = (!embedded_ || external_glass_backdrop_) && glass_backdrop_active_ && !IsHighContrast();
+    const bool glass_pane = (!embedded_ || external_glass_backdrop_) && glass_backdrop_active_;
     // The native surface includes the pane title. Its text and hit rectangles
     // continue to use the same pane_header_height_ and scroll origin.
     const bool native_card = glass_style_.Active() && !glass_pane && pane_alpha_ < 0.0f;
@@ -4526,16 +4496,14 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
 
     const D2D1_COLOR_F accent_ink = glass_pane
         ? GlassAccentInk(theme.accent, dark_ui)
-        : ((!IsHighContrast() && dark_ui)
+        : ((dark_ui)
             ? MixColor(theme.accent, HexColor(0xFFFFFF), 0.28f) : theme.accent);
     D2D1_COLOR_F hdr_accent_ink = glass_pane
         ? GlassAccentInk(hdr_theme.accent, hdr_dark)
         : accent_ink;
-    const D2D1_COLOR_F line_color = IsHighContrast() ? theme.stroke_card
-        : glass_pane ? theme.stroke_card
+    const D2D1_COLOR_F line_color = glass_pane ? theme.stroke_card
         : D2D1::ColorF(dark_ui ? 1.0f : 0.0f, dark_ui ? 1.0f : 0.0f, dark_ui ? 1.0f : 0.0f, 0.085f);
-    const D2D1_COLOR_F line2_color = IsHighContrast() ? theme.stroke_divider
-        : glass_pane ? theme.stroke_divider
+    const D2D1_COLOR_F line2_color = glass_pane ? theme.stroke_divider
         : D2D1::ColorF(dark_ui ? 1.0f : 0.0f, dark_ui ? 1.0f : 0.0f, dark_ui ? 1.0f : 0.0f, dark_ui ? 0.05f : 0.055f);
     const auto lerp_rgba = [](const D2D1_COLOR_F& a, const D2D1_COLOR_F& b, float t) noexcept {
         const float oa = a.a + (b.a - a.a) * t;
@@ -4556,7 +4524,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
         auto& pm = split_pane_motion_[static_cast<size_t>(pane_index) % split_pane_motion_.size()];
         const float focus_goal = focused ? 1.0f : 0.0f;
         const float hover_goal = (vm.hover_pane_index == pane_index) ? 1.0f : 0.0f;
-        if (!pm.primed || motion_now_ == 0 || !motion::SystemAnimationsEnabled() || IsHighContrast()) {
+        if (!pm.primed || motion_now_ == 0 || !motion::SystemAnimationsEnabled()) {
             pm.focus_t = focus_goal;
             pm.hover_t = hover_goal;
             pm.primed = true;
@@ -4584,7 +4552,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
 
     const float card_radius = (native_card ? 25.0f : glass_pane ? 12.0f :
         split ? 10.0f : theme.radius_control) * scale_;
-    if (multi_pane && focus_t > 0.004f && !IsHighContrast()) {
+    if (multi_pane && focus_t > 0.004f) {
         // Active card elevation (--shadow) and outer accent halo (3px -> 4px on toolbar hover),
         // drawn before PushAxisAlignedClip(bounds) so the outer ring and drop shadow are unclipped.
         const float contact_alpha = (dark_ui ? 0.22f : 0.045f) * focus_t;
@@ -4623,7 +4591,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
     // avoid painting an opaque slab over it (only gently dim inactive split panes).
     const bool pane_cut = pane_alpha_ >= 0.0f && !glass_pane;
     const D2D1_COLOR_F dim_card = MixColor(theme.surface_card, theme.bg, dark_ui ? 0.45f : 0.62f);
-    const D2D1_COLOR_F resolved_card_rgb = (multi_pane && dim_inactive_panes_ && !IsHighContrast())
+    const D2D1_COLOR_F resolved_card_rgb = (multi_pane && dim_inactive_panes_)
         ? MixColor(dim_card, theme.surface_card, focus_t)
         : theme.surface_card;
     if (glass_pane || styled) {
@@ -4636,7 +4604,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
         }
     } else {
         D2D1_COLOR_F card_paint = pane_cut ? pane_color_ : WithAlpha(resolved_card_rgb, card_alpha_);
-        if (pane_cut && multi_pane && dim_inactive_panes_ && !IsHighContrast()) {
+        if (pane_cut && multi_pane && dim_inactive_panes_) {
             const D2D1_COLOR_F dim_cut = MixColor(pane_color_, theme.bg, dark_ui ? 0.40f : 0.55f);
             card_paint = WithAlpha(MixColor(dim_cut, pane_color_, focus_t), pane_alpha_);
         }
@@ -4654,7 +4622,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
         ~TextBgScope() { slot = saved; }
     } text_bg_scope{text_background_, text_background_};
     Theme pane_theme = theme;
-    if (multi_pane && !IsHighContrast() && !glass_pane) {
+    if (multi_pane && !glass_pane) {
         pane_theme.bg = resolved_card_rgb;
         text_background_ = resolved_card_rgb;
     }
@@ -4668,7 +4636,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
     const D2D1_RECT_F detailsRc = PaneDetailsRect(bounds, 1.0f, pane.size_control);
     const D2D1_RECT_F wallRc = PaneWallRect(pane, bounds);
     if (split) {
-        if (focus_t > 0.004f && !IsHighContrast()) {
+        if (focus_t > 0.004f) {
             const D2D1_GRADIENT_STOP stops[2] = {
                 {0.0f, WithAlpha(accent_ink, 0.075f * focus_t)},
                 {1.0f, WithAlpha(accent_ink, 0.035f * focus_t)},
@@ -4745,7 +4713,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
         const float textWidth = (titleBadge.right > titleBadge.left ? titleBadge.left - 4 * scale_ : textRight) - textLeft;
         const auto title_ink = glass_pane
             ? hdr_theme.text
-            : ((!embedded_ || external_glass_backdrop_) && vm.window_effect == WindowEffect::LiquidGlass && !IsHighContrast()
+            : ((!embedded_ || external_glass_backdrop_) && vm.window_effect == WindowEffect::LiquidGlass && true
                 ? GlassPaneTitleInk({textLeft,y,textLeft+textWidth,y+pane_header_height_},dark_ui,theme.text) : theme.text);
         MakeBrush(dc, title_ink, brText_);
         if (!sizePopup && !AddressTitleStyle()) {  // 标题式地址栏 already names the folder
@@ -4757,7 +4725,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
     }
 
     const float controlsOpacity = split
-        ? (multi_pane && dim_inactive_panes_ && !IsHighContrast() ? 0.45f + 0.55f * (std::max)(focus_t, hover_t) : 1.0f)
+        ? (multi_pane && dim_inactive_panes_ && true ? 0.45f + 0.55f * (std::max)(focus_t, hover_t) : 1.0f)
         : std::clamp(pane.header_controls_opacity, 0.0f, 1.0f);
     if (glass_pane && !split) {
         hdr_theme = hdr_right_theme_storage;
@@ -4853,7 +4821,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
                 const D2D1_RECT_F pill_rc = D2D1::RectF(block.left + 1.0f * scale_, pill_top,
                                                         block.right - 1.0f * scale_, pill_top + pill_h);
                 const float pill_r = 5.0f * scale_;
-                if (!IsHighContrast() && !glass_pane) {
+                if (!glass_pane) {
                     MakeBrush(dc, D2D1::ColorF(0.0f, 0.0f, 0.0f, dark_ui ? 0.22f : 0.06f), brFillHover_);
                     dc->FillRoundedRectangle(D2D1::RoundedRect(
                         D2D1::RectF(pill_rc.left, pill_rc.top + 1.0f * scale_, pill_rc.right, pill_rc.bottom + 1.0f * scale_),
@@ -5302,8 +5270,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
                 cols_cache.count = col_count;
                 cols_cache.rows_top = rows_top;
                 cols_cache.rows_bottom = rows_bottom;
-                const bool use_group_ink = external_glass_backdrop_ && flyout_settings_.rate != 0 &&
-                    pane.view_mode == ViewMode::Details && !IsHighContrast() && glass_luma_grid_.Valid();
+                const bool use_group_ink = external_glass_backdrop_ && flyout_settings_.rate != 0 && pane.view_mode == ViewMode::Details && glass_luma_grid_.Valid();
                 if (use_group_ink) {
                     // Use stationary column geometry, not per-row text. The
                     // filename's leading footprint must not be outvoted by
@@ -5397,7 +5364,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
                 // the header does not become opaque by stacking the same tint twice;
                 // otherwise blend over the existing card, never making it clearer.
                 // As the card's top row (the strip above is on the sheet) it follows the card's corners.
-                MakeBrush(dc, pane_cut ? pane_color_ : WithAlpha(theme.fill_input, (glass_style_.Active() && !IsHighContrast()) ? 0.0f : theme.fill_input.a * card_alpha_),
+                MakeBrush(dc, pane_cut ? pane_color_ : WithAlpha(theme.fill_input, (glass_style_.Active()) ? 0.0f : theme.fill_input.a * card_alpha_),
                           brFillInput_);
                 if (pane_cut) dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
                 if (std::abs(y - card_top) < 0.5f && std::abs(x - pane_rect.left) < 0.5f) {
@@ -5440,7 +5407,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
                 ? active_pane_glass_cols_->themes[0] : pane_theme;
             MakeBrush(dc, glass_pane ? check_t.accent : accent_ink, brTagDot_);
             DrawItemCheckBox(painter_.Glass(), dc, brTagDot_.get(), roundCapStroke_.get(), box, scale_,
-                             check_t, IsHighContrast(),
+                             check_t, false,
                              picked == 0 ? 0 : picked >= total ? 1 : 2, hot, 1.0f, 1.0f);
         }
         int col_header_idx = 0;
@@ -5460,13 +5427,13 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
             const D2D1_COLOR_F col_ink = split
                 ? (active ? lerp_rgba(ct.text_secondary, ct.text, focus_t)
                           : lerp_rgba(ct.text_disabled, ct.text_secondary, focus_t))
-                : (glass_style_.Active() && !IsHighContrast()) ? (active ? ct.text : ct.text_secondary)   // 画廊表头：灰色小字，当前排序列加深
+                : (glass_style_.Active()) ? (active ? ct.text : ct.text_secondary)   // 画廊表头：灰色小字，当前排序列加深
                 : (active ? ct.accent : ct.text);
             MakeBrush(dc, col_ink, brText_);
             IDWriteTextFormat* fmt = split
                 ? (active ? (compositor_->TabActiveFormat() ? compositor_->TabActiveFormat() : compositor_->HeaderFormat())
                           : (compositor_->TabFormat() ? compositor_->TabFormat() : compositor_->FileNameFormat()))
-                : ((glass_style_.Active() && !IsHighContrast()) && compositor_->SmallFormat() ? compositor_->SmallFormat() : compositor_->HeaderFormat());
+                : ((glass_style_.Active()) && compositor_->SmallFormat() ? compositor_->SmallFormat() : compositor_->HeaderFormat());
             const float textInset = 8.0f * scale_;
             const float lead = col == SortColumn::Name ? nameLead : 0.0f;
             const float contentLeft = cx + textInset + lead;
@@ -5502,7 +5469,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
                              pane.sort_direction == SortDirection::Asc
                                  ? kIconChevronUp : kIconChevronDown,
                              pane.sort_direction == SortDirection::Asc ? L"^" : L"v",
-                             split || (glass_style_.Active() && !IsHighContrast()) ? col_ink : ct.accent, 0.75f);
+                             split || (glass_style_.Active()) ? col_ink : ct.accent, 0.75f);
             }
             fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             cx += cw;
@@ -5611,8 +5578,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
                      2.0f * scale_, column_header_height_ - 8.0f * scale_);
         }
         // Width badge while a divider is dragged (motion v2 "colresize").
-        if (vm.column_resize_pressed && vm.hover_pane_index == pane_index && active_divider >= 0 &&
-            !IsHighContrast()) {
+        if (vm.column_resize_pressed && vm.hover_pane_index == pane_index && active_divider >= 0) {
             const float x0 = active_divider == 0 ? columns.left : columns.DividerX(active_divider - 1);
             const float wpx = columns.DividerX(active_divider) - x0;
             auto& b = col_badge_;
@@ -5743,9 +5709,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
 
     D2D1_COLOR_F frameColor = CardFrameColor(theme, dark_ui, pane_alpha_ >= 0.0f ? pane_alpha_ : card_alpha_);
     if (split) {
-        if (IsHighContrast()) {
-            frameColor = focused ? theme.accent : theme.stroke_card;
-        } else if (target && !focused) {
+        if (target && !focused) {
             frameColor = WithAlpha(accent_ink, 0.45f);
         } else {
             frameColor = lerp_rgba(line_color, WithAlpha(accent_ink, 0.55f), focus_t);
@@ -5753,10 +5717,10 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
     } else if (glass_pane || styled) {
         frameColor = target ? WithAlpha(accent_ink, 0.34f) : D2D1::ColorF(0, 0.0f);
     } else {
-        if (focused) frameColor = IsHighContrast() ? theme.accent : WithAlpha(theme.accent, 0.24f);
+        if (focused) frameColor = WithAlpha(theme.accent, 0.24f);
         else if (target) frameColor = WithAlpha(theme.accent, 0.22f);
     }
-    const float strokeW = focused && IsHighContrast() ? 1.5f * scale_ : 1.0f * scale_;
+    const float strokeW = 1.0f * scale_;
     const float strokeHalf = strokeW * 0.5f;
     D2D1_ROUNDED_RECT frame = D2D1::RoundedRect(
         D2D1::RectF(pane_rect.left + strokeHalf, card_top + strokeHalf,
@@ -5881,7 +5845,7 @@ bool MainRenderer::DrawTruncatedName(const std::wstring& name, float x, float y,
     const auto visible_matches = VisibleNameMatchRanges(name, shown, matches);
     // The extension is drawn a step dimmer so the distinguishing stem reads first.
     size_t ext_at = std::wstring::npos;
-    if (dim_extension && !IsHighContrast()) {
+    if (dim_extension) {
         const size_t dot = shown.find_last_of(L'.');
         if (dot != std::wstring::npos && dot > 0 && shown.size() - dot <= 8 &&
             shown.find(L'\u2026', dot) == std::wstring::npos)
@@ -5895,7 +5859,7 @@ bool MainRenderer::DrawTruncatedName(const std::wstring& name, float x, float y,
     // across the boundary (including the dot's ink and the stem's last glyph).
     // LumaText locates the extension with that layout's caret before drawing it.
     bool drawn = false;
-    if (visible_matches.empty() && !IsHighContrast()) {
+    if (visible_matches.empty()) {
         drawn = ext_at != std::wstring::npos
             ? compositor_->DrawLumaTextSplit(shown, fmt, rc, brText_->GetColor(),
                   static_cast<std::uint32_t>(ext_at), ext_color, theme.bg)
@@ -6368,23 +6332,20 @@ void MainRenderer::DrawPaneWallHint(const PaneViewModel& vm, const D2D1_RECT_F& 
     IDWriteTextFormat* fmt = compositor_->TextFormat();
     if (!dc || !factory || !fmt) return;
     const float s = scale_, a = r.alpha;
-    const bool hc = IsHighContrast();
     const auto faded = [a](D2D1_COLOR_F c) { c.a *= a; return c; };
     const float radius = 8.0f * s;
     // box-shadow 0 8px 24px rgba(0,0,0,.35): a few soft layers below the card.
-    if (!hc) {
-        for (int i = 4; i >= 1; --i) {
-            const float grow = static_cast<float>(i) * 3.0f * s;
-            MakeBrush(dc, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.045f * a), brFillInput_);
-            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(r.card.left - grow, r.card.top - grow + 6.0f * s,
-                r.card.right + grow, r.card.bottom + grow + 6.0f * s), radius + grow, radius + grow), brFillInput_.get());
-        }
+    for (int i = 4; i >= 1; --i) {
+        const float grow = static_cast<float>(i) * 3.0f * s;
+        MakeBrush(dc, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.045f * a), brFillInput_);
+        dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(r.card.left - grow, r.card.top - grow + 6.0f * s,
+            r.card.right + grow, r.card.bottom + grow + 6.0f * s), radius + grow, radius + grow), brFillInput_.get());
     }
-    D2D1_COLOR_F surface = hc ? theme.bg : theme.surface_flyout;
+    D2D1_COLOR_F surface = theme.surface_flyout;
     surface.a = a;  // opaque: the list must not show through the words
     MakeBrush(dc, surface, brFillInput_);
     dc->FillRoundedRectangle(D2D1::RoundedRect(r.card, radius, radius), brFillInput_.get());
-    MakeBrush(dc, faded(hc ? theme.text : theme.stroke_card), brFillInput_);
+    MakeBrush(dc, faded(theme.stroke_card), brFillInput_);
     dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(r.card.left + 0.5f, r.card.top + 0.5f,
         r.card.right - 0.5f, r.card.bottom - 0.5f), radius, radius), brFillInput_.get(), 1.0f);
     // Both rows use the same text column and type size.
@@ -6426,10 +6387,10 @@ void MainRenderer::DrawPaneWallHint(const PaneViewModel& vm, const D2D1_RECT_F& 
     if (a < 1.0f) dc->PopLayer();
     const auto caption = D2D1::RectF(r.text.left, r.automatic.top, r.automatic.right, r.automatic.bottom);
     painter_.DrawText(l10n::Get(l10n::StringId::PhotoWallAuto), caption, fmt,
-                      faded(hc || automatic.hovered ? theme.text : theme.text_secondary));
+                      faded(automatic.hovered ? theme.text : theme.text_secondary));
     const bool overButton = overCard && hover_index == 1;
     const bool overClose = overCard && hover_index == 2;
-    MakeBrush(dc, faded(hc ? theme.text : overButton ? theme.accent_hover : theme.accent), brFillInput_);
+    MakeBrush(dc, faded(overButton ? theme.accent_hover : theme.accent), brFillInput_);
     dc->FillRoundedRectangle(D2D1::RoundedRect(r.button, 5.0f * s, 5.0f * s), brFillInput_.get());
     const std::wstring& action = l10n::Get(l10n::StringId::PhotoWallSuggestSwitch);
     ComPtr<IDWriteTextLayout> label;
@@ -6437,7 +6398,7 @@ void MainRenderer::DrawPaneWallHint(const PaneViewModel& vm, const D2D1_RECT_F& 
             r.button.right - r.button.left, r.button.bottom - r.button.top, &label))) {
         label->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
         label->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        MakeBrush(dc, faded(hc ? theme.bg : D2D1::ColorF(1.0f, 1.0f, 1.0f)), brText_);
+        MakeBrush(dc, faded(D2D1::ColorF(1.0f, 1.0f, 1.0f)), brText_);
         compositor_->DrawTextLayout(D2D1::Point2F(r.button.left, r.button.top), label.get(), brText_.get());
     }
     // ✕: don't show again.
@@ -6455,44 +6416,36 @@ void MainRenderer::DrawPaneWallHint(const PaneViewModel& vm, const D2D1_RECT_F& 
 void MainRenderer::DrawWallTileChrome(const D2D1_RECT_F& tile, bool hover, bool selected, const Theme& theme) {
     ID2D1DeviceContext* dc = compositor_ ? compositor_->Dc() : nullptr;
     if (!dc || tile.right - tile.left < 2.0f || tile.bottom - tile.top < 2.0f) return;
-    const bool hc = IsHighContrast();
     const float strip = std::min(tile.bottom - tile.top, 36.0f * scale_);
-    if (hc) {
-        // Names stay readable on a plain strip of the window colour.
-        MakeBrush(dc, theme.bg, brFillInput_);
-        dc->FillRectangle(D2D1::RectF(tile.left, tile.bottom - std::min(strip, 26.0f * scale_), tile.right, tile.bottom),
-                          brFillInput_.get());
-    } else {
-        const bool dark = 0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f;
-        MakeBrush(dc, D2D1::ColorF(0.0f, 0.0f, 0.0f, dark ? 0.25f : 0.12f), brFillInput_);
-        dc->DrawRectangle(D2D1::RectF(tile.left + 0.5f, tile.top + 0.5f, tile.right - 0.5f, tile.bottom - 0.5f),
-                          brFillInput_.get(), 1.0f);
-        if (hover || selected) {
-            const D2D1_GRADIENT_STOP stops[] = {{0.0f, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f)},
-                                                {1.0f, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.72f)}};
-            ComPtr<ID2D1Device> device;
-            dc->GetDevice(&device);
-            if (device.get() != wall_gradient_device_.get()) {
-                wall_gradient_.reset();
-                wall_gradient_device_ = std::move(device);
-            }
-            if (!wall_gradient_.get()) {
-                ComPtr<ID2D1GradientStopCollection> collection;
-                if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 2, &collection)))
-                    dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(
-                        D2D1::Point2F(tile.left, tile.bottom - strip), D2D1::Point2F(tile.left, tile.bottom)),
-                        collection.get(), &wall_gradient_);
-            }
-            if (wall_gradient_.get()) {
-                wall_gradient_->SetStartPoint(D2D1::Point2F(tile.left, tile.bottom - strip));
-                wall_gradient_->SetEndPoint(D2D1::Point2F(tile.left, tile.bottom));
-                dc->FillRectangle(D2D1::RectF(tile.left, tile.bottom - strip, tile.right, tile.bottom), wall_gradient_.get());
-            }
+    const bool dark = 0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f;
+    MakeBrush(dc, D2D1::ColorF(0.0f, 0.0f, 0.0f, dark ? 0.25f : 0.12f), brFillInput_);
+    dc->DrawRectangle(D2D1::RectF(tile.left + 0.5f, tile.top + 0.5f, tile.right - 0.5f, tile.bottom - 0.5f),
+                      brFillInput_.get(), 1.0f);
+    if (hover || selected) {
+        const D2D1_GRADIENT_STOP stops[] = {{0.0f, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f)},
+                                            {1.0f, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.72f)}};
+        ComPtr<ID2D1Device> device;
+        dc->GetDevice(&device);
+        if (device.get() != wall_gradient_device_.get()) {
+            wall_gradient_.reset();
+            wall_gradient_device_ = std::move(device);
+        }
+        if (!wall_gradient_.get()) {
+            ComPtr<ID2D1GradientStopCollection> collection;
+            if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 2, &collection)))
+                dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(
+                    D2D1::Point2F(tile.left, tile.bottom - strip), D2D1::Point2F(tile.left, tile.bottom)),
+                    collection.get(), &wall_gradient_);
+        }
+        if (wall_gradient_.get()) {
+            wall_gradient_->SetStartPoint(D2D1::Point2F(tile.left, tile.bottom - strip));
+            wall_gradient_->SetEndPoint(D2D1::Point2F(tile.left, tile.bottom));
+            dc->FillRectangle(D2D1::RectF(tile.left, tile.bottom - strip, tile.right, tile.bottom), wall_gradient_.get());
         }
     }
     if (selected) {
         const float t = 2.0f * scale_;
-        MakeBrush(dc, hc ? theme.text : theme.accent, brFillInput_);
+        MakeBrush(dc, theme.accent, brFillInput_);
         dc->DrawRectangle(D2D1::RectF(tile.left + t * 0.5f, tile.top + t * 0.5f, tile.right - t * 0.5f, tile.bottom - t * 0.5f),
                           brFillInput_.get(), t);
     }
@@ -6502,7 +6455,7 @@ void MainRenderer::DrawWallTileChrome(const D2D1_RECT_F& tile, bool hover, bool 
 void MainRenderer::DimNameExtension(IDWriteTextLayout* layout, const std::wstring& name,
                                     const std::wstring& shown, const D2D1_COLOR_F& color) {
     const DWRITE_TEXT_RANGE ext = ShownExtension(name, shown);
-    if (!layout || ext.length == 0 || IsHighContrast() || !compositor_ || !compositor_->Dc()) return;
+    if (!layout || ext.length == 0 || !compositor_ || !compositor_->Dc()) return;
     MakeBrush(compositor_->Dc(), D2D1::ColorF(color.r, color.g, color.b, color.a * 0.6f), brNameExt_);
     if (brNameExt_.get()) layout->SetDrawingEffect(brNameExt_.get(), ext);
 }
@@ -6656,14 +6609,14 @@ float MainRenderer::DrawExpandedIconName(const std::wstring& name, const D2D1_RE
     // Opaque: it lies over the next row. Same tint as the selected cell.
     const D2D1_COLOR_F base = theme.bg;
     const D2D1_COLOR_F tint = pane_focused ? theme.fill_selected : theme.fill_selected_inactive;
-    const D2D1_COLOR_F fill = IsHighContrast() ? theme.bg : D2D1::ColorF(
+    const D2D1_COLOR_F fill = D2D1::ColorF(
         base.r + (tint.r - base.r) * tint.a, base.g + (tint.g - base.g) * tint.a,
         base.b + (tint.b - base.b) * tint.a, 1.0f);
     MakeBrush(dc, fill, brFillInput_);
     const float radius = theme.radius_control * scale_;
     FillRoundedRect(dc, brFillInput_.get(), plate.left, plate.top, plate.right - plate.left,
                     plate.bottom - plate.top, radius);
-    MakeBrush(dc, IsHighContrast() ? theme.text : WithAlpha(theme.accent, 0.55f), brFillInput_);
+    MakeBrush(dc, WithAlpha(theme.accent, 0.55f), brFillInput_);
     dc->DrawRoundedRectangle(D2D1::RoundedRect(plate, radius, radius), brFillInput_.get(), scale_);
     DrawNameHighlightBackground(compositor_, layout.get(), {text.left, text.top}, plate, fit.matches, theme, scale_);
     if (dim_extension) DimNameExtension(layout.get(), name, fit.shown, color);
@@ -6886,7 +6839,6 @@ void MainRenderer::DrawListSkeleton(const D2D1_RECT_F& viewport, const Theme& th
         return;
     }
     WakePaneAt(notify_hwnd_, pane_index, 1, 0, now);
-    if (IsHighContrast()) return;
     list_loading_active_ = list_loading_active_ || list_loading_animate_;
     ID2D1DeviceContext* dc = compositor_->Dc();
     const float appear = list_loading_animate_
@@ -7012,7 +6964,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                 motion_now_);
         }
     }
-    const bool folder_size_animate = motion::SystemAnimationsEnabled() && !IsHighContrast();
+    const bool folder_size_animate = motion::SystemAnimationsEnabled();
     const std::wstring folder_size_offer = pulse::l10n::Get(pulse::l10n::StringId::FolderSizeCalculate);
     const std::wstring folder_size_scanning = pulse::l10n::Get(pulse::l10n::StringId::Calculating);
     const size_t entryCount = vm.EntryCount();
@@ -7024,7 +6976,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
 
     ItemCheckMotion* checks = item_checks_ && pane_index >= 0 &&
         pane_index < static_cast<int>(item_check_motion_.size()) ? &item_check_motion_[pane_index] : nullptr;
-    const bool animate_checks = checks && motion::SystemAnimationsEnabled() && !IsHighContrast();
+    const bool animate_checks = checks && motion::SystemAnimationsEnabled();
     if (checks) checks->Begin(vm.path, motion_frame_);
     if (entryCount == 0) return;
     const D2D1_RECT_F viewport = D2D1::RectF(x, y, x + w, y + h);
@@ -7041,12 +6993,11 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
     const auto [startIdx, endIdx] = layout.VisibleRange();
     const DetailsColumnLayout detailsColumns = AnimateColumns(DetailsColumns(viewport, vm), pane_index);
     const bool detailsView = vm.view_mode == ViewMode::Details;
-    const bool dim_pane = split_mode && !pane_focused && dim_inactive_panes_ && !IsHighContrast();
+    const bool dim_pane = split_mode && !pane_focused && dim_inactive_panes_;
     const float icon_sat = dim_pane ? 0.45f : 1.0f;
     const float icon_fade = dim_pane ? 0.80f : 1.0f;
     const bool zebra_dark = ThemeIsDark(theme);
-    const bool col_glass = detailsView && painter_.GlassMode() && !IsHighContrast() &&
-        active_pane_glass_cols_ && active_pane_glass_cols_->active && active_pane_glass_cols_->count > 0;
+    const bool col_glass = detailsView && painter_.GlassMode() && active_pane_glass_cols_ && active_pane_glass_cols_->active && active_pane_glass_cols_->count > 0;
     const float pane_veil_saved = painter_.GlassVeilAlpha();
     const Theme& col0_t = col_glass ? active_pane_glass_cols_->themes[0] : theme;
     const float col0_veil = col_glass ? active_pane_glass_cols_->veils[0] : pane_veil_saved;
@@ -7057,7 +7008,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                            : (zebra_dark ? 0.055f : 0.18f))
         : WithAlpha(theme.text, zebra_dark ? 0.035f : 0.025f);
     FileItemSelectionPainter selection_painter(dc, theme, scale_, pane_focused,
-                                              IsHighContrast(), list_selection_outline_, split_mode, &painter_.Glass(),
+                                              false, list_selection_outline_, split_mode, &painter_.Glass(),
                                               IsZoomIconMode(vm.view_mode) && !wall_rows);
 
     // Rows slide into place after small inserts/removals and new rows flash
@@ -7181,7 +7132,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
         const Theme& chevron_t = col_glass
             ? active_pane_glass_cols_->RowTheme(active_pane_glass_cols_->BandForY(cy), 0)
             : col0_t;
-        MakeBrush(dc, accent && !IsHighContrast() ? chevron_t.accent : strong ? chevron_t.text : chevron_t.text_secondary,
+        MakeBrush(dc, accent && true ? chevron_t.accent : strong ? chevron_t.text : chevron_t.text_secondary,
                   brFillInput_);
         DrawTreeChevron(dc, brFillInput_.get(), cx, cy, 3.5f * scale_, 1.4f * scale_, tr.expanded);
     };
@@ -7251,7 +7202,6 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
     for (int pass = 0; pass < passes; ++pass) {
         const bool draw_shapes = true;
         const bool draw_text = true;
-        const bool text_layer = false;
         int morph_order = 0;
         // Icon grids: names the rename card lies over fade to 38%, so the
         // card reads as floating above them.
@@ -7476,7 +7426,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
             bool hover = (src == vm.hover_index) && !vm.marquee_active;
             // Reuse the existing faded row treatment without changing clipboard semantics.
             // High contrast keeps informational rows fully legible.
-            const bool muted = !IsHighContrast() && vm.muted_indices.contains(src);
+            const bool muted = vm.muted_indices.contains(src);
             bool cut = e.record_only || vm.cut_names.contains(e.name) || muted;
             const float hidden_alpha = HiddenEntryAlpha(e.attrs) * (muted ? 0.55f : 1.0f);
             // Text follows the row's own time; the mark may take a folder's
@@ -7495,7 +7445,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
             const bool mtimeFresh = !dim_pane && mtime.bold && mtimeOwn <= 1 && mtimeOwn <= mtime_last;
             const bool mtimeOld = mtime_on && mtime.fade && mtimeOwn > mtime_last && !mtimeMarked;
             D2D1_COLOR_F mtimeColor = mtimeMarked
-                ? MtimeColor(mtime.palette, mtimeMark, theme.bg.r < 0.5f, theme.accent, IsHighContrast())
+                ? MtimeColor(mtime.palette, mtimeMark, theme.bg.r < 0.5f, theme.accent, false)
                 : D2D1_COLOR_F{};
             if (dim_pane && mtimeMarked) {
                 const float lum = 0.2126f * mtimeColor.r + 0.7152f * mtimeColor.g + 0.0722f * mtimeColor.b;
@@ -7507,7 +7457,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                 src != vm.rename_index;
             const float link_expansion = e.is_link && pane_index >= 0 && pane_index < 8
                 ? link_pill_motion_[pane_index].Update(list_context, row_key, expand_link,
-                    motion_frame_, motion_now_, !IsHighContrast() && !vm.marquee_active)
+                    motion_frame_, motion_now_, true && !vm.marquee_active)
                 : (expand_link ? 1.0f : 0.0f);
             const std::wstring link_label = !e.is_link ? std::wstring()
                 : e.link_destination.empty()
@@ -7516,7 +7466,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
             bool artwork_hit_valid = false;
 
             const float inset = 4.0f * scale_;
-            if (draw_shapes && detailsView && list_zebra_ && !glass_style_.Active() && (i & 1) && !selected && !hover && !IsHighContrast()) {
+            if (draw_shapes && detailsView && list_zebra_ && !glass_style_.Active() && (i & 1) && !selected && !hover) {
                 MakeBrush(dc, zebraColor, brFillInput_);
                 FillRoundedRect(dc, brFillInput_.get(), bg.left + inset, bg.top,
                     std::max(0.0f, bg.right - bg.left - inset * 2),
@@ -7529,7 +7479,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
             if (draw_shapes && compare_mark != 0) {
                 const bool dark_bg = 0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f;
                 const D2D1_COLOR_F mark_color = CompareMarkColor(compare_mark, dark_bg);
-                if (!selected && !IsHighContrast()) {
+                if (!selected) {
                     MakeBrush(dc, WithAlpha(mark_color, dark_bg ? 0.10f : 0.08f), brFillInput_);
                     FillRoundedRect(dc, brFillInput_.get(), bg.left + inset, bg.top + scale_,
                         std::max(0.0f, bg.right - bg.left - inset * 2),
@@ -7543,7 +7493,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
             ExtensionItemDecorationView ext_deco;
             const bool has_ext_deco = !e.record_only && vm.extension_decoration &&
                 vm.extension_decoration(src, ext_deco) && !ext_deco.Empty();
-            if (draw_shapes && has_ext_deco && !IsHighContrast()) {
+            if (draw_shapes && has_ext_deco) {
                 const D2D1_COLOR_F row_ink = ExtensionDecoratorInk(ext_deco.row_tone, ext_deco.row_rgb, theme, theme.accent);
                 if (ext_deco.has_row_tint && !selected) {
                     const float alpha = ClampDecoratorRowAlpha(ext_deco.row_alpha);
@@ -7563,9 +7513,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
             // A check box already marks the row: no selection bar beside it.
             if (draw_shapes && selected)
                 selection_painter.Selected(bg, !(item_checks_ && (detailsView || iconGrid) && !morph_item && !morphing));
-            if (draw_shapes && mtime_on && mtime.flash && !morph_item && !IsHighContrast() && !e.path.empty() &&
-                e.modified_value && e.modified_value + 3 * kMtimeSecond > mtime_clock.now &&
-                e.modified_value < mtime_clock.now + 2 * kMtimeSecond) {
+            if (draw_shapes && mtime_on && mtime.flash && !morph_item && !e.path.empty() && e.modified_value && e.modified_value + 3 * kMtimeSecond > mtime_clock.now && e.modified_value < mtime_clock.now + 2 * kMtimeSecond) {
                 // 文件刚被修改时闪一下: a file saved seconds ago glows once. A file
                 // written continuously (a download) does not glow again for 4 s.
                 auto [mtSeen, mtAdded] = mtime_flash_started_.try_emplace(e.path, e.modified_value, motion_now_);
@@ -7581,7 +7529,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     mtime_flash_until_ = std::max(mtime_flash_until_, mtSeen->second.second + 1200);
                 }
             }
-            if (draw_shapes && row_flash > 0.0f && !IsHighContrast()) {
+            if (draw_shapes && row_flash > 0.0f) {
                 // Newly appeared (pasted / created / extracted) row: fading accent wash.
                 MakeBrush(dc, WithAlpha(theme.accent, 0.20f * row_flash), brFillInput_);
                 FillRoundedRect(dc, brFillInput_.get(), bg.left + inset, bg.top + scale_,
@@ -7589,7 +7537,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     std::max(0.0f, bg.bottom - bg.top - scale_ * 2),
                     theme.radius_control * scale_);
             }
-            if (draw_shapes && ai_painter && !IsHighContrast())
+            if (draw_shapes && ai_painter)
                 ai_painter->Background(bg, inset, theme.radius_control * scale_);
             if (draw_shapes && src == vm.drop_target_index) {
                 D2D1_RECT_F rc = D2D1::RectF(bg.left + inset, bg.top + scale_,
@@ -7599,7 +7547,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     brAccent_.get(), 2.0f * scale_);
                 // Spring-loading: a ring fills around the folder icon until
                 // the folder opens under the drag.
-                if (vm.drop_spring_progress >= 0.0f && !IsHighContrast()) {
+                if (vm.drop_spring_progress >= 0.0f) {
                     DrawSpringRing(dc, iconRect, vm.drop_spring_progress, theme);
                     if (vm.drop_spring_progress < 1.0f) spring_ring_until_ = motion_now_ + 60;
                 }
@@ -7622,7 +7570,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                 const D2D1_RECT_F rc = D2D1::RectF(bg.left + inset, bg.top + scale_,
                                                    bg.right - inset, bg.bottom - scale_);
                 const auto ring = D2D1::RoundedRect(rc, theme.radius_control * scale_, theme.radius_control * scale_);
-                if (glass_style_.Workspace() && !IsHighContrast()) {
+                if (glass_style_.Workspace()) {
                     // 玻璃上虚线框显得生硬：改为极淡的强调色底 + 实线柔光环，与选中（实心玻璃）仍可区分。
                     MakeBrush(dc, WithAlpha(theme.accent, 0.07f), brFillInput_);
                     // 键盘焦点提示也是一枚柔和胶囊：极淡的底 + 细淡描边，不再是醒目的蓝框。
@@ -7632,7 +7580,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     MakeBrush(dc, WithAlpha(theme.accent, 0.22f), brFillInput_);
                     dc->DrawRoundedRectangle(soft, brFillInput_.get(), 1.0f * scale_);
                 } else {
-                    MakeBrush(dc, IsHighContrast() ? theme.text : WithAlpha(theme.accent, 0.75f), brFillInput_);
+                    MakeBrush(dc, WithAlpha(theme.accent, 0.75f), brFillInput_);
                     dc->DrawRoundedRectangle(ring, brFillInput_.get(), 1.0f * scale_, dashStroke_.get());
                 }
             }
@@ -7719,7 +7667,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                 const bool card_style = folder_card_style_ && !(e.is_dir && icon_theme_cache_.Covers(e.name, true));
                 // 按标签着色: the card takes the folder's first tag colour.
                 folder_card_tag_rgb_ = 0;
-                if (card_style && folder_card_tags_ && iconGrid && e.is_dir && !e.record_only && !IsHighContrast()) {
+                if (card_style && folder_card_tags_ && iconGrid && e.is_dir && !e.record_only) {
                     const std::vector<int>* card_tags = vm.tag_catalog ? vm.tag_catalog->TagIndicesForPath(e.path) : nullptr;
                     bool tagged = false;
                     D2D1_COLOR_F first_tag{};
@@ -7739,9 +7687,9 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     }
                     if (tagged) folder_card_tag_rgb_ = static_cast<uint32_t>(kFolderCardTint) | FolderCardRgb(first_tag);
                 }
-                folder_card_lift_ = card_style && iconGrid && e.is_dir && !e.record_only && !IsHighContrast()
+                folder_card_lift_ = card_style && iconGrid && e.is_dir && !e.record_only && true
                     ? FolderCardLift(e.path, hover) : 0.0f;
-                if (empty_folder && iconGrid && card_style && !IsHighContrast()) {
+                if (empty_folder && iconGrid && card_style) {
                     const uint32_t seed = FolderCardSeed(e.path);
                     DrawFolderCard(dc, thumbRect, FolderCardCoverFor(e, true, seed, nullptr), seed, nullptr,
                                    hidden_alpha * icon_fade, true, true, &artwork);
@@ -7933,7 +7881,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     MakeBrush(dc, theme.accent, brTagDot_);
                     // Shown only because several are selected: faint until hovered.
                     DrawItemCheckBox(painter_.Glass(), dc, brTagDot_.get(), roundCapStroke_.get(), box, scale_,
-                                     theme, IsHighContrast(),
+                                     theme, false,
                                      (selected || inherited_check) ? 1 : 0, hover && !inherited_check, check_tick,
                                      inherited_check && !selected ? 0.62f : !hover && !selected ? 0.5f : 1.0f);
                 }
@@ -8088,7 +8036,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
             // 今天修改的名称加粗: measured and drawn at semibold, so tags and pills still follow it.
             IDWriteTextFormat* nameFormat = compositor_->FileNameFormat();
             // 液态玻璃：今天改过的文件只靠日期前的小圆点提示，文件名不再加粗，列表更安静。
-            if (mtimeFresh && !iconGrid && !wallPic && !has_alias && src != vm.rename_index && !(glass_style_.Active() && !IsHighContrast()))
+            if (mtimeFresh && !iconGrid && !wallPic && !has_alias && src != vm.rename_index && !(glass_style_.Active()))
                 if (IDWriteTextFormat* semibold = NameSemiboldFormat()) nameFormat = semibold;
             // List rows: [mark] alias  real name.
             const bool show_mark = has_alias && app::AliasStore::Instance().ShowMark();
@@ -8109,7 +8057,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                 const Theme& row_name_base = detailsView ? row_col0_t : theme;
                 D2D1_COLOR_F nameColor = (dim_pane && !selected) ? row_name_base.text_secondary : row_name_base.text;
                 const NameColorSource nameSrc = app::ResolveNameColorSource(
-                    IsHighContrast(),
+                    false,
                     gitMark != GitMark::None,
                     has_ext_deco && ext_deco.has_name_color,
                     list_tag_names_ && tagDotCount > 0);
@@ -8158,7 +8106,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     }
                 }
                 if (cut) nameColor = WithAlpha(nameColor, 0.55f);
-                else if (!IsHighContrast()) nameColor = HiddenEntryNameColor(e.attrs, row_name_base, nameColor);
+                else if (true) nameColor = HiddenEntryNameColor(e.attrs, row_name_base, nameColor);
                 if (rename_covers && nameRc.left < rename_card.right && nameRc.right > rename_card.left &&
                     nameRc.top < rename_card.bottom && nameRc.bottom > rename_card.top)
                     nameColor.a *= 0.38f;
@@ -8169,14 +8117,9 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     const float mid = std::round(textY + textH * 0.5f);
                     D2D1_RECT_F band = D2D1::RectF(trail.name_x - scale_, mid - scale_,
                                                    trail.name_x + trail.name_w + scale_, mid + 6.0f * scale_);
-                    if (IsHighContrast()) {
-                        band.top = band.bottom - scale_;
-                        MakeBrush(dc, theme.accent, brTagDot_);
-                    } else {
-                        if (!hover) band.top = band.bottom - 2.0f * scale_;
-                        // Dark backgrounds swallow a thin tint: a little more there.
-                        MakeBrush(dc, WithAlpha(theme.accent, theme.bg.r < 0.5f ? 0.34f : 0.24f), brTagDot_);
-                    }
+                    if (!hover) band.top = band.bottom - 2.0f * scale_;
+                    // Dark backgrounds swallow a thin tint: a little more there.
+                    MakeBrush(dc, WithAlpha(theme.accent, theme.bg.r < 0.5f ? 0.34f : 0.24f), brTagDot_);
                     dc->FillRectangle(band, brTagDot_.get());
                 }
                 bool name_truncated = true;
@@ -8184,9 +8127,9 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     // Photo wall: no names under the pictures; hovered or
                     // selected ones show theirs on the picture (prototype .ov).
                     name_truncated = true;  // otherwise only the tooltip names it
-                    if (hover || selected || IsHighContrast()) {  // high contrast: names always
+                    if (hover || selected) {  // high contrast: names always
                         Theme on_photo = theme;
-                        if (!IsHighContrast()) on_photo.text = D2D1::ColorF(1.0f, 1.0f, 1.0f, cut ? 0.6f : 1.0f);
+                        on_photo.text = D2D1::ColorF(1.0f, 1.0f, 1.0f, cut ? 0.6f : 1.0f);
                         const float line = std::min(18.0f * scale_, thumbRect.bottom - thumbRect.top);
                         MakeBrush(dc, on_photo.text, brText_);
                         name_truncated = DrawTruncatedName(has_alias ? alias_line : shown_name, thumbRect.left + 6.0f * scale_,
@@ -8328,7 +8271,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     const D2D1_COLOR_F amber = darkTheme ? HexColor(0xFCE100) : HexColor(0x9D5D00);
                     const D2D1_COLOR_F inks[] = {blue, blue, green, green, theme.text_secondary, blue, red, amber,
                                                  theme.text_secondary};
-                    const D2D1_COLOR_F ink = IsHighContrast() ? theme.text : inks[std::clamp(cloudState, 0, 8)];
+                    const D2D1_COLOR_F ink = inks[std::clamp(cloudState, 0, 8)];
                     // Cloud outline / circled check / solid circled check / sync arrows /
                     // error / warning / blocked, as File Explorer shows them.
                     static constexpr const wchar_t* kCloudGlyphs[] = {L"\xE753", L"\xE753", L"\xE930", L"\xEC61",
@@ -8460,11 +8403,6 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     MakeBrush(dc, color, brTagDot_);
                     dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), trail.tag_r, trail.tag_r),
                                     brTagDot_.get());
-                    if (IsHighContrast()) {
-                        MakeBrush(dc, theme.text, brText_);
-                        dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), trail.tag_r, trail.tag_r),
-                                        brText_.get(), 1.0f * scale_);
-                    }
                 }
                 if (rowSnippet) {
                     MakeBrush(dc, row_name_base.text_secondary, brTextSecondary_);
@@ -8504,10 +8442,10 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     // the filename's optional two-line name/snippet layout.
                     const auto text_bounds = D2D1::RectF(left, cell.top + scale_, left + width, cell.bottom - scale_);
                     auto* format = compositor_->FileNameFormat();
-                    const bool can_measure = !IsHighContrast() && format && !text.empty() && width > 1.0f;
+                    const bool can_measure = format && !text.empty() && width > 1.0f;
                     const float measured = can_measure ? typography::MeasureLine(compositor_, format, text) : 0.0f;
                     const bool luma_fits = can_measure && measured <= width;
-                    if (!grouped_meta_ink && !IsHighContrast() && painter_.GlassMode() && format && !text.empty() && width > 1.0f) {
+                    if (!grouped_meta_ink && painter_.GlassMode() && format && !text.empty() && width > 1.0f) {
                         const D2D1_COLOR_F ink = brTextSecondary_->GetColor();
                         if (ink.a >= 0.35f) {
                             const auto prot = MakeGlassTextProtection(GlassPerceivedLuma(ink) > 0.55f,
@@ -8626,7 +8564,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                                 IDWriteTextFormat* pc_bold = NameSemiboldFormat();
                                 const D2D1_COLOR_F pc_color = pc_level == CapacityLevel::Critical
                                     ? painter_.CapacityInk(pc_level) : theme.text;
-                                if (pc_bold && !IsHighContrast()) {
+                                if (pc_bold) {
                                     MakeBrush(dc, pc_ink(pc_color), brText_);
                                     const auto pc_prev = pc_bold->GetTextAlignment();
                                     const auto pc_prev_para = pc_bold->GetParagraphAlignment();
@@ -8719,7 +8657,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                         D2D1_COLOR_F colMtimeColor = mtimeColor;
                         if (col_glass && active_pane_glass_cols_->split_polarity && mtimeMarked) {
                             colMtimeColor = MtimeColor(mtime.palette, mtimeMark, ThemeIsDark(col_t),
-                                                       col_t.accent, IsHighContrast());
+                                                       col_t.accent, false);
                             if (dim_pane) {
                                 const float lum = 0.2126f * colMtimeColor.r + 0.7152f * colMtimeColor.g + 0.0722f * colMtimeColor.b;
                                 const float a = colMtimeColor.a * 0.78f;
@@ -8740,13 +8678,13 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                         }
                         if (mtimeFresh && mtAvail > 1.0f) {
                             // Changed today: semibold in the text color.
-                            IDWriteTextFormat* mtBold = (glass_style_.Active() && !IsHighContrast()) ? compositor_->FileNameFormat() : NameSemiboldFormat();
+                            IDWriteTextFormat* mtBold = (glass_style_.Active()) ? compositor_->FileNameFormat() : NameSemiboldFormat();
                             const std::wstring mtShown = fit(date, mtAvail * 0.94f);
                             const D2D1_RECT_F mtRc = D2D1::RectF(mtLeft, cell.top + scale_, mtLeft + mtAvail, cell.bottom - scale_);
                             const D2D1_COLOR_F bold_ink = cut ? WithAlpha(col_t.text, 0.55f) : col_t.text;
                             bool mtShadowDrawn = false;
                             bool mtDrawn = false;
-                            if (!IsHighContrast() && mtBold && typography::UseLumaTextForUi()) {
+                            if (mtBold && typography::UseLumaTextForUi()) {
                                 bool shadow_ok = true;
                                 if (painter_.GlassMode() && bold_ink.a >= 0.35f) {
                                     const auto prot = MakeGlassTextProtection(
@@ -8780,7 +8718,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                                 mtLayout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
                                 mtLayout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
                                 mtLayout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                                if (!mtShadowDrawn && !IsHighContrast() && painter_.GlassMode() && bold_ink.a >= 0.35f) {
+                                if (!mtShadowDrawn && painter_.GlassMode() && bold_ink.a >= 0.35f) {
                                     const auto prot = MakeGlassTextProtection(
                                         GlassPerceivedLuma(bold_ink) > 0.55f, col_veil, true);
                                     if (prot.active) {
@@ -8823,7 +8761,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                                                                                  static_cast<double>(mtSpan)), 0.06f, 1.0f);
                             const float mtBarW = std::round(std::min(96.0f * scale_, mtAvail) * mtFrac);
                             D2D1_COLOR_F mtBar = colMtimeColor;
-                            if (!IsHighContrast()) mtBar.a *= 0.75f;
+                            mtBar.a *= 0.75f;
                             if (cut) mtBar.a *= 0.55f;
                             MakeBrush(dc, mtBar, brTagDot_);
                             FillRoundedRect(dc, brTagDot_.get(), mtLeft, cell.bottom - 6.0f * scale_, mtBarW,
@@ -8873,7 +8811,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                         break;
                     }
                     case ColumnKind::Type: {
-                        if (vm.dup_chips && !e.type_text.empty() && !IsHighContrast()) {
+                        if (vm.dup_chips && !e.type_text.empty()) {
                             // 重复文件 tab (任务46 效果图): 保留 in the accent, 多出 neutral grey,
                             // 都留 amber, as small rounded tags.
                             const bool darkTheme = theme.bg.r < 0.5f;
@@ -8903,7 +8841,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                         float typeLeft = left;
                         const std::wstring chip = vm.is_changes ? std::wstring() : TypeChipLabel(e.name, e.is_dir);
                         const float chipW = TypeChipWidthDip(chip) * scale_;
-                        if (!chip.empty() && chipW < avail * 0.6f && !IsHighContrast()) {
+                        if (!chip.empty() && chipW < avail * 0.6f) {
                             const float chipBoxW = chipW - kTypeChipGapDip * scale_;
                             const float chipH = 17.0f * scale_;
                             const float chipTop = std::round((cell.top + cell.bottom - chipH) * 0.5f);
@@ -8979,8 +8917,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                                 ink.a *= 1.0f - 0.55f * (0.5f - 0.5f * std::cos(phase * 6.2831853f));
                             }
                             MakeBrush(dc, cut ? WithAlpha(ink, ink.a * 0.55f) : ink, brTextSecondary_);
-                            if (vm.folder_size_pending.contains(src) && !stale && folder_size_pending_age >= 150 &&
-                                !IsHighContrast() && size_avail > 0.0f) {
+                            if (vm.folder_size_pending.contains(src) && !stale && folder_size_pending_age >= 150 && size_avail > 0.0f) {
                                 const float appear = folder_size_animate
                                     ? std::min(1.0f, static_cast<float>(folder_size_pending_age - 150) / 200.0f) : 1.0f;
                                 const float barW = std::min(size_avail, 46.0f * scale_);
@@ -9030,7 +8967,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                             draw_detail_text(fit(*size_text, value_width), size_left, value_width, DWRITE_TEXT_ALIGNMENT_TRAILING);
                         }
                         MakeBrush(dc, secondary, brTextSecondary_);
-                        if (list_size_bar_ && !e.is_dir && e.size_value > 0 && !IsHighContrast()) {
+                        if (list_size_bar_ && !e.is_dir && e.size_value > 0) {
                             // Log scale: 1 KB .. 100 GB spans the cell.
                             const double lg = std::log10(static_cast<double>(e.size_value));
                             const float frac = static_cast<float>(std::clamp((lg - 3.0) / 8.0, 0.02, 1.0));
@@ -9060,7 +8997,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                 if (e.device & fs::kPcDevicePlaceholder) {
                     // No phone: how to connect one (opening the tile shows the help).
                     // Auto 使用合成器通道，其余模式保留设备上下文路径。
-                    if (!IsHighContrast() && typography::UseLumaTextForUi())
+                    if (typography::UseLumaTextForUi())
                         DrawTextEndEllipsis(compositor_, device_fmt, brTextSecondary_.get(),
                             e.type_text, nameRc.left, nameRc.top + 25.0f * scale_, textW, 20.0f * scale_);
                     else
@@ -9069,7 +9006,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                 } else if (e.device & fs::kPcDeviceLocked) {
                     // What to do on the phone; the tile updates by itself.
                     // Auto 使用合成器通道，其余模式保留设备上下文路径。
-                    if (!IsHighContrast() && typography::UseLumaTextForUi())
+                    if (typography::UseLumaTextForUi())
                         DrawTextEndEllipsis(compositor_, device_fmt, brTextSecondary_.get(),
                             l10n::Get((e.device & fs::kPcDeviceIPhone) ? l10n::StringId::DeviceUnlockHintIPhone
                                                                        : l10n::StringId::DeviceUnlockHintAndroid),
@@ -9089,7 +9026,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     for (size_t b = 0; b < rows; ++b) {
                         const auto& bar = e.device_bars[b];
                         // Auto 使用合成器通道，其余模式保留设备上下文路径。
-                        if (!IsHighContrast() && typography::UseLumaTextForUi())
+                        if (typography::UseLumaTextForUi())
                             DrawTextEndEllipsis(compositor_, device_fmt, brTextSecondary_.get(),
                                 bar.label, nameRc.left, rowY, labelW, rowH);
                         else
@@ -9102,7 +9039,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                             painter_.DrawCapacityBar(D2D1::RectF(barL, mid - 2.5f * scale_, barR, mid + 2.5f * scale_),
                                                      bar.used, theme.accent);
                         // 容量说明也采用相同模式判断，保留原矩形和文字。
-                        if (!IsHighContrast() && typography::UseLumaTextForUi())
+                        if (typography::UseLumaTextForUi())
                             DrawTextEndEllipsis(compositor_, device_fmt, brTextSecondary_.get(),
                                 bar.free_text, barR + 6.0f * scale_, rowY, freeW, rowH);
                         else
@@ -9128,7 +9065,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                 const float noteX = nameRc.left + chipW + 6.0f * scale_;
                 MakeBrush(dc, theme.text_secondary, brTextSecondary_);
                 // 挂载盘说明在 Auto 下使用合成器，其余模式保留原路径。
-                if (!IsHighContrast() && typography::UseLumaTextForUi())
+                if (typography::UseLumaTextForUi())
                     DrawTextEndEllipsis(compositor_, chip_fmt, brTextSecondary_.get(),
                         l10n::Get(l10n::StringId::MountedDriveNote), noteX, top,
                         std::max(0.0f, nameRc.right - noteX), chipH);
@@ -9249,12 +9186,11 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
             }
         }
         if (draw_shapes && !morphing && !tree_guides.rows.empty()) {
-            const bool guideHc = IsHighContrast();
             D2D1_COLOR_F guideColor = theme.text;
-            guideColor.a = guideHc ? 1.0f : (theme.bg.r < 0.5f ? 0.17f : 0.16f);
+            guideColor.a = (theme.bg.r < 0.5f ? 0.17f : 0.16f);
             ComPtr<ID2D1SolidColorBrush> plainBr, hiBr;
             dc->CreateSolidColorBrush(guideColor, &plainBr);
-            dc->CreateSolidColorBrush(guideHc ? theme.text : theme.accent, &hiBr);
+            dc->CreateSolidColorBrush(theme.accent, &hiBr);
             const float lineW = std::max(1.0f, std::floor(scale_));
             if (plainBr.get() && hiBr.get()) {
                 dc->PushAxisAlignedClip(viewport, D2D1_ANTIALIAS_MODE_ALIASED);
@@ -9265,7 +9201,6 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                 dc->PopAxisAlignedClip();
             }
         }
-        if (text_layer) dc->PopLayer();
         if (!fast_glide) PrefetchNextScreen(vm, startIdx, endIdx, prefetch_pixels, pane_index);
     }
     if (!sticky.pins.empty()) {
@@ -9273,7 +9208,6 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
         // Innermost first: a pin being pushed out slides under the one above
         // it (each pin is clipped to the part below its outer neighbour).
         const float rowH = sticky.row_h;
-        const bool hc = IsHighContrast();
         const bool pane_hot = group_hover_pane_ == pane_index &&
                               hover_region == static_cast<int>(HitTestResult::TreeSticky);
         static const std::vector<NameMatchRange> kNoMatches;
@@ -9315,22 +9249,20 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
         // The stack's lower edge: a hairline, then a soft shadow over the rows.
         const float edge = sticky.Bottom();
         const float hair = std::max(1.0f, std::floor(scale_));
-        MakeBrush(dc, hc ? theme.text : WithAlpha(theme.text, theme.bg.r < 0.5f ? 0.16f : 0.11f), brFillInput_);
+        MakeBrush(dc, WithAlpha(theme.text, theme.bg.r < 0.5f ? 0.16f : 0.11f), brFillInput_);
         dc->FillRectangle(D2D1::RectF(viewport.left, edge - hair, viewport.right, edge), brFillInput_.get());
-        if (!hc) {
-            const D2D1_GRADIENT_STOP stops[2] = {
-                {0.0f, D2D1::ColorF(0.0f, 0.0f, 0.0f, theme.bg.r < 0.5f ? 0.24f : 0.07f)},
-                {1.0f, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f)},
-            };
-            ComPtr<ID2D1GradientStopCollection> stop_list;
-            ComPtr<ID2D1LinearGradientBrush> shade;
-            const float depth = 6.0f * scale_;
-            if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 2, &stop_list)) &&
-                SUCCEEDED(dc->CreateLinearGradientBrush(
-                    D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, edge), D2D1::Point2F(0.0f, edge + depth)),
-                    stop_list.get(), &shade)))
-                dc->FillRectangle(D2D1::RectF(viewport.left, edge, viewport.right, edge + depth), shade.get());
-        }
+        const D2D1_GRADIENT_STOP stops[2] = {
+            {0.0f, D2D1::ColorF(0.0f, 0.0f, 0.0f, theme.bg.r < 0.5f ? 0.24f : 0.07f)},
+            {1.0f, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f)},
+        };
+        ComPtr<ID2D1GradientStopCollection> stop_list;
+        ComPtr<ID2D1LinearGradientBrush> shade;
+        const float depth = 6.0f * scale_;
+        if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 2, &stop_list)) &&
+            SUCCEEDED(dc->CreateLinearGradientBrush(
+                D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, edge), D2D1::Point2F(0.0f, edge + depth)),
+                stop_list.get(), &shade)))
+            dc->FillRectangle(D2D1::RectF(viewport.left, edge, viewport.right, edge + depth), shade.get());
     }
     if (ai_painter) {
         // Cards of the items flying into their folders (.ghost).
@@ -9379,7 +9311,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
             RenamePop& rp = rename_pop_[static_cast<size_t>(pane_index)];
             if (rp.index != vm.rename_index) {
                 rp.index = vm.rename_index;
-                rp.since = motion::SystemAnimationsEnabled() && !IsHighContrast() ? motion_now_ : 0;
+                rp.since = motion::SystemAnimationsEnabled() && true ? motion_now_ : 0;
             }
             if (rp.since) {
                 age = static_cast<float>(motion_now_ - rp.since);
@@ -9399,7 +9331,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
         }
         const bool card = vm.view_mode == ViewMode::ExtraLargeIcons || vm.view_mode == ViewMode::LargeIcons ||
                           vm.view_mode == ViewMode::MediumIcons;
-        if (card && !IsHighContrast()) {
+        if (card) {
             // A floating card: a soft shadow below it (three widening
             // translucent layers, cheaper than a blur).
             const float r0 = theme.radius_control * scale_;
@@ -9581,7 +9513,7 @@ void MainRenderer::DrawGroupHeaders(const PaneViewModel& vm, const ViewLayout& l
 
         if (vm.group_by == 5 && !g.label.empty()) {
             D2D1_COLOR_F dot_c = HexColor(g.color_rgb);
-            if (split_mode && !pane_focused && !IsHighContrast()) {
+            if (split_mode && !pane_focused) {
                 const float lum = 0.2126f * dot_c.r + 0.7152f * dot_c.g + 0.0722f * dot_c.b;
                 dot_c = MixColor(D2D1::ColorF(lum, lum, lum, 1.0f), dot_c, 0.45f);
                 dot_c.a = 0.80f;
@@ -9615,7 +9547,7 @@ void MainRenderer::DrawGroupHeaders(const PaneViewModel& vm, const ViewLayout& l
                                        MeasureLayoutText(compositor_, factory, gh_fmt, label) + 1.0f);
         const D2D1_COLOR_F gh_ink = dup_head
             ? ((split_mode && !pane_focused) ? theme.text_secondary : theme.text)
-            : (split_mode ? ((pane_focused || IsHighContrast()) ? theme.text_secondary : theme.text_disabled)
+            : (split_mode ? ((pane_focused) ? theme.text_secondary : theme.text_disabled)
                           : theme.accent);
         MakeBrush(dc, gh_ink, brAccent_);
         DrawTextEndEllipsis(compositor_, gh_fmt, brAccent_.get(), label, x, hr.top, label_w, h);
@@ -9626,7 +9558,7 @@ void MainRenderer::DrawGroupHeaders(const PaneViewModel& vm, const ViewLayout& l
                                                  : l10n::StringId::GroupCount).c_str(), g.count);
         const std::wstring count_text = dup_head ? dup_part[1] : std::wstring(count);
         const float count_w = MeasureLayoutText(compositor_, factory, small_fmt, count_text) + 1.0f;
-        MakeBrush(dc, (split_mode && !dup_head && !IsHighContrast()) ? theme.text_disabled : theme.text_secondary, brTextSecondary_);
+        MakeBrush(dc, (split_mode && !dup_head) ? theme.text_disabled : theme.text_secondary, brTextSecondary_);
         if (x + count_w <= text_right)
             DrawTextRect(dc, small_fmt, brTextSecondary_.get(), count_text, x, hr.top, count_w, h);
         x += count_w + 10.0f * scale_;
@@ -9642,7 +9574,7 @@ void MainRenderer::DrawGroupHeaders(const PaneViewModel& vm, const ViewLayout& l
             if (why_w > 48.0f * scale_) {
                 MakeBrush(dc, WithAlpha(theme.text_secondary, 0.82f), brFillHover_);
                 // 分组理由在 Auto 下使用合成器，其余模式保留原路径。
-                if (!IsHighContrast() && typography::UseLumaTextForUi())
+                if (typography::UseLumaTextForUi())
                     DrawTextEndEllipsis(compositor_, small_fmt, brFillHover_.get(), dup_part[2], x, hr.top, why_w, h);
                 else
                 DrawTextEndEllipsis(dc, factory, small_fmt, brFillHover_.get(), dup_part[2], x, hr.top, why_w, h);
@@ -9656,7 +9588,7 @@ void MainRenderer::DrawGroupHeaders(const PaneViewModel& vm, const ViewLayout& l
                                           MeasureLayoutText(compositor_, factory, small_fmt, note) + 1.0f);
             if (note_w > 48.0f * scale_) {
                 // 网盘分组说明在 Auto 下使用合成器，其余模式保留原路径。
-                if (!IsHighContrast() && typography::UseLumaTextForUi())
+                if (typography::UseLumaTextForUi())
                     DrawTextEndEllipsis(compositor_, small_fmt, brTextSecondary_.get(), note, x, hr.top, note_w, h);
                 else
                 DrawTextEndEllipsis(dc, factory, small_fmt, brTextSecondary_.get(), note, x, hr.top, note_w, h);

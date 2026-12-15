@@ -51,7 +51,7 @@ SettingsFrame LayoutSettingsFrame(const WindowViewModel& vm, const D2D1_RECT_F& 
         l.content_radius = 24 * scale;
     }
 #ifdef PULSE_WINDOW_GLASS
-    if (vm.window_effect == WindowEffect::LiquidGlass && !IsHighContrast() && !(painter && painter->GlassWorkspace())) {
+    if (vm.window_effect == WindowEffect::LiquidGlass && !(painter && painter->GlassWorkspace())) {
         const float dx = std::round(6.0f * scale), dy = std::round(5.0f * scale);
         const auto panel = D2D1::RectF(l.content.left + dx, l.content.top + dy,
                                        l.content.right - dx, l.content.bottom - dy);

@@ -179,7 +179,7 @@ bool BindPopupMenuGlass(AppState& s, ui::GlassMenu& menu, bool frame_material) {
 #ifdef PULSE_WINDOW_GLASS
     const bool liquid = !s.safeMode && EffectiveWindowEffect(s.appPrefs) == ui::WindowEffect::LiquidGlass;
     const ui::WindowGlassSettings glass = ui::FrostedPopupGlassSettings(EffectiveWindowGlass(s.appPrefs));
-    const bool optical = liquid && glass.menus && !ui::IsHighContrast() && ui::SystemAllowsPopupAcrylic();
+    const bool optical = liquid && glass.menus && ui::SystemAllowsPopupAcrylic();
     const bool live = optical && glass.rate != 0 && !ui::MainLiveGlass::IsBatteryStatic(glass.battery);
     if (live) ui::BindNativeMenuGlass(menu, glass, s.darkMode);
     else menu.SetNativeAcrylic(false);
@@ -7559,9 +7559,7 @@ void SetThemeMode(AppState& s, int mode) {
     // Circular reveal (motion v2 "theme"): keep the frame the old theme
     // painted, then let the new one grow over it from the pointer.
     const ui::ThemeMode next = mode == 1 ? ui::ThemeMode::Light : mode == 2 ? ui::ThemeMode::Dark : ui::ThemeMode::Auto;
-    const bool reveal = s.hwnd && IsWindowVisible(s.hwnd) && !IsIconic(s.hwnd) &&
-        ui::motion::SystemAnimationsEnabled() && !ui::IsHighContrast() && !s.shot_high_contrast &&
-        ui::ShouldUseDarkMode(next) != s.darkMode;
+    const bool reveal = s.hwnd && IsWindowVisible(s.hwnd) && !IsIconic(s.hwnd) && ui::motion::SystemAnimationsEnabled() && !s.shot_high_contrast && ui::ShouldUseDarkMode(next) != s.darkMode;
     if (reveal) {
         s.compositor.CaptureNextFrame();
         RedrawWindow(s.hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);

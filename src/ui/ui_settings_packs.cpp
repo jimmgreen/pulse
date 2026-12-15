@@ -194,7 +194,7 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
                 if (installed_tab) {
                     const bool updates = std::any_of(vm.settings_store_view.items.begin(), vm.settings_store_view.items.end(),
                         [](const auto& item) { return item.settings_package >= 0 && item.action_enabled; });
-                    const bool glass_bead = glass_style_.Active() && !IsHighContrast();
+                    const bool glass_bead = glass_style_.Active();
                     // On glass the count is a white bead with dark ink, not a grey pill.
                     const auto count_color = updates ? theme.accent : glass_bead ? theme.text : theme.text_secondary;
                     const auto badge_rect = D2D1::RectF(r.right-32*s, r.top+8*s, r.right-8*s, r.bottom-10*s);
@@ -252,20 +252,7 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
                 const auto icon = catalog == view.items.end() ? (item.id == L"pulse.7zip" ? StoreIcon::Box : StoreIcon::Puzzle) : catalog->icon;
                 const auto icon_color = catalog == view.items.end() ? (item.id == L"pulse.7zip" ? HexColor(0x527D70) : theme.accent) : HexColor(catalog->icon_color);
                 const uint32_t custom_icon = catalog == view.items.end() ? 0 : catalog->custom_icon;
-                if (!IsHighContrast()) {
-                    DrawProductTile(dc, c.icon, ProductArtFor(icon), icon_color, icon, custom_icon, &theme);
-                } else {
-                    painter_.FillRoundedRect(c.icon, 11*s, icon_color);
-                    {
-                        const D2D1_GRADIENT_STOP stops[]={{0,MixColor(icon_color,D2D1::ColorF(1,1,1),.17f)},{1,MixColor(icon_color,D2D1::ColorF(0,0,0),.16f)}};
-                        ComPtr<ID2D1GradientStopCollection> stops_collection;ComPtr<ID2D1LinearGradientBrush> gradient;
-                        if(SUCCEEDED(dc->CreateGradientStopCollection(stops,2,&stops_collection))&&SUCCEEDED(dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({c.icon.left,c.icon.top},{c.icon.right,c.icon.bottom}),stops_collection.get(),&gradient)))
-                            dc->FillRoundedRectangle(D2D1::RoundedRect(c.icon,11*s,11*s),gradient.get());
-                    }
-                    const auto icon_bounds = D2D1::RectF(c.icon.left+11*s,c.icon.top+11*s,c.icon.right-11*s,c.icon.bottom-11*s);
-                    if (!IsCustomExtensionIcon(custom_icon) || !DrawExtensionIcon(dc, custom_icon, icon_bounds, D2D1::ColorF(1,1,1), &theme))
-                        DrawStoreIcon(dc, icon, icon_bounds, D2D1::ColorF(1,1,1));
-                }
+                DrawProductTile(dc, c.icon, ProductArtFor(icon), icon_color, icon, custom_icon, &theme);
                 if (c.name.bottom > c.name.top)
                     painter_.DrawWrappedSection(item.name, D2D1::Point2F(c.name.left, c.name.top), c.name.right - c.name.left, theme.text);
                 caption(item.id,c.id,theme.text_secondary);

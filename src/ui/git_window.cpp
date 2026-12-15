@@ -41,12 +41,6 @@ using app::GitStr;
 
 std::wstring Str(Sid id) { return std::wstring(pulse::l10n::Get(id)); }
 
-bool GitHighContrast() {
-    HIGHCONTRASTW value{sizeof(value)};
-    return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(value), &value, 0) &&
-           (value.dwFlags & HCF_HIGHCONTRASTON);
-}
-
 struct Palette {
     D2D1_COLOR_F panel, body, add_bg, add_hi, del_bg, del_hi, add_fg, del_fg, hunk_bg, warn_fg, ok_fg, purple_fg;
 };
@@ -199,7 +193,7 @@ bool GitWindow::visible() const noexcept {
 }
 
 Theme GitWindow::CurrentTheme() const {
-    return GitHighContrast() ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
+    return MakeTheme(dark_, accent_);
 }
 
 void GitWindow::EnsureHatch() {
@@ -2043,7 +2037,7 @@ void GitWindow::OnClick(const Hit& hit, float x, float y) {
         const D2D1_RECT_F view = list ? list_ : diff_body_;
         glass::ScrollbarSpec bar{view, list ? list_scroll_ : diff_scroll_, view.bottom - view.top,
                                   list ? ListContentHeight() : DiffContentHeight()};
-        const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_, GitHighContrast());
+        const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_, false);
         drag_bar_ = list ? 1 : 2;
         drag_grab_ = glass::ScrollbarGrabOffset(thumb.top, thumb.bottom - thumb.top, y);
         SetCapture(hwnd_);
@@ -2108,7 +2102,6 @@ void GitWindow::Render() {
 
     auto* dc = compositor_.Dc();
     auto* factory = compositor_.DwriteFactory();
-    const bool hc = GitHighContrast();
     Theme theme = CurrentTheme();
     // LiquidGlassUI: the window paints the shared backdrop; the change list and
     // the diff become glass cards, and the small cards of the history and
@@ -2126,9 +2119,8 @@ void GitWindow::Render() {
     // Pulse's own surfaces: the window colour, and the white (dark: raised) card.
     pal.panel = theme.bg;
     pal.body = theme.surface_card;
-    if (hc) pal.panel = pal.body = theme.bg;
     D2D1_COLOR_F link_ink = theme.accent;
-    if (dark_ && !hc) {
+    if (dark_) {
         link_ink.r += (1.0f - link_ink.r) * 0.28f;
         link_ink.g += (1.0f - link_ink.g) * 0.28f;
         link_ink.b += (1.0f - link_ink.b) * 0.28f;
@@ -2146,7 +2138,7 @@ void GitWindow::Render() {
     if (!brush_.get()) dc->CreateSolidColorBrush(theme.text, &brush_);
     painter_.SetCompositor(&compositor_);
     painter_.SetScale(s);
-    const bool painter_ok = painter_.BeginFrame(theme, hc);
+    const bool painter_ok = painter_.BeginFrame(theme, false);
     if (glassy) {
         glass.DrawBackdrop(D2D1::RectF(0, 0, w, static_cast<float>(compositor_.Height())));
         glass.Draw(GlassPart::Toolbar, D2D1::RectF(6.0f * s, toolbar_.top + 3.0f * s, w - 6.0f * s,
@@ -2287,9 +2279,9 @@ void GitWindow::Render() {
         if (!glassy) fill(D2D1::RectF(0, toolbar_.bottom - line_w, w, toolbar_.bottom), theme.stroke_divider);
 
     if (active_tab_ == GitViewTab::History) {
-        RenderHistory(dc, theme, hc, painter_ok);
+        RenderHistory(dc, theme, false, painter_ok);
     } else if (active_tab_ == GitViewTab::Conflict) {
-        RenderConflict(dc, theme, hc, painter_ok);
+        RenderConflict(dc, theme, false, painter_ok);
     } else {
         // ---- Changes tab: Left panel (on the window, like Pulse's sidebar) ----
         if (painter_ok) {
@@ -3284,7 +3276,7 @@ LRESULT GitWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
                 const D2D1_RECT_F view = list ? list_ : diff_body_;
                 const float content = list ? ListContentHeight() : DiffContentHeight();
                 glass::ScrollbarSpec bar{view, list ? list_scroll_ : diff_scroll_, view.bottom - view.top, content};
-                const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_, GitHighContrast());
+                const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_, false);
                 const float max_offset = (std::max)(0.0f, content - (view.bottom - view.top));
                 const float offset = glass::ScrollbarDragOffset(view.top, view.bottom - view.top,
                                                                  thumb.bottom - thumb.top, max_offset, y, drag_grab_);
@@ -3294,7 +3286,7 @@ LRESULT GitWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
                 const float rh = 54.0f * scale_;
                 const float content = static_cast<float>(hist_commits_.size() + (set_.Total() > 0 ? 1 : 0)) * rh;
                 glass::ScrollbarSpec bar{hist_tl_rc_, hist_list_scroll_, hist_tl_rc_.bottom - hist_tl_rc_.top, content};
-                const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_, GitHighContrast());
+                const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_, false);
                 const float max_offset = (std::max)(0.0f, content - (hist_tl_rc_.bottom - hist_tl_rc_.top));
                 hist_list_scroll_ = std::clamp(glass::ScrollbarDragOffset(hist_tl_rc_.top, hist_tl_rc_.bottom - hist_tl_rc_.top,
                                                                            thumb.bottom - thumb.top, max_offset, y, drag_grab_),
@@ -3302,7 +3294,7 @@ LRESULT GitWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
                 InvalidateRect(hwnd_, nullptr, FALSE);
             } else if (drag_bar_ == 5) {
                 glass::ScrollbarSpec bar{cf_body_, cf_body_scroll_, cf_body_.bottom - cf_body_.top, cf_body_content_h_};
-                const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_, GitHighContrast());
+                const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_, false);
                 const float max_offset = (std::max)(0.0f, cf_body_content_h_ - (cf_body_.bottom - cf_body_.top));
                 cf_body_scroll_ = std::clamp(glass::ScrollbarDragOffset(cf_body_.top, cf_body_.bottom - cf_body_.top,
                                                                          thumb.bottom - thumb.top, max_offset, y, drag_grab_),

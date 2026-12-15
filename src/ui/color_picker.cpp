@@ -736,11 +736,11 @@ bool Render(State& s) {
 
     const bool panel_dark = s.dark;
     bool light = panel_dark;
-    const bool optical = s.hwnd && !IsHighContrast() && dialog_glass::Draw(
+    const bool optical = s.hwnd && dialog_glass::Draw(
         *s.compositor, card, s.scale, panel_dark, light, nullptr, s.hwnd, radius);
     struct RestoreTheme { Theme& target; Theme saved; ~RestoreTheme() { target = saved; } } restore{s.theme,s.theme};
     if (optical) s.theme = MakeTheme(light, s.theme.accent);
-    if (!s.painter.BeginFrame(s.theme, IsHighContrast())) {
+    if (!s.painter.BeginFrame(s.theme, false)) {
         dc->EndDraw();
         dc->SetTextAntialiasMode(old_text_aa);
         dc->SetTarget(old_target.get());
@@ -1428,7 +1428,7 @@ bool ColorPickerPopup::Pick(HWND owner, Compositor* compositor, GlassMenu* menu,
     s.scale = (std::max)(0.5f, scale);
     s.dark = dark;
     s.accent = GetAccentColor();
-    s.theme = IsHighContrast() ? MakeHighContrastTheme() : MakeTheme(dark, s.accent);
+    s.theme = MakeTheme(dark, s.accent);
     s.argb = 0xFF000000u | (initial_rgb & 0x00FFFFFFu);
     s.hsv = HsvFromRgb(initial_rgb);
     s.painter.SetCompositor(compositor);

@@ -1546,18 +1546,15 @@ private:
         if (!head_format_.get()) CreateFormats();
         auto* dc = compositor_.Dc();
         const float s = scale_;
-        const bool high_contrast = IsHighContrast();
-        Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
-        pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, high_contrast, backdrop_enabled_, s);
-        const bool eff_dark = high_contrast ? dark_ : (0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f);
-        const D2D1_COLOR_F accent = high_contrast || !eff_dark ? theme.accent
+        Theme theme = MakeTheme(dark_, accent_);
+        pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, false, backdrop_enabled_, s);
+        const bool eff_dark = (0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f);
+        const D2D1_COLOR_F accent = !eff_dark ? theme.accent
             : D2D1::ColorF(theme.accent.r + (1.0f - theme.accent.r) * 0.28f,
                            theme.accent.g + (1.0f - theme.accent.g) * 0.28f,
                            theme.accent.b + (1.0f - theme.accent.b) * 0.28f, 1.0f);
-        const D2D1_COLOR_F rec_ink = high_contrast ? theme.accent
-            : ThemePackColorOr("success", eff_dark, eff_dark ? HexColor(0x86BFA5) : HexColor(0x1B7F56));
-        const D2D1_COLOR_F verdict_ok = high_contrast ? theme.accent
-            : ThemePackColorOr("success", eff_dark, eff_dark ? HexColor(0x6CCB5F) : HexColor(0x16823D));
+        const D2D1_COLOR_F rec_ink = ThemePackColorOr("success", eff_dark, eff_dark ? HexColor(0x86BFA5) : HexColor(0x1B7F56));
+        const D2D1_COLOR_F verdict_ok = ThemePackColorOr("success", eff_dark, eff_dark ? HexColor(0x6CCB5F) : HexColor(0x16823D));
         const D2D1_COLOR_F text3 = WithAlpha(theme.text, eff_dark ? 0.544f : 0.48f);
         const bool moving = conflict_.type == ops::OpType::Move;
 
@@ -1596,26 +1593,24 @@ private:
             painter_.Glass().Widget(GlassWidget::Sheet, PathRect(0), {});
         } else {
             const auto cmp_card = CompareCardRect();
-            const D2D1_COLOR_F cmp_fill = high_contrast ? theme.fill_input
-                : dark_ ? HexColor(0x000000, 0.20f) : HexColor(0x000000, 0.032f);
+            const D2D1_COLOR_F cmp_fill = dark_ ? HexColor(0x000000, 0.20f) : HexColor(0x000000, 0.032f);
             painter_.FillRoundedRect(cmp_card, ScaleDip(s, 12.0f), cmp_fill);
-            if (!dark_ || high_contrast) {
+            if (!dark_) {
                 painter_.StrokeRoundedRect(cmp_card, ScaleDip(s, 12.0f),
-                                           high_contrast ? theme.stroke_card : theme.stroke_divider);
+                                           theme.stroke_divider);
             }
         }
-        DrawCompareColumn(theme, 1, rec_ink, high_contrast);
-        DrawCompareColumn(theme, 0, rec_ink, high_contrast);
+        DrawCompareColumn(theme, 1, rec_ink, false);
+        DrawCompareColumn(theme, 0, rec_ink, false);
         if (!glass) painter_.FillRoundedRect(Rect(s, kConflictW * 0.5f - 0.5f, kCompareTop + 14.0f, 1.0f, kCompareH - 28.0f),
-                                 0.0f, high_contrast ? theme.stroke_divider : WithAlpha(theme.text, dark_ ? 0.09f : 0.10f));
+                                 0.0f, WithAlpha(theme.text, dark_ ? 0.09f : 0.10f));
 
         // Verdict strip.
         DrawVerdictRow(theme, verdict_ok);
 
         // Unified rounded 3-choice card.
         const auto choices_card = ChoicesCardRect();
-        const D2D1_COLOR_F choices_bg = high_contrast ? theme.bg
-            : dark_ ? WithAlpha(HexColor(0xFFFFFF), 0.012f) : theme.surface_card;
+        const D2D1_COLOR_F choices_bg = dark_ ? WithAlpha(HexColor(0xFFFFFF), 0.012f) : theme.surface_card;
         if (!glass) painter_.FillRoundedRect(choices_card, ScaleDip(s, 12.0f), choices_bg);
 
         auto factory = FactoryOf(dc);
@@ -1640,17 +1635,16 @@ private:
             : l10n::Get(moving ? l10n::StringId::OpKeepMoveAsLead : l10n::StringId::OpKeepCopyAsLead);
 
         DrawChoice(theme, 0, l10n::Get(l10n::StringId::OpReplaceShort), replace_sub, {}, L"R",
-                   accent, rec_ink, text3, high_contrast);
+                   accent, rec_ink, text3, false);
         DrawChoice(theme, 1, l10n::Get(l10n::StringId::OpSkipShort), skip_sub, {}, L"S",
-                   accent, rec_ink, text3, high_contrast);
+                   accent, rec_ink, text3, false);
         DrawChoice(theme, 2, l10n::Get(l10n::StringId::OpKeepBoth), keep_lead, keep_name, L"K",
-                   accent, rec_ink, text3, high_contrast);
+                   accent, rec_ink, text3, false);
 
         if (clipped) dc->PopLayer();
 
         if (!glass) painter_.StrokeRoundedRect(choices_card, ScaleDip(s, 12.0f),
-                                   high_contrast ? theme.text
-                                                 : dark_ ? WithAlpha(HexColor(0xFFFFFF), 0.09f) : theme.stroke_card);
+                                   dark_ ? WithAlpha(HexColor(0xFFFFFF), 0.09f) : theme.stroke_card);
         if (keyboard_focus_ && focus_ >= 0 && focus_ <= 2) {
             painter_.StrokeRoundedRect(ActionRect(focus_), ScaleDip(s, glass ? 21.0f : 6.0f), theme.text, 1.5f * s);
         }
@@ -2124,13 +2118,11 @@ private:
         if (!dc) return;
         if (!head_format_.get()) CreateFormats();
         const float s = scale_;
-        const bool high_contrast = IsHighContrast();
-        Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
-        pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, high_contrast, backdrop_enabled_, s);
-        const bool eff_dark = high_contrast ? dark_ : (0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f);
-        const D2D1_COLOR_F warn = high_contrast ? theme.danger : ThemePackColorOr("danger", eff_dark, eff_dark ? HexColor(0xFF99A4) : HexColor(0xC42B1C));
-        const D2D1_COLOR_F stroke = high_contrast ? theme.text
-            : eff_dark ? HexColor(0xFFFFFF, 0.0698f) : HexColor(0x000000, 0.0578f);
+        Theme theme = MakeTheme(dark_, accent_);
+        pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, false, backdrop_enabled_, s);
+        const bool eff_dark = (0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f);
+        const D2D1_COLOR_F warn = ThemePackColorOr("danger", eff_dark, eff_dark ? HexColor(0xFF99A4) : HexColor(0xC42B1C));
+        const D2D1_COLOR_F stroke = eff_dark ? HexColor(0xFFFFFF, 0.0698f) : HexColor(0x000000, 0.0578f);
 
         glass::ControlState close_state{};
         close_state.hovered = hover_ == 4;
@@ -2140,7 +2132,7 @@ private:
         DrawEllipsizedText(compositor_, head_format_.get(), Rect(s, kPad, 18, kW - kPad - 64, 24), Headline(),
                            theme.text);
         const std::wstring reason = Reason();
-        DrawStatusIcon(dc, StatusIcon::Warning, kPad, 48, s, warn, dark_ && !high_contrast);
+        DrawStatusIcon(dc, StatusIcon::Warning, kPad, 48, s, warn, dark_ && true);
         DrawEllipsizedText(compositor_, sub_format_.get(), Rect(s, kPad + 24, 46, kW - kPad * 2 - 24, 20),
                            reason.empty() ? l10n::Get(l10n::StringId::PermDeleteWarn) : reason, warn);
 
@@ -2748,20 +2740,16 @@ private:
         if (!head_format_.get()) CreateFormats();
         auto* dc = compositor_.Dc();
         const float s = scale_;
-        const bool high_contrast = IsHighContrast();
-        Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
-        pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, high_contrast, backdrop_enabled_, s);
-        const bool eff_dark = high_contrast ? dark_ : (0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f);
+        Theme theme = MakeTheme(dark_, accent_);
+        pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, false, backdrop_enabled_, s);
+        const bool eff_dark = (0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f);
         auto mix = [](D2D1_COLOR_F a, D2D1_COLOR_F b, float t) {
             return D2D1::ColorF(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a);
         };
-        const D2D1_COLOR_F accent = high_contrast ? theme.accent
-            : eff_dark ? mix(theme.accent, HexColor(0xFFFFFF), 0.28f) : theme.accent;
-        const D2D1_COLOR_F link = high_contrast ? theme.accent
-            : eff_dark ? mix(theme.accent, HexColor(0xFFFFFF), 0.45f) : mix(theme.accent, HexColor(0x000000), 0.2f);
-        const D2D1_COLOR_F ok = high_contrast ? theme.accent : ThemePackColorOr("success", eff_dark, eff_dark ? HexColor(0x6CCB5F) : HexColor(0x0F7B0F));
-        const D2D1_COLOR_F track = high_contrast ? WithAlpha(theme.text, 0.12f)
-            : eff_dark ? HexColor(0xFFFFFF, 0.06f) : HexColor(0x000000, 0.045f);
+        const D2D1_COLOR_F accent = eff_dark ? mix(theme.accent, HexColor(0xFFFFFF), 0.28f) : theme.accent;
+        const D2D1_COLOR_F link = eff_dark ? mix(theme.accent, HexColor(0xFFFFFF), 0.45f) : mix(theme.accent, HexColor(0x000000), 0.2f);
+        const D2D1_COLOR_F ok = ThemePackColorOr("success", eff_dark, eff_dark ? HexColor(0x6CCB5F) : HexColor(0x0F7B0F));
+        const D2D1_COLOR_F track = eff_dark ? HexColor(0xFFFFFF, 0.06f) : HexColor(0x000000, 0.045f);
         const bool keyboard = keyboard_focus_;
 
         glass::ControlState close_state{};
@@ -2831,7 +2819,7 @@ private:
         const float wy = WaitTop();
         if (glass) painter_.Glass().Widget(GlassWidget::Sheet, Rect(s,kPad-10,wy-8,kW-2*kPad+20,36), {});
         if (released_) {
-            DrawStatusIcon(dc, StatusIcon::Ok, kPad, wy + 2, s, ok, dark_ && !high_contrast);
+            DrawStatusIcon(dc, StatusIcon::Ok, kPad, wy + 2, s, ok, dark_ && true);
             painter_.DrawText(l10n::Get(l10n::StringId::LockReleased), Rect(s, kPad + 22, wy, kW - kPad * 2 - 22, 20),
                               meta_format_.get(), ok);
         } else {
@@ -3458,7 +3446,7 @@ void FileOperationWindow::Show(bool activate, bool from_status) {
         POINT anchor = StatusZoomOrigin();
         ClientToScreen(hwnd_, &anchor);
         if (flight_.Start(compositor_, owner_, full, anchor, true, kShowZoomMs,
-                          (IsHighContrast() ? MakeHighContrastTheme() : MakeTheme(dark_, accent_)).bg,
+                          (MakeTheme(dark_, accent_)).bg,
                           had_flight ? &initial : nullptr, initial_alpha)) {
             opening_ = true;
             zoom_until_ = GetTickCount64() + kShowZoomMs;
@@ -3558,7 +3546,7 @@ void FileOperationWindow::HideToStatus(bool after_success) {
     ClientToScreen(hwnd_, &anchor);
     closing_ = true;
     if (!flight_.Start(compositor_, owner_, full, anchor, false, kHideZoomMs,
-                       (IsHighContrast() ? MakeHighContrastTheme() : MakeTheme(dark_, accent_)).bg,
+                       (MakeTheme(dark_, accent_)).bg,
                        had_flight ? &initial : nullptr, initial_alpha)) {
         FinishHideToStatus();
         return;
@@ -4004,9 +3992,8 @@ void FileOperationWindow::Render() {
     auto* dc = compositor_.Dc();
     if (!dc) return;
     if (!pct_format_.get()) CreateCardFormats();
-    const bool high_contrast = IsHighContrast();
-    Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
-    pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, high_contrast, backdrop_enabled_,
+    Theme theme = MakeTheme(dark_, accent_);
+    pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, false, backdrop_enabled_,
                  scale_, DialogOpticalPlate::Stable);
     const float s = scale_;
     const float width = static_cast<float>(compositor_.Width());
@@ -4063,18 +4050,14 @@ void FileOperationWindow::Render() {
     auto mix = [](D2D1_COLOR_F a, D2D1_COLOR_F b, float t) {
         return D2D1::ColorF(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a);
     };
-    const D2D1_COLOR_F accent = high_contrast ? theme.accent
-        : dark_ ? mix(theme.accent, HexColor(0xFFFFFF), 0.28f) : theme.accent;
-    const D2D1_COLOR_F link = high_contrast ? theme.accent
-        : dark_ ? mix(theme.accent, HexColor(0xFFFFFF), 0.45f) : mix(theme.accent, HexColor(0x000000), 0.2f);
+    const D2D1_COLOR_F accent = dark_ ? mix(theme.accent, HexColor(0xFFFFFF), 0.28f) : theme.accent;
+    const D2D1_COLOR_F link = dark_ ? mix(theme.accent, HexColor(0xFFFFFF), 0.45f) : mix(theme.accent, HexColor(0x000000), 0.2f);
     const D2D1_COLOR_F text3 = WithAlpha(theme.text, dark_ ? 0.544f : 0.446f);
-    const D2D1_COLOR_F ok_color = high_contrast ? theme.accent : ThemePackColorOr("success", dark_, dark_ ? HexColor(0x6CCB5F) : HexColor(0x0F7B0F));
-    const D2D1_COLOR_F warn_color = high_contrast ? theme.accent : ThemePackColorOr("warning", dark_, dark_ ? HexColor(0xFCE100) : HexColor(0x9D5D00));
-    const D2D1_COLOR_F bad_color = high_contrast ? theme.danger : ThemePackColorOr("danger", dark_, dark_ ? HexColor(0xFF99A4) : HexColor(0xC42B1C));
-    const D2D1_COLOR_F track = high_contrast ? WithAlpha(theme.text, 0.12f)
-        : dark_ ? HexColor(0xFFFFFF, 0.06f) : HexColor(0x000000, 0.045f);
-    const D2D1_COLOR_F stroke = high_contrast ? theme.text
-        : dark_ ? HexColor(0xFFFFFF, 0.0698f) : HexColor(0x000000, 0.0578f);
+    const D2D1_COLOR_F ok_color = ThemePackColorOr("success", dark_, dark_ ? HexColor(0x6CCB5F) : HexColor(0x0F7B0F));
+    const D2D1_COLOR_F warn_color = ThemePackColorOr("warning", dark_, dark_ ? HexColor(0xFCE100) : HexColor(0x9D5D00));
+    const D2D1_COLOR_F bad_color = ThemePackColorOr("danger", dark_, dark_ ? HexColor(0xFF99A4) : HexColor(0xC42B1C));
+    const D2D1_COLOR_F track = dark_ ? HexColor(0xFFFFFF, 0.06f) : HexColor(0x000000, 0.045f);
+    const D2D1_COLOR_F stroke = dark_ ? HexColor(0xFFFFFF, 0.0698f) : HexColor(0x000000, 0.0578f);
     const float displayed_percent = OperationDisplayPercent(status_);
     const float fraction = displayed_percent < 0.0f ? 0.0f
         : std::clamp(displayed_percent / 100.0f, 0.0f, 1.0f);
@@ -4141,7 +4124,7 @@ void FileOperationWindow::Render() {
     const float title_x = title_icon == StatusIcon::None ? kPadX : kPadX + 24.0f;
     const float title_right = chrome.minimize.left / s - 8.0f;
     if (title_icon != StatusIcon::None)
-        DrawStatusIcon(dc, title_icon, kPadX, 12.0f, s, icon_color, dark_ && !high_contrast);
+        DrawStatusIcon(dc, title_icon, kPadX, 12.0f, s, icon_color, dark_ && true);
     DrawEllipsizedText(compositor_, title_format_.get(), Rect(s, title_x, 8, title_right - title_x, 24),
                        title, theme.text);
 
@@ -4158,8 +4141,8 @@ void FileOperationWindow::Render() {
                                    l10n::Get(l10n::StringId::OpEmptyingSub), theme.text_secondary);
         } else if (status_.external) {
             // Plugin task route (HTML 解压进度): drawn chips, an archive end shows the archive tile.
-            const D2D1_COLOR_F folder = high_contrast ? theme.accent : ThemePackColorOr("iconFolder", dark_, dark_ ? HexColor(0xFFCD70) : HexColor(0xD8A43E));
-            const D2D1_COLOR_F chip = WithAlpha(theme.text, high_contrast ? 0.0f : dark_ ? 0.07f : 0.045f);
+            const D2D1_COLOR_F folder = ThemePackColorOr("iconFolder", dark_, dark_ ? HexColor(0xFFCD70) : HexColor(0xD8A43E));
+            const D2D1_COLOR_F chip = WithAlpha(theme.text, dark_ ? 0.07f : 0.045f);
             const bool has_destination = !status_.destination_label.empty();
             constexpr float icon_w = 14.0f, chip_pad = 7.0f, arrow_w = 20.0f;
             const float chrome_w = (icon_w + 5.0f + chip_pad * 2.0f) * (has_destination ? 2.0f : 1.0f) +
@@ -4178,7 +4161,7 @@ void FileOperationWindow::Render() {
                 const float w = chip_pad * 2.0f + icon_w + 5.0f + text_w;
                 painter_.FillRoundedRect(Rect(s, x, y - 2.0f, w, h + 4.0f), ScaleDip(s, 12.0f), chip);
                 const auto icon = Rect(s, x + chip_pad, y + 1.0f, icon_w, icon_w);
-                if (LooksLikeArchive(label) && !high_contrast)
+                if (LooksLikeArchive(label))
                     DrawProductTile(dc, icon, ProductArt::SevenZip, theme.accent, StoreIcon::Box);
                 else DrawStoreIcon(dc, LooksLikeArchive(label) ? StoreIcon::Box : StoreIcon::Folder, icon, folder, 1.3f);
                 DrawEllipsizedText(compositor_, label_format_.get(), Rect(s, x + chip_pad + icon_w + 5.0f, y, text_w, h), label, theme.text);
@@ -4208,10 +4191,9 @@ void FileOperationWindow::Render() {
                 else if (b < half) a = avail - b;
                 else { a = half; b = half; }
             }
-            const D2D1_COLOR_F folder = high_contrast ? theme.accent
-                : ThemePackColorOr("iconFolder", dark_, dark_ ? HexColor(0xFFCD70) : HexColor(0xBCA270));
+            const D2D1_COLOR_F folder = ThemePackColorOr("iconFolder", dark_, dark_ ? HexColor(0xFFCD70) : HexColor(0xBCA270));
             const D2D1_COLOR_F destination_icon = deleting
-                ? (high_contrast ? theme.accent : bad_color) : folder;
+                ? (bad_color) : folder;
             float x = kPadX;
             painter_.DrawGlyphWithFormat(L"\xE8B7", Rect(s, x, y, icon_w, h), folder, glyph_format_.get());
             x += icon_w + icon_gap;
@@ -4224,8 +4206,7 @@ void FileOperationWindow::Render() {
             x += icon_w + icon_gap;
             DrawEllipsizedText(compositor_, label_format_.get(), Rect(s, x, y, b, h), destination, theme.text);
         } else {
-            const D2D1_COLOR_F folder = high_contrast ? theme.accent
-                : ThemePackColorOr("iconFolder", dark_, dark_ ? HexColor(0xFFCD70) : HexColor(0xBCA270));
+            const D2D1_COLOR_F folder = ThemePackColorOr("iconFolder", dark_, dark_ ? HexColor(0xFFCD70) : HexColor(0xBCA270));
             painter_.DrawGlyphWithFormat(L"\xE8B7", Rect(s, kPadX, y, 14, h), folder, glyph_format_.get());
             DrawEllipsizedText(compositor_, label_format_.get(), Rect(s, kPadX + 19, y, content_w - 19, h),
                                src, theme.text);
@@ -4336,7 +4317,7 @@ void FileOperationWindow::Render() {
                 if (done || on) dc->FillEllipse(ellipse, brush.get());
                 else dc->DrawEllipse(ellipse, brush.get(), ScaleDip(s, 1.2f));
             }
-            const D2D1_COLOR_F on_accent = high_contrast ? theme.bg : HexColor(0xFFFFFF);
+            const D2D1_COLOR_F on_accent = HexColor(0xFFFFFF);
             if (done) DrawStoreIcon(dc, StoreIcon::Check, Rect(s, x + 3.0f, y + 3.0f, 10.0f, 10.0f), on_accent, 2.0f);
             else painter_.DrawText(std::to_wstring(i + 1), Rect(s, x, y - 1.0f, step_dot, step_dot + 2.0f), label_format_.get(),
                                    on ? on_accent : text3, glass::HorizontalAlignment::Center);
@@ -4402,8 +4383,8 @@ void FileOperationWindow::Render() {
         const float box_y = hero_y + 2.0f;
         const float box_h = 12.0f + 20.0f + 18.0f * static_cast<float>(lines.size()) + 10.0f;
         const auto box = Rect(s, kPadX, box_y, content_w, box_h);
-        painter_.FillRoundedRect(box, ScaleDip(s, 12.0f), WithAlpha(bad_color, high_contrast ? 0.0f : dark_ ? 0.14f : 0.07f));
-        painter_.StrokeRoundedRect(box, ScaleDip(s, 12.0f), WithAlpha(bad_color, high_contrast ? 1.0f : 0.28f));
+        painter_.FillRoundedRect(box, ScaleDip(s, 12.0f), WithAlpha(bad_color, dark_ ? 0.14f : 0.07f));
+        painter_.StrokeRoundedRect(box, ScaleDip(s, 12.0f), WithAlpha(bad_color, 0.28f));
         DrawStoreIcon(dc, StoreIcon::Warn, Rect(s, kPadX + 12.0f, box_y + 13.0f, 18.0f, 18.0f), bad_color, 1.5f);
         const float text_x = kPadX + 40.0f, text_w = content_w - 52.0f;
         DrawEllipsizedText(compositor_, chip_format_.get(), Rect(s, text_x, box_y + 12.0f, text_w, 20.0f), headline, theme.text);

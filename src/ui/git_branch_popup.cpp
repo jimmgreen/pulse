@@ -60,12 +60,6 @@ bool IsValidQuickBranchName(const std::wstring& name) {
     return name != L"." && name != L".." && !name.starts_with(L'-');
 }
 
-bool HighContrastOn() {
-    HIGHCONTRASTW hc{sizeof(hc)};
-    return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) &&
-           (hc.dwFlags & HCF_HIGHCONTRASTON);
-}
-
 }  // namespace
 
 GitBranchPopup::~GitBranchPopup() {
@@ -84,7 +78,7 @@ bool GitBranchPopup::IsOpen() const noexcept {
 }
 
 Theme GitBranchPopup::CurrentTheme() const {
-    return HighContrastOn() ? MakeHighContrastTheme() : MakeTheme(SurfaceDark(), accent_);
+    return MakeTheme(SurfaceDark(), accent_);
 }
 
 bool GitBranchPopup::EnsureWindow(HWND owner) {
@@ -550,7 +544,7 @@ void GitBranchPopup::OnClick(const Hit& hit, float x, float y) {
         break;
     case HitKind::ListBar: {
         glass::ScrollbarSpec bar{list_rc_, scroll_y_, list_rc_.bottom - list_rc_.top, list_content_h_};
-        const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_, HighContrastOn());
+        const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_, false);
         drag_bar_ = true;
         drag_grab_ = glass::ScrollbarGrabOffset(thumb.top, thumb.bottom - thumb.top, y);
         SetCapture(hwnd_);
@@ -642,7 +636,6 @@ void GitBranchPopup::Render() {
     LayoutEdit();
 
     auto* dc = compositor_.Dc();
-    const bool hc = HighContrastOn();
     const float s = scale_;
     const float w = static_cast<float>(compositor_.Width());
     const float h = static_cast<float>(compositor_.Height());
@@ -652,7 +645,7 @@ void GitBranchPopup::Render() {
     dc->SetTransform(D2D1::Matrix3x2F::Identity());
     dc->Clear(D2D1::ColorF(0, 0.0f));
     const bool previous_dark = SurfaceDark();
-    optical_ = !hc && dialog_glass::Draw(compositor_, {0,0,w,h}, s, dark_, sampled_dark_, owner_);
+    optical_ = dialog_glass::Draw(compositor_, {0,0,w,h}, s, dark_, sampled_dark_, owner_);
     const bool ink_dark = SurfaceDark();
     if (ink_dark != previous_dark) {
         if (edit_brush_) DeleteObject(edit_brush_);
@@ -661,14 +654,14 @@ void GitBranchPopup::Render() {
         if (search_edit_) InvalidateRect(search_edit_, nullptr, FALSE);
     }
     const Theme theme = CurrentTheme();
-    if (!optical_) dc->Clear(hc ? theme.bg : D2D1::ColorF(dark_ ? 0x2A2C33 : 0xFFFFFF));
+    if (!optical_) dc->Clear(D2D1::ColorF(dark_ ? 0x2A2C33 : 0xFFFFFF));
     const D2D1_COLOR_F bg_sub = optical_ ? theme.fill_hover :
-        hc ? theme.bg : D2D1::ColorF(dark_ ? 0x1D1F24 : 0xF5F6F9);
+        D2D1::ColorF(dark_ ? 0x1D1F24 : 0xF5F6F9);
     const D2D1_COLOR_F ok_fg = D2D1::ColorF(ink_dark ? 0x3DD68C : 0x1F9D55);
     if (!brush_.get()) dc->CreateSolidColorBrush(theme.text, &brush_);
     painter_.SetCompositor(&compositor_);
     painter_.SetScale(s);
-    const bool painter_ok = painter_.BeginFrame(theme, hc);
+    const bool painter_ok = painter_.BeginFrame(theme, false);
 
     auto text_at = [&](std::wstring_view txt, const D2D1_RECT_F& rc, IDWriteTextFormat* fmt, const D2D1_COLOR_F& col) {
         if (!fmt || txt.empty() || rc.right <= rc.left) return;
@@ -988,7 +981,7 @@ LRESULT GitBranchPopup::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam
         const float y = static_cast<float>(GET_Y_LPARAM(lparam));
         if (drag_bar_) {
             glass::ScrollbarSpec bar{list_rc_, scroll_y_, list_rc_.bottom - list_rc_.top, list_content_h_};
-            const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_, HighContrastOn());
+            const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_, false);
             const float max_offset = (std::max)(0.0f, list_content_h_ - (list_rc_.bottom - list_rc_.top));
             ScrollTo(glass::ScrollbarDragOffset(list_rc_.top, list_rc_.bottom - list_rc_.top,
                                                  thumb.bottom - thumb.top, max_offset, y, drag_grab_));

@@ -238,7 +238,7 @@ float MainRenderer::SelectionChipLabelWidth(float width, int selected) const {
 // they sit on a faint accent band behind a label, and the app under the
 // drag gets an accent outline.
 void MainRenderer::DrawToolbarApps(const WindowViewModel& vm, const ToolbarLayout& layout, const Theme& theme) {
-    const bool plate_hover=!IsHighContrast();  // DrawToolbar's gliding plate shows the hover
+    const bool plate_hover=true;  // DrawToolbar's gliding plate shows the hover
     ID2D1DeviceContext* dc=compositor_->Dc();
     ToolbarMotion& tm=ToolbarMotionFor(this);
     const size_t from=vm.toolbar_pins.size();
@@ -467,14 +467,13 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
         }
     }
 
-    const bool tb_glass = painter_.GlassMode() && !IsHighContrast() &&
-                          frame_rect_.right > frame_rect_.left && frame_rect_.bottom > frame_rect_.top;
+    const bool tb_glass = painter_.GlassMode() && frame_rect_.right > frame_rect_.left && frame_rect_.bottom > frame_rect_.top;
     const bool clear_address = tb_glass && !embedded_ &&
         vm.window_glass.preset == 5 && !vm.window_glass.custom;
     // Liquid glass: the address field is a white (smoke in dark) glass field of
     // the app theme, like the New pill beside it, so its crumbs take the app
     // theme's ink instead of following the wallpaper under the bar.
-    const bool kit_address = tb_glass && !embedded_ && glass_style_.Active() && !IsHighContrast();
+    const bool kit_address = tb_glass && !embedded_ && glass_style_.Active();
     if (toolbar_glass_zones_cache_) toolbar_glass_zones_cache_->address_edit_ink = {};
     const float saved_tb_veil = painter_.GlassVeilAlpha();
     Theme theme = in_theme;
@@ -624,7 +623,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
 
     bool dark_ui = ThemeIsDark(theme);
     D2D1_COLOR_F accent_fg = painter_.GlassMode() ? GlassAccentInk(theme.accent, dark_ui) : theme.accent;
-    D2D1_COLOR_F ink = IsHighContrast() ? theme.text_secondary : PrepareIconTones(theme, dark_ui);
+    D2D1_COLOR_F ink = PrepareIconTones(theme, dark_ui);
     auto set_tb_zone = [&](const Theme& zt, float veil) {
         if (!tb_glass) return;
         theme = zt;
@@ -643,7 +642,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
         tm.animations=motion::SystemAnimationsEnabled();
     }
     // High contrast keeps each button's own static hover.
-    const bool plates=!IsHighContrast();
+    const bool plates=true;
     bool toolbar_moving=false;
     // Every return below asks for the next frame while a plate moves.
     struct FrameRequest {
@@ -674,7 +673,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                 painter_.DrawTextFieldFrame(layout.address, address_state, true);
             } else if (clear_address) {
                 // Liquid glass: the address bar is a capsule like every other glass control.
-                const float r = glass_style_.Active() && !IsHighContrast()
+                const float r = glass_style_.Active() && true
                     ? (std::max)(6.0f * scale_, (layout.address.bottom - layout.address.top) * 0.5f) : 6.0f * scale_;
                 const bool kit_plate = kit_address && !AddressTitleStyle() &&
                     glass_style_.Widget(GlassWidget::Field, layout.address, address_state);
@@ -687,7 +686,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                 // 标题式地址栏: a title, not a field; the crumbs keep their own hover.
             } else if (tb_glass && left_m.light_ink != addr_r_m.light_ink && !address_state.focused) {
                 // Liquid glass: the address bar is a capsule like every other glass control.
-                const float r = glass_style_.Active() && !IsHighContrast()
+                const float r = glass_style_.Active() && true
                     ? (std::max)(6.0f * scale_, (layout.address.bottom - layout.address.top) * 0.5f) : 6.0f * scale_;
                 const D2D1_COLOR_F c_l = address_state.hovered ? left_theme.fill_input_hover : left_theme.fill_input;
                 const D2D1_COLOR_F c_r = address_state.hovered ? addr_r_theme.fill_input_hover : addr_r_theme.fill_input;
@@ -737,7 +736,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                 const HitTestResult::Region hits[] = {HitTestResult::NavBack, HitTestResult::NavForward, HitTestResult::NavUp};
                 group_hot |= enabled && IsHovered(vm, hits[i]);
             }
-            const bool lg_group = !IsHighContrast() && group.right - group.left > 1.5f * (group.bottom - group.top) &&
+            const bool lg_group = group.right - group.left > 1.5f * (group.bottom - group.top) &&
                 glass_style_.Widget(GlassWidget::Button, group, {.hovered = group_hot, .pressed = group_hot && vm.button_pressed});
             if (!lg_group) glass_style_.Draw(GlassPart::Navigation, group);
         }
@@ -893,7 +892,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                 keys.reserve(placed.size());
                 for (const auto& seg : placed) keys.push_back(seg.path + L"|" + seg.text);
                 if (keys != crumb_keys_) {
-                    const bool animate = !crumb_keys_.empty() && motion::SystemAnimationsEnabled() && !IsHighContrast();
+                    const bool animate = !crumb_keys_.empty() && motion::SystemAnimationsEnabled();
                     int k = 0;
                     for (const auto& key : keys) {
                         if (std::find(crumb_keys_.begin(), crumb_keys_.end(), key) != crumb_keys_.end()) continue;
@@ -1265,7 +1264,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     // Liquid glass: the library's SplitButton, a capsule and a round drop bead
     // fused by a thin neck; the half under the pointer swells on its own.
     bool split_drawn=false;
-    if (kit_create && !IsHighContrast() && newArrow.left > layout.create.left && newArrow.right > newArrow.left) {
+    if (kit_create && newArrow.left > layout.create.left && newArrow.right > newArrow.left) {
         glass::ControlState split_state{};
         split_state.enabled=primary_enabled;
         split_state.hovered=newMainHot || newArrowHot;
@@ -1298,8 +1297,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
         const D2D1_COLOR_F primary_fill = glass_cta
             ? GlassPrimaryCtaFill(theme.accent, newMainHot, false, primary_enabled, dark_ui)
             : theme.accent;
-        const D2D1_COLOR_F primary_ink=IsHighContrast() ? (primary_enabled ? theme.text : theme.text_disabled)
-            : !primary_enabled ? theme.text_disabled
+        const D2D1_COLOR_F primary_ink=!primary_enabled ? theme.text_disabled
             : glass_cta ? AutoAccentText(primary_fill)
             // A white (or smoke) glass pill: the pill's own ink, never a wallpaper-tinted grey.
             : kit_create ? (vm.dark ? HexColor(0xF3F6FB) : HexColor(0x1A2232))
@@ -1309,8 +1307,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     }
     if (!split_drawn && newArrow.right > newArrow.left && newArrow.left > layout.create.left) {
         // .newbtn .arr::before: the ink at 30%.
-        auto divider=IsHighContrast() ? theme.text
-            : painter_.GlassMode() && !kit_create && primary_enabled
+        auto divider=painter_.GlassMode() && !kit_create && primary_enabled
                 ? AutoAccentText(GlassPrimaryCtaFill(theme.accent, newMainHot, false, true, dark_ui))
                 : glass::AccentSubtleInk(theme.accent,vm.dark);
         divider.a*=0.3f;
@@ -1640,12 +1637,12 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
     // Floating: the capsule plate the snack notifications and the dragged tab
     // use (snack_style), with the theme's flyout corner (a pill at most) and
     // half its key shadow.
-    SnackPalette pal=MakeSnackPalette(theme,IsHighContrast());
+    SnackPalette pal=MakeSnackPalette(theme,false);
     pal.shadow_key.a*=0.5f;
     pal.shadow_ambient.a*=0.7f;
     struct TextBackground { D2D1_COLOR_F& ref; D2D1_COLOR_F saved; ~TextBackground() { ref=saved; } }
         text_bg{text_background_,text_background_};
-    const bool glass_chip = !floating && painter_.GlassMode() && !IsHighContrast();
+    const bool glass_chip = !floating && painter_.GlassMode();
     const bool dark_chip = ThemeIsDark(theme);
     bool bar_chip = false;   // 画成了 lg::Toolbar 面玻璃胶囊（亮、暗两套都走这里）
     if (floating) {
@@ -1653,9 +1650,9 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
         const float radius = (std::min)(theme.radius_flyout * scale_, (card.bottom-card.top) * 0.5f);
         auto surface = theme;
         if (DrawInFrameFlyout(card, radius, surface)) pal = MakeSnackPalette(surface, false);
-        else DrawSnackPlate(dc, card, radius, pal, scale_, IsHighContrast());
+        else DrawSnackPlate(dc, card, radius, pal, scale_, false);
         text_background_=pal.plate;
-    } else if (glass_style_.Active() && !IsHighContrast() && glass_style_.Draw(GlassPart::Bar, sel.chip)) {
+    } else if (glass_style_.Active() && glass_style_.Draw(GlassPart::Bar, sel.chip)) {
         bar_chip = true;
         // LiquidGlassUI：整条是 lg::Toolbar 的面玻璃胶囊（磨砂、细线、细投影），不是鼓起的按钮。
         text_background_ = dark_chip ? D2D1::ColorF(0.17f, 0.17f, 0.18f, 1.0f) : D2D1::ColorF(0.97f, 0.97f, 0.98f, 1.0f);

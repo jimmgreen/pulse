@@ -59,11 +59,6 @@ bool InsideRect(const D2D1_RECT_F& rc, float x, float y) {
     return x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom;
 }
 
-bool HighContrastOn() {
-    HIGHCONTRASTW hc{sizeof(hc)};
-    return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) && (hc.dwFlags & HCF_HIGHCONTRASTON);
-}
-
 D2D1_COLOR_F Alpha(D2D1_COLOR_F c, float a) {
     c.a = a;
     return c;
@@ -226,7 +221,6 @@ void LayoutPanel::LayoutTheme() {
 void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
                               const std::function<void(std::wstring_view, const D2D1_RECT_F&, IDWriteTextFormat*,
                                                        const D2D1_COLOR_F&, DWRITE_TEXT_ALIGNMENT)>& text_at) {
-    const bool hc = HighContrastOn();
     const bool glass = painter_.GlassWorkspace();
     const float s = scale_;
     const D2D1_RECT_F card_rc = CardRect();
@@ -234,8 +228,8 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
     const float line_w = (std::max)(1.0f, std::floor(s));
     const auto lead = DWRITE_TEXT_ALIGNMENT_LEADING;
     const bool ink_dark = frame_optical_ ? frame_ink_dark_ : dark_;
-    const D2D1_COLOR_F stroke = hc ? theme.text : theme.stroke_card;
-    const D2D1_COLOR_F sel = hc ? theme.fill_selected : Alpha(theme.accent, ink_dark ? .20f : .11f);
+    const D2D1_COLOR_F stroke = theme.stroke_card;
+    const D2D1_COLOR_F sel = Alpha(theme.accent, ink_dark ? .20f : .11f);
     const auto fill = [&](const D2D1_RECT_F& r, D2D1_COLOR_F col, float radius) {
         brush_->SetColor(col);
         dc->FillRoundedRectangle(D2D1::RoundedRect(r, radius, radius), brush_.get());
@@ -466,10 +460,10 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
                 const float cy = (g.top + g.bottom) * 0.5f, th = 4.0f * s, knob = 7.0f * s;
                 const float x0 = g.left + knob, x1 = g.right - knob;
                 const float x = x0 + (x1 - x0) * t;
-                fill(D2D1::RectF(x0, cy - th / 2, x1, cy + th / 2), Alpha(theme.text, hc ? 0.6f : 0.16f), th / 2);
+                fill(D2D1::RectF(x0, cy - th / 2, x1, cy + th / 2), Alpha(theme.text, 0.16f), th / 2);
                 if (x > x0) fill(D2D1::RectF(x0, cy - th / 2, x, cy + th / 2), theme.accent, th / 2);
                 const bool hot = hover_.kind == HitKind::Size || pressed_.kind == HitKind::Size;
-                brush_->SetColor(hc ? theme.bg : ink_dark ? D2D1::ColorF(0x454545) : D2D1::ColorF(0xFFFFFF));
+                brush_->SetColor(ink_dark ? D2D1::ColorF(0x454545) : D2D1::ColorF(0xFFFFFF));
                 dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, cy), knob, knob), brush_.get());
                 brush_->SetColor(stroke);
                 dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x, cy), knob - line_w * 0.5f, knob - line_w * 0.5f), brush_.get(), line_w);

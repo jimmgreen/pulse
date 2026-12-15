@@ -1081,8 +1081,7 @@ std::vector<size_t> DialogJump::Impl::ByScore(std::vector<size_t> folders) const
 // --- look ---------------------------------------------------------------------
 
 void DialogJump::Impl::UpdatePalette() {
-    const bool hc = ui::IsHighContrast();
-    const ui::Theme theme = hc ? ui::MakeHighContrastTheme() : ui::MakeTheme(ctx.dark, ctx.accent);
+    const ui::Theme theme = ui::MakeTheme(ctx.dark, ctx.accent);
     pal.accent = theme.accent;
     pal.text = theme.text;
     if (ctx.dark) {
@@ -1107,12 +1106,6 @@ void DialogJump::Impl::UpdatePalette() {
         pal.logo = theme.text;
         pal.logo_text = Hex(0xFFFFFF);
         pal.shadow = kShadowAlpha;
-    }
-    if (hc) {
-        pal.card = theme.bg;
-        pal.row = theme.bg;
-        pal.line = theme.text;
-        pal.sub = pal.faint = theme.text;
     }
     pal.accent_line = Alpha(pal.accent, 0.35f);
     UpdateFieldBrush();

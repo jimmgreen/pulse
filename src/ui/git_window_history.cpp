@@ -25,12 +25,6 @@ bool Inside(const D2D1_RECT_F& rc, float x, float y) {
     return x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom;
 }
 
-bool HighContrastOn() {
-    HIGHCONTRASTW value{sizeof(value)};
-    return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(value), &value, 0) &&
-           (value.dwFlags & HCF_HIGHCONTRASTON);
-}
-
 std::wstring FileNameOf(const std::wstring& rel) {
     const size_t slash = rel.find_last_of(L"\\/");
     return slash == std::wstring::npos ? rel : rel.substr(slash + 1);
@@ -1381,7 +1375,7 @@ bool GitWindow::OnClickHistory(const Hit& hit, float, float y) {
         const size_t total_rows = hist_commits_.size() + (set_.Total() > 0 ? 1u : 0u);
         const float tl_content = static_cast<float>(total_rows) * row_h;
         glass::ScrollbarSpec bar{hist_tl_rc_, hist_list_scroll_, hist_tl_rc_.bottom - hist_tl_rc_.top, tl_content};
-        const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_, HighContrastOn());
+        const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_, false);
         drag_bar_ = 3;
         drag_grab_ = (y >= thumb.top && y < thumb.bottom) ? (y - thumb.top) : (thumb.bottom - thumb.top) * 0.5f;
         SetCapture(hwnd_);

@@ -334,20 +334,18 @@ struct ExtensionPanel::Impl {
             if (!Formats()) return false;
         }
         if (!compositor.Dc()) return false;
-        const bool high_contrast = IsHighContrast();
-        Theme theme = high_contrast ? MakeHighContrastTheme()
-            : Embedded() && embedded_theme ? *embedded_theme : MakeTheme(dark, accent);
-        if (Embedded() && !high_contrast) {
+        Theme theme = Embedded() && embedded_theme ? *embedded_theme : MakeTheme(dark, accent);
+        if (Embedded()) {
             compositor.Dc()->BeginDraw();
             compositor.Dc()->Clear(embedded_wash);
             DrawEmbeddedBackdrop();
-            painter.BeginFrame(theme, high_contrast);
+            painter.BeginFrame(theme, false);
         } else {
-            BeginSurface(compositor, painter, theme, dark, high_contrast, false, scale);
+            BeginSurface(compositor, painter, theme, dark, false, false, scale);
         }
         if (!HideHeaderChrome()) DrawWrapped(spec.title, title_format.get(), {24.0f * scale, 24.0f * scale,
             Width() - 52.0f * scale, 76.0f * scale},
-            ExtensionPanelTitleColor(spec.title_tone, high_contrast, theme.accent, theme.bg, theme.text));
+            ExtensionPanelTitleColor(spec.title_tone, false, theme.accent, theme.bg, theme.text));
         glass::ControlState close_state;
         close_state.hovered = hover == kClose;
         close_state.pressed = pressed == kClose;

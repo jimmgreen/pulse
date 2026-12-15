@@ -499,8 +499,8 @@ bool ApplyWindowEffect(HWND hwnd, WindowEffect effect, bool dark) noexcept {
     DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
 
     const bool win11_or_newer = pulse::os::TrueWindowsBuild() >= 22000;
-    const bool liquid_glass = effect == WindowEffect::LiquidGlass && !IsHighContrast() && compat::ModernWindows();
-    if (IsHighContrast() || !compat::ModernWindows() || !win11_or_newer) {
+    const bool liquid_glass = effect == WindowEffect::LiquidGlass && compat::ModernWindows();
+    if (!compat::ModernWindows() || !win11_or_newer) {
         effect = WindowEffect::None;
     }
 
@@ -1229,8 +1229,8 @@ ID2D1Bitmap* WindowMaterial::EnsureSampled(ID2D1DeviceContext* dc, const D2D1_RE
 
 bool WindowMaterial::DrawBackdrop(ID2D1DeviceContext* dc, const D2D1_RECT_F& dest,
                                   WindowEffect effect, bool dark, const std::wstring& path) {
-    if (!dc || path.empty() || effect == WindowEffect::None || IsHighContrast() || !compat::ModernWindows()) {
-        if (path.empty() || effect == WindowEffect::None || IsHighContrast() || !compat::ModernWindows()) {
+    if (!dc || path.empty() || effect == WindowEffect::None || !compat::ModernWindows()) {
+        if (path.empty() || effect == WindowEffect::None || !compat::ModernWindows()) {
             ReleaseIfLoaded();
         }
         return false;
@@ -1256,7 +1256,7 @@ bool WindowMaterial::DrawEffectiveBackdrop(ID2D1DeviceContext* dc, const D2D1_RE
                                            const EffectiveMaterialConfig& config, bool dark,
                                            float blur_px, bool high_contrast) {
     InvalidateForGeneration(config.theme_generation);
-    if (!dc || high_contrast || IsHighContrast()) return false;
+    if (!dc || high_contrast) return false;
     if (config.effect == WindowEffect::None) {
         if (config.background_image.empty()) return false;
         return DrawSourceCover(dc, dest, config.background_image, blur_px);

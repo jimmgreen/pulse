@@ -52,12 +52,6 @@ bool InsideRect(const D2D1_RECT_F& rc, float x, float y) {
     return x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom;
 }
 
-bool HighContrastOn() {
-    HIGHCONTRASTW hc{sizeof(hc)};
-    return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) &&
-           (hc.dwFlags & HCF_HIGHCONTRASTON);
-}
-
 D2D1_COLOR_F LpHex(uint32_t rgb, float a = 1.0f) {
     return D2D1::ColorF(rgb, a);
 }
@@ -146,7 +140,7 @@ bool LayoutPanel::IsOpen() const noexcept {
 }
 
 Theme LayoutPanel::CurrentTheme() const {
-    return HighContrastOn() ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
+    return MakeTheme(dark_, accent_);
 }
 
 // .mchip widths: 8 + dot 8 / glyph 14 + 6 + label + 10 (DIP). Flowed into
@@ -376,8 +370,7 @@ void LayoutPanel::PrepareShow() {
     const HWND z_after = owner_ && (GetWindowLongPtrW(owner_, GWL_EXSTYLE) & WS_EX_TOPMOST)
         ? HWND_TOPMOST : HWND_TOP;
     SetWindowPos(hwnd_, z_after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    const BOOL optical = !HighContrastOn() && compositor_.UsesTransparentComposition() &&
-        dialog_glass::Mode(hwnd_, owner_) == dialog_glass::Policy::Optical;
+    const BOOL optical = compositor_.UsesTransparentComposition() && dialog_glass::Mode(hwnd_, owner_) == dialog_glass::Policy::Optical;
     DwmSetWindowAttribute(hwnd_, DWMWA_TRANSITIONS_FORCEDISABLED, &optical, sizeof(optical));
     const bool live = optical && dialog_glass::Realtime(hwnd_, owner_);
     if (optical && !live) {
@@ -493,10 +486,8 @@ float LayoutPanel::Measure(std::wstring_view text, IDWriteTextFormat* format) co
     auto* factory = compositor_.DwriteFactory();
     if (!factory || !format || text.empty()) return 0.0f;
     // Measure as it is drawn: LumaText when the UI text uses it.
-    if (!HighContrastOn()) {
-        float luma_w = 0.0f;
-        if (const_cast<Compositor&>(compositor_).MeasureLumaText(text, format, luma_w)) return luma_w;
-    }
+    float luma_w = 0.0f;
+    if (const_cast<Compositor&>(compositor_).MeasureLumaText(text, format, luma_w)) return luma_w;
     ComPtr<IDWriteTextLayout> layout;
     if (FAILED(factory->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), format, 4096.0f,
                                          256.0f, &layout)) || !layout.get())
@@ -1026,7 +1017,6 @@ void LayoutPanel::Render() {
     compositor_.Resize((std::max)(1L, client.right), (std::max)(1L, client.bottom));
 
     auto* dc = compositor_.Dc();
-    const bool hc = HighContrastOn();
     Theme theme = CurrentTheme();
     const float s = scale_;
     // Card rect inside the shadow border; `w`/`h` stay the card edges.
@@ -1041,12 +1031,11 @@ void LayoutPanel::Render() {
     // silhouette, then Painter::DrawMenuSurface (fill, radius, border).
     // With its own shadow margin the flyout owns its corners: the same large
     // glass radius as the dialogs (22 DIP), not the 8 DIP menu corner.
-    const float card_radius = (margin_ > 0 && !HighContrastOn() ? (std::max)(theme.radius_flyout, 22.0f) : theme.radius_flyout) * s;
+    const float card_radius = (margin_ > 0 && true ? (std::max)(theme.radius_flyout, 22.0f) : theme.radius_flyout) * s;
     dc->Clear(margin_ > 0 ? D2D1::ColorF(0, 0, 0, 0) : theme.surface_flyout);
     if (!brush_.get()) dc->CreateSolidColorBrush(theme.text, &brush_);
     bool light = dark_;
-    bool optical = !hc && !glass_open_fallback_ &&
-        dialog_glass::Draw(compositor_, card_rc, s, dark_, light, owner_, nullptr, card_radius,
+    bool optical = !glass_open_fallback_ && dialog_glass::Draw(compositor_, card_rc, s, dark_, light, owner_, nullptr, card_radius,
                            glass_open_deadline_ != 0);
     if (glass_open_deadline_) {
         dialog_glass::SampledGrid sampled{};
@@ -1109,16 +1098,16 @@ void LayoutPanel::Render() {
         }
     }
     // mockup tokens: --track, --sel (accent tint), --accent-text.
-    const D2D1_COLOR_F track = hc ? theme.bg : (ink_dark ? LpHex(0xFFFFFF, .059f) : LpHex(0x000000, .035f));
-    const D2D1_COLOR_F track_edge = hc ? theme.text : theme.stroke_card;
-    const D2D1_COLOR_F sel = hc ? theme.fill_selected : LpAlpha(theme.accent, ink_dark ? .20f : .11f);
+    const D2D1_COLOR_F track = (ink_dark ? LpHex(0xFFFFFF, .059f) : LpHex(0x000000, .035f));
+    const D2D1_COLOR_F track_edge = theme.stroke_card;
+    const D2D1_COLOR_F sel = LpAlpha(theme.accent, ink_dark ? .20f : .11f);
     // Text on the accent tint: the accent itself on light (accent_text is the
     // light-on-dark tone), lifted on dark like Painter::DrawTrackSegment.
-    const D2D1_COLOR_F accent_fg = hc ? theme.accent_text : ink_dark ? LpMix(theme.accent, LpHex(0xFFFFFF), .7f) : theme.accent;
+    const D2D1_COLOR_F accent_fg = ink_dark ? LpMix(theme.accent, LpHex(0xFFFFFF), .7f) : theme.accent;
 
     painter_.SetCompositor(&compositor_);
     painter_.SetScale(s);
-    painter_.BeginFrame(theme, hc);
+    painter_.BeginFrame(theme, false);
     painter_.SetGlassMode(optical, 0.0f);
     Layout();
     const bool glass = painter_.GlassWorkspace();
@@ -1142,7 +1131,7 @@ void LayoutPanel::Render() {
             return;
         }
         // LumaText like the main window's text; DirectWrite when it is off or in high contrast.
-        if (!hc && compositor_.DrawLumaText(txt, fmt, typography::SnapVerticalBounds(rc), col, card_fill, align))
+        if (compositor_.DrawLumaText(txt, fmt, typography::SnapVerticalBounds(rc), col, card_fill, align))
             return;
         fmt->SetTextAlignment(align);
         brush_->SetColor(col);
@@ -1222,7 +1211,7 @@ void LayoutPanel::Render() {
         const D2D1_RECT_F rc = preset_rc_[static_cast<size_t>(i)];
         const bool on = state_.base_preset && i == mode && state_.changed == 0;
         const float lin = hover_t_[static_cast<size_t>(i)];
-        const float ht = hc ? (lin > 0.5f ? 1.0f : 0.0f) : 1.0f - (1.0f - lin) * (1.0f - lin) * (1.0f - lin);
+        const float ht = 1.0f - (1.0f - lin) * (1.0f - lin) * (1.0f - lin);
         if (glass && state_.chips.empty()) {
             // 与窗口管理菜单的排列格子同一种做法：格子是库的安静钮（悬停凝出一滴玻璃、选中是静止的
             // 中性胶囊），上面是玻璃屏幕和几扇玻璃小窗示意这种布局（内容区是强调色）。
@@ -1249,11 +1238,10 @@ void LayoutPanel::Render() {
             continue;
         }
         const float radius = 10.0f * s;
-        const D2D1_COLOR_F card_bg = hc ? theme.bg
-            : (optical ? (ink_dark ? LpHex(0xFFFFFF, 0.09f) : LpHex(0xFFFFFF, 0.42f)) : theme.surface_card);
-        fill(rc, on ? sel : hc && ht > 0 ? theme.fill_hover : LpLerp(card_bg, theme.fill_hover, ht), radius);
+        const D2D1_COLOR_F card_bg = (optical ? (ink_dark ? LpHex(0xFFFFFF, 0.09f) : LpHex(0xFFFFFF, 0.42f)) : theme.surface_card);
+        fill(rc, on ? sel : LpLerp(card_bg, theme.fill_hover, ht), radius);
         if (on) inset_ring(rc, theme.accent, radius, 2.0f * s);
-        else inset_ring(rc, hc ? (ht > 0 ? theme.accent : track_edge) : LpLerp(track_edge, LpAlpha(theme.accent, .6f), ht),
+        else inset_ring(rc, LpLerp(track_edge, LpAlpha(theme.accent, .6f), ht),
                         radius, line_w);
         const float cy = (rc.top + rc.bottom) * 0.5f;
         const D2D1_COLOR_F fg = on ? accent_fg : theme.text;
@@ -1278,8 +1266,8 @@ void LayoutPanel::Render() {
             text_at(nw, br, badge_.get(), LpHex(0xFFFFFF), DWRITE_TEXT_ALIGNMENT_CENTER);
             return;
         }
-        fill(br, hc ? theme.accent : LpHex(0xC25B00), 4.0f * s);
-        text_at(nw, br, badge_.get(), hc ? theme.accent_text : LpHex(0xFFFFFF), DWRITE_TEXT_ALIGNMENT_CENTER);
+        fill(br, LpHex(0xC25B00), 4.0f * s);
+        text_at(nw, br, badge_.get(), LpHex(0xFFFFFF), DWRITE_TEXT_ALIGNMENT_CENTER);
     };
     // Pack layouts lead the row under their own head (with 新); with none, the
     // row holds the user's saved layouts and 存当前, so it reads 我的布局.
@@ -1715,7 +1703,6 @@ LRESULT LayoutPanel::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
 void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
                               const std::function<void(std::wstring_view, const D2D1_RECT_F&, IDWriteTextFormat*,
                                                        const D2D1_COLOR_F&, DWRITE_TEXT_ALIGNMENT)>& text_at) {
-    const bool hc = HighContrastOn();
     const float s = scale_;
     const D2D1_RECT_F card = CardRect();
     const float pad = kPadDip * s;
@@ -1723,10 +1710,10 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
     const float line_w = (std::max)(1.0f, std::floor(s));
     const auto lead = DWRITE_TEXT_ALIGNMENT_LEADING;
     const bool ink_dark = frame_optical_ ? frame_ink_dark_ : dark_;
-    const D2D1_COLOR_F track = hc ? theme.bg : (ink_dark ? LpHex(0xFFFFFF, .059f) : LpHex(0x000000, .035f));
-    const D2D1_COLOR_F track_edge = hc ? theme.text : theme.stroke_card;
-    const D2D1_COLOR_F sel = hc ? theme.fill_selected : LpAlpha(theme.accent, ink_dark ? .20f : .11f);
-    const D2D1_COLOR_F accent_fg = hc ? theme.accent_text : ink_dark ? LpMix(theme.accent, LpHex(0xFFFFFF), .7f) : theme.accent;
+    const D2D1_COLOR_F track = (ink_dark ? LpHex(0xFFFFFF, .059f) : LpHex(0x000000, .035f));
+    const D2D1_COLOR_F track_edge = theme.stroke_card;
+    const D2D1_COLOR_F sel = LpAlpha(theme.accent, ink_dark ? .20f : .11f);
+    const D2D1_COLOR_F accent_fg = ink_dark ? LpMix(theme.accent, LpHex(0xFFFFFF), .7f) : theme.accent;
     auto fill = [&](const D2D1_RECT_F& r, D2D1_COLOR_F col, float radius) {
         brush_->SetColor(col);
         dc->FillRoundedRectangle(D2D1::RoundedRect(r, radius, radius), brush_.get());
@@ -1852,10 +1839,10 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
             theme.accent, t)) continue;
         const float cy = (g.top + g.bottom) * 0.5f, th = 4.0f * s;
         const float x = g.left + (g.right - g.left) * t;
-        fill(D2D1::RectF(g.left, cy - th / 2, g.right, cy + th / 2), LpAlpha(theme.text, hc ? 0.6f : 0.16f), th / 2);
+        fill(D2D1::RectF(g.left, cy - th / 2, g.right, cy + th / 2), LpAlpha(theme.text, 0.16f), th / 2);
         if (x > g.left) fill(D2D1::RectF(g.left, cy - th / 2, x, cy + th / 2), theme.accent, th / 2);
         const bool hot = (hover_.kind == HitKind::Size && hover_.index == k) || drag_size_ == k;
-        brush_->SetColor(hc ? theme.bg : LpHex(ink_dark ? 0x454545 : 0xFFFFFF));
+        brush_->SetColor(LpHex(ink_dark ? 0x454545 : 0xFFFFFF));
         dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, cy), 9.0f * s, 9.0f * s), brush_.get());
         brush_->SetColor(track_edge);
         dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x, cy), 9.0f * s, 9.0f * s), brush_.get(), line_w);
@@ -1954,7 +1941,7 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
     // Footer strip (as the flyout's): 恢复 and 完成.
     {
         const float in = line_w;
-        const float card_radius = (margin_ > 0 && !HighContrastOn() ? (std::max)(theme.radius_flyout, 22.0f) : theme.radius_flyout) * s;
+        const float card_radius = (margin_ > 0 && true ? (std::max)(theme.radius_flyout, 22.0f) : theme.radius_flyout) * s;
         const D2D1_RECT_F strip = D2D1::RectF(card.left + in, footer_y_, card.right - in, card.bottom - in);
         brush_->SetColor(frame_optical_ ? (ink_dark ? LpHex(0xFFFFFF, 0.06f) : LpHex(0x000000, 0.04f)) : theme.surface_sheet);
         dc->FillRoundedRectangle(D2D1::RoundedRect(strip, card_radius - in, card_radius - in), brush_.get());
