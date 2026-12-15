@@ -562,6 +562,95 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
             }
             return true;
         }
+        if (label == L"crumb") {
+            // LiquidGlassUI Breadcrumb 的清透玻璃胶囊（breadcrumb.cpp Draw）。悬停胶囊落在地址栏的玻璃
+            // 字段里，那里不再叠一层取样玻璃，所以只画胶囊的光学外观：软影 → 霜 → 内凹高光 + 细亮边。
+            //   position = 出现程度 0..1（水珠 → 横向展开到字宽，k = 0.55 + 0.45 g）；滑动的拉长由 Pulse 的
+            //   GlidePlate 给出（rect 已经形变）。state.pressed：膨胀 1.18 倍（按住）。
+            const float g = std::clamp(position, 0.0f, 1.0f);
+            if (g <= 0.01f) return true;
+            const float k = 0.55f + 0.45f * g;
+            const float swell = state.pressed ? 1.06f : 1.0f;
+            const float h = rect.h * k * swell;
+            const float w = std::max(h, rect.w * k * swell);
+            const lg::Rect r{rect.x + (rect.w - w) * 0.5f, cy - h * 0.5f, w, h};
+            const float rad = h * 0.5f;
+            const float a = (state.enabled ? 1.0f : 0.4f) * g;
+            const auto shade = dark ? lg::Color{0, 0, 0, 1} : lg::Color{0.10f, 0.14f, 0.24f, 1};
+            painter.FillRoundedRect({r.x, r.y + 1.0f, r.w, r.h}, rad, Opacity(shade, (dark ? 0.30f : 0.07f) * a));
+            painter.PushOpacity(a);
+            painter.PushRoundedClip(r, rad);
+            painter.FillRoundedRectLinear(r, rad, Opacity(white, dark ? 0.16f : 0.62f), Opacity(white, dark ? 0.06f : 0.30f));
+            painter.FillRoundedRectRadial(r, rad, {r.x + r.w * 0.5f, r.y + r.h + rad * 0.3f}, std::max(r.w * 0.6f, rad * 1.4f),
+                                          Opacity(white, dark ? 0.10f : 0.35f), Opacity(white, 0.0f), 0.55f);
+            painter.PopRoundedClip();
+            painter.DrawInnerLight(r, rad, Opacity(white, dark ? 0.40f : 0.95f), Opacity(shade, dark ? 0.35f : 0.10f));
+            painter.StrokeRoundedRect(r, rad, dark ? Opacity(white, 0.16f) : Opacity(shade, 0.09f), 0.75f);
+            painter.PopOpacity();
+            return true;
+        }
+        if (label == L"lens") {
+            // LiquidGlassUI Tabs 的透镜（tabs.cpp Draw）：静止是平的高亮（Pulse 自己画），换选时高亮
+            // 离开原位膨胀成清透玻璃（宽 +12%、高 +35%），落位后变回平的高亮并闪一下光。
+            //   rect = 高亮此刻的位置，position = 张开程度 pc 0..1，color.a = 落位闪光 0..1（pc = 0 时）。
+            const float pc = std::clamp(position, 0.0f, 1.0f);
+            const float corner0 = std::min(12.0f, rect.h * 0.5f);
+            if (pc <= 0.02f) {
+                if (color.a <= 0.0f) return false;
+                const float f = std::clamp(color.a, 0.0f, 1.0f);
+                painter.FillRoundedRect(rect, corner0, Opacity(white, (dark ? 0.10f : 0.55f) * f));
+                painter.DrawInnerLight(rect, corner0, Opacity(white, (dark ? 0.55f : 1.0f) * f), lg::Color{0, 0, 0, 0});
+                return true;
+            }
+            const auto lerp = [](float x, float y, float t) { return x + (y - x) * t; };
+            const float hx = rect.w * 0.5f * (1.0f + 0.12f * pc), hy = rect.h * 0.5f * (1.0f + 0.35f * pc);
+            const lg::Rect lr{rect.x + rect.w * 0.5f - hx, cy - hy, hx * 2.0f, hy * 2.0f};
+            const float corner = std::min(corner0 * (1.0f + 0.35f * pc), std::min(lr.w, lr.h) * 0.5f);
+            constexpr float kOptionUnits = 80.0f, kOptics = kOptionUnits * 1.35f / 120.0f;
+            const float frost = 1.0f - pc;
+            const float bevel = lerp(kOptionUnits * 0.42f, 62.0f * kOptics, pc);
+            lg::kit::Lens l;
+            l.unit = rect.h / kOptionUnits;
+            l.hx = lr.w * 0.5f / std::max(l.unit, 1e-3f);
+            l.hy = lr.h * 0.5f / std::max(l.unit, 1e-3f);
+            l.bevel = std::min(bevel, corner / std::max(l.unit, 1e-3f) * 1.2f);
+            l.band = bevel * 0.35f;
+            l.refract = lerp(6.0f, 37.0f, pc) * kOptics * lerp(0.06f, 1.0f, pc);
+            l.mag = 0.12f * pc;
+            l.disp = 0.12f * pc;
+            l.blur_center = lerp(0.35f, 4.0f, frost);
+            l.blur_edge = lerp(2.2f, 4.0f, frost);
+            l.frost = frost;
+            l.shadow_opacity = 0.12f * lerp(0.55f, 1.0f, pc);
+            l.shadow_softness = 34.0f * kOptics * lerp(0.6f, 1.0f, pc);
+            l.shadow_offset = 22.0f * kOptics * lerp(0.5f, 1.0f, pc);
+            l.rim = 0.55f * pc;
+            l.caustic = 0.08f * pc;
+            l.inner = 0.1f * pc;
+            l.top_refl = 0.3f * pc;
+            l.top_base = 0.02f * pc;
+            l.fresnel = 0.02f;
+            l.edge_clear = 0.0f;
+            l.runtime_palette = false;
+            const lg::Color hl = dark ? lg::Color{0.251f, 0.251f, 0.251f, 1.0f} : lg::Color{1, 1, 1, 1};
+            lg::GlassPaint g;
+            g.shape = {lr, corner};
+            g.material = material;
+            g.material.optics = lg::GlassOptics::Kit;
+            g.material.tinted = false;
+            g.material.color = hl;
+            g.has_lens = true;
+            g.lens = l;
+            g.mode = lg::KitMode::Refract;
+            g.press = pc;
+            g.dark = dark;
+            g.surface = theme.bg;
+            if (!lg::PaintGlass(painter, c.root, g)) {
+                painter.FillRoundedRect(lr, corner, Opacity(hl, dark ? 0.75f : 0.85f));
+                painter.DrawInnerLight(lr, corner, Opacity(white, dark ? 0.30f : 0.9f), Opacity(lg::Color{0, 0, 0, 1}, 0.10f));
+            }
+            return true;
+        }
         if (label == L"basin") {
             // LiquidGlassUI DropZone 的盆（drop_zone.cpp Draw 第 1–4 步）。Track 是板内允许的平面件，
             // 所以拖放区借它的名字走：position = 液面 0..1，check_progress = 描边 / 柔光 0..1，

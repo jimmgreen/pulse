@@ -9,6 +9,7 @@
 #include "ui_layout_icons.h"
 #include "../common/localization.h"
 #include "tab_shape.h"
+#include <unordered_map>
 #include "bloom_accent_picker.h"
 #include "typography.h"
 #include "../app/resource.h"
@@ -377,7 +378,36 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             const D2D1_RECT_F rc = settings_nav_pill_.Update(
                 rail, nav_page, lay.nav_row[nav_page], motion_frame_, now, 200);
             apply_nav_band(rc);
-            if (!glass_style_.Draw(GlassPart::Selected, rc)) {
+            // LiquidGlassUI Tabs 的透镜：选中高亮静止时是平的；换页时它离开原位膨胀成清透玻璃滑过去，
+            // 落位后变回平的高亮并闪一下光（张开程度按离目标行的距离算，静止时零成本）。
+            struct NavLens { bool travelling = false; uint64_t landed = 0; };
+            static std::unordered_map<const void*, NavLens> nav_lenses;
+            NavLens& nav_lens = nav_lenses[this];
+            const D2D1_RECT_F& goal = lay.nav_row[nav_page];
+            const float row_h = (std::max)(1.0f, goal.bottom - goal.top);
+            const float off = std::fabs((rc.top + rc.bottom) * 0.5f - (goal.top + goal.bottom) * 0.5f);
+            const bool lens_ok = glass_mode && glass_style_.Workspace() && !IsHighContrast();
+            // Shot hook: PULSE_SHOT_NAV_LENS=<pc> holds the lens open at that amount.
+            static const float shot_lens = [] {
+                wchar_t v[16]{};
+                return GetEnvironmentVariableW(L"PULSE_SHOT_NAV_LENS", v, ARRAYSIZE(v)) ? static_cast<float>(_wtof(v)) : -1.0f;
+            }();
+            const float pc = !lens_ok ? 0.0f : shot_lens >= 0.0f ? (std::min)(shot_lens, 1.0f)
+                                                                : std::clamp(off / (row_h * 0.6f), 0.0f, 1.0f);
+            if (pc > 0.02f) nav_lens.travelling = true;
+            else if (nav_lens.travelling) { nav_lens.travelling = false; nav_lens.landed = now ? now : 1; }
+            float flash = 0.0f;
+            if (nav_lens.landed && lens_ok) {
+                const float t = static_cast<float>(now - nav_lens.landed) / 280.0f;
+                if (t >= 1.0f) nav_lens.landed = 0;
+                else { flash = 1.0f - t; RequestMotionFrame(); }
+            }
+            const bool lensed = pc > 0.02f &&
+                glass_style_.Widget(GlassWidget::Track, rc, {}, {}, pc, 0, L"lens");
+            if (lensed) {
+            } else if (glass_style_.Draw(GlassPart::Selected, rc)) {
+                if (flash > 0.0f) glass_style_.Widget(GlassWidget::Track, rc, {}, D2D1::ColorF(1.0f, 1.0f, 1.0f, flash), 0.0f, 0, L"lens");
+            } else {
                 MakeBrush(dc, theme.fill_selected, brFillSelected_);
                 FillRoundedRect(dc, brFillSelected_.get(), rc.left, rc.top,
                                 rc.right - rc.left, rc.bottom - rc.top, 6.0f * scale_);

@@ -2367,6 +2367,8 @@ void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewMode
                             GlassControl(GlassWidget::Track, D2D1::RectF(mid.x - 12.0f * s, mid.y - 12.0f * s, mid.x + 12.0f * s, mid.y + 12.0f * s),
                                          {}, st.state == AiTaskState::Paused ? pal.amber : pal.accent, 0.0f, node, L"step");
                         if (!lg_node) c.dc->FillEllipse(D2D1::Ellipse(mid, 12.0f * s, 12.0f * s), c.B(circle));
+                        // 实色玻璃珠上的序号 / ！一律白字（LiquidGlassUI Steps）；暗页的 on_state 落在珠上读不清。
+                        else if (node == 1) ink = Mix(pal.text2, D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), k);
                         if (st.state == AiTaskState::Done) {
                             if (!lg_node) c.Icon(AiIcon::Check, mid.x - 6.5f * s, mid.y - 6.5f * s, 13.0f * s, ink);
                         } else {

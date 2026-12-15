@@ -729,7 +729,17 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                 else if (button.left >= group.right && button.left - group.right <= 12.0f * scale_)
                     group.right = button.right;
             }
-            glass_style_.Draw(GlassPart::Navigation, group);
+            // LiquidGlassUI ButtonGroup：← → ↑ 是一组相关操作，同在一块白色（暗页烟色）玻璃里；
+            // 指针落到任意一项，整块玻璃一起亮起 / 膨胀（不是每个按钮各自一块）。
+            bool group_hot = false;
+            for (int i = 0; i < 3; ++i) {
+                const bool enabled = i == 0 ? vm.can_go_back : i == 1 ? vm.can_go_forward : true;
+                const HitTestResult::Region hits[] = {HitTestResult::NavBack, HitTestResult::NavForward, HitTestResult::NavUp};
+                group_hot |= enabled && IsHovered(vm, hits[i]);
+            }
+            const bool lg_group = !IsHighContrast() && group.right - group.left > 1.5f * (group.bottom - group.top) &&
+                glass_style_.Widget(GlassWidget::Button, group, {.hovered = group_hot, .pressed = group_hot && vm.button_pressed});
+            if (!lg_group) glass_style_.Draw(GlassPart::Navigation, group);
         }
         const wchar_t* nav_glyphs[] = {kIconBack,kIconForward,kIconUp,kIconRefresh};
         const HitTestResult::Region nav_hits[] = {HitTestResult::NavBack,HitTestResult::NavForward,HitTestResult::NavUp,HitTestResult::NavRefresh};
@@ -850,13 +860,28 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                 }
             }
             if (plates) {
-                const int hot_i = vm.breadcrumb_hover >= 0 && vm.breadcrumb_hover < static_cast<int>(placed.size()) &&
-                                  vm.breadcrumb_hover != vm.breadcrumb_drop ? vm.breadcrumb_hover : -1;
+                // Shot hook: PULSE_SHOT_CRUMB_HOVER=<segment> hovers a breadcrumb segment.
+                static const int shot_crumb = [] {
+                    wchar_t v[16]{};
+                    return GetEnvironmentVariableW(L"PULSE_SHOT_CRUMB_HOVER", v, ARRAYSIZE(v)) ? _wtoi(v) : -1;
+                }();
+                int hot_i = vm.breadcrumb_hover >= 0 && vm.breadcrumb_hover < static_cast<int>(placed.size()) &&
+                            vm.breadcrumb_hover != vm.breadcrumb_drop ? vm.breadcrumb_hover : -1;
+                if (hot_i < 0 && shot_crumb >= 0 && shot_crumb < static_cast<int>(placed.size())) hot_i = shot_crumb;
                 if (tm.crumbs.Step(hot_i, hot_i >= 0 ? &placed[static_cast<size_t>(hot_i)].rc : nullptr,
                                    theme.radius_control * scale_, motion_frame_, motion_now_, tm.animations,
                                    vm.button_pressed && hot_i >= 0))
                     toolbar_moving = true;
-                draw_plate(tm.crumbs);
+                if (shot_crumb >= 0 && hot_i == shot_crumb) tm.crumbs.alpha = 1.0f;   // 截图只画一帧：直接到位
+                // LiquidGlassUI Breadcrumb：悬停是一枚清透玻璃胶囊，从水珠长到字宽，滑动时拉成液滴。
+                const bool lg_crumb = !tb_glass || kit_address
+                    ? tm.crumbs.alpha > 0.0f && glass_style_.Active() &&
+                      glass_style_.Widget(GlassWidget::Track, tm.crumbs.rect,
+                                          {.hovered = true, .pressed = vm.button_pressed && hot_i >= 0}, {},
+                                          tm.crumbs.alpha, 0, L"crumb")
+                    : false;
+                if (!lg_crumb) draw_plate(tm.crumbs);
+
             }
             if (clear_address) {
                 // Resizing a collapsed path reveals several ancestors at once. Make
