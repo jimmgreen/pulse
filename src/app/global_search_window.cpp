@@ -3357,8 +3357,15 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("target-ready");
             auto& scene = search_glass;
             painter.BindGlass(&scene);
             scene.BeginControls(live && !optical ? compositor.Dc() : nullptr, dark, 1.0f);
+            // Without optical glass the window sits on the same library canvas as the main
+            // window (backdrop plus sidebar / pane / status plates). Only the system Mica /
+            // Acrylic effects keep the translucent tint over the DWM backdrop; Liquid Glass
+            // used to fall back to that grey acrylic sheet, which read as unconverted.
+            const bool see_through = live && policy != ui::dialog_glass::Policy::Solid && backdrop &&
+                compositor.UsesTransparentComposition();
             const bool workspace = !optical && scene.Active() && background_image.empty() &&
-                (effect == ui::WindowEffect::None || effect == ui::WindowEffect::MicaAlt);
+                (effect == ui::WindowEffect::None || effect == ui::WindowEffect::MicaAlt ||
+                 effect == ui::WindowEffect::LiquidGlass || !see_through);
             if (workspace) {
                 p.muted = D2D1::ColorF(dark ? 0xd5e2f8 : 0x2c415e);
                 p.faint = D2D1::ColorF(dark ? 0xb5c7e2 : 0x3c506b);
@@ -3388,7 +3395,7 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("target-ready");
                 adaptive_ink.Reset();
             }
             auto tint = theme.bg;
-            if (live && policy != ui::dialog_glass::Policy::Solid && backdrop && compositor.UsesTransparentComposition()) tint.a = dark ? 0.52f : 0.62f;
+            if (see_through) tint.a = dark ? 0.52f : 0.62f;
             if (!optical) {
                 const bool canvas = workspace && scene.DrawBackdrop({0, 0, width, height});
                 if (canvas) {

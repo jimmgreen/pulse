@@ -126,14 +126,25 @@ static int RunOwnedDialogGlassProbe(pulse::AppState& s, const std::filesystem::p
         if (!lenient && (!probe.captured || !probe.optical || !probe.field_visible || !probe.field_typed || s.compositor.TrackingFlyoutFrames())) return 26+kind;
         }
     }
-    GlobalSearchWindow search; search.SetAppearance(false,ui::WindowEffect::LiquidGlass,image,s.accentColor);
-    if (!search.Show(s.hwnd,false,s.scale,L"",true,L"probe")) return 23;
+    // PULSE_TEST_SEARCH_PLAIN: no background image, the way most people run it.
+    const bool plain=GetEnvironmentVariableW(L"PULSE_TEST_SEARCH_PLAIN",nullptr,0)>0;
+    GlobalSearchWindow search; search.SetAppearance(dk,ui::WindowEffect::LiquidGlass,plain?std::wstring():image,s.accentColor);
+    if (!search.Show(s.hwnd,dk,s.scale,L"",true,L"probe")) return 23;
     HWND window=GetAncestor(GetFocus(),GA_ROOT);
     if (!window || window==s.hwnd) return 24;
     RECT owner{}; GetWindowRect(s.hwnd,&owner);
     SetWindowPos(window,HWND_TOP,owner.left+100,owner.top+85,650,440,SWP_NOACTIVATE);
     for (int i=0;i<24;++i) {
         Render(s); RedrawWindow(window,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW); Sleep(25);
+    }
+    // PULSE_TEST_SEARCH_HOLD: keep quick search on screen ~6 s (marker file first) so a
+    // screen grab can see what the presented frame cannot (translucent backdrop).
+    if (GetEnvironmentVariableW(L"PULSE_TEST_SEARCH_HOLD",nullptr,0)>0) {
+        std::ofstream(out/L"search-shown.txt")<<"1";
+        for (int i=0;i<240;++i) {
+            MSG m; while (PeekMessageW(&m,nullptr,0,0,PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+            Render(s); RedrawWindow(window,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW); Sleep(25);
+        }
     }
     const HWND edit=GetFocus();
     const bool focus=edit && GetParent(edit)==window && !(GetWindowLongPtrW(edit,GWL_EXSTYLE)&WS_EX_LAYERED);

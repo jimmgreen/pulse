@@ -41,19 +41,23 @@ void DrawAddressSearchControl(glass::Painter& painter, ID2D1DeviceContext* dc,
     painter.DrawTextFieldFrame(field, field_state, true, state.clear_glass ? &edit_fill : nullptr);
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
     if (FAILED(dc->CreateSolidColorBrush(theme.text, &brush))) return;
-    const auto fill = [&](D2D1_RECT_F bounds, bool accent, AddressSearchPart part) {
-        if (!state.clear_glass && painter.Glass().Widget(
-                accent ? GlassWidget::MenuItem : GlassWidget::Button, bounds,
-                {.hovered = state.hover == part, .selected = accent}, theme.accent)) return;
-        auto color = accent ? theme.accent : theme.text;
-        color.a *= accent ? .18f : .07f;
-        if (state.hover == part) color.a = std::min(1.0f, color.a + .06f);
-        brush->SetColor(color); dc->FillRoundedRectangle(D2D1::RoundedRect(bounds, 4 * scale, 4 * scale), brush.Get());
+    // Scope and mode sit inside the field's glass: quiet buttons that only gather a
+    // droplet under the pointer, and a soft accent capsule when they are active
+    // (current folder / content search). Never a flat grey block.
+    const auto capsule = [&](D2D1_RECT_F bounds, float alpha) {
+        if (alpha <= 0) return;
+        auto color = theme.accent; color.a *= alpha; brush->SetColor(color);
+        const float r = (bounds.bottom - bounds.top) * .5f;
+        dc->FillRoundedRectangle(D2D1::RoundedRect(bounds, r, r), brush.Get());
     };
-    if (state.scope_animation > 0) {
-        auto color = theme.accent; color.a *= state.scope_animation * .18f; brush->SetColor(color);
-        dc->FillRoundedRectangle(D2D1::RoundedRect(layout.scope, 4 * scale, 4 * scale), brush.Get());
-    }
+    const auto fill = [&](D2D1_RECT_F bounds, bool accent, AddressSearchPart part) {
+        if (!state.clear_glass)
+            painter.Glass().Widget(GlassWidget::Quiet, bounds, {.hovered = state.hover == part});
+        else if (state.hover == part)
+            capsule(bounds, .10f);
+        if (accent) capsule(bounds, .16f);
+    };
+    capsule(layout.scope, state.scope_animation * .18f);
     const auto& scope = layout.scope;
     if (scope.right > scope.left) {
         const float h = scope.bottom - scope.top;
