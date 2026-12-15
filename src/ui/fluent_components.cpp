@@ -1249,6 +1249,13 @@ void Painter::DrawButton(const ButtonSpec& spec) {
         if (!spec.skip_glyph) DrawGlyph(spec.glyph, content, foreground);
     } else if (Width(content) > 0.0f && Height(content) > 0.0f) {
         float left = content.left;
+        // Icon + text as one centred group: a button wider than its label (a grid of
+        // equal-width actions) no longer leaves the label hugging the left edge.
+        if (!spec.glyph.empty() && !spec.skip_glyph && !spec.drop_down && spec.keycap.empty()) {
+            IDWriteTextFormat* const measure_format = spec.text_format ? spec.text_format : BodyFormat();
+            const float group = Px(20.0f) + Px(4.0f) + typography::MeasureLine(compositor_, measure_format, spec.text);
+            if (group < Width(content)) left += std::floor((Width(content) - group) * 0.5f);
+        }
         if (!spec.glyph.empty()) {
             const float icon_width = Px(20.0f);
             if (!spec.skip_glyph) {

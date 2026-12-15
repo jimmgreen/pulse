@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <tuple>
 
 namespace pulse::ui {
 namespace {
@@ -682,13 +683,24 @@ void GitWindow::LayoutHistory(float w, float h) {
     const float act_h = hist_creating_branch_ ? 128.0f * s : 84.0f * s;
     hist_acts_rc_ = D2D1::RectF(rx, (std::max)(ry + 80.0f * s, hist_right_.bottom - act_h - 12.0f * s),
                                 rx + rw, hist_right_.bottom - 12.0f * s);
-    const float btn_w = (rw - 8.0f * s) * 0.5f;
+    // Four equal buttons sized to the longest label (plus breathing room), not
+    // stretched across half the pane each; the labels are centred in them.
+    float nat_w = 0.0f;
+    for (const auto& [plain_id, git_id, glyph] : {
+             std::tuple{Sid::GitHistViewFilesPlain, Sid::GitHistViewFilesGit, L"\xE8B7"},
+             std::tuple{Sid::GitHistCompareNowPlain, Sid::GitHistCompareNowGit, L"\xE8AB"},
+             std::tuple{Sid::GitHistBranchHerePlain, Sid::GitHistBranchHereGit, L"\xF003"},
+             std::tuple{Sid::GitHistResetPlain, Sid::GitHistResetGit, L"\xE7A7"}}) {
+        nat_w = (std::max)(nat_w, painter_.MeasureButtonWidth(GitStr(plain_terms_, plain_id, git_id), glyph));
+    }
+    const float btn_w = (std::min)((rw - 10.0f * s) * 0.5f, (std::max)(150.0f * s, nat_w + 28.0f * s));
+    const float gap_x = 10.0f * s;
     const float r1_t = hist_acts_rc_.top;
-    const float r2_t = r1_t + 38.0f * s;
+    const float r2_t = r1_t + 40.0f * s;
     hist_btn_files_ = D2D1::RectF(rx, r1_t, rx + btn_w, r1_t + 32.0f * s);
-    hist_btn_compare_ = D2D1::RectF(rx + btn_w + 8.0f * s, r1_t, rx + rw, r1_t + 32.0f * s);
+    hist_btn_compare_ = D2D1::RectF(rx + btn_w + gap_x, r1_t, rx + btn_w * 2.0f + gap_x, r1_t + 32.0f * s);
     hist_btn_branch_ = D2D1::RectF(rx, r2_t, rx + btn_w, r2_t + 32.0f * s);
-    hist_btn_reset_ = D2D1::RectF(rx + btn_w + 8.0f * s, r2_t, rx + rw, r2_t + 32.0f * s);
+    hist_btn_reset_ = D2D1::RectF(rx + btn_w + gap_x, r2_t, rx + btn_w * 2.0f + gap_x, r2_t + 32.0f * s);
 
     if (hist_creating_branch_) {
         const float r3_t = r2_t + 40.0f * s;
