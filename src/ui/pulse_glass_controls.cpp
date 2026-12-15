@@ -700,6 +700,9 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
     const auto neutral = dark ? lg::Color::Hex(0x3c3c3e) : white;
     const auto accent = color.a > 0.0f ? color : lg::Color::Hex(0x237ff4);
     if (kind == GlassWidget::Lens && label == L"arrange") {
+        // 格子本身是库的安静钮（lg::Button Quiet）：悬停时一滴玻璃从中心凝出、放大、边缘光跟着指针，
+        // 按下有 GLOW，离开时缩回去——与画廊同一套弹簧；示意图画在它上面。
+        Paint(painter, theme, material, GlassWidget::Quiet, rect, state, {}, 0.0f, 0, {});
         PaintArrangeDiagram(painter, c.root, material, rect, state, accent, static_cast<int>(std::lround(position)) - 1, dark);
         return true;
     }

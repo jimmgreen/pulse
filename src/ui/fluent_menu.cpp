@@ -2058,7 +2058,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                     } else if (!swatch.label.empty()) {
                         const float half_w = (std::min)(43.0f * scale_, strip.radius);
                         const auto tile = D2D1::RectF(center_x - half_w, center_y - 32*scale_, center_x + half_w, center_y + 32*scale_);
-                        if (hovered && !painter_.Glass().Widget(GlassWidget::MenuItem, tile, action)) {
+                        if (hovered && !painter_.Glass().Active() && !painter_.Glass().Widget(GlassWidget::MenuItem, tile, action)) {
                             painter_.FillRoundedRect(tile, 7*scale_, active_row_theme->fill_hover);
                             painter_.StrokeRoundedRect(tile, 7*scale_, active_row_theme->stroke_card);
                         }
