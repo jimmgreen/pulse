@@ -652,7 +652,7 @@ if(PULSE_RUST AND MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8)
         # Link line from `cargo rustc -- --print native-static-libs`.
         set_target_properties(pulse_native PROPERTIES
             IMPORTED_LOCATION "${_pulse_native_lib}"
-            INTERFACE_LINK_LIBRARIES "kernel32;ntdll;userenv;ws2_32;dbghelp")
+            INTERFACE_LINK_LIBRARIES "kernel32;ntdll;userenv;ws2_32;dbghelp;synchronization")
         # Per crate: its header and PULSE_HAS_RUST_<NAME>=1. A target that links
         # one also needs add_dependencies(<target> pulse_native_cargo).
         foreach(_crate hash archive)
