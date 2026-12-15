@@ -7412,5 +7412,11 @@
 #define IDS_EJECT_SHOW_OWNERS                                                            8893
 #define IDS_SHORTCUT_PREVIOUS_TAB                                                        8894
 #define IDS_SHORTCUT_NEXT_TAB                                                            8895
+#define IDS_SETTINGS_UI_FONT_FAMILY                                                      8900
+#define IDS_SETTINGS_UI_FONT_FAMILY_DESC                                                 8901
+#define IDS_UI_FONT_SYSTEM_DEFAULT                                                       8902
+#define IDS_UI_FONT_SEARCH_PLACEHOLDER                                                   8903
+#define IDS_UI_FONT_NO_MATCH                                                             8904
+#define IDS_UI_FONT_MISSING_DESC                                                         8905
 
 #endif  // PULSE_STRING_IDS_H

@@ -38,6 +38,8 @@ constexpr SettingDestination destinations[] = {
         L"清晰度|字体|模糊|抗锯齿|cleartype|font rendering"},
     {I::SettingsUiFontSize, 0, 0, I::SettingsUiFontSizeDesc, I::SettingsSecTextLanguage,
         L"字体|文字大小|字号|缩放|font|text size|scaling"},
+    {I::SettingsUiFontFamily, 0, 0, I::SettingsUiFontFamilyDesc, I::SettingsSecTextLanguage,
+        L"字体|字体族|界面字体|更改字体|font|font family|typeface"},
     // Extensions and layout
     {I::NativeExtensionSettingsTitle, ui::kSettingsPageNativeExtensions, 0, I::NativeExtensionSettingsIntro, I::PreviewPacks,
         L"扩展设置|插件管理|插件选项|extension settings"},

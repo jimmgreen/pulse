@@ -108,6 +108,7 @@ private:
     IDWriteTextFormat* f_center_ = nullptr;
     IDWriteTextFormat* f_plus_ = nullptr;
     float format_scale_ = 0.0f;
+    std::uint64_t format_generation_ = 0;
 };
 
 }  // namespace pulse::ui

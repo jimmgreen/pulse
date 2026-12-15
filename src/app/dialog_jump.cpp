@@ -685,6 +685,9 @@ struct DialogJump::Impl {
     std::unique_ptr<ui::ShellIconCache> icons;
     HWND edit = nullptr, tooltip = nullptr;
     HFONT edit_font = nullptr;
+    HFONT tooltip_font = nullptr;
+    std::uint64_t edit_font_generation = 0;
+    std::uint64_t tooltip_font_generation = 0;
     HBRUSH field_brush = nullptr;
     ComPtr<IDWriteTextFormat> edit_format;
     HWINEVENTHOOK foreground_hook = nullptr, dialog_hook = nullptr;
@@ -879,6 +882,7 @@ void DialogJump::Impl::Run() {
     bar_shadow.Destroy();
     list_shadow.Destroy();
     if (edit_font) DeleteObject(edit_font);
+    if (tooltip_font) DeleteObject(tooltip_font);
     if (field_brush) DeleteObject(field_brush);
     UnregisterClassW(kBarClass, instance);
     UnregisterClassW(kListClass, instance);
@@ -1142,7 +1146,8 @@ void DialogJump::Impl::Place() {
     MONITORINFO mi{sizeof(mi)};
     GetMonitorInfoW(monitor, &mi);
     const float new_scale = static_cast<float>(dpi_x) / 96.0f;
-    const bool rescaled = std::fabs(new_scale - scale) > 0.001f || !edit_font;
+    const bool rescaled = std::fabs(new_scale - scale) > 0.001f || !edit_font ||
+                          edit_font_generation != ui::typography::Generation();
     scale = new_scale;
     const int height = static_cast<int>(std::lround(kStripHeight * scale));
     const int inset = static_cast<int>(std::lround(kStripInset * scale));
@@ -1183,6 +1188,7 @@ void DialogJump::Impl::Place() {
         if (HFONT font = ui::typography::CreateEditFont(scale, 13.0f)) {
             if (edit_font) DeleteObject(edit_font);
             edit_font = font;
+            edit_font_generation = ui::typography::Generation();
             SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(edit_font), FALSE);
         }
         edit_format.Reset();
@@ -1194,7 +1200,7 @@ void DialogJump::Impl::Place() {
         if (!bar.comp->Init(bar.hwnd)) bar.comp.reset();
     }
     if (bar.comp && !edit_format && bar.comp->DwriteFactory()) {
-        bar.comp->DwriteFactory()->CreateTextFormat(ui::typography::PreferredTextFamily(), nullptr,
+        bar.comp->DwriteFactory()->CreateTextFormat(ui::typography::EffectiveTextFamily().c_str(), nullptr,
                                                     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
                                                     DWRITE_FONT_STRETCH_NORMAL,
                                                     static_cast<float>(ui::typography::EditFontPixels(scale, 13.0f)),
@@ -1284,6 +1290,16 @@ void DialogJump::Impl::LayoutEdit() {
 
 void DialogJump::Impl::UpdateTooltips() {
     if (!tooltip) return;
+    // Native tooltips default to the system message font; hand them the
+    // interface font so the folder paths match the rest of the bar.
+    if (!tooltip_font || tooltip_font_generation != ui::typography::Generation()) {
+        if (HFONT font = ui::typography::CreateEditFont(scale, 12.0f)) {
+            if (tooltip_font) DeleteObject(tooltip_font);
+            tooltip_font = font;
+            tooltip_font_generation = ui::typography::Generation();
+            SendMessageW(tooltip, WM_SETFONT, reinterpret_cast<WPARAM>(tooltip_font), TRUE);
+        }
+    }
     while (SendMessageW(tooltip, TTM_GETTOOLCOUNT, 0, 0) > 0) {
         TTTOOLINFOW info{sizeof(info)};
         if (!SendMessageW(tooltip, TTM_ENUMTOOLSW, 0, reinterpret_cast<LPARAM>(&info))) break;

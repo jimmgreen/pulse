@@ -174,9 +174,11 @@ void WindowSwitcherView::ReleaseFormats() {
 void WindowSwitcherView::EnsureFormats(IDWriteFactory* dwrite, IDWriteTextFormat* base) {
     // Text follows Settings > Interface font size, like the other pickers.
     const float text_scale = scale_ * typography::UiFontScale();
-    if (f_name_ && std::abs(format_scale_ - text_scale) < 0.001f) return;
+    const std::uint64_t generation = typography::Generation();
+    if (f_name_ && std::abs(format_scale_ - text_scale) < 0.001f && format_generation_ == generation) return;
     ReleaseFormats();
     format_scale_ = text_scale;
+    format_generation_ = generation;
     wchar_t family[128] = L"Segoe UI";
     wchar_t locale[LOCALE_NAME_MAX_LENGTH] = L"zh-cn";
     if (base) {

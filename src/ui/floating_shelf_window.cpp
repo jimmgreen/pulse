@@ -1170,7 +1170,7 @@ struct FloatingShelfWindow::Impl {
         if (edit_font) { DeleteObject(edit_font); edit_font = nullptr; }
         edit_font = CreateFontW(-static_cast<int>(std::lround(12.5f * s)), 0, 0, 0, FW_SEMIBOLD,
                                 FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                                CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+                                CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, typography::EffectiveTextFamily().c_str());
         const auto ex = GetWindowLongPtrW(edit, GWL_EXSTYLE);
         const auto desired = edit_optical ? ex & ~static_cast<LONG_PTR>(WS_EX_CLIENTEDGE) : ex | WS_EX_CLIENTEDGE;
         if (desired != ex) SetWindowLongPtrW(edit, GWL_EXSTYLE, desired);

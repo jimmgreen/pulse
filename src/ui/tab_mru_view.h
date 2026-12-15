@@ -68,6 +68,7 @@ private:
     IDWriteTextFormat* f_small_ = nullptr;
     IDWriteTextFormat* f_hint_ = nullptr;
     float format_scale_ = 0.0f;
+    std::uint64_t format_generation_ = 0;
 
     HWND host_ = nullptr;
     bool closing_ = false;
