@@ -3397,9 +3397,11 @@ void Painter::DrawBadge(const BadgeSpec& spec) {
     }
     const float radius = spec.corner >= 0.0f ? (std::min)(spec.corner, Height(spec.bounds) * 0.5f)
                                              : Height(spec.bounds) * 0.5f;
-    // 玻璃模式：带字的徽标就是库的 lg::Badge（一滴着色玻璃，字在玻璃下面），字由它来画。
+    // 玻璃模式：带字的徽标是库的 lg::Badge（一滴着色玻璃）；字由 Pulse 用界面字体清楚地写在玻璃上面，
+    // 不放进玻璃底下被边缘折弯（库的叠层字体没有中文，会回退成宋体）。
     if (!high_contrast_ && !spec.text.empty() && Glass().Active() &&
-        Glass().Widget(GlassWidget::Count, spec.bounds, {}, background, 0.0f, 0, spec.text)) {
+        Glass().Widget(GlassWidget::Count, spec.bounds, {}, background, 0.0f, 0, {})) {
+        DrawGlassBadgeText(spec.text, spec.bounds, background);
         return;
     }
     if (!Glass().Widget(GlassWidget::Badge, spec.bounds, {}, background)) {
@@ -3418,6 +3420,19 @@ void Painter::DrawBadge(const BadgeSpec& spec) {
                          spec.bounds.right - pad_x, spec.bounds.bottom - pad_y),
              CaptionFormat(), foreground, HorizontalAlignment::Center,
              BlendOver(background, theme_->bg));
+}
+
+// 玻璃徽标上的字：与 PulseGlassControls 的 PaintTagBadge 同一套取色——中性底用正文色，
+// 着色底按亮度取近黑或白；字用界面的 Caption 字体，写在玻璃之上。
+void Painter::DrawGlassBadgeText(std::wstring_view text, const D2D1_RECT_F& bounds, D2D1_COLOR_F color) {
+    const float hi = (std::max)({color.r, color.g, color.b}), lo = (std::min)({color.r, color.g, color.b});
+    const float lum = color.r * 0.299f + color.g * 0.587f + color.b * 0.114f;
+    const bool neutral = hi - lo < 0.12f;
+    const D2D1_COLOR_F ink = neutral ? theme_->text : (lum > 0.72f ? HexColor(0x0B0B0C) : HexColor(0xFFFFFF));
+    const D2D1_COLOR_F matte = neutral ? theme_->bg : D2D1_COLOR_F{color.r, color.g, color.b, 1.0f};
+    const float pad_x = Px(5.0f);
+    DrawText(text, D2D1::RectF(bounds.left + pad_x, bounds.top, bounds.right - pad_x, bounds.bottom),
+             CaptionFormat(), ink, HorizontalAlignment::Center, matte);
 }
 
 void Painter::InvalidateTypography() noexcept {
@@ -3466,7 +3481,8 @@ void Painter::DrawTag(const TagSpec& spec) {
     // 玻璃模式：标签（分支、标记）就是库的 lg::Badge——标签色的一滴玻璃，字在玻璃下面被边缘
     // 折弯，由它来画；不再是手画的色片 + 描边。
     if (!high_contrast_ && Glass().Active() &&
-        Glass().Widget(GlassWidget::Count, spec.bounds, {}, color, 0.0f, 0, spec.text)) {
+        Glass().Widget(GlassWidget::Count, spec.bounds, {}, color, 0.0f, 0, {})) {
+        DrawGlassBadgeText(spec.text, spec.bounds, color);
         return;
     }
     if (GlassMode() && Glass().Active()) {

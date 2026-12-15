@@ -3340,7 +3340,9 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     }
 #endif
 
-    if (hosted_edit_draw_) hosted_edit_draw_(hosted_edit_owner_, glass_text && !vm.safe_mode);
+    // 玻璃控件开着时（任何窗口效果），输入框都由父窗口画在玻璃上；否则子编辑框自己铺一块
+    // editBrush（暗色 RGB 30,30,30），就是筛选框里的黑底。
+    if (hosted_edit_draw_) hosted_edit_draw_(hosted_edit_owner_, (glass_text || (glass_style_.Active() && !IsHighContrast())) && !vm.safe_mode);
 
     // A tab dragged from another window over the content (multi-window M6d):
     // the area each of its panes would take. What the drop does is in the

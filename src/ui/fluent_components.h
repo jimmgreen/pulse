@@ -675,6 +675,7 @@ public:
                                 std::wstring_view glyph = {},
                                 bool drop_down = false) const;
     void DrawTag(const TagSpec& spec);
+    void DrawGlassBadgeText(std::wstring_view text, const D2D1_RECT_F& bounds, D2D1_COLOR_F color);
     float MeasureTagWidth(std::wstring_view text) const;
     float OmnibarHintReservePx() const;
     D2D1_RECT_F DrawOmnibarHints(const D2D1_RECT_F& field, bool skip_search_glyph = false);

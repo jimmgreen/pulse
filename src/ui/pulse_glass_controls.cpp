@@ -510,10 +510,11 @@ void PaintTagBadge(Hosted<lg::Badge>& badge, lg::Painter& painter, const lg::The
     const float sat = std::max({color.r, color.g, color.b}) - std::min({color.r, color.g, color.b});
     const bool neutral = sat < 0.12f;
     const lg::Color white = lg::Color::Hex(0xffffff);
-    const lg::Color paint = neutral ? (dark ? lg::Color::Hex(0x3c3c3e) : white) : lg::Color{color.r, color.g, color.b, 1.0f};
+    // 暗页的中性徽标（键帽、计数）：按钮同一种烟灰玻璃，覆盖率低一些，不是一块黑胶囊。
+    const lg::Color paint = neutral ? (dark ? lg::Color{0.42f, 0.46f, 0.54f, 1.0f} : white) : lg::Color{color.r, color.g, color.b, 1.0f};
     const lg::Color ink = neutral ? (dark ? white : lg::Color::Hex(0x0b0b0c))
                                   : (lum > 0.72f ? lg::Color::Hex(0x0b0b0c) : white);
-    badge.Speed(0.0f).Coverage(neutral ? 0.62f : 0.84f).Paint(paint).Ink(ink).Text(label);
+    badge.Speed(0.0f).Coverage(neutral ? (dark ? 0.42f : 0.62f) : 0.84f).Paint(paint).Ink(ink).Text(label);
     badge.Render(painter, theme, rect, state);
 }
 
