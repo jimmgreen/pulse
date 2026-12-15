@@ -449,6 +449,15 @@ std::wstring Clock(uint32_t ms) {
 
 } // namespace
 
+// 离屏截图（PULSE_SHOT_AI_PANEL=voice_menu）：打开语音菜单。
+void AiVoiceStageShot(AppState& s) {
+    if (!s.isolatedTest) return;
+    AiVoiceUi& u = Ui(s);
+    Reload(u);
+    u.mics = ai::ListVoiceMics(&u.default_mic);
+    u.menu_open = true;
+}
+
 void AiVoiceFill(AppState& s, ui::WindowViewModel& vm) {
     AiVoiceUi& u = Ui(s);
     ui::AiPanelViewModel& p = vm.ai_panel;

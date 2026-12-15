@@ -42,6 +42,8 @@ namespace pulse {
 namespace {
 
 namespace ai = app::ai;
+// 离屏截图：未连接页（PULSE_SHOT_AI_PANEL=offline / float_offline）。
+bool g_shot_offline = false;
 using I = l10n::StringId;
 
 constexpr UINT_PTR kComposerSubclass = 0x4149;   // 'AI'
@@ -1842,7 +1844,7 @@ void FillAiAssistantVm(AppState& s, ui::WindowViewModel& vm) {
         }
     }
     // Connected once a service key is stored (ai_model_key.h).
-    p.connected = AiAgentConnected();
+    p.connected = AiAgentConnected() && !g_shot_offline;
     // No service yet: the welcome leads to Settings instead of suggestions.
     p.setup = !p.connected;
     if (p.setup) {
@@ -2513,6 +2515,9 @@ bool AiAssistantDrop(AppState& s, const std::vector<std::wstring>& sources, POIN
     return true;
 }
 
+void AiHistoryStageShot(AppState& s);   // ai_chat_history.cpp
+void AiVoiceStageShot(AppState& s);     // ai_assistant_voice.cpp
+
 void StageAiPanelShot(AppState& s) {
     if (!s.isolatedTest) return;
     wchar_t mode[48]{};
@@ -2521,7 +2526,25 @@ void StageAiPanelShot(AppState& s) {
     LoadPrefs(a);
     a.enabled = true;
     a.web_search = wcscmp(mode, L"web_off") != 0;
+    // 玻璃界面的离屏验收：悬浮模式、未连接页、思考菜单、语音菜单、历史列表。
+    a.floating = wcsncmp(mode, L"float", 5) == 0;
+    g_shot_offline = wcscmp(mode, L"offline") == 0 || wcscmp(mode, L"float_offline") == 0;
     AiAssistantOpen(s, false);
+    if (wcscmp(mode, L"menu") == 0) a.menu_open = true;
+    if (wcscmp(mode, L"voice_menu") == 0) AiVoiceStageShot(s);
+    if (wcscmp(mode, L"history") == 0) {
+        AiHistoryStageShot(s);
+        // 历史层滑入 0.32 秒：多画几帧，等它停稳再截。
+        for (int i = 0; i < 12; ++i) {
+            Redraw(s);
+            MSG msg;
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            Sleep(40);
+        }
+    }
     if (wcscmp(mode, L"attachments") == 0) {
         a.attachments.clear();
         AiPendingAttach doc;
@@ -2537,7 +2560,8 @@ void StageAiPanelShot(AppState& s) {
         img.size = 196 * 1024;
         a.attachments.push_back(std::move(img));
     }
-    if (wcscmp(mode, L"rich_web") == 0 || wcscmp(mode, L"rich_web_answer") == 0 || wcscmp(mode, L"web_on") == 0) {
+    if (wcscmp(mode, L"rich_web") == 0 || wcscmp(mode, L"rich_web_answer") == 0 || wcscmp(mode, L"web_on") == 0 ||
+        wcscmp(mode, L"float_rich") == 0) {
         AiChat& c = Chat(s);
         c.blocks.clear();
         auto& u = c.Add(ui::AiBlockKind::User, 0);

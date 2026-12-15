@@ -396,6 +396,35 @@ bool AiHistoryOpenChat(AppState& s, const std::wstring& id) {
 
 // ---- The layer ----------------------------------------------------------
 
+// 离屏截图（--shot + PULSE_SHOT_AI_PANEL=history）：几条虚构的对话，不读也不写磁盘上的历史。
+void AiHistoryStageShot(AppState& s) {
+    if (!s.isolatedTest) return;
+    AiHistoryUi& h = Ui(s);
+    const struct { const wchar_t* title; const wchar_t* snippet; bool pinned; int hours; } demo[] = {
+        {L"\u6574\u7406 Q3 \u62A5\u4EF7\u5355", L"\u5DF2\u6309\u5BA2\u6237\u5408\u5E76\u6210\u4E00\u5F20\u5BF9\u6BD4\u8868", true, 30},
+        {L"CMake \u914D\u5408 Ninja \u7684\u5E38\u7528\u547D\u4EE4", L"\u751F\u6210\u5668\u5BF9\u6BD4\uFF1ANinja \u589E\u91CF\u66F4\u5FEB", false, 1},
+        {L"\u6E05\u7406\u4E0B\u8F7D\u6587\u4EF6\u5939\u91CC\u7684\u91CD\u590D\u6587\u4EF6", L"\u627E\u5230 14 \u7EC4\u91CD\u590D\uFF0C\u53EF\u91CA\u653E 2.3 GB", false, 5},
+        {L"\u628A\u622A\u56FE\u6309\u6708\u4EFD\u5F52\u6863", L"\u5DF2\u79FB\u52A8 286 \u4E2A\u6587\u4EF6\u5230 9 \u4E2A\u6587\u4EF6\u5939", false, 28},
+        {L"\u6279\u91CF\u91CD\u547D\u540D\u65C5\u884C\u7167\u7247", L"\u6309\u62CD\u6444\u65E5\u671F\u547D\u540D\uFF0C\u5171 412 \u5F20", false, 96},
+        {L"\u67E5\u627E\u4E0A\u5468\u4FEE\u6539\u8FC7\u7684\u5408\u540C", L"\u5171 6 \u4E2A PDF\uFF0C\u6700\u65B0\u7684\u662F\u5468\u4E94", false, 288},
+    };
+    const int64_t now = ai::NowUnixMs();
+    h.all.clear();
+    int n = 0;
+    for (const auto& d : demo) {
+        ai::ChatEntry e;
+        e.id = L"shot-" + std::to_wstring(n++);
+        e.title = d.title;
+        e.snippet = d.snippet;
+        e.pinned = d.pinned;
+        e.updated = e.created = now - static_cast<int64_t>(d.hours) * 3600000;
+        h.all.push_back(std::move(e));
+    }
+    h.query.clear();
+    Refilter(h);
+    s.aiAssistant.hist_open = true;
+}
+
 void AiHistoryShow(AppState& s, bool open) {
     AiAssistantState& a = s.aiAssistant;
     if (open == a.hist_open) return;
