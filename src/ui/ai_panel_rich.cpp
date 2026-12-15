@@ -5,6 +5,7 @@
 #include "ai_panel_rich.h"
 
 #include "ai_panel_draw.h"
+#include "pulse_glass_style.h"
 #include "../common/localization.h"
 
 #include <algorithm>
@@ -778,11 +779,14 @@ void AiPanelView::DrawRich(Compositor* compositor, const AiRichDoc& doc, const A
         const AiRichBox& box = doc.boxes[bi];
         const D2D1_RECT_F r = shift(box.r, ox, oy);
         if (r.bottom < area.top || r.top > area.bottom) continue;
-        const float radius = 10.0f * s;
+        // 玻璃模式：代码块和表格是 LiquidGlassUI 的玻璃上卡片（圆角 18，同对话卡片），
+        // 表头只压一层很淡的墨色。
+        const float radius = (pal.glass ? 18.0f : 10.0f) * s;
+        const D2D1_COLOR_F code_head = pal.glass ? (vm.dark ? Hex(0xffffff, 0.05f) : Hex(0x000000, 0.03f))
+                                     : vm.dark ? Hex(0x252826) : Hex(0xeceee8);
         if (!box.table) {
             const D2D1_COLOR_F code_bg = vm.dark ? Hex(0x1b1d1c) : Hex(0xf4f5f1);
-            const D2D1_COLOR_F code_head = vm.dark ? Hex(0x252826) : Hex(0xeceee8);
-            c.Fill(r, radius, code_bg);
+            if (!(pal.glass && GlassControl(GlassWidget::Card, r, {}, {}, radius / s))) c.Fill(r, radius, code_bg);
             // Header 34: the language, its line count, 复制.
             const D2D1_RECT_F head = D2D1::RectF(r.left, r.top, r.right, r.top + 1.0f * s + 34.0f * s);
             dc->PushAxisAlignedClip(head, D2D1_ANTIALIAS_MODE_ALIASED);
@@ -817,8 +821,7 @@ void AiPanelView::DrawRich(Compositor* compositor, const AiRichDoc& doc, const A
                 }
             }
         } else {
-            const D2D1_COLOR_F code_head = vm.dark ? Hex(0x252826) : Hex(0xeceee8);
-            c.Fill(r, radius, pal.card);
+            if (!(pal.glass && GlassControl(GlassWidget::Card, r, {}, {}, radius / s))) c.Fill(r, radius, pal.card);
             const D2D1_RECT_F view = box_view(box);
             dc->PushAxisAlignedClip(clip_to(D2D1::RectF(r.left, r.top, r.right, oy + box.body_bottom), area),
                                     D2D1_ANTIALIAS_MODE_ALIASED);
@@ -904,7 +907,8 @@ void AiPanelView::DrawRich(Compositor* compositor, const AiRichDoc& doc, const A
             if (d.piece != static_cast<int>(pi)) continue;
             const D2D1_RECT_F r = shift(d.r, ox - sx, oy);
             if (d.kind == AiRichDecoKind::CodeSpan) {
-                c.Fill(r, 5.0f * s, vm.dark ? Hex(0x1b1d1c) : Hex(0xf4f5f1));
+                c.Fill(r, 5.0f * s, pal.glass ? (vm.dark ? Hex(0xffffff, 0.07f) : Hex(0x000000, 0.045f))
+                                    : vm.dark ? Hex(0x1b1d1c) : Hex(0xf4f5f1));
                 c.Stroke(r, 5.0f * s, pal.line2);
             } else if (d.kind == AiRichDecoKind::Chip) {
                 const bool hot = is_hot(AiPanelPart::RichPath, d.target);
@@ -948,7 +952,9 @@ void AiPanelView::DrawRich(Compositor* compositor, const AiRichDoc& doc, const A
         const float by = box.table ? r.bottom - 1.0f * s - 6.0f * s - 26.0f * s : r.top + 1.0f * s + 4.0f * s;
         const D2D1_RECT_F br = D2D1::RectF(r.right - 1.0f * s - 6.0f * s - bw, by, r.right - 1.0f * s - 6.0f * s, by + 26.0f * s);
         const bool hot = is_hot(box.table ? AiPanelPart::TableCopy : AiPanelPart::CodeCopy, box.target);
-        if (hot) c.Fill(br, 6.0f * s, pal.hover);
+        fluent::ControlState copy_state;
+        copy_state.hovered = hot;
+        if (hot && !(pal.glass && GlassControl(GlassWidget::Quiet, br, copy_state))) c.Fill(br, 6.0f * s, pal.hover);
         const D2D1_COLOR_F ink = copied ? pal.ok : hot ? pal.text : pal.text2;
         c.Icon(copied ? AiIcon::Check : AiIcon::Copy, br.left + 8.0f * s, br.top + 6.0f * s, 14.0f * s, ink);
         c.Text(label, formats_.caption, D2D1::RectF(br.left + 28.0f * s, br.top, br.right, br.bottom), ink);

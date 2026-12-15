@@ -3,6 +3,7 @@
 // used as DIPs.
 #include "ai_panel_voice.h"
 #include "ai_panel_draw.h"
+#include "pulse_glass_style.h"
 
 #include "ui_compositor.h"
 #include "ui_motion.h"
@@ -219,7 +220,7 @@ void AiPanelView::DrawVoiceMenu(Compositor* compositor, const AiPanelViewModel& 
     c.dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                                            D2D1::IdentityMatrix(), p, nullptr, D2D1_LAYER_OPTIONS1_NONE),
                     nullptr);
-    const float radius = 14.0f * s;
+    const float radius = (glass_ ? 24.0f : 14.0f) * s;   // LiquidGlassUI Menu 24 in glass
     c.Shadow(box, radius, 40.0f * s, 16.0f * s, pal.shadow);
     if (!PaintFlyout(box, radius, pal)) c.Fill(box, radius, pal.card);
     c.Stroke(box, radius, pal.line);
@@ -267,8 +268,15 @@ void AiPanelView::DrawVoiceMenu(Compositor* compositor, const AiPanelViewModel& 
         const float bw = (std::min)(c.Measure(v.mic_name, formats_.caption) + (8.0f + 4.0f + 11.0f + 8.0f) * s, room);
         const D2D1_RECT_F sel = D2D1::RectF(x1 - 10.0f * s - bw, y + 8.0f * s, x1 - 10.0f * s, y + 32.0f * s);
         const bool sh = hot(AiPanelPart::VoiceMicPick);
-        if (sh) c.Fill(sel, 7.0f * s, pal.hover);
-        c.Stroke(sel, 7.0f * s, pal.line);
+        // 玻璃模式：LiquidGlassUI 板内的胶囊按钮。
+        fluent::ControlState sel_state;
+        sel_state.hovered = sh;
+        if (glass_ && GlassControl(GlassWidget::Button, sel, sel_state)) {
+            c.Stroke(sel, 12.0f * s, Alpha(pal.text, 0.10f));
+        } else {
+            if (sh) c.Fill(sel, 7.0f * s, pal.hover);
+            c.Stroke(sel, 7.0f * s, pal.line);
+        }
         c.Text(v.mic_name, formats_.caption, D2D1::RectF(sel.left + 8.0f * s, sel.top, sel.right - 23.0f * s, sel.bottom),
                v.mic_missing ? pal.text3 : pal.text);
         c.Icon(AiIcon::ChevronDown, sel.right - 19.0f * s, (sel.top + sel.bottom) * 0.5f - 5.5f * s, 11.0f * s, pal.text3);
@@ -281,15 +289,17 @@ void AiPanelView::DrawVoiceMenu(Compositor* compositor, const AiPanelViewModel& 
     y += head_h;
     {
         const D2D1_RECT_F seg = D2D1::RectF(x0 + 8.0f * s, y + 2.0f * s, x1 - 8.0f * s, y + 2.0f * s + 32.0f * s);
-        c.Fill(seg, 9.0f * s, pal.hover);
+        // 玻璃模式：胶囊轨道和胶囊选中块（圆角跟着高度）。
+        const float seg_r = (glass_ ? 16.0f : 9.0f) * s, item_r = (glass_ ? 13.0f : 7.0f) * s;
+        c.Fill(seg, seg_r, pal.glass || glass_ ? Alpha(pal.text, 0.06f) : pal.hover);
         const float iw = (seg.right - seg.left - 6.0f * s - 4.0f * s) / 3.0f;
         for (int i = 0; i < 3; ++i) {
             const float ix = seg.left + 3.0f * s + static_cast<float>(i) * (iw + 2.0f * s);
             const D2D1_RECT_F r = D2D1::RectF(ix, seg.top + 3.0f * s, ix + iw, seg.top + 29.0f * s);
             const bool sel = v.pause == i;
             if (sel) {
-                c.Shadow(r, 7.0f * s, 3.0f * s, 1.0f * s, Hex(0x000000, 0.12f));
-                c.Fill(r, 7.0f * s, pal.card);
+                c.Shadow(r, item_r, 3.0f * s, 1.0f * s, Hex(0x000000, 0.12f));
+                c.Fill(r, item_r, pal.card);
             }
             TextOptions o;
             o.align = DWRITE_TEXT_ALIGNMENT_CENTER;

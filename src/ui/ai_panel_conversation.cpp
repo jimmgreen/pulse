@@ -7,6 +7,7 @@
 #include "ai_panel_view.h"
 #include "ai_panel_draw.h"
 #include "ai_panel_rich.h"
+#include "pulse_glass_style.h"
 
 #include "ui_motion.h"
 
@@ -186,6 +187,18 @@ void Hatch(const Ctx& c, const D2D1_RECT_F& r, D2D1_COLOR_F color, float band) {
     c.dc->PopAxisAlignedClip();
 }
 
+// 玻璃模式：对话里的分隔线、悬停和浅底换成 LiquidGlassUI 的半透明细线与淡层，
+// 实色的灰线落在玻璃上会发脏。
+AiPanelView::Palette ConversationGlass(const AiPanelView::Palette& p, bool dark) {
+    AiPanelView::Palette g = p;
+    if (!p.glass) return g;
+    g.line = dark ? Hex(0xffffff, 0.13f) : Hex(0x000000, 0.08f);
+    g.line2 = dark ? Hex(0xffffff, 0.08f) : Hex(0x000000, 0.055f);
+    g.hover = p.glass_hover;
+    g.pane = dark ? Hex(0xffffff, 0.04f) : Hex(0xffffff, 0.5f);
+    return g;
+}
+
 } // namespace
 
 float AiPanelView::TweenTo(uint64_t key, float target, uint32_t ms, uint64_t now_ms) {
@@ -232,9 +245,12 @@ void AiPanelView::ScrollToEnd() {
     scroll_anim_ = false;
 }
 
-void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewModel& vm, const Palette& pal,
+void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewModel& vm, const Palette& pal_in,
                                    const D2D1_RECT_F& area, float s, uint64_t now_ms) {
     Ctx c{compositor, compositor->Dc(), brush_, s};
+    const Palette pal = ConversationGlass(pal_in, vm.dark);
+    // 卡片圆角：玻璃模式跟随 LiquidGlassUI（18，和空状态的建议卡一致）。
+    const float card_r = (pal.glass ? 18.0f : 12.0f) * s;
     ID2D1DeviceContext* dc = c.dc;
     const bool motion_on = motion::SystemAnimationsEnabled();
     was_empty_ = false;
@@ -265,6 +281,13 @@ void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewMode
         if (v.right > v.left && v.bottom > v.top) conv_hits_.push_back({v, {part, i}});
     };
     const auto visible = [&](float y0, float y1) { return y1 > area.top && y0 < area.bottom; };
+    // LiquidGlassUI 控件的状态（悬停 / 按下）。
+    const auto gstate = [&](AiPanelPart part, int i) {
+        fluent::ControlState st;
+        st.hovered = hot(part, i);
+        st.pressed = down(part, i);
+        return st;
+    };
 
     // Text helpers. Plain single line in a box (vertically centred).
     const auto line = [&](const std::wstring& text, IDWriteTextFormat* fmt, float x, float y, float right, float h,
@@ -340,15 +363,24 @@ void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewMode
         const bool h = !off && hot(part, index), d = !off && down(part, index);
         D2D1_MATRIX_3X2_F before;
         dc->GetTransform(&before);
-        if (d && motion_on) {
+        if (d && motion_on && !pal.glass) {
             const D2D1_POINT_2F mid = D2D1::Point2F((r.left + r.right) * 0.5f, (r.top + r.bottom) * 0.5f);
             dc->SetTransform(D2D1::Matrix3x2F::Scale(0.94f, 0.94f, mid) * before);
         }
         const D2D1_COLOR_F fill = style == 1 ? pal.red : pal.accent;
-        if (off) {
+        // 玻璃模式：LiquidGlassUI 的胶囊按钮；主按钮是强调色（危险为红）玻璃，不可用时置灰。
+        fluent::ControlState bst;
+        bst.hovered = h;
+        bst.pressed = d;
+        bst.enabled = !off;
+        const bool glass_b = pal.glass && (primary && !off ? GlassControl(GlassWidget::Accent, r, bst, fill)
+                                                           : GlassControl(GlassWidget::Button, r, bst));
+        if (glass_b) {
+            if (!primary || off) c.Stroke(r, (r.bottom - r.top) * 0.5f, pal.line);   // 白板上的白胶囊补一道细线
+        } else if (off) {
             c.Fill(r, 8.0f * s, pal.hover);
         } else if (primary) {
-            c.Fill(r, 8.0f * s, h ? Mix(fill, pal.text, 0.12f) : fill);
+            c.Fill(r, (pal.glass ? 16.0f : 8.0f) * s, h ? Mix(fill, pal.text, 0.12f) : fill);   // 玻璃模式：实色胶囊
         } else {
             c.Fill(r, 8.0f * s, h ? pal.hover : Mix(pal.card, pal.pane, 0.3f));
             c.Stroke(r, 8.0f * s, pal.line);
@@ -373,9 +405,10 @@ void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewMode
         pose.rotate_deg = deg;
         c.Icon(icon, x, cy - 6.5f * s, 13.0f * s, color, pose);
     };
+    // 玻璃模式：LiquidGlassUI 的玻璃上卡片（淡层 + 细线）；边框色照描（提醒、危险的色边）。
     const auto card = [&](const D2D1_RECT_F& r, D2D1_COLOR_F border) {
-        c.Fill(r, 12.0f * s, pal.card);
-        c.Stroke(r, 12.0f * s, border);
+        if (!(pal.glass && GlassControl(GlassWidget::Card, r, {}, {}, card_r / s))) c.Fill(r, card_r, pal.card);
+        c.Stroke(r, card_r, border);
     };
     // .okc: 18 px ok circle with a white check, pops in .35 s
     // (cubic-bezier(.3,1.6,.5,1)).
@@ -424,7 +457,7 @@ void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewMode
                                uint64_t key) {
         if (hot(part, index)) {
             dc->PushAxisAlignedClip(hr, D2D1_ANTIALIAS_MODE_ALIASED);
-            c.Fill(Inflate(r, -1.0f), 11.0f * s, Alpha(pal.hover, 0.6f));
+            c.Fill(Inflate(r, -1.0f), card_r - 1.0f, Alpha(pal.hover, 0.6f));
             dc->PopAxisAlignedClip();
         }
         const float cy = hr.top + 20.0f * s;
@@ -444,6 +477,14 @@ void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewMode
     // .ck: r 4, 1.5 px text3 border; on: accent with a white check; pressed
     // scale .85.
     const auto check_box = [&](const D2D1_RECT_F& r, bool on, bool hover, bool pressed, float check) {
+        if (pal.glass) {
+            // 玻璃模式：LiquidGlassUI 的复选框。
+            fluent::ControlState cs;
+            cs.hovered = hover;
+            cs.pressed = pressed;
+            cs.checked = on;
+            if (GlassControl(GlassWidget::Check, r, cs, pal.accent)) return;
+        }
         D2D1_MATRIX_3X2_F before;
         dc->GetTransform(&before);
         if (pressed && motion_on) {
@@ -556,8 +597,13 @@ void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewMode
                 const float cw = (7.0f + 13.0f + 6.0f + 9.0f) * s + tw;
                 const D2D1_RECT_F r = D2D1::RectF(x1 - cw, top + y, x1, top + y + 24.0f * s);
                 if (visible(r.top, r.bottom)) {
-                    c.Fill(r, 12.0f * s, pal.card);
-                    c.Stroke(r, 12.0f * s, pal.line);
+                    // 玻璃模式：LiquidGlassUI 的 Chip。
+                    if (pal.glass && GlassControl(GlassWidget::Chip, r, {})) {
+                        c.Stroke(r, 12.0f * s, pal.line);
+                    } else {
+                        c.Fill(r, 12.0f * s, pal.card);
+                        c.Stroke(r, 12.0f * s, pal.line);
+                    }
                     c.Icon(AiIcon::FolderFilled, r.left + 7.0f * s, r.top + 5.5f * s, 13.0f * s, pal.folder_icon);
                     line(b.context, formats_.caption, r.left + 26.0f * s, r.top, r.right, 24.0f * s, pal.text2);
                 }
@@ -572,7 +618,14 @@ void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewMode
             const float bw = tw + 28.0f * s;
             const D2D1_RECT_F r = D2D1::RectF(x1 - bw, top + y, x1, top + y + th + 20.0f * s);
             const bool shown = visible(r.top, r.bottom);
-            if (shown) FillCorners(c, r, 16.0f * s, 16.0f * s, 4.0f * s, 16.0f * s, pal.accent_soft);
+            if (shown && pal.glass) {
+                // 玻璃模式：LiquidGlassUI 着色行的画法（强调色淡层 + 色环），圆角同卡片。
+                // 玻璃面板里的 Card 一律画成不带色的浅凹槽，所以气泡直接画。
+                c.Fill(r, card_r, Alpha(pal.accent, vm.dark ? 0.24f : 0.12f));
+                c.Stroke(r, card_r, Alpha(pal.accent, vm.dark ? 0.34f : 0.22f));
+            } else if (shown) {
+                FillCorners(c, r, 16.0f * s, 16.0f * s, 4.0f * s, 16.0f * s, pal.accent_soft);
+            }
             if (rd) DrawRich(compositor, *rd, b, static_cast<int>(bi), r.left + 14.0f * s, r.top + 10.0f * s, pal, area, vm, s, now_ms, shown);
             y += th + 20.0f * s;
             if (b.edited) {
@@ -598,7 +651,8 @@ void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewMode
                 for (const auto& it : items) {
                     const D2D1_RECT_F br = D2D1::RectF(bx, ay, bx + 28.0f * s, ay + 28.0f * s);
                     const bool h = hot(it.part, index);
-                    if (h) c.Fill(br, 7.0f * s, Alpha(down(it.part, index) ? Mix(pal.hover, pal.text, 0.06f) : pal.hover, acts_k));
+                    if (h && !(pal.glass && GlassControl(GlassWidget::Quiet, br, gstate(it.part, index))))
+                        c.Fill(br, 7.0f * s, Alpha(down(it.part, index) ? Mix(pal.hover, pal.text, 0.06f) : pal.hover, acts_k));
                     c.Icon(it.icon, bx + 6.5f * s, ay + 6.5f * s, 15.0f * s, Alpha(h ? pal.text : pal.text3, acts_k));
                     if (acts_on) hit(br, it.part, index);
                     bx += 30.0f * s;
@@ -628,7 +682,9 @@ void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewMode
             const D2D1_RECT_F hr = D2D1::RectF(hx, hy, hx + hw, hy + 28.0f * s);
             const float open_k = TweenTo(key + 1, b.open ? 1.0f : 0.0f, 250, now_ms);
             if (visible(hr.top, hr.bottom + 200.0f * s)) {
-                if (hot(AiPanelPart::ThinkToggle, index)) c.Fill(hr, 8.0f * s, pal.hover);
+                if (hot(AiPanelPart::ThinkToggle, index) &&
+                    !(pal.glass && GlassControl(GlassWidget::Quiet, hr, gstate(AiPanelPart::ThinkToggle, index))))
+                    c.Fill(hr, 8.0f * s, pal.hover);
                 const float cy = hy + 14.0f * s;
                 float x = hx + 8.0f * s;
                 AiIconPose pose;
@@ -745,7 +801,7 @@ void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewMode
                     const D2D1_RECT_F hr = D2D1::RectF(r.left + 1.0f, yy, r.right - 1.0f, yy + 38.0f * s);
                     if (hot(AiPanelPart::StepsToggle, index)) {
                         dc->PushAxisAlignedClip(hr, D2D1_ANTIALIAS_MODE_ALIASED);
-                        c.Fill(Inflate(r, -1.0f), 11.0f * s, Alpha(pal.hover, 0.6f));
+                        c.Fill(Inflate(r, -1.0f), card_r - 1.0f, Alpha(pal.hover, 0.6f));
                         dc->PopAxisAlignedClip();
                     }
                     // Nothing done (没有改动): a muted skip mark.
@@ -789,7 +845,7 @@ void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewMode
                             const float aw = (std::min)(c.Measure(st.arg, formats_.caption) + 12.0f * s, mr - ax);
                             if (aw > 16.0f * s) {
                                 const D2D1_RECT_F ar = D2D1::RectF(ax, iy + 1.0f * s, ax + aw, iy + 17.0f * s);
-                                c.Fill(ar, 5.0f * s, pal.hover);
+                                c.Fill(ar, (pal.glass ? 8.0f : 5.0f) * s, pal.hover);
                                 line(st.arg, formats_.caption, ax + 6.0f * s, ar.top, ar.right - 4.0f * s, 16.0f * s,
                                      pal.text2);
                             }
@@ -846,7 +902,7 @@ void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewMode
                 card(r, pal.line);
                 if (hot(AiPanelPart::PlanToggle, index)) {
                     dc->PushAxisAlignedClip(hr, D2D1_ANTIALIAS_MODE_ALIASED);
-                    c.Fill(Inflate(r, -1.0f), 11.0f * s, Alpha(pal.hover, 0.6f));
+                    c.Fill(Inflate(r, -1.0f), card_r - 1.0f, Alpha(pal.hover, 0.6f));
                     dc->PopAxisAlignedClip();
                 }
                 const float cy = hr.top + 20.0f * s;
@@ -969,7 +1025,7 @@ void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewMode
             const D2D1_RECT_F r = D2D1::RectF(x0, top + y, x1, top + y + h);
             if (visible(r.top - 4.0f * s, r.bottom + 4.0f * s)) {
                 // box-shadow 0 0 0 3px amber 12% (.danger: red).
-                c.Fill(Inflate(r, 3.0f * s), 15.0f * s, Alpha(b.danger ? pal.red : pal.amber, 0.12f));
+                c.Fill(Inflate(r, 3.0f * s), card_r + 3.0f * s, Alpha(b.danger ? pal.red : pal.amber, 0.12f));
                 card(r, b.danger ? pal.red_line : pal.amber_line);
                 const float iy = r.top + 1.0f * s + 12.0f * s;
                 c.Fill(D2D1::RectF(il + 12.0f * s, iy, il + 42.0f * s, iy + 30.0f * s), 8.0f * s, b.danger ? pal.red_bg : pal.amber_bg);
@@ -1471,7 +1527,8 @@ void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewMode
                 const auto mini = [&](float mw, AiPanelPart mpart, AiIcon micon, float mpx, bool mon, bool men) {
                     const D2D1_RECT_F mr = D2D1::RectF(x, ay, x + mw, ay + 28.0f * s);
                     const bool mh = men && hot(mpart, index);
-                    if (mh) c.Fill(mr, 7.0f * s, down(mpart, index) ? Mix(pal.hover, pal.text, 0.06f) : pal.hover);
+                    if (mh && !(pal.glass && GlassControl(GlassWidget::Quiet, mr, gstate(mpart, index))))
+                        c.Fill(mr, 7.0f * s, down(mpart, index) ? Mix(pal.hover, pal.text, 0.06f) : pal.hover);
                     const D2D1_COLOR_F ink = mon ? pal.accent : mh ? pal.text : pal.text2;
                     c.Icon(micon, x + (mw - mpx) * 0.5f, ay + (28.0f * s - mpx) * 0.5f, mpx,
                            men ? ink : Alpha(pal.text2, 0.35f));
@@ -1623,7 +1680,7 @@ void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewMode
                 // Only the red tone takes a tinted border; a paused task (a
                 // file row) asks like a confirmation: amber line + 3 px ring.
                 const bool pause = !b.file.empty() && live;
-                if (pause) c.Fill(Inflate(r, 3.0f * s), 15.0f * s, Alpha(pal.amber, 0.12f));
+                if (pause) c.Fill(Inflate(r, 3.0f * s), card_r + 3.0f * s, Alpha(pal.amber, 0.12f));
                 card(r, b.tone == AiErrTone::Err ? pal.bad_line : pause ? pal.amber_line : pal.line);
                 const float iy = r.top + 1.0f * s + 12.0f * s;
                 const D2D1_RECT_F tr = D2D1::RectF(il, iy, il + 30.0f * s, iy + 30.0f * s);
@@ -2085,7 +2142,7 @@ void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewMode
                 card(r, pal.line);
                 if (hot(AiPanelPart::RenameToggle, index)) {
                     dc->PushAxisAlignedClip(hr, D2D1_ANTIALIAS_MODE_ALIASED);
-                    c.Fill(Inflate(r, -1.0f), 11.0f * s, Alpha(pal.hover, 0.6f));
+                    c.Fill(Inflate(r, -1.0f), card_r - 1.0f, Alpha(pal.hover, 0.6f));
                     dc->PopAxisAlignedClip();
                 }
                 const float cy = hr.top + 20.0f * s;
@@ -2259,7 +2316,7 @@ void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewMode
                 card(r, pal.line);
                 if (hot(AiPanelPart::TaskToggle, index)) {
                     dc->PushAxisAlignedClip(hr, D2D1_ANTIALIAS_MODE_ALIASED);
-                    c.Fill(Inflate(r, -1.0f), 11.0f * s, Alpha(pal.hover, 0.6f));
+                    c.Fill(Inflate(r, -1.0f), card_r - 1.0f, Alpha(pal.hover, 0.6f));
                     dc->PopAxisAlignedClip();
                 }
                 const float cy = hr.top + 20.0f * s;
@@ -2657,7 +2714,7 @@ void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewMode
                         yy += rh;
                     }
                     // .cl-sum + .cl-note on the pane, rounded at the bottom.
-                    FillCorners(c, D2D1::RectF(il, yy, ir, r.bottom - 1.0f), 0.0f, 0.0f, 11.0f * s, 11.0f * s, pal.pane);
+                    FillCorners(c, D2D1::RectF(il, yy, ir, r.bottom - 1.0f), 0.0f, 0.0f, card_r - 1.0f, card_r - 1.0f, pal.pane);
                     c.Fill(D2D1::RectF(il, yy, ir, yy + 1.0f * s), 0.0f, pal.line);
                     yy += 1.0f * s + 10.0f * s;
                     {
@@ -2996,7 +3053,7 @@ void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewMode
                         yy += more_h;
                     }
                     if (!dv.sum.empty()) {
-                        FillCorners(c, D2D1::RectF(il, yy, ir, r.bottom - 1.0f), 0.0f, 0.0f, 11.0f * s, 11.0f * s, pal.pane);
+                        FillCorners(c, D2D1::RectF(il, yy, ir, r.bottom - 1.0f), 0.0f, 0.0f, card_r - 1.0f, card_r - 1.0f, pal.pane);
                         c.Fill(D2D1::RectF(il, yy, ir, yy + 1.0f * s), 0.0f, pal.line);
                         yy += 1.0f * s + 10.0f * s;
                         const float bump = Bump(dv.sum_bump_ms);
@@ -3072,8 +3129,12 @@ void AiPanelView::DrawConversation(Compositor* compositor, const AiPanelViewMode
         const float cx = (conversation_rect_.left + conversation_rect_.right) * 0.5f;
         jump_rect_ = D2D1::RectF(cx - w * 0.5f, conversation_rect_.bottom - h - 10.0f * s,
                                  cx + w * 0.5f, conversation_rect_.bottom - 10.0f * s);
-        c.Fill(jump_rect_, h * 0.5f, pal.card);
-        c.Stroke(jump_rect_, h * 0.5f, pal.text3, 1.0f);
+        if (pal.glass && GlassControl(GlassWidget::Button, jump_rect_, {})) {
+            c.Stroke(jump_rect_, h * 0.5f, pal.line);
+        } else {
+            c.Fill(jump_rect_, h * 0.5f, pal.card);
+            c.Stroke(jump_rect_, h * 0.5f, pal.text3, 1.0f);
+        }
         TextOptions o;
         o.align = DWRITE_TEXT_ALIGNMENT_CENTER;
         c.Text(vm.jump_latest, formats_.caption, jump_rect_, pal.text, o);

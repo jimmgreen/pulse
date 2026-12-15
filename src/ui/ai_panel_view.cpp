@@ -365,7 +365,8 @@ void AiPanelView::Draw(Compositor* compositor, const AiPanelViewModel& vm, const
         D2D1_MATRIX_3X2_F saved;
         dc->GetTransform(&saved);
         dc->SetTransform(D2D1::Matrix3x2F::Scale(k, k, origin) * D2D1::Matrix3x2F::Translation(0.0f, dy) * saved);
-        const float radius = 14.0f * s;
+        // 玻璃模式：LiquidGlassUI 弹出面的圆角（24）。
+        const float radius = (glass_ ? 24.0f : 14.0f) * s;
         c.Shadow(card, radius, 46.0f * s, 18.0f * s, Alpha(pal.shadow, p));
         dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                                              D2D1::IdentityMatrix(), p, nullptr, D2D1_LAYER_OPTIONS1_NONE),
@@ -378,6 +379,8 @@ void AiPanelView::Draw(Compositor* compositor, const AiPanelViewModel& vm, const
             factory->Release();
         }
         if (PaintFlyout(card, radius, pal)) {
+            // 悬浮面板里的对话、输入框和卡片也走玻璃画法（和停靠时一致）。
+            if (glass_) ApplyGlass(pal, theme, vm.dark, glass_alpha_, glass_frame_);
             card_color_ = pal.card;
             bg_color_ = pal.bg;
             text_color_ = pal.text;
@@ -621,7 +624,7 @@ void AiPanelView::DrawEmptyState(Compositor* compositor, const AiPanelViewModel&
         go_state.hovered = hot;
         go_state.pressed = hot && vm.pressed.part == AiPanelPart::GoSettings;
         if (!(pal.glass && GlassControl(GlassWidget::Accent, go, go_state, pal.accent)))
-            c.Fill(go, 8.0f * s, hot ? Mix(pal.accent, pal.text, 0.12f) : pal.accent);
+            c.Fill(go, pal.glass ? (go.bottom - go.top) * 0.5f : 8.0f * s, hot ? Mix(pal.accent, pal.text, 0.12f) : pal.accent);
         TextOptions o;
         o.align = DWRITE_TEXT_ALIGNMENT_CENTER;
         c.Text(vm.setup_go, formats_.body13b, go, pal.on_accent, o);
@@ -1105,8 +1108,8 @@ void AiPanelView::DrawEffortMenu(Compositor* compositor, const AiPanelViewModel&
     c.dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                                            D2D1::IdentityMatrix(), p, nullptr, D2D1_LAYER_OPTIONS1_NONE),
                     nullptr);
-    // The flyout surface of Pulse's menus (radius_flyout 12).
-    const float radius = 12.0f * s;
+    // The flyout surface of Pulse's menus (radius_flyout 12; LiquidGlassUI Menu 24 in glass).
+    const float radius = (glass_ ? 24.0f : 12.0f) * s;
     c.Shadow(box, radius, 40.0f * s, 16.0f * s, pal.shadow);
     if (!PaintFlyout(box, radius, pal)) c.Fill(box, radius, pal.card);
     c.Stroke(box, radius, pal.line);
@@ -1120,7 +1123,11 @@ void AiPanelView::DrawEffortMenu(Compositor* compositor, const AiPanelViewModel&
     const D2D1_RECT_F reset = D2D1::RectF(x1 - rb + 6.0f * s, y - 2.0f * s, x1 + 6.0f * s, y - 2.0f * s + rb);
     const bool can_reset = !fixed && shown != std::clamp(vm.effort_default, 0, (levels ? stops : 2) - 1);
     const bool reset_hot = can_reset && vm.hover.part == AiPanelPart::MenuReset;
-    if (reset_hot) c.Fill(reset, 8.0f * s, vm.pressed.part == AiPanelPart::MenuReset ? Mix(pal.hover, pal.text, 0.06f) : pal.hover);
+    fluent::ControlState reset_state;
+    reset_state.hovered = reset_hot;
+    reset_state.pressed = reset_hot && vm.pressed.part == AiPanelPart::MenuReset;
+    if (reset_hot && !(glass_ && GlassControl(GlassWidget::Quiet, reset, reset_state)))
+        c.Fill(reset, 8.0f * s, vm.pressed.part == AiPanelPart::MenuReset ? Mix(pal.hover, pal.text, 0.06f) : pal.hover);
     const float icon = 16.0f * s;
     if (!fixed)   // nothing to go back to
         c.Icon(AiIcon::Retry, (reset.left + reset.right - icon) * 0.5f, (reset.top + reset.bottom - icon) * 0.5f, icon,
@@ -1167,7 +1174,7 @@ void AiPanelView::DrawEffortMenu(Compositor* compositor, const AiPanelViewModel&
         control = D2D1::RectF(control.left, control.top - 3.0f * s, control.right, control.bottom + 3.0f * s);
     } else if (toggle) {
         // 深度思考 and the shared switch; the whole row flips it.
-        c.Fill(control, 8.0f * s, body_hot ? Mix(well, pal.text, vm.pressed.part == AiPanelPart::MenuSlider ? 0.06f : 0.03f) : well);
+        c.Fill(control, (glass_ ? 16.0f : 8.0f) * s, body_hot ? Mix(well, pal.text, vm.pressed.part == AiPanelPart::MenuSlider ? 0.06f : 0.03f) : well);
         const float sw = 42.0f * s, sh = 32.0f * s;
         c.Text(vm.effort_toggle_label, formats_.body13,
                D2D1::RectF(control.left + 12.0f * s, control.top, control.right - sw - 16.0f * s, control.bottom), pal.text);
@@ -1178,7 +1185,7 @@ void AiPanelView::DrawEffortMenu(Compositor* compositor, const AiPanelViewModel&
         bar_painter_.DrawSwitch(D2D1::RectF(control.right - 10.0f * s - sw, sy, control.right - 10.0f * s, sy + sh), L"", state);
         toggle_target_ = chosen > 0 ? 0 : 1;
     } else {
-        c.Fill(control, 8.0f * s, well);
+        c.Fill(control, (glass_ ? 16.0f : 8.0f) * s, well);
         TextOptions boxed = wrap;
         c.Text(detail, formats_.caption,
                D2D1::RectF(control.left + box_pad, control.top + box_pad, control.right - box_pad, control.bottom - box_pad),

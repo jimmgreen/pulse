@@ -7,6 +7,7 @@
 // title once the layer stands still; until then the words are drawn here.
 #include "ai_panel_view.h"
 #include "ai_panel_draw.h"
+#include "pulse_glass_style.h"
 #include "ui_motion.h"
 
 #include <algorithm>
@@ -55,8 +56,10 @@ void AiPanelView::DrawHistory(Compositor* compositor, const AiPanelViewModel& vm
     // .hs: padding 12 12 6; the box h 34, card, 1 px line, radius 8, a 15 px
     // search icon, gap 8, 13 px words.
     const D2D1_RECT_F box = D2D1::RectF(x0 + 12.0f * s, r.top + 12.0f * s, x1 - 12.0f * s, r.top + 46.0f * s);
-    c.Fill(box, 8.0f * s, pal.card);   // the EDIT's own card (CardColor)
-    c.Stroke(box, 8.0f * s, pal.glass ? pal.glass_input_line : pal.line);
+    // 玻璃模式：胶囊搜索框（LiquidGlassUI Search 的形状）；底色仍是 EDIT 自己的卡片色。
+    const float box_r = pal.glass ? (box.bottom - box.top) * 0.5f : 8.0f * s;
+    c.Fill(box, box_r, pal.card);   // the EDIT's own card (CardColor)
+    c.Stroke(box, box_r, pal.glass ? (vm.dark ? Hex(0xffffff, 0.14f) : Hex(0x000000, 0.08f)) : pal.line);
     const float bcy = (box.top + box.bottom) * 0.5f;
     c.Icon(AiIcon::Search, box.left + 10.0f * s, bcy - 7.5f * s, 15.0f * s, pal.text3);
     const D2D1_RECT_F words = D2D1::RectF(box.left + 33.0f * s, bcy - 10.0f * s, box.right - 10.0f * s, bcy + 10.0f * s);
@@ -125,10 +128,17 @@ void AiPanelView::DrawHistory(Compositor* compositor, const AiPanelViewModel& vm
                           (hot(AiPanelPart::HistRow, index) || hot(AiPanelPart::HistPin, index) ||
                            hot(AiPanelPart::HistRename, index) || hot(AiPanelPart::HistDelete, index));
         // .hi: radius 8; hover, .cur accent-tint with a 3 px accent bar, .del red 8%.
-        if (deleting) c.Fill(rr, 8.0f * s, Alpha(pal.red, 0.08f));
+        // 玻璃模式：LiquidGlassUI List 的行（悬停淡层，当前对话是静止的实色胶囊）。
+        fluent::ControlState row_state;
+        row_state.hovered = over;
+        row_state.pressed = down(AiPanelPart::HistRow, index);
+        row_state.selected = row.current;
+        const bool glass_row = pal.glass && !deleting && GlassControl(GlassWidget::MenuItem, rr, row_state);
+        if (glass_row) {
+        } else if (deleting) c.Fill(rr, 8.0f * s, Alpha(pal.red, 0.08f));
         else if (row.current) c.Fill(rr, 8.0f * s, over ? Mix(pal.accent_tint, pal.text, 0.04f) : pal.accent_tint);
         else if (over) c.Fill(rr, 8.0f * s, down(AiPanelPart::HistRow, index) ? Mix(hover, pal.text, 0.06f) : hover);
-        if (row.current && !deleting)
+        if (row.current && !deleting && !glass_row)
             c.Fill(D2D1::RectF(rr.left, rr.top + 14.0f * s, rr.left + 3.0f * s, rr.bottom - 14.0f * s), 1.5f * s, pal.accent);
         hit(rr, AiPanelPart::HistRow, index);
         // .hic: 28, radius 7, card, 1 px line2, chat 15 text2.
@@ -147,8 +157,13 @@ void AiPanelView::DrawHistory(Compositor* compositor, const AiPanelViewModel& vm
                 const float bw = c.Measure(text, formats_.caption) + 18.0f * s;
                 const D2D1_RECT_F b = D2D1::RectF(right - bw, cy - 13.0f * s, right, cy + 13.0f * s);
                 const bool bh = hot(part, index), bd = down(part, index);
+                fluent::ControlState pill_state;
+                pill_state.hovered = bh;
+                pill_state.pressed = bd;
                 if (red) {
-                    c.Fill(b, 7.0f * s, bh ? Mix(pal.red, pal.text, bd ? 0.2f : 0.12f) : pal.red);
+                    c.Fill(b, pal.glass ? 13.0f * s : 7.0f * s, bh ? Mix(pal.red, pal.text, bd ? 0.2f : 0.12f) : pal.red);
+                } else if (pal.glass && GlassControl(GlassWidget::Button, b, pill_state)) {
+                    c.Stroke(b, 13.0f * s, vm.dark ? Hex(0xffffff, 0.14f) : Hex(0x000000, 0.08f));
                 } else {
                     c.Fill(b, 7.0f * s, bh ? (bd ? Mix(hover, pal.text, 0.06f) : hover) : (pal.glass ? pal.glass_card : pal.card));
                     c.Stroke(b, 7.0f * s, pal.line);
@@ -175,7 +190,11 @@ void AiPanelView::DrawHistory(Compositor* compositor, const AiPanelViewModel& vm
             for (const auto& a : acts) {
                 const D2D1_RECT_F b = D2D1::RectF(bx, cy - 14.0f * s, bx + 28.0f * s, cy + 14.0f * s);
                 const bool bh = hot(a.part, index);
-                if (bh) c.Fill(b, 7.0f * s, down(a.part, index) ? Mix(hover, pal.text, 0.12f) : Mix(hover, pal.text, 0.05f));
+                fluent::ControlState act_state;
+                act_state.hovered = bh;
+                act_state.pressed = bh && down(a.part, index);
+                if (bh && !(pal.glass && GlassControl(GlassWidget::Quiet, b, act_state)))
+                    c.Fill(b, 7.0f * s, down(a.part, index) ? Mix(hover, pal.text, 0.12f) : Mix(hover, pal.text, 0.05f));
                 const bool lit = a.part == AiPanelPart::HistPin && row.pinned;
                 c.Icon(a.icon, bx + 6.5f * s, cy - 7.5f * s, 15.0f * s, bh ? pal.text : lit ? pal.accent : pal.text3);
                 hit(b, a.part, index);
