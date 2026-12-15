@@ -157,10 +157,9 @@ bool IsImageFileName(const std::wstring& name) {
 
 } // namespace
 
-ShelfColors MakeShelfColors(bool dark, bool hc, const Theme& theme) {
+ShelfColors MakeShelfColors(bool dark, const Theme& theme) {
     ShelfColors p{};
     p.dark = dark;
-    p.hc = hc;
     p.acc = theme.accent;
     p.acc.a = 1.0f;
     p.acc2 = dark ? MixColor(p.acc, Rgba(0xFFFFFF), 0.28f) : p.acc;
@@ -172,19 +171,6 @@ ShelfColors MakeShelfColors(bool dark, bool hc, const Theme& theme) {
     p.on_acc = Rgba(0xFFFFFF);
     p.folder = Rgba(0xF5B942);
     p.paper = Rgba(0xF6F7F9);
-    if (hc) {
-        p.tray = theme.surface_flyout;
-        p.tray_edge = theme.text;
-        p.shelf_bg = theme.surface_flyout;
-        p.shelf_solid = theme.surface_flyout;
-        p.shelf_edge = theme.text;
-        p.strong = p.text = theme.text;
-        p.sub = p.faint = theme.text_secondary;
-        p.chip = p.ib_hot = p.kbd = p.rm_bg = theme.fill_hover;
-        p.chip_hot = p.sel = p.sel_strong = theme.fill_selected;
-        p.half_edge = p.ck_edge = p.div = theme.text;
-        return p;
-    }
     if (dark) {
         p.tray = MixColor(Rgba(0x121925), p.acc, 0.02f);
         p.tray_edge = AlphaOf(p.acc2, 0.32f);
@@ -704,16 +690,15 @@ void DrawShelfReleaseButton(ID2D1DeviceContext* dc, Compositor* comp,
     // keeps the solid system accent.
     const ShelfReleaseTones tones = ShelfReleaseToneFor(p.acc, c, m, mixed || all_move ? 0.0f : d.mode_t);
     const float cap = p.dark ? 0.60f : 0.56f;
-    const D2D1_COLOR_F ta = p.hc ? p.acc : ShelfClampLightness(tones.a, 0.0f, cap);
-    const D2D1_COLOR_F tb = p.hc ? p.acc : ShelfClampLightness(tones.b, 0.0f, cap);
+    const D2D1_COLOR_F ta = ShelfClampLightness(tones.a, 0.0f, cap);
+    const D2D1_COLOR_F tb = ShelfClampLightness(tones.b, 0.0f, cap);
     const float dim = usable ? 1.0f : 0.5f;
-    const float a_hi = (p.hc ? 1.0f : (p.dark ? 0.84f : 0.90f)) * dim;
-    const float a_lo = (p.hc ? 1.0f : (p.dark ? 0.66f : 0.72f)) * dim;
+    const float a_hi = ((p.dark ? 0.84f : 0.90f)) * dim;
+    const float a_lo = ((p.dark ? 0.66f : 0.72f)) * dim;
 
     // Soft under-glow in the blend of both tones.
     const D2D1_COLOR_F glow_base = MixColor(ta, tb, 0.5f);
-    if (!p.hc)
-        for (int l = 0; l < 3; ++l) {
+    for (int l = 0; l < 3; ++l) {
             const float off = (3.0f + 1.5f * static_cast<float>(l)) * scale;
             const float inset = (4.0f - 1.0f * static_cast<float>(l)) * scale;
             dc->FillRoundedRectangle(D2D1::RoundedRect(
@@ -742,18 +727,16 @@ void DrawShelfReleaseButton(ID2D1DeviceContext* dc, Compositor* comp,
     ShelfPtr<ID2D1RoundedRectangleGeometry> clip;
     if (factory) factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(sp, r, r), &clip);
     if (clip) dc->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), clip.Get()), nullptr);
-    if (!p.hc) {
-        const float mid = (sp.top + sp.bottom) * 0.5f;
-        const D2D1_GRADIENT_STOP sheen[2] = {{0.0f, Rgba(0xFFFFFF, p.dark ? 0.12f : 0.16f)},
-                                             {1.0f, Rgba(0xFFFFFF, 0.0f)}};
-        ShelfPtr<ID2D1GradientStopCollection> sc;
-        ShelfPtr<ID2D1LinearGradientBrush> gb;
-        if (SUCCEEDED(dc->CreateGradientStopCollection(sheen, 2, &sc)) && sc &&
-            SUCCEEDED(dc->CreateLinearGradientBrush(
-                D2D1::LinearGradientBrushProperties(D2D1::Point2F(sp.left, sp.top), D2D1::Point2F(sp.left, mid)),
-                sc.Get(), &gb)) && gb)
-            dc->FillRectangle(D2D1::RectF(sp.left, sp.top, sp.right, mid), gb.Get());
-    }
+    const float mid = (sp.top + sp.bottom) * 0.5f;
+    const D2D1_GRADIENT_STOP sheen[2] = {{0.0f, Rgba(0xFFFFFF, p.dark ? 0.12f : 0.16f)},
+                                         {1.0f, Rgba(0xFFFFFF, 0.0f)}};
+    ShelfPtr<ID2D1GradientStopCollection> sc;
+    ShelfPtr<ID2D1LinearGradientBrush> gb;
+    if (SUCCEEDED(dc->CreateGradientStopCollection(sheen, 2, &sc)) && sc &&
+        SUCCEEDED(dc->CreateLinearGradientBrush(
+            D2D1::LinearGradientBrushProperties(D2D1::Point2F(sp.left, sp.top), D2D1::Point2F(sp.left, mid)),
+            sc.Get(), &gb)) && gb)
+        dc->FillRectangle(D2D1::RectF(sp.left, sp.top, sp.right, mid), gb.Get());
     if (usable && hot_go) dc->FillRectangle(go_rc, B(Rgba(0xFFFFFF, 0.13f)));
     if (hot_dd) dc->FillRectangle(dd_rc, B(Rgba(0xFFFFFF, 0.13f)));
     if (clip) dc->PopLayer();

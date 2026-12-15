@@ -15,9 +15,9 @@ constexpr int kNone = -1;
 constexpr int kClose = -2;
 constexpr UINT_PTR kFieldsTimer = 0x455046;
 }
-D2D1_COLOR_F ExtensionPanelTitleColor(ExtensionPanelTitleTone tone, bool high_contrast,
+D2D1_COLOR_F ExtensionPanelTitleColor(ExtensionPanelTitleTone tone,
     D2D1_COLOR_F accent, D2D1_COLOR_F background, D2D1_COLOR_F text) {
-    if (tone != ExtensionPanelTitleTone::Accent || high_contrast) return text;
+    if (tone != ExtensionPanelTitleTone::Accent) return text;
     const auto linear = [](float value) {
         return value <= 0.04045f ? value / 12.92f : std::pow((value + 0.055f) / 1.055f, 2.4f);
     };
@@ -339,13 +339,13 @@ struct ExtensionPanel::Impl {
             compositor.Dc()->BeginDraw();
             compositor.Dc()->Clear(embedded_wash);
             DrawEmbeddedBackdrop();
-            painter.BeginFrame(theme, false);
+            painter.BeginFrame(theme);
         } else {
-            BeginSurface(compositor, painter, theme, dark, false, false, scale);
+            BeginSurface(compositor, painter, theme, dark, false, scale);
         }
         if (!HideHeaderChrome()) DrawWrapped(spec.title, title_format.get(), {24.0f * scale, 24.0f * scale,
             Width() - 52.0f * scale, 76.0f * scale},
-            ExtensionPanelTitleColor(spec.title_tone, false, theme.accent, theme.bg, theme.text));
+            ExtensionPanelTitleColor(spec.title_tone, theme.accent, theme.bg, theme.text));
         glass::ControlState close_state;
         close_state.hovered = hover == kClose;
         close_state.pressed = pressed == kClose;

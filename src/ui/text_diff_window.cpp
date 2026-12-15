@@ -863,7 +863,7 @@ void TextDiffWindow::Render() {
     EnsureHatch();
     painter_.SetCompositor(&compositor_);
     painter_.SetScale(s);
-    const bool painter_ok = painter_.BeginFrame(theme, false);
+    const bool painter_ok = painter_.BeginFrame(theme);
     const D2D1_RECT_F card = D2D1::RectF(header_.left, header_.top, minimap_.right, body_.bottom);
     if (glassy) {
         glass.DrawBackdrop(D2D1::RectF(0, 0, w, static_cast<float>(compositor_.Height())));

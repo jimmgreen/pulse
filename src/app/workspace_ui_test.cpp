@@ -509,7 +509,7 @@ int RunWorkspaceUiTest(pulse::AppState& s, const wchar_t* output) {
     const auto feedback_theme = ui::MakeTheme(false, s.accentColor);
     s.renderer.Render(vm, D2D1::RectF(0,0,static_cast<float>(s.compositor.Width()),
         static_cast<float>(s.compositor.Height())), feedback_theme);
-    s.notification_toast.Draw(s.compositor, feedback_theme, s.scale, false);
+    s.notification_toast.Draw(s.compositor, feedback_theme, s.scale);
     check(SUCCEEDED(feedback_dc->EndDraw()) &&
         s.compositor.SaveSnapshot((base / L"quiet-undo-capsule.png").c_str()), "important undo capsule renders after bounded entrance");
     ClearWorkspaceActions(s);

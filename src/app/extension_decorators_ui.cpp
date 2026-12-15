@@ -96,11 +96,10 @@ bool BuildDecoratorItem(const std::wstring& folder_path,
     return BuildSnapshotItem(prefix, vfs_dir, entry, out);
 }
 
-ui::NameColorSource ResolveNameColorSource(bool high_contrast,
+ui::NameColorSource ResolveNameColorSource(
                                            bool has_git_mark,
                                            bool has_decorator_name_color,
                                            bool has_tag_tint) noexcept {
-    if (high_contrast) return ui::NameColorSource::HighContrast;
     if (has_git_mark) return ui::NameColorSource::GitMark;
     if (has_decorator_name_color) return ui::NameColorSource::ExtensionDecorator;
     if (has_tag_tint) return ui::NameColorSource::TagTint;

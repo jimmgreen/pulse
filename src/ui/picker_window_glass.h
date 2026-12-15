@@ -30,7 +30,7 @@ public:
     PickerWindowGlass();
     ~PickerWindowGlass();
     Mode Draw(Compositor&, const WindowGlassSettings&, const std::wstring& image,
-              float scale, bool dark, bool high_contrast, bool above_children);
+              float scale, bool dark, bool above_children);
     void ConfigureMenu(GlassMenu&, Compositor&, const WindowGlassSettings&, bool dark) const;
     void SetLumaReadyMessage(UINT msg) noexcept;
     void LumaNotificationConsumed() noexcept;

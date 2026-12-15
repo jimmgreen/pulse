@@ -1202,7 +1202,7 @@ private:
     }
 
     void DrawItemTypeIcon(const Theme& theme, const std::wstring& name, bool directory,
-                          float icon_x_dip, float icon_y_dip, bool high_contrast) {
+                          float icon_x_dip, float icon_y_dip) {
         auto* dc = compositor_.Dc();
         auto factory = FactoryOf(dc);
         if (!dc || !factory.get()) return;
@@ -1228,7 +1228,7 @@ private:
             }
             painter_.FillRoundedRect(Rect(s, icon_x_dip + 1.0f, icon_y_dip + 13.0f, 26.0f, 14.0f),
                                      ScaleDip(s, 2.5f),
-                                     high_contrast ? theme.icon_folder : MixColor(theme.icon_folder, HexColor(0xFFFFFF), 0.16f));
+                                     MixColor(theme.icon_folder, HexColor(0xFFFFFF), 0.16f));
             return;
         }
 
@@ -1269,10 +1269,8 @@ private:
             sink->EndFigure(D2D1_FIGURE_END_OPEN);
             sink->Close();
         }
-        const D2D1_COLOR_F page_fill = high_contrast ? theme.bg
-            : dark_ ? WithAlpha(HexColor(0xFFFFFF), 0.032f) : HexColor(0xFFFFFF);
-        const D2D1_COLOR_F page_stroke = high_contrast ? theme.text
-            : WithAlpha(theme.text, dark_ ? 0.13f : 0.22f);
+        const D2D1_COLOR_F page_fill = dark_ ? WithAlpha(HexColor(0xFFFFFF), 0.032f) : HexColor(0xFFFFFF);
+        const D2D1_COLOR_F page_stroke = WithAlpha(theme.text, dark_ ? 0.13f : 0.22f);
         ComPtr<ID2D1SolidColorBrush> brush;
         if (FAILED(dc->CreateSolidColorBrush(page_fill, &brush))) return;
         auto style = RoundStroke(factory.get());
@@ -1287,16 +1285,16 @@ private:
             const float bw = (std::max)(19.5f, (std::min)(26.0f, text_w + 5.5f));
             const float bh = 10.0f;
             const auto pill = Rect(s, icon_x_dip, py + 19.5f, bw, bh);
-            const D2D1_COLOR_F pill_fill = high_contrast ? theme.accent : BadgeColorForExt(badge);
+            const D2D1_COLOR_F pill_fill = BadgeColorForExt(badge);
             painter_.FillRoundedRect(pill, ScaleDip(s, 2.0f), pill_fill);
             painter_.DrawText(badge, pill, file_badge_format_.get(),
-                              high_contrast ? theme.accent_text : HexColor(0xFFFFFF),
+                              HexColor(0xFFFFFF),
                               glass::HorizontalAlignment::Center, pill_fill);
         }
     }
 
     // One side of the comparison card: side 1 = existing (left), side 0 = incoming (right).
-    void DrawCompareColumn(const Theme& theme, int side, D2D1_COLOR_F ok_badge, bool high_contrast) {
+    void DrawCompareColumn(const Theme& theme, int side, D2D1_COLOR_F ok_badge) {
         const bool source = side == 0;
         const float s = scale_;
         const float col_x = ColumnX(side);
@@ -1309,14 +1307,13 @@ private:
 
         const std::wstring item_name = LeafName(source ? conflict_.source : conflict_.destination);
         const bool directory = source ? conflict_.source_is_directory : conflict_.destination_is_directory;
-        DrawItemTypeIcon(theme, item_name, directory, icon_x, icon_y, high_contrast);
+        DrawItemTypeIcon(theme, item_name, directory, icon_x, icon_y);
 
         const l10n::StringId role_id = !source ? l10n::StringId::OpConflictExistingLabel
             : moving ? l10n::StringId::OpConflictIncomingMoveLabel
                      : l10n::StringId::OpConflictIncomingCopyLabel;
         const std::wstring dir_leaf = LeafName(source ? source_dir_ : destination_dir_);
-        const D2D1_COLOR_F folder_ink = high_contrast ? theme.text
-            : WithAlpha(theme.text, dark_ ? 0.72f : 0.78f);
+        const D2D1_COLOR_F folder_ink = WithAlpha(theme.text, dark_ ? 0.72f : 0.78f);
         DrawSegmentedLine(Rect(s, tx, kCompareTop + 13.0f, tw, 18.0f), {
             { l10n::Get(role_id) + L" \x00B7 ", meta_format_.get(), theme.text_secondary },
             { dir_leaf, meta_format_.get(), folder_ink },
@@ -1422,7 +1419,7 @@ private:
     void DrawChoice(const Theme& theme, int index, const std::wstring& title,
                     const std::wstring& detail_lead, const std::wstring& detail_bold,
                     const wchar_t* key, D2D1_COLOR_F accent, D2D1_COLOR_F rec_ink,
-                    D2D1_COLOR_F text3, bool high_contrast) {
+                    D2D1_COLOR_F text3) {
         const float s = scale_;
         const auto row = ActionRect(index);
         const float lit = weight_[index + 1];
@@ -1477,9 +1474,7 @@ private:
         if (pressed || lit > 0.01f) {
             const float factor = pressed ? 0.72f : lit;
             D2D1_COLOR_F row_fill{};
-            if (high_contrast) {
-                row_fill = WithAlpha(theme.fill_selected, 0.35f * factor);
-            } else if (recommended) {
+            if (recommended) {
                 row_fill = WithAlpha(rec_ink, (dark_ ? 0.125f : 0.09f) * factor);
             } else {
                 row_fill = dark_ ? HexColor(0xFFFFFF, 0.055f * factor)
@@ -1493,8 +1488,7 @@ private:
             painter_.FillRoundedRect(bar, ScaleDip(s, 1.5f), WithAlpha(bar_color, lit));
         }
         if (index > 0) {
-            const D2D1_COLOR_F div = high_contrast ? theme.stroke_divider
-                : WithAlpha(theme.text, dark_ ? 0.075f : 0.085f);
+            const D2D1_COLOR_F div = WithAlpha(theme.text, dark_ ? 0.075f : 0.085f);
             painter_.FillRoundedRect(D2D1::RectF(row.left, row.top, row.right, row.top + 1.0f), 0.0f, div);
         }
 
@@ -1530,7 +1524,7 @@ private:
         const auto key_box = Rect(s, key_left_dip, row_y + 23.5f, 22.0f, 20.0f);
         painter_.FillRoundedRect(key_box, ScaleDip(s, 8.0f), WithAlpha(theme.text, dark_ ? 0.06f : 0.045f));
         painter_.StrokeRoundedRect(key_box, ScaleDip(s, 8.0f),
-                                   high_contrast ? theme.stroke_divider : WithAlpha(theme.text, dark_ ? 0.08f : 0.11f));
+                                   WithAlpha(theme.text, dark_ ? 0.08f : 0.11f));
         painter_.DrawText(key, key_box, key_format_.get(), text3, glass::HorizontalAlignment::Center);
     }
 
@@ -1547,7 +1541,7 @@ private:
         auto* dc = compositor_.Dc();
         const float s = scale_;
         Theme theme = MakeTheme(dark_, accent_);
-        pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, false, backdrop_enabled_, s);
+        pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, backdrop_enabled_, s);
         const bool eff_dark = (0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f);
         const D2D1_COLOR_F accent = !eff_dark ? theme.accent
             : D2D1::ColorF(theme.accent.r + (1.0f - theme.accent.r) * 0.28f,
@@ -1600,8 +1594,8 @@ private:
                                            theme.stroke_divider);
             }
         }
-        DrawCompareColumn(theme, 1, rec_ink, false);
-        DrawCompareColumn(theme, 0, rec_ink, false);
+        DrawCompareColumn(theme, 1, rec_ink);
+        DrawCompareColumn(theme, 0, rec_ink);
         if (!glass) painter_.FillRoundedRect(Rect(s, kConflictW * 0.5f - 0.5f, kCompareTop + 14.0f, 1.0f, kCompareH - 28.0f),
                                  0.0f, WithAlpha(theme.text, dark_ ? 0.09f : 0.10f));
 
@@ -1635,11 +1629,11 @@ private:
             : l10n::Get(moving ? l10n::StringId::OpKeepMoveAsLead : l10n::StringId::OpKeepCopyAsLead);
 
         DrawChoice(theme, 0, l10n::Get(l10n::StringId::OpReplaceShort), replace_sub, {}, L"R",
-                   accent, rec_ink, text3, false);
+                   accent, rec_ink, text3);
         DrawChoice(theme, 1, l10n::Get(l10n::StringId::OpSkipShort), skip_sub, {}, L"S",
-                   accent, rec_ink, text3, false);
+                   accent, rec_ink, text3);
         DrawChoice(theme, 2, l10n::Get(l10n::StringId::OpKeepBoth), keep_lead, keep_name, L"K",
-                   accent, rec_ink, text3, false);
+                   accent, rec_ink, text3);
 
         if (clipped) dc->PopLayer();
 
@@ -2119,7 +2113,7 @@ private:
         if (!head_format_.get()) CreateFormats();
         const float s = scale_;
         Theme theme = MakeTheme(dark_, accent_);
-        pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, false, backdrop_enabled_, s);
+        pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, backdrop_enabled_, s);
         const bool eff_dark = (0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f);
         const D2D1_COLOR_F warn = ThemePackColorOr("danger", eff_dark, eff_dark ? HexColor(0xFF99A4) : HexColor(0xC42B1C));
         const D2D1_COLOR_F stroke = eff_dark ? HexColor(0xFFFFFF, 0.0698f) : HexColor(0x000000, 0.0578f);
@@ -2132,7 +2126,7 @@ private:
         DrawEllipsizedText(compositor_, head_format_.get(), Rect(s, kPad, 18, kW - kPad - 64, 24), Headline(),
                            theme.text);
         const std::wstring reason = Reason();
-        DrawStatusIcon(dc, StatusIcon::Warning, kPad, 48, s, warn, dark_ && true);
+        DrawStatusIcon(dc, StatusIcon::Warning, kPad, 48, s, warn, dark_);
         DrawEllipsizedText(compositor_, sub_format_.get(), Rect(s, kPad + 24, 46, kW - kPad * 2 - 24, 20),
                            reason.empty() ? l10n::Get(l10n::StringId::PermDeleteWarn) : reason, warn);
 
@@ -2741,7 +2735,7 @@ private:
         auto* dc = compositor_.Dc();
         const float s = scale_;
         Theme theme = MakeTheme(dark_, accent_);
-        pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, false, backdrop_enabled_, s);
+        pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, backdrop_enabled_, s);
         const bool eff_dark = (0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f);
         auto mix = [](D2D1_COLOR_F a, D2D1_COLOR_F b, float t) {
             return D2D1::ColorF(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a);
@@ -2819,7 +2813,7 @@ private:
         const float wy = WaitTop();
         if (glass) painter_.Glass().Widget(GlassWidget::Sheet, Rect(s,kPad-10,wy-8,kW-2*kPad+20,36), {});
         if (released_) {
-            DrawStatusIcon(dc, StatusIcon::Ok, kPad, wy + 2, s, ok, dark_ && true);
+            DrawStatusIcon(dc, StatusIcon::Ok, kPad, wy + 2, s, ok, dark_);
             painter_.DrawText(l10n::Get(l10n::StringId::LockReleased), Rect(s, kPad + 22, wy, kW - kPad * 2 - 22, 20),
                               meta_format_.get(), ok);
         } else {
@@ -3993,7 +3987,7 @@ void FileOperationWindow::Render() {
     if (!dc) return;
     if (!pct_format_.get()) CreateCardFormats();
     Theme theme = MakeTheme(dark_, accent_);
-    pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, false, backdrop_enabled_,
+    pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, backdrop_enabled_,
                  scale_, DialogOpticalPlate::Stable);
     const float s = scale_;
     const float width = static_cast<float>(compositor_.Width());
@@ -4124,7 +4118,7 @@ void FileOperationWindow::Render() {
     const float title_x = title_icon == StatusIcon::None ? kPadX : kPadX + 24.0f;
     const float title_right = chrome.minimize.left / s - 8.0f;
     if (title_icon != StatusIcon::None)
-        DrawStatusIcon(dc, title_icon, kPadX, 12.0f, s, icon_color, dark_ && true);
+        DrawStatusIcon(dc, title_icon, kPadX, 12.0f, s, icon_color, dark_);
     DrawEllipsizedText(compositor_, title_format_.get(), Rect(s, title_x, 8, title_right - title_x, 24),
                        title, theme.text);
 

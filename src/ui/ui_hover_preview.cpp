@@ -297,7 +297,7 @@ VideoPreview::State MainRenderer::HoverVideoState() const {
 }
 
 void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_RECT_F& client,
-                                    const Theme& theme, bool high_contrast) {
+                                    const Theme& theme) {
     hover_frame_ms_ = 0;
     hover_card_rect_ = {};
     hover_embedded_archive_rect_ = {};
@@ -339,7 +339,7 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
         // The dwell on a slow format: an accent line fills the row's foot
         // until the card opens.
         if (view.dwell && view.dwell_row.right - view.dwell_row.left > 24.0f * s) {
-            const SnackPalette palette = MakeSnackPalette(theme, high_contrast);
+            const SnackPalette palette = MakeSnackPalette(theme);
             ComPtr<ID2D1SolidColorBrush> line;
             if (SUCCEEDED(dc->CreateSolidColorBrush(palette.accent, &line)) && line.get()) {
                 const D2D1_RECT_F row = view.dwell_row;
@@ -364,7 +364,7 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
         if (IsRectEmpty(&r)) return;
         hover_card_rect_ = D2D1::RectF(static_cast<float>(r.left), static_cast<float>(r.top),
                                       static_cast<float>(r.right), static_cast<float>(r.bottom));
-        const auto look = MakeHoverLook(!high_contrast && glass_style_.Active(), s);
+        const auto look = MakeHoverLook(glass_style_.Active(), s);
         // Glass: the child (an opaque HWND) sits on a sheet of its own colour in
         // the card's well, inset so its square corners stay inside the well's
         // curve - one rounded sheet with the same 6 DIP glass rim as a picture.
@@ -374,7 +374,7 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
         hover_embedded_archive_surface_ = {};
         auto surface = theme;
         if (!DrawInFrameFlyout(hover_card_rect_, look.card_r, surface))
-            DrawSnackPlate(dc, hover_card_rect_, look.card_r, MakeSnackPalette(theme, high_contrast), s, high_contrast);
+            DrawSnackPlate(dc, hover_card_rect_, look.card_r, MakeSnackPalette(theme), s);
         if (look.glass) {
             const bool dark_card = theme.text.r + theme.text.g + theme.text.b > 1.5f;
             hover_embedded_archive_surface_ = dark_card ? D2D1::ColorF(0x1B1E25) : D2D1::ColorF(0xF8FAFC);
@@ -396,7 +396,7 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
         stop_video();
         hover_shape_path_.clear();
         hover_card_w_ = hover_well_h_ = 0.0f;
-        DrawHoverFolderCard(view, client, theme, high_contrast);
+        DrawHoverFolderCard(view, client, theme);
         return;
     }
     const float margin = 8.0f * s;
@@ -517,10 +517,10 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
     hover_card_rect_ = card;
 
     auto surface = theme;
-    auto look = MakeHoverLook(!high_contrast && glass_style_.Active(), s);
+    auto look = MakeHoverLook(glass_style_.Active(), s);
     const bool optical = DrawInFrameFlyout(card, look.card_r, surface);
-    const auto palette = MakeSnackPalette(surface, high_contrast);
-    if (!optical) DrawSnackPlate(dc, card, look.card_r, palette, s, high_contrast);
+    const auto palette = MakeSnackPalette(surface);
+    if (!optical) DrawSnackPlate(dc, card, look.card_r, palette, s);
     TintHoverLook(look, palette);
     ComPtr<ID2D1SolidColorBrush> brush;
     if (FAILED(dc->CreateSolidColorBrush(palette.hover, &brush)) || !brush.get()) return;
@@ -874,7 +874,7 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
 // when most of its files are images and clips; a drive adds its capacity),
 // the mix of file kinds, then the icon tile, name and the three facts.
 void MainRenderer::DrawHoverFolderCard(const HoverPreviewView& view, const D2D1_RECT_F& client,
-                                       const Theme& theme, bool high_contrast) {
+                                       const Theme& theme) {
     ID2D1DeviceContext* dc = compositor_->Dc();
     const float s = scale_;
     const float margin = 8.0f * s;
@@ -979,10 +979,10 @@ void MainRenderer::DrawHoverFolderCard(const HoverPreviewView& view, const D2D1_
     hover_card_rect_ = card;
 
     auto surface = theme;
-    auto look = MakeHoverLook(!high_contrast && glass_style_.Active(), s);
+    auto look = MakeHoverLook(glass_style_.Active(), s);
     const bool optical = DrawInFrameFlyout(card, look.card_r, surface);
-    const auto palette = MakeSnackPalette(surface, high_contrast);
-    if (!optical) DrawSnackPlate(dc, card, look.card_r, palette, s, high_contrast);
+    const auto palette = MakeSnackPalette(surface);
+    if (!optical) DrawSnackPlate(dc, card, look.card_r, palette, s);
     TintHoverLook(look, palette);
     ComPtr<ID2D1SolidColorBrush> brush;
     if (FAILED(dc->CreateSolidColorBrush(palette.hover, &brush)) || !brush.get()) return;

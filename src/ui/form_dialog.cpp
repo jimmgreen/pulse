@@ -243,7 +243,7 @@ struct FormDialog::Impl : std::enable_shared_from_this<Impl> {
         }
         if (!compositor.Dc()) return;
         Theme theme = MakeTheme(dark, accent);
-        BeginSurface(compositor, painter, theme, dark, false, backdrop, scale);
+        BeginSurface(compositor, painter, theme, dark, backdrop, scale);
         // Keep a solid backing under the native child, not across the
         // entire sheet (title, archive subject and footer are composed).
         if (!painter.Glass().Active())

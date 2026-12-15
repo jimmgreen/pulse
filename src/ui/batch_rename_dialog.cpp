@@ -1764,7 +1764,7 @@ private:
         if (!compositor_.Dc()) return;
         if (!F(Fmt::T13)) CreateFormats();
         Theme theme = MakeTheme(dark_, accent_);
-        pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, false, native_glass_, scale_);
+        pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, native_glass_, scale_);
         const bool optical = dialog_glass::HasOpticalPixels(hwnd_);
         glass_ = native_glass_ || optical || painter_.Glass().Active();
         pal_ = MakePal(optical ? theme.text.r > .5f : dark_, theme.accent);

@@ -58,7 +58,7 @@ bool RenderScene(Compositor& compositor, glass::Painter& painter, const Theme& t
     if (!dc) return false;
     dc->BeginDraw();
     dc->Clear(theme.bg);
-    painter.BeginFrame(theme, high_contrast);
+    painter.BeginFrame(theme);
     const float w = static_cast<float>(width);
     const float h = static_cast<float>(height);
     painter.FillRoundedRect(D2D1::RectF(0, 0, w, h), 0, theme.bg);
@@ -241,7 +241,7 @@ int RunGallery(const std::wstring& out_dir, bool transfer_only = false) {
                     static_cast<int>(layout.width + 0.99f), static_cast<int>(layout.height + 0.99f),
                     out, [&] {
                         DrawConfirmDialog(compositor, painter, theme, spec, layout, formats,
-                                          scene.visual, variant.dark, variant.high_contrast);
+                                          scene.visual, variant.dark);
                     });
                 ok ? ++written : ++failures;
             }

@@ -1451,7 +1451,7 @@ void TestNotificationToast() {
         ui::NotificationToast toast;
         toast.Show(window, L"Index", L"The original index is preserved.");
         compositor.Dc()->BeginDraw();
-        toast.Draw(compositor, ui::MakeTheme(false, D2D1::ColorF(0x0078D4)), 1.0f, false);
+        toast.Draw(compositor, ui::MakeTheme(false, D2D1::ColorF(0x0078D4)), 1.0f);
         Check(SUCCEEDED(compositor.Dc()->EndDraw()), L"toast: Fluent card renders");
         const auto bounds = toast.Bounds();
         Check(bounds.left >= 0 && bounds.right <= 640 && bounds.top >= 0 && bounds.bottom <= 480,
@@ -1464,7 +1464,7 @@ void TestNotificationToast() {
         // content and places no close button yet: draw the settled frame first.
         Sleep(ui::motion::SpringSettleMs(ui::motion::spring::Pop) + 50);
         compositor.Dc()->BeginDraw();
-        toast.Draw(compositor, ui::MakeTheme(false, D2D1::ColorF(0x0078D4)), 1.0f, false);
+        toast.Draw(compositor, ui::MakeTheme(false, D2D1::ColorF(0x0078D4)), 1.0f);
         compositor.Dc()->EndDraw();
         const auto close = MAKELPARAM(static_cast<int>(bounds.right - 16), static_cast<int>((bounds.top + bounds.bottom) / 2));
         toast.HandleMessage(window, WM_LBUTTONDOWN, 0, close);

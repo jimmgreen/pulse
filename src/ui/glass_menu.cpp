@@ -1686,7 +1686,7 @@ bool GlassMenu::RenderSurface(const GlassMenuModel& model, int hover_row, int ho
     if (sampled_ink) {
         theme = base_band.light_ink ? light_row_theme : dark_row_theme;
     }
-    if (painter_.BeginFrame(theme, false)) {
+    if (painter_.BeginFrame(theme)) {
         if (use_glass_rows) painter_.SetGlassMode(true, base_band.veil_alpha);
         if (drop.right > drop.left && drop.bottom > drop.top) {
             // For both native and owner-frame frost, let the original lens
@@ -2861,7 +2861,7 @@ bool GlassMenu::RenderTip(const std::wstring& text) {
     ComPtr<ID2D1SolidColorBrush> brush;
     dc->CreateSolidColorBrush(fill, &brush);
     if (brush.get()) {
-        if (!painter_.BeginFrame(theme, false) ||
+        if (!painter_.BeginFrame(theme) ||
             !painter_.Glass().Widget(GlassWidget::Tooltip, card, {}, {}, 8.0f * scale_)) {
             dc->FillRoundedRectangle(D2D1::RoundedRect(card, r, r), brush.get());
             brush->SetColor(theme.stroke_card);

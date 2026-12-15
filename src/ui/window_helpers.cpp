@@ -680,14 +680,12 @@ UINT CenterOwnedWindowDip(HWND hwnd, HWND owner, float width_dip, float height_d
 }
 
 void BeginSurface(Compositor& compositor, glass::Painter& painter,
-                  Theme& theme, bool dark, bool high_contrast,
+                  Theme& theme, bool dark,
                   bool backdrop_enabled, float scale, DialogOpticalPlate optical_plate) {
     auto* dc = compositor.Dc();
     dc->BeginDraw();
     const auto policy = dialog_glass::Mode(compositor.Hwnd());
-    const bool allowed = !high_contrast && !surface_capture_path &&
-        GetPropW(compositor.Hwnd(), L"Pulse.DialogBackdropAllowed") != nullptr &&
-        policy != dialog_glass::Policy::Solid;
+    const bool allowed = !surface_capture_path && GetPropW(compositor.Hwnd(), L"Pulse.DialogBackdropAllowed") != nullptr && policy != dialog_glass::Policy::Solid;
     // Independent dialogs can start with native acrylic and receive optical
     // pixels later. Their controls must keep one plate and ink polarity
     // across that handoff, rather than flashing from light to dark.
@@ -744,7 +742,7 @@ void BeginSurface(Compositor& compositor, glass::Painter& painter,
         // 还没拿到光学像素时（底下没有磨砂）仍用 90%，免得透出未磨砂的桌面。
         optical_veil.a = !optical ? 0.90f : dark ? 0.66f : 0.72f;
     }
-    painter.BeginFrame(theme, high_contrast);
+    painter.BeginFrame(theme);
     painter.SetGlassMode(optical && !stable_optical_plate, optical_veil.a);
     D2D1_COLOR_F tint = theme.bg;
     // Acrylic carries its own frost, so the tint stays thin (效果图 ④); Mica
@@ -752,7 +750,7 @@ void BeginSurface(Compositor& compositor, glass::Painter& painter,
     // Own corners have no DWM material behind them: without optical pixels or a
     // frosted plate the card base is opaque, never the bare desktop.
     const bool bare_card = own_corners && !optical && !plate && !stable_optical_plate;
-    tint.a = high_contrast || surface_capture_path || !backdrop_enabled || !allowed || bare_card ? 1.0f
+    tint.a = surface_capture_path || !backdrop_enabled || !allowed || bare_card ? 1.0f
            : IsAcrylicBackdrop(compositor.Hwnd()) ? 0.42f
            : (dark ? 0.76f : 0.82f);
     if (stable_optical_plate) tint = optical_veil;
@@ -794,7 +792,7 @@ void BeginSurface(Compositor& compositor, glass::Painter& painter,
             D2D1::RectF(inset, inset, width - inset, height - inset), radius - inset, radius - inset);
         g_own_corner_frame.color = theme.stroke_card;
         g_own_corner_frame.color.a = (std::max)(g_own_corner_frame.color.a, dark ? 0.16f : 0.14f);
-        g_own_corner_frame.liquid = !high_contrast && !surface_capture_path && allowed;
+        g_own_corner_frame.liquid = !surface_capture_path && allowed;
         g_own_corner_frame.dark = light_ink;
         g_own_corner_frame.scale = scale;
         draw_plate(0.0f);

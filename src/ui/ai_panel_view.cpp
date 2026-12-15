@@ -319,7 +319,7 @@ void AiPanelView::Draw(Compositor* compositor, const AiPanelViewModel& vm, const
     Ctx c{compositor, dc, brush_, s};
     bar_painter_.SetCompositor(compositor);
     bar_painter_.SetScale(scale);
-    bar_painter_.BeginFrame(theme, vm.high_contrast);
+    bar_painter_.BeginFrame(theme);
     bar_scale_ = scale;
     bar_now_ = now_ms;
 

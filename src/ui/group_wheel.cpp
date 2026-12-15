@@ -658,10 +658,10 @@ void GroupWheel::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTex
     if (data_.sort_controls) DrawControls(theme, a, lg_glass ? painter : nullptr);
     // The shared painter was used by other surfaces earlier in the frame.
     // Bind the footer to this flyout's palette, not their temporary themes.
-    if (painter && painter->BeginFrame(theme, false)) {
+    if (painter && painter->BeginFrame(theme)) {
         painter->SetGlassMode(optical);
         DrawFooter(dc, painter);
-        painter->BeginFrame(base_theme, false);
+        painter->BeginFrame(base_theme);
         painter->SetGlassMode(false);
     } else {
         DrawFooter(dc, nullptr);

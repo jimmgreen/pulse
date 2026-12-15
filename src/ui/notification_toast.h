@@ -41,7 +41,7 @@ public:
     // instead of stacking over it: the outcome of the work it reported.
     void ReplaceNextSnack() noexcept { replace_next_ = true; }
     bool HandleMessage(HWND owner, UINT message, WPARAM wparam, LPARAM lparam);
-    void Draw(Compositor& compositor, const Theme& theme, float scale, bool high_contrast,
+    void Draw(Compositor& compositor, const Theme& theme, float scale,
               const FlyoutPlatePainter& glass = {});
     // Whether the toast takes input. A dismissed toast still draws its exit
     // for ~150 ms; Bounds is always the settled layout (hit-testing never
@@ -58,7 +58,7 @@ public:
     }
 private:
     void Dismiss(HWND owner);
-    void DrawSnack(Compositor& compositor, const Theme& theme, float scale, bool high_contrast,
+    void DrawSnack(Compositor& compositor, const Theme& theme, float scale,
                    const FlyoutPlatePainter& glass);
     // Where the coming / replacing / leaving motion stands this frame.
     struct Pose {
@@ -68,7 +68,7 @@ private:
         float plate_alpha = 1.0f;
         float content_alpha = 1.0f;
     };
-    Pose CurrentPose(float scale, float target_w, bool high_contrast) const;
+    Pose CurrentPose(float scale, float target_w) const;
     static constexpr UINT_PTR timer = 0x50554C54;
     glass::Painter painter_;
     std::wstring title_, message_;
@@ -109,6 +109,6 @@ private:
     bool StackMoving() const noexcept;
     void AccountTime(ULONGLONG now) noexcept;  // spend time on the expiry unless paused
     void DrawGhosts(Compositor& compositor, const SnackPalette& pal, float scale, float height,
-                    const Pose& pose, bool high_contrast, const Theme& theme, const FlyoutPlatePainter& glass);
+                    const Pose& pose, const Theme& theme, const FlyoutPlatePainter& glass);
 };
 }

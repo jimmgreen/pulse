@@ -196,8 +196,7 @@ struct ScrollbarSpec {
     bool horizontal = false;  // along the viewport's bottom edge (offset runs left to right)
 };
 
-D2D1_RECT_F ScrollbarThumbRect(const ScrollbarSpec& spec, float scale,
-                              bool high_contrast = false) noexcept;
+D2D1_RECT_F ScrollbarThumbRect(const ScrollbarSpec& spec, float scale) noexcept;
 
 // One scrollbar for every scrolling surface: ScrollbarSpec draws it
 // (Painter::DrawScrollbar), the functions below move it and ScrollbarFade
@@ -570,7 +569,7 @@ public:
     float Scale() const noexcept { return scale_; }
 
     // Call once before drawing a frame. Updating brush colors does not allocate resources.
-    bool BeginFrame(const Theme& theme, bool high_contrast = false);
+    bool BeginFrame(const Theme& theme);
 
     // Pulse 只有液态玻璃一种外观：active 不再关掉什么（保留参数只为宿主代码不变），
     // veil_alpha 给文字保护判断背后玻璃有多透。
@@ -772,12 +771,6 @@ private:
 
     void DrawArc(D2D1_POINT_2F center, float radius, float start_degrees,
                  float span_degrees, float stroke_width, const D2D1_COLOR_F& color);
-    // A 1px rounded border whose last few pixels on one side shade from
-    // `border` to `edge` (WinUI's elevation border).
-    void StrokeGlassControlOutline(const D2D1_RECT_F& bounds, float radius, const D2D1_COLOR_F& border);
-    void StrokeElevationRect(const D2D1_RECT_F& bounds, float radius,
-                             const D2D1_COLOR_F& border, const D2D1_COLOR_F& edge,
-                             bool edge_on_top);
     // A two-stop linear gradient brush from a small cache keyed by the colour
     // pair; the caller sets its start and end points. Null if creation failed.
     ID2D1LinearGradientBrush* CachedGradient(const D2D1_COLOR_F& from, const D2D1_COLOR_F& to);

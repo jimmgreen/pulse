@@ -458,7 +458,7 @@ bool Render(State& s) {
         *s.compositor, card, s.scale, panel_dark, light, nullptr, s.hwnd, radius);
     struct RestoreTheme { Theme& target; Theme saved; ~RestoreTheme() { target = saved; } } restore{s.theme,s.theme};
     if (optical) s.theme = MakeTheme(light, s.theme.accent);
-    if (!s.painter.BeginFrame(s.theme, false)) {
+    if (!s.painter.BeginFrame(s.theme)) {
         dc->EndDraw();
         dc->SetTextAntialiasMode(old_text_aa);
         dc->SetTarget(old_target.get());

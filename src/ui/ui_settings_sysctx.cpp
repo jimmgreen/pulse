@@ -87,7 +87,7 @@ void MainRenderer::DrawCtxLayerCards(const D2D1_RECT_F& pulse, const D2D1_RECT_F
         const float u = (box.right - box.left) / 96.0f;
         auto rect = [&](float x, float y, float w, float h) { return D2D1::RectF(box.left + x * u, box.top + y * u, box.left + (x + w) * u, box.top + (y + h) * u); };
         auto bar = [&](float x, float y, float w, D2D1_COLOR_F c) { painter_.FillRoundedRect(rect(x, y, w, 3.5f), 1.75f * u, c); };
-        painter_.FillRoundedRect(box, 9 * s, current && true ? WithAlpha(theme.accent, dark ? 0.16f : 0.09f) : track);
+        painter_.FillRoundedRect(box, 9 * s, current ? WithAlpha(theme.accent, dark ? 0.16f : 0.09f) : track);
         auto window = [&](float x, float y, float w, float h) {
             painter_.FillRoundedRect(rect(x, y, w, h), 4.5f * u, theme.surface_flyout);
             painter_.StrokeRoundedRect(rect(x, y, w, h), 4.5f * u, theme.stroke_divider, 1);
@@ -122,7 +122,7 @@ void MainRenderer::DrawCtxLayerCards(const D2D1_RECT_F& pulse, const D2D1_RECT_F
     struct Fact { StoreIcon icon; I text; };
     auto layer = [&](const D2D1_RECT_F& r, bool windows, bool current, bool hover, int pending) {
         if (r.right <= r.left) return;
-        const D2D1_COLOR_F fill = current && true ? MixColor(theme.surface_card, theme.accent, dark ? 0.08f : 0.05f)
+        const D2D1_COLOR_F fill = current ? MixColor(theme.surface_card, theme.accent, dark ? 0.08f : 0.05f)
                                 : hover ? theme.fill_input_hover : theme.fill_input;
         painter_.FillRoundedRect(r, 12 * s, fill);
         if (current) painter_.StrokeRoundedRect(D2D1::RectF(r.left + 0.75f * s, r.top + 0.75f * s, r.right - 0.75f * s, r.bottom - 0.75f * s),
@@ -156,7 +156,7 @@ void MainRenderer::DrawCtxLayerCards(const D2D1_RECT_F& pulse, const D2D1_RECT_F
         }
         painter_.DrawText(l10n::Get(windows ? I::CtxLayerSystemTitle : I::CtxLayerPulseTitle),
                           D2D1::RectF(tx, r.top + 12 * s, right, r.top + 34 * s), title_format,
-                          current && true ? (dark ? MixColor(theme.accent, D2D1::ColorF(0xFFFFFF), 0.3f) : theme.accent) : theme.text);
+                          current ? (dark ? MixColor(theme.accent, D2D1::ColorF(0xFFFFFF), 0.3f) : theme.accent) : theme.text);
         painter_.DrawText(l10n::Get(windows ? I::CtxLayerSystemWhat : I::CtxLayerPulseWhat),
                           D2D1::RectF(tx, r.top + 33 * s, r.right - 12 * s, r.top + 51 * s), compositor_->SmallFormat(),
                           theme.text_secondary);
@@ -172,7 +172,7 @@ void MainRenderer::DrawCtxLayerCards(const D2D1_RECT_F& pulse, const D2D1_RECT_F
             const float w = 8 * s + 12 * s + 5 * s + CellTextWidth(text, true) + 8 * s;
             if (x + w > r.right - 12 * s) break;
             const auto chip = D2D1::RectF(x, cy, x + w, cy + 22 * s);
-            painter_.FillRoundedRect(chip, 6 * s, current && true ? theme.surface_card : track);
+            painter_.FillRoundedRect(chip, 6 * s, current ? theme.surface_card : track);
             if (current) painter_.StrokeRoundedRect(chip, 6 * s, theme.stroke_card, 1);
             DrawStoreIcon(compositor_->Dc(), fact.icon, D2D1::RectF(chip.left + 8 * s, cy + 5 * s, chip.left + 20 * s, cy + 17 * s),
                           theme.text_secondary, 1.2f);
@@ -899,7 +899,7 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
         auto surface = theme;
         const bool optical = DrawInFrameFlyout(r, 12 * s, surface);
         if (!optical) painter_.FillRoundedRect(r, 12 * s, surface.surface_flyout);
-        else painter_.BeginFrame(surface, false);
+        else painter_.BeginFrame(surface);
         painter_.StrokeRoundedRect(r, 12 * s, surface.stroke_card, 1);
         const float mid = (r.top + r.bottom) * 0.5f;
         const auto box = D2D1::RectF(r.left + 14 * s, mid - 15 * s, r.left + 44 * s, mid + 15 * s);
@@ -918,7 +918,7 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
         }
         button(o.discard, sysctx_text::Discard(), {}, kSysCtxDiscard, ready);
         button(o.apply, sysctx_text::Apply(), L"\xEA18", kSysCtxApply, ready, glass::ButtonKind::Primary);
-        if (optical) painter_.BeginFrame(theme, false);
+        if (optical) painter_.BeginFrame(theme);
     }
 }
 

@@ -3009,15 +3009,13 @@ void QuickPreviewWindow::Render() {
     auto* dc = compositor_.Dc();
     dc->BeginDraw();
     const ChromePalette palette = Palette();
-    const bool high_contrast = palette.high_contrast;
-    const TextContrastScope text_contrast_scope(high_contrast, !TextOptimizationBaselineForTest());
+    const TextContrastScope text_contrast_scope(false, !TextOptimizationBaselineForTest());
     // System colours are COLORREFs (0x00BBGGRR): Palette() converts them.
     const D2D1_COLOR_F background = palette.bg;
     const D2D1_COLOR_F foreground = palette.ink;
-    const D2D1_COLOR_F secondary = high_contrast ? foreground
-        : ThemePackColorOr("textSecondary", dark_, dark_ ? D2D1::ColorF(0xB8B8B8) : D2D1::ColorF(0x606060));
+    const D2D1_COLOR_F secondary = ThemePackColorOr("textSecondary", dark_, dark_ ? D2D1::ColorF(0xB8B8B8) : D2D1::ColorF(0x606060));
     // Full screen: pictures and videos sit on black.
-    dc->Clear(fullscreen_ && !high_contrast && (image_item_ || video_.active())
+    dc->Clear(fullscreen_ && (image_item_ || video_.active())
         ? D2D1::ColorF(0x000000) : background);
     if (Immersive()) DrawImmersiveBackdrop(dc);
     ComPtr<ID2D1SolidColorBrush> text_brush;
@@ -3080,7 +3078,7 @@ void QuickPreviewWindow::Render() {
         // inset from the edges; its height plus margins pushes the content down.
         find_painter_.SetCompositor(&compositor_);
         find_painter_.SetScale(scale_);
-        if (!notice->empty() && find_painter_.BeginFrame(CurrentTheme(), high_contrast)) {
+        if (!notice->empty() && find_painter_.BeginFrame(CurrentTheme())) {
             const float margin = 8.0f * scale_;
             const float top = header + FindBarHeight();
             const float right = (std::max)(margin * 2.0f, width - InfoDrawerWidth()) - margin;
@@ -3141,7 +3139,7 @@ void QuickPreviewWindow::Render() {
         uint64_t frame_serial = 0;
         const bool picture = !audio && !codec_card && !video.opening && video.ready && SUCCEEDED(video.error) &&
                              (!video.ffmpeg || video_.Frame(frame_serial));
-        if (picture && !high_contrast && !Immersive()) {
+        if (picture && !Immersive()) {
             // Video sits on black, transport bar included (the photo viewer keeps its backdrop).
             ComPtr<ID2D1SolidColorBrush> black;
             dc->CreateSolidColorBrush(D2D1::ColorF(0x000000), &black);

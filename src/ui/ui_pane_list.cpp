@@ -1979,7 +1979,7 @@ void EnsureRoundCapStroke(ID2D1DeviceContext* dc, ComPtr<ID2D1StrokeStyle>& stro
 // crisp. state: 0 off, 1 checked, 2 mixed. progress draws the tick in (0..1).
 void DrawItemCheckBox(PulseGlassStyle& glass, ID2D1DeviceContext* dc,
                       ID2D1SolidColorBrush* brush, ID2D1StrokeStyle* round,
-                      D2D1_RECT_F box, float scale, const Theme& theme, bool high_contrast,
+                      D2D1_RECT_F box, float scale, const Theme& theme,
                       int state, bool hot, float progress, float alpha) {
     if (!dc || !brush) return;
     const D2D1_ANTIALIAS_MODE saved = dc->GetAntialiasMode();
@@ -1989,7 +1989,7 @@ void DrawItemCheckBox(PulseGlassStyle& glass, ID2D1DeviceContext* dc,
     box.top = std::round(box.top);
     box.right = box.left + side;
     box.bottom = box.top + side;
-    if (!high_contrast && glass.Active()) {
+    if (glass.Active()) {
         // Keep Pulse's animated pen and mixed-state dash above a glass well.
         const bool complete = state == 1 && progress >= 1.0f;
         if (alpha < 1.0f) {
@@ -2011,8 +2011,7 @@ void DrawItemCheckBox(PulseGlassStyle& glass, ID2D1DeviceContext* dc,
     if (state == 0) {
         const float px = std::max(1.0f, std::round(scale));
         const float h = px * 0.5f;
-        brush->SetColor(with(high_contrast ? theme.text
-            : dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, hot ? 0.66f : 0.42f)
+        brush->SetColor(with(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, hot ? 0.66f : 0.42f)
                    : D2D1::ColorF(0.0f, 0.0f, 0.0f, hot ? 0.56f : 0.36f)));
         dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(box.left + h, box.top + h, box.right - h, box.bottom - h),
                                                    radius - h, radius - h), brush, px);
@@ -2021,17 +2020,16 @@ void DrawItemCheckBox(PulseGlassStyle& glass, ID2D1DeviceContext* dc,
     }
     // Dark backgrounds take a lighter accent with a dark tick (contrast > 4.5:1).
     D2D1_COLOR_F fill = theme.accent;
-    if (dark && !high_contrast) {
+    if (dark) {
         const float k = hot ? 0.58f : 0.5f;
         fill = D2D1::ColorF(fill.r + (1.0f - fill.r) * k, fill.g + (1.0f - fill.g) * k,
                             fill.b + (1.0f - fill.b) * k, 1.0f);
-    } else if (hot && !high_contrast) {
+    } else if (hot) {
         fill = D2D1::ColorF(fill.r * 0.9f, fill.g * 0.9f, fill.b * 0.9f, 1.0f);
     }
     brush->SetColor(with(fill));
     dc->FillRoundedRectangle(D2D1::RoundedRect(box, radius, radius), brush);
-    const D2D1_COLOR_F ink = high_contrast ? theme.accent_text
-        : dark ? D2D1::ColorF(0x1A1C2C) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+    const D2D1_COLOR_F ink = dark ? D2D1::ColorF(0x1A1C2C) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
     brush->SetColor(with(ink));
     const float u = side / 16.0f;
     const float stroke = std::max(1.5f, 1.6f * scale);
@@ -2244,7 +2242,7 @@ bool MainRenderer::PointInItemGrip(const PaneViewModel& vm, const D2D1_RECT_F& f
             case ColumnKind::Type: {
                 text = e.type_text;
                 const auto chip = vm.is_changes ? std::wstring() : TypeChipLabel(e.name,e.is_dir);
-                const float shift = vm.dup_chips ? 8.0f*scale_ : !chip.empty() && TypeChipWidthDip(chip)*scale_ < width*0.6f && true ? TypeChipWidthDip(chip)*scale_ : 0.0f;
+                const float shift = vm.dup_chips ? 8.0f*scale_ : !chip.empty() && TypeChipWidthDip(chip)*scale_ < width*0.6f ? TypeChipWidthDip(chip)*scale_ : 0.0f;
                 if (shift > 0 && hit_text(chip,left,shift)) return true;
                 left += shift; width -= shift; break;
             }
@@ -3963,7 +3961,7 @@ void MainRenderer::DrawMorphFrom(const PaneViewModel& vm, const motion::ViewMorp
                 case ColumnKind::Type: {
                     const std::wstring chip = vm.is_changes ? std::wstring() : TypeChipLabel(e.name, e.is_dir);
                     const float chipW = TypeChipWidthDip(chip) * scale_;
-                    const float shift = !chip.empty() && chipW < avail * 0.6f && true ? chipW : 0.0f;
+                    const float shift = !chip.empty() && chipW < avail * 0.6f ? chipW : 0.0f;
                     draw(e.type_text, left + shift, avail - shift, DWRITE_TEXT_ALIGNMENT_LEADING);
                     break;
                 }
@@ -4713,7 +4711,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
         const float textWidth = (titleBadge.right > titleBadge.left ? titleBadge.left - 4 * scale_ : textRight) - textLeft;
         const auto title_ink = glass_pane
             ? hdr_theme.text
-            : ((!embedded_ || external_glass_backdrop_) && vm.window_effect == WindowEffect::LiquidGlass && true
+            : ((!embedded_ || external_glass_backdrop_) && vm.window_effect == WindowEffect::LiquidGlass
                 ? GlassPaneTitleInk({textLeft,y,textLeft+textWidth,y+pane_header_height_},dark_ui,theme.text) : theme.text);
         MakeBrush(dc, title_ink, brText_);
         if (!sizePopup && !AddressTitleStyle()) {  // 标题式地址栏 already names the folder
@@ -4725,7 +4723,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
     }
 
     const float controlsOpacity = split
-        ? (multi_pane && dim_inactive_panes_ && true ? 0.45f + 0.55f * (std::max)(focus_t, hover_t) : 1.0f)
+        ? (multi_pane && dim_inactive_panes_ ? 0.45f + 0.55f * (std::max)(focus_t, hover_t) : 1.0f)
         : std::clamp(pane.header_controls_opacity, 0.0f, 1.0f);
     if (glass_pane && !split) {
         hdr_theme = hdr_right_theme_storage;
@@ -5407,7 +5405,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
                 ? active_pane_glass_cols_->themes[0] : pane_theme;
             MakeBrush(dc, glass_pane ? check_t.accent : accent_ink, brTagDot_);
             DrawItemCheckBox(painter_.Glass(), dc, brTagDot_.get(), roundCapStroke_.get(), box, scale_,
-                             check_t, false,
+                             check_t,
                              picked == 0 ? 0 : picked >= total ? 1 : 2, hot, 1.0f, 1.0f);
         }
         int col_header_idx = 0;
@@ -7008,7 +7006,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                            : (zebra_dark ? 0.055f : 0.18f))
         : WithAlpha(theme.text, zebra_dark ? 0.035f : 0.025f);
     FileItemSelectionPainter selection_painter(dc, theme, scale_, pane_focused,
-                                              false, list_selection_outline_, split_mode, &painter_.Glass(),
+                                              list_selection_outline_, split_mode, &painter_.Glass(),
                                               IsZoomIconMode(vm.view_mode) && !wall_rows);
 
     // Rows slide into place after small inserts/removals and new rows flash
@@ -7132,7 +7130,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
         const Theme& chevron_t = col_glass
             ? active_pane_glass_cols_->RowTheme(active_pane_glass_cols_->BandForY(cy), 0)
             : col0_t;
-        MakeBrush(dc, accent && true ? chevron_t.accent : strong ? chevron_t.text : chevron_t.text_secondary,
+        MakeBrush(dc, accent ? chevron_t.accent : strong ? chevron_t.text : chevron_t.text_secondary,
                   brFillInput_);
         DrawTreeChevron(dc, brFillInput_.get(), cx, cy, 3.5f * scale_, 1.4f * scale_, tr.expanded);
     };
@@ -7687,7 +7685,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     }
                     if (tagged) folder_card_tag_rgb_ = static_cast<uint32_t>(kFolderCardTint) | FolderCardRgb(first_tag);
                 }
-                folder_card_lift_ = card_style && iconGrid && e.is_dir && !e.record_only && true
+                folder_card_lift_ = card_style && iconGrid && e.is_dir && !e.record_only
                     ? FolderCardLift(e.path, hover) : 0.0f;
                 if (empty_folder && iconGrid && card_style) {
                     const uint32_t seed = FolderCardSeed(e.path);
@@ -7881,7 +7879,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     MakeBrush(dc, theme.accent, brTagDot_);
                     // Shown only because several are selected: faint until hovered.
                     DrawItemCheckBox(painter_.Glass(), dc, brTagDot_.get(), roundCapStroke_.get(), box, scale_,
-                                     theme, false,
+                                     theme,
                                      (selected || inherited_check) ? 1 : 0, hover && !inherited_check, check_tick,
                                      inherited_check && !selected ? 0.62f : !hover && !selected ? 0.5f : 1.0f);
                 }
@@ -7948,7 +7946,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                 : col0_veil;
             if (col_glass) {
                 text_background_ = row_col0_t.bg;
-                painter_.BeginFrame(row_col0_t, false);
+                painter_.BeginFrame(row_col0_t);
                 painter_.SetGlassMode(true, row_col0_veil);
             }
             if (stripChevron) {
@@ -8057,7 +8055,6 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                 const Theme& row_name_base = detailsView ? row_col0_t : theme;
                 D2D1_COLOR_F nameColor = (dim_pane && !selected) ? row_name_base.text_secondary : row_name_base.text;
                 const NameColorSource nameSrc = app::ResolveNameColorSource(
-                    false,
                     gitMark != GitMark::None,
                     has_ext_deco && ext_deco.has_name_color,
                     list_tag_names_ && tagDotCount > 0);
@@ -8987,7 +8984,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                 }
                 if (col_glass) {
                     text_background_ = theme.bg;
-                    painter_.BeginFrame(theme, false);
+                    painter_.BeginFrame(theme);
                     painter_.SetGlassMode(true, pane_veil_saved);
                 }
             } else if (vm.view_mode == ViewMode::Tiles && e.device) {
@@ -9311,7 +9308,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
             RenamePop& rp = rename_pop_[static_cast<size_t>(pane_index)];
             if (rp.index != vm.rename_index) {
                 rp.index = vm.rename_index;
-                rp.since = motion::SystemAnimationsEnabled() && true ? motion_now_ : 0;
+                rp.since = motion::SystemAnimationsEnabled() ? motion_now_ : 0;
             }
             if (rp.since) {
                 age = static_cast<float>(motion_now_ - rp.since);

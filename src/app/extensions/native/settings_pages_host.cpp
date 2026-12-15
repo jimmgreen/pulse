@@ -89,7 +89,6 @@ struct Host {
         float inset_left = 0.0f, inset_right = 0.0f;
         int font_scale = 100;
         ui::WindowEffect window_effect = ui::WindowEffect::None;
-        bool high_contrast = false;
         std::wstring language;
         bool search_empty = true;
         bool title_empty = true;
@@ -630,7 +629,6 @@ void SyncSettingsPagesHost(AppState& owner, const ui::WindowViewModel& vm) {
     lkey.inset_right = vm.settings_inset_right;
     lkey.font_scale = vm.settings_ui_font_scale;
     lkey.window_effect = vm.window_effect;
-    lkey.high_contrast = false;
     lkey.language = owner.appPrefs.language;
     lkey.search_empty = vm.settings_search_query.empty();
     lkey.title_empty = vm.native_settings_title.empty();

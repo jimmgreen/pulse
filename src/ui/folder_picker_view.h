@@ -330,7 +330,7 @@ PickerJumpLayout LayoutPickerJump(const PickerJumpPanel& panel, D2D1_RECT_F anch
 int HitTestPickerJump(const PickerJumpLayout& layout, float x, float y);  // row index, -1 inside, -2 outside
 int HitTestPickerJumpForget(const std::vector<PickerJumpRow>& rows, const PickerJumpLayout& layout, float x, float y); // row, or -1
 void DrawPickerJump(Compositor& compositor, glass::Painter& painter, const Theme& theme,
-                    const PickerJumpPanel& panel, const PickerJumpLayout& layout, bool high_contrast);
+                    const PickerJumpPanel& panel, const PickerJumpLayout& layout);
 
 FolderPickerChromeLayout LayoutPickerChrome(float width, float height,
                                             const FolderPickerChrome& chrome,
@@ -338,7 +338,6 @@ FolderPickerChromeLayout LayoutPickerChrome(float width, float height,
 int HitTestPickerChrome(const FolderPickerChromeLayout& layout,
                         const FolderPickerChrome& chrome, float x, float y);
 void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const Theme& theme,
-                      const FolderPickerChrome& chrome, const FolderPickerChromeLayout& layout,
-                      bool high_contrast);
+                      const FolderPickerChrome& chrome, const FolderPickerChromeLayout& layout);
 
 } // namespace pulse::ui

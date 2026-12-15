@@ -247,11 +247,11 @@ private:
         const bool backdrop = backdrop_enabled_ && !opaque_capture;
         if (backdrop && IsAcrylicBackdrop(hwnd_)) ApplyGlass(theme, dark_);
         const bool moving = StepMotion();
-        BeginSurface(compositor_, painter_, theme, dark_, false, backdrop,
+        BeginSurface(compositor_, painter_, theme, dark_, backdrop,
                      scale_, DialogOpticalPlate::Stable);
         const bool eff_dark = (0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f);
         DrawConfirmDialog(compositor_, painter_, theme, spec_, layout_, formats_, visual_,
-                          eff_dark, false, true);
+                          eff_dark, true);
         EndSurface(compositor_);
         if (moving) SetTimer(hwnd_, kConfirmFrameTimer, 15, nullptr);
     }

@@ -12,7 +12,7 @@ namespace pulse::ui {
 enum class ExtensionPanelLayout { Auto, Stack, Grid };
 enum class ExtensionPanelDensity { Comfortable, Compact };
 enum class ExtensionPanelTitleTone { Default, Accent };
-D2D1_COLOR_F ExtensionPanelTitleColor(ExtensionPanelTitleTone tone, bool high_contrast,
+D2D1_COLOR_F ExtensionPanelTitleColor(ExtensionPanelTitleTone tone,
     D2D1_COLOR_F accent, D2D1_COLOR_F background, D2D1_COLOR_F text);
 struct ExtensionPanelGroup {
     std::wstring title;

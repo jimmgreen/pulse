@@ -3664,19 +3664,17 @@ inline ReleaseLineBox MeasureReleaseLine(const glass::Painter* painter, const Re
 }
 
 // 新功能 accent, 新设置 purple, 改进 green, 修复 amber; high contrast keeps system colours.
-inline void StyleReleaseBadge(glass::BadgeSpec& spec, ReleaseTag tag, bool dark, bool high_contrast) {
+inline void StyleReleaseBadge(glass::BadgeSpec& spec, ReleaseTag tag, bool dark) {
     spec.use_custom_colors = false;
     switch (tag) {
     case ReleaseTag::New: spec.kind = glass::BadgeKind::Accent; break;
     case ReleaseTag::Improved: spec.kind = glass::BadgeKind::Success; break;
     case ReleaseTag::Fixed: spec.kind = glass::BadgeKind::Warning; break;
     case ReleaseTag::Setting:
-        spec.kind = high_contrast ? glass::BadgeKind::Accent : glass::BadgeKind::Neutral;
-        if (!high_contrast) {
-            spec.use_custom_colors = true;
-            spec.custom_background = dark ? D2D1::ColorF(0x352A55) : D2D1::ColorF(0xEEE6FF);
-            spec.custom_foreground = dark ? D2D1::ColorF(0xC9AEFF) : D2D1::ColorF(0x6B2FD6);
-        }
+        spec.kind = glass::BadgeKind::Neutral;
+        spec.use_custom_colors = true;
+        spec.custom_background = dark ? D2D1::ColorF(0x352A55) : D2D1::ColorF(0xEEE6FF);
+        spec.custom_foreground = dark ? D2D1::ColorF(0xC9AEFF) : D2D1::ColorF(0x6B2FD6);
         break;
     default: spec.kind = glass::BadgeKind::Neutral; break;
     }

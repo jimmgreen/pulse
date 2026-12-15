@@ -113,7 +113,7 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
     }
     if (d.has_selection && (!dm.seen || d.path != dm.path)) {
         const bool rapid = dm.last_change && motion_now_ - dm.last_change < kDetailsRapidMs;
-        dm.sweep_at = dm.seen && !rapid && dm.animations && true ? motion_now_ : 0;
+        dm.sweep_at = dm.seen && !rapid && dm.animations ? motion_now_ : 0;
         dm.seen = true;
         dm.path = d.path;
         dm.last_change = motion_now_;

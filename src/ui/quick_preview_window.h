@@ -416,7 +416,6 @@ private:
     };
     struct ChromePalette {
         D2D1_COLOR_F bg{}, ink{}, ink2{}, ink3{}, line{}, hover{}, on_hover{}, accent{}, on_accent{};
-        bool high_contrast = false;
     };
     static constexpr int kFooterZoom = 1;
     static constexpr int kFooterToc = 2;        // Markdown/document contents sidebar

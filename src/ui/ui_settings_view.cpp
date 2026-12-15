@@ -511,7 +511,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                 : D2D1::RectF(rc.right - 10.0f * scale_ - bw, mid - 9.0f * scale_, rc.right - 10.0f * scale_, mid + 9.0f * scale_);
             const D2D1_COLOR_F badge_ink = i == 8 ? theme.accent : nav_dark ? D2D1::ColorF(0xE6716B) : D2D1::ColorF(0xC2413A);
             // LiquidGlassUI Badge：一滴着色玻璃，白字在玻璃里（收起时的小圆点仍是实色点）。
-            if (!dot && glass_style_.Workspace() && true &&
+            if (!dot && glass_style_.Workspace() &&
                 glass_style_.Widget(GlassWidget::Count, badge, {}, badge_ink, 0.0f, 0, count))
                 continue;
             if (glass_style_.Workspace()) {
@@ -546,7 +546,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                                       mid + 10.0f * scale_);
             spec.text = label;
             spec.kind = glass::BadgeKind::Accent;
-            if (!(glass_style_.Workspace() && true &&
+            if (!(glass_style_.Workspace() &&
                   glass_style_.Widget(GlassWidget::Count, spec.bounds, {}, theme.accent, 0.0f, 0, label)))
                 painter_.DrawBadge(spec);
         }
@@ -1600,7 +1600,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                     glass::BadgeSpec spec{};
                     spec.bounds = D2D1::RectF(x, y, x + bw, y + badge_h);
                     spec.text = label;
-                    StyleReleaseBadge(spec, tag, dark_ui, false);
+                    StyleReleaseBadge(spec, tag, dark_ui);
                     painter_.DrawBadge(spec);
                     return bw;
                 };

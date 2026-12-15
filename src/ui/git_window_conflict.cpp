@@ -629,7 +629,7 @@ void GitWindow::LayoutConflict(float w, float h) {
     if (cf_body_scroll_ > max_scroll) cf_body_scroll_ = max_scroll;
 }
 
-void GitWindow::RenderConflict(ID2D1DeviceContext* dc, const Theme& theme, bool hc, bool painter_ok) {
+void GitWindow::RenderConflict(ID2D1DeviceContext* dc, const Theme& theme, bool painter_ok) {
     // Re-sync layout rectangles with current scroll offset cleanly.
     const D2D1_RECT_F prev_box = cf_custom_box_;
     LayoutConflict(static_cast<float>(compositor_.Width()), static_cast<float>(compositor_.Height()));
@@ -646,7 +646,7 @@ void GitWindow::RenderConflict(ID2D1DeviceContext* dc, const Theme& theme, bool 
     cc.panel = theme.bg;
     cc.body = theme.surface_card;
     cc.card = theme.surface_sheet;
-    const D2D1_COLOR_F link_ink = hc ? theme.text : theme.accent;
+    const D2D1_COLOR_F link_ink = theme.accent;
 
     auto fill = [&](const D2D1_RECT_F& rc, const D2D1_COLOR_F& color) {
         if (rc.right <= rc.left || rc.bottom <= rc.top) return;
@@ -1095,7 +1095,7 @@ bool GitWindow::OnClickConflict(const Hit& hit, float, float y) {
     switch (hit.kind) {
     case HitKind::CfBodyBar: {
         glass::ScrollbarSpec bar{cf_body_, cf_body_scroll_, cf_body_.bottom - cf_body_.top, cf_body_content_h_};
-        const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_, false);
+        const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_);
         drag_bar_ = 5;
         drag_grab_ = (y >= thumb.top && y < thumb.bottom) ? (y - thumb.top) : (thumb.bottom - thumb.top) * 0.5f;
         SetCapture(hwnd_);

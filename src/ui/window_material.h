@@ -93,7 +93,7 @@ public:
     // active theme pack recipe) through the existing async WIC DecodeWorker.
     bool DrawEffectiveBackdrop(ID2D1DeviceContext* dc, const D2D1_RECT_F& dest,
                                const EffectiveMaterialConfig& config, bool dark,
-                               float blur_px, bool high_contrast);
+                               float blur_px);
 
 #ifdef PULSE_WINDOW_MATERIAL_TESTING
     void SetDecodeDelayForTesting(DWORD delay_ms);

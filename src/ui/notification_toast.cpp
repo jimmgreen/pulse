@@ -206,10 +206,10 @@ bool NotificationToast::StackMoving() const noexcept {
     return now - stack_push_at_ < settle || now - expand_at_ < settle;
 }
 
-NotificationToast::Pose NotificationToast::CurrentPose(float scale, float target_w, bool high_contrast) const {
+NotificationToast::Pose NotificationToast::CurrentPose(float scale, float target_w) const {
     Pose pose;
     pose.plate_w = target_w;
-    if (!animate_ || high_contrast) return pose;
+    if (!animate_) return pose;
     if (exiting_) {
         const float e = Clamp01(static_cast<float>(motion::NowMs() - exit_at_) / static_cast<float>(kExitMs));
         pose.dy = kSinkDip * scale * e * e;
@@ -357,22 +357,22 @@ bool NotificationToast::HandleMessage(HWND owner, UINT message, WPARAM wparam, L
     }
     return false;
 }
-void NotificationToast::Draw(Compositor& compositor, const Theme& theme, float scale, bool high_contrast,
+void NotificationToast::Draw(Compositor& compositor, const Theme& theme, float scale,
                              const FlyoutPlatePainter& glass) {
     if (!visible_ && !exiting_) return;
     if (snack_) {
-        DrawSnack(compositor, theme, scale, high_contrast, glass);
+        DrawSnack(compositor, theme, scale, glass);
         return;
     }
     painter_.SetCompositor(&compositor);
     painter_.SetScale(scale);
-    if (!painter_.BeginFrame(theme, high_contrast)) return;
+    if (!painter_.BeginFrame(theme)) return;
     ID2D1DeviceContext* const dc = compositor.Dc();
     IDWriteFactory2* const factory = compositor.DwriteFactory();
     if (!dc || !factory) return;
     // A floating card on the capsule's acrylic plate: a status glyph, a bold
     // line and up to two quieter ones, and a close button in the corner.
-    SnackPalette pal = MakeSnackPalette(theme, high_contrast);
+    SnackPalette pal = MakeSnackPalette(theme);
     const auto px = [scale](float dip) { return dip * scale; };
     const float window_w = static_cast<float>(compositor.Width());
     const float window_h = static_cast<float>(compositor.Height());
@@ -417,28 +417,28 @@ void NotificationToast::Draw(Compositor& compositor, const Theme& theme, float s
     card_ = D2D1::RectF(right - width, top, right, top + height);
     // LG Popup 的大圆角（24 DIP），矮卡片不超过半高，和胶囊、弹出面一致。
     const float radius = (std::min)(px(24.0f), height * 0.5f);
-    const Pose pose = CurrentPose(scale, width, high_contrast);
+    const Pose pose = CurrentPose(scale, width);
     if (visible_) drawn_w_ = width;
     PoseScope scope(dc, std::round(pose.dy));
     auto surface = theme;
     bool on_glass = false;
-    if (!high_contrast && glass && glass(card_, radius, surface, pose.plate_alpha)) {
+    if (glass && glass(card_, radius, surface, pose.plate_alpha)) {
         on_glass = true;
-        pal = MakeSnackPalette(surface, false);
-        painter_.BeginFrame(surface, false);
+        pal = MakeSnackPalette(surface);
+        painter_.BeginFrame(surface);
     } else {
-        DrawSnackPlate(dc, card_, radius, pal, scale, high_contrast, pose.plate_alpha);
+        DrawSnackPlate(dc, card_, radius, pal, scale, pose.plate_alpha);
     }
     if (pose.content_alpha <= 0.0f) return;
     scope.Fade(pose.content_alpha);
     const bool toned = kind_ == glass::InfoBarKind::Error ||
                        (kind_ == glass::InfoBarKind::Warning && !actions_.empty());
-    if (toned && !high_contrast && on_glass) {
+    if (toned && on_glass) {
         // 玻璃上不描色边（玻璃边缘里不放直线）：整张卡染一层很淡的状态色，图标负责说明语气。
         D2D1_COLOR_F tint = painter_.StatusToneColor(kind_);
         tint.a = actions_.empty() ? 0.06f : 0.09f;
         painter_.FillRoundedRect(card_, radius, tint);
-    } else if (toned && !high_contrast) {
+    } else if (toned) {
         // A card with buttons is tinted in its tone: it asks for a next step.
         if (!actions_.empty()) {
             D2D1_COLOR_F tint = painter_.StatusToneColor(kind_);
@@ -480,7 +480,7 @@ void NotificationToast::Draw(Compositor& compositor, const Theme& theme, float s
             glass::ButtonSpec spec;
             spec.bounds = button;
             spec.text = actions_[i].label;
-            spec.kind = i == 0 && !high_contrast ? glass::ButtonKind::Primary : glass::ButtonKind::Standard;
+            spec.kind = i == 0 ? glass::ButtonKind::Primary : glass::ButtonKind::Standard;
             spec.state.hovered = visible_ && Contains(button, cx, cy);
             spec.state.pressed = pressed_action_ == static_cast<int>(i);
             painter_.DrawButton(spec);
@@ -499,14 +499,14 @@ void NotificationToast::Draw(Compositor& compositor, const Theme& theme, float s
     }
 }
 
-void NotificationToast::DrawSnack(Compositor& compositor, const Theme& theme, float scale, bool high_contrast,
+void NotificationToast::DrawSnack(Compositor& compositor, const Theme& theme, float scale,
                              const FlyoutPlatePainter& glass) {
     painter_.SetCompositor(&compositor);
     painter_.SetScale(scale);
-    if (!painter_.BeginFrame(theme, high_contrast)) return;
+    if (!painter_.BeginFrame(theme)) return;
     ID2D1DeviceContext* const dc = compositor.Dc();
     if (!dc) return;
-    SnackPalette pal = MakeSnackPalette(theme, high_contrast);
+    SnackPalette pal = MakeSnackPalette(theme);
     const auto px = [scale](float dip) { return dip * scale; };
     const float window_w = static_cast<float>(compositor.Width());
     const float window_h = static_cast<float>(compositor.Height());
@@ -557,19 +557,19 @@ void NotificationToast::DrawSnack(Compositor& compositor, const Theme& theme, fl
     // Acrylic plate in the window's theme, with the flyout shadow. It
     // unfurls from the middle as the capsule rises; the content (laid out at
     // the settled place) shows through it as it widens.
-    const Pose pose = CurrentPose(scale, width, high_contrast);
+    const Pose pose = CurrentPose(scale, width);
     const float plate_w = (std::max)(height, pose.plate_w);
     const float plate_left = (left + width * 0.5f) - plate_w * 0.5f;
     const D2D1_RECT_F plate = D2D1::RectF(plate_left, top, plate_left + plate_w, top + height);
     if (visible_) drawn_w_ = plate_w;
-    DrawGhosts(compositor, pal, scale, height, pose, high_contrast, theme, glass);
+    DrawGhosts(compositor, pal, scale, height, pose, theme, glass);
     PoseScope scope(dc, std::round(pose.dy), pose.rot, D2D1::Point2F(left + width * 0.5f, mid));
     auto surface = theme;
-    if (!high_contrast && glass && glass(plate, radius, surface, pose.plate_alpha)) {
-        pal = MakeSnackPalette(surface, false);
-        painter_.BeginFrame(surface, false);
+    if (glass && glass(plate, radius, surface, pose.plate_alpha)) {
+        pal = MakeSnackPalette(surface);
+        painter_.BeginFrame(surface);
     } else {
-        DrawSnackPlate(dc, plate, radius, pal, scale, high_contrast, pose.plate_alpha);
+        DrawSnackPlate(dc, plate, radius, pal, scale, pose.plate_alpha);
     }
     if (pose.content_alpha <= 0.0f) return;
     if (plate_w < width - 0.5f) scope.Clip(D2D1::RectF(plate.left + radius * 0.5f, top, plate.right - radius * 0.5f, top + height));
@@ -614,7 +614,7 @@ void NotificationToast::DrawSnack(Compositor& compositor, const Theme& theme, fl
         // 首个动作是 LG 的强调胶囊按钮（h/2，和外面的胶囊同心），其余是普通玻璃胶囊。
         const bool liquid = painter_.Glass().Widget(i == 0 ? GlassWidget::Accent : GlassWidget::Button, wash,
             {.hovered = hot, .pressed = pressed, .selected = i == 0}, theme.accent);
-        if (!liquid && i == 0 && !high_contrast) {
+        if (!liquid && i == 0) {
             painter_.FillRoundedRect(wash, px(13.0f), hot ? SnackAlpha(pal.accent_wash, pal.accent_wash.a * 1.8f)
                                                          : pal.accent_wash);
         } else if (!liquid && hot) {
@@ -651,9 +651,9 @@ void NotificationToast::DrawSnack(Compositor& compositor, const Theme& theme, fl
 }
 
 void NotificationToast::DrawGhosts(Compositor& compositor, const SnackPalette& pal, float scale, float height,
-                                   const Pose& pose, bool high_contrast, const Theme& theme, const FlyoutPlatePainter& glass) {
+                                   const Pose& pose, const Theme& theme, const FlyoutPlatePainter& glass) {
     stack_area_ = card_;
-    if (ghosts_.empty() || high_contrast) return;
+    if (ghosts_.empty()) return;
     ID2D1DeviceContext* const dc = compositor.Dc();
     const auto px = [scale](float dip) { return dip * scale; };
     const float center = (card_.left + card_.right) * 0.5f;
@@ -680,8 +680,8 @@ void NotificationToast::DrawGhosts(Compositor& compositor, const SnackPalette& p
         PoseScope scope(dc, std::round(pose.dy));
         auto ink = pal;
         auto surface = theme;
-        if (glass && glass(plate, h * 0.5f, surface, alpha)) ink = MakeSnackPalette(surface, false);
-        else DrawSnackPlate(dc, plate, h * 0.5f, pal, scale, high_contrast, alpha);
+        if (glass && glass(plate, h * 0.5f, surface, alpha)) ink = MakeSnackPalette(surface);
+        else DrawSnackPlate(dc, plate, h * 0.5f, pal, scale, alpha);
         // What it said shows once the stack fans out.
         const float content = alpha * Clamp01((e - 0.35f) / 0.65f);
         if (content <= 0.01f) continue;

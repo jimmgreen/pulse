@@ -114,7 +114,7 @@ struct ExtensionTreeView::Impl {
     HBRUSH edit_brush{};
     D2D1_COLOR_F EditBackground() const { return ColorFromRef(EditBackColor(dark)); }
     D2D1_COLOR_F EditForeground() const { return ColorFromRef(EditTextColor(dark)); }
-    bool dark{}, high_contrast{}, refreshing{}, build_failed{};
+    bool dark{}, refreshing{}, build_failed{};
     float scale = 1;
     D2D1_COLOR_F accent{};
     Theme theme{};
@@ -210,8 +210,8 @@ struct ExtensionTreeView::Impl {
         QueueStateEvents();
     }
 
-    COLORREF Background() const { return high_contrast ? GetSysColor(COLOR_WINDOW) : Color(theme.bg); }
-    COLORREF Foreground() const { return high_contrast ? GetSysColor(COLOR_WINDOWTEXT) : Color(theme.text); }
+    COLORREF Background() const { return Color(theme.bg); }
+    COLORREF Foreground() const { return Color(theme.text); }
     Item *Find(HWND window) {
         for (auto &item : items)
             if (item.window == window)
@@ -560,7 +560,7 @@ struct ExtensionTreeView::Impl {
     }
     void DragScrollbar(float y) {
         auto bar = Scrollbar();
-        auto thumb = glass::ScrollbarThumbRect(bar, scale, high_contrast);
+        auto thumb = glass::ScrollbarThumbRect(bar, scale);
         scroll = static_cast<int>(std::lround(
             glass::ScrollbarDragOffset(bar.viewport.top, bar.viewport_extent, thumb.bottom - thumb.top,
                                         std::max(0.0f, bar.content_extent - bar.viewport_extent), y, bar_grab)));
@@ -817,9 +817,8 @@ struct ExtensionTreeView::Impl {
         uint64_t drawn_items = 0;
         dc->BeginDraw();
         if (partial) dc->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
-        dc->Clear(transparent_background && !high_contrast ? background_wash : theme.bg);
-        if (transparent_background && !high_contrast && backdrop && backdrop->HasContent() &&
-            backdrop->area.right > backdrop->area.left && backdrop->area.bottom > backdrop->area.top) {
+        dc->Clear(transparent_background ? background_wash : theme.bg);
+        if (transparent_background && backdrop && backdrop->HasContent() && backdrop->area.right > backdrop->area.left && backdrop->area.bottom > backdrop->area.top) {
             const auto& b = *backdrop;
             const UINT bw = static_cast<UINT>(b.area.right - b.area.left), bh = static_cast<UINT>(b.area.bottom - b.area.top);
             ID2D1Bitmap* src = nullptr;
@@ -849,7 +848,7 @@ struct ExtensionTreeView::Impl {
                 }
             }
         }
-        painter.BeginFrame(theme, high_contrast);
+        painter.BeginFrame(theme);
         bool successful = true;
         for (const auto &item : items) {
             if (!item.visible || item.bounds.right <= item.clip.left || item.bounds.left >= item.clip.right ||
@@ -1425,7 +1424,7 @@ struct ExtensionTreeView::Impl {
             if (auto node = self->layout.HitScrollbar(x, y)) {
                 self->nested_drag = node;
                 auto bar = self->layout.Scrollbar(node, true);
-                auto thumb = glass::ScrollbarThumbRect(bar, self->scale, self->high_contrast);
+                auto thumb = glass::ScrollbarThumbRect(bar, self->scale);
                 self->bar_grab = glass::ScrollbarGrabOffset(thumb.top, thumb.bottom - thumb.top, y);
                 SetCapture(window);
                 self->layout.Drag(node, y, self->bar_grab);
@@ -1434,7 +1433,7 @@ struct ExtensionTreeView::Impl {
             }
             auto bar = self->Scrollbar();
             if (glass::ScrollbarHitTest(bar, x, y)) {
-                auto thumb = glass::ScrollbarThumbRect(bar, self->scale, self->high_contrast);
+                auto thumb = glass::ScrollbarThumbRect(bar, self->scale);
                 self->bar_grab = glass::ScrollbarGrabOffset(thumb.top, thumb.bottom - thumb.top, y);
                 self->bar_drag = true;
                 SetCapture(window);
@@ -1744,7 +1743,7 @@ struct ExtensionTreeView::Impl {
             }
             SetWindowSubclass(child, ChildProc, 1, reinterpret_cast<DWORD_PTR>(this));
             SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
-            SetWindowTheme(child, high_contrast ? nullptr : dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+            SetWindowTheme(child, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
             if (!node.text.empty()) {
                 IAccPropServices *accessibility = nullptr;
                 if (SUCCEEDED(CoCreateInstance(CLSID_AccPropServices, nullptr, CLSCTX_INPROC_SERVER,
@@ -2160,7 +2159,7 @@ bool ExtensionTreeView::Create(HWND parent, const extensions::UiTree &tree, Exte
     self.painter.SetCompositor(&self.compositor);
     self.compositor.RecreateTextFormats(scale);
     self.painter.SetScale(scale);
-    self.painter.BeginFrame(self.theme, self.high_contrast);
+    self.painter.BeginFrame(self.theme);
     self.Build(self.tree.root);
     if (self.build_failed) {
         Close();
@@ -2232,10 +2231,7 @@ void ExtensionTreeView::SetTheme(bool dark, D2D1_COLOR_F accent, float scale) {
     auto &self = *impl_;
     if (!std::isfinite(scale) || scale <= 0 || scale > 8)
         return;
-    // System high contrast no longer switches the tree to a separate look.
-    const bool high_contrast = false;
-    if (self.font && self.dark == dark && self.scale == scale && self.high_contrast == high_contrast &&
-        self.accent.r == accent.r && self.accent.g == accent.g && self.accent.b == accent.b &&
+    if (self.font && self.dark == dark && self.scale == scale && self.accent.r == accent.r && self.accent.g == accent.g && self.accent.b == accent.b &&
         self.accent.a == accent.a)
         return;
     self.accent = accent;
@@ -2247,7 +2243,6 @@ void ExtensionTreeView::SetTheme(bool dark, D2D1_COLOR_F accent, float scale) {
     }
     self.dark = dark;
     self.scale = scale;
-    self.high_contrast = high_contrast;
     if (self.brush)
         DeleteObject(self.brush);
     self.brush = CreateSolidBrush(self.Background());
@@ -2259,7 +2254,7 @@ void ExtensionTreeView::SetTheme(bool dark, D2D1_COLOR_F accent, float scale) {
     for (auto &item : self.items) {
         item.clip_applied = false;
         SendMessageW(item.window, WM_SETFONT, reinterpret_cast<WPARAM>(self.font), TRUE);
-        SetWindowTheme(item.window, high_contrast ? nullptr : dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+        SetWindowTheme(item.window, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
         InvalidateRect(item.window, nullptr, TRUE);
     }
     if (old)
@@ -2360,7 +2355,7 @@ void ExtensionTreeView::SetThemeOverride(const std::optional<Theme>& theme, bool
     if (SameTheme(self.theme_override, theme)) return;
     self.theme_override = theme;
     if (!self.font) return;  // SetTheme has not run: it picks the override up
-    if (!self.high_contrast) self.theme = theme ? *theme : MakeTheme(self.dark, self.accent);
+    self.theme = theme ? *theme : MakeTheme(self.dark, self.accent);
     if (self.brush) DeleteObject(self.brush);
     self.brush = CreateSolidBrush(self.Background());
     if (invalidate) {

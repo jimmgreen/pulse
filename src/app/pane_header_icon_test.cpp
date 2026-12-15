@@ -33,7 +33,7 @@ struct PaneHeaderIconTest {
             const auto theme=MakeTheme(dark,HexColor(0x8265B2));
             renderer.UpdateBrushes(theme);
             renderer.text_background_=theme.bg;
-            renderer.painter_.BeginFrame(theme,false);
+            renderer.painter_.BeginFrame(theme);
             WindowViewModel vm;
             vm.dark=dark;vm.can_go_back=true;vm.pane.can_go_up=true;
             vm.pane.path=L"C:\\Users\\Desktop";vm.pane.header_text=L"Desktop";
@@ -183,7 +183,7 @@ struct PaneHeaderIconTest {
                         renderer.UpdateBrushes(theme);
                         renderer.text_background_ = theme.bg;
                         renderer.icon_cache_.SetDeviceContext(dc);
-                        renderer.painter_.BeginFrame(theme, false);
+                        renderer.painter_.BeginFrame(theme);
                         dc->BeginDraw();
                         dc->Clear(theme.bg);
                         for (int i = 0; i < 7; ++i) {

@@ -63,7 +63,7 @@ void MainRenderer::DrawPaneHeaderIcon(const D2D1_RECT_F& rc, PaneHeaderIcon icon
     const float width = icon_stroke_px_ > 0.0f && side > 0.0f
         ? icon_stroke_px_ * command_icons::kCanvas / side : command_icons::kStroke;
     // The toolbar's split button at rest takes its accent part like the pins.
-    const auto tone = icon_tones_ && true ? command_icons::ToneOf(command)
+    const auto tone = icon_tones_ ? command_icons::ToneOf(command)
                                                        : command_icons::Tone::None;
     ID2D1Brush* accent = nullptr;
     if (tone != command_icons::Tone::None) {

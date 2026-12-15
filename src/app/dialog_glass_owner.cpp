@@ -62,7 +62,7 @@ ui::dialog_glass::Policy PopupGlassPolicy(const AppState& app, bool cached) {
     } else {
         allowed = ui::SystemAllowsPopupAcrylic();
     }
-    return (!allowed || app.shot_high_contrast || !EffectiveWindowGlass(app.appPrefs).menus)
+    return (!allowed || !EffectiveWindowGlass(app.appPrefs).menus)
         ? Policy::Solid : Policy::Optical;
 }
 } // namespace

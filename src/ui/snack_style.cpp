@@ -41,7 +41,7 @@ void DrawElevationShadow(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, float 
 }
 
 void DrawSnackPlate(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, float radius, const SnackPalette& palette,
-                    float scale, bool high_contrast, float opacity) {
+                    float scale, float opacity) {
     if (!dc || !(rect.right > rect.left) || !(rect.bottom > rect.top) || !(opacity > 0.0f)) return;
     ComPtr<ID2D1SolidColorBrush> brush;
     if (FAILED(dc->CreateSolidColorBrush(palette.plate, &brush))) return;
@@ -49,12 +49,6 @@ void DrawSnackPlate(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, float radiu
     const D2D1_ROUNDED_RECT edge = D2D1::RoundedRect(
         D2D1::RectF(rect.left + 0.5f, rect.top + 0.5f, rect.right - 0.5f, rect.bottom - 0.5f), radius - 0.5f,
         radius - 0.5f);
-    if (high_contrast) {
-        dc->FillRoundedRectangle(shape, brush.get());
-        brush->SetColor(palette.stroke);
-        dc->DrawRoundedRectangle(edge, brush.get(), 1.0f);
-        return;
-    }
 
     // Sample first so the shadow does not darken the glass.
     const float blur = 16.0f * scale;

@@ -26,11 +26,4 @@ void FillChromeTabAccent(ID2D1DeviceContext* dc, ID2D1Brush* brush,
                          const D2D1_RECT_F& bounds, const ChromeTabShape& shape,
                          float thickness, bool bottom = false);
 
-enum class AccentEdge { Top, Left };
-
-// Straight strip clipped to a rounded rectangle (file selection, list rows).
-void FillRoundedAccent(ID2D1DeviceContext* dc, ID2D1Brush* brush,
-                       const D2D1_RECT_F& bounds, float radius,
-                       float thickness, AccentEdge edge);
-
 } // namespace pulse::ui

@@ -88,9 +88,8 @@ float RunAdvance(Compositor* compositor, IDWriteTextFormat* format, std::wstring
 }
 
 D2D1_COLOR_F TextFieldFillColor(const Theme& theme, const ControlState& state,
-                                bool /*dark*/, bool high_contrast,
+                                bool /*dark*/,
                                 bool hosted_edit) noexcept {
-    if (high_contrast) return theme.fill_input;
     if (hosted_edit) {
         // Layered EDIT paints an opaque #1E1E1E / white plate. Rest fill_input
         // is a translucent wash, so the overlay reads as a box inside a box.
@@ -238,11 +237,11 @@ const wchar_t* OmnibarHintBadge() {
 
 // Layout text (wrapping, trimming) with the same LumaText glyphs as the
 // single-line path; high contrast keeps DirectWrite.
-void DrawLayoutText(Compositor* compositor, ID2D1DeviceContext* dc, bool high_contrast,
+void DrawLayoutText(Compositor* compositor, ID2D1DeviceContext* dc,
                     D2D1_POINT_2F origin, IDWriteTextLayout* layout, ID2D1SolidColorBrush* brush,
                     D2D1_DRAW_TEXT_OPTIONS options = D2D1_DRAW_TEXT_OPTIONS_NONE) {
     if (!dc || !layout || !brush) return;
-    if (!high_contrast && compositor && compositor->Dc() == dc) {
+    if (compositor && compositor->Dc() == dc) {
         compositor->DrawTextLayout(origin, layout, brush, options);
     } else {
         dc->DrawTextLayout(origin, layout, brush, options);
@@ -309,7 +308,7 @@ void Painter::SetScale(float scale) noexcept {
     }
 }
 
-bool Painter::BeginFrame(const Theme& theme, bool high_contrast) {
+bool Painter::BeginFrame(const Theme& theme) {
     if (!compositor_ || !compositor_->Dc()) {
         dc_ = nullptr;
         theme_ = nullptr;
@@ -318,7 +317,7 @@ bool Painter::BeginFrame(const Theme& theme, bool high_contrast) {
 
     dc_ = compositor_->Dc();
     theme_ = &theme;
-    (void)high_contrast;   // 液态玻璃：没有高对比度专用画法
+      // 液态玻璃：没有高对比度专用画法
     dark_ = 0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f;
     local_glass_.BeginControls(dc_, dark_, scale_);   // 控件只由液态玻璃库来画
     dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
@@ -633,7 +632,7 @@ void Painter::DrawText(std::wstring_view text, const D2D1_RECT_F& bounds,
     IDWriteTextLayout* layout = GetTextLayout(
         compositor_, format, text, width, height, text_alignment);
     if (!layout) return;
-    DrawLayoutText(compositor_, dc_, false, D2D1::Point2F(snapped.left, snapped.top), layout,
+    DrawLayoutText(compositor_, dc_, D2D1::Point2F(snapped.left, snapped.top), layout,
                    ScratchBrush(color), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
@@ -664,7 +663,7 @@ void Painter::DrawTextWithBrush(std::wstring_view text, const D2D1_RECT_F& bound
     IDWriteTextLayout* layout = GetTextLayout(
         compositor_, format, text, width, height, text_alignment);
     if (!layout) return;
-    DrawLayoutText(compositor_, dc_, false, D2D1::Point2F(snapped.left, snapped.top), layout,
+    DrawLayoutText(compositor_, dc_, D2D1::Point2F(snapped.left, snapped.top), layout,
                    text_brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
@@ -680,7 +679,7 @@ void Painter::DrawWrappedBody(std::wstring_view text, D2D1_POINT_2F origin, floa
     if (!dc_) return;
     IDWriteTextLayout* layout = GetWrappedTextLayout(compositor_, BodyFormat(), text, width);
     ID2D1SolidColorBrush* brush = ScratchBrush(color);
-    if (layout && brush) DrawLayoutText(compositor_, dc_, false, origin, layout, brush);
+    if (layout && brush) DrawLayoutText(compositor_, dc_, origin, layout, brush);
 }
 
 float Painter::MeasureWrappedCaptionHeight(std::wstring_view text, float width) const {
@@ -695,7 +694,7 @@ void Painter::DrawWrappedCaption(std::wstring_view text, D2D1_POINT_2F origin, f
     if (!dc_) return;
     IDWriteTextLayout* layout = GetWrappedTextLayout(compositor_, CaptionFormat(), text, width);
     ID2D1SolidColorBrush* brush = ScratchBrush(color);
-    if (layout && brush) DrawLayoutText(compositor_, dc_, false, origin, layout, brush);
+    if (layout && brush) DrawLayoutText(compositor_, dc_, origin, layout, brush);
 }
 
 float Painter::MeasureWrappedSectionHeight(std::wstring_view text, float width) const {
@@ -710,7 +709,7 @@ void Painter::DrawWrappedSection(std::wstring_view text, D2D1_POINT_2F origin, f
     if (!dc_) return;
     IDWriteTextLayout* layout = GetWrappedTextLayout(compositor_, SectionFormat(), text, width);
     ID2D1SolidColorBrush* brush = ScratchBrush(color);
-    if (layout && brush) DrawLayoutText(compositor_, dc_, false, origin, layout, brush);
+    if (layout && brush) DrawLayoutText(compositor_, dc_, origin, layout, brush);
 }
 
 IDWriteTextFormat* Painter::RampFormat(TextRamp ramp) const {
@@ -753,7 +752,7 @@ void Painter::DrawWrapped(IDWriteTextFormat* format, std::wstring_view text, D2D
     if (!dc_) return;
     IDWriteTextLayout* layout = GetWrappedTextLayout(compositor_, format ? format : BodyFormat(), text, width);
     ID2D1SolidColorBrush* brush = ScratchBrush(color);
-    if (layout && brush) DrawLayoutText(compositor_, dc_, false, origin, layout, brush);
+    if (layout && brush) DrawLayoutText(compositor_, dc_, origin, layout, brush);
 }
 
 void Painter::DrawGlyph(std::wstring_view glyph, const D2D1_RECT_F& bounds,
@@ -1007,45 +1006,6 @@ ID2D1LinearGradientBrush* Painter::CachedGradient(const D2D1_COLOR_F& from, cons
     return slot.brush.get();
 }
 
-void Painter::StrokeGlassControlOutline(const D2D1_RECT_F& bounds, float radius,
-                                       const D2D1_COLOR_F& border) {
-    if (!dc_ || Width(bounds) <= 0.0f || Height(bounds) <= 0.0f) return;
-    // Keep the elevated border's footprint at fractional DPI, without its bright top gradient.
-    const auto aligned = Inset(bounds, 0.5f);
-    dc_->DrawRoundedRectangle(D2D1::RoundedRect(aligned, radius, radius), ScratchBrush(border),
-                              std::max(1.0f, std::round(scale_)), round_stroke_.get());
-}
-
-void Painter::StrokeElevationRect(const D2D1_RECT_F& bounds, float radius,
-                                  const D2D1_COLOR_F& border, const D2D1_COLOR_F& edge,
-                                  bool edge_on_top) {
-    if (!dc_ || Width(bounds) <= 0.0f || Height(bounds) <= 0.0f) {
-        return;
-    }
-    const auto same = [](const D2D1_COLOR_F& a, const D2D1_COLOR_F& b) {
-        return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
-    };
-    ID2D1LinearGradientBrush* brush = nullptr;
-    if (!same(border, edge)) brush = CachedGradient(border, edge);
-    if (!brush) {
-        StrokeRoundedRect(bounds, radius, border);
-        return;
-    }
-    // The gradient runs over the last few pixels and is clamped beyond, so
-    // the darker edge follows the corners instead of stopping where they start.
-    const float band = std::max(1.0f, Px(3.0f));
-    if (edge_on_top) {
-        brush->SetStartPoint(D2D1::Point2F(bounds.left, bounds.top + band));
-        brush->SetEndPoint(D2D1::Point2F(bounds.left, bounds.top));
-    } else {
-        brush->SetStartPoint(D2D1::Point2F(bounds.left, bounds.bottom - band));
-        brush->SetEndPoint(D2D1::Point2F(bounds.left, bounds.bottom));
-    }
-    const auto aligned = Inset(bounds, 0.5f);
-    dc_->DrawRoundedRectangle(D2D1::RoundedRect(aligned, radius, radius), brush, 1.0f,
-                              round_stroke_.get());
-}
-
 void Painter::DrawButton(const ButtonSpec& spec) {
     if (!theme_ || !compositor_) {
         return;
@@ -1240,7 +1200,7 @@ void Painter::DrawTextField(const TextFieldSpec& spec) {
         const std::wstring_view draw_str = is_placeholder ? spec.placeholder : spec.text;
         const D2D1_COLOR_F draw_ink = is_placeholder ? placeholder_color : foreground;
         const D2D1_COLOR_F luma_bg = BlendOver(
-            TextFieldFillColor(*theme_, spec.state, dark_, false,
+            TextFieldFillColor(*theme_, spec.state, dark_,
                                spec.hosted_edit), theme_->bg);
         // No glass text halo here: the field's frosted plate gives the contrast,
         // and the halo made the hint look smudged and bold.
@@ -1466,11 +1426,10 @@ void Painter::DrawMenuItem(const MenuItemSpec& spec) {
         }
         DrawText(spec.text, caption, CaptionFormat(), theme_->text_secondary);
         if (spec.separator_after) {
+            // The library's Divider: a groove cut into the glass, not a grey line.
             const float y = std::floor(spec.bounds.bottom + Px(2.5f)) + 0.5f;
-            const D2D1_COLOR_F sep_color = (dark_ ? RgbaF(0xFFFFFF, 0.045f) : RgbaF(0x000000, 0.04f));
-            dc_->DrawLine(D2D1::Point2F(spec.bounds.left + Px(20.0f), y),
-                          D2D1::Point2F(spec.bounds.right - Px(20.0f), y),
-                          ScratchBrush(sep_color), 1.0f);
+            Glass().Widget(GlassWidget::Divider, D2D1::RectF(spec.bounds.left + Px(20.0f), y - Px(1.0f),
+                                                             spec.bounds.right - Px(20.0f), y + Px(1.0f)), {});
         }
         return;
     }
@@ -1938,7 +1897,7 @@ void Painter::DrawSidebarItem(const SidebarItemSpec& spec) {
                         }
                     }
                 }
-                DrawLayoutText(compositor_, dc_, false, D2D1::Point2F(snapped.left, snapped.top),
+                DrawLayoutText(compositor_, dc_, D2D1::Point2F(snapped.left, snapped.top),
                                layout, ScratchBrush(foreground), D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 return;
             }
@@ -1968,7 +1927,7 @@ void Painter::DrawSidebarItem(const SidebarItemSpec& spec) {
             const auto snapped = typography::SnapVerticalBounds(bounds);
             if (auto* layout = CachedEllipsisLayout(compositor_->DwriteFactory(), format,
                     std::wstring(text), Width(snapped), Height(snapped))) {
-                DrawLayoutText(compositor_, dc_, false, D2D1::Point2F(snapped.left, snapped.top),
+                DrawLayoutText(compositor_, dc_, D2D1::Point2F(snapped.left, snapped.top),
                                layout, ScratchBrush(color), D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 return;
             }
@@ -2113,17 +2072,16 @@ void Painter::DrawTagDotState(D2D1_POINT_2F center, float radius,
 }
 
 D2D1_RECT_F Painter::ScrollbarThumbRect(const ScrollbarSpec& spec) const noexcept {
-    return theme_ ? glass::ScrollbarThumbRect(spec, scale_, false) : D2D1::RectF();
+    return theme_ ? glass::ScrollbarThumbRect(spec, scale_) : D2D1::RectF();
 }
 
-D2D1_RECT_F ScrollbarThumbRect(const ScrollbarSpec& spec, float scale,
-                              bool high_contrast) noexcept {
+D2D1_RECT_F ScrollbarThumbRect(const ScrollbarSpec& spec, float scale) noexcept {
     const float length = spec.horizontal ? Width(spec.viewport) : Height(spec.viewport);
     if (!spec.enabled || spec.viewport_extent <= 0.0f ||
         spec.content_extent <= spec.viewport_extent || length <= 0.0f) {
         return D2D1::RectF();
     }
-    const float progress = high_contrast ? 1.0f : Clamp01(spec.expand_progress);
+    const float progress = Clamp01(spec.expand_progress);
     const float width = (2.5f + 2.5f * progress) * scale;
     const float min_thumb = 20.0f * scale;
     const float thumb_length = std::min(length,
@@ -2895,7 +2853,7 @@ void Painter::DrawCapacitySpaceLine(const DriveSpaceText& space, CapacityLevel l
                                                ? DWRITE_TEXT_RANGE{0, bold_start + bold_length}
                                                : bold);
     const D2D1_RECT_F snapped = typography::SnapVerticalBounds(bounds);
-    DrawLayoutText(compositor_, dc_, false, D2D1::Point2F(snapped.left, snapped.top), layout.get(),
+    DrawLayoutText(compositor_, dc_, D2D1::Point2F(snapped.left, snapped.top), layout.get(),
                    ScratchBrush(muted), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
@@ -3017,9 +2975,9 @@ void Painter::DrawColumnHeader(const ColumnHeaderSpec& spec) {
         content.right -= icon_width + Px(2.0f);
     }
     DrawText(spec.text, content, CaptionFormat(), foreground, spec.alignment);
-    dc_->DrawLine(D2D1::Point2F(spec.bounds.right - 0.5f, spec.bounds.top + Px(7.0f)),
-                  D2D1::Point2F(spec.bounds.right - 0.5f, spec.bounds.bottom - Px(7.0f)),
-                  Brush(BrushId::Divider), 1.0f);
+    // Column seam: the library's vertical Divider groove.
+    Glass().Widget(GlassWidget::Divider, D2D1::RectF(spec.bounds.right - Px(1.0f), spec.bounds.top + Px(7.0f),
+                                                     spec.bounds.right + Px(1.0f), spec.bounds.bottom - Px(7.0f)), {});
 }
 
 void Painter::DrawFileRowContent(const FileRowContentSpec& spec) {
@@ -3308,10 +3266,8 @@ float InfoLuma(const D2D1_COLOR_F& c) noexcept { return 0.2126f * c.r + 0.7152f 
 // One tone per kind: the glyph, the text of the main action, the wash and the edge.
 struct InfoTone { D2D1_COLOR_F glyph, action, fill, edge; };
 
-InfoTone MakeInfoTone(const Theme& theme, InfoBarKind kind, bool dark, bool high_contrast,
+InfoTone MakeInfoTone(const Theme& theme, InfoBarKind kind, bool dark,
                       const D2D1_COLOR_F& backdrop) noexcept {
-    if (high_contrast)
-        return {theme.text, theme.accent_text, theme.surface_flyout, theme.stroke_card};
     D2D1_COLOR_F glyph{}, action{};
     switch (kind) {
     case InfoBarKind::Success:
@@ -3418,7 +3374,7 @@ void Painter::DrawInfoNote(const InfoNoteSpec& spec) {
                                               D2D1::IdentityMatrix(), spec.opacity), nullptr);
     }
     const D2D1_COLOR_F backdrop = spec.backdrop.a > 0.0f ? spec.backdrop : theme_->bg;
-    const InfoTone tone = MakeInfoTone(*theme_, spec.kind, dark_, false, backdrop);
+    const InfoTone tone = MakeInfoTone(*theme_, spec.kind, dark_, backdrop);
     Glass().Widget(GlassWidget::Card, b, {}, tone.fill);
     const float text_left = b.left + Px(kInfoLead + kInfoGlyph + kInfoGap);
     const float text_right = (std::max)(text_left + 1.0f, b.right - Px(kInfoLead + spec.trailing));
@@ -3446,7 +3402,7 @@ void Painter::DrawInfoNote(const InfoNoteSpec& spec) {
                 const DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
                 layout->SetTrimming(&trimming, ellipsis.get());
             }
-            DrawLayoutText(compositor_, dc_, false, D2D1::Point2F(text_left, top), layout.get(),
+            DrawLayoutText(compositor_, dc_, D2D1::Point2F(text_left, top), layout.get(),
                            ScratchBrush(theme_->text));
         }
     }
@@ -3456,16 +3412,16 @@ void Painter::DrawInfoNote(const InfoNoteSpec& spec) {
 
 D2D1_COLOR_F Painter::StatusToneColor(InfoBarKind kind) const {
     if (!theme_) return D2D1::ColorF(0, 0, 0, 0);
-    return MakeInfoTone(*theme_, kind, dark_, false, theme_->bg).glyph;
+    return MakeInfoTone(*theme_, kind, dark_, theme_->bg).glyph;
 }
 
 D2D1_COLOR_F Painter::CapacityInk(CapacityLevel level) const {
     if (!theme_) return D2D1::ColorF(0, 0, 0, 0);
     switch (level) {
     case CapacityLevel::Warning:
-        return MakeInfoTone(*theme_, InfoBarKind::Warning, dark_, false, theme_->bg).action;
+        return MakeInfoTone(*theme_, InfoBarKind::Warning, dark_, theme_->bg).action;
     case CapacityLevel::Critical:
-        return MakeInfoTone(*theme_, InfoBarKind::Error, dark_, false, theme_->bg).action;
+        return MakeInfoTone(*theme_, InfoBarKind::Error, dark_, theme_->bg).action;
     case CapacityLevel::Normal:
     default:
         return theme_->text_secondary;
@@ -3477,7 +3433,7 @@ void Painter::DrawStatusGlyph(InfoBarKind kind, const D2D1_RECT_F& rect, D2D1_CO
     if (!theme_ || !dc_ || Width(rect) <= 0.0f) return;
     EnsureStrokeStyle();
     if (backdrop.a <= 0.0f) backdrop = theme_->bg;
-    const InfoTone tone = MakeInfoTone(*theme_, kind, dark_, false, backdrop);
+    const InfoTone tone = MakeInfoTone(*theme_, kind, dark_, backdrop);
     const auto& g = rect;
     const D2D1_POINT_2F c = D2D1::Point2F((g.left + g.right) * 0.5f, (g.top + g.bottom) * 0.5f);
     const float r = (g.right - g.left) * 0.5f;
@@ -3514,7 +3470,7 @@ void Painter::DrawInfoBar(const InfoBarSpec& spec) {
     }
     EnsureStrokeStyle();
     const D2D1_COLOR_F backdrop = spec.backdrop.a > 0.0f ? spec.backdrop : theme_->bg;
-    const InfoTone tone = MakeInfoTone(*theme_, spec.kind, dark_, false, backdrop);
+    const InfoTone tone = MakeInfoTone(*theme_, spec.kind, dark_, backdrop);
     const InfoBarLayout lay = LayoutInfoBar(spec);
     const bool stacked = Height(spec.bounds) >= Px(56.0f) && !spec.message.empty();
     // Liquid glass: the library's InfoBar (frosted panel, a wash of the type
@@ -3546,7 +3502,7 @@ void Painter::DrawInfoBar(const InfoBarSpec& spec) {
                     Width(lay.message), Height(lay.message), &layout))) {
                 layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
                 layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-                DrawLayoutText(compositor_, dc_, false, D2D1::Point2F(lay.message.left, lay.message.top),
+                DrawLayoutText(compositor_, dc_, D2D1::Point2F(lay.message.left, lay.message.top),
                                layout.get(), ScratchBrush(theme_->text_secondary), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
         } else {
@@ -3564,7 +3520,7 @@ void Painter::DrawInfoBar(const InfoBarSpec& spec) {
                     layout->SetTrimming(&trimming, ellipsis.get());
                 }
                 const D2D1_RECT_F snapped = typography::SnapVerticalBounds(lay.message);
-                DrawLayoutText(compositor_, dc_, false, D2D1::Point2F(snapped.left, snapped.top), layout.get(),
+                DrawLayoutText(compositor_, dc_, D2D1::Point2F(snapped.left, snapped.top), layout.get(),
                                ScratchBrush(theme_->text_secondary), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
         }
@@ -3593,8 +3549,7 @@ void Painter::DrawEmptyState(const EmptyStateSpec& spec) {
     }
 
     // LiquidGlassUI EmptyState：清透玻璃珠托着图标（IconView Bead，28 + 16 边距），标题用前景色，说明次要色。
-    const bool lg_empty = true;
-    const float icon_size = Px(lg_empty ? 60.0f : 52.0f);
+    const float icon_size = Px(60.0f);
     const float title_height = Px(24.0f);
     const float message_height = spec.message.empty() ? 0.0f : Px(20.0f);
     const float gap = Px(10.0f);
@@ -3613,13 +3568,13 @@ void Painter::DrawEmptyState(const EmptyStateSpec& spec) {
     const D2D1_RECT_F title_bounds = D2D1::RectF(
         center_x - text_width * 0.5f, icon_bounds.bottom + gap,
         center_x + text_width * 0.5f, icon_bounds.bottom + gap + title_height);
-    DrawText(spec.title, title_bounds, lg_empty ? SectionFormat() : BodyFormat(),
-             lg_empty ? theme_->text : theme_->text_secondary, HorizontalAlignment::Center);
+    DrawText(spec.title, title_bounds, SectionFormat(),
+             theme_->text, HorizontalAlignment::Center);
     if (!spec.message.empty()) {
         DrawText(spec.message,
                  D2D1::RectF(title_bounds.left, title_bounds.bottom,
                             title_bounds.right, title_bounds.bottom + message_height),
-                 CaptionFormat(), lg_empty ? theme_->text_secondary : theme_->text_disabled, HorizontalAlignment::Center);
+                 CaptionFormat(), theme_->text_secondary, HorizontalAlignment::Center);
     }
 }
 

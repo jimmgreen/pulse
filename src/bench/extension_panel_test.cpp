@@ -241,11 +241,9 @@ int wmain(int argc, wchar_t** argv) {
         check(!panel.Show(owner.hwnd, invalid_groups, false, accent, 1), "UI rejects out of range primary index");
         const D2D1_COLOR_F white{1, 1, 1, 1}, black{0, 0, 0, 1};
         const auto tone = pulse::ui::ExtensionPanelTitleTone::Accent;
-        check(pulse::ui::ExtensionPanelTitleColor(tone, false, white, white, black).r == 0 &&
-            pulse::ui::ExtensionPanelTitleColor(tone, false, black, black, white).r == 1,
+        check(pulse::ui::ExtensionPanelTitleColor(tone, white, white, black).r == 0 &&
+            pulse::ui::ExtensionPanelTitleColor(tone, black, black, white).r == 1,
             "extreme accent titles fall back to readable foreground");
-        check(pulse::ui::ExtensionPanelTitleColor(tone, true, black, white, white).r == 1,
-            "high contrast title always uses host foreground");
         grouped_spec.groups.resize(1);
         grouped_spec.groups[0].buttons = {0, 1, 2, 3, 4, 5, 6, 7};
         check(panel.Show(owner.hwnd, grouped_spec, false, white, 1) &&

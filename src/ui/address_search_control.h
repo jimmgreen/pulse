@@ -6,9 +6,9 @@
 
 namespace pulse::ui {
 enum class AddressSearchPart { None, Field, Scope, Mode, Options, Close };
-inline D2D1_COLOR_F AddressSearchHostedFill(const Theme& theme, bool high_contrast) {
+inline D2D1_COLOR_F AddressSearchHostedFill(const Theme& theme) {
     // The hosted-edit branch of Painter::DrawTextFieldFrame uses these tokens.
-    return high_contrast ? theme.fill_input : theme.fill_input_focus;
+    return theme.fill_input_focus;
 }
 struct AddressSearchControlState {
     bool focused = true, current = false, content = false;

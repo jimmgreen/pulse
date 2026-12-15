@@ -45,7 +45,7 @@ bool DrawGallery(Compositor& compositor, bool dark, bool high_contrast,
     dc->SetTransform(D2D1::Matrix3x2F::Scale(canvas_scale, canvas_scale));
     dc->BeginDraw();
     dc->Clear(theme.bg);
-    painter.BeginFrame(theme, high_contrast);
+    painter.BeginFrame(theme);
     painter.DrawText(high_contrast ? L"QFluent visual contract - high contrast"
                                    : dark ? L"QFluent visual contract - dark"
                                           : L"QFluent visual contract - light",
@@ -211,7 +211,7 @@ bool DrawCompositeGallery(Compositor& compositor, bool dark, bool high_contrast,
     dc->SetTransform(D2D1::Matrix3x2F::Scale(canvas_scale, canvas_scale));
     dc->BeginDraw();
     dc->Clear(theme.bg);
-    painter.BeginFrame(theme, high_contrast);
+    painter.BeginFrame(theme);
     const D2D1_COLOR_F toolbar_fill = high_contrast ? theme.bg
                                       : dark ? HexColor(0x171717) : HexColor(0xF3F3F3);
     const D2D1_COLOR_F sidebar_fill = high_contrast ? theme.bg

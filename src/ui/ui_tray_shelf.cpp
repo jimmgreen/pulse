@@ -77,10 +77,10 @@ struct ShelfPalette {
     D2D1_COLOR_F folder;
 };
 
-ShelfPalette MakeShelfPalette(bool dark, bool hc, const Theme& theme, bool glass = false,
+ShelfPalette MakeShelfPalette(bool dark, const Theme& theme, bool glass = false,
                               bool compact_strip = false) {
     ShelfPalette p{};
-    glass = glass && !hc;
+    glass = glass;
     p.acc = glass ? GlassPrimaryCtaFill(theme.accent, false, false, true, dark) : theme.accent;
     p.acc.a = 1.0f;
     p.acc2 = glass ? GlassAccentInk(theme.accent, dark) : Mix(p.acc, Rgba(0xFFFFFF), dark ? 0.30f : 0.0f);
@@ -89,19 +89,6 @@ ShelfPalette MakeShelfPalette(bool dark, bool hc, const Theme& theme, bool glass
     p.warn = Rgba(0xF2A93B);
     p.on_acc = glass ? AutoAccentText(p.acc) : Rgba(0xFFFFFF);
     p.folder = Rgba(0xF5B942);
-    if (hc) {
-        p.tray = theme.surface_flyout;
-        p.edge = theme.text;
-        p.strong = theme.text;
-        p.text = theme.text;
-        p.sub = theme.text_secondary;
-        p.faint = theme.text_secondary;
-        p.chip = theme.fill_hover;
-        p.chip_hot = theme.fill_selected;
-        p.ib_hot = theme.fill_hover;
-        p.kbd = theme.fill_hover;
-        return p;
-    }
     if (glass) {
         p.tray = compact_strip
             ? (dark ? Rgba(0x0E131D, 0.26f) : Rgba(0xFFFFFF, 0.32f))
@@ -414,7 +401,7 @@ void MainRenderer::DrawTrayShelfLayer(const WindowViewModel& vm, int stage, cons
     // LiquidGlassUI 控件（拖放盆）只要本帧的玻璃样式在就能画，不跟着侧栏的玻璃面板模式走。
     const bool lg_kit = glass_style_.Active();
     const bool strip_stage = stage == static_cast<int>(TrayStage::Strip);
-    const ShelfPalette p = MakeShelfPalette(dark, false, theme, glass, strip_stage);
+    const ShelfPalette p = MakeShelfPalette(dark, theme, glass, strip_stage);
     const float s = scale_;
     const TrayShelfGeom g = TrayShelfGeometry(d, rc, s,
         [this](const std::wstring& t, bool compact_text) { return ShelfMeasure(t, compact_text); });
@@ -732,7 +719,7 @@ void MainRenderer::DrawTrayShelfLayer(const WindowViewModel& vm, int stage, cons
     // Row 1: actions. Expand / tear off show while the card is hovered; ✕ always.
     auto xb = [&](const D2D1_RECT_F& r, ShelfIcon icon, bool is_hot, float px, bool danger) {
         if (is_hot) fill(r, ShelfCap(r), p.ib_hot);
-        DrawShelfIcon(dc, B(is_hot ? (danger && true ? Rgba(0xD9534F) : p.strong) : p.faint), icon, r, px);
+        DrawShelfIcon(dc, B(is_hot ? (danger ? Rgba(0xD9534F) : p.strong) : p.faint), icon, r, px);
     };
     if (card_hot) {
         xb(g.expand, ShelfIcon::List, hot(TrayShelfHit::Expand), 12.0f * s, false);
@@ -845,7 +832,7 @@ void MainRenderer::DrawShelfClip(const WindowViewModel& vm, const D2D1_RECT_F& r
     IDWriteFactory2* dw = compositor_->DwriteFactory();
     const TrayDeckView& d = vm.tray_deck;
     const bool dark = ThemeIsDark(theme);
-    const ShelfPalette p = MakeShelfPalette(dark, false, theme, painter_.GlassMode());
+    const ShelfPalette p = MakeShelfPalette(dark, theme, painter_.GlassMode());
     const float s = scale_;
     ComPtr<ID2D1SolidColorBrush> br;
     dc->CreateSolidColorBrush(p.acc, &br);
@@ -897,7 +884,7 @@ void MainRenderer::DrawTrayOpen(const WindowViewModel& vm, const D2D1_RECT_F& rc
     IDWriteFactory2* dw = compositor_->DwriteFactory();
     const TrayDeckView& d = vm.tray_deck;
     const bool dark = ThemeIsDark(theme);
-    const ShelfPalette p = MakeShelfPalette(dark, false, theme, painter_.GlassMode());
+    const ShelfPalette p = MakeShelfPalette(dark, theme, painter_.GlassMode());
     const float s = scale_;
     const TrayOpenGeom g = TrayOpenGeometry(d, rc, s,
         [this](const std::wstring& t, bool compact_text) { return ShelfMeasure(t, compact_text); });
@@ -1131,7 +1118,7 @@ void MainRenderer::DrawTrayCompareCard(const WindowViewModel& vm, const Theme& t
     const bool optical = DrawInFrameFlyout(g.box, r, surface);
     if (optical) dark = ThemeIsDark(surface);
     else fill(g.box, r, (dark ? Rgba(0x1D222E) : Rgba(0xFFFFFF)));
-    const ShelfPalette p = MakeShelfPalette(dark, false, surface, optical || painter_.GlassMode());
+    const ShelfPalette p = MakeShelfPalette(dark, surface, optical || painter_.GlassMode());
     dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(g.box.left + 0.5f, g.box.top + 0.5f, g.box.right - 0.5f,
         g.box.bottom - 0.5f), r, r), B(dark ? Rgba(0xFFFFFF, 0.08f) : Rgba(0x000000, 0.10f)), 1.0f);
     const TrayCompareView& cv = d.compare;

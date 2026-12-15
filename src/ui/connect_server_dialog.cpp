@@ -297,7 +297,7 @@ private:
         }
         if (!compositor_.Dc()) return;
         Theme theme = MakeTheme(dark_, accent_);
-        pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, false, backdrop_enabled_, scale_);
+        pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, backdrop_enabled_, scale_);
 
         painter_.DrawText(spec_.title, Rect(scale_, 16, 0, 400, kTitleH), compositor_.SmallFormat(), theme.text);
         glass::ControlState close_state{};

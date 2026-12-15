@@ -544,7 +544,7 @@ void GitBranchPopup::OnClick(const Hit& hit, float x, float y) {
         break;
     case HitKind::ListBar: {
         glass::ScrollbarSpec bar{list_rc_, scroll_y_, list_rc_.bottom - list_rc_.top, list_content_h_};
-        const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_, false);
+        const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_);
         drag_bar_ = true;
         drag_grab_ = glass::ScrollbarGrabOffset(thumb.top, thumb.bottom - thumb.top, y);
         SetCapture(hwnd_);
@@ -661,7 +661,7 @@ void GitBranchPopup::Render() {
     if (!brush_.get()) dc->CreateSolidColorBrush(theme.text, &brush_);
     painter_.SetCompositor(&compositor_);
     painter_.SetScale(s);
-    const bool painter_ok = painter_.BeginFrame(theme, false);
+    const bool painter_ok = painter_.BeginFrame(theme);
 
     auto text_at = [&](std::wstring_view txt, const D2D1_RECT_F& rc, IDWriteTextFormat* fmt, const D2D1_COLOR_F& col) {
         if (!fmt || txt.empty() || rc.right <= rc.left) return;
@@ -981,7 +981,7 @@ LRESULT GitBranchPopup::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam
         const float y = static_cast<float>(GET_Y_LPARAM(lparam));
         if (drag_bar_) {
             glass::ScrollbarSpec bar{list_rc_, scroll_y_, list_rc_.bottom - list_rc_.top, list_content_h_};
-            const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_, false);
+            const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_);
             const float max_offset = (std::max)(0.0f, list_content_h_ - (list_rc_.bottom - list_rc_.top));
             ScrollTo(glass::ScrollbarDragOffset(list_rc_.top, list_rc_.bottom - list_rc_.top,
                                                  thumb.bottom - thumb.top, max_offset, y, drag_grab_));

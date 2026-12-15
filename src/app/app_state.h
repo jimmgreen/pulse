@@ -629,7 +629,6 @@ struct AppState : AppCoreOwner {
     int shot_group = 0;   // --shot-group N: group the shot folder (1 name .. 6 location)
     bool shot_details_multi = false;
     float shot_scale_override = 0.0f;
-    bool shot_high_contrast = false;
 
     HWND hwndAddressEdit = nullptr;
     std::shared_ptr<AddressPathOpen> addressPathOpen;

@@ -668,8 +668,7 @@ void QuickPreviewWindow::DrawPlayback(ID2D1DeviceContext* dc, ID2D1SolidColorBru
     if (!HasPlayback() || !dc || !brush) return;
     if (kVideoChrome) {
         const auto state = video_.Snapshot();
-        const bool picture = video_.active() && !VideoPreview::IsAudio(item_.path) && state.ready &&
-            SUCCEEDED(state.error) && !CodecCardVisible(state) && !Palette().high_contrast;
+        const bool picture = video_.active() && !VideoPreview::IsAudio(item_.path) && state.ready && SUCCEEDED(state.error) && !CodecCardVisible(state);
         if (!picture && !Immersive()) {   // the photo viewer is dark: light ink as on video
             DrawPlaybackChrome(dc, brush);
             return;

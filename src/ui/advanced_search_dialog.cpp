@@ -177,19 +177,8 @@ struct Pal {
     D2D1_COLOR_F accent, accent_soft, accent_line, card, solid, sheet, line, line2, text, text2, text3, hover, danger;
 };
 
-Pal MakePal(bool dark, bool high_contrast, const Theme& theme, bool glass) {
+Pal MakePal(bool dark, const Theme& theme, bool glass) {
     Pal p{};
-    if (high_contrast) {
-        p.card = p.solid = p.sheet = theme.bg;
-        p.line = p.line2 = theme.text;
-        p.text = p.text2 = p.text3 = theme.text;
-        p.hover = Alpha(theme.text, 0.15f);
-        p.accent = theme.accent;
-        p.accent_soft = theme.bg;
-        p.accent_line = theme.accent;
-        p.danger = theme.danger;
-        return p;
-    }
     if (!dark) {
         p.card = Hex(0xffffff); p.sheet = Hex(0xeef0ec); p.line = Hex(0xe3e4dd); p.line2 = Hex(0xecede7);
         p.text = Hex(0x1f2328); p.text2 = Hex(0x5b626c); p.text3 = Hex(0x8d939b); p.hover = Hex(0xe9ebe4);
@@ -1298,12 +1287,12 @@ private:
         Theme theme = MakeTheme(dark_, accent_);
         painter_.SetCompositor(&compositor_);
         painter_.SetScale(scale_);
-        BeginSurface(compositor_, painter_, theme, dark_, false, backdrop_, scale_);
+        BeginSurface(compositor_, painter_, theme, dark_, backdrop_, scale_);
 
         EnsureFormats();
         const bool eff_dark = dialog_glass::HasOpticalPixels(hwnd_)
             ? (0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f) : dark_;
-        pal_ = MakePal(eff_dark, false, theme, backdrop_ && IsAcrylicBackdrop(hwnd_));
+        pal_ = MakePal(eff_dark, theme, backdrop_ && IsAcrylicBackdrop(hwnd_));
         auto& glass = painter_.Glass();
         if (glass.Active()) {
             pal_.text = theme.text;

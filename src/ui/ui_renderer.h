@@ -98,7 +98,7 @@ public:
     // The hover preview card, over everything Render drew (ui_hover_preview.cpp).
     // Also stops the card's video when the view is no longer visible.
     void DrawHoverPreview(const HoverPreviewView& view, const D2D1_RECT_F& client,
-                          const Theme& theme, bool high_contrast);
+                          const Theme& theme);
     // The hover tooltip box. Render draws it as its last overlay; a host that
     // paints its own chrome over Render calls this after that chrome.
     void DrawTooltip(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
@@ -2279,7 +2279,7 @@ private:
     bool hover_bench_ = false;                 // --bench-hover owns the cache and player
     // A folder's card (ui_hover_preview.cpp), and where the last card went.
     void DrawHoverFolderCard(const HoverPreviewView& view, const D2D1_RECT_F& client,
-                             const Theme& theme, bool high_contrast);
+                             const Theme& theme);
     D2D1_RECT_F hover_card_rect_{}, hover_list_rect_{};
     RECT hover_embedded_archive_rect_{};
     D2D1_COLOR_F hover_embedded_archive_surface_{};

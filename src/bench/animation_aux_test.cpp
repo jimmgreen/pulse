@@ -404,16 +404,16 @@ struct AnimationAuxProbe {
                 hover.path = output.wstring(); hover.name = L"Loading folder"; hover.type_text = L"Folder";
                 hover.anchor = D2D1::RectF(10, 10, 90, 35); hover.pointer = D2D1::Point2F(20, 20);
                 dc->BeginDraw(); dc->Clear(theme.bg);
-                renderer.DrawHoverPreview(hover, D2D1::RectF(0, 0, 760, 760), theme, false);
+                renderer.DrawHoverPreview(hover, D2D1::RectF(0, 0, 760, 760), theme);
                 Check(SUCCEEDED(dc->EndDraw()), "production hover loading card draws");
                 Pump(200);
                 dc->BeginDraw(); dc->Clear(theme.bg);
-                renderer.DrawHoverPreview(hover, D2D1::RectF(0, 0, 760, 760), theme, false);
+                renderer.DrawHoverPreview(hover, D2D1::RectF(0, 0, 760, 760), theme);
                 dc->EndDraw();
                 std::printf("METRIC phase=hover-folder-loading next_frame_ms=%u\n", renderer.HoverPreviewFrameMs());
                 Check(comp.SaveSnapshot((output / L"hover-loading.png").c_str()), "save actual hover loading card snapshot");
                 hover.visible = false;
-                dc->BeginDraw(); renderer.DrawHoverPreview(hover, area, theme, false); dc->EndDraw();
+                dc->BeginDraw(); renderer.DrawHoverPreview(hover, area, theme); dc->EndDraw();
                 Check(renderer.HoverPreviewFrameMs() == 0, "hidden hover stops requesting frames");
                 renderer.SetCompositor(nullptr);
             }

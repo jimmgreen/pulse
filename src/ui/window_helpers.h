@@ -78,7 +78,7 @@ UINT CenterOwnedWindowDip(HWND hwnd, HWND owner, float width_dip, float height_d
 
 enum class DialogOpticalPlate { Adaptive, Stable };
 void BeginSurface(Compositor& compositor, glass::Painter& painter,
-                  Theme& theme, bool dark, bool high_contrast,
+                  Theme& theme, bool dark,
                   bool backdrop_enabled, float scale,
                   DialogOpticalPlate optical_plate = DialogOpticalPlate::Adaptive);
 void EndSurface(Compositor& compositor);

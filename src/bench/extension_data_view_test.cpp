@@ -171,7 +171,7 @@ void Render(const std::filesystem::path& output, bool dark, float scale) {
                 if (recovered) {
                     recovered->BeginDraw();
                     recovered->Clear(high_contrast.bg);
-                    painter.BeginFrame(high_contrast, true);
+                    painter.BeginFrame(high_contrast);
                     view.Draw(painter, compositor, high_contrast, state);
                     const auto draw_result = recovered->EndDraw();
                     if (FAILED(draw_result)) std::printf("recovered draw HRESULT=0x%08lX\n", static_cast<unsigned long>(draw_result));

@@ -139,35 +139,4 @@ void FillChromeTabAccent(ID2D1DeviceContext* dc, ID2D1Brush* brush,
     dc->PopLayer();
 }
 
-void FillRoundedAccent(ID2D1DeviceContext* dc, ID2D1Brush* brush,
-                       const D2D1_RECT_F& bounds, float radius,
-                       float thickness, AccentEdge edge) {
-    if (!dc || !brush || thickness < 0.5f) return;
-    const float w = bounds.right - bounds.left;
-    const float h = bounds.bottom - bounds.top;
-    if (w < 2.0f || h < 2.0f) return;
-
-    ComPtr<ID2D1Factory> factory;
-    dc->GetFactory(&factory);
-    if (!factory.get()) return;
-
-    const float r = (std::min)({ radius, w * 0.5f, h * 0.5f });
-    ComPtr<ID2D1RoundedRectangleGeometry> mask;
-    if (FAILED(factory->CreateRoundedRectangleGeometry(
-            D2D1::RoundedRect(bounds, r, r), &mask))) {
-        return;
-    }
-
-    D2D1_RECT_F strip = bounds;
-    if (edge == AccentEdge::Left) {
-        strip.right = bounds.left + thickness;
-    } else {
-        strip.bottom = bounds.top + thickness;
-    }
-    dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), mask.get(),
-        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE), nullptr);
-    dc->FillRectangle(strip, brush);
-    dc->PopLayer();
-}
-
 } // namespace pulse::ui

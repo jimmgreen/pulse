@@ -4474,7 +4474,7 @@ private:
         return EditForeground();
     }
     bool OpticalEditSurface() const {
-        return picker_material_ != PickerWindowGlass::Mode::Solid && true;
+        return picker_material_ != PickerWindowGlass::Mode::Solid;
     }
     // Child HWND presentation is opaque. Only the parent compositor may
     // combine transparent text pixels with the actual optical pixels below.
@@ -6695,7 +6695,7 @@ private:
         Invalidate();
     }
 
-    void DrawIncomingDropzone(const Theme& theme, bool hc) {
+    void DrawIncomingDropzone(const Theme& theme) {
         if (incoming_dropzone_sources_.empty()) return;
         auto* dc = compositor_.Dc();
         if (!dc) return;
@@ -6704,7 +6704,7 @@ private:
         const auto zone = D2D1::RectF(list.left + inset, list.top + inset, list.right - inset, list.bottom - inset);
         if (zone.right - zone.left < 120.0f * scale_ || zone.bottom - zone.top < 80.0f * scale_) return;
         const float r = 8.0f * scale_;
-        painter_.FillRoundedRect(zone, r, hc ? theme.bg : WithAlpha(theme.accent, dark_ ? 0.14f : 0.08f));
+        painter_.FillRoundedRect(zone, r, WithAlpha(theme.accent, dark_ ? 0.14f : 0.08f));
         ComPtr<ID2D1StrokeStyle> dash;
         ComPtr<ID2D1Factory> factory;
         dc->GetFactory(&factory);
@@ -6714,7 +6714,7 @@ private:
             factory->CreateStrokeStyle(props, nullptr, 0, &dash);
         }
         ComPtr<ID2D1SolidColorBrush> accent_brush;
-        if (SUCCEEDED(dc->CreateSolidColorBrush(hc ? theme.text : theme.accent, &accent_brush))) {
+        if (SUCCEEDED(dc->CreateSolidColorBrush(theme.accent, &accent_brush))) {
             dc->DrawRoundedRectangle(D2D1::RoundedRect(zone, r, r), accent_brush.get(), std::max(2.0f, 2.0f * scale_), dash.get());
         }
         std::wstring title;
@@ -6740,10 +6740,10 @@ private:
         const float cy = (zone.top + zone.bottom) * 0.5f;
         const auto card = D2D1::RectF(cx - card_w * 0.5f, cy - card_h * 0.5f, cx + card_w * 0.5f, cy + card_h * 0.5f);
         painter_.FillRoundedRect(card, 10.0f * scale_, theme.surface_card);
-        painter_.StrokeRoundedRect(card, 10.0f * scale_, hc ? theme.text : theme.stroke_card, std::max(1.0f, scale_));
-        painter_.DrawGlyph(L"\xE73E", {cx - 12.0f * scale_, card.top + 8.0f * scale_, cx + 12.0f * scale_, card.top + 32.0f * scale_}, hc ? theme.text : theme.accent);
+        painter_.StrokeRoundedRect(card, 10.0f * scale_, theme.stroke_card, std::max(1.0f, scale_));
+        painter_.DrawGlyph(L"\xE73E", {cx - 12.0f * scale_, card.top + 8.0f * scale_, cx + 12.0f * scale_, card.top + 32.0f * scale_}, theme.accent);
         painter_.DrawText(title, {card.left + 12.0f * scale_, card.top + 34.0f * scale_, card.right - 12.0f * scale_, card.top + 56.0f * scale_},
-                          compositor_.HeaderFormat(), hc ? theme.text : theme.accent, glass::HorizontalAlignment::Center);
+                          compositor_.HeaderFormat(), theme.accent, glass::HorizontalAlignment::Center);
         painter_.DrawText(sub, {card.left + 12.0f * scale_, card.top + 58.0f * scale_, card.right - 12.0f * scale_, card.bottom - 6.0f * scale_},
                           compositor_.SmallFormat(), theme.text_secondary, glass::HorizontalAlignment::Center);
     }
@@ -6799,9 +6799,9 @@ private:
         picker_frame_tick_ = previous_tick;
     }
 
-    void DrawPickerFrame(const Theme& theme, bool hc, float filter_t, bool optical) {
+    void DrawPickerFrame(const Theme& theme, float filter_t, bool optical) {
         SyncDetailsPreview();
-        painter_.BeginFrame(theme, hc);
+        painter_.BeginFrame(theme);
         UpdateSummary();
         SyncOpenDropDown();
         chrome_.filter_turn = filter_motion_from_ +
@@ -6810,12 +6810,12 @@ private:
         PULSE_PICKER_TRACE_POINT("chrome-before");
         RefreshChromeLayout();
         if (filename_edit_ && (IsWindowVisible(filename_edit_) != FALSE) != (chrome_.selected_names.empty())) PlaceEdits();
-        DrawIncomingDropzone(theme, hc);
+        DrawIncomingDropzone(theme);
         chrome_.adaptive_ink = adaptive_glass_active_ ? &adaptive_ink_ : nullptr;
         chrome_.adaptive_hint_light = adaptive_hint_light_;
         chrome_.optical_glass = optical;
         chrome_.out_filename_scrim = &filename_scrim_;
-        DrawPickerChrome(compositor_, painter_, theme, chrome_, chrome_layout_, hc);
+        DrawPickerChrome(compositor_, painter_, theme, chrome_, chrome_layout_);
         DrawCustom(theme);
         PULSE_PICKER_TRACE_POINT("chrome-after");
         PULSE_PICKER_TRACE_POINT("painted-edits-before");
@@ -6827,11 +6827,11 @@ private:
             jump_.forget_hover = chrome_.hover >= kPickJumpForgetBase && chrome_.hover < kPickJumpForgetEnd ? chrome_.hover - kPickJumpForgetBase : -1;
             jump_layout_ = LayoutPickerJump(jump_, address_editing_ ? renderer_.SearchBarRect(Width()) : renderer_.AddressBarRect(Width()), Width(),
                                             chrome_layout_.footer.top - 8.0f * scale_, scale_);
-            DrawPickerJump(compositor_, painter_, theme, jump_, jump_layout_, hc);
+            DrawPickerJump(compositor_, painter_, theme, jump_, jump_layout_);
         } else jump_layout_ = {};
         auto hover_bounds = RendererRect();
         hover_bounds.bottom = chrome_layout_.footer.top;
-        renderer_.DrawHoverPreview(hover_preview_.view, hover_bounds, theme, hc);
+        renderer_.DrawHoverPreview(hover_preview_.view, hover_bounds, theme);
         if (!jump_.open && !menu_.IsOpen() && !hover_preview_.view.visible) renderer_.DrawTooltip(vm_, RendererRect(), theme);
         if (hover_preview_.view.visible) {
             const UINT interval = renderer_.HoverPreviewFrameMs();
@@ -6921,7 +6921,7 @@ private:
         dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
         const Theme theme = MakeTheme(dark_, accent_);
         picker_material_ = !basic_picker_rendering_ && spec_.window_effect == WindowEffect::LiquidGlass
-            ? picker_glass_.Draw(compositor_, spec_.window_glass, spec_.glass_background_image, scale_, dark_, false, spec_.pulse_painted_plain_child)
+            ? picker_glass_.Draw(compositor_, spec_.window_glass, spec_.glass_background_image, scale_, dark_, spec_.pulse_painted_plain_child)
             : PickerWindowGlass::Mode::Solid;
         const bool optical = picker_material_ != PickerWindowGlass::Mode::Solid;
         renderer_.SetExternalGlassBackdrop(optical);
@@ -6999,7 +6999,7 @@ private:
         const auto motion_now = motion::NowMs();
         const float filter_t = filter_motion_start_ ? std::clamp(
             static_cast<float>(motion_now - filter_motion_start_) / 120.0f, 0.0f, 1.0f) : 1.0f;
-        if (!partial) DrawPickerFrame(theme, false, filter_t, optical);
+        if (!partial) DrawPickerFrame(theme, filter_t, optical);
         if (partial) dc->PopAxisAlignedClip();
         renderer_.SetFrameDamage(nullptr);
         PULSE_PICKER_TRACE_POINT("main-end-draw-before");
@@ -7200,7 +7200,7 @@ private:
         vm_.tooltip_text.clear();
         ResetSidebarTip();
         if (visible && hwnd_ && compositor_.Dc())
-            renderer_.DrawHoverPreview({}, RendererRect(), MakeTheme(dark_, accent_), false);
+            renderer_.DrawHoverPreview({}, RendererRect(), MakeTheme(dark_, accent_));
         return repaint;
     }
 

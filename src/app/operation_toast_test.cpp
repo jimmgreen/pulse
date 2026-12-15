@@ -109,7 +109,7 @@ bool RunOperationToastTest() {
             const auto theme = ui::MakeTheme(variant.dark, state->accentColor);
             state->renderer.Render(BuildVm(*state, false),
                 D2D1::RectF(0, 0, static_cast<float>(variant.width), static_cast<float>(variant.height)), theme);
-            state->notification_toast.Draw(state->compositor, theme, variant.scale, false);
+            state->notification_toast.Draw(state->compositor, theme, variant.scale);
             check(SUCCEEDED(dc->EndDraw()) && state->compositor.SaveSnapshot((output / (std::wstring(variant.name) + L".png")).c_str()),
                 "operation toast screenshot saved");
             const auto bounds = state->notification_toast.Bounds();
@@ -133,7 +133,7 @@ bool RunOperationToastTest() {
                 dc->Clear(D2D1::ColorF(0, 0.0f));
                 state->renderer.Render(BuildVm(*state, false),
                     D2D1::RectF(0, 0, static_cast<float>(variant.width), static_cast<float>(variant.height)), theme);
-                state->notification_toast.Draw(state->compositor, theme, variant.scale, false);
+                state->notification_toast.Draw(state->compositor, theme, variant.scale);
                 return SUCCEEDED(dc->EndDraw());
             };
             check(show_snack(true) && state->compositor.SaveSnapshot((output / (L"snack-" + std::wstring(variant.name) + L".png")).c_str()),

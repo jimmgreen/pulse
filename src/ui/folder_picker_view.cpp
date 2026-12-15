@@ -77,14 +77,14 @@ void DrawTinyText(Compositor& compositor, ID2D1DeviceContext* dc, float scale,
 }
 void DrawPickerKeycap(Compositor& compositor, ID2D1DeviceContext* dc, glass::Painter& painter,
                       const Theme& theme, float scale, const D2D1_RECT_F& r,
-                      std::wstring_view text, bool high_contrast, bool enabled = true) {
+                      std::wstring_view text, bool enabled = true) {
     if (r.right - r.left <= Dip(scale, 10.0f) || r.bottom <= r.top || text.empty()) return;
-    const D2D1_COLOR_F k_bg = high_contrast ? theme.bg : theme.surface_card;
-    const D2D1_COLOR_F k_bd = high_contrast ? theme.text : theme.stroke_card;
-    const D2D1_COLOR_F k_fg = high_contrast ? theme.text : (enabled ? theme.text_secondary : theme.text_disabled);
+    const D2D1_COLOR_F k_bg = theme.surface_card;
+    const D2D1_COLOR_F k_bd = theme.stroke_card;
+    const D2D1_COLOR_F k_fg = (enabled ? theme.text_secondary : theme.text_disabled);
     // A toned card follows the chip's local polarity; a badge lens inherits
     // the whole window's light/dark mode even over the opposite backdrop.
-    if (high_contrast || !painter.Glass().Widget(GlassWidget::Card, r, {.enabled = enabled}, theme.bg)) {
+    if (!painter.Glass().Widget(GlassWidget::Card, r, {.enabled = enabled}, theme.bg)) {
         painter.FillRoundedRect(r, Dip(scale, 4.0f), k_bg);
         painter.StrokeRoundedRect(r, Dip(scale, 4.0f), k_bd, std::max(1.0f, Dip(scale, 1.0f)));
     }
@@ -863,13 +863,12 @@ int HitTestPickerChrome(const FolderPickerChromeLayout& l, const FolderPickerChr
 }
 
 void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const Theme& theme,
-                      const FolderPickerChrome& c, const FolderPickerChromeLayout& l,
-                      bool high_contrast) {
+                      const FolderPickerChrome& c, const FolderPickerChromeLayout& l) {
     const float scale = l.scale;
     const float radius = Dip(scale, theme.radius_control);
-    const bool adaptive = c.adaptive_ink && c.adaptive_ink->Valid() && !high_contrast;
+    const bool adaptive = c.adaptive_ink && c.adaptive_ink->Valid();
     auto& glass = painter.Glass();
-    const bool native = !adaptive && !high_contrast && glass.Active();
+    const bool native = !adaptive && glass.Active();
     const bool dark_ui = 0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f;
     const float inv_scale = 1.0f / std::max(0.1f, scale);
     const D2D1_SIZE_F win_dip{std::max(1.0f, l.width * inv_scale), std::max(1.0f, l.height * inv_scale)};
@@ -939,7 +938,7 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
     };
     auto restore_painter = [&]() { painter.SetGlassRowTheme(theme); };
 
-    if (high_contrast || (c.frame_title_alpha >= 1.0f && c.frame_sheet_alpha >= 1.0f)) {
+    if ((c.frame_title_alpha >= 1.0f && c.frame_sheet_alpha >= 1.0f)) {
         if (!native || !glass.Draw(GlassPart::Shelf, l.title))
             painter.FillRoundedRect(l.title, 0, theme.surface_title);
         // 底栏是窗口面，不是玻璃板（板里的控件会被压成平面）。玻璃路径下露出和标题栏同一张
@@ -1001,7 +1000,7 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
         const StoreIcon icon = c.mode == PickerMode::Image ? StoreIcon::Image
                              : c.mode == PickerMode::File || c.mode == PickerMode::Save ? StoreIcon::File : StoreIcon::Folder;
         DrawStoreIcon(dc, icon, title_icon_rc,
-                      high_contrast ? theme.text : resolve_ink(title_icon_rc, AdaptiveInkRole::Accent).color, 1.4f);
+                      resolve_ink(title_icon_rc, AdaptiveInkRole::Accent).color, 1.4f);
         const std::wstring title_fit = FitEnd(compositor, compositor.TabActiveFormat(), c.title, l.close.left - Dip(scale, 54.0f));
         const D2D1_RECT_F title_rc = D2D1::RectF(Dip(scale, 46.0f), 0, l.close.left - Dip(scale, 8.0f), l.title.bottom);
         draw_adaptive_text(title_fit, title_rc, compositor.TabActiveFormat(), AdaptiveInkRole::Primary, theme.text);
@@ -1031,10 +1030,10 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
             const bool on = item.active;
             const bool hot = c.hover == id;
             const float chip_pill = (r.bottom - r.top) * 0.5f;
-            D2D1_COLOR_F chip_fill = on ? WithAlpha(theme.accent, high_contrast ? 0.0f : 0.10f)
+            D2D1_COLOR_F chip_fill = on ? WithAlpha(theme.accent, 0.10f)
                 : hot ? WithAlpha(theme.text, 0.06f) : theme.surface_card;
             D2D1_COLOR_F chip_stroke = on ? WithAlpha(theme.accent, 0.42f) : theme.stroke_card;
-            D2D1_COLOR_F ink = on && !high_contrast ? theme.accent : theme.text;
+            D2D1_COLOR_F ink = on ? theme.accent : theme.text;
             D2D1_COLOR_F chip_muted = theme.text_secondary;
             D2D1_COLOR_F chip_faint = WithAlpha(theme.text, 0.45f);
             Theme chip_theme = theme;
@@ -1062,7 +1061,7 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
             }
             float x = r.left + Dip(scale, 10.0f);
             const auto icon_box = D2D1::RectF(x, mid_y - Dip(scale, 6.5f), x + Dip(scale, 13.0f), mid_y + Dip(scale, 6.5f));
-            const D2D1_COLOR_F icon_col = on ? ink : (icon_kind == 2 ? (high_contrast ? theme.text : resolve_ink(icon_box, AdaptiveInkRole::Accent, chip_fill).color) : chip_muted);
+            const D2D1_COLOR_F icon_col = on ? ink : (icon_kind == 2 ? (resolve_ink(icon_box, AdaptiveInkRole::Accent, chip_fill).color) : chip_muted);
             if (icon_kind == 1) DrawCommandShape(dc, command_icons::Icon::History, icon_box, icon_col, 1.3f);
             else if (icon_kind == 2) painter.DrawGlyph(L"\xE8B7", icon_box, icon_col);
             else if (icon_kind == 3) painter.DrawGlyph(L"\xE943", icon_box, icon_col);
@@ -1074,7 +1073,7 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
                 const std::wstring key = OpenFolderKey(key_index);
                 const float kw = KeyWidth(painter, key_index);
                 const auto kr = D2D1::RectF(right_limit - kw, mid_y - Dip(scale, 9.0f), right_limit, mid_y + Dip(scale, 9.0f));
-                DrawPickerKeycap(compositor, dc, painter, chip_theme, scale, kr, key, high_contrast);
+                DrawPickerKeycap(compositor, dc, painter, chip_theme, scale, kr, key);
                 right_limit = kr.left - Dip(scale, 7.0f);
             } else {
                 right_limit -= Dip(scale, 4.0f);
@@ -1165,9 +1164,8 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
         if (!c.new_folder_text.empty() && l.new_folder.right > l.new_folder.left) {
             const auto nst = StateFor(c, kPickNewFolder);
             const float nr = Dip(scale, 6.0f);
-            D2D1_COLOR_F nbg = high_contrast ? theme.bg
-                : nst.pressed ? theme.fill_pressed : nst.hovered ? theme.fill_hover : theme.surface_card;
-            D2D1_COLOR_F nstroke = high_contrast ? theme.text : theme.stroke_card;
+            D2D1_COLOR_F nbg = nst.pressed ? theme.fill_pressed : nst.hovered ? theme.fill_hover : theme.surface_card;
+            D2D1_COLOR_F nstroke = theme.stroke_card;
             Theme nf_theme = theme;
             if (adaptive) {
                 const auto ns = resolve_surf(l.new_folder, 0.22f, 0.56f, 5.2f);
@@ -1184,7 +1182,7 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
             if (nst.keyboard_focus) painter.DrawFocusRing(l.new_folder, nr);
             const float n_cy = (l.new_folder.top + l.new_folder.bottom) * 0.5f;
             const float icon_sz = Dip(scale, 14.0f);
-            const D2D1_COLOR_F n_accent = high_contrast ? theme.text : resolve_ink(l.new_folder, AdaptiveInkRole::Accent, nbg).color;
+            const D2D1_COLOR_F n_accent = resolve_ink(l.new_folder, AdaptiveInkRole::Accent, nbg).color;
             if (l.new_folder_icon_only) {
                 const float cx = (l.new_folder.left + l.new_folder.right) * 0.5f;
                 DrawStoreIcon(dc, StoreIcon::NewFolder,
@@ -1199,7 +1197,7 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
                 if (l.new_folder_keycap && !c.new_folder_key.empty()) {
                     const float kw = KeycapWidth(painter, scale, c.new_folder_key);
                     const auto kr = D2D1::RectF(text_r - kw, n_cy - Dip(scale, 9.0f), text_r, n_cy + Dip(scale, 9.0f));
-                    DrawPickerKeycap(compositor, dc, painter, nf_theme, scale, kr, c.new_folder_key, high_contrast);
+                    DrawPickerKeycap(compositor, dc, painter, nf_theme, scale, kr, c.new_folder_key);
                     text_r = kr.left - Dip(scale, 6.0f);
                 }
                 const float tx = ix + icon_sz + Dip(scale, 6.0f);
@@ -1215,7 +1213,7 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
     }
 
     if (l.pulse_band.right > l.pulse_band.left) {
-        if (high_contrast || (c.frame_title_alpha >= 1.0f && c.frame_sheet_alpha >= 1.0f)) {
+        if ((c.frame_title_alpha >= 1.0f && c.frame_sheet_alpha >= 1.0f)) {
             painter.FillRoundedRect(l.pulse_band, 0, theme.surface_sheet);
         }
         // Real Pulse logo bitmap (.pband .logo, 18x18 DIP) outside .pgrp on the far left.
@@ -1229,8 +1227,8 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
         // Compact content-hugging .pgrp card framing caption + file chips + action button.
         if (l.pulse_card.right > l.pulse_card.left && l.pulse_card.bottom > l.pulse_card.top &&
             !(native && glass.Widget(GlassWidget::Card, l.pulse_card, {}))) {
-            painter.FillRoundedRect(l.pulse_card, Dip(scale, 8.0f), high_contrast ? theme.bg : theme.surface_card);
-            painter.StrokeRoundedRect(l.pulse_card, Dip(scale, 8.0f), high_contrast ? theme.text : theme.stroke_card, std::max(1.0f, Dip(scale, 1.0f)));
+            painter.FillRoundedRect(l.pulse_card, Dip(scale, 8.0f), theme.surface_card);
+            painter.StrokeRoundedRect(l.pulse_card, Dip(scale, 8.0f), theme.stroke_card, std::max(1.0f, Dip(scale, 1.0f)));
         }
         // Caption (.pgrp .gt): 12px secondary text + optional muted folder suffix (.gt .q).
         if (l.pulse_caption.right > l.pulse_caption.left) {
@@ -1246,7 +1244,7 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
                     const std::wstring suffix = L" \x00B7 " + c.pulse_folder;
                     painter.DrawText(FitEnd(compositor, compositor.SmallFormat(), suffix, l.pulse_caption.right - suf_x),
                         D2D1::RectF(suf_x, l.pulse_caption.top, l.pulse_caption.right, l.pulse_caption.bottom),
-                        compositor.SmallFormat(), high_contrast ? theme.text_secondary : WithAlpha(theme.text, 0.48f));
+                        compositor.SmallFormat(), WithAlpha(theme.text, 0.48f));
                 }
             } else {
                 painter.DrawText(FitEnd(compositor, compositor.SmallFormat(), c.pulse_caption,
@@ -1287,8 +1285,8 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
             item_state.selected = item_sel;
             if (!native || !glass.Widget(GlassWidget::MenuItem, r, item_state, theme.accent)) {
                 if (item_sel) {
-                    painter.FillRoundedRect(r, chip_r, high_contrast ? theme.fill_selected : WithAlpha(theme.accent, 0.10f));
-                    painter.StrokeRoundedRect(r, chip_r, high_contrast ? theme.accent : WithAlpha(theme.accent, 0.42f), std::max(1.0f, Dip(scale, 1.0f)));
+                    painter.FillRoundedRect(r, chip_r, WithAlpha(theme.accent, 0.10f));
+                    painter.StrokeRoundedRect(r, chip_r, WithAlpha(theme.accent, 0.42f), std::max(1.0f, Dip(scale, 1.0f)));
                 } else if (item_en && (st.hovered || st.pressed)) {
                     painter.FillRoundedRect(r, chip_r, st.pressed ? theme.fill_pressed : theme.fill_hover);
                 }
@@ -1306,8 +1304,8 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
             const float cy_i = (r.top + r.bottom) * 0.5f;
             const auto tile_rc = D2D1::RectF(r.left + Dip(scale, 4.0f), cy_i - tile_sz * 0.5f,
                                              r.left + Dip(scale, 4.0f) + tile_sz, cy_i + tile_sz * 0.5f);
-            const D2D1_COLOR_F tile_bg = high_contrast ? theme.text : WithAlpha(HexColor(pulse_ext_color(ext)), item_en ? 1.0f : 0.42f);
-            const D2D1_COLOR_F tile_fg = high_contrast ? theme.bg : WithAlpha(HexColor(0xFFFFFF), item_en ? 1.0f : 0.78f);
+            const D2D1_COLOR_F tile_bg = WithAlpha(HexColor(pulse_ext_color(ext)), item_en ? 1.0f : 0.42f);
+            const D2D1_COLOR_F tile_fg = WithAlpha(HexColor(0xFFFFFF), item_en ? 1.0f : 0.78f);
             painter.FillRoundedRect(tile_rc, Dip(scale, 4.0f), tile_bg);
             if (!ext.empty()) {
                 const float ext_dip = ext.size() >= 4 ? 6.0f : 7.0f;
@@ -1320,8 +1318,8 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
 
             const float tx = tile_rc.right + Dip(scale, 6.0f);
             const float text_max = std::max(0.0f, r.right - Dip(scale, 8.0f) - tx);
-            const D2D1_COLOR_F name_ink = !item_en ? (high_contrast ? theme.text_disabled : WithAlpha(theme.text, 0.42f))
-                : item_sel && !high_contrast ? theme.accent : theme.text;
+            const D2D1_COLOR_F name_ink = !item_en ? (WithAlpha(theme.text, 0.42f))
+                : item_sel ? theme.accent : theme.text;
             const auto text = FitEnd(compositor, compositor.FileNameFormat(), fname, text_max);
             painter.DrawText(text, D2D1::RectF(tx, r.top, r.right - Dip(scale, 8.0f), r.bottom),
                              compositor.FileNameFormat(), name_ink);
@@ -1351,12 +1349,7 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
             const float br = Dip(scale, 6.0f);
             D2D1_COLOR_F bg{}, fg{}, border{};
             bool draw_border = !pri;
-            if (high_contrast) {
-                bg = !ust.enabled ? theme.fill_input : pri ? theme.accent : (ust.hovered || ust.pressed ? theme.fill_hover : theme.bg);
-                fg = !ust.enabled ? theme.text_disabled : pri ? theme.accent_text : theme.text;
-                border = theme.text;
-                draw_border = true;
-            } else if (pri) {
+            if (pri) {
                 const AccentShades shades = DeriveAccentShades(theme.accent);
                 const bool dark_theme = 0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f;
                 bg = !ust.enabled ? WithAlpha(theme.accent, 0.45f)
@@ -1397,7 +1390,7 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
                                  compositor.SmallFormat(), fg);
             }
             const auto kr = D2D1::RectF(key_l, u_cy - kh * 0.5f, key_r, u_cy + kh * 0.5f);
-            DrawPickerKeycap(compositor, dc, painter, theme, scale, kr, L"Alt 0", high_contrast, ust.enabled);
+            DrawPickerKeycap(compositor, dc, painter, theme, scale, kr, L"Alt 0",ust.enabled);
         }
         painter.FillRoundedRect(D2D1::RectF(l.pulse_band.left, l.pulse_band.bottom - 1.0f,
             l.pulse_band.right, l.pulse_band.bottom), 0, theme.stroke_divider);
@@ -1419,9 +1412,8 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
         const float pill = (rect.bottom - rect.top) * 0.5f;
         const float line = std::max(1.0f, Dip(scale, 1.0f));
         const bool on = filter.checked;
-        D2D1_COLOR_F fill = high_contrast ? theme.bg : on ? WithAlpha(theme.accent, 0.12f) : theme.surface_card;
-        D2D1_COLOR_F border_col = high_contrast ? (on ? theme.accent : theme.text)
-            : on ? WithAlpha(theme.accent, 0.45f) : theme.stroke_card;
+        D2D1_COLOR_F fill = on ? WithAlpha(theme.accent, 0.12f) : theme.surface_card;
+        D2D1_COLOR_F border_col = on ? WithAlpha(theme.accent, 0.45f) : theme.stroke_card;
         D2D1_COLOR_F ink = on ? theme.accent : theme.text_secondary;
         D2D1_COLOR_F accent_col = theme.accent;
         if (adaptive) {
@@ -1507,11 +1499,11 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
             painter.FillRoundedRect(l.sort_sync, Dip(scale, 5.0f), st.pressed ? t.fill_selected : t.fill_hover);
         const D2D1_COLOR_F ink = adaptive
             ? resolve_ink(l.sort_sync, (st.hovered || c.sort_synced) ? AdaptiveInkRole::Primary : AdaptiveInkRole::Secondary).color
-            : ((st.hovered || c.sort_synced) && !high_contrast ? theme.text : theme.text_secondary);
+            : ((st.hovered || c.sort_synced) ? theme.text : theme.text_secondary);
         painter.DrawGlyph(L"\xE8CB", l.sort_sync, ink);
         if (c.sort_synced && dc) {
             ID2D1SolidColorBrush* ab = nullptr;
-            if (SUCCEEDED(dc->CreateSolidColorBrush(high_contrast ? theme.text : t.accent, &ab))) {
+            if (SUCCEEDED(dc->CreateSolidColorBrush(t.accent, &ab))) {
                 dc->FillEllipse(D2D1::Ellipse({l.sort_sync.right - Dip(scale, 5.0f), l.sort_sync.top + Dip(scale, 5.0f)},
                                               Dip(scale, 2.6f), Dip(scale, 2.6f)), ab);
                 ab->Release();
@@ -1523,20 +1515,20 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
         st.selected = c.preview_toggle_on;
         const Theme t = zone_theme_for(l.preview_toggle);
         if (!(native && glass.Widget(GlassWidget::MenuItem, l.preview_toggle, st, st.selected ? t.accent : D2D1_COLOR_F{}))) {
-            if (st.selected && !high_contrast) {
+            if (st.selected) {
                 painter.FillRoundedRect(l.preview_toggle, Dip(scale, 5.0f), WithAlpha(t.accent, st.hovered ? 0.24f : 0.14f));
             } else if (st.hovered || st.pressed) {
                 painter.FillRoundedRect(l.preview_toggle, Dip(scale, 5.0f), st.pressed ? t.fill_selected : t.fill_hover);
             }
         }
-        const D2D1_COLOR_F ink = c.preview_toggle_on && !high_contrast ? t.accent
+        const D2D1_COLOR_F ink = c.preview_toggle_on ? t.accent
             : adaptive ? resolve_ink(l.preview_toggle, st.hovered ? AdaptiveInkRole::Primary : AdaptiveInkRole::Secondary).color
             : (st.hovered ? theme.text : theme.text_secondary);
         const float cx = (l.preview_toggle.left + l.preview_toggle.right) * 0.5f;
         const float cy = (l.preview_toggle.top + l.preview_toggle.bottom) * 0.5f;
         const auto box = D2D1::RectF(cx - Dip(scale, 7.0f), cy - Dip(scale, 5.5f), cx + Dip(scale, 7.0f), cy + Dip(scale, 5.5f));
         const float split_x = box.left + (box.right - box.left) * 0.62f;
-        if (c.preview_toggle_on && !high_contrast)
+        if (c.preview_toggle_on)
             painter.FillRoundedRect({split_x, box.top + Dip(scale, 1.0f), box.right - Dip(scale, 1.0f), box.bottom - Dip(scale, 1.0f)}, Dip(scale, 1.5f), WithAlpha(ink, 0.35f));
         painter.StrokeRoundedRect(box, Dip(scale, 2.0f), ink, std::max(1.0f, Dip(scale, 1.25f)));
         painter.FillRoundedRect({split_x, box.top, split_x + std::max(1.0f, Dip(scale, 1.2f)), box.bottom}, 0, ink);
@@ -1561,8 +1553,8 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
             const float prop_radius = Dip(scale, 6.0f);
             const float line = std::max(1.0f, Dip(scale, 1.0f));
             const bool lens = native && glass.Widget(GlassWidget::Button, r, state);
-            if (!lens) painter.FillRoundedRect(r, prop_radius, high_contrast ? theme.bg : theme.surface_card);
-            if (!lens && !high_contrast) {
+            if (!lens) painter.FillRoundedRect(r, prop_radius, theme.surface_card);
+            if (!lens) {
                 // One translucent fill running past the divider, then the opaque card takes the
                 // overrun back: square right corners without a doubled-alpha seam.
                 painter.FillRoundedRect(D2D1::RectF(lab.left, lab.top, lab.right + prop_radius, lab.bottom), prop_radius, WithAlpha(theme.text, 0.05f));
@@ -1570,11 +1562,11 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
             }
             if (!lens && (state.hovered || state.pressed)) painter.FillRoundedRect(r, prop_radius, state.pressed ? theme.fill_selected : theme.fill_hover);
             painter.FillRoundedRect(D2D1::RectF(lab.right, r.top + line, lab.right + line, r.bottom - line), 0, theme.stroke_divider);
-            if (!lens) painter.StrokeRoundedRect(r, prop_radius, high_contrast ? theme.text : theme.stroke_card, line);
+            if (!lens) painter.StrokeRoundedRect(r, prop_radius, theme.stroke_card, line);
             painter.DrawText(FitEnd(compositor, compositor.SmallFormat(), option.label, lab.right - lab.left - Dip(scale, 12.0f)),
                 D2D1::RectF(lab.left + Dip(scale, 8.0f), lab.top, lab.right - Dip(scale, 4.0f), lab.bottom),
                 compositor.SmallFormat(), theme.text_secondary);
-            const D2D1_COLOR_F ink = !option.enabled ? theme.text_disabled : option.add && !high_contrast ? theme.accent : theme.text;
+            const D2D1_COLOR_F ink = !option.enabled ? theme.text_disabled : option.add ? theme.accent : theme.text;
             float vx = val.left + Dip(scale, 9.0f);
             if (option.add) {
                 const float cy = (val.top + val.bottom) * 0.5f;
@@ -1607,7 +1599,7 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
         painter.DrawButton(spec);
         painter.DrawText(FitEnd(compositor, secondary_format, c.more_options_text,
             l.more_options_label.right - l.more_options_label.left), l.more_options_label, secondary_format,
-            high_contrast ? theme.text : theme.accent);  // HTML .morex: accent text
+            theme.accent);  // HTML .morex: accent text
         painter.DrawBadge({l.more_options_badge, count, glass::BadgeKind::Accent});
     }
 
@@ -1649,7 +1641,7 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
         for (size_t i = 0; i < l.selection_tags.size() && i < c.selected_names.size(); ++i) {
             const auto tag = l.selection_tags[i];
             D2D1_COLOR_F tag_bg = theme.surface_card;
-            D2D1_COLOR_F tag_bd = high_contrast ? theme.text : theme.stroke_divider;
+            D2D1_COLOR_F tag_bd = theme.stroke_divider;
             if (adaptive) {
                 const auto ts = resolve_surf(tag, 0.24f, 0.56f, 5.2f);
                 tag_bg = ts.veil_color;
@@ -1667,7 +1659,7 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
                 ext == L".xlsx" || ext == L".xls" ? 0x1F7A45 : ext == L".pptx" || ext == L".ppt" ? 0xC9542F : 0x2B6CC4;
             DrawStoreIcon(dc, folder_tag ? StoreIcon::Folder : picture ? StoreIcon::Image : StoreIcon::File,
                 D2D1::RectF(tag.left + Dip(scale, 6.0f), tag_mid - Dip(scale, 7.0f), tag.left + Dip(scale, 20.0f), tag_mid + Dip(scale, 7.0f)),
-                high_contrast ? theme.text : HexColor(file_color), 1.2f);
+                HexColor(file_color), 1.2f);
             const std::wstring source = i < c.selected_sources.size() ? c.selected_sources[i] : std::wstring();
             const bool tray = i < c.selected_from_tray.size() && c.selected_from_tray[i];
             float source_width = source.empty() ? 0 : std::min({Dip(scale, 100.0f),
@@ -1825,8 +1817,7 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
     const bool notice = !c.notice.empty();
     const std::wstring& line = notice ? c.notice : c.summary;
     if ((c.overwrite_pending || c.live_conflict) && l.conflict.right > l.conflict.left) {
-        painter.FillRoundedRect(l.conflict, Dip(scale, 7.0f), high_contrast ? theme.bg : WithAlpha(theme.danger, 0.08f));
-        if (high_contrast) painter.StrokeRoundedRect(l.conflict, Dip(scale, 7.0f), theme.danger, std::max(1.0f, Dip(scale, 1.0f)));
+        painter.FillRoundedRect(l.conflict, Dip(scale, 7.0f), WithAlpha(theme.danger, 0.08f));
         const float cy = (l.conflict.top + l.conflict.bottom) * 0.5f;
         DrawStoreIcon(dc, StoreIcon::Warn, D2D1::RectF(l.conflict.left + Dip(scale, 10.0f), cy - Dip(scale, 8.0f), l.conflict.left + Dip(scale, 26.0f), cy + Dip(scale, 8.0f)),
                       theme.danger, 1.4f);
@@ -1846,7 +1837,7 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
                          l.conflict_text, secondary_format, theme.text);
     if (!notice && !c.overwrite_pending && !c.live_conflict && !c.summary_warning.empty()) {
         const bool dark_bg = theme.bg.r + theme.bg.g + theme.bg.b < 1.5f;
-        const D2D1_COLOR_F ink = high_contrast ? theme.text : c.summary_warning_error ? theme.danger
+        const D2D1_COLOR_F ink = c.summary_warning_error ? theme.danger
             : HexColor(dark_bg ? 0xF2B85B : 0x9A5B00);
         const float mid_y = (l.summary.top + l.summary.bottom) * 0.5f;
         DrawStoreIcon(dc, StoreIcon::Warn, D2D1::RectF(l.summary.left + Dip(scale, 1.0f), mid_y - Dip(scale, 7.0f),
@@ -1866,7 +1857,7 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
         const float x0 = l.summary.left + Dip(scale, 22.0f);
         const float mid_y = (l.summary.top + l.summary.bottom) * 0.5f;
         DrawStoreIcon(dc, StoreIcon::Folder, D2D1::RectF(l.summary.left + Dip(scale, 1.0f), mid_y - Dip(scale, 7.0f), l.summary.left + Dip(scale, 15.0f), mid_y + Dip(scale, 7.0f)),
-                      high_contrast ? theme.text : HexColor(0xD8A43E), 1.3f);
+                      HexColor(0xD8A43E), 1.3f);
         const float lead_w = std::min(avail, typography::MeasureLine(&compositor, compositor.SmallFormat(), c.summary_lead));
         draw_adaptive_text(c.summary_lead, D2D1::RectF(x0, l.summary.top, x0 + lead_w + 1.0f, l.summary.bottom),
             compositor.SmallFormat(), AdaptiveInkRole::Secondary, theme.text_secondary, footer_scrim);
@@ -1888,7 +1879,7 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
         // HTML: ✓ 3 个文件 · 9.4 MB, the check in the accent where the folder icon sits otherwise.
         const float mid_y = (l.summary.top + l.summary.bottom) * 0.5f;
         DrawStoreIcon(dc, StoreIcon::Check, D2D1::RectF(l.summary.left + Dip(scale, 1.0f), mid_y - Dip(scale, 7.0f), l.summary.left + Dip(scale, 15.0f), mid_y + Dip(scale, 7.0f)),
-                      high_contrast ? theme.text : theme.accent, 1.6f);
+                      theme.accent, 1.6f);
         const float x0 = l.summary.left + Dip(scale, 22.0f);
         const float total = std::max(0.0f, l.summary.right - x0);
         const float summary_w = std::min(total, CaptionWidth(painter, scale, c.selection_summary));
@@ -1923,13 +1914,13 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
         const auto box = D2D1::RectF(l.tray_remove.left, cb_cy - cb_sz * 0.5f, l.tray_remove.left + cb_sz, cb_cy + cb_sz * 0.5f);
         if (!native || !glass.Widget(GlassWidget::Check, box, st, theme.accent)) {
             if (st.checked) {
-                painter.FillRoundedRect(box, Dip(scale, 4.0f), high_contrast ? theme.text : theme.accent);
+                painter.FillRoundedRect(box, Dip(scale, 4.0f), theme.accent);
                 DrawStoreIcon(dc, StoreIcon::Check, D2D1::RectF(box.left + Dip(scale, 2.5f), box.top + Dip(scale, 2.5f),
                                                                 box.right - Dip(scale, 2.5f), box.bottom - Dip(scale, 2.5f)),
-                              high_contrast ? theme.bg : theme.accent_text, 1.5f);
+                              theme.accent_text, 1.5f);
             } else {
                 painter.FillRoundedRect(box, Dip(scale, 4.0f), st.hovered ? theme.fill_hover : theme.surface_card);
-                painter.StrokeRoundedRect(box, Dip(scale, 4.0f), high_contrast ? theme.text : theme.stroke_card, std::max(1.0f, Dip(scale, 1.0f)));
+                painter.StrokeRoundedRect(box, Dip(scale, 4.0f), theme.stroke_card, std::max(1.0f, Dip(scale, 1.0f)));
             }
         }
         if (st.keyboard_focus) painter.DrawFocusRing(l.tray_remove, Dip(scale, 4.0f));
@@ -1987,8 +1978,7 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
     } else {
         painter.DrawButton({primary_rect, L"", {}, glass::ButtonKind::Primary, primary});
         const bool dark_theme = 0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f;
-        const D2D1_COLOR_F pfg = high_contrast ? (primary.enabled ? theme.accent_text : theme.text_disabled)
-            : !primary.enabled && native ? theme.text_disabled
+        const D2D1_COLOR_F pfg = !primary.enabled && native ? theme.text_disabled
             : !primary.enabled ? (dark_theme ? WithAlpha(HexColor(0xFFFFFF), 0.43f) : WithAlpha(HexColor(0xFFFFFF), 0.90f))
             : primary.pressed ? WithAlpha(theme.accent_text, 0.63f) : theme.accent_text;
         const auto ptext = FitEnd(compositor, compositor.TabActiveFormat(), c.primary_text, std::max(0.0f, primary_rect.right - primary_rect.left - Dip(scale, 16.0f)));
@@ -2090,23 +2080,21 @@ int HitTestPickerJumpForget(const std::vector<PickerJumpRow>& rows, const Picker
 }
 
 void DrawPickerJump(Compositor& compositor, glass::Painter& painter, const Theme& theme,
-                    const PickerJumpPanel& p, const PickerJumpLayout& l, bool high_contrast) {
+                    const PickerJumpPanel& p, const PickerJumpLayout& l) {
     if (!p.open || l.panel.right <= l.panel.left) return;
     auto* dc = compositor.Dc();
     const float scale = (l.panel.right - l.panel.left) > 0 ? painter.Scale() : 1.0f;
     const float radius = Dip(scale, 10.0f);
     // Flyout card: a soft shadow, the card, a hairline.
-    if (!high_contrast) {
-        for (int i = 3; i >= 1; --i) {
-            const float spread = Dip(scale, 3.0f * static_cast<float>(i));
-            painter.FillRoundedRect(D2D1::RectF(l.panel.left - spread, l.panel.top - spread * 0.3f, l.panel.right + spread, l.panel.bottom + spread * 1.4f),
-                                    radius + spread, D2D1::ColorF(0, 0, 0, 0.035f));
-        }
+    for (int i = 3; i >= 1; --i) {
+        const float spread = Dip(scale, 3.0f * static_cast<float>(i));
+        painter.FillRoundedRect(D2D1::RectF(l.panel.left - spread, l.panel.top - spread * 0.3f, l.panel.right + spread, l.panel.bottom + spread * 1.4f),
+                                radius + spread, D2D1::ColorF(0, 0, 0, 0.035f));
     }
     auto& glass = painter.Glass();
-    if (high_contrast || !glass.Widget(GlassWidget::Menu, l.panel, {})) {
-        painter.FillRoundedRect(l.panel, radius, high_contrast ? theme.bg : theme.surface_card);
-        painter.StrokeRoundedRect(l.panel, radius, high_contrast ? theme.text : theme.stroke_card, std::max(1.0f, Dip(scale, 1.0f)));
+    if (!glass.Widget(GlassWidget::Menu, l.panel, {})) {
+        painter.FillRoundedRect(l.panel, radius, theme.surface_card);
+        painter.StrokeRoundedRect(l.panel, radius, theme.stroke_card, std::max(1.0f, Dip(scale, 1.0f)));
     }
     const D2D1_COLOR_F faint = WithAlpha(theme.text, 0.45f);
     const StoreIcon group_icons[kJumpGroupCount] = {StoreIcon::Tabs, StoreIcon::Undo, StoreIcon::Star, StoreIcon::Pc, StoreIcon::Search, StoreIcon::NewFolder};
@@ -2149,11 +2137,11 @@ void DrawPickerJump(Compositor& compositor, glass::Painter& painter, const Theme
             painter.FillRoundedRect(D2D1::RectF(l.panel.left + 1.0f, r.top - Dip(scale, 3.0f), l.panel.right - 1.0f, r.top - Dip(scale, 2.0f)), 0, theme.stroke_divider);
         if ((on || hot) && !glass.Widget(GlassWidget::MenuItem, r, {.hovered = hot, .selected = on},
                                          on ? theme.accent : D2D1_COLOR_F{}))
-            painter.FillRoundedRect(r, Dip(scale, 7.0f), on ? WithAlpha(theme.accent, high_contrast ? 0.35f : 0.13f) : WithAlpha(theme.text, 0.05f));
+            painter.FillRoundedRect(r, Dip(scale, 7.0f), on ? WithAlpha(theme.accent, 0.13f) : WithAlpha(theme.text, 0.05f));
         const float cy = (r.top + r.bottom) * 0.5f;
         const auto icon = D2D1::RectF(r.left + Dip(scale, 12.0f), cy - Dip(scale, 8.0f), r.left + Dip(scale, 28.0f), cy + Dip(scale, 8.0f));
         const StoreIcon kind = row.group == kJumpCreate ? StoreIcon::NewFolder : row.file ? StoreIcon::File : StoreIcon::Folder;
-        const D2D1_COLOR_F kind_color = row.group == kJumpCreate || on ? theme.accent : high_contrast ? theme.text : HexColor(0xD8A43E);
+        const D2D1_COLOR_F kind_color = row.group == kJumpCreate || on ? theme.accent : HexColor(0xD8A43E);
         if (row.window && row.group != kJumpCreate) DrawWindowShape(painter, icon, kind_color, 1.4f);
         else DrawStoreIcon(dc, kind, icon, kind_color, 1.4f);
         // Right side: the remove button (hover), what Enter does (selected row) or the
@@ -2163,7 +2151,7 @@ void DrawPickerJump(Compositor& compositor, glass::Painter& painter, const Theme
         if (row.forgettable && (on || hot) && forget.right > forget.left) {
             if (static_cast<int>(i) == p.forget_hover &&
                 !glass.Widget(GlassWidget::Quiet, forget, {.hovered = true}))
-                painter.FillRoundedRect(forget, Dip(scale, 4.0f), WithAlpha(theme.text, high_contrast ? 0.25f : 0.09f));
+                painter.FillRoundedRect(forget, Dip(scale, 4.0f), WithAlpha(theme.text, 0.09f));
             const float fcx = (forget.left + forget.right) * 0.5f, fcy = (forget.top + forget.bottom) * 0.5f;
             DrawStoreIcon(dc, StoreIcon::Close, D2D1::RectF(fcx - Dip(scale, 5.0f), fcy - Dip(scale, 5.0f), fcx + Dip(scale, 5.0f), fcy + Dip(scale, 5.0f)),
                           static_cast<int>(i) == p.forget_hover ? theme.text : theme.text_secondary, 1.2f);
@@ -2174,8 +2162,8 @@ void DrawPickerJump(Compositor& compositor, glass::Painter& painter, const Theme
             const float aw = typography::MeasureLine(&compositor, compositor.SmallFormat(), action) + Dip(scale, 14.0f);
             const auto ar = D2D1::RectF(right - aw, cy - Dip(scale, 10.0f), right, cy + Dip(scale, 10.0f));
             if (!glass.Widget(GlassWidget::Badge, ar, {}, theme.accent))
-                painter.FillRoundedRect(ar, Dip(scale, 4.0f), high_contrast ? theme.text : theme.accent);
-            painter.DrawText(action, ar, compositor.SmallFormat(), high_contrast ? theme.bg : theme.accent_text, glass::HorizontalAlignment::Center);
+                painter.FillRoundedRect(ar, Dip(scale, 4.0f), theme.accent);
+            painter.DrawText(action, ar, compositor.SmallFormat(), theme.accent_text, glass::HorizontalAlignment::Center);
             right = ar.left - Dip(scale, 8.0f);
         } else if (!row.key.empty()) {
             const float kw = typography::MeasureLine(&compositor, compositor.SmallFormat(), row.key) + Dip(scale, 12.0f);
@@ -2205,7 +2193,7 @@ void DrawPickerJump(Compositor& compositor, glass::Painter& painter, const Theme
                 const float x0 = tx + typography::MeasureLine(&compositor, compositor.TextFormat(), std::wstring_view(name).substr(0, at));
                 const float x1 = tx + typography::MeasureLine(&compositor, compositor.TextFormat(), std::wstring_view(name).substr(0, at + lower_query.size()));
                 painter.FillRoundedRect(D2D1::RectF(x0 - 1.0f, name_r.top + Dip(scale, 2.0f), x1 + 1.0f, name_r.bottom - Dip(scale, 1.0f)), Dip(scale, 3.0f),
-                                        WithAlpha(theme.accent, high_contrast ? 0.4f : 0.2f));
+                                        WithAlpha(theme.accent, 0.2f));
             }
         }
         painter.DrawText(name, name_r, compositor.TextFormat(), theme.text);

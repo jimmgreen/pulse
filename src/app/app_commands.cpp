@@ -7559,7 +7559,7 @@ void SetThemeMode(AppState& s, int mode) {
     // Circular reveal (motion v2 "theme"): keep the frame the old theme
     // painted, then let the new one grow over it from the pointer.
     const ui::ThemeMode next = mode == 1 ? ui::ThemeMode::Light : mode == 2 ? ui::ThemeMode::Dark : ui::ThemeMode::Auto;
-    const bool reveal = s.hwnd && IsWindowVisible(s.hwnd) && !IsIconic(s.hwnd) && ui::motion::SystemAnimationsEnabled() && !s.shot_high_contrast && ui::ShouldUseDarkMode(next) != s.darkMode;
+    const bool reveal = s.hwnd && IsWindowVisible(s.hwnd) && !IsIconic(s.hwnd) && ui::motion::SystemAnimationsEnabled() && ui::ShouldUseDarkMode(next) != s.darkMode;
     if (reveal) {
         s.compositor.CaptureNextFrame();
         RedrawWindow(s.hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);

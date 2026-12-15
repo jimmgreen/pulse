@@ -187,8 +187,8 @@ struct QuickPreviewAuditTest {
         const auto draw = [&] {
             auto* dc = q.compositor_.Dc();
             dc->BeginDraw(); dc->Clear(q.CurrentTheme().bg);
-            renderer.painter_.BeginFrame(q.CurrentTheme(), false);
-            renderer.DrawHoverPreview(view, client, q.CurrentTheme(), false);
+            renderer.painter_.BeginFrame(q.CurrentTheme());
+            renderer.DrawHoverPreview(view, client, q.CurrentTheme());
             return SUCCEEDED(dc->EndDraw());
         };
         bool seen[2]{};

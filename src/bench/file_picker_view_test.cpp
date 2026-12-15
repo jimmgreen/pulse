@@ -155,8 +155,8 @@ bool RenderFooter(Compositor& compositor, glass::Painter& painter, float scale, 
     auto* dc = compositor.Dc();
     dc->BeginDraw();
     dc->Clear(theme.bg);
-    painter.BeginFrame(theme, hc);
-    DrawPickerChrome(compositor, painter, theme, chrome, layout, hc);
+    painter.BeginFrame(theme);
+    DrawPickerChrome(compositor, painter, theme, chrome, layout);
     if (FAILED(dc->EndDraw())) return false;
     return compositor.SaveSnapshot(out.c_str());
 }
@@ -247,14 +247,14 @@ bool RenderShowcase(Compositor& compositor, glass::Painter& painter, float scale
     auto* dc = compositor.Dc();
     dc->BeginDraw();
     dc->Clear(theme.bg);
-    painter.BeginFrame(theme, hc);
+    painter.BeginFrame(theme);
     // Stand-ins for what the shared renderer draws: the address row and the panes.
     const float s = scale;
     painter.FillRoundedRect(D2D1::RectF(0, kPickerTitleDip * s, static_cast<float>(width), layout.footer.top), 0, theme.surface_sheet);
     painter.FillRoundedRect(D2D1::RectF(150 * s, 46 * s, 700 * s, 80 * s), 6 * s, theme.surface_card);
     painter.DrawText(L"数据 (D:)  ›  工作  ›  季度报告", D2D1::RectF(164 * s, 46 * s, 690 * s, 80 * s), compositor.TextFormat(), theme.text);
     painter.FillRoundedRect(D2D1::RectF(220 * s, layout.strip.bottom + 6 * s, 990 * s, layout.footer.top - 8 * s), 6 * s, theme.surface_card);
-    DrawPickerChrome(compositor, painter, theme, c, layout, hc);
+    DrawPickerChrome(compositor, painter, theme, c, layout);
     if (jump) {
         // HTML 输入跳转: "jd" typed in the address row.
         PickerJumpPanel p;
@@ -296,7 +296,7 @@ bool RenderShowcase(Compositor& compositor, glass::Painter& painter, float scale
         Check(bl.headers.size() >= 2 && bl.headers.front().first == kJumpBest && bl.headers[1].first == kJumpOpen &&
               bl.rows.size() >= 3 && bl.panel.bottom <= layout.footer.top && bl.forgets.size() == bl.rows.size(),
               "best match leads with its own header", scale, 0);
-        DrawPickerJump(compositor, painter, theme, best, bl, hc);
+        DrawPickerJump(compositor, painter, theme, best, bl);
     }
     if (FAILED(dc->EndDraw())) return false;
     return compositor.SaveSnapshot(out.c_str());
@@ -415,8 +415,8 @@ void CheckPulseSelection(Compositor& compositor, const std::wstring& output) {
                 const auto theme = hc ? MakeHighContrastTheme() : MakeTheme(theme_index == 1, HexColor(0x527D70));
                 compositor.Resize(static_cast<int>(width * scale), static_cast<int>(640 * scale));
                 auto* dc = compositor.Dc();
-                dc->BeginDraw(); dc->Clear(theme.bg); painter.BeginFrame(theme, hc);
-                DrawPickerChrome(compositor, painter, theme, c, l, hc);
+                dc->BeginDraw(); dc->Clear(theme.bg); painter.BeginFrame(theme);
+                DrawPickerChrome(compositor, painter, theme, c, l);
                 Check(SUCCEEDED(dc->EndDraw()), "production selection chrome renders in theme", scale, variant);
                 const auto path = output + L"\\selection-" + std::to_wstring(static_cast<int>(width)) + L"-" +
                     std::to_wstring(static_cast<int>(scale * 100)) + L"-" + std::to_wstring(variant) + L"-" +
@@ -586,8 +586,8 @@ void CheckSaveDraft(Compositor& compositor, const std::wstring& output) {
                 const bool hc = theme_index == 2;
                 const auto theme = hc ? MakeHighContrastTheme() : MakeTheme(theme_index == 1, HexColor(0x527D70));
                 compositor.Resize(static_cast<int>(width * scale), static_cast<int>(640 * scale));
-                auto* dc = compositor.Dc(); dc->BeginDraw(); dc->Clear(theme.bg); painter.BeginFrame(theme, hc);
-                DrawPickerChrome(compositor, painter, theme, c, l, hc);
+                auto* dc = compositor.Dc(); dc->BeginDraw(); dc->Clear(theme.bg); painter.BeginFrame(theme);
+                DrawPickerChrome(compositor, painter, theme, c, l);
                 Check(SUCCEEDED(dc->EndDraw()), "production save draft renders in theme", scale, variant);
                 const auto path = output + L"\\save-draft-" + std::to_wstring(static_cast<int>(width)) + L"-" +
                     std::to_wstring(static_cast<int>(scale * 100)) + L"-" + std::to_wstring(variant) + L"-" +
@@ -613,8 +613,8 @@ void CheckSelectionFooter(Compositor& compositor) {
             }
             const auto l = LayoutPickerChrome(width * scale, 640 * scale, c, painter, scale);
             compositor.Resize(static_cast<int>(width * scale), static_cast<int>(640 * scale));
-            auto* dc = compositor.Dc(); dc->BeginDraw(); dc->Clear(theme.bg); painter.BeginFrame(theme, false);
-            DrawPickerChrome(compositor, painter, theme, c, l, false);
+            auto* dc = compositor.Dc(); dc->BeginDraw(); dc->Clear(theme.bg); painter.BeginFrame(theme);
+            DrawPickerChrome(compositor, painter, theme, c, l);
             Check(SUCCEEDED(dc->EndDraw()), "production selection footer renders without errors", scale, count);
             const auto hit = [&](const auto& rect) { return HitTestPickerChrome(l, c, (rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2); };
             if (!count) { Check(l.selection_tags.empty() && l.selection_clear.right == 0 && l.selection_more.right == 0, "empty selection has no stale footer controls", scale, count); continue; }
@@ -754,8 +754,8 @@ int wmain(int argc, wchar_t** argv) {
                         const bool hc = theme_index == 2;
                         const auto theme = hc ? MakeHighContrastTheme() : MakeTheme(theme_index == 1, HexColor(0x527D70));
                         compositor.Resize(static_cast<int>(width * scale), static_cast<int>(640 * scale));
-                        auto* dc = compositor.Dc(); dc->BeginDraw(); dc->Clear(theme.bg); painter.BeginFrame(theme, hc);
-                        DrawPickerChrome(compositor, painter, theme, c, l, hc);
+                        auto* dc = compositor.Dc(); dc->BeginDraw(); dc->Clear(theme.bg); painter.BeginFrame(theme);
+                        DrawPickerChrome(compositor, painter, theme, c, l);
                         Check(SUCCEEDED(dc->EndDraw()), "format footer renders", scale, variant);
                         const auto path = output + L"\\formats-" + std::to_wstring(static_cast<int>(width)) + L"-" +
                             std::to_wstring(static_cast<int>(scale * 100)) + L"-" + std::to_wstring(variant) + L"-" + std::to_wstring(theme_index) + L".png";
@@ -795,8 +795,8 @@ int wmain(int argc, wchar_t** argv) {
                         "rename action has its own hit target", scale, 2);
                     for(bool dark:{false,true}) {
                         compositor.Resize(static_cast<int>(width*scale),static_cast<int>(640*scale));
-                        auto* dc=compositor.Dc();const auto theme=MakeTheme(dark,HexColor(0x0078D4));dc->BeginDraw();dc->Clear(theme.bg);painter.BeginFrame(theme,false);
-                        DrawPickerChrome(compositor,painter,theme,chrome,layout,false);
+                        auto* dc=compositor.Dc();const auto theme=MakeTheme(dark, HexColor(0x0078D4));dc->BeginDraw();dc->Clear(theme.bg);painter.BeginFrame(theme);
+                        DrawPickerChrome(compositor, painter, theme, chrome, layout);
                         Check(dc->EndDraw()==S_OK,"long labels render with end ellipsis",scale,2);
                         const auto name=output+L"\\labels-"+std::to_wstring(static_cast<int>(width))+L"-"+std::to_wstring(static_cast<int>(scale*100))+(dark ? L"-dark.png" : L"-light.png");
                         Check(compositor.SaveSnapshot(name.c_str()),"label layout screenshot saved for visual review",scale,2);
@@ -887,8 +887,8 @@ int wmain(int argc, wchar_t** argv) {
                     }
                     compositor.Resize(static_cast<UINT>(width * scale), static_cast<UINT>(640 * scale));
                     const auto theme = t == 2 ? MakeHighContrastTheme() : MakeTheme(t == 1, HexColor(0x527D70));
-                    auto* dc = compositor.Dc(); dc->BeginDraw(); dc->Clear(theme.bg); painter.BeginFrame(theme, t == 2);
-                    DrawPickerChrome(compositor, painter, theme, c, l, t == 2);
+                    auto* dc = compositor.Dc(); dc->BeginDraw(); dc->Clear(theme.bg); painter.BeginFrame(theme);
+                    DrawPickerChrome(compositor, painter, theme, c, l);
                     Check(SUCCEEDED(dc->EndDraw()), "options and tray render", scale, 2);
                     const auto file = output + L"\\options-" + std::to_wstring(static_cast<int>(width)) + L"-" +
                         std::to_wstring(static_cast<int>(scale * 100)) + L"-" + std::to_wstring(t) + L".png";
@@ -899,8 +899,8 @@ int wmain(int argc, wchar_t** argv) {
                     if (width >= 640) Check(folder_layout.context_filters.size() == 1 &&
                         HitTestPickerChrome(folder_layout, folder, CenterX(folder_layout.context_filters[0]), CenterY(folder_layout.context_filters[0])) == 603,
                         "folder-only chip retains its supplied control identity", scale, 2);
-                    dc->BeginDraw(); dc->Clear(theme.bg); painter.BeginFrame(theme, t == 2);
-                    DrawPickerChrome(compositor, painter, theme, folder, folder_layout, t == 2);
+                    dc->BeginDraw(); dc->Clear(theme.bg); painter.BeginFrame(theme);
+                    DrawPickerChrome(compositor, painter, theme, folder, folder_layout);
                     Check(SUCCEEDED(dc->EndDraw()), "folder-only chip reuses vector folder and toggle control", scale, 2);
                     Check(compositor.SaveSnapshot((file + L"-folder.png").c_str()), "folder-only screenshot saved", scale, 2);
                     auto clash = c;
@@ -913,8 +913,8 @@ int wmain(int argc, wchar_t** argv) {
                     Check(HitTestPickerChrome(clash_layout, clash, CenterX(clash_layout.overwrite_replace), CenterY(clash_layout.overwrite_replace)) == kPickOverwriteReplace &&
                           HitTestPickerChrome(clash_layout, clash, CenterX(clash_layout.primary), CenterY(clash_layout.primary)) == kPickNone,
                           "banner replacement is independent from disabled Save", scale, 2);
-                    dc->BeginDraw(); dc->Clear(theme.bg); painter.BeginFrame(theme, t == 2);
-                    DrawPickerChrome(compositor, painter, theme, clash, clash_layout, t == 2);
+                    dc->BeginDraw(); dc->Clear(theme.bg); painter.BeginFrame(theme);
+                    DrawPickerChrome(compositor, painter, theme, clash, clash_layout);
                     Check(SUCCEEDED(dc->EndDraw()), "HTML conflict actions render", scale, 2);
                     Check(compositor.SaveSnapshot((file + L"-clash.png").c_str()), "HTML conflict screenshot saved", scale, 2);
                     auto notice_chrome = c;
@@ -930,8 +930,8 @@ int wmain(int argc, wchar_t** argv) {
                           notice_layout.auto_jump_notice.bottom - notice_layout.auto_jump_notice.top == kPickerAutoJumpNoticeDip * scale &&
                           !Overlaps(notice_layout.auto_jump_notice, notice_layout.new_folder),
                           "independent auto-jump band sits in the pane without toolbar overlap", scale, 2);
-                    dc->BeginDraw(); dc->Clear(theme.bg); painter.BeginFrame(theme, t == 2);
-                    DrawPickerChrome(compositor, painter, theme, notice_chrome, notice_layout, t == 2);
+                    dc->BeginDraw(); dc->Clear(theme.bg); painter.BeginFrame(theme);
+                    DrawPickerChrome(compositor, painter, theme, notice_chrome, notice_layout);
                     Check(SUCCEEDED(dc->EndDraw()), "auto-jump explanation and selection summary render", scale, 2);
                     Check(compositor.SaveSnapshot((file + L"-notice.png").c_str()), "auto-jump screenshot saved", scale, 2);
                     PickerJumpPanel indexed;
@@ -949,8 +949,8 @@ int wmain(int argc, wchar_t** argv) {
                           "index explanation reserves space without covering result rows", scale, 2);
                     Check(HitTestPickerJump(index_layout, CenterX(index_layout.index_action), CenterY(index_layout.index_action)) == kPickerJumpIndexInfoHit,
                           "index learn action has distinct hit", scale, 2);
-                    dc->BeginDraw(); dc->Clear(theme.bg); painter.BeginFrame(theme, t == 2);
-                    DrawPickerJump(compositor, painter, theme, indexed, index_layout, t == 2);
+                    dc->BeginDraw(); dc->Clear(theme.bg); painter.BeginFrame(theme);
+                    DrawPickerJump(compositor, painter, theme, indexed, index_layout);
                     Check(SUCCEEDED(dc->EndDraw()), "index notice and supplied result statistics render", scale, 2);
                     Check(compositor.SaveSnapshot((file + L"-index.png").c_str()), "index explanation screenshot saved", scale, 2);
                     indexed.index_notice.clear(); indexed.index_action_text.clear(); indexed.group_details[kJumpEverywhere].clear();
@@ -1016,8 +1016,8 @@ int wmain(int argc, wchar_t** argv) {
                     auto* sdc = compositor.Dc();
                     sdc->BeginDraw();
                     sdc->Clear(stheme.surface_sheet);
-                    painter.BeginFrame(stheme, false);
-                    DrawPickerChrome(compositor, painter, stheme, sc, lmid, false);
+                    painter.BeginFrame(stheme);
+                    DrawPickerChrome(compositor, painter, stheme, sc, lmid);
                     const std::wstring strip_out = output + L"\\strip_scroll_" + names[t] + L".png";
                     if (SUCCEEDED(sdc->EndDraw()) &&
                         compositor.SaveSnapshot(strip_out.c_str())) {
@@ -1136,7 +1136,7 @@ int wmain(int argc, wchar_t** argv) {
             auto* gdc = compositor.Dc();
             gdc->BeginDraw();
             gdc->Clear(D2D1::ColorF(0, 0, 0, 1));
-            painter.BeginFrame(gtheme, false);
+            painter.BeginFrame(gtheme);
             for (int y = 0; y < 16; ++y) {
                 for (int x = 0; x < 16; ++x) {
                     const uint32_t px = split_grid[y * 16 + x];
@@ -1150,7 +1150,7 @@ int wmain(int argc, wchar_t** argv) {
                 }
             }
             painter.SetGlassMode(true);
-            DrawPickerChrome(compositor, painter, gtheme, gc, gl, false);
+            DrawPickerChrome(compositor, painter, gtheme, gc, gl);
             const bool drew_split = SUCCEEDED(gdc->EndDraw());
             CreateDirectoryW(L"bench_data", nullptr);
             const bool saved_split = compositor.SaveSnapshot(L"bench_data\\picker-glass-split-adaptive.png");

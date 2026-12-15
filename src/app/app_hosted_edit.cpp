@@ -192,7 +192,7 @@ HBRUSH HostedEditRasterBrush(AppState& s, HDC dc, HWND edit) {
 
 static void DrawMainHostedEdits(void* owner, bool glass) {
     auto& s = *static_cast<AppState*>(owner);
-    glass = glass && !s.shot_high_contrast;
+    glass = glass;
     for (HWND edit : MainHostedEdits(s)) {
         if (!edit || !(GetWindowLongPtrW(edit, GWL_STYLE) & WS_VISIBLE)) continue;
         if (!glass) RemovePropW(edit, L"Pulse.GlassEditFailed");
@@ -216,7 +216,7 @@ HWND CreateHostedEdit(AppState& s, SUBCLASSPROC proc) {
     if (!hwnd) return nullptr;
     SetWindowTheme(hwnd, L"", L"");
     s.renderer.SetHostedEditPainter(DrawMainHostedEdits, &s);
-    ui::SetChildEditParentPainted(hwnd, !s.safeMode && !s.shot_high_contrast &&
+    ui::SetChildEditParentPainted(hwnd, !s.safeMode &&
         EffectiveWindowEffect(s.appPrefs) == ui::WindowEffect::LiquidGlass);
     SendMessageW(hwnd, WM_SETFONT, (WPARAM)s.editFont, TRUE);
     SetWindowSubclass(hwnd, proc, 1, reinterpret_cast<DWORD_PTR>(&s));

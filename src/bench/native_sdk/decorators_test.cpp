@@ -496,13 +496,12 @@ int main() {
     // 4. Multi-badge 4-corner avoidance, Details 16px convergence, name color precedence,
     //    and Details dual-pill width budgeting.
     {
-        // Name color precedence: HighContrast > GitMark > ExtensionDecorator > TagTint > DefaultText.
-        Check(ResolveNameColorSource(true, true, true, true) == NameColorSource::HighContrast &&
-                  ResolveNameColorSource(false, true, true, true) == NameColorSource::GitMark &&
-                  ResolveNameColorSource(false, false, true, true) == NameColorSource::ExtensionDecorator &&
-                  ResolveNameColorSource(false, false, false, true) == NameColorSource::TagTint &&
-                  ResolveNameColorSource(false, false, false, false) == NameColorSource::DefaultText,
-              "ResolveNameColorSource enforces HighContrast > GitMark > Decorator > TagTint > DefaultText");
+        // Name color precedence: GitMark > ExtensionDecorator > TagTint > DefaultText.
+        Check(ResolveNameColorSource(true, true, true) == NameColorSource::GitMark &&
+                  ResolveNameColorSource(false, true, true) == NameColorSource::ExtensionDecorator &&
+                  ResolveNameColorSource(false, false, true) == NameColorSource::TagTint &&
+                  ResolveNameColorSource(false, false, false) == NameColorSource::DefaultText,
+              "ResolveNameColorSource enforces GitMark > Decorator > TagTint > DefaultText");
 
         // Cross-plugin merge: 2 item decorators + legacy pulse.columns badges.
         ItemDecorationValue d1;

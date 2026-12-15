@@ -389,7 +389,7 @@ struct GlobalSearchWindow::Impl {
     D2D1_COLOR_F EditBackground() const { return FieldColor(); }
     D2D1_COLOR_F FieldColor() const {
         const auto theme = Theme();
-        return ui::AddressSearchHostedFill(theme, false);
+        return ui::AddressSearchHostedFill(theme);
     }
     static UINT32 Rgb(D2D1_COLOR_F color) {
         return (static_cast<UINT32>(std::lround(color.r * 255)) << 16) |
@@ -2128,7 +2128,7 @@ layout->SetDrawingEffect(accent.Get(), {static_cast<UINT32>(start), static_cast<
         // Painter/LumaText rasterize at physical pixel sizes on a 96-DPI target.
         target->SetDpi(96, 96);
         painter.SetScale(scale);
-        if (painter.BeginFrame(theme, false)) {
+        if (painter.BeginFrame(theme)) {
             painter.DrawTooltip(bounds, metrics.lineCount > 1 ? std::wstring_view{} : std::wstring_view{tip});
             if (metrics.lineCount > 1) {
                 brush->SetColor(theme.text);
@@ -2234,7 +2234,7 @@ layout->SetDrawingEffect(accent.Get(), {static_cast<UINT32>(start), static_cast<
         }
         {
             ScopedAdaptiveSurface field_guard(*this, adaptive_draw_enabled, field_scrim);
-            if (painter.BeginFrame(field_theme, false)) {
+            if (painter.BeginFrame(field_theme)) {
                 painter.SetGlassMode(glass_edit);
                 ui::DrawAddressSearchControl(painter, compositor.Dc(), field_theme, field, layout, 1, control,
                     [&](float x, float y, float w, float h, const wchar_t* glyph, D2D1_COLOR_F color, float ratio) {

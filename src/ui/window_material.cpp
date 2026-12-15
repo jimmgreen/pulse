@@ -1254,9 +1254,9 @@ void WindowMaterial::InvalidateForGeneration(uint64_t generation) {
 
 bool WindowMaterial::DrawEffectiveBackdrop(ID2D1DeviceContext* dc, const D2D1_RECT_F& dest,
                                            const EffectiveMaterialConfig& config, bool dark,
-                                           float blur_px, bool high_contrast) {
+                                           float blur_px) {
     InvalidateForGeneration(config.theme_generation);
-    if (!dc || high_contrast) return false;
+    if (!dc) return false;
     if (config.effect == WindowEffect::None) {
         if (config.background_image.empty()) return false;
         return DrawSourceCover(dc, dest, config.background_image, blur_px);

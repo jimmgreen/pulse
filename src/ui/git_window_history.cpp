@@ -733,7 +733,7 @@ void GitWindow::LayoutHistory(float w, float h) {
     }
 }
 
-void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool hc, bool painter_ok) {
+void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool painter_ok) {
     // Re-sync layout with scroll offsets without side effects
     LayoutHistory(static_cast<float>(compositor_.Width()), static_cast<float>(compositor_.Height()));
 
@@ -744,7 +744,7 @@ void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool h
     hc_pal.panel = theme.bg;
     hc_pal.body = theme.surface_card;
     hc_pal.card = theme.surface_sheet;
-    const D2D1_COLOR_F link_ink = hc ? theme.text : theme.accent;
+    const D2D1_COLOR_F link_ink = theme.accent;
 
     auto fill = [&](const D2D1_RECT_F& rc, const D2D1_COLOR_F& color) {
         if (rc.right <= rc.left || rc.bottom <= rc.top) return;
@@ -1182,7 +1182,7 @@ void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool h
 
     if (painter_ok) {
         // 玻璃下是一张薄薄的透亮卡片，不是深色实底块。
-        const bool meta_glass = painter_.Glass().Active() && !hc;
+        const bool meta_glass = painter_.Glass().Active();
         painter_.FillRoundedRect(hist_meta_rc_, 10.0f * s, meta_glass
             ? (dark_ ? D2D1::ColorF(1, 1, 1, 0.045f) : D2D1::ColorF(1, 1, 1, 0.42f)) : hc_pal.card);
         painter_.StrokeRoundedRect(hist_meta_rc_, 10.0f * s, meta_glass
@@ -1375,7 +1375,7 @@ bool GitWindow::OnClickHistory(const Hit& hit, float, float y) {
         const size_t total_rows = hist_commits_.size() + (set_.Total() > 0 ? 1u : 0u);
         const float tl_content = static_cast<float>(total_rows) * row_h;
         glass::ScrollbarSpec bar{hist_tl_rc_, hist_list_scroll_, hist_tl_rc_.bottom - hist_tl_rc_.top, tl_content};
-        const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_, false);
+        const D2D1_RECT_F thumb = glass::ScrollbarThumbRect(bar, scale_);
         drag_bar_ = 3;
         drag_grab_ = (y >= thumb.top && y < thumb.bottom) ? (y - thumb.top) : (thumb.bottom - thumb.top) * 0.5f;
         SetCapture(hwnd_);

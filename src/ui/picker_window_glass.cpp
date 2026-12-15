@@ -432,8 +432,8 @@ bool PickerWindowGlass::CopySampledLuma(SampledLuma& out) const noexcept {
     return false;
 }
 PickerWindowGlass::Mode PickerWindowGlass::Draw(Compositor& c, const WindowGlassSettings& s,
-        const std::wstring& image, float scale, bool dark, bool high_contrast, bool above_children) {
-    if (!s.menus || high_contrast) { Reset(c); return Mode::Solid; }
+        const std::wstring& image, float scale, bool dark, bool above_children) {
+    if (!s.menus) { Reset(c); return Mode::Solid; }
     if (!impl_) impl_ = std::make_unique<Impl>();
     auto& p = *impl_;
     // SetCompositor invalidates the image's GPU copy, even when called with

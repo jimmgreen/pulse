@@ -453,7 +453,7 @@ void MainRenderer::DrawColumnStripColumn(const WindowViewModel& vm, const PaneVi
         MakeBrush(dc, WithAlpha(name_color, name_color.a * fade), brText_);
         const float tx = ix + icon + 8.0f * scale_;
         const float chevron_w = entry.is_dir && !empty_folder ? 18.0f * scale_ : 0.0f;
-        DrawTextEndEllipsis(compositor_, highlighted && true ? FileNameSemiboldFormat() : compositor_->FileNameFormat(),
+        DrawTextEndEllipsis(compositor_, highlighted ? FileNameSemiboldFormat() : compositor_->FileNameFormat(),
                             brText_.get(), entry.name,
                             tx, top, std::max(0.0f, cell.right - tx - chevron_w - 4.0f * scale_),
                             row_height_);

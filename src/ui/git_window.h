@@ -296,7 +296,7 @@ private:
     void AdoptHistoryFileDiff();
     void SelectHistoryCommit(int index);
     void LayoutHistory(float w, float h);
-    void RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool hc, bool painter_ok);
+    void RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool painter_ok);
     Hit HitTestHistory(float x, float y) const;
     bool OnClickHistory(const Hit& hit, float x, float y);
     void PromptRestoreHistoryFile(const std::wstring& hash, const std::wstring& rel_path);
@@ -311,7 +311,7 @@ private:
     void StartConflictFileLoad();
     void AdoptConflictFileLoad();
     void LayoutConflict(float w, float h);
-    void RenderConflict(ID2D1DeviceContext* dc, const Theme& theme, bool hc, bool painter_ok);
+    void RenderConflict(ID2D1DeviceContext* dc, const Theme& theme, bool painter_ok);
     Hit HitTestConflict(float x, float y) const;
     bool OnClickConflict(const Hit& hit, float x, float y);
     int ConflictTotalCount() const noexcept;

@@ -87,10 +87,10 @@ MockupInk MakeMockupInk(const Theme& theme, bool dark) {
     MockupInk ink{};
     if (dark) {
         ink.accent_fg = GlassLinearLuminance(theme.accent) >= 0.50f
-            ? theme.accent : MakeSnackPalette(theme, false).accent;
+            ? theme.accent : MakeSnackPalette(theme).accent;
     } else {
         ink.accent_fg = GlassLinearLuminance(theme.accent) <= 0.05f
-            ? theme.accent : MakeSnackPalette(theme, false).accent;
+            ? theme.accent : MakeSnackPalette(theme).accent;
     }
     ink.accent_soft = WithAlpha(ink.accent_fg, dark ? 0.17f : 0.11f);
     ink.accent_soft2 = WithAlpha(ink.accent_fg, dark ? 0.28f : 0.19f);
@@ -1309,7 +1309,7 @@ float MainRenderer::NewButtonWidthPx(bool compact) const {
     // measuring. The full button labels the folder action and adds a gap so the
     // label never runs into the segment divider.
     // Liquid glass split (not menu-only): a 36 DIP capsule, the neck and the bead.
-    const float split_extra = glass_style_.Active() && true && NewPrimary() != 2 ? 12.0f : 0.0f;
+    const float split_extra = glass_style_.Active() && NewPrimary() != 2 ? 12.0f : 0.0f;
     if (compact || !ui_chrome_.toolbar_labels) return (kCommandIconButtonDip + 28.0f + split_extra) * scale_;
     // .newbtn: 8 + icon 18 + 7 + label (13 semibold) + 10, then the 28 DIP chevron segment.
     IDWriteTextFormat* const label = compositor_ ? compositor_->TabActiveFormat() : nullptr;
@@ -1622,8 +1622,8 @@ void MainRenderer::DrawAddressSuggestions(const WindowViewModel& vm, const D2D1_
     const D2D1_RECT_F card = AddressSuggestionsRect(rect.right - rect.left, count);
     auto surface = theme;
     const bool optical = DrawInFrameFlyout(card, theme.radius_flyout * scale_, surface);
-    const auto pal = MakeSnackPalette(surface, false);
-    if (!optical) DrawSnackPlate(dc, card, theme.radius_flyout * scale_, pal, scale_, false);
+    const auto pal = MakeSnackPalette(surface);
+    if (!optical) DrawSnackPlate(dc, card, theme.radius_flyout * scale_, pal, scale_);
     const D2D1_COLOR_F saved_bg = text_background_;
     text_background_ = pal.plate;
     IDWriteTextFormat* fmt = compositor_->TextFormat();
@@ -1743,8 +1743,8 @@ void MainRenderer::DrawFilterTagSuggestions(const WindowViewModel& vm, const D2D
     const D2D1_RECT_F& card = view.card;
     auto surface = theme;
     const bool optical = DrawInFrameFlyout(card, theme.radius_flyout * scale_, surface);
-    const auto pal = MakeSnackPalette(surface, false);
-    if (!optical) DrawSnackPlate(dc, card, theme.radius_flyout * scale_, pal, scale_, false);
+    const auto pal = MakeSnackPalette(surface);
+    if (!optical) DrawSnackPlate(dc, card, theme.radius_flyout * scale_, pal, scale_);
     const D2D1_COLOR_F saved_bg = text_background_;
     text_background_ = pal.plate;
     IDWriteTextFormat* fmt = compositor_->TextFormat();
@@ -2126,7 +2126,7 @@ void MainRenderer::DrawPanelCards(const WindowViewModel& vm, const D2D1_RECT_F& 
     const D2D1_COLOR_F fill = WithAlpha(theme.surface_card, card_alpha_);
     // On a dark wallpaper the theme's card stroke all but vanishes: a faint
     // white rim keeps each card's edge (效果图 v3 .fp --edge).
-    const D2D1_COLOR_F frame = vm.dark && true ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f)
+    const D2D1_COLOR_F frame = vm.dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f)
                                                             : CardFrameColor(theme, vm.dark, card_alpha_);
     // The list draws its own card (DrawPane) with the same fill and radius.
     const auto card = [&](D2D1_RECT_F r, bool outline) {
@@ -2161,8 +2161,8 @@ void MainRenderer::DrawPanelCards(const WindowViewModel& vm, const D2D1_RECT_F& 
 void MainRenderer::ApplyZoneSurface(const Theme& theme, bool glass_active, float veil_alpha) {
     UpdateBrushes(theme);
     text_background_ = theme.bg;
-    painter_.BeginFrame(theme, false);
-    painter_.SetGlassMode(glass_active && true, veil_alpha);
+    painter_.BeginFrame(theme);
+    painter_.SetGlassMode(glass_active, veil_alpha);
 }
 D2D1_COLOR_F MainRenderer::GlassPaneTitleInk(D2D1_RECT_F area, bool dark, D2D1_COLOR_F fallback) {
     if (glass_backdrop_active_ && frame_rect_.right > frame_rect_.left && frame_rect_.bottom > frame_rect_.top) {
@@ -2300,7 +2300,7 @@ void MainRenderer::DrawIconText(float x, float y, float w, float h,
                 bounds.bottom = bounds.top + side;
             }
         }
-        const auto tone = icon_tones_ && true ? command_icons::ToneOf(command)
+        const auto tone = icon_tones_ ? command_icons::ToneOf(command)
                                                            : command_icons::Tone::None;
         ID2D1Brush* accent = nullptr;
         if (tone != command_icons::Tone::None) {
@@ -2646,11 +2646,10 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     flyout_settings_.menus = flyout_settings_.menus && !vm.safe_mode;
     if (vm.window_effect != WindowEffect::LiquidGlass) in_frame_flyout_.reset();
     Theme theme = base_theme;
-    const bool system_colors = vm.high_contrast;
     // 文件对话框和主窗口共用浏览组件：选择器布局也走 LiquidGlassUI 玻璃（列表卡片、表头、
     // 工具栏控件），其它嵌入宿主保持原样。
     const bool picker_glass = EmbeddedPickerLayout();
-    glass_style_.Begin(compositor_ ? compositor_->Dc() : nullptr, vm, theme, scale_, embedded_ && !picker_glass, system_colors);
+    glass_style_.Begin(compositor_ ? compositor_->Dc() : nullptr, vm, theme, scale_, embedded_ && !picker_glass, false);
     // Change geometry before building this frame's hit maps. Keep the compact
     // workspace on short displays, and leave embedded and system layouts intact.
     const bool floating = !embedded_ && glass_style_.Workspace() && rect.right >= 760 * scale_ && rect.bottom >= 620 * scale_;
@@ -2660,7 +2659,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         UpdateTabLayout(vm, rect.right);
     }
     // An embedded browser owns its outer surface but still hosts shared widgets.
-    painter_.BindGlass(embedded_ && !picker_glass && !system_colors && !vm.safe_mode ? nullptr : &glass_style_);
+    painter_.BindGlass(embedded_ && !picker_glass && !vm.safe_mode ? nullptr : &glass_style_);
     SetFolderAccent(base_theme.accent);
     const bool glass_text = (!embedded_ || external_glass_backdrop_) && vm.window_effect == WindowEffect::LiquidGlass;
     if (vm.button_pressed) theme.fill_hover = theme.fill_pressed;
@@ -2771,7 +2770,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     UpdateBrushes(theme);
     glass_base_theme_ = theme;
     text_background_ = theme.bg;
-    painter_.BeginFrame(theme, false);
+    painter_.BeginFrame(theme);
     painter_.SetGlassMode(false, 0.0f);
     PULSE_SCENE_MARK("scene_resources");
 
@@ -3063,7 +3062,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     // 框架透明度 over a wallpaper (material.frameTransparency above 10): the
     // title and toolbar rows thin out and fade into the body's scrim below
     // them, so the wallpaper shows at the top of the window (效果图 v3 极光).
-    const float frame_fade = image_mode && backdrop_drawn && !vm.settings_open && true
+    const float frame_fade = image_mode && backdrop_drawn && !vm.settings_open
         ? FrameFadeOverWallpaper(vm.wallpaper_frame) : 0.0f;
     const float fade_band = std::round(title_bar_height_ + toolbar_height_);
     const float fade_ramp = std::round(48.0f * scale_);
@@ -3215,7 +3214,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     }
     PULSE_SCENE_MARK("scene_title");
     // Over a wallpaper or Mica the docked AI panel is a card like the pane.
-    ai_panel_.SetGlass(!embedded_ && card_alpha_ < 0.999f && true, card_alpha_,
+    ai_panel_.SetGlass(!embedded_ && card_alpha_ < 0.999f, card_alpha_,
                        CardFrameColor(theme, vm.dark, card_alpha_));
     // The not-connected empty state shows the services' logos (only called within Draw).
     ai_panel_.SetMarkPainter([this, &theme](std::string_view id, const D2D1_RECT_F& r) {
@@ -3369,11 +3368,11 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         IDWriteTextFormat* const tabFmt = compositor_->TabFormat();
         IDWriteTextFormat* const fmt = compositor_->TextFormat();
         IDWriteTextFormat* const smallFmt = compositor_->SmallFormat();
-        const SnackPalette pal = MakeSnackPalette(theme, false);
+        const SnackPalette pal = MakeSnackPalette(theme);
         const D2D1_COLOR_F saved_bg = text_background_;
         text_background_ = pal.plate;
         const auto plate = [&](float x, float y, float w, float h, float r) {
-            DrawSnackPlate(dc, D2D1::RectF(x, y, x + w, y + h), r, pal, scale_, false);
+            DrawSnackPlate(dc, D2D1::RectF(x, y, x + w, y + h), r, pal, scale_);
         };
 
         std::wstring panes;
@@ -3993,7 +3992,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
         ~TitleGlassRestore() {
             if (active) self->ApplyZoneSurface(*base, true, veil);
         }
-    } title_glass_restore{this, &in_theme, saved_glass_veil, glass_mode && true};
+    } title_glass_restore{this, &in_theme, saved_glass_veil, glass_mode};
 
     const float brand_width = TitleBrandWidth(vm, right);
     // Product mark: the packaged app icon; the monogram is the fallback.
@@ -4346,7 +4345,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                 // the near-black sheet as clearly as it does on light.
                 const D2D1_COLOR_F bar = (!vm.window_active) ? theme.text_disabled
                     : vm.tabs[i].color_rgb ? HexColor(vm.tabs[i].color_rgb)
-                    : dark_ui && true ? GlassAccentInk(theme.accent, true) : theme.accent;
+                    : dark_ui ? GlassAccentInk(theme.accent, true) : theme.accent;
                 MakeBrush(dc, bar, brAccent_);
                 if (bar_w > 0.0f)
                     FillRoundedRect(dc, brAccent_.get(), std::round(bar_x), std::round(tabRc.bottom - 5.0f * scale_), bar_w, 3.0f * scale_, 1.5f * scale_);
@@ -4939,7 +4938,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                 ? WithAlpha(theme.accent, IsHovered(vm, HitTestResult::SettingsButton) ? 0.26f : 0.18f)
                 : IsHovered(vm, HitTestResult::SettingsButton) ? theme.fill_hover : kTransparent;
             DrawButton(rc, theme, settingsFill, command_icons::kGlyphTitleSettings, L"S",
-                settingsSelected && true ? theme.accent : theme.text, true, true);
+                settingsSelected ? theme.accent : theme.text, true, true);
             if (settingsSelected) {
                 MakeBrush(dc, theme.accent, brAccent_);
                 const float barW = 14.0f * scale_;
@@ -4964,7 +4963,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
             const bool open = ui_chrome_.tray_open;
             const bool hot = IsHovered(vm, HitTestResult::TitleTrayButton);
             DrawButton(rc, theme, open ? WithAlpha(theme.accent, hot ? 0.26f : 0.18f) : hot ? theme.fill_hover : kTransparent,
-                L"\xE8A1", L"[]", open && true ? theme.accent : theme.text, true, true);  // 暂存区 (Tray), as the sidebar
+                L"\xE8A1", L"[]", open ? theme.accent : theme.text, true, true);  // 暂存区 (Tray), as the sidebar
             if (ui_chrome_.tray_badge > 0 && compositor_ && compositor_->SmallFormat()) {
                 const std::wstring n = ui_chrome_.tray_badge > 99 ? L"99+" : std::to_wstring(ui_chrome_.tray_badge);
                 const float tw = MeasureTextWidth(compositor_->DwriteFactory(), compositor_->SmallFormat(), n);
@@ -4983,7 +4982,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
             const bool open = vm.status.ai_open;
             const bool hot = IsHovered(vm, HitTestResult::TitleAiButton);
             DrawButton(rc, theme, open ? WithAlpha(theme.accent, hot ? 0.26f : 0.18f) : hot ? theme.fill_hover : kTransparent,
-                L"\xE99A", L"AI", open && true ? theme.accent : theme.text, true, true);
+                L"\xE99A", L"AI", open ? theme.accent : theme.text, true, true);
             break;
         }
         default:
@@ -5042,7 +5041,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
         GlidePlate& plate = caption_plates[this];
         const bool cap_pressed = hot_i >= 0 && vm.button_pressed;
         if (plate.Step(hot_i, hot_i >= 0 ? &lenses[hot_i] : nullptr, (lenses[0].bottom - lenses[0].top) * 0.5f,
-                       motion_frame_, motion_now_, motion::SystemAnimationsEnabled() && true, cap_pressed))
+                       motion_frame_, motion_now_, motion::SystemAnimationsEnabled(), cap_pressed))
             RequestMotionFrame();
         // 画廊的窗口珠：三颗圆形玻璃珠常驻；看不见的悬停镜片滑到哪颗，哪颗就鼓起，
         // 邻居跟着微微鼓起；滑近关闭时关闭珠染成红色玻璃，叉号变白。
@@ -5297,7 +5296,7 @@ void MainRenderer::DrawStatusBar(const WindowViewModel& vm, const D2D1_RECT_F& f
         ~StatusGlassRestore() {
             if (active) self->ApplyZoneSurface(*base, true, veil);
         }
-    } status_glass_restore{this, &in_theme, saved_sb_veil, bar_glass && true};
+    } status_glass_restore{this, &in_theme, saved_sb_veil, bar_glass};
     if (sb.undo_chip.right > sb.undo_chip.left) {
     const uint64_t identity = vm.status.history.empty() ? 0 : vm.status.history.front().task_id * 2 + static_cast<uint64_t>(vm.status.can_redo);
     if (identity != undo_chip_identity_) { undo_chip_identity_ = identity; undo_chip_bump_at_ = motion_now_; }

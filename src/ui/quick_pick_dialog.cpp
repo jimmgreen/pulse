@@ -497,7 +497,7 @@ private:
         if (!dc) return;
 
         Theme theme = MakeTheme(dark_, accent_);
-        BeginSurface(compositor_, painter_, theme, dark_, false, backdrop_, scale_);
+        BeginSurface(compositor_, painter_, theme, dark_, backdrop_, scale_);
 
         const std::wstring title = spec_->title.empty()
             ? std::wstring(l10n::Get(l10n::StringId::GlobalSearchSelect))

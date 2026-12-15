@@ -41,7 +41,7 @@ void Populate(HWND hwnd, State& s) {
     glass::Painter painter;
     painter.SetCompositor(&s.compositor);
     painter.SetScale(s.scale);
-    painter.BeginFrame(s.theme, false);
+    painter.BeginFrame(s.theme);
     const float card_width = (std::min)(360.0f * s.scale,
         static_cast<float>(s.compositor.Width()) - 32.0f * s.scale);
     const float budget = (card_width - 60.0f * s.scale -
@@ -75,7 +75,7 @@ void Draw(HWND hwnd, State& s) {
     auto* dc = s.compositor.Dc();
     dc->BeginDraw();
     dc->Clear(s.compositor.UsesTransparentComposition() ? D2D1::ColorF(0, 0) : s.theme.bg);
-    s.toast.Draw(s.compositor, s.theme, s.scale, false,
+    s.toast.Draw(s.compositor, s.theme, s.scale,
         [&](const D2D1_RECT_F& card, float radius, Theme&, float opacity) {
             if (opacity < 0.995f) return false; // keep the existing enter/exit fade
             D2D1_MATRIX_3X2_F transform{};

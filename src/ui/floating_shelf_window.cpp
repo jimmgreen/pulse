@@ -468,7 +468,7 @@ struct FloatingShelfWindow::Impl {
         const float s = scale;
         const float W = static_cast<float>(w_px), H = static_cast<float>(h_px);
         const Theme th = MakeTheme(dark, accent);
-        ShelfColors p = MakeShelfColors(dark, false, th);
+        ShelfColors p = MakeShelfColors(dark, th);
         auto B = [&](const D2D1_COLOR_F& c) { brush->SetColor(c); return brush.Get(); };
 
         TrayDeckView& d = cached_view;
@@ -517,7 +517,7 @@ struct FloatingShelfWindow::Impl {
             dialog_glass::Draw(compositor, shell_rc, scale, dark, light_ink, glass_owner, hwnd, rad);
         const bool owner_material = sampled && dialog_glass::HasCompleteFrame(hwnd);
         const bool native_material = sampled && !owner_material;
-        if (owner_material) p = MakeShelfColors(light_ink, false, th);
+        if (owner_material) p = MakeShelfColors(light_ink, th);
         // The sampled shelf keeps its own contrast/veil, including while the
         // owner frame is incomplete. The default shelf uses the kit for controls.
         glass.BeginControls(dc, dark, s, liquid);

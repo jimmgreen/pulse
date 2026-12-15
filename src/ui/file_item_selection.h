@@ -11,21 +11,21 @@ namespace pulse::ui {
 class FileItemSelectionPainter {
 public:
     FileItemSelectionPainter(ID2D1DeviceContext* dc, const Theme& theme, float scale,
-                             bool active, bool high_contrast, bool outline,
+                             bool active, bool outline,
                              bool split_mode = false, PulseGlassStyle* glass = nullptr, bool icon_grid = false)
-        : dc_(dc), theme_(theme), glass_(high_contrast ? nullptr : glass), scale_(scale), active_(active),
-          outline_(split_mode ? (active || high_contrast) : outline),
+        : dc_(dc), theme_(theme), glass_(glass), scale_(scale), active_(active),
+          outline_(split_mode ? active : outline),
           split_mode_(split_mode), glass_grid_(icon_grid && glass_ && glass_->Active()),
-          style_(high_contrast ? LookSelection::Bar : CurrentLookSelection()) {
+          style_(CurrentLookSelection()) {
         const bool dark = 0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f;
-        const D2D1_COLOR_F accent_ink = (!high_contrast && dark)
+        const D2D1_COLOR_F accent_ink = dark
             ? MixColor(theme.accent, HexColor(0xFFFFFF), 0.28f) : theme.accent;
-        const D2D1_COLOR_F fill_color = split_mode && !high_contrast
+        const D2D1_COLOR_F fill_color = split_mode
             ? (active ? WithAlpha(accent_ink, dark ? 0.22f : 0.13f)
                       : (dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.075f)
                               : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.06f)))
             : (active ? theme.fill_selected : theme.fill_selected_inactive);
-        const D2D1_COLOR_F stroke_color = split_mode && !high_contrast
+        const D2D1_COLOR_F stroke_color = split_mode
             ? WithAlpha(accent_ink, dark ? 0.38f : 0.28f)
             : (active ? theme.list_selected_outline : WithAlpha(theme.text, 0.30f));
         dc_->CreateSolidColorBrush(fill_color, &fill_);
@@ -39,7 +39,7 @@ public:
             dc_->CreateSolidColorBrush(active ? WithAlpha(accent_ink, dark ? 0.12f : 0.08f)
                                               : WithAlpha(theme.text, dark ? 0.06f : 0.04f), &ring_fill_);
         }
-        if (active && !high_contrast && !split_mode && style_ == LookSelection::Bar && !(glass_ && glass_->Active())) {
+        if (active && !split_mode && style_ == LookSelection::Bar && !(glass_ && glass_->Active())) {
             const D2D1_GRADIENT_STOP stops[] = {{0, theme.list_selected_start}, {1, theme.list_selected_end}};
             Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> collection;
             if (SUCCEEDED(dc_->CreateGradientStopCollection(stops, 2, &collection)))

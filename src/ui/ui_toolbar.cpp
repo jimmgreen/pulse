@@ -673,7 +673,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                 painter_.DrawTextFieldFrame(layout.address, address_state, true);
             } else if (clear_address) {
                 // Liquid glass: the address bar is a capsule like every other glass control.
-                const float r = glass_style_.Active() && true
+                const float r = glass_style_.Active()
                     ? (std::max)(6.0f * scale_, (layout.address.bottom - layout.address.top) * 0.5f) : 6.0f * scale_;
                 const bool kit_plate = kit_address && !AddressTitleStyle() &&
                     glass_style_.Widget(GlassWidget::Field, layout.address, address_state);
@@ -686,7 +686,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                 // 标题式地址栏: a title, not a field; the crumbs keep their own hover.
             } else if (tb_glass && left_m.light_ink != addr_r_m.light_ink && !address_state.focused) {
                 // Liquid glass: the address bar is a capsule like every other glass control.
-                const float r = glass_style_.Active() && true
+                const float r = glass_style_.Active()
                     ? (std::max)(6.0f * scale_, (layout.address.bottom - layout.address.top) * 0.5f) : 6.0f * scale_;
                 const D2D1_COLOR_F c_l = address_state.hovered ? left_theme.fill_input_hover : left_theme.fill_input;
                 const D2D1_COLOR_F c_r = address_state.hovered ? addr_r_theme.fill_input_hover : addr_r_theme.fill_input;
@@ -1637,7 +1637,7 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
     // Floating: the capsule plate the snack notifications and the dragged tab
     // use (snack_style), with the theme's flyout corner (a pill at most) and
     // half its key shadow.
-    SnackPalette pal=MakeSnackPalette(theme,false);
+    SnackPalette pal=MakeSnackPalette(theme);
     pal.shadow_key.a*=0.5f;
     pal.shadow_ambient.a*=0.7f;
     struct TextBackground { D2D1_COLOR_F& ref; D2D1_COLOR_F saved; ~TextBackground() { ref=saved; } }
@@ -1649,8 +1649,8 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
         const D2D1_RECT_F card=FloatingSelectionCard(sel.chip);
         const float radius = (std::min)(theme.radius_flyout * scale_, (card.bottom-card.top) * 0.5f);
         auto surface = theme;
-        if (DrawInFrameFlyout(card, radius, surface)) pal = MakeSnackPalette(surface, false);
-        else DrawSnackPlate(dc, card, radius, pal, scale_, false);
+        if (DrawInFrameFlyout(card, radius, surface)) pal = MakeSnackPalette(surface);
+        else DrawSnackPlate(dc, card, radius, pal, scale_);
         text_background_=pal.plate;
     } else if (glass_style_.Active() && glass_style_.Draw(GlassPart::Bar, sel.chip)) {
         bar_chip = true;

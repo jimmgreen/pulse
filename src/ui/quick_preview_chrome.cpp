@@ -163,16 +163,6 @@ void QuickPreviewWindow::SetAccent(const D2D1_COLOR_F& accent) {
 
 QuickPreviewWindow::ChromePalette QuickPreviewWindow::Palette() const {
     ChromePalette p;
-    p.high_contrast = HighContrast();
-    if (p.high_contrast) {
-        p.bg = ColorFromRef(GetSysColor(COLOR_WINDOW));
-        p.ink = p.ink2 = p.ink3 = p.line = ColorFromRef(GetSysColor(COLOR_WINDOWTEXT));
-        p.hover = ColorFromRef(GetSysColor(COLOR_HIGHLIGHT));
-        p.on_hover = ColorFromRef(GetSysColor(COLOR_HIGHLIGHTTEXT));
-        p.accent = p.hover;
-        p.on_accent = p.on_hover;
-        return p;
-    }
     // The photo viewer is dark whatever the theme.
     const bool dark = dark_ || Immersive();
     // A theme pack's tokens recolor the chrome; Pulse's own neutral greys otherwise.
@@ -565,11 +555,6 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
         else if (bg.get()) dc->FillRectangle(bar, bg.get());
         dc->PopAxisAlignedClip();
     }
-    if (p.high_contrast) {
-        ComPtr<ID2D1SolidColorBrush> line;
-        CreateUiBrush(dc, p.line, &line);
-        if (line.get()) dc->FillRectangle(D2D1::RectF(0, header - 1.0f, width, header), line.get());
-    }
 
     // Badge: the extension on the family colour (outlined in high contrast).
     const bool folder = (item_.attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
@@ -577,17 +562,10 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
     const float radius = 6.0f * s;
     const D2D1_ROUNDED_RECT badge{header_.badge, radius, radius};
     D2D1_COLOR_F badge_ink = HexColor(0xFFFFFF);
-    if (p.high_contrast) {
-        ComPtr<ID2D1SolidColorBrush> outline;
-        CreateUiBrush(dc, p.ink, &outline);
-        if (outline.get()) dc->DrawRoundedRectangle(badge, outline.get(), (std::max)(1.0f, s));
-        badge_ink = p.ink;
-    } else {
-        ComPtr<ID2D1SolidColorBrush> fill;
-        CreateUiBrush(dc, HexColor(BadgeRgb(ext, folder)), &fill);
-        if (fill.get() && !glass.Widget(GlassWidget::Badge, header_.badge, {}, fill->GetColor()))
-            dc->FillRoundedRectangle(badge, fill.get());
-    }
+    ComPtr<ID2D1SolidColorBrush> fill;
+    CreateUiBrush(dc, HexColor(BadgeRgb(ext, folder)), &fill);
+    if (fill.get() && !glass.Widget(GlassWidget::Badge, header_.badge, {}, fill->GetColor()))
+        dc->FillRoundedRectangle(badge, fill.get());
     if (folder) {
         ComPtr<ID2D1SolidColorBrush> glyph;
         CreateUiBrush(dc, badge_ink, &glyph);
@@ -611,7 +589,7 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
         CreateUiBrush(dc, p.ink, &text);
         DrawMarkdownToggle(dc, text.get());
         ComPtr<ID2D1SolidColorBrush> line;
-        CreateUiBrush(dc, p.high_contrast ? p.line : WithAlpha(p.ink, dark_ ? 0.16f : 0.14f), &line);
+        CreateUiBrush(dc, WithAlpha(p.ink, dark_ ? 0.16f : 0.14f), &line);
         if (line.get()) dc->FillRectangle(header_.separator, line.get());
     }
 
@@ -630,7 +608,7 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
             dc->FillRoundedRectangle(D2D1::RoundedRect(rect, 7.0f * s, 7.0f * s), hover.get());
         ComPtr<ID2D1SolidColorBrush> brush;
         // 透镜珠上的图标是白色（Carousel 的箭头 96% 白），浅色霜上灰字读不出。
-        const auto color = hot && p.high_contrast ? p.on_hover
+        const auto color = hot && false ? p.on_hover
             : immersive && glass.Active() ? D2D1::ColorF(1.0f, 1.0f, 1.0f, !enabled ? 0.42f : hot || selected ? 1.0f : 0.94f)
             : !enabled ? p.ink3 : glass.Active() && (hot || selected) ? p.ink : p.ink2;
         CreateUiBrush(dc, color, &brush);
@@ -665,7 +643,7 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
     {
         const bool hot = chrome_hover_ == ChromeButton::Open;
         D2D1_COLOR_F fill = p.accent;
-        if (hot && !p.high_contrast) {
+        if (hot) {
             const float k = dark_ || immersive ? 1.10f : 0.90f;
             fill = D2D1::ColorF((std::min)(1.0f, fill.r * k), (std::min)(1.0f, fill.g * k),
                                 (std::min)(1.0f, fill.b * k), 1.0f);
@@ -676,17 +654,12 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
         if (!glass.Widget(immersive ? GlassWidget::Lens : GlassWidget::Accent, header_.open, {.hovered = hot}, fill)
             && brush.get())
             dc->FillRoundedRectangle(shape, brush.get());
-        if (p.high_contrast && hot) {
-            ComPtr<ID2D1SolidColorBrush> ring;
-            CreateUiBrush(dc, p.ink, &ring);
-            if (ring.get()) dc->DrawRoundedRectangle(shape, ring.get(), 2.0f * s);
-        }
         const float icon = 16.0f * s;
         const float cy = (header_.open.top + header_.open.bottom) * 0.5f;
         const float ix = header_.open_text ? header_.open.left + 12.0f * s
                                            : (header_.open.left + header_.open.right - icon) * 0.5f;
         const D2D1_RECT_F icon_rect = D2D1::RectF(ix, cy - icon * 0.5f, ix + icon, cy + icon * 0.5f);
-        const OpenWithIconCache::Badge app_icon = folder || p.high_contrast
+        const OpenWithIconCache::Badge app_icon = folder
             ? OpenWithIconCache::Badge{} : open_icons_.BadgeFor(item_.name, static_cast<uint32_t>(std::lround(icon)));
         if (app_icon.bitmap) {
             dc->DrawBitmap(app_icon.bitmap, icon_rect, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
@@ -708,8 +681,8 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
         const bool hot = chrome_hover_ == ChromeButton::Pin;
         const Theme theme = CurrentTheme();
         const D2D1_ROUNDED_RECT shape{header_.pin, 7.0f * s, 7.0f * s};
-        const D2D1_COLOR_F active_ink = p.high_contrast ? p.on_accent : theme.accent;
-        const D2D1_COLOR_F active_bg = p.high_contrast ? p.accent : hot ? theme.fill_hover : theme.fill_selected;
+        const D2D1_COLOR_F active_ink = theme.accent;
+        const D2D1_COLOR_F active_bg = hot ? theme.fill_hover : theme.fill_selected;
         ComPtr<ID2D1SolidColorBrush> fill;
         CreateUiBrush(dc, active_bg, &fill);
         if (!glass.Widget(immersive ? GlassWidget::Lens : GlassWidget::MenuItem, header_.pin,
@@ -743,14 +716,8 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
     {
         ComPtr<ID2D1SolidColorBrush> red;
         // As the main title bar's close: the theme pack's danger when white reads on it.
-        const auto color = p.high_contrast ? p.hover
-            : CaptionCloseFill(ThemePackColorOr("danger", dark_, HexColor(0xC42B1C)));
-        if (p.high_contrast) {
-            if (close_hover_) {
-                CreateUiBrush(dc, color, &red);
-                if (red.get()) dc->FillRectangle(header_.close, red.get());
-            }
-        } else if (!glass.Widget(immersive ? GlassWidget::Lens : close_hover_ ? GlassWidget::Accent : GlassWidget::Quiet,
+        const auto color = CaptionCloseFill(ThemePackColorOr("danger", dark_, HexColor(0xC42B1C)));
+        if (!glass.Widget(immersive ? GlassWidget::Lens : close_hover_ ? GlassWidget::Accent : GlassWidget::Quiet,
                                  close_bead, {.hovered = close_hover_ || !immersive},
                                  close_hover_ ? color : D2D1_COLOR_F{})) {
             CreateUiBrush(dc, close_hover_ ? color : dark_ ? HexColor(0xFFFFFF, 0.09f) : HexColor(0x000000, 0.055f), &red);
@@ -758,13 +725,13 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
         }
     }
     ComPtr<ID2D1SolidColorBrush> close_ink;
-    CreateUiBrush(dc, close_hover_ ? (p.high_contrast ? p.on_hover : HexColor(0xFFFFFF)) : p.ink,
+    CreateUiBrush(dc, close_hover_ ? (HexColor(0xFFFFFF)) : p.ink,
                               &close_ink);
     // The main title bar's close shape, in its 18 DIP caption icon box.
     ComPtr<ID2D1StrokeStyle> close_stroke;
     command_icons::CreateStrokeStyle(dc, &close_stroke);
     if (close_ink.get() && !command_icons::Draw(dc, close_ink.get(), close_stroke.get(), command_icons::Icon::CapClose,
-                                                command_icons::CenteredBounds(close_bead, (p.high_contrast ? kCaptionIcon : 15.0f) * s)))
+                                                command_icons::CenteredBounds(close_bead, (15.0f) * s)))
         DrawLegacyIcon(dc, compositor_.DwriteFactory(), kCloseGlyph, header_.close, close_ink.get());
 }
 
@@ -955,7 +922,7 @@ void QuickPreviewWindow::DrawInfoDrawer(ID2D1DeviceContext* dc, const ChromePale
     dc->GetFactory(&factory);
     const D2D1_RECT_F plot = D2D1::RectF(chart.left + 4.0f * s, chart.top + 6.0f * s,
                                          chart.right - 4.0f * s, chart.bottom - 2.0f * s);
-    const float alpha = p.high_contrast ? 0.9f : (dark_ ? 0.55f : 0.45f);
+    const float alpha = (dark_ ? 0.55f : 0.45f);
     const struct { const uint16_t* bins; uint32_t color; } channels[] = {
         {stats.r, 0xE5484Du}, {stats.g, 0x30A46Cu}, {stats.b, 0x3E7BFAu}};
     for (const auto& channel : channels) {
@@ -1013,7 +980,7 @@ void QuickPreviewWindow::DrawFooter(ID2D1DeviceContext* dc, const ChromePalette&
             CreateUiBrush(dc, p.hover, &hover);
             if (hover.get()) dc->FillRoundedRectangle(D2D1::RoundedRect(it->rect, 6.0f * s, 6.0f * s), hover.get());
         }
-        const auto ink = chip && it->on ? p.on_accent : hot && p.high_contrast ? p.on_hover : p.ink2;
+        const auto ink = chip && it->on ? p.on_accent : p.ink2;
         DrawUiText(dc, it->text, format, it->rect, ink, DWRITE_TEXT_ALIGNMENT_CENTER);
         if (focused) {
             // Keyboard focus: a 2 px accent ring just outside the chip.

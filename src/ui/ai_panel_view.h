@@ -673,7 +673,6 @@ struct AiAttachChipView {
 
 struct AiPanelViewModel {
     bool dark = false;
-    bool high_contrast = false;
     // Header.
     std::wstring title;               // Pulse 助手
     // Empty state.

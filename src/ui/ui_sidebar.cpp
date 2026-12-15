@@ -346,7 +346,7 @@ void MainRenderer::DrawThemedSidebarIcon(command_icons::Icon icon, const D2D1_RE
     if (!dc || icon == command_icons::Icon::None) return;
     MakeBrush(dc, ink, brThemedIcon_);
     // 液态玻璃：图标单色（不再一笔强调色），和画廊的线性图标一致。
-    MakeBrush(dc, glass_style_.Workspace() && true ? ink : theme.accent, brThemedIconAccent_);
+    MakeBrush(dc, glass_style_.Workspace() ? ink : theme.accent, brThemedIconAccent_);
     command_icons::DrawTwoTone(dc, brThemedIcon_.get(), brThemedIconAccent_.get(), paneHeaderStroke_.get(), icon,
                                command_icons::CenteredBounds(rc, 16.0f * typography::UiChromeScale() * scale_), 1.0f,
                                command_icons::kStroke * scale_);
@@ -511,7 +511,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
 
     // Painter borrows its theme. Keep it on the caller-owned palette for a
     // solid sidebar; any temporary glass palette is restored before return.
-    painter_.BeginFrame(glass_mode ? theme : in_theme, false);
+    painter_.BeginFrame(glass_mode ? theme : in_theme);
     // The scrolled rows end above the tray's gap: a row half past the edge is
     // cut there (as at the top), the tray itself drawn outside this clip.
     float content_bottom = 0.0f;
@@ -613,7 +613,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
         }
     }
     const bool reordering = vm.sidebar_pin_drag_index >= 0 || vm.sidebar_group_drag_id >= 0;
-    const int pill_slot = !reordering && true && selected_slot >= 0 &&
+    const int pill_slot = !reordering && selected_slot >= 0 &&
         slots[static_cast<size_t>(selected_slot)].clip.bottom <= slots[static_cast<size_t>(selected_slot)].clip.top
         ? selected_slot : -1;
     SidebarMotion& sm = SidebarMotionFor(this);
@@ -1460,7 +1460,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                     (glass_mode && painter_.GlassVeilAlpha() < 0.36f)
                         ? (dark_ui ? HexColor(0xFFFFFF, 0.98f) : HexColor(0x06090F, 0.96f))
                         : theme.text_secondary;
-                const D2D1_COLOR_F pin_col = (vm.sidebar[slot.group].pin_active || pin_hot) && true
+                const D2D1_COLOR_F pin_col = (vm.sidebar[slot.group].pin_active || pin_hot)
                     ? theme.accent : header_icon_ink;
                 DrawIconText(slot.rc.right - 52.0f * scale_, slot.rc.top,
                     24.0f * scale_, slot.rc.bottom - slot.rc.top,
@@ -1768,7 +1768,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             row.status_dot = item.status_dot;
             row.status_color = item.status_color;
             row.icon_color = item.icon_color.a > 0.0f ? item.icon_color
-                : (item.accent_label && true ? theme.accent : D2D1_COLOR_F{});
+                : (item.accent_label ? theme.accent : D2D1_COLOR_F{});
             row.accent_text = item.accent_label;
             row.suppress_text = item.editing;
             if (item.drop_slot) {

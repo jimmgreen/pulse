@@ -137,10 +137,10 @@ static int RunGlassHistoryFocusTest(AppState& s, const wchar_t* output) {
                     hover.path = background.wstring(); hover.name = L"underlay.bmp";
                     hover.anchor = D2D1::RectF(320,180,640,212);
                     hover.pointer = D2D1::Point2F(380,200);
-                    s.renderer.DrawHoverPreview(hover, rect, theme, false);
+                    s.renderer.DrawHoverPreview(hover, rect, theme);
                 }
                 if (!wcscmp(name, L"notification") || !wcsncmp(name, L"snack-", 6))
-                    s.notification_toast.Draw(s.compositor, theme, s.scale, false,
+                    s.notification_toast.Draw(s.compositor, theme, s.scale,
                         [&](const D2D1_RECT_F& r, float radius, ui::Theme& ink, float opacity) {
                             const bool ok = s.renderer.DrawInFrameFlyout(r, radius, ink, opacity);
                             if (i == 2) log << "notification: mode " << mode << " allowed " << vm.window_glass.menus

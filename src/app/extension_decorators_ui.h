@@ -31,7 +31,7 @@ bool BuildDecoratorItem(const std::wstring& folder_path,
 
 // File name color precedence:
 //   HighContrast > GitMark > ExtensionDecorator > TagTint > DefaultText.
-ui::NameColorSource ResolveNameColorSource(bool high_contrast,
+ui::NameColorSource ResolveNameColorSource(
                                            bool has_git_mark,
                                            bool has_decorator_name_color,
                                            bool has_tag_tint) noexcept;

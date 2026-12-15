@@ -925,7 +925,8 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
         c.chip.Render(painter, theme, rect, state);
         return true;
     case GlassWidget::Divider:
-        c.divider.Text(label);
+        // Taller than wide: a vertical seam (column headers, toolbars).
+        c.divider.Text(label).Vertical(rect.h > rect.w);
         c.divider.Render(painter, theme, rect, state);
         return true;
     case GlassWidget::Segmented: {

@@ -364,7 +364,7 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
         painter_.FillRoundedRect(D2D1::RectF(o.pop.left - 1 * s, o.pop.top + 2 * s, o.pop.right + 1 * s, o.pop.bottom + 6 * s), 12 * s,
                                  WithAlpha(D2D1::ColorF(0x000000), dark ? 0.35f : 0.10f));
         const bool optical = DrawInFrameFlyout(o.pop, theme.radius_flyout * s, theme);
-        if (optical) painter_.BeginFrame(theme, false);
+        if (optical) painter_.BeginFrame(theme);
         painter_.DrawMenuSurface(o.pop, optical);
         painter_.DrawText(p.title, o.pop_title, title_format, theme.text);
         if (hot(kScPopClose)) painter_.FillRoundedRect(o.pop_close, 4 * s, theme.fill_hover);
@@ -439,7 +439,7 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
         push_button(o.pop_cancel, shortcuts_text::Cancel(), L"", kScPopClose, true);
         push_button(o.pop_save, p.save_label, L"", kScPopSave, p.can_save, glass::ButtonKind::Primary);
         if (optical) {
-            painter_.BeginFrame(page_theme, false);
+            painter_.BeginFrame(page_theme);
             theme = page_theme;
         }
     }

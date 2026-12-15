@@ -27,10 +27,10 @@ struct ShelfColors {
     D2D1_COLOR_F chip, chip_hot, ib_hot, kbd, sel, sel_strong;
     D2D1_COLOR_F half_edge, ck_edge, rm_bg, paper, div;
     D2D1_COLOR_F acc, acc2, move, move_soft, warn, ok, danger, on_acc, folder;
-    bool dark = false, hc = false;
+    bool dark = false;
 };
 
-ShelfColors MakeShelfColors(bool dark, bool hc, const Theme& theme);
+ShelfColors MakeShelfColors(bool dark, const Theme& theme);
 
 // Accent family of the release buttons (sidebar card and Floating Shelf).
 // The second tone is the accent turned 24 degrees in OKLCH at the same

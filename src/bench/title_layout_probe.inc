@@ -49,7 +49,7 @@ int RunConcurrentMotionProbe(pulse::AppState& s) {
         if(scenario==3&&frame%24==0) {vm.pane.path=L"C:\\motion-"+std::to_wstring(frame);for(auto& slot:vm.pane_slots)slot.pane.path=vm.pane.path;}
         const auto start=std::chrono::steady_clock::now();s.compositor.Dc()->BeginDraw();
         s.renderer.Render(vm,{0,0,1440,900},ui::MakeTheme(true,ui::HexColor(0x6474C7)));
-        s.renderer.DrawHoverPreview(preview,{0,0,1440,900},ui::MakeTheme(true,ui::HexColor(0x6474C7)),false);
+        s.renderer.DrawHoverPreview(preview,{0,0,1440,900},ui::MakeTheme(true, ui::HexColor(0x6474C7)));
         ok=SUCCEEDED(s.compositor.Dc()->EndDraw())&&ok;
         if(frame>=40){total.push_back(std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());list.push_back(s.renderer.LastFramePerf().list_us/1000.0);other.push_back(s.renderer.LastFramePerf().render_us/1000.0);}
         Sleep(4);

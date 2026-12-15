@@ -680,7 +680,7 @@ static void SyncGlassInteractiveDrag(AppState& s) noexcept {
 // Test instances: PULSE_TEST_FRAME_CSV=<file> appends one line per UI frame, for A/B frame-cost
 // measurements (UI thread wall and CPU time, draw and present, whether the dedicated glass thread
 // owned the backdrop, and how many frames that thread had presented by then).
-static bool ShouldUseExternalGlassThread(const AppState& s, bool hc, bool assume_visible = false) noexcept;
+static bool ShouldUseExternalGlassThread(const AppState& s, bool assume_visible = false) noexcept;
 static void LogTestFrame(const AppState& s, uint64_t frame_us, uint64_t cpu_us, uint64_t draw_us, bool partial) {
     static FILE* file = [] {
         wchar_t path[MAX_PATH]{};
@@ -710,7 +710,7 @@ static void LogTestFrame(const AppState& s, uint64_t frame_us, uint64_t cpu_us, 
     const uint64_t phase[3]{};
 #endif
     const int liquid = EffectiveWindowEffect(s.appPrefs) == ui::WindowEffect::LiquidGlass;
-    const int wanted = ShouldUseExternalGlassThread(s, false);
+    const int wanted = ShouldUseExternalGlassThread(s);
 #ifdef PULSE_WINDOW_GLASS
     const int tracking = s.compositor.TrackingFlyoutFrames();
     const int popups_live = ui::MainRenderer::GlassPopupsUseLiveBackdrop(EffectiveWindowGlass(s.appPrefs));
@@ -735,14 +735,11 @@ static bool AppMotion(const AppState& s) {
            s.trayAnimating || s.dropScrollReturning || s.settings.scroll_animating() || StoreFeaturedMoving(s);
 }
 
-static bool ShouldUseExternalGlassThread(const AppState& s, bool hc, bool assume_visible) noexcept {
+static bool ShouldUseExternalGlassThread(const AppState& s, bool assume_visible) noexcept {
 #ifdef PULSE_WINDOW_GLASS
     // Test instances: PULSE_TEST_GLASS_SINGLE_LAYER=1 keeps the single-swapchain path (A/B measurements).
     if (s.isolatedTest && GetEnvironmentVariableW(L"PULSE_TEST_GLASS_SINGLE_LAYER", nullptr, 0) > 0) return false;
-    if (!s.hwnd || s.shot.active || s.menushot || s.safeMode || hc ||
-        !s.backdropActive || !s.compositor.UsesTransparentComposition() ||
-        EffectiveWindowEffect(s.appPrefs) != ui::WindowEffect::LiquidGlass ||
-        (!assume_visible && !IsWindowVisible(s.hwnd)) || IsIconic(s.hwnd)) {
+    if (!s.hwnd || s.shot.active || s.menushot || s.safeMode || !s.backdropActive || !s.compositor.UsesTransparentComposition() || EffectiveWindowEffect(s.appPrefs) != ui::WindowEffect::LiquidGlass || (!assume_visible && !IsWindowVisible(s.hwnd)) || IsIconic(s.hwnd)) {
         return false;
     }
     // Only legacy live glass needs to hand the running backdrop to the foreground.
@@ -755,7 +752,7 @@ static bool ShouldUseExternalGlassThread(const AppState& s, bool hc, bool assume
     }
     return true;
 #else
-    (void)s; (void)hc; (void)assume_visible;
+    (void)s; (void)assume_visible;
     return false;
 #endif
 }
@@ -797,9 +794,9 @@ static bool BindExternalGlassSwapChain(AppState& s, bool defer_commit = false) {
 #endif
 }
 
-static void SyncGlassThreadLifecycle(AppState& s, bool hc, bool assume_visible = false, bool defer_commit = false) {
+static void SyncGlassThreadLifecycle(AppState& s, bool assume_visible = false, bool defer_commit = false) {
 #ifdef PULSE_WINDOW_GLASS
-    if (!ShouldUseExternalGlassThread(s, hc, assume_visible)) {
+    if (!ShouldUseExternalGlassThread(s, assume_visible)) {
         DetachExternalGlassThread(s, /*pause_thread=*/true);
         return;
     }
@@ -823,7 +820,7 @@ static void SyncGlassThreadLifecycle(AppState& s, bool hc, bool assume_visible =
         BindExternalGlassSwapChain(s, defer_commit);
     }
 #else
-    (void)s; (void)hc; (void)assume_visible; (void)defer_commit;
+    (void)s; (void)assume_visible; (void)defer_commit;
 #endif
 }
 
@@ -832,10 +829,9 @@ static void PrewarmExternalGlassForRestore(AppState& s, int w, int h, bool assum
     if (w <= 0 || h <= 0 || !s.hwnd || IsIconic(s.hwnd)) return;
     POINT origin{};
     if (!ClientToScreen(s.hwnd, &origin) || origin.x <= -10000 || origin.y <= -10000) return;
-    const bool hc = s.shot_high_contrast;
-    if (!ShouldUseExternalGlassThread(s, hc, assume_visible)) return;
+    if (!ShouldUseExternalGlassThread(s, assume_visible)) return;
     if (s.glassThread.Running() && !s.glassThread.Paused()) return;
-    SyncGlassThreadLifecycle(s, hc, assume_visible, /*defer_commit=*/false);
+    SyncGlassThreadLifecycle(s, assume_visible, /*defer_commit=*/false);
     if (!s.glassThread.Running() || s.glassThread.Paused()) return;
     s.glassThread.NotifyResize(w, h, s.scale);
     if (s.hasLastGlassScene) {
@@ -935,7 +931,7 @@ void Render(AppState& s) {
     const bool awaiting_ext_glass_bind =
 #ifdef PULSE_WINDOW_GLASS
         !s.compositor.HasBackdropSwapChain() &&
-        ShouldUseExternalGlassThread(s, s.shot_high_contrast);
+        ShouldUseExternalGlassThread(s);
 #else
         false;
 #endif
@@ -970,12 +966,10 @@ void Render(AppState& s) {
     dc->BeginDraw();
 
     ui::TextContrastScope text_contrast_scope(false, !ui::TextOptimizationBaselineForTest());
-    bool hc = s.shot_high_contrast;
-    SyncGlassThreadLifecycle(s, hc, /*assume_visible=*/false, /*defer_commit=*/true);
+    SyncGlassThreadLifecycle(s, /*assume_visible=*/false, /*defer_commit=*/true);
     const D2D1_RECT_F rect = D2D1::RectF(0, 0, static_cast<float>(s.compositor.Width()),
                                          static_cast<float>(s.compositor.Height()));
-    const bool suppress_frame_copy = !s.shot.active && !s.menushot && !s.safeMode &&
-        !hc && EffectiveWindowEffect(s.appPrefs) == ui::WindowEffect::LiquidGlass && !ui::DrawsOwnCorners();
+    const bool suppress_frame_copy = !s.shot.active && !s.menushot && !s.safeMode && EffectiveWindowEffect(s.appPrefs) == ui::WindowEffect::LiquidGlass && !ui::DrawsOwnCorners();
     s.compositor.SetFrameCopySuppressed(suppress_frame_copy);
     // 主窗口大圆角：液态玻璃下自绘 24 DIP 圆角，整棵合成树按它裁（最大化时为 0）。
     s.compositor.SetCornerClip(ui::HasOwnWindowCorners(s.hwnd) ? ui::WindowCornerRadiusDip(s.hwnd) * s.scale : 0.0f);
@@ -990,7 +984,7 @@ void Render(AppState& s) {
         HIWORD(GetQueueStatus(QS_INPUT)) != 0;
     s.compositor.SetSyncInterval(nonblocking_present ? 0u : 1u);
 
-    ui::Theme theme = hc ? ui::MakeHighContrastTheme() : ui::MakeTheme(s.darkMode, s.accentColor);
+    ui::Theme theme = ui::MakeTheme(s.darkMode, s.accentColor);
 
     // The staging tray steps once per frame painted, so motion a click or a
     // drag-over starts begins with this frame instead of the next UI tick;
@@ -1037,7 +1031,7 @@ void Render(AppState& s) {
         });
     };
     pulse::app::startup_trace::Mark("frame_vm");
-    vm.backdrop_enabled = !hc && s.compositor.UsesTransparentComposition() && s.backdropActive;
+    vm.backdrop_enabled = s.compositor.UsesTransparentComposition() && s.backdropActive;
     vm.pane.hover_index = s.hoverRow;
 
     ui::HoverPreviewView hover_card;
@@ -1152,10 +1146,10 @@ void Render(AppState& s) {
     }
     const auto overlay_start = std::chrono::steady_clock::now();
     TickDragLanding(s);
-    s.renderer.DrawHoverPreview(hover_card, rect, theme, hc);  // also the dwell line, and stops a video
+    s.renderer.DrawHoverPreview(hover_card, rect, theme);  // also the dwell line, and stops a video
     s.renderer.DrawStarFlight(theme);
     AfterHoverPreviewDraw(s);
-    s.notification_toast.Draw(s.compositor, theme, s.scale, hc,
+    s.notification_toast.Draw(s.compositor, theme, s.scale,
         [&s](const D2D1_RECT_F& r, float radius, ui::Theme& ink, float opacity) {
             return s.renderer.DrawInFrameFlyout(r, radius, ink, opacity);
         });
@@ -3060,8 +3054,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
     case WM_GLASS_SWAPCHAIN_READY:
 #ifdef PULSE_WINDOW_GLASS
         if (s) {
-            const bool hc = s->shot_high_contrast;
-            if (ShouldUseExternalGlassThread(*s, hc)) {
+            if (ShouldUseExternalGlassThread(*s)) {
                 Microsoft::WRL::ComPtr<IDXGISwapChain1> ready_sc;
                 if (s->compositor.HasBackdropSwapChain() && s->boundGlassSwapChain &&
                     s->glassThread.CopySwapChain(ready_sc) && ready_sc.Get() == s->boundGlassSwapChain) {
@@ -6742,7 +6735,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
             state.shot.update_available = true;
             state.shot.update_state = __wargv[++i];
         } else if (wcscmp(__wargv[i], L"--shot-high-contrast") == 0) {
-            state.shot_high_contrast = true;
+            // High contrast is no longer a separate look; still accepted so old scripts keep working.
         } else if (wcscmp(__wargv[i], L"--restore-update-session") == 0) {
             state.restoreUpdateSession = true;
         } else if (wcscmp(__wargv[i], kRestartAfterArgument) == 0 && i + 1 < __argc) {

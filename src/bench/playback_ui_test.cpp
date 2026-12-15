@@ -74,7 +74,7 @@ struct QuickPreviewPlaybackProbe {
         const auto state = q.video_.Snapshot();
         if (q.video_.active() && !VideoPreview::IsAudio(q.item_.path) &&
             !q.CodecCardVisible(state) && !state.opening && state.ready &&
-            SUCCEEDED(state.error) && !q.Palette().high_contrast) {
+            SUCCEEDED(state.error)) {
             ID2D1SolidColorBrush* background = nullptr;
             dc->CreateSolidColorBrush(D2D1::ColorF(0x000000), &background);
             if (background) {

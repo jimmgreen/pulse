@@ -37,14 +37,9 @@ inline D2D1_COLOR_F SnackAlpha(D2D1_COLOR_F c, float a) noexcept {
 
 // The plate takes the window's theme (light on light, dark on dark); high
 // contrast keeps the system's flyout colors and draws no material.
-inline SnackPalette MakeSnackPalette(const Theme& theme, bool high_contrast) noexcept {
+inline SnackPalette MakeSnackPalette(const Theme& theme) noexcept {
     const bool dark = SnackLuma(theme.bg) < 0.5f;
     const D2D1_COLOR_F clear = D2D1::ColorF(0, 0.0f);
-    if (high_contrast)
-        return {dark,          theme.surface_flyout, clear,             theme.text,
-                theme.text_secondary, theme.accent,  clear,             theme.stroke_card,
-                theme.fill_hover,     theme.text,    clear,             clear,
-                theme.accent};
     D2D1_COLOR_F accent = theme.accent;
     accent.a = 1.0f;
     const D2D1_COLOR_F progress = accent;
@@ -90,7 +85,7 @@ inline SnackPalette MakeSnackPalette(const Theme& theme, bool high_contrast) noe
 // whole plate (a capsule coming or going); the backdrop is sampled before the
 // fade layer opens, since a target cannot be read with a layer pushed.
 void DrawSnackPlate(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, float radius, const SnackPalette& palette,
-                    float scale, bool high_contrast, float opacity = 1.0f);
+                    float scale, float opacity = 1.0f);
 
 // Fluent flyout elevation for an in-window surface: a real Gaussian shadow
 // (CLSID_D2D1Shadow) of the rounded `rect`, `drop` lower; call it once for the

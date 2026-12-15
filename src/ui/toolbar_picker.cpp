@@ -1468,7 +1468,7 @@ compositor_.DrawTextLayout(origin, layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
         if (optical) theme = MakeTheme(light, accent_);
         const Palette pal = Colors(theme, optical ? light : dark_);
         card_color_ = pal.card;
-        painter_.BeginFrame(theme, false);
+        painter_.BeginFrame(theme);
         if (!optical) painter_.FillRoundedRect(card, radius, pal.card);
         painter_.StrokeRoundedRect(D2D1::RectF(card.left + 0.5f, card.top + 0.5f, card.right - 0.5f, card.bottom - 0.5f),
                                    radius, dark_ ? HexColor(0xFFFFFF, 0.09f) : HexColor(0x000000, 0.10f));

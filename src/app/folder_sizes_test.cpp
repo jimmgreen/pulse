@@ -29,7 +29,7 @@ struct FolderSizesUiTest {
                 renderer.UpdateBrushes(theme);
                 renderer.text_background_ = theme.bg;
                 renderer.icon_cache_.SetDeviceContext(compositor.Dc());
-                renderer.painter_.BeginFrame(theme, false);
+                renderer.painter_.BeginFrame(theme);
                 WindowViewModel vm;
                 vm.dark = dark;
                 PaneViewModel pane;

@@ -237,7 +237,7 @@ struct ColumnResizeUiTest {
                     compositor.Resize(static_cast<UINT>(width * scale), static_cast<UINT>(700 * scale));
                     const auto theme = MakeTheme(media == 4, HexColor(0x0078D4));
                     renderer.UpdateBrushes(theme); renderer.text_background_ = theme.bg;
-                    renderer.painter_.BeginFrame(theme, false);
+                    renderer.painter_.BeginFrame(theme);
                     PaneViewModel pane; pane.view_mode = ViewMode::Details; pane.media_columns = static_cast<uint8_t>(media);
                     pane.path = L"C:\\media-test";
                     struct Sample { const wchar_t* stem; const wchar_t* ext; const wchar_t* type; };
@@ -346,7 +346,7 @@ struct ColumnResizeUiTest {
                 compositor.Resize(static_cast<UINT>(width*scale), static_cast<UINT>(700*scale));
                 const auto theme = MakeTheme(dark, HexColor(0x0078D4));
                 renderer.UpdateBrushes(theme); renderer.text_background_ = theme.bg;
-                renderer.icon_cache_.SetDeviceContext(compositor.Dc()); renderer.painter_.BeginFrame(theme, false);
+                renderer.icon_cache_.SetDeviceContext(compositor.Dc()); renderer.painter_.BeginFrame(theme);
                 PaneViewModel pane; pane.view_mode = ViewMode::Details; pane.path = L"C:\\资料";
                 pane.header_text = L"列宽拖动：原始 / 向右 / 向左";
                 for (const wchar_t* name : {L"季度数据.xlsx", L"Drawing2.dwg", L"设计说明.pdf"}) {
@@ -406,7 +406,7 @@ struct ColumnResizeUiTest {
                     compositor.Resize(static_cast<UINT>(760 * scale), static_cast<UINT>(320 * scale));
                     const auto theme = MakeTheme(dark, HexColor(0x0078D4));
                     renderer.UpdateBrushes(theme); renderer.text_background_ = theme.bg;
-                    renderer.painter_.BeginFrame(theme, false);
+                    renderer.painter_.BeginFrame(theme);
                     PaneViewModel pane; pane.view_mode = ViewMode::Details; pane.is_search = true;
                     pane.path = L"C:\\private-typography-fixture";
                     pane.header_text = L"Typography cache regression";
