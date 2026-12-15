@@ -180,7 +180,9 @@ void ClearTextWidthCache() {
     constexpr const wchar_t* kIconSearch = L"\xE721";
     constexpr const wchar_t* kIconInfo = L"\xE946";
     constexpr const wchar_t* kIconFilter = L"\xE71C";
-    constexpr const wchar_t* kIconTheme = L"\xE793";
+    constexpr const wchar_t* kIconTheme = L"\xE793";       // half circle: follow the system
+    constexpr const wchar_t* kIconThemeLight = L"\xE706";  // sun
+    constexpr const wchar_t* kIconThemeDark = L"\xE708";   // moon
     constexpr const wchar_t* kIconSettings = L"\xE713";
     constexpr const wchar_t* kIconMinimize = L"\xE921";
     constexpr const wchar_t* kIconMaximize = L"\xE922";

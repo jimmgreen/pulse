@@ -4818,10 +4818,12 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
             break;
         }
         case kTitleButtonTheme: {
-            // A palette (pulse_refined.html); both glyph ids draw it, so the dark one needs no special case.
+            // The glyph names the state: sun for light, moon for dark, half
+            // circle for following the system (the button cycles all three).
+            const wchar_t* theme_glyph = vm.theme_mode == 1 ? kIconThemeLight
+                : vm.theme_mode == 2 ? kIconThemeDark : kIconTheme;
             DrawButton(rc, theme, IsHovered(vm, HitTestResult::ThemeToggle) ? theme.fill_hover : kTransparent,
-                vm.dark ? command_icons::kGlyphTitleThemeDark : command_icons::kGlyphTitleTheme, L"T", theme.text,
-                true, true);
+                theme_glyph, L"T", theme.text, true, true);
             break;
         }
         case kTitleButtonLayout:
