@@ -47,6 +47,7 @@ static bool TestBind(const std::vector<std::wstring>&,bool,CtxBind&){if(block_qu
 #undef CreateEventW
 // Production entry with its default API, as the crash-guarded thread calls it.
 static DWORD WINAPI SessionEntry(LPVOID data){return CtxSessionThreadImpl(data);}
+static std::atomic<int> route_starts{0};
 static std::atomic<uint32_t> routed_id{0};
 static DWORD WINAPI RouteWorker(LPVOID param) {
     auto* worker = static_cast<HandlerWorker*>(param);
@@ -74,10 +75,17 @@ static DWORD WINAPI RouteWorker(LPVOID param) {
 }
 static HANDLE WINAPI RouteThread(LPSECURITY_ATTRIBUTES attributes, SIZE_T stack,
     LPTHREAD_START_ROUTINE, LPVOID data, DWORD flags, LPDWORD id) {
+    if (static_cast<HandlerWorker*>(data)->desc.clsid_text == L"isolated-test-handler") ++route_starts; else route_starts = -100;
     return CreateThread(attributes, stack, RouteWorker, data, flags, id);
 }
 static DWORD WINAPI RouteSession(LPVOID data) {
     CtxSessionApi api;
+    api.enumerate = [](bool, const std::wstring&, const std::vector<std::wstring>&) {
+        pulse::shell::CtxHandlerDesc bad{}, good{};
+        bad.clsid_text = L"{9179176e-b763-3200-8500-bb1b90b3d5de}";
+        good.clsid_text = L"isolated-test-handler";
+        return std::vector<pulse::shell::CtxHandlerDesc>{bad, good};
+    };
     api.worker.create_thread = RouteThread;
     return CtxSessionThreadImpl(data, api);
 }
@@ -334,6 +342,7 @@ int wmain(int argc, wchar_t** argv){
               "CtxInvoke populates ANSI/Unicode dirs + ptInvoke and pumps hidden post-invoke timer window");
     }
     {
+        route_starts = 0;
         const uint32_t sid = 250;
         ResetEvent(entered);
         routed_id = 0;
@@ -348,6 +357,7 @@ int wmain(int argc, wchar_t** argv){
         const bool ended = thread && WaitForSingleObject(thread, 4000) == WAIT_OBJECT_0;
         if (thread && !ended) { PostCtxMessage(sid, WM_CTX_CLOSE, 0, 0); WaitForSingleObject(thread, 3000); }
         if (thread) CloseHandle(thread);
+        check(route_starts == 1, "mixed session starts only healthy worker" );
         check(ended && routed_id == kCtxIdFirst + 7 && empty(),
               "early WM_CTX_INVOKE while thread_id==0 queues and executes once session initializes");
     }

@@ -2206,9 +2206,18 @@ DWORD CtxSessionThreadImpl(LPVOID param, const CtxSessionApi& api = {}) {
             handlers.insert(slot, std::move(native));
         }
     }
-    const bool guarded = std::any_of(handlers.begin(), handlers.end(), UnsafeSharedMenuHandler);
+    // SendTo binds the full Explorer menu, which independently re-enumerates
+    // extensions, even those hidden in Pulse. Keep the native SendTo worker.
+    HKEY zip_key = nullptr;
+    const bool zip_registered = RegOpenKeyExW(HKEY_CLASSES_ROOT,
+        L"CLSID\\{9179176e-b763-3200-8500-bb1b90b3d5de}\\InprocServer32",
+        0, KEY_QUERY_VALUE, &zip_key) == ERROR_SUCCESS;
+    if (zip_key) RegCloseKey(zip_key);
+    const bool guarded = zip_registered || std::any_of(handlers.begin(), handlers.end(), UnsafeSharedMenuHandler);
     if (guarded) {
-        handlers.erase(std::remove_if(handlers.begin(), handlers.end(), UnsafeSharedMenuHandler), handlers.end());
+        handlers.erase(std::remove_if(handlers.begin(), handlers.end(), [](const auto& h) {
+            return UnsafeSharedMenuHandler(h) || IsSendToHandlerClsid(h.clsid_text);
+        }), handlers.end());
         api.log(L"context menu: skipped incompatible 360Zip handler in shared host");
     }
     if (handlers.size() > MAXIMUM_WAIT_OBJECTS)
