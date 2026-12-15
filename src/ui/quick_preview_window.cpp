@@ -2004,7 +2004,7 @@ void QuickPreviewWindow::OpenFind() {
     // Switch before LayoutFindEdit can show the child. Text, caret and selection
     // share the field's first frame instead of exposing a redirected bitmap.
     auto& glass = find_painter_.Glass();
-    glass.BeginControls(compositor_.Dc(), dark_, scale_, safe_mode_ || TextHighContrast());
+    glass.BeginControls(compositor_.Dc(), dark_, scale_);
     SetChildEditParentPainted(find_edit_, glass.Active());
     SetWindowTextW(find_edit_, find_query_.c_str());
     LayoutFindEdit();

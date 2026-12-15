@@ -43,7 +43,7 @@ public:
 #ifdef PULSE_NATIVE_GLASS_UI
     void Begin(ID2D1DeviceContext* dc, const WindowViewModel& vm, Theme& theme,
                float scale, bool embedded, bool high_contrast);
-    void BeginControls(ID2D1DeviceContext* dc, bool dark, float scale, bool high_contrast);
+    void BeginControls(ID2D1DeviceContext* dc, bool dark, float scale, bool disable = false);
     bool Widget(GlassWidget kind, D2D1_RECT_F rect, const fluent::ControlState& state,
                 D2D1_COLOR_F color = {}, float position = 0.0f, int stops = 0,
                 std::wstring_view label = {});
@@ -57,7 +57,7 @@ public:
     bool Refracting() const noexcept;
 #else
     void Begin(ID2D1DeviceContext*, const WindowViewModel&, Theme&, float, bool, bool) {}
-    void BeginControls(ID2D1DeviceContext*, bool, float, bool) {}
+    void BeginControls(ID2D1DeviceContext*, bool, float, bool = false) {}
     bool Widget(GlassWidget, D2D1_RECT_F, const fluent::ControlState&,
                 D2D1_COLOR_F = {}, float = 0.0f, int = 0, std::wstring_view = {}) { return false; }
     bool DrawBackdrop(D2D1_RECT_F) { return false; }

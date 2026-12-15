@@ -851,7 +851,7 @@ void TextDiffWindow::Render() {
     const bool hc = DiffHighContrast();
     // Decide the material before Layout: the glass layout insets the card.
     auto& glass = painter_.Glass();
-    glass.BeginControls(compositor_.Dc(), dark_, scale_, hc);
+    glass.BeginControls(compositor_.Dc(), dark_, scale_);
     const bool glassy = glass.Active();
     Layout();
     auto* dc = compositor_.Dc();

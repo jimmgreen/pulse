@@ -3372,7 +3372,7 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("target-ready");
             // painted the background. Live optical windows supply their own field.
             auto& scene = search_glass;
             painter.BindGlass(&scene);
-            scene.BeginControls(live && !optical ? compositor.Dc() : nullptr, dark, 1.0f, ui::IsHighContrast());
+            scene.BeginControls(live && !optical ? compositor.Dc() : nullptr, dark, 1.0f);
             const bool workspace = !optical && scene.Active() && background_image.empty() &&
                 (effect == ui::WindowEffect::None || effect == ui::WindowEffect::MicaAlt);
             if (workspace) {

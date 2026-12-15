@@ -549,7 +549,7 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
     const float header = HeaderHeight();
     auto& glass = find_painter_.Glass();
     const bool immersive = Immersive();
-    glass.BeginControls(dc, dark_ || immersive, s, p.high_contrast || safe_mode_);
+    glass.BeginControls(dc, dark_ || immersive, s);
     ComPtr<ID2D1SolidColorBrush> bg, hover, ink, dim;
     CreateUiBrush(dc, p.bg, &bg);
     CreateUiBrush(dc, p.hover, &hover);
@@ -879,7 +879,7 @@ void QuickPreviewWindow::DrawInfoDrawer(ID2D1DeviceContext* dc, const ChromePale
     CreateUiBrush(dc, p.line, &line);
     if (!bg.get() || !line.get()) return;
     auto& glass = find_painter_.Glass();
-    glass.BeginControls(dc, dark_ || Immersive(), s, p.high_contrast || safe_mode_);
+    glass.BeginControls(dc, dark_ || Immersive(), s);
     dc->FillRectangle(panel, bg.get());
     const auto inset = D2D1::RectF(panel.left + 3 * s, panel.top + 2 * s,
                                   panel.right - 3 * s, panel.bottom - 3 * s);
@@ -988,7 +988,7 @@ void QuickPreviewWindow::DrawFooter(ID2D1DeviceContext* dc, const ChromePalette&
     const D2D1_RECT_F bar = FooterRect();
     // An embedded preview has a footer even when it has no header.
     auto& glass = find_painter_.Glass();
-    glass.BeginControls(dc, dark_, s, p.high_contrast || safe_mode_);
+    glass.BeginControls(dc, dark_, s);
     ComPtr<ID2D1SolidColorBrush> bg, line;
     CreateUiBrush(dc, p.bg, &bg);
     CreateUiBrush(dc, p.line, &line);

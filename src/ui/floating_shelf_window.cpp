@@ -520,7 +520,7 @@ struct FloatingShelfWindow::Impl {
         if (owner_material) p = MakeShelfColors(light_ink, false, th);
         // The sampled shelf keeps its own contrast/veil, including while the
         // owner frame is incomplete. The default shelf uses the kit for controls.
-        glass.BeginControls(dc, dark, s, liquid || IsHighContrast());
+        glass.BeginControls(dc, dark, s, liquid);
         edit_optical = owner_material || native_material || glass.Active();
         edit_ink = p.strong;
 

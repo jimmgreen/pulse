@@ -173,7 +173,7 @@ static void RenderHelp(Compositor& compositor, bool dark, D2D1_COLOR_F accent, f
                        float scroll, bool close_hover, PulseGlassStyle& style) {
     auto* dc = compositor.Dc();
     if (!dc) return;
-    style.BeginControls(dc, dark, scale, IsHighContrast());
+    style.BeginControls(dc, dark, scale);
     const bool glass = style.Active();
     const auto l = HelpLayout(static_cast<float>(compositor.Width()),
                               static_cast<float>(compositor.Height()), scale, glass);
@@ -182,7 +182,7 @@ static void RenderHelp(Compositor& compositor, bool dark, D2D1_COLOR_F accent, f
         dark, light, nullptr, nullptr, 14.0f * scale);
     if (optical && light != dark) {
         dark = light;
-        style.BeginControls(dc, dark, scale, IsHighContrast());
+        style.BeginControls(dc, dark, scale);
     }
     const auto surface = ThemePackColorOr("surfaceFlyout", dark, dark ? HexColor(0x20242E) : HexColor(0xFFFFFF));
     const auto ink = ThemePackColorOr("text", dark, dark ? HexColor(0xE7EAF5) : HexColor(0x303C54));

@@ -318,9 +318,9 @@ bool Painter::BeginFrame(const Theme& theme, bool high_contrast) {
 
     dc_ = compositor_->Dc();
     theme_ = &theme;
-    high_contrast_ = high_contrast;
+    (void)high_contrast;   // 液态玻璃：没有高对比度专用画法
     dark_ = 0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f;
-    if (!scene_glass_) local_glass_.BeginControls(dc_, dark_, scale_, high_contrast);
+    local_glass_.BeginControls(dc_, dark_, scale_);   // 控件只由液态玻璃库来画
     dc_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
     dc_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     EnsureTextFormats();
@@ -353,7 +353,7 @@ bool Painter::BeginFrame(const Theme& theme, bool high_contrast) {
 }
 
 void Painter::SetGlassRowTheme(const Theme& row_theme, float veil_alpha) noexcept {
-    if (!dc_ || high_contrast_) return;
+    if (!dc_) return;
     theme_ = &row_theme;
     dark_ = 0.2126f * row_theme.bg.r + 0.7152f * row_theme.bg.g + 0.0722f * row_theme.bg.b < 0.5f;
     glass_veil_alpha_ = veil_alpha;
@@ -563,7 +563,7 @@ void Painter::StrokeRoundedRect(const D2D1_RECT_F& bounds, float radius,
 void Painter::DrawGlassTextShadow(std::wstring_view text, const D2D1_RECT_F& snapped,
                                   IDWriteTextFormat* format, DWRITE_TEXT_ALIGNMENT alignment,
                                   const D2D1_COLOR_F& ink_color) {
-    if (!GlassMode() || !dc_ || !compositor_ || !format || text.empty() || ink_color.a < 0.35f) {
+    if (!dc_ || !compositor_ || !format || text.empty() || ink_color.a < 0.35f) {
         return;
     }
     if (text.size() == 1 && text[0] >= 0xE000 && text[0] <= 0xF8FF) {
@@ -581,8 +581,7 @@ void Painter::DrawGlassTextShadow(std::wstring_view text, const D2D1_RECT_F& sna
     const float dy = GlassShadowOffsetPx(prot.offset_y_dip, scale_);
     const D2D1_RECT_F shadow_snapped = D2D1::RectF(
         snapped.left, snapped.top + dy, snapped.right, snapped.bottom + dy);
-    if (!high_contrast_ && dc_ == compositor_->Dc() &&
-        compositor_->DrawLumaText(text, format, shadow_snapped, sh,
+    if (dc_ == compositor_->Dc() && compositor_->DrawLumaText(text, format, shadow_snapped, sh,
                                   D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f), alignment)) {
         return;
     }
@@ -595,7 +594,7 @@ void Painter::DrawGlassTextShadow(std::wstring_view text, const D2D1_RECT_F& sna
 void Painter::DrawText(std::wstring_view text, const D2D1_RECT_F& bounds,
                        IDWriteTextFormat* format, const D2D1_COLOR_F& color,
                        HorizontalAlignment alignment) {
-    if (GlassMode() && dc_ && format && !text.empty()) {
+    if (dc_ && format && !text.empty()) {
         const D2D1_RECT_F snapped = typography::SnapVerticalBounds(bounds);
         const DWRITE_TEXT_ALIGNMENT text_alignment = alignment == HorizontalAlignment::Center
             ? DWRITE_TEXT_ALIGNMENT_CENTER
@@ -627,14 +626,14 @@ void Painter::DrawText(std::wstring_view text, const D2D1_RECT_F& bounds,
     } else if (alignment == HorizontalAlignment::Right) {
         text_alignment = DWRITE_TEXT_ALIGNMENT_TRAILING;
     }
-    if (!high_contrast_ && compositor_->DrawLumaText(
+    if (compositor_->DrawLumaText(
             text, format, snapped, color, background, text_alignment)) {
         return;
     }
     IDWriteTextLayout* layout = GetTextLayout(
         compositor_, format, text, width, height, text_alignment);
     if (!layout) return;
-    DrawLayoutText(compositor_, dc_, high_contrast_, D2D1::Point2F(snapped.left, snapped.top), layout,
+    DrawLayoutText(compositor_, dc_, false, D2D1::Point2F(snapped.left, snapped.top), layout,
                    ScratchBrush(color), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
@@ -658,14 +657,14 @@ void Painter::DrawTextWithBrush(std::wstring_view text, const D2D1_RECT_F& bound
     ID2D1SolidColorBrush* text_brush = Brush(brush);
     if (DrawLegacyIcon(dc_, compositor_->DwriteFactory(), text, bounds, text_brush, format->GetFontSize())) return;
     if (text_brush) DrawGlassTextShadow(text, snapped, format, text_alignment, text_brush->GetColor());
-    if (!high_contrast_ && theme_ && text_brush && compositor_->DrawLumaText(
+    if (theme_ && text_brush && compositor_->DrawLumaText(
             text, format, snapped, text_brush->GetColor(), theme_->bg, text_alignment)) {
         return;
     }
     IDWriteTextLayout* layout = GetTextLayout(
         compositor_, format, text, width, height, text_alignment);
     if (!layout) return;
-    DrawLayoutText(compositor_, dc_, high_contrast_, D2D1::Point2F(snapped.left, snapped.top), layout,
+    DrawLayoutText(compositor_, dc_, false, D2D1::Point2F(snapped.left, snapped.top), layout,
                    text_brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
@@ -681,7 +680,7 @@ void Painter::DrawWrappedBody(std::wstring_view text, D2D1_POINT_2F origin, floa
     if (!dc_) return;
     IDWriteTextLayout* layout = GetWrappedTextLayout(compositor_, BodyFormat(), text, width);
     ID2D1SolidColorBrush* brush = ScratchBrush(color);
-    if (layout && brush) DrawLayoutText(compositor_, dc_, high_contrast_, origin, layout, brush);
+    if (layout && brush) DrawLayoutText(compositor_, dc_, false, origin, layout, brush);
 }
 
 float Painter::MeasureWrappedCaptionHeight(std::wstring_view text, float width) const {
@@ -696,7 +695,7 @@ void Painter::DrawWrappedCaption(std::wstring_view text, D2D1_POINT_2F origin, f
     if (!dc_) return;
     IDWriteTextLayout* layout = GetWrappedTextLayout(compositor_, CaptionFormat(), text, width);
     ID2D1SolidColorBrush* brush = ScratchBrush(color);
-    if (layout && brush) DrawLayoutText(compositor_, dc_, high_contrast_, origin, layout, brush);
+    if (layout && brush) DrawLayoutText(compositor_, dc_, false, origin, layout, brush);
 }
 
 float Painter::MeasureWrappedSectionHeight(std::wstring_view text, float width) const {
@@ -711,7 +710,7 @@ void Painter::DrawWrappedSection(std::wstring_view text, D2D1_POINT_2F origin, f
     if (!dc_) return;
     IDWriteTextLayout* layout = GetWrappedTextLayout(compositor_, SectionFormat(), text, width);
     ID2D1SolidColorBrush* brush = ScratchBrush(color);
-    if (layout && brush) DrawLayoutText(compositor_, dc_, high_contrast_, origin, layout, brush);
+    if (layout && brush) DrawLayoutText(compositor_, dc_, false, origin, layout, brush);
 }
 
 IDWriteTextFormat* Painter::RampFormat(TextRamp ramp) const {
@@ -754,7 +753,7 @@ void Painter::DrawWrapped(IDWriteTextFormat* format, std::wstring_view text, D2D
     if (!dc_) return;
     IDWriteTextLayout* layout = GetWrappedTextLayout(compositor_, format ? format : BodyFormat(), text, width);
     ID2D1SolidColorBrush* brush = ScratchBrush(color);
-    if (layout && brush) DrawLayoutText(compositor_, dc_, high_contrast_, origin, layout, brush);
+    if (layout && brush) DrawLayoutText(compositor_, dc_, false, origin, layout, brush);
 }
 
 void Painter::DrawGlyph(std::wstring_view glyph, const D2D1_RECT_F& bounds,
@@ -829,7 +828,7 @@ void Painter::DrawGlyphWithFormat(std::wstring_view glyph, const D2D1_RECT_F& bo
         EnsureStrokeStyle();
         const float size = format ? (std::min)(Px(20.0f), format->GetFontSize() * 1.2f) : Px(18.0f);
         const D2D1_RECT_F icon_bounds = command_icons::CenteredBounds(bounds, size);
-        if (GlassMode() && !high_contrast_ && color.a >= 0.35f) {
+        if (color.a >= 0.35f) {
             const GlassTextProtection prot = MakeGlassTextProtection(
                 GlassPerceivedLuma(color) > 0.55f, glass_veil_alpha_, true);
             if (prot.active) {
@@ -975,16 +974,14 @@ void Painter::DrawFocusRing(const D2D1_RECT_F& bounds, float radius) {
 void Painter::DrawCommandButton(const ButtonSpec& spec) {
     if (!dc_ || !theme_) return;
     const auto& state = spec.state;
-    if (state.enabled && (state.hovered || state.selected) &&
-        !Glass().Widget(GlassWidget::Quiet, spec.bounds, state))
-        FillRoundedRect(spec.bounds, Px(theme_->radius_control), state.hovered ? theme_->fill_hover : theme_->fill_selected);
+    if (state.enabled) Glass().Widget(GlassWidget::Quiet, spec.bounds, state);
     const auto color = !state.enabled ? theme_->text_disabled : state.selected ? theme_->accent : theme_->text_secondary;
     const auto command = command_icons::FromGlyph(spec.glyph);
     EnsureStrokeStyle();
     if (!command_icons::Draw(dc_, ScratchBrush(color), round_stroke_.get(), command,
         command_icons::CenteredBounds(spec.bounds, Px(20.0f))))
         DrawGlyph(spec.glyph, spec.bounds, color);
-    if (state.keyboard_focus) DrawFocusRing(spec.bounds, Px(theme_->radius_control));
+    if (state.keyboard_focus) DrawFocusRing(spec.bounds, (std::min)(Width(spec.bounds), Height(spec.bounds)) * 0.5f);
 }
 
 ID2D1LinearGradientBrush* Painter::CachedGradient(const D2D1_COLOR_F& from, const D2D1_COLOR_F& to) {
@@ -1061,179 +1058,26 @@ void Painter::DrawButton(const ButtonSpec& spec) {
     const bool primary = spec.kind == ButtonKind::Primary || (toggle && state.checked);
     const bool transparent = spec.kind == ButtonKind::Transparent ||
                              (spec.kind == ButtonKind::TransparentToggle && !state.checked);
-    // 画廊式胶囊按钮：高度一半的圆角，大按钮最多 22 DIP。
-    const float radius = high_contrast_ ? ControlCorner(spec.bounds)
-                                        : (std::min)(Height(spec.bounds) * 0.5f, Px(22.0f));
-    D2D1_COLOR_F foreground = dark_ ? HexColor(0xFFFFFF) : HexColor(0x000000);
+    // 按钮只有一种画法：LiquidGlassUI 的 lg::Button（GlassWidget 见 pulse_glass_controls）。
+    //   主按钮 / 危险按钮 → 着色玻璃（强调色 / 危险色）；淡强调 → 安静钮带淡强调色；
+    //   透明按钮 → 安静钮（静止无玻璃，悬停凝出一滴）；其余 → 常驻玻璃胶囊。
     D2D1_COLOR_F fill{};
-    D2D1_COLOR_F border{};
-    D2D1_COLOR_F edge{};
-    bool draw_fill = true;
-    bool draw_border = !transparent && spec.bordered;
-    bool edge_on_top = dark_;
-    bool glass_outline = false;
-
-    if (high_contrast_) {
-        draw_fill = !transparent || (state.enabled && (state.hovered || state.pressed));
-        draw_border = !transparent && spec.bordered;
-        fill = !state.enabled ? theme_->fill_input
-               : primary ? theme_->accent
-               : danger ? theme_->danger
-                       : state.hovered || state.pressed ? theme_->fill_hover : theme_->fill_input;
-        border = theme_->stroke_card;
-        edge = border;
-        foreground = state.enabled
-            ? ((primary || danger) ? theme_->accent_text : theme_->text)
-            : theme_->text_disabled;
-        if (danger && state.enabled) foreground = HexColor(0xFFFFFF);
-    } else if (spec.kind == ButtonKind::AccentSubtle) {
-        draw_border = false;
-        if (!state.enabled) {
-            fill = dark_ ? RgbaF(0xFFFFFF, 0.0419f) : RgbaF(0x000000, 0.04f);
-            foreground = theme_->text_disabled;
-        } else {
-            fill = AccentSubtleFill(theme_->accent, dark_, state.hovered, state.pressed);
-            foreground = AccentSubtleInk(theme_->accent, dark_);
-        }
-        border = fill;
-        edge = fill;
-    } else if (danger) {
-        if (!state.enabled) {
-            fill = dark_ ? HexColor(0x343434) : HexColor(0xCDCDCD);
-            border = fill;
-            edge = fill;
-            foreground = dark_ ? RgbaF(0xFFFFFF, 0.43f) : RgbaF(0xFFFFFF, 0.90f);
-        } else {
-            fill = state.pressed || state.hovered ? theme_->danger_hover : theme_->danger;
-            border = fill;
-            edge = fill;
-            foreground = HexColor(0xFFFFFF);
-        }
-    } else if (GlassMode() && primary) {
-        fill = GlassPrimaryCtaFill(theme_->accent, state.hovered, state.pressed, state.enabled, dark_);
-        border = state.enabled ? RgbaF(0xFFFFFF, 0.20f) : theme_->stroke_card;
-        glass_outline = state.enabled;
-        edge = border;
-        foreground = !state.enabled ? theme_->text_disabled
-                   : (state.pressed ? MultiplyAlpha(AutoAccentText(fill), 0.72f) : AutoAccentText(fill));
-    } else if (GlassMode() && transparent) {
-        draw_border = false;
-        draw_fill = state.enabled && (state.hovered || state.pressed);
-        fill = state.pressed ? theme_->fill_pressed : theme_->fill_hover;
-        foreground = !state.enabled ? theme_->text_disabled
-                   : (state.pressed ? MultiplyAlpha(theme_->text, 0.76f) : theme_->text);
-    } else if (GlassMode()) {
-        if (dark_) {
-            fill = !state.enabled ? RgbaF(0xFFFFFF, 0.04f)
-                   : state.pressed ? RgbaF(0xFFFFFF, 0.075f)
-                   : state.hovered ? RgbaF(0xFFFFFF, 0.145f) : RgbaF(0xFFFFFF, 0.09f);
-            border = !state.enabled ? RgbaF(0xFFFFFF, 0.09f) : RgbaF(0xFFFFFF, 0.20f);
-        } else {
-            fill = !state.enabled ? RgbaF(0xFFFFFF, 0.16f)
-                   : state.pressed ? RgbaF(0xFFFFFF, 0.24f)
-                   : state.hovered ? RgbaF(0xFFFFFF, 0.40f) : RgbaF(0xFFFFFF, 0.28f);
-            border = !state.enabled ? RgbaF(0x0B1018, 0.07f) : RgbaF(0x0B1018, 0.13f);
-        }
-        glass_outline = state.enabled && !state.pressed;
-        edge = border;
-        foreground = !state.enabled ? theme_->text_disabled
-                   : (state.pressed ? MultiplyAlpha(theme_->text, 0.72f) : theme_->text);
-    } else if (primary) {
-        const AccentShades shades = DeriveAccentShades(theme_->accent);
-        if (!state.enabled) {
-            fill = dark_ ? HexColor(0x343434) : HexColor(0xCDCDCD);
-            border = fill;
-            edge = fill;
-            foreground = dark_ ? RgbaF(0xFFFFFF, 0.43f) : RgbaF(0xFFFFFF, 0.90f);
-        } else if (dark_) {
-            fill = state.pressed ? shades.dark2 : state.hovered ? shades.dark1 : theme_->accent;
-            border = state.pressed ? shades.dark2 : shades.light1;
-            edge = state.pressed ? shades.dark2 : shades.light2;
-            edge_on_top = false;
-            foreground = state.pressed ? RgbaF(0x000000, 0.63f) : HexColor(0x000000);
-        } else {
-            fill = state.pressed ? shades.light3 : state.hovered ? shades.light1 : theme_->accent;
-            border = state.pressed ? shades.light3 : state.hovered ? shades.light2 : shades.light1;
-            edge = state.pressed ? shades.light3 : shades.dark1;
-            edge_on_top = false;
-            foreground = state.pressed ? RgbaF(0xFFFFFF, 0.63f) : HexColor(0xFFFFFF);
-        }
-        if (spec.kind == ButtonKind::TransparentToggle && state.enabled) {
-            foreground = state.pressed
-                ? MultiplyAlpha(theme_->accent_text, 0.63f)
-                : theme_->accent_text;
-        }
-        if (!spec.bordered && state.enabled) {
-            foreground = state.pressed
-                ? MultiplyAlpha(theme_->accent_text, 0.63f)
-                : theme_->accent_text;
-        }
-    } else if (transparent) {
-        draw_border = false;
-        draw_fill = state.enabled && (state.hovered || state.pressed);
-        fill = dark_ ? Rgba(0xFFFFFF, state.pressed ? 6 : 9)
-                     : Rgba(0x000000, state.pressed ? 6 : 9);
-        if (!state.enabled) {
-            foreground = dark_ ? RgbaF(0xFFFFFF, 0.3628f) : RgbaF(0x000000, 0.36f);
-        } else if (state.pressed) {
-            foreground = MultiplyAlpha(foreground, dark_ ? 0.786f : 0.63f);
-        }
-    } else if (dark_) {
-        fill = !state.enabled ? RgbaF(0xFFFFFF, 0.0419f)
-               : state.pressed ? RgbaF(0xFFFFFF, 0.0326f)
-               : state.hovered ? RgbaF(0xFFFFFF, 0.0837f)
-                               : RgbaF(0xFFFFFF, 0.0605f);
-        border = !state.enabled || state.pressed ? RgbaF(0xFFFFFF, 0.053f)
-                 : state.hovered ? RgbaF(0xFFFFFF, 0.075f) : RgbaF(0xFFFFFF, 0.065f);
-        edge = !state.enabled || state.pressed ? border
-               : state.hovered ? RgbaF(0xFFFFFF, 0.14f) : RgbaF(0xFFFFFF, 0.12f);
-        foreground = !state.enabled ? RgbaF(0xFFFFFF, 0.3628f)
-                     : state.pressed ? RgbaF(0xFFFFFF, 0.786f) : HexColor(0xFFFFFF);
-    } else {
-        // A solid face one step brighter than the card it sits on, so the
-        // button reads as a control rather than a line under some text.
-        fill = !state.enabled ? RgbaF(0xF9F9F9, 0.50f)
-               : state.pressed ? HexColor(0xF2F4F0)
-               : state.hovered ? HexColor(0xF8F9F7) : HexColor(0xFFFFFF);
-        border = !state.enabled ? RgbaF(0x000000, 0.06f)
-                 : state.hovered && !state.pressed ? RgbaF(0x000000, 0.085f)
-                                                   : RgbaF(0x000000, 0.075f);
-        edge = !state.enabled || state.pressed ? border
-               : state.hovered ? RgbaF(0x000000, 0.19f) : RgbaF(0x000000, 0.17f);
-        foreground = !state.enabled ? RgbaF(0x000000, 0.36f)
-                     : state.pressed ? RgbaF(0x000000, 0.63f) : HexColor(0x000000);
-    }
-
-    if (!high_contrast_) {
-        if (primary && state.enabled) {
-            const D2D1_COLOR_F accent_fg = GlassMode() ? AutoAccentText(fill) : theme_->accent_text;
-            foreground = state.pressed ? MultiplyAlpha(accent_fg, 0.68f) : accent_fg;
-        } else if (danger && state.enabled) {
-            foreground = AutoAccentText(fill);
-        } else if (!primary && !danger) {
-            foreground = !state.enabled ? theme_->text_disabled
-                : state.pressed ? MultiplyAlpha(theme_->text, 0.72f) : theme_->text;
-        }
-    }
+    if (primary) fill = theme_->accent;
+    else if (danger) fill = theme_->danger;
+    else if (spec.kind == ButtonKind::AccentSubtle)
+        fill = AccentSubtleFill(theme_->accent, dark_, state.hovered, state.pressed);
+    D2D1_COLOR_F foreground = !state.enabled ? theme_->text_disabled
+        : (primary || danger) ? AutoAccentText(fill)
+        : spec.kind == ButtonKind::AccentSubtle ? AccentSubtleInk(theme_->accent, dark_)
+        : theme_->text;
+    if (state.enabled && state.pressed) foreground = MultiplyAlpha(foreground, 0.72f);
     const auto kind = primary || danger || spec.kind == ButtonKind::AccentSubtle
         ? GlassWidget::Accent : transparent ? GlassWidget::Quiet : GlassWidget::Button;
-    const bool glass_button = Glass().Widget(kind, spec.bounds, state, fill);
-    if (glass_button && !state.enabled) foreground = theme_->text_disabled;
-    if (!glass_button) {
-        if (draw_fill) {
-            FillRoundedRect(spec.bounds, radius, fill);
-        }
-        if (draw_border) {
-            if (glass_outline) {
-                StrokeGlassControlOutline(spec.bounds, radius, border);
-            } else {
-                StrokeElevationRect(spec.bounds, radius, border, edge, edge_on_top);
-            }
-        }
-    }
+    Glass().Widget(kind, spec.bounds, state, fill);
+    const float radius = (std::min)(Width(spec.bounds), Height(spec.bounds)) * 0.5f;
 
     const float pad_x = Px(8.0f);
-    if (spec.quiet_text && state.enabled && !high_contrast_ && !state.hovered && !state.pressed)
+    if (spec.quiet_text && state.enabled && !state.hovered && !state.pressed)
         foreground = theme_->text_secondary;
     IDWriteTextFormat* const button_format = spec.text_format ? spec.text_format : BodyFormat();
     const float line = button_format ? button_format->GetFontSize() * 1.35f : Px(19.0f);
@@ -1303,10 +1147,11 @@ void Painter::DrawButton(const ButtonSpec& spec) {
                      body, foreground, HorizontalAlignment::Left);
             x += text_w + gap;
             const float mid = (spec.bounds.top + spec.bounds.bottom) * 0.5f;
-            const D2D1_RECT_F key = D2D1::RectF(x, mid - Px(8.0f), std::min(right, x + key_w), mid + Px(8.0f));
+            const D2D1_RECT_F key = D2D1::RectF(x, mid - Px(9.0f), std::min(right, x + key_w), mid + Px(9.0f));
             if (Width(key) > Px(12.0f)) {
-                StrokeRoundedRect(key, Px(4.0f), MultiplyAlpha(foreground, 0.42f), std::max(1.0f, Px(1.0f)));
-                DrawText(spec.keycap, key, caption, MultiplyAlpha(foreground, 0.66f), HorizontalAlignment::Center);
+                // 库的 Kbd 键帽（玻璃面 + 底座），字由 Pulse 写在上面。
+                Glass().Widget(GlassWidget::Key, key, {});
+                DrawText(spec.keycap, key, caption, MultiplyAlpha(foreground, 0.80f), HorizontalAlignment::Center);
             }
         } else {
             DrawText(spec.text, D2D1::RectF(left, content.top, right, content.bottom),
@@ -1317,97 +1162,23 @@ void Painter::DrawButton(const ButtonSpec& spec) {
     }
 
     if (state.keyboard_focus) {
-        DrawFocusRing(spec.bounds, glass_button ? (std::min)(Width(spec.bounds), Height(spec.bounds)) * 0.5f : radius);
+        DrawFocusRing(spec.bounds, radius);
     }
 }
 
 void Painter::DrawTextFieldFrame(const D2D1_RECT_F& bounds, const ControlState& state,
                                  bool hosted_edit, D2D1_COLOR_F* edit_layer_fill, bool share_glass_surface) {
+    (void)hosted_edit;
     if (!theme_ || !dc_ || Width(bounds) <= 0.0f || Height(bounds) <= 0.0f) {
         return;
     }
-
-    if (!share_glass_surface && Glass().Widget(GlassWidget::Field, bounds, state, theme_->accent)) {
-        if (edit_layer_fill) *edit_layer_fill = state.focused ? theme_->fill_input_hover : theme_->fill_input;
-        return;
-    }
-    // The store search (the painted-child-edit field) is a capsule on glass,
-    // matching the pill track and filter chips around it.
-    const float radius = edit_layer_fill && GlassMode() ? Height(bounds) * 0.5f : ControlCorner(bounds);
-    if (GlassMode()) {
-        // A frosted input plate a step more solid than the glass cards, so the
-        // field reads as the place to type instead of a see-through outline.
-        const float plate = !state.enabled ? 0.0f : state.focused ? 2.0f : state.hovered ? 1.0f : 0.0f;
-        const D2D1_COLOR_F frosted = share_glass_surface
-            ? (dark_ ? RgbaF(0x060910, 0.14f) : RgbaF(0x222B38, 0.07f))
-            : dark_ ? RgbaF(0x0E1117, 0.40f + 0.08f * plate)
-                                           : RgbaF(0xFFFFFF, 0.70f + 0.08f * plate);
-        // A painted child edit keeps a clear layer (it draws only its text), so
-        // the parent lays the frosted plate under it; an empty layer alone left
-        // the field a see-through outline on the bare glass pane.
-        const D2D1_COLOR_F fill = edit_layer_fill ? frosted : hosted_edit
-            ? (dark_ ? RgbaF(0x131822, 0.88f) : RgbaF(0xF6F8FC, 0.92f))
-            : frosted;
-        if (edit_layer_fill) *edit_layer_fill = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
-        // Focus is a brighter hairline and rim (no accent bar: that is the
-        // Fluent look, not liquid glass).
-        const D2D1_COLOR_F border = dark_ ? RgbaF(0xFFFFFF, !state.enabled ? 0.09f : state.focused ? 0.22f : 0.16f)
-                                          : RgbaF(0x0B1018, !state.enabled ? 0.08f : state.focused ? 0.16f : 0.12f);
-        if (fill.a > 0.0f) FillRoundedRect(bounds, radius, fill);
-        StrokeRoundedRect(bounds, radius, border, std::max(1.0f, std::round(scale_)));
-        if (state.enabled && !share_glass_surface) {
-            DrawGlassCapsuleSpecularRim(dc_, bounds, radius, scale_, dark_, state.focused || state.hovered);
-        }
-        // 液态玻璃里聚焦不再画 Fluent 的蓝色底部指示线：聚焦只是边更亮一点、
-        // 镜面高光更强（上面的 border / SpecularRim），和库的 Field 一样。
-        if (state.enabled) {
-            const auto clip = D2D1::RectF(bounds.left + 1.0f,
-                                          bounds.bottom - std::max(1.5f, Px(1.5f)),
-                                          bounds.right - 1.0f,
-                                          bounds.bottom);
-            dc_->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            StrokeRoundedRect(bounds, radius, GlassBottomEdgeStroke(dark_));
-            dc_->PopAxisAlignedClip();
-        }
-        return;
-    }
-    const auto fill = TextFieldFillColor(*theme_, state, dark_, high_contrast_, hosted_edit);
-    if (edit_layer_fill) *edit_layer_fill = fill;
-    D2D1_COLOR_F border;
-    D2D1_COLOR_F bottom;
-    if (high_contrast_) {
-        border = theme_->stroke_card;
-        bottom = state.focused ? theme_->accent : theme_->stroke_input_bottom;
-    } else if (dark_) {
-        border = !state.enabled ? RgbaF(0xFFFFFF, 0.0698f)
-                                : RgbaF(0xFFFFFF, 0.08f);
-        bottom = state.focused ? theme_->accent : theme_->stroke_input_bottom;
-    } else {
-        border = Rgba(0x000000, 13);
-        bottom = state.focused ? theme_->accent : theme_->stroke_input_bottom;
-    }
-
-    FillRoundedRect(bounds, radius, fill);
-    StrokeRoundedRect(bounds, radius, border);
-
-    if (state.focused && state.enabled) {
-        const float arc = std::max(2.0f, Px(2.0f));
-        const float bowl = Px(10.0f);
-        const auto clip = D2D1::RectF(bounds.left, bounds.bottom - arc,
-                                      bounds.right, bounds.bottom);
-        dc_->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        FillRoundedRect(D2D1::RectF(bounds.left, bounds.bottom - bowl,
-                                    bounds.right, bounds.bottom),
-                        radius, bottom);
-        dc_->PopAxisAlignedClip();
-    } else if (state.enabled) {
-        const auto clip = D2D1::RectF(bounds.left + 1.0f,
-                                      bounds.bottom - std::max(1.5f, Px(1.5f)),
-                                      bounds.right - 1.0f,
-                                      bounds.bottom);
-        dc_->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        StrokeRoundedRect(bounds, radius, bottom);
-        dc_->PopAxisAlignedClip();
+    // 输入框只有一种画法：LiquidGlassUI 的 Field（浅浅凹下去的一片玻璃，聚焦时库的亮边与光晕）。
+    // share_glass_surface：框落在另一块玻璃面上，外面那块就是框，不再叠一层。
+    // 没有 Fluent 的底部强调线、实色底或描边。
+    if (!share_glass_surface) Glass().Widget(GlassWidget::Field, bounds, state, theme_->accent);
+    if (edit_layer_fill) {
+        *edit_layer_fill = share_glass_surface ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f)
+                         : state.focused ? theme_->fill_input_hover : theme_->fill_input;
     }
 }
 
@@ -1469,7 +1240,7 @@ void Painter::DrawTextField(const TextFieldSpec& spec) {
         const std::wstring_view draw_str = is_placeholder ? spec.placeholder : spec.text;
         const D2D1_COLOR_F draw_ink = is_placeholder ? placeholder_color : foreground;
         const D2D1_COLOR_F luma_bg = BlendOver(
-            TextFieldFillColor(*theme_, spec.state, dark_, high_contrast_,
+            TextFieldFillColor(*theme_, spec.state, dark_, false,
                                spec.hosted_edit), theme_->bg);
         // No glass text halo here: the field's frosted plate gives the contrast,
         // and the halo made the hint look smudged and bold.
@@ -1477,8 +1248,7 @@ void Painter::DrawTextField(const TextFieldSpec& spec) {
     }
 
     if (spec.state.keyboard_focus) {
-        const float radius = Glass().Active() && !spec.share_glass_surface
-            ? (std::min)(Width(spec.bounds), Height(spec.bounds)) * 0.5f : ControlCorner(spec.bounds);
+        const float radius = (std::min)(Width(spec.bounds), Height(spec.bounds)) * 0.5f;
         DrawFocusRing(spec.bounds, radius);
     }
 }
@@ -1493,63 +1263,7 @@ void Painter::DrawCheckBox(const D2D1_RECT_F& bounds, std::wstring_view text,
     const auto box = D2D1::RectF(bounds.left, top, bounds.left + indicator, top + indicator);
     const float radius = Px(4.5f);
     D2D1_COLOR_F foreground = state.enabled ? theme_->text : theme_->text_disabled;
-    if (Glass().Widget(GlassWidget::Check, box, state, theme_->accent)) {
-        DrawText(text,
-                 D2D1::RectF(box.right + Px(8.0f), bounds.top, bounds.right, bounds.bottom),
-                 text_format ? text_format : BodyFormat(), foreground);
-        if (state.keyboard_focus) {
-            DrawFocusRing(box, radius);
-        }
-        return;
-    }
-    D2D1_COLOR_F border;
-    D2D1_COLOR_F fill;
-    if (high_contrast_) {
-        border = !state.enabled ? theme_->text_disabled
-                 : state.checked ? theme_->accent : theme_->stroke_input_bottom;
-        fill = !state.enabled ? (state.checked ? theme_->text_disabled : theme_->fill_input)
-               : state.checked ? theme_->accent : theme_->fill_input;
-    } else if (state.checked && state.enabled) {
-        const AccentShades shades = DeriveAccentShades(theme_->accent);
-        fill = state.pressed ? (dark_ ? shades.dark2 : shades.light2)
-               : state.hovered ? (dark_ ? shades.dark1 : shades.light1)
-                               : theme_->accent;
-        border = fill;
-    } else if (state.checked) {
-        fill = dark_ ? Rgba(0xFFFFFF, 41) : Rgba(0x000000, 56);
-        border = Rgba(0x000000, 0);
-    } else if (dark_) {
-        border = !state.enabled ? Rgba(0xFFFFFF, 41)
-                 : state.pressed ? Rgba(0xFFFFFF, 40) : Rgba(0xFFFFFF, 141);
-        fill = !state.enabled ? Rgba(0x000000, 0)
-               : state.pressed ? Rgba(0xFFFFFF, 18)
-               : state.hovered ? Rgba(0xFFFFFF, 11) : Rgba(0x000000, 26);
-    } else {
-        border = !state.enabled ? Rgba(0x000000, 56)
-                 : state.pressed ? Rgba(0x000000, 69)
-                 : state.hovered ? Rgba(0x000000, 143) : Rgba(0x000000, 122);
-        fill = !state.enabled ? Rgba(0x000000, 0)
-               : state.pressed ? Rgba(0x000000, 31)
-               : state.hovered ? Rgba(0x000000, 13) : Rgba(0x000000, 6);
-    }
-    FillRoundedRect(box, radius, fill);
-    StrokeRoundedRect(box, radius, border);
-    if (state.checked) {
-        D2D1_COLOR_F check_color = high_contrast_ ? theme_->accent_text
-                                                  : dark_ ? HexColor(0x000000)
-                                                          : HexColor(0xFFFFFF);
-        if (!state.enabled) {
-            check_color = MultiplyAlpha(check_color, 0.8f);
-        }
-        // A light mark centred at under half the box (WinUI's proportion); the menu
-        // check (DrawCheckMark) fills its own row cell and stays as it is.
-        const float unit = Width(box) / 18.0f;
-        const auto at = [&](float x, float y) { return D2D1::Point2F(box.left + x * unit, box.top + y * unit); };
-        auto* brush = ScratchBrush(check_color);
-        const float stroke = std::max(1.0f, 1.5f * unit);
-        dc_->DrawLine(at(5.3f, 9.3f), at(7.8f, 11.7f), brush, stroke, round_stroke_.get());
-        dc_->DrawLine(at(7.8f, 11.7f), at(12.8f, 6.5f), brush, stroke, round_stroke_.get());
-    }
+    Glass().Widget(GlassWidget::Check, box, state, theme_->accent);
     DrawText(text,
              D2D1::RectF(box.right + Px(8.0f), bounds.top, bounds.right, bounds.bottom),
              text_format ? text_format : BodyFormat(), foreground);
@@ -1567,58 +1281,7 @@ void Painter::DrawRadioButton(const D2D1_RECT_F& bounds, std::wstring_view text,
     const float indicator = Px(20.0f * ratio);
     const float top = bounds.top + (Height(bounds) - indicator) * 0.5f;
     const auto radio = D2D1::RectF(bounds.left, top, bounds.left + indicator, top + indicator);
-    if (Glass().Widget(GlassWidget::Radio, radio, state, theme_->accent)) {
-        DrawText(text,
-                 D2D1::RectF(bounds.left + indicator + Px(8.0f), bounds.top,
-                             bounds.right, bounds.bottom),
-                 text_format ? text_format : BodyFormat(), state.enabled ? theme_->text : theme_->text_disabled);
-        if (state.keyboard_focus) {
-            DrawFocusRing(D2D1::RectF(bounds.left, top, bounds.left + indicator, top + indicator),
-                          indicator * 0.5f);
-        }
-        return;
-    }
-    const auto center = D2D1::Point2F(bounds.left + indicator * 0.5f,
-                                     top + indicator * 0.5f);
-    const float outer_radius = indicator * 0.5f;
-    D2D1_COLOR_F border;
-    D2D1_COLOR_F fill;
-    float thickness = Px(1.0f * ratio);
-    if (high_contrast_) {
-        border = !state.enabled ? theme_->text_disabled
-                 : state.checked ? theme_->accent : theme_->stroke_input_bottom;
-        fill = state.checked ? theme_->bg : theme_->fill_input;
-        thickness = state.checked ? Px(5.0f * ratio) : Px(1.0f * ratio);
-    } else if (state.checked) {
-        border = state.enabled ? theme_->accent
-                               : dark_ ? Rgba(0xFFFFFF, 40) : Rgba(0x000000, 55);
-        fill = dark_ ? HexColor(0x000000) : HexColor(0xFFFFFF);
-        thickness = state.hovered && !state.pressed ? Px(4.0f * ratio) : Px(5.0f * ratio);
-    } else if (dark_) {
-        border = state.enabled && !state.pressed ? Rgba(0xFFFFFF, 153)
-                                                 : Rgba(0xFFFFFF, 40);
-        fill = !state.enabled ? Rgba(0x000000, 0)
-               : state.pressed ? HexColor(0x000000)
-               : state.hovered ? Rgba(0xFFFFFF, 11) : Rgba(0x000000, 26);
-    } else {
-        border = state.enabled && !state.pressed ? Rgba(0x000000, 153)
-                                                 : Rgba(0x000000, 55);
-        fill = !state.enabled ? Rgba(0x000000, 0)
-               : state.pressed ? HexColor(0xFFFFFF)
-               : state.hovered ? Rgba(0x000000, 15) : Rgba(0x000000, 6);
-    }
-
-    dc_->FillEllipse(D2D1::Ellipse(center, outer_radius - thickness * 0.5f,
-                                   outer_radius - thickness * 0.5f),
-                     ScratchBrush(fill));
-    dc_->DrawEllipse(D2D1::Ellipse(center, outer_radius - thickness * 0.5f,
-                                   outer_radius - thickness * 0.5f),
-                     ScratchBrush(border), thickness);
-    if (!state.checked && state.enabled && state.pressed) {
-        const D2D1_COLOR_F pressed_ring = dark_ ? Rgba(0xFFFFFF, 40) : Rgba(0x000000, 24);
-        dc_->DrawEllipse(D2D1::Ellipse(center, Px(7.0f * ratio), Px(7.0f * ratio)),
-                         ScratchBrush(pressed_ring), Px(4.0f * ratio));
-    }
+    Glass().Widget(GlassWidget::Radio, radio, state, theme_->accent);
     DrawText(text,
              D2D1::RectF(bounds.left + indicator + Px(8.0f), bounds.top,
                          bounds.right, bounds.bottom),
@@ -1641,61 +1304,7 @@ void Painter::DrawSwitch(const D2D1_RECT_F& bounds, std::wstring_view text,
     const float top = std::round(bounds.top + (Height(bounds) - switch_height) * 0.5f);
     const float left = std::round(bounds.left);
     const auto track = D2D1::RectF(left, top, left + switch_width, top + switch_height);
-    if (Glass().Widget(GlassWidget::Switch, track, state, theme_->accent)) {
-        DrawText(text,
-                 D2D1::RectF(track.right + Px(12.0f), bounds.top, bounds.right, bounds.bottom),
-                 BodyFormat(), state.enabled ? theme_->text : theme_->text_disabled);
-        if (state.keyboard_focus) {
-            DrawFocusRing(track, switch_height * 0.5f);
-        }
-        return;
-    }
-    D2D1_COLOR_F fill;
-    D2D1_COLOR_F border;
-    D2D1_COLOR_F knob;
-    if (high_contrast_) {
-        fill = !state.enabled ? theme_->fill_input
-               : state.checked ? theme_->accent : theme_->fill_input;
-        border = !state.enabled ? theme_->text_disabled
-                 : state.checked ? theme_->accent : theme_->stroke_input_bottom;
-        knob = !state.enabled ? theme_->text_disabled
-               : state.checked ? theme_->accent_text : theme_->text;
-    } else if (state.checked) {
-        const AccentShades shades = DeriveAccentShades(theme_->accent);
-        fill = !state.enabled ? (dark_ ? Rgba(0xFFFFFF, 41) : Rgba(0x000000, 56))
-               : state.pressed ? shades.light2
-               : state.hovered ? shades.light1 : theme_->accent;
-        border = state.enabled ? fill : Rgba(0x000000, 0);
-        knob = !state.enabled ? (dark_ ? Rgba(0xFFFFFF, 77) : HexColor(0xFFFFFF))
-                              : GlassMode() ? AutoAccentText(fill)
-                              : dark_ ? HexColor(0x000000) : HexColor(0xFFFFFF);
-    } else if (dark_) {
-        fill = !state.enabled ? Rgba(0x000000, 0)
-               : state.pressed ? Rgba(0xFFFFFF, 18)
-               : state.hovered ? Rgba(0xFFFFFF, 10) : Rgba(0x000000, 0);
-        border = state.enabled ? Rgba(0xFFFFFF, 153) : Rgba(0xFFFFFF, 41);
-        knob = state.enabled ? Rgba(0xFFFFFF, 201) : Rgba(0xFFFFFF, 96);
-    } else {
-        fill = !state.enabled ? Rgba(0x000000, 0)
-               : state.pressed ? Rgba(0x000000, 23)
-               : state.hovered ? Rgba(0x000000, 15) : Rgba(0x000000, 0);
-        border = state.enabled ? Rgba(0x000000, 133) : Rgba(0x000000, 56);
-        knob = state.enabled ? Rgba(0x000000, 156) : Rgba(0x000000, 91);
-    }
-    const float stroke = std::max(1.0f, std::round(Px(1.0f)));
-    const auto painted_track = Inset(track, stroke);
-    const float radius = Height(painted_track) * 0.5f;
-    FillRoundedRect(painted_track, radius, fill);
-    StrokeRoundedRect(painted_track, radius - stroke * 0.5f, border, stroke);
-    const float position = state.check_progress < 0.0f
-                               ? (state.checked ? 1.0f : 0.0f)
-                               : Clamp01(state.check_progress);
-    const float knob_radius = Px(6.0f);
-    const float knob_x = painted_track.left + radius +
-        (Width(painted_track) - 2.0f * radius) * position;
-    dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(knob_x, top + switch_height * 0.5f),
-                                   knob_radius, knob_radius),
-                     ScratchBrush(knob));
+    Glass().Widget(GlassWidget::Switch, track, state, theme_->accent);
     DrawText(text,
              D2D1::RectF(track.right + Px(12.0f), bounds.top, bounds.right, bounds.bottom),
              BodyFormat(), state.enabled ? theme_->text : theme_->text_disabled);
@@ -1711,8 +1320,8 @@ void Painter::DrawTitleBarButton(const D2D1_RECT_F& bounds, TitleBarButtonRole r
         return;
     }
     // 对话框的最小化 / 关闭：和主窗口标题栏一样是一颗颗圆珠（画廊 Window Frame），平时就看得见，
-    // 悬停时关闭珠变红、按下略缩；高对比度仍是整格高亮。
-    if (role != TitleBarButtonRole::Custom && !high_contrast_) {
+    // 悬停时关闭珠变红、按下略缩。
+    if (role != TitleBarButtonRole::Custom) {
         const float side = (std::min)(bounds.right - bounds.left, bounds.bottom - bounds.top);
         const bool hot = state.enabled && (state.hovered || state.pressed);
         const bool red = hot && role == TitleBarButtonRole::Close;
@@ -1723,13 +1332,7 @@ void Painter::DrawTitleBarButton(const D2D1_RECT_F& bounds, TitleBarButtonRole r
         // 关闭珠悬停时换成红色实色玻璃——把真实的悬停 / 按下交给它，不再自己缩放、叠底色。
         const D2D1_COLOR_F tint = role == TitleBarButtonRole::Close
             ? CaptionCloseFill(theme_->danger, theme_->danger_hover, state.pressed) : D2D1_COLOR_F{};
-        if (!Glass().Widget(GlassWidget::Button, bead, state, tint, 0.0f, 0, L"caption")) {
-            const float squash = state.pressed ? 0.92f : 1.0f;
-            const D2D1_RECT_F flat = D2D1::RectF(bx - br * squash, by - br * squash, bx + br * squash, by + br * squash);
-            const D2D1_COLOR_F rest = dark_ ? Rgba(0xFFFFFF, 22) : Rgba(0x000000, 14);
-            FillRoundedRect(flat, br * squash, red ? tint : hot ? theme_->fill_hover : rest);
-            if (!red) StrokeRoundedRect(flat, br * squash, dark_ ? Rgba(0xFFFFFF, 26) : Rgba(0xFFFFFF, 150), Px(1.0f));
-        }
+        Glass().Widget(GlassWidget::Button, bead, state, tint, 0.0f, 0, L"caption");
         const D2D1_COLOR_F ink = red ? HexColor(0xFFFFFF) : state.enabled ? theme_->text : theme_->text_disabled;
         auto cap = command_icons::Icon::CapClose;
         if (role == TitleBarButtonRole::Minimize) cap = command_icons::Icon::CapMinimize;
@@ -1741,40 +1344,15 @@ void Painter::DrawTitleBarButton(const D2D1_RECT_F& bounds, TitleBarButtonRole r
             return;
         }
     }
-    D2D1_COLOR_F fill{};
-    D2D1_COLOR_F foreground = state.enabled ? theme_->text : theme_->text_disabled;
-    bool draw_fill = false;
-    if (state.enabled && (state.hovered || state.pressed)) {
-        draw_fill = true;
-        if (role == TitleBarButtonRole::Close) {
-            if (high_contrast_) {
-                fill = state.pressed ? theme_->fill_pressed : theme_->fill_hover;
-                foreground = theme_->accent_text;
-            } else {
-                // As the main title bar's close (ui_renderer.cpp).
-                fill = CaptionCloseFill(theme_->danger, theme_->danger_hover, state.pressed);
-                foreground = HexColor(0xFFFFFF);
-            }
-        } else {
-            // Minimize and maximize keep the hover fill while pressed, as in
-            // the main title bar; custom buttons show the press.
-            fill = state.pressed && role == TitleBarButtonRole::Custom ? theme_->fill_pressed : theme_->fill_hover;
-            if (high_contrast_) foreground = theme_->accent_text;
-        }
-    } else if (state.enabled && state.checked) {
-        draw_fill = true;
-        fill = high_contrast_ ? theme_->fill_selected
-                              : dark_ ? Rgba(0xFFFFFF, 12) : Rgba(0x000000, 12);
-    }
-    // 玻璃标题按钮与主窗口一致：居中的圆形镜片（直径 = 格子短边 - 12 DIP），而非撑满格子的圆角块。
+    // 自定义标题按钮：库的安静钮——居中的圆形镜片（直径 = 格子短边 - 12 DIP），悬停时凝出一滴玻璃。
+    const D2D1_COLOR_F foreground = state.enabled ? theme_->text : theme_->text_disabled;
     const float lens_side = (std::max)(Px(16.0f), (std::min)(bounds.right - bounds.left, bounds.bottom - bounds.top) - Px(12.0f));
     const float lens_cx = (bounds.left + bounds.right) * 0.5f, lens_cy = (bounds.top + bounds.bottom) * 0.5f;
     const D2D1_RECT_F lens = D2D1::RectF(lens_cx - lens_side * 0.5f, lens_cy - lens_side * 0.5f,
                                          lens_cx + lens_side * 0.5f, lens_cy + lens_side * 0.5f);
-    if (draw_fill && !Glass().Widget(role == TitleBarButtonRole::Close ? GlassWidget::Accent : GlassWidget::Quiet,
-                                     lens, state, fill)) {
-        dc_->FillRectangle(bounds, ScratchBrush(fill));
-    }
+    ControlState lens_state = state;
+    lens_state.selected = lens_state.selected || state.checked;
+    Glass().Widget(GlassWidget::Quiet, lens, lens_state);
 
     // Caption buttons draw as the main title bar's: its Cap shapes in the
     // shared 18 DIP icon box, at the icon grid's own weight.
@@ -1813,35 +1391,10 @@ void Painter::DrawTab(const TabSpec& spec) {
     if (!theme_ || !compositor_) {
         return;
     }
-    const float radius = Px(theme_->radius_control);
-    ChromeTabShape shape;
-    shape.top_radius = radius;
-    shape.bottom_radius = Px(8.0f);
-    shape.connect_bottom = spec.state.selected;
-    const bool glass_tab = (spec.state.selected || spec.state.hovered || spec.state.pressed) &&
+    const float radius = (std::min)(Width(spec.bounds), Height(spec.bounds)) * 0.5f;
+    // 标签页：选中 / 悬停时是库的玻璃胶囊（lg::Button），没有 Fluent 的连底标签形。
+    if (spec.state.selected || spec.state.hovered || spec.state.pressed)
         Glass().Widget(GlassWidget::Button, Inset(spec.bounds, Px(2.0f)), spec.state);
-    if (!glass_tab && spec.state.selected) {
-        if (!high_contrast_) {
-            auto shadow = spec.bounds;
-            shadow.left += Px(1.0f);
-            shadow.top += Px(2.0f);
-            shadow.right -= Px(1.0f);
-            shadow.bottom += Px(1.0f);
-            FillChromeTab(dc_, ScratchBrush(Rgba(0x000000, dark_ ? 24 : 18)), shadow, shape);
-        }
-        const D2D1_COLOR_F selected_fill = high_contrast_ ? theme_->fill_selected
-                                           : ThemePackColorOr("tabActiveBackground", dark_, dark_ ? HexColor(0x282828) : HexColor(0xF9F9F9));
-        FillChromeTab(dc_, ScratchBrush(selected_fill), spec.bounds, shape);
-    }
-    if (!glass_tab && !spec.state.selected && spec.state.enabled &&
-        (spec.state.hovered || spec.state.pressed)) {
-        const D2D1_COLOR_F interaction = high_contrast_ ? (spec.state.pressed
-                                                              ? theme_->fill_pressed
-                                                              : theme_->fill_hover)
-                                         : dark_ ? Rgba(0xFFFFFF, spec.state.pressed ? 12 : 15)
-                                                 : Rgba(0x000000, spec.state.pressed ? 7 : 10);
-        FillChromeTab(dc_, ScratchBrush(interaction), Inset(spec.bounds, 1.0f), shape);
-    }
     auto content = Inset(spec.bounds, Px(10.0f));
     const D2D1_COLOR_F text_color = spec.state.enabled ? theme_->text : theme_->text_disabled;
     if (!spec.glyph.empty()) {
@@ -1890,15 +1443,8 @@ void Painter::DrawMenuSurface(const D2D1_RECT_F& bounds, bool plate_drawn) {
     if (!theme_) {
         return;
     }
-    const D2D1_COLOR_F fill = high_contrast_ ? theme_->surface_flyout
-                              : ThemePackColorOr("surfaceFlyout", dark_, dark_ ? HexColor(0x2B2B2B) : HexColor(0xF9F9F9));
-    const D2D1_COLOR_F border = high_contrast_ ? theme_->stroke_card
-                                : ThemePackColorOr("strokeCard", dark_, dark_ ? RgbaF(0xFFFFFF, 0.055f)
-                                                                   : RgbaF(0x000000, 0.055f));
-    if (!plate_drawn && Glass().Widget(GlassWidget::Menu, bounds, {})) return;
-    const float radius = Px(theme_->radius_flyout);
-    if (!plate_drawn || high_contrast_) FillRoundedRect(bounds, radius, fill);
-    StrokeRoundedRect(bounds, radius, border);
+    // 弹出面就是库的 lg::Popup 玻璃（GlassWidget::Menu）；宿主已经画好玻璃底板时什么都不再叠。
+    if (!plate_drawn) Glass().Widget(GlassWidget::Menu, bounds, {});
 }
 
 void Painter::DrawMenuItem(const MenuItemSpec& spec) {
@@ -1921,9 +1467,7 @@ void Painter::DrawMenuItem(const MenuItemSpec& spec) {
         DrawText(spec.text, caption, CaptionFormat(), theme_->text_secondary);
         if (spec.separator_after) {
             const float y = std::floor(spec.bounds.bottom + Px(2.5f)) + 0.5f;
-            const D2D1_COLOR_F sep_color = high_contrast_
-                ? theme_->stroke_divider
-                : (dark_ ? RgbaF(0xFFFFFF, 0.045f) : RgbaF(0x000000, 0.04f));
+            const D2D1_COLOR_F sep_color = (dark_ ? RgbaF(0xFFFFFF, 0.045f) : RgbaF(0x000000, 0.04f));
             dc_->DrawLine(D2D1::Point2F(spec.bounds.left + Px(20.0f), y),
                           D2D1::Point2F(spec.bounds.right - Px(20.0f), y),
                           ScratchBrush(sep_color), 1.0f);
@@ -1934,32 +1478,14 @@ void Painter::DrawMenuItem(const MenuItemSpec& spec) {
     item.top = spec.bounds.top + Px(2.0f);
     item.bottom = spec.bounds.bottom - Px(2.0f);
     if (spec.current && spec.state.enabled) {
-        // The selected entry (tab list .tr.on): selection fill and a short accent bar at the left edge.
+        // The selected entry (tab list .tr.on): the library List's selected capsule.
         auto current = spec.state;
         current.selected = true;
-        if (!Glass().Widget(GlassWidget::MenuItem, item, current, theme_->fill_selected))
-            FillRoundedRect(item, Px(5.0f), theme_->fill_selected);
-        const float middle = (item.top + item.bottom) * 0.5f;
-        const float half = (std::min)(Px(7.5f), (item.bottom - item.top) * 0.5f - Px(4.0f));
-        FillRoundedRect(D2D1::RectF(item.left, middle - half, item.left + Px(3.0f), middle + half), Px(1.5f), theme_->accent);
+        Glass().Widget(GlassWidget::MenuItem, item, current, theme_->fill_selected);
+    } else if (spec.state.enabled &&
+               (spec.state.hovered || spec.state.selected || spec.state.pressed)) {
+        Glass().Widget(GlassWidget::MenuItem, item, spec.state);
     }
-    if (spec.state.enabled &&
-        (spec.state.hovered || spec.state.selected || spec.state.pressed)) {
-        D2D1_COLOR_F interaction;
-        if (high_contrast_) {
-            interaction = spec.state.pressed ? theme_->fill_pressed : theme_->fill_hover;
-        } else if (dark_) {
-            interaction = spec.state.pressed ? RgbaF(0xFFFFFF, 0.06f)
-                                             : RgbaF(0xFFFFFF, 0.08f);
-        } else {
-            interaction = spec.state.pressed ? RgbaF(0x000000, 0.06f)
-                         : spec.state.selected ? Rgba(0x000000, 7) : Rgba(0x000000, 9);
-        }
-        if (!Glass().Widget(GlassWidget::MenuItem, item, spec.state))
-            FillRoundedRect(item, Px(5.0f), interaction);
-    }
-    const bool hc_highlight = high_contrast_ && spec.state.enabled &&
-        (spec.current || spec.state.hovered || spec.state.selected || spec.state.pressed);
     D2D1_COLOR_F foreground = spec.state.enabled ? theme_->text
                                                   : dark_ ? RgbaF(0xFFFFFF, 0.40f)
                                                           : Rgba(0x000000, 112);
@@ -1967,9 +1493,7 @@ void Painter::DrawMenuItem(const MenuItemSpec& spec) {
         foreground = MultiplyAlpha(foreground, 0.70f);
     }
     if (spec.secondary && spec.state.enabled) foreground = theme_->text_secondary;
-    if (high_contrast_ && !spec.state.enabled) foreground = theme_->text_disabled;
-    if (hc_highlight) foreground = ColorFromRef(GetSysColor(COLOR_HIGHLIGHTTEXT));
-    const auto secondary_foreground = hc_highlight ? foreground : theme_->text_secondary;
+    const auto secondary_foreground = theme_->text_secondary;
     // Menu padding is horizontal. Applying it vertically as well leaves only
     // 8-12 px for a 13 px body font at common DPI scales and clips CJK glyphs.
     auto content = item;
@@ -2004,7 +1528,7 @@ void Painter::DrawMenuItem(const MenuItemSpec& spec) {
                                          content.left + icon_width, content.bottom);
     auto draw_glyph = [&]() {
         const D2D1_COLOR_F glyph_color =
-            spec.accent_glyph && spec.state.enabled && !hc_highlight ? theme_->accent : foreground;
+            spec.accent_glyph && spec.state.enabled ? theme_->accent : foreground;
         const float glyph_scale = std::clamp(spec.glyph_scale, 0.6f, 1.2f);
         IDWriteTextFormat* iconFormat = MenuIconFormat();
         if (std::abs(glyph_scale - 1.0f) < 0.001f || spec.glyph.empty()) {
@@ -2039,10 +1563,10 @@ void Painter::DrawMenuItem(const MenuItemSpec& spec) {
                         D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, nullptr, nullptr);
     } else if (spec.custom_icon != 0) {
         DrawExtensionIcon(dc_, spec.custom_icon, icon_bounds,
-                          spec.accent_glyph && spec.state.enabled && !hc_highlight ? theme_->accent : foreground,
+                          spec.accent_glyph && spec.state.enabled ? theme_->accent : foreground,
                           theme_, Px(1.35f));
     } else if (spec.vector_icon != StoreIcon::None) {
-        DrawStoreIcon(dc_, ScratchBrush(spec.accent_glyph && spec.state.enabled && !hc_highlight ? theme_->accent : foreground),
+        DrawStoreIcon(dc_, ScratchBrush(spec.accent_glyph && spec.state.enabled ? theme_->accent : foreground),
                       icon_bounds, spec.vector_icon, Px(1.35f));
     } else if (spec.has_swatch) {
         const auto center = D2D1::Point2F((icon_bounds.left + icon_bounds.right) * 0.5f,
@@ -2137,8 +1661,7 @@ void Painter::DrawMenuItem(const MenuItemSpec& spec) {
     bool drawn = false;
     const size_t match_end = static_cast<size_t>(spec.match_start) + spec.match_length;
     IDWriteTextFormat* strong = SectionFormat();
-    if (spec.match_length > 0 && match_end <= spec.text.size() && body && strong &&
-        !high_contrast_) {
+    if (spec.match_length > 0 && match_end <= spec.text.size() && body && strong) {
         // Three runs side by side; the label must fit, or it ellipsizes plain.
         const std::wstring_view before = spec.text.substr(0, spec.match_start);
         const std::wstring_view hit = spec.text.substr(spec.match_start, spec.match_length);
@@ -2208,9 +1731,7 @@ void Painter::DrawMenuItem(const MenuItemSpec& spec) {
     }
     if (spec.separator_after) {
         const float y = std::floor(spec.bounds.bottom + Px(2.5f)) + 0.5f;
-        const D2D1_COLOR_F sep_color = high_contrast_
-            ? theme_->stroke_divider
-            : (dark_ ? RgbaF(0xFFFFFF, 0.045f) : RgbaF(0x000000, 0.04f));
+        const D2D1_COLOR_F sep_color = (dark_ ? RgbaF(0xFFFFFF, 0.045f) : RgbaF(0x000000, 0.04f));
         dc_->DrawLine(D2D1::Point2F(spec.bounds.left + Px(20.0f), y),
                       D2D1::Point2F(spec.bounds.right - Px(20.0f), y),
                       ScratchBrush(sep_color), 1.0f);
@@ -2221,16 +1742,7 @@ void Painter::DrawTooltip(const D2D1_RECT_F& bounds, std::wstring_view text) {
     if (!theme_ || !compositor_) {
         return;
     }
-    const D2D1_COLOR_F fill = high_contrast_ ? theme_->surface_flyout
-                              : ThemePackColorOr("surfaceFlyout", dark_, dark_ ? HexColor(0x2B2B2B) : HexColor(0xF9F9F9));
-    const D2D1_COLOR_F border = high_contrast_ ? theme_->stroke_card
-                                : dark_ ? ThemePackColorOr("strokeCard", true, HexColor(0x1C1C1C))
-                                        : RgbaF(0x000000, 0.06f);
-    if (!Glass().Widget(GlassWidget::Tooltip, bounds, {})) {
-        const float tip_r = high_contrast_ ? Px(4.0f) : (std::min)(Height(bounds) * 0.5f, Px(12.0f));
-        FillRoundedRect(bounds, tip_r, fill);
-        StrokeRoundedRect(bounds, tip_r, border);
-    }
+    Glass().Widget(GlassWidget::Tooltip, bounds, {});
     DrawText(text, Inset(bounds, Px(8.0f)), CaptionFormat(), theme_->text);
 }
 
@@ -2241,18 +1753,11 @@ void Painter::DrawListRowBackground(const ListRowSpec& spec) {
     auto row = spec.bounds;
     row.left += Px(4.0f);
     row.right -= Px(4.0f);
-    const float radius = Px(theme_->radius_control);
-    const bool glass_row = (spec.state.selected || spec.state.hovered) &&
+    const float radius = (std::min)(Px(10.0f), Height(row) * 0.5f);
+    // 行的选中 / 悬停：库 List 的选中胶囊；没有 Fluent 的左侧强调条。
+    if (spec.state.selected || spec.state.hovered)
         Glass().Widget(GlassWidget::MenuItem, row, spec.state,
                        spec.state.selected ? theme_->fill_selected : D2D1_COLOR_F{});
-    if (spec.state.selected) {
-        if (!glass_row) FillRounded(row, radius, BrushId::Selected);
-        FillRoundedAccent(dc_, Brush(BrushId::Accent), row, radius, Px(3.0f),
-                          AccentEdge::Left);
-    }
-    if (spec.state.hovered && !glass_row) {
-        FillRounded(row, radius, spec.state.pressed ? BrushId::Pressed : BrushId::Hover);
-    }
     if (spec.drop_target) {
         StrokeRounded(row, radius, BrushId::Accent, std::max(2.0f, Px(2.0f)));
     }
@@ -2267,38 +1772,15 @@ void Painter::DrawSidebarItem(const SidebarItemSpec& spec) {
     }
     // A row plate stays a rounded row, never a stadium, however round the theme.
     const float radius = (std::min)(Px(theme_->radius_flyout), Height(spec.bounds) * 0.375f);
-    const bool glass_item = (spec.state.selected || spec.state.hovered || spec.state.pressed) &&
+    // 行的选中 / 悬停就是库 List 的选中胶囊（GlassWidget::MenuItem）。
+    if (spec.state.selected || spec.state.hovered || spec.state.pressed)
         Glass().Widget(GlassWidget::MenuItem, spec.bounds, spec.state,
                        spec.state.selected ? theme_->fill_selected : D2D1_COLOR_F{});
-    if (!glass_item) {
-        if (spec.state.selected) {
-            if (GlassMode()) {
-                FillRoundedRect(spec.bounds, radius, theme_->fill_selected);
-                StrokeGlassControlOutline(spec.bounds, radius, WithAlpha(theme_->accent, dark_ ? 0.30f : 0.24f));
-            } else {
-                FillRoundedRect(spec.bounds, radius,
-                                dark_ ? Rgba(0xFFFFFF, 26) : Rgba(0x000000, 20));
-            }
-        } else if (spec.state.enabled && (spec.state.hovered || spec.state.pressed)) {
-            FillRounded(spec.bounds, radius,
-                        spec.state.pressed ? BrushId::Pressed : BrushId::Hover);
-        }
-    }
     if (spec.drop_target) {
         StrokeRounded(spec.bounds, radius, BrushId::Accent, std::max(2.0f, Px(2.0f)));
     }
-    if (spec.state.selected && GlassMode() && !high_contrast_ && Width(spec.bounds) > Px(96.0f)) {
-        // NavigationView: a drop of accent liquid with a bright rim on the
-        // selected row's left edge (the settings nav and sub-navs wear the same).
-        const float cy = (spec.bounds.top + spec.bounds.bottom) * 0.5f;
-        const float half = (std::min)(Px(8.0f), Height(spec.bounds) * 0.22f);
-        const float w = Px(3.0f), x = spec.bounds.left + Px(3.0f), ring = Px(1.25f);  // clear of the icon at +10
-        FillRoundedRect(D2D1::RectF(x - ring, cy - half - ring, x + w + ring, cy + half + ring), w * 0.5f + ring,
-                        dark_ ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.28f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.92f));
-        FillRoundedRect(D2D1::RectF(x, cy - half, x + w, cy + half), w * 0.5f, theme_->accent);
-    }
     const D2D1_COLOR_F foreground = !spec.state.enabled ? theme_->text_disabled
-        : (spec.accent_text && !high_contrast_ ? theme_->accent : theme_->text);
+        : (spec.accent_text ? theme_->accent : theme_->text);
     const float icon_slot = Px(16.0f * typography::UiChromeScale());
     auto content = spec.bounds;
     content.left += Px(10.0f);
@@ -2324,7 +1806,7 @@ void Painter::DrawSidebarItem(const SidebarItemSpec& spec) {
     content.left += icon_slot + Px(8.0f);
     // The trailing count / detail, rolling odometer-style while it changes.
     auto draw_trailing = [&](std::wstring_view now_text, const D2D1_RECT_F& rc) {
-        const bool ultra_clear_glass = GlassMode() && !high_contrast_ && glass_veil_alpha_ < 0.36f;
+        const bool ultra_clear_glass = glass_veil_alpha_ < 0.36f;
         const D2D1_COLOR_F trailing_ink = ultra_clear_glass
             ? (dark_ ? HexColor(0xFFFFFF, 0.98f) : HexColor(0x06090F, 0.96f))
             : theme_->text_secondary;
@@ -2337,8 +1819,7 @@ void Painter::DrawSidebarItem(const SidebarItemSpec& spec) {
                 const D2D1_RECT_F pill_rc = D2D1::RectF(
                     rc.left - Px(2.0f), pill_y, rc.right + Px(3.0f), pill_y + pill_h);
                 const D2D1_COLOR_F pill_fill = RgbaF(0x060A12, 0.42f);
-                FillRoundedRect(pill_rc, pill_h * 0.5f, pill_fill);
-                StrokeRoundedRect(pill_rc, pill_h * 0.5f, RgbaF(0xFFFFFF, 0.16f));
+                Glass().Widget(GlassWidget::Badge, pill_rc, {}, pill_fill);
                 const D2D1_RECT_F snapped = typography::SnapVerticalBounds(rc);
                 DrawGlassTextShadow(now_text, snapped, CaptionFormat(),
                                     DWRITE_TEXT_ALIGNMENT_TRAILING, trailing_ink);
@@ -2409,7 +1890,7 @@ void Painter::DrawSidebarItem(const SidebarItemSpec& spec) {
         const float badge_top = content.top + (Height(content) - badge_height) * 0.5f;
         const auto badge_bounds = D2D1::RectF(content.right - badge_width, badge_top,
                                               content.right, badge_top + badge_height);
-        if (scene_glass_ && !high_contrast_) {
+        if (scene_glass_) {
             // 液态玻璃：侧栏徽标一律是右对齐的小字（画廊列表里的快捷键/计数那样），不再是胶囊；
             // 在选中玻璃上用绿色强调，其余为次要灰。
             // A tinted tag (e.g. the blue location tag) is lifted or deepened for the glass polarity,
@@ -2445,7 +1926,7 @@ void Painter::DrawSidebarItem(const SidebarItemSpec& spec) {
             const auto snapped = typography::SnapVerticalBounds(bounds);
             if (auto* layout = CachedEllipsisLayout(compositor_->DwriteFactory(), NavFormat(),
                     std::wstring(spec.text), Width(snapped), Height(snapped))) {
-                if (GlassMode() && dc_ && foreground.a >= 0.35f) {
+                if (dc_ && foreground.a >= 0.35f) {
                     const bool light_ink = GlassPerceivedLuma(foreground) > 0.55f;
                     const GlassTextProtection prot = MakeGlassTextProtection(light_ink, glass_veil_alpha_, true);
                     if (prot.active) {
@@ -2457,7 +1938,7 @@ void Painter::DrawSidebarItem(const SidebarItemSpec& spec) {
                         }
                     }
                 }
-                DrawLayoutText(compositor_, dc_, high_contrast_, D2D1::Point2F(snapped.left, snapped.top),
+                DrawLayoutText(compositor_, dc_, false, D2D1::Point2F(snapped.left, snapped.top),
                                layout, ScratchBrush(foreground), D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 return;
             }
@@ -2487,7 +1968,7 @@ void Painter::DrawSidebarItem(const SidebarItemSpec& spec) {
             const auto snapped = typography::SnapVerticalBounds(bounds);
             if (auto* layout = CachedEllipsisLayout(compositor_->DwriteFactory(), format,
                     std::wstring(text), Width(snapped), Height(snapped))) {
-                DrawLayoutText(compositor_, dc_, high_contrast_, D2D1::Point2F(snapped.left, snapped.top),
+                DrawLayoutText(compositor_, dc_, false, D2D1::Point2F(snapped.left, snapped.top),
                                layout, ScratchBrush(color), D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 return;
             }
@@ -2520,13 +2001,7 @@ void Painter::DrawTrayCard(const TrayCardSpec& spec) {
     if (!theme_ || !compositor_) {
         return;
     }
-    const float radius = Px(theme_->radius_flyout);
-    if (!Glass().Widget(GlassWidget::Card, spec.bounds, spec.state)) {
-        FillRounded(spec.bounds, radius, BrushId::Flyout);
-        StrokeRounded(spec.bounds, radius,
-                      spec.state.enabled && spec.state.hovered ? BrushId::Accent
-                                                               : BrushId::StrokeCard);
-    }
+    Glass().Widget(GlassWidget::Card, spec.bounds, spec.state);
 
     auto content = Inset(spec.bounds, Px(10.0f));
     const float icon_width = Px(18.0f);
@@ -2542,10 +2017,7 @@ void Painter::DrawTrayCard(const TrayCardSpec& spec) {
                                       content.top + (Height(content) - badge_size) * 0.5f,
                                       content.right,
                                       content.top + (Height(content) + badge_size) * 0.5f);
-        FillRounded(badge, badge_size * 0.5f, BrushId::Selected);
-        DrawTextWithBrush(std::to_wstring(std::min(spec.item_count, 99)), badge,
-                          CaptionFormat(), BrushId::Text,
-                          HorizontalAlignment::Center);
+        DrawBadge({badge, std::to_wstring(std::min(spec.item_count, 99)), BadgeKind::Neutral});
         content.right -= badge_size + Px(8.0f);
     }
     const float middle = (content.top + content.bottom) * 0.5f;
@@ -2577,78 +2049,7 @@ void Painter::DrawProgressBar(const ProgressSpec& spec) {
                                        ? theme_->text_secondary
                                        : theme_->accent;
     const auto kind = spec.indeterminate ? GlassWidget::Activity : GlassWidget::Progress;
-    if (Glass().Widget(kind, track, {}, bar_color, spec.indeterminate ? spec.animation_progress : spec.value)) return;
-    const float track_w = Width(track);
-    if (!high_contrast_ && track_w > 0.0f && height > 0.0f) {
-        const float radius = height * 0.5f;
-        FillRoundedRect(track, radius, dark_ ? Rgba(0xFFFFFF, 30) : Rgba(0x000000, 22));
-        // A segment narrower than the bar is tall stays a capsule (it squeezes in
-        // and out at the ends instead of being cut square).
-        auto segment = [&](float left, float right) {
-            left = std::max(left, track.left);
-            right = std::min(right, track.right);
-            if (right - left < 0.5f) return;
-            FillRoundedRect(D2D1::RectF(left, track.top, right, track.bottom),
-                            std::min(radius, (right - left) * 0.5f), bar_color);
-            if (height >= Px(3.0f) && right - left > height * 2.0f) {
-                const float shine = std::max(1.0f, height * 0.26f);
-                const float top = track.top + height * 0.16f;
-                FillRoundedRect(D2D1::RectF(left + radius, top, right - radius, top + shine), shine * 0.5f,
-                                Rgba(0xFFFFFF, dark_ ? 56 : 84));
-            }
-        };
-        if (spec.indeterminate) {
-            // One segment travels toward the end only (never back), stretching while it
-            // moves fast, then a short rest before the next one enters.
-            const float cycle = spec.animation_progress - std::floor(spec.animation_progress);
-            constexpr float kTravel = 0.86f;
-            if (cycle < kTravel) {
-                const float t = cycle / kTravel;
-                const float eased = t < 0.5f ? 4.0f * t * t * t
-                                             : 1.0f - std::pow(2.0f - 2.0f * t, 3.0f) * 0.5f;
-                const float length = track_w * (0.22f + 0.12f * std::sin(eased * 3.14159265f));
-                const float head = track.left + eased * (track_w + length);
-                segment(head - length, head);
-            }
-        } else {
-            const float value = Clamp01(spec.value);
-            if (value > 0.0f)
-                segment(track.left, track.left + std::max(track_w * value, height));
-        }
-        return;
-    }
-    if (spec.indeterminate && !high_contrast_) {
-        const float cycle_ms = motion::ProgressLongBar.delay_ms +
-                               motion::ProgressLongBar.duration_ms;
-        const float cycle = spec.animation_progress - std::floor(spec.animation_progress);
-        const float elapsed = cycle * cycle_ms;
-        const float short_pos = 1.45f * EvaluateMotion(motion::ProgressShortBar, elapsed);
-        const float long_pos = 1.75f * EvaluateMotion(motion::ProgressLongBar, elapsed);
-        const auto short_bar = D2D1::RectF(track.left + (short_pos - 0.4f) * Width(track),
-                                          track.top,
-                                          track.left + short_pos * Width(track), track.bottom);
-        const auto long_bar = D2D1::RectF(track.left + (long_pos - 0.6f) * Width(track),
-                                         track.top,
-                                         track.left + long_pos * Width(track), track.bottom);
-        dc_->PushAxisAlignedClip(track, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        FillRoundedRect(short_bar, height * 0.5f, bar_color);
-        FillRoundedRect(long_bar, height * 0.5f, bar_color);
-        dc_->PopAxisAlignedClip();
-    } else {
-        const D2D1_COLOR_F track_color = high_contrast_ ? theme_->stroke_divider
-                                         : dark_ ? Rgba(0xFFFFFF, 155)
-                                                 : Rgba(0x000000, 155);
-        dc_->DrawLine(D2D1::Point2F(track.left, y + height * 0.5f),
-                      D2D1::Point2F(track.right, y + height * 0.5f),
-                      ScratchBrush(track_color), 1.0f);
-        const float value = spec.indeterminate ? 0.5f : Clamp01(spec.value);
-        const auto bar = D2D1::RectF(track.left, track.top,
-                                    track.left + Width(track) * value,
-                                    track.bottom);
-        if (Width(bar) > 0.0f) {
-            FillRoundedRect(bar, height * 0.5f, bar_color);
-        }
-    }
+    Glass().Widget(kind, track, {}, bar_color, spec.indeterminate ? spec.animation_progress : spec.value);
 }
 
 void Painter::DrawProgressRing(const ProgressSpec& spec) {
@@ -2664,26 +2065,12 @@ void Painter::DrawProgressRing(const ProgressSpec& spec) {
                               : spec.paused ? theme_->text_secondary : theme_->accent;
     const float side = (std::min)(Width(spec.bounds), Height(spec.bounds)) * 0.5f;
     const auto face = D2D1::RectF(center.x - side, center.y - side, center.x + side, center.y + side);
-    if (spec.indeterminate && !high_contrast_) {
-        if (Glass().Widget(GlassWidget::Spinner, face, {}, base, spec.animation_progress)) return;
-        float progress = spec.animation_progress - std::floor(spec.animation_progress);
-        float start_angle;
-        float span_angle;
-        if (progress < 0.5f) {
-            const float t = progress * 2.0f;
-            start_angle = 450.0f * t;
-            span_angle = 180.0f * t;
-        } else {
-            const float t = (progress - 0.5f) * 2.0f;
-            start_angle = 450.0f + 630.0f * t;
-            span_angle = 180.0f * (1.0f - t);
-        }
-        DrawArc(center, radius, 180.0f - start_angle, -span_angle, stroke, base);
+    if (spec.indeterminate) {
+        Glass().Widget(GlassWidget::Spinner, face, {}, base, spec.animation_progress);   // 库的 lg::Spinner
     } else {
         Glass().Widget(GlassWidget::Button, face, {});
         const float value = spec.indeterminate ? 0.5f : Clamp01(spec.value);
-        const D2D1_COLOR_F track_color = high_contrast_ ? theme_->stroke_divider
-                                         : dark_ ? RgbaF(0xFFFFFF, 0.18f)
+        const D2D1_COLOR_F track_color = dark_ ? RgbaF(0xFFFFFF, 0.18f)
                                                  : RgbaF(0x000000, 0.12f);
         DrawArc(center, radius, -90.0f, 360.0f, stroke, track_color);
         DrawArc(center, radius, -90.0f, 360.0f * value, stroke, base);
@@ -2696,27 +2083,25 @@ void Painter::DrawTagDot(D2D1_POINT_2F center, float radius, const D2D1_COLOR_F&
     }
     const float r = Px(radius);
     const auto bounds = D2D1::RectF(center.x - r, center.y - r, center.x + r, center.y + r);
-    if (Glass().Widget(GlassWidget::Tag, bounds, {}, color)) return;
-    dc_->FillEllipse(D2D1::Ellipse(center, r, r), ScratchBrush(color));
-    dc_->DrawEllipse(D2D1::Ellipse(center, r, r), Brush(BrushId::Background), 1.0f);
+    Glass().Widget(GlassWidget::Tag, bounds, {}, color);
 }
 
 void Painter::DrawTagDotState(D2D1_POINT_2F center, float radius,
                               const D2D1_COLOR_F& color, bool checked, bool mixed,
                               bool hovered) {
     if (hovered && theme_ && dc_) {
-        const D2D1_COLOR_F halo = high_contrast_ ? theme_->fill_hover
-            : dark_ ? RgbaF(0xFFFFFF, 0.12f) : RgbaF(0x000000, 0.09f);
+        // 悬停：库的安静钮在小珠下凝出一滴玻璃。
         const float halo_radius = Px(radius + 4.0f);
-        dc_->FillEllipse(D2D1::Ellipse(center, halo_radius, halo_radius), ScratchBrush(halo));
+        Glass().Widget(GlassWidget::Quiet, D2D1::RectF(center.x - halo_radius, center.y - halo_radius,
+                                                       center.x + halo_radius, center.y + halo_radius),
+                       {.hovered = true});
     }
 
     const float dot_radius = radius + (hovered ? 1.0f : 0.0f);
     DrawTagDot(center, dot_radius, color);
     if ((!checked && !mixed) || !theme_ || !dc_) return;
 
-    const D2D1_COLOR_F outline = high_contrast_ ? theme_->text
-        : dark_ ? RgbaF(0xFFFFFF, 0.96f) : RgbaF(0x000000, 0.78f);
+    const D2D1_COLOR_F outline = dark_ ? RgbaF(0xFFFFFF, 0.96f) : RgbaF(0x000000, 0.78f);
     const float outer = Px(dot_radius + 2.0f);
     if (mixed) {
         dc_->DrawEllipse(D2D1::Ellipse(center, outer, outer), ScratchBrush(outline), Px(1.0f));
@@ -2728,7 +2113,7 @@ void Painter::DrawTagDotState(D2D1_POINT_2F center, float radius,
 }
 
 D2D1_RECT_F Painter::ScrollbarThumbRect(const ScrollbarSpec& spec) const noexcept {
-    return theme_ ? fluent::ScrollbarThumbRect(spec, scale_, high_contrast_) : D2D1::RectF();
+    return theme_ ? fluent::ScrollbarThumbRect(spec, scale_, false) : D2D1::RectF();
 }
 
 D2D1_RECT_F ScrollbarThumbRect(const ScrollbarSpec& spec, float scale,
@@ -2852,94 +2237,10 @@ float StepSliderPositionAt(const D2D1_RECT_F& bounds, int stops, float x, float 
 void Painter::DrawStepSlider(const StepSliderSpec& spec) {
     if (!dc_ || !theme_) return;
     const int count = spec.continuous ? 2 : std::max(spec.stops, 2);
-    if (Glass().Widget(GlassWidget::Slider, spec.bounds, spec.state, theme_->accent,
-                       spec.position / static_cast<float>(count - 1), count)) {
-        if (spec.state.keyboard_focus) DrawFocusRing(spec.bounds, Px(12.0f));
-        return;
-    }
-    if (spec.continuous) {
-        // Same thin continuous control as ui_settings_core.cpp: 4 DIP track,
-        // 9 DIP outer thumb, 5/6 DIP accent core. Keep the larger hit row.
-        const ControlState& state = spec.state;
-        const float cy=(spec.bounds.top+spec.bounds.bottom)*0.5f;
-        const float left=StepSliderStopX(spec.bounds,2,0,scale_);
-        const float right=StepSliderStopX(spec.bounds,2,1,scale_);
-        const float x=StepSliderStopX(spec.bounds,2,spec.position,scale_);
-        const float track=Px(4),outer=Px(9);
-        auto rest=theme_->text;rest.a*=0.16f;
-        const auto accent=state.enabled?theme_->accent:theme_->text_disabled;
-        FillRoundedRect({left,cy-track/2,right,cy+track/2},track/2,rest);
-        if(x>left)FillRoundedRect({left,cy-track/2,x,cy+track/2},track/2,accent);
-        dc_->FillEllipse(D2D1::Ellipse({x,cy},outer,outer),ScratchBrush(theme_->surface_card));
-        dc_->DrawEllipse(D2D1::Ellipse({x,cy},outer,outer),ScratchBrush(theme_->stroke_card),Px(1));
-        const float inner=Px(state.hovered||state.pressed?6.0f:5.0f);
-        dc_->FillEllipse(D2D1::Ellipse({x,cy},inner,inner),ScratchBrush(accent));
-        if(state.keyboard_focus)dc_->DrawEllipse(D2D1::Ellipse({x,cy},outer+Px(2),outer+Px(2)),ScratchBrush(accent),Px(1));
-        return;
-    }
-
-    if (!dc_ || !theme_) return;
-    const int stops = spec.continuous ? 2 : std::max(spec.stops, 2);
-    const ControlState& state = spec.state;
-    const float cy = (spec.bounds.top + spec.bounds.bottom) * 0.5f;
-    const float track_h = std::round(Px(kStepTrackDip));
-    const float track_top = std::round(cy - track_h * 0.5f);
-    const D2D1_RECT_F track = D2D1::RectF(std::round(spec.bounds.left), track_top,
-                                          std::round(spec.bounds.right), track_top + track_h);
-    const float radius = track_h * 0.5f;
-    const float knob_x = StepSliderStopX(spec.bounds, stops, spec.position, scale_);
-    const float knob_r = Px(kStepKnobDip) * 0.5f;
-    D2D1_COLOR_F rest, fill, dot_rest, dot_fill, knob, knob_line;
-    if (high_contrast_) {
-        rest = theme_->fill_input;
-        fill = state.enabled ? theme_->accent : theme_->text_disabled;
-        dot_rest = theme_->text;
-        dot_fill = theme_->accent_text;
-        knob = state.enabled ? theme_->text : theme_->text_disabled;
-        knob_line = theme_->stroke_input_bottom;
-    } else {
-        const AccentShades shades = DeriveAccentShades(theme_->accent);
-        rest = dark_ ? Rgba(0xFFFFFF, 20) : Rgba(0x000000, 15);
-        fill = !state.enabled ? (dark_ ? Rgba(0xFFFFFF, 41) : Rgba(0x000000, 56))
-               : state.pressed ? shades.light2
-               : state.hovered ? shades.light1 : theme_->accent;
-        dot_rest = dark_ ? Rgba(0xFFFFFF, 77) : Rgba(0x000000, 66);
-        dot_fill = theme_->accent_text;
-        dot_fill.a *= 0.7f;
-        knob = !state.enabled ? (dark_ ? Rgba(0xFFFFFF, 96) : Rgba(0xFFFFFF, 200))
-                              : dark_ ? HexColor(0xF3F3F3) : HexColor(0xFFFFFF);
-        knob_line = dark_ ? Rgba(0x000000, 40) : Rgba(0x000000, 20);
-    }
-    FillRoundedRect(track, radius, rest);
-    // The accent runs to just past the knob, so the knob sits on its end.
-    const float fill_right = std::min(track.right, std::max(track.left + track_h, knob_x + radius));
-    FillRoundedRect(D2D1::RectF(track.left, track.top, fill_right, track.bottom), radius, fill);
-    const float dot_r = Px(2.5f);
-    for (int i = 0; !spec.continuous && i < stops; ++i) {
-        const float x = StepSliderStopX(spec.bounds, stops, static_cast<float>(i), scale_);
-        if (std::abs(x - knob_x) < knob_r + Px(2.0f)) continue;   // under the knob
-        dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, cy), dot_r, dot_r),
-                         ScratchBrush(x < knob_x ? dot_fill : dot_rest));
-    }
-    if (!high_contrast_ && state.enabled) {
-        // A soft shadow under the knob; a touch deeper while hovered or held.
-        const float deep = state.pressed || state.hovered ? 1.4f : 1.0f;
-        for (int i = 3; i >= 1; --i) {
-            const float grow = Px(static_cast<float>(i));
-            const int alpha = static_cast<int>((dark_ ? 34.0f : 16.0f) * deep / static_cast<float>(i));
-            dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(knob_x, cy + Px(1.0f)), knob_r + grow * 0.5f,
-                                           knob_r + grow * 0.5f),
-                             ScratchBrush(Rgba(0x000000, alpha)));
-        }
-    }
-    const D2D1_ELLIPSE knob_shape = D2D1::Ellipse(D2D1::Point2F(knob_x, cy), knob_r, knob_r);
-    dc_->FillEllipse(knob_shape, ScratchBrush(knob));
-    const float stroke = std::max(1.0f, std::round(Px(1.0f)));
-    dc_->DrawEllipse(D2D1::Ellipse(knob_shape.point, knob_r - stroke * 0.5f, knob_r - stroke * 0.5f),
-                     ScratchBrush(knob_line), stroke);
-    if (state.keyboard_focus) {
-        DrawFocusRing(D2D1::RectF(knob_x - knob_r, cy - knob_r, knob_x + knob_r, cy + knob_r), knob_r);
-    }
+    // 库的 lg::Slider（玻璃滑块 + 刻度点）。没有 Fluent 的轨道 / 圆钮画法。
+    Glass().Widget(GlassWidget::Slider, spec.bounds, spec.state, theme_->accent,
+                   spec.position / static_cast<float>(count - 1), count);
+    if (spec.state.keyboard_focus) DrawFocusRing(spec.bounds, Px(12.0f));
 }
 
 void Painter::DrawScrollbar(const ScrollbarSpec& spec) {
@@ -2950,53 +2251,31 @@ void Painter::DrawScrollbar(const ScrollbarSpec& spec) {
     if (Width(thumb) <= 0.0f || Height(thumb) <= 0.0f) {
         return;
     }
-    const float opacity = high_contrast_ ? 1.0f : Clamp01(spec.opacity);
+    const float opacity = Clamp01(spec.opacity);
     if (opacity <= 0.0f) {
         return;
     }
-    const float progress = high_contrast_ ? 1.0f : Clamp01(spec.expand_progress);
-    if (progress > 0.0f) {
-        const auto background = spec.horizontal
-            ? D2D1::RectF(spec.viewport.left, spec.viewport.bottom - Px(10.0f),
-                          spec.viewport.right, spec.viewport.bottom)
-            : D2D1::RectF(spec.viewport.right - Px(10.0f), spec.viewport.top,
-                          spec.viewport.right, spec.viewport.bottom);
-        D2D1_COLOR_F background_color = high_contrast_ ? theme_->surface_flyout
-                                            : dark_ ? Rgba(0x2C2C2C, 245)
-                                                    : Rgba(0xFCFCFC, 217);
-        background_color.a *= progress * opacity;
-        FillRoundedRect(background, Px(6.0f), background_color);
-    }
-    D2D1_COLOR_F foreground = high_contrast_ ? theme_->scrollbar_thumb
-                               : dark_ ? Rgba(0xFFFFFF, 139)
-                                       : Rgba(0x000000, 114);
+    D2D1_COLOR_F foreground = dark_ ? Rgba(0xFFFFFF, 139) : Rgba(0x000000, 114);
     foreground.a *= opacity;
     auto grip = thumb;
-    if (Glass().Active()) {
-        // Keep the larger drag target, but leave the panel's end caps clear.
-        const float pad = (std::min)(11.0f * scale_, Height(thumb) * 0.20f);
-        if (Height(thumb) > Width(thumb)) {
-            grip.top = (std::max)(grip.top, spec.viewport.top + pad);
-            grip.bottom = (std::min)(grip.bottom, spec.viewport.bottom - pad);
-        }
+    // Keep the larger drag target, but leave the panel's end caps clear.
+    const float pad = (std::min)(11.0f * scale_, Height(thumb) * 0.20f);
+    if (Height(thumb) > Width(thumb)) {
+        grip.top = (std::max)(grip.top, spec.viewport.top + pad);
+        grip.bottom = (std::min)(grip.bottom, spec.viewport.bottom - pad);
     }
-    if (!Glass().Widget(GlassWidget::ScrollThumb, grip, {}, foreground))
-        FillRoundedRect(thumb, std::min(Width(thumb), Height(thumb)) * 0.5f, foreground);
+    Glass().Widget(GlassWidget::ScrollThumb, grip, {}, foreground);
 }
 
 void Painter::DrawBreadcrumbSegment(const BreadcrumbSegmentSpec& spec) {
     if (!theme_ || !dc_ || Width(spec.bounds) <= 0.0f || Height(spec.bounds) <= 0.0f) {
         return;
     }
-    const float radius = Px(theme_->radius_control);
     auto item = spec.bounds;
     const float accessory = (spec.has_separator || spec.has_menu) ? Px(18.0f) : 0.0f;
     item.right -= accessory;
-    if (spec.state.enabled && (spec.state.hovered || spec.state.pressed) &&
-        !Glass().Widget(GlassWidget::Quiet, item, spec.state)) {
-        FillRounded(item, radius,
-                    spec.state.pressed ? BrushId::Pressed : BrushId::Hover);
-    }
+    const float radius = (std::min)(Width(item), Height(item)) * 0.5f;
+    if (spec.state.enabled) Glass().Widget(GlassWidget::Quiet, item, spec.state);
 
     auto content = Inset(item, Px(8.0f));
     const D2D1_COLOR_F foreground = !spec.state.enabled ? theme_->text_disabled
@@ -3048,27 +2327,10 @@ void Painter::DrawSplitter(const SplitterSpec& spec) {
 
     const float cx = (spec.bounds.left + spec.bounds.right) * 0.5f;
     const float cy = (spec.bounds.top + spec.bounds.bottom) * 0.5f;
-    const float line_thickness = Px(8.0f);
     const float handle_length = Px(32.0f);
     const float handle_thickness = Px(4.0f);
-    const float handle_radius = Px(2.0f);
 
-    if (spec.state.hovered || spec.state.pressed) {
-        const float alpha = spec.state.pressed ? (23.0f / 255.0f) : (15.0f / 255.0f);
-        const D2D1_COLOR_F track = dark_ ? RgbaF(0xFFFFFF, alpha) : RgbaF(0x000000, alpha);
-        D2D1_RECT_F line;
-        if (spec.vertical) {
-            line = D2D1::RectF(cx - line_thickness * 0.5f, spec.bounds.top,
-                               cx + line_thickness * 0.5f, spec.bounds.bottom);
-        } else {
-            line = D2D1::RectF(spec.bounds.left, cy - line_thickness * 0.5f,
-                               spec.bounds.right, cy + line_thickness * 0.5f);
-        }
-        FillRoundedRect(line, 0.0f, track);
-    }
-
-    const D2D1_COLOR_F grip = high_contrast_ ? theme_->text
-        : (dark_ ? HexColor(0x9F9F9F) : HexColor(0x8A8A8A));
+    const D2D1_COLOR_F grip = dark_ ? HexColor(0x9F9F9F) : HexColor(0x8A8A8A);
     D2D1_RECT_F handle;
     if (spec.vertical) {
         handle = D2D1::RectF(cx - handle_thickness * 0.5f, cy - handle_length * 0.5f,
@@ -3077,46 +2339,25 @@ void Painter::DrawSplitter(const SplitterSpec& spec) {
         handle = D2D1::RectF(cx - handle_length * 0.5f, cy - handle_thickness * 0.5f,
                              cx + handle_length * 0.5f, cy + handle_thickness * 0.5f);
     }
-    if (!Glass().Widget(GlassWidget::ScrollThumb, handle, spec.state, grip))
-        FillRoundedRect(handle, handle_radius, grip);
+    Glass().Widget(GlassWidget::ScrollThumb, handle, spec.state, grip);
 }
 
 void Painter::DrawSplitButton(const SplitButtonSpec& spec) {
     if (!theme_ || !dc_ || Width(spec.bounds) <= 0.0f || Height(spec.bounds) <= 0.0f) {
         return;
     }
+    // 库的 lg::SplitButton：主体与下拉珠是两滴玻璃，中间一道颈（36 单位高、下拉珠 36 + 颈 3）。
     const bool enabled = spec.primary_state.enabled && spec.menu_state.enabled;
-    const bool pressed = spec.primary_state.pressed || spec.menu_state.pressed;
-    const bool hovered = spec.primary_state.hovered || spec.menu_state.hovered;
-    const float radius = Px(theme_->radius_control);
-    D2D1_COLOR_F fill = !enabled ? MultiplyAlpha(theme_->accent, 0.35f)
-                         : pressed ? theme_->accent_pressed
-                         : hovered ? theme_->accent_hover : theme_->accent;
-    if (high_contrast_ && !enabled) {
-        fill = theme_->fill_input;
-    }
-    const D2D1_COLOR_F foreground = enabled ? theme_->accent_text : theme_->text_disabled;
-    if (!Glass().Widget(GlassWidget::Accent, spec.bounds, {enabled, hovered, pressed}, fill)) {
-        FillRoundedRect(spec.bounds, radius, fill);
-        StrokeRoundedRect(spec.bounds, radius,
-                          high_contrast_ ? theme_->stroke_card : MultiplyAlpha(fill, 0.86f));
-    }
-
-    const float menu_width = Px(34.0f);
+    const float hot = spec.menu_state.hovered || spec.menu_state.pressed ? 1.0f
+                    : spec.primary_state.hovered || spec.primary_state.pressed ? 0.0f : -1.0f;
+    const float menu_width = Height(spec.bounds) * (39.0f / 36.0f);
+    const bool split = Glass().Widget(GlassWidget::Split, spec.bounds, {.enabled = enabled}, {}, hot);
+    if (!split) Glass().Widget(GlassWidget::Button, spec.bounds,
+                               {enabled, spec.primary_state.hovered || spec.menu_state.hovered,
+                                spec.primary_state.pressed || spec.menu_state.pressed});
+    const D2D1_COLOR_F foreground = enabled ? theme_->text : theme_->text_disabled;
     const float divider_x = spec.bounds.right - menu_width;
-    if (spec.menu_state.enabled && (spec.menu_state.hovered || spec.menu_state.pressed)) {
-        const auto menu_fill = D2D1::RectF(divider_x, spec.bounds.top + Px(1.0f),
-                                           spec.bounds.right - Px(1.0f),
-                                           spec.bounds.bottom - Px(1.0f));
-        FillRoundedRect(menu_fill, radius,
-                        MultiplyAlpha(theme_->accent_text,
-                                      spec.menu_state.pressed ? 0.16f : 0.10f));
-    }
-    dc_->DrawLine(D2D1::Point2F(divider_x, spec.bounds.top + Px(7.0f)),
-                  D2D1::Point2F(divider_x, spec.bounds.bottom - Px(7.0f)),
-                  ScratchBrush(MultiplyAlpha(foreground, 0.35f)), 1.0f);
-
-    auto content = D2D1::RectF(spec.bounds.left + Px(10.0f), spec.bounds.top,
+    auto content = D2D1::RectF(spec.bounds.left + Px(12.0f), spec.bounds.top,
                                divider_x - Px(8.0f), spec.bounds.bottom);
     if (!spec.glyph.empty()) {
         const float icon_width = Px(18.0f);
@@ -3132,27 +2373,13 @@ void Painter::DrawSplitButton(const SplitButtonSpec& spec) {
                                    spec.bounds.bottom),
                         foreground, SmallIconFormat());
     if (spec.primary_state.keyboard_focus || spec.menu_state.keyboard_focus) {
-        DrawFocusRing(spec.bounds, radius);
+        DrawFocusRing(spec.bounds, Height(spec.bounds) * 0.5f);
     }
 }
 
 void Painter::DrawSegmentedTrack(const D2D1_RECT_F& bounds) {
     if (!theme_ || !dc_) return;
-    if (Glass().Widget(GlassWidget::Track, bounds, {})) return;
-    if (high_contrast_) {
-        FillRoundedRect(bounds, Px(8.0f), theme_->bg);
-        StrokeRoundedRect(bounds, Px(8.0f), theme_->stroke_card);
-        return;
-    }
-    // A neutral recess that takes on whatever is under it (card, Mica, acrylic):
-    // no tint of its own, so it never reads as a coloured box.
-    if (GlassMode()) {
-        FillRoundedRect(bounds, Px(8.0f), dark_ ? RgbaF(0xFFFFFF, 0.09f) : RgbaF(0x060A12, 0.075f));
-        StrokeRoundedRect(bounds, Px(8.0f), theme_->stroke_divider);
-        return;
-    }
-    FillRoundedRect(bounds, Px(8.0f), dark_ ? Rgba(0xFFFFFF, 15) : Rgba(0x000000, 12));
-    StrokeRoundedRect(bounds, Px(8.0f), dark_ ? Rgba(0xFFFFFF, 10) : Rgba(0x000000, 8));
+    Glass().Widget(GlassWidget::Track, bounds, {});
 }
 
 // One segment on a shared track (DrawSegmentedTrack): the chosen one is a raised
@@ -3162,40 +2389,10 @@ void Painter::DrawTrackSegment(const SegmentedItemSpec& spec) {
     const bool selected = spec.state.selected || spec.state.checked;
     const bool enabled = spec.state.enabled;
     const auto plate = Inset(spec.bounds, Px(3.0f));
-    // Liquid glass: the kit track is a pill, so the plate inside it is one too.
-    const float radius = Glass().Active() ? 0.5f * (std::min)(Width(plate), Height(plate)) : Px(6.0f);
-    if (!spec.suppress_plate && !Glass().Widget(GlassWidget::Segment, plate, spec.state)) {
-        if (selected) {
-            const float a = enabled ? 1.0f : 0.5f;
-            if (GlassMode()) {
-                auto fill = dark_ ? RgbaF(0xFFFFFF, 0.15f) : RgbaF(0xFFFFFF, Glass().Active() ? 0.62f : 0.38f);
-                fill.a *= a;
-                FillRoundedRect(plate, radius, fill);
-                auto edge = theme_->stroke_card;
-                edge.a *= a;
-                StrokeGlassControlOutline(plate, radius, edge);
-            } else {
-                if (enabled) {
-                    FillRoundedRect(D2D1::RectF(plate.left, plate.top + Px(1.0f), plate.right, plate.bottom + Px(1.0f)),
-                                    radius, Rgba(0x000000, dark_ ? 70 : 14));
-                }
-                auto fill = dark_ ? Rgba(0xFFFFFF, 30) : HexColor(0xFFFFFF);
-                fill.a *= a;
-                FillRoundedRect(plate, radius, fill);
-                auto edge = dark_ ? Rgba(0xFFFFFF, 18) : Rgba(0x000000, 18);
-                edge.a *= a;
-                StrokeRoundedRect(plate, radius, edge);
-            }
-        } else if (enabled && (spec.state.hovered || spec.state.pressed)) {
-            const int alpha = spec.state.pressed ? 16 : 9;
-            FillRoundedRect(plate, radius, dark_ ? Rgba(0xFFFFFF, alpha) : Rgba(0x000000, alpha));
-        }
-    }
+    if (!spec.suppress_plate) Glass().Widget(GlassWidget::Segment, plate, spec.state);
     // The chosen label keeps the accent (lifted on dark so it stays readable on the plate).
-    const auto accent = Glass().Active() ? MixColor(theme_->accent, HexColor(dark_ ? 0xffffff : 0x00152e),
-                                                     dark_ ? 0.62f : 0.32f)
-        : GlassMode() ? GlassAccentInk(theme_->accent, dark_)
-        : (dark_ ? MixColor(theme_->accent, HexColor(0xFFFFFF), 0.3f) : theme_->accent);
+    const auto accent = MixColor(theme_->accent, HexColor(dark_ ? 0xffffff : 0x00152e),
+                                                     dark_ ? 0.62f : 0.32f);
     const D2D1_COLOR_F foreground = !enabled ? theme_->text_disabled
         : selected ? (spec.neutral_selected ? theme_->text : accent)
         : spec.state.hovered || spec.state.pressed ? theme_->text : theme_->text_secondary;
@@ -3220,60 +2417,7 @@ void Painter::DrawSegmentedItem(const SegmentedItemSpec& spec) {
     if (!theme_ || !dc_ || Width(spec.bounds) <= 0.0f || Height(spec.bounds) <= 0.0f) {
         return;
     }
-    if ((spec.shared_track || Glass().Active()) && !high_contrast_) {
-        DrawTrackSegment(spec);
-        return;
-    }
-    const float radius = !spec.shared_track && spec.position == SegmentPosition::Middle
-                             ? 0.0f : Px(spec.shared_track ? 6.0f : theme_->radius_control);
-    D2D1_COLOR_F fill = Rgba(0x000000, 0);
-    if (spec.state.selected || spec.state.checked) {
-        fill = high_contrast_ ? theme_->fill_selected
-                              : dark_ ? Rgba(0xFFFFFF, spec.shared_track ? 40 : 22) : Rgba(0xFFFFFF, 214);
-    } else if (spec.state.enabled && (spec.state.hovered || spec.state.pressed)) {
-        fill = spec.state.pressed ? theme_->fill_pressed : theme_->fill_hover;
-    }
-    if (!spec.state.enabled) fill.a *= 0.35f;
-    const auto plate = spec.shared_track ? Inset(spec.bounds, Px(3.0f)) : spec.bounds;
-    if (!spec.suppress_plate && spec.shared_track && spec.state.enabled &&
-        (spec.state.selected || spec.state.checked) && !high_contrast_) {
-        const auto shadow=D2D1::RectF(plate.left,plate.top+Px(1),plate.right,plate.bottom+Px(1));
-        FillRoundedRect(shadow,radius,Rgba(0x000000,dark_ ? 32 : 18));
-    }
-    if (!spec.suppress_plate && fill.a > 0.0f) {
-        if (radius > 0.0f) {
-            FillRoundedRect(plate, radius, fill);
-        } else {
-            dc_->FillRectangle(plate, ScratchBrush(fill));
-        }
-    }
-    if (!spec.suppress_plate && (!spec.shared_track || spec.state.selected || spec.state.checked)) {
-        StrokeRoundedRect(plate, radius,
-                          high_contrast_ ? theme_->stroke_card : theme_->stroke_divider);
-    }
-
-    const auto accent = spec.shared_track && dark_ && !high_contrast_ ? MixColor(theme_->accent, HexColor(0xFFFFFF), 0.3f) : theme_->accent;
-    const bool highlighted = spec.state.selected || spec.state.checked || spec.state.hovered || spec.state.pressed;
-    const D2D1_COLOR_F foreground = !spec.state.enabled ? theme_->text_disabled
-        : high_contrast_ && highlighted ? ColorFromRef(GetSysColor(COLOR_HIGHLIGHTTEXT))
-        : (spec.state.selected || spec.state.checked) ? accent : theme_->text_secondary;
-    auto content = Inset(spec.bounds, Px(spec.shared_track ? 3.0f : 6.0f));
-    if (!spec.glyph.empty()) {
-        const float icon_width = spec.text.empty() ? Width(content) : Px(18.0f);
-        DrawGlyph(spec.glyph,
-                  D2D1::RectF(content.left, content.top,
-                             content.left + icon_width, content.bottom),
-                  foreground);
-        content.left += spec.text.empty() ? 0.0f : icon_width + Px(4.0f);
-    }
-    if (!spec.text.empty()) {
-        DrawText(spec.text, content, spec.shared_track ? NavFormat() : BodyFormat(), foreground,
-                 spec.glyph.empty() ? HorizontalAlignment::Center
-                                    : HorizontalAlignment::Left);
-    }
-    if (spec.state.keyboard_focus) {
-        DrawFocusRing(spec.bounds, radius);
-    }
+    DrawTrackSegment(spec);
 }
 
 void Painter::DrawBadge(const BadgeSpec& spec) {
@@ -3286,13 +2430,7 @@ void Painter::DrawBadge(const BadgeSpec& spec) {
     if (spec.use_custom_colors) {
         background = spec.custom_background;
         foreground = spec.custom_foreground;
-    } else if (high_contrast_) {
-        background = spec.kind == BadgeKind::Neutral || spec.kind == BadgeKind::Keycap
-                         ? theme_->fill_input : theme_->accent;
-        foreground = spec.kind == BadgeKind::Neutral || spec.kind == BadgeKind::Keycap
-                         ? theme_->text : theme_->accent_text;
-        border = theme_->stroke_card;
-    } else if (GlassMode()) {
+    } else {
         // On ultra-clear glass, pair each semantic tint with a subtle smoked-obsidian
         // (dark) or ice-crystal (light) backing so badges (桌面, Git branch pills)
         // never mix with bright gold/colored wallpapers into muddy low-contrast hues.
@@ -3342,67 +2480,22 @@ void Painter::DrawBadge(const BadgeSpec& spec) {
             foreground = theme_->text;
             break;
         }
-    } else {
-        switch (spec.kind) {
-        case BadgeKind::Accent:
-            background = MultiplyAlpha(theme_->accent, dark_ ? 0.24f : 0.16f);
-            foreground = dark_ ? HexColor(0x69B7FF) : HexColor(0x005A9E);
-            break;
-        case BadgeKind::Success:
-            background = MultiplyAlpha(theme_->success, dark_ ? 0.20f : 0.14f);
-            foreground = theme_->success;
-            break;
-        case BadgeKind::Warning:
-            background = MultiplyAlpha(theme_->warning, dark_ ? 0.20f : 0.14f);
-            foreground = theme_->warning;
-            break;
-        case BadgeKind::Danger:
-            // A theme pack's danger gets the wash Success / Warning use.
-            foreground = DangerInk(dark_);
-            background = ThemePackSets("danger", dark_)
-                ? MultiplyAlpha(foreground, dark_ ? 0.20f : 0.14f)
-                : (dark_ ? HexColor(0x4A1F24) : HexColor(0xFDE7E9));
-            break;
-        case BadgeKind::Keycap:
-            background = dark_ ? Rgba(0x000000, 80) : Rgba(0xFFFFFF, 190);
-            foreground = theme_->text_secondary;
-            border = theme_->stroke_card;
-            break;
-        case BadgeKind::Neutral:
-        default:
-            background = dark_ ? Rgba(0xFFFFFF, 18) : Rgba(0x000000, 14);
-            foreground = theme_->text_secondary;
-            break;
-        }
     }
     if (spec.dot) {
         const auto center = D2D1::Point2F((spec.bounds.left + spec.bounds.right) * 0.5f,
                                          (spec.bounds.top + spec.bounds.bottom) * 0.5f);
-        const float radius = std::min(Width(spec.bounds), Height(spec.bounds)) * 0.5f;
-        dc_->FillEllipse(D2D1::Ellipse(center, radius, radius), ScratchBrush(background));
-        if (border.a > 0.0f) {
-            dc_->DrawEllipse(D2D1::Ellipse(center, std::max(0.0f, radius - 0.5f),
-                                           std::max(0.0f, radius - 0.5f)),
-                             ScratchBrush(border), 1.0f, round_stroke_.get());
-        }
+        // 状态点：库的 Tag 小珠。
+        DrawTagDot(center, std::min(Width(spec.bounds), Height(spec.bounds)) * 0.5f, background);
         return;
     }
-    const float radius = spec.corner >= 0.0f ? (std::min)(spec.corner, Height(spec.bounds) * 0.5f)
-                                             : Height(spec.bounds) * 0.5f;
     // 玻璃模式：带字的徽标是库的 lg::Badge（一滴着色玻璃）；字由 Pulse 用界面字体清楚地写在玻璃上面，
     // 不放进玻璃底下被边缘折弯（库的叠层字体没有中文，会回退成宋体）。
-    if (!high_contrast_ && !spec.text.empty() && Glass().Active() &&
+    if (!spec.text.empty() &&
         Glass().Widget(GlassWidget::Count, spec.bounds, {}, background, 0.0f, 0, {})) {
         DrawGlassBadgeText(spec.text, spec.bounds, background);
         return;
     }
-    if (!Glass().Widget(GlassWidget::Badge, spec.bounds, {}, background)) {
-        FillRoundedRect(spec.bounds, radius, background);
-        if (border.a > 0.0f) {
-            if (GlassMode()) StrokeGlassControlOutline(spec.bounds, radius, border);
-            else StrokeRoundedRect(spec.bounds, radius, border);
-        }
-    }
+    Glass().Widget(GlassWidget::Badge, spec.bounds, {}, background);
     // Horizontal pad only. Vertical inset > ~1.5px clips CJK caption ink
     // (12px font, ~16–18px line box) because DrawText uses CLIP.
     const float pad_x = Px(7.0f);
@@ -3448,63 +2541,23 @@ void Painter::DrawTag(const TagSpec& spec) {
         return;
     }
     const D2D1_COLOR_F color = spec.color.a > 0.0f ? spec.color : theme_->accent;
-    const AccentShades shades = DeriveAccentShades(color);
     D2D1_COLOR_F background;
     D2D1_COLOR_F foreground;
-    if (high_contrast_) {
-        background = theme_->fill_input;
-        foreground = theme_->text;
-    } else if (GlassMode()) {
-        if (dark_) {
-            background = BlendOver(WithAlpha(color, 0.32f), RgbaF(0xFFFFFF, 0.06f));
-            foreground = MixColor(color, HexColor(0xFFFFFF), 0.92f);
-        } else {
-            background = BlendOver(WithAlpha(color, 0.20f), RgbaF(0xFFFFFF, 0.46f));
-            foreground = MixColor(color, HexColor(0x04070D), 0.68f);
-        }
-    } else if (dark_) {
-        background = WithAlpha(color, 0.24f);
-        foreground = shades.light2;
+    if (dark_) {
+        background = BlendOver(WithAlpha(color, 0.32f), RgbaF(0xFFFFFF, 0.06f));
+        foreground = MixColor(color, HexColor(0xFFFFFF), 0.92f);
     } else {
-        background = WithAlpha(color, 0.13f);
-        foreground = shades.dark2;
+        background = BlendOver(WithAlpha(color, 0.20f), RgbaF(0xFFFFFF, 0.46f));
+        foreground = MixColor(color, HexColor(0x04070D), 0.68f);
     }
-    const float radius = Height(spec.bounds) * 0.5f;  // LiquidGlassUI Chip：标签一律胶囊。
     // 玻璃模式：标签（分支、标记）就是库的 lg::Badge——标签色的一滴玻璃，字在玻璃下面被边缘
     // 折弯，由它来画；不再是手画的色片 + 描边。
-    if (!high_contrast_ && Glass().Active() &&
-        Glass().Widget(GlassWidget::Count, spec.bounds, {}, color, 0.0f, 0, {})) {
+    if (Glass().Widget(GlassWidget::Count, spec.bounds, {}, color, 0.0f, 0, {})) {
         DrawGlassBadgeText(spec.text, spec.bounds, color);
         return;
     }
-    if (GlassMode() && Glass().Active()) {
-        // Liquid glass: a frosted capsule tinted by the tag colour with a
-        // bright rim, flat enough to read as a label rather than a grey button.
-        const float cap = Height(spec.bounds) * 0.5f;
-        const D2D1_COLOR_F frost = dark_
-            ? BlendOver(WithAlpha(color, 0.30f), RgbaF(0xFFFFFF, 0.07f))  // 深色：透亮的色片，不是黑胶囊
-            : BlendOver(WithAlpha(color, 0.13f), RgbaF(0xFFFFFF, 0.72f));
-        if (!dark_) {
-            FillRoundedRect(D2D1::RectF(spec.bounds.left, spec.bounds.top + Px(1.0f),
-                                        spec.bounds.right, spec.bounds.bottom + Px(1.0f)),
-                            cap, RgbaF(0x1D3C6E, 0.08f));
-        }
-        FillRoundedRect(spec.bounds, cap, frost);
-        const float line = Px(1.0f);
-        StrokeRoundedRect(D2D1::RectF(spec.bounds.left + line * 0.5f, spec.bounds.top + line * 0.5f,
-                                      spec.bounds.right - line * 0.5f, spec.bounds.bottom - line * 0.5f),
-                          std::max(0.0f, cap - line * 0.5f),
-                          dark_ ? RgbaF(0xFFFFFF, 0.16f) : RgbaF(0xFFFFFF, 0.92f), line);
-        background = frost;
-    } else if (!Glass().Widget(GlassWidget::Badge, spec.bounds, {}, background)) {
-        FillRoundedRect(spec.bounds, radius, background);
-        if (spec.bordered && !high_contrast_) {
-            const D2D1_COLOR_F rim = GlassMode()
-                ? WithAlpha(dark_ ? MixColor(color, HexColor(0xFFFFFF), 0.32f) : color, 0.44f)
-                : WithAlpha(color, dark_ ? 0.38f : 0.30f);
-            StrokeRoundedRect(spec.bounds, radius, rim);
-        }
-    }
+    // 计数式玻璃放不下（太窄 / 太矮）时，仍是库的 Badge 底板，字写在上面。
+    Glass().Widget(GlassWidget::Badge, spec.bounds, {}, background);
     const float pad_x = Px(7.0f);
     const float pad_y = Px(1.5f);
     DrawText(spec.text,
@@ -3595,9 +2648,7 @@ D2D1_RECT_F Painter::DrawOmnibarHints(const D2D1_RECT_F& field, bool skip_search
     const float chip_top = field.top + Px(3.0f);
     const float chip_bottom = field.bottom - Px(3.0f);
     const D2D1_RECT_F chip = D2D1::RectF(chip_left, chip_top, chip_right, chip_bottom);
-    const D2D1_COLOR_F chip_fill = high_contrast_ ? theme_->fill_input
-        : dark_ ? Rgba(0xFFFFFF, 18) : Rgba(0x000000, 14);
-    FillRoundedRect(chip, Height(chip) * 0.5f, chip_fill);
+    Glass().Widget(GlassWidget::Chip, chip, {});   // 库的 lg::Chip
 
     float x = chip_left + Px(8.0f);
     const float icon = Px(16.0f);
@@ -3613,7 +2664,7 @@ D2D1_RECT_F Painter::DrawOmnibarHints(const D2D1_RECT_F& field, bool skip_search
     DrawText(OmnibarHintBadge(),
              D2D1::RectF(x, chip_top, x + label_w, chip_bottom),
              CaptionFormat(), theme_->text_secondary, HorizontalAlignment::Left,
-             BlendOver(chip_fill, theme_->bg));
+             theme_->bg);
     x += label_w + Px(6.0f);
 
     const float key_w = MeasureBadgeWidth(kOmnibarHintKey);
@@ -3677,13 +2728,10 @@ void Painter::DrawSidebarSectionHeader(const SidebarSectionHeaderSpec& spec) {
     if (!theme_ || Width(spec.bounds) <= 0.0f || Height(spec.bounds) <= 0.0f) {
         return;
     }
-    if (spec.state.enabled && (spec.state.hovered || spec.state.pressed) &&
-        !Glass().Widget(GlassWidget::MenuItem, spec.bounds, spec.state)) {
-        FillRounded(spec.bounds, Px(theme_->radius_control),
-                    spec.state.pressed ? BrushId::Pressed : BrushId::Hover);
-    }
+    if (spec.state.enabled && (spec.state.hovered || spec.state.pressed))
+        Glass().Widget(GlassWidget::MenuItem, spec.bounds, spec.state);
     const D2D1_COLOR_F foreground = !spec.state.enabled ? theme_->text_disabled
-        : (GlassMode() && !high_contrast_ && glass_veil_alpha_ < 0.36f)
+        : (glass_veil_alpha_ < 0.36f)
             ? (dark_ ? HexColor(0xFFFFFF, 0.60f) : HexColor(0x1B2638, 0.56f))
             : theme_->text_secondary;
     // Optional leading icon; the embedded vector variant is painted by the
@@ -3730,21 +2778,8 @@ void Painter::DrawDriveSidebarItem(const DriveSidebarItemSpec& spec) {
         return;
     }
     const float radius = Px(theme_->radius_flyout);
-    if (!Glass().Widget(GlassWidget::MenuItem, spec.bounds, spec.state,
-                        spec.state.selected ? theme_->accent : D2D1_COLOR_F{})) {
-        if (spec.state.selected) {
-            if (GlassMode()) {
-                FillRoundedRect(spec.bounds, radius, theme_->fill_selected);
-                StrokeGlassControlOutline(spec.bounds, radius, WithAlpha(theme_->accent, dark_ ? 0.30f : 0.24f));
-            } else {
-                FillRoundedRect(spec.bounds, radius,
-                                dark_ ? Rgba(0xFFFFFF, 18) : Rgba(0x000000, 14));
-            }
-        } else if (spec.state.enabled && (spec.state.hovered || spec.state.pressed)) {
-            FillRounded(spec.bounds, radius,
-                        spec.state.pressed ? BrushId::Pressed : BrushId::Hover);
-        }
-    }
+    Glass().Widget(GlassWidget::MenuItem, spec.bounds, spec.state,
+                        spec.state.selected ? theme_->accent : D2D1_COLOR_F{});
     if (spec.drop_target) {
         StrokeRounded(spec.bounds, radius, BrushId::Accent, std::max(2.0f, Px(2.0f)));
     }
@@ -3837,10 +2872,8 @@ void Painter::DrawCapacitySpaceLine(const DriveSpaceText& space, CapacityLevel l
     const UINT32 bold_length = (std::min)(static_cast<UINT32>(space.bold_length), size - bold_start);
     ComPtr<IDWriteTextLayout> layout;
     ComPtr<ID2D1SolidColorBrush> strong;
-    if (high_contrast_ || !format || !factory || bold_length == 0 ||
-        FAILED(factory->CreateTextLayout(space.text.c_str(), size, format, Width(bounds),
-                                         Height(bounds), &layout)) || !layout.get() ||
-        FAILED(dc_->CreateSolidColorBrush(
+    if (!format || !factory || bold_length == 0 || FAILED(factory->CreateTextLayout(space.text.c_str(), size, format, Width(bounds),
+                                         Height(bounds), &layout)) || !layout.get() || FAILED(dc_->CreateSolidColorBrush(
             enabled ? (level == CapacityLevel::Critical ? CapacityInk(level) : theme_->text) : muted,
             &strong)) || !strong.get()) {
         DrawText(space.text, bounds, format, muted);
@@ -3862,7 +2895,7 @@ void Painter::DrawCapacitySpaceLine(const DriveSpaceText& space, CapacityLevel l
                                                ? DWRITE_TEXT_RANGE{0, bold_start + bold_length}
                                                : bold);
     const D2D1_RECT_F snapped = typography::SnapVerticalBounds(bounds);
-    DrawLayoutText(compositor_, dc_, high_contrast_, D2D1::Point2F(snapped.left, snapped.top), layout.get(),
+    DrawLayoutText(compositor_, dc_, false, D2D1::Point2F(snapped.left, snapped.top), layout.get(),
                    ScratchBrush(muted), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
@@ -3871,20 +2904,10 @@ void Painter::DrawCapacityBar(const D2D1_RECT_F& track, float capacity, D2D1_COL
     if (!theme_ || !dc_ || Width(track) <= 0.0f || Height(track) <= 0.0f) {
         return;
     }
-    const float radius = Height(track) * 0.5f;
-    const auto groove = [&] {
-        // A quiet groove: a faint fill and a hairline, so an empty drive still
-        // reads as a track on Mica and on the solid pane alike.
-        FillRoundedRect(track, radius, dark_ ? Rgba(0xFFFFFF, 26) : Rgba(0x000000, 19));
-        if (!high_contrast_ && Height(track) >= Px(4.0f)) {
-            StrokeRoundedRect(track, (std::max)(0.0f, radius - 0.5f),
-                              dark_ ? Rgba(0xFFFFFF, 10) : Rgba(0x000000, 9));
-        }
-    };
     const float value = Clamp01(capacity);
     const float grow = Clamp01(reveal);
     if (value <= 0.0f || grow <= 0.0f) {
-        if (!Glass().Widget(GlassWidget::Progress, track, {}, value_color, 0.0f)) groove();
+        Glass().Widget(GlassWidget::Progress, track, {}, value_color, 0.0f);
         return;
     }
     // A sliver of use still shows as a round dot rather than vanishing.
@@ -3892,11 +2915,6 @@ void Painter::DrawCapacityBar(const D2D1_RECT_F& track, float capacity, D2D1_COL
     auto value_rect = track;
     value_rect.right = track.left + full * grow;
     const CapacityLevel level = CapacityLevelFor(value, free_bytes);
-    if (high_contrast_) {
-        groove();
-        FillRoundedRect(value_rect, radius, level == CapacityLevel::Normal ? value_color : theme_->danger);
-        return;
-    }
     // Lighter at the start, the full tone at the end.
     const auto mix = [](D2D1_COLOR_F a, const D2D1_COLOR_F& b, float t) {
         a.r += (b.r - a.r) * t;
@@ -3931,22 +2949,8 @@ void Painter::DrawCapacityBar(const D2D1_RECT_F& track, float capacity, D2D1_COL
         from = mix(value_color, white, dark_ ? 0.32f : 0.24f);
         break;
     }
-    if (Glass().Widget(GlassWidget::Progress, track, {}, to, Width(value_rect) / Width(track))) return;
-    groove();
-    if (ID2D1LinearGradientBrush* brush = CachedGradient(from, to)) {
-        // The gradient spans the drive's full fill, so it does not slide while growing.
-        brush->SetStartPoint(D2D1::Point2F(track.left, track.top));
-        brush->SetEndPoint(D2D1::Point2F(track.left + full, track.top));
-        dc_->FillRoundedRectangle(D2D1::RoundedRect(value_rect, radius, radius), brush);
-    } else {
-        FillRoundedRect(value_rect, radius, to);
-    }
-    // A faint top highlight between the round ends gives the fill some body.
-    if (Height(track) >= Px(6.0f) && Width(value_rect) > 2.0f * radius + 2.0f) {
-        const float y = value_rect.top + 0.5f;
-        dc_->DrawLine(D2D1::Point2F(value_rect.left + radius, y), D2D1::Point2F(value_rect.right - radius, y),
-                      ScratchBrush(dark_ ? Rgba(0xFFFFFF, 40) : Rgba(0xFFFFFF, 72)), 1.0f);
-    }
+    // 库的 lg::Progress（玻璃槽 + 着色液柱）。
+    Glass().Widget(GlassWidget::Progress, track, {}, to, Width(value_rect) / Width(track));
 }
 
 void Painter::DrawPaneHeader(const PaneHeaderSpec& spec) {
@@ -3997,12 +3001,11 @@ void Painter::DrawColumnHeader(const ColumnHeaderSpec& spec) {
     }
     if (spec.state.enabled && (spec.state.hovered || spec.state.pressed)) {
         const auto face = Inset(spec.bounds, Px(2.0f));
-        if (!Glass().Widget(GlassWidget::MenuItem, face, spec.state))
-            FillRounded(face, Px(theme_->radius_control), spec.state.pressed ? BrushId::Pressed : BrushId::Hover);
+        Glass().Widget(GlassWidget::MenuItem, face, spec.state);
     }
     auto content = Inset(spec.bounds, Px(10.0f));
     const D2D1_COLOR_F foreground = !spec.state.enabled ? theme_->text_disabled
-        : (GlassMode() && !high_contrast_ && glass_veil_alpha_ < 0.36f)
+        : (glass_veil_alpha_ < 0.36f)
             ? (dark_ ? HexColor(0xFFFFFF, 0.98f) : HexColor(0x06090F, 0.96f))
             : theme_->text_secondary;
     if (spec.sort != SortDirection::None) {
@@ -4153,19 +3156,7 @@ void Painter::DrawStagingTrayPanel(const StagingTrayPanelSpec& spec) {
     if (!theme_ || !dc_ || Width(spec.bounds) <= 0.0f || Height(spec.bounds) <= 0.0f) {
         return;
     }
-    const float radius = Px(theme_->radius_flyout);
-    const D2D1_COLOR_F fill = high_contrast_ ? theme_->surface_flyout
-                              : GlassMode() ? theme_->fill_input
-                              : dark_ ? Rgba(0x0D1422, 220) : Rgba(0xF3F7FD, 245);
-    const D2D1_COLOR_F border = spec.state.hovered
-                                    ? theme_->accent
-                                    : GlassMode() ? theme_->stroke_card
-                                    : (dark_ ? RgbaF(0x3B82F6, 0.30f) : RgbaF(0x3B82F6, 0.35f));
-    if (!Glass().Widget(GlassWidget::Card, spec.bounds, spec.state)) {
-        FillRoundedRect(spec.bounds, radius, fill);
-        if (GlassMode() && !spec.state.hovered) StrokeGlassControlOutline(spec.bounds, radius, border);
-        else StrokeRoundedRect(spec.bounds, radius, border);
-    }
+    Glass().Widget(GlassWidget::Card, spec.bounds, spec.state);
     const auto header = D2D1::RectF(spec.bounds.left + Px(10.0f), spec.bounds.top + Px(6.0f),
                                     spec.bounds.right - Px(10.0f),
                                     spec.bounds.top + Px(28.0f));
@@ -4183,9 +3174,8 @@ void Painter::DrawStagingTrayPanel(const StagingTrayPanelSpec& spec) {
             D2D1::RectF(right - action_width, header.top + Px(1.5f), right,
                         header.bottom - Px(1.5f));
         const auto action_color = spec.action_hovered ? theme_->accent_hover : theme_->accent;
-        if (!Glass().Widget(GlassWidget::Accent, action_rc, {true, spec.action_hovered}, action_color))
-            FillRoundedRect(action_rc, Height(action_rc) * 0.5f, action_color);
-        DrawText(spec.action_text, action_rc, CaptionFormat(), theme_->accent_text,
+        Glass().Widget(GlassWidget::Accent, action_rc, {true, spec.action_hovered}, action_color);
+        DrawText(spec.action_text, action_rc, CaptionFormat(), AutoAccentText(action_color),
                  HorizontalAlignment::Center);
         right -= action_width + Px(6.0f);
     }
@@ -4265,13 +3255,11 @@ void Painter::DrawStagingItem(const StagingItemSpec& spec) {
     if (!theme_ || Width(spec.bounds) <= 0.0f || Height(spec.bounds) <= 0.0f) {
         return;
     }
-    D2D1_COLOR_F fill = GlassMode() ? theme_->fill_input
-                                    : (dark_ ? Rgba(0x000000, 76) : Rgba(0xFFFFFF, 190));
+    D2D1_COLOR_F fill = theme_->fill_input;
     if (spec.state.enabled && (spec.state.hovered || spec.state.pressed)) {
         fill = spec.state.pressed ? theme_->fill_pressed : theme_->fill_hover;
     }
-    if (!Glass().Widget(GlassWidget::Button, spec.bounds, spec.state))
-        FillRoundedRect(spec.bounds, Px(theme_->radius_control), fill);
+    Glass().Widget(GlassWidget::Button, spec.bounds, spec.state);
     const D2D1_COLOR_F foreground = !spec.state.enabled || spec.missing
                                         ? theme_->text_disabled : theme_->text;
     DrawText(spec.name,
@@ -4288,19 +3276,13 @@ void Painter::DrawStatusBar(const StatusBarSpec& spec) {
     if (!theme_ || !dc_ || Width(spec.bounds) <= 0.0f || Height(spec.bounds) <= 0.0f) {
         return;
     }
-    if (!Glass().Draw(GlassPart::Status, spec.bounds)) {
-        dc_->FillRectangle(spec.bounds, ScratchBrush(theme_->status_bg));
-        dc_->DrawLine(D2D1::Point2F(spec.bounds.left, spec.bounds.top + 0.5f),
-                      D2D1::Point2F(spec.bounds.right, spec.bounds.top + 0.5f),
-                      Brush(BrushId::Divider), 1.0f);
-    }
+    Glass().Draw(GlassPart::Status, spec.bounds);
     const float third = Width(spec.bounds) / 3.0f;
     float left = spec.bounds.left + Px(10.0f);
     if (spec.ready) {
         const auto center = D2D1::Point2F(left + Px(5.0f),
                                          (spec.bounds.top + spec.bounds.bottom) * 0.5f);
-        dc_->FillEllipse(D2D1::Ellipse(center, Px(4.0f), Px(4.0f)),
-                         ScratchBrush(dark_ ? HexColor(0x45D7A4) : HexColor(0x107C5A)));
+        DrawTagDot(center, Px(4.0f), dark_ ? HexColor(0x45D7A4) : HexColor(0x107C5A));
         left += Px(14.0f);
     }
     DrawText(spec.left_text,
@@ -4436,12 +3418,8 @@ void Painter::DrawInfoNote(const InfoNoteSpec& spec) {
                                               D2D1::IdentityMatrix(), spec.opacity), nullptr);
     }
     const D2D1_COLOR_F backdrop = spec.backdrop.a > 0.0f ? spec.backdrop : theme_->bg;
-    const InfoTone tone = MakeInfoTone(*theme_, spec.kind, dark_, high_contrast_, backdrop);
-    const float radius = Px(6.0f);
-    if (!Glass().Widget(GlassWidget::Card, b, {}, tone.fill)) {
-        FillRoundedRect(b, radius, tone.fill);
-        StrokeRoundedRect(D2D1::RectF(b.left + 0.5f, b.top + 0.5f, b.right - 0.5f, b.bottom - 0.5f), radius - 0.5f, tone.edge);
-    }
+    const InfoTone tone = MakeInfoTone(*theme_, spec.kind, dark_, false, backdrop);
+    Glass().Widget(GlassWidget::Card, b, {}, tone.fill);
     const float text_left = b.left + Px(kInfoLead + kInfoGlyph + kInfoGap);
     const float text_right = (std::max)(text_left + 1.0f, b.right - Px(kInfoLead + spec.trailing));
     const float text_w = text_right - text_left;
@@ -4468,7 +3446,7 @@ void Painter::DrawInfoNote(const InfoNoteSpec& spec) {
                 const DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
                 layout->SetTrimming(&trimming, ellipsis.get());
             }
-            DrawLayoutText(compositor_, dc_, high_contrast_, D2D1::Point2F(text_left, top), layout.get(),
+            DrawLayoutText(compositor_, dc_, false, D2D1::Point2F(text_left, top), layout.get(),
                            ScratchBrush(theme_->text));
         }
     }
@@ -4478,16 +3456,16 @@ void Painter::DrawInfoNote(const InfoNoteSpec& spec) {
 
 D2D1_COLOR_F Painter::StatusToneColor(InfoBarKind kind) const {
     if (!theme_) return D2D1::ColorF(0, 0, 0, 0);
-    return MakeInfoTone(*theme_, kind, dark_, high_contrast_, theme_->bg).glyph;
+    return MakeInfoTone(*theme_, kind, dark_, false, theme_->bg).glyph;
 }
 
 D2D1_COLOR_F Painter::CapacityInk(CapacityLevel level) const {
     if (!theme_) return D2D1::ColorF(0, 0, 0, 0);
     switch (level) {
     case CapacityLevel::Warning:
-        return MakeInfoTone(*theme_, InfoBarKind::Warning, dark_, high_contrast_, theme_->bg).action;
+        return MakeInfoTone(*theme_, InfoBarKind::Warning, dark_, false, theme_->bg).action;
     case CapacityLevel::Critical:
-        return MakeInfoTone(*theme_, InfoBarKind::Error, dark_, high_contrast_, theme_->bg).action;
+        return MakeInfoTone(*theme_, InfoBarKind::Error, dark_, false, theme_->bg).action;
     case CapacityLevel::Normal:
     default:
         return theme_->text_secondary;
@@ -4499,12 +3477,12 @@ void Painter::DrawStatusGlyph(InfoBarKind kind, const D2D1_RECT_F& rect, D2D1_CO
     if (!theme_ || !dc_ || Width(rect) <= 0.0f) return;
     EnsureStrokeStyle();
     if (backdrop.a <= 0.0f) backdrop = theme_->bg;
-    const InfoTone tone = MakeInfoTone(*theme_, kind, dark_, high_contrast_, backdrop);
+    const InfoTone tone = MakeInfoTone(*theme_, kind, dark_, false, backdrop);
     const auto& g = rect;
     const D2D1_POINT_2F c = D2D1::Point2F((g.left + g.right) * 0.5f, (g.top + g.bottom) * 0.5f);
     const float r = (g.right - g.left) * 0.5f;
     dc_->FillEllipse(D2D1::Ellipse(c, r, r), ScratchBrush(tone.glyph));
-    const D2D1_COLOR_F cut = high_contrast_ ? theme_->bg : (InfoLuma(tone.glyph) > 0.5f ? HexColor(0x1C1C1C) : HexColor(0xFFFFFF));
+    const D2D1_COLOR_F cut = (InfoLuma(tone.glyph) > 0.5f ? HexColor(0x1C1C1C) : HexColor(0xFFFFFF));
     auto* brush = ScratchBrush(cut);
     const float w = (std::max)(1.0f, Px(1.6f));
     const float u = r / 8.0f;
@@ -4536,28 +3514,21 @@ void Painter::DrawInfoBar(const InfoBarSpec& spec) {
     }
     EnsureStrokeStyle();
     const D2D1_COLOR_F backdrop = spec.backdrop.a > 0.0f ? spec.backdrop : theme_->bg;
-    const InfoTone tone = MakeInfoTone(*theme_, spec.kind, dark_, high_contrast_, backdrop);
+    const InfoTone tone = MakeInfoTone(*theme_, spec.kind, dark_, false, backdrop);
     const InfoBarLayout lay = LayoutInfoBar(spec);
     const bool stacked = Height(spec.bounds) >= Px(56.0f) && !spec.message.empty();
     // Liquid glass: the library's InfoBar (frosted panel, a wash of the type
     // colour fading out on the left, a solid glass type bead). Pulse keeps its
     // text, actions and close on top, at the same layout as the hit tests.
-    const bool kit_bar = GlassMode() && spec.kind != InfoBarKind::Neutral &&
+    const bool kit_bar = spec.kind != InfoBarKind::Neutral &&
         Glass().Widget(GlassWidget::InfoBar, spec.bounds, {}, tone.glyph, dark_ ? 1.0f : 0.0f, static_cast<int>(spec.kind));
     // Neutral (compare, status strips): the same frosted panel and radius as
     // the library's InfoBar, with a clear glass bead in place of a type colour.
-    const bool neutral_glass = !kit_bar && GlassMode() && !high_contrast_ && spec.kind == InfoBarKind::Neutral &&
+    const bool neutral_glass = !kit_bar && spec.kind == InfoBarKind::Neutral &&
         Height(spec.bounds) >= Px(28.0f) && Width(spec.bounds) >= 2.0f * Height(spec.bounds) &&
         Glass().Widget(GlassWidget::InfoBar, spec.bounds, {}, tone.glyph, dark_ ? 1.0f : 0.0f, 4);
     const bool glass_bar = kit_bar || neutral_glass;
-    if (!glass_bar && !Glass().Widget(GlassWidget::Card, spec.bounds, {}, tone.fill)) {
-        const float radius = stacked ? Px(8.0f) : Px(6.0f);
-        FillRoundedRect(spec.bounds, radius, tone.fill);
-        const float inset = 0.5f;
-        StrokeRoundedRect(D2D1::RectF(spec.bounds.left + inset, spec.bounds.top + inset,
-                                      spec.bounds.right - inset, spec.bounds.bottom - inset),
-                          radius - inset, tone.edge);
-    }
+    if (!glass_bar) Glass().Widget(GlassWidget::Card, spec.bounds, {}, tone.fill);
     if (neutral_glass) {
         // The clear bead carries an ink "i" in the zone's text colour.
         const float cx = (lay.glyph.left + lay.glyph.right) * 0.5f, cy = (lay.glyph.top + lay.glyph.bottom) * 0.5f;
@@ -4575,7 +3546,7 @@ void Painter::DrawInfoBar(const InfoBarSpec& spec) {
                     Width(lay.message), Height(lay.message), &layout))) {
                 layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
                 layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-                DrawLayoutText(compositor_, dc_, high_contrast_, D2D1::Point2F(lay.message.left, lay.message.top),
+                DrawLayoutText(compositor_, dc_, false, D2D1::Point2F(lay.message.left, lay.message.top),
                                layout.get(), ScratchBrush(theme_->text_secondary), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
         } else {
@@ -4593,7 +3564,7 @@ void Painter::DrawInfoBar(const InfoBarSpec& spec) {
                     layout->SetTrimming(&trimming, ellipsis.get());
                 }
                 const D2D1_RECT_F snapped = typography::SnapVerticalBounds(lay.message);
-                DrawLayoutText(compositor_, dc_, high_contrast_, D2D1::Point2F(snapped.left, snapped.top), layout.get(),
+                DrawLayoutText(compositor_, dc_, false, D2D1::Point2F(snapped.left, snapped.top), layout.get(),
                                ScratchBrush(theme_->text_secondary), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
         }
@@ -4604,15 +3575,14 @@ void Painter::DrawInfoBar(const InfoBarSpec& spec) {
         if (glass_bar) {
             // The InfoBar's clear glass pill, always present; it swells on hover.
             Glass().Widget(GlassWidget::Button, r, {.hovered = spec.hovered_action == i});
-        } else if (spec.hovered_action == i && !Glass().Widget(GlassWidget::Quiet, r, {.hovered = true})) {
-            FillRoundedRect(r, Px(4.0f), high_contrast_ ? theme_->fill_hover : InfoMix(tone.fill, tone.glyph, dark_ ? 0.16f : 0.12f));
+        } else {
+            Glass().Widget(GlassWidget::Quiet, r, {.hovered = spec.hovered_action == i});
         }
         DrawText(spec.actions[i], r, i == 0 ? SectionFormat() : NavFormat(),
                  glass_bar ? theme_->text : i == 0 ? tone.action : theme_->text_secondary, HorizontalAlignment::Center, tone.fill);
     }
     if (spec.show_close) {
-        if (spec.state.hovered && !Glass().Widget(GlassWidget::Quiet, lay.close, spec.state))
-            FillRoundedRect(lay.close, Px(4.0f), high_contrast_ ? theme_->fill_hover : InfoMix(tone.fill, tone.glyph, dark_ ? 0.16f : 0.12f));
+        Glass().Widget(GlassWidget::Quiet, lay.close, spec.state);
         DrawGlyphWithFormat(kClose, lay.close, theme_->text_secondary, MicroIconFormat());
     }
 }
@@ -4623,7 +3593,7 @@ void Painter::DrawEmptyState(const EmptyStateSpec& spec) {
     }
 
     // LiquidGlassUI EmptyState：清透玻璃珠托着图标（IconView Bead，28 + 16 边距），标题用前景色，说明次要色。
-    const bool lg_empty = Glass().Active() && !high_contrast_;
+    const bool lg_empty = true;
     const float icon_size = Px(lg_empty ? 60.0f : 52.0f);
     const float title_height = Px(24.0f);
     const float message_height = spec.message.empty() ? 0.0f : Px(20.0f);
@@ -4635,12 +3605,8 @@ void Painter::DrawEmptyState(const EmptyStateSpec& spec) {
         center_x - icon_size * 0.5f, top,
         center_x + icon_size * 0.5f, top + icon_size);
 
-    if (!(lg_empty && Glass().Widget(GlassWidget::Track, icon_bounds, {}, {}, 1.0f, 0, L"bead")) &&
-        !Glass().Widget(GlassWidget::Button, icon_bounds, {}))
-        FillRoundedRect(icon_bounds, icon_size * 0.5f,
-                        high_contrast_ ? theme_->surface_flyout : theme_->fill_hover);
-    if (high_contrast_)
-        StrokeRoundedRect(icon_bounds, icon_size * 0.5f, theme_->stroke_card);
+    if (!Glass().Widget(GlassWidget::Track, icon_bounds, {}, {}, 1.0f, 0, L"bead"))
+        Glass().Widget(GlassWidget::Button, icon_bounds, {});
     DrawGlyph(spec.glyph, icon_bounds, theme_->text_secondary);
 
     const float text_width = std::min(Width(spec.bounds) - Px(24.0f), Px(240.0f));

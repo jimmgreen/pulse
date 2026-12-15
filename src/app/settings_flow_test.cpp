@@ -1280,7 +1280,7 @@ int RunSettingsSearchTest(pulse::AppState& s,const wchar_t* output) {
             s.renderer.Render(vm,window,ui::MakeTheme(vm.dark,s.accentColor));
             check(SUCCEEDED(dc->EndDraw()),"tab workspace first frame renders");
             ui::PulseGlassStyle fixture;
-            fixture.BeginControls(dc, vm.dark, fixture_scale, vm.safe_mode || vm.high_contrast || ui::IsHighContrast());
+            fixture.BeginControls(dc, vm.dark, fixture_scale);
             const bool floating = fixture.Active() && width >= 760*fixture_scale && height >= 620*fixture_scale;
             const float pitch_dip = floating ? 52.0f : 44.0f;
             const float pitch = pitch_dip * fixture_scale;

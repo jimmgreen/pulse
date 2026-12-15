@@ -21,7 +21,7 @@
 namespace pulse::ui {
 namespace {
 
-enum class Finish { Classic, Clear, Regular, Frosted };
+enum class Finish { Clear, Regular, Frosted };
 
 // A process-local option for the experimental build. Never persist a theme change.
 Finish SelectedFinish() {
@@ -30,7 +30,6 @@ Finish SelectedFinish() {
         const auto n = GetEnvironmentVariableW(L"PULSE_GLASS_UI", buffer, ARRAYSIZE(buffer));
         if (!n || n >= ARRAYSIZE(buffer)) return Finish::Regular;
         const std::wstring_view name(buffer, n);
-        if (name == L"classic" || name == L"0") return Finish::Classic;
         if (name == L"clear") return Finish::Clear;
         if (name == L"frosted") return Finish::Frosted;
         return Finish::Regular;
@@ -163,7 +162,11 @@ bool InsideSlab(const std::vector<lg::Rect>& slabs, const lg::Rect& r) {
 
 void PulseGlassStyle::Begin(ID2D1DeviceContext* dc, const WindowViewModel& vm, Theme& theme,
                             float scale, bool embedded, bool high_contrast) {
-    BeginControls(dc, vm.dark, scale, embedded || high_contrast || vm.safe_mode);
+    // Pulse 只有液态玻璃一套外观：嵌入宿主、高对比度、安全模式、主题包都走 LiquidGlassUI，
+    // 不再退回 Fluent 手绘控件。
+    (void)embedded;
+    (void)high_contrast;
+    BeginControls(dc, vm.dark, scale, false);
     if (!state_) return;
     auto& s = *state_;
     s.slabs.clear();
@@ -180,8 +183,10 @@ void PulseGlassStyle::Begin(ID2D1DeviceContext* dc, const WindowViewModel& vm, T
     theme.radius_flyout = std::max(theme.radius_flyout, 18.0f);
 }
 
-void PulseGlassStyle::BeginControls(ID2D1DeviceContext* dc, bool dark, float scale, bool high_contrast) {
-    if (!dc || scale <= 0 || high_contrast || SelectedFinish() == Finish::Classic || ActiveThemePalette()) {
+void PulseGlassStyle::BeginControls(ID2D1DeviceContext* dc, bool dark, float scale, bool disable) {
+    // 控件一律由 LiquidGlassUI 画（不再有 Classic / 主题包 / 高对比度的 Fluent 退路）。
+    // 参数 disable 只给确实自己画整块玻璃的宿主（例如浮动架的实时玻璃）关掉这一层。
+    if (!dc || scale <= 0 || disable) {
         Reset();
         return;
     }
@@ -250,7 +255,13 @@ bool PulseGlassStyle::Widget(GlassWidget kind, D2D1_RECT_F rect, const fluent::C
     case GlassWidget::Count:   // 计数徽标是实色小珠，可以落在玻璃胶囊里
         break;             // 本来就是平面的着色
     default:
-        if (InsideSlab(s.slabs, ToDip(rect, s.scale))) return false;
+        if (InsideSlab(s.slabs, ToDip(rect, s.scale))) {
+            // 已经落在一块玻璃控件上（例如工具栏胶囊里的搜索框）：不叠第二层玻璃，也不退回
+            // Fluent 手绘。输入框 / 搜索框的框就是外面那块玻璃；普通按钮按库的安静钮画
+            // （静止时没有玻璃，悬停时凝出一滴）；其余小控件照常由库来画。
+            if (kind == GlassWidget::Field || kind == GlassWidget::Search) return true;
+            if (kind == GlassWidget::Button) kind = GlassWidget::Quiet;
+        }
         break;
     }
     if ((kind == GlassWidget::Search || kind == GlassWidget::Field) && rect.right - rect.left < 1.5f * (rect.bottom - rect.top)) {

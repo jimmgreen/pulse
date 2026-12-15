@@ -277,7 +277,7 @@ void Layout(State& s) {
         return D2D1::RectF(m + Px(s, l), m + Px(s, t), m + Px(s, r), m + Px(s, b));
     };
 #ifdef PULSE_NATIVE_GLASS_UI
-    s.painter.Glass().BeginControls(s.compositor->Dc(), s.dark, s.scale, IsHighContrast());
+    s.painter.Glass().BeginControls(s.compositor->Dc(), s.dark, s.scale);
     if (s.painter.Glass().Active()) {
         BOOL motion = FALSE;
         if (s.owner) SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &motion, 0);

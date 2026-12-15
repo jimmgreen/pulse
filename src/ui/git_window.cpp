@@ -2114,7 +2114,7 @@ void GitWindow::Render() {
     // the diff become glass cards, and the small cards of the history and
     // conflict views turn frosted instead of opaque.
     auto& glass = painter_.Glass();
-    glass.BeginControls(dc, dark_, scale_, hc);
+    glass.BeginControls(dc, dark_, scale_);
     const bool glassy = glass.Active();
     if (glassy) {
         ApplyGlassWindowTheme(theme, dark_);
