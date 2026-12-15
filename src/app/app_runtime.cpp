@@ -3184,6 +3184,8 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
         SidebarHiddenMaskWithBar(s), s.starredExpanded, &s.sidebarOrder,
         s.sidebarQuickAccessHiddenMask,
         extensions::sidebar::WindowKeyFromHandle(s.hwnd));
+    vm.theme_mode = s.themeOverride == ui::ThemeMode::Light ? 1
+        : s.themeOverride == ui::ThemeMode::Dark ? 2 : 0;
     vm_phase(3);
     if (s.renameIndex >= 0 && s.hwndRenameEdit && IsWindowVisible(s.hwndRenameEdit)) {
         DWORD rename_from = 0, rename_to = 0;
@@ -4165,7 +4167,13 @@ std::wstring TooltipForHover(AppState& s) {
         return label;
     }
     case R::TabNew: return text(s.appPrefs.show_hints ? I::TipxNewTab : I::TooltipNewTab);
-    case R::ThemeToggle: return text(I::TooltipToggleTheme);
+    case R::ThemeToggle: {
+        // The button cycles follow-the-system, light, dark; the hint names the
+        // state it is in now.
+        static constexpr I modes[] = {I::SettingsThemeSystem, I::SettingsThemeLight, I::SettingsThemeDark};
+        return text(I::SettingsTheme) + L" \u00B7 " +
+            text(modes[std::clamp(s.appPrefs.theme_mode, 0, 2)]);
+    }
     case R::StatusUndo: return s.ops.CanUndo() ? s.ops.UndoLabel() + L"  Ctrl+Z" : text(I::HistoryLocked);
     case R::StatusRedo: return text(I::HistoryRedo) + L"  Ctrl+Y";
     case R::StatusUndoHistory: return text(I::OpHistory);

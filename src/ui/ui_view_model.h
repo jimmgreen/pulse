@@ -1491,6 +1491,7 @@ struct WindowViewModel {
     bool focused = true;
     bool maximized = false;
     bool dark = false;
+    int theme_mode = 0; // 0 follows the system, 1 light, 2 dark (title-bar theme button)
     bool backdrop_enabled = false;
     WindowGlassSettings window_glass;
     WindowEffect window_effect = WindowEffect::MicaAlt;
