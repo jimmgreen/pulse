@@ -414,6 +414,50 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
         return true;
     }
     case GlassWidget::Track:
+        if (label == L"basin") {
+            // LiquidGlassUI DropZone 的盆（drop_zone.cpp Draw 第 1–4 步）。Track 是板内允许的平面件，
+            // 所以拖放区借它的名字走：position = 液面 0..1，check_progress = 描边 / 柔光 0..1，
+            // stops = 圆角（0.1 DIP），color = 液体色。静止：浅凹的盆（上沿暗、下沿亮）+ 虚线；
+            // 拖进：强调色液体涌上来，波浪液面上一道沿波走的光，虚线收成实线强调色描边。
+            const float rim = std::clamp(state.check_progress, 0.0f, 1.0f);
+            const float level = std::max(0.0f, position);
+            const float rad = std::min(stops > 0 ? static_cast<float>(stops) * 0.1f : 22.0f, radius);
+            const float a = state.enabled ? 1.0f : 0.4f;
+            if (rim > 0.01f) painter.DrawGlow(rect, rad, Fade(accent, (dark ? 0.26f : 0.20f) * rim * a), 0.8f);
+            const lg::Color well = dark ? lg::Color{1, 1, 1, 0.035f} : lg::Color{0.10f, 0.14f, 0.24f, 0.045f};
+            painter.FillRoundedRect(rect, rad, Fade(well, a));
+            if (rim > 0.01f) painter.FillRoundedRect(rect, rad, Fade(accent, 0.05f * rim * a));
+            const lg::Color lip_dark = dark ? lg::Color{0, 0, 0, 0.42f} : lg::Color{0.10f, 0.14f, 0.24f, 0.10f};
+            const lg::Color lip_light = dark ? lg::Color{1, 1, 1, 0.08f} : lg::Color{1, 1, 1, 0.85f};
+            painter.DrawInnerLight(rect, rad, Fade(lip_dark, a), Fade(lip_light, a));
+            if (level > 0.003f) {
+                // 波相位按时钟走（Pulse 只在拖动时重画，静止零开销）。
+                const float phase = static_cast<float>(GetTickCount64() % 2617994ull) * 0.0024f;
+                painter.PushRoundedClip(rect, rad);
+                const float surface = rect.y + rect.h - std::min(level, 1.2f) * rect.h;
+                const float amp = std::min(3.6f, rect.h * 0.07f) *
+                    std::clamp(level / 0.12f, 0.0f, 1.0f) * (1.0f - 0.6f * std::clamp((level - 0.9f) / 0.18f, 0.0f, 1.0f));
+                constexpr int kN = 40;
+                lg::Point pts[kN + 3];
+                for (int i = 0; i <= kN; ++i) {
+                    const float x = rect.x - 2.0f + (rect.w + 4.0f) * static_cast<float>(i) / kN;
+                    const float u = (x - rect.x) / 160.0f * 6.2831853f;
+                    pts[i] = {x, surface + amp * (std::sin(u + phase) * 0.7f + std::sin(u * 1.9f - phase * 1.3f) * 0.3f)};
+                }
+                pts[kN + 1] = {rect.x + rect.w + 2.0f, rect.y + rect.h + 2.0f};
+                pts[kN + 2] = {rect.x - 2.0f, rect.y + rect.h + 2.0f};
+                painter.FillPolygonLinear(pts, kN + 3, Fade(accent, (dark ? 0.30f : 0.26f) * a), Fade(accent, 0.08f * a),
+                                          surface - amp, rect.y + rect.h);
+                const lg::Color shine = dark ? lg::Color{0.80f, 0.86f, 1.0f, 1.0f} : white;
+                painter.StrokeOpenPolyline(pts, kN + 1, Fade(shine, (dark ? 0.55f : 0.85f) * a), 1.3f);
+                painter.PopRoundedClip();
+            }
+            const lg::Rect edge{rect.x + 0.75f, rect.y + 0.75f, rect.w - 1.5f, rect.h - 1.5f};
+            const lg::Color dash = dark ? lg::Color{1, 1, 1, 0.22f} : lg::Color{0.10f, 0.14f, 0.24f, 0.24f};
+            if (rim < 0.99f) painter.StrokeDashedRoundedRect(edge, rad - 0.75f, Fade(dash, (1.0f - rim) * a), 1.5f);
+            if (rim > 0.01f) painter.StrokeRoundedRect(edge, rad - 0.75f, Fade(accent, 0.85f * rim * a), 1.5f);
+            return true;
+        }
         painter.FillRoundedRect(rect, radius, Opacity(ink, dark ? 0.12f : 0.08f));
         painter.StrokeRoundedRect(rect, radius, Opacity(white, dark ? 0.17f : 0.45f), 0.85f);
         return true;

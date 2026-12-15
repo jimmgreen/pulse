@@ -5791,6 +5791,12 @@ static void ApplyShotTrayAction(AppState& state) {
             MarkTrayExit(state, all, true);
             SpawnTrayPuffs(state);
             state.tray.Clear();
+        } else if (wcscmp(tray_action, L"drop") == 0 || wcscmp(tray_action, L"dropmove") == 0) {
+            // 拖放层：文件拖到侧栏上方（复制 / 按住 Shift 移动）。
+            state.dragFilesOver = true;
+            state.dropTray = true;
+            state.dropTrayMove = wcscmp(tray_action, L"dropmove") == 0;
+            ms = std::max(ms, 500);
         } else if (wcscmp(tray_action, L"hover") == 0) {
             state.hoverRegion = static_cast<int>(ui::HitTestResult::TrayCard);
             ms = std::max(ms, 400);

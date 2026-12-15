@@ -608,7 +608,7 @@ struct FloatingShelfWindow::Impl {
             drop_target_zone = HitDropLayer(dg, drop_keys, drop_screen);
             d.drop_hover_target = drop_target_zone;
             DrawShelfDropLayer(dc, &compositor, brush.Get(), fmt_title.Get(), fmt_sub.Get(),
-                               fmt_row.Get(), d, p, dg, s, dark);
+                               fmt_row.Get(), d, p, dg, s, dark, &glass);
         } else if (d.total_count <= 0) {
             // Empty dashed card (.fs-empty)
             const D2D1_RECT_F box = D2D1::RectF(10.0f * s, head_bot + 2.0f * s, W - 10.0f * s, H - 10.0f * s);

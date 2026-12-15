@@ -13,6 +13,13 @@
 
 namespace pulse::ui {
 
+class PulseGlassStyle;
+
+// LiquidGlassUI DropZone 的盆：静止浅凹 + 虚线，拖进时液体涌上（level 0..1）、描边收成实线
+// （rim 0..1）。radius 为像素，scale 为 DIP 比例；没有玻璃（高对比、关掉玻璃）时返回 false。
+bool DrawShelfBasin(PulseGlassStyle* glass, const D2D1_RECT_F& r, float radius, float scale,
+                    float level, float rim, const D2D1_COLOR_F& liquid);
+
 struct ShelfColors {
     D2D1_COLOR_F tray, tray_edge;
     D2D1_COLOR_F shelf_bg, shelf_solid, shelf_edge;
@@ -109,7 +116,8 @@ void DrawShelfDropLayer(ID2D1DeviceContext* dc, Compositor* comp,
                         IDWriteTextFormat* title_fmt, IDWriteTextFormat* sub_fmt,
                         IDWriteTextFormat* chip_fmt,
                         const TrayDeckView& d, const ShelfColors& p,
-                        const ShelfDropGeom& g, float scale, bool dark);
+                        const ShelfDropGeom& g, float scale, bool dark,
+                        PulseGlassStyle* glass = nullptr);
 
 // Shelf switcher button: [● ShelfName ▾] (+ optional "退出时清空" pill).
 D2D1_RECT_F MeasureShelfSwitchButton(const TrayDeckView& d, float left, float cy,

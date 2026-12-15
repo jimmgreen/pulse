@@ -1,4 +1,6 @@
 #include "shelf_shared.h"
+#include "pulse_glass_style.h"
+#include "fluent_components.h"
 #include "typography.h"
 #include "window_helpers.h"
 #include "../common/localization.h"
@@ -913,12 +915,21 @@ int HitTestShelfDropLayer(const ShelfDropGeom& g, float x, float y, bool content
     return -1;
 }
 
+bool DrawShelfBasin(PulseGlassStyle* glass, const D2D1_RECT_F& r, float radius, float scale,
+                    float level, float rim, const D2D1_COLOR_F& liquid) {
+    if (!glass || r.right - r.left < 8.0f || r.bottom - r.top < 8.0f) return false;
+    fluent::ControlState state;
+    state.check_progress = rim;
+    const int tenths = static_cast<int>(std::lround(radius / std::max(0.01f, scale) * 10.0f));
+    return glass->Widget(GlassWidget::Track, r, state, liquid, level, std::max(1, tenths), L"basin");
+}
+
 void DrawShelfDropLayer(ID2D1DeviceContext* dc, Compositor* comp,
                         ID2D1SolidColorBrush* br,
                         IDWriteTextFormat* title_fmt, IDWriteTextFormat* sub_fmt,
                         IDWriteTextFormat* chip_fmt,
                         const TrayDeckView& d, const ShelfColors& p,
-                        const ShelfDropGeom& g, float s, bool dark) {
+                        const ShelfDropGeom& g, float s, bool dark, PulseGlassStyle* glass) {
     if (!dc || !comp || !br || g.header.right <= g.header.left) return;
     auto B = [&](const D2D1_COLOR_F& c) { br->SetColor(c); return br; };
 
@@ -957,7 +968,9 @@ void DrawShelfDropLayer(ID2D1DeviceContext* dc, Compositor* comp,
         const float r = 14.0f * s;
         const D2D1_RECT_F inset = D2D1::RectF(h.left + 0.75f * s, h.top + 0.75f * s,
                                               h.right - 0.75f * s, h.bottom - 0.75f * s);
-        if (active) {
+        if (DrawShelfBasin(glass, h, r, s, active ? 0.15f : 0.0f, active ? 1.0f : 0.0f, mv ? p.move : p.acc)) {
+            // LiquidGlassUI DropZone 的盆已画好：指着的那一半涌上液体。
+        } else if (active) {
             dc->FillRoundedRectangle(D2D1::RoundedRect(h, r, r), B(mv ? p.move_soft : AlphaOf(p.acc, 0.20f)));
             dc->DrawRoundedRectangle(D2D1::RoundedRect(inset, r, r), B(mv ? p.move : p.acc2), 1.5f * s);
         } else {

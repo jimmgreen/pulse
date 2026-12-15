@@ -412,6 +412,8 @@ void MainRenderer::DrawTrayShelfLayer(const WindowViewModel& vm, int stage, cons
     const bool dark = ThemeIsDark(theme);
     const bool hc = IsHighContrast();
     const bool glass = painter_.GlassMode() && !hc;
+    // LiquidGlassUI 控件（拖放盆）只要本帧的玻璃样式在就能画，不跟着侧栏的玻璃面板模式走。
+    const bool lg_kit = glass_style_.Active() && !hc;
     const bool strip_stage = stage == static_cast<int>(TrayStage::Strip);
     const ShelfPalette p = MakeShelfPalette(dark, hc, theme, glass, strip_stage);
     const float s = scale_;
@@ -482,8 +484,11 @@ void MainRenderer::DrawTrayShelfLayer(const WindowViewModel& vm, int stage, cons
         const D2D1_RECT_F box = g.strip_box;
         const float r = ShelfCap(box);
         fill(box, r, surface);
-        if (glass && !vm.tray_drop) DrawGlassCapsuleSpecularRim(dc, box, r, s, dark, true);
-        dc->DrawRoundedRectangle(D2D1::RoundedRect(inset(box, 0.5f * s), r, r), B(line), s, dash.get());
+        // LiquidGlassUI DropZone 静止态：浅凹的玻璃盆 + 虚线（拖进来时换成拖放层的液体）。
+        if (!(lg_kit && DrawShelfBasin(&glass_style_, box, r, s, 0.0f, 0.0f, p.acc))) {
+            if (glass && !vm.tray_drop) DrawGlassCapsuleSpecularRim(dc, box, r, s, dark, true);
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(inset(box, 0.5f * s), r, r), B(line), s, dash.get());
+        }
         DrawShelfIcon(dc, B(p.faint), ShelfIcon::Tray, g.strip_icon, 15.0f * s);
         ShelfText(compositor_, ShelfFormat(4), B(p.faint), l10n::Get(StringId::TrayStripDropHere),
                   g.strip_hint, DWRITE_TEXT_ALIGNMENT_LEADING, glass, painter_.GlassVeilAlpha(), s);
@@ -508,19 +513,24 @@ void MainRenderer::DrawTrayShelfLayer(const WindowViewModel& vm, int stage, cons
         const D2D1_RECT_F box = g.drop_box;
         // 卡片 r16，内层两半 r12（同心：外 16 - 内缩 4）。
         const float r = 16.0f * s;
-        fill(box, r, Mix(acc_soft, mv_soft, mt));
-        dc->DrawRoundedRectangle(D2D1::RoundedRect(inset(box, 0.75f * s), r, r), B(Alpha(tint, 0.58f)),
-                                 1.5f * s, dash.get());
-        // Halves: left 复制暂存 (默认), right 移动暂存 (或按住 Shift).
-        dc->DrawLine(D2D1::Point2F(g.half[1].left, g.half[1].top + 9.0f * s),
-                     D2D1::Point2F(g.half[1].left, g.half[1].bottom - 7.0f * s), B(Alpha(tint, 0.40f)), s, dash.get());
+        // 玻璃：外框是一块板，两半各是一只 LiquidGlassUI DropZone 的盆（指着的那半涌上液体）。
+        const bool basins = lg_kit;
+        fill(box, r, basins ? surface : Mix(acc_soft, mv_soft, mt));
+        if (!basins) {
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(inset(box, 0.75f * s), r, r), B(Alpha(tint, 0.58f)),
+                                     1.5f * s, dash.get());
+            // Halves: left 复制暂存 (默认), right 移动暂存 (或按住 Shift).
+            dc->DrawLine(D2D1::Point2F(g.half[1].left, g.half[1].top + 9.0f * s),
+                         D2D1::Point2F(g.half[1].left, g.half[1].bottom - 7.0f * s), B(Alpha(tint, 0.40f)), s, dash.get());
+        }
         for (int i = 0; i < 2; ++i) {
             const bool mv = i == 1;
             const float on = on_chip ? 0.0f : (mv ? mt : 1.0f - mt);
             const D2D1_RECT_F h = g.half[i];
-            if (on > 0.01f)
-                fill(D2D1::RectF(h.left + 4.0f * s, h.top + 4.0f * s, h.right - 4.0f * s, h.bottom - 3.0f * s),
-                     12.0f * s, Alpha(mv ? p.move : p.acc, (dark ? 0.16f : 0.10f) * on));
+            const D2D1_RECT_F hb = D2D1::RectF(h.left + 4.0f * s, h.top + 4.0f * s, h.right - 4.0f * s, h.bottom - 3.0f * s);
+            if (!(basins && DrawShelfBasin(&glass_style_, hb, 12.0f * s, s, 0.15f * on, on, mv ? p.move : p.acc)) &&
+                on > 0.01f)
+                fill(hb, 12.0f * s, Alpha(mv ? p.move : p.acc, (dark ? 0.16f : 0.10f) * on));
             const D2D1_COLOR_F ink = Mix(Alpha(tint, 0.72f), tint, on);
             const float cx = (h.left + h.right) * 0.5f, cy = (h.top + h.bottom) * 0.5f;
             const float block = 15.0f * s + 3.0f * s + 16.0f * s + 1.0f * s + 13.0f * s;
