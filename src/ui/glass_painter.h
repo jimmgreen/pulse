@@ -191,7 +191,7 @@ struct ScrollbarSpec {
     float viewport_extent = 0.0f;
     float content_extent = 0.0f;
     float expand_progress = 0.0f;
-    float opacity = 1.0f;  // fades the whole bar; high contrast always draws it opaque
+    float opacity = 1.0f;  // fades the whole bar
     bool enabled = true;
     bool horizontal = false;  // along the viewport's bottom edge (offset runs left to right)
 };
@@ -631,6 +631,7 @@ public:
     void DrawProgressBar(const ProgressSpec& spec);
     void DrawProgressRing(const ProgressSpec& spec);
     void DrawTagDot(D2D1_POINT_2F center, float radius, const D2D1_COLOR_F& color);
+    void DrawMenuRadioBead(D2D1_POINT_2F center, bool enabled);
     void DrawTagDotState(D2D1_POINT_2F center, float radius, const D2D1_COLOR_F& color,
                          bool checked, bool mixed, bool hovered = false);
     void DrawScrollbar(const ScrollbarSpec& spec);

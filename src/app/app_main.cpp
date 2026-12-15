@@ -7274,6 +7274,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
             if (verb_len > 0 && verb_len < ARRAYSIZE(long_verb))
                 shell_rows.push_back({ app::CmdShellStaticBase + 1, long_verb, true });
             app::AppendShellSection(debug_items, shell_rows);
+            // PULSE_TEST_SORT_MENU=1: the sort menu (radio groups) instead.
+            if (GetEnvironmentVariableW(L"PULSE_TEST_SORT_MENU", quick_menu, ARRAYSIZE(quick_menu)) == 1)
+                debug_items = app::BuildSortMenu({});
             if (GetEnvironmentVariableW(L"PULSE_TEST_SPLIT_MENU", quick_menu, ARRAYSIZE(quick_menu)) == 1) {
                 debug_items = app::BuildSplitMenu(static_cast<int>(app::LayoutPreset::TwoVertical));
                 debug_items.back().separator_after = true;

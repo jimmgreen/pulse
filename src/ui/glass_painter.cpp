@@ -1473,9 +1473,8 @@ void Painter::DrawMenuItem(const MenuItemSpec& spec) {
     if (spec.radio_group) {
         const float radio_col = Px(12.0f);
         if (spec.radio) {
-            const auto center = D2D1::Point2F(content.left + radio_col * 0.5f,
-                                             (content.top + content.bottom) * 0.5f);
-            dc_->FillEllipse(D2D1::Ellipse(center, Px(3.0f), Px(3.0f)), ScratchBrush(foreground));
+            DrawMenuRadioBead(D2D1::Point2F(content.left + radio_col * 0.5f,
+                                            (content.top + content.bottom) * 0.5f), spec.state.enabled);
         }
         content.left += radio_col;
     }
@@ -1534,9 +1533,8 @@ void Painter::DrawMenuItem(const MenuItemSpec& spec) {
     } else if (spec.pictogram != MenuPictogram::None) {
         DrawPaneLayoutIcon(icon_bounds, spec.pictogram, foreground);
     } else if (spec.radio && !spec.radio_group) {
-        const auto center = D2D1::Point2F((icon_bounds.left + icon_bounds.right) * 0.5f,
-                                         (icon_bounds.top + icon_bounds.bottom) * 0.5f);
-        dc_->FillEllipse(D2D1::Ellipse(center, Px(3.0f), Px(3.0f)), ScratchBrush(foreground));
+        DrawMenuRadioBead(D2D1::Point2F((icon_bounds.left + icon_bounds.right) * 0.5f,
+                                        (icon_bounds.top + icon_bounds.bottom) * 0.5f), spec.state.enabled);
     } else {
         draw_glyph();
     }
@@ -2043,6 +2041,18 @@ void Painter::DrawTagDot(D2D1_POINT_2F center, float radius, const D2D1_COLOR_F&
     const float r = Px(radius);
     const auto bounds = D2D1::RectF(center.x - r, center.y - r, center.x + r, center.y + r);
     Glass().Widget(GlassWidget::Tag, bounds, {}, color);
+}
+
+// The chosen row of a menu radio group: the library's checked radio, shrunk
+// to a 10 DIP bead so it fits the 12 DIP selection column.
+void Painter::DrawMenuRadioBead(D2D1_POINT_2F center, bool enabled) {
+    if (!theme_) return;
+    const float r = Px(5.0f);
+    ControlState state{};
+    state.enabled = enabled;
+    state.checked = true;
+    Glass().Widget(GlassWidget::Radio, D2D1::RectF(center.x - r, center.y - r, center.x + r, center.y + r),
+                   state, theme_->accent);
 }
 
 void Painter::DrawTagDotState(D2D1_POINT_2F center, float radius,
