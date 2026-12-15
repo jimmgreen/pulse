@@ -1810,9 +1810,12 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
                 // Two bands (v7): icon and name; 删除 in the danger colour.
                 const bool danger=vm.selection_actions[static_cast<size_t>(i)].danger;
                 const D2D1_COLOR_F tone=danger ? theme.danger : pal.text;
-                if (IsHovered(vm,HitTestResult::ToolbarSelAction,i)) {
+                {
+                    // 安静钮：悬停时玻璃凝出，移开时缩回（没悬停也交给玻璃控件把收回演完）。
+                    const bool sel_hot=IsHovered(vm,HitTestResult::ToolbarSelAction,i);
                     const D2D1_RECT_F face{b.left,b.top+scale_,b.right,b.bottom-scale_};
-                    if (!glass_style_.Widget(GlassWidget::Quiet, face, {.hovered = true}))
+                    if (!glass_style_.Widget(GlassWidget::Quiet, face,
+                            {.hovered = sel_hot, .pressed = sel_hot && vm.button_pressed}) && sel_hot)
                         painter_.FillRoundedRect(face,6*scale_,hot);
                 }
                 DrawIconText(b.left+7*scale_,b.top,20*scale_,b.bottom-b.top,glyph.c_str(),L"",tone);

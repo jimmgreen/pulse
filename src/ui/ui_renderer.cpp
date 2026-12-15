@@ -2360,7 +2360,18 @@ void MainRenderer::DrawButton(const D2D1_RECT_F& rc, const Theme& theme, const D
     const std::wstring& glyph, const std::wstring& fallback,
     const D2D1_COLOR_F& fg, bool /*round_right*/, bool /*round_left*/, float size_factor) {
     ID2D1DeviceContext* dc = compositor_->Dc();
-    if (bg.a > 0.0f && !glass_style_.Widget(GlassWidget::Accent, rc, {true, true}, bg)) {
+    // 玻璃模式：标题栏 / 标签栏的图标钮是画廊的安静钮——平时没有底，悬停时一滴玻璃从中心
+    // 凝出并带回弹，移开时缩回消失（所以没悬停时也要交给玻璃控件，让它把收回演完）。
+    // 选中（设置 / 托盘打开）是一层强调色淡底的常驻珠。
+    const bool hover_fill = bg.a > 0.0f && bg.r == theme.fill_hover.r && bg.g == theme.fill_hover.g &&
+                            bg.b == theme.fill_hover.b && bg.a == theme.fill_hover.a;
+    fluent::ControlState glass_state;
+    glass_state.enabled = true;
+    glass_state.hovered = hover_fill;
+    glass_state.selected = bg.a > 0.0f && !hover_fill;
+    if (glass_style_.Active() && glass_style_.Widget(GlassWidget::Quiet, rc, glass_state,
+                                                     hover_fill ? D2D1_COLOR_F{} : bg)) {
+    } else if (bg.a > 0.0f) {
         MakeBrush(dc, bg, brFillHover_);
         float r = theme.radius_control * scale_;
         FillRoundedRect(dc, brFillHover_.get(), rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, r);
@@ -5049,22 +5060,24 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
             const float bx = (lens.left + lens.right) * 0.5f, by = (lens.top + lens.bottom) * 0.5f;
             const float prox = plate.alpha > 0.0f
                 ? std::clamp(1.0f - std::fabs(plate_cx - bx) / cell, 0.0f, 1.0f) * plate.alpha : 0.0f;
-            const float squash = cap_pressed && hot_i == i ? 0.92f : 1.0f;
-            const float br = 12.0f * scale_ * (1.0f + 0.16f * prox) * squash;
+            // 悬停的那颗自己的弹簧（长大时宽高错相晃一下、按下压扁 + GLOW、边缘光跟指针）交给
+            // 玻璃控件；滑动镜片只让邻居微微鼓起。
+            const float br = 12.0f * scale_ * (1.0f + 0.07f * (hot_i == i ? 0.0f : prox));
             const D2D1_RECT_F bead = D2D1::RectF(bx - br, by - br, bx + br, by + br);
             fluent::ControlState st;
-            st.hovered = true;
+            st.hovered = hot_i == i;
             st.pressed = cap_pressed && hot_i == i;
             const float red = i == 2 ? prox : 0.0f;
             if (i == 2) redness = red;
-            D2D1_COLOR_F tint = CaptionCloseFill(theme.danger, theme.danger_hover, st.pressed);
-            tint.a *= red;
-            const bool tinted = red > 0.02f;
-            if (!glass_style_.Widget(tinted ? GlassWidget::Accent : GlassWidget::Quiet, bead, st,
-                                     tinted ? tint : D2D1_COLOR_F{}))
-                painter_.FillRoundedRect(bead, br, tinted ? tint : theme.fill_hover);
-            else if (!tinted || i != 2)
+            const D2D1_COLOR_F tint = i == 2 ? CaptionCloseFill(theme.danger, theme.danger_hover, st.pressed)
+                                             : D2D1_COLOR_F{};
+            if (!glass_style_.Widget(GlassWidget::Button, bead, st, tint, 0.0f, 0, L"caption")) {
+                D2D1_COLOR_F flat = tint;
+                flat.a *= red;
+                painter_.FillRoundedRect(bead, br, red > 0.02f ? flat : theme.fill_hover);
+            } else {
                 kit_beads = true;
+            }
         }
         const wchar_t* cap_glyphs[3] = {command_icons::kGlyphCapMinimize,
             vm.maximized ? command_icons::kGlyphCapRestore : command_icons::kGlyphCapMaximize,
