@@ -209,6 +209,18 @@ bool MainRenderer::EnsureEmptyStateSvg() {
 }
 
 bool MainRenderer::DrawEmptyStateSvg(const D2D1_RECT_F& bounds, float opacity) {
+    if (glass_style_.Active() && !IsHighContrast()) {
+        // 液态玻璃：插图按同一套玻璃重画（pulse_glass_controls 的 emptyart），不再用扁平的 SVG。
+        const float aw = std::min(std::max(0.0f, bounds.right - bounds.left), 280.0f * scale_);
+        if (aw > 1.0f) {
+            const float ah = aw * 360.0f / 512.0f;
+            const float l = (bounds.left + bounds.right - aw) * 0.5f, t = (bounds.top + bounds.bottom - ah) * 0.5f;
+            const D2D1_COLOR_F ink = glass_base_theme_.accent.a > 0.01f ? glass_base_theme_.accent : D2D1_COLOR_F{};
+            if (glass_style_.Widget(GlassWidget::Track, D2D1::RectF(l, t, l + aw, t + ah), {}, ink,
+                                    std::clamp(opacity, 0.01f, 1.0f), 0, L"emptyart"))
+                return true;
+        }
+    }
     if (!EnsureEmptyStateSvg()) return false;
     ComPtr<ID2D1SvgElement> root;
     empty_state_svg_->GetRoot(&root);

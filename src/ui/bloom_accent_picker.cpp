@@ -449,7 +449,12 @@ void BloomAccentPicker::Draw(ID2D1DeviceContext* dc, const Theme& theme, PulseGl
     const float outer_r = radius * ring_sc;
     float inner_r = radius * solid_sc;
     if (inner_r > outer_r - 1.5f) inner_r = outer_r - 1.5f;
-    if (glass && glass->Widget(GlassWidget::Button,
+    // 液态玻璃：一口浅玻璃凹盆托着 19 颗分开的实色玻璃珠（不再是叠成一朵花的扁平圆）。
+    const float well_r = (std::min)(radius, 58.0f * u);
+    const bool liquid = glass && glass->Widget(GlassWidget::Track,
+            {c.x - well_r, c.y - well_r, c.x + well_r, c.y + well_r}, {}, {}, 0.0f, 0, L"well");
+    if (liquid) {
+    } else if (glass && glass->Widget(GlassWidget::Button,
             {c.x - radius, c.y - radius, c.x + radius, c.y + radius}, {})) {
         const float width = (std::min)(radius * 0.095f, (std::max)(1.0f, (outer_r - inner_r) * 0.32f));
         ComPtr<ID2D1SolidColorBrush> rim;
@@ -496,10 +501,17 @@ void BloomAccentPicker::Draw(ID2D1DeviceContext* dc, const Theme& theme, PulseGl
         const D2D1_POINT_2F p = D2D1::Point2F(c.x + dx, c.y + dy);
         const auto color = i == 0 ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f) : BloomDotColor(i);
         const auto bead = D2D1::RectF(p.x - r, p.y - r, p.x + r, p.y + r);
+        const float op = std::clamp(ring_op_[static_cast<size_t>(i)].value, 0.0f, 1.0f);
+        if (liquid) {
+            // 珠径 18 单位（环距 20）：彼此分开；悬停最多鼓到 1.3 倍。
+            const float lr = 9.0f * (std::min)(sc, 1.3f) * u;
+            if (glass->Widget(GlassWidget::Track, D2D1::RectF(p.x - lr, p.y - lr, p.x + lr, p.y + lr),
+                    {.hovered = sc > 1.02f, .pressed = pressed_index_ == i}, color, op, 0, L"swatch"))
+                continue;
+        }
         if (!glass || !glass->Widget(GlassWidget::Tag, bead,
                 {.hovered = sc > 1.02f, .pressed = pressed_index_ == i}, color))
             fill_ellipse(p, r, color);
-        const float op = std::clamp(ring_op_[static_cast<size_t>(i)].value, 0.0f, 1.0f);
         if (op > 0.01f) {
             stroke_ellipse(p, r, D2D1::ColorF(1.0f, 1.0f, 1.0f, op),
                            (std::max)(1.0f, 2.0f * u));

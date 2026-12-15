@@ -562,6 +562,132 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
             }
             return true;
         }
+        if (label == L"swatch") {
+            // 取色盘的一颗色珠：LiquidGlassUI ColorPicker 的实色玻璃珠（实色底 + Tinted 玻璃只加光）。
+            //   color = 色，position = 选中环 0..1（白环 + 同色柔光），state.pressed 按下。
+            const float br = std::min(rect.w, rect.h) * 0.5f;
+            const lg::Color tone = color.a > 0.0f ? color : accent;
+            const float ring = std::clamp(position, 0.0f, 1.0f);
+            const auto deep = lg::Color{0.0f, 0.02f, 0.06f, 1.0f};
+            if (ring > 0.01f) painter.DrawGlow(rect, br, Opacity(tone, 0.55f * ring), br * 0.9f);
+            painter.FillRoundedRect({rect.x, rect.y + 0.8f, rect.w, rect.h}, br, Opacity(deep, dark ? 0.40f : 0.16f));
+            // 实色珠：上亮下沉的体积 + 顶部一弯镜面高光 + 内沿光，保持原色饱和（不叠会发灰的 Tinted 层）。
+            const auto lift = [&](float k) {
+                return lg::Color{tone.r + (1.0f - tone.r) * k, tone.g + (1.0f - tone.g) * k, tone.b + (1.0f - tone.b) * k, 1.0f};
+            };
+            const lg::Color low{tone.r * 0.86f, tone.g * 0.86f, tone.b * 0.86f, 1.0f};
+            painter.FillRoundedRectLinear(rect, br, lift(0.22f), low);
+            painter.FillRoundedRectLinear({rect.x + rect.w * 0.2f, rect.y + rect.h * 0.07f, rect.w * 0.6f, rect.h * 0.4f},
+                                          rect.h * 0.2f, Opacity(white, 0.70f), Opacity(white, 0.0f));
+            painter.DrawInnerLight(rect, br, Opacity(white, 0.55f), Opacity(deep, 0.22f));
+            if (state.pressed) painter.FillRoundedRect(rect, br, Opacity(deep, 0.12f));
+            if (ring > 0.01f) {
+                const float w = 1.5f, o = w * 1.4f;
+                painter.StrokeRoundedRect({rect.x - o, rect.y - o, rect.w + o * 2.0f, rect.h + o * 2.0f}, br + o,
+                                          Opacity(white, ring), w);
+            }
+            return true;
+        }
+        if (label == L"well") {
+            // 取色盘的底：一口浅浅的玻璃凹盆（上沿暗、下沿亮，与 Gauge / Slider 的凹槽同一套颜色）。
+            const float R = std::min(rect.w, rect.h) * 0.5f;
+            const auto deep = dark ? lg::Color{0, 0, 0, 1} : lg::Color{0.10f, 0.14f, 0.24f, 1};
+            painter.FillRoundedRect(rect, R, dark ? lg::Color{1, 1, 1, 0.05f} : lg::Color{0.10f, 0.14f, 0.24f, 0.05f});
+            painter.DrawInnerLight(rect, R, Opacity(deep, dark ? 0.55f : 0.14f), Opacity(white, dark ? 0.10f : 0.95f));
+            painter.StrokeRoundedRect(rect, R, dark ? Opacity(white, 0.09f) : Opacity(white, 0.9f), 1.0f);
+            return true;
+        }
+        if (label == L"emptyart") {
+            // 空文件夹的插图，按液态玻璃重画：强调色玻璃的文件夹背板 + 露出来的一张纸 + 一片清透玻璃前盖
+            // （弯折它身后的背板和纸），旁边浮着几颗玻璃水珠。rect = 插图框（512:360），color = 强调色，
+            // position = 整体不透明度。
+            const float a = position > 0.0f ? std::min(position, 1.0f) : 1.0f;
+            const float u = rect.h / 125.0f;
+            const float cx = rect.x + rect.w * 0.5f;
+            const lg::Color tone = color.a > 0.0f ? lg::Color{color.r, color.g, color.b, 1.0f} : lg::Color::Hex(0x237ff4);
+            const auto deep = lg::Color{0.0f, 0.02f, 0.06f, 1.0f};
+            const lg::Color paper = dark ? lg::Color::Hex(0xe9edf5) : white;
+            const float fw = 104.0f * u, fh = 78.0f * u;
+            const float fx = cx - fw * 0.5f - 10.0f * u, fy = rect.y + 20.0f * u;
+            const lg::Rect tab{fx, fy, 40.0f * u, 18.0f * u};
+            const lg::Rect back{fx, fy + 8.0f * u, fw, fh - 8.0f * u};
+            const lg::Rect sheet{fx + 12.0f * u, fy + 1.0f * u, fw - 30.0f * u, 46.0f * u};
+            const lg::Rect front{fx - 3.0f * u, fy + 32.0f * u, fw + 6.0f * u, fh - 30.0f * u};
+            const lg::Color top{tone.r + (1.0f - tone.r) * 0.45f, tone.g + (1.0f - tone.g) * 0.45f,
+                                tone.b + (1.0f - tone.b) * 0.45f, 1.0f};
+            painter.PushOpacity(a);
+            // 落在地上的软影
+            painter.FillRoundedRectRadial({fx - 8.0f * u, fy + fh - 2.0f * u, fw + 16.0f * u, 14.0f * u}, 7.0f * u,
+                                          {cx - 10.0f * u, fy + fh + 5.0f * u}, fw * 0.55f,
+                                          Opacity(deep, dark ? 0.45f : 0.14f), Opacity(deep, 0.0f), 0.0f);
+            // 背板：强调色实色玻璃（页签 + 板身）
+            painter.FillRoundedRect(tab, 7.0f * u, top);
+            painter.FillRoundedRectLinear(back, 12.0f * u, top,
+                                          lg::Color{tone.r + (1.0f - tone.r) * 0.1f, tone.g + (1.0f - tone.g) * 0.1f, tone.b + (1.0f - tone.b) * 0.1f, 1.0f});
+            {
+                lg::GlassPaint g;
+                g.shape = {back, 12.0f * u};
+                g.material = lg::Material::Tinted(tone);
+                g.rest_height = std::min(back.h, 48.0f);
+                g.dark = dark;
+                g.surface = theme.bg;
+                lg::PaintGlass(painter, c.root, g);
+            }
+            // 一张纸
+            painter.FillRoundedRect({sheet.x, sheet.y + 1.5f * u, sheet.w, sheet.h}, 6.0f * u, Opacity(deep, 0.14f));
+            painter.FillRoundedRect(sheet, 6.0f * u, paper);
+            const lg::Color line = Opacity(lg::Color{0.10f, 0.14f, 0.24f, 1.0f}, 0.16f);
+            painter.FillRoundedRect({sheet.x + 10.0f * u, sheet.y + 10.0f * u, sheet.w * 0.55f, 4.0f * u}, 2.0f * u, line);
+            painter.FillRoundedRect({sheet.x + 10.0f * u, sheet.y + 19.0f * u, sheet.w * 0.36f, 4.0f * u}, 2.0f * u, line);
+            // 前盖：清透玻璃，弯折身后的背板和纸，再罩一层薄霜
+            const lg::GlassOverlay under[] = {
+                {lg::OverlayKind::Rect, back, 12.0f * u, tone},
+                {lg::OverlayKind::Rect, sheet, 6.0f * u, paper}};
+            {
+                lg::GlassPaint g;
+                g.shape = {front, 14.0f * u};
+                g.material = material;
+                g.material.tinted = false;
+                g.mode = lg::KitMode::Refract;
+                g.rest_height = 48.0f;
+                g.dark = dark;
+                g.surface = theme.bg;
+                g.overlays = under;
+                g.overlay_count = 2;
+                lg::PaintGlass(painter, c.root, g);
+            }
+            painter.FillRoundedRectLinear(front, 14.0f * u, Opacity(white, dark ? 0.12f : 0.30f), Opacity(white, dark ? 0.03f : 0.08f));
+            painter.DrawInnerLight(front, 14.0f * u, Opacity(white, dark ? 0.50f : 1.0f), Opacity(deep, dark ? 0.40f : 0.10f));
+            painter.StrokeRoundedRect(front, 14.0f * u, dark ? Opacity(white, 0.20f) : Opacity(white, 0.95f), 1.0f);
+            // 浮着的水珠：清透三颗 + 一颗强调色
+            const auto drop = [&](float x, float y, float d, bool tinted) {
+                const lg::Rect r{x - d * 0.5f, y - d * 0.5f, d, d};
+                const float rad = d * 0.5f;
+                painter.FillRoundedRect({r.x, r.y + 1.2f * u, r.w, r.h}, rad, Opacity(deep, dark ? 0.35f : 0.10f));
+                if (tinted) {
+                    painter.FillRoundedRect(r, rad, tone);
+                    lg::GlassPaint t;
+                    t.shape = {r, rad};
+                    t.material = lg::Material::Tinted(tone);
+                    t.rest_height = d;
+                    t.dark = dark;
+                    t.surface = theme.bg;
+                    lg::PaintGlass(painter, c.root, t);
+                    return;
+                }
+                painter.PushRoundedClip(r, rad);
+                painter.FillRoundedRectLinear(r, rad, Opacity(white, dark ? 0.22f : 0.75f), Opacity(white, dark ? 0.06f : 0.25f));
+                painter.PopRoundedClip();
+                painter.DrawInnerLight(r, rad, Opacity(white, dark ? 0.50f : 1.0f), Opacity(deep, dark ? 0.35f : 0.12f));
+                painter.StrokeRoundedRect(r, rad, dark ? Opacity(white, 0.16f) : Opacity(lg::Color{0.10f, 0.14f, 0.24f, 1.0f}, 0.10f), 0.75f);
+            };
+            drop(fx + fw + 12.0f * u, fy + 4.0f * u, 16.0f * u, false);
+            drop(fx + fw + 22.0f * u, fy + 26.0f * u, 9.0f * u, true);
+            drop(fx + fw + 1.0f * u, fy - 9.0f * u, 6.0f * u, false);
+            drop(fx - 4.0f * u, fy - 4.0f * u, 6.0f * u, false);
+            painter.PopOpacity();
+            return true;
+        }
         if (label == L"tip") {
             // LiquidGlassUI TeachingTip（teaching_tip.cpp Draw）：强调色实色玻璃小珠（d 12）贴在气泡下沿，
             // 和磨砂面板之间留一道液体细颈（smooth-min 融合，k = 24 × 0.9，颈宽 12 × 2.12）。面板本身由
