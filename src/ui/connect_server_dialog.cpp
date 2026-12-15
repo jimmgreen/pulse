@@ -158,6 +158,11 @@ private:
     bool PinEnabled() const { return preview_.can_pin; }
     bool MapEnabled() const { return preview_.can_map && !spec_.free_letters.empty(); }
     bool CanConfirm() const { return spec_.rename || preview_.ok; }
+    // A spec without a label still gets one: the primary capsule never renders blank.
+    std::wstring ConfirmText() const {
+        if (!spec_.confirm_text.empty()) return spec_.confirm_text;
+        return l10n::Get(spec_.rename ? l10n::StringId::Rename : l10n::StringId::ConnectButton);
+    }
     D2D1_COLOR_F EditForeground() const { return ColorFromRef(EditTextColor(dark_)); }
     D2D1_COLOR_F EditBackground() const { return ColorFromRef(EditBackColor(dark_)); }
 
@@ -378,7 +383,8 @@ private:
         cancel.hovered = hover_ == kHitCancel;
         cancel.pressed = pressed_ == kHitCancel;
         painter_.DrawButton({ CancelRect(), l10n::Get(l10n::StringId::Cancel), {}, glass::ButtonKind::Standard, cancel });  // LG 中性胶囊
-        glass::ButtonSpec confirm{ConfirmRect(), spec_.confirm_text, {}, glass::ButtonKind::Primary,
+        const std::wstring confirm_text = ConfirmText();  // outlives the wstring_view in ButtonSpec
+        glass::ButtonSpec confirm{ConfirmRect(), confirm_text, {}, glass::ButtonKind::Primary,
             {CanConfirm(), hover_ == kHitConfirm, pressed_ == kHitConfirm}};
         confirm.text_format = compositor_.SmallFormat();
         painter_.DrawButton(confirm);

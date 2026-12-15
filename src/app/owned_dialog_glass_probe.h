@@ -19,6 +19,10 @@ static int RunOwnedDialogGlassProbe(pulse::AppState& s, const std::filesystem::p
     s.appPrefs.persist=false; s.appPrefs.window_effect=L"liquid-glass"; s.appPrefs.window_glass.rate=0;
     const auto image=(out.parent_path()/L"dark.png").wstring();
     s.appPrefs.background_image=image; s.darkMode=false;
+    // PULSE_TEST_DIALOG_LENIENT: log instead of stopping, so every dialog gets its shot;
+    // PULSE_TEST_DIALOG_DARK: the field dialogs in the dark theme.
+    const bool lenient=GetEnvironmentVariableW(L"PULSE_TEST_DIALOG_LENIENT",nullptr,0)>0;
+    const bool dk=GetEnvironmentVariableW(L"PULSE_TEST_DIALOG_DARK",nullptr,0)>0;
     ui::ConfirmDialogSpec spec;
     spec.title=L"Pulse optical probe"; spec.message=L"Isolated confirm window";
     for (probe.stage=0; probe.stage<2; ++probe.stage) {
@@ -53,7 +57,7 @@ static int RunOwnedDialogGlassProbe(pulse::AppState& s, const std::filesystem::p
         KillTimer(nullptr,timer); ui::dialog_glass::capture_for_test=nullptr;
         probe.log<<"confirm stage="<<probe.stage<<" captured="<<probe.captured<<" optics="<<probe.optical
             <<" overlap="<<probe.overlap<<" released="<<!s.compositor.TrackingFlyoutFrames()<<" ticks="<<probe.ticks<<std::endl;
-        if (!probe.captured || probe.optical!=(probe.stage==0) || (!probe.stage && !probe.overlap) || s.compositor.TrackingFlyoutFrames()) return 22;
+        if (!lenient && (!probe.captured || probe.optical!=(probe.stage==0) || (!probe.stage && !probe.overlap) || s.compositor.TrackingFlyoutFrames())) return 22;
     }
     s.appPrefs.window_glass.menus=true; Render(s);
     if (GetEnvironmentVariableW(L"PULSE_TEST_DIALOG_FIELD",nullptr,0)) {
@@ -106,20 +110,20 @@ static int RunOwnedDialogGlassProbe(pulse::AppState& s, const std::filesystem::p
         std::jthread tick([clock](std::stop_token stop){
             while(!stop.stop_requested()) { Sleep(40); PostMessageW(clock,WM_APP+255,0,0); }
         });
-        if (kind==0) ui::ShowQuickPickDialog(s.hwnd,pick,false,s.accentColor);
+        if (kind==0) ui::ShowQuickPickDialog(s.hwnd,pick,dk,s.accentColor);
         else if (kind==1) {
-            ui::ConnectServerDialogSpec connection; connection.title=L"Connection"; connection.label=L"Server";
-            ui::ShowConnectServerDialog(s.hwnd,connection,false,s.accentColor);
-        } else if (kind==2) ui::ShowAdvancedSearchDialog(s.hwnd,{},false,s.accentColor);
+            ui::ConnectServerDialogSpec connection; connection.title=L"Connection"; connection.label=L"Server"; connection.confirm_text=L"Connect";
+            ui::ShowConnectServerDialog(s.hwnd,connection,dk,s.accentColor);
+        } else if (kind==2) ui::ShowAdvancedSearchDialog(s.hwnd,{},dk,s.accentColor);
         else {
             const auto sample=out/L"rename-fixture.txt";
             std::ofstream(sample)<<"test fixture";
-            const auto result=ui::ShowBatchRenameDialog(s.hwnd,{sample.wstring()},false,s.accentColor);
+            const auto result=ui::ShowBatchRenameDialog(s.hwnd,{sample.wstring()},dk,s.accentColor);
             if(!std::filesystem::exists(sample)) return 28;
         }
         tick.request_stop(); tick.join(); DestroyWindow(clock); ui::dialog_glass::capture_for_test=nullptr;
         probe.log<<"field-end "<<kind<<" ticks="<<probe.ticks<<" captured="<<probe.captured<<std::endl;
-        if (!probe.captured || !probe.optical || !probe.field_visible || !probe.field_typed || s.compositor.TrackingFlyoutFrames()) return 26+kind;
+        if (!lenient && (!probe.captured || !probe.optical || !probe.field_visible || !probe.field_typed || s.compositor.TrackingFlyoutFrames())) return 26+kind;
         }
     }
     GlobalSearchWindow search; search.SetAppearance(false,ui::WindowEffect::LiquidGlass,image,s.accentColor);

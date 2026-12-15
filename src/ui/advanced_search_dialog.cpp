@@ -1170,10 +1170,15 @@ private:
         const D2D1_RECT_F& r = pill.bounds;
         const float radius = (r.bottom - r.top) * 0.5f;
         D2D1_COLOR_F fg = pill.enabled ? pal_.text : pal_.text3;
-        const auto kind = pill.chip && !pill.selected ? GlassWidget::Button : GlassWidget::MenuItem;
+        // Same capsule language as the batch-rename option chips: the selected option is a library
+        // bead with a soft accent core; the others are quiet buttons (glass only under the pointer),
+        // never a menu-row highlight block.
+        const auto kind = pill.chip || pill.selected ? GlassWidget::Button : GlassWidget::Quiet;
         const bool lens = painter_.Glass().Widget(kind, r,
-            {.enabled = pill.enabled, .hovered = hovered, .pressed = pressed, .selected = pill.selected},
-            pill.selected ? pal_.accent : D2D1_COLOR_F{});
+            {.enabled = pill.enabled, .hovered = hovered, .pressed = pressed, .selected = pill.selected});
+        if (lens && pill.selected)
+            Fill(D2D1::RectF(r.left + X(2), r.top + X(2), r.right - X(2), r.bottom - X(2)), radius - X(2),
+                 Alpha(pal_.accent, dark_ ? 0.30f : 0.16f));
         if (pill.chip) {
             if (!lens) {
                 Fill(r, radius, pill.selected ? pal_.accent_soft : (hovered ? pal_.hover : pal_.card));
@@ -1360,12 +1365,15 @@ private:
             field(kw_rect_, edit_kw_, KeywordHint());
             auto toggle = [&](const D2D1_RECT_F& r, const std::wstring& label, bool on_state, int id) {
                 if (!Visible(r)) return;
-                if (!glass.Widget(GlassWidget::MenuItem, r,
-                        {.hovered = hover_ == id, .pressed = pressed_ == id, .selected = on_state},
-                        on_state ? theme.accent : D2D1_COLOR_F{})) {
-                    if (on_state) Fill(r, X(5), pal_.accent_soft);
-                    else if (hover_ == id) Fill(r, X(5), pal_.hover);
-                }
+                // Capsule toggles like the condition pills: tinted bead when on, quiet otherwise.
+                const float rr = (r.bottom - r.top) * 0.5f;
+                if (glass.Widget(on_state ? GlassWidget::Button : GlassWidget::Quiet, r,
+                        {.hovered = hover_ == id, .pressed = pressed_ == id, .selected = on_state})) {
+                    if (on_state)
+                        Fill(D2D1::RectF(r.left + X(2), r.top + X(2), r.right - X(2), r.bottom - X(2)), rr - X(2),
+                             Alpha(pal_.accent, dark_ ? 0.30f : 0.16f));
+                } else if (on_state) Fill(r, rr, pal_.accent_soft);
+                else if (hover_ == id) Fill(r, rr, pal_.hover);
                 Text(label, on_state ? kF12b : kF12, r, on_state ? pal_.accent : pal_.text2, true);
             };
             toggle(ww_rect_, l10n::Get(I::AdvWholeWordShort), spec_.whole_word, kHitWholeWord);
