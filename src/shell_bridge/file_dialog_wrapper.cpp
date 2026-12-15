@@ -321,6 +321,7 @@ public:
             count = --references_;
             if (!count) event_owner_->dialog = nullptr;
         }
+
         if (!count) delete this;
         return count;
     }
