@@ -295,9 +295,15 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
             const bool hot = hover_.kind == HitKind::ThemeCard && hover_.index == static_cast<int>(i);
             const bool featured = glass && theme_state_.cards.size() == 1;
             const float radius = (glass ? 21.0f : 12.0f) * s;
-            if (glass) painter_.Glass().Widget(GlassWidget::Sheet, rc, {});
-            if (hot || c.selected) fill(rc, c.selected ? sel : theme.fill_hover, radius);
-            if (!glass || c.selected) ring(rc, c.selected ? theme.accent : stroke, radius, glass ? line_w : c.selected ? 2.0f*s : line_w);
+            if (glass) {
+                // 库的卡片：一块薄玻璃板；选中只由库的 ✓ 标出（不再铺一层强调色、描一圈蓝边），
+                // 悬停是 lg::Menu 的高亮（正文色 10% / 8.5%）。
+                painter_.Glass().Widget(GlassWidget::Sheet, rc, {});
+                if (hot) fill(rc, ink_dark ? D2D1::ColorF(1, 1, 1, .10f) : D2D1::ColorF(0, 0, 0, .085f), radius);
+            } else {
+                if (hot || c.selected) fill(rc, c.selected ? sel : theme.fill_hover, radius);
+                ring(rc, c.selected ? theme.accent : stroke, radius, c.selected ? 2.0f*s : line_w);
+            }
 
             const auto pv = featured
                 ? D2D1::RectF(rc.left+17*s,rc.top+33*s,rc.left+190*s,rc.top+(33+kPreviewDip)*s)
@@ -372,6 +378,9 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
                 continue;
             }
 
+            if (glass && c.selected)
+                painter_.Glass().Widget(GlassWidget::Check,
+                    D2D1::RectF(pv.right-24*s,pv.top+4*s,pv.right-4*s,pv.top+24*s), {.checked = true}, theme.accent);
             // Name, what the theme is, the layout it brings; text that does not fit ends in "…".
             float ty = pv.bottom + 7.0f * s;
             brush_->SetColor(c.accent);
@@ -492,8 +501,8 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
                 const float radius = (rc.bottom - rc.top) * 0.5f;
                 const bool hot = hover_.kind == HitKind::Mix && hover_.index == r && hover_.value == static_cast<int>(i);
                 if (glass) {
-                    if (chip.selected) painter_.Glass().Draw(GlassPart::Selected, rc, hot);
-                    else painter_.Glass().Widget(GlassWidget::Button, rc, {.hovered = hot});
+                    // 与布局面板的芯片同一个库按钮：选中是它自己的 selected 态，不再是旧的 Selected 片。
+                    painter_.Glass().Widget(GlassWidget::Button, rc, {.hovered = hot, .selected = chip.selected});
                 } else if (chip.selected) {
                     const D2D1_COLOR_F chip_fill = frame_optical_
                         ? (ink_dark ? Alpha(D2D1::ColorF(1, 1, 1, 1), 0.14f) : Alpha(D2D1::ColorF(1, 1, 1, 1), 0.55f))

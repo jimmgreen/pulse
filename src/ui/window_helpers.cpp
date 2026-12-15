@@ -738,8 +738,12 @@ void BeginSurface(Compositor& compositor, fluent::Painter& painter,
     if (stable_optical_plate) {
         // Keep the selected theme's text on the same palette on the hidden
         // prepaint and visible frames. Glass remains visible under the plate.
+        // 90% 的实底把底下的玻璃盖死了（传输窗、确认框读作一块灰板，板上的玻璃控件也只能
+        // 取样到一片灰）。墨色仍按所选主题，不随背景翻转；底色留到能透出背景的程度，
+        // 与其它对话框（Adaptive）同一种观感。
         optical_veil = theme.bg;
-        optical_veil.a = 0.90f;
+        // 还没拿到光学像素时（底下没有磨砂）仍用 90%，免得透出未磨砂的桌面。
+        optical_veil.a = !optical ? 0.90f : dark ? 0.66f : 0.72f;
     }
     painter.BeginFrame(theme, high_contrast);
     painter.SetGlassMode(optical && !stable_optical_plate, optical_veil.a);

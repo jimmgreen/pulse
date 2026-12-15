@@ -1444,8 +1444,16 @@ private:
             const auto icon = D2D1::RectF(x-3*s, mid-16*s, x+29*s, mid+16*s);
             glass.Widget(GlassWidget::Button, icon, {.hovered = lit > 0.25f, .pressed = pressed});
             DrawChoiceGlyph(compositor_.Dc(), index, x+3*s, mid-10*s, s, hue);
-            const auto key_box = D2D1::RectF(row.right-43*s, mid-11*s, row.right-11*s, mid+11*s);
-            glass.Widget(GlassWidget::Chip, key_box, {}, {}, 0, 0, key);
+            // 快捷键是库的 Kbd 键帽（玻璃面 + 下缘裙边），字由宿主画在玻璃之上——
+            // 不再是带字的 Chip（深色里是一颗黑豆）。
+            const auto key_box = D2D1::RectF(row.right-38*s, mid-10*s, row.right-14*s, mid+10*s);
+            glass.Widget(GlassWidget::Key, key_box, {.pressed = pressed});
+            {
+                const float sink = pressed ? 2.1f*s : 0.0f;
+                painter_.DrawText(key, D2D1::RectF(key_box.left, key_box.top+sink, key_box.right, key_box.bottom+sink),
+                                  key_format_.get(), theme.text,
+                                  fluent::HorizontalAlignment::Center);
+            }
             const float tx = x + 38*s;
             const float title_y = wide ? mid - 24*s : mid - 12*s;
             DrawEllipsizedText(compositor_, choice_title_format_.get(),

@@ -604,7 +604,9 @@ void LayoutPanel::Layout() {
             x += widths[k];
         }
         if (painter_.GlassWorkspace())
-            FitGlassSegments(left + 78*s, right - 6*s, s, kSegmentOptions[r], segment_rc_[static_cast<size_t>(r)]);
+            // 行名最长三个字（约 40 DIP）：轨道从 64 起，四段的「命令栏」也能等分，
+            // 走库的 Segmented，而不是退回量宽手画的那条轨道。
+            FitGlassSegments(left + 64*s, right - 6*s, s, kSegmentOptions[r], segment_rc_[static_cast<size_t>(r)]);
         y += kSegRowDip * s;
     }
     // 隐藏的区块: only while a part the rows cannot reach is off.
@@ -1213,6 +1215,18 @@ void LayoutPanel::Render() {
         const bool on = state_.base_preset && i == mode && state_.changed == 0;
         const float lin = hover_t_[static_cast<size_t>(i)];
         const float ht = hc ? (lin > 0.5f ? 1.0f : 0.0f) : 1.0f - (1.0f - lin) * (1.0f - lin) * (1.0f - lin);
+        if (glass && state_.chips.empty()) {
+            // 与窗口管理菜单的排列格子同一种做法：格子是库的安静钮（悬停凝出一滴玻璃、选中是静止的
+            // 中性胶囊），上面是玻璃屏幕和几扇玻璃小窗示意这种布局（内容区是强调色）。
+            fluent::ControlState st;
+            st.hovered = lin > 0.5f;
+            st.selected = on;
+            if (painter_.Glass().Widget(GlassWidget::Lens, rc, st, theme.accent, static_cast<float>(10 + i), 0, L"arrange")) {
+                text_at(l10n::Get(kModeNames[i]), D2D1::RectF(rc.left, rc.bottom - 23*s, rc.right, rc.bottom),
+                        body_bold_.get(), theme.text, DWRITE_TEXT_ALIGNMENT_CENTER);
+                continue;
+            }
+        }
         if (glass) {
             painter_.Glass().Widget(GlassWidget::Sheet, rc, {});
             if (on || ht > 0.0f) fill(rc, on ? sel : LpAlpha(theme.accent, 0.09f*ht), 19*s);
@@ -1251,6 +1265,11 @@ void LayoutPanel::Render() {
         // h6 is justify-content: space-between, so the badge sits at the row's right end.
         const float bw = Measure(nw, badge_.get()) + 8.0f * s;
         const D2D1_RECT_F br = D2D1::RectF(w - pad - bw, (t + b) * 0.5f - 7.5f * s, w - pad, (t + b) * 0.5f + 7.5f * s);
+        // 玻璃模式：库的 lg::Badge（橙色实色玻璃），字由宿主画在玻璃之上。
+        if (glass && painter_.Glass().Widget(GlassWidget::Badge, br, {}, LpHex(0xC25B00))) {
+            text_at(nw, br, badge_.get(), LpHex(0xFFFFFF), DWRITE_TEXT_ALIGNMENT_CENTER);
+            return;
+        }
         fill(br, hc ? theme.accent : LpHex(0xC25B00), 4.0f * s);
         text_at(nw, br, badge_.get(), hc ? theme.accent_text : LpHex(0xFFFFFF), DWRITE_TEXT_ALIGNMENT_CENTER);
     };
@@ -1304,10 +1323,8 @@ void LayoutPanel::Render() {
     }
 
     // 位置 rows: 13px label, the options in a 12px track.
-    if (glass) {
-        painter_.Glass().Widget(GlassWidget::Divider,
-            D2D1::RectF(cl+pad,position_head_y_+s,w-pad,position_head_y_+33*s), {}, {}, 0, 0, l10n::Get(Sid::Location));
-    } else head(position_head_y_, Sid::Location, false);
+    // 与「我的布局」同一种分组标题（左对齐的次级粗体小字），不再是居中的胶囊分隔线。
+    head(position_head_y_, Sid::Location, false);
     for (const LayoutPanelSegment seg_row : kRowOrder) {
         const int r = static_cast<int>(seg_row);
         const float top = segment_y_[static_cast<size_t>(r)];

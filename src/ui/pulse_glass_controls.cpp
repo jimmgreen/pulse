@@ -574,6 +574,13 @@ void PaintArrangeDiagram(lg::Painter& painter, const lg::Control& owner, const l
     case 5: for (int i = 0; i < 3; ++i) window(i * .16f, i * .16f, .68f, .68f); break;
     case 6: window(.4f, 0, .6f, 1); window(0, 0, .4f, .5f); window(0, .5f, .4f, .5f); break;
     case 7: window(0, 0, 1, .6f); window(0, .6f, .5f, .4f); window(.5f, .6f, .5f, .4f); break;
+    // 布局面板的三种起点（当前窗 = 内容区）：专注只有内容；标准是侧栏 + 内容；
+    // 工作台是顶上一条命令栏、侧栏、内容、右侧详情。
+    case 9: window(0, 0, 1, 1); break;
+    case 10: window(.3f, 0, .7f, 1); window(0, 0, .3f, 1); break;
+    case 11:
+        window(.26f, .22f, .48f, .78f); window(0, 0, 1, .22f); window(0, .22f, .26f, .78f); window(.74f, .22f, .26f, .78f);
+        break;
     default: {
         // 合并窗口：一扇大窗，顶上一排标签。
         const lg::Rect r = window(0, 0, 1, 1);
@@ -1457,6 +1464,9 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
         lg::GlassPaint g;
         g.shape = {cap, r};
         g.material = material;
+        // 深色里自动覆盖色是黑，键帽会成一颗黑豆（冲突对话框的 R / S / K）：
+        // 与深色按钮同一片烟灰透镜色。
+        if (dark && !g.material.tinted && g.material.color.a <= 0.0f) g.material.color = {0.42f, 0.46f, 0.54f, 1.0f};
         g.rest_height = 20.0f;
         g.press = p;
         g.dark = dark;
