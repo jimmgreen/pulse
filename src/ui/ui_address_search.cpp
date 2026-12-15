@@ -149,7 +149,9 @@ void MainRenderer::DrawAddressSearchChrome(const WindowViewModel& vm, float w, c
             brTextSecondary_.get(),std::wstring(search.placeholder),text_left,field.top,
             std::max(0.0f,text_right-text_left),field.bottom-field.top);
     }
-    if (vm.address_search_animation > 0.0f) {
+    // The accent underline that grows in on entering search is the Fluent cue;
+    // on liquid glass focus is the field's own bright rim, with no line under it.
+    if (vm.address_search_animation > 0.0f && !painter_.GlassMode()) {
         auto color = theme.accent;
         color.a *= vm.address_search_animation;
         ComPtr<ID2D1SolidColorBrush> brush;

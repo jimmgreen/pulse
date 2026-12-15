@@ -530,7 +530,7 @@ static void FitGlassSegments(float left, float right, float scale, int count,
 
 static bool DrawGlassSegments(fluent::Painter& painter,
                               const std::array<D2D1_RECT_F, kLayoutPanelMaxOptions>& items,
-                              int count, int selected) {
+                              int count, int selected, std::wstring_view labels = {}) {
     if (!painter.GlassWorkspace()) return false;
     const auto& first = items.front();
     for (int i = 1; i < count; ++i) {
@@ -538,7 +538,15 @@ static bool DrawGlassSegments(fluent::Painter& painter,
     }
     return painter.Glass().Widget(GlassWidget::Segmented,
         D2D1::RectF(first.left, first.top, items[count-1].right, first.bottom), {}, {},
-        static_cast<float>(selected), count);
+        static_cast<float>(selected), count, labels);
+}
+
+// 整行交给库的 lg::Segmented（含它的字、悬停与流动动画）；有禁用项的行仍由 Pulse 画字。
+static std::wstring SegmentLabels(const Sid (&texts)[kLayoutPanelMaxOptions], int count, uint32_t disabled) {
+    std::wstring joined;
+    if (disabled) return joined;
+    for (int k = 0; k < count; ++k) joined += (k ? L"\n" : L"") + l10n::Get(texts[k]);
+    return joined;
 }
 
 void LayoutPanel::Layout() {
@@ -1332,9 +1340,10 @@ void LayoutPanel::Render() {
         text_at(l10n::Get(kSegmentLabels[r]), D2D1::RectF(cl + pad, top, rcs[0].left - 8.0f * s, top + kSegHeightDip * s),
                 body_.get(), theme.text);
         const int n = kSegmentOptions[r];
-        const bool unified = DrawGlassSegments(painter_, rcs, n, state_.segments[static_cast<size_t>(r)]);
+        const std::wstring labels = SegmentLabels(kSegmentText[r], n, state_.disabled[static_cast<size_t>(r)]);
+        const bool unified = DrawGlassSegments(painter_, rcs, n, state_.segments[static_cast<size_t>(r)], labels);
         if (!unified) painter_.DrawSegmentedTrack(D2D1::RectF(rcs[0].left, top, rcs[static_cast<size_t>(n - 1)].right, top + kSegHeightDip * s));
-        for (int k = 0; k < n; ++k) {
+        for (int k = 0; k < n && !(unified && !labels.empty()); ++k) {
             fluent::SegmentedItemSpec item{};
             item.bounds = rcs[static_cast<size_t>(k)];
             const std::wstring text = l10n::Get(kSegmentText[r][k]);
@@ -1793,9 +1802,10 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
                     theme.text, lead);
         }
         const int n = kSegmentOptions[r];
-        const bool unified = DrawGlassSegments(painter_, rcs, n, state_.segments[static_cast<size_t>(r)]);
+        const std::wstring labels = SegmentLabels(kSegmentText[r], n, state_.disabled[static_cast<size_t>(r)]);
+        const bool unified = DrawGlassSegments(painter_, rcs, n, state_.segments[static_cast<size_t>(r)], labels);
         if (!unified) painter_.DrawSegmentedTrack(D2D1::RectF(rcs[0].left, top, rcs[static_cast<size_t>(n - 1)].right, top + 26.0f * s));
-        for (int k = 0; k < n; ++k) {
+        for (int k = 0; k < n && !(unified && !labels.empty()); ++k) {
             fluent::SegmentedItemSpec item{};
             item.bounds = rcs[static_cast<size_t>(k)];
             const std::wstring text = l10n::Get(kSegmentText[r][k]);

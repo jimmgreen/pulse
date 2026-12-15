@@ -759,6 +759,12 @@ void BeginSurface(Compositor& compositor, fluent::Painter& painter,
     if (stable_optical_plate) tint = optical_veil;
     const float inset = 0.5f;
     const float radius = kCornerRadiusDip * scale;
+    // 不走自绘圆角时，窗口的形状是 DWM 给的（Windows 11 是 8 DIP、带抗锯齿的圆角）。
+    // 此前这里仍按 24 DIP 画卡片和描边：24 与 8 之间那一角没有任何像素，没有系统背景
+    // 材质时就是一块黑，描边又被 DWM 的弧线切掉，锯齿很重。现在卡片铺满整个窗口
+    // （方角，交给 DWM 去圆），描边沿 DWM 的同一条弧线。
+    const float dwm_radius_dip = WindowCornerRadiusDip(compositor.Hwnd());
+    const float plate_radius_dip = own_corners ? kCornerRadiusDip : 0.01f;   // Menu 的 position <= 0 会取默认 14
     // The desktop, acrylic or owner frame is already frosted. Use one kit
     // overlay with the resolved veil, not a second scene over those pixels.
     // The same path paints the hidden first frame and the visible dialog.
@@ -769,7 +775,7 @@ void BeginSurface(Compositor& compositor, fluent::Painter& painter,
             const bool composed = optical || plate || stable_optical_plate || (backdrop_enabled && !own_corners);
             if (!composed) painter.FillRoundedRect(area, 0, tint);
             if (painter.Glass().Widget(GlassWidget::Menu, area, {.selected = composed},
-                                       plate ? GlassCard(dark) : wash, kCornerRadiusDip)) return;
+                                       plate ? GlassCard(dark) : wash, plate_radius_dip)) return;
         }
         if (!plate) painter.FillRoundedRect(area, optical ? corner : 0.0f, wash);
     };
@@ -808,30 +814,43 @@ void BeginSurface(Compositor& compositor, fluent::Painter& painter,
         }
         return;
     }
-    draw_plate(radius);
+    const float dwm_radius = dwm_radius_dip * scale;
+    draw_plate(0.0f);
     // DWM rounds the window by 8 px and draws its own edge: ours follows the
     // same curve, or the two part at the corners.
     painter.StrokeRoundedRect(D2D1::RectF(inset, inset, width - inset, height - inset),
-                              radius, theme.stroke_card);
+                              (std::max)(0.0f, dwm_radius - inset), theme.stroke_card);
 }
 
 void EndSurface(Compositor& compositor) {
     auto* dc = compositor.Dc();
     if (g_own_corner_frame.layer) {
-        dc->PopLayer();
+        // 边全部画在圆角卡片的抗锯齿蒙版里面（层还没弹出）：外轮廓只有蒙版这一条抗锯齿边。
+        // 以前亮边以 0.5 px 为中心、宽 1.25 px（高 DPI 下 2.5 px），一半落在卡片外；最外那根
+        // 0.5 px 的暗线又正好骑在弧线上，弧上每个像素只盖到零点几，于是沿弧出现一颗颗亮点 /
+        // 暗点（截图里“锯齿”最重的就是这两根线）。现在每一根都整宽落在卡片里、与弧同心。
         Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
         const auto& f = g_own_corner_frame;
+        const D2D1_RECT_F full = D2D1::RectF(f.edge.rect.left - 0.5f, f.edge.rect.top - 0.5f,
+                                             f.edge.rect.right + 0.5f, f.edge.rect.bottom + 0.5f);
+        const float full_r = f.edge.radiusX + 0.5f;
+        // 一根宽 w、外缘离卡片边 at 的同心圆角线（中心在 at + w/2）。
+        const auto band = [&](float at, float w) {
+            const float c = at + w * 0.5f;
+            return D2D1::RoundedRect(D2D1::RectF(full.left + c, full.top + c, full.right - c, full.bottom - c),
+                                     (std::max)(0.0f, full_r - c), (std::max)(0.0f, full_r - c));
+        };
         if (f.liquid) {
-            // 液态玻璃的边：先是几圈由外向内变淡的白光（玻璃的厚度），再是一根上亮下暗的亮边。
+            // 液态玻璃的边：最外一根极淡的暗线（白边在浅色背景上也站得住），紧贴着一根上亮下暗的
+            // 亮边，再往里几圈由外向内变淡的白光（玻璃的厚度）。
             const float px = (std::max)(1.0f, f.scale);
+            const float hair = (std::max)(1.0f, std::round(0.5f * px));
+            const float rim_w = 1.25f * px;
             for (int k = 0; k < 4; ++k) {
-                const float in = (1.5f + 2.0f * static_cast<float>(k)) * px;
+                const float in = hair + rim_w + 2.0f * px * static_cast<float>(k);
                 const float a = (f.dark ? 0.050f : 0.15f) * (1.0f - 0.24f * static_cast<float>(k));
-                const D2D1_ROUNDED_RECT ring = D2D1::RoundedRect(
-                    D2D1::RectF(f.edge.rect.left + in, f.edge.rect.top + in, f.edge.rect.right - in, f.edge.rect.bottom - in),
-                    (std::max)(0.0f, f.edge.radiusX - in), (std::max)(0.0f, f.edge.radiusY - in));
                 if (SUCCEEDED(dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, a), &brush)))
-                    dc->DrawRoundedRectangle(ring, brush.Get(), 2.0f * px);
+                    dc->DrawRoundedRectangle(band(in, 2.0f * px), brush.Get(), 2.0f * px);
                 brush.Reset();
             }
             const D2D1_GRADIENT_STOP stops[] = {
@@ -842,18 +861,16 @@ void EndSurface(Compositor& compositor) {
             Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> rim;
             if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 3, &collection)) &&
                 SUCCEEDED(dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(
-                    D2D1::Point2F(f.edge.rect.left, f.edge.rect.top), D2D1::Point2F(f.edge.rect.left, f.edge.rect.bottom)),
+                    D2D1::Point2F(full.left, full.top), D2D1::Point2F(full.left, full.bottom)),
                     collection.Get(), &rim)))
-                dc->DrawRoundedRectangle(f.edge, rim.Get(), 1.25f * px);
-            // 最外一根极淡的暗线，让白边在浅色背景上也站得住。
-            if (SUCCEEDED(dc->CreateSolidColorBrush(f.dark ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.45f)
-                                                           : D2D1::ColorF(0.11f, 0.24f, 0.43f, 0.10f), &brush)))
-                dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(0.0f, 0.0f, f.edge.rect.right + f.edge.rect.left,
-                    f.edge.rect.bottom + f.edge.rect.top), f.edge.radiusX + f.edge.rect.left, f.edge.radiusY + f.edge.rect.top),
-                    brush.Get(), 0.5f);
+                dc->DrawRoundedRectangle(band(hair, rim_w), rim.Get(), rim_w);
+            if (SUCCEEDED(dc->CreateSolidColorBrush(f.dark ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.24f)
+                                                           : D2D1::ColorF(0.11f, 0.24f, 0.43f, 0.12f), &brush)))
+                dc->DrawRoundedRectangle(band(0.0f, hair), brush.Get(), hair);
         } else if (SUCCEEDED(dc->CreateSolidColorBrush(f.color, &brush))) {
-            dc->DrawRoundedRectangle(f.edge, brush.Get(), 1.0f);
+            dc->DrawRoundedRectangle(band(0.0f, 1.0f), brush.Get(), 1.0f);
         }
+        dc->PopLayer();
     }
     g_own_corner_frame = {};
     const HRESULT hr = dc->EndDraw();

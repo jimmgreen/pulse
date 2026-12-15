@@ -417,6 +417,70 @@ public:
     }
 };
 
+// 库的 lg::Segmented，带它自己的标签（库的字、字色随液滴覆盖过渡、悬停提亮）。宿主仍管
+// 命中测试与选中值；这里把指针悬停 / 按下原样喂给控件，选中值变了就在新项上补一次按下
+// 松开，让液滴按库的弹簧“流”过去（前沿先到、后沿跟上），而不是瞬移。
+class LiveSegmented final : public lg::Segmented {
+public:
+    std::wstring labels;
+    void Reset(std::wstring_view joined, int position, lg::Rect rect) {
+        if (hovering_ || holding_) OnMouseLeave();
+        hovering_ = holding_ = false;
+        Clear();
+        labels.assign(joined);
+        size_t from = 0;
+        while (from <= labels.size()) {
+            const size_t at = labels.find(L'\n', from);
+            const size_t end = at == std::wstring::npos ? labels.size() : at;
+            Item(std::wstring_view(labels).substr(from, end - from));
+            if (at == std::wstring::npos) break;
+            from = at + 1;
+        }
+        Select(position);
+        Arrange(rect);
+        TickMotion(0.0f);
+    }
+    // 返回 1 = 弹簧还在动，2 = 静止但指针在上面（指针动了要重画）。
+    int Frame(lg::Painter& painter, const lg::Theme& theme, lg::Rect rect, bool enabled, int position,
+              bool has_pointer, lg::Point pointer, bool button_down, float font, float dt) {
+        Enabled(enabled);
+        LabelSize(font);
+        Measure({rect.w, rect.h}, theme);
+        Arrange(rect);
+        const lg::Point local{pointer.x - rect.x, pointer.y - rect.y};
+        const bool inside = has_pointer && enabled && local.x >= 0.0f && local.y >= 0.0f &&
+                            local.x < rect.w && local.y < rect.h;
+        if (inside) {
+            hovering_ = true;
+            OnMouseMove(local, button_down ? 1u : 0u);
+            // 真实的按下 / 松开：库的液滴按下就鼓起并开始流向这一项（与画廊一致）。
+            if (button_down && !was_down_ && !holding_) { OnMouseDown(local, 1u); holding_ = true; }
+            if (!button_down && holding_) { OnMouseUp(local, 0u); holding_ = false; }
+        } else if (hovering_) {
+            OnMouseLeave();
+            hovering_ = holding_ = false;
+        }
+        was_down_ = button_down;
+        if (!holding_ && position != Selected()) {
+            // 宿主换了选中项（键盘、设置同步，或点击落在别处才提交）：在那一项上按一下松开，
+            // 库自己按弹簧演过去。
+            const int n = static_cast<int>(std::count(labels.begin(), labels.end(), L'\n') + 1);
+            const float pad = 7.0f;   // kMargin 4 + Pad 3
+            const float cell = (rect.w - 2.0f * pad) / static_cast<float>(n);
+            const lg::Point at{pad + cell * (static_cast<float>(position) + 0.5f), rect.h * 0.5f};
+            OnMouseDown(at, 1u);
+            OnMouseUp(at, 0u);
+            if (hovering_ && inside) OnMouseMove(local, 0u);
+        }
+        const bool moving = TickMotion(dt);
+        lg::Segmented::Prepare(painter, theme);
+        lg::Segmented::Draw(painter, theme);
+        return moving ? 1 : hovering_ ? 2 : 0;
+    }
+private:
+    bool hovering_ = false, holding_ = false, was_down_ = false;
+};
+
 // 帧泵：动画中的窗口每 15 ms 重画一次；只是悬停（弹簧已落定）时只盯着指针，指针动了才重画。
 struct FramePump {
     struct Entry {
@@ -630,6 +694,37 @@ struct PulseGlassControls::Impl final : lg::rt::Host {
     };
     LiveSlot live[kLive];
 
+    static constexpr int kSegs = 16;
+    struct SegSlot {
+        LiveSegmented* control = nullptr;
+        lg::Rect rect{};
+        bool used = false;
+        double t = 0.0;
+        HWND hwnd = nullptr;
+    };
+    SegSlot segs[kSegs];
+    int FindSeg(const lg::Rect& r, std::wstring_view labels) const {
+        int best = -1;
+        float best_d = 1e9f;
+        for (int i = 0; i < kSegs; ++i) {
+            if (!segs[i].used || segs[i].control->labels != labels) continue;
+            const lg::Rect& o = segs[i].rect;
+            const float dx = o.x - r.x, dy = o.y - r.y;
+            if (std::fabs(dx) > 6.0f || std::fabs(dy) > 6.0f || std::fabs(o.w - r.w) > 12.0f) continue;
+            const float d = dx * dx + dy * dy;
+            if (d < best_d) { best_d = d; best = i; }
+        }
+        return best;
+    }
+    int AllocSeg() {
+        int pick = 0;
+        for (int i = 0; i < kSegs; ++i) {
+            if (!segs[i].used) return i;
+            if (segs[i].t < segs[pick].t) pick = i;
+        }
+        return pick;
+    }
+
     int FindLive(const lg::Rect& r) const {
         int best = -1;
         float best_d = 1e9f;
@@ -658,6 +753,10 @@ struct PulseGlassControls::Impl final : lg::rt::Host {
 
     explicit Impl(lg::StackPanel& owner) : root(owner) {
         for (auto& slot : live) slot.button = &root.Add<LiveButton>();
+        for (auto& slot : segs) {
+            slot.control = &root.Add<LiveSegmented>();
+            slot.control->SizeClass(lg::GlassSize::Medium).FillWidth(true);
+        }
         check.SizeClass(lg::CheckboxSize::Small);
         radio.Item(L"").SizeClass(lg::CheckboxSize::Small);
         toggle.SizeClass(lg::SwitchSize::Small);
@@ -831,6 +930,41 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
         return true;
     case GlassWidget::Segmented: {
         if (stops < 2 || stops > 4 || position < 0.0f || position >= static_cast<float>(stops)) return false;
+        if (!label.empty()) {
+            // 带标签：整只库控件（玻璃液滴、库的字与字色、悬停、流动动画）都由库来画，
+            // 宿主不再在上面叠自己的字和悬停块。label 是以 \n 分隔的各段文字。
+            const lg::Rect box{rect.x - 4.0f, rect.y - 4.0f, rect.w + 8.0f, rect.h + 8.0f};
+            int slot = c.FindSeg(box, label);
+            const double now = NowSeconds();
+            if (slot < 0) {
+                slot = c.AllocSeg();
+                c.segs[slot].used = true;
+                c.theme.motion_scale = 0.0f;
+                c.segs[slot].control->Material(material);
+                c.segs[slot].control->Reset(label, static_cast<int>(position), box);
+                c.segs[slot].t = now;
+            }
+            auto& sl = c.segs[slot];
+            const float dt = static_cast<float>(std::clamp(now - sl.t, 0.0, 0.05));
+            sl.t = now;
+            sl.rect = box;
+            lg::Point ptr{};
+            HWND top = nullptr;
+            const bool has_ptr = PointerUnits(painter, &top, &ptr);
+            if (has_ptr) sl.hwnd = top;
+            // 宿主把 Segmented 统一缩放成 36 单位高：标签按真实 12.5 DIP 换算回单位。
+            static const float ws = (std::max)(1.0f, static_cast<float>(pulse::compat::MonitorDpi(
+                                        MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY))) / 96.0f);
+            const float k = painter.Scale() > 0.0f ? painter.Scale() / ws : 1.0f;
+            const bool down = (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000) != 0;
+            sl.control->Material(material);
+            c.theme.motion_scale = SystemMotion();
+            const int live_state = sl.control->Frame(painter, c.theme, box, state.enabled, static_cast<int>(position),
+                                                     has_ptr, ptr, down, 12.5f / k, dt);
+            c.theme.motion_scale = 0.0f;
+            if (live_state) RequestFrame(sl.hwnd, live_state == 1);
+            return true;
+        }
         auto& control = stops == 2 ? c.pair : stops == 3 ? c.triple : c.quad;
         control.Material(material);
         // The kit reserves 4 DIP around its track. Pulse hit tests use the track itself.

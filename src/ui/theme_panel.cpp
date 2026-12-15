@@ -251,10 +251,13 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
     {
         const auto& tabs = theme_tab_rc_;
         const auto bar = D2D1::RectF(tabs[0].left, tabs[0].top, tabs.back().right, tabs[0].bottom);
+        // 玻璃里整条标签页就是库的 lg::Segmented：液滴、字、字色、悬停和流动动画全归库。
+        std::wstring joined;
+        for (int i = 0; i < kTabCount; ++i) joined += (i ? L"\n" : L"") + l10n::Get(kTabs[i]);
         const bool whole = glass && painter_.Glass().Widget(GlassWidget::Segmented, bar, {}, {},
-                                                            static_cast<float>(theme_state_.tab), 3);
+                                                            static_cast<float>(theme_state_.tab), 3, joined);
         if (!whole) painter_.DrawSegmentedTrack(bar);
-        for (int i = 0; i < kTabCount; ++i) {
+        for (int i = 0; i < kTabCount && !whole; ++i) {
             fluent::SegmentedItemSpec item{};
             item.bounds = tabs[static_cast<size_t>(i)];
             const std::wstring text = l10n::Get(kTabs[i]);
@@ -420,10 +423,14 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
             const auto& rcs = tune_rc_[static_cast<size_t>(r)];
             const int options = TuneOptions(r);
             const auto track = D2D1::RectF(rcs[0].left, top, rcs[static_cast<size_t>(options-1)].right, top + kSegDip*s);
+            // 有禁用项的行仍由 Pulse 画字（库的分段控件没有单项禁用）。
+            std::wstring joined;
+            if (theme_state_.tune_disabled[static_cast<size_t>(r)] == 0)
+                for (int k = 0; k < options; ++k) joined += (k ? L"\n" : L"") + l10n::Get(kTuneText[r][k]);
             const bool whole = glass && painter_.Glass().Widget(GlassWidget::Segmented, track, {}, {},
-                static_cast<float>(theme_state_.tune[r]), options);
+                static_cast<float>(theme_state_.tune[r]), options, joined);
             if (!whole) painter_.DrawSegmentedTrack(track);
-            for (int k = 0; k < options; ++k) {
+            for (int k = 0; k < options && !(whole && !joined.empty()); ++k) {
                 fluent::SegmentedItemSpec item{};
                 item.bounds = rcs[static_cast<size_t>(k)];
                 const std::wstring text = l10n::Get(kTuneText[r][k]);

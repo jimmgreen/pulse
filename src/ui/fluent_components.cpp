@@ -1349,8 +1349,8 @@ void Painter::DrawTextFieldFrame(const D2D1_RECT_F& bounds, const ControlState& 
             ? (dark_ ? RgbaF(0x131822, 0.88f) : RgbaF(0xF6F8FC, 0.92f))
             : frosted;
         if (edit_layer_fill) *edit_layer_fill = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
-        // Focus is the accent bar below, as on solid surfaces; a full accent
-        // outline around a translucent plate looked like a thin wire box.
+        // Focus is a brighter hairline and rim (no accent bar: that is the
+        // Fluent look, not liquid glass).
         const D2D1_COLOR_F border = dark_ ? RgbaF(0xFFFFFF, !state.enabled ? 0.09f : state.focused ? 0.22f : 0.16f)
                                           : RgbaF(0x0B1018, !state.enabled ? 0.08f : state.focused ? 0.16f : 0.12f);
         if (fill.a > 0.0f) FillRoundedRect(bounds, radius, fill);
@@ -1358,17 +1358,9 @@ void Painter::DrawTextFieldFrame(const D2D1_RECT_F& bounds, const ControlState& 
         if (state.enabled && !share_glass_surface) {
             DrawGlassCapsuleSpecularRim(dc_, bounds, radius, scale_, dark_, state.focused || state.hovered);
         }
-        if (state.focused && state.enabled) {
-            const float arc = std::max(2.0f, Px(2.0f));
-            const float bowl = Px(10.0f);
-            const auto clip = D2D1::RectF(bounds.left, bounds.bottom - arc,
-                                          bounds.right, bounds.bottom);
-            dc_->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            FillRoundedRect(D2D1::RectF(bounds.left, bounds.bottom - bowl,
-                                        bounds.right, bounds.bottom),
-                            radius, theme_->accent);
-            dc_->PopAxisAlignedClip();
-        } else if (state.enabled) {
+        // 液态玻璃里聚焦不再画 Fluent 的蓝色底部指示线：聚焦只是边更亮一点、
+        // 镜面高光更强（上面的 border / SpecularRim），和库的 Field 一样。
+        if (state.enabled) {
             const auto clip = D2D1::RectF(bounds.left + 1.0f,
                                           bounds.bottom - std::max(1.5f, Px(1.5f)),
                                           bounds.right - 1.0f,
