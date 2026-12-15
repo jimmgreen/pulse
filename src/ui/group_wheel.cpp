@@ -378,12 +378,21 @@ void GroupWheel::DrawRow(ID2D1DeviceContext* dc, const Theme& theme, int index, 
     const float z = radius * (std::cos(rad) - 1.0f);
     const float k = persp / (persp - z);
     const float vs = std::cos(rad) * k;
-    const float op = std::max(0.0f, 1.0f - std::abs(d) * 0.22f) * alpha;
+    float op = std::max(0.0f, 1.0f - std::abs(d) * 0.22f) * alpha;
     if (op <= 0.01f || vs <= 0.05f) return;
     const D2D1_RECT_F drum = DrumRect();
     const float cx = (drum.left + drum.right) * 0.5f;
     const float cy = (drum.top + drum.bottom) * 0.5f;
     const float yc = cy + radius * std::sin(rad) * k;
+    // 滚到鼓边的行：被裁掉之前先淡出（行中心离边不到两个半行高就开始淡），
+    // 不再是一行压扁的字被齐刷刷切掉一半。
+    {
+        const float half = 21.0f * s * vs;
+        const float edge = std::min(yc - drum.top, drum.bottom - yc);
+        const float fade = std::clamp((edge - half * 0.25f) / (half * 1.75f), 0.0f, 1.0f);
+        op *= fade * fade * (3.0f - 2.0f * fade);
+        if (op <= 0.01f) return;
+    }
 
     D2D1_MATRIX_3X2_F base{};
     dc->GetTransform(&base);

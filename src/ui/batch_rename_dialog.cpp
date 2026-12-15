@@ -2142,7 +2142,8 @@ private:
             const bool info = ai_note_ == AiNote::Info;
             const float ny = Animate(11ull << 40, y + steps_scroll_, 300.0f) - steps_scroll_;
             const D2D1_RECT_F nb = R(X(12), ny, qa_w, note_h - X(8));
-            Fill(nb, X(9), info ? pal_.ai_bg : pal_.amber_bg);
+            if (fade_ < 1 || !painter_.Glass().Widget(GlassWidget::Card, nb, {}, info ? pal_.ai_bg : pal_.amber_bg, 9.0f))
+                Fill(nb, X(9), info ? pal_.ai_bg : pal_.amber_bg);
             Ico(info ? kInfo : kWarn, nb.left + X(11), nb.top + X(10), X(14), info ? pal_.ai : pal_.amber);
             Para(note, Fmt::T12, Fmt::T12b, D2D1::RectF(nb.left + X(33), nb.top + X(9), nb.right - X(11), nb.bottom), pal_.text2, X(17));
             y += note_h;
@@ -2211,9 +2212,14 @@ private:
             const D2D1_RECT_F box = D2D1::RectF(x, pr.top + X(8), save.left - X(6), pr.top + X(36));
             Field* f = FindField(kPresetField, 0);
             const bool focus = f && GetFocus() == f->hwnd;
-            Fill(box, X(7), pal_.field);
-            Stroke(box, X(7), focus ? pal_.accent : pal_.field_line);
-            if (focus) Fill(D2D1::RectF(box.left + X(1), box.bottom - X(2.5f), box.right - X(1), box.bottom - X(1)), 0, pal_.accent);
+            // 与步骤里的输入框同一个库的 Field（浅凹的玻璃薄片），不再是手画的底色 + 描边。
+            fluent::ControlState field_state{};
+            field_state.focused = focus;
+            if (fade_ < 1 || !painter_.Glass().Widget(GlassWidget::Field, box, field_state, pal_.accent)) {
+                Fill(box, X(7), pal_.field);
+                Stroke(box, X(7), focus ? pal_.accent : pal_.field_line);
+                if (focus) Fill(D2D1::RectF(box.left + X(1), box.bottom - X(2.5f), box.right - X(1), box.bottom - X(1)), 0, pal_.accent);
+            }
             if (f) {
                 f->want = box;
                 f->want_visible = true;
@@ -2345,11 +2351,22 @@ private:
             const D2D1_RECT_F card = R(l, y, w, X(32));
             const bool on = c_format_ == k;
             const bool hov = !busy && !on && Hov({H::CFormat, k});
-            Fill(card, X(9), on ? Mix(pal_.glass, pal_.accent_tint, 0.6f) : hov ? Mix(pal_.glass, pal_.hover, 0.5f) : pal_.glass);
-            Stroke(card, X(9), on ? pal_.accent : pal_.line, on ? X(1.5f) : X(1.0f));
             const float cx = card.left + X(10 + 8), cy = (card.top + card.bottom) * 0.5f;
-            if (on) Ring(cx, cy, X(5.5f), pal_.accent, X(5.0f));
-            else Ring(cx, cy, X(7.25f), pal_.text3, X(1.5f));
+            // 玻璃：库的列表行（悬停淡淡一层、选中是静止的中性胶囊）+ 库的 Radio，
+            // 不再是强调色底 + 蓝边的手画卡片和手画圆环。
+            fluent::ControlState row_state = StateFor({H::CFormat, k}, !busy, on);
+            fluent::ControlState dot_state = row_state;
+            dot_state.checked = on;
+            dot_state.selected = false;
+            const bool lib = fade_ >= 1 && painter_.Glass().Widget(GlassWidget::MenuItem, card, row_state) &&
+                painter_.Glass().Widget(GlassWidget::Radio, D2D1::RectF(cx - X(8), cy - X(8), cx + X(8), cy + X(8)),
+                                        dot_state, pal_.accent);
+            if (!lib) {
+                Fill(card, X(9), on ? Mix(pal_.glass, pal_.accent_tint, 0.6f) : hov ? Mix(pal_.glass, pal_.hover, 0.5f) : pal_.glass);
+                Stroke(card, X(9), on ? pal_.accent : pal_.line, on ? X(1.5f) : X(1.0f));
+                if (on) Ring(cx, cy, X(5.5f), pal_.accent, X(5.0f));
+                else Ring(cx, cy, X(7.25f), pal_.text3, X(1.5f));
+            }
             const float lx = card.left + X(10 + 16 + 10), rx = card.right - X(10);
             const float lw = Text(S(formats[k]), Fmt::T13, D2D1::RectF(lx, card.top, rx, card.bottom), pal_.text);
             const float ex = lx + lw + X(10);
@@ -2394,8 +2411,11 @@ private:
         const float pw = w - X(11 + 15 + 9 + 11);
         const float ph = Para(privacy, Fmt::T12, Fmt::T12b, D2D1::RectF(0, 0, pw, 0), pal_.text2, X(16.5f), false);
         const D2D1_RECT_F card = R(l, y, w, ph + X(18));
-        Fill(card, X(9), pal_.amber_bg);
-        Stroke(card, X(9), pal_.amber_line);
+        // 库的着色卡片（琥珀色一层玻璃），不再是手画的底色 + 描边。
+        if (fade_ < 1 || !painter_.Glass().Widget(GlassWidget::Card, card, {}, pal_.amber_bg, 9.0f)) {
+            Fill(card, X(9), pal_.amber_bg);
+            Stroke(card, X(9), pal_.amber_line);
+        }
         Ico(kShield, card.left + X(11), card.top + X(10), X(15), pal_.amber);
         Para(privacy, Fmt::T12, Fmt::T12b, R(card.left + X(35), card.top + X(9), pw, ph), pal_.text2, X(16.5f));
         y = card.bottom;
@@ -3105,9 +3125,13 @@ private:
             if (f) {
                 const D2D1_RECT_F box = D2D1::RectF(name.left - X(4), lt + X(1), name.right, lb - X(1));
                 const bool focus = GetFocus() == f->hwnd;
-                Fill(box, X(7), pal_.field);
-                Stroke(box, X(7), focus ? pal_.accent : pal_.field_line);
-                if (focus) Fill(D2D1::RectF(box.left + X(1), box.bottom - X(2.5f), box.right - X(1), box.bottom - X(1)), 0, pal_.accent);
+                fluent::ControlState field_state{};
+                field_state.focused = focus;
+                if (fade_ < 1 || !painter_.Glass().Widget(GlassWidget::Field, box, field_state, pal_.accent)) {
+                    Fill(box, X(7), pal_.field);
+                    Stroke(box, X(7), focus ? pal_.accent : pal_.field_line);
+                    if (focus) Fill(D2D1::RectF(box.left + X(1), box.bottom - X(2.5f), box.right - X(1), box.bottom - X(1)), 0, pal_.accent);
+                }
                 f->want = box;
                 f->want_visible = box.top >= rows_view_.top && box.bottom <= rows_view_.bottom;
             } else {
