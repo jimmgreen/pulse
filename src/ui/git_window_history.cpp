@@ -811,6 +811,7 @@ void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool h
                                D2D1::RectF(hist_search_rc_.left + 8.0f * s, hist_search_rc_.top,
                                            hist_search_rc_.left + 26.0f * s, hist_search_rc_.bottom),
                                theme.text_secondary);
+            PaintGlassEdit(hist_search_edit_);
         }
     }
 
@@ -1032,7 +1033,10 @@ void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool h
                     if (subj_right - tw < text_x0 + 80.0f * s) return;
                     fluent::TagSpec tag{};
                     tag.bounds = D2D1::RectF(subj_right - tw, y + 6.0f * s, subj_right, y + 24.0f * s);
-                    tag.text = fit(txt, tw - 8.0f * s, small_.get());
+                    // TagSpec 只存 wstring_view：fit() 的临时串必须活到 DrawTag 之后，
+                    // 否则悬空指针会读到别处的字符串（曾显示成 "Segoe UI Variable"）。
+                    const std::wstring shown = fit(txt, tw - 8.0f * s, small_.get());
+                    tag.text = shown;
                     tag.color = col;
                     tag.bordered = false;
                     painter_.DrawTag(tag);

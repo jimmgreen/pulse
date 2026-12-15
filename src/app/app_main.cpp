@@ -48,6 +48,7 @@ namespace pulse::app { bool RunMediaColumnResizeCapture(); }
 #include "../ui/edit_host.h"
 #include "../ui/dialog_glass_link.h"
 namespace pulse { void RegisterDialogGlassOwner(AppState&); }
+namespace pulse { void OpenTextDiffForTest(AppState&, const std::wstring&, const std::wstring&); }
 #include "quick_access.h"
 #include "pane_close.h"
 #include "picker_host_mode.h"
@@ -7884,6 +7885,25 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
         return exported ? 0 : 3;
     }
 #endif
+    // 测试实例的玻璃核对入口（只认 --test-instance）：
+    //   PULSE_TEST_OPEN_GIT=<页>|<仓库根>   启动后直接打开 Git 窗口（0 变更 / 1 历史 / 2 冲突）
+    //   PULSE_TEST_OPEN_DIFF=<左>|<右>      启动后直接打开两份文本的对比窗口
+    if (state.isolatedTest) {
+        auto split_env = [](const wchar_t* name, std::wstring& a, std::wstring& b) {
+            wchar_t buf[2048]{};
+            const DWORD n = GetEnvironmentVariableW(name, buf, 2048);
+            if (n == 0 || n >= 2048) return false;
+            const std::wstring v(buf, n);
+            const size_t bar = v.find(L'|');
+            if (bar == std::wstring::npos) return false;
+            a = v.substr(0, bar);
+            b = v.substr(bar + 1);
+            return !b.empty();
+        };
+        std::wstring a, b;
+        if (split_env(L"PULSE_TEST_OPEN_GIT", a, b)) OpenGitSourceControlTab(state, b, _wtoi(a.c_str()));
+        if (split_env(L"PULSE_TEST_OPEN_DIFF", a, b)) pulse::OpenTextDiffForTest(state, a, b);
+    }
     MSG msg{};
     BOOL ret;
     while ((ret = GetMessageW(&msg, nullptr, 0, 0)) != 0) {

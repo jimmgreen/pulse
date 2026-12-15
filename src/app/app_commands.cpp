@@ -966,6 +966,12 @@ void TrayOpenTextDiff(AppState& s) {
     s.textDiff->Show(s.hwnd, paths[0], paths[1], s.darkMode, s.accentColor);
 }
 
+// 测试实例用（PULSE_TEST_OPEN_DIFF）：不经过暂存架，直接比较两份文件。
+void OpenTextDiffForTest(AppState& s, const std::wstring& left, const std::wstring& right) {
+    if (!s.textDiff) s.textDiff = std::make_unique<ui::TextDiffWindow>();
+    s.textDiff->Show(s.hwnd, left, right, s.darkMode, s.accentColor);
+}
+
 // Shelf ⋯ menu; also the tray's
 // right-click menu. ZIP and rename are shelf buttons now.
 void ShowTrayBatchMenu(AppState& s, POINT screen_pt) {

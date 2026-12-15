@@ -1524,7 +1524,7 @@ void GitWindow::SyncChildEditsVisibility() {
         ShowWindow(h, show ? SW_SHOWNOACTIVATE : SW_HIDE);
         if (show) {
             PresentChildEdit(compositor_, compositor_.TextFormat(), ColorFromRef(EditTextColor(dark_)),
-                             ColorFromRef(EditBackColor(dark_)), h);
+                             EditBack(), h);
         }
     };
     toggle(edit_, active_tab_ == GitViewTab::Changes);
@@ -1587,7 +1587,7 @@ void GitWindow::LayoutEdits() {
         const int bh = (std::max)(16, static_cast<int>(std::lround(rc.bottom - rc.top - 2.0f * inset_y)));
         SetWindowPos(h, HWND_TOP, x, y, w, bh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         PresentChildEdit(compositor_, compositor_.TextFormat(), ColorFromRef(EditTextColor(dark_)),
-                         ColorFromRef(EditBackColor(dark_)), h);
+                         EditBack(), h);
     };
 
     place(edit_, field_, 10.0f * scale_, 7.0f * scale_, active_tab_ == GitViewTab::Changes);
@@ -2303,6 +2303,7 @@ void GitWindow::Render() {
             } else {
                 painter_.DrawTextFieldFrame(field_, field, true);
             }
+            PaintGlassEdit(edit_);
 
             if (suggest_rc_.right > suggest_rc_.left) {
                 text_at(Str(Sid::GitSuggestLabel),
@@ -2926,11 +2927,33 @@ void GitWindow::Render() {
 // ---------------------------------------------------------------------------
 // Messages & Edit subclasses
 
+D2D1_COLOR_F GitWindow::EditBack() {
+    return ColorFromRef(EditBackColor(dark_));
+}
+
+// 液态玻璃下输入框不再铺一块不透明底（浅色是白方块、深色是黑块）：和菜单筛选框一样改成
+// 「父窗口代画」——原生 EDIT 只管输入法 / 选区 / 撤销，文字和光标由本窗口画在玻璃输入框上。
+void GitWindow::PaintGlassEdit(HWND h) {
+    if (!h || !IsWindowVisible(h)) return;
+    if (!painter_.Glass().Active()) {
+        if (IsChildEditParentPainted(h)) SetChildEditParentPainted(h, false);
+        return;
+    }
+    if (!IsChildEditParentPainted(h) && !SetChildEditParentPainted(h, true)) return;
+    RECT r{};
+    GetWindowRect(h, &r);
+    MapWindowPoints(nullptr, hwnd_, reinterpret_cast<POINT*>(&r), 2);
+    if (!DrawPulsePaintedChildEdit(compositor_, compositor_.TextFormat(), ColorFromRef(EditTextColor(dark_)),
+                                   D2D1::ColorF(0, 0, 0, 0), h,
+                                   D2D1::RectF(float(r.left), float(r.top), float(r.right), float(r.bottom))))
+        SetChildEditParentPainted(h, false);
+}
+
 LRESULT CALLBACK GitWindow::EditProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, UINT_PTR, DWORD_PTR ref) {
     auto* self = reinterpret_cast<GitWindow*>(ref);
     if (!self) return DefSubclassProc(hwnd, msg, wparam, lparam);
     const D2D1_COLOR_F fore = ColorFromRef(EditTextColor(self->dark_));
-    const D2D1_COLOR_F back = ColorFromRef(EditBackColor(self->dark_));
+    const D2D1_COLOR_F back = self->EditBack();
     IDWriteTextFormat* format = self->compositor_.TextFormat();
     switch (msg) {
     case WM_GETDLGCODE:
@@ -3003,7 +3026,7 @@ LRESULT CALLBACK GitWindow::SubEditProc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
     auto* self = reinterpret_cast<GitWindow*>(ref);
     if (!self) return DefSubclassProc(hwnd, msg, wparam, lparam);
     const D2D1_COLOR_F fore = ColorFromRef(EditTextColor(self->dark_));
-    const D2D1_COLOR_F back = ColorFromRef(EditBackColor(self->dark_));
+    const D2D1_COLOR_F back = self->EditBack();
     IDWriteTextFormat* format = self->compositor_.TextFormat();
     switch (msg) {
     case WM_GETDLGCODE:
@@ -3204,6 +3227,9 @@ LRESULT GitWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
     }
     case WM_CTLCOLOREDIT: {
         const HDC hdc = reinterpret_cast<HDC>(wparam);
+        // 透明呈现的两遍黑 / 白底栅格化：底色交给 matte。
+        if (SetEditRasterMatte(reinterpret_cast<HWND>(lparam), hdc, EditTextColor(dark_)))
+            return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
         SetTextColor(hdc, EditTextColor(dark_));
         SetBkColor(hdc, EditBackColor(dark_));
         return reinterpret_cast<LRESULT>(EditBackBrush(edit_brush_));

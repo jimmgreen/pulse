@@ -243,6 +243,8 @@ private:
     };
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
+    D2D1_COLOR_F EditBack();
+    void PaintGlassEdit(HWND edit);  // 玻璃下由本窗口代画子 EDIT（透明底）
     static LRESULT CALLBACK EditProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, UINT_PTR, DWORD_PTR ref);
     static LRESULT CALLBACK SubEditProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR ref);
     LRESULT HandleMessage(UINT message, WPARAM wparam, LPARAM lparam);
