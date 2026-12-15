@@ -351,5 +351,15 @@ int wmain(int argc, wchar_t** argv){
         check(ended && routed_id == kCtxIdFirst + 7 && empty(),
               "early WM_CTX_INVOKE while thread_id==0 queues and executes once session initializes");
     }
+    {
+        pulse::shell::CtxHandlerDesc d{};
+        d.clsid_text = L"{9179176E-B763-3200-8500-BB1B90B3D5DE}";
+        check(UnsafeSharedMenuHandler(d), "360Zip mixed-case registration rejected");
+        CLSIDFromString(d.clsid_text.c_str(), &d.clsid);
+        d.clsid_text.clear();
+        check(UnsafeSharedMenuHandler(d), "360Zip binary CLSID rejected");
+        ++d.clsid.Data1;
+        check(!UnsafeSharedMenuHandler(d), "unrelated extension retained");
+    }
     CloseHandle(entered);CloseHandle(release_query);return failures?1:0;
 }

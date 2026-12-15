@@ -1846,6 +1846,14 @@ bool SessionCloseRequested(uint32_t sid) {
     return it == g_ctx_sessions.end() || it->second.close_requested;
 }
 
+// 360ZipExt64 can corrupt the shared host heap. An STA or SEH boundary
+// cannot contain that damage. Reject before scheduling any COM activation.
+bool UnsafeSharedMenuHandler(const pulse::shell::CtxHandlerDesc& desc) {
+    constexpr CLSID zip = {0x9179176e,0xb763,0x3200,{0x85,0x00,0xbb,0x1b,0x90,0xb3,0xd5,0xde}};
+    return IsEqualCLSID(desc.clsid, zip) ||
+        _wcsicmp(desc.clsid_text.c_str(), L"{9179176e-b763-3200-8500-bb1b90b3d5de}") == 0;
+}
+
 struct HandlerWorker {
     HandlerWorker() = default;
     HandlerWorker(const HandlerWorker&) = delete;
@@ -2198,6 +2206,11 @@ DWORD CtxSessionThreadImpl(LPVOID param, const CtxSessionApi& api = {}) {
             handlers.insert(slot, std::move(native));
         }
     }
+    const bool guarded = std::any_of(handlers.begin(), handlers.end(), UnsafeSharedMenuHandler);
+    if (guarded) {
+        handlers.erase(std::remove_if(handlers.begin(), handlers.end(), UnsafeSharedMenuHandler), handlers.end());
+        api.log(L"context menu: skipped incompatible 360Zip handler in shared host");
+    }
     if (handlers.size() > MAXIMUM_WAIT_OBJECTS)
         handlers.resize(MAXIMUM_WAIT_OBJECTS);
 
@@ -2435,7 +2448,8 @@ DWORD CtxSessionThreadImpl(LPVOID param, const CtxSessionApi& api = {}) {
         pump_session_messages();
         if (!selected_partial) items = collect_items(statuses);
     } else {
-        const HRESULT fallback_hr = api.fallback(*data, &fallback_menu, &fallback_hmenu, items);
+        // A composite fallback can silently reactivate the rejected extension.
+        const HRESULT fallback_hr = guarded ? S_FALSE : api.fallback(*data, &fallback_menu, &fallback_hmenu, items);
         ContextDiagnostic(sid, L"fallback hr=" + std::to_wstring(static_cast<unsigned long>(fallback_hr)));
     }
 
