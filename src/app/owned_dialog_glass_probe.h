@@ -9,6 +9,7 @@
 #include "app_hosted_edit.h"
 #include "app_commands.h"
 #include "../ui/toolbar_picker.h"
+#include "staging_shelf_controller.h"
 namespace pulse::ui { HWND ProbeToolbarPicker(const wchar_t*, POINT*, const wchar_t*); }
 #include <thread>
 void Render(pulse::AppState&);
@@ -201,6 +202,106 @@ static int RunOwnedDialogGlassProbe(pulse::AppState& s, const std::filesystem::p
             }
             s.quickPreview->Close();
             pump(10);
+        }
+        // The media previews over a fixture folder (photos with the filmstrip gallery, a PDF with an
+        // outline, audio, video), light and dark: the window and the screen around it.
+        auto grab=[](RECT r, const std::filesystem::path& bmpPath) {
+            const int cw=r.right-r.left, ch=r.bottom-r.top;
+            HDC screen=GetDC(nullptr); HDC mem=CreateCompatibleDC(screen);
+            BITMAPINFO bi{}; bi.bmiHeader={sizeof(BITMAPINFOHEADER),cw,-ch,1,32,BI_RGB};
+            void* bits=nullptr; HBITMAP bmp=CreateDIBSection(screen,&bi,DIB_RGB_COLORS,&bits,nullptr,0);
+            HGDIOBJ old=SelectObject(mem,bmp); BitBlt(mem,0,0,cw,ch,screen,r.left,r.top,SRCCOPY|CAPTUREBLT);
+            SelectObject(mem,old);
+            if (FILE* f=_wfopen(bmpPath.c_str(),L"wb")) {
+                const DWORD size=static_cast<DWORD>(cw)*ch*4;
+                BITMAPFILEHEADER fh{0x4D42,static_cast<DWORD>(sizeof(BITMAPFILEHEADER)+sizeof(BITMAPINFOHEADER)+size),0,0,
+                                    static_cast<DWORD>(sizeof(BITMAPFILEHEADER)+sizeof(BITMAPINFOHEADER))};
+                fwrite(&fh,sizeof(fh),1,f); fwrite(&bi.bmiHeader,sizeof(BITMAPINFOHEADER),1,f); fwrite(bits,size,1,f); fclose(f);
+            }
+            DeleteObject(bmp); DeleteDC(mem); ReleaseDC(nullptr,screen);
+        };
+        const auto fixture=out.parent_path()/L"qpfix";
+        if (std::filesystem::exists(fixture)) {
+            NavigateTo(s,fixture.wstring());
+            for (int i=0;i<160;++i) { tab=ActiveTab(s); if (tab && tab->EntryCount()>=6) break; pump(1); Render(s); }
+            tab=ActiveTab(s);
+            probe.log<<"qpfix entries="<<(tab?tab->EntryCount():0)<<std::endl;
+            const wchar_t* kinds[4]={L".jpg",L".pdf",L".wav",L".mp4"};
+            const wchar_t* names[4]={L"qp-gallery-",L"qp-pdf-",L"qp-audio-",L"qp-video-"};
+            for (int k=0;k<4 && tab;++k) for (int pass=0;pass<2;++pass) {
+                const int row=find(kinds[k]);
+                if (row<0) { probe.log<<"qp media "<<k<<" missing"<<std::endl; continue; }
+                s.darkMode=pass==1;
+                for (int i=0;i<4;++i) Render(s);
+                tab->selected_index=row;
+                for (int i=0;i<80 && s.quickPreview->visible();++i) pump(1);   // the last preview's close animation
+                ToggleQuickPreview(s);
+                for (int tries=0;tries<3 && !s.quickPreview->visible();++tries) { pump(20); ToggleQuickPreview(s); }
+                probe.log<<"qp media "<<k<<" toggled="<<s.quickPreview->visible()<<std::endl;
+                if (!s.quickPreview->visible()) {
+                    ui::QuickPreviewItem item;
+                    if (QuickPreviewItemForRow(s,*tab,row,item)) OpenQuickPreview(s,item,false);
+                }
+                pump(k==3?120:90);
+                // The immersive chrome (filmstrip, arrows, playback bar) shows while the pointer moves over
+                // the window: a posted move (no real input) wakes it for the shot.
+                if (HWND w=FindWindowW(L"Pulse.QuickPreview",nullptr); w && IsWindowVisible(w)) {
+                    RECT c{}; GetClientRect(w,&c);
+                    for (int i=0;i<24;++i) {
+                        PostMessageW(w,WM_MOUSEMOVE,0,MAKELPARAM(c.right/2+(i&1),c.bottom*11/20));
+                        pump(1);
+                    }
+                    pump(16);
+                }
+                const auto png=out/(std::wstring(names[k])+(pass?L"dark.png":L"light.png"));
+                probe.log<<"qp media "<<k<<" pass="<<pass<<" saved="<<s.quickPreview->SaveSnapshot(png.c_str())<<std::endl;
+                if (HWND w=FindWindowW(L"Pulse.QuickPreview",nullptr); w && IsWindowVisible(w)) {
+                    SetWindowPos(w,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE); pump(16);
+                    RECT r{}; GetWindowRect(w,&r); InflateRect(&r,24,24);
+                    auto bmpPath=png; bmpPath.replace_extension(L".screen.bmp"); grab(r,bmpPath);
+                }
+                s.quickPreview->Close();
+                pump(10);
+            }
+            // The tray: the sidebar shelf, its expanded list, the drop layer; then the floating shelf.
+            std::vector<std::wstring> files;
+            for (const auto& e : std::filesystem::directory_iterator(fixture))
+                if (e.is_regular_file() && files.size()<5) files.push_back(e.path().wstring());
+            s.tray.Clear(); s.tray.Collect(files,false);
+            RECT owner{}; GetWindowRect(s.hwnd,&owner);
+            for (int pass=0;pass<2;++pass) {
+                s.darkMode=pass==1;
+                const wchar_t* tail=pass?L"-dark.png":L".png";
+                s.trayView.open=false;
+                for (int i=0;i<40;++i) { Render(s); pump(1); }
+                probe.log<<"tray compact saved="<<s.compositor.SaveSnapshot((out/(std::wstring(L"tray-compact")+tail)).c_str())<<std::endl;
+                s.trayView.open=true; s.trayView.opened_at=GetTickCount64()-4000;
+                for (int i=0;i<40;++i) { Render(s); pump(1); }
+                probe.log<<"tray open saved="<<s.compositor.SaveSnapshot((out/(std::wstring(L"tray-open")+tail)).c_str())<<std::endl;
+                s.trayView.open=false;
+                s.dragFilesOver=true; s.dropTray=true;
+                for (int i=0;i<40;++i) { Render(s); pump(1); }
+                probe.log<<"tray drop saved="<<s.compositor.SaveSnapshot((out/(std::wstring(L"tray-drop")+tail)).c_str())<<std::endl;
+                s.dragFilesOver=false; s.dropTray=false;
+                for (int i=0;i<10;++i) { Render(s); pump(1); }
+            }
+            if (!StagingShelfVisible(s)) StartStagingShelf(s);
+            for (int pass=0;pass<2;++pass) {
+                s.darkMode=pass==1;
+                for (int expanded=0;expanded<2;++expanded) {
+                    const POINT at{owner.left+160,owner.top+140};
+                    StagePathsToShelf(s,files,10,false);
+                    ShowStagingShelf(s,at,expanded==1);
+                    for (int i=0;i<40;++i) { Render(s); pump(1); }
+                    const RECT r{at.x-60,at.y-60,at.x+520,at.y+700};
+                    grab(r,out/(std::wstring(expanded?L"shelf-open":L"shelf-compact")+(pass?L"-dark.screen.bmp":L".screen.bmp")));
+                    probe.log<<"shelf "<<expanded<<" pass="<<pass<<" visible="<<StagingShelfVisible(s)<<std::endl;
+                    if (StagingShelfVisible(s)) ToggleStagingShelf(s);
+                    pump(12);
+                }
+            }
+            s.tray.Clear();
+            for (int i=0;i<6;++i) Render(s);
         }
         s.darkMode=dark_before;
     }

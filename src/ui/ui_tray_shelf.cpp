@@ -15,6 +15,7 @@
 #include "ui_renderer.h"
 #include "ui_renderer_internal.h"
 #include "shelf_shared.h"
+#include "glass_segments.h"
 #include "window_glass_theme.h"
 #include "../common/localization.h"
 #include "../common/text_format.h"
@@ -449,18 +450,23 @@ void MainRenderer::DrawTrayShelfLayer(const WindowViewModel& vm, int stage, cons
         const bool button_hot = hot(TrayShelfHit::Dock);
         const D2D1_RECT_F box = g.strip_box;
         const float r = ShelfCap(box);
-        fill(box, r, docking ? acc_soft : surface);
-        if (docking)
+        // LiquidGlassUI DropZone basin (as the hint strip); docking pours in the accent liquid.
+        fill(box, r, docking && !lg_kit ? acc_soft : surface);
+        if (lg_kit && DrawShelfBasin(&glass_style_, box, r, s, docking ? 0.15f : 0.0f, docking ? 1.0f : 0.0f, p.acc)) {
+        } else if (docking) {
             dc->DrawRoundedRectangle(D2D1::RoundedRect(inset(box, 0.5f * s), r, r), B(p.acc2), s);
-        else
+        } else {
             dc->DrawRoundedRectangle(D2D1::RoundedRect(inset(box, 0.5f * s), r, r), B(line), s, dash.get());
+        }
         dc->FillEllipse(D2D1::Ellipse(center(g.float_dot), 3.5f * s, 3.5f * s),
                         B(D2D1::ColorF(d.active_shelf_color)));
         const std::wstring name = d.active_shelf_name.empty() ? l10n::Get(StringId::TrayShelfTitle)
                                                               : d.active_shelf_name;
         ShelfText(compositor_, ShelfFormat(4), B(docking ? p.acc2 : p.sub),
                   Fill(l10n::Get(StringId::ShelfFloatedNameFormat), L"{name}", name), g.float_text);
-        if (button_hot && !docking) fill(g.float_dock, ShelfCap(g.float_dock), p.ib_hot);
+        if (!docking && !(lg_kit && glass_style_.Widget(GlassWidget::Quiet, g.float_dock, {.hovered = button_hot})) &&
+            button_hot)
+            fill(g.float_dock, ShelfCap(g.float_dock), p.ib_hot);
         DrawShelfIcon(dc, B(docking || button_hot ? p.acc2 : p.faint), ShelfIcon::DockIn, g.float_dock, 13.0f * s);
         return;
     }
@@ -480,9 +486,11 @@ void MainRenderer::DrawTrayShelfLayer(const WindowViewModel& vm, int stage, cons
                   g.strip_hint, DWRITE_TEXT_ALIGNMENT_LEADING, glass, painter_.GlassVeilAlpha(), s);
         if (g.strip_kbd.right > g.strip_kbd.left) {
             const float kr = ShelfCap(g.strip_kbd);
-            fill(g.strip_kbd, kr, p.kbd);
-            dc->DrawRoundedRectangle(D2D1::RoundedRect(inset(g.strip_kbd, 0.5f * s), kr - 0.5f * s, kr - 0.5f * s),
-                                     B(line2), s);
+            if (!(lg_kit && glass_style_.Widget(GlassWidget::Key, g.strip_kbd, {}))) {   // lg::Kbd
+                fill(g.strip_kbd, kr, p.kbd);
+                dc->DrawRoundedRectangle(D2D1::RoundedRect(inset(g.strip_kbd, 0.5f * s), kr - 0.5f * s, kr - 0.5f * s),
+                                         B(line2), s);
+            }
             ShelfText(compositor_, ShelfFormat(6), B(p.sub), l10n::Get(StringId::TrayStripKbd), g.strip_kbd,
                       DWRITE_TEXT_ALIGNMENT_CENTER, glass, painter_.GlassVeilAlpha(), s);
         }
@@ -537,16 +545,23 @@ void MainRenderer::DrawTrayShelfLayer(const WindowViewModel& vm, int stage, cons
         // Shelf chips: drop straight into another shelf, or a new one.
         if (!g.drop_chips.empty()) {
             const float y = g.drop_chip_row.top;
-            dc->DrawLine(D2D1::Point2F(box.left + 1.5f * s, y), D2D1::Point2F(box.right - 1.5f * s, y),
-                         B(Alpha(tint, 0.30f)), s, dash.get());
+            if (!(lg_kit && glass_style_.Widget(GlassWidget::Divider,
+                    D2D1::RectF(box.left + 12.0f * s, y - 1.0f * s, box.right - 12.0f * s, y + 1.0f * s), {})))
+                dc->DrawLine(D2D1::Point2F(box.left + 1.5f * s, y), D2D1::Point2F(box.right - 1.5f * s, y),
+                             B(Alpha(tint, 0.30f)), s, dash.get());
             for (size_t k = 0; k < g.drop_chips.size(); ++k) {
                 const D2D1_RECT_F c = g.drop_chips[k];
                 const int target = g.drop_chip_target[k];
                 const bool chip_hot = d.drop_hover_target == target;
                 const float cr = (c.bottom - c.top) * 0.5f;
-                fill(c, cr, chip_hot ? acc_soft : surface);
-                dc->DrawRoundedRectangle(D2D1::RoundedRect(inset(c, 0.5f * s), cr, cr),
-                                         B(chip_hot ? p.acc2 : line), s);
+                // lg::Button; the chip under the pointer is the accent-tinted list capsule.
+                if (!(lg_kit && glass_style_.Widget(chip_hot ? GlassWidget::MenuItem : GlassWidget::Button, c,
+                                                    {.hovered = chip_hot, .selected = chip_hot},
+                                                    chip_hot ? p.acc : D2D1_COLOR_F{}))) {
+                    fill(c, cr, chip_hot ? acc_soft : surface);
+                    dc->DrawRoundedRectangle(D2D1::RoundedRect(inset(c, 0.5f * s), cr, cr),
+                                             B(chip_hot ? p.acc2 : line), s);
+                }
                 float tx = c.left + 7.0f * s;
                 std::wstring label = l10n::Get(StringId::ShelfDropNewChip);
                 if (target >= 10 && static_cast<size_t>(target - 10) < d.shelves.size()) {
@@ -567,8 +582,10 @@ void MainRenderer::DrawTrayShelfLayer(const WindowViewModel& vm, int stage, cons
     if (stage == static_cast<int>(TrayStage::Open)) {
         // Only without a Floating Shelf (it hosts the expanded view otherwise).
         // LiquidGlassUI 弹出面 r24。
-        fill(rc, 24.0f * s, surface);
-        dc->DrawRoundedRectangle(D2D1::RoundedRect(inset(rc, 0.5f), 24.0f * s, 24.0f * s), B(p.edge), 1.0f);
+        if (!(lg_kit && glass_style_.Widget(GlassWidget::Menu, rc, {}, {}, 24.0f))) {   // lg::Popup
+            fill(rc, 24.0f * s, surface);
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(inset(rc, 0.5f), 24.0f * s, 24.0f * s), B(p.edge), 1.0f);
+        }
         DrawTrayOpen(vm, rc, theme);
         return;
     }
@@ -579,7 +596,8 @@ void MainRenderer::DrawTrayShelfLayer(const WindowViewModel& vm, int stage, cons
     // 卡片圆角与里面的胶囊按钮同心：按钮半径 + 按钮到卡边的距离。
     const float cr = std::min(ShelfCap(card), ShelfCap(g.split) + std::max(0.0f, g.split.left - card.left));
     const bool card_hot = IsHovered(vm, HitTestResult::TrayShelf);
-    // 0 1px 2px + 0 4px 14px -8px.
+    // LiquidGlassUI: the card is the library's card on glass. Otherwise 0 1px 2px + 0 4px 14px -8px.
+    if (!(lg_kit && glass_style_.Widget(GlassWidget::Card, card, {.hovered = card_hot}, {}, cr / s))) {
     for (int l = 0; l < 3; ++l) {
         const float k = static_cast<float>(l);
         fill(D2D1::RectF(card.left + (5.0f - 2.0f * k) * s, card.top + (3.0f + k) * s,
@@ -593,6 +611,7 @@ void MainRenderer::DrawTrayShelfLayer(const WindowViewModel& vm, int stage, cons
     else if (!glass && !dark)
         dc->DrawLine(D2D1::Point2F(card.left + cr, card.top + 1.0f), D2D1::Point2F(card.right - cr, card.top + 1.0f),
                      B(Rgba(0xFFFFFF, 0.6f)), 1.0f);
+    }
 
     const int live = std::max(0, d.total_count - d.stale_count);
     // Row 1: stack of the newest three (24x30 sheets fanned from the bottom
@@ -671,10 +690,12 @@ void MainRenderer::DrawTrayShelfLayer(const WindowViewModel& vm, int stage, cons
         const float ring = 2.0f * s;
         D2D1_COLOR_F solid = p.tray;
         solid.a = 1.0f;
-        fill(D2D1::RectF(badge.left - ring, badge.top - ring, badge.right + ring, badge.bottom + ring),
-             8.5f * s + ring, solid);
-        fill(badge, 8.5f * s, p.strong);
-        ShelfText(compositor_, ShelfFormat(5), B(solid), count, badge, DWRITE_TEXT_ALIGNMENT_CENTER);
+        if (!(lg_kit && glass_style_.Widget(GlassWidget::Count, badge, {}, p.strong, 0.0f, 0, count))) {   // lg::Badge
+            fill(D2D1::RectF(badge.left - ring, badge.top - ring, badge.right + ring, badge.bottom + ring),
+                 8.5f * s + ring, solid);
+            fill(badge, 8.5f * s, p.strong);
+            ShelfText(compositor_, ShelfFormat(5), B(solid), count, badge, DWRITE_TEXT_ALIGNMENT_CENTER);
+        }
         dc->SetTransform(old);
     }
     // Row 1: meta. "N 项 [↦ M 移动] · 片段" / sources or "⚠ N 项已被移动或删除".
@@ -718,7 +739,8 @@ void MainRenderer::DrawTrayShelfLayer(const WindowViewModel& vm, int stage, cons
     }
     // Row 1: actions. Expand / tear off show while the card is hovered; ✕ always.
     auto xb = [&](const D2D1_RECT_F& r, ShelfIcon icon, bool is_hot, float px, bool danger) {
-        if (is_hot) fill(r, ShelfCap(r), p.ib_hot);
+        if (!(lg_kit && glass_style_.Widget(GlassWidget::Quiet, r, {.hovered = is_hot})) && is_hot)
+            fill(r, ShelfCap(r), p.ib_hot);
         DrawShelfIcon(dc, B(is_hot ? (danger ? Rgba(0xD9534F) : p.strong) : p.faint), icon, r, px);
     };
     if (card_hot) {
@@ -743,6 +765,9 @@ void MainRenderer::DrawTrayShelfLayer(const WindowViewModel& vm, int stage, cons
         const D2D1_COLOR_F glyph = Alpha(ShelfClampLightness(tones.b, dark ? 0.78f : 0.0f,
                                                                         dark ? 1.0f : 0.55f), ink.a);
         const float wash = usable ? 1.0f : 0.55f;
+        const bool split_glass = lg_kit && glass_style_.Widget(GlassWidget::Split, sp, {.enabled = usable}, {},
+            hot(TrayShelfHit::ReleaseMenu) ? 1.0f : usable && hot(TrayShelfHit::Release) ? 0.0f : -1.0f);
+        if (!split_glass) {
         ComPtr<ID2D1GradientStopCollection> stops;
         ComPtr<ID2D1LinearGradientBrush> grad;
         const D2D1_GRADIENT_STOP gs[2] = {{0.0f, Alpha(tones.a, ((dark ? 0.30f : 0.17f)) * wash)},
@@ -766,6 +791,7 @@ void MainRenderer::DrawTrayShelfLayer(const WindowViewModel& vm, int stage, cons
         dc->DrawLine(D2D1::Point2F(g.dd.left, g.dd.top + 9.0f * s), D2D1::Point2F(g.dd.left, g.dd.bottom - 9.0f * s),
                      B(Alpha(ink, 0.22f)), 1.0f);
         DrawShelfIcon(dc, B(ink), ShelfIcon::Down, g.dd, 11.0f * s);
+        }
         const D2D1_RECT_F icon = D2D1::RectF(g.go.left + 10.0f * s, sp.top, g.go.left + 23.0f * s, sp.bottom);
         if (d.zipping) {
             const D2D1_POINT_2F c = center(icon);
@@ -796,8 +822,10 @@ void MainRenderer::DrawTrayShelfLayer(const WindowViewModel& vm, int stage, cons
             const float cw = MeasureTextWidth(dw, ShelfFormat(5), c) + 12.0f * s;
             const D2D1_RECT_F cb = D2D1::RectF(g.dd.left - 5.0f * s - cw, sp.top + 7.0f * s, g.dd.left - 5.0f * s,
                                                sp.bottom - 7.0f * s);
-            fill(cb, ShelfCap(cb), p.warn);
-            ShelfText(compositor_, ShelfFormat(5), B(Rgba(0x2A1800)), c, cb, DWRITE_TEXT_ALIGNMENT_CENTER);
+            if (!(lg_kit && glass_style_.Widget(GlassWidget::Count, cb, {}, p.warn, 0.0f, 0, c))) {
+                fill(cb, ShelfCap(cb), p.warn);
+                ShelfText(compositor_, ShelfFormat(5), B(Rgba(0x2A1800)), c, cb, DWRITE_TEXT_ALIGNMENT_CENTER);
+            }
             label_right = cb.left - 4.0f * s;
         }
         // Label: the verb in the regular weight, the folder name bold.
@@ -855,7 +883,8 @@ void MainRenderer::DrawShelfClip(const WindowViewModel& vm, const D2D1_RECT_F& r
     }
     const float radius = ShelfCap(rc);
     const float a = row ? (hot ? 0.30f : 0.16f) : (hot ? 0.38f : 0.24f);
-    dc->FillRoundedRectangle(D2D1::RoundedRect(rc, radius, radius), B(Alpha(p.acc, a)));
+    if (!(glass_style_.Active() && glass_style_.Widget(GlassWidget::Button, rc, {.hovered = hot})))   // lg::Button
+        dc->FillRoundedRectangle(D2D1::RoundedRect(rc, radius, radius), B(Alpha(p.acc, a)));
     const D2D1_COLOR_F ink = dark ? Rgba(0xC6CEFF) : Mix(p.acc, Rgba(0x000000), 0.2f);
     const D2D1_RECT_F ib = D2D1::RectF(rc.left + 10.0f * s, cy - 6.5f * s, rc.left + 23.0f * s, cy + 6.5f * s);
     DrawShelfIcon(dc, B(ink), ShelfIcon::Clip, ib, 13.0f * s);
@@ -906,13 +935,25 @@ void MainRenderer::DrawTrayOpen(const WindowViewModel& vm, const D2D1_RECT_F& rc
     std::wstring count = Fill(l10n::Get(StringId::TrayItemsFormat), L"{n}", std::to_wstring(d.total_count));
     if (d.total_size > 0) count += L" \u00B7 " + format::ByteSize(d.total_size, true);
     ShelfText(compositor_, ShelfFormat(1), B(p.sub), count, g.count);
-    if (hot(TrayShelfHit::Collapse)) fill(g.collapse, ShelfCap(g.collapse), p.ib_hot);
+    const bool lg_kit = glass_style_.Active();
+    if (!(lg_kit && glass_style_.Widget(GlassWidget::Quiet, g.collapse, {.hovered = hot(TrayShelfHit::Collapse)})) &&
+        hot(TrayShelfHit::Collapse))
+        fill(g.collapse, ShelfCap(g.collapse), p.ib_hot);
     DrawShelfIcon(dc, B(hot(TrayShelfHit::Collapse) ? p.strong : p.sub), ShelfIcon::Down, g.collapse, 14.0f * s);
 
     // .flt chips.
     const StringId names[4] = {StringId::TrayFilterAll, StringId::TrayFilterImages, StringId::TrayFilterDocs,
                                StringId::TrayFilterOther};
-    for (size_t i = 0; i < g.filters.size(); ++i) {
+    // The filter row is the library's lg::Segmented on the chips' own cells.
+    int filter_on = -1;
+    for (size_t i = 0; i < g.filters.size(); ++i)
+        if (g.filter_id[i] == d.filter) filter_on = static_cast<int>(i);
+    const bool filter_glass = lg_kit && !g.filters.empty() &&
+        NativeSegments(glass_style_, g.filters.data(), static_cast<int>(g.filters.size()), filter_on, [&](int i) {
+            const int f = g.filter_id[static_cast<size_t>(i)];
+            return SegmentItem{l10n::Get(names[f]) + L" " + std::to_wstring(d.filter_counts[f])};
+        });
+    for (size_t i = 0; i < g.filters.size() && !filter_glass; ++i) {
         const int f = g.filter_id[i];
         const bool on = d.filter == f;
         const bool h = hot(TrayShelfHit::Filter, f);
@@ -958,13 +999,22 @@ void MainRenderer::DrawTrayOpen(const WindowViewModel& vm, const D2D1_RECT_F& rc
             const bool h = hot(TrayShelfHit::Row, static_cast<int>(i));
             // LiquidGlassUI 列表行：胶囊 r12。
             const float row_r = std::min(ShelfCap(rr), 12.0f * s);
-            if (row.checked) fill(rr, row_r, Alpha(p.acc, dark ? 0.24f : 0.14f));
-            else if (h) fill(rr, row_r, p.ib_hot);
+            // lg::List rows: a hover wash; checked rows are the accent-tinted capsule.
+            if (lg_kit && glass_style_.Widget(GlassWidget::MenuItem, rr, {.hovered = h, .selected = row.checked},
+                                              row.checked ? p.acc : D2D1_COLOR_F{})) {
+            } else if (row.checked) {
+                fill(rr, row_r, Alpha(p.acc, dark ? 0.24f : 0.14f));
+            } else if (h) {
+                fill(rr, row_r, p.ib_hot);
+            }
             const float cy = (rr.top + rr.bottom) * 0.5f;
             // .ck 16, r5: inset ring, or filled with a check (scale 1.08).
             const float ck = (row.checked ? 8.64f : 8.0f) * s;
             const D2D1_RECT_F box = D2D1::RectF(rr.left + 16.0f * s - ck, cy - ck, rr.left + 16.0f * s + ck, cy + ck);
-            if (row.checked) {
+            const D2D1_RECT_F check = D2D1::RectF(rr.left + 8.0f * s, cy - 8.0f * s, rr.left + 24.0f * s, cy + 8.0f * s);
+            if (lg_kit && glass_style_.Widget(GlassWidget::Check, check, {.hovered = h, .checked = row.checked}, p.acc)) {
+                // lg::Checkbox
+            } else if (row.checked) {
                 fill(box, 5.0f * s, p.acc2);
                 DrawShelfIcon(dc, B(Rgba(0xFFFFFF)), ShelfIcon::Check, box, 10.0f * s);
             } else {
@@ -996,8 +1046,10 @@ void MainRenderer::DrawTrayOpen(const WindowViewModel& vm, const D2D1_RECT_F& rc
     dc->PopAxisAlignedClip();
 
     // .of: top rule, selection line, split button.
-    dc->DrawLine(D2D1::Point2F(g.footer.left, g.footer.top + 0.5f), D2D1::Point2F(g.footer.right, g.footer.top + 0.5f),
-                 B(dark ? Rgba(0xFFFFFF, 0.06f) : Rgba(0x000000, 0.07f)), 1.0f);
+    if (!(lg_kit && glass_style_.Widget(GlassWidget::Divider, D2D1::RectF(g.footer.left + 12.0f * s, g.footer.top - 0.5f * s,
+                                                                        g.footer.right - 12.0f * s, g.footer.top + 1.5f * s), {})))
+        dc->DrawLine(D2D1::Point2F(g.footer.left, g.footer.top + 0.5f), D2D1::Point2F(g.footer.right, g.footer.top + 0.5f),
+                     B(dark ? Rgba(0xFFFFFF, 0.06f) : Rgba(0x000000, 0.07f)), 1.0f);
     if (d.checked > 0) {
         std::wstring prefix = Fill(l10n::Get(StringId::TraySelectedFormat), L"{n}", std::to_wstring(d.checked));
         prefix += L" \u00B7 ";
@@ -1011,7 +1063,9 @@ void MainRenderer::DrawTrayOpen(const WindowViewModel& vm, const D2D1_RECT_F& rc
                   Fill(l10n::Get(StringId::TrayNoneCheckedFormat), L"{n}", std::to_wstring(d.live_total)), g.selinfo);
     }
     if (d.checked == 2) {
-        fill(g.cmp, ShelfCap(g.cmp), Alpha(p.acc, (hot(TrayShelfHit::Compare) || d.cmp_shown) ? 0.5f : 0.3f));
+        if (!(lg_kit && glass_style_.Widget(GlassWidget::Button, g.cmp,
+                {.hovered = hot(TrayShelfHit::Compare), .selected = d.cmp_shown})))
+            fill(g.cmp, ShelfCap(g.cmp), Alpha(p.acc, (hot(TrayShelfHit::Compare) || d.cmp_shown) ? 0.5f : 0.3f));
         ShelfText(compositor_, ShelfFormat(4), B(dark ? Rgba(0xFFFFFF) : p.strong), l10n::Get(StringId::TrayCompareThese),
                   g.cmp, DWRITE_TEXT_ALIGNMENT_CENTER);
     }
@@ -1025,6 +1079,10 @@ void MainRenderer::DrawTrayOpen(const WindowViewModel& vm, const D2D1_RECT_F& rc
         const D2D1_COLOR_F ta = ShelfClampLightness(tones.a, 0.0f, cap);
         const D2D1_COLOR_F tb = ShelfClampLightness(tones.b, 0.0f, cap);
         const D2D1_COLOR_F base = Mix(ta, tb, 0.5f);
+        // The library's split button in its accent glass (the release is this view's one action).
+        const bool split_glass = lg_kit && glass_style_.Widget(GlassWidget::Split, sp, {.enabled = usable}, p.acc,
+            hot(TrayShelfHit::ReleaseMenu) ? 1.0f : usable && hot(TrayShelfHit::Release) ? 0.0f : -1.0f, 0, L"accent");
+        if (!split_glass) {
         for (int l = 0; l < 3; ++l) {
             const float off = (3.0f + 1.5f * static_cast<float>(l)) * s;
             const float inset = (4.0f - 1.0f * static_cast<float>(l)) * s;
@@ -1055,6 +1113,8 @@ void MainRenderer::DrawTrayOpen(const WindowViewModel& vm, const D2D1_RECT_F& rc
         dc->DrawLine(D2D1::Point2F(g.dd.left, g.dd.top), D2D1::Point2F(g.dd.left, g.dd.bottom),
                      B(Rgba(0xFFFFFF, 0.22f)), 1.0f);
         DrawShelfIcon(dc, B(p.on_acc), ShelfIcon::Down, g.dd, 14.0f * s);
+        }
+        const D2D1_COLOR_F label_ink = split_glass ? (usable ? Rgba(0xFFFFFF) : p.sub) : p.on_acc;   // lg::SplitButton's accent ink
         std::wstring label = !d.target.empty()
             ? Fill(Fill(l10n::Get(d.move_mode ? StringId::TrayMoveNToFormat : StringId::TrayCopyNToFormat), L"{n}",
                         std::to_wstring(d.target_count)), L"{name}", d.target)
@@ -1063,7 +1123,7 @@ void MainRenderer::DrawTrayOpen(const WindowViewModel& vm, const D2D1_RECT_F& rc
         const float e = EaseOutBack(lt);
         const D2D1_RECT_F lr = D2D1::RectF(g.go.left + 8.0f * s, g.go.top + 6.0f * s * (1.0f - e),
                                            g.go.right - 8.0f * s, g.go.bottom + 6.0f * s * (1.0f - e));
-        ShelfText(compositor_, ShelfFormat(2), B(Alpha(p.on_acc, (usable ? 1.0f : 0.75f) * EaseOutCubic(lt))), label, lr,
+        ShelfText(compositor_, ShelfFormat(2), B(Alpha(label_ink, (usable ? 1.0f : 0.75f) * EaseOutCubic(lt))), label, lr,
                   DWRITE_TEXT_ALIGNMENT_CENTER);
         if (d.conflicts > 0 && usable) {
             const std::wstring c = Fill(l10n::Get(StringId::TrayConflictsFormat), L"{n}", std::to_wstring(d.conflicts));
@@ -1071,9 +1131,11 @@ void MainRenderer::DrawTrayOpen(const WindowViewModel& vm, const D2D1_RECT_F& rc
             const D2D1_RECT_F cb = D2D1::RectF(sp.right + 5.0f * s - cw, sp.top - 8.0f * s, sp.right + 5.0f * s,
                                                sp.top + 8.0f * s);
             const float ring = 2.5f * s;
-            fill(D2D1::RectF(cb.left - ring, cb.top - ring, cb.right + ring, cb.bottom + ring), 8.0f * s + ring, p.tray);
-            fill(cb, 8.0f * s, p.warn);
-            ShelfText(compositor_, ShelfFormat(5), B(Rgba(0x2A1800)), c, cb, DWRITE_TEXT_ALIGNMENT_CENTER);
+            if (!(lg_kit && glass_style_.Widget(GlassWidget::Count, cb, {}, p.warn, 0.0f, 0, c))) {
+                fill(D2D1::RectF(cb.left - ring, cb.top - ring, cb.right + ring, cb.bottom + ring), 8.0f * s + ring, p.tray);
+                fill(cb, 8.0f * s, p.warn);
+                ShelfText(compositor_, ShelfFormat(5), B(Rgba(0x2A1800)), c, cb, DWRITE_TEXT_ALIGNMENT_CENTER);
+            }
         }
     }
 }
@@ -1123,7 +1185,10 @@ void MainRenderer::DrawTrayCompareCard(const WindowViewModel& vm, const Theme& t
         g.box.bottom - 0.5f), r, r), B(dark ? Rgba(0xFFFFFF, 0.08f) : Rgba(0x000000, 0.10f)), 1.0f);
     const TrayCompareView& cv = d.compare;
     ShelfText(compositor_, ShelfFormat(0), B(p.strong), L"\u21C4 " + l10n::Get(StringId::TrayCompareTwo), g.title);
-    if (hot(TrayShelfHit::CardClose)) fill(g.close, ShelfCap(g.close), p.ib_hot);
+    const bool lg_kit = glass_style_.Active();
+    if (!(lg_kit && glass_style_.Widget(GlassWidget::Quiet, g.close, {.hovered = hot(TrayShelfHit::CardClose)})) &&
+        hot(TrayShelfHit::CardClose))
+        fill(g.close, ShelfCap(g.close), p.ib_hot);
     DrawShelfIcon(dc, B(p.sub), ShelfIcon::Close, g.close, 14.0f * s);
     const D2D1_COLOR_F key = optical ? p.sub : dark ? Rgba(0x7D869E) : p.faint;
     const D2D1_COLOR_F val = optical ? p.text : dark ? Rgba(0xDFE3F0) : p.text;
@@ -1162,7 +1227,9 @@ void MainRenderer::DrawTrayCompareCard(const WindowViewModel& vm, const Theme& t
     default: res = l10n::Get(StringId::TrayCmpFailed); bg = Rgba(0xF2A93B, 0.12f); ink = diff; break;
     }
     if (hot(TrayShelfHit::CardAction)) bg.a = std::min(1.0f, bg.a + 0.1f);
-    fill(g.res, ShelfCap(g.res), bg);
+    if (!(lg_kit && glass_style_.Widget(GlassWidget::MenuItem, g.res, {.hovered = hot(TrayShelfHit::CardAction)},
+                                        D2D1_COLOR_F{bg.r, bg.g, bg.b, 1.0f})))   // the verdict's tinted capsule
+        fill(g.res, ShelfCap(g.res), bg);
     ShelfText(compositor_, ShelfFormat(7), B(ink), res,
               D2D1::RectF(g.res.left + 11.0f * s, g.res.top, g.res.right - 11.0f * s, g.res.bottom));
     if (layered) dc->PopLayer();

@@ -94,7 +94,7 @@ void DrawShelfReleaseButton(ID2D1DeviceContext* dc, Compositor* comp,
                             const D2D1_RECT_F& split_rc, const D2D1_RECT_F& go_rc,
                             const D2D1_RECT_F& dd_rc, float scale,
                             bool compact_sidebar, bool hot_go, bool hot_dd,
-                            float* out_bottom_y = nullptr);
+                            float* out_bottom_y = nullptr, PulseGlassStyle* glass = nullptr);
 
 // Shared drop layer geometry (files 2-half or content 1-half + bottom shelf chips).
 struct ShelfDropGeom {
@@ -129,7 +129,7 @@ void DrawShelfSwitchButton(ID2D1DeviceContext* dc, Compositor* comp,
                            IDWriteTextFormat* name_fmt, IDWriteTextFormat* tag_fmt,
                            const TrayDeckView& d, const ShelfColors& p,
                            const D2D1_RECT_F& btn_rc, float scale, bool hot,
-                           bool show_exit_tag, float max_tag_right);
+                           bool show_exit_tag, float max_tag_right, PulseGlassStyle* glass = nullptr);
 
 // Smart line-break hints before ".ext" and after "_", "-", "·" for 2-line grid labels.
 std::wstring FormatShelfGridName(const std::wstring& name, bool is_file);

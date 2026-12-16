@@ -684,9 +684,23 @@ void QuickPreviewWindow::DrawGalleryPanel(ID2D1DeviceContext* dc, float alpha) {
     if (!brush.get()) return;
     gallery_panel_ = panel;
 
-    // Glass: a dark veil, a faint white tint, a hairline and a top highlight.
+    // Liquid glass: the panel is the library's lg::Sheet (dark: the photo viewer is dark whatever the
+    // theme), faded with the gallery; the fold button is a quiet lg::Button drop.
+    auto& glass = find_painter_.Glass();
+    glass.BeginControls(dc, true, s);
+    bool sheet = false;
+    if (glass.Active()) {
+        const bool faded = alpha < 0.99f;
+        if (faded)
+            dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                                 D2D1::IdentityMatrix(), alpha), nullptr);
+        sheet = glass.Widget(GlassWidget::Sheet, panel, {});
+        if (faded) dc->PopLayer();
+    }
+    // Otherwise: a dark veil, a faint white tint, a hairline and a top highlight.
     const float radius = 16.0f * s;
     const D2D1_ROUNDED_RECT shape = D2D1::RoundedRect(panel, radius, radius);
+    if (!sheet) {
     dc->FillRoundedRectangle(shape, brush.get());
     brush->SetColor(White(0.055f * alpha));
     dc->FillRoundedRectangle(shape, brush.get());
@@ -695,6 +709,7 @@ void QuickPreviewWindow::DrawGalleryPanel(ID2D1DeviceContext* dc, float alpha) {
     brush->SetColor(White(0.07f * alpha));
     dc->DrawLine(D2D1::Point2F(panel.left + radius, panel.top + 1.5f), D2D1::Point2F(panel.right - radius, panel.top + 1.5f),
                  brush.get(), 1.0f);
+    }
 
     // ⌄ at the top-right corner folds the filmstrip away (H does the same).
     const float fold = std::round(22.0f * s);
@@ -702,7 +717,9 @@ void QuickPreviewWindow::DrawGalleryPanel(ID2D1DeviceContext* dc, float alpha) {
                                     panel.right - std::round(8.0f * s), panel.top + std::round(5.0f * s) + fold);
     {
         const bool hot = gallery_hover_ == kHitFold;
-        if (hot) {
+        if (sheet && alpha >= 0.99f && glass.Widget(GlassWidget::Quiet, gallery_fold_btn_, {.hovered = hot})) {
+            // lg::Button (quiet)
+        } else if (hot) {
             brush->SetColor(White(0.13f * alpha));
             dc->FillRoundedRectangle(D2D1::RoundedRect(gallery_fold_btn_, 6.0f * s, 6.0f * s), brush.get());
         }
@@ -895,6 +912,11 @@ void QuickPreviewWindow::DrawGalleryPanel(ID2D1DeviceContext* dc, float alpha) {
                 if (bw > tile.right - tile.left - inset * 2.0f) return;
                 const float left = right ? tile.right - inset - bw : tile.left + inset;
                 const D2D1_RECT_F rect = D2D1::RectF(left, tile.bottom - inset - bh, left + bw, tile.bottom - inset);
+                // lg::Badge (dark) once the strip is fully in; the fading strip keeps the drawn tag.
+                auto& glass = find_painter_.Glass();
+                if (a >= 0.99f && glass.Active() &&
+                    glass.Widget(GlassWidget::Count, rect, {}, Black(0.72f), 0.0f, 0, label))
+                    return;
                 brush->SetColor(Black(0.58f * a));
                 dc->FillRoundedRectangle(D2D1::RoundedRect(rect, 4.0f * s, 4.0f * s), brush.get());
                 text(label, format, rect, White(0.96f * a), DWRITE_TEXT_ALIGNMENT_CENTER);

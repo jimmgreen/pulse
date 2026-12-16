@@ -125,6 +125,14 @@ D2D1_RECT_F QuickPreviewWindow::PlaybackRect() const {
     return D2D1::RectF(0, bottom - PlaybackHeight(),
         static_cast<float>(compositor_.Width()), bottom);
 }
+// The library's lg::Slider keeps its glass thumb inside the track: the thumb's centre travels from
+// 16.5 DIP in at one end to 16.5 DIP in at the other. Seek and volume map the pointer over that same
+// inner rail, so the thumb stays under the pointer (narrow tracks keep their whole width).
+static D2D1_RECT_F SliderRail(const D2D1_RECT_F& track, float s) {
+    const float inset = 16.5f * s;
+    if (track.right - track.left < inset * 3.0f) return track;
+    return D2D1::RectF(track.left + inset, track.top, track.right - inset, track.bottom);
+}
 QuickPreviewWindow::PlaybackGeometry QuickPreviewWindow::PlaybackLayout() const {
     PlaybackGeometry g;
     const auto bar = PlaybackRect();
@@ -151,16 +159,16 @@ QuickPreviewWindow::PlaybackGeometry QuickPreviewWindow::PlaybackLayout() const 
         g.audio_tracks = slot(90.0f * s);
         g.speed = slot(42.0f * s);
         g.volume_value = slot(44.0f * s);
-        g.volume_track = slot(72.0f * s);
+        g.volume_track = slot(96.0f * s);
         g.volume = slot(36.0f * s);
     } else if (video) {
         const float y = bar.top + 72.0f * s;
         g.volume = D2D1::RectF(14 * s, y - 18 * s, 50 * s, y + 18 * s);
-        g.volume_track = D2D1::RectF(58 * s, y - 14 * s, 130 * s, y + 14 * s);
-        g.volume_value = D2D1::RectF(138 * s, y - 14 * s, 182 * s, y + 14 * s);
-        g.speed = D2D1::RectF(188 * s, y - 18 * s, 230 * s, y + 18 * s);
-        const float tracks_width = (std::max)(0.0f, (bar.right - 250 * s) * 0.5f);
-        g.audio_tracks = D2D1::RectF(238 * s, y - 18 * s, 238 * s + tracks_width, y + 18 * s);
+        g.volume_track = D2D1::RectF(56 * s, y - 14 * s, 152 * s, y + 14 * s);
+        g.volume_value = D2D1::RectF(158 * s, y - 14 * s, 202 * s, y + 14 * s);
+        g.speed = D2D1::RectF(208 * s, y - 18 * s, 250 * s, y + 18 * s);
+        const float tracks_width = (std::max)(0.0f, (bar.right - 270 * s) * 0.5f);
+        g.audio_tracks = D2D1::RectF(258 * s, y - 18 * s, 258 * s + tracks_width, y + 18 * s);
         g.subtitles = D2D1::RectF(g.audio_tracks.right + 4 * s, y - 18 * s, bar.right - 8 * s, y + 18 * s);
     }
     if (embedded_) {
@@ -326,8 +334,8 @@ void QuickPreviewWindow::FinishPlaybackVolumeDrag() {
     PostAction(QuickPreviewAction::SavePlaybackAudio, &item_);
 }
 void QuickPreviewWindow::DragPlaybackVolume(float x) {
-    const auto track = PlaybackLayout().volume_track;
-    SetPlaybackVolume(static_cast<float>(playback::Fraction(x, track.left, track.right)));
+    const auto rail = SliderRail(PlaybackLayout().volume_track, scale_);
+    SetPlaybackVolume(static_cast<float>(playback::Fraction(x, rail.left, rail.right)));
 }
 bool QuickPreviewWindow::PlaybackWheel(POINT point, float steps) {
     if (!kVideoChrome || !video_.active()) return false;
@@ -515,7 +523,7 @@ void QuickPreviewWindow::StepPlayback(int direction) {
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 void QuickPreviewWindow::SeekPlayback(float x) {
-    const auto track = PlaybackTrackRect();
+    const auto track = kVideoChrome ? SliderRail(PlaybackTrackRect(), scale_) : PlaybackTrackRect();
     // Pointer position is continuous, independent of both frame quantization and
     // asynchronous decoding. Moving the thumb never waits for a thumbnail.
     playback_scrub_fraction_ = playback::Fraction(x, track.left, track.right);
@@ -787,6 +795,13 @@ void QuickPreviewWindow::DrawPlaybackChrome(ID2D1DeviceContext* dc, ID2D1SolidCo
     dc->CreateSolidColorBrush(dark_ ? D2D1::ColorF(0x111111) : D2D1::ColorF(0xFFFFFF), &ink);
     dc->CreateSolidColorBrush(D2D1::ColorF(0xFFFFFF), &white);
     dc->CreateSolidColorBrush(D2D1::ColorF(0x000000, 0.35f), &shade);
+    // Liquid glass: the library's own controls. lg::Button drops for the transport and text buttons
+    // (play is the accent bead), lg::Slider for seek and volume, lg::Chip for the note and the
+    // lg::Tooltip panel for the time bubble. Pulse keeps the layout, glyphs, labels and hit tests.
+    auto& glass = find_painter_.Glass();
+    glass.BeginControls(dc, dark_, s);
+    const bool liquid = glass.Active();
+    const ChromePalette palette = Palette();
     const auto text_alignment = format->GetTextAlignment();
     const auto paragraph_alignment = format->GetParagraphAlignment();
     format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -796,7 +811,9 @@ void QuickPreviewWindow::DrawPlaybackChrome(ID2D1DeviceContext* dc, ID2D1SolidCo
                       D2D1_DRAW_TEXT_OPTIONS_CLIP);
     };
     const auto hover_fill = [&](const D2D1_RECT_F& rect, int id) {
-        if (playback_hover_button_ != id) return;
+        const bool hot = playback_hover_button_ == id;
+        if (liquid && glass.Widget(GlassWidget::Quiet, rect, {.enabled = enabled, .hovered = hot})) return;
+        if (!hot) return;
         dc->FillRoundedRectangle(D2D1::RoundedRect(rect, 6.0f * s, 6.0f * s), tint(dark_ ? 0.08f : 0.06f));
     };
 
@@ -807,15 +824,21 @@ void QuickPreviewWindow::DrawPlaybackChrome(ID2D1DeviceContext* dc, ID2D1SolidCo
         if (i == g.play_index) {
             const float r = (rect.right - rect.left) * 0.5f;
             const auto centre = D2D1::Point2F((rect.left + rect.right) * 0.5f, (rect.top + rect.bottom) * 0.5f);
-            dc->FillEllipse(D2D1::Ellipse(centre, r, r),
-                            tint(enabled ? (playback_hover_button_ == i ? 0.86f : 1.0f) : 0.35f));
-            if (!ink.get()) continue;
+            const bool bead = liquid && glass.Widget(GlassWidget::Accent, rect,
+                {.enabled = enabled, .hovered = playback_hover_button_ == i}, palette.accent);
+            if (!bead)
+                dc->FillEllipse(D2D1::Ellipse(centre, r, r),
+                                tint(enabled ? (playback_hover_button_ == i ? 0.86f : 1.0f) : 0.35f));
+            ComPtr<ID2D1SolidColorBrush> on_accent;
+            if (bead) dc->CreateSolidColorBrush(palette.on_accent, &on_accent);
+            ID2D1SolidColorBrush* glyph = bead ? on_accent.get() : ink.get();
+            if (!glyph) continue;
             const IconPen pen{dc, factory.get(), rect, 14.0f * s / 16.0f};
             if (playing) {
-                pen.Bar(3.4f, 2.2f, 6.9f, 13.8f, ink.get());
-                pen.Bar(9.1f, 2.2f, 12.6f, 13.8f, ink.get());
+                pen.Bar(3.4f, 2.2f, 6.9f, 13.8f, glyph);
+                pen.Bar(9.1f, 2.2f, 12.6f, 13.8f, glyph);
             } else {
-                pen.Poly({pen.P(4.6f, 2.0f), pen.P(4.6f, 14.0f), pen.P(14.0f, 8.0f)}, ink.get());
+                pen.Poly({pen.P(4.6f, 2.0f), pen.P(4.6f, 14.0f), pen.P(14.0f, 8.0f)}, glyph);
             }
             continue;
         }
@@ -856,19 +879,24 @@ void QuickPreviewWindow::DrawPlaybackChrome(ID2D1DeviceContext* dc, ID2D1SolidCo
     const float y = (track.top + track.bottom) * 0.5f;
     const bool has_track = track.right > track.left && track.bottom > track.top;
     const bool active = has_track && seekable && (playback_hover_x_ >= 0.0f || playback_drag_);
-    if (has_track) {
+    const auto seek = SliderRail(track, s);
+    if (has_track && liquid &&
+        glass.Widget(GlassWidget::Slider, track, {.enabled = seekable, .hovered = active, .pressed = playback_drag_},
+                     palette.accent, static_cast<float>(fraction))) {
+        // lg::Slider: the groove, the accent fill and the glass thumb.
+    } else if (has_track) {
         const float thick = (active ? 6.0f : 4.0f) * s;
-        const auto rail = D2D1::RectF(track.left, y - thick * 0.5f, track.right, y + thick * 0.5f);
+        const auto rail = D2D1::RectF(seek.left, y - thick * 0.5f, seek.right, y + thick * 0.5f);
         dc->FillRoundedRectangle(D2D1::RoundedRect(rail, thick * 0.5f, thick * 0.5f),
                                  tint(seekable ? (dark_ ? 0.18f : 0.14f) : 0.07f));
-        const float thumb = track.left + static_cast<float>(fraction) * (track.right - track.left);
-        if (thumb > track.left + 0.5f) {
-            const auto filled = D2D1::RectF(track.left, rail.top, thumb, rail.bottom);
+        const float thumb = seek.left + static_cast<float>(fraction) * (seek.right - seek.left);
+        if (thumb > seek.left + 0.5f) {
+            const auto filled = D2D1::RectF(seek.left, rail.top, thumb, rail.bottom);
             dc->FillRoundedRectangle(D2D1::RoundedRect(filled, thick * 0.5f, thick * 0.5f),
                                      tint(enabled ? 1.0f : 0.35f));
         }
         if (active && !playback_drag_ && playback_hover_x_ >= 0.0f) {
-            const float gx = std::clamp(playback_hover_x_, track.left, track.right);
+            const float gx = std::clamp(playback_hover_x_, seek.left, seek.right);
             dc->DrawLine(D2D1::Point2F(gx, y - 6.0f * s), D2D1::Point2F(gx, y + 6.0f * s),
                          tint(0.6f), 2.0f * s);
         }
@@ -895,10 +923,17 @@ void QuickPreviewWindow::DrawPlaybackChrome(ID2D1DeviceContext* dc, ID2D1SolidCo
             if (options_.volume_percent > 50) pen.Arc(12.1f, 3.4f, 12.1f, 12.6f, 6.4f, b);
         }
         const float volume_y = (g.volume_track.top + g.volume_track.bottom) * 0.5f;
-        const float volume_x = g.volume_track.left + PlaybackVolume() * (g.volume_track.right - g.volume_track.left);
-        dc->DrawLine(D2D1::Point2F(g.volume_track.left, volume_y), D2D1::Point2F(g.volume_track.right, volume_y), tint(0.2f), 4 * s);
-        dc->DrawLine(D2D1::Point2F(g.volume_track.left, volume_y), D2D1::Point2F(volume_x, volume_y), tint(options_.muted ? 0.35f : 1.0f), 4 * s);
-        dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(volume_x, volume_y), 5 * s, 5 * s), tint(1.0f));
+        const auto volume = SliderRail(g.volume_track, s);
+        const float volume_x = volume.left + PlaybackVolume() * (volume.right - volume.left);
+        // Muted: the slider keeps its place, its fill goes grey.
+        const D2D1_COLOR_F volume_tint = options_.muted ? D2D1_COLOR_F(D2D1::ColorF(0x8A8A8E)) : palette.accent;
+        if (!(liquid && glass.Widget(GlassWidget::Slider, g.volume_track,
+                                     {.hovered = playback_hover_button_ == 3, .pressed = playback_volume_drag_},
+                                     volume_tint, PlaybackVolume()))) {
+            dc->DrawLine(D2D1::Point2F(volume.left, volume_y), D2D1::Point2F(volume.right, volume_y), tint(0.2f), 4 * s);
+            dc->DrawLine(D2D1::Point2F(volume.left, volume_y), D2D1::Point2F(volume_x, volume_y), tint(options_.muted ? 0.35f : 1.0f), 4 * s);
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(volume_x, volume_y), 5 * s, 5 * s), tint(1.0f));
+        }
         text(std::to_wstring(options_.volume_percent) + L"%", g.volume_value, tint(0.85f));
         const auto track_button = [&](bool subtitle, const D2D1_RECT_F& rect, int id) {
             const bool selectable = enabled && (subtitle
@@ -937,13 +972,14 @@ void QuickPreviewWindow::DrawPlaybackChrome(ID2D1DeviceContext* dc, ID2D1SolidCo
         const float h = 22.0f * s;
         const float cy = (g.chip.top + g.chip.bottom) * 0.5f;
         const auto pill = D2D1::RectF(g.chip.left, cy - h * 0.5f, g.chip.right, cy + h * 0.5f);
-        dc->FillRoundedRectangle(D2D1::RoundedRect(pill, h * 0.5f, h * 0.5f), tint(dark_ ? 0.08f : 0.06f));
+        if (!(liquid && glass.Widget(GlassWidget::Chip, pill, {})))
+            dc->FillRoundedRectangle(D2D1::RoundedRect(pill, h * 0.5f, h * 0.5f), tint(dark_ ? 0.08f : 0.06f));
         text(chip, pill, tint(0.9f));
     }
 
     // Time bubble above the pointer on the track.
     if (active && !playback_drag_ && playback_hover_x_ >= 0.0f && compositor_.DwriteFactory()) {
-        const double at = playback::Fraction(playback_hover_x_, track.left, track.right);
+        const double at = playback::Fraction(playback_hover_x_, seek.left, seek.right);
         const std::wstring tip = video
             ? ShortClock(static_cast<int64_t>(at * static_cast<double>(state.duration)), hours)
             : std::to_wstring(playback::FrameAt(at, frame_count_) + 1);
@@ -954,10 +990,14 @@ void QuickPreviewWindow::DrawPlaybackChrome(ID2D1DeviceContext* dc, ID2D1SolidCo
         const auto bubble = D2D1::RectF(cx - tw * 0.5f, bar.top - th - 4.0f * s,
                                         cx + tw * 0.5f, bar.top - 4.0f * s);
         ComPtr<ID2D1SolidColorBrush> fill;
-        dc->CreateSolidColorBrush(D2D1::ColorF(0x2B2B2B, 0.96f), &fill);
-        if (fill.get() && white.get()) {
-            dc->FillRoundedRectangle(D2D1::RoundedRect(bubble, 5.0f * s, 5.0f * s), fill.get());
-            text(tip, bubble, white.get());
+        if (liquid && glass.Widget(GlassWidget::Tooltip, bubble, {})) {
+            text(tip, bubble, tint(1.0f));
+        } else {
+            dc->CreateSolidColorBrush(D2D1::ColorF(0x2B2B2B, 0.96f), &fill);
+            if (fill.get() && white.get()) {
+                dc->FillRoundedRectangle(D2D1::RoundedRect(bubble, 5.0f * s, 5.0f * s), fill.get());
+                text(tip, bubble, white.get());
+            }
         }
     }
     format->SetTextAlignment(text_alignment);
@@ -1067,9 +1107,16 @@ bool QuickPreviewWindow::DrawCloudCard(ID2D1DeviceContext* dc, const D2D1_RECT_F
     dc->CreateSolidColorBrush(dark_ ? D2D1::ColorF(0xFFFFFF, 0.08f) : D2D1::ColorF(0x000000, 0.07f), &line);
     dc->CreateSolidColorBrush(dark_ ? D2D1::ColorF(0x60CDFF) : D2D1::ColorF(0x005FB8), &accent);
     dc->CreateSolidColorBrush(dark_ ? D2D1::ColorF(0x062030) : D2D1::ColorF(0xFFFFFF), &on_accent);
+    // Liquid glass: lg::Card for the card, lg::Progress for the download, an accent lg::Button.
+    auto& glass = find_painter_.Glass();
+    glass.BeginControls(dc, dark_, s);
+    const bool liquid = glass.Active();
+    const ChromePalette palette = Palette();
     const auto rounded = D2D1::RoundedRect(card, 12.0f * s, 12.0f * s);
-    if (card_fill.get()) dc->FillRoundedRectangle(rounded, card_fill.get());
-    if (line.get()) dc->DrawRoundedRectangle(rounded, line.get(), 1.0f);
+    if (!(liquid && glass.Widget(GlassWidget::Card, card, {}, {}, 12.0f))) {
+        if (card_fill.get()) dc->FillRoundedRectangle(rounded, card_fill.get());
+        if (line.get()) dc->DrawRoundedRectangle(rounded, line.get(), 1.0f);
+    }
     const auto glyph = [&](const wchar_t* code, float size, const D2D1_RECT_F& box, ID2D1Brush* ink) {
         if (!icons || !ink) return;
         ComPtr<IDWriteTextLayout> g;
@@ -1089,19 +1136,28 @@ bool QuickPreviewWindow::DrawCloudCard(ID2D1DeviceContext* dc, const D2D1_RECT_F
     if (downloading) {
         const float bar_w = (std::min)(260.0f * s, inner);
         const float r = 2.0f * s;
+        const float share = std::clamp(static_cast<float>(cloud_offer_.percent) / 100.0f, 0.0f, 1.0f);
+        if (liquid && glass.Widget(GlassWidget::Progress, D2D1::RectF(cx - bar_w * 0.5f, y - 1.0f * s, cx + bar_w * 0.5f,
+                                                                      y + 5.0f * s), {}, palette.accent, share)) {
+            // lg::Progress
+        } else {
         dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - bar_w * 0.5f, y, cx + bar_w * 0.5f, y + 4.0f * s), r, r),
                                  tint(0.12f));
         const float done = bar_w * std::clamp(static_cast<float>(cloud_offer_.percent) / 100.0f, 0.0f, 1.0f);
         if (accent.get() && done >= 4.0f * s)
             dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - bar_w * 0.5f, y, cx - bar_w * 0.5f + done, y + 4.0f * s),
                                                        r, r), accent.get());
+        }
     } else if (accent.get() && on_accent.get()) {
         const std::wstring label = l10n::Get(l10n::StringId::CloudDownloadPreview);
         const float label_w = typography::MeasureAdvance(factory, caption, label);
         const float icon_w = 16.0f * s, gap = 6.0f * s;
         const float bw = (std::min)(inner, label_w + icon_w + gap + 32.0f * s);
         const auto button = D2D1::RectF(std::round(cx - bw * 0.5f), y, std::round(cx + bw * 0.5f), y + 32.0f * s);
-        dc->FillRoundedRectangle(D2D1::RoundedRect(button, 5.0f * s, 5.0f * s), accent.get());
+        if (liquid && glass.Widget(GlassWidget::Accent, button, {}, palette.accent))
+            on_accent->SetColor(palette.on_accent);
+        else
+            dc->FillRoundedRectangle(D2D1::RoundedRect(button, 5.0f * s, 5.0f * s), accent.get());
         const float start = (std::max)(button.left + 8.0f * s, cx - (icon_w + gap + label_w) * 0.5f);
         glyph(L"\xE896", 14.0f * s, D2D1::RectF(start, button.top, start + icon_w, button.bottom), on_accent.get());
         ComPtr<IDWriteTextLayout> text;
@@ -1257,9 +1313,16 @@ void QuickPreviewWindow::DrawCodecCardText(ID2D1DeviceContext* dc, const D2D1_RE
     ComPtr<ID2D1SolidColorBrush> fill, line;
     dc->CreateSolidColorBrush(dark_ ? D2D1::ColorF(0xFFFFFF, 0.05f) : D2D1::ColorF(0xFFFFFF, 1.0f), &fill);
     dc->CreateSolidColorBrush(dark_ ? D2D1::ColorF(0xFFFFFF, 0.08f) : D2D1::ColorF(0x000000, 0.07f), &line);
+    // Liquid glass: lg::Card, lg::Button / an accent lg::Button, lg::Progress for the pack download.
+    auto& glass = find_painter_.Glass();
+    glass.BeginControls(dc, dark_, s);
+    const bool liquid = glass.Active();
+    const ChromePalette palette = Palette();
     const auto rounded = D2D1::RoundedRect(card, 12.0f * s, 12.0f * s);
-    if (fill.get()) dc->FillRoundedRectangle(rounded, fill.get());
-    if (line.get()) dc->DrawRoundedRectangle(rounded, line.get(), 1.0f);
+    if (!(liquid && glass.Widget(GlassWidget::Card, card, {}, {}, 12.0f))) {
+        if (fill.get()) dc->FillRoundedRectangle(rounded, fill.get());
+        if (line.get()) dc->DrawRoundedRectangle(rounded, line.get(), 1.0f);
+    }
 
     // Film strip (video) or picture (image) with a slash (48-unit box).
     float y = top + 24.0f * s;
@@ -1320,8 +1383,10 @@ void QuickPreviewWindow::DrawCodecCardText(ID2D1DeviceContext* dc, const D2D1_RE
     const float open_w = typography::MeasureAdvance(factory, caption, open) + 32.0f * s;
     const float gap = get.empty() ? 0.0f : 10.0f * s;
     const auto neutral = [&](const D2D1_RECT_F& r, const std::wstring& label) {
-        dc->FillRoundedRectangle(D2D1::RoundedRect(r, 5.0f * s, 5.0f * s), tint(dark_ ? 0.08f : 0.04f));
-        dc->DrawRoundedRectangle(D2D1::RoundedRect(r, 5.0f * s, 5.0f * s), tint(dark_ ? 0.10f : 0.12f), 1.0f);
+        if (!(liquid && glass.Widget(GlassWidget::Button, r, {}))) {
+            dc->FillRoundedRectangle(D2D1::RoundedRect(r, 5.0f * s, 5.0f * s), tint(dark_ ? 0.08f : 0.04f));
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(r, 5.0f * s, 5.0f * s), tint(dark_ ? 0.10f : 0.12f), 1.0f);
+        }
         dc->DrawTextW(label.data(), static_cast<UINT32>(label.size()), caption, r, tint(1.0f),
                       D2D1_DRAW_TEXT_OPTIONS_CLIP);
     };
@@ -1330,7 +1395,8 @@ void QuickPreviewWindow::DrawCodecCardText(ID2D1DeviceContext* dc, const D2D1_RE
     dc->CreateSolidColorBrush(dark_ ? D2D1::ColorF(0x062030) : D2D1::ColorF(0xFFFFFF), &on_accent);
     const auto primary = [&](const D2D1_RECT_F& r, const std::wstring& label) {
         if (!accent.get() || !on_accent.get()) return neutral(r, label);
-        dc->FillRoundedRectangle(D2D1::RoundedRect(r, 5.0f * s, 5.0f * s), accent.get());
+        if (liquid && glass.Widget(GlassWidget::Accent, r, {}, palette.accent)) on_accent->SetColor(palette.on_accent);
+        else dc->FillRoundedRectangle(D2D1::RoundedRect(r, 5.0f * s, 5.0f * s), accent.get());
         dc->DrawTextW(label.data(), static_cast<UINT32>(label.size()), caption, r, on_accent.get(),
                       D2D1_DRAW_TEXT_OPTIONS_CLIP);
     };
@@ -1360,16 +1426,22 @@ void QuickPreviewWindow::DrawCodecCardText(ID2D1DeviceContext* dc, const D2D1_RE
         codec_pack_rect_ = D2D1::RectF(std::round(cx - pack_w * 0.5f), y, std::round(cx + pack_w * 0.5f), y + bh);
         if (offer.installing) {
             neutral(codec_pack_rect_, label);
-            // Progress along the bottom edge, inside the rounded corners.
-            const float inset = 5.0f * s, track = 3.0f * s;
+            // Progress along the bottom edge, inside the rounded corners (the glass capsule's
+            // ends are half its height round).
+            const float inset = (liquid ? 16.0f : 5.0f) * s, track = 3.0f * s;
             const float left = codec_pack_rect_.left + inset, right = codec_pack_rect_.right - inset;
             const float bottom = codec_pack_rect_.bottom - 4.0f * s;
+            if (liquid && glass.Widget(GlassWidget::Progress, D2D1::RectF(left, bottom - 4.0f * s, right, bottom),
+                                       {}, palette.accent, std::clamp(offer.progress, 0.0f, 1.0f))) {
+                // lg::Progress
+            } else {
             dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(left, bottom - track, right, bottom),
                                                        track * 0.5f, track * 0.5f), tint(dark_ ? 0.12f : 0.10f));
             const float done = left + (right - left) * std::clamp(offer.progress, 0.0f, 1.0f);
             if (accent.get() && done > left + track)
                 dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(left, bottom - track, done, bottom),
                                                            track * 0.5f, track * 0.5f), accent.get());
+            }
         } else {
             primary(codec_pack_rect_, label);
         }

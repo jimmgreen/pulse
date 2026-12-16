@@ -669,7 +669,7 @@ void DrawShelfReleaseButton(ID2D1DeviceContext* dc, Compositor* comp,
                             const D2D1_RECT_F& sp, const D2D1_RECT_F& go_rc,
                             const D2D1_RECT_F& dd_rc, float scale,
                             bool compact_sidebar, bool hot_go, bool hot_dd,
-                            float* out_bottom_y) {
+                            float* out_bottom_y, PulseGlassStyle* glass) {
     if (out_bottom_y) *out_bottom_y = sp.bottom;
     if (!dc || !br) return;
     auto B = [&](const D2D1_COLOR_F& c) { br->SetColor(c); return br; };
@@ -698,6 +698,13 @@ void DrawShelfReleaseButton(ID2D1DeviceContext* dc, Compositor* comp,
 
     // Soft under-glow in the blend of both tones.
     const D2D1_COLOR_F glow_base = MixColor(ta, tb, 0.5f);
+    // LiquidGlassUI: the library's split button in its accent glass, tinted with
+    // the batch's tone (copy leans on the accent, move on the turned tone).
+    const D2D1_COLOR_F lg_tone = mixed ? glow_base : ta;
+    const bool split_glass = glass && glass->Active() &&
+        glass->Widget(GlassWidget::Split, sp, {.enabled = usable}, D2D1_COLOR_F{lg_tone.r, lg_tone.g, lg_tone.b, 1.0f},
+                      hot_dd ? 1.0f : usable && hot_go ? 0.0f : -1.0f, 0, L"accent");
+    if (!split_glass) {
     for (int l = 0; l < 3; ++l) {
             const float off = (3.0f + 1.5f * static_cast<float>(l)) * scale;
             const float inset = (4.0f - 1.0f * static_cast<float>(l)) * scale;
@@ -744,6 +751,7 @@ void DrawShelfReleaseButton(ID2D1DeviceContext* dc, Compositor* comp,
     dc->DrawLine(D2D1::Point2F(dd_rc.left, dd_rc.top), D2D1::Point2F(dd_rc.left, dd_rc.bottom),
                  B(Rgba(0xFFFFFF, 0.24f)), 1.0f);
     DrawShelfGlyph(dc, B(p.on_acc), ShelfGlyph::Chev, dd_rc, 12.0f * scale);
+    }   // !split_glass (the library draws its own chevron)
 
     // Main label
     std::wstring label;
@@ -793,7 +801,8 @@ void DrawShelfReleaseButton(ID2D1DeviceContext* dc, Compositor* comp,
         const float e = EaseOutBack(lt);
         const D2D1_RECT_F lr = D2D1::RectF(go_rc.left + 8.0f * scale, go_rc.top + 5.0f * scale * (1.0f - e),
                                            go_rc.right - 8.0f * scale, go_rc.bottom + 5.0f * scale * (1.0f - e));
-        DrawOneLine(comp, btn_fmt, B(AlphaOf(p.on_acc, (usable ? 1.0f : 0.78f) * EaseOutCubic(lt))),
+        const D2D1_COLOR_F label_ink = split_glass ? (usable ? Rgba(0xFFFFFF) : p.sub) : p.on_acc;   // lg::SplitButton's accent ink
+        DrawOneLine(comp, btn_fmt, B(AlphaOf(label_ink, (usable ? 1.0f : 0.78f) * EaseOutCubic(lt))),
                     label, lr, DWRITE_TEXT_ALIGNMENT_CENTER);
     }
 
@@ -804,11 +813,15 @@ void DrawShelfReleaseButton(ID2D1DeviceContext* dc, Compositor* comp,
         const D2D1_RECT_F cb = D2D1::RectF(sp.right + 4.0f * scale - cw, sp.top - 8.0f * scale,
                                            sp.right + 4.0f * scale, sp.top + 8.0f * scale);
         const float ring = 2.5f * scale;
+        if (glass && glass->Active() && glass->Widget(GlassWidget::Count, cb, {}, p.warn, 0.0f, 0, cf)) {
+            // lg::Badge
+        } else {
         dc->FillRoundedRectangle(D2D1::RoundedRect(
             D2D1::RectF(cb.left - ring, cb.top - ring, cb.right + ring, cb.bottom + ring),
             (cb.bottom - cb.top) * 0.5f + ring, (cb.bottom - cb.top) * 0.5f + ring), B(ring_color));
         dc->FillRoundedRectangle(D2D1::RoundedRect(cb, (cb.bottom - cb.top) * 0.5f, (cb.bottom - cb.top) * 0.5f), B(p.warn));
         DrawOneLine(comp, badge_fmt, B(Rgba(0x2A1800)), cf, cb, DWRITE_TEXT_ALIGNMENT_CENTER);
+        }
     }
 
     // Snippet landing note underneath button (Floating Shelf only)
@@ -996,11 +1009,17 @@ void DrawShelfDropLayer(ID2D1DeviceContext* dc, Compositor* comp,
             dc->SetTransform(D2D1::Matrix3x2F::Scale(1.06f, 1.06f,
                 D2D1::Point2F((c.left + c.right) * 0.5f, (c.top + c.bottom) * 0.5f)) * old);
         }
-        dc->FillRoundedRectangle(D2D1::RoundedRect(c, 12.0f * s, 12.0f * s),
-                                 B(hot ? Rgba(sh.color_rgb, 0.22f) : p.chip));
-        if (hot) {
-            dc->DrawRoundedRectangle(D2D1::RoundedRect(c, 12.0f * s, 12.0f * s),
-                                     B(Rgba(sh.color_rgb)), 1.5f * s);
+        // LiquidGlassUI: a glass lg::Button; the target under the drag is the list
+        // capsule tinted with that shelf's colour.
+        if (!(glass && glass->Active() &&
+              glass->Widget(hot ? GlassWidget::MenuItem : GlassWidget::Button, c, {.hovered = hot, .selected = hot},
+                            hot ? Rgba(sh.color_rgb) : D2D1_COLOR_F{}))) {
+            dc->FillRoundedRectangle(D2D1::RoundedRect(c, 12.0f * s, 12.0f * s),
+                                     B(hot ? Rgba(sh.color_rgb, 0.22f) : p.chip));
+            if (hot) {
+                dc->DrawRoundedRectangle(D2D1::RoundedRect(c, 12.0f * s, 12.0f * s),
+                                         B(Rgba(sh.color_rgb)), 1.5f * s);
+            }
         }
         const float cy = (c.top + c.bottom) * 0.5f;
         dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(c.left + 11.0f * s, cy), 4.0f * s, 4.0f * s),
@@ -1012,7 +1031,11 @@ void DrawShelfDropLayer(ID2D1DeviceContext* dc, Compositor* comp,
     if (g.new_shelf_chip.right > g.new_shelf_chip.left) {
         const bool hot = d.drop_hover_target == 2;
         const D2D1_RECT_F c = g.new_shelf_chip;
-        if (hot) {
+        // LiquidGlassUI: the library's DropZone basin (it pours the accent in while targeted).
+        const bool basin = glass && glass->Active() &&
+                           DrawShelfBasin(glass, c, (c.bottom - c.top) * 0.5f, s, hot ? 0.18f : 0.0f, hot ? 1.0f : 0.0f, p.acc);
+        if (basin) {
+        } else if (hot) {
             dc->SetTransform(D2D1::Matrix3x2F::Scale(1.06f, 1.06f,
                 D2D1::Point2F((c.left + c.right) * 0.5f, (c.top + c.bottom) * 0.5f)) * old);
             dc->FillRoundedRectangle(D2D1::RoundedRect(c, 12.0f * s, 12.0f * s), B(AlphaOf(p.acc, 0.20f)));
@@ -1022,7 +1045,7 @@ void DrawShelfDropLayer(ID2D1DeviceContext* dc, Compositor* comp,
         }
         DrawOneLine(comp, chip_fmt, B(hot ? p.strong : p.sub), l10n::Get(StringId::ShelfDropNewChip),
                     c, DWRITE_TEXT_ALIGNMENT_CENTER);
-        if (hot) dc->SetTransform(old);
+        if (hot && !basin) dc->SetTransform(old);
     }
 }
 
@@ -1041,10 +1064,13 @@ void DrawShelfSwitchButton(ID2D1DeviceContext* dc, Compositor* comp,
                            IDWriteTextFormat* name_fmt, IDWriteTextFormat* tag_fmt,
                            const TrayDeckView& d, const ShelfColors& p,
                            const D2D1_RECT_F& btn_rc, float s, bool hot,
-                           bool show_exit_tag, float max_tag_right) {
+                           bool show_exit_tag, float max_tag_right, PulseGlassStyle* glass) {
     if (!dc || !comp || !br) return;
     auto B = [&](const D2D1_COLOR_F& c) { br->SetColor(c); return br; };
-    if (hot) {
+    const bool lg_kit = glass && glass->Active();
+    if (lg_kit && glass->Widget(GlassWidget::Quiet, btn_rc, {.hovered = hot})) {
+        // lg::Button Quiet
+    } else if (hot) {
         dc->FillRoundedRectangle(D2D1::RoundedRect(btn_rc, 6.0f * s, 6.0f * s), B(p.ib_hot));
     }
     const float cy = (btn_rc.top + btn_rc.bottom) * 0.5f;
@@ -1064,8 +1090,12 @@ void DrawShelfSwitchButton(ID2D1DeviceContext* dc, Compositor* comp,
         const float x0 = btn_rc.right + 2.0f * s;
         if (x0 + tw <= max_tag_right) {
             const D2D1_RECT_F tr = D2D1::RectF(x0, cy - 8.5f * s, x0 + tw, cy + 8.5f * s);
-            dc->FillRoundedRectangle(D2D1::RoundedRect(tr, 8.0f * s, 8.0f * s), B(p.chip));
-            DrawOneLine(comp, tag_fmt, B(p.faint), tag, tr, DWRITE_TEXT_ALIGNMENT_CENTER);
+            if (lg_kit && glass->Widget(GlassWidget::Count, tr, {}, p.faint, 0.0f, 0, tag)) {
+                // lg::Badge (neutral tag)
+            } else {
+                dc->FillRoundedRectangle(D2D1::RoundedRect(tr, 8.0f * s, 8.0f * s), B(p.chip));
+                DrawOneLine(comp, tag_fmt, B(p.faint), tag, tr, DWRITE_TEXT_ALIGNMENT_CENTER);
+            }
         }
     }
 }

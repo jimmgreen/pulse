@@ -15,7 +15,8 @@ enum class GlassWidget {
     Button, Quiet, Accent, Field, Check, Radio, Switch, Slider, Track, Segment,
     Badge, Menu, MenuItem, Tooltip, ScrollThumb, Progress, Activity, Spinner, Tag, Card, Sheet,
     Search, Chip, Divider, Count, Segmented,
-    // LiquidGlassUI SplitButton (position: -1 none, 0 main, 1 drop hovered)
+    // LiquidGlassUI SplitButton (position: -1 none, 0 main, 1 drop hovered; the height follows the rect;
+    // label "accent" with color.a > 0 = the accent glass in that colour)
     // and InfoBar panel + type bead (stops: 0 info, 1 success, 2 warning, 3 error).
     Split, InfoBar,
     // LiquidGlassUI Kbd keycap (Small, 20 DIP): glass face on a skirt crescent;

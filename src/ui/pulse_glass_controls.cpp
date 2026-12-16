@@ -110,10 +110,16 @@ protected:
 // (motion_scale is 0 here). Label and icon stay Pulse's own text and glyph.
 class HostedSplit final : public lg::SplitButton {
 public:
-    void Render(lg::Painter& painter, const lg::Theme& theme, lg::Rect rect, bool enabled, int hot) {
+    // accent.a > 0: the library's accent glass in that colour. The height follows
+    // the host's rect (the library's compact heights, 24..44).
+    void Render(lg::Painter& painter, const lg::Theme& theme, lg::Rect rect, bool enabled, int hot, lg::Color accent) {
         Enabled(enabled);
+        Accent(accent.a > 0.0f);
+        AccentColor(accent);
+        Height(rect.h);
         lg::SplitButton::Arrange(rect);
-        constexpr float h = 36.0f, neck = 3.0f;
+        const float h = std::clamp(rect.h, 24.0f, 44.0f);
+        constexpr float neck = 3.0f;
         if (enabled && hot == 0) lg::SplitButton::OnMouseMove({std::max(1.0f, (rect.w - h - neck) * 0.5f), h * 0.5f}, 0);
         else if (enabled && hot == 1) lg::SplitButton::OnMouseMove({rect.w - h * 0.5f, h * 0.5f}, 0);
         else lg::SplitButton::OnMouseLeave();
@@ -1592,7 +1598,8 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
         return true;
     case GlassWidget::Split:
         if (rect.w < 2.0f * rect.h) return false;
-        c.split.Render(painter, theme, rect, state.enabled, position < -0.5f ? -1 : position < 0.5f ? 0 : 1);
+        c.split.Render(painter, theme, rect, state.enabled, position < -0.5f ? -1 : position < 0.5f ? 0 : 1,
+                       label == L"accent" && color.a > 0.0f ? color : lg::Color{0.0f, 0.0f, 0.0f, 0.0f});   // accent glass is opt-in
         return true;
     case GlassWidget::InfoBar:
         if (rect.w < 2.0f * rect.h) return false;

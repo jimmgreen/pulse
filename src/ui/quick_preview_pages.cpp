@@ -7,6 +7,7 @@
 // optional thumbnail strip on the left and a page indicator pill. Only pages
 // near the viewport are requested; the thumbnail cache keeps them resident.
 #include "quick_preview_window.h"
+#include "glass_segments.h"
 #include "../ipc/preview_protocol.h"
 #include "../common/localization.h"
 #include "../common/pdf_find_geometry.h"
@@ -22,7 +23,8 @@ namespace pulse::ui {
 namespace {
 constexpr float kStripWidth = 104.0f;       // DIP
 constexpr float kOutlineStripWidth = 168.0f; // DIP when outline tab is active
-constexpr float kOutlineTabHeight = 28.0f;
+constexpr float kOutlineTabHeight = 46.0f;   // sheet inset 6 + tabs inset 7 + tabs 28 + 5
+constexpr float kStripSheetInset = 6.0f;     // the strip's glass sheet floats this far inside it
 constexpr float kOutlineRowHeight = 26.0f;
 constexpr float kStripMinWindow = 560.0f;   // narrower windows hide the strip
 constexpr float kStripPad = 14.0f;
@@ -30,6 +32,9 @@ constexpr float kStripLabel = 16.0f;
 constexpr float kStripGap = 8.0f;
 constexpr float kPageMargin = 16.0f;
 constexpr float kPageGap = 12.0f;
+// Top of the strip's scrolling body below the strip's top: the Pages / Outline tabs when the PDF has
+// an outline, else the sheet's inset and a little air.
+float StripHead(bool tabs, float s) { return (tabs ? kOutlineTabHeight : kStripSheetInset + 2.0f) * s; }
 constexpr float kMinZoom = 0.25f;
 constexpr float kMaxZoom = 5.0f;
 constexpr float kWheelStep = 100.0f;
@@ -242,7 +247,7 @@ QuickPreviewWindow::PagesLayout QuickPreviewWindow::ComputePagesLayout() const {
     layout.view = content;
     const float width = content.right - content.left;
     if (pages_strip_ && (pages_count_ > 1 || !pdf_outline_.empty()) && width >= kStripMinWindow * scale_) {
-        const float strip_w = (pdf_outline_mode_ && !pdf_outline_.empty() ? kOutlineStripWidth : kStripWidth) * scale_;
+        const float strip_w = (!pdf_outline_.empty() ? kOutlineStripWidth : kStripWidth) * scale_;
         layout.strip = D2D1::RectF(content.left, content.top,
                                    content.left + strip_w, content.bottom);
         layout.view.left = layout.strip.right;
@@ -437,8 +442,8 @@ bool QuickPreviewWindow::PagesMouseDown(POINT client) {
     }
     const PagesLayout layout = ComputePagesLayout();
     if (layout.strip.right > layout.strip.left && Inside(layout.strip, client)) {
-        const float tab_h = !pdf_outline_.empty() ? kOutlineTabHeight * scale_ : 0.0f;
-        if (tab_h > 0.0f && client.y < layout.strip.top + tab_h) {
+        const float tab_h = StripHead(!pdf_outline_.empty(), scale_);
+        if (!pdf_outline_.empty() && client.y < layout.strip.top + tab_h) {
             const float mid_x = (layout.strip.left + layout.strip.right) * 0.5f;
             const bool want_outline = static_cast<float>(client.x) >= mid_x;
             if (want_outline != pdf_outline_mode_) {
@@ -725,7 +730,10 @@ void QuickPreviewWindow::DrawPages(ID2D1DeviceContext* dc, ID2D1SolidColorBrush*
         ComPtr<ID2D1SolidColorBrush> bar;
         dc->CreateSolidColorBrush(dark_ ? D2D1::ColorF(0xFFFFFF, alpha)
                                         : D2D1::ColorF(0x000000, alpha), &bar);
-        if (bar.get())
+        auto& bar_glass = find_painter_.Glass();
+        bar_glass.BeginControls(dc, dark_, scale_);
+        if (bar.get() && !bar_glass.Widget(GlassWidget::ScrollThumb, scrollbar.thumb,
+                {.hovered = pages_scrollbar_hover_, .pressed = pages_scrollbar_drag_}, bar->GetColor()))
             dc->FillRoundedRectangle(D2D1::RoundedRect(scrollbar.thumb, 2.0f * scale_, 2.0f * scale_), bar.get());
     }
 
@@ -762,12 +770,22 @@ void QuickPreviewWindow::DrawPages(ID2D1DeviceContext* dc, ID2D1SolidColorBrush*
 
     // Strip thumbnails (and PDF bookmark outline tab) never compete with the current page.
     if (layout.strip.right > layout.strip.left) {
-        dc->FillRectangle(layout.strip, fill.get());
-        const float tab_h = !pdf_outline_.empty() ? kOutlineTabHeight * scale_ : 0.0f;
-        const D2D1_RECT_F body = D2D1::RectF(layout.strip.left, layout.strip.top + tab_h,
-                                             layout.strip.right, layout.strip.bottom);
+        // Liquid glass: the strip is a floating lg::Sheet (as the Markdown contents), its Pages /
+        // Outline tabs the library's lg::Segmented, the current row or page an lg::List capsule.
+        auto& glass = find_painter_.Glass();
+        glass.BeginControls(dc, dark_, scale_);
+        const float sheet_inset = kStripSheetInset * scale_;
+        const D2D1_RECT_F sheet = D2D1::RectF(layout.strip.left + sheet_inset, layout.strip.top + sheet_inset,
+                                              layout.strip.right - sheet_inset, layout.strip.bottom - sheet_inset);
+        const bool liquid = glass.Active() && glass.Widget(GlassWidget::Sheet, sheet, {});
+        if (!liquid) dc->FillRectangle(layout.strip, fill.get());
+        const bool tabs = !pdf_outline_.empty();
+        const float tab_h = StripHead(tabs, scale_);
+        // On the sheet the scrolling body stops short of its round bottom corners.
+        const D2D1_RECT_F body = D2D1::RectF(layout.strip.left, layout.strip.top + tab_h, layout.strip.right,
+                                             liquid ? sheet.bottom - 12.0f * scale_ : layout.strip.bottom);
         IDWriteTextFormat* small_format = compositor_.SmallFormat();
-        if (tab_h > 0.0f && small_format) {
+        if (tabs && small_format) {
             const float mid_x = (layout.strip.left + layout.strip.right) * 0.5f;
             const D2D1_RECT_F pages_tab = D2D1::RectF(layout.strip.left, layout.strip.top, mid_x, body.top);
             const D2D1_RECT_F outline_tab = D2D1::RectF(mid_x, layout.strip.top, layout.strip.right, body.top);
@@ -779,6 +797,15 @@ void QuickPreviewWindow::DrawPages(ID2D1DeviceContext* dc, ID2D1SolidColorBrush*
             const bool zh = pulse::l10n::IsChinese();
             const std::wstring pages_label = zh ? std::wstring(pulse::l10n::Cn(L"\x9875\x9762")) : L"Pages";
             const std::wstring outline_label = zh ? std::wstring(pulse::l10n::Cn(L"\x76EE\x5F55")) : L"Outline";
+            // lg::Segmented, concentric in the sheet: 7 DIP in, 28 DIP tall (radius 14 = 21 - 7). The
+            // cells meet at the strip's middle, where the hit test splits them.
+            const float in = 7.0f * scale_;
+            const D2D1_RECT_F cells[2] = {
+                D2D1::RectF(sheet.left + in, sheet.top + in, mid_x, sheet.top + in + 28.0f * scale_),
+                D2D1::RectF(mid_x, sheet.top + in, sheet.right - in, sheet.top + in + 28.0f * scale_)};
+            const std::wstring* names[2] = {&pages_label, &outline_label};
+            if (!(liquid && NativeSegments(glass, cells, 2, pdf_outline_mode_ ? 1 : 0,
+                                           [&](int i) { return SegmentItem{*names[i]}; }))) {
             dc->DrawTextW(pages_label.data(), static_cast<UINT32>(pages_label.size()), small_format,
                           pages_tab, !pdf_outline_mode_ ? accent.get() : secondary_brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
             dc->DrawTextW(outline_label.data(), static_cast<UINT32>(outline_label.size()), small_format,
@@ -789,6 +816,7 @@ void QuickPreviewWindow::DrawPages(ID2D1DeviceContext* dc, ID2D1SolidColorBrush*
             if (divider.get()) {
                 dc->FillRectangle(D2D1::RectF(layout.strip.left, body.top - 1.0f,
                                               layout.strip.right, body.top), divider.get());
+            }
             }
         }
         const float strip_h = body.bottom - body.top;
@@ -807,9 +835,10 @@ void QuickPreviewWindow::DrawPages(ID2D1DeviceContext* dc, ID2D1SolidColorBrush*
                 if (y + row_h >= body.top) {
                     const auto& item = pdf_outline_[i];
                     const bool is_cur = item.page == current;
-                    const D2D1_RECT_F row_rect = D2D1::RectF(body.left + 4.0f * scale_, y,
-                                                              body.right - 4.0f * scale_, y + row_h);
-                    if (is_cur && active_bg.get())
+                    const float row_in = (liquid ? kStripSheetInset + 5.0f : 4.0f) * scale_;
+                    const D2D1_RECT_F row_rect = D2D1::RectF(body.left + row_in, y, body.right - row_in, y + row_h);
+                    if (is_cur && !(liquid && glass.Widget(GlassWidget::MenuItem, row_rect, {.selected = true})) &&
+                        active_bg.get())
                         dc->FillRoundedRectangle(D2D1::RoundedRect(row_rect, 4.0f * scale_, 4.0f * scale_), active_bg.get());
                     if (small_format) {
                         const float indent = (8.0f + static_cast<float>((std::min)(item.depth, 4u)) * 10.0f) * scale_;
@@ -871,9 +900,13 @@ void QuickPreviewWindow::DrawPages(ID2D1DeviceContext* dc, ID2D1SolidColorBrush*
                 if (y + h + label_h >= body.top) {
                     const D2D1_RECT_F rect = D2D1::RectF(layout.strip.left + pad, y,
                                                          layout.strip.left + pad + thumb_w, y + h);
+                    const float halo = 5.0f * scale_;
+                    const bool capsule = i == current && liquid &&
+                        glass.Widget(GlassWidget::MenuItem, D2D1::RectF(rect.left - halo, rect.top - halo,
+                                     rect.right + halo, rect.bottom + label_h), {.selected = true});
                     dc->FillRectangle(rect, paper.get());
                     draw_page(i, rect, kThumbPixels, false);
-                    if (i == current) {
+                    if (i == current && !capsule) {
                         const float o = 2.5f * scale_;
                         dc->DrawRectangle(D2D1::RectF(rect.left - o, rect.top - o,
                                                       rect.right + o, rect.bottom + o),

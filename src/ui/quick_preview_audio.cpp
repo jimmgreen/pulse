@@ -231,12 +231,19 @@ void QuickPreviewWindow::DrawAudio(ID2D1DeviceContext* dc, const VideoPreview::S
         const float tw = UiTextWidth(tip, compositor_.SmallFormat()) + 14.0f * s;
         const float bx = std::clamp(audio_hover_x_, wave.left + tw * 0.5f, wave.right - tw * 0.5f);
         const D2D1_RECT_F bubble = D2D1::RectF(bx - tw * 0.5f, wave.top - tip_h, bx + tw * 0.5f, wave.top - 2.0f * s);
+        // Liquid glass: the library's lg::Tooltip panel.
+        auto& glass = find_painter_.Glass();
+        glass.BeginControls(dc, dark_, s);
         ComPtr<ID2D1SolidColorBrush> fill;
-        dc->CreateSolidColorBrush(D2D1::ColorF(0x2B2B2B, 0.96f), &fill);
-        if (fill.get()) {
-            dc->FillRoundedRectangle(D2D1::RoundedRect(bubble, 5.0f * s, 5.0f * s), fill.get());
-            DrawUiText(dc, tip, compositor_.SmallFormat(), bubble, D2D1::ColorF(0xFFFFFF),
-                       DWRITE_TEXT_ALIGNMENT_CENTER);
+        if (glass.Widget(GlassWidget::Tooltip, bubble, {})) {
+            DrawUiText(dc, tip, compositor_.SmallFormat(), bubble, palette.ink, DWRITE_TEXT_ALIGNMENT_CENTER);
+        } else {
+            dc->CreateSolidColorBrush(D2D1::ColorF(0x2B2B2B, 0.96f), &fill);
+            if (fill.get()) {
+                dc->FillRoundedRectangle(D2D1::RoundedRect(bubble, 5.0f * s, 5.0f * s), fill.get());
+                DrawUiText(dc, tip, compositor_.SmallFormat(), bubble, D2D1::ColorF(0xFFFFFF),
+                           DWRITE_TEXT_ALIGNMENT_CENTER);
+            }
         }
     }
     const float played = state.duration > 0
@@ -267,6 +274,12 @@ void QuickPreviewWindow::DrawAudio(ID2D1DeviceContext* dc, const VideoPreview::S
     if (failed || peaks.empty()) {
         const float mid = (wave.top + wave.bottom) * 0.5f;
         const float t = 1.5f * scale_;
+        // No peaks: the library's lg::Progress shows the played share.
+        auto& glass = find_painter_.Glass();
+        glass.BeginControls(dc, dark_, s);
+        if (glass.Widget(GlassWidget::Progress, D2D1::RectF(wave.left, mid - 3.0f * s, wave.right, mid + 3.0f * s), {},
+                         stops[1].color, played))
+            return;
         dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(wave.left, mid - t, wave.right, mid + t), t, t),
                                  rest.get());
         if (played > 0.0f)
