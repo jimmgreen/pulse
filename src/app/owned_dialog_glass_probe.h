@@ -177,6 +177,26 @@ static int RunOwnedDialogGlassProbe(pulse::AppState& s, const std::filesystem::p
             pump(70);
             const auto png=out/((k?std::wstring(L"qp-text-"):std::wstring(L"qp-md-"))+(pass?L"dark.png":L"light.png"));
             probe.log<<"quick-preview "<<k<<" pass="<<pass<<" saved="<<s.quickPreview->SaveSnapshot(png.c_str())<<std::endl;
+            // The composited window as it is on screen (DWM corners, border and shadow included).
+            if (HWND w=FindWindowW(L"Pulse.QuickPreview",nullptr); w && IsWindowVisible(w)) {
+                SetWindowPos(w,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE); pump(16);
+                RECT r{}; GetWindowRect(w,&r); InflateRect(&r,24,24);
+                const int cw=r.right-r.left, ch=r.bottom-r.top;
+                HDC screen=GetDC(nullptr); HDC mem=CreateCompatibleDC(screen);
+                BITMAPINFO bi{}; bi.bmiHeader={sizeof(BITMAPINFOHEADER),cw,-ch,1,32,BI_RGB};
+                void* bits=nullptr; HBITMAP bmp=CreateDIBSection(screen,&bi,DIB_RGB_COLORS,&bits,nullptr,0);
+                HGDIOBJ old=SelectObject(mem,bmp); BitBlt(mem,0,0,cw,ch,screen,r.left,r.top,SRCCOPY|CAPTUREBLT);
+                SelectObject(mem,old);
+                auto bmpPath=png; bmpPath.replace_extension(L".screen.bmp");
+                if (FILE* f=_wfopen(bmpPath.c_str(),L"wb")) {
+                    const DWORD size=static_cast<DWORD>(cw)*ch*4;
+                    BITMAPFILEHEADER fh{0x4D42,static_cast<DWORD>(sizeof(BITMAPFILEHEADER)+sizeof(BITMAPINFOHEADER)+size),0,0,
+                                        static_cast<DWORD>(sizeof(BITMAPFILEHEADER)+sizeof(BITMAPINFOHEADER))};
+                    fwrite(&fh,sizeof(fh),1,f); fwrite(&bi.bmiHeader,sizeof(BITMAPINFOHEADER),1,f); fwrite(bits,size,1,f); fclose(f);
+                }
+                DeleteObject(bmp); DeleteDC(mem); ReleaseDC(nullptr,screen);
+                probe.log<<"quick-preview screen "<<cw<<"x"<<ch<<std::endl;
+            }
             s.quickPreview->Close();
             pump(10);
         }

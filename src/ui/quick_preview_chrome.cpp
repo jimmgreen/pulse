@@ -546,8 +546,11 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
         // may already contain the first page, a video, or a system handler.
         const auto bar = D2D1::RectF(0, 0, width, header);
         dc->PushAxisAlignedClip(bar, D2D1_ANTIALIAS_MODE_ALIASED);
+        // The glass runs edge to edge (its own corners and sides lie outside the window), so the
+        // only top corners are the window's: an inset capsule (radius 26) inside the 8 px DWM
+        // corner left a wedge of backdrop at each end that no inset can make concentric.
         if (glass.DrawBackdrop(bar))
-            glass.Draw(GlassPart::Pane, D2D1::RectF(3 * s, 2 * s, width - 3 * s, header - 2 * s));
+            glass.Draw(GlassPart::Pane, D2D1::RectF(-40.0f * s, -40.0f * s, width + 40.0f * s, header));
         else if (bg.get()) dc->FillRectangle(bar, bg.get());
         dc->PopAxisAlignedClip();
     }
@@ -961,7 +964,9 @@ void QuickPreviewWindow::DrawFooter(ID2D1DeviceContext* dc, const ChromePalette&
     IDWriteTextFormat* format = compositor_.SmallFormat();
     if (!format) return;
     // Right: type controls, laid out right to left.
-    float right = bar.right - 8.0f * s;
+    // The last chip keeps the same gap to the window's right edge as to its bottom edge (4),
+    // so its capsule sits evenly in the rounded window corner.
+    float right = bar.right - 4.0f * s;
     for (auto it = footer_controls_.rbegin(); it != footer_controls_.rend(); ++it) {
         const float w = UiTextWidth(it->text, format) + 14.0f * s;
         it->rect = D2D1::RectF(right - w, bar.top + 4.0f * s, right, bar.bottom - 4.0f * s);

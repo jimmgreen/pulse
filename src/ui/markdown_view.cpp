@@ -2040,7 +2040,7 @@ int MarkdownView::ActiveTocEntry() const {
 }
 
 void MarkdownView::ClampTocScroll() {
-    const float content = 24.0f * scale_ + static_cast<float>(toc_.size()) * 26.0f * scale_;
+    const float content = 32.0f * scale_ + static_cast<float>(toc_.size()) * 26.0f * scale_;
     const float view = toc_rect_.bottom - toc_rect_.top;
     toc_scroll_ = std::clamp(toc_scroll_, 0.0f, (std::max)(0.0f, content - view));
 }
@@ -2049,7 +2049,7 @@ int MarkdownView::TocRowAt(float x, float y) const {
     if (toc_rect_.right <= toc_rect_.left || x < toc_rect_.left || x >= toc_rect_.right ||
         y < toc_rect_.top || y >= toc_rect_.bottom)
         return -1;
-    const float at = y - toc_rect_.top - 12.0f * scale_ + toc_scroll_;
+    const float at = y - toc_rect_.top - 16.0f * scale_ + toc_scroll_;
     if (at < 0.0f) return -1;
     const size_t row = static_cast<size_t>(at / (26.0f * scale_));
     return row < toc_.size() ? static_cast<int>(row) : -1;
@@ -2060,7 +2060,9 @@ void MarkdownView::DrawToc(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, cons
     const float s = scale_;
     const float row_h = 26.0f * s;
     // Liquid glass: a floating sheet inset in the sidebar column; flat: the fill and divider.
-    const D2D1_RECT_F sheet = R(rect.left + 6.0f * s, rect.top + 6.0f * s, rect.right - 4.0f * s, rect.bottom - 8.0f * s);
+    // Concentric: the sheet's radius (21) is the row capsule's (13) plus the 8 px inset around it,
+    // and the sheet keeps one 8 px margin to the header, the window edge and the footer.
+    const D2D1_RECT_F sheet = R(rect.left + 8.0f * s, rect.top + 8.0f * s, rect.right - 4.0f * s, rect.bottom - 8.0f * s);
     const bool glass = toc_backdrop_ && sheet.bottom - sheet.top > 40.0f * s && toc_backdrop_(dc, sheet);
     if (!glass) {
         brush_->SetColor(ThemePackColorOr("surfaceSheet", dark, dark ? D2D1::ColorF(0x1C1C1C) : D2D1::ColorF(0xEEEEEE)));
@@ -2070,7 +2072,7 @@ void MarkdownView::DrawToc(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, cons
     }
     const int active = ActiveTocEntry();
     if (toc_follow_ && active >= 0) {
-        const float y = 12.0f * s + active * row_h;
+        const float y = 16.0f * s + active * row_h;
         const float view = rect.bottom - rect.top;
         if (y < toc_scroll_ + row_h) toc_scroll_ = y - row_h * 2.0f;
         else if (y + row_h > toc_scroll_ + view - row_h) toc_scroll_ = y + row_h * 3.0f - view;
@@ -2079,13 +2081,13 @@ void MarkdownView::DrawToc(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, cons
     ClampTocScroll();
     dc->PushAxisAlignedClip(glass ? R(sheet.left, sheet.top + 4.0f * s, sheet.right, sheet.bottom - 4.0f * s) : rect,
                             D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    float y = rect.top + 12.0f * s - toc_scroll_;
+    float y = rect.top + 16.0f * s - toc_scroll_;
     for (size_t i = 0; i < toc_.size(); ++i, y += row_h) {
         if (y + row_h < rect.top) continue;
         if (y > rect.bottom) break;
         const TocEntry& e = toc_[i];
         const bool on = static_cast<int>(i) == active;
-        const D2D1_RECT_F row = glass ? R(sheet.left + 7.0f * s, y, sheet.right - 7.0f * s, y + row_h)
+        const D2D1_RECT_F row = glass ? R(sheet.left + 8.0f * s, y, sheet.right - 8.0f * s, y + row_h)
                                       : R(rect.left + 8.0f * s, y, rect.right - 9.0f * s, y + row_h);
         if (on && !glass) {
             brush_->SetColor(dark ? D2D1::ColorF(0xFFFFFF, 0.08f) : D2D1::ColorF(0xFFFFFF));

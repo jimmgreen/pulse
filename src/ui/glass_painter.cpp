@@ -3312,6 +3312,8 @@ InfoTone MakeInfoTone(const Theme& theme, InfoBarKind kind, bool dark,
 }  // namespace
 
 constexpr float kInfoLead = 12.0f, kInfoGlyph = 16.0f, kInfoGap = 8.0f, kInfoPadY = 8.0f;
+// lg::InfoBar geometry: bead 28 at a 12 px inset, text 12 px after it.
+constexpr float kInfoKitHeight = 52.0f, kInfoKitText = 12.0f + 28.0f + 12.0f;
 
 InfoBarLayout Painter::LayoutInfoBar(const InfoBarSpec& spec) const {
     InfoBarLayout out{};
@@ -3371,8 +3373,12 @@ float Painter::InfoBarStripHeight(const InfoBarSpec& spec, float width) const {
 }
 
 float Painter::InfoNoteHeight(std::wstring_view text, float width, float trailing) const {
-    const float text_w = (std::max)(1.0f, width - Px(kInfoLead + kInfoGlyph + kInfoGap + kInfoLead + trailing));
-    return (std::max)(Px(32.0f), MeasureWrappedCaptionHeight(text, text_w) + Px(kInfoPadY) * 2.0f);
+    // Liquid glass: at least the library InfoBar's own height (bead 28 + 12 above and below), so
+    // its type bead keeps the same 12 px inset to the top, bottom and left edges of the panel.
+    const bool kit = const_cast<Painter*>(this)->Glass().Active();
+    const float lead = kit ? kInfoKitText : kInfoLead + kInfoGlyph + kInfoGap;
+    const float text_w = (std::max)(1.0f, width - Px(lead + kInfoLead + trailing));
+    return (std::max)(Px(kit ? kInfoKitHeight : 32.0f), MeasureWrappedCaptionHeight(text, text_w) + Px(kInfoPadY) * 2.0f);
 }
 
 void Painter::DrawInfoNote(const InfoNoteSpec& spec) {
@@ -3387,11 +3393,12 @@ void Painter::DrawInfoNote(const InfoNoteSpec& spec) {
     const InfoTone tone = MakeInfoTone(*theme_, spec.kind, dark_, backdrop);
     // Liquid glass: the library's InfoBar panel (frosted glass, a wash of the type colour, the
     // solid glass type bead where the disc sat), as DrawInfoBar. Neutral notes and ones too
-    // narrow for the panel keep the tinted card and Pulse's disc.
-    const bool kit_note = spec.kind != InfoBarKind::Neutral &&
+    // narrow for the panel keep the tinted card and Pulse's disc; so do notes shorter than the
+    // library bar, where its fixed bead would sit 12 px from the left but nearly touch top and bottom.
+    const bool kit_note = spec.kind != InfoBarKind::Neutral && Height(b) >= Px(kInfoKitHeight) - 0.5f &&
         Glass().Widget(GlassWidget::InfoBar, b, {}, tone.glyph, dark_ ? 1.0f : 0.0f, static_cast<int>(spec.kind));
     if (!kit_note) Glass().Widget(GlassWidget::Card, b, {}, tone.fill);
-    const float text_left = b.left + Px(kInfoLead + kInfoGlyph + kInfoGap);
+    const float text_left = b.left + (kit_note ? Px(kInfoKitText) : Px(kInfoLead + kInfoGlyph + kInfoGap));
     const float text_right = (std::max)(text_left + 1.0f, b.right - Px(kInfoLead + spec.trailing));
     const float text_w = text_right - text_left;
     // The text block sits centred in the note; the disc follows its first line.
