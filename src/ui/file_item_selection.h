@@ -101,17 +101,9 @@ public:
                 sel.right - half, sel.bottom - half}, in_r, in_r), outline_brush_.Get(), scale_);
         }
         if (bar && active_ && accent_) {
-            // The glass selection still honours Bar vs Fill. Keep the mark
-            // short, centred and inside the leading edge of the curved lens.
-            if (glass) {
-                const float h = (std::min)(14.0f * scale_, (sel.bottom - sel.top) * 0.36f);
-                const float y = (sel.top + sel.bottom - h) * 0.5f;
-                const float x = sel.left + (glass_grid_ ? 0.5f : 3.0f) * scale_;   // 圆弧内侧，又不碰展开箭头
-                if (sel.right - sel.left > 8.0f * scale_)
-                    dc_->FillRoundedRectangle(D2D1::RoundedRect({x, y, x + 2.0f * scale_, y + h},
-                        scale_, scale_), accent_.Get());
-                return;
-            }
+            // 液态玻璃：选中就是那颗玻璃透镜本身，不再在左缘加强调色短条（Fluent 的选中指示条）。
+            // Liquid glass: the lens is the selection; no Fluent accent mark at its leading edge.
+            if (glass) return;
             if (split_mode_) {
                 const float height = (std::max)(8.0f * scale_, sel.bottom - sel.top - 12.0f * scale_);
                 const float y = (sel.top + sel.bottom - height) * 0.5f;

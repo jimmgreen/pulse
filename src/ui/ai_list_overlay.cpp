@@ -344,12 +344,12 @@ void AiListPainter::Background(const D2D1_RECT_F& bg, float inset, float radius)
     if (row_done_ > 0.0f) c.Fill(r, radius, Alpha(accent, 0.18f * row_done_));
     if (row_ring_ > 0.0f) c.Stroke(r, radius, Alpha(accent, row_ring_), 2.0f * s_);
     if (row_flash_ > 0.0f) {
-        // readrow: accent 22% and an inset 3 px accent bar, fading out.
+        // readrow: accent 22% and a thin accent rim round the row's capsule, fading out.
+        // (Was an inset 3 px accent bar at the left edge: the Fluent selection bar.)
         c.Fill(r, radius, Alpha(accent, 0.22f * row_flash_));
-        const D2D1_RECT_F bar = D2D1::RectF(r.left, r.top, r.left + 3.0f * s_, r.bottom);
-        dc->PushAxisAlignedClip(bar, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        c.Fill(r, radius, Alpha(accent, row_flash_));
-        dc->PopAxisAlignedClip();
+        const float rim = 1.5f * s_;
+        const D2D1_RECT_F in = D2D1::RectF(r.left + rim * 0.5f, r.top + rim * 0.5f, r.right - rim * 0.5f, r.bottom - rim * 0.5f);
+        c.Stroke(in, (std::max)(0.0f, radius - rim * 0.5f), Alpha(accent, 0.70f * row_flash_), rim);
     }
     brush->Release();
 }

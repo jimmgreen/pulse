@@ -790,8 +790,9 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                 DrawGlassCapsuleSpecularRim(dc, pill, radius, scale_, dark_ui, false);
             }
         }
-        if (compact) {
-            // Rail: an accent bar at the pill's left edge marks the current place.
+        if (compact && !glass_mode) {
+            // Rail: an accent bar at the pill's left edge marks the current place
+            // (Fluent; on liquid glass the selected glass pill alone marks it).
             const float bar_h = (std::min)(16.0f * scale_, pill.bottom - pill.top - 8.0f * scale_);
             const float bar_y = (pill.top + pill.bottom - bar_h) * 0.5f;
             MakeBrush(dc, theme.accent, brAccent_);

@@ -4141,10 +4141,11 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
         // 主题弹窗 › 微调 › 标签页 (theme_look.h): 卡片 is the joined tab below;
         // 下划线 leaves the active tab open with an accent line along its foot;
         // 胶囊 floats every tab as a 30 DIP pill, the active one a raised card.
+        // Liquid glass always floats the tabs as glass pills: the joined card and the
+        // accent underline are Fluent shapes.
         const float r = shape.top_radius;
         const LookTabs requested_tabs = CurrentLookTabs();
-        const LookTabs tab_look = glass_style_.Active() && requested_tabs == LookTabs::Card
-            ? LookTabs::Pill : requested_tabs;
+        const LookTabs tab_look = glass_style_.Active() ? LookTabs::Pill : requested_tabs;
         if (tab_look != LookTabs::Card) {
             if (part != 2) {
                 const D2D1_COLOR_F line_ink = (!vm.window_active) ? theme.text_disabled
