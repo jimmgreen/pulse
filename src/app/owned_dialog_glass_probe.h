@@ -204,6 +204,24 @@ static int RunOwnedDialogGlassProbe(pulse::AppState& s, const std::filesystem::p
         }
         s.darkMode=dark_before;
     }
+    // Every settings page (segmented choices, tab rows): light at three scroll offsets, dark at the top.
+    {
+        const bool dark_before=s.darkMode;
+        for (int pass=0;pass<2;++pass) {
+            s.darkMode=pass==1;
+            for (int page=0;page<=12;++page) {
+                OpenSettingsTab(s,page);
+                for (int scroll=0;scroll<(pass?1:3);++scroll) {
+                    s.settings.SetScroll(static_cast<float>(scroll*700),4000.0f);
+                    for (int i=0;i<10;++i) { Render(s); Sleep(15); }
+                    const auto png=out/(L"settings-"+std::to_wstring(page)+L"-"+std::to_wstring(scroll)+(pass?L"-dark.png":L".png"));
+                    probe.log<<"settings page="<<page<<" scroll="<<scroll<<" pass="<<pass<<" saved="<<s.compositor.SaveSnapshot(png.c_str())<<std::endl;
+                }
+            }
+        }
+        s.darkMode=dark_before;
+        for (int i=0;i<4;++i) Render(s);
+    }
     // PULSE_TEST_SEARCH_PLAIN: no background image, the way most people run it.
     const bool plain=GetEnvironmentVariableW(L"PULSE_TEST_SEARCH_PLAIN",nullptr,0)>0;
     GlobalSearchWindow search; search.SetAppearance(dk,ui::WindowEffect::LiquidGlass,plain?std::wstring():image,s.accentColor);

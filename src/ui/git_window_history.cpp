@@ -1,4 +1,5 @@
 #include "git_window.h"
+#include "glass_segments.h"
 
 #include "../app/git_terms.h"
 #include "../common/localization.h"
@@ -791,12 +792,19 @@ void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool p
         bool native_scope = false;
         {
             using Scope = app::GitHistoryFilter::Scope;
-            std::wstring labels = GitStr(plain_terms_, Sid::GitHistAllPlain, Sid::GitHistAllGit);
-            if (has_path) labels += L"\n" + GitStr(plain_terms_, Sid::GitHistPathPlain, Sid::GitHistPathGit);
-            labels += L"\n" + GitStr(plain_terms_, Sid::GitHistMinePlain, Sid::GitHistMineGit);
             const int sel = hist_scope_ == Scope::All ? 0 : hist_scope_ == Scope::CurrentPath ? 1 : has_path ? 2 : 1;
-            native_scope = painter_.Glass().Widget(GlassWidget::Segmented, track, {}, {}, static_cast<float>(sel),
-                                                   has_path ? 3 : 2, labels);
+            // Cells follow Pulse's own (unequal) scope cells, so the kit's cells sit over the hit tests.
+            D2D1_RECT_F cells[3] = {hist_scope_all_, hist_scope_mine_, {}};
+            std::wstring names[3] = {std::wstring(GitStr(plain_terms_, Sid::GitHistAllPlain, Sid::GitHistAllGit)),
+                                     std::wstring(GitStr(plain_terms_, Sid::GitHistMinePlain, Sid::GitHistMineGit)), {}};
+            if (has_path) {
+                cells[2] = cells[1];
+                names[2] = names[1];
+                cells[1] = hist_scope_path_;
+                names[1] = GitStr(plain_terms_, Sid::GitHistPathPlain, Sid::GitHistPathGit);
+            }
+            native_scope = NativeSegments(painter_.Glass(), cells, has_path ? 3 : 2, sel,
+                                          [&](int i) { return SegmentItem{names[i]}; }, true, &track);
         }
         if (!native_scope) {
         painter_.DrawSegmentedTrack(track);

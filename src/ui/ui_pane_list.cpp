@@ -1,5 +1,6 @@
 #include <chrono>
 #include "thumbnail_artwork_layout.h"
+#include "glass_segments.h"
 // ui_pane_list.cpp — Pane, list, empty states, columns, and icons.
 #include "ui_renderer.h"
 #include "lumatext_renderer.h"
@@ -4768,6 +4769,16 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
         const bool wallView = hasWall && pane.wall && IsZoomIconMode(pane.view_mode);
         const bool iconView = IsZoomIconMode(pane.view_mode) && !wallView;
         if(bounds.right-bounds.left>=280*scale_) {
+        // Liquid glass: the view group is the whole library lg::Segmented — icon cells over Pulse's
+        // buttons, the glass drop flowing between them, the kit's own hover.
+        const D2D1_RECT_F view_cells[3] = {detailsRc, mediumRc, wallRc};
+        const D2D1_RECT_F view_groove = D2D1::RectF(detailsRc.left - 2.0f * scale_, detailsRc.top,
+            (hasWall ? wallRc.right : mediumRc.right) + 2.0f * scale_, detailsRc.bottom);
+        const bool native_views = NativeSegments(glass_style_, view_cells, hasWall ? 3 : 2,
+            detailsView ? 0 : iconView ? 1 : wallView ? 2 : -1, [&](int i) {
+                return SegmentItem{std::wstring(), i == 0 ? lg::Icon::List : i == 1 ? lg::Icon::LayoutGrid : lg::Icon::Image01};
+            }, true, &view_groove);
+        if (!native_views) {
         if (split) {
             const float seg_h = 28.0f * scale_;
             const float seg_top = bounds.top + (pane_header_height_ - seg_h) * 0.5f;
@@ -4850,6 +4861,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
         headerButton(detailsRc, HitTestResult::PaneDetails, PaneHeaderIcon::View, detailsView, true, false);
         headerButton(mediumRc, HitTestResult::PaneMediumIcons, PaneHeaderIcon::MediumIcons, iconView, true, false);
         if (hasWall) headerButton(wallRc, HitTestResult::PaneWall, PaneHeaderIcon::Wall, wallView, true, false);
+        }
         }
         headerButton(viewRc, HitTestResult::PaneViewButton, PaneHeaderIcon::More, false);
         const bool sizeButton = sizeButtonRc.right > sizeButtonRc.left;
@@ -5010,12 +5022,18 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
     if (pane.is_recent) {
         D2D1_RECT_F track = RecentFilterRect(bounds, pane_header_height_ + EmbeddedPickerRecentHeight() + bannerH, scale_, 0);
         track.right = RecentFilterRect(bounds, pane_header_height_ + EmbeddedPickerRecentHeight() + bannerH, scale_, 2).right;
-        painter_.DrawSegmentedTrack(track);
         static constexpr pulse::l10n::StringId labels[] = {
             pulse::l10n::StringId::FilterAll, pulse::l10n::StringId::FilterFolders,
             pulse::l10n::StringId::FilterFiles,
         };
-        for (int i = 0; i < 3; ++i) {
+        // Liquid glass: the whole library lg::Segmented (labels, drop, hover, flow).
+        D2D1_RECT_F filter_cells[3];
+        for (int i = 0; i < 3; ++i)
+            filter_cells[i] = RecentFilterRect(bounds, pane_header_height_ + EmbeddedPickerRecentHeight() + bannerH, scale_, i);
+        const bool native_filter = NativeSegments(glass_style_, filter_cells, 3, pane.recent_filter,
+            [&](int i) { return SegmentItem{std::wstring(pulse::l10n::Get(labels[i]))}; }, true, &track);
+        if (!native_filter) painter_.DrawSegmentedTrack(track);
+        for (int i = 0; i < 3 && !native_filter; ++i) {
             glass::SegmentedItemSpec segment;
             segment.bounds = RecentFilterRect(bounds, pane_header_height_ + EmbeddedPickerRecentHeight() + bannerH, scale_, i);
             segment.shared_track = true;

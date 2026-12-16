@@ -1,5 +1,6 @@
 // ui_settings_view.cpp — Settings page layout and painting.
 #include "../common/windows_compat.h"
+#include "glass_segments.h"
 #include "ui_renderer.h"
 #include "ui_renderer_internal.h"
 #include "settings_page_ids.h"
@@ -1695,8 +1696,9 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             static constexpr pulse::l10n::StringId kMinG[] = {
                 pulse::l10n::StringId::DupMinSize1KB, pulse::l10n::StringId::DupMinSize1MB, pulse::l10n::StringId::DupMinSize10MB};
             const auto segmented = [&](const D2D1_RECT_F* cells, const pulse::l10n::StringId* names, int value, HitTestResult::Region region) {
-                glass_style_.Widget(GlassWidget::Segmented, {cells[0].left, cells[0].top, cells[2].right, cells[2].bottom},
-                    {.enabled = !vm.dup_scanning}, {}, static_cast<float>(value), 3);
+                if (NativeSegments(glass_style_, cells, 3, value,
+                                   [&](int i) { return SegmentItem{std::wstring(l10n::Get(names[i]))}; }, !vm.dup_scanning))
+                    return;
                 for (int i = 0; i < 3; ++i) {
                     if (!vm.dup_scanning && i != value && IsHovered(vm, region, i))
                         glass_style_.Draw(GlassPart::Hover, cells[i]);
@@ -1832,17 +1834,17 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         };
         if (split_options) {
             const auto& cells = lay.dup_scope;
-            glass_style_.Widget(GlassWidget::Segmented,
-                {cells[0].left,cells[0].top,cells[2].right,cells[2].bottom},
-                {.enabled = !vm.dup_scanning}, {}, static_cast<float>(vm.dup_scope), 3);
-            for (int i = 0; i < 3; ++i) {
+            const bool native = NativeSegments(glass_style_, &cells[0], 3, vm.dup_scope,
+                [&](int i) { return SegmentItem{std::wstring(l10n::Get(kScope[i]))}; }, !vm.dup_scanning);
+            for (int i = 0; i < 3 && !native; ++i) {
                 if (!vm.dup_scanning && i != vm.dup_scope && IsHovered(vm,HitTestResult::SettingsDupScope,i))
                     glass_style_.Draw(GlassPart::Hover,cells[i]);
                 painter_.DrawText(l10n::Get(kScope[i]),cells[i],compositor_->TextFormat(),
                     vm.dup_scanning ? theme.text_disabled : i == vm.dup_scope ? theme.text : theme.text_secondary,
                     glass::HorizontalAlignment::Center);
             }
-        } else {
+        } else if (!NativeSegments(glass_style_, &lay.dup_scope[0], 3, vm.dup_scope,
+                       [&](int i) { return SegmentItem{std::wstring(pulse::l10n::Get(kScope[i]))}; }, !vm.dup_scanning)) {
             painter_.DrawSegmentedTrack(D2D1::RectF(lay.dup_scope[0].left, lay.dup_scope[0].top, lay.dup_scope[2].right, lay.dup_scope[2].bottom));
             if (vm.dup_scope >= 0 && vm.dup_scope < 3) DrawSettingsSegmentPlate(120001, vm.dup_scope, lay.dup_scope[vm.dup_scope], !vm.dup_scanning);
             for (int i = 0; i < 3; ++i) {
@@ -1915,17 +1917,17 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         }
         if (split_options) {
             const auto& cells = lay.dup_min_size;
-            glass_style_.Widget(GlassWidget::Segmented,
-                {cells[0].left,cells[0].top,cells[2].right,cells[2].bottom},
-                {.enabled = !vm.dup_scanning}, {}, static_cast<float>(vm.dup_min_size), 3);
-            for (int i = 0; i < 3; ++i) {
+            const bool native = NativeSegments(glass_style_, &cells[0], 3, vm.dup_min_size,
+                [&](int i) { return SegmentItem{std::wstring(l10n::Get(kMin[i]))}; }, !vm.dup_scanning);
+            for (int i = 0; i < 3 && !native; ++i) {
                 if (!vm.dup_scanning && i != vm.dup_min_size && IsHovered(vm,HitTestResult::SettingsDupMinSize,i))
                     glass_style_.Draw(GlassPart::Hover,cells[i]);
                 painter_.DrawText(l10n::Get(kMin[i]),cells[i],compositor_->TextFormat(),
                     vm.dup_scanning ? theme.text_disabled : i == vm.dup_min_size ? theme.text : theme.text_secondary,
                     glass::HorizontalAlignment::Center);
             }
-        } else {
+        } else if (!NativeSegments(glass_style_, &lay.dup_min_size[0], 3, vm.dup_min_size,
+                       [&](int i) { return SegmentItem{std::wstring(pulse::l10n::Get(kMin[i]))}; }, !vm.dup_scanning)) {
             painter_.DrawSegmentedTrack(D2D1::RectF(lay.dup_min_size[0].left, lay.dup_min_size[0].top, lay.dup_min_size[2].right, lay.dup_min_size[2].bottom));
             if (vm.dup_min_size >= 0 && vm.dup_min_size < 3) DrawSettingsSegmentPlate(120002, vm.dup_min_size, lay.dup_min_size[vm.dup_min_size], !vm.dup_scanning);
             for (int i = 0; i < 3; ++i) {

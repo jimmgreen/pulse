@@ -1,4 +1,5 @@
 #include "glide_plate.h"
+#include "glass_segments.h"
 #ifdef PULSE_WINDOW_GLASS
 #include "window_glass_surface.h"
 #include "window_glass_thread.h"
@@ -3578,7 +3579,17 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
             const float divider_x=std::round(r.left+140*scale_)+.5f,cy=(r.top+r.bottom)*.5f;
             MakeBrush(dc,surface.stroke_divider,brStrokeDivider_);
             dc->DrawLine({divider_x,cy-7*scale_},{divider_x,cy+7*scale_},brStrokeDivider_.get(),scale_);
-            for(int i=0;i<7;++i) {
+            // Liquid glass: the five presets are the whole library lg::Segmented (icon cells, the glass
+            // drop flowing to the chosen layout, the kit's hover); Compare and Zoom stay buttons.
+            D2D1_RECT_F preset_cells[5];
+            for (int i = 0; i < 5; ++i) preset_cells[i] = PaneLayoutButtonBounds(r, i, scale_);
+            const D2D1_RECT_F preset_track = D2D1::RectF(preset_cells[0].left, preset_cells[0].top - 2 * scale_,
+                                                         preset_cells[4].right, preset_cells[4].bottom + 2 * scale_);
+            constexpr lg::Icon preset_icons[5] = {lg::Icon::Square, lg::Icon::Layout2Column, lg::Icon::Layout2Row,
+                                                  lg::Icon::Layout01, lg::Icon::LayoutGrid};
+            const bool native_presets = NativeSegments(glass_style_, preset_cells, 5, std::clamp(c.preset, 0, 4),
+                [&](int i) { return SegmentItem{std::wstring(), preset_icons[i]}; }, true, &preset_track);
+            for(int i=native_presets ? 5 : 0;i<7;++i) {
                 const auto button=PaneLayoutButtonBounds(r,i,scale_);
                 const bool hot=(i<5&&vm.hover_region==HitTestResult::PaneLayoutPreset&&vm.hover_control_index==i)||
                     (i==5&&vm.hover_region==HitTestResult::PaneLayoutCompare)||(i==6&&vm.hover_region==HitTestResult::PaneLayoutZoom);

@@ -1,4 +1,5 @@
 #include "ui_renderer_internal.h"
+#include "glass_segments.h"
 #include "window_glass_theme.h"
 #include "toolbar_layout.h"
 #include "snack_style.h"
@@ -1141,6 +1142,20 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             const D2D1_RECT_F groove=D2D1::RectF(first.left-pad,first.top-pad,last+pad,first.bottom+pad);
             FillRect(dc,brStrokeDivider_.get(),(layout.create.right+groove.left)*0.5f,groove.top+6*scale_,scale_,
                      groove.bottom-groove.top-12*scale_);
+            // Liquid glass: the view pair is the whole library lg::Segmented (icon cells, the glass drop
+            // flowing between them, the kit's hover); Sort beside it is a library quiet button.
+            const D2D1_RECT_F view_cells[2] = {layout.view_details, layout.view_icons};
+            const int view_on = vm.pane.view_mode == ViewMode::Details ? 0 : IsZoomIconMode(vm.pane.view_mode) ? 1 : -1;
+            const bool native_views = view_pair && NativeSegments(glass_style_, view_cells, 2, view_on,
+                [&](int i) { return SegmentItem{std::wstring(), i == 0 ? lg::Icon::List : lg::Icon::LayoutGrid}; });
+            if (native_views) {
+                tm.view.Reset();
+                if (sort_shown) {
+                    glass_style_.Widget(GlassWidget::Quiet, layout.sort, {.hovered = IsHovered(vm, HitTestResult::ToolbarSort)});
+                    DrawIconText(layout.sort.left,layout.sort.top,layout.sort.right-layout.sort.left,
+                                 layout.sort.bottom-layout.sort.top,L"\xE8CB",L"",theme.text,0.85f);
+                }
+            } else {
             const bool native_track = !tb_glass && glass_style_.Widget(GlassWidget::Track, groove, {});
             if (!native_track) painter_.FillRoundedRect(groove, r, theme.fill_input);
             const bool details=vm.pane.view_mode==ViewMode::Details;
@@ -1193,6 +1208,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             if (sort_shown)
                 DrawIconText(layout.sort.left,layout.sort.top,layout.sort.right-layout.sort.left,
                              layout.sort.bottom-layout.sort.top,L"\xE8CB",L"",theme.text,0.85f);
+            }
         }
         if (panel.right > panel.left) {
             // 详情窗格: accent-tinted while open, like the mockup's toggle.

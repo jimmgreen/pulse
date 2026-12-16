@@ -1,4 +1,5 @@
 #include "text_diff_window.h"
+#include "glass_segments.h"
 
 #include "../common/localization.h"
 #include "../common/windows_compat.h"
@@ -927,8 +928,9 @@ void TextDiffWindow::Render() {
         const std::wstring split_text = Str(Sid::DiffSideBySide);
         const std::wstring unified_text = Str(Sid::DiffUnified);
         // Liquid glass: the library's lg::Segmented, whole (track, glass drop, labels, hover, flow).
-        const bool native_mode = painter_.Glass().Widget(GlassWidget::Segmented, track, {}, {}, unified_ ? 1.0f : 0.0f, 2,
-                                                         split_text + L"\n" + unified_text);
+        const D2D1_RECT_F mode_cells[2] = {mode_split_, mode_unified_};
+        const bool native_mode = NativeSegments(painter_.Glass(), mode_cells, 2, unified_ ? 1 : 0,
+                                                [&](int i) { return SegmentItem{i ? unified_text : split_text}; });
         if (!native_mode) painter_.DrawSegmentedTrack(track);
         glass::SegmentedItemSpec seg{};
         seg.bounds = mode_split_;

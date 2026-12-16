@@ -1,4 +1,5 @@
 #include "../common/windows_compat.h"
+#include "glass_segments.h"
 #include "ui_renderer.h"
 #include "ui_renderer_internal.h"
 #include "ui_settings_store_status.h"
@@ -124,15 +125,9 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
                                     right - r.left - 54*s, theme.text_secondary);
         const auto track = D2D1::RectF(choices[0].left, choices[0].top,
                                        choices[count - 1].right, choices[count - 1].bottom);
-        if (count <= 4 && glass_style_.Widget(GlassWidget::Segmented, track, {}, {}, static_cast<float>(checked), count)) {
-            for (int i=0; i<count; ++i) {
-                if (i != checked && hovered(static_cast<PackAction>(static_cast<int>(first)+i)))
-                    glass_style_.Draw(GlassPart::Hover, choices[i]);
-                painter_.DrawText(label(i), choices[i], compositor_->TextFormat(),
-                    i == checked ? theme.text : theme.text_secondary, glass::HorizontalAlignment::Center);
-            }
+        // Liquid glass: the whole library lg::Segmented (labels, drop, hover, flow), any count.
+        if (NativeSegments(glass_style_, choices, count, checked, [&](int i) { return SegmentItem{label(i)}; }, true, &track))
             return;
-        }
         painter_.DrawSegmentedTrack(track);
         if (checked >= 0 && checked < count) DrawSettingsSegmentPlate(110000 + static_cast<int>(first), checked, choices[checked]);
         for (int i = 0; i < count; ++i) {
@@ -161,10 +156,21 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
             const int selected=vm.settings_store_browse ? 0 : vm.settings_store_installed ? 1 : 2;
             const auto& first=lay.store_tabs[0];
             const auto& last=lay.store_tabs[2];
-            const bool rail=last.top==first.top && first.right==lay.store_tabs[1].left &&
-                glass_style_.Widget(GlassWidget::Segmented, D2D1::RectF(first.left,first.top,last.right,first.bottom),
-                                    {}, {}, static_cast<float>(selected), 3);
-            bool glass_tabs = rail || controls.Tabs(SettingsGlassControls::Rail::Store, lay.store_tabs, 3, selected);
+            // Liquid glass: the whole library lg::Segmented (a row per wrapped line); the installed
+            // count is the kit's own bead, accent while updates wait.
+            const bool updates_waiting = std::any_of(vm.settings_store_view.items.begin(), vm.settings_store_view.items.end(),
+                [](const auto& item) { return item.settings_package >= 0 && item.action_enabled; });
+            const bool native_tabs = NativeSegments(glass_style_, &lay.store_tabs[0], 3, selected, [&](int i) {
+                SegmentItem item{std::wstring(store_view::Tab(i))};
+                if (i == 1) {
+                    item.badge = std::to_wstring(vm.settings_store_view.installed.size());
+                    if (updates_waiting) item.badge_tint = theme.accent;
+                }
+                return item;
+            });
+            (void)first;
+            (void)last;
+            bool glass_tabs = native_tabs;
             if (!glass_tabs && glass_style_.Active()) {
                 // On the bare settings pane the kit declines its segment; Tabs()
                 // has drawn the pill track, so add the selected plate, not a
@@ -176,7 +182,7 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
             MakeBrush(dc, theme.stroke_divider, brStrokeDivider_);
             for (int i=0;!glass_tabs && i<3;++i) if (i==0 || lay.store_tabs[i].top>lay.store_tabs[i-1].top)
                 FillRect(dc, brStrokeDivider_.get(), line_left, lay.store_tabs[i].bottom-1, lay.content.right-20*s-line_left, 1);
-            for (int i=0;i<3;++i) {
+            for (int i=0;i<3 && !native_tabs;++i) {
                 const auto r=lay.store_tabs[i];
                 const bool on=selected==i;
                 const bool hot=hovered(i==0 ? PackAction::StoreBrowse : i==1 ? PackAction::StoreInstalled : PackAction::StoreManage);

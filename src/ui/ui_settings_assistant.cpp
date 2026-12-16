@@ -1,4 +1,5 @@
 #include "../common/windows_compat.h"
+#include "glass_segments.h"
 #include "ui_renderer.h"
 #include "ui_renderer_internal.h"
 #include "../app/resource.h"
@@ -492,10 +493,13 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
         choice(o.voice_model, v.voice_model, kAsstVoiceModel, {});
         divider_below(o.voice_model_row);
         sub_row(o.voice_pause_row, asst_text::T(I::AiVoicePauseHeading), {}, o.voice_pause[0].left);
-        painter_.DrawSegmentedTrack(D2D1::RectF(o.voice_pause[0].left, o.voice_pause[0].top,
+        // Liquid glass: the whole library lg::Segmented (labels, drop, hover, flow).
+        const bool native_pause = NativeSegments(glass_style_, &o.voice_pause[0], 3, v.voice_pause,
+                                                 [&](int i) { return SegmentItem{std::wstring(asst_text::PauseLabel(i))}; });
+        if (!native_pause) painter_.DrawSegmentedTrack(D2D1::RectF(o.voice_pause[0].left, o.voice_pause[0].top,
                                                 o.voice_pause[2].right, o.voice_pause[2].bottom));
-        if (v.voice_pause >= 0 && v.voice_pause < 3) DrawSettingsSegmentPlate(100001, v.voice_pause, o.voice_pause[v.voice_pause]);
-        for (int i = 0; i < 3; ++i) {
+        if (!native_pause && v.voice_pause >= 0 && v.voice_pause < 3) DrawSettingsSegmentPlate(100001, v.voice_pause, o.voice_pause[v.voice_pause]);
+        for (int i = 0; i < 3 && !native_pause; ++i) {
             glass::SegmentedItemSpec item{};
             item.bounds = o.voice_pause[i];
             item.text = asst_text::PauseLabel(i);
@@ -529,10 +533,12 @@ void MainRenderer::DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_R
     if (o.hist_keep_row.bottom > o.hist_keep_row.top) {
         divider_below(o.hist_row);
         sub_row(o.hist_keep_row, asst_text::T(I::AiHistKeepRow), asst_text::T(I::AiHistKeepDesc), o.hist_keep[0].left);
-        painter_.DrawSegmentedTrack(D2D1::RectF(o.hist_keep[0].left, o.hist_keep[0].top, o.hist_keep[3].right,
+        const bool native_keep = NativeSegments(glass_style_, &o.hist_keep[0], 4, v.history_keep,
+                                                [&](int i) { return SegmentItem{std::wstring(asst_text::KeepLabel(i))}; });
+        if (!native_keep) painter_.DrawSegmentedTrack(D2D1::RectF(o.hist_keep[0].left, o.hist_keep[0].top, o.hist_keep[3].right,
                                                 o.hist_keep[3].bottom));
-        if (v.history_keep >= 0 && v.history_keep < 4) DrawSettingsSegmentPlate(100002, v.history_keep, o.hist_keep[v.history_keep]);
-        for (int i = 0; i < 4; ++i) {
+        if (!native_keep && v.history_keep >= 0 && v.history_keep < 4) DrawSettingsSegmentPlate(100002, v.history_keep, o.hist_keep[v.history_keep]);
+        for (int i = 0; i < 4 && !native_keep; ++i) {
             glass::SegmentedItemSpec item{};
             item.bounds = o.hist_keep[i];
             item.text = asst_text::KeepLabel(i);

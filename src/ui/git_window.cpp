@@ -1,4 +1,5 @@
 #include "git_window.h"
+#include "glass_segments.h"
 
 #include "../app/git_terms.h"
 #include "../common/localization.h"
@@ -2220,9 +2221,25 @@ void GitWindow::Render() {
         const std::wstring hist_t = GitStr(plain_terms_, Sid::GitHistoryPlain, Sid::GitHistoryGit);
         // The views: segments on one track, the chosen one a raised plate.
         const D2D1_RECT_F last_tab = tab_conflict_rc_.right > tab_conflict_rc_.left ? tab_conflict_rc_ : tab_history_rc_;
-        if (painter_ok) {
-            painter_.DrawSegmentedTrack(D2D1::RectF(tab_changes_rc_.left - 2.0f * s, tab_changes_rc_.top - 2.0f * s,
-                                                    last_tab.right + 2.0f * s, last_tab.bottom + 2.0f * s));
+        // Liquid glass: the whole library lg::Segmented with its own icons; the change count is its bead.
+        const D2D1_RECT_F view_track = D2D1::RectF(tab_changes_rc_.left - 2.0f * s, tab_changes_rc_.top - 2.0f * s,
+                                                   last_tab.right + 2.0f * s, last_tab.bottom + 2.0f * s);
+        const bool conflicts_tab = tab_conflict_rc_.right > tab_conflict_rc_.left;
+        const D2D1_RECT_F view_cells[3] = {tab_changes_rc_, tab_history_rc_, tab_conflict_rc_};
+        const int view_on = active_tab_ == GitViewTab::Changes ? 0 : active_tab_ == GitViewTab::History ? 1
+                          : active_tab_ == GitViewTab::Conflict && conflicts_tab ? 2 : -1;
+        const bool native_views = painter_ok && NativeSegments(painter_.Glass(), view_cells, conflicts_tab ? 3 : 2, view_on,
+            [&](int i) {
+                if (i == 0) {
+                    SegmentItem item{std::wstring(GitStr(plain_terms_, Sid::GitChangesPlain, Sid::GitChangesGit)), lg::Icon::FileEdit};
+                    if (set_.Total() > 0) item.badge = std::to_wstring(set_.Total());
+                    return item;
+                }
+                if (i == 1) return SegmentItem{hist_t, lg::Icon::History};
+                return SegmentItem{std::wstring(GitStr(plain_terms_, Sid::GitConflictsPlain, Sid::GitConflictsGit)), lg::Icon::Alert02};
+            }, true, &view_track);
+        if (painter_ok && !native_views) {
+            painter_.DrawSegmentedTrack(view_track);
             auto tab = [&](const D2D1_RECT_F& rc, const std::wstring& txt, std::wstring_view glyph, GitViewTab id,
                            HitKind hit) {
                 if (rc.right <= rc.left) return;
@@ -2560,6 +2577,13 @@ void GitWindow::Render() {
             if (mode_inline_rc_.right > mode_inline_rc_.left && painter_ok) {
                 const D2D1_RECT_F track = D2D1::RectF(mode_inline_rc_.left - 2.0f * s, mode_inline_rc_.top - 2.0f * s,
                                                       mode_sbs_rc_.right + 2.0f * s, mode_sbs_rc_.bottom + 2.0f * s);
+                // Liquid glass: the whole library lg::Segmented (labels, drop, hover, flow).
+                const D2D1_RECT_F mode_cells[2] = {mode_inline_rc_, mode_sbs_rc_};
+                const bool native_mode = NativeSegments(painter_.Glass(), mode_cells, 2, sbs_mode_ ? 1 : 0, [&](int i) {
+                    return SegmentItem{std::wstring(i ? GitStr(plain_terms_, Sid::GitSbsPlain, Sid::GitSbsGit)
+                                                      : GitStr(plain_terms_, Sid::GitInlinePlain, Sid::GitInlineGit))};
+                }, true, &track);
+                if (!native_mode) {
                 painter_.DrawSegmentedTrack(track);
                 auto seg_item = [&](const D2D1_RECT_F& rc, const std::wstring& txt, bool sel_on, HitKind id,
                                     glass::SegmentPosition pos) {
@@ -2576,6 +2600,7 @@ void GitWindow::Render() {
                          !sbs_mode_, HitKind::DiffModeInline, glass::SegmentPosition::First);
                 seg_item(mode_sbs_rc_, GitStr(plain_terms_, Sid::GitSbsPlain, Sid::GitSbsGit),
                          sbs_mode_, HitKind::DiffModeSbs, glass::SegmentPosition::Last);
+                }
             }
             if (blame_rc_.right > blame_rc_.left && painter_ok) {
                 glass::ControlState sw{};

@@ -1,4 +1,5 @@
 #include "group_wheel.h"
+#include "glass_segments.h"
 #include "group_wheel_placement.h"
 #include <wrl/client.h>
 #include "GlassTokens.h"
@@ -702,10 +703,16 @@ void GroupWheel::DrawControls(const Theme& theme, float alpha, glass::Painter* g
                    GwAlpha(theme.text_secondary, alpha));
         const int n = k == 0 ? 2 : 3;
         const int selected = k == 0 ? (data_.desc ? 1 : 0) : std::clamp(data_.folder, 0, 2);
-        // 玻璃模式：库的 lg::Segmented（与布局面板、设置里的分段一样），字由这里写在上面。
-        const bool segmented = glass && glass->Glass().Widget(GlassWidget::Segmented, bar, {.enabled = true},
-                                                              {}, static_cast<float>(selected), n);
-        if (!segmented) g_ink.Fill(bar, 8.0f * s, GwAlpha(theme.text, 0.05f * alpha));
+        // 玻璃模式：整只库的 lg::Segmented（字、方向箭头图标、液滴、悬停、流动都归库）。
+        D2D1_RECT_F cells[3]{};
+        for (int i = 0; i < n; ++i) cells[i] = SegmentRect(k, i);
+        const bool segmented = glass && NativeSegments(glass->Glass(), cells, n, selected, [&](int i) {
+            if (k == 0)
+                return SegmentItem{std::wstring(o.directions[static_cast<size_t>(i)]), i == 0 ? lg::Icon::ArrowUp02 : lg::Icon::ArrowDown02};
+            return SegmentItem{std::wstring(data_.folder_names[static_cast<size_t>(i)])};
+        }, true, &bar);
+        if (segmented) continue;
+        g_ink.Fill(bar, 8.0f * s, GwAlpha(theme.text, 0.05f * alpha));
         for (int i = 0; i < n; ++i) {
             const D2D1_RECT_F r = SegmentRect(k, i);
             const bool on = i == selected;

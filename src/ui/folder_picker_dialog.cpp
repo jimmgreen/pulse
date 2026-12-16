@@ -1,4 +1,5 @@
 #include "local_menu_glass_link.h"
+#include "glass_segments.h"
 #include "glass_adaptive_ink.h"
 #include "window_live_glass.h"
 #include "view_zoom.h"
@@ -5531,6 +5532,22 @@ private:
                 if(control.kind==6) {
                     const bool segmented = flow && i < custom_flow_.boxes.size() && custom_flow_.boxes[i].segmented_radio;
                     if (segmented) {
+                        // Liquid glass: the whole library lg::Segmented (labels, per-item disable, drop, hover).
+                        std::vector<D2D1_RECT_F> cells;
+                        std::vector<SegmentItem> seg_items;
+                        int chosen = -1;
+                        for (size_t j = 0; j < control.items.size(); ++j) {
+                            const auto& item = control.items[j]; if (!(item.state & 2)) continue;
+                            const auto rrect = RadioRect(i, j);
+                            if (rrect.right <= rrect.left || rrect.bottom <= rrect.top) continue;
+                            if (control.has_selected && control.selected_item_id == item.id) chosen = static_cast<int>(cells.size());
+                            cells.push_back(rrect);
+                            seg_items.push_back(SegmentItem{std::wstring(FormatCustomControlCaption(item.label))});
+                            seg_items.back().enabled = (item.state & 1) != 0;
+                        }
+                        if (!cells.empty() && NativeSegments(painter_.Glass(), cells.data(), static_cast<int>(cells.size()), chosen,
+                                [&](int k) { return seg_items[static_cast<size_t>(k)]; }, visual.enabled, &rect))
+                            continue;
                         painter_.DrawSegmentedTrack(rect);
                         size_t visible_count = 0;
                         for (const auto& item : control.items) if (item.state & 2) ++visible_count;

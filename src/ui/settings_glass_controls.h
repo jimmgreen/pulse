@@ -57,23 +57,7 @@ struct SettingsGlassControls {
         return bounds;
     }
 
-    // Underlay only. Keep localized captions, icons and hit slots in their
-    // original positions even mid-transition or when the store changes pages.
-    bool Tabs(Rail rail, const D2D1_RECT_F* slots, int count, int index) const {
-        if (!painter.Glass().Active() || index < 0 || index >= count) return false;
-        const auto r = slots[index];
-        const float inset = 3 * painter.Scale();
-        if (r.right - r.left <= 2 * inset || r.bottom - r.top <= 2 * inset) return false;
-        for (int start = 0; start < count;) {
-            int end = start;
-            while (end + 1 < count && slots[end + 1].top == slots[start].top) ++end;
-            painter.DrawSegmentedTrack({slots[start].left, slots[start].top, slots[end].right, slots[start].bottom});
-            start = end + 1;
-        }
-        const auto plate = Glide(rail, slots, index,
-            {r.left + inset, r.top + inset, r.right - inset, r.bottom - inset});
-        return painter.Glass().Widget(GlassWidget::Segment, plate, {.checked = true});
-    }
+    // Tab rows are the library's lg::Segmented (glass_segments.h NativeSegments), not composed here.
 
     void HoverTab(D2D1_RECT_F r) const {
         const float inset = 3 * painter.Scale();

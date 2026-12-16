@@ -6,6 +6,7 @@
 #include "dialog_edit_surface.h"
 #include "../common/windows_compat.h"
 #include "batch_rename_dialog.h"
+#include "glass_segments.h"
 #include "../app/batch_rename_plan.h"
 #include "../app/batch_rename_presets.h"
 #include "../app/batch_rename_ai.h"
@@ -1903,16 +1904,19 @@ private:
         const D2D1_RECT_F b0 = R(seg.left + X(3), seg.top + X(3), w0, X(28));
         const D2D1_RECT_F b1 = R(b0.right, seg.top + X(3), w1, X(28));
         const D2D1_RECT_F on = content_mode_ ? b1 : b0;
-        // Liquid glass: the library's lg::Segmented (its track and glass drop); the icons and labels
-        // stay Pulse's because the kit's labels carry no icon here.
-        const bool native_mode = painter_.Glass().Widget(GlassWidget::Segmented, D2D1::RectF(b0.left, b0.top, b1.right, b1.bottom),
-                                                         {}, {}, content_mode_ ? 1.0f : 0.0f, 2);
-        if (!native_mode) Fill(seg, X(9), pal_.hover);
-        if (!native_mode) {
-            Shadow(on, X(7), X(2), X(1), Hex(0x000000, 0.10f));
-            Fill(on, X(7), pal_.card);
-            Stroke(on, X(7), Alpha(pal_.text, 0.06f));
+        // Liquid glass: the whole library lg::Segmented, its own icons and labels included.
+        const bool native_mode = fade_ >= 1 && painter_.Glass().Widget(GlassWidget::Segmented,
+            D2D1::RectF(b0.left, b0.top, b1.right, b1.bottom), {}, {}, content_mode_ ? 1.0f : 0.0f, 2,
+            SegmentLabels{}.Add(l0, 0.0f, lg::Icon::List).Add(l1, 0.0f, lg::Icon::KitSparkle).text);
+        if (native_mode) {
+            Reg(b0, {H::ModeRules});
+            Reg(b1, {H::ModeContent});
+            return;
         }
+        Fill(seg, X(9), pal_.hover);
+        Shadow(on, X(7), X(2), X(1), Hex(0x000000, 0.10f));
+        Fill(on, X(7), pal_.card);
+        Stroke(on, X(7), Alpha(pal_.text, 0.06f));
         Ico(kList, b0.left + X(12), b0.top + X(7), X(14), content_mode_ ? pal_.text2 : pal_.text);
         Text(l0, Fmt::T13, D2D1::RectF(b0.left + X(32), b0.top, b0.right, b0.bottom), content_mode_ ? pal_.text2 : pal_.text);
         Ico(kSpark, b1.left + X(12), b1.top + X(7), X(14), content_mode_ ? pal_.ai : pal_.text2);

@@ -4,6 +4,7 @@
 // 对比度, 选中样式, 标签页, 字号, 图标) and 组合 (where colors, file
 // icons and the layout each come from), then 安装 .pulse-ext… and 编辑布局.
 #include "layout_panel.h"
+#include "glass_segments.h"
 #include "window_helpers.h"
 
 #include "../common/localization.h"
@@ -246,10 +247,8 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
         const auto& tabs = theme_tab_rc_;
         const auto bar = D2D1::RectF(tabs[0].left, tabs[0].top, tabs.back().right, tabs[0].bottom);
         // 玻璃里整条标签页就是库的 lg::Segmented：液滴、字、字色、悬停和流动动画全归库。
-        std::wstring joined;
-        for (int i = 0; i < kTabCount; ++i) joined += (i ? L"\n" : L"") + l10n::Get(kTabs[i]);
-        const bool whole = glass && painter_.Glass().Widget(GlassWidget::Segmented, bar, {}, {},
-                                                            static_cast<float>(theme_state_.tab), 3, joined);
+        const bool whole = glass && NativeSegments(painter_.Glass(), &tabs[0], kTabCount, theme_state_.tab,
+            [&](int i) { return SegmentItem{std::wstring(l10n::Get(kTabs[i]))}; }, true, &bar);
         if (!whole) painter_.DrawSegmentedTrack(bar);
         for (int i = 0; i < kTabCount && !whole; ++i) {
             glass::SegmentedItemSpec item{};
@@ -417,14 +416,16 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
             const auto& rcs = tune_rc_[static_cast<size_t>(r)];
             const int options = TuneOptions(r);
             const auto track = D2D1::RectF(rcs[0].left, top, rcs[static_cast<size_t>(options-1)].right, top + kSegDip*s);
-            // 有禁用项的行仍由 Pulse 画字（库的分段控件没有单项禁用）。
-            std::wstring joined;
-            if (theme_state_.tune_disabled[static_cast<size_t>(r)] == 0)
-                for (int k = 0; k < options; ++k) joined += (k ? L"\n" : L"") + l10n::Get(kTuneText[r][k]);
-            const bool whole = glass && painter_.Glass().Widget(GlassWidget::Segmented, track, {}, {},
-                static_cast<float>(theme_state_.tune[r]), options, joined);
+            // 整行交给库的 lg::Segmented：不等宽的格子按宽度权重对上，禁用项由库淡掉、点不中。
+            const auto off = theme_state_.tune_disabled[static_cast<size_t>(r)];
+            const bool whole = glass && NativeSegments(painter_.Glass(), &rcs[0], options, static_cast<int>(theme_state_.tune[r]),
+                [&](int k) {
+                    SegmentItem item{std::wstring(l10n::Get(kTuneText[r][k]))};
+                    item.enabled = (static_cast<uint32_t>(off) & (1u << k)) == 0;
+                    return item;
+                }, true, &track);
             if (!whole) painter_.DrawSegmentedTrack(track);
-            for (int k = 0; k < options && !(whole && !joined.empty()); ++k) {
+            for (int k = 0; k < options && !whole; ++k) {
                 glass::SegmentedItemSpec item{};
                 item.bounds = rcs[static_cast<size_t>(k)];
                 const std::wstring text = l10n::Get(kTuneText[r][k]);

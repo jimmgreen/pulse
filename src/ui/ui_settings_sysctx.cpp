@@ -1,4 +1,5 @@
 ﻿#include "../common/windows_compat.h"
+#include "glass_segments.h"
 #include "ui_renderer.h"
 #include "ui_renderer_internal.h"
 #include "../common/localization.h"
@@ -60,7 +61,18 @@ void MainRenderer::DrawCtxLayerCards(const D2D1_RECT_F& pulse, const D2D1_RECT_F
         const auto track_rect = D2D1::RectF(pulse.left, pulse.top, system.right, system.bottom);
         // Straight on the settings pane the kit declines glass on glass; the
         // switch must still read as a pill track with a selected plate.
-        if (!glass_style_.Widget(GlassWidget::Segmented, track_rect, {}, {}, system_current ? 1.0f : 0.0f, 2)) {
+        // Liquid glass: the whole library lg::Segmented; pending system entries are its count bead.
+        const D2D1_RECT_F layer_cells[2] = {pulse, system};
+        if (NativeSegments(glass_style_, layer_cells, 2, system_current ? 1 : 0, [&](int i) {
+                SegmentItem item{std::wstring(l10n::Get(i ? I::CtxLayerSystemTitle : I::CtxLayerPulseTitle))};
+                if (i == 1 && system_pending > 0) {
+                    item.badge = std::to_wstring(system_pending);
+                    item.badge_tint = theme.accent;
+                }
+                return item;
+            }, true, &track_rect))
+            return;
+        {
             painter_.DrawSegmentedTrack(track_rect);
             DrawSettingsSegmentPlate(150000, system_current ? 1 : 0, system_current ? system : pulse);
         }

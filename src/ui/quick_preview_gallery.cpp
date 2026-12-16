@@ -16,6 +16,7 @@
 // handle for good, giving the picture the room (options_.filmstrip_collapsed). Embedded previews keep the classic layout, and ⋯
 // switches back to it (QuickPreviewOptions::immersive, saved by the app).
 #include "quick_preview_window.h"
+#include "glass_segments.h"
 #include "preview_resource_budget.h"
 #include "GlassTokens.h"
 #include "text_contrast_scope.h"
@@ -552,16 +553,15 @@ void QuickPreviewWindow::DrawGalleryFilter(ID2D1DeviceContext* dc) {
                                            StringId::QuickLookFilterVideos};
     // Liquid glass: the filter is the library's lg::Segmented, whole (track, glass drop, labels with
     // their counts, hover and flow), on the equal cells GalleryHit uses.
-    std::wstring joined;
     int selected_index = 0;
-    for (int i = 0; i < gallery_filter_count_; ++i) {
-        const int id = gallery_filter_ids_[i];
-        if (id == gallery_filter_) selected_index = i;
-        joined += (i ? L"\n" : L"") + pulse::l10n::Get(kLabels[id]) + L"  " + std::to_wstring(gallery_counts_[id]);
-    }
-    const auto first = gallery_filter_rects_[0], last = gallery_filter_rects_[gallery_filter_count_ - 1];
-    if (glass.Widget(GlassWidget::Segmented, D2D1::RectF(first.left, first.top, last.right, last.bottom), {}, {},
-                     static_cast<float>(selected_index), gallery_filter_count_, joined))
+    for (int i = 0; i < gallery_filter_count_; ++i)
+        if (gallery_filter_ids_[i] == gallery_filter_) selected_index = i;
+    if (NativeSegments(glass, &gallery_filter_rects_[0], gallery_filter_count_, selected_index, [&](int i) {
+            const int id = gallery_filter_ids_[i];
+            SegmentItem item{std::wstring(pulse::l10n::Get(kLabels[id]))};
+            item.badge = std::to_wstring(gallery_counts_[id]);
+            return item;
+        }))
         return;
     dc->FillRoundedRectangle(D2D1::RoundedRect(pill, r, r), brush.get());
     brush->SetColor(White(0.12f));

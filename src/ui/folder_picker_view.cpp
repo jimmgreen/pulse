@@ -1,4 +1,5 @@
 #include "../common/windows_compat.h"
+#include "glass_segments.h"
 #include "folder_picker_view.h"
 
 #include "../common/localization.h"
@@ -1748,6 +1749,22 @@ void DrawPickerChrome(Compositor& compositor, glass::Painter& painter, const The
                 std::max(0.0f, l.formats.right - l.formats.left - Dip(scale, 12.0f))),
                 D2D1::RectF(l.formats.left + Dip(scale, 6.0f), l.formats.top, l.formats.right, l.formats.bottom),
                 compositor.FileNameFormat(), AdaptiveInkRole::Secondary, theme.text_secondary, footer_scrim);
+        } else if (!l.format_segments.empty() && l.format_segments.size() == c.formats.size() && [&] {
+                       // Liquid glass: the whole library lg::Segmented (labels, drop, hover, flow).
+                       std::vector<D2D1_RECT_F> cells;
+                       std::vector<std::wstring> names;
+                       int chosen = -1;
+                       for (size_t i = 0; i < l.format_segments.size(); ++i) {
+                           const auto& r = l.format_segments[i];
+                           if (r.right <= r.left) continue;
+                           if (!c.filter_static && static_cast<int>(i) == c.format_selected) chosen = static_cast<int>(cells.size());
+                           cells.push_back(r);
+                           names.push_back(std::wstring(c.formats[i].text));
+                       }
+                       return !cells.empty() && NativeSegments(painter.Glass(), cells.data(), static_cast<int>(cells.size()), chosen,
+                           [&](int k) { return SegmentItem{names[static_cast<size_t>(k)]}; }, true, &l.formats);
+                   }()) {
+            // Drawn whole by the kit.
         } else if (!l.format_segments.empty() && l.format_segments.size() == c.formats.size()) {
             painter.DrawSegmentedTrack(l.formats);
             const size_t count = static_cast<size_t>(std::count_if(l.format_segments.begin(), l.format_segments.end(),

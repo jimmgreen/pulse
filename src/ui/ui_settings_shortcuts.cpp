@@ -1,4 +1,5 @@
 #include "../common/windows_compat.h"
+#include "glass_segments.h"
 #include "ui_renderer.h"
 #include "ui_renderer_internal.h"
 #include "../common/localization.h"
@@ -204,9 +205,15 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
     // ---- filter bar ---------------------------------------------------------------
     {
         const auto track = D2D1::RectF(o.seg[0].left - 3 * s, o.seg[0].top - 3 * s, o.seg[2].right + 3 * s, o.seg[2].bottom + 3 * s);
-        if (glass) glass_style_.Widget(GlassWidget::Segmented, track, {}, {}, static_cast<float>(v->filter), 3);
-        else painter_.FillRoundedRect(track, 8 * s, subtle);
-        for (int i = 0; i < 3; ++i) {
+        // Liquid glass: the whole library lg::Segmented; the conflict count keeps its red / amber
+        // through the kit's per-item ink.
+        const bool native = glass && NativeSegments(glass_style_, &o.seg[0], 3, v->filter, [&](int i) {
+            SegmentItem item{std::wstring(shortcuts_text::FilterChip(*v, i))};
+            if (i == 1 && v->counts[1] > 0) item.ink = v->red ? red : amber;
+            return item;
+        }, true, &track);
+        if (!native) painter_.FillRoundedRect(track, 8 * s, subtle);
+        for (int i = 0; i < 3 && !native; ++i) {
             const auto& r = o.seg[i];
             const bool on = v->filter == i;
             if (glass) {

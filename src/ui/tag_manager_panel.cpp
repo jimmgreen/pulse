@@ -10,6 +10,7 @@
 // left and 完成 on the right.
 // Row: check box, color dot, name, dimmed group, use count, star.
 #include "popup_foreground.h"
+#include "glass_segments.h"
 #include "tag_manager_panel.h"
 
 #include "glass_painter.h"
@@ -444,21 +445,12 @@ bool Render(State& s) {
     {
         const int active = static_cast<int>(s.view->filter);
         const D2D1_RECT_F bar = D2D1::RectF(s.r_filter[0].left, s.r_filter[0].top, s.r_filter[3].right, s.r_filter[0].bottom);
-        const bool whole = s.painter.Glass().Active() &&
-            s.painter.Glass().Widget(GlassWidget::Segmented, bar, {}, {}, static_cast<float>(active), 4);
-        for (int i = 0; i < 4; ++i) {
-            if (!whole) {
-                DrawPanelButton(s, s.r_filter[i], FilterLabel(s, i), {},
-                                glass::ButtonKind::TransparentToggle, Part::Filter, false, i, active == i);
-                continue;
-            }
-            const bool hot = s.hot.part == Part::Filter && s.hot.index == i;
-            if (hot && active != i)
-                s.painter.Glass().Draw(GlassPart::Hover, s.r_filter[i], s.press.part == Part::Filter && s.press.index == i);
-            s.painter.DrawText(FilterLabel(s, i), s.r_filter[i], s.compositor->TextFormat(),
-                               active == i ? s.theme.text : s.theme.text_secondary,
-                               glass::HorizontalAlignment::Center, background);
-        }
+        // 玻璃里：整只库的 lg::Segmented（字、液滴、悬停、流动都归库）。
+        const bool whole = NativeSegments(s.painter.Glass(), &s.r_filter[0], 4, active,
+                                          [&](int i) { return SegmentItem{std::wstring(FilterLabel(s, i))}; }, true, &bar);
+        for (int i = 0; i < 4 && !whole; ++i)
+            DrawPanelButton(s, s.r_filter[i], FilterLabel(s, i), {},
+                            glass::ButtonKind::TransparentToggle, Part::Filter, false, i, active == i);
     }
     s.painter.DrawText(s.text->hint, s.r_hint, s.compositor->SmallFormat(),
                        s.theme.text_secondary, glass::HorizontalAlignment::Left, background);

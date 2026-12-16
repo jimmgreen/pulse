@@ -422,23 +422,82 @@ public:
 // 松开，让液滴按库的弹簧“流”过去（前沿先到、后沿跟上），而不是瞬移。
 class LiveSegmented final : public lg::Segmented {
 public:
-    std::wstring labels;
+    std::wstring labels;   // 宿主给的全文（含宽度权重、禁用位）
+    std::wstring key;      // 只含各项文字与图标：同一组分段换了宽度或禁用位仍是同一个控件
+    static std::wstring KeyOf(std::wstring_view joined) {
+        std::wstring k;
+        size_t from = 0;
+        while (from <= joined.size()) {
+            const size_t at = joined.find(L'\n', from);
+            const size_t end = at == std::wstring_view::npos ? joined.size() : at;
+            const auto f = Fields(joined.substr(from, end - from));
+            k.append(f[0]);
+            if (f.size() > 2) { k += L'\t'; k.append(f[2]); }
+            k += L'\n';
+            if (at == std::wstring_view::npos) break;
+            from = at + 1;
+        }
+        return k;
+    }
+    // 同一组分段：只更新各项宽度权重和禁用位，不重建（液滴、悬停都不丢）。
+    void Refresh(std::wstring_view joined) {
+        if (labels == joined) return;
+        labels.assign(joined);
+        Parse(false);
+    }
     void Reset(std::wstring_view joined, int position, lg::Rect rect) {
         if (hovering_ || holding_) OnMouseLeave();
         hovering_ = holding_ = false;
         Clear();
         labels.assign(joined);
-        size_t from = 0;
-        while (from <= labels.size()) {
-            const size_t at = labels.find(L'\n', from);
-            const size_t end = at == std::wstring::npos ? labels.size() : at;
-            Item(std::wstring_view(labels).substr(from, end - from));
-            if (at == std::wstring::npos) break;
-            from = at + 1;
-        }
+        key = KeyOf(joined);
+        Parse(true);
         Select(position);
         Arrange(rect);
         TickMotion(0.0f);
+    }
+    // 一项内以 \t 分隔的各字段。
+    static std::vector<std::wstring_view> Fields(std::wstring_view entry) {
+        std::vector<std::wstring_view> f;
+        size_t from = 0;
+        for (;;) {
+            const size_t at = entry.find(L'\t', from);
+            f.push_back(entry.substr(from, at == std::wstring_view::npos ? std::wstring_view::npos : at - from));
+            if (at == std::wstring_view::npos) break;
+            from = at + 1;
+        }
+        return f;
+    }
+    static lg::Color HexInk(std::wstring_view hex) {
+        if (hex.empty()) return {0, 0, 0, 0};
+        const std::wstring h(hex);
+        return lg::Color::Hex(static_cast<uint32_t>(wcstoul(h.c_str(), nullptr, 16)), 1.0f);
+    }
+    void Parse(bool rebuild) {
+        // 每项以 \n 分隔；一项内以 \t 分隔：文字 [宽度权重 [lg::Icon 编号 [0 = 禁用 [提示色 RRGGBB
+        // [计数小珠 [小珠色 RRGGBB]]]]]]（见 glass_segments.h）。
+        size_t from = 0;
+        int index = 0;
+        while (from <= labels.size()) {
+            const size_t at = labels.find(L'\n', from);
+            const size_t end = at == std::wstring::npos ? labels.size() : at;
+            const auto f = Fields(std::wstring_view(labels).substr(from, end - from));
+            const auto field = [&](size_t i) { return i < f.size() ? f[i] : std::wstring_view{}; };
+            const std::wstring_view text = field(0);
+            const float weight = f.size() > 1 ? static_cast<float>(_wtof(std::wstring(field(1)).c_str())) : 0.0f;
+            const int icon = f.size() > 2 ? _wtoi(std::wstring(field(2)).c_str()) : 0;
+            const bool item_enabled = f.size() <= 3 || field(3) != L"0";
+            const auto glyph = icon > 0 && icon < static_cast<int>(lg::Icon::Count) ? static_cast<lg::Icon>(icon) : lg::Icon::None;
+            if (rebuild && text.empty() && glyph != lg::Icon::None) IconItem(glyph, text);
+            else if (rebuild) Item(text, glyph);
+            ItemWeight(index, weight > 0.0f ? weight : 1.0f);
+            ItemEnabled(index, item_enabled);
+            ItemInk(index, HexInk(field(4)));
+            ItemBadge(index, field(5), HexInk(field(6)));
+            ++index;
+            if (at == std::wstring::npos) break;
+            from = at + 1;
+        }
     }
     // 返回 1 = 弹簧还在动，2 = 静止但指针在上面（指针动了要重画）。
     int Frame(lg::Painter& painter, const lg::Theme& theme, lg::Rect rect, bool enabled, int position,
@@ -462,15 +521,8 @@ public:
         }
         was_down_ = button_down;
         if (!holding_ && position != Selected()) {
-            // 宿主换了选中项（键盘、设置同步，或点击落在别处才提交）：在那一项上按一下松开，
-            // 库自己按弹簧演过去。
-            const int n = static_cast<int>(std::count(labels.begin(), labels.end(), L'\n') + 1);
-            const float pad = 7.0f;   // kMargin 4 + Pad 3
-            const float cell = (rect.w - 2.0f * pad) / static_cast<float>(n);
-            const lg::Point at{pad + cell * (static_cast<float>(position) + 0.5f), rect.h * 0.5f};
-            OnMouseDown(at, 1u);
-            OnMouseUp(at, 0u);
-            if (hovering_ && inside) OnMouseMove(local, 0u);
+            // 宿主换了选中项（键盘、设置同步，或点击落在别处才提交）：库自己按弹簧演过去。
+            Glide(position);
         }
         const bool moving = TickMotion(dt);
         lg::Segmented::Prepare(painter, theme);
@@ -703,11 +755,11 @@ struct PulseGlassControls::Impl final : lg::rt::Host {
         HWND hwnd = nullptr;
     };
     SegSlot segs[kSegs];
-    int FindSeg(const lg::Rect& r, std::wstring_view labels) const {
+    int FindSeg(const lg::Rect& r, const std::wstring& key) const {
         int best = -1;
         float best_d = 1e9f;
         for (int i = 0; i < kSegs; ++i) {
-            if (!segs[i].used || segs[i].control->labels != labels) continue;
+            if (!segs[i].used || segs[i].control->key != key) continue;
             const lg::Rect& o = segs[i].rect;
             const float dx = o.x - r.x, dy = o.y - r.y;
             if (std::fabs(dx) > 6.0f || std::fabs(dy) > 6.0f || std::fabs(o.w - r.w) > 12.0f) continue;
@@ -930,12 +982,16 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
         c.divider.Render(painter, theme, rect, state);
         return true;
     case GlassWidget::Segmented: {
-        if (stops < 2 || stops > 4 || position < 0.0f || position >= static_cast<float>(stops)) return false;
+        // 带标签：任意 1..16 项，position = -1 表示都不选（没有液滴）。
+        if (!label.empty() && (stops < 1 || stops > 16 || position < -1.0f || position >= static_cast<float>(stops)))
+            return false;
+        if (label.empty() && (stops < 2 || stops > 4 || position < 0.0f || position >= static_cast<float>(stops))) return false;
         if (!label.empty()) {
             // 带标签：整只库控件（玻璃液滴、库的字与字色、悬停、流动动画）都由库来画，
             // 宿主不再在上面叠自己的字和悬停块。label 是以 \n 分隔的各段文字。
             const lg::Rect box{rect.x - 4.0f, rect.y - 4.0f, rect.w + 8.0f, rect.h + 8.0f};
-            int slot = c.FindSeg(box, label);
+            const std::wstring key = LiveSegmented::KeyOf(label);
+            int slot = c.FindSeg(box, key);
             const double now = NowSeconds();
             if (slot < 0) {
                 slot = c.AllocSeg();
@@ -946,6 +1002,7 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
                 c.segs[slot].t = now;
             }
             auto& sl = c.segs[slot];
+            sl.control->Refresh(label);
             const float dt = static_cast<float>(std::clamp(now - sl.t, 0.0, 0.05));
             sl.t = now;
             sl.rect = box;
@@ -1121,7 +1178,7 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
             const float cx = rect.x + rect.w * 0.5f;
             const lg::Color tone = color.a > 0.0f ? lg::Color{color.r, color.g, color.b, 1.0f} : lg::Color::Hex(0x237ff4);
             const auto deep = lg::Color{0.0f, 0.02f, 0.06f, 1.0f};
-            const auto ink = lg::Color{0.10f, 0.14f, 0.24f, 1.0f};
+            const auto slate = lg::Color{0.10f, 0.14f, 0.24f, 1.0f};
             const lg::Color paper = dark ? lg::Color::Hex(0xe9edf5) : white;
             const auto lift = [&](float k) {
                 return lg::Color{tone.r + (1.0f - tone.r) * k, tone.g + (1.0f - tone.g) * k, tone.b + (1.0f - tone.b) * k, 1.0f};
@@ -1156,9 +1213,9 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
                 }
                 painter.FillRoundedRectLinear(r, rad, Opacity(white, dark ? 0.20f : 0.80f), Opacity(white, dark ? 0.05f : 0.30f));
                 painter.DrawInnerLight(r, rad, Opacity(white, dark ? 0.50f : 1.0f), Opacity(deep, dark ? 0.30f : 0.10f));
-                painter.StrokeRoundedRect(r, rad, dark ? Opacity(white, 0.16f) : Opacity(ink, 0.10f), 0.75f);
+                painter.StrokeRoundedRect(r, rad, dark ? Opacity(white, 0.16f) : Opacity(slate, 0.10f), 0.75f);
             };
-            const lg::Color line = Opacity(ink, 0.16f);
+            const lg::Color line = Opacity(slate, 0.16f);
             painter.PushOpacity(a);
             if (stops == 1) {
                 const float bw = 50.0f * u, bh = 62.0f * u;           // 文件块
@@ -1180,8 +1237,8 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
                     const float y = card.y + 14.0f * u + row * 15.0f * u;
                     const lg::Rect dot{card.x + 12.0f * u, y - 1.5f * u, 7.0f * u, 7.0f * u};
                     if (row == 0) tinted(dot, 3.5f * u);
-                    else painter.FillRoundedRect(dot, 3.5f * u, Opacity(dark ? white : ink, dark ? 0.30f : 0.18f));
-                    const lg::Color l = dark ? Opacity(white, row == 0 ? 0.55f : 0.30f) : Opacity(ink, row == 0 ? 0.30f : 0.16f);
+                    else painter.FillRoundedRect(dot, 3.5f * u, Opacity(dark ? white : slate, dark ? 0.30f : 0.18f));
+                    const lg::Color l = dark ? Opacity(white, row == 0 ? 0.55f : 0.30f) : Opacity(slate, row == 0 ? 0.30f : 0.16f);
                     painter.FillRoundedRect({card.x + 25.0f * u, y, cw * (row == 0 ? 0.50f : row == 1 ? 0.62f : 0.40f), 4.0f * u}, 2.0f * u, l);
                 }
                 drop(card.x + cw + 8.0f * u, card.y - 10.0f * u, 12.0f * u, false);

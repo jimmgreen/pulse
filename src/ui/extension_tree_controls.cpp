@@ -1,4 +1,5 @@
 #include "../app/extensions/ui_continuous_slider.h"
+#include "glass_segments.h"
 #include "extension_tree_controls.h"
 #include "edit_host.h"
 #include "extension_tree_extra_controls.h"
@@ -267,8 +268,17 @@ bool DrawExtensionControl(const UiNode &node, const ExtensionControlVisual &valu
         size_t count = node.type == UiNodeType::Tabs ? node.children.size() : node.options.size();
         float width = (bounds.right - bounds.left) / std::max(1.0f, static_cast<float>(count));
         int selected = TabCtrl_GetCurSel(value.window);
-        if (node.type == UiNodeType::Segmented)
+        if (node.type == UiNodeType::Segmented) {
+            // Liquid glass: the whole library lg::Segmented (labels, drop, hover, flow).
+            std::vector<D2D1_RECT_F> cells(count);
+            for (size_t index = 0; index < count; ++index)
+                cells[index] = D2D1::RectF(bounds.left + width * static_cast<float>(index), bounds.top,
+                                           bounds.left + width * static_cast<float>(index + 1), bounds.bottom);
+            if (count > 0 && NativeSegments(painter.Glass(), cells.data(), static_cast<int>(count), selected,
+                    [&](int i) { return SegmentItem{Wide(node.options[static_cast<size_t>(i)])}; }, state.enabled, &bounds))
+                break;
             painter.DrawSegmentedTrack(bounds);
+        }
         for (size_t index = 0; index < count; ++index) {
             auto cell = D2D1::RectF(bounds.left + width * static_cast<float>(index), bounds.top,
                                     bounds.left + width * static_cast<float>(index + 1), bounds.bottom);

@@ -1,4 +1,5 @@
 #include "edit_host.h"
+#include "glass_segments.h"
 #include "../common/windows_compat.h"
 #include "ui_renderer.h"
 #include "ui_renderer_internal.h"
@@ -379,23 +380,22 @@ void DrawExtensionDetailTabs(StorePainter& p, const SettingsLayout::DetailHeader
     if (count <= 0) return;
     count = (std::min)(count, SettingsLayout::DetailHeader::kMaxTabs);
     selected = (std::clamp)(selected, 0, count - 1);
-    const auto rail = action == A::NativeTabBase ? SettingsGlassControls::Rail::Native : SettingsGlassControls::Rail::Detail;
-    const bool glass_tabs = p.controls.Tabs(rail, d.tabs, count, selected);
     const float s = p.s;
     constexpr I tabs[]={I::SzTabSettings,I::SzTabMenu,I::SzTabFormats,I::SzTabAbout};
+    const auto title_of = [&](int i) -> std::wstring {
+        return (d.tab_count > i && !d.tab_titles[i].empty()) ? std::wstring(d.tab_titles[i])
+                                                             : std::wstring(l10n::Get(d.tab_count > i ? d.tab_labels[i] : tabs[i]));
+    };
+    // Liquid glass: the whole library lg::Segmented (a row per wrapped line): labels, drop, hover, flow.
+    if (NativeSegments(p.p.Glass(), &d.tabs[0], count, selected, [&](int i) { return SegmentItem{title_of(i)}; }))
+        return;
     for(int i=0;i<count&&i<SettingsLayout::DetailHeader::kMaxTabs;++i) {
         auto r=d.tabs[i];
-        if (!glass_tabs) p.Line(r.left,r.right,r.bottom-s,p.t.stroke_divider);
+        p.Line(r.left,r.right,r.bottom-s,p.t.stroke_divider);
         const A tab_action = d.tab_count > i ? static_cast<A>(d.tab_actions[i]) : Offset(action,i);
-        const std::wstring& title = (d.tab_count > i && !d.tab_titles[i].empty())
-            ? d.tab_titles[i]
-            : l10n::Get(d.tab_count > i ? d.tab_labels[i] : tabs[i]);
-        if(p.Hot(tab_action)) {
-            if (!glass_tabs) p.p.FillRoundedRect(Inset(r,0,4*s),6*s,p.t.fill_hover);
-            else if (i != selected) p.controls.HoverTab(r);
-        }
-        p.p.DrawText(title,r,i==selected?p.comp->HeaderFormat():p.comp->TextFormat(),i==selected?p.t.text:p.t.text_secondary,glass::HorizontalAlignment::Center);
-        if(!glass_tabs && i==selected)p.p.FillRoundedRect({r.left+12*s,r.bottom-3*s,r.right-12*s,r.bottom},1.5f*s,p.t.accent);
+        if(p.Hot(tab_action)) p.p.FillRoundedRect(Inset(r,0,4*s),6*s,p.t.fill_hover);
+        p.p.DrawText(title_of(i),r,i==selected?p.comp->HeaderFormat():p.comp->TextFormat(),i==selected?p.t.text:p.t.text_secondary,glass::HorizontalAlignment::Center);
+        if(i==selected)p.p.FillRoundedRect({r.left+12*s,r.bottom-3*s,r.right-12*s,r.bottom},1.5f*s,p.t.accent);
     }
 }
 }
@@ -464,10 +464,14 @@ void MainRenderer::DrawSettingsStore(const WindowViewModel& vm,const D2D1_RECT_F
     p.Icon(StoreIcon::Search,{l.store_search.left+10*s,l.store_search.top+9*s,l.store_search.left+26*s,l.store_search.top+25*s},theme.text_secondary);
     constexpr StoreIcon chip_icons[ExtensionStoreView::kCategoryCount]={StoreIcon::None,StoreIcon::Box,StoreIcon::Image,
         StoreIcon::TextSearch,StoreIcon::Sparkle,StoreIcon::Palette};
-    const bool glass_chips = p.controls.Tabs(SettingsGlassControls::Rail::Categories, l.store_chips,
-                                              ExtensionStoreView::kCategoryCount, v.category);
+    // Liquid glass: the whole library lg::Segmented, one per wrapped row; the category icons are its own.
+    constexpr lg::Icon chip_glyphs[ExtensionStoreView::kCategoryCount]={lg::Icon::None,lg::Icon::Archive,lg::Icon::Image01,
+        lg::Icon::Search01,lg::Icon::KitSparkle,lg::Icon::PaintBoard};
+    const bool native_chips = NativeSegments(painter_.Glass(), &l.store_chips[0], ExtensionStoreView::kCategoryCount, v.category,
+        [&](int i) { return SegmentItem{std::wstring(store_view::Chip(i)), chip_glyphs[i]}; });
+    const bool glass_chips = native_chips;
     const auto chip_ink = glass_chips ? glass::AccentSubtleInk(theme.accent, ThemeIsDark(theme)) : theme.accent;
-    for(int i=0;i<ExtensionStoreView::kCategoryCount;++i) {
+    for(int i=0;i<ExtensionStoreView::kCategoryCount && !native_chips;++i) {
         auto r=l.store_chips[i];const bool active=v.category==i;
         if (glass_chips) {
             if (!active && p.Hot(Offset(A::StoreChipBase,i))) p.controls.HoverTab(r);

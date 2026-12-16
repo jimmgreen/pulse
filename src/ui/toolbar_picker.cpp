@@ -1,4 +1,5 @@
 #include "dialog_glass_link.h"
+#include "glass_segments.h"
 #include "../common/windows_compat.h"
 #include "toolbar_picker.h"
 
@@ -1538,14 +1539,13 @@ compositor_.DrawTextLayout(origin, layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
         const D2D1_RECT_F tabs = TabsRect();
         // Liquid glass: the tabs are the library's lg::Segmented, whole (track, glass drop, labels,
         // hover, flow between tabs); each label carries its count. TabRect splits it equally.
-        std::wstring tab_labels;
-        for (int i = 0; i < kPages; ++i) {
-            const std::wstring& name = i == kTools ? spec_->tools_tab : i == kSel ? spec_->sel_tab : spec_->apps_tab;
-            tab_labels += (i ? L"\n" : L"") + name + L"  " + std::to_wstring(CheckedCount(i));
-        }
-        const D2D1_RECT_F first = TabRect(0), last = TabRect(kPages - 1);
-        const bool native_tabs = painter_.Glass().Widget(GlassWidget::Segmented,
-            D2D1::RectF(first.left, first.top, last.right, last.bottom), {}, {}, static_cast<float>(page_), kPages, tab_labels);
+        D2D1_RECT_F tab_cells[kPages];
+        for (int i = 0; i < kPages; ++i) tab_cells[i] = TabRect(i);
+        const bool native_tabs = NativeSegments(painter_.Glass(), tab_cells, kPages, page_, [&](int i) {
+            SegmentItem item{i == kTools ? spec_->tools_tab : i == kSel ? spec_->sel_tab : spec_->apps_tab};
+            item.badge = std::to_wstring(CheckedCount(i));
+            return item;
+        });
         if (!native_tabs) {
             painter_.FillRoundedRect(tabs, S(9.0f), pal.hover);
             const D2D1_RECT_F plate = D2D1::RectF(tab_x_.v, tabs.top + S(2.0f), tab_x_.v + tab_w_.v, tabs.bottom - S(2.0f));

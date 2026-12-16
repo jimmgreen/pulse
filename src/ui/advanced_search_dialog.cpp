@@ -3,6 +3,7 @@
 #include "dialog_recovery_test.h"
 #include "../common/windows_compat.h"
 #include "advanced_search_dialog.h"
+#include "glass_segments.h"
 #include "GlassTokens.h"
 #include "glass_painter.h"
 #include "glass_menu.h"
@@ -1321,11 +1322,12 @@ private:
             if (x < seg_rect_.left - X(24))
                 Text(Format(I::AdvScopeSubtitle, ScopeName()), kF13, D2D1::RectF(x, 0, seg_rect_.left - X(12), X(kTitleH)),
                      pal_.text3);
-            // Liquid glass: the library's lg::Segmented (its track, glass drop and hover); the icons and
-            // labels stay Pulse's because the kit's labels carry no icon here.
+            // Liquid glass: the whole library lg::Segmented, its own icons and labels included.
             const bool native_mode = glass.Widget(GlassWidget::Segmented,
                 D2D1::RectF(mode_rect_[0].left, mode_rect_[0].top, mode_rect_[1].right, mode_rect_[1].bottom), {}, {},
-                content_mode_ ? 1.0f : 0.0f, 2);
+                content_mode_ ? 1.0f : 0.0f, 2,
+                SegmentLabels{}.Add(l10n::Get(I::AdvModeName), 0.0f, lg::Icon::Type)
+                               .Add(l10n::Get(I::AdvModeContent), 0.0f, lg::Icon::NotepadText).text);
             if (!native_mode) Fill(seg_rect_, X(9), pal_.hover);
             const D2D1_RECT_F on = mode_rect_[content_mode_ ? 1 : 0];
             if (!native_mode) {
@@ -1334,7 +1336,7 @@ private:
                 Stroke(on, X(7), Alpha(pal_.text, 0.06f));
             }
             const I mode_labels[2] = {I::AdvModeName, I::AdvModeContent};
-            for (int i = 0; i < 2; ++i) {
+            for (int i = 0; i < 2 && !native_mode; ++i) {
                 const D2D1_RECT_F& r = mode_rect_[i];
                 const bool chosen = content_mode_ == (i == 1);
                 if (!native_mode && !chosen && hover_ == kHitMode + i)
