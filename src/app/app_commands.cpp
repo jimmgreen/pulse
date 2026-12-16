@@ -3510,6 +3510,21 @@ void ShowSidebarDriveMenu(AppState& s, std::wstring path, POINT screen_pt) {
     }
 }
 
+static bool CanFindDuplicatesInSelection(const app::Tab& tab, const std::vector<std::wstring>& paths) {
+    if (!tab.snapshot || paths.empty()) return false;
+    const auto selected = tab.SelectedIndices();
+    if (selected.size() != paths.size()) return false;
+    for (int index : selected) {
+        if (index < 0 || index >= static_cast<int>(tab.EntryCount()) ||
+            !tab.EntryAt(static_cast<size_t>(index)).is_dir) return false;
+    }
+    for (const auto& path : paths) {
+        if (path.size() <= 3 || path[1] != L':' || path[2] != L'\\' ||
+            GetDriveTypeW(path.substr(0, 3).c_str()) != DRIVE_FIXED) return false;
+    }
+    return true;
+}
+
 void ShowItemContextMenu(AppState& s, POINT screen_pt, std::optional<RECT> chip_anchor) {
     if (DeferContentSelection(s, [=](AppState& v) { ShowItemContextMenu(v, screen_pt, chip_anchor); })) return;
     if (!EnsureMenu(s)) return;
@@ -3535,6 +3550,14 @@ void ShowItemContextMenu(AppState& s, POINT screen_pt, std::optional<RECT> chip_
     std::wstring undoLabel = s.ops.UndoLabel();
     const auto quick_paths = QuickAccessTargets(tab, false);
     auto base_items = BuildFinderItemMenu(s, s.ops.CanUndo(), undoLabel);
+    const bool find_duplicates = !recycle_selection && tab && CanFindDuplicatesInSelection(*tab, paths);
+    if (find_duplicates) {
+        const auto open = std::find_if(base_items.begin(), base_items.end(), [](const ui::FluentMenuItem& item) {
+            return item.command == app::CmdOpen;
+        });
+        base_items.insert(open == base_items.end() ? open : open + 1,
+                          VerbRow(app::CmdFindDuplicates, l10n::Get(l10n::StringId::ActFindDuplicates), L"\xE8C8"));
+    }
     std::vector<std::wstring> window_folders;
     if (!recycle_selection) {
         // 复制到 / 移动到: this window's other panes, then the other windows.
@@ -3604,6 +3627,13 @@ void ShowItemContextMenu(AppState& s, POINT screen_pt, std::optional<RECT> chip_
     if (chip_anchor && RunToolbarAppMenuCommand(s, cmd)) return;
     if (HandleShellMenuCommand(s, cmd)) return;
     if (HandleQuickAccessCommand(s, cmd, quick_paths)) return;
+    if (cmd == app::CmdFindDuplicates) {
+        const auto* current = ActiveTab(s);
+        if (find_duplicates && current == tab && SelectedFullPaths(*current) == paths &&
+            CanFindDuplicatesInSelection(*current, paths))
+            app::dup::FindInFolders(s, paths);
+        return;
+    }
     const auto window_folder = [&](int base) {
         const int index = cmd - base;
         return index >= 0 && index < static_cast<int>(window_folders.size()) ? &window_folders[static_cast<size_t>(index)]

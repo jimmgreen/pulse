@@ -30,6 +30,7 @@ uint32_t Start(AppState& s, const std::vector<std::wstring>& roots, uint64_t min
                std::string* error = nullptr, std::wstring* why = nullptr);
 // 查找重复文件 (palette, folder background menu): the active folder, in a new tab.
 void FindInFolder(AppState& s);
+void FindInFolders(AppState& s, const std::vector<std::wstring>& roots);
 
 // The run's state, for an AI app's step (file.find_duplicates) waiting on it.
 bool Finished(uint32_t id);   // also true for an unknown id
