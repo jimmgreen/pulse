@@ -2059,10 +2059,15 @@ void MarkdownView::DrawToc(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, cons
     if (!brush_ || !toc_format_ || !factory_) return;
     const float s = scale_;
     const float row_h = 26.0f * s;
-    brush_->SetColor(ThemePackColorOr("surfaceSheet", dark, dark ? D2D1::ColorF(0x1C1C1C) : D2D1::ColorF(0xEEEEEE)));
-    dc->FillRectangle(rect, brush_.Get());
-    brush_->SetColor(ThemePackColorOr("strokeDivider", dark, dark ? D2D1::ColorF(0x333333) : D2D1::ColorF(0xDDDDDD)));
-    dc->FillRectangle(R(rect.right - 1.0f * s, rect.top, rect.right, rect.bottom), brush_.Get());
+    // Liquid glass: a floating sheet inset in the sidebar column; flat: the fill and divider.
+    const D2D1_RECT_F sheet = R(rect.left + 6.0f * s, rect.top + 6.0f * s, rect.right - 4.0f * s, rect.bottom - 8.0f * s);
+    const bool glass = toc_backdrop_ && sheet.bottom - sheet.top > 40.0f * s && toc_backdrop_(dc, sheet);
+    if (!glass) {
+        brush_->SetColor(ThemePackColorOr("surfaceSheet", dark, dark ? D2D1::ColorF(0x1C1C1C) : D2D1::ColorF(0xEEEEEE)));
+        dc->FillRectangle(rect, brush_.Get());
+        brush_->SetColor(ThemePackColorOr("strokeDivider", dark, dark ? D2D1::ColorF(0x333333) : D2D1::ColorF(0xDDDDDD)));
+        dc->FillRectangle(R(rect.right - 1.0f * s, rect.top, rect.right, rect.bottom), brush_.Get());
+    }
     const int active = ActiveTocEntry();
     if (toc_follow_ && active >= 0) {
         const float y = 12.0f * s + active * row_h;
@@ -2072,17 +2077,34 @@ void MarkdownView::DrawToc(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, cons
         toc_follow_ = false;
     }
     ClampTocScroll();
-    dc->PushAxisAlignedClip(rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    dc->PushAxisAlignedClip(glass ? R(sheet.left, sheet.top + 4.0f * s, sheet.right, sheet.bottom - 4.0f * s) : rect,
+                            D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     float y = rect.top + 12.0f * s - toc_scroll_;
     for (size_t i = 0; i < toc_.size(); ++i, y += row_h) {
         if (y + row_h < rect.top) continue;
         if (y > rect.bottom) break;
         const TocEntry& e = toc_[i];
         const bool on = static_cast<int>(i) == active;
-        const D2D1_RECT_F row = R(rect.left + 8.0f * s, y, rect.right - 9.0f * s, y + row_h);
-        if (on) {
+        const D2D1_RECT_F row = glass ? R(sheet.left + 7.0f * s, y, sheet.right - 7.0f * s, y + row_h)
+                                      : R(rect.left + 8.0f * s, y, rect.right - 9.0f * s, y + row_h);
+        if (on && !glass) {
             brush_->SetColor(dark ? D2D1::ColorF(0xFFFFFF, 0.08f) : D2D1::ColorF(0xFFFFFF));
             dc->FillRoundedRectangle(D2D1::RoundedRect(row, 5.0f * s, 5.0f * s), brush_.Get());
+        } else if (on) {
+            // LiquidGlassUI List selection: a solid capsule on a soft drop and a 0.5 px edge
+            // (the same values as GlassWidget::MenuItem selected), not a flat white block.
+            const float rr = (row.bottom - row.top) * 0.5f;
+            for (int k = 3; k >= 1; --k) {
+                const float g = static_cast<float>(k) * 1.2f * s;
+                brush_->SetColor(D2D1::ColorF(0, 0, 0, (dark ? 0.10f : 0.03f)));
+                dc->FillRoundedRectangle(D2D1::RoundedRect(R(row.left - g * 0.5f, row.top + 1.5f * s - g * 0.3f,
+                    row.right + g * 0.5f, row.bottom + 1.5f * s + g * 0.6f), rr + g, rr + g), brush_.Get());
+            }
+            brush_->SetColor(dark ? D2D1::ColorF(0x3C3C3E) : D2D1::ColorF(0xFFFFFF));
+            dc->FillRoundedRectangle(D2D1::RoundedRect(row, rr, rr), brush_.Get());
+            brush_->SetColor(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f) : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.05f));
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(R(row.left + 0.25f, row.top + 0.25f, row.right - 0.25f,
+                row.bottom - 0.25f), rr, rr), brush_.Get(), 0.5f * s);
         }
         const float pad = (10.0f + 14.0f * static_cast<float>((std::min)(e.level, 4))) * s;
         IDWriteTextFormat* format = e.level > 0 && toc_sub_format_ ? toc_sub_format_.Get() : toc_format_.Get();

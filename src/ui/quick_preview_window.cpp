@@ -3460,6 +3460,11 @@ void QuickPreviewWindow::Render() {
             }
             const SearchHighlights marks(find_matches_, static_cast<uint32_t>(find_query_.size()), find_index_);
             markdown_.SetTocHidden(toc_hidden_);
+            markdown_.SetTocBackdrop([this](ID2D1DeviceContext* target, const D2D1_RECT_F& r) {
+                auto& glass = find_painter_.Glass();
+                glass.BeginControls(target, dark_, scale_);
+                return glass.Widget(GlassWidget::Sheet, r, {});
+            });
             if (markdown_.HasToc() && content.right - content.left >= 640.0f * scale_)
                 AddFooterControl(kFooterToc, pulse::l10n::Get(toc_hidden_
                     ? pulse::l10n::StringId::PreviewShowToc : pulse::l10n::StringId::PreviewHideToc).c_str());

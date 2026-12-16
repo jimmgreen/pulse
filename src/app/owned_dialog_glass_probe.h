@@ -156,6 +156,32 @@ static int RunOwnedDialogGlassProbe(pulse::AppState& s, const std::filesystem::p
         s.darkMode=dark_before;
         for (int i=0;i<4;++i) Render(s);
     }
+    // Quick preview (Space) over a Markdown file and a text file, light and dark.
+    if (app::Tab* tab=ActiveTab(s)) {
+        const bool dark_before=s.darkMode;
+        auto pump=[](int n) { for (int i=0;i<n;++i) { MSG m; while (PeekMessageW(&m,nullptr,0,0,PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); } Sleep(25); } };
+        auto find=[&](const wchar_t* want)->int {
+            for (size_t i=0;i<tab->EntryCount();++i) {
+                const auto& e=tab->EntryAt(i);
+                if (e.is_dir) continue;
+                if (_wcsicmp(std::filesystem::path(e.name).extension().c_str(),want)==0) return static_cast<int>(i);
+            }
+            return -1;
+        };
+        const int rows[2]={find(L".md"),find(L".txt")};
+        for (int k=0;k<2;++k) for (int pass=0;pass<2;++pass) {
+            ui::QuickPreviewItem item;
+            if (rows[k]<0 || !QuickPreviewItemForRow(s,*tab,rows[k],item)) continue;
+            s.darkMode=pass==1;
+            OpenQuickPreview(s,item,false);
+            pump(70);
+            const auto png=out/((k?std::wstring(L"qp-text-"):std::wstring(L"qp-md-"))+(pass?L"dark.png":L"light.png"));
+            probe.log<<"quick-preview "<<k<<" pass="<<pass<<" saved="<<s.quickPreview->SaveSnapshot(png.c_str())<<std::endl;
+            s.quickPreview->Close();
+            pump(10);
+        }
+        s.darkMode=dark_before;
+    }
     // PULSE_TEST_SEARCH_PLAIN: no background image, the way most people run it.
     const bool plain=GetEnvironmentVariableW(L"PULSE_TEST_SEARCH_PLAIN",nullptr,0)>0;
     GlobalSearchWindow search; search.SetAppearance(dk,ui::WindowEffect::LiquidGlass,plain?std::wstring():image,s.accentColor);

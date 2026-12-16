@@ -3385,7 +3385,12 @@ void Painter::DrawInfoNote(const InfoNoteSpec& spec) {
     }
     const D2D1_COLOR_F backdrop = spec.backdrop.a > 0.0f ? spec.backdrop : theme_->bg;
     const InfoTone tone = MakeInfoTone(*theme_, spec.kind, dark_, backdrop);
-    Glass().Widget(GlassWidget::Card, b, {}, tone.fill);
+    // Liquid glass: the library's InfoBar panel (frosted glass, a wash of the type colour, the
+    // solid glass type bead where the disc sat), as DrawInfoBar. Neutral notes and ones too
+    // narrow for the panel keep the tinted card and Pulse's disc.
+    const bool kit_note = spec.kind != InfoBarKind::Neutral &&
+        Glass().Widget(GlassWidget::InfoBar, b, {}, tone.glyph, dark_ ? 1.0f : 0.0f, static_cast<int>(spec.kind));
+    if (!kit_note) Glass().Widget(GlassWidget::Card, b, {}, tone.fill);
     const float text_left = b.left + Px(kInfoLead + kInfoGlyph + kInfoGap);
     const float text_right = (std::max)(text_left + 1.0f, b.right - Px(kInfoLead + spec.trailing));
     const float text_w = text_right - text_left;
@@ -3395,8 +3400,9 @@ void Painter::DrawInfoNote(const InfoNoteSpec& spec) {
     const float avail = Height(b) - Px(kInfoPadY) * 2.0f;
     const float top = b.top + Px(kInfoPadY) + (std::max)(0.0f, (avail - text_h) * 0.5f);
     const float first_mid = text_h > line_h * 1.5f ? top + line_h * 0.5f : (b.top + b.bottom) * 0.5f;
-    DrawStatusGlyph(spec.kind, D2D1::RectF(b.left + Px(kInfoLead), first_mid - Px(kInfoGlyph) * 0.5f,
-                                           b.left + Px(kInfoLead + kInfoGlyph), first_mid + Px(kInfoGlyph) * 0.5f), backdrop);
+    if (!kit_note)
+        DrawStatusGlyph(spec.kind, D2D1::RectF(b.left + Px(kInfoLead), first_mid - Px(kInfoGlyph) * 0.5f,
+                                               b.left + Px(kInfoLead + kInfoGlyph), first_mid + Px(kInfoGlyph) * 0.5f), backdrop);
     dc_->PushAxisAlignedClip(D2D1::RectF(text_left, b.top + 1.0f, text_right, b.bottom - 1.0f), D2D1_ANTIALIAS_MODE_ALIASED);
     if (!spec.single_line) {
         DrawWrappedCaption(spec.text, D2D1::Point2F(text_left, top), text_w, theme_->text);
