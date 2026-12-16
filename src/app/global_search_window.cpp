@@ -1919,8 +1919,10 @@ struct GlobalSearchWindow::Impl {
                 const auto matches = FilenameHighlightRanges(text);
                 if (target.Get() == compositor.Dc()) {
                     // This surface uses DIPs; the target applies the monitor DPI.
+                    // Liquid glass: the soft accent capsule with a fine rim (no Fluent underline).
                     ui::DrawNameHighlightBackground(&compositor, layout.Get(), {rect.left, rect.top},
-                        rect, matches, hl_theme, 1.0f);
+                        rect, matches, hl_theme, 1.0f,
+                        effect == ui::WindowEffect::LiquidGlass && system_glass_allowed);
                 } else if (SUCCEEDED(target->CreateSolidColorBrush(drew_adaptive ? hl_mark : MarkColor(), &accent))) {
                     for (const auto& match : matches)
                         layout->SetDrawingEffect(accent.Get(), {match.start, match.length});
