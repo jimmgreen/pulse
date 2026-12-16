@@ -202,6 +202,10 @@ void MainRenderer::DrawSettingsAppearance(const WindowViewModel& vm, const D2D1_
         const auto rail = D2D1::RectF(g.left - 9 * s, g.cy - 7 * s, g.right + 9 * s, g.cy + 7 * s);
         const bool glass_slider = glass_style_.Widget(GlassWidget::Slider, rail, {true, hot, hot && vm.button_pressed},
                                                       theme.accent, (x - g.left) / span);
+        if (glass_slider && !dark_ui) {
+            MakeBrush(dc, WithAlpha(theme.text, 0.24f), brStrokeCard_);
+            dc->DrawRoundedRectangle(GlassSliderThumb(rail, (x - g.left) / span), brStrokeCard_.get(), (std::max)(1.0f, 0.75f * s));
+        }
         if (!glass_slider) {
             const float th = 4 * s;
             MakeBrush(dc, WithAlpha(theme.text, 0.16f), brFillHover_);
@@ -489,15 +493,17 @@ void MainRenderer::DrawSettingsAppearance(const WindowViewModel& vm, const D2D1_
         const auto& preview = lay.wallpaper_preview;
         const float radius = 8 * s;
         painter_.FillRoundedRect(preview, radius, theme.fill_hover);
+        bool drawn = false;
         if (!vm.background_image.empty()) {
             ComPtr<ID2D1Factory> factory;
             dc->GetFactory(&factory);
             ComPtr<ID2D1RoundedRectangleGeometry> clip;
             if (factory.get()) factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(preview, radius, radius), &clip);
             if (clip.get()) dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), clip.get()), nullptr);
-            material_.DrawSourceCover(dc, preview, vm.background_image);
+            drawn = material_.DrawSourceCover(dc, preview, vm.background_image);
             if (clip.get()) dc->PopLayer();
-        } else {
+        }
+        if (!drawn) {
             painter_.DrawGlyph(L"\xEB9F", D2D1::RectF((preview.left + preview.right) * 0.5f - 8 * s, (preview.top + preview.bottom) * 0.5f - 8 * s,
                                                      (preview.left + preview.right) * 0.5f + 8 * s, (preview.top + preview.bottom) * 0.5f + 8 * s),
                                theme.text_secondary);

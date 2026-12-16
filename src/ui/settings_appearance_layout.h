@@ -142,14 +142,14 @@ float LayoutSettingsAppearance(SettingsLayout& l, const WindowViewModel& vm, flo
         // (AccentButtons: the well is the bounds moved left by their height + 8).
         const float bw = rows.Measure(open && !glass ? I::AccentCustomDone : I::AccentCustom, 72.0f) + (glass ? 28.0f : 22.0f) * scale;
         const float custom_w = glass ? bw + (kSettingsControlDip + 8.0f) * scale : bw;
-        float pitch = 32.0f * scale;
+        float pitch = 30.0f * scale;
         const float gap = 14.0f * scale;
         const float swatches_w = pitch * kAccentSwatchCount - 8.0f * scale;
         const auto c = rows.Trail(l.accent_card, swatches_w + gap + custom_w, 150.0f);
         const float room = c.right - c.left - gap - custom_w + 8.0f * scale;
         if (room < pitch * kAccentSwatchCount) pitch = (std::max)(26.0f * scale, room / kAccentSwatchCount);
         const float cy = (c.top + c.bottom) * 0.5f;
-        const float d = (std::min)(24.0f * scale, pitch - 6.0f * scale);
+        const float d = (std::min)(22.0f * scale, pitch - 6.0f * scale);
         for (int k = 0; k < kAccentSwatchCount; ++k) {
             const float x = c.left + pitch * k;
             l.accent_swatch[k] = D2D1::RectF(x, cy - d * 0.5f, x + d, cy + d * 0.5f);

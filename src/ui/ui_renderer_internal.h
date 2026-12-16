@@ -2964,6 +2964,17 @@ constexpr float kSettingsNavW = 200.0f;
 // 13 AI 与 MCP has no row (under 增强包); 14 AI 助手 follows 增强包.
 // 16 界面布局 follows 外观 in the sidebar.
 constexpr int kSettingsNavCount = 17;
+// Liquid glass draws a slider's thumb as a clear bead that has almost no edge on a
+// light sheet. Its outline, for a hairline ring: GlassWidget::Slider fits the
+// library's 25-unit slider to the rail's height and centres the 21 x 11 bead at
+// 16.5 + (w - 33) * position units.
+inline D2D1_ROUNDED_RECT GlassSliderThumb(const D2D1_RECT_F& rail, float position) {
+    const float k = (std::max)(0.01f, (rail.bottom - rail.top) / 25.0f);
+    const float w = (rail.right - rail.left) / k;
+    const float cx = rail.left + (16.5f + (std::max)(0.0f, w - 33.0f) * std::clamp(position, 0.0f, 1.0f)) * k;
+    const float cy = (rail.top + rail.bottom) * 0.5f;
+    return D2D1::RoundedRect(D2D1::RectF(cx - 10.5f * k, cy - 5.5f * k, cx + 10.5f * k, cy + 5.5f * k), 5.5f * k, 5.5f * k);
+}
 inline bool IsGeneralSettingsPage(int page) noexcept { return page == 0 || (page >= 9 && page <= 12) || page == kSettingsPageUiLayout; }
 // Sidebar order, top to bottom, in five groups (关于 3 sits at the bottom, 6 has no row).
 constexpr int kSettingsNavOrder[] = {0, kSettingsPageUiLayout, 9, 10, 11, 12, 1, 5, 8, 14, 2, 7, 4};

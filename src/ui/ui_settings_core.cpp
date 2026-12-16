@@ -309,6 +309,10 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                                       g.right + 9 * scale_, g.cy + 7 * scale_);
         const bool liquid = glass_style_.Widget(GlassWidget::Slider, rail,
             {true, hot, hot && vm.button_pressed}, theme.accent, (x - g.left) / span);
+        if (liquid && !dark_ui) {
+            MakeBrush(dc, WithAlpha(theme.text, 0.24f), brStrokeCard_);
+            dc->DrawRoundedRectangle(GlassSliderThumb(rail, (x - g.left) / span), brStrokeCard_.get(), (std::max)(1.0f, 0.75f * scale_));
+        }
         if (!liquid) {
             const float th=4*scale_;
             MakeBrush(dc,WithAlpha(theme.text,0.16f),brFillHover_);
