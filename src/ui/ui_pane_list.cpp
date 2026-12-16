@@ -5904,7 +5904,7 @@ bool MainRenderer::DrawTruncatedName(const std::wstring& name, float x, float y,
             const float baseline = y + text_metrics.top + line_metrics.baseline;
             y_snap += std::round(baseline) - baseline;
         }
-        DrawNameHighlightBackground(compositor_, highlighted.get(), {x, y_snap}, rc, visible_matches, theme, scale_);
+        DrawNameHighlightBackground(compositor_, highlighted.get(), {x, y_snap}, rc, visible_matches, theme, scale_, glass_style_.Active());
         compositor_->DrawTextLayout({x, y_snap}, highlighted.get(), brText_.get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
     } else if (!drawn) {
         // 未高亮文件名沿用原格式和裁剪矩形，文本通道拒绝后改走布局通道。
@@ -6546,7 +6546,7 @@ bool MainRenderer::DrawCenteredIconName(const std::wstring& name, const D2D1_REC
     if (text_height) {
         *text_height = measured_height;
     }
-    DrawNameHighlightBackground(compositor_, layout.get(), {bounds.left, bounds.top}, bounds, fit.matches, theme, scale_);
+    DrawNameHighlightBackground(compositor_, layout.get(), {bounds.left, bounds.top}, bounds, fit.matches, theme, scale_, glass_style_.Active());
     if (dim_extension) DimNameExtension(layout.get(), name, fit.shown, color);
     MakeBrush(compositor_->Dc(), color, brText_);
     compositor_->DrawTextLayout(D2D1::Point2F(bounds.left, bounds.top), layout.get(),
@@ -6634,7 +6634,7 @@ float MainRenderer::DrawExpandedIconName(const std::wstring& name, const D2D1_RE
                     plate.bottom - plate.top, radius);
     MakeBrush(dc, WithAlpha(theme.accent, 0.55f), brFillInput_);
     dc->DrawRoundedRectangle(D2D1::RoundedRect(plate, radius, radius), brFillInput_.get(), scale_);
-    DrawNameHighlightBackground(compositor_, layout.get(), {text.left, text.top}, plate, fit.matches, theme, scale_);
+    DrawNameHighlightBackground(compositor_, layout.get(), {text.left, text.top}, plate, fit.matches, theme, scale_, glass_style_.Active());
     if (dim_extension) DimNameExtension(layout.get(), name, fit.shown, color);
     MakeBrush(dc, color, brText_);
     compositor_->DrawTextLayout(D2D1::Point2F(text.left, text.top), layout.get(), brText_.get(),
@@ -7492,6 +7492,16 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
             const uint8_t compare_mark = vm.compare_marks &&
                 static_cast<size_t>(src) < vm.compare_marks->size()
                 ? (*vm.compare_marks)[static_cast<size_t>(src)] : 0;
+            // Liquid glass: no Fluent left bar; a fine rim round the row capsule in the mark's colour.
+            const auto glass_row_rim = [&](D2D1_COLOR_F c, float a) {
+                MakeBrush(dc, WithAlpha(c, a), brFillInput_);
+                const float hair = scale_;
+                const float l = bg.left + inset + hair * 0.5f, t = bg.top + scale_ + hair * 0.5f;
+                const float r = bg.right - inset - hair * 0.5f, b = bg.bottom - scale_ - hair * 0.5f;
+                if (r <= l || b <= t) return;
+                const float rad = std::max(0.0f, std::min(theme.radius_control * scale_, (b - t) * 0.5f) - hair * 0.5f);
+                dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(l, t, r, b), rad, rad), brFillInput_.get(), hair);
+            };
             if (draw_shapes && compare_mark != 0) {
                 const bool dark_bg = 0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f;
                 const D2D1_COLOR_F mark_color = CompareMarkColor(compare_mark, dark_bg);
@@ -7501,10 +7511,14 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                         std::max(0.0f, bg.right - bg.left - inset * 2),
                         std::max(0.0f, bg.bottom - bg.top - scale_ * 2), theme.radius_control * scale_);
                 }
+                if (glass_style_.Active()) {
+                    glass_row_rim(mark_color, dark_bg ? 0.60f : 0.55f);
+                } else {
                 MakeBrush(dc, mark_color, brFillInput_);
                 const float bar_h = std::max(0.0f, bg.bottom - bg.top - 10.0f * scale_);
                 FillRoundedRect(dc, brFillInput_.get(), bg.left + 0.5f * scale_,
                     (bg.top + bg.bottom - bar_h) * 0.5f, 2.5f * scale_, bar_h, 1.25f * scale_);
+                }
             }
             ExtensionItemDecorationView ext_deco;
             const bool has_ext_deco = !e.record_only && vm.extension_decoration &&
@@ -7518,7 +7532,9 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                         std::max(0.0f, bg.right - bg.left - inset * 2),
                         std::max(0.0f, bg.bottom - bg.top - scale_ * 2), theme.radius_control * scale_);
                 }
-                if (ext_deco.has_row_left_bar && compare_mark == 0) {
+                if (ext_deco.has_row_left_bar && compare_mark == 0 && glass_style_.Active()) {
+                    glass_row_rim(row_ink, 0.55f);
+                } else if (ext_deco.has_row_left_bar && compare_mark == 0) {
                     MakeBrush(dc, row_ink, brFillInput_);
                     const float bar_h = std::max(0.0f, bg.bottom - bg.top - 10.0f * scale_);
                     const float bar_w = kDecoratorLeftBarWidthDip * scale_;

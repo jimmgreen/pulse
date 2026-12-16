@@ -112,7 +112,8 @@ void ApplyNameHighlightPadding(IDWriteTextLayout* layout,
 
 void DrawNameHighlightBackground(Compositor* compositor, IDWriteTextLayout* layout,
                                  D2D1_POINT_2F origin, const D2D1_RECT_F& clip,
-                                 const std::vector<NameMatchRange>& ranges, const Theme& theme, float scale) {
+                                 const std::vector<NameMatchRange>& ranges, const Theme& theme, float scale,
+                                 bool liquid) {
     if (!compositor || !layout || ranges.empty()) return;
     ApplyNameHighlightPadding(layout, ranges, scale);
     const bool dark = theme.bg.r < 0.5f;
@@ -142,6 +143,20 @@ void DrawNameHighlightBackground(Compositor* compositor, IDWriteTextLayout* layo
             const float inset = std::min(0.5f * scale, hit.width * 0.1f);
             const auto rect = D2D1::RectF(hit.left + inset, hit.top + 1.0f * scale,
                 hit.left + hit.width - inset, hit.top + hit.height - 1.0f * scale);
+            if (liquid) {
+                // Liquid glass: a soft accent capsule with a fine rim, no Fluent underline.
+                const float radius = std::min((rect.bottom - rect.top) * 0.5f, (rect.right - rect.left) * 0.5f);
+                dc->FillRoundedRectangle(D2D1::RoundedRect(rect, radius, radius), background.get());
+                const float hair = std::max(1.0f, scale);
+                auto rim = theme.accent;
+                rim.a = dark ? 0.55f : 0.45f;
+                underline->SetColor(rim);
+                const auto in = D2D1::RectF(rect.left + hair * 0.5f, rect.top + hair * 0.5f,
+                                            rect.right - hair * 0.5f, rect.bottom - hair * 0.5f);
+                const float ir = std::max(0.0f, radius - hair * 0.5f);
+                dc->DrawRoundedRectangle(D2D1::RoundedRect(in, ir, ir), underline.get(), hair);
+                continue;
+            }
             const float radius = std::min(3.0f * scale, (rect.right - rect.left) * 0.5f);
             dc->FillRoundedRectangle(D2D1::RoundedRect(rect, radius, radius), background.get());
             const float line = std::max(1.0f, 2.0f * scale);

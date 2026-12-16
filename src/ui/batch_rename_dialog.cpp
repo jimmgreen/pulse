@@ -3265,7 +3265,11 @@ private:
             // .prog: 2 px accent line on the footer's top edge, width .2 s linear.
             const float total = static_cast<float>((std::max<size_t>)(plan_.exec_order.size(), 1));
             const float k = Animate(9ull << 40, static_cast<float>(exec_shown_) / total, 200.0f);
-            if (k > 0) Fill(D2D1::RectF(0, top - X(1), W_ * k, top + X(1)), 0, pal_.accent);
+            // Liquid glass: no 2 px accent line; the library's glass Progress track (accent liquid).
+            const bool glass_prog = fade_ >= 1 && painter_.Glass().Active() &&
+                painter_.Glass().Widget(GlassWidget::Progress, D2D1::RectF(X(18), top - X(2), W_ - X(18), top + X(2)),
+                                        {}, pal_.accent, k);
+            if (k > 0 && !glass_prog) Fill(D2D1::RectF(0, top - X(1), W_ * k, top + X(1)), 0, pal_.accent);
         }
         const float cy = top + X(kFootH) * 0.5f;
         if (!options_.proposed_names) {

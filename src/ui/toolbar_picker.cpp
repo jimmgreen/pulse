@@ -1334,7 +1334,10 @@ compositor_.DrawTextLayout(origin, layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
             const bool brk_hot = hover_.part == Part::Break && hover_.index == static_cast<int>(i);
             if (brk == 1 || (brk == 0 && hot)) {
                 const D2D1_RECT_F br = BreakRect(r);
-                if (brk_hot && !(alpha >= 0.98f && G(GlassWidget::Quiet, br, {.hovered = true})))
+                const bool brk_glass = alpha >= 0.98f && painter_.Glass().Active();
+                if (brk == 1 && brk_glass && G(GlassWidget::Chip, br, {.hovered = brk_hot, .selected = true})) {
+                    // Liquid glass: the set separator sits on a selected glass chip.
+                } else if (brk_hot && !(brk_glass && G(GlassWidget::Quiet, br, {.hovered = true})))
                     painter_.FillRoundedRect(br, S(4.0f), Alpha(pal.hover, alpha * 1.6f));
                 else if (brk == 1) painter_.FillRoundedRect(br, S(4.0f), Alpha(pal.accent, alpha * 0.14f));
                 const float cx = std::round((br.left + br.right) * 0.5f);

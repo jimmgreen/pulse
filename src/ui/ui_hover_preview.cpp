@@ -345,7 +345,26 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
                 const D2D1_RECT_F row = view.dwell_row;
                 const float left = row.left + 6.0f * s, right = row.right - 6.0f * s;
                 const float p = std::clamp(view.dwell_progress, 0.0f, 1.0f);
-                if (p > 0.0f) {
+                if (p > 0.0f && glass_style_.Active()) {
+                    // Liquid glass: no Fluent accent line. A recessed glass track (the library's
+                    // Progress well) along the row's foot, the accent filling it as a liquid capsule
+                    // with a light top sheen.
+                    const bool dark = theme.bg.r < 0.5f;
+                    const float h = 4.0f * s, rr = h * 0.5f;
+                    const D2D1_RECT_F track = D2D1::RectF(left, row.bottom - h - 0.5f * s, right, row.bottom - 0.5f * s);
+                    line->SetColor(dark ? D2D1::ColorF(0xFFFFFF, 0.07f) : D2D1::ColorF(0x000000, 0.055f));
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(track, rr, rr), line.get());
+                    const float w = std::max(h, (right - left) * p);
+                    const D2D1_RECT_F fill = D2D1::RectF(left, track.top, left + w, track.bottom);
+                    line->SetColor(palette.accent);
+                    line->SetOpacity(0.95f);
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(fill, rr, rr), line.get());
+                    line->SetColor(D2D1::ColorF(0xFFFFFF, 0.38f));
+                    line->SetOpacity(1.0f);
+                    const D2D1_RECT_F sheen = D2D1::RectF(fill.left + rr * 0.6f, fill.top + 0.6f * s,
+                                                          std::max(fill.left + rr * 0.6f, fill.right - rr * 0.6f), fill.top + 1.6f * s);
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(sheen, 0.5f * s, 0.5f * s), line.get());
+                } else if (p > 0.0f) {
                     line->SetOpacity(0.9f);
                     const D2D1_RECT_F r = D2D1::RectF(left, row.bottom - 2.5f * s, left + (right - left) * p,
                                                       row.bottom - 0.5f * s);
