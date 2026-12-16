@@ -2976,6 +2976,10 @@ inline D2D1_ROUNDED_RECT GlassSliderThumb(const D2D1_RECT_F& rail, float positio
     return D2D1::RoundedRect(D2D1::RectF(cx - 10.5f * k, cy - 5.5f * k, cx + 10.5f * k, cy + 5.5f * k), 5.5f * k, 5.5f * k);
 }
 inline bool IsGeneralSettingsPage(int page) noexcept { return page == 0 || (page >= 9 && page <= 12) || page == kSettingsPageUiLayout; }
+// Pages of the settings redesign: one centred column of row sheets (外观, 文件列表,
+// 标签页与窗口, 启动与集成, 文件操作); each row an icon tile, title and description
+// and one trailing control.
+inline bool IsCentredSettingsPage(int page) noexcept { return page == 0 || (page >= 9 && page <= 12); }
 // Sidebar order, top to bottom, in five groups (关于 3 sits at the bottom, 6 has no row).
 constexpr int kSettingsNavOrder[] = {0, kSettingsPageUiLayout, 9, 10, 11, 12, 1, 5, 8, 14, 2, 7, 4};
 constexpr int kSettingsNavGroupStart[] = {0, 2, 4, 6, 12};  // indexes into kSettingsNavOrder

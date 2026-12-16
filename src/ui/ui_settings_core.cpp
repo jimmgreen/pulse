@@ -112,6 +112,8 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
     const SettingsGlassControls controls{painter_, vm, settings_segment_motion_, motion_frame_, motion_now_, motion_frame_wanted_};
     using Group = SettingsGlassControls::Group;
     const float card_soft=IsGeneralSettingsPage(vm.settings_page) && !dark_ui && !IsHighContrast() ? 0.55f : 1.0f;
+    const bool centred_page=IsCentredSettingsPage(vm.settings_page);
+    const auto centred_column=SettingsPageColumn(lay,scale_);
     auto draw_card=[&](D2D1_RECT_F r) {
         if(r.bottom<=r.top || !VisibleInContent(r, lay.content, 8 * scale_)) return;
         if (glass_style_.Widget(GlassWidget::Sheet, r, {})) return;
@@ -150,13 +152,47 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(r.left+1*scale_,r.top+9*scale_,r.left+4*scale_,(std::min)(r.bottom,r.top+56*scale_)-9*scale_),
                 1.5f*scale_,1.5f*scale_),brAccent_.get());
         }
-        if(icon && icon[0]==L'\x1')
+        if(centred_page) {
+            // The redesign's row: a 30 DIP icon tile centred on the title and description
+            // (none on an inset dependent row), the title semibold.
+            const bool sub=r.left>centred_column.left+1.0f;
+            if(icon && icon[0] && !sub) {
+                const float cy=r.top+(desc.empty() ? 22.0f : 31.0f)*scale_;
+                const auto tile=D2D1::RectF(r.left+14*scale_,cy-15*scale_,r.left+44*scale_,cy+15*scale_);
+                if(IsHighContrast()) painter_.StrokeRoundedRect(tile,10*scale_,theme.stroke_card);
+                else {
+                    painter_.FillRoundedRect(tile,10*scale_,dark_ui ? D2D1::ColorF(1.0f,1.0f,1.0f,0.075f)
+                                                                   : D2D1::ColorF(1.0f,1.0f,1.0f,glass_mode ? 0.70f : 0.92f));
+                    painter_.StrokeRoundedRect(tile,10*scale_,dark_ui ? D2D1::ColorF(1.0f,1.0f,1.0f,0.10f)
+                                                                     : D2D1::ColorF(0.11f,0.24f,0.43f,0.09f));
+                }
+                const auto inner=D2D1::RectF(tile.left+7*scale_,tile.top+7*scale_,tile.right-7*scale_,tile.bottom-7*scale_);
+                if(icon[0]==L'\x1') DrawUilIcon(icon[1],inner,theme.text_secondary,theme.text_secondary);
+                else painter_.DrawGlyph(icon,inner,theme.text_secondary);
+            }
+            ComPtr<IDWriteTextLayout> heading;
+            auto* dw=compositor_->DwriteFactory();
+            const float width=(std::max)(40*scale_,right-(r.left+54*scale_));
+            if(SUCCEEDED(dw->CreateTextLayout(title.c_str(),static_cast<UINT32>(title.size()),compositor_->TextFormat(),width,24*scale_,&heading))) {
+                const DWRITE_TEXT_RANGE all{0,static_cast<UINT32>(title.size())};
+                heading->SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD,all);
+                heading->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                heading->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                ComPtr<IDWriteInlineObject> ellipsis;
+                if(SUCCEEDED(dw->CreateEllipsisTrimmingSign(heading.get(),&ellipsis))) {
+                    const DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER,0,0};
+                    heading->SetTrimming(&trimming,ellipsis.get());
+                }
+                MakeBrush(dc,theme.text,brText_);
+                compositor_->DrawTextLayout(D2D1::Point2F(r.left+54*scale_,r.top+10*scale_),heading.get(),brText_.get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        } else if(icon && icon[0]==L'\x1')
             DrawUilIcon(icon[1],D2D1::RectF(r.left+19*scale_,r.top+20*scale_,r.left+37*scale_,r.top+38*scale_),theme.text_secondary,theme.text_secondary);
         else if(vm.settings_page==11)
             DrawIconText(r.left+20*scale_,r.top+13*scale_,18*scale_,18*scale_,icon,L"",theme.text_secondary,1.0f);
         else
         DrawIconText(r.left+16*scale_,r.top+17*scale_,24*scale_,24*scale_,icon,L"",theme.text_secondary,0.85f);
-        text(title,D2D1::RectF(r.left+54*scale_,r.top+10*scale_,right,r.top+34*scale_));
+        if(!centred_page) text(title,D2D1::RectF(r.left+54*scale_,r.top+10*scale_,right,r.top+34*scale_));
         if(ai_mark) {
             // .aib: 10.5px semibold accent on accent-soft, radius 8, line 17,
             // padding 0 6 0 4, spark 11 + gap 3; 6 after the title.

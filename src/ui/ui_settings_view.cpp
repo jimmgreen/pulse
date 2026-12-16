@@ -733,10 +733,10 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             : vm.settings_page == 11 ? l10n::StringId::SettingsSystemIntro
             : vm.settings_page == 12 ? l10n::StringId::SettingsFileOpsIntro
             : vm.settings_page == kSettingsPageUiLayout ? l10n::StringId::SettingsUiLayoutIntro : l10n::StringId::SettingsSearchIntro),
-            // 外观 (redesigned): the lead line shares the page's centred column.
-            vm.settings_page == 0 ? D2D1::RectF(lay.page_heading.left,origin+60*scale_,lay.page_heading.right,origin+84*scale_)
+            // Redesigned pages: the lead line shares the page's centred column.
+            IsCentredSettingsPage(vm.settings_page) ? D2D1::RectF(lay.page_heading.left,origin+60*scale_,lay.page_heading.right,origin+84*scale_)
                                   : D2D1::RectF(lay.content.left+pad,origin+60*scale_,lay.content.right-pad,origin+84*scale_),
-            vm.settings_page == 0 ? compositor_->TextFormat() : compositor_->SmallFormat(),theme.text_secondary);
+            IsCentredSettingsPage(vm.settings_page) ? compositor_->TextFormat() : compositor_->SmallFormat(),theme.text_secondary);
 
 
     auto draw_card = [&](const D2D1_RECT_F& card) {

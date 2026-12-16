@@ -117,13 +117,19 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
                             float y, const glass::Painter* painter) {
     if (vm.settings_page == 0) return LayoutSettingsAppearance(l, vm, scale, y, painter);
     using I = l10n::StringId;
-    // Wide pages: the section titles take a column of their own and the cards
+    // Redesigned pages (IsCentredSettingsPage) stack every row in one centred
+    // column, the way 外观 does: no title column, no side-by-side cards.
+    const bool centred = IsCentredSettingsPage(vm.settings_page);
+    const auto column = SettingsPageColumn(l, scale);
+    if (centred) { l.page_heading.left = column.left; l.page_heading.right = column.right; }
+    // Other wide pages: the section titles take a column of their own and the cards
     // sit right of it, so the extra width is structure instead of empty card.
-    const float page_left = l.content.left + 20*scale, right = l.content.right - 20*scale;
+    const float page_left = centred ? column.left : l.content.left + 20*scale;
+    const float right = centred ? column.right : l.content.right - 20*scale;
     const bool glass = painter && painter->GlassWorkspace();
-    const bool side = !glass && right - page_left >= kSectionSideMinPage*scale;
+    const bool side = !centred && !glass && right - page_left >= kSectionSideMinPage*scale;
     const float side_w = side ? (right - page_left >= 1120*scale ? 220.0f : 184.0f)*scale : 0.0f;
-    const bool grid = glass && right - page_left >= 820.0f * scale;
+    const bool grid = !centred && glass && right - page_left >= 820.0f * scale;
     const float left = side ? page_left + side_w + 28*scale : page_left;
     l.section_side = side;
     const bool narrow = right - left < 560*scale;
@@ -198,7 +204,7 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
         if (child && band_top < 0.0f) band_top = y;
         if (!child && group_index >= 0) ++l.section_rows[group_index];
         group_has_row = true; previous_child = child;
-        const float breathing_room = glass && !child && h >= 60.0f && h <= 72.0f ? 6.0f : 0.0f;
+        const float breathing_room = glass && !centred && !child && h >= 60.0f && h <= 72.0f ? 6.0f : 0.0f;
         auto r = D2D1::RectF(child ? left + child_inset : left, y, right, y + (h + breathing_room)*scale);
         y = r.bottom;
         return r;
@@ -381,23 +387,25 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
             previews(l.tab_active_style_card, l.tab_active_style_choices, 2);
             previews(l.tab_layout_card, l.tab_layout_choices, 3);
         } else {
+            // The redesign starts the previews in the text column (+54), under the title.
+            const float preview_left=(centred ? 54.0f : 16.0f)*scale;
             const float style_tile_w=216*scale;
-            const int style_cols=(right-left-32*scale >= style_tile_w*2+10*scale) ? 2 : 1;
+            const int style_cols=(right-left-preview_left-16*scale >= style_tile_w*2+10*scale) ? 2 : 1;
             const int style_rows=(2+style_cols-1)/style_cols;
             l.tab_active_style_card=row(72.0f+style_rows*108.0f);
             for(int i=0;i<2;++i) {
-                const float cx=left+16*scale+(i%style_cols)*(style_tile_w+10*scale);
+                const float cx=left+preview_left+(i%style_cols)*(style_tile_w+10*scale);
                 const float cy=l.tab_active_style_card.top+64*scale+(i/style_cols)*108*scale;
-                l.tab_active_style_choices[i]=D2D1::RectF(cx,cy,cx+(std::min)(style_tile_w,right-left-32*scale),cy+98*scale);
+                l.tab_active_style_choices[i]=D2D1::RectF(cx,cy,cx+(std::min)(style_tile_w,right-left-preview_left-16*scale),cy+98*scale);
             }
             const float tile_width=156*scale;
-            const int columns=(std::max)(1,(std::min)(3,static_cast<int>((right-left-22*scale)/(tile_width+10*scale))));
+            const int columns=(std::max)(1,(std::min)(3,static_cast<int>((right-left-preview_left-6*scale)/(tile_width+10*scale))));
             const int tile_rows=(3+columns-1)/columns;
             l.tab_layout_card=row(72.0f+tile_rows*104.0f);
             for(int i=0;i<3;++i) {
-                const float cx=left+16*scale+(i%columns)*(tile_width+10*scale);
+                const float cx=left+preview_left+(i%columns)*(tile_width+10*scale);
                 const float cy=l.tab_layout_card.top+64*scale+(i/columns)*104*scale;
-                l.tab_layout_choices[i]=D2D1::RectF(cx,cy,cx+(std::min)(tile_width,right-left-32*scale),cy+94*scale);
+                l.tab_layout_choices[i]=D2D1::RectF(cx,cy,cx+(std::min)(tile_width,right-left-preview_left-16*scale),cy+94*scale);
             }
         }
         const bool stack_rows=right-left<760*scale;
@@ -524,7 +532,8 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
         const bool paired = grid && i<2;
         const int count=IntegrationChoiceCount(i);
         const float choice_w=(i==0 ? 220.0f : i==2 ? 440.0f : 300.0f)*scale;
-        const bool stacked=paired || right-left<(i==2 ? 760.0f : 640.0f)*scale;
+        // In the redesign's 760 DIP column Win+E's four choices go under its text.
+        const bool stacked=paired || right-left<(i==2 ? (centred ? 800.0f : 760.0f) : 640.0f)*scale;
         const bool wrapped=i==2 && right-left-70*scale<choice_w;
         const int columns=wrapped ? 2 : count;
         const float choice_h=(wrapped ? 72.0f : 32.0f)*scale;
