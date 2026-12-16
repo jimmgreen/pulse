@@ -127,8 +127,8 @@ void GitBranchPopup::ApplyTheme() {
     if (!hwnd_) return;
     const BOOL dark = dark_ ? TRUE : FALSE;
     DwmSetWindowAttribute(hwnd_, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
-    const DWORD corner = 2 /* DWMWCP_ROUND */;
-    DwmSetWindowAttribute(hwnd_, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corner, sizeof(corner));
+    // The dialogs' window shape: 24 DIP own corners and Pulse's shadow (was DWM's 8 px).
+    UseOwnWindowCorners(hwnd_, dark_);
     if (edit_brush_) DeleteObject(edit_brush_);
     edit_brush_ = CreateSolidBrush(EditBackColor(SurfaceDark()));
     if (search_edit_) InvalidateRect(search_edit_, nullptr, TRUE);
@@ -641,6 +641,8 @@ void GitBranchPopup::Render() {
     const float h = static_cast<float>(compositor_.Height());
     const float line_w = (std::max)(1.0f, std::floor(s));
 
+    // 窗口大圆角：整棵合成树裁成对话框的 24 DIP 抗锯齿圆角。
+    compositor_.SetCornerClip(HasOwnWindowCorners(hwnd_) ? WindowCornerRadiusDip(hwnd_) * s : 0.0f);
     dc->BeginDraw();
     dc->SetTransform(D2D1::Matrix3x2F::Identity());
     dc->Clear(D2D1::ColorF(0, 0.0f));
@@ -861,7 +863,15 @@ void GitBranchPopup::Render() {
         painter_.DrawButton(b2);
     }
 
-    painter_.StrokeRoundedRect(D2D1::RectF(0.5f, 0.5f, w - 0.5f, h - 0.5f), 8.0f * s, theme.stroke_card, 1.0f);
+    // The edge: the dialogs' glass edge on the window's own corner (DWM's 8 px when not own).
+    {
+        const float radius = WindowCornerRadiusDip(hwnd_) * s;
+        D2D1_COLOR_F edge = theme.stroke_card;
+        edge.a = (std::max)(edge.a, ink_dark ? 0.16f : 0.14f);
+        DrawOwnCornerEdge(dc, D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, w - 0.5f, h - 0.5f),
+                                                (std::max)(0.0f, radius - 0.5f), (std::max)(0.0f, radius - 0.5f)),
+                          edge, optical_ || painter_.Glass().Active(), ink_dark, s);
+    }
     const HRESULT hr = dc->EndDraw();
     if (hr == D2DERR_RECREATE_TARGET || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
         compositor_.NotifyDeviceLost(hr);

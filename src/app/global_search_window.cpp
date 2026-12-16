@@ -27,6 +27,7 @@
 #include "resource.h"
 #include "../ui/empty_state_layout.h"
 #include "../ui/glass_painter.h"
+#include "../ui/window_helpers.h"
 #include "../ui/typography.h"
 #include "../ui/svg_bitmap.h"
 #include "../ui/edit_host.h"
@@ -419,6 +420,20 @@ struct GlobalSearchWindow::Impl {
         if (!hwnd) return;
         system_glass_allowed = ui::SystemAllowsPopupAcrylic();
         backdrop = ui::ApplyWindowEffect(hwnd, EffectiveEffect(), dark);
+        // Liquid glass: the dialogs' window shape (24 DIP own corners, Pulse shadow, glass
+        // edge), as the liquid main window. The optical glass is Pulse's own, so the system
+        // acrylic under it goes: under own corners it would only show as a square rim. The
+        // system Mica / Acrylic effects keep DWM's corners (their backdrop is square).
+        if (effect == ui::WindowEffect::LiquidGlass && system_glass_allowed) {
+            const DWORD none = DWMSBT_NONE;
+            DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &none, sizeof(none));
+            const MARGINS zero{};
+            DwmExtendFrameIntoClientArea(hwnd, &zero);
+            backdrop = false;
+            ui::UseOwnWindowCorners(hwnd, dark);
+        } else {
+            ui::ClearOwnWindowCorners(hwnd);
+        }
         if (background) DeleteObject(background);
         background = CreateSolidBrush(Background());
         Invalidate();
@@ -3342,6 +3357,9 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("target-ready");
                 if (std::fabs(scroll_target - scroll) < 0.5f) scroll = scroll_target;
             } else scroll = scroll_target;
             last_tick = now;
+            const bool own_corners = ui::HasOwnWindowCorners(hwnd);
+            // 窗口大圆角：整棵合成树裁成对话框的 24 DIP 抗锯齿圆角（最大化时为 0）。
+            compositor.SetCornerClip(own_corners ? ui::WindowCornerRadiusDip(hwnd) * scale : 0.0f);
             target->BeginDraw(); target->Clear(D2D1::ColorF(0, 0.0f));
             const bool live = target.Get() == compositor.Dc();
             const bool liquid = effect == ui::WindowEffect::LiquidGlass && system_glass_allowed;
@@ -3448,6 +3466,17 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("list-done");
             DrawFooter(p);
             DrawTray(p);
             DrawScopeTooltip(theme);
+            if (own_corners && live) {
+                // The dialogs' glass edge on the same 24 DIP corner.
+                const float radius = ui::WindowCornerRadiusDip(hwnd) * scale;
+                if (radius > 0.0f) {
+                    D2D1_COLOR_F edge = theme.stroke_card;
+                    edge.a = (std::max)(edge.a, light ? 0.16f : 0.14f);
+                    ui::DrawOwnCornerEdge(compositor.Dc(), D2D1::RoundedRect(
+                        D2D1::RectF(0.5f, 0.5f, width - 0.5f, height - 0.5f), radius - 0.5f, radius - 0.5f),
+                        edge, liquid, light, scale);
+                }
+            }
             const HRESULT rendered = target->EndDraw();
 #ifdef PULSE_ANIMATION_SEARCH_TRACE_STAGE
 PULSE_ANIMATION_SEARCH_TRACE_STAGE("enddraw-done");
@@ -4064,8 +4093,10 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
         if (!initial_query.empty()) SetWindowTextW(edit, initial_query.c_str());
         phase(2); // context, application catalogue and appearance
         BOOL is_dark = dark; DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &is_dark, sizeof(is_dark));
-        const int corner = DWMWCP_ROUND;
-        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+        if (!ui::HasOwnWindowCorners(hwnd)) {
+            const int corner = DWMWCP_ROUND;
+            DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+        }
         SendMessageW(edit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(Text(content_mode ? StringId::SearchContentHint : StringId::SearchNameHint).c_str()));
         const RECT place = PlacementForMonitor(active_monitor, work_area);
         SetWindowPos(hwnd, HWND_NOTOPMOST, place.left, place.top, place.right - place.left, place.bottom - place.top,
@@ -4219,8 +4250,10 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
         if (!Create()) return;
         Prepare();
         BOOL is_dark = dark; DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &is_dark, sizeof(is_dark));
-        const int corner = DWMWCP_ROUND;
-        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+        if (!ui::HasOwnWindowCorners(hwnd)) {
+            const int corner = DWMWCP_ROUND;
+            DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+        }
         const RECT place = PlacementForMonitor(monitor_handle, work_area);
         // Cloaked: DWM composes the window once but never shows it, and it
         // is not activated, so focus stays where it is.

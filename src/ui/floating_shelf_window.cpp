@@ -25,7 +25,6 @@ template<class T> using ShelfPtr = Microsoft::WRL::ComPtr<T>;
 using l10n::StringId;
 
 constexpr float kShelfWidthDip = 272.0f;
-constexpr float kCornerRadiusDip = 12.0f;
 constexpr float kHeaderDip = 38.0f;
 constexpr UINT_PTR kAnimTimer = 1;
 constexpr UINT_PTR kAutoHideTimer = 2;
@@ -341,8 +340,6 @@ struct FloatingShelfWindow::Impl {
         if (!hwnd) return;
         BOOL is_dark = dark ? TRUE : FALSE;
         DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &is_dark, sizeof(is_dark));
-        const int corner = DWMWCP_ROUND;
-        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
         const BOOL no_trans = TRUE;
         DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &no_trans, sizeof(no_trans));
         const bool allowed = effect != WindowEffect::None && SystemAllowsPopupAcrylic();
@@ -353,6 +350,18 @@ struct FloatingShelfWindow::Impl {
         const WindowEffect shelf_effect = liquid ? WindowEffect::LiquidGlass :
             allowed && effect != WindowEffect::LiquidGlass ? WindowEffect::Acrylic : WindowEffect::None;
         backdrop = ApplyWindowEffect(hwnd, shelf_effect, dark);
+        // The dialogs' window shape (24 DIP own corners, Pulse shadow, glass edge) unless the
+        // system acrylic is behind the card: its backdrop is square, so it keeps DWM's corner.
+        if (shelf_effect == WindowEffect::Acrylic && backdrop) {
+            ClearOwnWindowCorners(hwnd);
+        } else {
+            const DWORD none = DWMSBT_NONE;
+            DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &none, sizeof(none));
+            const MARGINS zero{};
+            DwmExtendFrameIntoClientArea(hwnd, &zero);
+            backdrop = false;
+            UseOwnWindowCorners(hwnd, dark);
+        }
         if (edit_brush) { DeleteObject(edit_brush); edit_brush = nullptr; }
         edit_brush = CreateSolidBrush(dark ? RGB(36, 40, 50) : RGB(255, 255, 255));
     }
@@ -489,9 +498,9 @@ struct FloatingShelfWindow::Impl {
         dc->BeginDraw();
         dc->Clear(D2D1::ColorF(0, 0.0f));
 
-        // Strict rounded-corner clip around the ENTIRE shell (top 3px color band,
-        // hover fills, scroll area) so nothing can ever bleed past the 12 DIP radius!
-        const float rad = kCornerRadiusDip * s;
+        // Strict rounded-corner clip around the ENTIRE shell (hover fills, scroll area) on the
+        // window's own shape: the dialogs' 24 DIP corner, or DWM's under the system acrylic.
+        const float rad = WindowCornerRadiusDip(hwnd) * s;
         const D2D1_RECT_F shell_rc = D2D1::RectF(0.0f, 0.0f, W, H);
         ShelfPtr<ID2D1Factory> factory;
         dc->GetFactory(&factory);

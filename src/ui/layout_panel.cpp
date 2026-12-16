@@ -1022,8 +1022,8 @@ void LayoutPanel::Render() {
     // Same card as GlassMenu / the color picker: drop shadow from the card
     // silhouette, then Painter::DrawMenuSurface (fill, radius, border).
     // With its own shadow margin the flyout owns its corners: the same large
-    // glass radius as the dialogs (22 DIP), not the 8 DIP menu corner.
-    const float card_radius = (margin_ > 0 ? (std::max)(theme.radius_flyout, 22.0f) : theme.radius_flyout) * s;
+    // glass radius as the dialogs (24 DIP), not the 8 DIP menu corner.
+    const float card_radius = (margin_ > 0 ? (std::max)(theme.radius_flyout, 24.0f /* = kCornerRadiusDip */) : theme.radius_flyout) * s;
     dc->Clear(margin_ > 0 ? D2D1::ColorF(0, 0, 0, 0) : theme.surface_flyout);
     if (!brush_.get()) dc->CreateSolidColorBrush(theme.text, &brush_);
     bool light = dark_;
@@ -1933,7 +1933,7 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
     // Footer strip (as the flyout's): 恢复 and 完成.
     {
         const float in = line_w;
-        const float card_radius = (margin_ > 0 ? (std::max)(theme.radius_flyout, 22.0f) : theme.radius_flyout) * s;
+        const float card_radius = (margin_ > 0 ? (std::max)(theme.radius_flyout, 24.0f /* = kCornerRadiusDip */) : theme.radius_flyout) * s;
         const D2D1_RECT_F strip = D2D1::RectF(card.left + in, footer_y_, card.right - in, card.bottom - in);
         brush_->SetColor(frame_optical_ ? (ink_dark ? LpHex(0xFFFFFF, 0.06f) : LpHex(0x000000, 0.04f)) : theme.surface_sheet);
         dc->FillRoundedRectangle(D2D1::RoundedRect(strip, card_radius - in, card_radius - in), brush_.get());
