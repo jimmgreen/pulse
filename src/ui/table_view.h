@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "GlassTokens.h"
+#include "preview_glass.h"
 
 namespace pulse::ui {
 
@@ -80,6 +81,9 @@ public:
 
     // Workbook tabs drawn by the window in its footer instead of under the grid.
     void SetFooterTabs(bool on) noexcept { footer_tabs_ = on; }
+    // Liquid glass: the scroll thumbs, sheet tabs and the ‹ › buttons are the host's
+    // LiquidGlassUI controls (an empty drawer keeps the view's own drawing).
+    void SetGlassDrawer(PreviewGlassDrawer drawer) { glass_ = std::move(drawer); }
     // Draws the tabs into rect; returns the right edge actually used.
     float DrawTabsIn(ID2D1DeviceContext* dc, IDWriteFactory2* factory, const D2D1_RECT_F& rect,
                      const Theme& theme, bool dark, bool status);
@@ -238,6 +242,8 @@ private:
     float drag_x_ = 0.0f, drag_y_ = 0.0f;
 
     int hover_tab_ = -1;
+    int hover_nav_ = -1;  // 0 the ‹ button, 1 the › button
+    PreviewGlassDrawer glass_;
     int hover_row_ = -1, hover_col_ = -1;  // body cell under the pointer (crosshair)
     int tip_row_ = -1, tip_col_ = -1;
     bool tip_shown_ = false;

@@ -1472,15 +1472,29 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
         if (!cells.empty()) first_quote = blocks_.begin() + cells.front();
     }
 
-    // Quote bars: one per level across consecutive blocks inside the quote.
+    // Quotes, one rail per level across consecutive blocks inside the quote. Liquid glass:
+    // the outer quote sits in a soft rounded well (the library's inset card) and the
+    // rails are capsules, not Fluent indicator bars.
     for (int level = 1; level <= 8; ++level) {
-        float run_top = -1.0f, run_bottom = 0.0f;
+        float run_top = -1.0f, run_bottom = 0.0f, run_right = 0.0f;
         auto flush = [&] {
             if (run_top < 0.0f) return;
             const float bx = origin_x_ + (level - 1) * 18.0f * s;
-            brush_->SetColor(WithAlpha(theme.text, dark ? 0.28f : 0.22f));
-            dc->FillRectangle(R(bx, oy + run_top - 2.0f * s, bx + 3.0f * s, oy + run_bottom + 2.0f * s), brush_.Get());
+            if (level == 1) {
+                const D2D1_ROUNDED_RECT well = D2D1::RoundedRect(
+                    R(bx - 4.0f * s, oy + run_top - 4.0f * s, (std::max)(bx + 40.0f * s, origin_x_ + run_right + 12.0f * s),
+                      oy + run_bottom + 4.0f * s), 10.0f * s, 10.0f * s);
+                brush_->SetColor(WithAlpha(theme.text, dark ? 0.045f : 0.03f));
+                dc->FillRoundedRectangle(well, brush_.Get());
+                brush_->SetColor(WithAlpha(theme.text, dark ? 0.07f : 0.06f));
+                dc->DrawRoundedRectangle(D2D1::RoundedRect(R(well.rect.left + 0.5f, well.rect.top + 0.5f,
+                    well.rect.right - 0.5f, well.rect.bottom - 0.5f), well.radiusX - 0.5f, well.radiusY - 0.5f), brush_.Get(), 1.0f);
+            }
+            brush_->SetColor(WithAlpha(theme.text, dark ? 0.26f : 0.20f));
+            dc->FillRoundedRectangle(D2D1::RoundedRect(R(bx + 3.0f * s, oy + run_top + 2.0f * s, bx + 6.0f * s,
+                oy + run_bottom - 2.0f * s), 1.5f * s, 1.5f * s), brush_.Get());
             run_top = -1.0f;
+            run_right = 0.0f;
         };
         bool any = false;
         for (auto it = first_quote; it != last_visible; ++it) {
@@ -1492,6 +1506,7 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
                 any = true;
                 if (run_top < 0.0f) run_top = top;
                 run_bottom = bottom;
+                run_right = (std::max)(run_right, b.table >= 0 ? tables_[b.table].x + tables_[b.table].w : b.x + b.w);
             } else {
                 flush();
             }
@@ -1503,6 +1518,16 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
     for (const Table& t : tables_) {
         if (t.y > bottom_doc || t.y + t.h < top_doc || t.cells.empty()) continue;
         const float tx = origin_x_ + t.x, ty = oy + t.y;
+        // Liquid glass: the table is a rounded card (8 DIP), clipped so header and cell
+        // fills follow the corner, with the frame drawn on the curve.
+        const float table_r = (std::min)(8.0f * s, 0.5f * (std::min)(t.w, t.h));
+        WrlPtr<ID2D1Factory> d2d;
+        dc->GetFactory(&d2d);
+        WrlPtr<ID2D1RoundedRectangleGeometry> table_clip;
+        if (d2d) d2d->CreateRoundedRectangleGeometry(D2D1::RoundedRect(R(tx, ty, tx + t.w + 1.0f, ty + t.h + 1.0f), table_r, table_r),
+                                                     &table_clip);
+        if (table_clip)
+            dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), table_clip.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE), nullptr);
         if (t.rows > 0 && !t.row_h.empty() && blocks_[t.cells[0]].header) {
             brush_->SetColor(subtle);
             dc->FillRectangle(R(tx, ty, tx + t.w, ty + t.row_h[0]), brush_.Get());
@@ -1538,6 +1563,12 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
                     dc->FillRectangle(R(xx, yy, xx + t.CellWidth(cell), yy + 1.0f), brush_.Get());
             }
         }
+        if (table_clip) {
+            dc->PopLayer();
+            brush_->SetColor(line);
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(R(tx + 0.5f, ty + 0.5f, tx + t.w + 0.5f, ty + t.h + 0.5f),
+                                                       table_r, table_r), brush_.Get(), 1.0f);
+        }
     }
 
     for (auto it = first_visible; it != last_visible; ++it) {
@@ -1562,10 +1593,14 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
         if (b.kind == L'c' && NotebookOutput(b.marker)) {
             // no box
         } else if (b.kind == L'c' || b.kind == L'x') {
+            // Liquid glass: a rounded well (10 DIP) with the fine glass edge.
             brush_->SetColor(subtle);
             const float left = origin_x_ + b.indent * 26.0f * s + b.quote * 18.0f * s;
-            dc->FillRoundedRectangle(D2D1::RoundedRect(R(left, oy + b.box_top, left + b.w + 24.0f * s,
-                                                         oy + b.box_bottom), 6.0f * s, 6.0f * s), brush_.Get());
+            const D2D1_RECT_F well = R(left, oy + b.box_top, left + b.w + 24.0f * s, oy + b.box_bottom);
+            dc->FillRoundedRectangle(D2D1::RoundedRect(well, 10.0f * s, 10.0f * s), brush_.Get());
+            brush_->SetColor(WithAlpha(theme.text, dark ? 0.08f : 0.07f));
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(R(well.left + 0.5f, well.top + 0.5f, well.right - 0.5f, well.bottom - 0.5f),
+                                                       9.5f * s, 9.5f * s), brush_.Get(), 1.0f);
         } else if (b.kind == L'r') {
             if (format_ == L"docx" && b.arg == L"page") {
                 brush_->SetColor(subtle);
@@ -1759,6 +1794,9 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
         const auto bar = Scrollbar(horizontal);
         if (bar.maximum <= 0.0f) continue;
         const int axis = horizontal ? 2 : 1;
+        if (glass_ && glass_(dc, PreviewGlassPart::ScrollThumb, bar.thumb,
+                             {.hovered = scrollbar_hover_ == axis, .pressed = scrollbar_drag_ == axis}))
+            continue;  // lg::ScrollBar thumb
         const float alpha = scrollbar_drag_ == axis ? 0.45f : scrollbar_hover_ == axis ? 0.36f : 0.25f;
         brush_->SetColor(WithAlpha(theme.text, alpha));
         dc->FillRoundedRectangle(D2D1::RoundedRect(bar.thumb, 2.0f * s, 2.0f * s), brush_.Get());

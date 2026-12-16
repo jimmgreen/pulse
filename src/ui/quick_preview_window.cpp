@@ -258,6 +258,21 @@ void RunArchiveSelectionAction(HWND owner, const std::wstring& archive, const Ar
     if (!paths.empty()) g_archive_bridge.export_members(owner, archive_path, paths, bytes, action == ArchiveSelectionAction::ExtractTo);
 }
 
+PreviewGlassDrawer QuickPreviewWindow::PreviewGlass() {
+    return [this](ID2D1DeviceContext* target, PreviewGlassPart part, const D2D1_RECT_F& r, PreviewGlassState state) {
+        auto& glass = find_painter_.Glass();
+        glass.BeginControls(target, dark_, scale_);
+        const glass::ControlState control{.enabled = state.enabled, .hovered = state.hovered, .pressed = state.pressed};
+        switch (part) {
+        case PreviewGlassPart::ScrollThumb: return glass.Widget(GlassWidget::ScrollThumb, r, control);
+        case PreviewGlassPart::SelectedTab: return glass.Draw(GlassPart::Tab, r, state.hovered);
+        case PreviewGlassPart::HoverTab: return glass.Draw(GlassPart::Hover, r, true);
+        case PreviewGlassPart::QuietButton: return glass.Widget(GlassWidget::Quiet, r, control);
+        }
+        return false;
+    };
+}
+
 void QuickPreviewWindow::ReloadEverywhere(const std::wstring& path) {
     const std::vector<QuickPreviewWindow*> live = g_live_previews;  // Update may create / destroy windows
     for (QuickPreviewWindow* window : live)
@@ -3480,6 +3495,7 @@ void QuickPreviewWindow::Render() {
             }
             const SearchHighlights marks(find_matches_, static_cast<uint32_t>(find_query_.size()), find_index_);
             markdown_.SetTocHidden(toc_hidden_);
+            markdown_.SetGlassDrawer(PreviewGlass());
             markdown_.SetTocBackdrop([this](ID2D1DeviceContext* target, const D2D1_RECT_F& r) {
                 auto& glass = find_painter_.Glass();
                 glass.BeginControls(target, dark_, scale_);
@@ -3676,6 +3692,7 @@ void QuickPreviewWindow::Render() {
                 }
                 const SearchHighlights marks(find_matches_, static_cast<uint32_t>(find_query_.size()), find_index_);
                 table_.SetFooterTabs(true);
+                table_.SetGlassDrawer(PreviewGlass());
                 table_.Draw(dc, compositor_.DwriteFactory(), content, CurrentTheme(), dark_, scale_,
                             background, marks, !plugin_preview && table_.IsSpreadsheet() ?
                                 SheetImageDrawer(thumbnails_, dc, generation_, table_images_) : TableView::ImageDrawer{});
@@ -3813,6 +3830,7 @@ void QuickPreviewWindow::Render() {
             native_kind_ = NativeKind::Table;
             if (result == PreviewDrawResult::Failed) table_.FailPendingSheetRequest(sheet_request_);
             table_.SetFooterTabs(true);
+            table_.SetGlassDrawer(PreviewGlass());
             table_.Draw(dc, compositor_.DwriteFactory(), content, CurrentTheme(), dark_, scale_, background, {});
             SetTableFooter(text_encoding);
         } else if (result == PreviewDrawResult::Pending && !animation_started_) {

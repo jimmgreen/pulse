@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "GlassTokens.h"
+#include "preview_glass.h"
 #include "markdown_image_metadata.h"
 
 namespace pulse::ui {
@@ -50,6 +51,8 @@ public:
     void SetTocHidden(bool hidden) noexcept { toc_hidden_ = hidden; }
     // Paints the contents sidebar's panel (a liquid-glass sheet) in place of the flat fill and
     // divider; returns false to keep the flat look. The rows then sit inset inside the panel.
+    // Liquid glass: the scroll thumbs are the host's LiquidGlassUI controls.
+    void SetGlassDrawer(PreviewGlassDrawer drawer) { glass_ = std::move(drawer); }
     void SetTocBackdrop(std::function<bool(ID2D1DeviceContext*, const D2D1_RECT_F&)> backdrop) {
         toc_backdrop_ = std::move(backdrop);
     }
@@ -193,6 +196,7 @@ private:
     bool SidebarVisible(float width) const noexcept;
     bool toc_hidden_ = false;  // the window's session-wide contents toggle
     std::function<bool(ID2D1DeviceContext*, const D2D1_RECT_F&)> toc_backdrop_;
+    PreviewGlassDrawer glass_;
     int ActiveTocEntry() const;
     int TocRowAt(float x, float y) const;
     float BlockTop(int index) const;

@@ -856,6 +856,8 @@ private:
     HBRUSH find_edit_brush_ = nullptr;
     GlassMenu text_menu_;
     glass::Painter find_painter_;
+    // LiquidGlassUI pieces for the table / markdown views (scroll thumbs, sheet tabs, ‹ ›).
+    PreviewGlassDrawer PreviewGlass();
 };
 
 } // namespace pulse::ui

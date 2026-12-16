@@ -1350,6 +1350,9 @@ void TableView::Draw(ID2D1DeviceContext* dc, IDWriteFactory2* factory, const D2D
         const Drag axis = horizontal ? Drag::HThumb : Drag::VThumb;
         if (horizontal) hthumb_ = bar.thumb;
         else vthumb_ = bar.thumb;
+        if (glass_ && glass_(dc, PreviewGlassPart::ScrollThumb, bar.thumb,
+                             {.hovered = scrollbar_hover_ == axis, .pressed = drag_ == axis}))
+            continue;  // lg::ScrollBar thumb
         const float alpha = drag_ == axis ? 0.45f : scrollbar_hover_ == axis ? 0.36f : 0.28f;
         b->SetColor(WithAlpha(theme.text, alpha));
         dc->FillRoundedRectangle(D2D1::RoundedRect(bar.thumb, 2.0f * k, 2.0f * k), b);
@@ -1433,10 +1436,32 @@ float TableView::DrawTabsIn(ID2D1DeviceContext* dc, IDWriteFactory2* factory, co
     }
     previous_sheet_ = R(tabs.left + 4.0f * k, tabs.top, tabs.left + 30.0f * k, tabs.bottom);
     next_sheet_ = R(tabs.left + 30.0f * k, tabs.top, tabs.left + 56.0f * k, tabs.bottom);
-    b->SetColor(sheet_ > 0 ? theme.text : dim);
-    dc->DrawTextW(L"‹", 1, text_.Get(), previous_sheet_, b);
-    b->SetColor(sheet_ + 1 < sheets_.size() ? theme.text : dim);
-    dc->DrawTextW(L"›", 1, text_.Get(), next_sheet_, b);
+    if (glass_) {
+        // Liquid glass: ‹ › are quiet glass buttons (a drop condenses on hover) with
+        // vector chevrons instead of text glyphs.
+        WrlPtr<ID2D1Factory> d2d;
+        dc->GetFactory(&d2d);
+        WrlPtr<ID2D1StrokeStyle> round;
+        if (d2d) d2d->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                                        D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND), nullptr, 0, &round);
+        const float d = (std::min)(24.0f * k, (std::max)(8.0f * k, tabs.bottom - tabs.top - 4.0f * k));
+        for (int i = 0; i < 2; ++i) {
+            const D2D1_RECT_F& lane = i ? next_sheet_ : previous_sheet_;
+            const bool enabled = i ? sheet_ + 1 < sheets_.size() : sheet_ > 0;
+            const float cx = (lane.left + lane.right) * 0.5f, cy = (lane.top + lane.bottom) * 0.5f;
+            glass_(dc, PreviewGlassPart::QuietButton, R(cx - d * 0.5f, cy - d * 0.5f, cx + d * 0.5f, cy + d * 0.5f),
+                   {.hovered = enabled && hover_nav_ == i, .enabled = enabled});
+            const float a = 3.5f * k, dir = i ? 1.0f : -1.0f;
+            b->SetColor(enabled ? theme.text : dim);
+            dc->DrawLine(D2D1::Point2F(cx - dir * a * 0.5f, cy - a), D2D1::Point2F(cx + dir * a * 0.5f, cy), b, 1.5f * k, round.Get());
+            dc->DrawLine(D2D1::Point2F(cx + dir * a * 0.5f, cy), D2D1::Point2F(cx - dir * a * 0.5f, cy + a), b, 1.5f * k, round.Get());
+        }
+    } else {
+        b->SetColor(sheet_ > 0 ? theme.text : dim);
+        dc->DrawTextW(L"‹", 1, text_.Get(), previous_sheet_, b);
+        b->SetColor(sheet_ + 1 < sheets_.size() ? theme.text : dim);
+        dc->DrawTextW(L"›", 1, text_.Get(), next_sheet_, b);
+    }
     float x = tabs.left + 60.0f * k;
     const float limit = (std::max)(x, tabs.right - size_w - 28.0f * k);
     // Keep earlier tabs visible when they fit; selection is not a scroll origin.
@@ -1473,7 +1498,9 @@ float TableView::DrawTabsIn(ID2D1DeviceContext* dc, IDWriteFactory2* factory, co
         const float inset = (std::max)(2.0f * k, (tabs.bottom - tabs.top - 23.0f * k) * 0.5f);
         const D2D1_RECT_F tab = R(x, tabs.top + inset, x + w, tabs.bottom - inset);
         tab_rects_.push_back(R(tab.left, tab.top, (std::min)(tab.right, limit), tab.bottom));
-        if (on || static_cast<int>(i - first_visible_sheet_) == hover_tab_) {
+        const bool tab_hot = static_cast<int>(i - first_visible_sheet_) == hover_tab_;
+        if ((on || tab_hot) &&
+            !(glass_ && glass_(dc, on ? PreviewGlassPart::SelectedTab : PreviewGlassPart::HoverTab, tab, {.hovered = tab_hot}))) {
             b->SetColor(on ? (dark ? D2D1::ColorF(1, 1, 1, 0.09f) : HexColor(0xFFFFFF))
                            : (dark ? D2D1::ColorF(1, 1, 1, 0.05f) : D2D1::ColorF(0, 0, 0, 0.04f)));
             dc->FillRoundedRectangle(D2D1::RoundedRect(tab, 5.0f * k, 5.0f * k), b);
@@ -2058,6 +2085,11 @@ bool TableView::Hover(float x, float y) {
         if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) tab = static_cast<int>(i);
     }
     if (tab != hover_tab_) { hover_tab_ = tab; repaint = true; }
+    {
+        const auto inside = [&](const D2D1_RECT_F& r) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; };
+        const int nav = !spreadsheet_ ? -1 : inside(previous_sheet_) ? 0 : inside(next_sheet_) ? 1 : -1;
+        if (nav != hover_nav_) { hover_nav_ = nav; repaint = repaint || static_cast<bool>(glass_); }
+    }
     const Drag bar_hover = drag_ == Drag::None ? ScrollbarAt(x, y) : Drag::None;
     if (bar_hover != scrollbar_hover_) { scrollbar_hover_ = bar_hover; repaint = true; }
     {
@@ -2079,8 +2111,8 @@ bool TableView::Hover(float x, float y) {
 }
 
 bool TableView::Leave() {
-    const bool repaint = hover_tab_ >= 0 || tip_shown_ || hover_row_ >= 0 || scrollbar_hover_ != Drag::None;
-    hover_tab_ = tip_row_ = tip_col_ = hover_row_ = hover_col_ = -1;
+    const bool repaint = hover_tab_ >= 0 || hover_nav_ >= 0 || tip_shown_ || hover_row_ >= 0 || scrollbar_hover_ != Drag::None;
+    hover_tab_ = hover_nav_ = tip_row_ = tip_col_ = hover_row_ = hover_col_ = -1;
     scrollbar_hover_ = Drag::None;
     tip_shown_ = false;
     return repaint;
