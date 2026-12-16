@@ -1720,7 +1720,9 @@ int RunSettingsFlowTest(AppState& s,const wchar_t* output) {
                     "native extension sub-page has no phantom top-left nav row");
                 if(page==0) {
                     check(hit(layout.theme_tile[0]).region==H::SettingsTheme && hit(layout.theme_tile[0]).index==1,"light theme preview hit target");
-                    check(hit(layout.accent_picker).region==H::SettingsAccent,"original color wheel remains interactive");
+                    check(hit(layout.accent_swatch[0]).region==H::SettingsAccent && hit(layout.accent_swatch[0]).index==0 &&
+                          hit(layout.accent_swatch[1]).region==H::SettingsAccent && hit(layout.accent_swatch[1]).index==ui::kAccentSwatchDot[1],
+                          "accent swatches follow Windows first, then pick bloom colours");
                     check(layout.effect_choice.right == 0 && hit(layout.language_choice).index==1,"window effect has no duplicate dropdown; language dropdown remains");
                     auto scrolled=vm;
                     scrolled.settings_scroll=layout.density_card.top-layout.content.top;

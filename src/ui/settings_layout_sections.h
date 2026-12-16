@@ -110,8 +110,12 @@ inline SettingsSectionInfo SectionInfo(l10n::StringId title) {
 }
 inline constexpr float kSectionSideMinPage = 900.0f;  // DIP of page width that earns the side column
 
+// 外观 (page 0) is the first page of the settings redesign: one centred column of row sheets.
+#include "settings_appearance_layout.h"
+
 float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float scale,
                             float y, const glass::Painter* painter) {
+    if (vm.settings_page == 0) return LayoutSettingsAppearance(l, vm, scale, y, painter);
     using I = l10n::StringId;
     // Wide pages: the section titles take a column of their own and the cards
     // sit right of it, so the extra width is structure instead of empty card.
@@ -255,123 +259,7 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
         return painter ? painter->MeasureButtonWidth(l10n::Get(id)) : fallback*scale;
     };
     const int page = vm.settings_page;
-    if (page == 0) {
-        section(I::SettingsSecThemeColor);
-        if (grid) {
-            pair_cards(l.theme_row, l.accent_card, 156.0f);
-            pair_cards(l.theme_pack_card, l.icon_theme_card, 124.0f);
-        } else {
-            l.theme_row = row(narrow ? 142.0f : 112.0f);
-            l.theme_pack_card = row(seg_h);
-            l.icon_theme_card = row(seg_h);
-            l.accent_card = row(96);
-        }
-        // 并排时主题小样与文字列对齐（首个小样左缘 = +54），底边留 18。
-        const float tw = (std::min)(96*scale, (l.theme_row.right-l.theme_row.left-(grid ? 66 : 32)*scale)/3);
-        const float tile_left = grid ? l.theme_row.left+50*scale : narrow ? left+16*scale : right-16*scale-3*tw;
-        const float tile_bottom = l.theme_row.bottom-(grid ? 18 : 12)*scale;
-        for(int i=0;i<3;++i) l.theme_tile[i]=D2D1::RectF(tile_left+i*tw+4*scale,
-            tile_bottom-78*scale,tile_left+(i+1)*tw-4*scale,tile_bottom);
-        l.theme_pack_choice=choice(l.theme_pack_card,176);
-        l.icon_theme_choice=choice(l.icon_theme_card,176);
-        const float picker=kBloomPickerDip*scale;
-        // 并排时色盘和主题小样同一套排法：从文字列开始，竖直居中在小样那一行。
-        const float color_y = grid ? l.accent_card.bottom - 57*scale : l.accent_card.top + 48*scale;
-        const float picker_left = grid ? l.accent_card.left+54*scale : right-16*scale-picker;
-        l.accent_picker=D2D1::RectF(picker_left,color_y-picker/2,picker_left+picker,color_y+picker/2);
-        {
-            const bool open=(vm.settings_expanded & 32u)!=0;
-            // The separate glass disclosure toggles. The well always says Custom.
-            const float bw = button_w(open && !glass ? I::AccentCustomDone : I::AccentCustom, 72) +
-                             (glass ? 28 : 22) * scale;
-            const float mid=color_y;
-            if (grid) {
-                // AccentButtons 把「自定义」画在 bounds 左侧 40 处、调色键在 bounds 右端：整组从色盘右侧 20 开始。
-                const float bl = l.accent_picker.right+60*scale;
-                l.accent_custom_button=D2D1::RectF(bl,mid-16*scale,bl+bw,mid+16*scale);
-            } else {
-                l.accent_custom_button=D2D1::RectF(l.accent_picker.left-20*scale-bw,mid-16*scale,l.accent_picker.left-20*scale,mid+16*scale);
-            }
-            if(open) {
-                l.accent_custom_head=row(64,true);
-                l.accent_custom_swatch=D2D1::RectF(right-16*scale-120*scale,l.accent_custom_head.top+16*scale,
-                    right-16*scale,l.accent_custom_head.top+48*scale);
-                for(int i=0;i<3;++i) {
-                    l.accent_slider_row[i]=row(seg_h,true);
-                    segments(l.accent_slider_row[i],l.accent_slider_cells[i],3,narrow ? 300.0f : 360.0f);
-                }
-            }
-        }
-        // The tiles reuse SettingsEffect's existing hit regions and controller.
-        const int effect_columns = right-left < 440*scale ? 2 : right-left < 610*scale ? 3 : 5;
-        const int effect_rows = (kWindowEffectCount + effect_columns - 1) / effect_columns;
-        const float effect_top = 66.0f;
-        const float effect_tile_h = 94.0f;
-        const float effect_row_pitch = 102.0f;
-        l.effect_card=row(effect_top+effect_row_pitch*effect_rows+10.0f);
-        l.effect_choice = {};
-        // 卡片里的小样、分段从标题文字列开始（玻璃网格 +54，否则 +16），和上方并排卡片对齐。
-        const float content_inset = (grid ? 54.0f : 16.0f) * scale;
-        const float effect_gap=10*scale;
-        const float effect_width=(right-left-content_inset-16*scale-effect_gap*(effect_columns-1))/effect_columns;
-        for(int i=0;i<kWindowEffectCount;++i) {
-            const float tile_x=left+content_inset+(i%effect_columns)*(effect_width+effect_gap);
-            const float tile_y=l.effect_card.top+effect_top*scale+(i/effect_columns)*effect_row_pitch*scale;
-            l.effect_row[i]=D2D1::RectF(tile_x,tile_y,tile_x+effect_width,tile_y+effect_tile_h*scale);
-        }
-        if (vm.window_effect == WindowEffect::LiquidGlass) {
-            const int cols = right-left < 540*scale ? 2 : 4;
-            const int rows = (4 + cols - 1) / cols;
-            const float style_top = 62.0f;
-            const float style_tile_h = 100.0f;
-            const float style_row_pitch = 108.0f;
-            l.glass_style = row(style_top + rows*style_row_pitch + 6.0f, true);
-            const float style_gap = 10.0f*scale;
-            const float w = (l.glass_style.right-l.glass_style.left-content_inset-16*scale-style_gap*(cols-1))/cols;
-            for (int i=0; i<4; ++i) {
-                const float x=l.glass_style.left+content_inset+(i%cols)*(w+style_gap);
-                const float top=l.glass_style.top+(style_top+(i/cols)*style_row_pitch)*scale;
-                l.glass_preset[i]=D2D1::RectF(x,top,x+w,top+style_tile_h*scale);
-            }
-            auto glass_slider=[&](int k) {
-                l.glass_slider[k]=row(seg_h,true);
-                segments(l.glass_slider[k],l.glass_cells[k],3,narrow ? 300.0f : 270.0f);
-            };
-            const bool wrap_rates = right-left-32*scale < 320*scale;
-            l.glass_rate=row(wrap_rates ? 181.0f : 137.0f,true);
-            const float rate_width=(std::min)(368*scale,l.glass_rate.right-l.glass_rate.left-content_inset-16*scale);
-            const int rate_columns=wrap_rates ? 2 : 4;
-            for(int i=0;i<4;++i) {
-                const float top=l.glass_rate.bottom-(wrap_rates ? 88.0f : 44.0f)*scale+(i/rate_columns)*44*scale;
-                l.glass_rates[i]=D2D1::RectF(l.glass_rate.left+content_inset+(i%rate_columns)*rate_width/rate_columns,
-                    top,l.glass_rate.left+content_inset+(i%rate_columns+1)*rate_width/rate_columns,top+32*scale);
-            }
-            glass_slider(0);
-            for(int i=0;i<4;++i) l.glass_switches[i]=row(i==3 ? 80.0f : 64.0f,true);
-            l.glass_advanced=row(64,true);
-            if (vm.settings_expanded & (1u<<kGlassAdvancedBit))
-                for (int k=1;k<7;++k) glass_slider(k);
-        }
-        l.frame_look_card=row(seg_h,true); segments(l.frame_look_card,l.frame_look_row,3,282);
-        l.menu_acrylic_row=row(64);
-
-        section(I::SettingsSecBackground);
-        l.wallpaper_card=row(narrow ? 124.0f : 84.0f);
-        l.wallpaper_preview=D2D1::RectF(left+16*scale,l.wallpaper_card.top+14*scale,left+112*scale,l.wallpaper_card.top+70*scale);
-        {
-            const float cw=button_w(I::Clear,80), bw=button_w(I::ChooseImage,120);
-            const float top=narrow ? l.wallpaper_card.bottom-44*scale : (l.wallpaper_card.top+l.wallpaper_card.bottom)/2-16*scale;
-            l.wallpaper_clear=D2D1::RectF(right-16*scale-cw,top,right-16*scale,top+32*scale);
-            l.wallpaper_choose=D2D1::RectF(l.wallpaper_clear.left-8*scale-bw,top,l.wallpaper_clear.left-8*scale,top+32*scale);
-        }
-        l.wallpaper_blur_card=row(seg_h,true); segments(l.wallpaper_blur_card,l.wallpaper_blur_row,3,282);
-        l.wallpaper_look_card=row(seg_h); segments(l.wallpaper_look_card,l.wallpaper_look_row,3,282);
-
-        section(I::SettingsSecTextLanguage);
-        l.language_card=row(seg_h); l.language_choice=choice(l.language_card,176);
-        l.text_render_card=row(seg_h); fitted_segments(l.text_render_card,l.text_render_row,{I::TextRenderAuto,I::TextRenderSharp,I::TextRenderSmooth});
-        l.ui_font_size_card=row(seg_h); fitted_segments(l.ui_font_size_card,l.ui_font_size_row,{I::UiFontSmall,I::UiFontDefault,I::UiFontLarge,I::UiFontLarger});
-    } else if (page == 9) {
+    if (page == 9) {
         section(I::SettingsSecOpenSelect);
         if (grid) {
             auto& mode = vm.settings_single_click ? l.name_highlight_card : l.double_click_interval_card;

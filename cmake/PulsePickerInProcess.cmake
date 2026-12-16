@@ -79,6 +79,7 @@ set(PULSE_PICKER_INPROCESS_SOURCES
     src/ui/ui_toolbar.cpp
     src/ui/ui_sidebar.cpp
     src/ui/ui_settings_core.cpp
+    src/ui/ui_settings_appearance.cpp
     src/ui/layout_panel.cpp
     src/ui/theme_panel.cpp
     src/ui/ui_settings_assistant.cpp

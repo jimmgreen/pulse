@@ -3132,6 +3132,8 @@ inline PulsePreviewLayout LayoutPulsePreview(const WindowViewModel& vm, const D2
 // Settings page geometry, shared by drawing and hit testing. Kept out of the
 // anonymous namespace so MakeSettingsLayout (ui_settings_layout.cpp) exists
 // once instead of being compiled into every settings file.
+// 外观 › 主题色: the swatch row (settings_appearance_layout.h, kAccentSwatchDot).
+constexpr int kAccentSwatchCount = 10;
 struct SettingsLayout {
     float content_radius = 0.0f;  // actual glass pane radius in scaled pixels; zero for flat settings
     D2D1_ROUNDED_RECT ContentMask() const {
@@ -3394,6 +3396,7 @@ struct SettingsLayout {
     AssistantPageLayout assistant;   // kSettingsPageAssistant, see LayoutSettingsAssistant
     D2D1_RECT_F accent_card{};
     D2D1_RECT_F accent_picker{};
+    D2D1_RECT_F accent_swatch[kAccentSwatchCount]{};  // 外观 › 主题色 swatches (bloom dots kAccentSwatchDot)
     D2D1_RECT_F effect_card{};
     D2D1_RECT_F effect_row[kWindowEffectCount]{};
     D2D1_RECT_F glass_style{}, glass_preset[4]{}, glass_rate{}, glass_rates[4]{}, glass_switches[4]{}, glass_advanced{};

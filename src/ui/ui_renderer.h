@@ -1371,6 +1371,8 @@ private:
     void DrawSettingsPulseMenu(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
     void DrawSettingsSegmentPlate(int key, int selected, D2D1_RECT_F bounds, bool enabled = true);
     void DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
+    // 外观 (page 0): the rows of settings_appearance_layout.h (ui_settings_appearance.cpp).
+    void DrawSettingsAppearance(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
     bool DrawWindowEffectThumb(const D2D1_RECT_F& preview, int effect_index, bool dark_wall,
                                bool enabled, float radius_dip, D2D1_COLOR_F accent,
                                const WindowGlassSettings& glass_settings);

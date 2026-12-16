@@ -577,6 +577,16 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                         return r;
                     }
                 }
+                // 外观 › 主题色: each swatch is a bloom dot (0 follows Windows).
+                for (int k = 0; k < kAccentSwatchCount; ++k) {
+                    const auto& sw = lay.accent_swatch[k];
+                    if (sw.right > sw.left &&
+                        ContainsPt(D2D1::RectF(sw.left - 3.0f * scale_, sw.top - 5.0f * scale_, sw.right + 3.0f * scale_, sw.bottom + 5.0f * scale_), x, y)) {
+                        r.region = HitTestResult::SettingsAccent;
+                        r.index = kAccentSwatchDot[k];
+                        return r;
+                    }
+                }
                 if (vm.settings_bloom && lay.accent_picker.right > lay.accent_picker.left) {
                     vm.settings_bloom->SetDisk(lay.accent_picker);
                     const int dot = vm.settings_bloom->HitDot(x, y);

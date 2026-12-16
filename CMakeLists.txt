@@ -785,7 +785,7 @@ if(PULSE_APP_SOURCES)
     # for size (/Os /Oi- is /O1 without the D9025 clash with /O2). Listing,
     # sorting, drawing the file list and input stay at /O2.
     set(PULSE_SIZE_SOURCES
-        src/ui/ui_settings_core.cpp src/ui/ui_settings_view.cpp src/ui/ui_settings_layout.cpp
+        src/ui/ui_settings_core.cpp src/ui/ui_settings_appearance.cpp src/ui/ui_settings_view.cpp src/ui/ui_settings_layout.cpp
         src/ui/ui_settings_context.cpp src/ui/ui_settings_packs.cpp src/ui/ui_settings_shortcuts.cpp
         src/ui/ui_settings_sysctx.cpp src/ui/file_operation_dialog.cpp src/ui/folder_picker_dialog.cpp
         src/ui/quick_access_editor.cpp src/ui/shortcut_help.cpp src/ui/tag_manager_panel.cpp

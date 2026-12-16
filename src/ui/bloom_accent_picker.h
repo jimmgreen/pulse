@@ -55,6 +55,9 @@ public:
     void SetPointer(float x, float y, bool valid) noexcept;
     void SetPressed(int dot_index) noexcept; // -1 = none
     int Pressed() const noexcept { return pressed_index_; }
+    // The current choice, for the swatch row on 外观.
+    bool Follow() const noexcept { return follow_; }
+    uint32_t SelectedRgb() const noexcept { return selected_rgb_; }
 
     // follow=true → rainbow ring (Windows accent). snap skips the morph.
     void SetSelection(bool follow, uint32_t rgb, bool snap);
