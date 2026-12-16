@@ -41,9 +41,9 @@ constexpr float kMinWellHeight = 96.0f;
 constexpr float kBaseEdge[4] = {280.0f, 380.0f, 500.0f, 660.0f};  // 小 / 中 / 大 / 特大
 constexpr float kZoom = 1.75f;        // Ctrl held
 
-// Liquid glass: a 22 DIP card (the flyout radius), a concentric white well
-// and icon tile with a hairline rim, and no grey plate nested in the card.
-constexpr float kGlassRadius = 22.0f;
+// Liquid glass: a 24 DIP card (the dialogs' and shelf's window radius), a concentric
+// white well and icon tile with a hairline rim, and no grey plate nested in the card.
+constexpr float kGlassRadius = 24.0f;
 struct HoverLook {
     bool glass = false;
     float card_r = 0.0f, well_r = 0.0f, tile_r = 0.0f, pad = 0.0f;
