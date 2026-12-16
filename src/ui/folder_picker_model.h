@@ -33,6 +33,7 @@ struct PickerListOrder {
     bool descending = false;
     int group_by = 0;        // app::GroupBy; only groups the picker can compute
     int folder_mode = 0;     // app::FolderSortMode
+    int placement_scope = 0; // app::FolderPlacementScope
     std::shared_ptr<const app::TagCatalogSnapshot> tags; // one immutable catalog for sort and headers
     bool operator==(const PickerListOrder&) const = default;
 };

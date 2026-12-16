@@ -86,6 +86,7 @@ bool GroupsMatch(const std::vector<fs::DirEntry>& sorted, const ui::PickerListOr
     const auto column = static_cast<ui::SortColumn>(order.column);
     auto clock = app::MakeGroupClock(column);
     clock.folders = app::FolderSortModeFromInt(order.folder_mode);
+    clock.placement_scope = app::FolderPlacementScopeFromInt(order.placement_scope);
     if (by == app::GroupBy::Tag) clock.tags = app::TagGroupsForFolder(folder, order.tags);
     std::set<std::wstring> collapsed;
     if (!sorted.empty()) collapsed.insert(app::GroupKey(sorted.front(), by, clock));
@@ -124,11 +125,13 @@ void DottedFolders(const std::filesystem::path& root) {
     }
     const auto folder = root.wstring();
     for (int mode = 0; mode < 3; ++mode) {
-        for (const auto group : {app::GroupBy::None, app::GroupBy::Type}) {
+        for (int scope = 0; scope <= 1; ++scope) {
+          for (const auto group : {app::GroupBy::None, app::GroupBy::Type}) {
             for (const bool desc : {false, true}) {
-                ui::PickerListOrder order{static_cast<int>(ui::SortColumn::Type), desc, static_cast<int>(group), mode};
+                ui::PickerListOrder order{static_cast<int>(ui::SortColumn::Type), desc, static_cast<int>(group), mode, scope};
                 auto sorted = rows;
-                app::ScopedFolderSortMode folders(app::FolderSortModeFromInt(mode));
+                app::ScopedFolderSortMode folders(app::FolderSortModeFromInt(mode),
+                                                  app::FolderPlacementScopeFromInt(scope));
                 app::ScopedEntryGrouping grouping(order.group_by, folder);
                 app::SortEntries(sorted, ui::SortColumn::Type, desc ? ui::SortDirection::Desc : ui::SortDirection::Asc);
                 std::vector<ui::PickerEntry> picked(rows.size());
@@ -146,8 +149,10 @@ void DottedFolders(const std::filesystem::path& root) {
                 }
                 Check(aligned && actual == names && files == std::vector<std::wstring>{L"005-notes", L"z.pdf", L"a.txt"},
                     "Type uses whole folder names and file extensions, mode=" + std::to_string(mode) +
-                    " group=" + std::to_string(order.group_by) + " desc=" + std::to_string(desc));
+                    " scope=" + std::to_string(scope) + " group=" + std::to_string(order.group_by) +
+                    " desc=" + std::to_string(desc));
             }
+          }
         }
     }
 }
@@ -159,28 +164,32 @@ void CompareOrders(const std::vector<fs::DirEntry>& rows, const std::wstring& fo
         for (int direction = 0; direction <= 1; ++direction) {
             for (int mode = 0; mode <= 2; ++mode) {
                 for (int group = 0; group <= 6; ++group) {
-                    ui::PickerListOrder order{static_cast<int>(column), direction != 0, group, mode};
-                    order.tags = app::CurrentTagCatalog();
-                    auto expected = rows;
-                    {
-                        app::ScopedFolderSortMode folders(app::FolderSortModeFromInt(mode));
-                        app::ScopedEntryGrouping grouping(group, folder);
-                        app::SortEntries(expected, column, static_cast<ui::SortDirection>(direction));
+                    for (int scope = 0; scope <= 1; ++scope) {
+                        ui::PickerListOrder order{static_cast<int>(column), direction != 0, group, mode, scope};
+                        order.tags = app::CurrentTagCatalog();
+                        auto expected = rows;
+                        {
+                            app::ScopedFolderSortMode folders(app::FolderSortModeFromInt(mode),
+                                                              app::FolderPlacementScopeFromInt(scope));
+                            app::ScopedEntryGrouping grouping(group, folder);
+                            app::SortEntries(expected, column, static_cast<ui::SortDirection>(direction));
+                        }
+                        std::vector<ui::PickerEntry> entries(rows.size());
+                        for (size_t i = 0; i < entries.size(); ++i) entries[i].source = i;
+                        app::OrderPickerEntries(entries, rows, folder, order);
+                        bool equal = entries.size() == expected.size();
+                        std::vector<fs::DirEntry> actual;
+                        for (size_t i = 0; i < entries.size(); ++i) {
+                            equal = equal && entries[i].source < rows.size();
+                            if (entries[i].source >= rows.size()) break;
+                            actual.push_back(rows[entries[i].source]);
+                            equal = equal && actual.back().name == expected[i].name;
+                        }
+                        const std::string label = std::string(kind) + " column=" + std::to_string(order.column) +
+                            " desc=" + std::to_string(direction) + " folder=" + std::to_string(mode) +
+                            " group=" + std::to_string(group) + " scope=" + std::to_string(scope);
+                        Check(equal && GroupsMatch(actual, order, folder), label);
                     }
-                    std::vector<ui::PickerEntry> entries(rows.size());
-                    for (size_t i = 0; i < entries.size(); ++i) entries[i].source = i;
-                    app::OrderPickerEntries(entries, rows, folder, order);
-                    bool equal = entries.size() == expected.size();
-                    std::vector<fs::DirEntry> actual;
-                    for (size_t i = 0; i < entries.size(); ++i) {
-                        equal = equal && entries[i].source < rows.size();
-                        if (entries[i].source >= rows.size()) break;
-                        actual.push_back(rows[entries[i].source]);
-                        equal = equal && actual.back().name == expected[i].name;
-                    }
-                    const std::string label = std::string(kind) + " column=" + std::to_string(order.column) +
-                        " desc=" + std::to_string(direction) + " folder=" + std::to_string(mode) + " group=" + std::to_string(group);
-                    Check(equal && GroupsMatch(actual, order, folder), label);
                 }
             }
         }
@@ -196,17 +205,20 @@ void Preferences() {
     Check(ParsePickerListOrderPrefs(L"{}")->Resolve(folder) == order, "empty JSON matches main prefs");
     prefs.folder_sorts.ApplyToAll({ui::SortColumn::Created, ui::SortDirection::Desc});
     prefs.folder_sort_mode = 1;
+    prefs.folder_placement_scope = 1;
     prefs.folder_groups.ApplyToAll(GroupBy::Type);
-    const ui::PickerListOrder global{static_cast<int>(ui::SortColumn::Created), true, 3, 1};
-    Check(PickerListOrderPrefsFromPrefs(prefs)->Resolve(folder) == global, "global sort direction placement and grouping apply");
+    const ui::PickerListOrder global{static_cast<int>(ui::SortColumn::Created), true, 3, 1, 1};
+    Check(PickerListOrderPrefsFromPrefs(prefs)->Resolve(folder) == global,
+          "global sort direction placement scope and grouping apply");
     prefs.folder_sorts.Set(folder, {ui::SortColumn::Accessed, ui::SortDirection::Asc});
     prefs.folder_sorts.SetFolderMode(folder, 2);
     prefs.folder_groups.Set(folder, GroupBy::None);
-    const ui::PickerListOrder local{static_cast<int>(ui::SortColumn::Accessed), false, 0, 2};
+    const ui::PickerListOrder local{static_cast<int>(ui::SortColumn::Accessed), false, 0, 2, 1};
     const auto snapshot = PickerListOrderPrefsFromPrefs(prefs);
-    Check(snapshot->Resolve(L"\\\\?\\C:\\PICKER-sort-fixture\\") == local, "per-folder override wins with normalized path");
+    Check(snapshot->Resolve(L"\\\\?\\C:\\PICKER-sort-fixture\\") == local,
+          "per-folder override wins with normalized path and keeps the global placement scope");
     Check(snapshot->Resolve(folder + L"\\child") == global, "parent override does not leak into child");
-    std::wstring json = L"{\"folder_sort_mode\":1";
+    std::wstring json = L"{\"folder_sort_mode\":1,\"folder_placement_scope\":1";
     prefs.folder_sorts.AppendJson(json);
     prefs.folder_groups.AppendJson(json);
     json += L"}";
@@ -228,6 +240,10 @@ void Preferences() {
     CoTaskMemFree(raw);
     Check(ParsePickerListOrderPrefs(L"{\"folder_sort_mode\":99}")->Resolve(folder).folder_mode == 0,
         "invalid placement uses main default");
+    Check(ParsePickerListOrderPrefs(L"{\"folder_placement_scope\":99}")->Resolve(folder).placement_scope == 0,
+        "invalid placement scope uses main default");
+    Check(ParsePickerListOrderPrefs(L"{\"folder_placement_scope\":-1}")->Resolve(folder).placement_scope == 0,
+        "negative placement scope uses main default");
     Check(!BuildPickerListGroups({}, local, {}), "empty snapshot has no groups");
     Check(PickerSupportedGroup(static_cast<int>(GroupBy::Tag)) == 5 &&
         PickerSupportedGroup(static_cast<int>(GroupBy::Location)) == 6 &&

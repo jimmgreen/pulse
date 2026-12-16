@@ -1278,6 +1278,10 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             const I folder_sorts[]={I::SortWheelFolderTop,I::SortWheelFolderFollow,I::SortWheelFolderMixed};const int folder_sort_values[]={0,1,2};
             segmented(lay.folder_sort_card,lay.folder_sort_row,folder_sorts,folder_sort_values,vm.settings_folder_sort,H::SettingsFolderSort,I::SettingsFolderSort,I::SettingsFolderSortDesc,3,L"\xE8CB");
         }
+        {
+            const I scopes[]={I::FolderPlacementScopeAll,I::FolderPlacementScopeGroups};const int scope_values[]={0,1};
+            segmented(lay.folder_placement_scope_card,lay.folder_placement_scope_row,scopes,scope_values,vm.settings_folder_placement_scope,H::SettingsFolderPlacementScope,I::SettingsFolderPlacementScope,I::SettingsFolderPlacementScopeDesc,2,L"\xE8CB");
+        }
         toggle(lay.list_style_row[0],I::ListSmartDate,I::ListSmartDateDesc,L"\xE787",vm.settings_list_smart_date,17);
         toggle(lay.list_style_row[1],I::ListZebraRows,I::ListZebraRowsDesc,L"\xE7BC",vm.settings_list_zebra_rows,18);
         toggle(lay.list_style_row[2],I::ListSizeBar,I::ListSizeBarDesc,L"\xE9D2",vm.settings_list_size_bar,19);

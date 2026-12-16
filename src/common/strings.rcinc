@@ -7392,6 +7392,10 @@ BEGIN
     IDS_EJECT_SHOW_OWNERS "查看全部进程"
     IDS_SHORTCUT_PREVIOUS_TAB "上一个标签页"
     IDS_SHORTCUT_NEXT_TAB "下一个标签页"
+    IDS_SETTINGS_FOLDER_PLACEMENT_SCOPE "文件夹排列范围"
+    IDS_SETTINGS_FOLDER_PLACEMENT_SCOPE_DESC "文件夹置顶或置底作用于整个列表，还是只在每个分组内"
+    IDS_FOLDER_PLACEMENT_SCOPE_ALL "整个列表"
+    IDS_FOLDER_PLACEMENT_SCOPE_GROUPS "分组内"
 END
 
 LANGUAGE 0x09, 0x01
@@ -14783,6 +14787,10 @@ BEGIN
     IDS_EJECT_SHOW_OWNERS "View all processes"
     IDS_SHORTCUT_PREVIOUS_TAB "Previous Tab"
     IDS_SHORTCUT_NEXT_TAB "Next Tab"
+    IDS_SETTINGS_FOLDER_PLACEMENT_SCOPE "Folder placement scope"
+    IDS_SETTINGS_FOLDER_PLACEMENT_SCOPE_DESC "Whether top or bottom applies across the whole list or only within each group"
+    IDS_FOLDER_PLACEMENT_SCOPE_ALL "Entire list"
+    IDS_FOLDER_PLACEMENT_SCOPE_GROUPS "Within groups"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

@@ -1727,6 +1727,7 @@ struct WindowViewModel {
     bool settings_show_hints = true;
     bool settings_tips_seen = false;   // any teaching bubble already shown
     int settings_folder_sort = 0; // 0 folders first, 1 folders last, 2 mixed
+    int settings_folder_placement_scope = 0; // 0 whole list, 1 inside each group
     int settings_startup_open = 0; // 0 last tabs, 1 default location
     int settings_notify_icon = 0;  // 0 always, 1 in the background, 2 never (#57)
     int settings_new_tab_open = 0; // 0 current folder, 1 default location
@@ -2032,6 +2033,7 @@ struct HitTestResult {
         SettingsMtimeRange,
         SettingsMtimePalette,
         SettingsFolderSort,
+        SettingsFolderPlacementScope,
         SettingsFolderLook,
         SettingsFolderGlass,     // 卡片式文件夹 › 玻璃 slider; index = value
         SettingsStartupOpen,

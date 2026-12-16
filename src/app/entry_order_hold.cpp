@@ -16,7 +16,9 @@ int GroupOrder(const fs::DirEntry& a, const fs::DirEntry& b,
                ui::SortColumn col, ui::SortDirection dir) {
     const EntryGrouping* grouping = CurrentEntryGrouping();
     if (!grouping || grouping->by == GroupBy::None) return 0;
-    return GroupCompare(a, b, grouping->by, grouping->clock, col, dir);
+    GroupClock clock = grouping->clock;
+    clock.placement_scope = CurrentFolderPlacementScope();
+    return GroupCompare(a, b, grouping->by, clock, col, dir);
 }
 
 // towlower, without the CRT call for ASCII (most names are ASCII).

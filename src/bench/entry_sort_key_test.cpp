@@ -79,14 +79,20 @@ bool AllOrders(const std::vector<fs::DirEntry>& rows) {
                                    ui::SortColumn::Type};
     const app::FolderSortMode modes[] = {app::FolderSortMode::FoldersFirst, app::FolderSortMode::FoldersLast,
                                          app::FolderSortMode::Mixed};
+    const app::FolderPlacementScope scopes[] = {app::FolderPlacementScope::EntireList,
+                                                 app::FolderPlacementScope::InsideGroups};
     bool ok = true;
-    for (const auto mode : modes) {
-        app::SetFolderSortMode(mode);
-        for (const auto col : cols)
-            for (const auto dir : {ui::SortDirection::Asc, ui::SortDirection::Desc})
-                ok = SameOrder(rows, col, dir) && ok;
+    for (const auto scope : scopes) {
+        for (const auto mode : modes) {
+            app::SetFolderSortMode(mode);
+            const app::ScopedFolderSortMode folder_scope(mode, scope);
+            for (const auto col : cols)
+                for (const auto dir : {ui::SortDirection::Asc, ui::SortDirection::Desc})
+                    ok = SameOrder(rows, col, dir) && ok;
+        }
     }
     app::SetFolderSortMode(app::FolderSortMode::FoldersFirst);
+    app::SetFolderPlacementScope(app::FolderPlacementScope::EntireList);
     return ok;
 }
 
@@ -101,9 +107,12 @@ std::vector<std::wstring> Combos(const std::vector<std::wstring>& pieces, size_t
 }
 std::shared_ptr<const app::MediaGroupMap> test_media;
 std::shared_ptr<const app::MediaGroupMap> TestMedia(const std::wstring&, app::GroupBy) { return test_media; }
+std::shared_ptr<const app::ExtensionGroupMap> test_extension;
+std::shared_ptr<const app::ExtensionGroupMap> TestExtension(const std::wstring&, app::GroupBy) { return test_extension; }
 
 void GroupFolderOrders() {
     using app::FolderSortMode;
+    using app::FolderPlacementScope;
     using app::GroupBy;
     using ui::SortColumn;
     using ui::SortDirection;
@@ -127,43 +136,85 @@ void GroupFolderOrders() {
     source[2].link_target_is_dir = true;
     auto media = std::make_shared<app::MediaGroupMap>();
     media->labels = {L"large", L"small"};
+    auto extension = std::make_shared<app::ExtensionGroupMap>();
+    extension->labels = {L"mp4", L"txt"};
     for (size_t i : {size_t{3}, size_t{4}, size_t{6}}) {
         const auto& e = source[i];
         const uint64_t t = (uint64_t{e.mtime.dwHighDateTime} << 32) | e.mtime.dwLowDateTime;
         media->by_name[e.name] = {t, e.size, i == 4 ? 0 : 1};
+        extension->by_name[e.name] = {t, e.size, i == 4 ? 0 : 1};
     }
     test_media = media;
+    test_extension = extension;
     app::SetMediaGroupSource(TestMedia);
+    app::SetExtensionGroupSource(TestExtension);
     bool placement = true, consistent = true, spans = true, inside = true, partial = true, incremental = true, virtuals = true;
     bool unknown_last = true, stable_key = true, stable_search = true;
-    for (int group = 0; group <= 14; ++group) {
+    for (int group = 0; group <= 18; ++group) {
         const auto by = static_cast<GroupBy>(group);
         const bool fixed = by == GroupBy::ThisPc || by == GroupBy::Network || by == GroupBy::AiDup;
         app::ScopedEntryGrouping grouping(group, L"C:\\fixture");
-        for (const auto mode : {FolderSortMode::FoldersFirst, FolderSortMode::FoldersLast, FolderSortMode::Mixed}) {
-            app::ScopedFolderSortMode folders(mode);
+        for (const auto scope : {FolderPlacementScope::EntireList, FolderPlacementScope::InsideGroups}) {
+          for (const auto mode : {FolderSortMode::FoldersFirst, FolderSortMode::FoldersLast, FolderSortMode::Mixed}) {
+            app::ScopedFolderSortMode folders(mode, scope);
             for (const auto col : {SortColumn::Name, SortColumn::Type, SortColumn::Mtime, SortColumn::Created,
-                                  SortColumn::Size, SortColumn::MediaTaken, SortColumn::MediaDims}) {
+                                  SortColumn::Size, SortColumn::MediaTaken, SortColumn::MediaDims,
+                                  SortColumn::Extension0}) {
                 for (const auto dir : {SortDirection::Asc, SortDirection::Desc}) {
                     auto clock = app::MakeGroupClock(col);
                     clock.folders = mode;
+                    clock.placement_scope = scope;
                     clock.media = media;
+                    clock.extension = extension;
                     auto rows = source;
                     app::SortEntries(rows, col, dir);
                     consistent &= SameOrder(source, col, dir);
                     const auto is_folder = [](const auto& e) { return e.is_dir || e.link_target_is_dir; };
-                    if (app::IsMediaGroup(by)) {
+                    if (app::IsMediaGroup(by) || app::IsExtensionGroup(by)) {
                         const fs::DirEntry* last_file = nullptr;
                         for (const auto& e : rows) if (!is_folder(e)) last_file = &e;
                         unknown_last &= last_file && last_file->name == L"a-unknown.txt";
                     }
-                    if (group && !fixed && by != GroupBy::Tag && mode != FolderSortMode::Mixed) {
-                        for (size_t i = 0; i < 3; ++i)
-                            stable_key &= app::GroupKey(source[i], by, clock) == L"folders";
+                    const bool own_group = scope == FolderPlacementScope::EntireList
+                        ? (group != 0 && !fixed && by != GroupBy::Tag)
+                        : (by == GroupBy::Size || by == GroupBy::Type ||
+                           app::IsMediaGroup(by) || app::IsExtensionGroup(by));
+                    if (group && !fixed && mode != FolderSortMode::Mixed) {
+                        if (own_group) {
+                            for (size_t i = 0; i < 3; ++i)
+                                stable_key &= app::GroupKey(source[i], by, clock) == L"folders";
+                        } else {
+                            // Inside-groups field groups: the folder keeps the
+                            // field's key, so collapsing a date/name/location/tag
+                            // group hides its folders and files together. Whole-list
+                            // Tag groups behave the same way.
+                            for (size_t i = 0; i < 3; ++i)
+                                stable_key &= app::GroupKey(source[i], by, clock) != L"folders";
+                            if (by == GroupBy::Date)
+                                stable_key &= app::GroupKey(source[0], by, clock) == app::GroupKey(source[4], by, clock) &&
+                                    app::GroupKey(source[1], by, clock) == app::GroupKey(source[3], by, clock);
+                            if (by == GroupBy::Name)
+                                stable_key &= app::GroupKey(source[0], by, clock) == app::GroupKey(source[4], by, clock) &&
+                                    app::GroupKey(source[1], by, clock) == app::GroupKey(source[5], by, clock);
+                            if (by == GroupBy::Location || by == GroupBy::Tag)
+                                stable_key &= app::GroupKey(source[0], by, clock) == app::GroupKey(source[3], by, clock);
+                        }
                     }
                     if (!fixed && mode != FolderSortMode::Mixed) {
-                        for (size_t i = 0; i < rows.size(); ++i)
-                            placement &= is_folder(rows[i]) == (mode == FolderSortMode::FoldersFirst ? i < 3 : i >= 4);
+                        for (size_t i = 0; i < rows.size(); ++i) {
+                            if (group == 0 || own_group) {
+                                // No grouping, and fields a folder has no value
+                                // for: one global directory block.
+                                placement &= is_folder(rows[i]) == (mode == FolderSortMode::FoldersFirst ? i < 3 : i >= 4);
+                            } else if (i > 0 && app::GroupKey(rows[i], by, clock) == app::GroupKey(rows[i-1], by, clock)) {
+                                // Field groups: folders are first/last inside
+                                // the group they naturally belong to.
+                                const bool folder = is_folder(rows[i]), previous = is_folder(rows[i-1]);
+                                placement &= mode == FolderSortMode::FoldersFirst
+                                    ? !(folder && !previous)
+                                    : !(!folder && previous);
+                            }
+                        }
                     }
                     std::set<std::wstring> keys;
                     std::wstring previous;
@@ -183,10 +234,20 @@ void GroupFolderOrders() {
                         auto indexed = source;
                         std::vector<std::wstring> snippets;
                         for (const auto& e : indexed) snippets.push_back(e.name);
-                        app::StableGroupOrder(indexed, &snippets, by, col, dir, mode);
+                        app::StableGroupOrder(indexed, &snippets, by, col, dir, mode, scope);
                         for (size_t i = 0; i < indexed.size(); ++i) {
                             stable_search &= snippets[i] == indexed[i].name;
                             if (i > 0) stable_search &= app::GroupCompare(indexed[i-1], indexed[i], by, clock, col, dir) <= 0;
+                            if (i > 0 && scope == FolderPlacementScope::InsideGroups &&
+                                mode != FolderSortMode::Mixed &&
+                                (by == GroupBy::Date || by == GroupBy::Name || by == GroupBy::Location ||
+                                 by == GroupBy::Tag) &&
+                                app::GroupKey(indexed[i], by, clock) == app::GroupKey(indexed[i-1], by, clock)) {
+                                const bool folder = is_folder(indexed[i]), prev_folder = is_folder(indexed[i-1]);
+                                stable_search &= mode == FolderSortMode::FoldersFirst
+                                    ? !(folder && !prev_folder)
+                                    : !(!folder && prev_folder);
+                            }
                         }
                     }
                     auto top = source;
@@ -202,19 +263,102 @@ void GroupFolderOrders() {
                     for (size_t i = 0; i < rows.size(); ++i) incremental &= inserted[i].name == rows[i].name;
                 }
             }
+          }
         }
     }
-    Check(placement, "all configurable groups and no grouping honor global folder first/last including shortcuts");
-    Check(consistent, "cached full sort and EntryLess agree for every group, mode, column and direction");
-    Check(spans, "group identities are contiguous, unique and match header boundaries in all modes");
-    Check(inside, "within each group rows follow the selected column and direction");
-    Check(partial && incremental, "top-K and incremental refresh insertion match the full grouped sort");
-    Check(virtuals, "This PC, Network and duplicate groups retain their fixed hierarchy");
-    Check(unknown_last, "unknown media metadata stays after known file groups in both directions");
-    Check(stable_key, "directory collapse key survives folder placement, sort column and group changes");
-    Check(stable_search, "indexed search regrouping follows the same directory policy and preserves parallel snippets");
+    Check(placement, "group rules win, then folder placement: whole-list keeps one directory block outside tag/fixed groups; inside-groups only does so for size/type/media/extension buckets");
+    Check(consistent, "cached full sort and EntryLess agree for every group, scope, mode, column and direction");
+    Check(spans, "group identities are contiguous, unique and match header boundaries in all modes and scopes");
+    Check(inside, "within each group rows follow the selected column and direction in both scopes");
+    Check(partial && incremental, "top-K and incremental refresh insertion match the full grouped sort in both scopes");
+    Check(virtuals, "This PC, Network and duplicate groups retain their fixed hierarchy in both scopes");
+    Check(unknown_last, "unknown media and extension metadata stays after known file groups in both directions and scopes");
+    Check(stable_key, "directory collapse key survives folder placement scope, sort column and group changes");
+    Check(stable_search, "indexed search regrouping follows the same directory policy and preserves parallel snippets in both scopes");
+
+    // The Downloads case: date groups stay in date order, and folders are
+    // first/last inside today and the older bucket instead of one block above
+    // every date group.
+    {
+        const auto folder = [](const fs::DirEntry& e) {
+            return e.is_dir || (!e.link_target.empty() && e.link_target_is_dir);
+        };
+        const auto names_are = [&](const std::vector<fs::DirEntry>& rows, std::initializer_list<const wchar_t*> expected) {
+            if (rows.size() != expected.size()) return false;
+            size_t i = 0;
+            for (const wchar_t* name : expected) if (rows[i++].name != name) return false;
+            return true;
+        };
+        const auto keys_are = [&](const std::vector<fs::DirEntry>& rows, GroupBy by,
+                                  FolderPlacementScope scope, std::initializer_list<std::wstring> expected) {
+            if (rows.size() != expected.size()) return false;
+            app::GroupClock clock = app::MakeGroupClock();
+            clock.folders = FolderSortMode::FoldersFirst;
+            clock.placement_scope = scope;
+            size_t i = 0;
+            for (const auto& key : expected) if (app::GroupKey(rows[i++], by, clock) != key) return false;
+            return true;
+        };
+        const app::ScopedEntryGrouping grouping(static_cast<int>(GroupBy::Date), L"C:\\fixture");
+        std::vector<fs::DirEntry> top = source;
+        {
+            const app::ScopedFolderSortMode mode(FolderSortMode::FoldersFirst,
+                                                  FolderPlacementScope::EntireList);
+            app::SortEntries(top, SortColumn::Name, SortDirection::Asc);
+        }
+        Check(names_are(top, {L"a-new-folder", L"m-link.lnk", L"z-old-folder",
+                              L"a-unknown.txt", L"b-old.mp4", L"m-known.mp4", L"z-new.mp4"}) &&
+              keys_are(top, GroupBy::Date, FolderPlacementScope::EntireList,
+                       {L"folders", L"folders", L"folders", L"d1", L"d1", L"d8", L"d8"}) &&
+              folder(top[0]) && folder(top[1]) && folder(top[2]) &&
+              !folder(top[3]) && !folder(top[4]) && !folder(top[5]) && !folder(top[6]),
+            "whole-list date grouping keeps one directory group before the date groups");
+        std::vector<fs::DirEntry> bottom = source;
+        {
+            const app::ScopedFolderSortMode mode(FolderSortMode::FoldersLast,
+                                                  FolderPlacementScope::EntireList);
+            app::SortEntries(bottom, SortColumn::Name, SortDirection::Asc);
+        }
+        Check(names_are(bottom, {L"a-unknown.txt", L"b-old.mp4", L"m-known.mp4",
+                                 L"z-new.mp4", L"a-new-folder", L"m-link.lnk", L"z-old-folder"}) &&
+              keys_are(bottom, GroupBy::Date, FolderPlacementScope::EntireList,
+                       {L"d1", L"d1", L"d8", L"d8", L"folders", L"folders", L"folders"}) &&
+              !folder(bottom[0]) && !folder(bottom[1]) && !folder(bottom[2]) &&
+              !folder(bottom[3]) && folder(bottom[4]) && folder(bottom[5]) && folder(bottom[6]),
+            "whole-list date grouping keeps one directory group after the date groups when placed last");
+
+        std::vector<fs::DirEntry> top_inside = source;
+        {
+            const app::ScopedFolderSortMode mode(FolderSortMode::FoldersFirst,
+                                                  FolderPlacementScope::InsideGroups);
+            app::SortEntries(top_inside, SortColumn::Name, SortDirection::Asc);
+        }
+        Check(names_are(top_inside, {L"a-new-folder", L"a-unknown.txt", L"b-old.mp4",
+                                     L"m-link.lnk", L"z-old-folder", L"m-known.mp4", L"z-new.mp4"}) &&
+              keys_are(top_inside, GroupBy::Date, FolderPlacementScope::InsideGroups,
+                       {L"d1", L"d1", L"d1", L"d8", L"d8", L"d8", L"d8"}) &&
+              folder(top_inside[0]) && folder(top_inside[3]) && folder(top_inside[4]) &&
+              !folder(top_inside[1]) && !folder(top_inside[5]),
+            "inside-groups date grouping keeps folders in today/older groups and leads each group");
+        std::vector<fs::DirEntry> bottom_inside = source;
+        {
+            const app::ScopedFolderSortMode mode(FolderSortMode::FoldersLast,
+                                                  FolderPlacementScope::InsideGroups);
+            app::SortEntries(bottom_inside, SortColumn::Name, SortDirection::Asc);
+        }
+        Check(names_are(bottom_inside, {L"a-unknown.txt", L"b-old.mp4", L"a-new-folder",
+                                        L"m-known.mp4", L"z-new.mp4", L"m-link.lnk", L"z-old-folder"}) &&
+              keys_are(bottom_inside, GroupBy::Date, FolderPlacementScope::InsideGroups,
+                       {L"d1", L"d1", L"d1", L"d8", L"d8", L"d8", L"d8"}) &&
+              !folder(bottom_inside[0]) && folder(bottom_inside[2]) && !folder(bottom_inside[3]) &&
+              folder(bottom_inside[6]),
+            "inside-groups date grouping leaves folders in each date group and follows its files when placed last");
+    }
+
     app::SetMediaGroupSource(nullptr);
+    app::SetExtensionGroupSource(nullptr);
     test_media.reset();
+    test_extension.reset();
 }
 } // namespace
 
@@ -222,34 +366,53 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string_view(argv[1]) == "--tag-groups") {
         auto catalog = std::make_shared<app::TagCatalogSnapshot>();
         catalog->tags.resize(2);
-        catalog->paths = {{L"c:\\t\\alpha", 1}, {L"c:\\t\\beta", 0}, {L"c:\\t\\file.txt", 1}};
+        catalog->paths = {{L"c:\\t\\alpha", 1}, {L"c:\\t\\beta", 0}, {L"c:\\t\\file.txt", 1},
+                          {L"c:\\t\\a-file.txt", 1}};
         catalog->revision = 1;
         app::PublishTagCatalog(catalog);
-        fs::DirEntry alpha{}, beta{}, file{}, untagged{}, shortcut{};
+        fs::DirEntry alpha{}, beta{}, file{}, a_file{}, untagged{}, shortcut{};
         alpha.name = L"Alpha"; alpha.is_dir = true;
         beta.name = L"Beta"; beta.is_dir = true;
         file.name = L"file.txt";
+        a_file.name = L"A-file.txt";
         untagged.name = L"Untagged"; untagged.is_dir = true;
         shortcut.name = L"Alpha"; shortcut.link_target = L"C:\\Folder"; shortcut.link_target_is_dir = true;
-        bool ranks = true, order = true;
-        for (auto mode : {app::FolderSortMode::FoldersFirst, app::FolderSortMode::FoldersLast, app::FolderSortMode::Mixed}) {
-            app::GroupClock clock;
-            clock.folders = mode;
-            clock.tags = app::TagGroupsForFolder(L"C:\\t");
-            ranks &= app::GroupRank(alpha, app::GroupBy::Tag, clock) == 1 &&
-                app::GroupRank(beta, app::GroupBy::Tag, clock) == 0 &&
-                app::GroupRank(shortcut, app::GroupBy::Tag, clock) == 1 &&
-                app::GroupRank(untagged, app::GroupBy::Tag, clock) == 2;
-            app::ScopedFolderSortMode folders(mode);
-            app::ScopedEntryGrouping grouping(5, L"C:\\t");
-            for (auto direction : {ui::SortDirection::Asc, ui::SortDirection::Desc}) {
-                std::vector<fs::DirEntry> rows{alpha, untagged, file, beta};
-                app::SortEntries(rows, ui::SortColumn::Name, direction);
-                order &= rows.front().name == L"Beta" && rows.back().name == L"Untagged";
+        bool ranks = true, order = true, inside = true;
+        const auto names = [](const std::vector<fs::DirEntry>& rows) {
+            std::wstring out;
+            for (const auto& e : rows) out += e.name + L"|";
+            return out;
+        };
+        for (auto scope : {app::FolderPlacementScope::EntireList, app::FolderPlacementScope::InsideGroups}) {
+            for (auto mode : {app::FolderSortMode::FoldersFirst, app::FolderSortMode::FoldersLast, app::FolderSortMode::Mixed}) {
+                app::GroupClock clock;
+                clock.folders = mode;
+                clock.placement_scope = scope;
+                clock.tags = app::TagGroupsForFolder(L"C:\\t");
+                ranks &= app::GroupRank(alpha, app::GroupBy::Tag, clock) == 1 &&
+                    app::GroupRank(beta, app::GroupBy::Tag, clock) == 0 &&
+                    app::GroupRank(shortcut, app::GroupBy::Tag, clock) == 1 &&
+                    app::GroupRank(untagged, app::GroupBy::Tag, clock) == 2;
+                app::ScopedFolderSortMode folders(mode, scope);
+                app::ScopedEntryGrouping grouping(5, L"C:\\t");
+                for (auto direction : {ui::SortDirection::Asc, ui::SortDirection::Desc}) {
+                    std::vector<fs::DirEntry> rows{alpha, untagged, a_file, file, beta};
+                    app::SortEntries(rows, ui::SortColumn::Name, direction);
+                    order &= rows.front().name == L"Beta" && rows.back().name == L"Untagged";
+                    if (direction == ui::SortDirection::Asc) {
+                        const std::wstring expected = mode == app::FolderSortMode::FoldersFirst
+                            ? L"Beta|Alpha|A-file.txt|file.txt|Untagged|"
+                            : mode == app::FolderSortMode::FoldersLast
+                                ? L"Beta|A-file.txt|file.txt|Alpha|Untagged|"
+                                : L"Beta|A-file.txt|Alpha|file.txt|Untagged|";
+                        inside &= names(rows) == expected;
+                    }
+                }
             }
         }
-        Check(ranks, "tag groups use folder and shortcut tags in every folder placement mode");
+        Check(ranks, "tag groups use folder and shortcut tags in both folder placement scopes and every mode");
         Check(order, "tag sort keeps primary tags contiguous and untagged folders last");
+        Check(inside, "tag sort puts folders first or last inside their own tag group in both scopes");
         app::GroupClock clock;
         clock.folders = app::FolderSortMode::Mixed;
         clock.tags = app::TagGroupsForFolder(L"C:\\t");
@@ -278,24 +441,26 @@ int main(int argc, char** argv) {
         folder.name = L"a-folder"; folder.is_dir = true;
         link.name = L"z-folder.lnk"; link.link_target = L"C:\\Folder"; link.link_target_is_dir = true;
         bool bottom = true, top = true, mixed = true;
-        for (const auto direction : {ui::SortDirection::Asc, ui::SortDirection::Desc}) {
-            for (int column = 0; column <= static_cast<int>(ui::SortColumn::MediaLens); ++column) {
-                const auto col = static_cast<ui::SortColumn>(column);
-                const app::ScopedFolderSortMode mode(app::FolderSortMode::FoldersLast);
-                for (const auto& item : {folder, link}) {
-                    bottom &= app::EntryLess(file, item, col, direction) && !app::EntryLess(item, file, col, direction);
-                    top &= app::EntryLess(item, file, col, direction, app::FolderSortMode::FoldersFirst);
+        for (const auto scope : {app::FolderPlacementScope::EntireList, app::FolderPlacementScope::InsideGroups}) {
+            for (const auto direction : {ui::SortDirection::Asc, ui::SortDirection::Desc}) {
+                for (int column = 0; column <= static_cast<int>(ui::SortColumn::MediaLens); ++column) {
+                    const auto col = static_cast<ui::SortColumn>(column);
+                    const app::ScopedFolderSortMode mode(app::FolderSortMode::FoldersLast, scope);
+                    for (const auto& item : {folder, link}) {
+                        bottom &= app::EntryLess(file, item, col, direction) && !app::EntryLess(item, file, col, direction);
+                        top &= app::EntryLess(item, file, col, direction, app::FolderSortMode::FoldersFirst);
+                    }
+                    auto rows = std::vector<fs::DirEntry>{folder, file, link};
+                    app::SortEntries(rows, col, direction);
+                    bottom &= rows.front().name == file.name;
+                    app::SortFirstEntries(rows, col, direction, 1);
+                    bottom &= rows.size() == 1 && rows.front().name == file.name;
                 }
-                auto rows = std::vector<fs::DirEntry>{folder, file, link};
-                app::SortEntries(rows, col, direction);
-                bottom &= rows.front().name == file.name;
-                app::SortFirstEntries(rows, col, direction, 1);
-                bottom &= rows.size() == 1 && rows.front().name == file.name;
+                mixed &= app::EntryLess(folder, file, ui::SortColumn::Name, direction, app::FolderSortMode::Mixed) ==
+                    (direction == ui::SortDirection::Asc);
             }
-            mixed &= app::EntryLess(folder, file, ui::SortColumn::Name, direction, app::FolderSortMode::Mixed) ==
-                (direction == ui::SortDirection::Asc);
         }
-        Check(bottom, "bottom keeps folders and directory shortcuts after files across columns and directions, including top-K");
+        Check(bottom, "bottom keeps folders and directory shortcuts after files across columns, directions and both scopes, including top-K");
         Check(top && mixed, "top and mixed retain their existing semantics");
         return failures ? 1 : 0;
     }
@@ -437,29 +602,64 @@ int main(int argc, char** argv) {
             return names;
         };
         app::SetFolderSortMode(app::FolderSortMode::FoldersFirst);
-        Check(order(ui::SortDirection::Asc) == L"bac" && order(ui::SortDirection::Desc) == L"bca",
+        app::SetFolderPlacementScope(app::FolderPlacementScope::EntireList);
+        Check(order(ui::SortDirection::Asc) == L"bac" && order(ui::SortDirection::Desc) == L"bca" &&
+              app::CurrentFolderPlacementScope() == app::FolderPlacementScope::EntireList &&
+              app::DefaultFolderPlacementScope() == app::FolderPlacementScope::EntireList,
               "without a scope the settings default sorts");
         bool scoped = false, nested = false, restored = false, other_thread = false;
         {
-            const app::ScopedFolderSortMode mixed_mode(app::FolderSortMode::Mixed);
+            const app::ScopedFolderSortMode mixed_mode(app::FolderSortMode::Mixed,
+                                                       app::FolderPlacementScope::InsideGroups);
             scoped = app::CurrentFolderSortMode() == app::FolderSortMode::Mixed &&
+                     app::CurrentFolderPlacementScope() == app::FolderPlacementScope::InsideGroups &&
                      app::DefaultFolderSortMode() == app::FolderSortMode::FoldersFirst &&
+                     app::DefaultFolderPlacementScope() == app::FolderPlacementScope::EntireList &&
                      order(ui::SortDirection::Asc) == L"abc" &&
                      app::EntryLess(rows[2], rows[1], ui::SortColumn::Name, ui::SortDirection::Asc);
             {
                 const app::ScopedFolderSortMode bottom_mode(app::FolderSortMode::FoldersLast);
-                nested = order(ui::SortDirection::Asc) == L"acb" && order(ui::SortDirection::Desc) == L"cab";
+                nested = order(ui::SortDirection::Asc) == L"acb" && order(ui::SortDirection::Desc) == L"cab" &&
+                         app::CurrentFolderPlacementScope() == app::FolderPlacementScope::InsideGroups;
+                const app::ScopedFolderSortMode whole_scope(app::FolderSortMode::FoldersLast,
+                                                            app::FolderPlacementScope::EntireList);
+                nested = nested &&
+                         app::CurrentFolderPlacementScope() == app::FolderPlacementScope::EntireList;
             }
-            restored = app::CurrentFolderSortMode() == app::FolderSortMode::Mixed;
+            restored = app::CurrentFolderSortMode() == app::FolderSortMode::Mixed &&
+                       app::CurrentFolderPlacementScope() == app::FolderPlacementScope::InsideGroups;
             std::thread([&] {
-                other_thread = app::CurrentFolderSortMode() == app::FolderSortMode::FoldersFirst;
+                other_thread = app::CurrentFolderSortMode() == app::FolderSortMode::FoldersFirst &&
+                               app::CurrentFolderPlacementScope() == app::FolderPlacementScope::EntireList;
             }).join();
         }
-        Check(scoped, "a folder's own mode sorts its rows; the settings default is unchanged");
-        Check(nested && restored, "scopes nest and restore the outer mode");
+        Check(scoped, "a folder's own mode and scope sort its rows; the settings defaults are unchanged");
+        Check(nested && restored, "scopes nest and restore the outer mode and placement scope");
         Check(other_thread, "a scope stays on its own thread");
-        Check(app::CurrentFolderSortMode() == app::FolderSortMode::FoldersFirst && order(ui::SortDirection::Asc) == L"bac",
-              "leaving the scope returns to the settings default");
+        Check(app::CurrentFolderSortMode() == app::FolderSortMode::FoldersFirst &&
+              app::CurrentFolderPlacementScope() == app::FolderPlacementScope::EntireList &&
+              order(ui::SortDirection::Asc) == L"bac",
+              "leaving the scope returns to the settings defaults");
+        app::SetFolderPlacementScope(app::FolderPlacementScope::InsideGroups);
+        Check(app::DefaultFolderPlacementScope() == app::FolderPlacementScope::InsideGroups &&
+              app::CurrentFolderPlacementScope() == app::FolderPlacementScope::InsideGroups &&
+              order(ui::SortDirection::Asc) == L"bac",
+              "the settings default scope applies without grouping and does not change folder order");
+        {
+            const app::ScopedFolderSortMode whole_scope(app::FolderSortMode::FoldersFirst,
+                                                        app::FolderPlacementScope::EntireList);
+            bool thread_default = false;
+            std::thread([&] {
+                thread_default = app::CurrentFolderPlacementScope() == app::FolderPlacementScope::InsideGroups;
+            }).join();
+            Check(thread_default && app::CurrentFolderPlacementScope() == app::FolderPlacementScope::EntireList &&
+                  app::DefaultFolderPlacementScope() == app::FolderPlacementScope::InsideGroups,
+                  "an explicit scope overrides the global setting on its own thread");
+        }
+        app::SetFolderPlacementScope(app::FolderPlacementScope::EntireList);
+        Check(app::CurrentFolderPlacementScope() == app::FolderPlacementScope::EntireList &&
+              order(ui::SortDirection::Asc) == L"bac",
+              "resetting the settings default scope restores whole-list behavior");
     }
     {
         std::vector<fs::DirEntry> source;

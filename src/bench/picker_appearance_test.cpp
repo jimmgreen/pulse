@@ -4,6 +4,7 @@
 #include "../ui/folder_picker_dialog.h"
 #include "../common/utf8_file.h"
 #include <objbase.h>
+#include <algorithm>
 #include <filesystem>
 #include <iostream>
 
@@ -238,21 +239,23 @@ int main() {
         order_prefs.folder_groups.Set(L"D:\\Work", GroupBy::Date);
         order_prefs.folder_groups.Set(L"D:\\Tagged", GroupBy::Tag);
         order_prefs.folder_sort_mode = 1;
+        order_prefs.folder_placement_scope = 1;
         std::wstring order_json = L"{\"theme_mode\":0";
         order_prefs.folder_sorts.AppendJson(order_json);
         order_prefs.folder_groups.AppendJson(order_json);
-        order_json += L",\n  \"folder_sort_mode\":1}";
+        order_json += L",\n  \"folder_sort_mode\":1,\n  \"folder_placement_scope\":1}";
         PickerAppearanceSnapshot parsed;
         Check(ParsePickerAppearanceJson(order_json, parsed) && parsed.list_order, "app.json carries the per-folder list order");
         for (const auto& source : {parsed.list_order, PickerListOrderPrefsFromPrefs(order_prefs)}) {
             if (!source) continue;
             const auto work = source->Resolve(L"d:\\work\\");
             Check(work.column == static_cast<int>(pulse::ui::SortColumn::Mtime) && work.descending &&
-                  work.folder_mode == 2 && work.group_by == static_cast<int>(GroupBy::Date),
-                  "a remembered folder resolves its sort, folder mode and group-by");
+                  work.folder_mode == 2 && work.placement_scope == 1 && work.group_by == static_cast<int>(GroupBy::Date),
+                  "a remembered folder resolves its sort, folder mode, placement scope and group-by");
             const auto other = source->Resolve(L"D:\\Other");
-            Check(other.column == 0 && !other.descending && other.folder_mode == 1 && other.group_by == 0,
-                  "other folders use the default sort and the global folder mode");
+            Check(other.column == 0 && !other.descending && other.folder_mode == 1 &&
+                  other.placement_scope == 1 && other.group_by == 0,
+                  "other folders use the default sort, the global folder mode and the global placement scope");
             Check(source->Resolve(L"D:\\Tagged").group_by == 0, "groups the dialog cannot compute list flat");
         }
         pulse::ui::FolderPickerSpec order_spec;
@@ -275,19 +278,77 @@ int main() {
         by_date.group_by = static_cast<int>(GroupBy::Date);
         OrderPickerEntries(entries, rows, L"D:\\Work", by_date);
         Check(entries[0].name == L"sub" && entries[1].name == L"new-a.txt" && entries[2].name == L"new-b.txt" &&
-              entries[3].name == L"old.txt", "rows are ordered by group, then by the sort column");
+              entries[3].name == L"old.txt", "whole-list keeps the original directory group before date groups");
         std::vector<pulse::fs::DirEntry> ordered;
         for (const auto& entry : entries) ordered.push_back(rows[entry.source]);
         const auto groups = BuildPickerListGroups(ordered, by_date, {});
         Check(groups && groups->size() == 3 && (*groups)[0].count == 1 && (*groups)[1].count == 2 &&
-              (*groups)[2].count == 1 && (*groups)[1].bytes == 40, "group spans cover every row in order");
+              (*groups)[2].count == 1 && (*groups)[1].bytes == 40, "whole-list group spans cover every row in order");
         const auto folded = BuildPickerListGroups(ordered, by_date, {groups ? (*groups)[2].key : std::wstring()});
-        Check(folded && folded->size() == 3 && (*folded)[2].collapsed && !(*folded)[1].collapsed, "collapsed keys fold their group");
+        Check(folded && folded->size() == 3 && (*folded)[2].collapsed && !(*folded)[1].collapsed,
+              "whole-list collapse keys fold their group");
         std::swap(ordered[2], ordered[3]);  // today, old, today: not one run per group
-        Check(!BuildPickerListGroups(ordered, by_date, {}), "rows out of grouped order are drawn flat");
+        Check(!BuildPickerListGroups(ordered, by_date, {}), "whole-list rows out of grouped order are drawn flat");
         pulse::ui::PickerListOrder flat = by_date;
         flat.group_by = 0;
         Check(!BuildPickerListGroups(ordered, flat, {}), "no group-by, no spans");
+
+        // Inside-groups keeps the folder under its own date group, where the
+        // remembered placement orders it against that group's files.
+        std::vector<pulse::ui::PickerEntry> scoped(4);
+        for (size_t i = 0; i < scoped.size(); ++i) { scoped[i].name = rows[i].name; scoped[i].source = i; }
+        pulse::ui::PickerListOrder by_date_inside = by_date;
+        by_date_inside.placement_scope = 1;
+        OrderPickerEntries(scoped, rows, L"D:\\Work", by_date_inside);
+        Check(scoped[0].name == L"new-a.txt" && scoped[1].name == L"new-b.txt" &&
+              scoped[2].name == L"sub" && scoped[3].name == L"old.txt",
+              "inside-groups places folders first in their own date group");
+        std::vector<pulse::fs::DirEntry> scoped_rows;
+        for (const auto& entry : scoped) scoped_rows.push_back(rows[entry.source]);
+        const auto scoped_groups = BuildPickerListGroups(scoped_rows, by_date_inside, {});
+        Check(scoped_groups && scoped_groups->size() == 2 && (*scoped_groups)[0].count == 2 &&
+              (*scoped_groups)[1].count == 2 && (*scoped_groups)[0].bytes == 40 && (*scoped_groups)[1].bytes == 20,
+              "inside-groups date spans cover folders and files together");
+        const auto scoped_folded = BuildPickerListGroups(
+            scoped_rows, by_date_inside, {scoped_groups ? (*scoped_groups)[1].key : std::wstring()});
+        Check(scoped_folded && scoped_folded->size() == 2 && (*scoped_folded)[1].collapsed &&
+              !(*scoped_folded)[0].collapsed, "inside-groups collapse hides the whole date group");
+
+        std::vector<pulse::ui::PickerEntry> scoped_bottom(4);
+        for (size_t i = 0; i < scoped_bottom.size(); ++i) { scoped_bottom[i].name = rows[i].name; scoped_bottom[i].source = i; }
+        pulse::ui::PickerListOrder by_date_bottom = by_date_inside;
+        by_date_bottom.folder_mode = 1;
+        OrderPickerEntries(scoped_bottom, rows, L"D:\\Work", by_date_bottom);
+        Check(scoped_bottom[0].name == L"new-a.txt" && scoped_bottom[1].name == L"new-b.txt" &&
+              scoped_bottom[2].name == L"old.txt" && scoped_bottom[3].name == L"sub",
+              "inside-groups folds-last placement puts each folder after its own date group files");
+
+        // Mixed is independent of the placement scope.
+        std::vector<pulse::ui::PickerEntry> mixed_whole(4), mixed_inside(4);
+        for (size_t i = 0; i < mixed_whole.size(); ++i) {
+            mixed_whole[i].name = mixed_inside[i].name = rows[i].name;
+            mixed_whole[i].source = mixed_inside[i].source = i;
+        }
+        pulse::ui::PickerListOrder mixed_order = by_date;
+        mixed_order.folder_mode = 2;
+        pulse::ui::PickerListOrder mixed_order_inside = mixed_order;
+        mixed_order_inside.placement_scope = 1;
+        OrderPickerEntries(mixed_whole, rows, L"D:\\Work", mixed_order);
+        OrderPickerEntries(mixed_inside, rows, L"D:\\Work", mixed_order_inside);
+        bool same_mixed = true;
+        for (size_t i = 0; i < mixed_whole.size(); ++i)
+            same_mixed &= mixed_whole[i].source == mixed_inside[i].source;
+        Check(same_mixed, "mixed folder placement ignores the placement scope");
+
+        // The standalone picker reads the same setting from app.json.
+        std::wstring scope_json = L"{\"folder_placement_scope\":1}";
+        auto scope_order = ParsePickerListOrderPrefs(scope_json);
+        Check(scope_order && scope_order->Resolve(L"D:\\Work").placement_scope == 1,
+              "standalone picker reads the saved folder placement scope");
+        std::wstring invalid_scope_json = L"{\"folder_placement_scope\":99}";
+        auto invalid_scope_order = ParsePickerListOrderPrefs(invalid_scope_json);
+        Check(invalid_scope_order && invalid_scope_order->Resolve(L"D:\\Work").placement_scope == 0,
+              "invalid picker placement scope falls back to whole list");
     }
     std::cout << "Checks: " << checks << ", failures: " << failures << '\n';
     return failures ? 1 : 0;

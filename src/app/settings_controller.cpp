@@ -935,6 +935,12 @@ void SettingsController::FolderSort(int index) {
         SaveAndApply(SettingsEffect::FolderSort);
 }
 
+void SettingsController::FolderPlacementScope(int index) {
+    static constexpr int values[] = {0, 1};
+    if (prefs_ && SelectValue(index, values, prefs_->folder_placement_scope))
+        SaveAndApply(SettingsEffect::FolderSort);
+}
+
 void SettingsController::MtimeStyle(int index) {
     static constexpr int values[] = {0, 1, 2, 3};
     if (prefs_ && SelectValue(index, values, prefs_->list_mtime_hint))

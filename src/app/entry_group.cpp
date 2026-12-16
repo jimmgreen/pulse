@@ -48,6 +48,27 @@ bool IsFolder(const fs::DirEntry& e) {
     return e.is_dir || (!e.link_target.empty() && e.link_target_is_dir);
 }
 
+// A folder has no size, extension or media value to group by, so these
+// fields keep one directory bucket instead of scattering folders.
+bool FolderUsesOwnGroup(GroupBy g) noexcept {
+    return g == GroupBy::Size || g == GroupBy::Type || IsMediaGroup(g) || IsExtensionGroup(g);
+}
+
+// The original whole-list rule: every folder outside the fixed virtual trees
+// and tag groups goes into one directory group. Tag already groups a folder by
+// its own tag; This PC/Network/AiDup have their own fixed hierarchy.
+bool FolderUsesWholeListGroup(GroupBy g) noexcept {
+    return g != GroupBy::None && g != GroupBy::Tag && g != GroupBy::ThisPc &&
+           g != GroupBy::Network && g != GroupBy::AiDup;
+}
+
+// Field groups where a folder belongs to the field's group and folder
+// placement only orders rows inside it. The fixed virtual trees have their
+// own hierarchy and keep their existing behavior.
+bool FolderPlacementInsideGroup(GroupBy g) noexcept {
+    return g == GroupBy::Date || g == GroupBy::Name || g == GroupBy::Location || g == GroupBy::Tag;
+}
+
 // Pinyin initial of a CJK ideograph via zh-CN collation boundaries: each
 // boundary is the first syllable of its letter in pinyin order.
 wchar_t PinyinInitial(wchar_t c) {
@@ -161,9 +182,14 @@ GroupClock MakeGroupClock(ui::SortColumn sort_column) {
 }
 
 int GroupRank(const fs::DirEntry& e, GroupBy g, const GroupClock& c) {
-    // A folder's tag determines its group; folder placement applies within it.
-    if (c.folders != FolderSortMode::Mixed && g != GroupBy::None &&
-        g != GroupBy::Tag && g != GroupBy::ThisPc && g != GroupBy::Network && g != GroupBy::AiDup && IsFolder(e))
+    // Whole-list is the original rule: one synthetic directory group outside
+    // tag and the fixed virtual trees. Inside-groups keeps a folder in its
+    // natural date/name/location/tag group; fields it has no value for keep
+    // one directory bucket. Mixed never separates folders from files.
+    if (c.folders != FolderSortMode::Mixed && IsFolder(e) &&
+        (c.placement_scope == FolderPlacementScope::EntireList
+             ? FolderUsesWholeListGroup(g)
+             : FolderUsesOwnGroup(g)))
         return kFolderGroupRank;
     switch (g) {
     case GroupBy::Date: return DateRank(Ticks(GroupDateOf(e, c.date_column)), c);
@@ -322,15 +348,36 @@ std::wstring GroupLocationLabel(const fs::DirEntry& e) {
 }
 
 void StableGroupOrder(std::vector<fs::DirEntry>& entries, std::vector<std::wstring>* parallel,
-                      GroupBy g, ui::SortColumn col, ui::SortDirection dir, FolderSortMode folders) {
+                      GroupBy g, ui::SortColumn col, ui::SortDirection dir, FolderSortMode folders,
+                      FolderPlacementScope placement) {
     if (g == GroupBy::None || entries.size() < 2) return;
     GroupClock clock = g == GroupBy::Date ? MakeGroupClock(col) : GroupClock{};
     clock.folders = folders;
+    clock.placement_scope = placement;
     std::vector<size_t> order(entries.size());
     for (size_t i = 0; i < order.size(); ++i) order[i] = i;
     std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
         return GroupCompare(entries[a], entries[b], g, clock, col, dir) < 0;
     });
+    // Inside-groups: the incoming order is authoritative inside a group, but
+    // folder placement still comes before it. Partition each group's folder
+    // and file runs without disturbing the order inside either run. Whole-list
+    // already has one synthetic directory group and needs no partition.
+    if (placement == FolderPlacementScope::InsideGroups &&
+        folders != FolderSortMode::Mixed && FolderPlacementInsideGroup(g)) {
+        size_t begin = 0;
+        while (begin < order.size()) {
+            size_t end = begin + 1;
+            while (end < order.size() &&
+                   GroupCompare(entries[order[begin]], entries[order[end]], g, clock, col, dir) == 0)
+                ++end;
+            const bool first = folders == FolderSortMode::FoldersFirst;
+            std::stable_partition(order.begin() + static_cast<ptrdiff_t>(begin),
+                                  order.begin() + static_cast<ptrdiff_t>(end),
+                                  [&](size_t i) { return IsFolder(entries[i]) == first; });
+            begin = end;
+        }
+    }
     std::vector<fs::DirEntry> sorted;
     sorted.reserve(entries.size());
     for (size_t i : order) sorted.push_back(std::move(entries[i]));
