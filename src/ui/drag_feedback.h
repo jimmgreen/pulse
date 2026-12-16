@@ -4,6 +4,7 @@
 #include <dwrite.h>
 #include <wrl/client.h>
 #include <string_view>
+#include <algorithm>
 #include <cmath>
 #include "command_icons.h"
 
@@ -48,9 +49,61 @@ inline DragFeedbackLayout LayoutDragFeedback(IDWriteFactory* factory, std::wstri
     return result;
 }
 
+// Soft shadow on a DC target (no blur effect): the CSS kernel sampled as nested
+// alpha contours around a rounded rect.
+inline void DrawSoftShadow(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush, D2D1_RECT_F r, float radius,
+                           float scale, float offset, float blur, float opacity, bool dark) {
+    const float sigma = blur * 0.5f;
+    float previous = 0;
+    for (int layer = static_cast<int>(std::ceil(3 * sigma)); layer >= 0; --layer) {
+        const float alpha = opacity * 0.5f * std::erfc(static_cast<float>(layer) / (1.41421356f * sigma));
+        brush->SetColor(D2D1::ColorF(dark ? 0x000000 : 0x303B50, (alpha - previous) / (1 - previous)));
+        const float spread = static_cast<float>(layer) * scale;
+        target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(r.left - spread, r.top + offset * scale - spread,
+            r.right + spread, r.bottom + offset * scale + spread), radius + spread, radius + spread), brush);
+        previous = alpha;
+    }
+}
+
+// Liquid glass plate for the drag visuals. A layered DC target has no backdrop to
+// refract, so the glass is drawn the way LiquidGlassUI lights it: the tinted body,
+// a specular sheen falling from the top edge, and the double rim (a light inner
+// edge, brightest at the top, over a fine outer line).
+inline void DrawGlassPlate(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush, const D2D1_ROUNDED_RECT& plate,
+                           float scale, bool dark, D2D1_COLOR_F body, bool tinted = false) {
+    brush->SetColor(body);
+    target->FillRoundedRectangle(plate, brush);
+    const D2D1_RECT_F& r = plate.rect;
+    const float h = r.bottom - r.top;
+    auto gradient = [&](const D2D1_GRADIENT_STOP* stops, UINT32 count, float y0, float y1,
+                        Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush>& out) {
+        Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> collection;
+        return SUCCEEDED(target->CreateGradientStopCollection(stops, count, &collection)) &&
+               SUCCEEDED(target->CreateLinearGradientBrush(
+                   D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, y0), D2D1::Point2F(0, y1)),
+                   collection.Get(), &out));
+    };
+    const float sheen = tinted ? 0.24f : dark ? 0.12f : 0.62f;
+    const D2D1_GRADIENT_STOP sheen_stops[3] = {
+        {0.0f, D2D1::ColorF(1, 1, 1, sheen)}, {0.46f, D2D1::ColorF(1, 1, 1, sheen * 0.22f)}, {1.0f, D2D1::ColorF(1, 1, 1, 0.0f)}};
+    Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> fill;
+    if (gradient(sheen_stops, 3, r.top, r.top + h, fill)) target->FillRoundedRectangle(plate, fill.Get());
+    auto inset = [&](float d) {
+        return D2D1::RoundedRect(D2D1::RectF(r.left + d, r.top + d, r.right - d, r.bottom - d),
+                                 (std::max)(0.0f, plate.radiusX - d), (std::max)(0.0f, plate.radiusY - d));
+    };
+    brush->SetColor(tinted ? D2D1::ColorF(0, 0, 0, 0.14f) : dark ? D2D1::ColorF(1, 1, 1, 0.14f) : D2D1::ColorF(0x1D3C6E, 0.12f));
+    target->DrawRoundedRectangle(inset(0.5f * scale), brush, scale);
+    const float rim = tinted ? 0.45f : dark ? 0.24f : 0.95f;
+    const D2D1_GRADIENT_STOP rim_stops[3] = {
+        {0.0f, D2D1::ColorF(1, 1, 1, rim)}, {0.55f, D2D1::ColorF(1, 1, 1, rim * 0.25f)}, {1.0f, D2D1::ColorF(1, 1, 1, rim * 0.45f)}};
+    Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> edge;
+    if (gradient(rim_stops, 3, r.top, r.bottom, edge)) target->DrawRoundedRectangle(inset(1.5f * scale), edge.Get(), scale);
+}
+
 inline void DrawDragFeedback(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush,
     const DragFeedbackLayout& layout, float x, float y, float scale, bool dark, bool blocked, bool copy, bool cancel,
-    D2D1_COLOR_F fill = D2D1::ColorF(0x0078D4), D2D1_COLOR_F on_fill = D2D1::ColorF(0xFFFFFF)) {
+    D2D1_COLOR_F fill = D2D1::ColorF(0x0078D4), D2D1_COLOR_F on_fill = D2D1::ColorF(0xFFFFFF), bool glass = false) {
     // .gbadge is the accent; callers that know the window's theme pass its
     // accent and the text colour that reads on it.
     const auto pill = D2D1::RoundedRect(D2D1::RectF(x, y, x + layout.width, y + 24 * scale), 12 * scale, 12 * scale);
@@ -72,9 +125,17 @@ inline void DrawDragFeedback(ID2D1RenderTarget* target, ID2D1SolidColorBrush* br
     shadow(8, dark ? 28.0f : 24.0f, dark ? 0.45f : 0.16f);
     shadow(1, 3, dark ? 0.35f : 0.10f);
     fill.a = 1.0f;
-    brush->SetColor(blocked ? D2D1::ColorF(dark ? 0x2B2B2B : 0xFFFFFF) : fill);
-    target->FillRoundedRectangle(pill, brush);
-    if (blocked) {
+    if (glass) {
+        // Liquid glass capsule: accent glass, or clear glass when the target refuses.
+        DrawGlassPlate(target, brush, pill, scale, dark,
+                       blocked ? (dark ? D2D1::ColorF(0x2A2E37, 0.92f) : D2D1::ColorF(0xFFFFFF, 0.86f))
+                               : D2D1::ColorF(fill.r, fill.g, fill.b, 0.94f),
+                       !blocked);
+    } else {
+        brush->SetColor(blocked ? D2D1::ColorF(dark ? 0x2B2B2B : 0xFFFFFF) : fill);
+        target->FillRoundedRectangle(pill, brush);
+    }
+    if (blocked && !glass) {
         brush->SetColor(dark ? D2D1::ColorF(0xFFFFFF, 0.07f) : D2D1::ColorF(0xDCE3D9));
         target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x + 0.5f * scale, y + 0.5f * scale,
             x + layout.width - 0.5f * scale, y + 23.5f * scale), 11.5f * scale, 11.5f * scale), brush, scale);

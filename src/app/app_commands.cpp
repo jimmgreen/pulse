@@ -7057,6 +7057,7 @@ void ApplyAppWindowChrome(AppState& s) {
     if (!s.hwnd) return;
     const auto eff = EffectiveThemeMaterial(s.appPrefs, s.darkMode);
     s.globalSearchWindow.SetAppearance(s.darkMode, eff.effect, eff.background_image, s.accentColor);
+    ui::SetDragVisualGlass(eff.effect == ui::WindowEffect::LiquidGlass && !s.safeMode);
     // Any selected image takes over the window base: sampled as material for
     // Mica/Acrylic, drawn as-is when the effect is None.
     if (eff.effect == ui::WindowEffect::LiquidGlass && !s.safeMode) {

@@ -273,6 +273,7 @@ private:
     bool shown_ = false;
     bool animate_ = true;
     bool dark_ = false;
+    bool glass_ = false;  // liquid glass cards (DragVisualGlass at the start of the drag)
     float s_ = 1.0f; // DPI scale
     int win_w_ = 0, win_h_ = 0;
     size_t count_ = 0;
@@ -375,6 +376,7 @@ bool DragStack::Init(const std::vector<std::wstring>& paths, bool dark) {
     s_ = snapshot_ ? snapshot_scale_ : static_cast<float>(dpi) / 96.0f;
 
     dark_ = dark;
+    glass_ = DragVisualGlass();
     DWORD color = 0;
     BOOL opaque = FALSE;
     if (SUCCEEDED(DwmGetColorizationColor(&color, &opaque))) {
@@ -724,7 +726,8 @@ void DragStack::DrawCard(const Card& c, bool lead, float dx, float dy, float sca
     const float title_h = kCardH * s_;
     const float h = title_h;
     const float w = c.w;
-    const float r = kRadius * s_;
+    // Liquid glass: capsule cards (the radius of the glass chips and pills).
+    const float r = (glass_ ? h * 0.5f : kRadius * s_);
     const float ax = kAnchorX * s_ + dx;
     const float ay = kAnchorY * s_ + dy;
     const D2D1_MATRIX_3X2_F m = D2D1::Matrix3x2F::Rotation(c.rot, D2D1::Point2F(w * 0.5f, title_h * 0.5f)) *
@@ -732,6 +735,17 @@ void DragStack::DrawCard(const Card& c, bool lead, float dx, float dy, float sca
                                 D2D1::Matrix3x2F::Scale(scale, scale, pivot);
     rt_->SetTransform(m);
 
+    if (glass_) {
+        // Liquid glass card: the floating glass shadow (a wide soft one and a close
+        // contact one), then the glass plate.
+        DrawSoftShadow(rt_.Get(), brush_.Get(), D2D1::RectF(0, 0, w, h), r, s_, 6.0f, dark_ ? 18.0f : 16.0f,
+                       dark_ ? 0.42f : (lead ? 0.16f : 0.11f), dark_);
+        DrawSoftShadow(rt_.Get(), brush_.Get(), D2D1::RectF(0, 0, w, h), r, s_, 1.0f, 2.0f,
+                       dark_ ? 0.30f : 0.08f, dark_);
+        DrawGlassPlate(rt_.Get(), brush_.Get(), D2D1::RoundedRect(D2D1::RectF(0, 0, w, h), r, r), s_, dark_,
+                       dark_ ? D2D1::ColorF(0x23262E, lead ? 0.90f : 0.84f)
+                             : D2D1::ColorF(0xFFFFFF, lead ? 0.88f : 0.80f));
+    } else {
     // Soft shadow from two inflated, offset plates (no blur effects: the DC
     // target is software-friendly and this stays well under a millisecond).
     const float sa = dark_ ? 0.30f : 0.10f;
@@ -754,9 +768,10 @@ void DragStack::DrawCard(const Card& c, bool lead, float dx, float dy, float sca
     rt_->DrawRoundedRectangle(
         D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, w - 0.5f, h - 0.5f), r, r), brush_.Get(),
         1.0f);
+    }
 
     const float icon = kIcon * s_;
-    const float ix = kPadX * s_;
+    const float ix = (glass_ ? kPadX + 2.0f : kPadX) * s_;  // clear of the capsule's curve
     const float iy = (title_h - icon) * 0.5f;
     if (c.icon.Get()) {
         rt_->DrawBitmap(c.icon.Get(), D2D1::RectF(ix, iy, ix + icon, iy + icon), 1.0f,
@@ -781,10 +796,16 @@ void DragStack::DrawCard(const Card& c, bool lead, float dx, float dy, float sca
         const D2D1_ROUNDED_RECT pill =
             D2D1::RoundedRect(D2D1::RectF(bx - bw * 0.5f, by, bx + bw * 0.5f, by + bh), bh * 0.5f,
                               bh * 0.5f);
+        if (glass_) {
+            // lg::Count: an accent glass bead floating over the card (shadow, not a cut-out ring).
+            DrawSoftShadow(rt_.Get(), brush_.Get(), pill.rect, pill.radiusX, s_, 2.0f, 6.0f, dark_ ? 0.45f : 0.22f, dark_);
+            DrawGlassPlate(rt_.Get(), brush_.Get(), pill, s_, dark_, accent_, true);
+        } else {
         brush_->SetColor(dark_ ? Rgba(0x2F2F2F, 1.0f) : Rgba(0xFFFFFF, 1.0f));
         rt_->DrawRoundedRectangle(pill, brush_.Get(), 3.0f * s_);
         brush_->SetColor(accent_);
         rt_->FillRoundedRectangle(pill, brush_.Get());
+        }
         brush_->SetColor(accent_light_ ? D2D1::ColorF(0x111111) : D2D1::ColorF(0xFFFFFF));
         rt_->DrawText(text.c_str(), static_cast<UINT32>(text.size()), badge_fmt_.Get(),
                        D2D1::RectF(bx - bw * 0.5f, by, bx + bw * 0.5f, by + bh - 0.5f * s_),
@@ -806,7 +827,9 @@ void DragStack::DrawFeedback(float scale, D2D1_POINT_2F pivot) {
     rt_->SetTransform(D2D1::Matrix3x2F::Translation(kAnchorX * s_, (kAnchorY + 42) * s_) *
         D2D1::Matrix3x2F::Scale(scale, scale, pivot));
     DrawDragFeedback(rt_.Get(), brush_.Get(), layout, 0, 0, s_, dark_, effect_ == DROPEFFECT_NONE,
-        (effect_ & DROPEFFECT_COPY) != 0, feedback_.empty() || text == l10n::Get(l10n::StringId::DragHintReleaseCancel));
+        (effect_ & DROPEFFECT_COPY) != 0, feedback_.empty() || text == l10n::Get(l10n::StringId::DragHintReleaseCancel),
+        glass_ ? accent_ : D2D1::ColorF(0x0078D4),
+        glass_ && accent_light_ ? D2D1::ColorF(0x111111) : D2D1::ColorF(0xFFFFFF), glass_);
 }
 
 void DragStack::Render(float scale, float alpha) {

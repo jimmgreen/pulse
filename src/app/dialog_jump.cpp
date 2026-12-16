@@ -7,6 +7,8 @@
 #include "../index/index_client.h"
 #include "../ui/GlassTokens.h"
 #include "../ui/edit_host.h"
+#include "../ui/glass_painter.h"
+#include "../ui/pulse_glass_style.h"
 #include "../ui/shell_icons.h"
 #include "../ui/typography.h"
 #include "../ui/ui_compositor.h"
@@ -509,6 +511,9 @@ struct Surface {
     HWND hwnd = nullptr;
     std::unique_ptr<ui::Compositor> comp;
     ui::StandalonePopupSurface glass;
+    // Liquid glass: the controls on the optical glass are LiquidGlassUI's (field, chips,
+    // keycaps, rows), like the dialogs', instead of the hand-drawn Fluent ones.
+    ui::PulseGlassStyle controls;
     ComPtr<ID2D1SolidColorBrush> brush;
     std::map<std::pair<int, int>, ComPtr<IDWriteTextFormat>> formats;
     ID2D1DeviceContext* Begin(float scale) {
@@ -529,6 +534,23 @@ struct Surface {
         dc->BeginDraw();
         dc->Clear(D2D1::ColorF(0, 0.0f));
         return dc;
+    }
+    // Starts (or stops) the library controls for this frame; true when they draw.
+    bool Controls(bool on, bool ink_dark, float scale) {
+        controls.BeginControls(on && comp ? comp->Dc() : nullptr, ink_dark, scale);
+        return controls.Active();
+    }
+    // One library control at a DIP rect (the library works in pixels).
+    bool Widget(ui::GlassWidget kind, D2D1_RECT_F r, const ui::glass::ControlState& state, float scale) {
+        if (!controls.Active() || !comp || !comp->Dc()) return false;
+        ID2D1DeviceContext* dc = comp->Dc();
+        float dpi_x = 96.0f, dpi_y = 96.0f;
+        dc->GetDpi(&dpi_x, &dpi_y);
+        dc->SetDpi(96.0f, 96.0f);
+        const bool drawn = controls.Widget(kind, D2D1::RectF(r.left * scale, r.top * scale, r.right * scale, r.bottom * scale),
+                                           state);
+        dc->SetDpi(dpi_x, dpi_y);
+        return drawn;
     }
     bool End() {
         const HRESULT hr = comp->Dc()->EndDraw();
@@ -715,6 +737,7 @@ struct DialogJump::Impl {
     float query_width = kQueryWidth, query_from = kQueryWidth, query_to = kQueryWidth;
     ULONGLONG anim_start = 0;
     bool edit_focused = false;
+    bool bar_glass = false;  // the bar's controls are the library's (the edit text sits on its field)
     bool search_requested = false;
     Hot hover = Hot::None;
     size_t hover_chip = 0;
@@ -759,6 +782,10 @@ struct DialogJump::Impl {
     void PaintList();
     void UpdateTooltips();
     D2D1_COLOR_F FieldColor() const { return edit_focused ? pal.card : pal.row; }
+    // The hosted edit's text background: clear on the glass field, else the drawn field.
+    D2D1_COLOR_F EditFill() const { return bar_glass ? D2D1::ColorF(0, 0.0f) : FieldColor(); }
+    // Liquid glass with popup glass on: no Fluent accent edge, so the content centres.
+    bool GlassPolicy() const { return ctx.glass.create && ctx.glass.settings.menus && ctx.glass.settings.rate != 0; }
     void UpdateFieldBrush();
     void OnEditFocus(bool focused);
     bool EditKey(WPARAM key);
@@ -1217,8 +1244,9 @@ std::vector<size_t> DialogJump::Impl::OpenFolders() const {
 void DialogJump::Impl::Layout() {
     if (!bar.comp) return;
     // Content sits below (or, flipped, above) the 2 DIP accent edge.
-    const float mid = placement == Placement::Above ? (kStripHeight - kAccentLine) / 2
-                                                    : kAccentLine + (kStripHeight - kAccentLine) / 2;
+    const float accent_line = GlassPolicy() ? 0.0f : kAccentLine;
+    const float mid = placement == Placement::Above ? (kStripHeight - accent_line) / 2
+                                                    : accent_line + (kStripHeight - accent_line) / 2;
     logo_rect = D2D1::RectF(10, mid - 10, 30, mid + 10);
     query_rect = D2D1::RectF(36, mid - kQueryHeight / 2, 36 + query_width, mid + kQueryHeight / 2);
     more_rect = D2D1::RectF(width - 8 - 28, mid - 14, width - 8, mid + 14);
@@ -1272,7 +1300,7 @@ void DialogJump::Impl::LayoutEdit() {
     MoveWindow(edit, static_cast<int>(std::lround(left * scale)), static_cast<int>(std::lround(mid * scale)) - line / 2,
                std::max(1, static_cast<int>(std::lround((right - left) * scale))), line, TRUE);
     if (!IsWindowVisible(edit)) ShowWindow(edit, SW_SHOW);
-    if (bar.comp && edit_format) ui::PresentChildEdit(*bar.comp, edit_format.Get(), pal.text, FieldColor(), edit);
+    if (bar.comp && edit_format) ui::PresentChildEdit(*bar.comp, edit_format.Get(), pal.text, EditFill(), edit);
 }
 
 void DialogJump::Impl::UpdateTooltips() {
@@ -1314,8 +1342,13 @@ void DialogJump::Impl::PaintBar() {
             dc->FillGeometry(shape.Get(), bar.brush.Get());
         }
     }
-    bar.Fill(flipped ? D2D1::RectF(0, kStripHeight - kAccentLine, width, kStripHeight) : D2D1::RectF(0, 0, width, kAccentLine),
-             pal.accent, 0);
+    // Liquid glass: the library's controls in the material's ink, and no Fluent accent edge.
+    const bool glass_ui = bar.Controls(optical, dark, scale);
+    const bool was_glass = bar_glass;
+    bar_glass = glass_ui;
+    if (!glass_ui)
+        bar.Fill(flipped ? D2D1::RectF(0, kStripHeight - kAccentLine, width, kStripHeight) : D2D1::RectF(0, 0, width, kAccentLine),
+                 pal.accent, 0);
     // Reuse the application's embedded icon through the asynchronous icon cache.
     if (icons) {
         wchar_t executable[32768]{};
@@ -1324,7 +1357,10 @@ void DialogJump::Impl::PaintBar() {
             icons->Draw(dc, logo_rect, executable, L"pulse.exe", false, FILE_ATTRIBUTE_NORMAL);
     }
     // Search box: widens with a soft accent ring while it has the focus.
-    if (edit_focused) {
+    if (glass_ui && bar.Widget(ui::GlassWidget::Field, query_rect,
+                               {.hovered = hover == Hot::Query, .focused = edit_focused}, scale)) {
+        // lg::TextField: the focus ring is the library's.
+    } else if (edit_focused) {
         bar.Fill(Inflate(query_rect, 3), pal.accent_soft, 10);
         bar.Fill(query_rect, pal.card, 7);
         bar.Stroke(query_rect, pal.accent, 7);
@@ -1343,7 +1379,10 @@ void DialogJump::Impl::PaintBar() {
     for (size_t i = 0; i < chips.size(); ++i) {
         const auto& chip = chips[i];
         const bool hot = hover == Hot::Chip && hover_chip == i;
-        if (chip.current) {
+        if (glass_ui && (chip.current || hot) &&
+            bar.Widget(ui::GlassWidget::Chip, chip.rect, {.hovered = hot, .selected = chip.current}, scale)) {
+            // lg::Chip: the current folder is the selected glass chip, the others condense on hover.
+        } else if (chip.current) {
             bar.Fill(chip.rect, hot ? Mix(pal.accent_soft, pal.accent, 0.08f) : pal.accent_soft, 7);
             bar.Stroke(chip.rect, pal.accent_line, 7);
         } else if (hot) {
@@ -1380,8 +1419,9 @@ void DialogJump::Impl::PaintBar() {
     }
     // Ctrl + G: the current Pulse folder.
     if (keys_rect.right > keys_rect.left) {
-        if (hover == Hot::Keys) bar.Fill(keys_rect, pal.row, 7);
+        if (!glass_ui && hover == Hot::Keys) bar.Fill(keys_rect, pal.row, 7);
         for (const auto* key : {&ctrl_rect, &g_rect}) {
+            if (glass_ui && bar.Widget(ui::GlassWidget::Key, *key, {.hovered = hover == Hot::Keys}, scale)) continue;
             bar.Fill(*key, hover == Hot::Keys ? pal.card : pal.row, 5);
             bar.Stroke(*key, pal.line, 5);
         }
@@ -1390,13 +1430,21 @@ void DialogJump::Impl::PaintBar() {
         bar.Text(L"G", g_rect, 11.5f, pal.sub, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER);
     }
     // More places.
-    if (hover == Hot::More || list_mode == ListMode::Places) bar.Fill(more_rect, pal.row, 7);
+    if (glass_ui) {
+        bar.Widget(ui::GlassWidget::Quiet, more_rect,
+                   {.hovered = hover == Hot::More, .selected = list_mode == ListMode::Places}, scale);
+    } else if (hover == Hot::More || list_mode == ListMode::Places) {
+        bar.Fill(more_rect, pal.row, 7);
+    }
     {
         const float cx = (more_rect.left + more_rect.right) / 2, cy = (more_rect.top + more_rect.bottom) / 2;
         bar.brush->SetColor(pal.sub);
         for (float dx : {-5.0f, 0.0f, 5.0f}) dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + dx, cy), 1.4f, 1.4f), bar.brush.Get());
     }
     if (!bar.End() && icons) icons->Reset();
+    // The edit's text background follows the field (clear on the glass one).
+    if (was_glass != bar_glass && edit && edit_format && bar.comp)
+        ui::PresentChildEdit(*bar.comp, edit_format.Get(), pal.text, EditFill(), edit);
 }
 
 float DialogJump::Impl::ListHeight() const {
@@ -1417,12 +1465,15 @@ void DialogJump::Impl::PaintList() {
     bool dark = ctx.dark;
     const D2D1_RECT_F pixels{0, 0, static_cast<float>(rc.right), static_cast<float>(rc.bottom)};
     const bool optical = list.glass.Draw(ctx.glass, *list.comp, pixels, scale, 10.0f * scale, ctx.dark, dark);
+    const bool glass_ui = list.Controls(optical, dark, scale);
     if (auto shape = RoundedShape(dc, card, down ? 0.0f : 10.0f, down ? 10.0f : 0.0f)) {
         if (!optical) {
             list.brush->SetColor(pal.card);
             dc->FillGeometry(shape.Get(), list.brush.Get());
         }
-        list.brush->SetColor(Alpha(pal.line, ctx.dark ? 1.0f : 0.8f));
+        // On the glass: the dialogs' fine glass edge instead of the Fluent divider line.
+        list.brush->SetColor(glass_ui ? (dark ? D2D1::ColorF(1, 1, 1, 0.14f) : D2D1::ColorF(0x1D3C6E, 0.10f))
+                                      : Alpha(pal.line, ctx.dark ? 1.0f : 0.8f));
         dc->DrawGeometry(shape.Get(), list.brush.Get(), 1.0f / scale);
     }
     float y = kListPad;
@@ -1436,8 +1487,12 @@ void DialogJump::Impl::PaintList() {
         }
         const D2D1_RECT_F r{kListPad, y, w - kListPad, y + kRowHeight};
         const bool on = static_cast<int>(i) == selected;
-        if (on) list.Fill(r, pal.accent_soft, 7);
-        else if (static_cast<int>(i) == list_hover) list.Fill(r, pal.row, 7);
+        const bool row_hot = static_cast<int>(i) == list_hover;
+        if (glass_ui && (on || row_hot) &&
+            list.Widget(ui::GlassWidget::MenuItem, r, {.hovered = row_hot, .selected = on}, scale)) {
+            // lg::List row: the selection capsule / hover condensation.
+        } else if (on) list.Fill(r, pal.accent_soft, 7);
+        else if (row_hot) list.Fill(r, pal.row, 7);
         const float mid = y + kRowHeight / 2;
         const float icon_x = r.left + 10;
         if (!icons || !icons->Draw(dc, D2D1::RectF(icon_x, mid - 9, icon_x + 18, mid + 9), row.path, row.text, row.dir,
@@ -1931,7 +1986,7 @@ void DialogJump::Impl::OnEditFocus(bool focused) {
         if (!query.empty()) OnSearchChanged();
         else ShowFrequent();
     }
-    if (bar.comp && edit_format) ui::PresentChildEdit(*bar.comp, edit_format.Get(), pal.text, FieldColor(), edit);
+    if (bar.comp && edit_format) ui::PresentChildEdit(*bar.comp, edit_format.Get(), pal.text, EditFill(), edit);
     InvalidateRect(bar.hwnd, nullptr, FALSE);
 }
 
@@ -1987,10 +2042,10 @@ LRESULT CALLBACK DialogJump::Impl::EditProc(HWND hwnd, UINT msg, WPARAM wp, LPAR
     if (msg == WM_CHAR && (wp == VK_RETURN || wp == VK_ESCAPE || wp == L'\n')) return 0;  // no beep
     if (!self->bar.comp || !self->edit_format) return DefSubclassProc(hwnd, msg, wp, lp);
     LRESULT result = 0;
-    if (!ui::HandleChildEditMessage(*self->bar.comp, self->edit_format.Get(), self->pal.text, self->FieldColor(),
+    if (!ui::HandleChildEditMessage(*self->bar.comp, self->edit_format.Get(), self->pal.text, self->EditFill(),
                                     ui::EditBackBrush(self->field_brush), hwnd, msg, wp, lp, result))
         result = ui::DefPresentedChildEditProc(*self->bar.comp, self->edit_format.Get(), self->pal.text,
-                                               self->FieldColor(), hwnd, msg, wp, lp);
+                                               self->EditFill(), hwnd, msg, wp, lp);
     if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) self->OnEditFocus(msg == WM_SETFOCUS);
     return result;
 }

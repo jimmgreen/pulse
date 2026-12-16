@@ -17,6 +17,7 @@
 #include <windows.h>
 #include <objidl.h>
 #include <shlobj.h>
+#include <atomic>
 #include <functional>
 #include <string>
 #include <vector>
@@ -146,6 +147,14 @@ public:
 };
 using DragVisualFactory = DragVisual* (*)(const std::vector<std::wstring>& paths, bool dark);
 void SetDragVisualFactory(DragVisualFactory factory);
+// Liquid glass: the card stack and its capsules draw as glass. The app sets it
+// whenever it applies its window effect; a visual reads it when it starts.
+inline std::atomic<bool>& DragVisualGlassFlag() noexcept {
+    static std::atomic<bool> glass{false};
+    return glass;
+}
+inline void SetDragVisualGlass(bool glass) noexcept { DragVisualGlassFlag().store(glass, std::memory_order_relaxed); }
+inline bool DragVisualGlass() noexcept { return DragVisualGlassFlag().load(std::memory_order_relaxed); }
 // Returns false for foreign drags or when the optional visual is unavailable.
 bool SetDragVisualFeedback(const std::wstring& text);
 bool DragVisualActive();
