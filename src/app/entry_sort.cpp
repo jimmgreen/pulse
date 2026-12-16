@@ -97,8 +97,10 @@ int ItemNameCompare(const fs::DirEntry& a, const fs::DirEntry& b,
 }
 
 std::atomic<FolderSortMode> g_folder_sort_mode{FolderSortMode::FoldersFirst};
+std::atomic<FolderPlacementScope> g_folder_placement_scope{FolderPlacementScope::EntireList};
 // -1: no ScopedFolderSortMode on this thread.
 thread_local int t_folder_sort_mode = -1;
+thread_local int t_folder_placement_scope = -1;
 std::atomic<MediaSortKeySource> g_media_sort_keys{nullptr};
 thread_local const std::wstring* t_media_sort_folder = nullptr;
 std::atomic<ExtensionSortKeySource> g_extension_sort_keys{nullptr};
@@ -114,16 +116,36 @@ FolderSortMode DefaultFolderSortMode() noexcept {
     return g_folder_sort_mode.load(std::memory_order_relaxed);
 }
 
+void SetFolderPlacementScope(FolderPlacementScope scope) noexcept {
+    g_folder_placement_scope.store(scope, std::memory_order_relaxed);
+}
+
+FolderPlacementScope DefaultFolderPlacementScope() noexcept {
+    return g_folder_placement_scope.load(std::memory_order_relaxed);
+}
+
+FolderPlacementScope CurrentFolderPlacementScope() noexcept {
+    return t_folder_placement_scope >= 0
+        ? static_cast<FolderPlacementScope>(t_folder_placement_scope)
+        : DefaultFolderPlacementScope();
+}
+
 FolderSortMode CurrentFolderSortMode() noexcept {
     return t_folder_sort_mode >= 0 ? static_cast<FolderSortMode>(t_folder_sort_mode) : DefaultFolderSortMode();
 }
 
-ScopedFolderSortMode::ScopedFolderSortMode(FolderSortMode mode) noexcept : previous_(t_folder_sort_mode) {
+ScopedFolderSortMode::ScopedFolderSortMode(FolderSortMode mode) noexcept
+    : ScopedFolderSortMode(mode, CurrentFolderPlacementScope()) {}
+
+ScopedFolderSortMode::ScopedFolderSortMode(FolderSortMode mode, FolderPlacementScope scope) noexcept
+    : previous_(t_folder_sort_mode), previous_scope_(t_folder_placement_scope) {
     t_folder_sort_mode = static_cast<int>(mode);
+    t_folder_placement_scope = static_cast<int>(scope);
 }
 
 ScopedFolderSortMode::~ScopedFolderSortMode() {
     t_folder_sort_mode = previous_;
+    t_folder_placement_scope = previous_scope_;
 }
 
 void SetMediaSortKeySource(MediaSortKeySource source) noexcept {
@@ -284,6 +306,7 @@ bool EntryLessWithMedia(const fs::DirEntry& a, const fs::DirEntry& b,
     if (const EntryGrouping* grouping = CurrentEntryGrouping()) {
         GroupClock clock = grouping->clock;
         clock.folders = CurrentFolderSortMode();
+        clock.placement_scope = CurrentFolderPlacementScope();
         if (const int c = GroupCompare(a, b, grouping->by, clock, col, dir))
             return c < 0;
     }
@@ -355,6 +378,7 @@ void SortRows(std::vector<fs::DirEntry>& entries, ui::SortColumn col, ui::SortDi
     GroupClock clock = grouping ? grouping->clock : GroupClock{};
     clock.date_column = col;
     clock.folders = mode;
+    clock.placement_scope = CurrentFolderPlacementScope();
     std::vector<int> group_ranks;
     if (grouping) {
         group_ranks.reserve(n);

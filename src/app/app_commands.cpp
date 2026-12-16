@@ -7651,6 +7651,7 @@ void ApplySettingsEffects(AppState& s, app::SettingsEffect effects) {
     }
     if (app::HasEffect(effects, app::SettingsEffect::FolderSort)) {
         app::SetFolderSortMode(app::FolderSortModeFromInt(s.appPrefs.folder_sort_mode));
+        app::SetFolderPlacementScope(app::FolderPlacementScopeFromInt(s.appPrefs.folder_placement_scope));
         // Cached snapshots hold the previous order; drop and re-sort what is visible.
         for (const auto& path : VisibleFolderPaths(s)) {
             s.store.MarkDirty(path);

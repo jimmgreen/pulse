@@ -22,6 +22,18 @@ constexpr FolderSortMode FolderSortModeFromInt(int value) noexcept {
                       : FolderSortMode::FoldersFirst;
 }
 
+// Whether folder placement applies to the whole list or only inside a group.
+// The whole-list mode is the original behaviour; inside-groups keeps a folder
+// in its date/name/location/tag group and places it among that group's files.
+enum class FolderPlacementScope : uint8_t {
+    EntireList = 0,
+    InsideGroups,
+};
+
+constexpr FolderPlacementScope FolderPlacementScopeFromInt(int value) noexcept {
+    return value == 1 ? FolderPlacementScope::InsideGroups : FolderPlacementScope::EntireList;
+}
+
 // The settings default (Settings > Folders first), for folders without their
 // own choice. One atomic slot, readable from any thread.
 void SetFolderSortMode(FolderSortMode mode) noexcept;
@@ -29,19 +41,28 @@ FolderSortMode DefaultFolderSortMode() noexcept;
 // The mode EntryLess and SortEntries use on this thread: the innermost
 // ScopedFolderSortMode, else the settings default.
 FolderSortMode CurrentFolderSortMode() noexcept;
+// The placement scope used on this thread: the innermost ScopedFolderSortMode,
+// else the settings default.
+FolderPlacementScope DefaultFolderPlacementScope() noexcept;
+FolderPlacementScope CurrentFolderPlacementScope() noexcept;
+void SetFolderPlacementScope(FolderPlacementScope scope) noexcept;
 
 // A folder's own mode (remembered per folder like its sort column) for the
 // sorts on this thread. The worker and the notify patcher wrap their sorts in
-// one, next to ScopedEntryGrouping. Nestable; restores the previous mode.
+// one, next to ScopedEntryGrouping. The scope is captured with the mode so a
+// settings change cannot alter a sort halfway through. Nestable; restores the
+// previous mode and scope.
 class ScopedFolderSortMode {
 public:
     explicit ScopedFolderSortMode(FolderSortMode mode) noexcept;
+    ScopedFolderSortMode(FolderSortMode mode, FolderPlacementScope scope) noexcept;
     ~ScopedFolderSortMode();
     ScopedFolderSortMode(const ScopedFolderSortMode&) = delete;
     ScopedFolderSortMode& operator=(const ScopedFolderSortMode&) = delete;
 
 private:
     int previous_;
+    int previous_scope_;
 };
 
 bool EntryLess(const fs::DirEntry& a, const fs::DirEntry& b,

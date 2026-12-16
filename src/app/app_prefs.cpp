@@ -102,6 +102,7 @@ void AppPrefs::ResetToDefaults() {
     double_click_interval_ms = 0;
     name_highlight = 0;
     folder_sort_mode = 0;
+    folder_placement_scope = 0;
     details_columns = ui::kDetailsColumnsDefault;
     details_column_order = ui::kDetailsColumnOrderDefault;
     startup_open = 0;
@@ -390,6 +391,8 @@ std::wstring AppPrefs::ToJson() const {
     out += sidebar_collapsed ? L"true" : L"false";
     out += L",\n  \"folder_sort_mode\":";
     out += std::to_wstring(folder_sort_mode >= 0 && folder_sort_mode <= 2 ? folder_sort_mode : 0);
+    out += L",\n  \"folder_placement_scope\":";
+    out += std::to_wstring(folder_placement_scope == 1 ? 1 : 0);
     out += L",\n  \"details_columns\":";
     out += std::to_wstring(ui::NormalizeDetailsColumns(details_columns));
     out += L",\n  \"details_columns_v\":2";
@@ -876,6 +879,8 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     sidebar_collapsed = pulse::json::ExtractBool(json, L"sidebar_collapsed", false);
     folder_sort_mode = pulse::json::ExtractInt(json, L"folder_sort_mode", 0);
     if (folder_sort_mode < 0 || folder_sort_mode > 2) folder_sort_mode = 0;
+    folder_placement_scope = pulse::json::ExtractInt(json, L"folder_placement_scope", 0);
+    if (folder_placement_scope < 0 || folder_placement_scope > 1) folder_placement_scope = 0;
     details_columns = ui::NormalizeDetailsColumns(static_cast<uint32_t>(pulse::json::ExtractInt(
         json, L"details_columns", static_cast<int>(ui::kDetailsColumnsDefault))));
     // v2 added 状态 (cloud folders only) to the default set; masks saved

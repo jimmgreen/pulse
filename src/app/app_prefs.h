@@ -129,6 +129,8 @@ struct AppPrefs {
     bool favorites_bar_icon_only = false;
     // 0 folders first, 1 folders last, 2 mixed with files
     int folder_sort_mode = 0;
+    // 0 whole list (original), 1 inside each date/name/location/tag group.
+    int folder_placement_scope = 0;
     // Optional Details columns for every folder (ui/details_column_set.h bits).
     uint32_t details_columns = ui::kDetailsColumnsDefault;
     // Their left-to-right order, dragged in the column header.

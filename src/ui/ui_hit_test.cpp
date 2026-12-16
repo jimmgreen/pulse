@@ -610,6 +610,13 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                         return r;
                     }
                 }
+                for (int i = 0; i < 2; ++i) {
+                    if (ContainsPt(lay.folder_placement_scope_row[i], x, y)) {
+                        r.region = HitTestResult::SettingsFolderPlacementScope;
+                        r.index = i;
+                        return r;
+                    }
+                }
                 for (int i = 0; i < 3; ++i) {
                     if (ContainsPt(lay.notify_icon_row[i], x, y)) {
                         r.region = HitTestResult::SettingsNotifyIcon;

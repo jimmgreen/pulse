@@ -567,6 +567,10 @@ SettingsFolderSortDesc	IDS_SETTINGS_FOLDER_SORT_DESC	2008	默认位置；在某�
 FolderSortTop	IDS_FOLDER_SORT_TOP	2009	文件夹置顶	Folders first	資料夾置頂
 FolderSortFollow	IDS_FOLDER_SORT_FOLLOW	2010	文件夹置底	Folders last	資料夾置底
 FolderSortMixed	IDS_FOLDER_SORT_MIXED	2011	文件与文件夹混排	Mix files and folders	檔案與資料夾混排
+SettingsFolderPlacementScope	IDS_SETTINGS_FOLDER_PLACEMENT_SCOPE	8896	文件夹排列范围	Folder placement scope	資料夾排列範圍
+SettingsFolderPlacementScopeDesc	IDS_SETTINGS_FOLDER_PLACEMENT_SCOPE_DESC	8897	文件夹置顶或置底作用于整个列表，还是只在每个分组内	Whether top or bottom applies across the whole list or only within each group	資料夾置頂或置底作用於整個清單，還是只在每個分組內
+FolderPlacementScopeAll	IDS_FOLDER_PLACEMENT_SCOPE_ALL	8898	整个列表	Entire list	整個清單
+FolderPlacementScopeGroups	IDS_FOLDER_PLACEMENT_SCOPE_GROUPS	8899	分组内	Within groups	分組內
 SettingsHomeFolder	IDS_SETTINGS_HOME_FOLDER	2361	默认位置	Default location	預設位置
 SettingsHomeFolderPick	IDS_SETTINGS_HOME_FOLDER_PICK	2362	选择文件夹…	Choose folder…	選擇資料夾…
 SettingsHomeFolderTitle	IDS_SETTINGS_HOME_FOLDER_TITLE	2363	选择默认位置	Choose the default location	選擇預設位置

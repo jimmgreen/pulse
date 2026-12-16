@@ -560,6 +560,10 @@
 #define IDS_FOLDER_SORT_TOP                                                              2009
 #define IDS_FOLDER_SORT_FOLLOW                                                           2010
 #define IDS_FOLDER_SORT_MIXED                                                            2011
+#define IDS_SETTINGS_FOLDER_PLACEMENT_SCOPE                                              8896
+#define IDS_SETTINGS_FOLDER_PLACEMENT_SCOPE_DESC                                         8897
+#define IDS_FOLDER_PLACEMENT_SCOPE_ALL                                                   8898
+#define IDS_FOLDER_PLACEMENT_SCOPE_GROUPS                                                8899
 #define IDS_SETTINGS_HOME_FOLDER                                                         2361
 #define IDS_SETTINGS_HOME_FOLDER_PICK                                                    2362
 #define IDS_SETTINGS_HOME_FOLDER_TITLE                                                   2363

@@ -2667,6 +2667,15 @@ int wmain(int argc, wchar_t** argv) {
     passed &= Report("settings UI controller routes preference commands",
         prefs.window_effect == (mica_alt_supported ? L"mica-alt" : before_mica_alt) && prefs.row_height == 28 &&
         prefs.accent_rgb == L"2468AC" && applied_effects == 8 + (mica_changed ? 1 : 0) + (mica_alt_changed ? 1 : 0));
+    const int effects_before_scope = applied_effects;
+    settings_ui.FolderPlacementScope(1);
+    passed &= Report("settings folder placement scope selects inside groups and resorts the list",
+        prefs.folder_placement_scope == 1 && applied_effects == effects_before_scope + 1 &&
+        HasEffect(last_effect, SettingsEffect::FolderSort));
+    settings_ui.FolderPlacementScope(0);
+    passed &= Report("settings folder placement scope can return to the whole-list default",
+        prefs.folder_placement_scope == 0 && applied_effects == effects_before_scope + 2 &&
+        HasEffect(last_effect, SettingsEffect::FolderSort));
     const int effects_before_none = applied_effects;
     settings_ui.WindowEffect(L"none");
     passed &= Report("settings no-material choice remains available on unsupported systems",

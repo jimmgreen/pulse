@@ -264,6 +264,7 @@ public:
     void AccentChoice(bool system_choice, uint32_t rgb);
     void RowHeight(int index);
     void FolderSort(int index);
+    void FolderPlacementScope(int index);  // 0 whole list, 1 inside groups
     void FolderCardPreset(int index);  // 卡片封面: 0 mix, 1..7 a texture
     void MtimeStyle(int index);     // 修改时间提示: off, dot, bar, text
     void MtimeRange(int index);     // today, 3, 7, 30 days
