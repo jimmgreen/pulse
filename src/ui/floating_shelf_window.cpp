@@ -26,7 +26,6 @@ using l10n::StringId;
 
 constexpr float kShelfWidthDip = 272.0f;
 constexpr float kCornerRadiusDip = 12.0f;
-constexpr float kBandDip = 3.0f;
 constexpr float kHeaderDip = 38.0f;
 constexpr UINT_PTR kAnimTimer = 1;
 constexpr UINT_PTR kAutoHideTimer = 2;
@@ -395,7 +394,7 @@ struct FloatingShelfWindow::Impl {
     }
 
     float ComputeTargetHeightDip(const TrayDeckView& d) {
-        const float top_chrome = kBandDip + kHeaderDip; // 41 DIP
+        const float top_chrome = kHeaderDip; // 38 DIP
         if (ole_dropping || drop_ready) {
             return std::max(min_drop_h_dip, top_chrome + 162.0f);
         }
@@ -545,11 +544,25 @@ struct FloatingShelfWindow::Impl {
         }
         dc->FillRectangle(shell_rc, B(surf));
 
-        // 1. Top 3 DIP color band (.fs-band), cleanly clipped to rounded top corners!
-        dc->FillRectangle(D2D1::RectF(0.0f, 0.0f, W, kBandDip * s), B(Rgba(d.active_shelf_color)));
+        // 1. Liquid glass: no Fluent accent band along the top (the shelf's colour is the
+        //    switcher's dot). The lit upper half of the glass instead, as the dialogs' card
+        //    (BeginSurface sheen): a soft white wash fading out down the header.
+        const bool ink_dark = owner_material ? light_ink : dark;
+        if (glass.Active()) {
+            const D2D1_GRADIENT_STOP stops[] = {
+                {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, ink_dark ? 0.07f : 0.30f)},
+                {1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)}};
+            ShelfPtr<ID2D1GradientStopCollection> collection;
+            ShelfPtr<ID2D1LinearGradientBrush> sheen;
+            const float sheen_h = (std::min)(H * 0.5f, 96.0f * s);
+            if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 2, &collection)) &&
+                SUCCEEDED(dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(
+                    D2D1::Point2F(0, 0), D2D1::Point2F(0, sheen_h)), collection.Get(), &sheen)))
+                dc->FillRectangle(D2D1::RectF(0.0f, 0.0f, W, sheen_h), sheen.Get());
+        }
 
         // 2. Header (38 DIP)
-        const float head_top = kBandDip * s;
+        const float head_top = 0.0f;
         const float head_bot = head_top + kHeaderDip * s;
         const float head_cy = (head_top + head_bot) * 0.5f;
         add_hit(D2D1::RectF(0.0f, 0.0f, W, head_bot), HitKind::HeadDrag);
@@ -717,12 +730,13 @@ struct FloatingShelfWindow::Impl {
             DrawExpandedBody(dc, d, p, head_bot, W, H, s);
         }
 
-        if (shell_clip) dc->PopLayer();
-
-        // Crisp 1px inset border inside the rounded corners so nothing bleeds outside!
+        // The edge inside the rounded clip: the dialogs' glass edge (faint dark hairline, a lit
+        // rim brighter at the top, a little inner thickness) when the glass is live, else the
+        // crisp 1 px line.
         const D2D1_RECT_F edge_rc = D2D1::RectF(0.5f, 0.5f, W - 0.5f, H - 0.5f);
-        dc->DrawRoundedRectangle(D2D1::RoundedRect(edge_rc, std::max(0.0f, rad - 0.5f), std::max(0.0f, rad - 0.5f)),
-                                 B(p.shelf_edge), 1.0f);
+        DrawOwnCornerEdge(dc, D2D1::RoundedRect(edge_rc, (std::max)(0.0f, rad - 0.5f), (std::max)(0.0f, rad - 0.5f)),
+                          p.shelf_edge, glass.Active(), ink_dark, s);
+        if (shell_clip) dc->PopLayer();
 
         const HRESULT hr = dc->EndDraw();
         if (FAILED(hr)) {
@@ -1145,7 +1159,7 @@ struct FloatingShelfWindow::Impl {
         RECT cr{};
         GetClientRect(hwnd, &cr);
         const float s = scale;
-        const D2D1_RECT_F body_rc = D2D1::RectF(0.0f, (kBandDip + kHeaderDip) * s,
+        const D2D1_RECT_F body_rc = D2D1::RectF(0.0f, kHeaderDip * s,
                                                 static_cast<float>(cr.right), static_cast<float>(cr.bottom));
         cached_view.drop_content = drop_is_content;
         const ShelfDropGeom dg = LayoutShelfDropLayer(cached_view, body_rc, s,
@@ -1197,7 +1211,7 @@ struct FloatingShelfWindow::Impl {
         renaming = true;
         const float s = scale;
         const int x = static_cast<int>(std::lround(8.0f * s));
-        const int y = static_cast<int>(std::lround((kBandDip + 6.0f) * s));
+        const int y = static_cast<int>(std::lround(6.0f * s));
         const int w = static_cast<int>(std::lround(132.0f * s));
         const int h = static_cast<int>(std::lround(26.0f * s));
         if (!edit) {
