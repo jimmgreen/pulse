@@ -691,6 +691,7 @@ void Compositor::ApplyCornerClip() noexcept {
     if (!rootVisual_.get() || !compositionDevice_.get()) return;
     if (corner_clip_px_ <= 0.0f || width_ <= 0 || height_ <= 0) {
         rootVisual_->SetClip(static_cast<IDCompositionClip*>(nullptr));
+        rootVisual_->SetBorderMode(DCOMPOSITION_BORDER_MODE_INHERIT);
         dcomp_dirty_ = true;
         return;
     }
@@ -704,6 +705,11 @@ void Compositor::ApplyCornerClip() noexcept {
     clip->SetBottomLeftRadiusX(r); clip->SetBottomLeftRadiusY(r);
     clip->SetBottomRightRadiusX(r); clip->SetBottomRightRadiusY(r);
     rootVisual_->SetClip(clip.get());
+    // DirectComposition 的圆角裁剪默认是锯齿的：整棵树没有谁设过 BorderMode 时一律走 aliased
+    // （最快、最糙）。预览窗、文件选择器、液态玻璃主窗口的 24 DIP 外角都靠这一刀，所以弧上一格
+    // 一格的台阶；对话框走 D2D 的抗锯齿图层，所以是顺的。根视觉设 SOFT：弧边抗锯齿，与对话框
+    // 一样圆滑。子视觉的位图都是整像素对齐的，SOFT 不会把它们的边洗虚。
+    rootVisual_->SetBorderMode(DCOMPOSITION_BORDER_MODE_SOFT);
     dcomp_dirty_ = true;
 }
 
