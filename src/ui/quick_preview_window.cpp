@@ -28,6 +28,7 @@
 #include "../common/transport_preview.h"
 #include "glass_painter.h"
 #include "lumatext_renderer.h"
+#include "window_helpers.h"
 #include "syntax_highlight.h"
 #include "typography.h"
 #include "ui_motion.h"
@@ -669,7 +670,7 @@ void QuickPreviewWindow::Show(const QuickPreviewItem& item, bool dark, WindowEff
     effect_ = effect;
     safe_mode_ = safe_mode;
     handler_immediate_ = true;
-    if (!embedded_) ApplyWindowEffect(hwnd_, effect_, dark_);
+    if (!embedded_) ApplyFrame();
     if (find_edit_brush_) {
         DeleteObject(find_edit_brush_);
         find_edit_brush_ = nullptr;
@@ -1314,6 +1315,26 @@ void QuickPreviewWindow::ChooseSizeMode(int mode) {
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
+// 预览窗与其它对话框同一种窗口外形：24 DIP 自绘圆角、Pulse 的柔和投影，外沿是同一条玻璃边
+// （DrawWindowEdge），内容由合成器的圆角裁剪裁出。以前只走 ApplyWindowEffect，留着 DWM 的
+// 8 px 圆角和方形投影，和对话框放在一起一眼就不一样。预览的底是实色，系统材质
+// （Mica / Acrylic）在自绘圆角下只会从方角里露出一圈，所以关掉。全屏：方角，没有投影。
+void QuickPreviewWindow::ApplyFrame() {
+    if (embedded_ || !hwnd_) return;
+    ApplyWindowEffect(hwnd_, effect_, dark_);
+    if (fullscreen_) {
+        ClearOwnWindowCorners(hwnd_);
+        const DWORD corner = DWMWCP_DONOTROUND;
+        DwmSetWindowAttribute(hwnd_, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+        return;
+    }
+    const DWORD none = DWMSBT_NONE;
+    DwmSetWindowAttribute(hwnd_, DWMWA_SYSTEMBACKDROP_TYPE, &none, sizeof(none));
+    const MARGINS zero{};
+    DwmExtendFrameIntoClientArea(hwnd_, &zero);
+    UseOwnWindowCorners(hwnd_, dark_);
+}
+
 void QuickPreviewWindow::EnterFullScreen() {
     if (embedded_) return;
     if (!hwnd_ || fullscreen_) return;
@@ -1322,8 +1343,7 @@ void QuickPreviewWindow::EnterFullScreen() {
     MONITORINFO info{sizeof(info)};
     if (!GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &info)) return;
     fullscreen_ = true;
-    const DWORD corner = DWMWCP_DONOTROUND;
-    DwmSetWindowAttribute(hwnd_, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+    ApplyFrame();   // square, no shadow
     const RECT& m = info.rcMonitor;
     SetWindowPos(hwnd_, always_on_top_ ? HWND_TOPMOST : HWND_TOP, m.left, m.top, m.right - m.left, m.bottom - m.top,
                  SWP_NOACTIVATE | SWP_FRAMECHANGED);
@@ -1334,8 +1354,7 @@ void QuickPreviewWindow::EnterFullScreen() {
 void QuickPreviewWindow::LeaveFullScreen(bool restore_rect) {
     if (!hwnd_ || !fullscreen_) return;
     fullscreen_ = false;
-    const DWORD corner = DWMWCP_ROUND;
-    DwmSetWindowAttribute(hwnd_, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+    ApplyFrame();   // the dialogs' 24 DIP corners and shadow again
     if (restore_rect) ApplyRect(pre_fullscreen_);
     if (find_open_) LayoutFindEdit();
     InvalidateRect(hwnd_, nullptr, FALSE);
@@ -3004,6 +3023,9 @@ void QuickPreviewWindow::Render() {
         return;
     }
     Resize();
+    // 窗口大圆角：整棵合成树裁成对话框的 24 DIP 圆角（全屏、最大化、嵌入时为 0）。
+    compositor_.SetCornerClip(!embedded_ && !fullscreen_ && HasOwnWindowCorners(hwnd_)
+        ? WindowCornerRadiusDip(hwnd_) * scale_ : 0.0f);
     auto* dc = compositor_.Dc();
     dc->BeginDraw();
     const ChromePalette palette = Palette();
@@ -3854,6 +3876,7 @@ void QuickPreviewWindow::Render() {
         if (FooterHeight() > 0.0f) DrawFooter(dc, palette);
     }
     DrawImmersiveChrome(dc);
+    DrawWindowEdge(dc);
     SchedulePreviewDeadline();
     {
         // Frame building only; EndDraw's flush and Present wait on the GPU and vsync.
@@ -5133,7 +5156,7 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
     case WM_SETTINGCHANGE:
     case WM_THEMECHANGED:
         RefreshHighContrast();
-        if (!embedded_) ApplyWindowEffect(hwnd_, effect_, dark_);
+        if (!embedded_) ApplyFrame();
         if (find_edit_brush_) {
             DeleteObject(find_edit_brush_);
             find_edit_brush_ = nullptr;

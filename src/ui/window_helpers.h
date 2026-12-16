@@ -47,6 +47,11 @@ void ClearOwnWindowCorners(HWND hwnd);
 bool HasOwnWindowCorners(HWND hwnd);
 // 窗口外形圆角（DIP）：最大化 0；自绘圆角 24；否则 Win11 的 8、Win10 的 0。
 float WindowCornerRadiusDip(HWND hwnd);
+// 自绘圆角窗口的外沿（对话框 EndSurface 用的同一条边）：`edge` 是离窗口边 0.5 px 的圆角矩形。
+// liquid：极淡的暗线 + 上亮下暗的亮边 + 几圈向内变淡的白光；否则一根 1 px 的 `color` 线。
+// 调用方负责把画面裁成同一个圆角（图层或合成器的 SetCornerClip）。
+void DrawOwnCornerEdge(ID2D1DeviceContext* dc, const D2D1_ROUNDED_RECT& edge, const D2D1_COLOR_F& color,
+                       bool liquid, bool light_ink, float scale);
 // Hides that shadow until the window is next hidden: for exit animations
 // that shrink the card.
 void SuppressWindowShadow(HWND hwnd);

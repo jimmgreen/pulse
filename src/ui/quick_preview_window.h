@@ -371,6 +371,9 @@ private:
     void ApplyRect(const RECT& rect);
     POINT WindowCentre() const;
     void EnterFullScreen();
+    // 窗口外形：与对话框一致的 24 DIP 自绘圆角和 Pulse 阴影（全屏时方角、无阴影）。
+    void ApplyFrame();
+    void DrawWindowEdge(ID2D1DeviceContext* dc);
     void LeaveFullScreen(bool restore_rect);
     bool ContentPixelSize(uint32_t& width, uint32_t& height) const;  // decoded / probed
     void BeginContentSizeProbe();

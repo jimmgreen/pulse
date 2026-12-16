@@ -13,6 +13,7 @@
 #include "command_icons.h"
 #include "legacy_icons.h"
 #include "typography.h"
+#include "window_helpers.h"
 #include "../common/localization.h"
 #include "../common/preview_extensions.h"
 #include "../common/text_format.h"
@@ -549,8 +550,10 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
         const auto bar = D2D1::RectF(0, 0, width, header);
         dc->PushAxisAlignedClip(bar, D2D1_ANTIALIAS_MODE_ALIASED);
         // The glass runs edge to edge (its own corners and sides lie outside the window), so the
-        // only top corners are the window's: an inset capsule (radius 26) inside the 8 px DWM
-        // corner left a wedge of backdrop at each end that no inset can make concentric.
+        // only top corners are the window's own 24 DIP ones (the dialogs' shape): an inset
+        // capsule left a wedge of backdrop at each end that no inset can make concentric.
+        // The badge (14 in, 12 down, radius ~10) and the close bead (centre 22 in, 20 down)
+        // sit about concentric with that corner, as in the dialogs.
         if (glass.DrawBackdrop(bar))
             glass.Draw(GlassPart::Pane, D2D1::RectF(-40.0f * s, -40.0f * s, width + 40.0f * s, header));
         else if (bg.get()) dc->FillRectangle(bar, bg.get());
@@ -966,9 +969,15 @@ void QuickPreviewWindow::DrawFooter(ID2D1DeviceContext* dc, const ChromePalette&
     IDWriteTextFormat* format = compositor_.SmallFormat();
     if (!format) return;
     // Right: type controls, laid out right to left.
-    // The last chip keeps the same gap to the window's right edge as to its bottom edge (4),
-    // so its capsule sits evenly in the rounded window corner.
-    float right = bar.right - 4.0f * s;
+    // The window has the dialogs' 24 DIP corners: the last chip's end cap is centred on the
+    // corner's own centre line (corner - chip radius in), so it keeps the same 4 DIP gap to
+    // the rounded corner as to the bottom edge. Left, the facts line up with the header's
+    // badge column (14).
+    const float chip_r = (bar.bottom - bar.top - 8.0f * s) * 0.5f;
+    const float corner = (!embedded_ && HasOwnWindowCorners(hwnd_)) ? WindowCornerRadiusDip(hwnd_) * s : 0.0f;
+    const float edge = (std::max)(4.0f * s, std::round(corner - chip_r));
+    const float text_edge = (std::max)(12.0f * s, edge + 1.0f * s);
+    float right = bar.right - edge;
     for (auto it = footer_controls_.rbegin(); it != footer_controls_.rend(); ++it) {
         const float w = UiTextWidth(it->text, format) + 14.0f * s;
         it->rect = D2D1::RectF(right - w, bar.top + 4.0f * s, right, bar.bottom - 4.0f * s);
@@ -1025,12 +1034,13 @@ void QuickPreviewWindow::DrawFooter(ID2D1DeviceContext* dc, const ChromePalette&
         }
         label += part;
     }
-    float left = bar.left + 12.0f * s;
+    float left = bar.left + text_edge;
     if (native_kind_ == NativeKind::Table && table_.IsSpreadsheet() && table_.HasData()) {
         // Workbook: sheet tabs first, then the facts.
         const float limit = bar.left + (std::max)(180.0f * s, (right - bar.left) * 0.6f);
         const float used = table_.DrawTabsIn(dc, compositor_.DwriteFactory(),
-            D2D1::RectF(bar.left + 2.0f * s, bar.top + 1.0f * s, limit, bar.bottom), CurrentTheme(), dark_, false);
+            D2D1::RectF(bar.left + (std::max)(2.0f * s, edge - 4.0f * s), bar.top + 1.0f * s, limit, bar.bottom),
+            CurrentTheme(), dark_, false);
         left = used + 12.0f * s;
     }
     if (label.empty() || right - left < 24.0f * s) return;
@@ -1044,6 +1054,25 @@ void QuickPreviewWindow::DrawFooter(ID2D1DeviceContext* dc, const ChromePalette&
     if (ink.get())
         compositor_.DrawTextLayout(D2D1::Point2F(left, bar.top), layout.get(), ink.get(),
                                    D2D1_DRAW_TEXT_OPTIONS_CLIP);
+}
+
+// The window's outer edge: the dialogs' own-corner edge (DrawOwnCornerEdge), on the 24 DIP
+// corner the compositor clips to. None in full screen, maximised or embedded.
+void QuickPreviewWindow::DrawWindowEdge(ID2D1DeviceContext* dc) {
+    if (!dc || embedded_ || fullscreen_ || !HasOwnWindowCorners(hwnd_)) return;
+    const float radius = WindowCornerRadiusDip(hwnd_) * scale_;
+    if (radius <= 0.0f) return;
+    const float width = static_cast<float>(compositor_.Width());
+    const float height = static_cast<float>(compositor_.Height());
+    const bool light_ink = dark_ || Immersive();
+    auto& glass = find_painter_.Glass();
+    glass.BeginControls(dc, light_ink, scale_);
+    D2D1_COLOR_F color = CurrentTheme().stroke_card;
+    color.a = (std::max)(color.a, light_ink ? 0.16f : 0.14f);
+    const float inset = 0.5f;
+    DrawOwnCornerEdge(dc, D2D1::RoundedRect(D2D1::RectF(inset, inset, width - inset, height - inset),
+                                            radius - inset, radius - inset),
+                      color, glass.Active(), light_ink, scale_);
 }
 
 }  // namespace pulse::ui

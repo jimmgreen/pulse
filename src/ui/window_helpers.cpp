@@ -819,15 +819,17 @@ void BeginSurface(Compositor& compositor, glass::Painter& painter,
                               (std::max)(0.0f, dwm_radius - inset), theme.stroke_card);
 }
 
-void EndSurface(Compositor& compositor) {
-    auto* dc = compositor.Dc();
-    if (g_own_corner_frame.layer) {
+void DrawOwnCornerEdge(ID2D1DeviceContext* dc, const D2D1_ROUNDED_RECT& edge, const D2D1_COLOR_F& color,
+                       bool liquid, bool light_ink, float scale) {
+    if (!dc) return;
+    {
         // 边全部画在圆角卡片的抗锯齿蒙版里面（层还没弹出）：外轮廓只有蒙版这一条抗锯齿边。
         // 以前亮边以 0.5 px 为中心、宽 1.25 px（高 DPI 下 2.5 px），一半落在卡片外；最外那根
         // 0.5 px 的暗线又正好骑在弧线上，弧上每个像素只盖到零点几，于是沿弧出现一颗颗亮点 /
         // 暗点（截图里“锯齿”最重的就是这两根线）。现在每一根都整宽落在卡片里、与弧同心。
         Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
-        const auto& f = g_own_corner_frame;
+        const struct { D2D1_ROUNDED_RECT edge; D2D1_COLOR_F color; bool liquid, dark; float scale; } f{
+            edge, color, liquid, light_ink, scale};
         const D2D1_RECT_F full = D2D1::RectF(f.edge.rect.left - 0.5f, f.edge.rect.top - 0.5f,
                                              f.edge.rect.right + 0.5f, f.edge.rect.bottom + 0.5f);
         const float full_r = f.edge.radiusX + 0.5f;
@@ -867,6 +869,14 @@ void EndSurface(Compositor& compositor) {
         } else if (SUCCEEDED(dc->CreateSolidColorBrush(f.color, &brush))) {
             dc->DrawRoundedRectangle(band(0.0f, 1.0f), brush.Get(), 1.0f);
         }
+    }
+}
+
+void EndSurface(Compositor& compositor) {
+    auto* dc = compositor.Dc();
+    if (g_own_corner_frame.layer) {
+        const auto& f = g_own_corner_frame;
+        DrawOwnCornerEdge(dc, f.edge, f.color, f.liquid, f.dark, f.scale);
         dc->PopLayer();
     }
     g_own_corner_frame = {};
