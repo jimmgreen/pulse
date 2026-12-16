@@ -25,6 +25,7 @@
 #include "ui_motion.h"
 #include "thumbnail_artwork_layout.h"
 #include "../common/localization.h"
+#include <algorithm>
 #include "../common/preview_extensions.h"
 #include "../common/text_format.h"
 #include <d2d1helper.h>
@@ -514,8 +515,10 @@ float QuickPreviewWindow::LayoutGalleryFilter(float left, float right, float cy)
         const std::wstring label = pulse::l10n::Get(kLabels[ids[i]]);
         const std::wstring count = std::to_wstring(gallery_counts_[ids[i]]);
         widths[i] = std::round(UiTextWidth(label, format) + 5.0f * s + UiTextWidth(count, format) + 22.0f * s);
-        total += widths[i];
     }
+    // Equal cells: lg::Segmented splits its track equally.
+    const float cell = *std::max_element(widths, widths + n);
+    for (int i = 0; i < n; ++i) { widths[i] = cell; total += cell; }
     const float pill_w = total + inner * 2.0f;
     const float pill_h = std::round(28.0f * s);
     const float width = static_cast<float>(compositor_.Width());
@@ -544,21 +547,32 @@ void QuickPreviewWindow::DrawGalleryFilter(ID2D1DeviceContext* dc) {
     const D2D1_RECT_F pill = gallery_filter_pill_;
     const float r = (pill.bottom - pill.top) * 0.5f;
     auto& glass = find_painter_.Glass();
-    if (!glass.Widget(GlassWidget::Track, pill, {})) {
-        dc->FillRoundedRectangle(D2D1::RoundedRect(pill, r, r), brush.get());
-        brush->SetColor(White(0.12f));
-        dc->DrawRoundedRectangle(D2D1::RoundedRect(Inflate(pill, -0.5f), r, r), brush.get(), 1.0f);
-    }
-    IDWriteTextFormat* format = compositor_.SmallFormat();
     using pulse::l10n::StringId;
     static constexpr StringId kLabels[] = {StringId::QuickLookFilterAll, StringId::QuickLookFilterPhotos,
                                            StringId::QuickLookFilterVideos};
+    // Liquid glass: the filter is the library's lg::Segmented, whole (track, glass drop, labels with
+    // their counts, hover and flow), on the equal cells GalleryHit uses.
+    std::wstring joined;
+    int selected_index = 0;
+    for (int i = 0; i < gallery_filter_count_; ++i) {
+        const int id = gallery_filter_ids_[i];
+        if (id == gallery_filter_) selected_index = i;
+        joined += (i ? L"\n" : L"") + pulse::l10n::Get(kLabels[id]) + L"  " + std::to_wstring(gallery_counts_[id]);
+    }
+    const auto first = gallery_filter_rects_[0], last = gallery_filter_rects_[gallery_filter_count_ - 1];
+    if (glass.Widget(GlassWidget::Segmented, D2D1::RectF(first.left, first.top, last.right, last.bottom), {}, {},
+                     static_cast<float>(selected_index), gallery_filter_count_, joined))
+        return;
+    dc->FillRoundedRectangle(D2D1::RoundedRect(pill, r, r), brush.get());
+    brush->SetColor(White(0.12f));
+    dc->DrawRoundedRectangle(D2D1::RoundedRect(Inflate(pill, -0.5f), r, r), brush.get(), 1.0f);
+    IDWriteTextFormat* format = compositor_.SmallFormat();
     for (int i = 0; i < gallery_filter_count_; ++i) {
         const D2D1_RECT_F seg = gallery_filter_rects_[i];
         const bool selected = gallery_filter_ids_[i] == gallery_filter_;
         const bool hot = gallery_hover_ == kHitFilter + i;
         const float sr = (seg.bottom - seg.top) * 0.5f;
-        if ((selected || hot) && !glass.Widget(GlassWidget::Segment, seg, {.hovered = hot, .selected = selected})) {
+        if (selected || hot) {
             brush->SetColor(White(selected ? 0.20f : 0.08f));
             dc->FillRoundedRectangle(D2D1::RoundedRect(seg, sr, sr), brush.get());
         }

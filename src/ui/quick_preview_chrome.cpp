@@ -402,7 +402,9 @@ float QuickPreviewWindow::ToggleSegmentWidth(int segment) const {
     const wchar_t* labels[2]{};
     ToggleLabels(labels);
     IDWriteTextFormat* format = compositor_.SmallFormat();
-    return (std::max)(40.0f * scale_, UiTextWidth(labels[segment & 1], format) + 22.0f * scale_);
+    // Both cells take the wider label's width: lg::Segmented splits its track equally.
+    (void)segment;
+    return (std::max)(40.0f * scale_, (std::max)(UiTextWidth(labels[0], format), UiTextWidth(labels[1], format)) + 22.0f * scale_);
 }
 
 void QuickPreviewWindow::LayoutHeader() {

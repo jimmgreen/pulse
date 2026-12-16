@@ -557,9 +557,12 @@ void GitWindow::LayoutHistory(float w, float h) {
     float sx = 12.0f * s;
     const float seg_t = hist_bar_.top + 6.0f * s;
     const float seg_b = hist_bar_.bottom - 6.0f * s;
-    const float w_all = Measure(t_all, ui_.get()) + 24.0f * s;
-    const float w_path = has_path ? (Measure(t_path, ui_.get()) + 24.0f * s) : 0.0f;
-    const float w_mine = Measure(t_mine, ui_.get()) + 24.0f * s;
+    // Equal cells: lg::Segmented splits its track equally.
+    const float cell = (std::max)({Measure(t_all, ui_.get()), has_path ? Measure(t_path, ui_.get()) : 0.0f,
+                                   Measure(t_mine, ui_.get())}) + 24.0f * s;
+    const float w_all = cell;
+    const float w_path = has_path ? cell : 0.0f;
+    const float w_mine = cell;
 
     hist_scope_all_ = D2D1::RectF(sx, seg_t, sx + w_all, seg_b);
     sx = hist_scope_all_.right;
@@ -783,8 +786,20 @@ void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool p
     if (painter_ok) {
         const float track_r = hist_scope_mine_.right;
         const D2D1_RECT_F track = D2D1::RectF(hist_scope_all_.left, hist_scope_all_.top, track_r, hist_scope_all_.bottom);
+        const bool has_path = hist_scope_path_.right > hist_scope_path_.left;
+        // Liquid glass: the library's lg::Segmented, whole (track, glass drop, labels, hover, flow).
+        bool native_scope = false;
+        {
+            using Scope = app::GitHistoryFilter::Scope;
+            std::wstring labels = GitStr(plain_terms_, Sid::GitHistAllPlain, Sid::GitHistAllGit);
+            if (has_path) labels += L"\n" + GitStr(plain_terms_, Sid::GitHistPathPlain, Sid::GitHistPathGit);
+            labels += L"\n" + GitStr(plain_terms_, Sid::GitHistMinePlain, Sid::GitHistMineGit);
+            const int sel = hist_scope_ == Scope::All ? 0 : hist_scope_ == Scope::CurrentPath ? 1 : has_path ? 2 : 1;
+            native_scope = painter_.Glass().Widget(GlassWidget::Segmented, track, {}, {}, static_cast<float>(sel),
+                                                   has_path ? 3 : 2, labels);
+        }
+        if (!native_scope) {
         painter_.DrawSegmentedTrack(track);
-
         auto seg = [&](const D2D1_RECT_F& rc, Sid pid, Sid gid, bool sel, glass::SegmentPosition pos, HitKind id) {
             if (rc.right <= rc.left) return;
             glass::SegmentedItemSpec sp{};
@@ -798,7 +813,6 @@ void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool p
             sp.state.pressed = pressed_.kind == id && sp.state.hovered;
             painter_.DrawTrackSegment(sp);
         };
-        const bool has_path = hist_scope_path_.right > hist_scope_path_.left;
         seg(hist_scope_all_, Sid::GitHistAllPlain, Sid::GitHistAllGit,
             hist_scope_ == app::GitHistoryFilter::Scope::All, glass::SegmentPosition::First, HitKind::HistScopeAll);
         if (has_path) {
@@ -807,6 +821,7 @@ void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool p
         }
         seg(hist_scope_mine_, Sid::GitHistMinePlain, Sid::GitHistMineGit,
             hist_scope_ == app::GitHistoryFilter::Scope::Mine, glass::SegmentPosition::Last, HitKind::HistScopeMine);
+        }
 
         if (hist_search_rc_.right > hist_search_rc_.left) {
             painter_.DrawTextFieldFrame(hist_search_rc_,

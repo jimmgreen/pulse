@@ -1751,6 +1751,25 @@ private:
         }
     }
 
+    // Liquid glass: a text-only segment row is the library's lg::Segmented, whole (track, glass drop,
+    // labels, hover and flow), on equal cells; it registers the cells. False: draw the row by hand.
+    template <class HitAt>
+    bool NativeSegRow(const std::wstring* labels, int n, int on, float x, float y, bool enabled, HitAt hit_at) {
+        if (fade_ < 1 || n < 2 || n > 4 || on < 0 || on >= n) return false;
+        float cell = 0;
+        std::wstring joined;
+        for (int m = 0; m < n; ++m) {
+            cell = (std::max)(cell, Measure(labels[m], Fmt::T12) + X(18));
+            joined += (m ? L"\n" : L"") + labels[m];
+        }
+        const D2D1_RECT_F cells = R(x + X(2), y + X(2), cell * static_cast<float>(n), X(24));
+        if (!painter_.Glass().Widget(GlassWidget::Segmented, cells, {.enabled = enabled}, {}, static_cast<float>(on), n, joined))
+            return false;
+        if (enabled)
+            for (int m = 0; m < n; ++m) Reg(R(cells.left + cell * static_cast<float>(m), cells.top, cell, X(24)), hit_at(m));
+        return true;
+    }
+
     void Render(bool preparing = false) {
         if (rendering_) return;
         struct RenderGuard { bool& f; explicit RenderGuard(bool& r) : f(r) { f = true; } ~RenderGuard() { f = false; } } guard(rendering_);
@@ -1876,16 +1895,20 @@ private:
         if (!ShowAiTools()) return;
         // Mode switch: 规则 | 按内容命名.
         const std::wstring l0 = S(StringId::BrModeRules), l1 = S(StringId::BrModeContent);
-        const float w0 = X(12 + 14 + 6 + 12) + Measure(l0, Fmt::T13);
-        const float w1 = X(12 + 14 + 6 + 12) + Measure(l1, Fmt::T13);
+        // Equal cells: lg::Segmented splits its track equally.
+        const float w0 = X(12 + 14 + 6 + 12) + (std::max)(Measure(l0, Fmt::T13), Measure(l1, Fmt::T13));
+        const float w1 = w0;
         const float mw = w0 + w1 + X(6);
         const D2D1_RECT_F seg = R(close.left - X(8) - mw, y + X(9), mw, X(34));
-        if (!painter_.Glass().Widget(GlassWidget::Track, seg, {})) Fill(seg, X(9), pal_.hover);
         const D2D1_RECT_F b0 = R(seg.left + X(3), seg.top + X(3), w0, X(28));
         const D2D1_RECT_F b1 = R(b0.right, seg.top + X(3), w1, X(28));
         const D2D1_RECT_F on = content_mode_ ? b1 : b0;
-        const auto mode = StateFor({content_mode_ ? H::ModeContent : H::ModeRules}, true, true);
-        if (!painter_.Glass().Widget(GlassWidget::Segment, on, mode)) {
+        // Liquid glass: the library's lg::Segmented (its track and glass drop); the icons and labels
+        // stay Pulse's because the kit's labels carry no icon here.
+        const bool native_mode = painter_.Glass().Widget(GlassWidget::Segmented, D2D1::RectF(b0.left, b0.top, b1.right, b1.bottom),
+                                                         {}, {}, content_mode_ ? 1.0f : 0.0f, 2);
+        if (!native_mode) Fill(seg, X(9), pal_.hover);
+        if (!native_mode) {
             Shadow(on, X(7), X(2), X(1), Hex(0x000000, 0.10f));
             Fill(on, X(7), pal_.card);
             Stroke(on, X(7), Alpha(pal_.text, 0.06f));
@@ -2298,6 +2321,11 @@ private:
 
     // .seg2 at (x, y); disabled: dimmed and not clickable.
     void SegRow(const StringId* labels, int n, int on, float x, float y, H kind, bool enabled) {
+        {
+            std::wstring texts[4];
+            for (int m = 0; m < n && m < 4; ++m) texts[m] = S(labels[m]);
+            if (NativeSegRow(texts, n, on, x, y, enabled, [&](int m) { return Hit{kind, m}; })) return;
+        }
         float w = X(4);
         for (int m = 0; m < n; ++m) w += Measure(S(labels[m]), Fmt::T12) + X(18) + (m ? X(2) : 0);
         SegmentTrack(R(x, y, w, X(28)));
@@ -2605,6 +2633,16 @@ private:
             return w;
         };
         auto seg2 = [&](const StringId* labels, const rn::CaseMode* modes, int n, float sy) {
+            {
+                std::wstring texts[4];
+                int sel = -1;
+                for (int m = 0; m < n && m < 4; ++m) {
+                    texts[m] = S(labels[m]);
+                    if (st.mode == modes[m]) sel = m;
+                }
+                if (NativeSegRow(texts, n, sel, bx, sy, true,
+                                 [&](int m) { return Hit{H::Seg, si, static_cast<int>(modes[m])}; })) return;
+            }
             float w = X(4);
             for (int m = 0; m < n; ++m) w += Measure(S(labels[m]), Fmt::T12) + X(18) + (m ? X(2) : 0);
             const D2D1_RECT_F r = R(bx, sy, w, X(28));
@@ -2626,6 +2664,12 @@ private:
         // Position segments (Insert / Number) set Step::where.
         auto seg_where = [&](int n, float sy) {
             static const StringId labels[] = {StringId::BrPosStart, StringId::BrPosEnd, StringId::BrPosIndex};
+            {
+                std::wstring texts[3];
+                for (int m = 0; m < n && m < 3; ++m) texts[m] = S(labels[m]);
+                if (NativeSegRow(texts, n, static_cast<int>(st.where), bx, sy, true,
+                                 [&](int m) { return Hit{H::Seg, si, kSegWhere + m}; })) return;
+            }
             float w = X(4);
             for (int m = 0; m < n; ++m) w += Measure(S(labels[m]), Fmt::T12) + X(18) + (m ? X(2) : 0);
             SegmentTrack(R(bx, sy, w, X(28)));

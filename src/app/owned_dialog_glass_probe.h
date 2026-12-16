@@ -168,10 +168,12 @@ static int RunOwnedDialogGlassProbe(pulse::AppState& s, const std::filesystem::p
             }
             return -1;
         };
-        const int rows[2]={find(L".md"),find(L".txt")};
         for (int k=0;k<2;++k) for (int pass=0;pass<2;++pass) {
+            // Looked up every pass: the listing can refresh (and reorder) between shots.
+            const int row=find(k?L".txt":L".md");
             ui::QuickPreviewItem item;
-            if (rows[k]<0 || !QuickPreviewItemForRow(s,*tab,rows[k],item)) continue;
+            if (row<0 || !QuickPreviewItemForRow(s,*tab,row,item)) continue;
+            probe.log<<"quick-preview item "<<k<<" pass="<<pass<<" row="<<row<<std::endl;
             s.darkMode=pass==1;
             OpenQuickPreview(s,item,false);
             pump(70);

@@ -1418,17 +1418,26 @@ compositor_.DrawTextLayout(origin, layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
         const int lo = spec_->selection_cap_min, hi = spec_->selection_cap_max;
         const D2D1_RECT_F a = CapSegRect(lo), z = CapSegRect(hi);
         const D2D1_RECT_F track = D2D1::RectF(a.left - S(2.0f), a.top - S(2.0f), z.right + S(2.0f), z.bottom + S(2.0f));
-        if (!G(GlassWidget::Track, track)) painter_.FillRoundedRect(track, S(7.0f), pal.hover);
+        // Liquid glass: the whole row is the library's lg::Segmented (its track, glass drop, labels,
+        // hover and flow), over the same equal-width cells the hit tests use.
+        std::wstring caps;
+        for (int n = lo; n <= hi; ++n) caps += (n > lo ? L"\n" : L"") + std::to_wstring(n);
+        if (painter_.Glass().Widget(GlassWidget::Segmented, D2D1::RectF(a.left, a.top, z.right, z.bottom), {}, {},
+                                    static_cast<float>(spec_->selection_cap - lo), hi - lo + 1, caps)) {
+            if (show_focus_ && focus_.part == Part::Cap)
+                painter_.StrokeRoundedRect(CapSegRect(focus_.index), S(11.0f), pal.accent, S(1.5f));
+            painter_.DrawText(spec_->cap_hint, D2D1::RectF(track.right + S(12.0f), kr.top, kr.right - S(8.0f), kr.bottom),
+                              tiny_fmt_.get(), pal.faint);
+            return;
+        }
+        painter_.FillRoundedRect(track, S(7.0f), pal.hover);
         for (int n = lo; n <= hi; ++n) {
             const D2D1_RECT_F r = CapSegRect(n);
             const bool on = n == spec_->selection_cap;
             const bool hot = hover_.part == Part::Cap && hover_.index == n;
             if (on) {
-                if (!G(GlassWidget::Segment, r, {.hovered = hot, .selected = true})) {
-                    painter_.FillRoundedRect(r, S(5.5f), pal.plate);
-                    painter_.StrokeRoundedRect(r, S(5.5f), pal.line2, 1.0f);
-                }
-            } else if (hot && G(GlassWidget::Quiet, r, {.hovered = true})) {
+                painter_.FillRoundedRect(r, S(5.5f), pal.plate);
+                painter_.StrokeRoundedRect(r, S(5.5f), pal.line2, 1.0f);
             } else if (hot) {
                 painter_.FillRoundedRect(r, S(5.5f), pal.hover);
             }
@@ -1527,16 +1536,32 @@ compositor_.DrawTextLayout(origin, layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
 
         // Tabs: a sliding plate behind the active one, counts in pills.
         const D2D1_RECT_F tabs = TabsRect();
-        // Liquid glass: a glass track with the library's segment bead sliding behind the active tab.
-        if (!G(GlassWidget::Track, tabs)) painter_.FillRoundedRect(tabs, S(9.0f), pal.hover);
-        const D2D1_RECT_F plate = D2D1::RectF(tab_x_.v, tabs.top + S(2.0f), tab_x_.v + tab_w_.v, tabs.bottom - S(2.0f));
-        if (!G(GlassWidget::Segment, plate, {.selected = true})) {
+        // Liquid glass: the tabs are the library's lg::Segmented, whole (track, glass drop, labels,
+        // hover, flow between tabs); each label carries its count. TabRect splits it equally.
+        std::wstring tab_labels;
+        for (int i = 0; i < kPages; ++i) {
+            const std::wstring& name = i == kTools ? spec_->tools_tab : i == kSel ? spec_->sel_tab : spec_->apps_tab;
+            tab_labels += (i ? L"\n" : L"") + name + L"  " + std::to_wstring(CheckedCount(i));
+        }
+        const D2D1_RECT_F first = TabRect(0), last = TabRect(kPages - 1);
+        const bool native_tabs = painter_.Glass().Widget(GlassWidget::Segmented,
+            D2D1::RectF(first.left, first.top, last.right, last.bottom), {}, {}, static_cast<float>(page_), kPages, tab_labels);
+        if (!native_tabs) {
+            painter_.FillRoundedRect(tabs, S(9.0f), pal.hover);
+            const D2D1_RECT_F plate = D2D1::RectF(tab_x_.v, tabs.top + S(2.0f), tab_x_.v + tab_w_.v, tabs.bottom - S(2.0f));
             painter_.FillRoundedRect(D2D1::RectF(plate.left, plate.top + S(1.0f), plate.right, plate.bottom + S(1.0f)), S(7.0f),
                                      HexColor(0x000000, dark_ ? 0.25f : 0.08f));
             painter_.FillRoundedRect(plate, S(7.0f), pal.plate);
             painter_.StrokeRoundedRect(plate, S(7.0f), pal.line2, 0.75f);
         }
         for (int i = 0; i < kPages; ++i) {
+            if (native_tabs) {
+                if (show_focus_ && focus_.part == Part::Tab && focus_.index == i) {
+                    const D2D1_RECT_F fr = TabRect(i);
+                    painter_.StrokeRoundedRect(fr, (fr.bottom - fr.top) * 0.5f, pal.accent, S(1.5f));
+                }
+                continue;
+            }
             const D2D1_RECT_F tr = TabRect(i);
             const std::wstring& name = i == kTools ? spec_->tools_tab : i == kSel ? spec_->sel_tab : spec_->apps_tab;
             const std::wstring count = std::to_wstring(CheckedCount(i));

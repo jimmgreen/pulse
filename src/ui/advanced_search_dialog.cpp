@@ -598,8 +598,9 @@ private:
         // Title bar: names | contents switch left of the close button.
         {
             const std::wstring a = l10n::Get(I::AdvModeName), b = l10n::Get(I::AdvModeContent);
-            const float w0 = X(12 + 14 + 6 + 12) + Measure(a, kF13);
-            const float w1 = X(12 + 14 + 6 + 12) + Measure(b, kF13);
+            // Equal cells: lg::Segmented splits its track equally.
+            const float w0 = X(12 + 14 + 6 + 12) + (std::max)(Measure(a, kF13), Measure(b, kF13));
+            const float w1 = w0;
             const float mw = w0 + w1 + X(6);
             const D2D1_RECT_F close = CloseRect();
             seg_rect_ = D2D1::RectF(close.left - X(8) - mw, X(9), close.left - X(8), X(9 + 34));
@@ -1320,11 +1321,14 @@ private:
             if (x < seg_rect_.left - X(24))
                 Text(Format(I::AdvScopeSubtitle, ScopeName()), kF13, D2D1::RectF(x, 0, seg_rect_.left - X(12), X(kTitleH)),
                      pal_.text3);
-            if (!glass.Widget(GlassWidget::Track, seg_rect_, {})) Fill(seg_rect_, X(9), pal_.hover);
-            const int mode_id = kHitMode + (content_mode_ ? 1 : 0);
+            // Liquid glass: the library's lg::Segmented (its track, glass drop and hover); the icons and
+            // labels stay Pulse's because the kit's labels carry no icon here.
+            const bool native_mode = glass.Widget(GlassWidget::Segmented,
+                D2D1::RectF(mode_rect_[0].left, mode_rect_[0].top, mode_rect_[1].right, mode_rect_[1].bottom), {}, {},
+                content_mode_ ? 1.0f : 0.0f, 2);
+            if (!native_mode) Fill(seg_rect_, X(9), pal_.hover);
             const D2D1_RECT_F on = mode_rect_[content_mode_ ? 1 : 0];
-            if (!glass.Widget(GlassWidget::Segment, on,
-                    {.hovered = hover_ == mode_id, .pressed = pressed_ == mode_id, .selected = true})) {
+            if (!native_mode) {
                 Fill(D2D1::RectF(on.left, on.top + X(1), on.right, on.bottom + X(1)), X(7), Hex(0x000000, eff_dark ? 0.25f : 0.08f));
                 Fill(on, X(7), pal_.solid);
                 Stroke(on, X(7), Alpha(pal_.text, 0.06f));
@@ -1333,8 +1337,7 @@ private:
             for (int i = 0; i < 2; ++i) {
                 const D2D1_RECT_F& r = mode_rect_[i];
                 const bool chosen = content_mode_ == (i == 1);
-                if (!chosen && hover_ == kHitMode + i &&
-                    !glass.Widget(GlassWidget::Quiet, r, {.hovered = true, .pressed = pressed_ == kHitMode + i}))
+                if (!native_mode && !chosen && hover_ == kHitMode + i)
                     Fill(r, X(7), Alpha(pal_.card, 0.5f));
                 const D2D1_COLOR_F c = chosen ? pal_.text : pal_.text2;
                 if (i == 0) Icon(kIcoModeName, 16, r.left + X(12), r.top + X(7), X(14), c);

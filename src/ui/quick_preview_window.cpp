@@ -1110,22 +1110,20 @@ void QuickPreviewWindow::DrawMarkdownToggle(ID2D1DeviceContext* dc,
     const D2D1_RECT_F pill = MarkdownToggleRect(-1);
     const float radius = (pill.bottom - pill.top) * 0.5f;
     auto& glass = find_painter_.Glass();
-    if (!glass.Widget(GlassWidget::Track, pill, {}) && track.get())
-        dc->FillRoundedRectangle(D2D1::RoundedRect(pill, radius, radius), track.get());
     const int active = ToggleSecond() ? 1 : 0;
-    auto knob = MarkdownToggleRect(active);
-    if (glass.Active() && toggle_start_) {
-        const float t = TogglePosition(motion::NowMs());
-        const auto a = MarkdownToggleRect(0), b = MarkdownToggleRect(1);
-        knob.left = std::lerp(a.left, b.left, t);
-        knob.right = std::lerp(a.right, b.right, t);
-    }
+    // Liquid glass: the toggle is the library's lg::Segmented, whole (track, glass drop, labels,
+    // hover and the flow between segments), on the two equal cells HitMarkdownToggle uses.
+    const std::wstring joined = std::wstring(labels[0]) + L"\n" + labels[1];
+    const auto first = MarkdownToggleRect(0), second = MarkdownToggleRect(1);
+    if (glass.Widget(GlassWidget::Segmented, D2D1::RectF(first.left, first.top, second.right, second.bottom), {}, {},
+                     static_cast<float>(active), 2, joined))
+        return;
+    if (track.get()) dc->FillRoundedRectangle(D2D1::RoundedRect(pill, radius, radius), track.get());
+    const auto knob = MarkdownToggleRect(active);
     const float knob_radius = (knob.bottom - knob.top) * 0.5f;
-    if (!glass.Widget(GlassWidget::Segment, knob, {.selected = true})) {
-        if (thumb.get()) dc->FillRoundedRectangle(D2D1::RoundedRect(knob, knob_radius, knob_radius), thumb.get());
-        if (!dark_ && track.get())
-            dc->DrawRoundedRectangle(D2D1::RoundedRect(knob, knob_radius, knob_radius), track.get(), 1.0f);
-    }
+    if (thumb.get()) dc->FillRoundedRectangle(D2D1::RoundedRect(knob, knob_radius, knob_radius), thumb.get());
+    if (!dark_ && track.get())
+        dc->DrawRoundedRectangle(D2D1::RoundedRect(knob, knob_radius, knob_radius), track.get(), 1.0f);
     for (int i = 0; i < 2; ++i) {
         ID2D1SolidColorBrush* brush = i == active || !dim.get() ? text_brush : dim.get();
         DrawUiText(dc, labels[i], format, MarkdownToggleRect(i), brush->GetColor(),

@@ -542,8 +542,9 @@ void TextDiffWindow::Layout() {
     const float bottom = top + 30.0f * s;
     float x = 12.0f * s;
     const float seg_pad = 26.0f * s;
-    const float w_split = Measure(Str(Sid::DiffSideBySide), ui_.get()) + seg_pad;
-    const float w_unified = Measure(Str(Sid::DiffUnified), ui_.get()) + seg_pad;
+    // Equal cells: lg::Segmented splits its track equally.
+    const float w_split = (std::max)(Measure(Str(Sid::DiffSideBySide), ui_.get()), Measure(Str(Sid::DiffUnified), ui_.get())) + seg_pad;
+    const float w_unified = w_split;
     mode_split_ = D2D1::RectF(x, top, x + w_split, bottom);
     x += w_split;
     mode_unified_ = D2D1::RectF(x, top, x + w_unified, bottom);
@@ -923,23 +924,26 @@ void TextDiffWindow::Render() {
     if (painter_ok) {
         const D2D1_RECT_F track = D2D1::RectF(mode_split_.left, mode_split_.top,
                                               mode_unified_.right, mode_unified_.bottom);
-        painter_.DrawSegmentedTrack(track);
-        glass::SegmentedItemSpec seg{};
         const std::wstring split_text = Str(Sid::DiffSideBySide);
         const std::wstring unified_text = Str(Sid::DiffUnified);
+        // Liquid glass: the library's lg::Segmented, whole (track, glass drop, labels, hover, flow).
+        const bool native_mode = painter_.Glass().Widget(GlassWidget::Segmented, track, {}, {}, unified_ ? 1.0f : 0.0f, 2,
+                                                         split_text + L"\n" + unified_text);
+        if (!native_mode) painter_.DrawSegmentedTrack(track);
+        glass::SegmentedItemSpec seg{};
         seg.bounds = mode_split_;
         seg.text = split_text;
         seg.shared_track = true;
         seg.position = glass::SegmentPosition::First;
         seg.state.selected = seg.state.checked = !unified_;
         seg.state.hovered = hover_ == Hit::ModeSplit;
-        painter_.DrawSegmentedItem(seg);
+        if (!native_mode) painter_.DrawSegmentedItem(seg);
         seg.bounds = mode_unified_;
         seg.text = unified_text;
         seg.position = glass::SegmentPosition::Last;
         seg.state.selected = seg.state.checked = unified_;
         seg.state.hovered = hover_ == Hit::ModeUnified;
-        painter_.DrawSegmentedItem(seg);
+        if (!native_mode) painter_.DrawSegmentedItem(seg);
         auto check = [&](const D2D1_RECT_F& rc, Sid id, bool on, Hit hit) {
             glass::ControlState cs{};
             cs.checked = on;
