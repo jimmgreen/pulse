@@ -31,9 +31,19 @@ int main() {
         Check(Parse(L"pulse.exe --shell-open " + entry::Quote(target)) == target, "explicit target round trips Windows quoting");
         const auto command = entry::NativeCommand(L"C:\\Windows\\explorer.exe", target);
         const auto expected = target == L"pulse:win-e" ? std::wstring(entry::kThisPc) : target;
-        Check(command == L"\"C:\\Windows\\explorer.exe\" /n,/e," + entry::Quote(expected),
+        Check(command == L"\"C:\\Windows\\explorer.exe\" /n,/e," + entry::ExplorerArgument(expected),
             "native browse uses exact target and bypasses default verb");
     }
+    Check(entry::NativeCommand(L"C:\\Windows\\explorer.exe", L"D:\\") ==
+        L"\"C:\\Windows\\explorer.exe\" /n,/e,\"D:\\\"",
+        "drive root native browse keeps a single trailing separator");
+    Check(entry::NativeCommand(L"C:\\Windows\\explorer.exe", L"\\\\server\\share\\") ==
+        L"\"C:\\Windows\\explorer.exe\" /n,/e,\"\\\\server\\share\\\"",
+        "UNC root native browse keeps a single trailing separator");
+    Check(entry::NativeCommand(L"C:\\Windows\\explorer.exe", L"C:\\bad\"arg").empty(),
+        "native browse rejects a quote in the target");
+    Check(entry::Quote(L"D:\\") == L"\"D:\\\\\"",
+        "Pulse command-line quoting still escapes a trailing separator");
     Check(Parse(L"pulse.exe --shell-open \"C:\\\"") == L"C:\\", "registry drive-root escaping is repaired");
     Check(Parse(L"pulse.exe --shell-open \"\\\\server\\share\\\"") == L"\\\\server\\share", "registry UNC trailing separator escaping is repaired");
     for (const auto* command : {L"pulse.exe C:\\folder", L"pulse.exe --shell-open", L"pulse.exe --shell-open C:\\folder extra",
