@@ -307,6 +307,8 @@ std::wstring AppPrefs::ToJson() const {
     out += folder_size_auto ? L"true" : L"false";
     out += L",\n  \"photo_wall_hint\":";
     out += photo_wall_hint ? L"true" : L"false";
+    out += L",\n  \"folder_cover_full\":";
+    out += folder_cover_full ? L"true" : L"false";
     out += L",\n  \"photo_wall_auto\":";
     out += photo_wall_auto ? L"true" : L"false";
     out += L",\n  \"list_tag_name_color\":";
@@ -827,6 +829,7 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     folder_size_auto = pulse::json::ExtractBool(json, L"folder_size_auto", true);
     photo_wall_auto = pulse::json::ExtractBool(json, L"photo_wall_auto", false);
     photo_wall_hint = pulse::json::ExtractBool(json, L"photo_wall_hint", true);
+    folder_cover_full = pulse::json::ExtractBool(json, L"folder_cover_full", false);
     list_tag_name_color = pulse::json::ExtractBool(json, L"list_tag_name_color", false);
     list_selection_outline = pulse::json::ExtractBool(json, L"list_selection_outline", false);
     list_thumbnail_badges = pulse::json::ExtractBool(json, L"list_thumbnail_badges", true);

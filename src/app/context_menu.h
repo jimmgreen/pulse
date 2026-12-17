@@ -188,6 +188,7 @@ enum MenuCmd : int {
     CmdFolderCoverPick = 5230,           // 文件夹外观 ▸ 选择封面图片…
     CmdFolderCoverFromPicture = 5231,    // a picture's 设为文件夹封面 (the folder it is in)
     CmdShellStaticBase = 6000,
+    CmdViewCoverFull = 7999,             // view menu: folder shows its own cover art (toggle)
     CmdShellComBase = 8000,
     CmdShellComLast = CmdShellComBase + 0x7FFF, // live and predicted Shell menu IDs
 };
@@ -305,6 +306,7 @@ struct BackgroundViewOptions {
     ui::SortDirection sort_direction = ui::SortDirection::Asc;
     int folder_sort = 0; // 0 folders first, 1 folders last, 2 mixed
     bool wall = false;   // the icon view is a photo wall
+    bool cover_full = false;   // folder icons show their own cover art
     bool auto_wall = false;
     bool details_panel = false;
     bool can_sort = true;
@@ -350,7 +352,7 @@ std::vector<ui::FluentMenuItem> BuildSplitMenu(int current_preset);
 std::vector<ui::FluentMenuItem> BuildViewMenu(ui::ViewMode current_mode,
                                               bool details_panel = false,
                                               bool can_apply_all = false,
-                                              bool wall = false, bool auto_wall = false);
+                                              bool wall = false, bool auto_wall = false, bool cover_full = false);
 
 // Ctrl+K / address omnibar: verbs + index hits + recent folders at the end.
 struct OmnibarQuery {
