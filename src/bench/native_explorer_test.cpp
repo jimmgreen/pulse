@@ -51,6 +51,13 @@ int wmain(int argc, wchar_t** argv) {
     Check(!ne::IsExplicitNativeWindow(fresh), "PID identity mismatch rejects marker");SetPropW(fresh,L"Pulse.NativeExplorer.Pid",old);
     DestroyWindow(fresh); fresh=Window();Check(!ne::IsExplicitNativeWindow(fresh), "destroyed HWND marker does not transfer");
     ne::ClearPendingForTest(); DestroyWindow(fresh);
+    if (folder.size() >= 3 && folder[1] == L':') {
+        const std::wstring root = folder.substr(0, 2) + L"\\";
+        Check(ne::LaunchForTest({root,ne::Intent::OpenFolder},Capture)==0 &&
+            command.ends_with(L" /n,/e,\"" + root + L"\""),
+            "drive root launch keeps a single trailing separator");
+        ne::ClearPendingForTest();
+    }
     Check(ne::LaunchForTest({file,ne::Intent::SelectFile},Capture)==0 && command.find(L" /n,/select,")!=command.npos,"select launch retains exact file argument");
     fresh=Window();
     Check(!ne::RetainRequestedWindow(fresh,folder,{},true) && ne::ShouldWaitForRequest(fresh,folder),"late selection delays handoff");

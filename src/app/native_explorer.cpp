@@ -109,6 +109,8 @@ DWORD Launch(const Work& work, HDESK desktop, decltype(&CreateProcessW) create) 
     item.cookie = next_cookie.fetch_add(1);
     item.desktop = work.desktop;
     auto target = Normalize(work.request.path);
+    const auto argument = shell_open_entry::ExplorerArgument(target);
+    if (argument.empty()) return ERROR_INVALID_NAME;
     if (work.request.intent == Intent::SelectFile) {
         const auto slash = target.find_last_of(L'\\');
         if (slash == target.npos) return ERROR_INVALID_NAME;
@@ -140,8 +142,7 @@ DWORD Launch(const Work& work, HDESK desktop, decltype(&CreateProcessW) create) 
         if (count && count < ARRAYSIZE(windows)) {
             const std::wstring explorer = std::wstring(windows) + L"\\explorer.exe";
             auto command = shell_open_entry::Quote(explorer) +
-                (work.request.intent == Intent::SelectFile ? L" /n,/select," : L" /n,/e,") +
-                shell_open_entry::Quote(target);
+                (work.request.intent == Intent::SelectFile ? L" /n,/select," : L" /n,/e,") + argument;
             STARTUPINFOW startup{}; startup.cb = sizeof(startup);
             // Explicit desktop also excludes this user-requested launch from the
             // process bridge. No association, registry or takeover switch changes.
