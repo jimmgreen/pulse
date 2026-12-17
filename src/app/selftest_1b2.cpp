@@ -8322,17 +8322,18 @@ void TestViewLayouts() {
     Check(list.MaxScrollX() > 0 && list.MaxScrollY() == 0,
           L"view: list is column-major with horizontal scrolling");
     auto menu = BuildViewMenu(ui::ViewMode::Details);
-    Check(menu.size() == 10 && menu[5].radio && !menu[0].radio && !menu[8].radio &&
-          menu[8].command == CmdViewWall && menu[9].command == CmdDetailsPanel,
-          L"view: menu has eight view choices, the photo wall, and the details panel");
+    Check(menu.size() == 11 && menu[5].radio && !menu[0].radio && !menu[8].radio &&
+          menu[8].command == CmdViewWall && menu[9].command == CmdDetailsPanel &&
+          menu[10].command == CmdViewCoverFull,
+          L"view: menu has eight view choices, the photo wall, the details panel and the folder-cover toggle");
     const auto wall_menu = BuildViewMenu(ui::ViewMode::LargeIcons, false, false, true);
     const auto wall_details = BuildViewMenu(ui::ViewMode::Details, false, false, true);
     Check(wall_menu[8].radio && !wall_menu[1].radio && wall_details[5].radio && !wall_details[8].radio,
           L"view: the photo wall row is checked only while an icon view shows the wall");
     const auto folder_menu = BuildViewMenu(ui::ViewMode::Details, false, true, false, true);
-    Check(folder_menu.size() == 12 && folder_menu.back().command == CmdApplyViewToAllFolders &&
-          folder_menu[10].command == CmdViewAutoWall && folder_menu[10].checked &&
-          folder_menu[9].separator_after,
+    Check(folder_menu.size() == 13 && folder_menu.back().command == CmdApplyViewToAllFolders &&
+          folder_menu[11].command == CmdViewAutoWall && folder_menu[11].checked &&
+          folder_menu[10].separator_after,
           L"view: real folders offer apply view and sort to all folders");
     Check(menu[0].glyph_scale > menu[1].glyph_scale &&
           menu[1].glyph_scale > menu[2].glyph_scale,
