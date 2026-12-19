@@ -1,6 +1,7 @@
 #include "deferred_cleanup.h"
 #include "etw_process_watcher.h"
 #include "process_admission.h"
+#include "process_startup.h"
 #include "user_dialog_policy.h"
 #include "stub_injector.h"
 #include "../common/dialog_admin_trust.h"
@@ -36,6 +37,18 @@ constexpr wchar_t kServiceName[] = L"PulseDialogBroker";
 constexpr DWORD kFallbackPollIntervalMs = 1500;
 constexpr DWORD kSteadyWaitIntervalMs = 5000;
 constexpr DWORD kNewProcessSettleMs = 120;
+// Startup readiness gate: a brand-new process is still inside ntdll loader/CRT
+// initialization long after kNewProcessSettleMs. Creating a remote thread during that
+// window is a known Windows hazard (the injected thread's loader/TLS work races the
+// initial thread's startup; observed in the field as loader errors such as a missing
+// manifest DLL or missing import entry point). New candidates are re-queued until the
+// initial thread is parked in its message loop, or until this bounded timeout elapses.
+constexpr DWORD kStartupReadyPollMs = 40;
+constexpr DWORD kStartupReadyTimeoutMs = 2500;
+// startup_gate values recorded on process_inject: not applied / idle observed / timeout fallback.
+constexpr uint8_t kStartupGateNotApplied = 0;
+constexpr uint8_t kStartupGateIdle = 1;
+constexpr uint8_t kStartupGateTimeout = 2;
 constexpr DWORD kTransientRetryDelayMs = 500;
 // Safety net for late ETW delivery: a reusable-buffer interactive PID diff picks up
 // new processes within ~1.5 s even when the process-start ETW event arrives late or never.
@@ -111,6 +124,7 @@ struct PendingCandidate {
     ULONGLONG ready_tick = 0;
     uint64_t detect_ms = 0; // process age when first queued (detection latency); 0 if unknown
     bool refresh_existing = false; // allow already-loaded Stub processes to hot-reload/re-activate
+    uint8_t startup_gate = 0; // kStartupGate* outcome for this attempt
 };
 
 struct TrackedProcess {
@@ -237,6 +251,7 @@ struct BrokerRuntime {
     std::vector<PendingCandidate> retry_queue;
     std::unordered_map<DWORD, TrackedProcess> tracked;
     std::vector<uint8_t> sweep_scratch;
+    std::vector<uint8_t> gate_scratch; // worker thread only: startup readiness snapshot buffer
     HANDLE work_event = nullptr;
     HANDLE cleanup_wake_event = nullptr;
 
@@ -381,9 +396,32 @@ struct BrokerRuntime {
             next.ready_tick = now + kTransientRetryDelayMs;
             next.detect_ms = prev.detect_ms;
             next.refresh_existing = prev.refresh_existing;
+            next.startup_gate = prev.startup_gate;
             retry_queue.push_back(next);
             auto& entry = tracked[prev.pid];
             entry.creation_time = alive_ct;
+            entry.settled = false;
+            entry.queued = true;
+            entry.last_touch_tick = now;
+        }
+        if (work_event) SetEvent(work_event);
+        return true;
+    }
+
+    // Re-queues a candidate that is still in its startup gate. Unlike ScheduleTransientRetry the
+    // attempt counter and source are preserved, so the candidate is re-evaluated with the exact
+    // same policy/permission path once (hopefully) its initial thread has entered the message loop.
+    bool RequeueAfterStartupGate(const PendingCandidate& prev, uint64_t creation_time, DWORD delay_ms) noexcept {
+        const ULONGLONG now = GetTickCount64();
+        {
+            std::lock_guard<std::mutex> lock(queue_mutex);
+            if (retry_queue.size() >= 128) return false;
+            PendingCandidate next = prev;
+            if (creation_time != 0) next.creation_time = creation_time;
+            next.ready_tick = now + delay_ms;
+            retry_queue.push_back(next);
+            auto& entry = tracked[prev.pid];
+            if (creation_time != 0) entry.creation_time = creation_time;
             entry.settled = false;
             entry.queued = true;
             entry.last_touch_tick = now;
@@ -501,7 +539,7 @@ struct BrokerRuntime {
         return enqueued;
     }
 
-    void ProcessCandidate(const PendingCandidate& cand, HANDLE stop_evt) noexcept {
+    void ProcessCandidate(PendingCandidate cand, HANDLE stop_evt) noexcept {
         if (stop_evt && WaitForSingleObject(stop_evt, 0) == WAIT_OBJECT_0) {
             MarkTrackedResult(cand.pid, cand.creation_time, false);
             return;
@@ -541,6 +579,29 @@ struct BrokerRuntime {
                     }
                 } else {
                     Sleep(settle_wait);
+                }
+            }
+
+            // Startup readiness gate for new processes: never create a remote thread while the
+            // target's initial thread is still inside loader/CRT initialization. Wait (by
+            // re-queueing, so the worker keeps serving other candidates) until the initial
+            // thread is parked in its message loop, or until the bounded timeout elapses.
+            if (creation_time != 0) {
+                const uint64_t age_ms = ProcessAgeMs(creation_time);
+                if (age_ms >= kStartupReadyTimeoutMs) {
+                    cand.startup_gate = kStartupGateTimeout;
+                } else {
+                    const auto state = broker::ProbeProcessStartupState(cand.pid, gate_scratch);
+                    if (state == broker::ProcessStartupState::MessageLoopIdle) {
+                        cand.startup_gate = kStartupGateIdle;
+                    } else if (state == broker::ProcessStartupState::NotIdle) {
+                        const uint64_t remaining = static_cast<uint64_t>(kStartupReadyTimeoutMs) - age_ms;
+                        const DWORD delay = remaining < kStartupReadyPollMs
+                            ? static_cast<DWORD>(remaining) : kStartupReadyPollMs;
+                        if (delay > 0 && RequeueAfterStartupGate(cand, creation_time, delay)) return;
+                        cand.startup_gate = kStartupGateTimeout;
+                    }
+                    // Gone: fall through; InspectLiveProcess below reports the process invalid.
                 }
             }
         }
@@ -671,6 +732,7 @@ struct BrokerRuntime {
             {"remote_return", res.activate_result},
             {"already_loaded", res.already_loaded ? 1u : 0u},
             {"attempt", cand.attempt},
+            {"startup_gate", cand.startup_gate},
             {"detect_ms", cand.detect_ms},
             {"age_ms", ProcessAgeMs(creation_time)},
             {"refresh", cand.refresh_existing ? 1u : 0u},
