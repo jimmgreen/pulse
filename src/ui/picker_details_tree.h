@@ -29,6 +29,11 @@ public:
         root_ = root;
         allow_expansion_ = allow_expansion;
     }
+    // A flat (uncollapsed) details tree can follow an in-place root reorder
+    // without changing its revision: the list renderer keys its reflow
+    // animation on that revision.
+    bool Flat() const noexcept { return nodes_.empty(); }
+    void ReplaceRoot(const PickerListing& root) { root_ = root; }
     bool Expanded(std::wstring_view path) const { return nodes_.contains(Key(path)); }
     bool Toggle(std::wstring_view path) {
         const auto key = Key(path);
