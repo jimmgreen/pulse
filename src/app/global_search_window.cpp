@@ -92,6 +92,9 @@ constexpr float kSide = 216, kPreview = 318, kResizeBorder = 6;
 constexpr float kFieldLeft = 62, kFieldTop = 14, kFieldHeight = 44, kFieldRight = 70;
 constexpr float kBarRadius = 20, kSearchChipRadius = 10;
 constexpr uint64_t kPanelRevealMs = 120;
+// Results fade in over this window so a fast search that replaces rows
+// appears as a smooth cross-fade instead of a hard flash.
+constexpr uint64_t kResultFadeMs = 140;
 constexpr float kMinWidth = app::kSearchMinWidth, kMinHeight = app::kSearchMinHeight;
 constexpr float kDefaultWidth = app::kSearchDefaultWidth, kDefaultHeight = app::kSearchDefaultHeight;
 constexpr size_t kMaximumResults = 200;
@@ -171,6 +174,11 @@ struct GlobalSearchWindow::Impl {
     // line taller than the default field; everything below moves down by it.
     float grow = 0;
     bool bar_only = false, setting_query = false;
+    // Once a query has produced results the panel stays expanded while that
+    // query is being refined. Without this, each keystroke briefly empties
+    // the rows before the debounced search returns and the panel collapses to
+    // the thin bar and immediately opens again, which reads as flicker.
+    bool panel_pinned = false;
     uint64_t reveal_started = 0;
     std::wstring bar_notice;
     float notice_width = 0;
@@ -349,6 +357,10 @@ struct GlobalSearchWindow::Impl {
     wchar_t swallow_char = 0;
     uint64_t content_skipped_oversize = 0;
     bool stale = false, stale_content_mode = false;
+    // Smoothed weight of the stale (old-query) look: 0.55 while refining,
+    // gliding back to 1.0 when fresh results land so fast typing cross-fades
+    // instead of snapping between dimmed and normal rows.
+    float stale_alpha = 1.0f;
     bool showing_recent = false, keyboard_nav = false, preview_open = false, animations = true;
     std::vector<float> row_top;
     float content_height = 0, scroll = 0, scroll_target = 0, recent_block = 0;
@@ -702,6 +714,7 @@ struct GlobalSearchWindow::Impl {
     void Hide() {
         Trace("search_hide");
         activation.Hide();
+        panel_pinned = false;
         ClosePreview();
         if (result_menu_open) result_menu.Dismiss();
         Cancel();
@@ -789,6 +802,10 @@ struct GlobalSearchWindow::Impl {
         local_result = {}; network_result = {}; recycle_result = {}; providers = {};
         if (CountsKey() != counts_key) for (auto& item : scopes) item.counted = false;
         showing_recent = !HasSearchQuery();
+        // Pin the panel open only while refining an already-answered query
+        // (keep). A brand-new query, a cleared query, command mode or a
+        // calculation keep the original compact-until-results behaviour.
+        panel_pinned = keep;
         if (showing_recent) {
             FillRecent(); selected = rows.empty() ? -1 : 0;
             appear_start = 0;
@@ -1823,8 +1840,12 @@ struct GlobalSearchWindow::Impl {
         // Folded groups still have results. Browsing a folder also needs its
         // breadcrumb, even when the folder itself is empty.
         const bool browsing = !browse_folder.empty() && !content_mode && !command_mode;
-        const bool collapse = !browsing && (showing_recent ||
-            (!calculation && rows.empty() && merged_rows.empty()));
+        const bool has_content = browsing || calculation || !rows.empty() || !merged_rows.empty();
+        // panel_pinned is set in Changed() only while refining an answered
+        // query (keep). It survives the debounce gap so typing another
+        // character never collapses the list, but a fresh query, a cleared
+        // query or removed content still returns to the compact bar.
+        const bool collapse = showing_recent || (!panel_pinned && !has_content);
         std::wstring notice;
         if (collapse && HasSearchQuery() && !busy && !composing) {
             if (!error.empty()) notice = error;
@@ -3155,6 +3176,14 @@ struct GlobalSearchWindow::Impl {
         }
     }
     void DrawList(const Palette& p, uint64_t now) {
+        // Rows fade in when a fresh result set lands. stale rows (the old
+        // query still shown while refining) keep their dimmed look; the fade
+        // applies only to the new rows that just appeared.
+        float result_fade = 1.0f;
+        if (appear_start && animations && !ui::IsHighContrast() && !stale) {
+            const float t = static_cast<float>(now - appear_start) / static_cast<float>(kResultFadeMs);
+            if (t < 1.0f) result_fade = ui::motion::EaseOutCubic(std::max(0.0f, t));
+        }
         DrawResultBar(p);
         if (command_mode) {
             const float l = ListLeft() + 10, r = ListRight() - 10;
@@ -3230,10 +3259,10 @@ struct GlobalSearchWindow::Impl {
                 for (size_t i = group.start; i < group.start + group.count; ++i) {
                     float y = origin + row_top[i];
                     if (y + RowHeight() < top || y > bottom) continue;
-                    float alpha = 1.0f;
+                    float alpha = result_fade;
                     // Search results are actionable as soon as they arrive.
                     AddHot({lx, std::max(top, y), rx, std::min(bottom, y + RowHeight())}, HotRow, static_cast<int>(i));
-                    if (stale) alpha *= 0.45f;
+                    if (stale_alpha < 1.0f) alpha *= stale_alpha;
                     if (alpha > 0.01f) DrawRow(i, y, lx, rx, p, alpha);
                 }
             }
@@ -3426,7 +3455,15 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("target-ready");
                 const float dt = std::min(64.0f, static_cast<float>(now - last_tick)) / 1000.0f;
                 scroll += (scroll_target - scroll) * std::min(1.0f, dt * 18.0f);
                 if (std::fabs(scroll_target - scroll) < 0.5f) scroll = scroll_target;
-            } else scroll = scroll_target;
+                // Ease the stale weight toward its target so fast queries
+                // cross-fade rather than snap between dimmed and normal.
+                const float stale_target = stale ? 0.55f : 1.0f;
+                stale_alpha += (stale_target - stale_alpha) * std::min(1.0f, dt * 20.0f);
+                if (std::fabs(stale_target - stale_alpha) < 0.01f) stale_alpha = stale_target;
+            } else {
+                scroll = scroll_target;
+                stale_alpha = stale ? 0.55f : 1.0f;
+            }
             last_tick = now;
             target->BeginDraw(); target->Clear(D2D1::ColorF(0, 0.0f));
             const bool live = target.Get() == compositor.Dc();
@@ -3530,7 +3567,9 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("enddraw-done");
 PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
 #endif
             if (reveal_started) AdvanceReveal(ui::motion::NowMs());
-            const bool moving = reveal_started || plate_motion.Active(now) || scope_motion.Active(now) ||
+            const bool fading = appear_start && !stale && now - appear_start < kResultFadeMs + ui::motion::kSettleGraceMs;
+            const bool stale_easing = std::fabs(stale_alpha - (stale ? 0.55f : 1.0f)) >= 0.01f;
+            const bool moving = reveal_started || fading || stale_easing || plate_motion.Active(now) || scope_motion.Active(now) ||
                 std::fabs(scroll_target - scroll) >= 0.5f || busy || (!toast.empty() && now < toast_until + 20);
             if (moving && IsWindowVisible(hwnd) && !IsIconic(hwnd)) SetTimer(hwnd, kAnimationTimer, 10, nullptr);
             else KillTimer(hwnd, kAnimationTimer);
@@ -4165,6 +4204,7 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
         const RECT place = PlacementForMonitor(active_monitor, work_area);
         reveal_started = 0;
         bar_only = true;
+        panel_pinned = false;
         SetWindowPos(hwnd, HWND_NOTOPMOST, place.left, place.top, place.right - place.left, Px(Header()),
                      SWP_FRAMECHANGED | SWP_NOACTIVATE);
         Layout();
