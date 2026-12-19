@@ -66,6 +66,7 @@ target_link_libraries(pulse_dialog_com_hklm PUBLIC advapi32)
 add_library(pulse_dialog_broker_lib STATIC
     src/dialog_broker/deferred_cleanup.cpp
     src/dialog_broker/process_admission.cpp
+    src/dialog_broker/process_startup.cpp
     src/dialog_broker/etw_process_watcher.cpp
     src/dialog_broker/stub_injector.cpp)
 target_link_libraries(pulse_dialog_broker_lib PUBLIC pulse_dialog_bridge_state pulse_dialog_bridge_paths pulse_dialog_admin_trust advapi32 psapi)

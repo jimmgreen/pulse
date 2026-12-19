@@ -4,6 +4,7 @@
 #include "../common/dialog_com_hklm.h"
 #include "../dialog_broker/etw_process_watcher.h"
 #include "../dialog_broker/process_admission.h"
+#include "../dialog_broker/process_startup.h"
 #include "../dialog_broker/stub_injector.h"
 #include "../ipc/picker_transport.h"
 #include "../shell_bridge/dialog_core_abi.h"
@@ -93,6 +94,25 @@ int wmain(int argc, wchar_t** argv) {
         if (evt) {
             WaitForSingleObject(evt, 15000);
             CloseHandle(evt);
+        }
+        return 0;
+    }
+
+    // Child helper mode for the startup readiness gate: stays away from its message loop
+    // for `delay_ms`, then creates a hidden window and pumps messages until terminated.
+    if (argc >= 3 && _wcsicmp(argv[1], L"--message-loop-child") == 0) {
+        const DWORD delay_ms = static_cast<DWORD>(wcstoul(argv[2], nullptr, 10));
+        if (delay_ms > 0) Sleep(delay_ms);
+        WNDCLASSW wc{};
+        wc.lpfnWndProc = DefWindowProcW;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = L"PulseStartupGateChild";
+        RegisterClassW(&wc);
+        CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, nullptr, nullptr, wc.hInstance, nullptr);
+        MSG msg{};
+        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
         }
         return 0;
     }
@@ -506,6 +526,93 @@ int wmain(int argc, wchar_t** argv) {
                 check(false, "Spawn live child for QueryProcessCreationTime / EnumerateInteractiveProcessIds");
             }
             if (child_stop) CloseHandle(child_stop);
+        }
+
+        // Startup readiness gate: a brand-new process must not be considered injectable until its
+        // initial thread has finished startup and is parked in its message loop.
+        {
+            check(broker::IsMessageLoopIdleWaitState(5, 13) &&
+                      !broker::IsMessageLoopIdleWaitState(2, 13) &&
+                      !broker::IsMessageLoopIdleWaitState(5, 6) &&
+                      !broker::IsMessageLoopIdleWaitState(5, 15),
+                  "Startup idle classifier accepts only Waiting(5) with WaitReason WrUserRequest(13)");
+            std::vector<uint8_t> gate_scratch;
+            auto spawn_gate_child = [&](const std::wstring& args) {
+                std::wstring cmd = L"\"" + self + L"\" " + args;
+                STARTUPINFOW si{};
+                si.cb = sizeof(si);
+                PROCESS_INFORMATION pi{};
+                if (!CreateProcessW(self.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+                                    CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+                    pi.dwProcessId = 0;
+                }
+                return pi;
+            };
+            auto finish_gate_child = [](PROCESS_INFORMATION& pi, bool terminate) {
+                if (pi.dwProcessId == 0) return;
+                if (terminate) TerminateProcess(pi.hProcess, 0);
+                WaitForSingleObject(pi.hProcess, 5000);
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+            };
+
+            // (a) Child sleeps 600 ms before pumping messages: NotIdle while starting (and for at
+            // least most of the delay), then MessageLoopIdle once its window loop runs.
+            {
+                PROCESS_INFORMATION pi = spawn_gate_child(L"--message-loop-child 600");
+                bool saw_not_idle = false, saw_idle = false;
+                uint64_t idle_at_ms = 0;
+                if (pi.dwProcessId != 0) {
+                    const ULONGLONG t0 = GetTickCount64();
+                    for (;;) {
+                        const auto st = broker::ProbeProcessStartupState(pi.dwProcessId, gate_scratch);
+                        if (st == broker::ProcessStartupState::NotIdle) saw_not_idle = true;
+                        if (st == broker::ProcessStartupState::MessageLoopIdle) {
+                            saw_idle = true;
+                            idle_at_ms = GetTickCount64() - t0;
+                            break;
+                        }
+                        if (st == broker::ProcessStartupState::Gone || GetTickCount64() - t0 > 5000) break;
+                        Sleep(15);
+                    }
+                    std::printf("[INFO] startup gate (message loop child): saw_not_idle=%d saw_idle=%d idle_at_ms=%llu\n",
+                                saw_not_idle ? 1 : 0, saw_idle ? 1 : 0, static_cast<unsigned long long>(idle_at_ms));
+                    check(saw_not_idle && saw_idle && idle_at_ms >= 500 && idle_at_ms <= 5000,
+                          "Startup gate keeps a starting child NotIdle, then reports MessageLoopIdle once it pumps messages");
+                    finish_gate_child(pi, true);
+                } else {
+                    check(false, "Spawn --message-loop-child for startup gate test");
+                }
+            }
+
+            // (b) Child that blocks on an event and never pumps messages: never reports idle, and
+            // reports Gone once it has exited.
+            {
+                const std::wstring stop_name = L"Local\\PulseStartupGateStop-" + suffix;
+                HANDLE stop_evt = CreateEventW(nullptr, TRUE, FALSE, stop_name.c_str());
+                PROCESS_INFORMATION pi = spawn_gate_child(L"--sleep-child " + stop_name);
+                if (pi.dwProcessId != 0) {
+                    bool ever_idle = false, saw_not_idle = false;
+                    const ULONGLONG t0 = GetTickCount64();
+                    while (GetTickCount64() - t0 < 700) {
+                        const auto st = broker::ProbeProcessStartupState(pi.dwProcessId, gate_scratch);
+                        if (st == broker::ProcessStartupState::NotIdle) saw_not_idle = true;
+                        if (st == broker::ProcessStartupState::MessageLoopIdle) ever_idle = true;
+                        if (st == broker::ProcessStartupState::Gone) break;
+                        Sleep(20);
+                    }
+                    check(saw_not_idle && !ever_idle,
+                          "Startup gate never reports MessageLoopIdle for a process without a message loop");
+                    if (stop_evt) SetEvent(stop_evt);
+                    finish_gate_child(pi, false);
+                    const auto after_exit = broker::ProbeProcessStartupState(pi.dwProcessId, gate_scratch);
+                    check(after_exit == broker::ProcessStartupState::Gone,
+                          "Startup gate reports Gone for an exited PID");
+                } else {
+                    check(false, "Spawn --sleep-child for startup gate test");
+                }
+                if (stop_evt) CloseHandle(stop_evt);
+            }
         }
 
         // Read-only live-machine admission audit across real running interactive processes (zero injection).
