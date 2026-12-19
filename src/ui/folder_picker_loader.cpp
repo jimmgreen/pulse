@@ -21,6 +21,7 @@
 #include <cwchar>
 #include <shobjidl.h>
 #include <shlobj.h>
+#include <propkey.h>
 #include <wrl/client.h>
 #include <array>
 
@@ -113,6 +114,37 @@ DWORD ProbeFolder(const std::wstring& path, const std::function<bool()>& cancell
     return !queried && !error ? ERROR_READ_FAULT : error;
 }
 
+// Shell namespace rows carry the same size and modification time as disk
+// rows: the shared pane renderer and folder ordering read those from the
+// snapshot instead of re-querying the Shell for every frame.
+void ReadShellItemMetadata(IShellItem* item, const std::wstring& filesystem_path, bool folder,
+                           PickerEntry& entry) {
+    bool have_modified = false;
+    bool have_size = folder;
+    if (!filesystem_path.empty()) {
+        WIN32_FILE_ATTRIBUTE_DATA data{};
+        if (GetFileAttributesExW(NativePath(filesystem_path).c_str(), GetFileExInfoStandard, &data)) {
+            entry.modified = data.ftLastWriteTime;
+            have_modified = true;
+            if (!folder) {
+                entry.size = (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+                have_size = true;
+            }
+        }
+    }
+    if (!have_modified || !have_size) {
+        Microsoft::WRL::ComPtr<IShellItem2> item2;
+        if (SUCCEEDED(item->QueryInterface(IID_PPV_ARGS(&item2))) && item2) {
+            FILETIME modified{};
+            if (!have_modified && SUCCEEDED(item2->GetFileTime(PKEY_DateModified, &modified)))
+                entry.modified = modified;
+            ULONGLONG size = 0;
+            if (!have_size && SUCCEEDED(item2->GetUInt64(PKEY_Size, &size)))
+                entry.size = size;
+        }
+    }
+}
+
 // The main window's enumeration (fs::EnumerateDirectory) feeds both the
 // picker's own rows (filtering, validation, type-ahead) and the directory
 // snapshot the shared pane renderer draws, in one order.
@@ -156,8 +188,8 @@ PickerListing ReadShellListing(const std::wstring& path, PickerMode mode, const 
         if (FAILED(picker_shell::Name(item.Get(), SIGDN_DESKTOPABSOLUTEPARSING, entry.path))) continue;
         entry.shell_attributes = attributes;
         entry.kind = folder_item && (mode == PickerMode::Folder || !picker_shell::IsStream(attributes, options.native_options)) ? PickerEntryKind::Folder : PickerEntryKind::File;
+        std::wstring filesystem_path;
         if (attributes & SFGAO_FILESYSTEM) {
-            std::wstring filesystem_path;
             if (SUCCEEDED(picker_shell::Name(item.Get(), SIGDN_FILESYSPATH, filesystem_path))) {
                 const auto slash = filesystem_path.find_last_of(L"\\/");
                 entry.name = filesystem_path.substr(slash == filesystem_path.npos ? 0 : slash + 1);
@@ -175,10 +207,15 @@ PickerListing ReadShellListing(const std::wstring& path, PickerMode mode, const 
         const DWORD display_attributes = entry.kind == PickerEntryKind::Folder ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
         if (!PickerShowsEntry(display_attributes, entry.name, entry.archive ? PickerMode::Save : mode, options)) continue;
         if (!folder_item && !picker_shell::IsSelectable(attributes, false, options.native_options)) continue;
+        // entry.path may already have been replaced by the archive's disk
+        // path; keep the original file-system name for metadata lookups.
+        const std::wstring metadata_path = entry.archive ? entry.path : filesystem_path;
+        ReadShellItemMetadata(item.Get(), metadata_path, entry.kind == PickerEntryKind::Folder, entry);
         entry.source = rows->size();
         fs::DirEntry row; row.name = entry.name; row.full_path = entry.path;
         row.shell_id = entry.path; row.is_dir = entry.kind == PickerEntryKind::Folder;
         row.attrs = (row.is_dir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL) | visibility_attributes;
+        row.mtime = entry.modified; row.size = entry.size;
         rows->push_back(std::move(row)); listing.entries.push_back(std::move(entry));
     }
     if (cancelled()) { listing.error = ERROR_CANCELLED; listing.entries.clear(); return listing; }
