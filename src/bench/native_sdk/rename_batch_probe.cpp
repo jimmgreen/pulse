@@ -136,7 +136,7 @@ public:
     }
 
 private:
-    enum class Phase { Initial, Idle, Cancel, Confirm, VerifyRename, WaitRefresh, UndoCancel, UndoConfirm };
+    enum class Phase { Initial, Idle, Cancel, Confirm, VerifyRename, WaitRefresh, WaitUndoRetry, UndoCancel, UndoConfirm };
     Fixture fixture_;
     RenameBatch rename_;
     std::string log_;
@@ -144,6 +144,7 @@ private:
     std::atomic<bool> failed_{false};
     bool done_ = false;
     uint64_t task_ = 0, initial_revision_ = 0;
+    uint64_t stable_revision_ = 0, stable_view_ = 0, stable_since_ = 0;
     unsigned dialogs_ = 0;
     std::set<std::string> preview_ids_;
     std::jthread watcher_;
@@ -164,8 +165,8 @@ private:
         if (!IsPrivateDesktop()) { failed_ = true; return; }
         while (!stop.stop_requested() && !failed_) {
             const auto phase = phase_.load();
-            if (phase == Phase::Initial || phase == Phase::WaitRefresh) {
-                (void)Post([this, phase] { if (phase_ == phase) Ready(phase == Phase::WaitRefresh); });
+            if (phase == Phase::Initial || phase == Phase::WaitRefresh || phase == Phase::WaitUndoRetry) {
+                (void)Post([this, phase] { if (phase_ == phase) Ready(phase); });
             } else if (phase == Phase::VerifyRename) {
                 const bool valid = fixture_.CheckFiles(true) && (fixture_.mode != L"stale" || fixture_.Substitute());
                 phase_ = Phase::Idle;
@@ -198,19 +199,44 @@ private:
         }
     }
 
-    void Ready(bool undo) {
+    void Ready(Phase phase) {
+        const bool undo = phase != Phase::Initial;
         const auto folder = CurrentFolder();
-        if (!folder || folder->loading || folder->directory != fixture_.directory) return;
+        const auto reset = [this] { stable_view_ = stable_since_ = 0; };
+        if (!folder || folder->loading || folder->directory != fixture_.directory) {
+            reset();
+            return;
+        }
+        // A fresh read always allocates an opaque token. Re-read the held
+        // snapshot so that the host can invalidate it on a view change.
         ActionViewPage page;
-        if (Actions()->ViewRead(page) != PULSE_OK || page.total != 3 || page.items.size() != 3 ||
-            (undo && page.revision == initial_revision_)) return;
+        if (Actions()->ViewRead(page, stable_view_) != PULSE_OK || page.total != 3 || page.items.size() != 3 ||
+            (undo && page.revision == initial_revision_)) {
+            reset();
+            return;
+        }
         std::set<std::string> expected{undo ? "done-alpha.txt" : "alpha.txt", undo ? "已改名.txt" : "中文.txt", "keep.bin"};
         for (const auto& item : page.items)
-            if (item.Directory() || item.Reparse() || !expected.erase(item.name)) return;
+            if (item.Directory() || item.Reparse() || !expected.erase(item.name)) {
+                reset();
+                return;
+            }
+        // The first snapshot may be replaced by the final enumerator result.
+        // Begin the scenario only after the tested folder has settled. Never
+        // retry a failed rename, selection or undo operation.
+        const auto now = GetTickCount64();
+        if (!stable_since_ || stable_revision_ != folder->selection_revision || stable_view_ != page.revision) {
+            stable_view_ = page.revision;
+            stable_since_ = now;
+            stable_revision_ = folder->selection_revision;
+            return;
+        }
+        if (now - stable_since_ < 350) return;
+        reset();
         phase_ = Phase::Idle;
         if (undo) {
             Check(true, "refreshed host view includes both renamed files");
-            PreviewUndo(false);
+            PreviewUndo(phase == Phase::WaitUndoRetry);
             return;
         }
         initial_revision_ = page.revision;
@@ -287,7 +313,9 @@ private:
             if (!approve) {
                 if (!Check(result.status != PULSE_OK && result.error == "cancelled" && !result.task.task_id,
                            "host refusal yields no task")) return;
-                if (undo) PreviewUndo(true);
+                // A directory notification may replace the snapshot during the modal review.
+                // Wait for its view and selection before requesting a new independent plan.
+                if (undo) phase_ = Phase::WaitUndoRetry;
                 else if (fixture_.mode == L"retry") Preview(true);
                 else done_ = true;
                 return;

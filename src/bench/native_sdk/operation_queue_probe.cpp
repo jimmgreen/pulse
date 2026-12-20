@@ -40,7 +40,8 @@ public:
             return PULSE_OK;
         }
         if (!Check(status == PULSE_OK && !initial_, "subscribe without inline callbacks")) return PULSE_ERROR_STATE;
-        return OnFolderChange([this](const FolderContext&) { StartWhenReady(); });
+        // Context callbacks borrow their snapshot. Query it only after returning.
+        return OnFolderChange([this](const FolderContext&) { Post([this] { StartWhenReady(); }); });
     }
     void OnStop() override {
         events_.Reset();

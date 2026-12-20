@@ -11,6 +11,8 @@ from unittest.mock import patch
 import generate_native_catalog
 import bundle_native_sdk
 import test_native_sdk
+import check_docs_and_contracts
+import offline_manifest
 
 
 class NativeBundleTests(unittest.TestCase):
@@ -45,6 +47,17 @@ class NativeBundleTests(unittest.TestCase):
                          "sdk/native/samples/rename-selection/strings.tsv",
                          "sdk/native/samples/rename-selection/strings.gen.hpp",
                          "sdk/native/samples/rename-selection/README.md",
+                         "sdk/native/samples/archive-actions/CMakeLists.txt",
+                         "sdk/native/samples/archive-actions/manifest.json",
+                         "sdk/native/samples/archive-actions/plugin.cpp",
+                         "sdk/native/samples/archive-actions/strings.tsv",
+                         "sdk/native/samples/archive-actions/strings.gen.hpp",
+                         "sdk/native/samples/archive-actions/README.md",
+                         "sdk/native/include/pulse/menu_path.hpp",
+                         "sdk/native/include/pulse/folder_compare.hpp",
+                         "sdk/native/include/pulse/shortcut.hpp",
+                         "sdk/native/include/pulse/archive.hpp",
+                         "sdk/native/include/pulse/archive_protocol.hpp",
                          "sdk/native/include/pulse/rename.hpp",
                          "sdk/native/include/pulse/operation_queue.hpp",
                          "sdk/native/samples/archive/archive_reader.h",
@@ -98,6 +111,45 @@ class NativeBundleTests(unittest.TestCase):
             self.assertEqual(dev_help.returncode, 0, dev_help.stderr)
             with self.assertRaises(FileExistsError):
                 bundle_native_sdk.bundle(archive)
+
+    def test_release_guides_and_theme_examples_are_self_contained(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            bundle_native_sdk.bundle(work / "sdk.zip")
+            root = test_native_sdk.extract(work / "sdk.zip", work / "sdk")
+            self.assertEqual(check_docs_and_contracts.check_all(root)["errors"], [])
+            referenced = set()
+            for theme in bundle_native_sdk.THEME_EXAMPLES:
+                path = root / "examples/themes" / theme / "manifest.json"
+                validation = offline_manifest.validate_manifest_file(path)
+                self.assertTrue(validation["valid"], validation)
+                for asset, _ in offline_manifest.collect_manifest_assets(json.loads(path.read_bytes())):
+                    item = path.parent / asset
+                    self.assertTrue(item.is_file(), str(item))
+                    referenced.add(item.relative_to(root).as_posix())
+            self.assertEqual(referenced, set(bundle_native_sdk.THEME_ASSETS))
+            header = root / "docs/native-packages.md"
+            text = header.read_text(encoding="utf-8").replace("PULSE_SDK_PREVIEW = 0", "PULSE_SDK_PREVIEW = 3")
+            header.write_text(text.replace("`pulse.palette`", "`pulse.typo`"), encoding="utf-8")
+            (root / "examples/themes/tide/manifest.json").unlink()
+            issues = check_docs_and_contracts.check_all(root)["errors"]
+            self.assertTrue(any("Stale SDK release reference" in e for e in issues), issues)
+            self.assertTrue(any("stability tier list" in e for e in issues), issues)
+            self.assertTrue(any("Broken relative markdown link" in e and "tide" in e for e in issues), issues)
+
+    def test_missing_theme_asset_rejected_even_with_matching_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            bundle_native_sdk.bundle(work / "sdk.zip")
+            root = test_native_sdk.extract(work / "sdk.zip", work / "sdk")
+            index = root / "native-sdk-manifest.json"
+            metadata = json.loads(index.read_bytes())
+            for key in ("examples/themes/graphite/icons/file.svg", "examples/themes/tide/wall/tide.jpg"):
+                del metadata["files"][key]
+                (root / key).unlink()
+            index.write_text(json.dumps(metadata), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Missing theme example files"):
+                test_native_sdk.validate(root)
 
     def test_catalog_and_bundle_header_contracts_ignore_checkout_line_endings(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -259,7 +311,7 @@ class NativeBundleTests(unittest.TestCase):
 
     def test_native_discovery_no_authority(self):
         catalog = bundle_native_sdk.catalog()
-        self.assertEqual(catalog["sdkPreview"], 3)
+        self.assertEqual(catalog["sdkPreview"], 0)
         self.assertTrue(catalog["discovery"]["readOnly"])
         self.assertFalse(catalog["discovery"]["grantsExecution"])
         self.assertEqual(catalog["trust"], "trusted-in-process-not-sandboxed")
@@ -315,6 +367,7 @@ class NativeBundleTests(unittest.TestCase):
                 ("pulse.actions", "actions.h", 4, ["nav_back", "nav_forward", "nav_up", "nav_refresh", "tab_new", "tab_close_active", "tab_duplicate", "tab_activate", "tab_set_pinned", "tab_set_color", "tab_query_state", "set_layout", "pane_focus", "pane_query_state", "view_set_mode", "view_set_sort", "selection_select_all", "selection_invert", "selection_clear", "view_read", "view_reveal", "selection_apply", "workspace_read", "pane_read", "view_set_filter", "view_set_group", "workspace_subscribe", "workspace_unsubscribe"]),
                 ("pulse.decorators", "decorators.h", 1, ["register_item_decorator", "register_details_provider", "invalidate", "unregister"]),
                 ("pulse.sidebar", "sidebar.h", 1, ["register_section", "unregister_section", "upsert_item", "remove_item", "set_item_badge"]),
+                ("pulse.palette", "palette.h", 1, ["list", "invoke"]),
                 ("pulse.ai.tools", "ai_tools.h", 1, ["register_tool", "unregister_tool", "register_context_provider", "unregister_context_provider"]),
                 ("pulse.preview", "preview.h", 2, ["register_provider", "unregister_provider", "register_provider_v2", "set_states", "update_model"]),
                 ("pulse.tasks", "tasks.h", 1, ["create", "cancel", "get", "release"])):
@@ -325,7 +378,7 @@ class NativeBundleTests(unittest.TestCase):
                 self.assertEqual(interface["headerContract"]["text"], header.decode("utf-8"))
                 self.assertEqual(interface["operations"], operations)
                 self.assertEqual(interface["version"], expected_version)
-                self.assertEqual(interface["status"], "developer-preview")
+                self.assertEqual(interface["status"], "release")
         actions = next(item for item in catalog["interfaces"] if item["name"] == "pulse.actions")
         messaging = next(item for item in catalog["interfaces"] if item["name"] == "pulse.messaging")
         self.assertEqual(messaging["supportedVersions"], [
@@ -404,7 +457,7 @@ class NativeBundleTests(unittest.TestCase):
         self.assertEqual(data["headerContract"]["sha256"], hashlib.sha256(header).hexdigest())
         self.assertEqual(data["headerContract"]["text"], header.decode("utf-8"))
         self.assertEqual(data["version"], 1)
-        self.assertEqual(data["status"], "developer-preview")
+        self.assertEqual(data["status"], "release")
         self.assertEqual(data["operations"], ["register_provider", "unregister_provider", "bind", "unbind", "request", "publish"])
         self.assertEqual(data["requestOperations"], {"PULSE_UI_DATA_REFRESH": 0, "PULSE_UI_DATA_NEXT_PAGE": 1, "PULSE_UI_DATA_CANCEL": 2})
         self.assertEqual(data["pageStatuses"], {"PULSE_UI_DATA_LOADING": 0, "PULSE_UI_DATA_READY": 1, "PULSE_UI_DATA_ERROR": 2})
@@ -414,9 +467,12 @@ class NativeBundleTests(unittest.TestCase):
         self.assertEqual(data["limits"]["pageSizeMax"], 256)
         self.assertEqual(data["limits"]["displayedRows"], 4096)
         model = next(item for item in catalog["interfaces"] if item["name"] == "pulse.ui.model")
-        self.assertIn("non-null data_source", model["unavailable"])
-        self.assertIn("context.* bindings", model["unavailable"])
-        self.assertIn("non-null action.data_operation", model["unavailable"])
+        self.assertEqual(model["sources"]["context.directoryEntries"], ["context.read", "files.readCurrentDirectory"])
+        self.assertEqual(model["sources"]["context.transferTask"], ["operations.own"])
+        self.assertIn("context.selectionCount", model["bindings"]["context.read"])
+        self.assertIn("context.transferStatus", model["bindings"]["operations.own"])
+        self.assertEqual(model["dataOperations"], ["refresh", "nextPage", "retry", "cancel"])
+        self.assertIn("context.workflow", model["unavailable"])
 
     def test_compatibility_metadata_and_standalone_bundle_verifier(self):
         import verify_sdk_bundle
@@ -427,7 +483,7 @@ class NativeBundleTests(unittest.TestCase):
             compat = manifest["compatibility"]
             expected_version = (bundle_native_sdk.ROOT / "version.txt").read_text(encoding="utf-8").strip()
             self.assertEqual(compat["pulseVersion"], expected_version)
-            self.assertEqual(compat["sdkPreview"], 3)
+            self.assertEqual(compat["sdkPreview"], 0)
             self.assertEqual(compat["abiVersion"], 1)
             self.assertEqual(compat["architecture"], "windows-x64")
             self.assertEqual(compat["minWindowsBuild"], 10240)

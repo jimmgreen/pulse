@@ -1,0 +1,21 @@
+key	zh-CN	zh-TW	en
+Title	我的工作台	我的工作臺	My workbench
+Actions	浏览内置操作	瀏覽內建操作	Browse built-in actions
+Options	浏览 Pulse 设置	瀏覽 Pulse 設定	Browse Pulse settings
+Layout	切换单双窗格	切換單雙窗格	Toggle split view
+Selection	已选 {0} 项	已選 {0} 項	{0} selected
+Unavailable	当前无法执行，请重新打开工作台	目前無法執行，請重新開啟工作臺	Reopen the workbench and try again
+Changed	目录或选区已改变，请重新选择操作	目錄或選取範圍已變更，請重新選擇操作	The folder or selection changed. Choose an action again.
+Next	下一页	下一頁	Next page
+Previous	上一页	上一頁	Previous page
+FolderPanel	目录面板	目錄面板	Folder panel
+Filter	筛选文件名	篩選檔名	Filter names
+Refresh	刷新	重新整理	Refresh
+ShowCount	在状态栏显示已选数量	在狀態列顯示已選數量	Show selection count in the status bar
+SplitDirection	双窗格排列	雙窗格排列	Split view layout
+SideBySide	左右	左右	Side by side
+Stacked	上下	上下	Top and bottom
+SortOrder	目录面板排序	目錄面板排序	Folder panel order
+Ascending	名称升序	名稱遞增	Name A to Z
+Descending	名称降序	名稱遞減	Name Z to A
+ClickAction	点击已选数量时	按一下已選數量時	When clicking the selection count

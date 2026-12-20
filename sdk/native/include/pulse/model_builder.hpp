@@ -3,6 +3,7 @@
 #include "icons.h"
 #include "ui_model.h"
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -87,6 +88,18 @@ public:
     }
 };
 class ModelTree;
+// Copied, owning description for an owner-window data source.
+struct ModelDataSource {
+    std::string source = "context.directoryEntries";
+    uint32_t pageSize = 64;
+    std::string filter, sort, status, error, progress;
+    static ModelDataSource Transfer() {
+        ModelDataSource out;
+        out.source = "context.transferTask";
+        out.pageSize = 1;
+        return out;
+    }
+};
 class ModelNode {
     friend class ModelTree;
     uint32_t type_; std::string id_;
@@ -98,6 +111,22 @@ class ModelNode {
     std::vector<ModelColumn> columns_; std::vector<ModelRow> rows_;
     std::vector<ModelMenuItem> menu_;
     bool children_set_ = false, options_set_ = false, columns_set_ = false, rows_set_ = false, menu_set_ = false;
+    // Keep descriptors off the stack for ordinary controls. Construct the
+    // views only after the owning strings reach their final address.
+    struct OwnedSource {
+        ModelDataSource fields;
+        PulseUiModelDataSource view{};
+        explicit OwnedSource(ModelDataSource source) : fields(std::move(source)) {
+            const auto opt = [](const std::string& key) {
+                return key.empty() ? PulseUiModelString{} : PulseUiModelString{1, View(key)};
+            };
+            view = {sizeof(view), View(fields.source), {1, fields.pageSize}, opt(fields.filter),
+                    opt(fields.sort), opt(fields.status), opt(fields.error), opt(fields.progress)};
+        }
+        OwnedSource(const OwnedSource&) = delete;
+        OwnedSource& operator=(const OwnedSource&) = delete;
+    };
+    std::shared_ptr<const OwnedSource> source_;
     mutable PulseUiModelNode built_{};
     mutable std::vector<PulseUiModelNode> child_views_;
     mutable std::vector<PulseStringView> option_views_;
@@ -116,6 +145,8 @@ public:
     ModelNode& Children(std::vector<ModelNode> values) { children_ = std::move(values); children_set_ = true; return *this; }
     ModelNode& Options(std::vector<std::string> values) { options_ = std::move(values); options_set_ = true; return *this; }
     ModelNode& DataColumns(std::vector<ModelColumn> values) { columns_ = std::move(values); columns_set_ = true; return *this; }
+    ModelNode& HostBinding(std::string key) { return String(&PulseUiModelNode::binding, std::move(key)); }
+    ModelNode& DataSource(ModelDataSource source) { source_ = std::make_shared<OwnedSource>(std::move(source)); return *this; }
     ModelNode& Rows(std::vector<ModelRow> values) { rows_ = std::move(values); rows_set_ = true; return *this; }
     ModelNode& Menu(std::vector<ModelMenuItem> values) { menu_ = std::move(values); menu_set_ = true; return *this; }
     // Presentation carried in PulseUiModelTree::extras (ModelTree collects them by node ID).
@@ -345,6 +376,7 @@ public:
         if (children_set_) built_.children = {1, child_views_.data(), static_cast<uint32_t>(child_views_.size())};
         if (options_set_) built_.options = {1, option_views_.data(), static_cast<uint32_t>(option_views_.size())};
         if (columns_set_) built_.data_columns = {1, column_views_.data(), static_cast<uint32_t>(column_views_.size())};
+        if (source_) built_.data_source = &source_->view;
         if (rows_set_) built_.rows = {1, row_views_.data(), static_cast<uint32_t>(row_views_.size())};
         if (menu_set_) built_.menu = {1, menu_views_.data(), static_cast<uint32_t>(menu_views_.size())};
         return built_;
@@ -352,6 +384,10 @@ public:
 };
 class ModelTree {
     ModelNode root_; std::vector<std::pair<std::string, std::string>> states_; std::vector<std::string> commands_;
+    struct Operation { std::string id, target, operation; };
+    std::vector<Operation> operations_;
+    mutable std::vector<PulseUiModelDataOperation> operation_views_;
+    mutable std::vector<PulseUiModelAction> action_views_;
     mutable PulseUiModelTree built_{};
     mutable std::vector<PulseUiState> state_views_; mutable std::vector<PulseStringView> command_views_;
     mutable std::vector<PulseUiModelNodeExtra> extra_views_;
@@ -373,9 +409,27 @@ public:
         for (auto& state : states_) if (state.first == key) { state.second = std::move(value); return *this; }
         states_.emplace_back(std::move(key), std::move(value)); return *this;
     }
+    ModelTree& DataAction(std::string id, std::string target, std::string operation) {
+        operations_.push_back({std::move(id), std::move(target), std::move(operation)});
+        return *this;
+    }
     ModelTree& Command(std::string id) { commands_.push_back(std::move(id)); return *this; }
     const PulseUiModelTree& Build() const {
         built_ = {}; built_.size = sizeof(built_); built_.root = &root_.Build();
+        operation_views_.clear();
+        operation_views_.reserve(operations_.size());
+        action_views_.clear();
+        action_views_.reserve(operations_.size());
+        for (const auto& op : operations_) {
+            operation_views_.push_back({sizeof(PulseUiModelDataOperation), View(op.target), View(op.operation)});
+            PulseUiModelAction action{};
+            action.size = sizeof(action);
+            action.id = View(op.id);
+            action.data_operation = &operation_views_.back();
+            action_views_.push_back(action);
+        }
+        built_.action_count = static_cast<uint32_t>(action_views_.size());
+        built_.actions = action_views_.empty() ? nullptr : action_views_.data();
         state_views_.clear(); for (const auto& [key, value] : states_) state_views_.push_back({View(key), View(value)});
         command_views_.clear(); for (const auto& command : commands_) command_views_.push_back(View(command));
         built_.states = state_views_.data(); built_.state_count = static_cast<uint32_t>(state_views_.size());

@@ -96,8 +96,10 @@ typedef struct PulseUiModelValidation {
     PulseUiModelInt min_length, max_length;
     PulseStringView message;
 } PulseUiModelValidation;
-/* Reserved actual UiTree provider shape. Non-null data_source is UNAVAILABLE until
-   owner-scoped provider/resolver integration is implemented; no fake static fallback. */
+/* Release host panels: context.directoryEntries reads a snapshot of the
+   current directory (context.read + files.readCurrentDirectory); context.transferTask
+   reads only this caller's transfer (operations.own). Detached/preview models
+   without an owner return UNAVAILABLE. All descriptor data is copied. */
 typedef struct PulseUiModelDataSource {
     uint32_t size;
     PulseStringView source;
@@ -183,7 +185,7 @@ typedef struct PulseUiModelAction {
     const PulseUiState* updates;
     uint32_t update_count;
     PulseUiModelStrings validate;
-    const PulseUiModelDataOperation* data_operation; /* Non-null returns UNAVAILABLE. */
+    const PulseUiModelDataOperation* data_operation; /* refresh, nextPage, retry or cancel for a declared source. */
 } PulseUiModelAction;
 /* Optional per-node presentation, keyed by node ID (<=384 entries, IDs unique and present in the tree).
    Kept beside the node records so PulseUiModelNode arrays never change stride.
@@ -230,7 +232,9 @@ typedef struct PulseUiModelV1 {
        Updates validate atomically, retain existing state keys and registrations by command ID.
        callback's string argument is command ID (including menu/close/filter/sort/row),
        not node ID. Local actions mutate state and never invoke native callbacks.
-       context.* bindings are UNAVAILABLE until an owner resolver is connected. */
+       Owner panels resolve context.directory, context.selectionCount,
+       context.selectionName and context.viewMode with context.read, and
+       context.transferStatus with operations.own. */
 } PulseUiModelV1;
 #pragma pack(pop)
 #ifdef __cplusplus

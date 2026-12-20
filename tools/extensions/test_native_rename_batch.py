@@ -7,11 +7,6 @@ import stat
 import subprocess
 import uuid
 
-import win32con
-import win32event
-import win32process
-import win32service
-
 
 INPUT = {"alpha.txt": b"alpha\n", "中文.txt": b"second\n", "keep.bin": b"untouched\n"}
 RENAMES = {"alpha.txt": "done-alpha.txt", "中文.txt": "已改名.txt"}
@@ -42,6 +37,11 @@ def verify(fixture, mode, before, replacement):
 
 
 def run_case(pulse, plugin, root, mode):
+    import win32con
+    import win32event
+    import win32process
+    import win32service
+
     root.mkdir()
     profile, fixture, temp = root / "profile", root / "fixture", root / "temp"
     for directory in (profile, fixture, temp):
@@ -69,7 +69,7 @@ def run_case(pulse, plugin, root, mode):
     (profile / name).touch(exist_ok=False)
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith("PULSE_")}
     env.update(PULSE_TEST_DATA_DIR=str(profile), PULSE_TEST_RENAME_MODE=mode, PULSE_TEST_HIDDEN_SHOT="1",
-               PULSE_TEST_RENAME_DESKTOP=name, PULSE_TEST_SHOT_SETTLE_MS="5000", TEMP=str(temp), TMP=str(temp))
+               PULSE_TEST_RENAME_DESKTOP=name, PULSE_TEST_SHOT_SETTLE_MS="10000", TEMP=str(temp), TMP=str(temp))
     command = [pulse, "--test-instance", "--extension-manifest", manifest,
                "--extension-native", plugin, "--shot", root / "frame.png", fixture]
     desktop = win32service.CreateDesktop(name, 0, win32con.GENERIC_ALL, None)

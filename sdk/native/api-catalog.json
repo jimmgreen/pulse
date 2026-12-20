@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "id": "pulse.native-sdk",
   "abiVersion": 1,
-  "status": "developer-preview",
+  "status": "release",
   "delivery": "source-only",
   "architecture": "windows-x64",
   "entrypoint": "PulsePluginEntryV1",
@@ -31,7 +31,7 @@
       "name": "pulse.files",
       "version": 2,
       "header": "include/pulse/files.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         {
           "name": "current_directory",
@@ -134,7 +134,7 @@
       "name": "pulse.resources",
       "version": 1,
       "header": "include/pulse/resources.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         {
           "name": "stat",
@@ -187,7 +187,7 @@
       "name": "pulse.ui.events",
       "version": 1,
       "header": "include/pulse/ui_events.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "subscribe_state",
         "unsubscribe"
@@ -217,7 +217,7 @@
       "name": "pulse.dispatch",
       "version": 1,
       "header": "include/pulse/dispatch.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "post",
         "cancel"
@@ -240,7 +240,7 @@
       "name": "pulse.ui.model",
       "version": 1,
       "header": "include/pulse/ui_model.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "create",
         "update",
@@ -411,8 +411,8 @@
         }
       ],
       "headerContract": {
-        "sha256": "e001b3af2fc79ca3d1db35e71ff056590e239b2da51e7ac8449224b5486971cc",
-        "text": "#ifndef PULSE_NATIVE_UI_MODEL_H\n#define PULSE_NATIVE_UI_MODEL_H\n#include \"ui.h\"\n#include <stddef.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n#pragma pack(push, 8)\n#define PULSE_UI_MODEL_INTERFACE \"pulse.ui.model\"\n#define PULSE_UI_MODEL_VERSION 1u\n/* General-purpose controls backed by the existing renderer. All borrowed arrays/strings are\n   copied synchronously. Optional fields use present=0/1; absent preserves host defaults.\n   UTF-8 byte budget 262144 (string max 4096); nodes 384/depth 12; states 128 (batch 64);\n   commands 256; actions 64; menus 128/depth 4; total data rows 4096/depth 8.\n   This C ABI uses the same property semantics as the existing UiTree contract.\n   Structure submission uses a temporary in-memory DOM for shared validation, never\n   JSON text serialization/parsing. High-frequency set_states remains typed directly. */\ntypedef struct PulseUiModelString { uint32_t present; PulseStringView value; } PulseUiModelString;\ntypedef struct PulseUiModelBool { uint32_t present; uint32_t value; } PulseUiModelBool;\ntypedef struct PulseUiModelInt { uint32_t present; int64_t value; } PulseUiModelInt;\ntypedef struct PulseUiModelStrings { uint32_t present; const PulseStringView* data; uint32_t count; } PulseUiModelStrings;\nenum {\n    PULSE_UI_MODEL_STACK = 0,\n    PULSE_UI_MODEL_GRID = 1,\n    PULSE_UI_MODEL_GROUP = 2,\n    PULSE_UI_MODEL_SCROLL_VIEW = 3,\n    PULSE_UI_MODEL_TEXT = 4,\n    PULSE_UI_MODEL_BUTTON = 5,\n    PULSE_UI_MODEL_TEXT_INPUT = 6,\n    PULSE_UI_MODEL_CHECKBOX = 7,\n    PULSE_UI_MODEL_SELECT = 8,\n    PULSE_UI_MODEL_PROGRESS = 9,\n    PULSE_UI_MODEL_DIVIDER = 10,\n    PULSE_UI_MODEL_TABS = 11,\n    PULSE_UI_MODEL_TAB = 12,\n    PULSE_UI_MODEL_LIST = 13,           /* Inline single-choice list: options + index state. */\n    PULSE_UI_MODEL_SWITCH = 14,\n    PULSE_UI_MODEL_RADIO = 15,\n    PULSE_UI_MODEL_SLIDER = 16,\n    PULSE_UI_MODEL_SEGMENTED = 17,\n    PULSE_UI_MODEL_BADGE = 18,\n    PULSE_UI_MODEL_TAG = 19,\n    PULSE_UI_MODEL_INFO_BAR = 20,\n    PULSE_UI_MODEL_SPLIT_BUTTON = 21,\n    PULSE_UI_MODEL_MENU_BUTTON = 22,\n    PULSE_UI_MODEL_SIDEBAR_ITEM = 23,   /* Navigation row: text, glyph, detail, badge_text, selected, command. */\n    PULSE_UI_MODEL_BREADCRUMB = 24,     /* Path segment: text, glyph, current, separator, command. */\n    PULSE_UI_MODEL_EMPTY_STATE = 25,\n    PULSE_UI_MODEL_VIRTUAL_LIST = 26,\n    PULSE_UI_MODEL_TREE = 27,\n    PULSE_UI_MODEL_DATA_TABLE = 28,\n    PULSE_UI_MODEL_COMMAND_SEARCH = 30, /* Search box: text label, placeholder, keycap, state, validation. */\n    PULSE_UI_MODEL_SPLIT_PANE = 31,\n    PULSE_UI_MODEL_SIDEBAR_SECTION = 32, /* Collapsible section: text, glyph, boolean state, children. */\n    PULSE_UI_MODEL_FILE_ROW = 35,       /* File-style row: text, glyph, modified, file_type, file_size, status. */\n    PULSE_UI_MODEL_STATUS_BAR = 38,     /* Footer strip: text (left), center_text, right_text, ready. */\n    PULSE_UI_MODEL_CANVAS = 41,\n    PULSE_UI_MODEL_OPTION_CARD = 42,\n    PULSE_UI_MODEL_SETTINGS_ROW = 43,\n    PULSE_UI_MODEL_IMAGE = 44,\n    PULSE_UI_MODEL_MENU_PREVIEW = 45,\n    /* Reserved holes are invalid types; COUNT is the numeric range upper bound. */\n    PULSE_UI_MODEL_COUNT = 46\n};\ntypedef struct PulseUiModelMenuItem PulseUiModelMenuItem;\ntypedef struct PulseUiModelMenus { uint32_t present; const PulseUiModelMenuItem* data; uint32_t count; } PulseUiModelMenus;\nstruct PulseUiModelMenuItem {\n    uint32_t size;\n    PulseUiModelString id, text, command, glyph, shortcut;\n    PulseUiModelBool enabled, checked, separator;\n    PulseUiModelMenus children;\n    /* Appended in preview 3.1; records sized up to `children` stay valid and leave these absent.\n       menuPreview only. detail: second caption line (the row grows to 40 DIP). group: top-level caption of\n       a tinted item group; consecutive items with the same caption share one band (a lone item with\n       children shows them on an accent rail). primary: semibold label for the group's main action. */\n    PulseUiModelString detail, group;\n    PulseUiModelBool primary;\n};\n/* Size of a PulseUiModelMenuItem record written before detail/group/primary were appended. */\n#define PULSE_UI_MODEL_MENU_ITEM_SIZE_V1 ((uint32_t)offsetof(PulseUiModelMenuItem, detail))\ntypedef struct PulseUiModelRow PulseUiModelRow;\ntypedef struct PulseUiModelRows { uint32_t present; const PulseUiModelRow* data; uint32_t count; } PulseUiModelRows;\nstruct PulseUiModelRow {\n    uint32_t size;\n    PulseStringView id;\n    PulseUiModelString text, glyph, command;\n    PulseUiModelStrings cells;\n    PulseUiModelRows children;\n    PulseUiModelBool expanded, enabled;\n};\ntypedef struct PulseUiModelColumn { uint32_t size; PulseStringView id, text; PulseUiModelInt width; } PulseUiModelColumn;\ntypedef struct PulseUiModelColumns { uint32_t present; const PulseUiModelColumn* data; uint32_t count; } PulseUiModelColumns;\ntypedef struct PulseUiModelValidation {\n    uint32_t size;\n    PulseUiModelBool required;\n    PulseUiModelInt min_length, max_length;\n    PulseStringView message;\n} PulseUiModelValidation;\n/* Reserved actual UiTree provider shape. Non-null data_source is UNAVAILABLE until\n   owner-scoped provider/resolver integration is implemented; no fake static fallback. */\ntypedef struct PulseUiModelDataSource {\n    uint32_t size;\n    PulseStringView source;\n    PulseUiModelInt page_size;\n    PulseUiModelString filter_state, sort_state, status_state, error_state, progress_state;\n} PulseUiModelDataSource;\ntypedef struct PulseUiModelNode PulseUiModelNode;\ntypedef struct PulseUiModelNodes { uint32_t present; const PulseUiModelNode* data; uint32_t count; } PulseUiModelNodes;\nstruct PulseUiModelNode {\n    uint32_t size, type;\n    PulseStringView id;\n    PulseUiModelString text;\n    PulseUiModelString command;\n    PulseUiModelString binding;\n    PulseUiModelString state;\n    PulseUiModelString orientation;\n    PulseUiModelString placeholder;\n    PulseUiModelString glyph;\n    PulseUiModelString keycap;\n    PulseUiModelString detail;\n    PulseUiModelString message;\n    PulseUiModelString color;\n    PulseUiModelString close_command;\n    PulseUiModelString enabled_binding;\n    PulseUiModelString visible_binding;\n    PulseUiModelString role;\n    PulseUiModelString alignment;\n    PulseUiModelString badge_text;\n    PulseUiModelString status;\n    PulseUiModelString trailing_glyph;\n    PulseUiModelString summary;\n    PulseUiModelString filter_text;\n    PulseUiModelString filter_command;\n    PulseUiModelString sort_command;\n    PulseUiModelString modified;\n    PulseUiModelString file_type;\n    PulseUiModelString file_size;\n    PulseUiModelString helper;\n    PulseUiModelString count_label;\n    PulseUiModelString action_text;\n    PulseUiModelString center_text;\n    PulseUiModelString right_text;\n    PulseUiModelString kind;\n    PulseUiModelBool checked;\n    PulseUiModelBool enabled;\n    PulseUiModelBool visible;\n    PulseUiModelBool icon_only;\n    PulseUiModelBool bordered;\n    PulseUiModelBool selected;\n    PulseUiModelBool current;\n    PulseUiModelBool separator;\n    PulseUiModelBool dot;\n    PulseUiModelBool move_intent;\n    PulseUiModelBool expanded;\n    PulseUiModelBool cut;\n    PulseUiModelBool missing;\n    PulseUiModelBool ready;\n    PulseUiModelInt value;\n    PulseUiModelInt columns;\n    PulseUiModelInt gap;\n    PulseUiModelInt min_height;\n    PulseUiModelInt min_width;\n    PulseUiModelInt max_width;\n    PulseUiModelInt max_height;\n    PulseUiModelInt flex;\n    PulseUiModelInt stops;\n    PulseUiModelInt item_count;\n    PulseUiModelInt capacity;\n    PulseUiModelInt free_bytes;\n    PulseUiModelInt total_bytes;\n    PulseUiModelNodes children;\n    PulseUiModelStrings options, tag_colors;\n    PulseUiModelMenus menu, actions;\n    PulseUiModelRows rows;\n    PulseUiModelColumns data_columns; /* DataTable columns; integer columns belongs to Grid. */\n    const PulseUiModelValidation* validation;\n    const PulseUiModelDataSource* data_source;\n};\ntypedef struct PulseUiModelDataOperation { uint32_t size; PulseStringView target, operation; } PulseUiModelDataOperation;\ntypedef struct PulseUiModelAction {\n    uint32_t size;\n    PulseStringView id;\n    const PulseUiState* updates;\n    uint32_t update_count;\n    PulseUiModelStrings validate;\n    const PulseUiModelDataOperation* data_operation; /* Non-null returns UNAVAILABLE. */\n} PulseUiModelAction;\n/* Optional per-node presentation, keyed by node ID (<=384 entries, IDs unique and present in the tree).\n   Kept beside the node records so PulseUiModelNode arrays never change stride.\n   padding: Stack/Grid/Group inner inset in DIP 0..48 (bordered Group default 16x12).\n   tooltip: hover text (<=256 UTF-8 bytes) for any non-container control.\n   pointer_state: Canvas only; a declared state key the host writes on pointer input in viewBox units:\n   \"move X Y\", \"leave\", then \"click X Y\" before the canvas command callback. */\ntypedef struct PulseUiModelNodeExtra {\n    uint32_t size;\n    PulseStringView node;\n    PulseUiModelInt padding;\n    PulseUiModelString tooltip;\n    PulseUiModelString pointer_state;\n} PulseUiModelNodeExtra;\ntypedef struct PulseUiModelTree {\n    uint32_t size;\n    const PulseUiModelNode* root;\n    const PulseUiState* states;\n    uint32_t state_count;\n    const PulseUiModelAction* actions;\n    uint32_t action_count;\n    const PulseStringView* commands; /* Declared native callback IDs, <=256; separate from local actions. */\n    uint32_t command_count;\n    /* Appended fields: set size = PULSE_UI_MODEL_TREE_SIZE_V1 when unused so earlier hosts accept the tree. */\n    const PulseUiModelNodeExtra* extras;\n    uint32_t extra_count;\n} PulseUiModelTree;\n#define PULSE_UI_MODEL_TREE_SIZE_V1 ((uint32_t)offsetof(PulseUiModelTree, extras))\ntypedef struct PulseUiModelV1 {\n    uint32_t size, version;\n    void* context;\n    PulseStatus (PULSE_CALL *create)(void*, PulseStringView title, const PulseUiModelTree*, uint64_t* panel);\n    PulseStatus (PULSE_CALL *update)(void*, uint64_t panel, const PulseUiModelTree*);\n    PulseStatus (PULSE_CALL *subscribe_command)(void*, uint64_t panel, PulseStringView command,\n        PulseUiClickFn callback, void* user, uint64_t* subscription);\n    PulseStatus (PULSE_CALL *set_states)(void*, uint64_t panel, const PulseUiState*, uint32_t count);\n    /* needed excludes terminator. Null buffer/capacity 0 queries size. No partial copy. */\n    PulseStatus (PULSE_CALL *get_state)(void*, uint64_t panel, PulseStringView key, char* buffer,\n        uint32_t capacity, uint32_t* needed);\n    PulseStatus (PULSE_CALL *unsubscribe)(void*, uint64_t subscription);\n    PulseStatus (PULSE_CALL *close)(void*, uint64_t panel);\n    /* Callback user pointers belong to the plugin; unsubscribe/close invalidate them synchronously.\n       Panel/subscription IDs are never reused. No exception may cross this ABI.\n       Updates validate atomically, retain existing state keys and registrations by command ID.\n       callback's string argument is command ID (including menu/close/filter/sort/row),\n       not node ID. Local actions mutate state and never invoke native callbacks.\n       context.* bindings are UNAVAILABLE until an owner resolver is connected. */\n} PulseUiModelV1;\n#pragma pack(pop)\n#ifdef __cplusplus\n}\n#endif\n#endif\n"
+        "sha256": "123195f5380f145cd9ca261dbe9dd7721b72c54cd3d87abd1ed1ccb4a66826ec",
+        "text": "#ifndef PULSE_NATIVE_UI_MODEL_H\n#define PULSE_NATIVE_UI_MODEL_H\n#include \"ui.h\"\n#include <stddef.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n#pragma pack(push, 8)\n#define PULSE_UI_MODEL_INTERFACE \"pulse.ui.model\"\n#define PULSE_UI_MODEL_VERSION 1u\n/* General-purpose controls backed by the existing renderer. All borrowed arrays/strings are\n   copied synchronously. Optional fields use present=0/1; absent preserves host defaults.\n   UTF-8 byte budget 262144 (string max 4096); nodes 384/depth 12; states 128 (batch 64);\n   commands 256; actions 64; menus 128/depth 4; total data rows 4096/depth 8.\n   This C ABI uses the same property semantics as the existing UiTree contract.\n   Structure submission uses a temporary in-memory DOM for shared validation, never\n   JSON text serialization/parsing. High-frequency set_states remains typed directly. */\ntypedef struct PulseUiModelString { uint32_t present; PulseStringView value; } PulseUiModelString;\ntypedef struct PulseUiModelBool { uint32_t present; uint32_t value; } PulseUiModelBool;\ntypedef struct PulseUiModelInt { uint32_t present; int64_t value; } PulseUiModelInt;\ntypedef struct PulseUiModelStrings { uint32_t present; const PulseStringView* data; uint32_t count; } PulseUiModelStrings;\nenum {\n    PULSE_UI_MODEL_STACK = 0,\n    PULSE_UI_MODEL_GRID = 1,\n    PULSE_UI_MODEL_GROUP = 2,\n    PULSE_UI_MODEL_SCROLL_VIEW = 3,\n    PULSE_UI_MODEL_TEXT = 4,\n    PULSE_UI_MODEL_BUTTON = 5,\n    PULSE_UI_MODEL_TEXT_INPUT = 6,\n    PULSE_UI_MODEL_CHECKBOX = 7,\n    PULSE_UI_MODEL_SELECT = 8,\n    PULSE_UI_MODEL_PROGRESS = 9,\n    PULSE_UI_MODEL_DIVIDER = 10,\n    PULSE_UI_MODEL_TABS = 11,\n    PULSE_UI_MODEL_TAB = 12,\n    PULSE_UI_MODEL_LIST = 13,           /* Inline single-choice list: options + index state. */\n    PULSE_UI_MODEL_SWITCH = 14,\n    PULSE_UI_MODEL_RADIO = 15,\n    PULSE_UI_MODEL_SLIDER = 16,\n    PULSE_UI_MODEL_SEGMENTED = 17,\n    PULSE_UI_MODEL_BADGE = 18,\n    PULSE_UI_MODEL_TAG = 19,\n    PULSE_UI_MODEL_INFO_BAR = 20,\n    PULSE_UI_MODEL_SPLIT_BUTTON = 21,\n    PULSE_UI_MODEL_MENU_BUTTON = 22,\n    PULSE_UI_MODEL_SIDEBAR_ITEM = 23,   /* Navigation row: text, glyph, detail, badge_text, selected, command. */\n    PULSE_UI_MODEL_BREADCRUMB = 24,     /* Path segment: text, glyph, current, separator, command. */\n    PULSE_UI_MODEL_EMPTY_STATE = 25,\n    PULSE_UI_MODEL_VIRTUAL_LIST = 26,\n    PULSE_UI_MODEL_TREE = 27,\n    PULSE_UI_MODEL_DATA_TABLE = 28,\n    PULSE_UI_MODEL_COMMAND_SEARCH = 30, /* Search box: text label, placeholder, keycap, state, validation. */\n    PULSE_UI_MODEL_SPLIT_PANE = 31,\n    PULSE_UI_MODEL_SIDEBAR_SECTION = 32, /* Collapsible section: text, glyph, boolean state, children. */\n    PULSE_UI_MODEL_FILE_ROW = 35,       /* File-style row: text, glyph, modified, file_type, file_size, status. */\n    PULSE_UI_MODEL_STATUS_BAR = 38,     /* Footer strip: text (left), center_text, right_text, ready. */\n    PULSE_UI_MODEL_CANVAS = 41,\n    PULSE_UI_MODEL_OPTION_CARD = 42,\n    PULSE_UI_MODEL_SETTINGS_ROW = 43,\n    PULSE_UI_MODEL_IMAGE = 44,\n    PULSE_UI_MODEL_MENU_PREVIEW = 45,\n    /* Reserved holes are invalid types; COUNT is the numeric range upper bound. */\n    PULSE_UI_MODEL_COUNT = 46\n};\ntypedef struct PulseUiModelMenuItem PulseUiModelMenuItem;\ntypedef struct PulseUiModelMenus { uint32_t present; const PulseUiModelMenuItem* data; uint32_t count; } PulseUiModelMenus;\nstruct PulseUiModelMenuItem {\n    uint32_t size;\n    PulseUiModelString id, text, command, glyph, shortcut;\n    PulseUiModelBool enabled, checked, separator;\n    PulseUiModelMenus children;\n    /* Appended in preview 3.1; records sized up to `children` stay valid and leave these absent.\n       menuPreview only. detail: second caption line (the row grows to 40 DIP). group: top-level caption of\n       a tinted item group; consecutive items with the same caption share one band (a lone item with\n       children shows them on an accent rail). primary: semibold label for the group's main action. */\n    PulseUiModelString detail, group;\n    PulseUiModelBool primary;\n};\n/* Size of a PulseUiModelMenuItem record written before detail/group/primary were appended. */\n#define PULSE_UI_MODEL_MENU_ITEM_SIZE_V1 ((uint32_t)offsetof(PulseUiModelMenuItem, detail))\ntypedef struct PulseUiModelRow PulseUiModelRow;\ntypedef struct PulseUiModelRows { uint32_t present; const PulseUiModelRow* data; uint32_t count; } PulseUiModelRows;\nstruct PulseUiModelRow {\n    uint32_t size;\n    PulseStringView id;\n    PulseUiModelString text, glyph, command;\n    PulseUiModelStrings cells;\n    PulseUiModelRows children;\n    PulseUiModelBool expanded, enabled;\n};\ntypedef struct PulseUiModelColumn { uint32_t size; PulseStringView id, text; PulseUiModelInt width; } PulseUiModelColumn;\ntypedef struct PulseUiModelColumns { uint32_t present; const PulseUiModelColumn* data; uint32_t count; } PulseUiModelColumns;\ntypedef struct PulseUiModelValidation {\n    uint32_t size;\n    PulseUiModelBool required;\n    PulseUiModelInt min_length, max_length;\n    PulseStringView message;\n} PulseUiModelValidation;\n/* Release host panels: context.directoryEntries reads a snapshot of the\n   current directory (context.read + files.readCurrentDirectory); context.transferTask\n   reads only this caller's transfer (operations.own). Detached/preview models\n   without an owner return UNAVAILABLE. All descriptor data is copied. */\ntypedef struct PulseUiModelDataSource {\n    uint32_t size;\n    PulseStringView source;\n    PulseUiModelInt page_size;\n    PulseUiModelString filter_state, sort_state, status_state, error_state, progress_state;\n} PulseUiModelDataSource;\ntypedef struct PulseUiModelNode PulseUiModelNode;\ntypedef struct PulseUiModelNodes { uint32_t present; const PulseUiModelNode* data; uint32_t count; } PulseUiModelNodes;\nstruct PulseUiModelNode {\n    uint32_t size, type;\n    PulseStringView id;\n    PulseUiModelString text;\n    PulseUiModelString command;\n    PulseUiModelString binding;\n    PulseUiModelString state;\n    PulseUiModelString orientation;\n    PulseUiModelString placeholder;\n    PulseUiModelString glyph;\n    PulseUiModelString keycap;\n    PulseUiModelString detail;\n    PulseUiModelString message;\n    PulseUiModelString color;\n    PulseUiModelString close_command;\n    PulseUiModelString enabled_binding;\n    PulseUiModelString visible_binding;\n    PulseUiModelString role;\n    PulseUiModelString alignment;\n    PulseUiModelString badge_text;\n    PulseUiModelString status;\n    PulseUiModelString trailing_glyph;\n    PulseUiModelString summary;\n    PulseUiModelString filter_text;\n    PulseUiModelString filter_command;\n    PulseUiModelString sort_command;\n    PulseUiModelString modified;\n    PulseUiModelString file_type;\n    PulseUiModelString file_size;\n    PulseUiModelString helper;\n    PulseUiModelString count_label;\n    PulseUiModelString action_text;\n    PulseUiModelString center_text;\n    PulseUiModelString right_text;\n    PulseUiModelString kind;\n    PulseUiModelBool checked;\n    PulseUiModelBool enabled;\n    PulseUiModelBool visible;\n    PulseUiModelBool icon_only;\n    PulseUiModelBool bordered;\n    PulseUiModelBool selected;\n    PulseUiModelBool current;\n    PulseUiModelBool separator;\n    PulseUiModelBool dot;\n    PulseUiModelBool move_intent;\n    PulseUiModelBool expanded;\n    PulseUiModelBool cut;\n    PulseUiModelBool missing;\n    PulseUiModelBool ready;\n    PulseUiModelInt value;\n    PulseUiModelInt columns;\n    PulseUiModelInt gap;\n    PulseUiModelInt min_height;\n    PulseUiModelInt min_width;\n    PulseUiModelInt max_width;\n    PulseUiModelInt max_height;\n    PulseUiModelInt flex;\n    PulseUiModelInt stops;\n    PulseUiModelInt item_count;\n    PulseUiModelInt capacity;\n    PulseUiModelInt free_bytes;\n    PulseUiModelInt total_bytes;\n    PulseUiModelNodes children;\n    PulseUiModelStrings options, tag_colors;\n    PulseUiModelMenus menu, actions;\n    PulseUiModelRows rows;\n    PulseUiModelColumns data_columns; /* DataTable columns; integer columns belongs to Grid. */\n    const PulseUiModelValidation* validation;\n    const PulseUiModelDataSource* data_source;\n};\ntypedef struct PulseUiModelDataOperation { uint32_t size; PulseStringView target, operation; } PulseUiModelDataOperation;\ntypedef struct PulseUiModelAction {\n    uint32_t size;\n    PulseStringView id;\n    const PulseUiState* updates;\n    uint32_t update_count;\n    PulseUiModelStrings validate;\n    const PulseUiModelDataOperation* data_operation; /* refresh, nextPage, retry or cancel for a declared source. */\n} PulseUiModelAction;\n/* Optional per-node presentation, keyed by node ID (<=384 entries, IDs unique and present in the tree).\n   Kept beside the node records so PulseUiModelNode arrays never change stride.\n   padding: Stack/Grid/Group inner inset in DIP 0..48 (bordered Group default 16x12).\n   tooltip: hover text (<=256 UTF-8 bytes) for any non-container control.\n   pointer_state: Canvas only; a declared state key the host writes on pointer input in viewBox units:\n   \"move X Y\", \"leave\", then \"click X Y\" before the canvas command callback. */\ntypedef struct PulseUiModelNodeExtra {\n    uint32_t size;\n    PulseStringView node;\n    PulseUiModelInt padding;\n    PulseUiModelString tooltip;\n    PulseUiModelString pointer_state;\n} PulseUiModelNodeExtra;\ntypedef struct PulseUiModelTree {\n    uint32_t size;\n    const PulseUiModelNode* root;\n    const PulseUiState* states;\n    uint32_t state_count;\n    const PulseUiModelAction* actions;\n    uint32_t action_count;\n    const PulseStringView* commands; /* Declared native callback IDs, <=256; separate from local actions. */\n    uint32_t command_count;\n    /* Appended fields: set size = PULSE_UI_MODEL_TREE_SIZE_V1 when unused so earlier hosts accept the tree. */\n    const PulseUiModelNodeExtra* extras;\n    uint32_t extra_count;\n} PulseUiModelTree;\n#define PULSE_UI_MODEL_TREE_SIZE_V1 ((uint32_t)offsetof(PulseUiModelTree, extras))\ntypedef struct PulseUiModelV1 {\n    uint32_t size, version;\n    void* context;\n    PulseStatus (PULSE_CALL *create)(void*, PulseStringView title, const PulseUiModelTree*, uint64_t* panel);\n    PulseStatus (PULSE_CALL *update)(void*, uint64_t panel, const PulseUiModelTree*);\n    PulseStatus (PULSE_CALL *subscribe_command)(void*, uint64_t panel, PulseStringView command,\n        PulseUiClickFn callback, void* user, uint64_t* subscription);\n    PulseStatus (PULSE_CALL *set_states)(void*, uint64_t panel, const PulseUiState*, uint32_t count);\n    /* needed excludes terminator. Null buffer/capacity 0 queries size. No partial copy. */\n    PulseStatus (PULSE_CALL *get_state)(void*, uint64_t panel, PulseStringView key, char* buffer,\n        uint32_t capacity, uint32_t* needed);\n    PulseStatus (PULSE_CALL *unsubscribe)(void*, uint64_t subscription);\n    PulseStatus (PULSE_CALL *close)(void*, uint64_t panel);\n    /* Callback user pointers belong to the plugin; unsubscribe/close invalidate them synchronously.\n       Panel/subscription IDs are never reused. No exception may cross this ABI.\n       Updates validate atomically, retain existing state keys and registrations by command ID.\n       callback's string argument is command ID (including menu/close/filter/sort/row),\n       not node ID. Local actions mutate state and never invoke native callbacks.\n       Owner panels resolve context.directory, context.selectionCount,\n       context.selectionName and context.viewMode with context.read, and\n       context.transferStatus with operations.own. */\n} PulseUiModelV1;\n#pragma pack(pop)\n#ifdef __cplusplus\n}\n#endif\n#endif\n"
       },
       "constraintSchema": "ui-model.schema.json",
       "fieldMapping": "C snake_case fields map to existing UiTree camelCase; data_columns maps DataTable columns; optional present=0 means absent. Header declares every field and borrowed array type.",
@@ -432,10 +432,35 @@
       },
       "copying": "All strings/arrays copied synchronously into a temporary in-memory DOM for shared validation; no JSON text serialization/parsing; not zero-copy",
       "events": "Declared native command IDs, including menu/close/filter/sort/row, use subscribe_command; callback string is command ID, not node ID. Local actions update state without native callbacks.",
+      "bindings": {
+        "context.read": [
+          "context.directory",
+          "context.selectionCount",
+          "context.selectionName",
+          "context.viewMode"
+        ],
+        "operations.own": [
+          "context.transferStatus"
+        ]
+      },
+      "sources": {
+        "context.directoryEntries": [
+          "context.read",
+          "files.readCurrentDirectory"
+        ],
+        "context.transferTask": [
+          "operations.own"
+        ]
+      },
+      "dataOperations": [
+        "refresh",
+        "nextPage",
+        "retry",
+        "cancel"
+      ],
       "unavailable": [
-        "non-null data_source",
-        "context.* bindings",
-        "non-null action.data_operation"
+        "context.workflow",
+        "host-backed bindings on detached or preview models"
       ],
       "presentationExtras": "Optional PulseUiModelTree.extras keyed by node ID: padding (stack/grid/group, DIP 0..48), tooltip (non-container controls, <=256 UTF-8 bytes), pointer_state (canvas: declared state receiving \"move X Y\", \"leave\", \"click X Y\" in viewBox units before the command callback). A tree without extras may use size PULSE_UI_MODEL_TREE_SIZE_V1 so earlier hosts accept it; node record layout is unchanged.",
       "typography": "text role: body, caption, section, bodyStrong, subtitle, title, code; text kind (tone): default, secondary, accent, success, warning, danger.",
@@ -446,7 +471,7 @@
       "name": "pulse.ui.data",
       "version": 1,
       "header": "include/pulse/ui_data.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "register_provider",
         "unregister_provider",
@@ -507,9 +532,7 @@
       "cancellation": "Cancel invalidates a request before its callback; later publish returns STATE. Successful model update, close, stop, unregister and unbind cancel requests. Unbind clears rows and selection. Providers remain until unregister or stop; all handles are plugin-instance scoped.",
       "shutdown": "Callbacks return promptly and only signal worker cancellation; plugin owns/joins workers before destroy returns. Host context lives through destroy, not after it. No exceptions cross the ABI.",
       "unavailable": [
-        "pulse.ui.model non-null data_source",
-        "context.* bindings",
-        "non-null action.data_operation"
+        "rebinding an existing host data source as a plugin data source"
       ],
       "documentation": "sdk/native/README.md",
       "validationStatus": "Published author contract; host functional/UI verification requires separate evidence and is not implied by this catalog",
@@ -519,7 +542,7 @@
       "name": "pulse.directories",
       "version": 1,
       "header": "include/pulse/directories.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "open",
         "refresh",
@@ -595,7 +618,7 @@
       "name": "pulse.context",
       "version": 1,
       "header": "include/pulse/context.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "get",
         "subscribe",
@@ -645,7 +668,7 @@
       "name": "pulse.fileops",
       "version": 5,
       "header": "include/pulse/fileops.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "submit",
         "get",
@@ -807,7 +830,7 @@
       "name": "pulse.ui.mount",
       "version": 3,
       "header": "include/pulse/ui_mount.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "set",
         "get",
@@ -892,7 +915,7 @@
       "name": "pulse.commands",
       "version": 3,
       "header": "include/pulse/commands.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "register_command",
         "unregister_command",
@@ -963,7 +986,7 @@
       "name": "pulse.preview",
       "version": 2,
       "header": "include/pulse/preview.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "register_provider",
         "unregister_provider",
@@ -1062,7 +1085,7 @@
       "name": "pulse.tasks",
       "version": 1,
       "header": "include/pulse/tasks.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "create",
         "cancel",
@@ -1103,7 +1126,7 @@
       "name": "pulse.staging",
       "version": 1,
       "header": "include/pulse/staging.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "create",
         "commit",
@@ -1135,7 +1158,7 @@
       "name": "pulse.settings.pages",
       "version": 2,
       "header": "include/pulse/settings_pages.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "create",
         "query",
@@ -1197,7 +1220,7 @@
       "name": "pulse.dialogs",
       "version": 2,
       "header": "include/pulse/dialogs.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "show",
         "set_states",
@@ -1259,7 +1282,7 @@
       "name": "pulse.icons",
       "version": 2,
       "header": "include/pulse/icons.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "register_icon",
         "update_icon",
@@ -1310,7 +1333,7 @@
       "name": "pulse.diagnostics",
       "version": 2,
       "header": "include/pulse/diagnostics.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "get_last_error",
         "clear_last_error",
@@ -1355,7 +1378,7 @@
       "name": "pulse.pickers",
       "version": 1,
       "header": "include/pulse/pickers.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "open_files",
         "save_file",
@@ -1383,7 +1406,7 @@
       "name": "pulse.workbench",
       "version": 3,
       "header": "include/pulse/workbench.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "show_snack",
         "show_notice",
@@ -1470,7 +1493,7 @@
       "name": "pulse.tray",
       "version": 1,
       "header": "include/pulse/tray.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "snapshot",
         "collect",
@@ -1499,7 +1522,7 @@
       "name": "pulse.search",
       "version": 1,
       "header": "include/pulse/search.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "query",
         "cancel"
@@ -1526,7 +1549,7 @@
       "name": "pulse.shell",
       "version": 1,
       "header": "include/pulse/shell.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "get_tag_catalog",
         "get_path_tags",
@@ -1560,7 +1583,7 @@
       "name": "pulse.associations",
       "version": 1,
       "header": "include/pulse/associations.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "query",
         "apply",
@@ -1592,7 +1615,7 @@
       "name": "pulse.vfs",
       "version": 1,
       "header": "include/pulse/vfs.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "register_mount",
         "unregister_mount",
@@ -1623,7 +1646,7 @@
       "name": "pulse.columns",
       "version": 1,
       "header": "include/pulse/columns.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "register_column",
         "register_badge",
@@ -1657,7 +1680,7 @@
       "name": "pulse.statusbar",
       "version": 1,
       "header": "include/pulse/statusbar.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "add_item",
         "update_item",
@@ -1685,7 +1708,7 @@
       "name": "pulse.fileevents",
       "version": 1,
       "header": "include/pulse/fileevents.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "subscribe",
         "unsubscribe"
@@ -1708,7 +1731,7 @@
       "name": "pulse.messaging",
       "version": 2,
       "header": "include/pulse/messaging.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "register_service",
         "unregister_service",
@@ -1771,7 +1794,7 @@
       "name": "pulse.actions",
       "version": 4,
       "header": "include/pulse/actions.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "nav_back",
         "nav_forward",
@@ -1982,7 +2005,7 @@
       "name": "pulse.decorators",
       "version": 1,
       "header": "include/pulse/decorators.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "register_item_decorator",
         "register_details_provider",
@@ -2019,7 +2042,7 @@
       "name": "pulse.sidebar",
       "version": 1,
       "header": "include/pulse/sidebar.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "register_section",
         "unregister_section",
@@ -2054,7 +2077,7 @@
       "name": "pulse.ai.tools",
       "version": 1,
       "header": "include/pulse/ai_tools.h",
-      "status": "developer-preview",
+      "status": "release",
       "operations": [
         "register_tool",
         "unregister_tool",
@@ -2085,6 +2108,74 @@
       "lifetime": "Descriptors copied synchronously; unregister_tool and unregister_context_provider block until any in-flight worker callback returns (observing is_cancelled != 0); session close drains all callbacks before DLL unload.",
       "documentation": "sdk/native/include/pulse/ai_tools.h",
       "stabilityTier": "experimental"
+    },
+    {
+      "name": "pulse.palette",
+      "version": 1,
+      "header": "include/pulse/palette.h",
+      "status": "release",
+      "operations": [
+        "list",
+        "invoke"
+      ],
+      "headerContract": {
+        "sha256": "a7abe8a9deb9abe5391b9ca16ce9b06c5592ff27ad817accd1d8bd8ffffbcd98",
+        "text": "#ifndef PULSE_NATIVE_PALETTE_H\n#define PULSE_NATIVE_PALETTE_H\n#include \"abi.h\"\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n#pragma pack(push, 8)\n#define PULSE_PALETTE_INTERFACE \"pulse.palette\"\n#define PULSE_PALETTE_VERSION_1 1u\n\n/* Each row is a command or a single selectable option. Match (id, key,\n   variant, option) within a list. Only persist semantic identifiers, never\n   handles, localized text, positions or variants. A setting has id\n   \"settings.set\" and a nonempty key. choice_key is stable for settings.\n   Action parameters requiring free-form or private input are not synthesized. */\nenum {\n    PULSE_PALETTE_ENABLED = 1u,\n    PULSE_PALETTE_CHECKED = 2u,\n    PULSE_PALETTE_CHOICE = 4u,\n    PULSE_PALETTE_SWITCH = 8u,\n    PULSE_PALETTE_CONFIRM = 16u,\n    PULSE_PALETTE_USER_ONLY = 32u\n};\ntypedef struct PulsePaletteItem {\n    uint32_t size;\n    uint32_t flags;\n    uint64_t token;\n    uint32_t variant;\n    int32_t option;\n    PulseStringView id;\n    PulseStringView key;\n    PulseStringView choice_key;\n    PulseStringView title;\n    PulseStringView group;\n    PulseStringView shortcut;\n    PulseStringView value;\n    PulseStringView choice;\n    PulseStringView disabled_reason;\n} PulsePaletteItem;\ntypedef void (PULSE_CALL *PulsePaletteVisitor)(void* user, const PulsePaletteItem* item);\n\n/* Owner UI thread only. list requires context.read. Its visitor is synchronous\n   with borrowed strings, no nested palette calls. A subsequent successful list\n   replaces all tokens for this instance. invoke also requires operations.own.\n   Tokens are single-use. The host checks live context and option identity,\n   keeps confirmation and never relays arbitrary Win32/menu command values.\n   OK means dispatched, not that a pending operation finished. */\ntypedef struct PulsePaletteV1 {\n    uint32_t size;\n    uint32_t version;\n    void* context;\n    PulseStatus (PULSE_CALL *list)(void* context, PulsePaletteVisitor visit, void* user);\n    PulseStatus (PULSE_CALL *invoke)(void* context, uint64_t token);\n} PulsePaletteV1;\n#pragma pack(pop)\n#ifdef __cplusplus\n}\n#endif\n#endif\n"
+      },
+      "thread": "Owner UI thread only. The synchronous list visitor must not reenter the palette.",
+      "presentation": "Built-in command palette, settings, current values, enabled state, shortcuts and choices.",
+      "resources": {
+        "list": [
+          "context.read"
+        ],
+        "invoke": [
+          "context.read",
+          "operations.own"
+        ]
+      },
+      "additionalActionResources": {
+        "file.rename": [
+          "files.readCurrentDirectory",
+          "files.renameCurrentDirectory"
+        ],
+        "file.batch_rename": [
+          "files.readCurrentDirectory",
+          "files.renameCurrentDirectory"
+        ],
+        "file.recycle": [
+          "files.deleteCurrentSelection"
+        ],
+        "file.copy": [
+          "files.transferCurrentSelection"
+        ],
+        "file.cut": [
+          "files.transferCurrentSelection"
+        ],
+        "file.copy_to": [
+          "files.transferCurrentSelection"
+        ],
+        "file.move_to": [
+          "files.transferCurrentSelection"
+        ],
+        "file.group_into_folder": [
+          "files.transferCurrentSelection"
+        ],
+        "file.dissolve": [
+          "files.transferCurrentSelection"
+        ],
+        "file.organize": [
+          "files.transferCurrentSelection"
+        ],
+        "nav.open": [
+          "files.open"
+        ],
+        "toolbar.open_with": [
+          "files.open"
+        ]
+      },
+      "lifetime": "Copy visitor strings before returning. Single-use tokens expire on relist, invocation or context change.",
+      "documentation": "sdk/native/include/pulse/palette.h",
+      "stabilityTier": "experimental"
     }
   ],
   "statusCodes": {
@@ -2098,9 +2189,7 @@
     "7": "ENTRY"
   },
   "pending": [
-    "native model data_source/context resolver/dataOperation integration",
-    "general-purpose host interfaces beyond published native tables",
-    "complete interaction/theme/DPI verification of native model catalog"
+    "legacy declarative workflow execution is unavailable to native panels"
   ],
   "examples": [
     "../../examples/native/basic",
@@ -2539,10 +2628,10 @@
     },
     "description": "Capabilities disclosed at installation; declarations do not gate individual native calls. Instance lifecycle and handle ownership remain enforced."
   },
-  "resourceDeclarationPolicy": "Installation disclosure only for legacy operations. The pulse.files undo preview, pulse.fileops V5 queue and pulse.actions V2-V4 view, workspace and selection operations check the resources listed for each call. Native DLLs run in process with the user's privileges.",
-  "sdkPreview": 3,
+  "resourceDeclarationPolicy": "Installation disclosure only for legacy operations. The pulse.files undo preview, pulse.fileops V5 queue and pulse.actions V2-V4 view, workspace and selection operations check the resources listed for each call. pulse.palette and native UI host bindings also check declarations. Native DLLs run in process with the user's privileges.",
+  "sdkPreview": 0,
   "stability": {
-    "sdkPreview": 3,
+    "sdkPreview": 0,
     "abiMajor": 1,
     "coreEntryAbi": {
       "stabilityTier": "frozen",
@@ -2583,7 +2672,7 @@
         "binaryFreezeCandidate": true
       },
       "experimental": {
-        "count": 21,
+        "count": 22,
         "interfaces": [
           "pulse.ui.model",
           "pulse.ui.events",
@@ -2605,7 +2694,8 @@
           "pulse.actions",
           "pulse.decorators",
           "pulse.sidebar",
-          "pulse.ai.tools"
+          "pulse.ai.tools",
+          "pulse.palette"
         ],
         "binaryFreezeCandidate": false
       }
@@ -2628,5 +2718,11 @@
       "scope": "Immediate revocation reserved exclusively for active security vulnerabilities, memory corruption, or host-crashing defects."
     },
     "policyDocument": "docs/extensions-sdk-lifecycle-and-support.md"
-  }
+  },
+  "channel": "release",
+  "sdkVersion": "1.0.0",
+  "acceptedPluginMarkers": [
+    0,
+    3
+  ]
 }

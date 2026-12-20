@@ -81,6 +81,7 @@ struct Rejected {
     std::string message;
 };
 struct Builder {
+    UiModelCapabilities capabilities;
     size_t bytes = 0, nodes = 0, menus = 0, rows = 0;
     std::set<const void *> seen_nodes, seen_menus, seen_rows;
     // Optional presentation keyed by node ID; merged into the matching node's DOM entry.
@@ -263,9 +264,32 @@ struct Builder {
             FailField("type", "unsupported node type");
         if (depth > 12 || ++nodes > 384 || !seen_nodes.insert(&source).second)
             Fail("node depth/budget/cycle exceeded");
-        if (source.data_source)
-            FailField("data_source", "native UI data provider is not connected", PULSE_ERROR_UNAVAILABLE);
         auto value = json::Value::Object();
+        if (source.data_source) {
+            if (!capabilities.connected)
+                FailField("data_source", "native UI data provider is not connected", PULSE_ERROR_UNAVAILABLE);
+            const auto& spec = *source.data_source;
+            if (spec.size != sizeof(spec)) FailField("data_source", "invalid data source size");
+            const auto name = Text(spec.source, "data_source.source");
+            if (name == "context.directoryEntries") {
+                if (!capabilities.context || !capabilities.directory)
+                    FailField("data_source", "requires context.read and files.readCurrentDirectory", PULSE_ERROR_PERMISSION);
+            } else if (name == "context.transferTask") {
+                if (!capabilities.operations)
+                    FailField("data_source", "requires operations.own", PULSE_ERROR_PERMISSION);
+            } else {
+                FailField("data_source", "source is not available for native panels", PULSE_ERROR_UNAVAILABLE);
+            }
+            auto provider = json::Value::Object();
+            provider.set("source", name);
+            Field(provider, "pageSize", spec.page_size);
+            Field(provider, "filterState", spec.filter_state);
+            Field(provider, "sortState", spec.sort_state);
+            Field(provider, "statusState", spec.status_state);
+            Field(provider, "errorState", spec.error_state);
+            Field(provider, "progressState", spec.progress_state);
+            value.set("dataSource", std::move(provider));
+        }
         const auto node_id = Text(source.id, "id");
         value.set("id", node_id);
         value.set("type", ModelTypeName(source.type));
@@ -332,8 +356,15 @@ struct Builder {
         Field(value, "capacity", source.capacity);
         Field(value, "freeBytes", source.free_bytes);
         Field(value, "totalBytes", source.total_bytes);
-        if (const auto *binding = value.find("binding"); binding && binding->as_string().starts_with("context."))
-            FailField("binding", "native UI context resolver is not connected", PULSE_ERROR_UNAVAILABLE);
+        if (const auto *binding = value.find("binding"); binding && binding->as_string().starts_with("context.")) {
+            if (!capabilities.connected)
+                FailField("binding", "native UI context resolver is not connected", PULSE_ERROR_UNAVAILABLE);
+            if (binding->as_string() == "context.transferStatus") {
+                if (!capabilities.operations) FailField("binding", "requires operations.own", PULSE_ERROR_PERMISSION);
+            } else if (!capabilities.context) {
+                FailField("binding", "requires context.read", PULSE_ERROR_PERMISSION);
+            }
+        }
         Strings(value, "options", source.options);
         Strings(value, "tagColors", source.tag_colors);
         Menu(value, "menu", source.menu, 1);
@@ -379,10 +410,11 @@ struct Builder {
 };
 } // namespace
 PulseStatus ConvertUiModel(const PulseUiModelTree *input, UiTree &output, std::set<std::string> &commands,
-                           std::string &error) {
+                           std::string &error, UiModelCapabilities capabilities) {
     error.clear();
     try {
         Builder builder;
+        builder.capabilities = capabilities;
         if (!input || (input->size != sizeof(*input) && input->size != PULSE_UI_MODEL_TREE_SIZE_V1) ||
             !input->root || input->command_count > 256 ||
             (input->command_count && !input->commands) || input->action_count > 64 ||
@@ -448,12 +480,20 @@ PulseStatus ConvertUiModel(const PulseUiModelTree *input, UiTree &output, std::s
                 Builder::Scope scope(builder, std::move(seg));
                 if (source.size != sizeof(source))
                     builder.FailField("size", "invalid action size");
-                if (source.data_operation)
-                    builder.FailField("data_operation", "native UI data operations are not connected",
-                                      PULSE_ERROR_UNAVAILABLE);
                 auto action = json::Value::Object();
+                if (source.data_operation) {
+                    if (!capabilities.connected)
+                        builder.FailField("data_operation", "native UI data operations are not connected", PULSE_ERROR_UNAVAILABLE);
+                    const auto& data = *source.data_operation;
+                    if (data.size != sizeof(data)) builder.FailField("data_operation", "invalid operation size");
+                    auto operation = json::Value::Object();
+                    operation.set("target", builder.Text(data.target, "data_operation.target"));
+                    operation.set("operation", builder.Text(data.operation, "data_operation.operation"));
+                    action.set("dataOperation", std::move(operation));
+                }
                 action.set("id", builder.Text(source.id, "id"));
-                action.set("updates", builder.States("updates", source.updates, source.update_count));
+                if (source.update_count || !source.data_operation)
+                    action.set("updates", builder.States("updates", source.updates, source.update_count));
                 builder.Strings(action, "validate", source.validate, 64);
                 actions.push(std::move(action));
             }

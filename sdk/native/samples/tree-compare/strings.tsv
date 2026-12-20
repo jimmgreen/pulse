@@ -1,0 +1,6 @@
+key	zh-CN	zh-TW	en
+Compare	逐字节比较两个文件夹	逐位元組比較兩個資料夾	Compare two folders by content
+Running	正在比较文件夹	正在比較資料夾	Comparing folders
+Same	文件夹内容相同	資料夾內容相同	Folder contents match
+Changes	发现 {0} 处差异	發現 {0} 處差異	Differences found: {0}
+Incomplete	比较未完成，请检查文件占用、链接和访问权限	比較未完成，請檢查檔案占用、連結和存取權限	Comparison incomplete. Check open files, links and permissions.

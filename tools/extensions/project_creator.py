@@ -161,7 +161,7 @@ def render_readme(package_id, display_name, template, primary_dll, sdk_root):
     quote = lambda value: "'" + str(value).replace("'", "''") + "'"
     return (
         f"# {display_name} (`{package_id}`)\n\n"
-        f"Created from the Pulse Native SDK `{template}` template (`PULSE_SDK_PREVIEW = 3`, `windows-x64`).\n\n"
+        f"Created from the Pulse Native SDK `{template}` template (`PULSE_SDK_PREVIEW = 0`, `windows-x64`).\n\n"
         "## Build (x64 Visual Studio Developer Prompt)\n\n"
         "```powershell\n"
         f"cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPULSE_SDK_INCLUDE={quote(include_dir)}\n"
@@ -169,7 +169,7 @@ def render_readme(package_id, display_name, template, primary_dll, sdk_root):
         "```\n\n"
         "For source-level debugging with PDB symbols, configure `-B build-debug -DCMAKE_BUILD_TYPE=RelWithDebInfo` (or `Debug`).\n\n"
         "## Stage, Pack, Verify, and Install\n\n"
-        "Replace `C:/Pulse/pulse.exe` with the target Pulse host matching `sdkPreview = 3`:\n\n"
+        "Replace `C:/Pulse/pulse.exe` with the target Pulse host matching `sdkPreview = 0`:\n\n"
         "```powershell\n"
         f"python {quote(cli_path)} --pulse 'C:/Pulse/pulse.exe' --json native-manifest manifest.json --library 'build/{primary_dll}' --output 'build/manifest.json'\n"
         f"python {quote(cli_path)} --pulse 'C:/Pulse/pulse.exe' --json pack 'build/manifest.json' --output 'build/{package_id}.pulse-ext'\n"

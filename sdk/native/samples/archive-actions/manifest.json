@@ -1,0 +1,7 @@
+{
+  "apiVersion": 1,
+  "id": "example.archive-actions",
+  "name": "Archive Actions",
+  "activation": "startup",
+  "resources": ["context.read"]
+}

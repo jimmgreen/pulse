@@ -11,12 +11,13 @@ extern "C" {
 #endif
 #pragma pack(push, 8)
 #define PULSE_ABI_VERSION_1 1u
-/* SDK preview. Until SDK 1.0 any interface may change from one preview to the
-   next, and the host loads only plugins built against its own preview. Every
-   plugin writes PULSE_PLUGIN_SDK_PREVIEW() once at file scope; a plugin
-   without it, or built against another preview, is refused before its entry
-   point runs (PULSE_ERROR_SDK_PREVIEW). */
-#define PULSE_SDK_PREVIEW 3u
+/* Native SDK 1.0.0 release. The original export name stays part of ABI V1.
+   Zero means a release, never a missing export. Query each service explicitly
+   by version. The loader also accepts binaries from the reviewed preview 3. */
+#define PULSE_SDK_VERSION_MAJOR 1u
+#define PULSE_SDK_VERSION_MINOR 0u
+#define PULSE_SDK_VERSION_PATCH 0u
+#define PULSE_SDK_PREVIEW 0u
 typedef int32_t PulseStatus;
 enum { PULSE_OK = 0, PULSE_ERROR_ARGUMENT = 1, PULSE_ERROR_ABI = 2,
        PULSE_ERROR_UNAVAILABLE = 3, PULSE_ERROR_INITIALIZATION = 4,

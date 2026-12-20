@@ -1,0 +1,7 @@
+{
+  "apiVersion": 1,
+  "id": "example.workbench-customizer",
+  "name": "My Workbench",
+  "activation": "startup",
+  "resources": ["context.read", "context.events", "operations.own", "files.readCurrentDirectory", "files.readDirectory", "settings.own"]
+}

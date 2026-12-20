@@ -6,7 +6,7 @@ target_link_libraries(pulse_native_module PRIVATE bcrypt)
 target_compile_features(pulse_native_module PUBLIC cxx_std_20)
 target_compile_definitions(pulse_native_module PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_include_directories(pulse_native_module PUBLIC "${PULSE_NATIVE_ROOT}/sdk/native/include")
-foreach(pair IN ITEMS "native_good:0" "native_bad_abi:1" "native_missing:2" "native_init_fail:3" "native_with_dependency:4" "native_no_preview:5" "native_old_preview:6")
+foreach(pair IN ITEMS "native_good:0" "native_bad_abi:1" "native_missing:2" "native_init_fail:3" "native_with_dependency:4" "native_no_preview:5" "native_old_preview:6" "native_compat_preview:7")
     string(REPLACE ":" ";" fields "${pair}")
     list(GET fields 0 name)
     list(GET fields 1 mode)
@@ -21,9 +21,9 @@ set_target_properties(native_private_dependency PROPERTIES MSVC_RUNTIME_LIBRARY 
 target_link_libraries(native_with_dependency PRIVATE native_private_dependency)
 add_executable(pulse_native_loader_test "${PULSE_NATIVE_ROOT}/src/bench/native_sdk/loader_test.cpp")
 target_link_libraries(pulse_native_loader_test PRIVATE pulse_native_module)
-add_dependencies(pulse_native_loader_test native_good native_bad_abi native_missing native_init_fail native_with_dependency native_no_preview native_old_preview)
+add_dependencies(pulse_native_loader_test native_good native_bad_abi native_missing native_init_fail native_with_dependency native_no_preview native_old_preview native_compat_preview)
 if(MSVC)
-    foreach(target IN ITEMS pulse_native_module pulse_native_loader_test native_good native_bad_abi native_missing native_init_fail native_with_dependency native_no_preview native_old_preview native_private_dependency)
+    foreach(target IN ITEMS pulse_native_module pulse_native_loader_test native_good native_bad_abi native_missing native_init_fail native_with_dependency native_no_preview native_old_preview native_compat_preview native_private_dependency)
         target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8)
     endforeach()
 endif()
@@ -437,6 +437,30 @@ foreach(_role IN ITEMS provider requester)
 endforeach()
 target_compile_definitions(pulse_native_messaging_provider PRIVATE PULSE_TEST_MESSAGING_PROVIDER)
 
+foreach(_probe IN ITEMS archive_dialog command_workflow)
+    set(_target "pulse_native_${_probe}_probe")
+    add_library(${_target} SHARED EXCLUDE_FROM_ALL "src/bench/native_sdk/${_probe}_probe.cpp")
+    target_include_directories(${_target} PRIVATE "${PULSE_NATIVE_ROOT}/sdk/native/include")
+    target_compile_features(${_target} PRIVATE cxx_std_20)
+    target_compile_definitions(${_target} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_compile_options(${_target} PRIVATE /W4 /WX /permissive- /utf-8 /EHsc)
+    target_link_libraries(${_target} PRIVATE user32 shell32)
+endforeach()
+
+# SDK author workflows. Compile every stand-alone header in a real client.
+foreach(_workflow IN ITEMS menu_tree folder_compare archive_client archive_service)
+    set(_target "pulse_native_${_workflow}_test")
+    add_executable(${_target} EXCLUDE_FROM_ALL
+        "${PULSE_NATIVE_ROOT}/src/bench/native_sdk/${_workflow}_test.cpp")
+    target_include_directories(${_target} PRIVATE "${PULSE_NATIVE_ROOT}/sdk/native/include")
+    target_compile_features(${_target} PRIVATE cxx_std_20)
+    target_compile_definitions(${_target} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_compile_options(${_target} PRIVATE /W4 /WX /permissive- /utf-8 /EHsc)
+endforeach()
+target_sources(pulse_native_archive_service_test PRIVATE
+    src/app/extensions/native/messaging_adapter.cpp src/app/extensions/authorization.cpp)
+target_link_libraries(pulse_native_archive_service_test PRIVATE bcrypt)
+
 add_executable(pulse_native_messaging_test EXCLUDE_FROM_ALL
     src/bench/native_sdk/messaging_test.cpp src/app/extensions/native/messaging_adapter.cpp
     src/app/extensions/authorization.cpp)
@@ -452,3 +476,19 @@ foreach(_test IN ITEMS pulse_native_messaging_test pulse_native_panel_drop_test 
     target_compile_definitions(${_test} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_compile_options(${_test} PRIVATE /W4 /permissive- /utf-8)
 endforeach()
+
+add_executable(pulse_native_tree_compare_test EXCLUDE_FROM_ALL
+    "${PULSE_NATIVE_ROOT}/src/bench/native_sdk/tree_compare_test.cpp")
+target_include_directories(pulse_native_tree_compare_test PRIVATE "${PULSE_NATIVE_ROOT}/sdk/native/include")
+target_compile_features(pulse_native_tree_compare_test PRIVATE cxx_std_20)
+if(MSVC)
+    target_compile_options(pulse_native_tree_compare_test PRIVATE /W4 /WX /utf-8 /permissive- /EHsc)
+endif()
+
+add_executable(pulse_native_palette_test EXCLUDE_FROM_ALL
+    "${PULSE_NATIVE_ROOT}/src/bench/native_sdk/palette_test.cpp")
+target_include_directories(pulse_native_palette_test PRIVATE "${PULSE_NATIVE_ROOT}/sdk/native/include")
+target_compile_features(pulse_native_palette_test PRIVATE cxx_std_20)
+if(MSVC)
+    target_compile_options(pulse_native_palette_test PRIVATE /W4 /WX /utf-8 /permissive- /EHsc)
+endif()

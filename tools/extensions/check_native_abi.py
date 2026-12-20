@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-BASELINE = ROOT / 'sdk/native/abi/windows-x64-msvc-preview3.json'
+BASELINE = ROOT / 'sdk/native/abi/windows-x64-msvc-1.0.json'
 
 
 def normalized(text):
@@ -128,7 +128,7 @@ def snapshot(include, build):
         measured[key] = values
     compiler = measured.pop('compiler')
     (build / 'compiler.json').write_text(json.dumps({'mscVer': compiler[0]}), encoding='utf-8')
-    data.update(measured=measured, format=1, target='windows-x64-msvc-pack8', status='preview-snapshot-not-1.0-freeze')
+    data.update(measured=measured, format=1, target='windows-x64-msvc-pack8', status='release-1.0')
     return data
 
 
@@ -284,7 +284,7 @@ def main():
         if args.action == 'generate':
             args.baseline.parent.mkdir(parents=True, exist_ok=True)
             args.baseline.write_text(rendered, encoding='utf-8')
-            print('[PASS] Explicitly generated preview ABI snapshot:', args.baseline)
+            print('[PASS] Generated ABI snapshot for review:', args.baseline)
         else:
             expected = args.baseline.read_text(encoding='utf-8')
             expected_data = json.loads(expected)

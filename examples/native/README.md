@@ -13,7 +13,7 @@
 
 - [live-data](live-data/README.md)：DLL 自行生成 4096 条数据、后台筛选排序、128 条分页与稳定 ID delta；单工作线程演示取消、空结果和错误，不包含目录 watch。
 
-这些开发预览示例可按原生包契约生成清单、打包和安装，并从正常命令面板挂载。显式 DLL 参数仅用于开发调试。示例不意味着 UI 挂载点或全部内部服务已经开放。参见 [SDK 契约](../../sdk/native/README.md)。
+这些 SDK 1.0.0 示例可按原生包契约生成清单、打包和安装，并从正常命令面板挂载。显式 DLL 参数仅用于开发调试。示例不意味着 UI 挂载点或全部内部服务已经开放。参见 [SDK 契约](../../sdk/native/README.md)。
 
 - [directory-browser](directory-browser/README.md)：只组合公开目录/context/UI 服务的 C++ 浏览参考包，含 256 条分页、watch 失效合并、snapshot entry 打开和异步生命周期测试。
 - [file-operations](file-operations/README.md)：组合公开 UI 与 `pulse.fileops` 的当前选择复制/移动/回收站示例，展示原生确认、精确请求状态与取消。

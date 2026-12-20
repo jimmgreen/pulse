@@ -18,7 +18,7 @@ enum class InstallServicePhase {
 struct InstallServiceConfig {
     std::filesystem::path store_root; // Absolute; never created by Prepare.
     std::string host_version; // Strict three-part numeric version, from host constants.
-    int sdk_preview = 0;
+    int sdk_preview = -1; // 0 is an explicitly declared release
 };
 struct InstallServiceSnapshot {
     InstallServicePhase phase = InstallServicePhase::Idle;

@@ -61,6 +61,27 @@ struct UiAdapter::State : std::enable_shared_from_this<State> {
     std::shared_ptr<DiagnosticsSink> diagnostics;
     ui::ExtensionPanel panel;
     std::unique_ptr<UiDataAdapter> data;
+    ModelHost model_host;
+    bool context_bound = false;
+    std::vector<std::string> context_sources, transfer_sources;
+    uint64_t context_revision = 0, summary_revision = 0, transfer_revision = 0;
+    void TrackContext(const UiTree& tree) {
+        context_bound = false;
+        context_sources.clear();
+        transfer_sources.clear();
+        const auto visit = [this](auto& recurse, const UiNode& node) -> void {
+            if (node.binding.starts_with("context.")) context_bound = true;
+            if (node.data_source) {
+                if (node.data_source->source == "context.transferTask") transfer_sources.push_back(node.id);
+                else context_sources.push_back(node.id);
+            }
+            for (const auto& child : node.children) recurse(recurse, child);
+        };
+        visit(visit, tree.root);
+        if (model_host.revision && !context_sources.empty()) context_revision = model_host.revision();
+        if (model_host.summary_revision && context_bound) summary_revision = model_host.summary_revision();
+        if (model_host.transfer_revision && !transfer_sources.empty()) transfer_revision = model_host.transfer_revision();
+    }
     uint64_t panel_id = 0;
     std::string package_id;
     std::wstring panel_title;
@@ -372,6 +393,10 @@ struct UiAdapter::State : std::enable_shared_from_this<State> {
     bool Valid() const { return GetCurrentThreadId() == thread && !stopped && IsWindow(owner) && alive && alive(); }
     bool Panel(uint64_t id) const { return Valid() && id && id == panel_id && panel.IsOpen(); }
     void Closed() {
+        if (model_host.reset) model_host.reset();
+        context_bound = false;
+        context_sources.clear();
+        transfer_sources.clear();
         const bool notify_owner = embedded && panel_id != 0;
         drop_target.reset();
         ReleaseMount();
@@ -430,6 +455,7 @@ struct UiAdapter::State : std::enable_shared_from_this<State> {
         spec.content_only = self.embedded;
         self.panel_title = json::Wide(caption);
         spec.title = self.panel_title;
+        self.TrackContext(tree);
         spec.tree = std::move(tree);
         auto weak = self.weak_from_this();
         spec.tree_callbacks.on_command = [weak](const std::string &id) {
@@ -446,9 +472,17 @@ struct UiAdapter::State : std::enable_shared_from_this<State> {
                 return state->Valid() && state->buttons.contains(id);
             return false;
         };
+        spec.tree_callbacks.read_binding = [weak](const std::string& key) -> std::optional<std::string> {
+            if (auto state = weak.lock(); state && state->Valid() && state->model_host.binding)
+                return state->model_host.binding(key);
+            return std::nullopt;
+        };
         spec.tree_callbacks.request_data = [weak](const ui::UiDataRequest &request, ui::UiDataCompletion completion) {
-            if (auto state = weak.lock())
+            if (auto state = weak.lock(); state && state->Valid()) {
+                if (request.source.starts_with("context.") && state->model_host.provider)
+                    return state->model_host.provider(request, std::move(completion));
                 return state->data->Request(request, std::move(completion));
+            }
             return ui::UiDataCancel{};
         };
         spec.on_closed = [weak] {
@@ -485,7 +519,7 @@ struct UiAdapter::State : std::enable_shared_from_this<State> {
             if (!Text(title, caption, 128) || caption.empty())
                 return self.Fail(PULSE_ERROR_ARGUMENT, PULSE_UI_MODEL_INTERFACE, "create", "", "title",
                                  "title must be 1..128 valid UTF-8 bytes");
-            const auto status = ConvertUiModel(input, tree, commands, error);
+            const auto status = ConvertUiModel(input, tree, commands, error, self.model_host.permissions);
             if (status != PULSE_OK)
                 return self.FailParsed(status, PULSE_UI_MODEL_INTERFACE, "create", error, "model");
             const auto shown = Show(self, caption, std::move(tree), std::move(commands), handle);
@@ -502,7 +536,7 @@ struct UiAdapter::State : std::enable_shared_from_this<State> {
             std::string error;
             UiTree tree;
             std::set<std::string> commands;
-            const auto status = ConvertUiModel(input, tree, commands, error);
+            const auto status = ConvertUiModel(input, tree, commands, error, self.model_host.permissions);
             if (status != PULSE_OK)
                 return self.FailParsed(status, PULSE_UI_MODEL_INTERFACE, "update", error, "model");
             const bool updated = [&] { PauseData pause(*self.data); return self.panel.UpdateTree(tree); }();
@@ -510,6 +544,12 @@ struct UiAdapter::State : std::enable_shared_from_this<State> {
                 return self.Fail(PULSE_ERROR_STATE, PULSE_UI_MODEL_INTERFACE, "update", "", "model",
                                  "panel rejected tree update (incompatible stateful control identity)");
             self.data->ResetBindings();
+            if (self.model_host.reset) self.model_host.reset();
+            self.TrackContext(tree);
+            // A replaced model must observe the current transfer itself before
+            // it can cancel anything, even when it recycles the old node id.
+            for (const auto& id : self.transfer_sources)
+                self.panel.RequestTreeData(id, "refresh");
             self.RefreshStateSubscriptions();
             self.buttons = std::move(commands);
             std::erase_if(self.subscriptions,
@@ -769,6 +809,34 @@ UiAdapter::UiAdapter(HWND owner, bool dark, D2D1_COLOR_F accent, float scale, st
 UiAdapter::~UiAdapter() { Stop(); }
 void UiAdapter::SetDiagnostics(std::shared_ptr<DiagnosticsSink> sink) {
     if (state_) state_->diagnostics = std::move(sink);
+}
+void UiAdapter::SetModelHost(ModelHost host) { state_->model_host = std::move(host); }
+bool UiAdapter::HasModelContext() const noexcept {
+    return state_->panel.IsOpen() && (state_->context_bound || !state_->context_sources.empty() || !state_->transfer_sources.empty());
+}
+void UiAdapter::RefreshModelContext() {
+    auto self = state_;
+    if (!HasModelContext() || !self->Valid() || !self->model_host.revision) return;
+    if (self->context_bound && self->model_host.summary_revision) {
+        const auto revision = self->model_host.summary_revision();
+        if (revision != self->summary_revision) {
+            self->summary_revision = revision;
+            self->panel.RefreshFields();
+        }
+    }
+    const auto refresh = [&](const auto& revision, auto& seen, const auto& ids) {
+        if (!revision || ids.empty()) return;
+        const auto current = revision();
+        if (current == seen) return;
+        seen = current;
+        const auto sources = ids;
+        for (const auto& id : sources) {
+            if (!self->Valid() || !self->panel.IsOpen()) break;
+            self->panel.RequestTreeData(id, "refresh");
+        }
+    };
+    refresh(self->model_host.revision, self->context_revision, self->context_sources);
+    refresh(self->model_host.transfer_revision, self->transfer_revision, self->transfer_sources);
 }
 void UiAdapter::SetPackageId(std::string package_id) {
     if (state_) state_->package_id = std::move(package_id);

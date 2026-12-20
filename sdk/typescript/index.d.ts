@@ -1,4 +1,4 @@
-/** Public types for the Pulse development-preview contract. */
+/** Public manifest and discovery types for Pulse Native SDK 1.0. */
 export * from "./manifest.generated";
 export * from "./api.generated";
 

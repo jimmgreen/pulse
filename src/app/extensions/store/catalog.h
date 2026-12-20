@@ -20,7 +20,7 @@ struct LocalizedText { std::string zh, en, tw; };
 struct Asset { std::string url; uint64_t size = 0; std::string sha256; };
 struct Release {
     std::string version, released, min_pulse, manifest_sha256;
-    int sdk_preview = 0;
+    int sdk_preview = -1; // 0 is an explicitly declared release
     std::vector<std::string> resources;
     Asset package, signature;
     LocalizedText notes;

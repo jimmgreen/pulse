@@ -1,0 +1,11 @@
+key	zh-CN	zh-TW	en
+Name	归档操作	歸檔操作	Archive Actions
+Archive	归档	歸檔	Archive
+Create	新建	新增	Create
+Extract	解压	解壓縮	Extract
+Compress	压缩…	壓縮…	Compress…
+ExtractTo	解压到…	解壓縮至…	Extract to…
+Review	打开 7-Zip 对话框，确认后才会执行	開啟 7-Zip 對話方塊，確認後才會執行	Review and confirm in the 7-Zip dialog before proceeding
+Missing	归档服务不可用。请启用支持此服务的官方 7-Zip 插件，在当前窗口打开它的设置页后重试。	歸檔服務無法使用。請啟用支援此服務的官方 7-Zip 外掛程式，在目前視窗開啟其設定頁面後再試一次。	Archive service unavailable. Enable a compatible official 7-Zip plugin, open its settings in this window, then retry.
+Busy	正在等待 7-Zip 响应，请稍候	正在等候 7-Zip 回應，請稍候	Waiting for 7-Zip to respond. Please wait.
+Failed	无法打开 7-Zip 对话框，请检查选区和文件格式后重试	無法開啟 7-Zip 對話方塊，請檢查選取項目和檔案格式後再試一次	Could not open the 7-Zip dialog. Check the selection and file formats, then try again.

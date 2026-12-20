@@ -255,10 +255,20 @@ int wmain() {
             const auto gen = service.Prepare({}, a.extension.id, "1.0.0");
             Check(Wait(service, gen, Phase::Incompatible) && fake->downloads == 0, "missing catalog rejected without download");
             auto helper_release = catalog->catalog.extensions.front().versions.front();
+            auto legacy = helper_release;
+            legacy.sdk_preview = 3;
+            Check(IsReleaseCompatible(legacy, PULSE_VERSION_STRING_A, 0) &&
+                !IsReleaseCompatible(helper_release, PULSE_VERSION_STRING_A, 3),
+                "release accepts preview 3 binaries, preview 3 does not accept release binaries");
+            for (int marker : {-1, 1, 2, 4, 99, 100}) {
+                legacy.sdk_preview = marker;
+                Check(!IsReleaseCompatible(legacy, PULSE_VERSION_STRING_A, 0), "unexpected SDK marker rejected");
+            }
             Check(IsReleaseCompatible(helper_release, PULSE_VERSION_STRING_A, static_cast<int>(PULSE_SDK_PREVIEW)),
                 "public helper accepts exact host version and SDK");
             Check(!IsReleaseCompatible(helper_release, PULSE_VERSION_STRING_A, static_cast<int>(PULSE_SDK_PREVIEW) + 1) &&
-                !IsReleaseCompatible(helper_release, PULSE_VERSION_STRING_A, 0), "public helper rejects mismatched and invalid SDK");
+                !IsReleaseCompatible(helper_release, PULSE_VERSION_STRING_A, -1) &&
+                !IsReleaseCompatible(helper_release, PULSE_VERSION_STRING_A, 100), "public helper rejects mismatched and invalid SDK");
             helper_release.min_pulse = "2.10.0";
             Check(IsReleaseCompatible(helper_release, "2.10.0", static_cast<int>(PULSE_SDK_PREVIEW)) &&
                 IsReleaseCompatible(helper_release, "2.11.0", static_cast<int>(PULSE_SDK_PREVIEW)) &&

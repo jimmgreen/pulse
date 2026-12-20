@@ -32,6 +32,7 @@ struct ArchiveSettings::State {
         if (page) pages.remove(pages.context, page);
     }
     void Set(const char* key, const std::string& value) {
+        if (!page || !model.set_states) return;
         const PulseUiState update{View(key), View(value)};
         model.set_states(model.context, page, &update, 1);
     }
@@ -179,7 +180,20 @@ PulseStatus ArchiveSettings::Initialize(const pulse::sdk::Host& host, PulseStagi
     auto result = host.Query(PULSE_SETTINGS_PAGES_INTERFACE_NAME, PULSE_SETTINGS_PAGES_VERSION_1, state_->pages);
     if (result != PULSE_OK) return result;
     result = host.Query(PULSE_RESOURCES_INTERFACE_NAME, PULSE_RESOURCES_VERSION_1, state_->resources);
-    return result == PULSE_OK ? state_->Create() : result;
+    if (result != PULSE_OK) return result;
+    result = state_->Create();
+    if (result != PULSE_ERROR_UNAVAILABLE && result != PULSE_ERROR_ABI) return result;
+    // An older host can expose settings storage without the optional UI model.
+    // Detach partially registered handlers before removing an incomplete page.
+    for (auto& subscription : state_->subscriptions) subscription.Reset();
+    if (state_->page) {
+        const auto removed = state_->pages.remove(state_->pages.context, state_->page);
+        if (removed != PULSE_OK) return removed;
+        state_->page = 0;
+    }
+    state_->model = {};
+    state_->Load();
+    return PULSE_OK;
 }
 const std::string& ArchiveSettings::Destination() const { return state_->destination; }
 bool ArchiveSettings::Ready() const { return state_->loaded && !state_->loading && !state_->saving; }

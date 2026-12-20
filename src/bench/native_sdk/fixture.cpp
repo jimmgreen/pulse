@@ -7,8 +7,10 @@
 extern "C" __declspec(dllimport) int PulseNativePrivateDependencyValue();
 #endif
 // Mode 5 is a plugin that never declared its SDK preview.
-#if FIXTURE_MODE == 6
-extern "C" __declspec(dllexport) uint32_t PULSE_CALL PulsePluginSdkPreview() { return PULSE_SDK_PREVIEW - 1; }
+#if FIXTURE_MODE == 7
+extern "C" __declspec(dllexport) uint32_t PULSE_CALL PulsePluginSdkPreview() { return 3u; }
+#elif FIXTURE_MODE == 6
+extern "C" __declspec(dllexport) uint32_t PULSE_CALL PulsePluginSdkPreview() { return 2u; }
 #elif FIXTURE_MODE != 5
 PULSE_PLUGIN_SDK_PREVIEW()
 #endif

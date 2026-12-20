@@ -50,7 +50,7 @@ class NativeAuthorTests(unittest.TestCase):
         self.catalog = self.sdk/'sdk/native/api-catalog.json'
         self.catalog.parent.mkdir(parents=True)
         self.catalog.write_text(json.dumps({
-            'sdkPreview': 3,
+            'sdkPreview': 0,
             'abiVersion': 1,
             'interfaces': [{'name': 'pulse.test', 'version': 1, 'header': 'include/pulse/test.h'}],
         }), encoding='utf-8')
@@ -169,7 +169,7 @@ print(json.dumps({"ok": True, "verification": {"integrityVerified": True}}))
         self.assertTrue(described['ok'], described)
         self.assertEqual(described['result']['templates'], ['inspector', 'rename-panel'])
         self.assertEqual(described['result']['abiSamples'], ['basic'])
-        self.assertEqual(described['result']['sdkPreview'], 3)
+        self.assertEqual(described['result']['sdkPreview'], 0)
 
         first = self.call('native_project_create', {'name': 'alpha-renamer', 'template': 'rename-panel'})
         second = self.call('native_project_create', {'name': 'beta-renamer', 'template': 'rename-panel'})
@@ -278,7 +278,7 @@ print(json.dumps({"ok": True, "verification": {"integrityVerified": True}}))
             self.assertTrue(matched['ok'], matched)
             self.assertEqual(matched['result']['diagnosis'], 'matched')
             self.assertTrue(matched['result']['abiCompatible'])
-            self.assertEqual(matched['result']['sdkPreview'], {'sdk': 3, 'host': 3, 'matches': True})
+            self.assertEqual(matched['result']['sdkPreview'], {'sdk': 0, 'host': 0, 'matches': True})
 
             preview_mismatch = dict(expected, sdkPreview=2)
             with mock.patch.object(self.author, 'run', side_effect=host_reply(preview_mismatch)):
@@ -287,7 +287,7 @@ print(json.dumps({"ok": True, "verification": {"integrityVerified": True}}))
             self.assertFalse(res_prev['result']['abiCompatible'])
 
             iface_mismatch = {
-                'sdkPreview': 3,
+                'sdkPreview': 0,
                 'abiVersion': 1,
                 'interfaces': [{'name': 'pulse.test', 'version': 2}],
             }
@@ -316,6 +316,57 @@ print(json.dumps({"ok": True, "verification": {"integrityVerified": True}}))
         self.assertTrue(stopped['ok'], stopped)
         self.assertTrue(stopped['result']['stop']['stopped'])
         self.assertEqual(Path(stopped['result']['profile']), profile_dir.resolve())
+
+    def test_sdk_describe_preserves_full_contract_and_matches_cli_summaries(self):
+        author = mcp.Author(self.workspace, mcp.ROOT, None)
+        catalog = json.loads(author.catalog.read_text(encoding='utf-8'))
+        with mock.patch.object(mcp.subprocess, 'Popen') as launch:
+            result = author.execute('native_sdk_describe', {}, threading.Event())
+            launch.assert_not_called()
+        self.assertTrue(result['ok'], result)
+        self.assertEqual(result['commands'], [])
+        summary = result['result']
+        self.assertEqual(summary['interfaceCount'], len(catalog['interfaces']))
+        self.assertEqual(summary['interfaces'], mcp.template_catalog.capabilities(mcp.ROOT)['interfaces'])
+        self.assertEqual(summary['abiSamples'], ['basic'])
+        samples = {item['name'] for item in summary['referenceSamples']}
+        self.assertTrue({'archive', 'rename-selection', 'sandboxed-worker', 'workspace-tools', 'view-selection'} <= samples)
+        self.assertTrue(samples.isdisjoint(summary['templates']))
+        exact = author.execute('native_sdk_describe', {'interface': 'pulse.actions'}, threading.Event())
+        self.assertTrue(exact['ok'], exact)
+        details = exact['result']
+        self.assertEqual(details['interfaces'], next(item for item in catalog['interfaces'] if item['name'] == 'pulse.actions'))
+        self.assertEqual(details['referenceSamples'], summary['referenceSamples'])
+        self.assertEqual({item['name'] for item in details['cppWorkflows']},
+                         {'workspace-tools', 'view-selection', 'folder-compare'})
+        self.assertFalse(self.call('native_sdk_describe', {'interface': 'pulse.missing'})['ok'])
+
+    def test_sdk_describe_discovers_archive_actions_and_shortcuts_over_stdio(self):
+        native = self.catalog.parent
+        entries = [dict(name='pulse.' + name, version=2, header='include/pulse/' + name + '.h')
+                   for name in ('messaging', 'commands')]
+        self.catalog.write_text(json.dumps(dict(sdkPreview=0, interfaces=entries)), encoding='utf-8')
+        headers = native / 'include/pulse'
+        headers.mkdir(parents=True)
+        for header in ('archive.hpp', 'menu_path.hpp', 'shortcut.hpp'):
+            (headers / header).touch()
+        sample = native / 'samples/archive-actions'
+        sample.mkdir(parents=True)
+        (sample / 'plugin.cpp').touch()
+        (sample / 'CMakeLists.txt').touch()
+        (native / 'samples/incomplete').mkdir()
+        request = dict(jsonrpc='2.0', id=1, method='tools/call', params=dict(name='native_sdk_describe', arguments={}))
+        output = io.StringIO()
+        mcp.serve(self.author, io.BytesIO((json.dumps(request) + '\n').encode()), output)
+        reply = json.loads(output.getvalue())['result']
+        self.assertFalse(reply['isError'], reply)
+        result = reply['structuredContent']['result']
+        self.assertEqual([item['name'] for item in result['referenceSamples']], ['archive-actions'])
+        self.assertNotIn('archive-actions', result['templates'])
+        workflows = {item['name']: item for item in result['cppWorkflows']}
+        self.assertEqual(set(workflows), {'archive-actions', 'menu-path', 'shortcut'})
+        self.assertEqual(workflows['archive-actions']['sample'], 'sdk/native/samples/archive-actions')
+        self.assertIn('ArchiveClient', workflows['archive-actions']['usage'])
 
     def test_sdk_describe_surfaces_reference_samples_and_supports_offline_author(self):
         sw_dir = self.sdk / 'sdk/native/samples/sandboxed-worker'

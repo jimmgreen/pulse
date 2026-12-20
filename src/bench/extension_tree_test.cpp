@@ -9,6 +9,20 @@
 #include <thread>
 #include <filesystem>
 #include <fstream>
+// Wheel and track inputs may use the frame pump. Assert the resulting
+// geometry after animation has actually settled, including zero-motion systems.
+static void AwaitScroll(pulse::ui::ExtensionTreeView& view) {
+    const auto deadline = GetTickCount64() + 1600;
+    while (view.IsScrolling() && GetTickCount64() < deadline) {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (view.IsScrolling()) MsgWaitForMultipleObjects(0, nullptr, FALSE, 8, QS_ALLINPUT);
+    }
+}
+
 namespace {
 enum class PopupAction { SelectSecond, Cancel, CloseView, Recursive };
 struct PopupProbe {
@@ -17,6 +31,8 @@ struct PopupProbe {
     PopupAction action{};
     ULONGLONG started{}, last_step{};
     int steps = 0;
+    UINT_PTR timer = 0;
+    HWND initial_foreground{};
     bool saw_fluent = false, saw_native = false, dispatched = false, timed_out = false;
 };
 PopupProbe *active_popup = nullptr;
@@ -38,10 +54,7 @@ BOOL CALLBACK FindOwnedFluentMenu(HWND window, LPARAM context) {
 }
 void CALLBACK DrivePopup(HWND, UINT, UINT_PTR timer, DWORD) {
     auto *probe = active_popup;
-    if (!probe) {
-        KillTimer(nullptr, timer);
-        return;
-    }
+    if (!probe || probe->timer != timer) return;
     if (GetTickCount64() - probe->started > 5000) {
         probe->timed_out = true;
         probe->view->Close();
@@ -75,6 +88,17 @@ void CALLBACK DrivePopup(HWND, UINT, UINT_PTR timer, DWORD) {
     PostMessageW(popup, WM_KEYDOWN, VK_DOWN, 0);
     PostMessageW(popup, WM_KEYDOWN, probe->action == PopupAction::Cancel ? VK_ESCAPE : VK_RETURN, 0);
 }
+// WM_TIMER is delivered only when no higher-priority messages are queued.
+// Wake the same observer when the owned popup actually becomes visible.
+// Post rather than entering menu code synchronously during ShowWindow.
+void CALLBACK PopupVisible(HWINEVENTHOOK, DWORD, HWND hwnd, LONG object, LONG child, DWORD thread, DWORD) {
+    auto* probe = active_popup;
+    if (!probe || !probe->timer || object != OBJID_WINDOW || child != CHILDID_SELF ||
+        thread != GetCurrentThreadId() || !hwnd) return;
+    HWND match = nullptr;
+    FindOwnedFluentMenu(hwnd, reinterpret_cast<LPARAM>(&match));
+    if (match) PostThreadMessageW(thread, WM_TIMER, probe->timer, reinterpret_cast<LPARAM>(&DrivePopup));
+}
 PopupProbe ExercisePopup(pulse::ui::ExtensionTreeView &view, PopupAction action, const char *id = "select") {
     PopupProbe probe;
     probe.view = &view;
@@ -83,17 +107,24 @@ PopupProbe ExercisePopup(pulse::ui::ExtensionTreeView &view, PopupAction action,
     probe.root = GetAncestor(probe.owner, GA_ROOT);
     probe.action = action;
     probe.started = GetTickCount64();
+    probe.initial_foreground = GetForegroundWindow();
     active_popup = &probe;
-    UINT_PTR timer = SetTimer(nullptr, 0, 50, DrivePopup);
+    const auto hook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, nullptr, PopupVisible,
+                                      GetCurrentProcessId(), GetCurrentThreadId(), WINEVENT_OUTOFCONTEXT);
+    const UINT_PTR timer = probe.timer = SetTimer(nullptr, 0, 50, DrivePopup);
     if (timer) {
         SendMessageW(probe.select, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(12, 12));
         if (action == PopupAction::Recursive && IsWindow(probe.select))
             SendMessageW(probe.select, WM_LBUTTONUP, 0, MAKELPARAM(12, 12));
     } else
         probe.timed_out = true;
-    if (timer)
-        KillTimer(nullptr, timer);
+    if (hook) UnhookWinEvent(hook);
+    if (timer) KillTimer(nullptr, timer);
     active_popup = nullptr;
+    if (!probe.saw_fluent || probe.timed_out || (action == PopupAction::Recursive && probe.steps != 5))
+        std::printf("[DIAG] popup %d observed=%d timeout=%d elapsed=%llu steps=%d foreground_changed=%d owner=%d control=%d\n",
+                    static_cast<int>(action), probe.saw_fluent, probe.timed_out, GetTickCount64() - probe.started,
+                    probe.steps, probe.initial_foreground != GetForegroundWindow(), IsWindow(probe.owner), IsWindow(probe.select));
     return probe;
 }
 } // namespace
@@ -471,6 +502,7 @@ int main(int argc, char** argv) {
     pulse::l10n::Initialize(GetModuleHandleW(nullptr), L"en");
     using namespace pulse;
     extensions::UiTree tree;
+    tree.root.id = "root";
     tree.state.push_back({"name", "hello"});
     extensions::UiNode input;
     input.type = extensions::UiNodeType::TextInput;
@@ -615,7 +647,12 @@ int main(int argc, char** argv) {
     Check(view.SetState("tab", "1"), "set tab index");
     Check(GetWindowLongPtrW(view.NodeWindow("tabtext1"), GWL_STYLE) & WS_VISIBLE, "selected tab visible");
     Check(!(GetWindowLongPtrW(view.NodeWindow("tabtext0"), GWL_STYLE) & WS_VISIBLE), "previous tab hidden");
-    Check(!view.SetState("name", std::string(1025, 'x')), "reject oversized state");
+    const auto original_name = view.StateValue("name");
+    Check(view.SetState("name", std::string(4096, 'x')) && view.StateValue("name") == std::string(4096, 'x'),
+          "state accepts the full 4096-byte SDK limit");
+    Check(!view.SetState("name", std::string(4097, 'x')) && view.StateValue("name") == std::string(4096, 'x'),
+          "reject oversized state without mutation");
+    Check(original_name && view.SetState("name", *original_name), "restore state after byte boundary check");
     Check(!view.SetState("selection", "2"), "reject selection overflow");
     Check(!view.SetState("selection", "-1"), "reject negative index");
     Check(!view.SetState("tab", "01"), "reject noncanonical index");
@@ -727,7 +764,22 @@ int main(int argc, char** argv) {
         SendMessageW(scrolling_host, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(296, 190));
         GetWindowRect(view.NodeWindow("scroll_0"), &first);
         MapWindowPoints(nullptr, scrolling_host, reinterpret_cast<POINT *>(&first), 2);
-        Check(first.top < 0, "shared scrollbar track click moves content");
+        // Offscreen input proxies retain semantic visibility for keyboard navigation.
+        // Verify both ends of the viewport and the actual capture, not a
+        // stale rectangle belonging to an invisible input proxy.
+        const HWND first_item = view.NodeWindow("scroll_0");
+        const HWND last_item = view.NodeWindow("scroll_19");
+        RECT after_track{};
+        GetWindowRect(last_item, &after_track);
+        MapWindowPoints(nullptr, scrolling_host, reinterpret_cast<POINT *>(&after_track), 2);
+        const auto bound_first = view.NodeBounds("scroll_0");
+        HRGN clipped = CreateRectRgn(0, 0, 0, 0);
+        const bool excluded = clipped && GetWindowRgn(first_item, clipped) == NULLREGION;
+        if (clipped) DeleteObject(clipped);
+        Check(first_item && last_item && GetCapture() == scrolling_host &&
+              bound_first && bound_first->bottom < 0 && excluded &&
+              (GetWindowLongPtrW(last_item, GWL_STYLE) & WS_VISIBLE) && after_track.bottom <= 200 &&
+              after_track.bottom >= 190, "shared scrollbar track click reveals the last row and hides the first");
         view.Close();
         Check(GetCapture() != scrolling_host, "closing scrolling view releases capture");
     }
@@ -956,6 +1008,7 @@ int main(int argc, char** argv) {
     ClientToScreen(view.Hwnd(), &wheel_point);
     SendMessageW(view.Hwnd(), WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-WHEEL_DELTA)),
                  MAKELPARAM(wheel_point.x, wheel_point.y));
+    AwaitScroll(view);
     RECT nested_after{}, footer_after{}, outer_after{};
     GetWindowRect(view.NodeWindow("inner_0"), &nested_after);
     GetWindowRect(view.NodeWindow("footer"), &footer_after);

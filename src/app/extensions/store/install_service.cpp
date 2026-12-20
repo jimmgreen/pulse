@@ -1,4 +1,5 @@
 #include "install_service.h"
+#include "../sdk_compatibility.h"
 #include "install_rename.h"
 #include "../package_revision.h"
 #include "../package_signature.h"
@@ -48,7 +49,7 @@ const char* ReleaseCompatibilityError(const Release& release, std::string_view h
     // Catalog v1 minPulse permits zero-padded numeric components.
     if (!ParseVersion(release.min_pulse, minimum, true)) return "install_min_version_invalid";
     if (host < minimum) return "install_host_too_old";
-    if (sdk_preview <= 0 || release.sdk_preview != sdk_preview) return "install_sdk_incompatible";
+    if (!AcceptsNativeSdk(sdk_preview, release.sdk_preview)) return "install_sdk_incompatible";
     return nullptr;
 }
 struct LocalHandle {
@@ -595,7 +596,7 @@ struct InstallService::Impl {
         if (!config.store_root.is_absolute()) throw std::invalid_argument("install_store_root_not_absolute");
         Version host{};
         if (!ParseVersion(config.host_version, host)) throw std::invalid_argument("install_host_version_invalid");
-        if (config.sdk_preview <= 0) throw std::invalid_argument("install_sdk_preview_invalid");
+        if (config.sdk_preview < 0 || config.sdk_preview > 99) throw std::invalid_argument("install_sdk_preview_invalid");
         if (!operations.download || !operations.review_trust || !operations.commit_trust ||
             !operations.review_install || !operations.commit_install) throw std::invalid_argument("install_operations_missing");
         worker = std::thread(&Impl::Run, this);

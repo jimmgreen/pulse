@@ -19,6 +19,7 @@
 #include "ui_motion.h"
 #include "window_helpers.h"
 #include <algorithm>
+#include <utility>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -93,6 +94,13 @@ struct ExtensionTreeView::Impl {
     HWND hovered{}, pressed{};
     int hover_part = -1, pressed_part = -1;
     static constexpr UINT_PTR TooltipTimer = 0x7154;
+    static constexpr UINT_PTR OccludedRefreshTimer = 0x7155;
+    static constexpr UINT OccludedRefreshMs = 32;
+    ULONGLONG occluded_refresh_due = 0, last_occluded_refresh = 0;
+    void ClearDeferredPaint() {
+        if (host && occluded_refresh_due) KillTimer(host, OccludedRefreshTimer);
+        occluded_refresh_due = 0;
+    }
     bool tooltip_shown = false;
     bool bar_drag = false, bar_hot = false;
     float bar_grab = 0;
@@ -1342,6 +1350,8 @@ struct ExtensionTreeView::Impl {
             return HTTRANSPARENT;
         auto lifetime = self->owner->impl_;
         if (message == WM_NCDESTROY) {
+            self->ClearDeferredPaint();
+            self->last_occluded_refresh = 0;
             app::PartialDamageMap().erase(window);
             auto sources = std::move(self->sources);
             self->sources.clear();
@@ -1365,12 +1375,27 @@ struct ExtensionTreeView::Impl {
                 controller->Drain();
             return 0;
         }
+        if (message == WM_TIMER && wparam == OccludedRefreshTimer) {
+            if (self->occluded_refresh_due) {
+                self->ClearDeferredPaint();
+                InvalidateRect(window, nullptr, FALSE);
+            }
+            return 0;
+        }
         if (message == WM_PAINT) {
             PAINTSTRUCT paint{};
             BeginPaint(window, &paint);
             RECT damage{};
             const bool partial = app::TakePartialDamage(window, paint.rcPaint, &damage);
-            self->Render(partial ? &damage : nullptr);
+            // Child editor invalidations also reach this window. During an
+            // occluded burst, fold them into the already scheduled full frame.
+            // WM_TIMER has lower priority than WM_PAINT. A steady stream
+            // of invalidations must not prevent the next presentation probe.
+            if (!self->occluded_refresh_due || GetTickCount64() >= self->occluded_refresh_due ||
+                self->compositor.NeedsRecovery() || self->compositor.LastPresent() != DXGI_STATUS_OCCLUDED) {
+                self->ClearDeferredPaint();
+                self->Render(partial ? &damage : nullptr);
+            }
             EndPaint(window, &paint);
             return 0;
         }
@@ -2117,6 +2142,28 @@ struct ExtensionTreeView::Impl {
         auto focused = Find(focus);
         if (focused && (!focused->visible || !focused->enabled))
             SetFocus(host);
+        // Keep text, layout, focus and accessibility synchronous, but coalesce
+        // state-only paints after DXGI reports that it dropped the last frame.
+        // Snapshots, user scrolling, resize and normal presentation stay immediate.
+        if (kind == LayoutKind::Refresh && compositor.LastPresent() == DXGI_STATUS_OCCLUDED &&
+            !compositor.NeedsRecovery()) {
+            const auto now = GetTickCount64();
+            const auto last = std::exchange(last_occluded_refresh, now);
+            // The first change after idle must repaint immediately. Bound
+            // coalescing to a burst. Never rearm a running timer on a write.
+            if (last && now - last < 48) {
+                compositor.ForceFullFrame();
+                if (occluded_refresh_due) {
+                    if (now < occluded_refresh_due) return;
+                } else if (SetTimer(host, OccludedRefreshTimer, OccludedRefreshMs, nullptr)) {
+                    occluded_refresh_due = now + OccludedRefreshMs;
+                    return;
+                }
+            }
+        } else {
+            last_occluded_refresh = 0;
+        }
+        ClearDeferredPaint();
         // Most child HWNDs are input/accessibility proxies painted by Render().
         // Invalidating all of them schedules redundant WM_PAINT work per scroll frame.
         InvalidateRect(host, nullptr, FALSE);
@@ -2198,6 +2245,8 @@ void ExtensionTreeView::Close() {
         self.menu->Dismiss();
         self.menu.reset();
     }
+    self.ClearDeferredPaint();
+    self.last_occluded_refresh = 0;
     self.ready = false;
     self.last_layout_w = 0;
     self.backdrop_bitmap.reset();

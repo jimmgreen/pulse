@@ -244,7 +244,22 @@ def publish_native(root, manifest, source_dir, binary_data=None, file_data=None,
                     stream.flush()
                     os.fsync(stream.fileno())
             read_native_files(temporary, native)
-            os.rename(temporary, target)
+            # On Windows a newly written DLL may briefly be open without
+            # FILE_SHARE_DELETE. Retry only publication, under the store lock.
+            # Keep rename's no-replace behavior and never retry a collision.
+            for attempt in range(50):
+                try:
+                    os.rename(temporary, target)
+                    break
+                except OSError as error:
+                    if (getattr(error, "winerror", None) not in (5, 32, 33) or attempt == 49
+                            or os.path.lexists(target)):
+                        raise
+                    time.sleep(.01)
+                    ordinary(directory)
+                    ordinary(temporary)
+            if attempt:
+                native_binary(root, manifest, revision_sha)
         finally:
             if temporary.exists():
                 shutil.rmtree(temporary)

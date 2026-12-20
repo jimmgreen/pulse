@@ -58,6 +58,64 @@ class TemplateCatalogTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     catalog.load("x", root)
 
+    def test_native_discovery_rejects_corrupt_or_oversized_catalog(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "sdk/native/api-catalog.json"
+            path.parent.mkdir(parents=True)
+            item = dict(name="pulse.test", version=1, header="include/pulse/test.h")
+            for text in ('{"interfaces":[],"interfaces":[]}', " " * (1024 * 1024 + 1), "[]", "[" * 2048,
+                         json.dumps(dict(interfaces=[item, item])), json.dumps(dict(interfaces=[None])),
+                         json.dumps(dict(interfaces=[dict(item, operations=[{}])]))):
+                path.write_text(text, encoding="utf-8")
+                with self.subTest(prefix=text[:40]), self.assertRaises(ValueError):
+                    catalog.capabilities(root)
+
+    def test_version_gates_and_required_resources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            native = root / "sdk/native"
+            headers = native / "include/pulse"
+            headers.mkdir(parents=True)
+            for name in ("app", "workspace", "folder_compare", "archive", "messaging", "operation_queue"):
+                (headers / (name + ".hpp")).touch()
+            entries = [dict(name="pulse." + name, version=1, header=f"include/pulse/{name}.h")
+                       for name in ("actions", "messaging", "fileops")]
+            path = native / "api-catalog.json"
+            path.write_text(json.dumps(dict(interfaces=entries)), encoding="utf-8")
+            self.assertEqual(catalog.capabilities(root)["cppWorkflows"], [])
+            for service, version in zip(entries, (3, 2, 5)):
+                service["version"] = version
+            path.write_text(json.dumps(dict(interfaces=entries)), encoding="utf-8")
+            workflows = {item["name"]: item for item in catalog.capabilities(root)["cppWorkflows"]}
+            self.assertEqual(workflows["archive-actions"]["minimumVersion"], 2)
+            self.assertEqual(workflows["folder-compare"]["resources"],
+                             ["context.read", "files.readCurrentDirectory", "files.readDirectory"])
+            self.assertEqual([item["name"] for item in catalog.capabilities(root, keyword="operations.own")["cppWorkflows"]],
+                             ["operation-queue"])
+            for broken in (dict(interfaces=entries, abiVersion=False), dict(interfaces=entries, sdkPreview="bad"),
+                           dict(interfaces=[dict(entries[0], operations=["view_read", "view_read"])])):
+                path.write_text(json.dumps(broken), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    catalog.capabilities(root)
+
+    def test_sdk_root_controls_helpers_and_samples_for_older_distributions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            native = root / "sdk/native"
+            native.mkdir(parents=True)
+            service = dict(name="pulse.commands", version=1, header="include/pulse/commands.h")
+            (native / "api-catalog.json").write_text(json.dumps(dict(interfaces=[service])), encoding="utf-8")
+            report = catalog.capabilities(root)
+            self.assertEqual(report["interfaces"][0]["version"], 1)
+            self.assertEqual(report["cppWorkflows"], [])
+            self.assertEqual(report["referenceSamples"], [])
+            (native / "include/pulse").mkdir(parents=True)
+            (native / "include/pulse/shortcut.hpp").touch()
+            (native / "include/pulse/archive.hpp").touch()
+            self.assertEqual([item["name"] for item in catalog.capabilities(root)["cppWorkflows"]], ["shortcut"])
+            self.assertEqual(catalog.capabilities(root, keyword="archive")["interfaces"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

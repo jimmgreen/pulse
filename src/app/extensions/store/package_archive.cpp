@@ -746,7 +746,7 @@ bool VerifyLocalPackageInternal(const std::filesystem::path& archive_path,
     if (cancelled.load()) return fail("cancelled");
     if (!options.host_version.empty() && !ParseThreePartVersion(options.host_version))
         return fail("install_host_version_invalid");
-    if (options.sdk_preview < 0 || (!options.host_version.empty() && options.sdk_preview <= 0))
+    if (options.sdk_preview < 0 || options.sdk_preview > 99)
         return fail("install_sdk_incompatible");
 
     std::string archive_bytes;

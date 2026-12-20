@@ -36,6 +36,7 @@ NEGATIVE = [
     'const missingTemplate: GetExtensionTemplateArgs = {};',
     'const invalidValidation: ExtensionManifestValidationResult = {valid:true,error:"failure"};',
     'const wrongValidationArgs: ValidateExtensionManifestArgs = {manifest:{apiVersion:1,id:"x",name:"X"}};',
+    'const invalidSchemaPath: ExtensionApiDescription = {...hostApi,manifestSchemaPath:42};',
     'const wrongDiscovery: ExtensionApiDescription = {...hostApi,capabilities:["workflow.run"]};',
     'const wrongBindings: ExtensionApiDescription = {...hostApi,bindings:["context.directory"]};',
     'const wrongAbi: ExtensionApiDescription = {...hostApi,nativeSdk:{...hostApi.nativeSdk,abiVersion:2}};',
@@ -88,6 +89,7 @@ def main():
         import generate_sdk
         api = generate_sdk.describe(schema)
     code += 'const hostApi: ExtensionApiDescription = ' + json.dumps(api, ensure_ascii=True) + ';\n'
+    code += 'const declaredSchema: string = hostApi.manifestSchemaPath;\n'
     assertions = list(NEGATIVE)
     for field, value in REMOVED_FIELDS.items():
         assertions.append('const removed_' + field + ': ExtensionManifest = {apiVersion:1,id:"x",name:"X",' + field + ':' + value + '};')

@@ -5,9 +5,11 @@ description: Scaffold, compile (with automatic MSVC x64 discovery), smoke-test h
 
 # Pulse C++20 Native Plugin Authoring Skill
 
-Use this workflow whenever asked to create, modify, build, test, package, or debug a Pulse extension (`PULSE_SDK_PREVIEW = 3`, Windows x64 C ABI). Read [`../../AGENTS.md`](../../AGENTS.md) for the complete ABI contract and `resources` mapping table.
+Use this workflow whenever asked to create, modify, build, test, package, or debug a Pulse extension (`PULSE_SDK_PREVIEW = 0`, Windows x64 C ABI). Read [`../../AGENTS.md`](../../AGENTS.md) for the complete ABI contract and `resources` mapping table.
 
 ## 1. Choose the Right Architecture
+
+Run `python tools/extensions/pulse_ext.py --json capabilities` from the SDK root. Filter with `--interface pulse.commands` or `--keyword folder-compare`. Each C++ workflow includes its header, minimum service version, resource declarations and optional reference sample. Confirm runtime availability in the target window. See [Archive actions](../../samples/archive-actions/README.md) for shortcuts, nested menu groups and user-reviewed archive requests.
 
 1. **Standard In-Process Plugin (`pulse_ext.py new` / MCP `native_project_create`)**:
    - Pick the closest template from the 11 packable templates in `examples/native/catalog.json`:

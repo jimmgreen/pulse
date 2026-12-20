@@ -48,6 +48,12 @@ CORE_DOCS = (
     "sdk/native/README.md",
 )
 
+AUTHOR_GUIDES = (
+    "docs/extensions-native-platform.md",
+    "docs/extensions-themes.md",
+    "examples/native/README.md",
+)
+
 LIFECYCLE_DOC = "docs/extensions-sdk-lifecycle-and-support.md"
 
 LIFECYCLE_LINKING_DOCS = (
@@ -101,6 +107,7 @@ EXPECTED_EXPERIMENTAL_INTERFACES = (
     "pulse.decorators",
     "pulse.sidebar",
     "pulse.ai.tools",
+    "pulse.palette",
 )
 
 EXPECTED_STABILITY_TIERS = {
@@ -130,6 +137,7 @@ REQUIRED_INTERFACES = (
     "pulse.decorators",
     "pulse.sidebar",
     "pulse.ai.tools",
+    "pulse.palette",
     "pulse.files",
     "pulse.fileops",
     "pulse.directories",
@@ -164,7 +172,8 @@ def _load_module_from(root, filename, module_name):
 def _extract_markdown_links(text, doc_rel, errors):
     """Return all inline and reference-resolved Markdown link targets outside code spans/blocks."""
     prose = re.sub(r"```.*?```", "", text, flags=re.S)
-    prose = re.sub(r"`[^`\n]+`", "", prose)
+    # Preserve labels such as [`tide`](...) while ignoring links inside inline code.
+    prose = re.sub(r"`[^`\n]+`", "code", prose)
 
     ref_defs = {}
     for def_match in re.finditer(r"^\s*\[([^\]]+)\]:\s*(\S+)", prose, flags=re.M):
@@ -199,8 +208,8 @@ def check_all(root=ROOT):
             errors.append("abi.h is missing #define PULSE_SDK_PREVIEW")
         else:
             abi_preview = int(preview_match.group(1))
-            if abi_preview != 3:
-                errors.append(f"Expected PULSE_SDK_PREVIEW == 3 in abi.h, found {abi_preview}")
+            if abi_preview != 0:
+                errors.append(f"Expected PULSE_SDK_PREVIEW == 0 in abi.h, found {abi_preview}")
         if not abi_ver_match or int(abi_ver_match.group(1)) != 1:
             errors.append("Expected PULSE_ABI_VERSION_1 == 1 in abi.h")
 
@@ -387,26 +396,43 @@ def check_all(root=ROOT):
                 errors.append("native-sdk-manifest.json compatibility.toolchain is missing")
 
     # 6. Core documentation consistency, lifecycle policy & zero stale drift
-    stale_preview_patterns = (
-        re.compile(r"PULSE_SDK_PREVIEW[^.\n;。；]{0,24}(?:=\s*2\b|为\s*2\b|仍为\s*2\b|is\s+2\b)", re.IGNORECASE),
-        re.compile(r"(?:当前|目前)[^。\n]{0,20}(?:预览号|PULSE_SDK_PREVIEW|sdkPreview)\s*(?:为|仍为|=)\s*2\b", re.IGNORECASE),
+    stale_release_patterns = (
+        r"(?:PULSE_SDK_PREVIEW|sdkPreview|预览号)\s*`?\s*(?:==?|仍?为|is)\s*`?[1-9]\d*u?\b",
+        r"(?:current SDK|opt-in use in|当前 SDK)\s*Preview\s*[1-9]\d*",
+        r"SDK preview number\s*\(`?[1-9]\d*",
+        r"开发预览|development preview",
     )
+
+    def check_release_text(doc, text):
+        for pattern in stale_release_patterns:
+            match = re.search(pattern, text, re.IGNORECASE)
+            if match:
+                errors.append(f"Stale SDK release reference in {doc}: {match.group(0)!r}")
+
     valid_template_set = set(packable_templates or EXPECTED_TEMPLATES)
     expected_lifecycle_path = (root / LIFECYCLE_DOC).resolve()
 
     combined_docs = []
-    checked_docs = list(CORE_DOCS)
-    for doc_rel in CORE_DOCS:
+    checked_docs = list(CORE_DOCS + AUTHOR_GUIDES)
+    for doc_rel in CORE_DOCS + AUTHOR_GUIDES:
         doc_path = root / doc_rel
         if not doc_path.is_file():
             errors.append(f"Missing core documentation file: {doc_rel}")
             continue
         text = doc_path.read_text(encoding="utf-8")
         combined_docs.append(text)
-        for pattern in stale_preview_patterns:
-            match = pattern.search(text)
-            if match:
-                errors.append(f"Stale SDK preview 2 reference in {doc_rel}: {match.group(0)!r}")
+        check_release_text(doc_rel, text)
+        if doc_rel in ("docs/extensions-sdk-quickstart.md", "docs/native-packages.md"):
+            tier_text = next((line for line in text.splitlines()
+                              if "`frozen`" in line and "`experimental`" in line), "")
+            frozen, _, experimental = tier_text.rpartition("`experimental`")
+            for section, expected in ((frozen, EXPECTED_FROZEN_INTERFACES),
+                                      (experimental, EXPECTED_EXPERIMENTAL_INTERFACES)):
+                found = re.findall(r"`(pulse\.[a-z.]+)`", section)
+                if sorted(found) != sorted(expected) or not re.search(rf"\b{len(expected)}\b", section):
+                    errors.append(f"SDK stability tier list or count mismatch in {doc_rel}")
+            if not re.search(rf"\b{len(EXPECTED_STABILITY_TIERS)}\b", tier_text):
+                errors.append(f"SDK interface count mismatch in {doc_rel}")
         if re.search(r"--template\s+dock-panel\b", text):
             errors.append(f"Removed '--template dock-panel' reference found in {doc_rel}")
         for tpl_match in re.finditer(r"--template\s+([a-z0-9][a-z0-9_-]*)", text):
@@ -416,7 +442,7 @@ def check_all(root=ROOT):
         if doc_rel == "tools/extensions/README.md":
             if "isolatedDevReload" in text or re.search(r"\bpulse_ext\.py\b[^\n]*\bdev\b[^\n]*--profile\b", text):
                 errors.append("tools/extensions/README.md still recommends legacy isolatedDevReload / 'dev --profile'")
-        if "LoadLibraryExW" not in text or "DllMain" not in text:
+        if doc_rel in CORE_DOCS and ("LoadLibraryExW" not in text or "DllMain" not in text):
             errors.append(f"{doc_rel} must explicitly document the LoadLibraryExW / DllMain ABI-only trust boundary")
 
         raw_targets = _extract_markdown_links(text, doc_rel, errors)
@@ -430,8 +456,6 @@ def check_all(root=ROOT):
             resolved_link = (doc_path.parent / target_no_frag).resolve()
             resolved_targets.add(resolved_link)
             if not resolved_link.exists():
-                if is_extracted_sdk_bundle and resolved_link == expected_lifecycle_path:
-                    continue
                 errors.append(f"Broken relative markdown link in {doc_rel}: {raw_target}")
 
         if doc_rel in LIFECYCLE_LINKING_DOCS and expected_lifecycle_path not in resolved_targets:
@@ -439,27 +463,46 @@ def check_all(root=ROOT):
 
     # 7. Canonical lifecycle, compatibility & support policy specification
     lifecycle_path = root / LIFECYCLE_DOC
-    if not is_extracted_sdk_bundle or lifecycle_path.is_file():
-        checked_docs.append(LIFECYCLE_DOC)
-        if not lifecycle_path.is_file():
-            errors.append(f"Missing lifecycle & support policy specification: {LIFECYCLE_DOC}")
-        else:
-            lifecycle_text = lifecycle_path.read_text(encoding="utf-8")
-            for section in REQUIRED_LIFECYCLE_SECTIONS:
-                if section not in lifecycle_text:
-                    errors.append(f"{LIFECYCLE_DOC} is missing required section heading: {section!r}")
-            for iface_name in sorted(interfaces_by_name or REQUIRED_INTERFACES):
-                if iface_name not in lifecycle_text:
-                    errors.append(f"{LIFECYCLE_DOC} does not document catalog interface: {iface_name}")
-            for raw_target in _extract_markdown_links(lifecycle_text, LIFECYCLE_DOC, errors):
-                if not raw_target or raw_target.startswith(("#", "http://", "https://", "mailto:", "file://")):
-                    continue
-                target_no_frag = raw_target.split("#", 1)[0].strip()
-                if not target_no_frag:
-                    continue
-                resolved_link = (lifecycle_path.parent / target_no_frag).resolve()
-                if not resolved_link.exists():
-                    errors.append(f"Broken relative markdown link in {LIFECYCLE_DOC}: {raw_target}")
+    checked_docs.append(LIFECYCLE_DOC)
+    if not lifecycle_path.is_file():
+        errors.append(f"Missing lifecycle & support policy specification: {LIFECYCLE_DOC}")
+    else:
+        lifecycle_text = lifecycle_path.read_text(encoding="utf-8")
+        check_release_text(LIFECYCLE_DOC, lifecycle_text)
+        for section in REQUIRED_LIFECYCLE_SECTIONS:
+            if section not in lifecycle_text:
+                errors.append(f"{LIFECYCLE_DOC} is missing required section heading: {section!r}")
+        matrix = {}
+        for line in lifecycle_text.splitlines():
+            if not line.startswith("| `pulse."):
+                continue
+            cells = [cell.strip() for cell in line.strip("|").split("|")]
+            if len(cells) != 6 or cells[0] in matrix:
+                errors.append(f"Invalid or duplicate interface row in {LIFECYCLE_DOC}: {line}")
+                continue
+            matrix[cells[0]] = cells
+        for iface_name in sorted(interfaces_by_name or REQUIRED_INTERFACES):
+            row = matrix.get(f"`{iface_name}`")
+            if not row:
+                errors.append(f"{LIFECYCLE_DOC} does not document catalog interface: {iface_name}")
+                continue
+            item = interfaces_by_name.get(iface_name, {})
+            version = item.get("version")
+            if isinstance(version, int):
+                versions = [int(n) for n in re.findall(r"`(\d+)`", row[2])]
+                if versions != list(range(1, version + 1)):
+                    errors.append(f"Version mismatch in {LIFECYCLE_DOC}: {iface_name}")
+            if row[5].strip("`") != item.get("stabilityTier") or row[1].strip("`") != item.get("header"):
+                errors.append(f"Stability or header mismatch in {LIFECYCLE_DOC}: {iface_name}")
+        for raw_target in _extract_markdown_links(lifecycle_text, LIFECYCLE_DOC, errors):
+            if not raw_target or raw_target.startswith(("#", "http://", "https://", "mailto:", "file://")):
+                continue
+            target_no_frag = raw_target.split("#", 1)[0].strip()
+            if not target_no_frag:
+                continue
+            resolved_link = (lifecycle_path.parent / target_no_frag).resolve()
+            if not resolved_link.exists():
+                errors.append(f"Broken relative markdown link in {LIFECYCLE_DOC}: {raw_target}")
 
     joined = "\n".join(combined_docs)
     for required_topic in ("contributes.commands", "pulse.dialogs", "extensions/7zip", "rotate", "gc", "stop-host"):
@@ -480,10 +523,7 @@ def check_all(root=ROOT):
             errors.append(f"Missing agent playbook: {agents_doc_rel}")
         else:
             agents_text = agents_doc_path.read_text(encoding="utf-8")
-            for pattern in stale_preview_patterns:
-                match = pattern.search(agents_text)
-                if match:
-                    errors.append(f"Stale SDK preview 2 reference in {agents_doc_rel}: {match.group(0)!r}")
+            check_release_text(agents_doc_rel, agents_text)
             for tpl_match in re.finditer(r"--template\s+([a-z0-9][a-z0-9_-]*)", agents_text):
                 if tpl_match.group(1) not in valid_template_set:
                     errors.append(f"Unknown template '--template {tpl_match.group(1)}' referenced in {agents_doc_rel}")

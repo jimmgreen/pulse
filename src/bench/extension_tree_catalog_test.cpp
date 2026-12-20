@@ -5,6 +5,20 @@
 #include <cstdio>
 #include <string>
 using namespace pulse;
+// Wheel and track inputs may use the frame pump. Assert the resulting
+// geometry after animation has actually settled, including zero-motion systems.
+static void AwaitScroll(pulse::ui::ExtensionTreeView& view) {
+    const auto deadline = GetTickCount64() + 1600;
+    while (view.IsScrolling() && GetTickCount64() < deadline) {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (view.IsScrolling()) MsgWaitForMultipleObjects(0, nullptr, FALSE, 8, QS_ALLINPUT);
+    }
+}
+
 namespace {
 int failures = 0;
 void Check(bool ok, const char* label) {
@@ -143,6 +157,7 @@ int main() {
     RECT before_wheel{}; GetWindowRect(view.NodeWindow("scroll-11"),&before_wheel);
     POINT wheel_point{20,60}; ClientToScreen(view.Hwnd(),&wheel_point);
     SendMessageW(view.Hwnd(),WM_MOUSEWHEEL,MAKEWPARAM(0,WHEEL_DELTA),MAKELPARAM(wheel_point.x,wheel_point.y));
+    AwaitScroll(view);
     RECT after_wheel{}; GetWindowRect(view.NodeWindow("scroll-11"),&after_wheel);
     Check(after_wheel.top > before_wheel.top, "wheel hit scrolls nested viewport toward first row");
     Check(view.RevealNode("scroll-0"), "reveal after nested wheel remains functional");

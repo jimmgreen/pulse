@@ -7,11 +7,6 @@ import stat
 import subprocess
 import uuid
 
-import win32con
-import win32event
-import win32process
-import win32service
-
 
 EXPECTED = {
     "report": None,
@@ -46,6 +41,11 @@ def read_tree(directory):
 
 
 def run_case(pulse, plugin, root, mode):
+    import win32con
+    import win32event
+    import win32process
+    import win32service
+
     root.mkdir()
     profile, fixture, temp = root / "profile", root / "fixture", root / "temp"
     for folder in (profile, fixture, temp):

@@ -50,6 +50,13 @@ int wmain(int argc, wchar_t** argv) {
         counts[2] == destroyed_before_preview, "old SDK preview refused before entry runs");
     check(module.Load(path(L"native_init_fail.dll"), host) == PULSE_ERROR_INITIALIZATION && counts[2] == 3 && !module.Loaded(), "initialization failure destroys partial instance");
     check(module.Load(path(L"native_good.dll"), host) == PULSE_OK && module.Activate() == PULSE_OK && module.Close() == PULSE_OK && counts[1] == 2 && counts[2] == 4, "active close deactivates before destruction");
+    {
+        int32_t compat[3]{};
+        const PulseHostV1 previous{sizeof(PulseHostV1), 1, compat, Query};
+        check(module.Load(path(L"native_compat_preview.dll"), previous) == PULSE_OK &&
+            module.Activate() == PULSE_OK && module.Close() == PULSE_OK &&
+            compat[0] == 1 && compat[1] == 1 && compat[2] == 1, "preview 3 plugin survives release lifecycle");
+    }
     const auto image_path = path(L"native_good.dll");
     std::ifstream image(std::filesystem::path(image_path), std::ios::binary);
     const std::string bytes{std::istreambuf_iterator<char>(image), std::istreambuf_iterator<char>()};

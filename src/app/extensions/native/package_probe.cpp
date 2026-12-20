@@ -12,6 +12,8 @@
 #include "package_commands.h"
 #include "command_contributions.h"
 #include "../../app_runtime.h"
+#include "../../app_navigation.h"
+#include "../../../ui/store_icons.h"
 #include "../../app_commands.h"
 #include "../../../ui/ui_renderer.h"
 #include <filesystem>
@@ -33,6 +35,106 @@ bool Wait(const std::function<bool()>& ready) {
     } while (GetTickCount64() < deadline);
     return false;
 }
+bool RunArchiveActionsProbe(AppState& owner, const std::filesystem::path& output) {
+    std::ofstream report(output / "report.txt");
+    const auto check = [&](bool ok, const char* name) {
+        report << (ok ? "[PASS] " : "[FAIL] ") << name << '\n' << std::flush;
+        return ok;
+    };
+    size_t provider = PackageCount(), sample = PackageCount();
+    for (size_t index = 0; index < PackageCount(); ++index) {
+        const auto* entry = PackageManifest(index);
+        if (!entry || !PackageEnabled(index)) continue;
+        if (entry->id == "pulse.7zip") provider = index;
+        if (entry->id == "example.archive-actions") sample = index;
+    }
+    if (!check(PackageCount() == 2 && provider < 2 && sample < 2, "isolated package pair")) return false;
+    ActivateStartupPackages(owner);
+    if (!check(PackageActive(owner.hwnd, sample) && !PackageActive(owner.hwnd, provider),
+               "startup example honors on-demand provider")) return false;
+    if (!check(Wait([&] {
+        auto* current = ActiveTab(owner);
+        return current && !current->loading && current->snapshot && current->EntryCount() == 1 &&
+            current->EntryAt(0).name == L"fixture.zip";
+    }), "isolated single ZIP fixture")) return false;
+    ActiveTab(owner)->SelectOnly(0);
+    const auto rows = ContextMenuCommandRows(owner, nullptr, "example.archive-actions");
+    const auto find = [&](const auto& self, const auto& items, std::wstring_view key) -> const ui::FluentMenuItem* {
+        for (const auto& row : items) {
+            if (row.placement_key == key) return &row;
+            if (const auto* found = self(self, row.children, key)) return found;
+        }
+        return nullptr;
+    };
+    const ui::FluentMenuItem* root = nullptr;
+    for (const auto& row : rows) if (row.placement_key.starts_with(L"native-path:example.archive-actions:")) root = &row;
+    if (!check(root && root->children.size() >= 2 && !root->text.empty(), "group root and two submenus")) return false;
+    const auto& create = root->children[0];
+    const auto& extract = root->children[1];
+    if (!check(!create.text.empty() && !extract.text.empty() && create.text != extract.text &&
+        create.children.size() == 1 && extract.children.size() == 1, "separate compress and extract branches")) return false;
+    const auto& first = create.children[0];
+    const auto& second = extract.children[0];
+    if (!check(first.enabled && second.enabled && first.command != second.command &&
+               CommandIdentity(owner, first.command) == L"native:example.archive-actions:compress" &&
+               CommandIdentity(owner, second.command) == L"native:example.archive-actions:extract-to",
+               "distinct enabled leaves keep their native command identities")) return false;
+    auto menu_rows = BuildFinderItemMenu(owner, false, L"");
+    AppendNativeCommandRows(owner, menu_rows);
+    if (!check(find(find, menu_rows, root->placement_key) && !PackageActive(owner.hwnd, provider),
+               "production item menu includes the branch without activating 7-Zip")) return false;
+    for (const bool dark : {false, true}) {
+        ui::FluentMenu menu;
+        if (!menu.Create(owner.hwnd, &owner.compositor, owner.scale)) return false;
+        menu.SetTheme(dark, owner.accentColor);
+        const auto tag = dark ? L"dark" : L"light";
+        if (!check(menu.SaveDebugSnapshot((output / (std::wstring(tag) + L"-root.png")).c_str(), rows) &&
+                   menu.SaveDebugSnapshot((output / (std::wstring(tag) + L"-groups.png")).c_str(), root->children) &&
+                   menu.SaveDebugSnapshot((output / (std::wstring(tag) + L"-create.png")).c_str(), create.children) &&
+                   menu.SaveDebugSnapshot((output / (std::wstring(tag) + L"-extract.png")).c_str(), extract.children),
+                   "render native root, groups and both flyout models")) return false;
+    }
+    if (!check(HandleContributedCommand(owner, first.command) && !PackageActive(owner.hwnd, provider),
+               "missing service gracefully handled without activating provider")) return false;
+    // Enter the provider through its normal settings command, as a user
+    // would on first use. Discovering a service must never load a package.
+    int gear = 0;
+    if (!check(Wait([&] {
+            for (const auto& row : ContextMenuCommandRows(owner, nullptr, "pulse.7zip")) {
+                if (row.heading && row.trailing_command) gear = row.trailing_command;
+                for (const auto& child : row.children)
+                    if (child.vector_icon == ui::StoreIcon::Gear && child.command) gear = child.command;
+            }
+            return gear != 0;
+        }) && !PackageActive(owner.hwnd, provider), "on-demand settings command visible before activation")) return false;
+    if (!check(HandleContributedCommand(owner, gear) && PackageActive(owner.hwnd, provider),
+               "settings activate 7-Zip in this window")) return false;
+    CloseSettings(owner);
+    const auto* restored = ActiveTab(owner);
+    const auto requested = restored ? restored->pending_generation : 0;
+    // Switching back triggers RevalidateVisibleFolders, which refreshes even
+    // when loading is false. Wait for that generation before selecting the
+    // fixture. A replacement snapshot invalidates a pending request by design.
+    if (!check(Wait([&] {
+        ProcessPendingResults(owner);
+        const auto* tab = ActiveTab(owner);
+        return tab && !tab->loading && tab->snapshot && tab->EntryCount() == 1 &&
+            !tab->pending_generation && tab->applied_generation >= requested &&
+            tab->EntryAt(0).name == L"fixture.zip" && PackageActive(owner.hwnd, provider);
+    }), "returned folder refresh applied with provider active")) return false;
+    ActiveTab(owner)->SelectOnly(0);
+    // Issue each command exactly once. Never replay a stale request.
+    const auto marker = [&](int step) { return output / ("closed-" + std::to_string(step)); };
+    for (int step = 1; step <= 2; ++step) {
+        const auto reopened = ContextMenuCommandRows(owner, nullptr, "example.archive-actions");
+        const auto* action = find(find, reopened, step == 1 ? first.placement_key : second.placement_key);
+        if (!check(action && HandleContributedCommand(owner, action->command), "dispatch real menu command")) return false;
+        if (!check(Wait([&] { return std::filesystem::is_regular_file(marker(step)); }),
+                   "driver closed the expected dialog")) return false;
+    }
+    report << "Result: PASS\n";
+    return true;
+}
 std::wstring Text(HWND window) {
     if (!window) return {};
     std::wstring value(static_cast<size_t>(GetWindowTextLengthW(window)) + 1, wchar_t{});
@@ -49,6 +151,11 @@ bool RunPackageProbe(AppState& owner, const std::wstring& directory) {
     const auto relative = output.lexically_normal().lexically_relative(std::filesystem::path(profile).lexically_normal());
     if (relative.empty() || relative.is_absolute() || *relative.begin() == L".." || relative == L".") return false;
     std::filesystem::create_directories(output);
+    if (GetEnvironmentVariableW(L"PULSE_TEST_NATIVE_ARCHIVE_ACTIONS", nullptr, 0) && !bitmap_only) {
+        const auto result = RunArchiveActionsProbe(owner, output);
+        StopOwner(owner.hwnd);
+        return result;
+    }
     if (bitmap_only) {
         std::ofstream report(output / "report.txt");
         return RunArchivePreviewProbe(owner, directory, report);

@@ -36,6 +36,8 @@
 #include "directories_adapter.h"
 #include "fileops_adapter.h"
 #include "actions_adapter.h"
+#include "palette_host.h"
+#include "ui_context_host.h"
 #include "../../../../sdk/native/include/pulse/ui_events.h"
 #include "../../../../sdk/native/include/pulse/ui_data.h"
 #include "../../../../sdk/native/include/pulse/ui_mount.h"
@@ -305,6 +307,7 @@ struct Session : std::enable_shared_from_this<Session> {
     std::unique_ptr<DirectoriesAdapter> directories;
     std::unique_ptr<FileOpsAdapter> fileops;
     std::unique_ptr<ActionsAdapter> actions;
+    std::unique_ptr<PaletteAdapter> palette;
     std::unique_ptr<Module> module;
     CallerBinding caller;
     explicit Session(CallerBinding value) : caller(std::move(value)) {}
@@ -338,6 +341,7 @@ struct Session : std::enable_shared_from_this<Session> {
         if (fileevents && fileevents->CallbackActive()) ++count;
         if (messaging && messaging->CallbackActive()) ++count;
         if (actions && actions->CallbackActive()) ++count;
+        if (palette && palette->CallbackActive()) ++count;
         if (fileops && fileops->CallbackActive()) ++count;
         if (dialogs && dialogs->CallbackActive()) ++count;
         if (settings_pages && settings_pages->InCallback()) ++count;
@@ -386,6 +390,7 @@ struct Session : std::enable_shared_from_this<Session> {
         if (!timer) return false;
         if (closing) return true;
         if (staging && staging->HasPendingWork()) return true;
+        if (ui && ui->HasModelContext()) return true;
         if (context && context->HasSubscriptions()) return true;
         if (actions && actions->HasSubscriptions()) return true;
         if (fileops && fileops->HasSubscriptions()) return true;
@@ -539,7 +544,7 @@ void RecordStatus(HWND owner, size_t package, PulseStatus status) {
     if (status == PULSE_OK) return;
     const auto diagnostic = "Pulse extension native: package=" + std::to_string(package) +
         " status=" + std::to_string(status) +
-        (status == PULSE_ERROR_SDK_PREVIEW ? " (built against another SDK preview; rebuild with the current SDK)" : "") + "\n";
+        (status == PULSE_ERROR_SDK_PREVIEW ? " (missing or incompatible SDK marker; rebuild with SDK 1.0)" : "") + "\n";
     OutputDebugStringA(diagnostic.c_str());
 }
 void RecordSlowStart(size_t package, const std::string& id, double load_ms, double activate_ms) {
@@ -594,6 +599,7 @@ PulseStatus PULSE_CALL Query(void* context, PulseStringView name, uint32_t versi
     if (Name(name, PULSE_CONTEXT_INTERFACE_NAME)) return session->context->Query(version, out, size);
     if (Name(name, PULSE_DIRECTORIES_INTERFACE_NAME)) return session->directories->Query(version, out, size);
     if (Name(name, PULSE_FILEOPS_INTERFACE_NAME)) return session->fileops->Query(version, out, size);
+    if (Name(name, PULSE_PALETTE_INTERFACE)) return session->palette->Query(version, out, size);
     if (Name(name, PULSE_ACTIONS_INTERFACE)) return session->actions->Query(version, out, size);
     return PULSE_ERROR_UNAVAILABLE;
 }
@@ -627,6 +633,7 @@ void PumpSession(const std::shared_ptr<Session>& current) {
         if (!current->closing && current->associations) current->associations->Poll();
         if (!current->closing && current->previews) current->previews->Poll();
         if (!current->closing && current->context) current->context->Poll();
+        if (!current->closing && current->ui) current->ui->RefreshModelContext();
         if (!current->closing && current->actions) current->actions->Poll();
         if (!current->closing && current->fileops) current->fileops->Poll();
         if (!current->closing && current->messaging) current->messaging->Poll();
@@ -807,6 +814,7 @@ bool Start(AppState& owner, size_t package, const std::wstring& path, bool activ
     session->resources = std::make_unique<ResourcesAdapter>(owner, *binding);
     session->context = std::make_unique<ContextAdapter>(owner, *binding);
     session->context->SetWake(wake, manifest->id);
+    session->ui->SetModelHost(MakeUiContextHost(owner.hwnd, *binding, session->context->Table(), *manifest));
     session->commands = std::make_unique<CommandsAdapter>(owner.hwnd, manifest->id, session->context->Table(), is_live);
     session->commands->SetOnChanged([weak]() noexcept {
         if (const auto self = weak.lock()) {
@@ -825,6 +833,7 @@ bool Start(AppState& owner, size_t package, const std::wstring& path, bool activ
     session->fileops = std::make_unique<FileOpsAdapter>(owner, *binding, *session->directories);
     session->actions = std::make_unique<ActionsAdapter>(owner, *binding, session->diagnostics_sink);
     session->actions->SetWake(wake);
+    session->palette = MakePaletteAdapter(owner.hwnd, *binding, is_live);
     session->fileops->SetWake(wake);
     session->dispatch = std::make_unique<DispatchAdapter>(is_live, manifest->id);
     session->module = std::make_unique<Module>();

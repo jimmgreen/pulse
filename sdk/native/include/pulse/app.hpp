@@ -23,7 +23,10 @@
 #pragma once
 #include "client.hpp"
 #include "workspace.hpp"
+#include "palette.hpp"
 #include "operation_queue.hpp"
+#include "shortcut.hpp"
+#include "menu_path.hpp"
 #include "resources.h"
 #include <cstddef>
 #include <cstdint>
@@ -201,6 +204,9 @@ public:
         closed_ = true;
         if (api_.cancel_request)
             for (auto& r : requests_) if (r->id && !r->finished) { try { api_.cancel_request(api_.context, r->id); } catch (...) {} }
+        api_ = {};
+        ready_ = false;
+        values_.clear();
         // Requests stay allocated until destruction: a cancelled request never calls back,
         // but keeping them costs nothing and avoids any lifetime race.
         queue_.clear();
@@ -362,6 +368,7 @@ public:
     CommandBuilder(App& app, std::string id, LocalText title) : app_(app), id_(std::move(id)), title_(std::move(title)) {}
     CommandBuilder& Detail(LocalText text) { detail_ = std::move(text); return *this; }
     CommandBuilder& Group(LocalText caption, bool submenu = false) { group_ = std::move(caption); submenu_ = submenu; return *this; }
+    CommandBuilder& GroupIcon(uint32_t icon) { group_icon_ = icon; return *this; }
     // Built-in icon name ("sparkle", "archive", ...) or a package icon id from contributes.icons.
     CommandBuilder& Icon(std::string name) { icon_name_ = std::move(name); return *this; }
     CommandBuilder& Icon(uint32_t id) { icon_ = id; return *this; }
@@ -373,7 +380,15 @@ public:
     // Lowercase dotted extensions (".png"); exclude=true turns it into a deny list.
     CommandBuilder& Extensions(std::vector<std::string> list, bool exclude = false) { extensions_ = std::move(list); exclude_ = exclude; return *this; }
     // key: 'A'..'Z', '0'..'9' or VK_F1.. ; modifiers: PULSE_COMMAND_CTRL | SHIFT | ALT.
-    CommandBuilder& Shortcut(uint32_t key, uint32_t modifiers) { key_ = key; modifiers_ = modifiers; return *this; }
+    CommandBuilder& Shortcut(uint32_t key, uint32_t modifiers) {
+        return Shortcut(CommandShortcut{key, static_cast<ShortcutModifier>(modifiers)});
+    }
+    CommandBuilder& Shortcut(uint32_t key, ShortcutModifier modifiers) {
+        return Shortcut(CommandShortcut{key, modifiers});
+    }
+    CommandBuilder& Shortcut(CommandShortcut chord) { shortcut_ = chord; return *this; }
+    // Invalid input makes Run return PULSE_ERROR_ARGUMENT without registering.
+    CommandBuilder& Shortcut(std::string_view text) { shortcut_ = ParseShortcut(text); return *this; }
     CommandBuilder& Primary(bool value = true) { Flag(PULSE_COMMAND_PRIMARY, value); return *this; }
     CommandBuilder& SeparatorBefore(bool value = true) { Flag(PULSE_COMMAND_SEPARATOR_BEFORE, value); return *this; }
     CommandBuilder& SeparatorAfter(bool value = true) { Flag(PULSE_COMMAND_SEPARATOR_AFTER, value); return *this; }
@@ -394,7 +409,8 @@ private:
     LocalText title_, detail_, group_;
     bool submenu_ = false;
     std::string icon_name_;
-    uint32_t icon_ = PULSE_ICON_DEFAULT, kinds_ = 0, min_ = 1, max_ = 4096, key_ = 0, modifiers_ = 0, flags_ = 0;
+    uint32_t icon_ = PULSE_ICON_DEFAULT, group_icon_ = 0, kinds_ = 0, min_ = 1, max_ = 4096, flags_ = 0;
+    std::optional<CommandShortcut> shortcut_{CommandShortcut{}};
     std::vector<std::string> extensions_;
     bool exclude_ = false;
 };
@@ -485,7 +501,16 @@ public:
     FileEventsClient* FileEvents() noexcept { return fileevents_ ? &*fileevents_ : nullptr; }
     PreviewClient* Preview() noexcept { return preview_ ? &*preview_ : nullptr; }
     SettingsPagesClient* SettingsPages() noexcept { return pages_ ? &*pages_ : nullptr; }
-    SettingsStore& Settings() noexcept { return settings_; }
+    // Existing plugins preload settings so the first command can use the cache.
+    // Command-only plugins can opt out and still attach on first explicit use.
+    virtual bool PreloadSettings() const noexcept { return true; }
+    SettingsStore& Settings() noexcept {
+        if (active_ && !settings_attached_) {
+            settings_attached_ = true;
+            try { (void)settings_.Attach(host_); } catch (...) { settings_.Close(); }
+        }
+        return settings_;
+    }
     DialogSession& Dialog() noexcept { return dialog_; }
 
     // On-demand services: queried lazily on first access so unused interfaces are
@@ -500,6 +525,7 @@ public:
     FileOpsClient* FileOps() noexcept { return fileops_.Get(host_); }
     OperationQueueClient* OperationQueue() noexcept { return operation_queue_.Get(host_); }
     WorkspaceClient* Workspace() noexcept { return workspace_.Get(host_); }
+    PaletteClient* Palette() noexcept { return palette_.Get(host_); }
     ActionsClient* Actions() noexcept { return actions_.Get(host_); }
     StagingClient* Staging() noexcept { return staging_.Get(host_); }
     UiMountClient* UiMount() noexcept { return ui_mount_.Get(host_); }
@@ -632,7 +658,7 @@ public:
         if (!spec.build) return PULSE_ERROR_ARGUMENT;
         if (!pages_ || !pages_->Available()) return PULSE_ERROR_UNAVAILABLE;
         page_spec_ = std::move(spec);
-        settings_.OnReady([this] { if (active_) CreatePage(); });
+        Settings().OnReady([this] { if (active_) CreatePage(); });
         return PULSE_OK;
     }
     // Panel id of the settings page (0 until shown), for advanced use.
@@ -847,7 +873,10 @@ public:
         preview_ = PreviewClient::TryQuery(host_);
         (void)dialog_.Init(host_);
         pages_ = SettingsPagesClient::TryQuery(host_);
-        (void)settings_.Attach(host_);
+        if (PreloadSettings()) {
+            settings_attached_ = true;
+            (void)settings_.Attach(host_);
+        }
         if (workbench_) {
             PulseHostLocale locale{};
             if (workbench_->QueryLocale(locale) == PULSE_OK) language_ = LanguageFromTag(TagOf(locale));
@@ -887,6 +916,7 @@ public:
         ClosePage();
         locale_sub_.Reset();
         settings_.Close();
+        settings_attached_ = false;
         if (tasks_) { try { tasks_->CancelAll(); tasks_->Collect(); } catch (...) {} }
         if (queue_) queue_->Close();
         ResetLazyServices();
@@ -981,8 +1011,9 @@ private:
         d.extensions = e.extensions.empty() ? nullptr : e.extensions.data();
         d.extension_count = static_cast<uint32_t>(e.extensions.size());
         d.exclude_extensions = s.exclude_ ? 1u : 0u;
-        d.virtual_key = s.key_;
-        d.modifiers = s.modifiers_;
+        d.virtual_key = s.shortcut_->key;
+        d.modifiers = static_cast<uint32_t>(s.shortcut_->modifiers);
+        d.group_icon = s.group_icon_;
         d.detail = View(e.detail);
         d.group = View(e.group);
         d.flags = e.handle.flags_;
@@ -991,6 +1022,7 @@ private:
     }
     PulseStatus Register(CommandBuilder builder, std::function<void(const Selection&)> handler) {
         if (!active_ || !handler) return PULSE_ERROR_STATE;
+        if (!builder.shortcut_ || !builder.shortcut_->Valid()) return PULSE_ERROR_ARGUMENT;
         if (!has_v2_ && !commands_v1_.register_command) return PULSE_ERROR_UNAVAILABLE;
         auto entry = std::make_unique<CommandEntry>(std::move(builder));
         entry->handle.flags_ = entry->spec.flags_;
@@ -1137,6 +1169,7 @@ private:
     WorkbenchClient::LocaleSubscription locale_sub_;
     DialogSession dialog_;
     SettingsStore settings_;
+    bool settings_attached_ = false;
     std::optional<SettingsPagesClient> pages_;
     std::optional<SettingsPageSpec> page_spec_;
     std::vector<std::pair<std::string, std::function<void()>>> page_handlers_;
@@ -1170,6 +1203,7 @@ private:
         directories_.Reset();
         fileops_.Reset();
         operation_queue_.Reset();
+        palette_.Reset();
         actions_.Reset();
         workspace_.Reset();
         staging_.Reset();
@@ -1196,6 +1230,7 @@ private:
     LazyService<DirectoriesClient> directories_;
     LazyService<FileOpsClient> fileops_;
     LazyService<OperationQueueClient> operation_queue_;
+    LazyService<PaletteClient> palette_;
     LazyService<ActionsClient> actions_;
     LazyService<WorkspaceClient> workspace_;
     LazyService<StagingClient> staging_;

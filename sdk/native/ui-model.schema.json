@@ -4259,5 +4259,5 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$comment": "Shared UiTree semantic constraints, not a JSON/native execution transport. Native model data_source/context bindings/data operations remain UNAVAILABLE. pulse.ui.data separately binds providers to existing empty model data nodes; see api-catalog."
+  "$comment": "Shared UiTree semantic constraints, not a JSON/native execution transport. Owner panels resolve context bindings, directory and owned transfer data and local data operations. pulse.ui.data separately binds providers to existing empty model data nodes; see api-catalog."
 }

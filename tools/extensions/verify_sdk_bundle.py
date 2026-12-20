@@ -302,7 +302,9 @@ def verify_bundle(archive_path, work_dir=None, compile_projects=False, require_c
                              "architecture", "minWindowsBuild", "entrypoint", "toolchain"):
             if required_key not in compatibility:
                 raise ValueError(f"SDK compatibility metadata missing '{required_key}'")
-        if compatibility["sdkPreview"] != 3 or compatibility["abiVersion"] != 1:
+        if (type(compatibility["sdkPreview"]) is not int or compatibility["sdkPreview"] != 0
+                or compatibility.get("channel") != "release" or compatibility.get("sdkVersion") != "1.0.0"
+                or compatibility.get("acceptedPluginMarkers") != [0, 3] or compatibility["abiVersion"] != 1):
             raise ValueError(f"Unexpected SDK preview/ABI version: {compatibility}")
         if compatibility["architecture"] != "windows-x64" or compatibility["minWindowsBuild"] != 10240:
             raise ValueError(f"Unexpected SDK platform requirements: {compatibility}")

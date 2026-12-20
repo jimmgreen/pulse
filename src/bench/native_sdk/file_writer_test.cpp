@@ -396,7 +396,9 @@ int Run(const fs::path& root) {
 int wmain(int argc, wchar_t** argv) {
     try {
         const auto repo = fs::absolute(__FILE__).parent_path().parent_path().parent_path().parent_path();
-        const auto base = argc > 1 ? fs::absolute(argv[1]) : repo / L"bench_data/native-file-writer";
+        // The extended-length verification path below requires native separators.
+        auto base = argc > 1 ? fs::absolute(argv[1]) : repo / L"bench_data/native-file-writer";
+        base.make_preferred();
         fs::create_directories(base);
         const auto root = base / (L"writer-测试-" + std::to_wstring(GetCurrentProcessId()) +
                                   L"-" + std::to_wstring(GetTickCount64()));

@@ -27,6 +27,65 @@ def valid_reply(command, **kwargs):
 
 
 class CliTests(unittest.TestCase):
+    def test_capabilities_matches_the_offline_catalog_without_host_or_toolchain(self):
+        native = cli.ROOT / "sdk/native"
+        catalog = json.loads((native / "api-catalog.json").read_text(encoding="utf-8"))
+        with patch.object(cli.subprocess, "run") as run, patch.object(cli.subprocess, "Popen") as popen:
+            code, result = self.run_cli("capabilities")
+            run.assert_not_called()
+            popen.assert_not_called()
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["command"], "capabilities")
+        report = result["capabilities"]
+        self.assertEqual((report["sdkPreview"], report["abiVersion"]), (0, 1))
+        self.assertEqual(report["interfaceCount"], len(catalog["interfaces"]))
+        self.assertEqual(len(report["interfaces"]), 34)
+        for actual, source in zip(report["interfaces"], catalog["interfaces"]):
+            for key in ("name", "version", "stabilityTier", "header"):
+                self.assertEqual(actual[key], source[key])
+            self.assertEqual(actual["documentation"], source.get("documentation"))
+            self.assertIn(source["name"], actual["entryPoint"])
+            self.assertTrue((native / actual["header"]).is_file())
+            self.assertNotIn("headerContract", actual)
+            self.assertEqual(actual["operations"], [
+                op["name"] if isinstance(op, dict) else op for op in source["operations"]])
+        for workflow in report["cppWorkflows"]:
+            self.assertTrue((native / workflow["header"]).is_file())
+            self.assertTrue(workflow["usage"])
+            if "sample" in workflow:
+                self.assertTrue((cli.ROOT / workflow["sample"] / "plugin.cpp").is_file())
+
+    def test_capabilities_filters_services_operations_and_cpp_workflows(self):
+        for flag, query, expected in (
+                ("--interface", "pulse.files", ["pulse.files"]),
+                ("--keyword", "PREPARE_UNDO_RENAME", ["pulse.files"]),
+                ("--keyword", "folder_compare.hpp", ["pulse.actions"]),
+                ("--keyword", "RenameBatch", ["pulse.files"]),
+                ("--keyword", "archive-actions", ["pulse.messaging"]),
+                ("--keyword", "menu_path.hpp", ["pulse.commands"]),
+                ("--keyword", "no-such-service", [])):
+            with self.subTest(query=query):
+                code, result = self.run_cli("capabilities", flag, query)
+                self.assertEqual(code, 0, result)
+                report = result["capabilities"]
+                self.assertEqual(report["interfaceCount"], len(expected))
+                self.assertEqual([item["name"] for item in report["interfaces"]], expected)
+                self.assertTrue(all(item["interface"] in expected for item in report["cppWorkflows"]))
+        code, result = self.run_cli("capabilities", "--keyword", "experimental")
+        self.assertEqual(code, 0, result)
+        self.assertEqual({item["stabilityTier"] for item in result["capabilities"]["interfaces"]}, {"experimental"})
+
+    def test_capabilities_invalid_filters_and_missing_catalog_are_structured_errors(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for args in (("--interface", "pulse.unknown"), ("--keyword", "  "), ("--keyword", "x" * 129),
+                         ("--interface", "pulse.actions", "--keyword", "pane"), ("--sdk-root", directory)):
+                with self.subTest(args=args):
+                    code, result = self.run_cli("capabilities", *args)
+                    self.assertEqual(code, 2)
+                    self.assertEqual(result["command"], "capabilities")
+                    self.assertFalse(result["ok"])
+                    self.assertIn("message", result["error"])
+
     def test_native_doctor_does_not_require_preview_host(self):
         with patch.object(cli.subprocess, "run", side_effect=self.development_host):
             code, result = self.run_cli("doctor")

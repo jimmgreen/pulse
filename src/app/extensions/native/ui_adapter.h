@@ -9,6 +9,8 @@
 #include <utility>
 #include <windows.h>
 #include "../ui_tree.h"
+#include "ui_model.h"
+#include "../../../ui/extension_data_controller.h"
 #include "../../../ui/extension_dock_types.h"
 #include "../../../ui/embedded_surface.h"
 #include <optional>
@@ -23,6 +25,16 @@ class UiAdapter {
     void SetDiagnostics(std::shared_ptr<DiagnosticsSink> sink);
     void SetPackageId(std::string package_id);
     void SetTabIcon(uint32_t icon_id);
+    struct ModelHost {
+        UiModelCapabilities permissions;
+        std::function<std::optional<std::string>(const std::string&)> binding;
+        ui::UiDataProvider provider;
+        std::function<uint64_t()> revision, summary_revision, transfer_revision;
+        std::function<void()> reset;
+    };
+    void SetModelHost(ModelHost host);
+    void RefreshModelContext();
+    bool HasModelContext() const noexcept;
     PulseStatus QueryModel(uint32_t version, void *table, uint32_t size);
     PulseStatus QueryEvents(uint32_t version, void *table, uint32_t size);
     PulseStatus QueryData(uint32_t version, void *table, uint32_t size);

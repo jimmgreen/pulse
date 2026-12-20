@@ -482,7 +482,9 @@ class DispatchQueue {
             auto slot = static_cast<Slot*>(user)->shared_from_this();
             auto state = slot->owner.lock(); if (!state) return;
             std::function<void()> fn;
-            { std::lock_guard lock(state->mutex); if (!state->closed) fn = slot->fn; }
+            // A dispatch token is one-shot. Release the closure on return even
+            // if no subsequent Post comes along to prune the finished slot.
+            { std::lock_guard lock(state->mutex); if (!state->closed) fn = std::move(slot->fn); }
             try { if (fn) fn(); } catch (...) {}
             { std::lock_guard lock(state->mutex); slot->finished = true; }
         } catch (...) {}

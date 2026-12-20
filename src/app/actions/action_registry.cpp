@@ -27,6 +27,8 @@
 #include "../app_ops_ui.h"
 #include "../app_runtime.h"
 #include "../folder_alias.h"
+#include "../folder_look.h"
+#include "../../common/folder_card_pictures.h"
 #include "../global_search_controller.h"
 #include "../tab_controller.h"
 #include "../app_navigation.h"
@@ -181,6 +183,80 @@ POINT BelowAddress(AppState& s) {
 }
 
 void ShowTagPickerBelowAddress(AppState& s) { ShowTagPicker(s, BelowAddress(s)); }
+
+// Mirror the context menu's selection rules. Never probe files or decode
+// covers on the UI thread. RunAction rechecks eligibility before dispatch.
+std::wstring FolderCardTarget(AppState& s, ActionView& v, bool picture) {
+    const auto* tab = ActiveTab(s);
+    if (!s.appPrefs.folder_card_style) {
+        Off(v, I::FolderCardStyle);
+        return {};
+    }
+    if (!NeedOne(s, v)) return {};
+    if (!tab->snapshot || tab->loading || tab->pending_generation || IsRecycleTab(tab) ||
+        tab->current_path.empty() || fs::IsVirtualPath(tab->current_path)) {
+        Off(v, I::ActWhyNotFolder);
+        return {};
+    }
+    const auto selected = tab->SelectedIndices();
+    if (selected.size() != 1 || selected[0] < 0 || static_cast<size_t>(selected[0]) >= tab->EntryCount() ||
+        tab->EntryAt(static_cast<size_t>(selected[0])).is_dir == picture) {
+        Off(v, picture ? I::PickerPictures : I::ActWhyNotFolder);
+        return {};
+    }
+    const auto path = EntryFullPath(*tab, selected[0]);
+    if (path.empty() || fs::IsVirtualPath(path)) {
+        Off(v, I::ActWhyNotFolder);
+        return {};
+    }
+    return path;
+}
+
+void FillFolderLook(AppState& s, ActionView& v) {
+    const auto folder = FolderCardTarget(s, v, false);
+    if (folder.empty()) return;
+    auto& looks = FolderLookStore::Instance();
+    const int look = looks.Find(folder);
+    const auto cover = looks.Cover(folder);
+    const auto add = [&](int code, I label) {
+        ui::FluentMenuItem row;
+        row.command = CmdFolderLookBase + code;
+        row.text = Text(label);
+        row.radio_group = true;
+        row.radio = cover.empty() && look == code;
+        if (row.radio) v.value = row.text;
+        v.choices.push_back(std::move(row));
+    };
+    add(0, I::FolderLookDefault);
+    static constexpr I textures[] = {I::FolderCardSilver, I::FolderCardChampagne, I::FolderCardViolet,
+        I::FolderCardCrimson, I::FolderCardJade, I::FolderCardMist, I::FolderCardPlum};
+    static constexpr I colors[] = {I::ColorOrange, I::ColorGreen, I::ColorBlue, I::ColorPurple,
+        I::ActColorPink, I::ColorGray};
+    static_assert(std::size(textures) == kFolderLookTextureLast - kFolderLookTextureFirst + 1);
+    static_assert(std::size(colors) == kFolderLookColorCount);
+    for (int i = kFolderLookTextureFirst; i <= kFolderLookTextureLast; ++i)
+        add(i, textures[i - kFolderLookTextureFirst]);
+    for (int i = 0; i < kFolderLookColorCount; ++i) add(kFolderLookColorFirst + i, colors[i]);
+    if (!cover.empty()) v.value = Text(I::FolderCardPhotos);
+}
+
+void FillFolderCoverPicker(AppState& s, ActionView& v) {
+    (void)FolderCardTarget(s, v, false);
+}
+
+void FillFolderCoverToggle(AppState& s, ActionView& v) {
+    auto path = FolderCardTarget(s, v, true);
+    if (path.empty()) return;
+    auto picture = FolderLookStore::PlainCoverPath(std::move(path));
+    const auto last = picture.find_last_of(L"\\/");
+    if (!FolderLookStore::ValidCoverPath(picture) || FolderCardPictureRank(picture) >= 2 ||
+        last == std::wstring::npos || last <= 3) {
+        Off(v, I::PickerPictures);
+        return;
+    }
+    if (FolderLookStore::Instance().Cover(picture.substr(0, last)) == picture)
+        v.title = Text(I::FolderCoverClear);
+}
 
 void FillViewMode(AppState& s, ActionView& v) {
     const Tab* tab = ActiveTab(s);
@@ -842,6 +918,11 @@ constexpr Def kDefs[] = {
     // P4: 视图
     {"view.icon_size", I::ActIconSize, I::ActDomView, L"\xE71E", P::None, kNoKey, 0, kNoRun, FillIconSize, PickIconSize},
     {"view.auto_wall", I::PhotoWallAuto, I::ActDomView, L"\xEB9F", P::None, kNoKey, CmdViewAutoWall, kNoRun, FillAutoWall},
+    {"folder.look", I::FolderLookMenu, I::ActDomView, L"\xE790", P::None, kNoKey, 0, kNoRun, FillFolderLook},
+    {"folder.pick_cover", I::FolderCoverPick, I::ActDomView, L"\xE8B9", P::None, kNoKey,
+     CmdFolderCoverPick, kNoRun, FillFolderCoverPicker},
+    {"folder.toggle_cover", I::FolderCoverSet, I::ActDomView, L"\xE8B9", P::None, kNoKey,
+     CmdFolderCoverFromPicture, kNoRun, FillFolderCoverToggle},
     {"view.wall", I::PhotoWall, I::ActDomView, L"\xEB9F", P::None, kNoKey, CmdViewWall, kNoRun, FillWall},
     {"view.folders_first", I::ActFoldersFirst, I::ActDomView, L"\xE8B7", P::None, kNoKey, 0, kNoRun, FillFoldersFirst},
     // P4: 标签、别名与最近

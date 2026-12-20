@@ -210,8 +210,10 @@ def sync(path, output=None, namespace="strings", check=False):
     """Generate (or with check=True only compare) the header. Returns a report dict."""
     source, target = resolve(path, output)
     header, entries = generate(_read_source(source), namespace, source.name)
-    current = target.read_bytes().decode("utf-8", errors="replace") if target.is_file() else None
-    up_to_date = current == header
+    # Git may check the generated header out with CRLF on Windows. Keep
+    # everything else byte-exact, including malformed sequences and lone CR.
+    current = target.read_bytes().replace(b"\r\n", b"\n") if target.is_file() else None
+    up_to_date = current == header.encode("utf-8")
     if not check and not up_to_date:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(header.encode("utf-8"))

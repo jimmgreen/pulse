@@ -1,6 +1,7 @@
 #include "command_contributions.h"
 #include "commands_adapter.h"
 #include "context_menu_hook.h"
+#include "menu_tree.h"
 #include "session.h"
 #include "settings_pages_adapter.h"
 #include "settings_pages_host.h"
@@ -53,6 +54,18 @@ app::KeyChord ChordFromCommandKey(uint32_t key, uint32_t modifiers) noexcept {
 app::KeyChord EffectiveCommandChord(std::string_view identity, uint32_t default_key, uint32_t default_modifiers) {
     const app::KeyChord def = ChordFromCommandKey(default_key, default_modifiers);
     return app::ActiveKeymap().EffectiveExtensionChord(identity, def);
+}
+
+// Startup and preview packages can already be active even if no command
+// scan has run. Reuse their existing attachment, including windowless apps,
+// instead of re-opening the package and losing its pending callbacks.
+void PrepareContributors(AppState& owner) {
+    for (size_t package = 0; package < PackageCount(); ++package) {
+        const auto* manifest = PackageManifest(package);
+        if (!manifest || !manifest->native || manifest->command_contributions_declared) continue;
+        EnsureCommandPackageStarted(owner, package);
+    }
+    RefreshThumbnailPackages(owner.hwnd);
 }
 
 bool InvokeLiveShortcut(AppState& owner, app::KeyChord pressed) {
@@ -180,7 +193,7 @@ std::vector<CommandInfo> AllCommandEntries(AppState& owner, bool* waiting_for_se
                                           bool include_dynamic_menu_hooks = false) {
     if (owner.hwnd) g_last_command_owner.store(owner.hwnd, std::memory_order_release);
     if (waiting_for_seven_zip) *waiting_for_seven_zip = false;
-    PrepareCommandPackages(owner);
+    PrepareContributors(owner);
     WarmCommandProjectionCache(owner);
     WarmSevenZipMenuPreferences(owner);
     auto live = CommandsAdapter::Entries(owner.hwnd);
@@ -532,8 +545,35 @@ std::vector<ui::FluentMenuItem> ContextMenuCommandRows(AppState& owner, bool* wa
         if ((flags & PULSE_COMMAND_SEPARATOR_BEFORE) != 0 && !dst.empty()) dst.back().separator_after = true;
         dst.push_back(std::move(row));
     };
-    // Rows keep registration order; a group gathers its package's commands at its first one.
+    const auto append_settings = [&](ui::FluentMenuItem& parent, const std::string& package) {
+        if (const int command = SettingsCommand(owner, package)) {
+            if (!parent.children.empty()) parent.children.back().separator_after = true;
+            ui::FluentMenuItem settings;
+            settings.command = command;
+            settings.text = l10n::Get(l10n::StringId::Settings);
+            settings.vector_icon = ui::StoreIcon::Gear;
+            parent.children.push_back(std::move(settings));
+        }
+    };
     std::vector<bool> placed(commands.size(), false);
+    const auto project_path = [&](size_t index) {
+        const auto& package = commands[index].package;
+        return menu_tree::Project<ui::FluentMenuItem>(commands, placed, index,
+            [&](std::string_view label, std::string_view prefix, uint32_t icon) {
+                ui::FluentMenuItem parent;
+                parent.text = Wide(std::string(label));
+                parent.placement_key = L"native-path:" + Wide(package) + L":" + Wide(std::string(prefix));
+                AssignGroupIcon(parent, icon, package);
+                parent.group_tint = parent.group_start = parent.group_end = true;
+                return parent;
+            },
+            [&](auto& members, const CommandInfo& item) {
+                auto row = Row(item);
+                row.detail = Wide(item.detail);
+                push_with_separators(members, std::move(row), item.flags);
+            });
+    };
+    // Rows keep registration order; a group gathers its package's commands at its first one.
     for (size_t i = 0; i < commands.size(); ++i) {
         if (placed[i]) continue;
         const auto& head = commands[i];
@@ -551,6 +591,11 @@ std::vector<ui::FluentMenuItem> ContextMenuCommandRows(AppState& owner, bool* wa
             bool same_nonempty_group = !head.group.empty();
             for (size_t k = i; k < commands.size(); ++k) {
                 if (placed[k] || commands[k].package != head.package) continue;
+                if (menu_tree::Path(commands[k]).count) {
+                    same_nonempty_group = false;
+                    members.push_back(project_path(k));
+                    continue;
+                }
                 placed[k] = true;
                 if (commands[k].group != head.group) same_nonempty_group = false;
                 if (group_icon == 0 && commands[k].group_icon != 0) group_icon = commands[k].group_icon;
@@ -563,14 +608,14 @@ std::vector<ui::FluentMenuItem> ContextMenuCommandRows(AppState& owner, bool* wa
             parent.placement_key = L"native-group:" + Wide(head.package);
             AssignGroupIcon(parent, group_icon, head.package);
             parent.group_tint = parent.group_start = parent.group_end = true;
-            if (const int command = SettingsCommand(owner, head.package)) {
-                if (!members.empty()) members.back().separator_after = true;
-                ui::FluentMenuItem settings;
-                settings.command = command; settings.text = l10n::Get(l10n::StringId::Settings);
-                settings.vector_icon = ui::StoreIcon::Gear;
-                members.push_back(std::move(settings));
-            }
             parent.children = std::move(members);
+            append_settings(parent, head.package);
+            rows.push_back(std::move(parent));
+            continue;
+        }
+        if (menu_tree::Path(head).count) {
+            auto parent = project_path(i);
+            append_settings(parent, head.package);
             rows.push_back(std::move(parent));
             continue;
         }
@@ -585,7 +630,8 @@ std::vector<ui::FluentMenuItem> ContextMenuCommandRows(AppState& owner, bool* wa
         bool submenu = false;
         uint32_t group_icon = 0;
         for (size_t k = i; k < commands.size(); ++k) {
-            if (placed[k] || commands[k].package != head.package || commands[k].group != head.group) continue;
+            if (placed[k] || commands[k].package != head.package || commands[k].group != head.group ||
+                menu_tree::Path(commands[k]).count) continue;
             placed[k] = true;
             submenu = submenu || (commands[k].flags & PULSE_COMMAND_GROUP_SUBMENU) != 0;
             if (group_icon == 0 && commands[k].group_icon != 0) group_icon = commands[k].group_icon;
@@ -599,14 +645,8 @@ std::vector<ui::FluentMenuItem> ContextMenuCommandRows(AppState& owner, bool* wa
             parent.placement_key = L"native-group:" + Wide(head.package) + L":" + Wide(head.group);
             AssignGroupIcon(parent, group_icon, head.package);
             parent.group_tint = parent.group_start = parent.group_end = true;
-            if (const int command = SettingsCommand(owner, head.package)) {
-                if (!members.empty()) members.back().separator_after = true;
-                ui::FluentMenuItem settings;
-                settings.command = command; settings.text = l10n::Get(l10n::StringId::Settings);
-                settings.vector_icon = ui::StoreIcon::Gear;
-                members.push_back(std::move(settings));
-            }
             parent.children = std::move(members);
+            append_settings(parent, head.package);
             rows.push_back(std::move(parent));
         } else {
             ui::FluentMenuItem caption;
@@ -814,7 +854,7 @@ bool HandleContributedShortcut(AppState& owner, WPARAM key) {
     if (pressed.empty() || (pressed.mods & app::kKeyWin) != 0) return false;
     if (!pressed.mods && (pressed.vk < VK_F1 || pressed.vk > VK_F24)) return false;
     if (owner.hwnd) g_last_command_owner.store(owner.hwnd, std::memory_order_release);
-    PrepareCommandPackages(owner);
+    PrepareContributors(owner);
     if (InvokeLiveShortcut(owner, pressed)) return true;
 
     CommandSelection selection;

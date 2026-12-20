@@ -298,6 +298,34 @@
       "publicId": null
     },
     {
+      "internalActionId": "view.auto_wall",
+      "internalRisk": "Organize",
+      "riskDependsOnTarget": false,
+      "status": "internal",
+      "publicId": null
+    },
+    {
+      "internalActionId": "folder.look",
+      "internalRisk": "Organize",
+      "riskDependsOnTarget": false,
+      "status": "internal",
+      "publicId": null
+    },
+    {
+      "internalActionId": "folder.pick_cover",
+      "internalRisk": "Organize",
+      "riskDependsOnTarget": false,
+      "status": "internal",
+      "publicId": null
+    },
+    {
+      "internalActionId": "folder.toggle_cover",
+      "internalRisk": "Organize",
+      "riskDependsOnTarget": false,
+      "status": "internal",
+      "publicId": null
+    },
+    {
       "internalActionId": "view.sort",
       "internalRisk": "View",
       "riskDependsOnTarget": false,

@@ -36,7 +36,16 @@ if ($actualPreviewSha -ne $recordedPreviewSha) {
     throw "Native Preview SHA-256 mismatch ($actualPreviewSha != $recordedPreviewSha)"
 }
 $sdkCompat = Get-Content -LiteralPath $sdkCompatPath -Raw | ConvertFrom-Json
-if ($sdkCompat.compatibility.pulseVersion -ne $version -or $sdkCompat.compatibility.sdkPreview -ne 3 -or $sdkCompat.archiveSha256 -ne $actualSdkSha) {
+$compat = $sdkCompat.compatibility
+if ($compat.pulseVersion -cne $version -or $compat.minHostVersion -cne $version -or
+    $compat.channel -cne 'release' -or $compat.sdkVersion -cne '1.0.0' -or
+    $compat.architecture -cne 'windows-x64' -or $compat.entrypoint -cne 'PulsePluginEntryV1' -or
+    $compat.abiVersion -isnot [long] -or $compat.abiVersion -ne 1 -or
+    $compat.sdkPreview -isnot [long] -or $compat.sdkPreview -ne 0 -or
+    $compat.acceptedPluginMarkers -isnot [array] -or $compat.acceptedPluginMarkers.Count -ne 2 -or
+    $compat.acceptedPluginMarkers[0] -isnot [long] -or $compat.acceptedPluginMarkers[0] -ne 0 -or
+    $compat.acceptedPluginMarkers[1] -isnot [long] -or $compat.acceptedPluginMarkers[1] -ne 3 -or
+    $sdkCompat.archiveSha256 -cne $actualSdkSha) {
     throw 'Native SDK compatibility metadata does not match the release version or archive digest'
 }
 & python tools/extensions/verify_sdk_bundle.py --archive $sdkArchivePath
@@ -84,11 +93,11 @@ Assets 中的 update-manifest*.json 是客户端使用的更新清单，content-
 
 ## 插件开发者（Native SDK）
 
-- 源码交付包：[$sdkArchiveName]($base/$sdkArchiveName)（`PULSE_SDK_PREVIEW = 3`，ABI v1，Windows x64）
+- 源码交付包：[$sdkArchiveName]($base/$sdkArchiveName)（SDK 1.0.0 正式版，``PULSE_SDK_PREVIEW = 0``，ABI v1，Windows x64）
 - SHA-256 校验文件：[$sdkShaName]($base/$sdkShaName)
 - 宿主兼容矩阵：[$sdkCompatName]($base/$sdkCompatName)
-- 开发者预览宿主包：[$previewArchiveName]($base/$previewArchiveName)
-- 预览宿主包 SHA-256：[$previewShaName]($base/$previewShaName)
+- 配套开发宿主包：[$previewArchiveName]($base/$previewArchiveName)（沿用 NativePreview 文件名，内含同版 SDK，供隔离测试使用）
+- 开发宿主包 SHA-256：[$previewShaName]($base/$previewShaName)
 "@ | Set-Content -LiteralPath $notesPath -Encoding utf8
 $existing = & gh release view $tag --repo $repository --json isDraft 2>$null
 if ($LASTEXITCODE -eq 0) {
@@ -117,7 +126,8 @@ foreach ($key in @('content', 'ai', 'dialog', 'git')) {
 & gh release upload $tag --repo $repository @packAssets --clobber
 if ($LASTEXITCODE -ne 0) { throw 'Could not upload the enhancement packs; release remains a draft' }
 $uploaded = (& gh release view $tag --repo $repository --json assets | ConvertFrom-Json).assets
-foreach ($path in ($packAssets + $sdkReleaseAssets)) {
+$clientAssets = @("dist/$normal", "dist/$win81", 'dist/update-manifest.json', 'dist/update-manifest-win81.json')
+foreach ($path in ($clientAssets + $packAssets + $sdkReleaseAssets)) {
     $item = Get-Item -LiteralPath $path
     $match = @($uploaded | Where-Object { $_.name -eq $item.Name -and $_.size -eq $item.Length })
     if ($match.Count -ne 1) { throw "Release asset missing after upload: $($item.Name)" }

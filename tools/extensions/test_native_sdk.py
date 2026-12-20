@@ -8,6 +8,8 @@ import struct
 import subprocess
 import zipfile
 
+from bundle_native_sdk import THEME_ASSETS, THEME_FILES
+
 # The one prebuilt tool a source SDK may carry (bundle_native_sdk.py --harness).
 PREBUILT_ALLOWED = frozenset({"bin/pulse_plugin_harness.exe"})
 PREBUILT_MAX_BYTES = 16 * 1024 * 1024
@@ -41,8 +43,10 @@ def extract(archive, destination):
         prebuilt = manifest.get("prebuilt", {})
         if not isinstance(prebuilt, dict) or set(prebuilt) - PREBUILT_ALLOWED:
             raise ValueError("Unexpected prebuilt SDK content")
-        # Sources stay within 4 MiB; the declared harness has its own bound.
-        if (sum(entry.file_size for entry in infos if entry.filename not in prebuilt) > 4 * 1024 * 1024 or
+        # Separate budgets for sources, the fixed list of image assets and the declared harness.
+        if (sum(entry.file_size for entry in infos
+                if entry.filename not in prebuilt and entry.filename not in THEME_ASSETS) > 4 * 1024 * 1024 or
+                sum(entry.file_size for entry in infos if entry.filename in THEME_ASSETS) > 2 * 1024 * 1024 or
                 any(entry.file_size > PREBUILT_MAX_BYTES for entry in infos if entry.filename in prebuilt)):
             raise ValueError("Duplicate names or excessive SDK size")
         if set(names) != set(manifest["files"]) | {"native-sdk-manifest.json"}:
@@ -71,10 +75,11 @@ def validate(root):
     allowed = ("sdk/native/", "examples/native/", "tools/extensions/")
     authoring_files = {
         "docs/extensions-sdk-quickstart.md",
+        "docs/extensions-native-platform.md",
         "docs/extensions-sdk-lifecycle-and-support.md",
         "docs/extensions-themes.md",
         "docs/native-packages.md",
-        "examples/themes/graphite/manifest.json",
+        *THEME_FILES,
         "sdk/native/README.md",
         "sdk/typescript/index.d.ts",
         "sdk/typescript/manifest.generated.d.ts",
@@ -87,6 +92,9 @@ def validate(root):
         "schemas/extensions/store.schema.json",
         "examples/native/catalog.json",
     }
+    missing_examples = set(THEME_FILES).difference(manifest["files"])
+    if missing_examples:
+        raise ValueError(f"Missing theme example files: {sorted(missing_examples)}")
     for name, digest in manifest["files"].items():
         if name in prebuilt:
             pass
@@ -120,7 +128,7 @@ def validate(root):
     for name, filename in (("pulse.files", "files.h"), ("pulse.resources", "resources.h"),
                            ("pulse.ui.events", "ui_events.h"), ("pulse.dispatch", "dispatch.h"),
                            ("pulse.directories", "directories.h"), ("pulse.context", "context.h"),
-                           ("pulse.fileops", "fileops.h"), ("pulse.actions", "actions.h"), ("pulse.ui.mount", "ui_mount.h"), ("pulse.commands", "commands.h"), ("pulse.icons", "icons.h"), ("pulse.dialogs", "dialogs.h"), ("pulse.diagnostics", "diagnostics.h"), ("pulse.pickers", "pickers.h"), ("pulse.workbench", "workbench.h"), ("pulse.tray", "tray.h"), ("pulse.search", "search.h"), ("pulse.shell", "shell.h"), ("pulse.associations", "associations.h"), ("pulse.vfs", "vfs.h"), ("pulse.columns", "columns.h"), ("pulse.statusbar", "statusbar.h"), ("pulse.fileevents", "fileevents.h"), ("pulse.messaging", "messaging.h"), ("pulse.decorators", "decorators.h"), ("pulse.sidebar", "sidebar.h"), ("pulse.ai.tools", "ai_tools.h"), ("pulse.preview", "preview.h"), ("pulse.tasks", "tasks.h"), ("pulse.staging", "staging.h"), ("pulse.settings.pages", "settings_pages.h")):
+                           ("pulse.fileops", "fileops.h"), ("pulse.actions", "actions.h"), ("pulse.ui.mount", "ui_mount.h"), ("pulse.commands", "commands.h"), ("pulse.icons", "icons.h"), ("pulse.dialogs", "dialogs.h"), ("pulse.diagnostics", "diagnostics.h"), ("pulse.pickers", "pickers.h"), ("pulse.workbench", "workbench.h"), ("pulse.tray", "tray.h"), ("pulse.search", "search.h"), ("pulse.shell", "shell.h"), ("pulse.associations", "associations.h"), ("pulse.vfs", "vfs.h"), ("pulse.columns", "columns.h"), ("pulse.statusbar", "statusbar.h"), ("pulse.fileevents", "fileevents.h"), ("pulse.messaging", "messaging.h"), ("pulse.decorators", "decorators.h"), ("pulse.sidebar", "sidebar.h"), ("pulse.palette", "palette.h"), ("pulse.ai.tools", "ai_tools.h"), ("pulse.preview", "preview.h"), ("pulse.tasks", "tasks.h"), ("pulse.staging", "staging.h"), ("pulse.settings.pages", "settings_pages.h")):
         interface = next(item for item in catalog["interfaces"] if item["name"] == name)
         header_path = "sdk/native/include/pulse/" + filename
         if header_path not in manifest["files"]:
@@ -196,6 +204,7 @@ def main():
 #include <pulse/decorators.h>
 #include <pulse/sidebar.h>
 #include <pulse/ai_tools.h>
+#include <pulse/palette.h>
 #include <pulse/dispatch.h>
 struct RestoredPacking { char c; uint64_t value; };
 #pragma pack(pop)
@@ -371,7 +380,10 @@ int main() { return 0; }
             samples = [("sandboxed-worker", [], ("pulse_sandboxed_worker.dll", "sandboxed_worker.exe")),
                        ("view-selection", [], ("pulse_view_selection.dll",)),
                        ("workspace-tools", [], ("pulse_workspace_tools.dll",)),
-                       ("rename-selection", [], ("pulse_rename_selection.dll",))]
+                       ("rename-selection", [], ("pulse_rename_selection.dll",)),
+                       ("archive-actions", [], ("pulse_archive_actions.dll",)),
+                       ("tree-compare", [], ("pulse_tree_compare.dll",)),
+                       ("workbench-customizer", [], ("pulse_workbench_customizer.dll",))]
             if args.sevenzip_dir:
                 samples.append(("archive", ["-DPULSE_7ZIP_DIR=" + str(args.sevenzip_dir.resolve())], ("pulse_archive.dll",)))
             for sample, extra, outputs in samples:

@@ -35,7 +35,10 @@ PulseStatus PULSE_CALL Activate(void* value) {
     if (FAILED(GetNumberOfFormats(&formats)) || formats == 0) return PULSE_ERROR_INITIALIZATION;
     try {
         const std::string status = "7-Zip engine loaded. Supported formats: " + std::to_string(formats);
-        if (plugin.host.Query(PULSE_UI_MODEL_INTERFACE, PULSE_UI_MODEL_VERSION, plugin.model) != PULSE_OK) return PULSE_ERROR_UNAVAILABLE;
+        const auto model_status = plugin.host.Query(PULSE_UI_MODEL_INTERFACE, PULSE_UI_MODEL_VERSION, plugin.model);
+        // Commands, preview and staging do not depend on a status panel.
+        if (model_status == PULSE_ERROR_UNAVAILABLE || model_status == PULSE_ERROR_ABI) return PULSE_OK;
+        if (model_status != PULSE_OK) return model_status;
         using pulse::sdk::ModelNode;
         auto tree = pulse::sdk::ModelTree(ModelNode(PULSE_UI_MODEL_STACK, "root")
             .Int(&PulseUiModelNode::gap, 12).Children({
@@ -134,7 +137,8 @@ void PULSE_CALL Invoke(void* value, PulseCommandId command, const PulseContextSe
             } else return;
         }
         const PulseUiState state{View("status"), View(text)};
-        plugin.model.set_states(plugin.model.context, plugin.panel, &state, 1);
+        if (plugin.panel && plugin.model.set_states)
+            plugin.model.set_states(plugin.model.context, plugin.panel, &state, 1);
     } catch (...) {}
 }
 PulseStatus PULSE_CALL Preview(void*, const PulsePreviewRequest* request) {

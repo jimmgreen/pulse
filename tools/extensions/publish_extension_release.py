@@ -610,13 +610,13 @@ def pack_release(
     package_url=None,
     signature_url=None,
     min_host_version=None,
-    sdk_preview=3,
+    sdk_preview=0,
     published=None,
     release_notes=None,
     archive_name=None,
 ):
     parse_semver(version)
-    _require_int(sdk_preview, 1, 99, "sdkPreview")
+    _require_int(sdk_preview, 0, 99, "sdkPreview")
     min_pulse = min_host_version or _default_min_host_version()
     if not isinstance(min_pulse, str) or not _MIN_PULSE_RE.fullmatch(min_pulse):
         _fail("invalid_min_host", f"Invalid minHostVersion: {min_pulse!r}")
@@ -975,8 +975,8 @@ def _normalize_release_item(item, ext_id, ext_publisher, publishers_by_id, base_
     if not isinstance(min_pulse, str) or not _MIN_PULSE_RE.fullmatch(min_pulse):
         _fail("invalid_min_pulse", f"Invalid minPulse '{min_pulse}'")
 
-    sdk_preview = item.get("sdkPreview", 3)
-    _require_int(sdk_preview, 1, 99, "sdkPreview")
+    sdk_preview = item.get("sdkPreview", 0)
+    _require_int(sdk_preview, 0, 99, "sdkPreview")
 
     manifest_sha = item.get("manifestSha256") or (inspected["manifestSha256"] if inspected else None)
     _require_hash(manifest_sha, "manifestSha256")
@@ -1461,7 +1461,7 @@ def verify_catalog(
             _validate_date(rel["released"], "release.released")
             if not isinstance(rel["minPulse"], str) or not _MIN_PULSE_RE.fullmatch(rel["minPulse"]):
                 _fail("invalid_catalog_extension", f"Invalid minPulse in {ext_id}@{rel['version']}")
-            _require_int(rel["sdkPreview"], 1, 99, "release.sdkPreview")
+            _require_int(rel["sdkPreview"], 0, 99, "release.sdkPreview")
             _require_hash(rel["manifestSha256"], "release.manifestSha256")
 
             resources = rel["resources"]
@@ -1558,7 +1558,7 @@ def main(argv=None):
     p_pack.add_argument("--url", help="Explicit .pulse-ext GitHub Release download URL")
     p_pack.add_argument("--signature-url", help="Explicit .sig.json GitHub Release download URL")
     p_pack.add_argument("--min-host-version", help="Minimum Pulse host version (e.g. 1.0.60)")
-    p_pack.add_argument("--sdk-preview", type=int, default=3)
+    p_pack.add_argument("--sdk-preview", type=int, default=0)
     p_pack.add_argument("--published", help="Release date YYYY-MM-DD (defaults to UTC today)")
     p_pack.add_argument("--release-notes", help="Release notes text or localized JSON object/file")
     p_pack.add_argument("--archive-name", help="Override output .pulse-ext filename")

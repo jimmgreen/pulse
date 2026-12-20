@@ -1,5 +1,6 @@
 // Test-only DLL. Run with tools/extensions/test_native_view_selection.py.
 #include <pulse/app.hpp>
+#include <pulse/folder_compare.hpp>
 #include <pulse/messaging.hpp>
 #include <pulse/panel.hpp>
 #include <windows.h>
@@ -142,18 +143,42 @@ private:
                        change.active_tab != original_ && Workspace()->ReadTab(change.active_tab, current) == PULSE_OK &&
                        current.panes.size() == 2, "tab and split event can read the new layout")) return;
             phase_ = Phase::Idle;
-            Post([this] {
-                ActionViewPage page;
-                if (!Check(Actions()->TabActivate(original_) == PULSE_OK && Actions()->ViewRead(page) == PULSE_OK &&
-                           Workspace()->SetFilter(page.revision, "*.csv") == PULSE_OK, "apply a focused filter")) return;
-                phase_ = Phase::WaitFilter;
-            });
+            Post([this] { CheckComparison(); });
         } else if (phase_ == Phase::WaitFilter && (change.changes & PULSE_WORKSPACE_VIEW)) {
             if (!Check(change.active_tab == original_, "filter event reports the active tab")) return;
             phase_ = Phase::Idle;
             observation_.Reset();
             Post([this] { CheckFilter(); });
         }
+    }
+
+    FolderCompare comparison_;
+    void CheckComparison() {
+        const auto status = comparison_.Begin(HostApi());
+        log_ += "compare=" + std::to_string(status) + " rows=" + std::to_string(comparison_.Total()) + "\n";
+        if (!Check(status == PULSE_OK, "compare the live split panes")) return;
+        ComparePage();
+    }
+
+    void ComparePage() {
+        if (!comparison_.Ready()) {
+            const auto previous = comparison_.Scanned();
+            const auto status = comparison_.Step(128);
+            if (status != PULSE_OK || comparison_.Scanned() <= previous) {
+                Check(false, "comparison made no progress");
+                return;
+            }
+            Post([this] { ComparePage(); });
+            return;
+        }
+        if (!Check(comparison_.Scanned() == comparison_.Total() && comparison_.Total() >= 305 &&
+                   !comparison_.Rows().empty(), "paged comparison completes without changing focus")) return;
+        ActionViewPage page;
+        if (!Check(Actions()->TabActivate(original_) == PULSE_OK &&
+                   comparison_.SelectDifferences() == PULSE_ERROR_STATE, "changed tab rejects comparison selection")) return;
+        if (!Check(Actions()->ViewRead(page) == PULSE_OK && Workspace()->SetFilter(page.revision, "*.csv") == PULSE_OK,
+                   "apply a focused filter")) return;
+        phase_ = Phase::WaitFilter;
     }
 
     void CheckFilter() {

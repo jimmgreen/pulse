@@ -191,6 +191,15 @@ set(PULSE_PICKER_INPROCESS_SOURCES
     src/ops/shortcut_launch.cpp
     src/ipc/elevated_transfer_transport.cpp
 )
+# Some source revisions keep playback controls in video_preview.cpp.
+# Include the separate implementations in both embedded picker builds
+# when present, without adding the main application source glob.
+foreach(_picker_video_unit IN ITEMS video_controls video_scrub video_subtitles)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/${_picker_video_unit}.cpp")
+        list(APPEND PULSE_PICKER_INPROCESS_SOURCES "src/ui/${_picker_video_unit}.cpp")
+    endif()
+endforeach()
+unset(_picker_video_unit)
 if(CMAKE_SIZEOF_VOID_P EQUAL 4)
     list(APPEND PULSE_PICKER_INPROCESS_SOURCES src/picker_inprocess/picker_ui_x86.def)
 else()

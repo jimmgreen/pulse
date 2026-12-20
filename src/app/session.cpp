@@ -11,6 +11,7 @@
 #include <prsht.h>
 #include <shlobj.h>
 #include <sstream>
+#include <string_view>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -383,9 +384,40 @@ bool ParseLayoutTabs(const std::wstring& array_json,
     return true;
 }
 
+// The shipping SDK launches an explicit --test-instance with a separate
+// extension store/manifest and profile. The shell's known-folder path is
+// independent of LOCALAPPDATA. Do not read desktop preferences in this mode.
+static bool IsExtensionTestProcess() noexcept {
+    if (!__wargv) return false; // Non-GUI tools can have only narrow CRT arguments.
+    bool isolated = false;
+    bool extension = false;
+    for (int i = 1; i < __argc; ++i) {
+        const std::wstring_view arg(__wargv[i]);
+        isolated |= arg == L"--test-instance";
+        extension |= arg == L"--extension-store" || arg == L"--extension-manifest" || arg == L"--extension-dev";
+    }
+    return isolated && extension;
+}
+
+static std::wstring ExtensionTestProfile() {
+    wchar_t directory[32768]{};
+    const DWORD length = GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", directory, ARRAYSIZE(directory));
+    if (length < 4 || length >= ARRAYSIZE(directory) || directory[1] != L':' ||
+        (directory[2] != L'\\' && directory[2] != L'/')) return {};
+    const DWORD attributes = GetFileAttributesW(directory);
+    if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) return {};
+    return directory;
+}
+
 std::wstring GetPulseDataDir() {
     const auto& hot_fixture = VerifiedHotEntryDataDirectory();
     if (!hot_fixture.empty()) return hot_fixture;
+    static const bool extension_test = IsExtensionTestProcess();
+    if (extension_test) {
+        static const std::wstring profile = ExtensionTestProfile();
+        return profile;
+    }
 #ifdef PULSE_WITH_SELFTEST
     wchar_t test_dir[32768]{};
     const DWORD length = GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", test_dir, ARRAYSIZE(test_dir));

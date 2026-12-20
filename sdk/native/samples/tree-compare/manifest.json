@@ -1,0 +1,6 @@
+{
+  "apiVersion": 1,
+  "id": "example.tree-compare",
+  "name": "Tree Compare",
+  "resources": ["context.read", "files.readDirectory", "operations.own"]
+}

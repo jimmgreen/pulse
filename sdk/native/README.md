@@ -1,8 +1,25 @@
-# Pulse 原生 SDK（开发预览）
+# Pulse 原生 SDK 1.0.0 Release
+
+## Windows x64 快速入口
+
+先看[插件可定制的功能与边界](../../docs/extensions-native-platform.md)。从 [我的工作台](samples/workbench-customizer/README.md) 开始。使用 [pulse.palette](include/pulse/palette.h) 发现内置命令、设置和用户快捷键，通过 [PaletteClient](include/pulse/palette.hpp) 读取当前状态并按需调用。插件还可以用命令、侧栏、状态栏和工作区事件组合自己的界面。用 [Tree Compare](samples/tree-compare/README.md) 在后台比较两个文件夹。
 
 本 SDK 提供可信 Windows x64 DLL 的版本化 C ABI 和可选的 C++ 封装。开发者在 DLL 内实现自己的算法，使用宿主公开接口创建页面和请求文件服务。DLL 与宿主在同一进程运行，拥有相同的系统权限。资源声明用于安装时展示。`pulse.actions` V2–V4 的列表、筛选、分组、跨窗格操作和工作区订阅会检查相应声明。
 
-当前交付是源码 SDK，不含宿主程序、私有头、内部库或安装器。包作者工具支持单 DLL 的内容寻址安装、显式启用、签名校验与升级回退；实际运行需要支持该契约的 Pulse 宿主。更完整的接口覆盖仍在扩展。可执行增强包仅使用 C++ 原生 SDK；JSON 清单和声明 UI 是宿主元数据。JavaScript runtime 已移除。
+当前交付是源码 SDK，不含宿主程序、私有头、内部库或安装器。包作者工具支持主 DLL 及已声明的依赖文件、内容寻址安装、显式启用、签名校验与升级回退；实际运行需要支持该契约的 Pulse 宿主。更完整的接口覆盖仍在扩展。可执行增强包仅使用 C++ 原生 SDK；JSON 清单和声明 UI 是宿主元数据。JavaScript runtime 已移除。
+
+## 按任务找接口
+
+在 SDK 根目录运行以下离线命令。它们读取随包的接口目录和示例，无需加载 DLL。
+
+```powershell
+python tools/extensions/pulse_ext.py --json capabilities
+python tools/extensions/pulse_ext.py --json capabilities --interface pulse.commands
+python tools/extensions/pulse_ext.py --json capabilities --keyword folder-compare
+python tools/extensions/pulse_ext.py --json capabilities --keyword operations.own
+```
+
+`interfaces` 列出服务名、版本、稳定层级、公开头和操作。`cppWorkflows` 提供最低接口版本 `minimumVersion`、资源声明 `resources`、用法 `usage` 和可选示例 `sample`。MCP 的 `native_sdk_describe` 也提供这些工作流。运行时仍须检查宿主查询结果、当前视图、插件启用状态和权限。
 
 ## 开始
 
@@ -46,7 +63,7 @@ Toast(strings::Moved(name, target).Get(CurrentLanguage()));  // {0}{1} 依次替
 
 示例仅链接自身代码和系统 CRT，不链接 Pulse 内部库。`PulsePluginEntryV1` 是插件入口，`PulsePluginSdkPreview` 是必需的预览号导出，按 `size/version` 协商 `PulseHostV1` 和 `PulsePluginV1`。公开结构仅含固定宽度字段、借用字符串和函数指针，不传 STL 对象或跨 CRT 释放内存。
 
-**SDK 预览号与信任边界**：当前 `PULSE_SDK_PREVIEW` 为 `3`，机器发现字段为 `sdkPreview`。1.0 之前接口可以在预览之间直接变化，`abi.h` 里的 `PULSE_SDK_PREVIEW` 标明当前预览。每个插件在文件作用域写一次 `PULSE_PLUGIN_SDK_PREVIEW()`（导出 `PulsePluginSdkPreview`）；没写、或用别的预览编译的插件，宿主在调用入口之前就拒绝加载并返回 `PULSE_ERROR_SDK_PREVIEW`，调试输出会写明双方的预览号。换 SDK 后重新编译即可。注意：Windows `LoadLibraryExW` 在宿主检查 `PulsePluginSdkPreview` 导出前就已映射 DLL 映像并可能执行 `DllMain` 与 TLS 回调，因此预览号检查只是 **ABI 兼容性检查**，绝非安全沙箱；仅对已审阅源码或受信任签名的插件授予 `--allow-native`。
+**SDK 1.0.0 Release 与信任边界**。当前 PULSE_SDK_PREVIEW 和 sdkPreview 均为 0。宿主还支持预览 3。PulsePluginSdkPreview 仍是必需导出。Windows 在 LoadLibraryExW 中先执行 DllMain 和 TLS 回调，版本检查不能替代来源验证。原生插件与宿主共享用户权限。
 
 ```cpp
 PULSE_PLUGIN_SDK_PREVIEW()
@@ -55,7 +72,7 @@ extern "C" __declspec(dllexport) PulseStatus PULSE_CALL PulsePluginEntryV1(const
 
 ## 文件操作
 
-当前优先查询 `PulseFileOpsV4`（查询版本 4）；这是当前头文件符号，预览期不承诺旧表长期兼容。以下按用途说明现状，不按版本演进组织：
+优先查询 `PulseFileOpsV5`。旧宿主可按需回退到 V4 及以下版本。以下按用途说明现状，不按版本演进组织：
 
 | 用途 | 函数 | 输入 |
 |---|---|---|
@@ -77,11 +94,11 @@ extern "C" __declspec(dllexport) PulseStatus PULSE_CALL PulsePluginEntryV1(const
 
 排版与呈现：Text 的 `role` 可取 `body`、`caption`、`section`、`bodyStrong`（14 半粗）、`subtitle`（20 半粗）、`title`（28 半粗）、`code`（13 等宽），`kind` 取 `default`、`secondary`、`accent`、`success`、`warning`、`danger`，颜色随浅色/深色主题解析。`PulseUiModelTree.extras` 按节点 ID 附加可选呈现属性，不改变 `PulseUiModelNode` 记录布局：`padding`（Stack/Grid/Group 内边距 0–48 DIP，带边框 Group 默认 16×12）、`tooltip`（非容器控件悬停提示，最多 256 UTF-8 字节，约 0.5 秒后显示）、`pointer_state`（仅 Canvas，宿主按脚本 viewBox 单位写入 `"move X Y"`、`"leave"`，并在命令回调前写入 `"click X Y"`；键盘激活报告中心点）。不使用 extras 时把 `size` 设为 `PULSE_UI_MODEL_TREE_SIZE_V1`，旧版宿主仍可接受；`ModelTree::Build` 自动处理。水平 Stack 中未设宽度约束的 Breadcrumb 按文字宽度排列。
 
-结构提交同步复制，通过临时内存 DOM 验证，不经 JSON 文本传输。最多 384 个节点、深度 12、128 个状态键（`set_states` 与本地 action 单批最多 64 个）、单字符串 4096 UTF-8 字节、总 UTF-8 预算 256 KiB（262144 字节）；另支持最多 256 个原生命令 ID、64 个本地 action、128 个菜单项（深度 4）与 4096 行数据（深度 8）。更新保留已有状态和仍声明的命令订阅。data_source、context.* 和 action.data_operation 仍返回 UNAVAILABLE。输入事件、挂载与分页数据分别使用 events、mount、data。预览2插件须用预览3重新编译。
+结构提交同步复制，通过临时内存 DOM 验证，不经 JSON 文本传输。最多 384 个节点、深度 12、128 个状态键（`set_states` 与本地 action 单批最多 64 个）、单字符串 4096 UTF-8 字节、总 UTF-8 预算 256 KiB（262144 字节）；另支持最多 256 个原生命令 ID、64 个本地 action、128 个菜单项（深度 4）与 4096 行数据（深度 8）。更新保留已有状态和仍声明的命令订阅。宿主窗口面板可绑定目录、视图模式、选区摘要和本插件的传输状态。输入事件、挂载与分页数据分别使用 events、mount、data。预览 2 插件须用正式版头文件重新编译。
 
 `pulse.ui.mount` 可将同一面板移至独立窗口、侧栏、底部或主工作区，保留原有 HWND、状态、订阅与数据绑定。V2 增加了停靠位置和可用位置查询，V3 增加了窗口尺寸、定位、激活和拖放。每个宿主窗口可同时停靠最多 8 个插件面板，主工作区仍为单槽。窄布局可能退回独立窗口，请通过 `get` 或 `subscribe` 读取实际位置、DIP 尺寸、DPI、主题和焦点。参见[目录工作台示例](../../examples/native/directory-workbench/README.md)。
 
-`pulse.ui.data` V1 注册插件数据提供者，绑定上述模型中已有的空 `virtualList` / `tree` / `dataTable`，复用共享渲染器和数据控制器。支持显式刷新、游标分页、稳定 ID 增量及取消；工作线程通过 `publish` 同步复制并排队数据，`PULSE_OK` 不代表已显示。每实例最多 16 个提供者和 16 个绑定，单页 1–256 个顶层行，累计显示最多 4096 行，控制器队列最多 64 页。绑定不会自动请求，模型成功更新后需重新绑定。完整线程、版本、状态和关闭规则见 原生数据视图（本页） 与 [公开头](include/pulse/ui_data.h)。此独立接口不开放模型的 `data_source`、`context.*` 或 `data_operation`，也不自行声明宿主功能/UI 验收通过。
+`pulse.ui.data` V1 注册插件数据提供者，绑定上述模型中已有的空 `virtualList` / `tree` / `dataTable`，复用共享渲染器和数据控制器。支持显式刷新、游标分页、稳定 ID 增量及取消；工作线程通过 `publish` 同步复制并排队数据，`PULSE_OK` 不代表已显示。每实例最多 16 个提供者和 16 个绑定，单页 1–256 个顶层行，累计显示最多 4096 行，控制器队列最多 64 页。绑定不会自动请求，模型成功更新后需重新绑定。完整线程、版本、状态和关闭规则见 原生数据视图（本页） 与 [公开头](include/pulse/ui_data.h)。已绑定宿主数据源的控件不能重复绑定插件提供者。
 
 `pulse.files` V1 的六项业务操作为当前目录、分页列表、准备重命名、确认提交重命名、查询本包任务、取消本包任务。另有请求取消函数。列表单页至多 256 项，重命名至多 64 项，计划 60 秒有效且一次使用，至多四个活动计划。宿主仍验证实例生命周期、当前目录与快照，提交必须经过原生确认；返回接受请求或任务 ID 不代表文件操作成功。可信 DLL 本身仍能调用 OS，这些约束只适用于宿主服务。
 
@@ -150,7 +167,7 @@ if (auto* queue = OperationQueue()) {
 
 [多窗格工具示例](samples/workspace-tools/README.md) 可直接编译，演示工具栏统计、筛选、自定义分组和按焦点窗格状态启用命令。
 
-这些接口沿用 Preview 3。加载时按需查询，旧宿主缺少相应版本时隐藏依赖它的功能。独立测试工具可验证 V2 目录夹具，多窗格、OLE 和插件间通信需要真实的 Pulse 窗口会话。
+这些接口保留了 Preview 3 的布局。加载时按需查询，旧宿主缺少相应版本时隐藏依赖它的功能。独立测试工具可验证 V2 目录夹具，多窗格、OLE 和插件间通信需要真实的 Pulse 窗口会话。
 
 | 要做的事 | 公开入口 | 运行条件 |
 |---|---|---|
@@ -226,6 +243,57 @@ return result.state;
 通过 `PanelClient::TryQuery(HostApi())` 获取客户端并用 `SupportsV3()` 探测。继承的挂载接口支持窗口、侧栏、底部停靠和工作区。用 `GetBounds` 读取外框，`SetWindowBounds` 只允许调整独立窗口，左上角用屏幕像素，宽高用 DIP。保存布局可用已有的插件设置接口。工作区同时仅容纳一个面板。调用 `Activate` 时宿主仍会检查前台状态。
 
 `RegisterDropTarget(panel, handler, target, region)` 将客户区 DIP 矩形注册为文件接收区。省略矩形则覆盖整板。每个面板最多 16 个目标，重叠时优先最近注册的命中矩形。持有 `PanelClient::DropTarget` 至功能关闭。回调接收 ENTER、OVER、LEAVE 和 DROP，仅 DROP 提供文件路径，最多 256 项。需要异步处理时先复制路径。返回 `PULSE_UI_DROP_COPY` 表示接受，返回 `PULSE_UI_DROP_NONE` 拒绝。宿主不会自动移动或复制文件。
+
+<a id="folder-compare"></a>
+### 对比两个窗格并选择不同项
+
+使用 [folder_compare.hpp](include/pulse/folder_compare.hpp)，声明 `context.read`、`files.readCurrentDirectory`、`files.readDirectory`。宿主需要 `pulse.actions` V3 或更高版本。活动标签须恰有两个已加载的普通目录。比较范围是筛选和分组折叠后的列表，包含屏幕之外的行。每侧最多 16,384 行。
+
+```cpp
+// App subclass members, owner UI thread.
+pulse::sdk::FolderCompare comparison;
+void StartComparison() {
+    if (comparison.Begin(HostApi()) == PULSE_OK) ReadNextPage();
+}
+void ReadNextPage() {
+    if (comparison.Ready()) {
+        // Present comparison.Rows() and comparison.SelectionCount() to the user.
+        return;
+    }
+    if (comparison.Step(128) == PULSE_OK &&
+        Post([this] { ReadNextPage(); }) != PULSE_OK) comparison.Cancel();
+}
+```
+
+一次 `Step` 读一页，大小 1–256。进度见 `Scanned()` 和 `Total()`。同名配对用 Windows 序号比较并忽略大小写，同侧名称冲突会放弃本次对比。结果分为仅本侧、仅对侧、本侧更新、对侧更新、不同和相同。相同仅说明类型、重解析标志、大小和修改时间等所比较的元数据一致。不会读文件内容或递归比较子目录。
+
+用户复核后调用一次 `SelectDifferences()`，将焦点窗格的选区替换为本侧有差异的行。没有差异则保留选区，超过 4,096 行会整批拒绝。提交前复核标签、窗格、两侧游标和视图状态，宿主在应用时再次核对焦点侧。切换焦点、刷新或其他扫描都可能使游标失效。失败、取消、选取或再次开始后丢弃旧的 `Rows()` 引用。停用时调用 `Cancel()`。
+
+### 快捷键与多级菜单
+
+`app.hpp` 提供 `Shortcut("Ctrl+Alt+G")`、`Shortcut('U', ShortcutModifier::Ctrl | ShortcutModifier::Alt)` 和原有数字键码写法。可先用 `ParseShortcut` 校验配置。允许单个 A–Z、0–9（须含 Ctrl 或 Alt）或 F1–F24，修饰键为 Ctrl、Shift、Alt。重复、缺键、越界或未知修饰键会令 `Run` 返回 `PULSE_ERROR_ARGUMENT`。内置按键和用户自定义映射优先，保留菜单入口。
+
+```cpp
+using namespace pulse::sdk;
+return Command("inspect", "Inspect")
+    .Group(menu::Path({"Tools", "Review"}), true)
+    .GroupIcon(PULSE_ICON_ARCHIVE).Shortcut("Ctrl+Alt+G")
+    .Files(1, 1).Run([](const Selection& items) { /* use the owned selection */ });
+```
+
+[menu_path.hpp](include/pulse/menu_path.hpp) 将 2–3 级标题用空格、`›`、空格连接。总长度含分隔符最多 32 个 UTF-8 字节。空格首尾、空段、嵌入分隔符或越界会抛出 `std::invalid_argument`，应在进入 ABI 前处理。只有设置 `PULSE_COMMAND_GROUP_SUBMENU` 的组会按此约定展开。静态命令、运行时命令及动态菜单都可使用该编码。旧宿主显示单个完整组名，普通斜杠组名保持原样。用户选择平铺或隐藏时遵循用户偏好。
+
+### 从其他插件请求 7-Zip 对话框
+
+见 [archive-actions](samples/archive-actions/README.md)。在所属 UI 线程保存一个 [ArchiveClient](include/pulse/archive.hpp)，在 `OnStart` 调用 `Open(HostApi())`。声明 `context.read`。纯命令插件可覆盖 `bool PreloadSettings() const noexcept override { return false; }`，跳过启动时的设置读取。默认仍预加载，选择延后后首次调用 `Settings()` 或创建设置页才会读取。需要设置的插件仍须声明 `settings.own` 并等待 `OnReady`。
+
+在用户调用命令时检查 `Available()` 并传入该命令的 `Selection`。只有同一窗口已激活并提供 `pulse.archive.dialog.v1` 的 `pulse.7zip` 才能接收请求。旧宿主、已禁用或尚未激活的提供者应提示不可用。可在该窗口先打开官方 7-Zip 设置页完成激活。不要在消息回调内嵌套查询服务。
+
+- `Request(ArchiveAction::Compress, selection, done)` 请求“添加到压缩包”，接受 1–4,096 个本地文件或文件夹。
+- `Request(ArchiveAction::ExtractTo, selection, done)` 请求选择解压目录，接受 1–64 个受支持的本地压缩文件。
+- 立即失败时没有完成回调。成功入队后的回调返回 `PULSE_OK` 表示提供者已接受对话框请求。用户仍可以取消，插件不能据此报告文件处理成功。
+- 版本号按插件实例独立计数。客户端核对当前选择，提供者从宿主重新读取选区，并在显示前再次核对。消息只携带版本、操作、数量和选区变化校验值，最多 25 字节。校验值只用于识别变化。路径、密码、目标和压缩参数均由宿主选区与用户决定。
+- 每个客户端同时保留一个未完成的请求。调用 `Cancel()` 抑制后续回调，已交给提供者的 UI 仍由用户控制。插件停用时取消请求。
 
 ### 工具栏、右键菜单与插件通信
 
@@ -317,7 +385,7 @@ const auto accepted = SelectMatching([](const pulse::sdk::ActionViewItem& item) 
 **工具栏按钮（`PULSE_COMMAND_TOOLBAR`）**：命令带上这个标志（manifest `"toolbar": true`，或 `App` 里 `Command(...).Toolbar()`），宿主第一次看到它时自动把命令固定到工具栏一次。每个包最多 2 个；工具栏已满或命令处于 `HIDDEN` 时不固定。用户在「自定义工具栏」里移走后不会再自动加回，之后去掉这个标志也不会取消固定。按钮的启用状态按命令的选择条件实时计算，点击和右键菜单里执行同一个回调。
 ## 预览提供者（P1.3 已验收）
 
-通过 [preview.h](include/pulse/preview.h) 查询 `pulse.preview` V1，在入口的 owner UI 线程调用 `register_provider` / `unregister_provider`。每实例最多 16 个提供者，扩展名为 2–32 字节的小写带点 ASCII，如 `.7z`、`.rar`。当前 `PULSE_SDK_PREVIEW` 为 `3`。
+通过 [preview.h](include/pulse/preview.h) 查询 `pulse.preview` V1，在入口的 owner UI 线程调用 `register_provider` / `unregister_provider`。每实例最多 16 个提供者，扩展名为 2–32 字节的小写带点 ASCII，如 `.7z`、`.rar`。当前 `PULSE_SDK_PREVIEW` 为 `0`。
 
 宿主在后台线程执行提供者，每实例最多同时运行2次；共享 userdata 必须同步，建议每次回调创建独立读取器。此回调不在 UI 线程，禁止直接调用 UI 接口。循环读取时检查 `request->cancelled(request->context)` 并及时返回。宿主在选择变化或停用后丢弃旧结果，等待全部提供者返回后才卸载 DLL；插件若不合作返回，卸载也需继续等待。
 
@@ -405,7 +473,7 @@ PulseStatus OnStart() override {
 
 激活前记录插件 id 与 DLL 哈希；崩溃日志按故障地址归因到已登记 DLL。下次正常启动停用相同构建并提示一次，重新启用会清除崩溃记录。开发重载模式不应用此停用策略。原生崩溃仍会结束整个宿主进程；归因只覆盖已登记插件映像内的故障地址。
 
-## 预览期现状
+## SDK 1.0 的交付范围
 
 UI 已统一为 pulse.ui.model。原生命令贡献与多文件包已提供；插件预览提供者的 archive/bitmap/UI-model 接口及两处宿主预览已验收；宿主可见插件任务已实现接口与源码、真实宿主验收已通过；同卷暂存提交已加入公开接口与样例，P1.5真实宿主验收已通过；插件设置页已接入，P1.6真实宿主验收已通过。样例位于 examples/native 与 sdk/native/samples/archive，压缩包样例包含命令入口、选择上下文及独立归档预览读取器；`verify-archive` 已接入真实解压到私有临时目录并清理的工作流，真实宿主验收已通过；extract-here/extract-to已接入P1.5同卷暂存提交，真实宿主验收已通过；压缩创建已通过P1.10本地路径范围验收。
 
@@ -489,16 +557,16 @@ auto status = model.create(model.context, View("Example"), &tree.Build(), &panel
 
 压缩包样例的设置树、引擎状态树、UI 订阅、命令和后台任务已迁移；目录工作台的模型与订阅也已迁移。定向 wrapper_test 共 28 项通过。真实宿主证据：`build-extensions/p17-settings-host-final`（安装/升级/回退与设置持久化）、`build-extensions/p17-archive-host`（真实 2 GiB 解压取消、停用排空、发布/冲突/撤销重做）、`build-extensions/p17-workbench-host`（18 项，通过应用内截图核对）。
 
-P1.8 UI API 收敛已完成（SDK 预览3）；P1.9 旧压缩下载包已移除；P1.10真实压缩创建已验收，格式和级别为实际任务偏好。本阶段没有引入 JavaScript 运行时。
+P1.8 UI API 收敛已完成（SDK 1.0.0 Release）；P1.9 旧压缩下载包已移除；P1.10真实压缩创建已验收，格式和级别为实际任务偏好。本阶段没有引入 JavaScript 运行时。
 
 ## ABI 1.0 冻结分层与弃用规则
 
-当前仍为 SDK 预览3（`PULSE_SDK_PREVIEW = 3`）；ABI version 1 是入口协议版本。共 **33 个可查询宿主服务接口**（加上核心入口 ABI），在 `api-catalog.json` 中显式划分为两档稳定性层级（完整契约、兼容性矩阵、至少 2 个次版本且 180 天的弃用窗口与迁移剧本见 [生命周期、支持窗口与迁移策略][lifecycle-policy]）：
+当前版本为 SDK 1.0.0 Release（`PULSE_SDK_PREVIEW = 0`）；ABI version 1 是入口协议版本。共 **34 个可查询宿主服务接口**（加上核心入口 ABI），在 `api-catalog.json` 中显式划分为两档稳定性层级（完整契约、兼容性矩阵、至少 2 个次版本且 180 天的弃用窗口与迁移剧本见 [生命周期、支持窗口与迁移策略][lifecycle-policy]）：
 
 - **`frozen`（核心入口 ABI + 12 个宿主服务接口）**：核心入口（`PulseHostV1`、`PulsePluginV1`、`PulsePluginEntryV1`、`PulseStringView`、`PulseStatus`）以及 `pulse.files`（V1/V2 前缀演进）、`pulse.resources`、`pulse.dispatch`、`pulse.directories`、`pulse.context`、`pulse.fileops`（V1–V5 前缀演进）、`pulse.commands`（V1–V3 前缀演进，V3 新增 30 ms 弹窗前动态右键菜单钩子 `register_menu_provider` 与 3 次超时 30 秒自动熔断）、`pulse.preview`（V1–V2，V2 新增 `TEXT`/`MARKDOWN`/`TABLE`/`TREE`/`HEX` 富格式预览与交互式 `UI_MODEL` 命令回调）、`pulse.tasks`、`pulse.staging`、`pulse.settings.pages`（V1–V2 前缀演进，V2 新增多标签 `create_tab`、`set_status` 与 `set_side_preview`）、`pulse.dialogs`（V1–V2 前缀演进，V2 新增对话框内命令订阅 `subscribe_command`、`update_model` 与 `get_state`）纳入 1.x 二进制冻结基线，仅允许按结构体前缀追加字段或新增接口名演进。
-- **`experimental`（21 个接口）**：`pulse.ui.model`、`pulse.ui.events`、`pulse.ui.data`、`pulse.ui.mount`（V1–V3，支持最多 8 面板停靠容器共存与 32 DIP Tab Strip，单面板零像素变化，`WORKSPACE` 与 legacy 侧栏仍单槽互斥）、`pulse.icons`（V1–V2）、`pulse.diagnostics`（V1–V2，`diagnostics.h` 会话级结构化错误诊断与任意线程限速日志 `log`）、`pulse.pickers`（`pickers.h` 通用打开/保存/选目录及带拼音匹配的 QuickPick）、`pulse.workbench`（V1–V3，胶囊提示、通知卡片、路径定位/受控虚拟导航、锚定预览、内置文本对比与剪贴板写入）、`pulse.tray`、`pulse.search`、`pulse.shell`、`pulse.associations`、`pulse.vfs`（支持 `PULSE_VFS_CAP_SIDEBAR` 侧栏可见）、`pulse.columns`（支持 VFS 与 V2 数值排序/分组）、`pulse.statusbar`（按窗口隔离）、`pulse.fileevents`、`pulse.messaging`（V1/V2 服务、事件、发现和异步调用）、`pulse.actions`（V1–V4 导航、标签、分栏、视图、当前列表分页、选区操作与工作区事件）、`pulse.decorators`（[decorators.h](include/pulse/decorators.h)，行底色/左条、多角标避让、文件名色、行尾双 Pill 与详情面板元数据卡片）、`pulse.sidebar`（[sidebar.h](include/pulse/sidebar.h)，按窗口隔离的自定义侧边栏分区与 2 层树，支持任意线程 `set_item_badge`）、`pulse.ai.tools`（[ai_tools.h](include/pulse/ai_tools.h)，受控 AI 工具 `ext__<pkg>__<id>` 与 150 ms 限时提示词上下文提供者，强制逐次交互确认且自动标注不可信边界）仍处于交互与宿主集成收敛阶段，尚未纳入二进制冻结；查询此类接口时必须处理 `PULSE_ERROR_UNAVAILABLE` / `PULSE_ERROR_ABI`（`TryQuery` 返回 `std::nullopt` / `App` 返回空指针）并优雅回退到 `frozen` 命令/任务流程。此外，`manifest.json` 声明式扩展支持 `contributes.iconThemes`（文件/文件夹 SVG 图标包）以及 `contributes.themes[].{wallpaper, material}`（非侵入式壁纸与材质预设）。
+- **`experimental`（22 个接口）**：`pulse.palette`、`pulse.ui.model`、`pulse.ui.events`、`pulse.ui.data`、`pulse.ui.mount`（V1–V3，支持最多 8 面板停靠容器共存与 32 DIP Tab Strip，单面板零像素变化，`WORKSPACE` 与 legacy 侧栏仍单槽互斥）、`pulse.icons`（V1–V2）、`pulse.diagnostics`（V1–V2，`diagnostics.h` 会话级结构化错误诊断与任意线程限速日志 `log`）、`pulse.pickers`（`pickers.h` 通用打开/保存/选目录及带拼音匹配的 QuickPick）、`pulse.workbench`（V1–V3，胶囊提示、通知卡片、路径定位/受控虚拟导航、锚定预览、内置文本对比与剪贴板写入）、`pulse.tray`、`pulse.search`、`pulse.shell`、`pulse.associations`、`pulse.vfs`（支持 `PULSE_VFS_CAP_SIDEBAR` 侧栏可见）、`pulse.columns`（支持 VFS 与 V2 数值排序/分组）、`pulse.statusbar`（按窗口隔离）、`pulse.fileevents`、`pulse.messaging`（V1/V2 服务、事件、发现和异步调用）、`pulse.actions`（V1–V4 导航、标签、分栏、视图、当前列表分页、选区操作与工作区事件）、`pulse.decorators`（[decorators.h](include/pulse/decorators.h)，行底色/左条、多角标避让、文件名色、行尾双 Pill 与详情面板元数据卡片）、`pulse.sidebar`（[sidebar.h](include/pulse/sidebar.h)，按窗口隔离的自定义侧边栏分区与 2 层树，支持任意线程 `set_item_badge`）、`pulse.ai.tools`（[ai_tools.h](include/pulse/ai_tools.h)，受控 AI 工具 `ext__<pkg>__<id>` 与 150 ms 限时提示词上下文提供者，强制逐次交互确认且自动标注不可信边界）仍处于交互与宿主集成收敛阶段，尚未纳入二进制冻结；查询此类接口时必须处理 `PULSE_ERROR_UNAVAILABLE` / `PULSE_ERROR_ABI`（`TryQuery` 返回 `std::nullopt` / `App` 返回空指针）并优雅回退到 `frozen` 命令/任务流程。此外，`manifest.json` 声明式扩展支持 `contributes.iconThemes`（文件/文件夹 SVG 图标包）以及 `contributes.themes[].{wallpaper, material}`（非侵入式壁纸与材质预设）。
 
-`abi/windows-x64-msvc-preview3.json` 是当前预览快照，宿主继续拒绝不同预览号的插件。正式1.0冻结（`PULSE_SDK_PREVIEW = 0`）必须另行发布明确版本、支持平台及经审查的基线，不能通过重新生成本文件宣告完成。
+正式基线为 [windows-x64-msvc-1.0.json](abi/windows-x64-msvc-1.0.json)。预览 3 快照保留用于兼容性检查。
 
 [lifecycle-policy]: ../../docs/extensions-sdk-lifecycle-and-support.md
 

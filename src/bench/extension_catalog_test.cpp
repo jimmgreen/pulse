@@ -202,6 +202,7 @@ int main() {
             const auto seq_overflow = "{\"sequence\":9007199254740993," + bytes.substr(1);
             reject_raw("sequence overflow beyond 2^53", seq_overflow);
         }
+        reject("sdk negative", [](Value& v) { EditRelease(v, [](Value& r) { r.set("sdkPreview", -1); }); });
         reject("sdk boolean", [](Value& v) { EditRelease(v, [](Value& r) { r.set("sdkPreview", true); }); });
         reject("sdk overflow", [](Value& v) { EditRelease(v, [](Value& r) { r.set("sdkPreview", 100); }); });
         reject("invalid release date", [](Value& v) { EditRelease(v, [](Value& r) { r.set("released", "2026-04-31"); }); });
@@ -289,6 +290,7 @@ int main() {
                 load(text, key.Sign(text), result, error) &&
                 result.expires == "2026-11-09T04:15:38Z" && result.sequence == kMaxCatalogSequence);
         }
+        valid("sdk release marker", [](Value& v) { EditRelease(v, [](Value& r) { r.set("sdkPreview", 0); }); });
         valid("inclusive asset size and SDK limits", [](Value& v) { EditRelease(v, [](Value& r) { r.set("sdkPreview", 99); auto a = *r.find("package"); a.set("size", 256 * 1024 * 1024 + 256 * 1024); r.set("package", a); a = *r.find("signature"); a.set("size", 16384); r.set("signature", a); }); });
         valid("maximum semantic version components", [](Value& v) { EditRelease(v, [](Value& r) { r.set("version", "99999.99999.99999"); }); });
         std::printf("Catalog tests: %d passed, %d failed\n", passed, failed);

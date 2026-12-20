@@ -16,6 +16,33 @@ PulseUiModelNode Node(uint32_t type, const char *id) {
     node.id = S(id);
     return node;
 }
+// This large fixture also exercises deep trees. Keep owning wrapper
+// construction out of main's stack frame.
+template<class Check>
+__declspec(noinline) void CheckOwnedModel(Check check) {
+    using namespace pulse::extensions;
+    UiTree output;
+    std::set<std::string> commands;
+    std::string error;
+    const native::UiModelCapabilities directory{true, true, true, false};
+    using namespace pulse::sdk;
+    ModelDataSource owned;
+    owned.pageSize = 7;
+    owned.status = "status";
+    ModelNode rows(PULSE_UI_MODEL_VIRTUAL_LIST, "items");
+    rows.DataSource(owned);
+    ModelTree view(std::move(rows));
+    view.State("status", "idle").DataAction("next", "items", "nextPage")
+        .DataAction("reload", "items", "refresh");
+    const auto& borrowed = view.Build();
+    check(borrowed.action_count == 2 && borrowed.actions[0].data_operation &&
+          native::ConvertUiModel(&borrowed, output, commands, error, directory) == PULSE_OK &&
+          output.root.data_source->page_size == 7 && output.actions[1].data_operation->operation == "refresh",
+          "owned model data source and stable action storage");
+    auto moved = std::move(view);
+    check(native::ConvertUiModel(&moved.Build(), output, commands, error, directory) == PULSE_OK,
+          "rebuild after move preserves operation strings");
+}
 } // namespace
 int main() {
     using namespace pulse::extensions;
@@ -120,6 +147,61 @@ int main() {
     root.binding = T("context.directory");
     check(native::ConvertUiModel(&model, output, commands, error) == PULSE_ERROR_UNAVAILABLE,
           "unconnected context resolver is unavailable");
+    {
+        const native::UiModelCapabilities denied{true, false, false, false};
+        const native::UiModelCapabilities context{true, true, false, false};
+        const native::UiModelCapabilities directory{true, true, true, false};
+        const native::UiModelCapabilities operations{true, false, false, true};
+        auto text = Node(PULSE_UI_MODEL_TEXT, "contextText");
+        text.binding = T("context.directory");
+        PulseUiModelTree panel{};
+        panel.size = sizeof(panel);
+        panel.root = &text;
+        check(native::ConvertUiModel(&panel, output, commands, error, denied) == PULSE_ERROR_PERMISSION,
+              "live directory binding requires context.read");
+        check(native::ConvertUiModel(&panel, output, commands, error, context) == PULSE_OK &&
+              output.root.binding == "context.directory", "live context binding is retained");
+        text.binding = T("context.transferStatus");
+        check(native::ConvertUiModel(&panel, output, commands, error, context) == PULSE_ERROR_PERMISSION,
+              "transfer binding requires operations.own");
+        check(native::ConvertUiModel(&panel, output, commands, error, operations) == PULSE_OK,
+              "caller-owned transfer label");
+        auto list = Node(PULSE_UI_MODEL_VIRTUAL_LIST, "files");
+        PulseUiModelDataSource provider{};
+        provider.size = sizeof(provider);
+        provider.source = S("context.directoryEntries");
+        provider.page_size = {1, 32};
+        list.data_source = &provider;
+        panel.root = &list;
+        check(native::ConvertUiModel(&panel, output, commands, error, context) == PULSE_ERROR_PERMISSION,
+              "directory data requires explicit resource");
+        PulseUiModelDataOperation data{sizeof(data), S("files"), S("refresh")};
+        PulseUiModelAction refresh{};
+        refresh.size = sizeof(refresh);
+        refresh.id = S("refresh");
+        refresh.data_operation = &data;
+        panel.actions = &refresh;
+        panel.action_count = 1;
+        const auto result = native::ConvertUiModel(&panel, output, commands, error, directory);
+        if (result != PULSE_OK) std::printf("directory model: %s\n", error.c_str());
+        check(result == PULSE_OK && output.root.data_source && output.root.data_source->page_size == 32 &&
+              output.actions[0].data_operation && output.actions[0].data_operation->operation == "refresh",
+              "directory provider and data operation copied");
+        const auto valid = output;
+        data.target = S("missing");
+        check(native::ConvertUiModel(&panel, output, commands, error, directory) == PULSE_ERROR_ARGUMENT &&
+              output == valid, "invalid data operation leaves live tree unchanged");
+        data.target = S("files");
+        provider.source = S("context.transferTask");
+        provider.page_size = {1, 1};
+        check(native::ConvertUiModel(&panel, output, commands, error, directory) == PULSE_ERROR_PERMISSION &&
+              native::ConvertUiModel(&panel, output, commands, error, operations) == PULSE_OK,
+              "caller-owned task rows require operations.own");
+        CheckOwnedModel(check);
+        provider.source = S("custom.invalid");
+        check(native::ConvertUiModel(&panel, output, commands, error, operations) == PULSE_ERROR_UNAVAILABLE,
+              "unregistered source rejected");
+    }
     root.binding = {};
     PulseUiModelDataSource source{};
     root.data_source = &source;

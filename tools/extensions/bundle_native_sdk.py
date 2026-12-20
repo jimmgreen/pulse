@@ -15,11 +15,35 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[2]
 HARNESS_NAME = "bin/pulse_plugin_harness.exe"
 MAX_PREBUILT_BYTES = 16 * 1024 * 1024
+# Explicit paths keep unrelated local assets out of redistributable archives.
+DUAL_THEMES = {
+    "tide": ("mist", "tide"),
+    "oat": ("cocoa", "paper"),
+    "aurora": ("aurora-dawn", "aurora-night"),
+}
+CLASSIC_THEMES = ("graphite", "abyss", "finder-style", "ink")
+THEME_EXAMPLES = (*DUAL_THEMES, *CLASSIC_THEMES, "line-icons", "mist")
+DUAL_ICONS = ("file", "folder", "file-code", "file-css", "file-doc", "file-html",
+              "file-img", "file-md", "file-media", "file-pdf", "file-pkg",
+              "file-sheet", "file-slide", "file-txt", "file-zip")
+THEME_ASSETS = (
+    *(f"examples/themes/{name}/wall/{image}.jpg"
+      for name, images in DUAL_THEMES.items() for image in images),
+    *(f"examples/themes/{name}/icons/{icon}.svg"
+      for name in DUAL_THEMES for icon in DUAL_ICONS),
+    *(f"examples/themes/{name}/icons/{icon}.svg"
+      for name in CLASSIC_THEMES for icon in ("file", "folder", "html", "md")),
+    "examples/themes/line-icons/icons/file.svg",
+    "examples/themes/line-icons/icons/folder.svg",
+)
+THEME_FILES = (*(f"examples/themes/{name}/manifest.json" for name in THEME_EXAMPLES), *THEME_ASSETS)
+
 FILES = [
     'sdk/native/README.md',
     'sdk/native/AGENTS.md',
     'sdk/native/skills/pulse-plugin-author/SKILL.md',
     'sdk/native/mcp.example.json',
+    'sdk/native/abi/windows-x64-msvc-1.0.json',
     'sdk/native/abi/windows-x64-msvc-preview3.json',
     'tools/extensions/check_native_abi.py',
     'tools/extensions/test_native_abi.py',
@@ -60,6 +84,32 @@ FILES = [
     'sdk/native/samples/rename-selection/strings.tsv',
     'sdk/native/samples/rename-selection/strings.gen.hpp',
     'sdk/native/samples/rename-selection/README.md',
+    'sdk/native/samples/archive-actions/CMakeLists.txt',
+    'sdk/native/samples/archive-actions/manifest.json',
+    'sdk/native/samples/archive-actions/plugin.cpp',
+    'sdk/native/samples/archive-actions/strings.tsv',
+    'sdk/native/samples/archive-actions/strings.gen.hpp',
+    'sdk/native/samples/archive-actions/README.md',
+    'sdk/native/include/pulse/menu_path.hpp',
+    'sdk/native/include/pulse/folder_compare.hpp',
+    'sdk/native/include/pulse/tree_compare.hpp',
+    'sdk/native/include/pulse/palette.h',
+    'sdk/native/include/pulse/palette.hpp',
+    'sdk/native/samples/workbench-customizer/CMakeLists.txt',
+    'sdk/native/samples/workbench-customizer/manifest.json',
+    'sdk/native/samples/workbench-customizer/plugin.cpp',
+    'sdk/native/samples/workbench-customizer/strings.tsv',
+    'sdk/native/samples/workbench-customizer/strings.gen.hpp',
+    'sdk/native/samples/workbench-customizer/README.md',
+    'sdk/native/samples/tree-compare/CMakeLists.txt',
+    'sdk/native/samples/tree-compare/manifest.json',
+    'sdk/native/samples/tree-compare/plugin.cpp',
+    'sdk/native/samples/tree-compare/strings.tsv',
+    'sdk/native/samples/tree-compare/strings.gen.hpp',
+    'sdk/native/samples/tree-compare/README.md',
+    'sdk/native/include/pulse/shortcut.hpp',
+    'sdk/native/include/pulse/archive.hpp',
+    'sdk/native/include/pulse/archive_protocol.hpp',
     'sdk/native/include/pulse/rename.hpp',
     'sdk/native/include/pulse/operation_queue.hpp',
     'sdk/native/api-catalog.json',
@@ -164,7 +214,7 @@ FILES = [
     'examples/native/directory-workbench/README.md',
     'docs/native-packages.md',
     'docs/extensions-themes.md',
-    'examples/themes/graphite/manifest.json',
+    *THEME_FILES,
     'tools/extensions/README.md',
     'tools/extensions/msvc_env.py',
     'tools/extensions/offline_manifest.py',
@@ -195,6 +245,7 @@ FILES = [
     'sdk/typescript/manifest.generated.d.ts',
     'sdk/typescript/api.generated.d.ts',
     'docs/extensions-sdk-quickstart.md',
+    'docs/extensions-native-platform.md',
     'docs/extensions-sdk-lifecycle-and-support.md',
 ]
 
@@ -228,7 +279,10 @@ def compatibility_metadata(root=ROOT):
     return {
         "pulseVersion": version,
         "minHostVersion": version,
+        "sdkVersion": cat["sdkVersion"],
+        "channel": cat["channel"],
         "sdkPreview": cat["sdkPreview"],
+        "acceptedPluginMarkers": cat["acceptedPluginMarkers"],
         "abiVersion": cat["abiVersion"],
         "architecture": "windows-x64",
         "minWindowsBuild": 10240,
@@ -246,6 +300,12 @@ def compatibility_metadata(root=ROOT):
 
 def source_bytes(root, name):
     data = (root / name).read_bytes()
+    if name == "docs/extensions-themes.md":
+        # The private renderer stays in the source tree. Link the bundled schema instead.
+        return data.replace(
+            b"[`src/ui/theme_tokens.h`](../src/ui/theme_tokens.h)",
+            "[清单架构](../schemas/extensions/manifest.schema.json)中的 `$defs.themeColors.propertyNames.enum`".encode("utf-8"),
+        )
     # Catalog header hashes describe LF source, not checkout-specific line endings.
     return data.replace(b"\r\n", b"\n") if name.startswith("sdk/native/include/pulse/") else data
 

@@ -1,6 +1,6 @@
 # Pulse Extension Development CLI & Author Toolchain
 
-Executable extensions in Pulse use the [C++20 Native SDK](../../sdk/native/README.md) (`PULSE_SDK_PREVIEW = 3`, `windows-x64`, 32 queryable host service interfaces: 12 `frozen` + 20 `experimental`). Start with the [Native Author Quickstart](../../docs/extensions-sdk-quickstart.md), [Native DLL Packages](../../docs/native-packages.md), and [Lifecycle & Support Policy](../../docs/extensions-sdk-lifecycle-and-support.md).
+Executable extensions in Pulse use the [C++20 Native SDK](../../sdk/native/README.md) (`PULSE_SDK_PREVIEW = 0`, `windows-x64`, 34 queryable host service interfaces: 12 `frozen` + 22 `experimental`). Start with the [Native Author Quickstart](../../docs/extensions-sdk-quickstart.md), [Native DLL Packages](../../docs/native-packages.md), and [Lifecycle & Support Policy](../../docs/extensions-sdk-lifecycle-and-support.md).
 
 `pulse_ext.py` and `package_signing.py` require Python 3.8+ (standard library only, plus Windows CNG via `ctypes` for RSA signing). Historical pre-native declarative workflow notes have been archived in the repository under `docs/archive/declarative-cli-legacy.md`.
 
@@ -70,7 +70,7 @@ python tools/extensions/pulse_ext.py --pulse C:/Pulse/pulse.exe --json doctor
 python tools/extensions/pulse_ext.py --pulse C:/Pulse/pulse.exe --json doctor --toolchain --manifest C:/PulseAuthor/my-rename/build/manifest.json
 ```
 
-- Default `doctor` checks Python compatibility and probes `--extension-api`, reporting `host.apiVersion`, `host.sdkPreview` (`3`), and `host.architecture` (`windows-x64`) while omitting all local paths and environment variables (`pathsIncluded: false`, `environmentIncluded: false`).
+- Default `doctor` checks Python compatibility and probes `--extension-api`, reporting `host.apiVersion`, `host.sdkPreview` (`0`), and `host.architecture` (`windows-x64`) while omitting all local paths and environment variables (`pathsIncluded: false`, `environmentIncluded: false`).
 - `--toolchain` additionally checks `cmake` (3.25+), `ninja`, MSVC `cl.exe` targeting `x64`, and Windows SDK headers (`Windows.h`) / x64 libraries (`kernel32.lib`), reporting explicit `missingReasons` without leaking local paths.
 - `--manifest PATH` checks strict UTF-8 JSON, package `native.architecture` against the host, declared `resources` against the host's advertised 15-item resource enum, and host `--extension-validate-json` acceptance.
 
@@ -78,7 +78,7 @@ python tools/extensions/pulse_ext.py --pulse C:/Pulse/pulse.exe --json doctor --
 
 ## Trust Boundary & SDK Preview Check
 
-Native plugins execute in-process with the user's OS privileges. Although the host verifies `PulsePluginSdkPreview() == PULSE_SDK_PREVIEW` (`3`) before calling `PulsePluginEntryV1`, Windows `LoadLibraryExW` maps the PE image and can execute `DllMain` and TLS callbacks **before** the host queries `PulsePluginSdkPreview`. Therefore:
+Native plugins execute in-process with the user's OS privileges. Although the host verifies `PulsePluginSdkPreview() == PULSE_SDK_PREVIEW` (`0`) before calling `PulsePluginEntryV1`, Windows `LoadLibraryExW` maps the PE image and can execute `DllMain` and TLS callbacks **before** the host queries `PulsePluginSdkPreview`. Therefore:
 
 - `PULSE_SDK_PREVIEW` is an **ABI compatibility check**, not a security sandbox.
 - `resources` and `contributes.commands` in `manifest.json` are installation disclosures and static UI metadata, not per-call OS permission gates.
@@ -115,5 +115,5 @@ python tools/extensions/pulse_ext.py --json gc --store C:/PulseAuthor/signed-sto
 ## MCP Author Server, Agent Assets & SDK Verification Scripts
 
 - `native_author_mcp.py`: stdio JSON-RPC MCP server (configured via `sdk/native/mcp.example.json`, with agent playbook in `sdk/native/AGENTS.md` and skill in `sdk/native/skills/pulse-plugin-author/SKILL.md`) exposing 10 tools: `native_sdk_describe`, `native_project_create`, `native_project_build` (`Debug` / `RelWithDebInfo` / `Release` with auto-discovered MSVC x64, `.pdb` symbols, and VS / VS Code attach hints), `native_package_stage`, `native_package_install`, `native_host_diagnose`, `native_host_run`, `native_host_stop`, `native_plugin_test` (offline manifest/PE64 + headless `pulse_plugin_harness.exe` lifecycle/command smoke checks), and `native_host_logs` (path- and environment-redacted `extension-startup-status.json`, `extension-audit`, and crash guard attribution).
-- `check_docs_and_contracts.py`: verifies zero drift across `abi.h` (`PULSE_SDK_PREVIEW == 3`), `sdk/native/api-catalog.json` (32 interfaces: 12 `frozen` + 20 `experimental`), `examples/native/catalog.json` (11 packable templates), `schemas/extensions/manifest.schema.json` (15 `resources` + `contributes.commands`/`iconThemes`/`themes`), agent assets (`AGENTS.md`, `SKILL.md`, `mcp.example.json`, `samples/sandboxed-worker`), and core documentation.
+- `check_docs_and_contracts.py`: verifies zero drift across `abi.h` (`PULSE_SDK_PREVIEW == 0`), `sdk/native/api-catalog.json` (34 interfaces: 12 `frozen` + 22 `experimental`), `examples/native/catalog.json` (11 packable templates), `schemas/extensions/manifest.schema.json` (15 `resources` + `contributes.commands`/`iconThemes`/`themes`), agent assets (`AGENTS.md`, `SKILL.md`, `mcp.example.json`, `samples/sandboxed-worker`), and core documentation.
 - `bundle_native_sdk.py` & `verify_sdk_bundle.py`: packages the standalone `Pulse-NativeSDK-<version>-windows-x64.zip` with `compatibility` metadata and verifies extraction, contract checks, offline CLI verification, and 11-template project generation outside the repository tree.

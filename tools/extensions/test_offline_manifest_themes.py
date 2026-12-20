@@ -331,6 +331,10 @@ class ThemePacks(unittest.TestCase):
         read = set(re.findall(r'L"([a-z_]+)"', reader)) | set(re.findall(r'Extract\w+\(text, L"([a-z_]+)"', apply))
         read |= {"panes"} if "UiProfilePanes(text)" in apply else set()
         read |= {"column_view"} if "UiProfileColumnView(text)" in apply else set()
+        if "UiProfileGroup(text)" in apply:
+            group = source[source.index("UiProfileGroup(const std::wstring& text)"):]
+            group = group[:group.index("\n}\n")]
+            read.update(re.findall(r'Extract\w+\(text, L"([a-z_]+)"', group))
         read |= {"pulseUiProfile", "base"}  # UiProfileBase
         self.assertEqual(documented, read)
 

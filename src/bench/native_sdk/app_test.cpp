@@ -34,6 +34,7 @@ bool ValidUtf8(std::string_view s) {
 struct FakeHost {
     struct Cmd {
         std::string id, title, detail, group;
+        uint32_t key = 0, modifiers = 0, group_icon = 0;
         uint32_t kinds = 0, min = 0, max = 0, flags = 0, exclude = 0, updates = 0;
         std::vector<std::string> extensions;
         PulseCommandFn invoke = nullptr;
@@ -71,6 +72,8 @@ struct FakeHost {
 
     static void Copy(Cmd& c, const PulseCommandDescriptor& d) {
         c.title = Str(d.title);
+        c.key = d.virtual_key; c.modifiers = d.modifiers;
+        if (d.size >= sizeof(d)) c.group_icon = d.group_icon;
         c.kinds = d.kinds; c.min = d.min_selection; c.max = d.max_selection;
         c.exclude = d.exclude_extensions;
         c.extensions.clear();
@@ -207,7 +210,8 @@ public:
         ++g_starts;
         const PulseStatus st = Command("tidy", app_strings::Hello())
             .Detail(app_strings::Moved("{stem}", "D:\\out"))
-            .Group(Tr("整理", "整理", "Tidy"), true)
+            .Group(Tr("整理", "整理", "Tidy"), true).GroupIcon(PULSE_COMMAND_ICON_ARCHIVE)
+            .Shortcut("Ctrl+Shift+T")
             .Files(1, 8).Extensions({".txt", ".md"})
             .Toolbar().Primary()
             .Run([](const Selection& s) { ++g_invoked; g_last = s; });
@@ -305,6 +309,22 @@ void TestLifecycle() {
         Check(loaded.Activate() == PULSE_OK && g_starts == 1, "activation runs OnStart once");
         Check(fake.LiveCommands() == 2 && g_bg_status == PULSE_OK, "both commands registered");
         auto* tidy = fake.Find("tidy");
+        Check(tidy && tidy->key == 'T' && tidy->modifiers == (PULSE_COMMAND_CTRL | PULSE_COMMAND_SHIFT) &&
+              tidy->group_icon == PULSE_COMMAND_ICON_ARCHIVE, "parse shortcut and submit submenu icon");
+        const auto before = fake.next_command;
+        const auto handler = [](const Selection&) {};
+        Check(g_probe->Command("invalid", "Invalid").Shortcut("Shift+T").Run(handler) == PULSE_ERROR_ARGUMENT &&
+              g_probe->Command("invalid", "Invalid").Shortcut('T', 8).Run(handler) == PULSE_ERROR_ARGUMENT &&
+              fake.next_command == before, "malformed shortcut never reaches host");
+        const auto parsed = ParseShortcut(" Alt + CtRL + f24 ");
+        Check(parsed && parsed->key == 0x87 && parsed->modifiers == (ShortcutModifier::Ctrl | ShortcutModifier::Alt) &&
+              ParseShortcut("F1")->key == 0x70 && ParseShortcut("ctrl+z")->key == 'Z' &&
+              ParseShortcut("alt+0")->key == '0', "shortcut modifiers, digits and function keys");
+        for (const auto* invalid : {"", "A", "0", "Shift+9", "F0", "F01", "F25", "Ctrl++A", "Ctrl+",
+                                    "Ctrl+Ctrl+X", "Win+A", "Ctrl+X+Z", "Alt+F1x", "Alt+中"})
+            Check(!ParseShortcut(invalid), "reject malformed shortcut");
+        Check(!ParseShortcut(std::string_view("Ctrl+X\0", 7)) && !ParseShortcut(std::string(80, ' ')),
+              "reject embedded NUL and oversized shortcut");
         auto* bg = fake.Find("bg");
         Check(tidy && tidy->title == "你好" && tidy->detail == "已移动 {stem} 个文件到 D:\\out" && tidy->group == "整理",
               "descriptor text uses the host language (zh-CN)");
@@ -327,6 +347,8 @@ void TestLifecycle() {
               "OnLanguageChanged and Text follow the host");
         Check(tidy && (tidy->flags & PULSE_COMMAND_TOOLBAR) && (tidy->flags & PULSE_COMMAND_GROUP_SUBMENU),
               "retitling keeps descriptor flags");
+        Check(tidy && tidy->key == 'T' && tidy->modifiers == (PULSE_COMMAND_CTRL | PULSE_COMMAND_SHIFT) &&
+              tidy->group_icon == PULSE_COMMAND_ICON_ARCHIVE, "retitling keeps shortcut and submenu icon");
         fake.FireLocale("en-GB");
         Check(g_language_changes == 1 && tidy && tidy->updates == 1, "same language: no retitle");
         fake.FireLocale("zh-TW");
@@ -1780,6 +1802,56 @@ void TestNewClients() {
     }
 }
 
+class SettingsOnDemandApp final : public App {
+public:
+    using App::App;
+    bool PreloadSettings() const noexcept override { return false; }
+};
+
+void TestDispatchLifetime() {
+    struct Dispatcher {
+        PulseDispatchCallback call = nullptr;
+        void* user = nullptr;
+        static PulseStatus PULSE_CALL Post(void* state, PulseDispatchCallback fn, void* user, uint64_t* token) {
+            auto& self = *static_cast<Dispatcher*>(state);
+            self.call = fn;
+            self.user = user;
+            *token = 1;
+            return PULSE_OK;
+        }
+        static PulseStatus PULSE_CALL Cancel(void*, uint64_t) { return PULSE_ERROR_STATE; }
+    } dispatcher;
+    PulseDispatchV1 table{sizeof(table), PULSE_DISPATCH_VERSION, &dispatcher, Dispatcher::Post, Dispatcher::Cancel};
+    DispatchQueue queue(table);
+    auto capture = std::make_shared<int>(42);
+    const std::weak_ptr<int> watch = capture;
+    int delivered = 0;
+    Check(queue.Post([&delivered, capture] { delivered = *capture; }) == PULSE_OK,
+          "one-shot dispatch queued");
+    capture.reset();
+    Check(!watch.expired() && dispatcher.call, "dispatch owns closure until delivery");
+    if (dispatcher.call) dispatcher.call(dispatcher.user);
+    Check(delivered == 42 && watch.expired(), "release closure before next post, even with no further work");
+}
+
+void TestSettingsOnDemand() {
+    ServiceMockHost mock;
+    const auto host = mock.Host();
+    SettingsOnDemandApp app(host);
+    Check(app.StartInternal() == PULSE_OK && !mock.query_counts[PULSE_RESOURCES_INTERFACE_NAME],
+          "opt-out leaves resources untouched on startup");
+    auto& settings = app.Settings();
+    Check(settings.Available() && !settings.Ready() && &settings == &app.Settings() &&
+          mock.query_counts[PULSE_RESOURCES_INTERFACE_NAME] == 1, "settings first access attaches once");
+    app.StopInternal();
+    Check(!app.Settings().Available() && !app.Settings().Ready() &&
+          mock.query_counts[PULSE_RESOURCES_INTERFACE_NAME] == 1, "stop releases settings and does not reattach");
+    Check(app.StartInternal() == PULSE_OK && mock.query_counts[PULSE_RESOURCES_INTERFACE_NAME] == 1 &&
+          app.Settings().Available() && mock.query_counts[PULSE_RESOURCES_INTERFACE_NAME] == 2,
+          "new activation has an independent lazy settings cache");
+    app.StopInternal();
+}
+
 class LazyProbeApp : public App {
 public:
     using App::App;
@@ -1816,6 +1888,7 @@ void TestAppLazyServices() {
           "App::StartInternal does not eagerly query lazy services");
 
     const int res_before = mock.query_counts[PULSE_RESOURCES_INTERFACE_NAME];
+    Check(res_before == 1, "existing App plugins still preload settings");
 
     // First access queries each service once; second access returns the cached pointer.
     Check(app->Vfs() != nullptr && app->Vfs() == app->Vfs() && mock.query_counts[PULSE_VFS_INTERFACE_NAME] == 1, "App::Vfs lazy + cached");
@@ -1863,6 +1936,8 @@ int main() {
     TestFailureCleanup(Mode::Fail, PULSE_ERROR_LOAD, "OnStart fails");
     TestNoInterfaces();
     TestNewClients();
+    TestDispatchLifetime();
+    TestSettingsOnDemand();
     TestAppLazyServices();
     std::printf("%d PASS, %d FAIL\n", passes, failures);
     return failures ? 1 : 0;

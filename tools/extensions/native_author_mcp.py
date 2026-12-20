@@ -21,6 +21,7 @@ import native_strings
 import offline_manifest
 import project_creator
 import pulse_ext
+import template_catalog
 
 ROOT = Path(__file__).resolve().parents[2]
 MAX_MESSAGE = 1024 * 1024
@@ -152,24 +153,6 @@ def validate(arguments, spec):
                 raise AuthorError(key + ' must be a nonempty path/identifier string')
             if 'enum' in field_spec and value not in field_spec['enum']:
                 raise AuthorError(key + ' must be one of: ' + ', '.join(field_spec['enum']))
-
-
-def _reference_samples(sdk_root):
-    samples_dir = Path(sdk_root) / 'sdk/native/samples'
-    if not samples_dir.is_dir() or samples_dir.is_symlink():
-        return []
-    items = []
-    for entry in sorted(samples_dir.iterdir(), key=lambda p: p.name):
-        if entry.is_symlink() or not entry.is_dir():
-            continue
-        if (entry / 'CMakeLists.txt').is_file() and (entry / 'plugin.cpp').is_file():
-            items.append(dict(
-                name=entry.name,
-                path=entry.relative_to(sdk_root).as_posix(),
-                hasManifest=(entry / 'manifest.json').is_file(),
-                hasReadme=(entry / 'README.md').is_file(),
-            ))
-    return items
 
 
 _ENV_LINE_RE = re.compile(
@@ -666,23 +649,10 @@ class Author:
             if cancelled.is_set():
                 raise AuthorError('cancelled')
             if name == 'native_sdk_describe':
-                packable_templates = list(project_creator.templates(self.sdk))
-                abi_samples = list(project_creator.abi_samples(self.sdk))
-                ref_samples = _reference_samples(self.sdk)
-                catalog = json.loads(self.catalog.read_text(encoding='utf-8'))
-                if 'interface' in arguments:
-                    contract = next((item for item in catalog['interfaces'] if item['name'] == arguments['interface']), None)
-                    if contract is None:
-                        raise AuthorError('unknown SDK interface')
-                else:
-                    contract = [dict(name=item['name'], version=item['version'], header=item.get('header'),
-                                     documentation=item.get('documentation')) for item in catalog['interfaces']]
                 value = dict(
-                    interfaces=contract,
-                    templates=packable_templates,
-                    abiSamples=abi_samples,
-                    referenceSamples=ref_samples,
-                    sdkPreview=catalog.get('sdkPreview'),
+                    **template_catalog.capabilities(self.sdk, interface=arguments.get('interface'), full_contract=True),
+                    templates=list(project_creator.templates(self.sdk)),
+                    abiSamples=list(project_creator.abi_samples(self.sdk)),
                     workspace=str(self.workspace),
                     requirements='Windows x64 Visual Studio developer environment (auto-discovered via vswhere/vcvars64.bat), CMake 3.25+, Ninja, Python 3',
                     installStore=str(self.workspace / '.pulse-author/extensions'),
@@ -895,7 +865,7 @@ class Author:
                         hostInterfaces=[dict(name=item['name'], version=item['version']) for item in (actual or {}).get('interfaces', [])],
                     )
             return dict(ok=True, result=value, commands=commands)
-        except (AuthorError, OSError, ValueError, subprocess.SubprocessError) as error:
+        except (AuthorError, OSError, ValueError, project_creator.ProjectCreationError, subprocess.SubprocessError) as error:
             return dict(ok=False, error=str(error), commands=commands)
 
 

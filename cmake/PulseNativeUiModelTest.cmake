@@ -22,3 +22,7 @@ pulse_enable_lumatext(pulse_native_ui_model_catalog_test)
 if(MSVC)
     target_compile_options(pulse_native_ui_model_catalog_test PRIVATE /W4 /permissive- /utf-8)
 endif()
+if(MSVC)
+    target_link_options(pulse_native_ui_model_catalog_test PRIVATE
+        "/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'")
+endif()

@@ -1193,6 +1193,43 @@ def doctor(pulse, check_toolchain=False, manifest_path=None, sdk_root=None):
             "pathsIncluded": False, "environmentIncluded": False}
 
 
+def develop_manifest(pulse, manifest, profile):
+    """Run the isolated manifest-reload mode of a host that advertises it."""
+    if manifest.suffix.lower() != ".json":
+        raise Failure("usage", "--profile requires a manifest JSON file. Use --data-dir for a native project.", 2)
+    api = host_call(pulse, "--extension-api")
+    if "isolatedDevReload" not in api.get("developerFeatures", []):
+        raise Failure("dev_unsupported", "This host does not support isolated manifest reload.")
+    validated(pulse, manifest)
+    try:
+        profile.mkdir(exist_ok=False)
+    except FileExistsError as exc:
+        raise Failure("destination_exists", "The development profile must be a new directory.", 2) from exc
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("PULSE_")}
+    env["PULSE_TEST_DATA_DIR"] = str(profile)
+    log_path = profile / "extension-dev-process.log"
+    diagnostic = profile / "extension-dev-status.json"
+    stopped = False
+    with log_path.open("xb") as log:
+        child = subprocess.Popen([str(pulse), "--test-instance", "--extension-dev", str(manifest)],
+                                 shell=False, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            code = child.wait()
+        except KeyboardInterrupt:
+            stopped = True
+            child.terminate()
+            try:
+                code = child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                code = child.wait()
+    result = dict(profile=str(profile), diagnostic=str(diagnostic), processLog=str(log_path),
+                  stoppedByUser=stopped, reloadVerified=False, exitCode=code)
+    if code and not stopped:
+        raise Failure("dev_process_failed", "The isolated manifest host failed.", **result)
+    return result
+
+
 def develop(pulse, project, emit=None, **options):
     """Build, stage and (re)launch an isolated host with the plugin opened; see native_dev."""
     import native_dev
@@ -1545,7 +1582,7 @@ def main(argv=None):
     machine = "--json" in argv
     explicit_pulse = any(item == "--pulse" or item.startswith("--pulse=") for item in argv)
     command = next((item for item in argv if item in (
-        "inspect-sdk", "compare-sdk", "validate", "init", "new", "build", "test", "pack", "verify",
+        "inspect-sdk", "capabilities", "compare-sdk", "validate", "init", "new", "build", "test", "pack", "verify",
         "doctor", "dev", "install", "list", "enable", "disable", "rollback", "uninstall",
         "gc", "run", "stop-host", "native-manifest", "strings"
     )), None)
@@ -1555,6 +1592,11 @@ def main(argv=None):
     parser.add_argument("--json", action="store_true")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("inspect-sdk")
+    capabilities = commands.add_parser("capabilities", help="Browse native SDK services and C++ workflows offline")
+    capabilities.add_argument("--sdk-root", type=Path, default=ROOT, help="Repository or extracted SDK root")
+    filters = capabilities.add_mutually_exclusive_group()
+    filters.add_argument("--interface", help="Exact service name, e.g. pulse.actions")
+    filters.add_argument("--keyword", "--query", help="Search services, operations, stability tiers, headers and workflows")
     compare_sdk = commands.add_parser("compare-sdk")
     compare_sdk.add_argument("baseline", type=Path)
     compare_sdk.add_argument("--require-identical", action="store_true")
@@ -1629,6 +1671,7 @@ def main(argv=None):
     verify.add_argument("--policy", type=Path)
     dev = commands.add_parser("dev", help="Build, stage and launch an isolated Pulse with the plugin open; rerun to reload")
     dev.add_argument("project")
+    dev.add_argument("--profile", type=Path, help="New isolated profile for a JSON manifest on a compatible host")
     dev.add_argument("--config", choices=BUILD_CONFIGS, default="Debug")
     dev.add_argument("--data-dir", help="Host test data folder; default PROJECT/.pulse-dev/data, reused between runs")
     dev.add_argument("--fresh", action="store_true", help="Start from a new empty data folder")
@@ -1663,6 +1706,12 @@ def main(argv=None):
             args.store = args.store or str(package_store.default_root())
         if command == "inspect-sdk":
             payload = {"api": host_call(args.pulse, "--extension-api")}
+        elif command == "capabilities":
+            try:
+                payload = {"capabilities": template_catalog.capabilities(
+                    args.sdk_root, interface=args.interface, keyword=args.keyword)}
+            except (OSError, ValueError) as exc:
+                raise Failure("invalid_capabilities", str(exc), 2) from exc
         elif command == "compare-sdk":
             try:
                 baseline = contract_compat.load(package_store.read_bytes(args.baseline.absolute(), contract_compat.MAX_BYTES))
@@ -1716,6 +1765,11 @@ def main(argv=None):
                 manifest_path=args.manifest,
                 sdk_root=args.sdk_root,
             )}
+        elif command == "dev" and args.profile is not None:
+            if args.data_dir or args.fresh or args.watch or args.no_open or args.file:
+                raise Failure("usage", "Manifest --profile cannot be combined with native project options.", 2)
+            payload = {"dev": develop_manifest(args.pulse, Path(os.path.abspath(args.project)),
+                                               Path(os.path.abspath(args.profile)))}
         elif command == "dev":
             def emit(event, **fields):
                 if machine:

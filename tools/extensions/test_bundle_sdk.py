@@ -1,3 +1,5 @@
+import sys
+import subprocess
 import hashlib
 import io
 import json
@@ -79,6 +81,52 @@ class BundleSdkTests(unittest.TestCase):
         self.assertTrue(files['sdk/native/README.md'])
         self.assertIn(b'](sdk/native/README.md)', files['README.md'])
 
+    def test_document_relocation_keeps_cpp_code_and_validates_real_links(self):
+        code = b'```cpp\ncall([this](const FilesReplyData& reply) {});\n```\n`[a](inline)`'
+        start = code + b'\n[`SDK`](../sdk/native/README.md)'
+        index = sdk.root_readme(start)
+        self.assertIn(code, index)
+        self.assertIn(b'[`SDK`](sdk/native/README.md)', index)
+        files = {'README.md': index, 'sdk/native/README.md': b'OK'}
+        sdk.portable_documents(files)
+        self.assertIn(code, files['README.md'])
+        with self.assertRaisesRegex(ValueError, 'Missing offline documentation link'):
+            sdk.portable_documents({'README.md': code + b'\n[`bad`](missing.md)'})
+
+    def test_complete_metadata_archive_fits_with_referenced_images(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            image = bytearray(128)
+            image[:2] = b'MZ'
+            image[60:64] = (64).to_bytes(4, 'little')
+            image[64:70] = b'PE\x00\x00\x64\x86'
+            preview = work / 'Pulse.ExtensionPreview.exe'
+            preview.write_bytes(image)
+            (work / 'lumatext.dll').write_bytes(image)
+            notices = work / 'licenses/LumaText'
+            notices.mkdir(parents=True)
+            (notices / 'LICENSE').write_text('fixture', encoding='utf-8')
+            files = sdk.collect(sdk.ROOT, preview)
+            self.assertIn('docs/extensions-native-platform.md', files)
+            self.assertIn('sdk/native/samples/workbench-customizer/README.md', files)
+            self.assertIn('examples/themes/tide/wall/tide.jpg', files)
+            self.assertIn('examples/themes/aurora/icons/folder.svg', files)
+            archive, _ = sdk.archive_bytes(files, {'formatVersion': 1})
+            path = work / 'metadata.zip'
+            path.write_bytes(archive)
+            self.assertEqual(sdk.verify_archive(path)[1], files)
+            # Extract the verified package away from the repository. Invoking the
+            # CLI in a fresh interpreter catches omissions masked by sys.path.
+            extracted = work / 'offline'
+            with zipfile.ZipFile(path) as bundle:
+                bundle.extractall(extracted)
+            cli = extracted / 'tools/extensions/pulse_ext.py'
+            result = subprocess.run([sys.executable, '-E', '-s', str(cli), '--json', 'validate',
+                                     'examples/themes/tide/manifest.json'],
+                                    cwd=extracted, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            self.assertTrue(json.loads(result.stdout)['ok'])
+
     def test_non_native_preview_is_rejected(self):
         with patch.object(sdk, 'regular_bytes', return_value=b'not a PE image'), \
                 patch.object(sdk.template_catalog, 'names', return_value=()):
@@ -107,6 +155,11 @@ class BundleSdkTests(unittest.TestCase):
             self.assertIn("bin/Pulse.ExtensionPreview.exe", files)
             self.assertNotIn("bin/Pulse.ExtensionHost.exe", files)
             self.assertFalse(any("quickjs" in name.lower() for name in files))
+
+    def test_image_budget_cannot_be_used_for_other_files(self):
+        payload = {f'docs/{i}.txt': b'x' for i in range(sdk.MAX_REFERENCE_FILES + 1)}
+        with self.assertRaisesRegex(ValueError, 'budget'):
+            sdk.archive_bytes(payload, {'formatVersion': 1})
 
     def test_archive_budgets(self):
         with patch.object(sdk, 'MAX_FILES', 1), self.assertRaises(ValueError):

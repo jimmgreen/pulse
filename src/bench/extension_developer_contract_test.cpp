@@ -21,8 +21,8 @@ int main() {
         Check(properties && !properties->find(field), "removed declarations absent from manifest discovery");
     Check(api.find("capabilities") && api.find("capabilities")->size() == 0,
         "discovery exposes no declarative executable capabilities");
-    Check(api.find("templates") && api.find("templates")->size() == 8,
-        "discovery lists the eight native templates");
+    Check(api.find("templates") && api.find("templates")->size() == 11,
+        "discovery lists the eleven native templates");
     Check(DeveloperFunctionTools().size() != 0, "authoring tool discovery remains available");
     auto args = json::Value::Object();
     args.set("manifest", R"({"apiVersion":1,"id":"native","name":"Native"})");

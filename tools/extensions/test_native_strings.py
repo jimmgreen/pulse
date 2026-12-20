@@ -104,6 +104,22 @@ class FixtureTests(unittest.TestCase):
 
 
 class SyncTests(unittest.TestCase):
+    def test_windows_checkout_preserves_exact_generated_header(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            (project / "strings.tsv").write_text(SAMPLE, encoding="utf-8")
+            native_strings.sync(project)
+            header = project / "strings.gen.hpp"
+            crlf = header.read_bytes().replace(b"\n", b"\r\n")
+            header.write_bytes(crlf)
+            self.assertTrue(native_strings.sync(project, check=True)["upToDate"])
+            self.assertFalse(native_strings.sync(project)["written"])
+            self.assertEqual(header.read_bytes(), crlf)
+            for bad in (crlf.replace(b"\r\n", b"\r", 1), b"\xff" + crlf[1:], crlf + b" "):
+                header.write_bytes(bad)
+                self.assertFalse(native_strings.sync(project, check=True)["upToDate"])
+                self.assertEqual(header.read_bytes(), bad)
+
     def test_sync_and_check(self):
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp)

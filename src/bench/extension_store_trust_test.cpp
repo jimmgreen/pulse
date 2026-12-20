@@ -231,14 +231,23 @@ int wmain() {
     Check(!PrepareStartup(static_cast<int>(argv.size()), argv.data()).exit_requested && PackageEnabled(0), "new startup re-verifies restored signature");
     StopDevelopmentReload();
     const auto shutdown_binding = CaptureCallerBinding(0, 43);
-    const auto admitted_before = PersistentExtensionAuditStatus().accepted;
+    const auto before = PersistentExtensionAuditStatus();
     PersistExtensionAudit("shutdown.fixture", "audit.list", "ok");
-    Check(PersistentExtensionAuditStatus().accepted == admitted_before + 1, "admit final diagnostic immediately before host shutdown");
+    const auto rejected_event = PersistentExtensionAuditStatus();
+    Check(rejected_event.accepted == before.accepted && rejected_event.dropped == before.dropped + 1 &&
+              rejected_event.last_error == "invalid_event", "legacy audit.list remains readable but cannot be submitted");
+    PersistExtensionAudit("shutdown.fixture", "files.rename.commit", "submitted");
+    Check(PersistentExtensionAuditStatus().accepted == before.accepted + 1, "admit final diagnostic immediately before host shutdown");
     PrepareShutdown();
     const auto history = ReadPersistentAudit((root / L"extension-audit").wstring());
     bool final_record = false;
     if (const auto* records = history.find("records"))
-        for (const auto& record : records->items()) final_record |= record.get_string("packageId") == "shutdown.fixture";
+        for (const auto& record : records->items()) {
+            if (record.get_string("packageId") != "shutdown.fixture") continue;
+            Check(record.get_string("operation") != "audit.list", "rejected diagnostic is absent from disk");
+            final_record |= record.get_string("operation") == "files.rename.commit" &&
+                            record.get_string("outcome") == "submitted";
+        }
     Check(history.get_bool("ok") && final_record && shutdown_binding && !ValidateCallerBinding(*shutdown_binding),
           "explicit shutdown joins audit before static teardown and revokes old authority");
     PrepareShutdown();

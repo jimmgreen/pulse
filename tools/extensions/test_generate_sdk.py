@@ -72,7 +72,7 @@ class GenerationTests(unittest.TestCase):
         self.assertEqual(api["capabilities"], [])
         self.assertEqual(api["bindings"], [])
         self.assertEqual(api["nativeSdk"]["catalogPath"], "sdk/native/api-catalog.json")
-        self.assertEqual(api["nativeSdk"]["catalog"]["sdkPreview"], 3)
+        self.assertEqual(api["nativeSdk"]["catalog"]["sdkPreview"], 0)
         self.assertTrue(any(item["name"] == "pulse.commands" for item in api["nativeSdk"]["catalog"]["interfaces"]))
         self.assertEqual(api["templates"], list(template_catalog.names()))
 
@@ -82,6 +82,15 @@ class GenerationTests(unittest.TestCase):
         self.assertNotIn("resourcePermissions", catalog)
         self.assertEqual(catalog["resourceDeclarations"], read_json(SCHEMA)["properties"]["resources"])
         self.assertIn("Installation disclosure only", catalog["resourceDeclarationPolicy"])
+        palette = next(item for item in catalog["interfaces"] if item["name"] == "pulse.palette")
+        extra = palette["additionalActionResources"]
+        self.assertEqual(extra["file.recycle"], ["files.deleteCurrentSelection"])
+        self.assertEqual(extra["file.rename"], ["files.readCurrentDirectory", "files.renameCurrentDirectory"])
+        self.assertEqual(extra["file.move_to"], ["files.transferCurrentSelection"])
+        self.assertEqual(extra["nav.open"], ["files.open"])
+        self.assertNotIn("select.all", extra)
+        self.assertTrue(all(key in catalog["resourceDeclarations"]["items"]["enum"]
+                            for keys in extra.values() for key in keys))
         for interface in catalog["interfaces"]:
             self.assertNotIn("permissions", interface)
             for operation in interface.get("operations", []):

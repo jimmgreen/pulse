@@ -23,7 +23,7 @@ def run_case(root, pulse, plugin, mode):
                                     "resources": resources}), encoding="utf-8")
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith("PULSE_")}
     env.update(PULSE_TEST_DATA_DIR=str(root), LOCALAPPDATA=str(root / "local"), PULSE_TEST_HIDDEN_SHOT="1",
-               PULSE_TEST_SHOT_SETTLE_MS="2400", PULSE_TEST_QUEUE_MODE=mode)
+               PULSE_TEST_SHOT_SETTLE_MS="6000", PULSE_TEST_QUEUE_MODE=mode)
     startup = subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startup.wShowWindow = 0

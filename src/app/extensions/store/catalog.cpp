@@ -222,7 +222,7 @@ bool ReleaseValue(const Value& v, Release& out, std::array<int, 3>& version) {
     if (!Fields(v, {"version", "released", "minPulse", "sdkPreview", "manifestSha256", "resources", "package", "signature", "notes"}) ||
         !Version(v.get_string("version"), version) || !Date(v.get_string("released")) ||
         !Match(v.get_string("minPulse"), R"([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,4})") ||
-        !Integer(Member(v, "sdkPreview"), 1, 99, &sdk) || !Hash(v.get_string("manifestSha256")) ||
+        !Integer(Member(v, "sdkPreview"), 0, 99, &sdk) || !Hash(v.get_string("manifestSha256")) ||
         !resources.is_array() || resources.size() > pulse::extensions::generated::kResourceDeclarations.size() ||
         !AssetValue(Member(v, "package"), 256 * 1024 * 1024 + 256 * 1024, ".pulse-ext", out.package) ||
         !AssetValue(Member(v, "signature"), 16384, ".sig.json", out.signature) ||

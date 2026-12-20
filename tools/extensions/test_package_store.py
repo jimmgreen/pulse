@@ -77,6 +77,100 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(json.loads(target.read_bytes()), registry)
         self.assertEqual(list(self.root.glob(".registry-*")), [])
 
+    @staticmethod
+    def install_sidecars(root):
+        from test_native_package_store import pe
+        files = {"plugin.dll": pe(), "info.txt": b"example"}
+        native = {"version": 1, "architecture": "windows-x64", "library": "plugin.dll",
+                  "sha256": hashlib.sha256(files["plugin.dll"]).hexdigest(),
+                  "files": [{"path": "info.txt", "sha256": hashlib.sha256(files["info.txt"]).hexdigest()}]}
+        data = json.dumps({"apiVersion": 1, "id": "example.sidecars", "name": "Sidecars", "native": native}).encode()
+        return store.install(root, data, allow_native=True, accept_capabilities=True, file_data=files)
+
+    @staticmethod
+    def package_rename_error(code):
+        error = OSError("package directory locked")
+        error.winerror = code
+        return error
+
+    def test_native_publish_recovers_from_transient_directory_locks(self):
+        real_rename = os.rename
+        for code in (5, 32, 33):
+            target = self.root / str(code)
+            calls = []
+            def busy_once(source, destination):
+                calls.append((source, destination))
+                if len(calls) == 1:
+                    raise self.package_rename_error(code)
+                real_rename(source, destination)
+            with self.subTest(code=code), patch.object(store.os, "rename", side_effect=busy_once), \
+                    patch.object(store.time, "sleep") as sleep:
+                result = self.install_sidecars(target)
+                self.assertTrue(result["changed"])
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(calls[0], calls[1])
+                sleep.assert_called_once_with(.01)
+                self.assertEqual((calls[1][1] / "info.txt").read_bytes(), b"example")
+                self.assertEqual(len(store.listing(target)["packages"]), 1)
+                self.assertFalse(list((target / "packages").glob(".package-*")))
+
+    def test_native_publish_failure_preserves_registry_and_cleans_staging(self):
+        for code, attempts in ((5, 50), (32, 50), (33, 50), (112, 1)):
+            target = self.root / str(code)
+            store.install(target, manifest())
+            before = (target / "registry.json").read_bytes()
+            error = self.package_rename_error(code)
+            with self.subTest(code=code), patch.object(store.os, "rename", side_effect=error) as rename, \
+                    patch.object(store.time, "sleep") as sleep:
+                with self.assertRaises(OSError) as raised:
+                    self.install_sidecars(target)
+                self.assertIs(raised.exception, error)
+                self.assertEqual(rename.call_count, attempts)
+                self.assertEqual(sleep.call_count, attempts - 1)
+                self.assertEqual((target / "registry.json").read_bytes(), before)
+                self.assertFalse(list((target / "packages").iterdir()))
+
+    def test_native_publish_never_replaces_an_existing_target(self):
+        def conflict(source, destination):
+            destination.mkdir()
+            (destination / "owner.txt").write_bytes(b"keep")
+            raise self.package_rename_error(5)
+        with patch.object(store.os, "rename", side_effect=conflict) as rename, \
+                patch.object(store.time, "sleep") as sleep:
+            with self.assertRaises(OSError):
+                self.install_sidecars(self.root)
+            self.assertEqual(rename.call_count, 1)
+            sleep.assert_not_called()
+        self.assertFalse((self.root / "registry.json").exists())
+        self.assertFalse(list((self.root / "packages").glob(".package-*")))
+        owner, = (self.root / "packages").glob("*/owner.txt")
+        self.assertEqual(owner.read_bytes(), b"keep")
+
+    @unittest.skipUnless(os.name == "nt", "Windows directory sharing semantics")
+    def test_native_publish_handles_a_real_directory_lock(self):
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+                                      ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+        kernel.CreateFileW.restype = ctypes.c_void_p
+        kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+        rename = os.rename
+        attempts = []
+        def briefly_locked(source, target):
+            attempts.append(source)
+            if len(attempts) > 1:
+                return rename(source, target)
+            handle = kernel.CreateFileW(str(source), 0x80000000, 3, None, 3, 0x02000000, None)
+            self.assertNotEqual(handle, ctypes.c_void_p(-1).value)
+            try:
+                return rename(source, target)
+            finally:
+                kernel.CloseHandle(handle)
+        with patch.object(store.os, "rename", side_effect=briefly_locked):
+            self.assertTrue(self.install_sidecars(self.root)["changed"])
+        self.assertGreaterEqual(len(attempts), 2)
+        self.assertEqual(len(set(attempts)), 1)
+        self.assertEqual(len(store.listing(self.root)["packages"]), 1)
+
     def test_registry_commit_retry_budget_preserves_original(self):
         self.root.mkdir()
         target = self.root / "registry.json"

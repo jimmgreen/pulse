@@ -1,4 +1,5 @@
 #include "module.h"
+#include "../sdk_compatibility.h"
 #include "crash_guard.h"
 #include "../native_image_verify.h"
 #include <filesystem>
@@ -61,10 +62,10 @@ PulseStatus Module::Load(const std::wstring& path, const PulseHostV1& host) {
         const crash_guard::CallScope call_scope(package_id_.c_str());
         built = preview();
     }
-    if (built != PULSE_SDK_PREVIEW) {
-        const auto message = "Pulse extension native: built against SDK preview " + std::to_string(built) +
-            (preview ? ", this Pulse requires preview " : " (export missing), this Pulse requires preview ") + std::to_string(PULSE_SDK_PREVIEW) +
-            "; rebuild with the current SDK and PULSE_PLUGIN_SDK_PREVIEW()\n";
+    if (!preview || built > 99 || !AcceptsNativeSdk(PULSE_SDK_PREVIEW, static_cast<int>(built))) {
+        const std::string message = std::string("Pulse extension native: ") +
+            (preview ? "unsupported SDK marker " + std::to_string(built) : "PulsePluginSdkPreview export missing") +
+            "; rebuild with SDK 1.0 and PULSE_PLUGIN_SDK_PREVIEW()\n";
         OutputDebugStringA(message.c_str());
         FreeLibrary(library_); library_ = nullptr;
         return PULSE_ERROR_SDK_PREVIEW;

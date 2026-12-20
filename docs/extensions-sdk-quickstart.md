@@ -1,18 +1,33 @@
 # C++ 增强包作者快速开始
 
-目标是开发者编写自己的 DLL，使用 Pulse 的真实 UI 和可复用服务，然后安装挂载到 Pulse。当前发布为 Windows x64/MSVC/C++20 开发预览。能力边界见 [原生 SDK](../sdk/native/README.md)，规划不等于已实现接口。
+从 [定制 Pulse 工作台](extensions-native-platform.md) 开始，查看各类扩展入口、资源声明与可运行示例。
 
-> **稳定性分层（Frozen vs Experimental）**：当前公开契约共包含 **33 个可查询宿主服务接口**（加上核心入口 ABI），分为 **`frozen`**（核心入口 ABI 与 `pulse.files`、`pulse.resources`、`pulse.dispatch`、`pulse.directories`、`pulse.context`、`pulse.fileops`、`pulse.commands`、`pulse.preview`、`pulse.tasks`、`pulse.staging`、`pulse.settings.pages`、`pulse.dialogs` 共 12 个宿主服务接口）与 **`experimental`**（`pulse.ui.model`、`pulse.ui.events`、`pulse.ui.data`、`pulse.ui.mount`、`pulse.icons`、`pulse.diagnostics`、`pulse.pickers`、`pulse.workbench`、`pulse.tray`、`pulse.search`、`pulse.shell`、`pulse.associations`、`pulse.vfs`、`pulse.columns`、`pulse.statusbar`、`pulse.fileevents`、`pulse.messaging`、`pulse.actions`、`pulse.decorators`、`pulse.sidebar`、`pulse.ai.tools` 共 21 个 UI、矢量绘图、诊断、选择器、工作台、动作桥接、深度装饰、自定义侧栏、受控 AI 工具及宿主集成接口，调用方须支持 `PULSE_ERROR_UNAVAILABLE` / `PULSE_ERROR_ABI` 优雅降级）。完整 1.0 冻结标准、兼容矩阵、弃用窗口（至少 2 个次版本且满 180 天）及跨进程 worker 迁移指南见 [生命周期、支持窗口与迁移策略][lifecycle-policy]。
+本指南使用 Windows x64、MSVC 和 C++20 编写、安装并启用 DLL。SDK 1.0.0 Release 使用 `PULSE_SDK_PREVIEW = 0`。配套宿主兼容已审查的 Preview 3 插件。各项限制见 [原生 SDK](../sdk/native/README.md)。
+
+> **稳定性分层（Frozen vs Experimental）**：当前公开契约共包含 **34 个可查询宿主服务接口**（加上核心入口 ABI），分为 **`frozen`**（核心入口 ABI 与 `pulse.files`、`pulse.resources`、`pulse.dispatch`、`pulse.directories`、`pulse.context`、`pulse.fileops`、`pulse.commands`、`pulse.preview`、`pulse.tasks`、`pulse.staging`、`pulse.settings.pages`、`pulse.dialogs` 共 12 个宿主服务接口）与 **`experimental`**（`pulse.ui.model`、`pulse.ui.events`、`pulse.ui.data`、`pulse.ui.mount`、`pulse.icons`、`pulse.diagnostics`、`pulse.pickers`、`pulse.workbench`、`pulse.tray`、`pulse.search`、`pulse.shell`、`pulse.associations`、`pulse.vfs`、`pulse.columns`、`pulse.statusbar`、`pulse.fileevents`、`pulse.messaging`、`pulse.actions`、`pulse.decorators`、`pulse.sidebar`、`pulse.ai.tools`、`pulse.palette` 共 22 个内置命令与设置、UI、矢量绘图、诊断、选择器、工作台、动作桥接、深度装饰、自定义侧栏、受控 AI 工具及宿主集成接口，调用方须支持 `PULSE_ERROR_UNAVAILABLE` / `PULSE_ERROR_ABI` 优雅降级）。完整 1.0 冻结标准、兼容矩阵、弃用窗口（至少 2 个次版本且满 180 天）及跨进程 worker 迁移指南见 [生命周期、支持窗口与迁移策略][lifecycle-policy]。
 
 [lifecycle-policy]: extensions-sdk-lifecycle-and-support.md
 
-## 1. 创建独立工程并编译
+## 先查可用能力
 
-从匹配版本的源码 SDK（`PULSE_SDK_PREVIEW = 3`）开始，在 x64 Visual Studio 开发终端先可选运行 `doctor --toolchain` 检查 `cmake`、`ninja`、MSVC `cl.exe`（x64）与 Windows SDK，然后用 `pulse_ext.py new` 生成带独立包 ID 的完整 C++ 工程：
+在仓库或解压后的 SDK 根目录运行以下命令，无需启动 Pulse。
 
 ```powershell
-python tools/extensions/pulse_ext.py --pulse C:/PulsePreview/pulse.exe --json doctor --toolchain
-python tools/extensions/pulse_ext.py --pulse C:/PulsePreview/pulse.exe --json new C:/PulseAuthor/my-rename --id com.example.rename --name "Example Rename" --template rename-panel
+python tools/extensions/pulse_ext.py --json capabilities
+python tools/extensions/pulse_ext.py --json capabilities --interface pulse.commands
+python tools/extensions/pulse_ext.py --json capabilities --keyword folder-compare
+python tools/extensions/pulse_ext.py --json capabilities --keyword archive-actions
+```
+
+查看 `cppWorkflows` 返回的头文件、最低接口版本、资源声明和示例路径。宿主中的可用性仍需运行时查询。参考 [我的工作台](../sdk/native/samples/workbench-customizer/README.md) 可把快捷键和侧栏接到 Pulse 的内置命令、设置及当前目录。参考 [归档操作](../sdk/native/samples/archive-actions/README.md) 可把快捷键和多级菜单接到 7-Zip 对话框。参考 [双窗格对比](../sdk/native/README.md#folder-compare) 可分批比较当前列表并选择有差异的行。
+
+## 1. 创建独立工程并编译
+
+从匹配版本的源码 SDK（`PULSE_SDK_PREVIEW = 0`）开始，在 x64 Visual Studio 开发终端先可选运行 `doctor --toolchain` 检查 `cmake`、`ninja`、MSVC `cl.exe`（x64）与 Windows SDK，然后用 `pulse_ext.py new` 生成带独立包 ID 的完整 C++ 工程：
+
+```powershell
+python tools/extensions/pulse_ext.py --pulse C:/Pulse/pulse.exe --json doctor --toolchain
+python tools/extensions/pulse_ext.py --pulse C:/Pulse/pulse.exe --json new C:/PulseAuthor/my-rename --id com.example.rename --name "Example Rename" --template rename-panel
 cmake -S C:/PulseAuthor/my-rename -B C:/PulseAuthor/my-rename/build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build C:/PulseAuthor/my-rename/build
 ```
@@ -21,12 +36,12 @@ cmake --build C:/PulseAuthor/my-rename/build
 
 ## 2. 生成清单并打包
 
-源码 SDK 不包含宿主程序。先准备与 `PULSE_SDK_PREVIEW = 3` 匹配的 Pulse 宿主；下面的 `C:/PulsePreview/pulse.exe` 应替换为其绝对路径。输出清单和包必须尚不存在；清单必须与声明 DLL 同目录。
+源码 SDK 不包含宿主程序。先准备与 `PULSE_SDK_PREVIEW = 0` 匹配的 Pulse 宿主；下面的 `C:/Pulse/pulse.exe` 应替换为其绝对路径。输出清单和包必须尚不存在；清单必须与声明 DLL 同目录。
 
 ```powershell
-python tools/extensions/pulse_ext.py --pulse C:/PulsePreview/pulse.exe --json native-manifest C:/PulseAuthor/my-rename/manifest.json --library C:/PulseAuthor/my-rename/build/com_example_rename_lower.dll --output C:/PulseAuthor/my-rename/build/manifest.json
-python tools/extensions/pulse_ext.py --pulse C:/PulsePreview/pulse.exe --json pack C:/PulseAuthor/my-rename/build/manifest.json --output C:/PulseAuthor/my-rename/build/com.example.rename.pulse-ext
-python tools/extensions/pulse_ext.py --pulse C:/PulsePreview/pulse.exe --json verify C:/PulseAuthor/my-rename/build/com.example.rename.pulse-ext
+python tools/extensions/pulse_ext.py --pulse C:/Pulse/pulse.exe --json native-manifest C:/PulseAuthor/my-rename/manifest.json --library C:/PulseAuthor/my-rename/build/com_example_rename_lower.dll --output C:/PulseAuthor/my-rename/build/manifest.json
+python tools/extensions/pulse_ext.py --pulse C:/Pulse/pulse.exe --json pack C:/PulseAuthor/my-rename/build/manifest.json --output C:/PulseAuthor/my-rename/build/com.example.rename.pulse-ext
+python tools/extensions/pulse_ext.py --pulse C:/Pulse/pulse.exe --json verify C:/PulseAuthor/my-rename/build/com.example.rename.pulse-ext
 ```
 
 清单生成和验证不执行 DLL。`native.library`、架构和二进制哈希由工具与宿主校验；v2 包包含清单、metadata、入口 DLL，以及可选 `native.files` 声明的相邻私有 DLL 和资源；每个文件分别校验哈希。
@@ -34,11 +49,11 @@ python tools/extensions/pulse_ext.py --pulse C:/PulsePreview/pulse.exe --json ve
 ## 3. 安装、启用、挂载与安全停止
 
 ```powershell
-python tools/extensions/pulse_ext.py --pulse C:/PulsePreview/pulse.exe --json install C:/PulseAuthor/my-rename/build/com.example.rename.pulse-ext --store C:/PulseAuthor/extensions --allow-native --accept-capabilities
-python tools/extensions/pulse_ext.py --pulse C:/PulsePreview/pulse.exe --json enable com.example.rename --store C:/PulseAuthor/extensions --allow-native
-python tools/extensions/pulse_ext.py --pulse C:/PulsePreview/pulse.exe --json run --store C:/PulseAuthor/extensions --profile C:/PulseAuthor/run-1
+python tools/extensions/pulse_ext.py --pulse C:/Pulse/pulse.exe --json install C:/PulseAuthor/my-rename/build/com.example.rename.pulse-ext --store C:/PulseAuthor/extensions --allow-native --accept-capabilities
+python tools/extensions/pulse_ext.py --pulse C:/Pulse/pulse.exe --json enable com.example.rename --store C:/PulseAuthor/extensions --allow-native
+python tools/extensions/pulse_ext.py --pulse C:/Pulse/pulse.exe --json run --store C:/PulseAuthor/extensions --profile C:/PulseAuthor/run-1
 # 重新编译或覆盖安装锁定的 DLL 前，合作式关闭该隔离测试宿主（绝不强杀无关日常 Pulse 实例）
-python tools/extensions/pulse_ext.py --pulse C:/PulsePreview/pulse.exe --json stop-host --pid <PID> --profile C:/PulseAuthor/run-1
+python tools/extensions/pulse_ext.py --pulse C:/Pulse/pulse.exe --json stop-host --pid <PID> --profile C:/PulseAuthor/run-1
 ```
 
 默认安装目录为 `%LOCALAPPDATA%/Pulse/extensions`。初次安装禁用；启用后重启 Pulse，在命令面板打开该包，DLL 才按需激活。日常使用不需要 `--extension-native` 开发参数。上述命令使用独立测试库，run 的 --profile 隔离用户配置；profile 必须为新目录，重跑时使用 run-2 等路径。返回 PID 只证明进程启动，仍须打开插件并验证交互和停用。
@@ -58,9 +73,9 @@ python tools/extensions/pulse_ext.py --pulse C:/PulsePreview/pulse.exe --json st
 - 按公开接口查询 UI、文件、资源与派发函数表；不把宿主内部动作 ID 当作 C++ 服务。
 - 耗时任务放插件后台线程；按线程/回调寿命契约回到 UI 更新；停用时取消并收回工作。
 - 验证真实文件结果、错误/取消、停用/重启和资源释放；UI 使用应用内截图。
-- SDK 编译和实际宿主验证入口见 [开发预览说明](../sdk/native/README.md)。
+- SDK 编译和实际宿主验证入口见 [SDK 使用说明](../sdk/native/README.md)。
 
-原生 DLL 与 Pulse 同进程，应明确审阅后启用。**信任边界**：宿主通过 `LoadLibraryExW` 加载 DLL 映像时，Windows 加载器在宿主检查 `PulsePluginSdkPreview` 导出之前就已映射映像并可能执行 `DllMain` 与 TLS 回调；因此预览号检查（`PULSE_SDK_PREVIEW = 3`）是 ABI 兼容性检查，而非安全沙箱。公开 API 的参数、主体与 `resources` 声明同样不构成原生代码沙箱。
+原生 DLL 与 Pulse 同进程，应明确审阅后启用。**信任边界**：宿主通过 `LoadLibraryExW` 加载 DLL 映像时，Windows 加载器在宿主检查 `PulsePluginSdkPreview` 导出之前就已映射映像并可能执行 `DllMain` 与 TLS 回调；因此预览号检查（`PULSE_SDK_PREVIEW = 0`）是 ABI 兼容性检查，而非安全沙箱。公开 API 的参数、主体与 `resources` 声明同样不构成原生代码沙箱。
 
 ## 给 AI 助手的任务模板
 
@@ -81,14 +96,14 @@ python tools/extensions/pulse_ext.py --pulse C:/PulsePreview/pulse.exe --json st
 在 x64 Visual Studio 开发环境中启动 stdio 服务：
 
 ```powershell
-python tools/extensions/native_author_mcp.py --workspace C:/PulseAuthor --sdk-root C:/PulseSdk --pulse C:/PulsePreview/pulse.exe
+python tools/extensions/native_author_mcp.py --workspace C:/PulseAuthor --sdk-root C:/PulseSdk --pulse C:/Pulse/pulse.exe
 ```
 
 需要 Python 3、MSVC x64、CMake 3.25+ 和 Ninja。工作目录和 SDK 根目录使用绝对路径。服务共暴露 10 个工具：
 
 | 工具 | 用途 |
 |---|---|
-| `native_sdk_describe` | 发现全部 32 个公开接口（按 `interface` 读取完整公开头）、11 个可打包 `templates`、`abiSamples` (`["basic"]`) 及 `referenceSamples` (`archive`、`sandboxed-worker`、`view-selection`) |
+| `native_sdk_describe` | 查询 34 个宿主服务、`cppWorkflows`、11 个可打包模板、ABI 示例和 8 个参考工程。按 `interface` 查询时可获取完整契约 |
 | `native_project_create` | 基于 11 个可打包模板创建带唯一包 ID（支持可选 `id`/`displayName`，默认派生 `local.<name>`）的独立工程 |
 | `native_project_build` | 支持 `config`（`Debug` / `RelWithDebInfo` / `Release`），自动发现 MSVC/CMake/Ninja 并返回 DLL、`.pdb` 符号与调试器附加提示 |
 | `native_package_stage` | 计算哈希、生成 manifest、打包和校验 `.pulse-ext` |
@@ -105,7 +120,7 @@ python tools/extensions/native_author_mcp.py --workspace C:/PulseAuthor --sdk-ro
 
 ## 原生命令、静态命令发现与当前选择
 
-当前 `PULSE_SDK_PREVIEW` 为 `3`；机器发现中的 `sdkPreview` 必须与头文件一致，升级 SDK 后重新编译 DLL。
+当前 `PULSE_SDK_PREVIEW` 为 `0`；机器发现中的 `sdkPreview` 必须与头文件一致，升级 SDK 后重新编译 DLL。
 
 - **零加载静态命令发现（`contributes.commands`）**：`manifest.json` 支持可选 `contributes.commands`（每项必填 `id`、`title`、`kinds`、`minSelection`、`maxSelection`，可选 `icon`、`extensions`、`toolbar`、`shortcut` 等，其中 `shortcut` 为对象 `{ "key", "ctrl?", "shift?", "alt?" }`，非功能键须搭配 `ctrl` 或 `alt`），使宿主无需预先 `LoadLibraryExW` 即可在命令面板和菜单展示静态命令元数据，首次触发时按需激活 DLL：
   ```json
@@ -126,7 +141,7 @@ python tools/extensions/native_author_mcp.py --workspace C:/PulseAuthor --sdk-ro
     }
   }
   ```
-- **动态选择条件命令与矢量图标（`pulse.commands` V2 + `pulse.icons` V1/V2）**：在插件入口查询 `pulse.commands`（V1/V2）并注册命令，每实例最多 32 项。命令支持文件、目录与空白背景（`PULSE_COMMAND_BACKGROUND`）右键上下文，支持 `update_command` / `set_command_flags` 动态更新与显隐切换（`PULSE_COMMAND_HIDDEN` / `CHECKED` / `SEPARATOR_*` / `PRIMARY` / `TOOLBAR`），并可直接使用全部 68 个内置 Fluent 矢量图标（`PULSE_ICON_*` `0..67` 或名称）及 `contributes.icons` / `pulse.icons` 注册的多图层 SVG Path 自定义矢量图标；宿主在“设置 → 扩展 → 右键菜单”中同时提供用户级平铺/子菜单/隐藏覆盖。固定工具栏标识 `native:package:command` 保存到现有 `toolbar_tools`，停用使瞬时菜单 token 失效。
+- **动态选择条件命令与矢量图标（`pulse.commands` V2 + `pulse.icons` V1/V2）**：在插件入口查询 `pulse.commands`（V1/V2）并注册命令，每实例最多 32 项。命令支持文件、目录与空白背景（`PULSE_COMMAND_BACKGROUND`）右键上下文，支持 `update_command` / `set_command_flags` 动态更新与显隐切换（`PULSE_COMMAND_HIDDEN` / `CHECKED` / `SEPARATOR_*` / `PRIMARY` / `TOOLBAR`），并可直接使用全部 68 个内置 Fluent 矢量图标（`PULSE_ICON_*` `0..67` 或名称）及 `contributes.icons` / `pulse.icons` 注册的多图层 SVG Path 自定义矢量图标；宿主可在插件的右键菜单设置中提供用户级平铺、子菜单或隐藏选择。固定工具栏标识 `native:package:command` 保存到现有 `toolbar_tools`，停用使瞬时菜单 token 失效。
 
 命令回调直接收到借用选择快照，也可调用 `pulse.context.get_selection` 同步读取当前目录与选择路径/名称/目录标志。普通空选择返回零条和目录；最多 4096 条、4 MiB UTF-8，超限失败而不截断，不访问磁盘。复制数据后再启动后台工作；不要保留回调中的指针或递归读取。
 
@@ -134,7 +149,7 @@ python tools/extensions/native_author_mcp.py --workspace C:/PulseAuthor --sdk-ro
 
 ## 预览提供者与 AI 编写约束
 
-`pulse.preview` V1（当前 `PULSE_SDK_PREVIEW` 为 `3`）：在入口 UI 线程注册 `.7z` / `.rar` 等小写扩展名；宿主将读取交给工作线程，每实例最多并发 2 次。每次回调使用独立读取状态，周期检查取消，完成后在该回调中调用一次 `publish`。发布同步复制借用内存，回调返回后 request 和 context 全部失效；不要另开线程后保存 request，也不要从提供者调用 UI API。停用后宿主等所有回调返回才卸载 DLL。
+`pulse.preview` V1（当前 `PULSE_SDK_PREVIEW` 为 `0`）：在入口 UI 线程注册 `.7z` / `.rar` 等小写扩展名；宿主将读取交给工作线程，每实例最多并发 2 次。每次回调使用独立读取状态，周期检查取消，完成后在该回调中调用一次 `publish`。发布同步复制借用内存，回调返回后 request 和 context 全部失效；不要另开线程后保存 request，也不要从提供者调用 UI API。停用后宿主等所有回调返回才卸载 DLL。
 
 AI 工作包可直接使用以下约束：
 
@@ -255,7 +270,7 @@ auto page = ModelTree(ModelNode::VStack("root", {
 
 压缩包样例的设置树、引擎状态树、UI 订阅、命令和后台任务已迁移；目录工作台的模型与订阅也已迁移。定向 wrapper_test 共 28 项通过。真实宿主证据：`build-extensions/p17-settings-host-final`（安装/升级/回退与设置持久化）、`build-extensions/p17-archive-host`（真实 2 GiB 解压取消、停用排空、发布/冲突/撤销重做）、`build-extensions/p17-workbench-host`（18 项，通过应用内截图核对）。
 
-P1.8 UI API 收敛已完成（`PULSE_SDK_PREVIEW` 为 `3`）；P1.9 旧压缩下载包已移除；`sdk/native/samples/archive` 提供本地 7z/ZIP 创建参考（P1.10），更完整的加密/分卷/tar 压缩与 `pulse.dialogs` 交互由独立官方 `extensions/7zip` 扩展提供。本阶段没有引入 JavaScript 运行时。
+P1.8 UI API 收敛已完成（`PULSE_SDK_PREVIEW` 为 `0`）；P1.9 旧压缩下载包已移除；`sdk/native/samples/archive` 提供本地 7z/ZIP 创建参考（P1.10），更完整的加密/分卷/tar 压缩与 `pulse.dialogs` 交互由独立官方 `extensions/7zip` 扩展提供。本阶段没有引入 JavaScript 运行时。
 
 ## 外部作者走查与发布
 

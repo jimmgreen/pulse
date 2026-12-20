@@ -44,6 +44,12 @@
       "type": "boolean",
       "description": "The sidebar keeps only quick access, favorites, cloud and drives."
     },
+    "sidebar_lite_shown": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 255,
+      "description": "Bit mask of sections explicitly shown in the compact sidebar. Use the value exported by Pulse together with sidebar_hidden. The host ignores this field when sidebar_hidden is absent."
+    },
     "sidebar_hidden": {
       "type": "integer",
       "minimum": 0,

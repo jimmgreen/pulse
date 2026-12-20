@@ -46,6 +46,7 @@ EXPERIMENTAL_INTERFACES = (
     "pulse.decorators",
     "pulse.sidebar",
     "pulse.ai.tools",
+    "pulse.palette",
 )
 
 STABILITY_TIERS = {
@@ -66,7 +67,7 @@ def header_interface(filename, name, table_name, interface_macro, version_macro,
     if actual_operations != operations:
         raise ValueError("Unexpected public operations: " + name)
     return {"name": name, "version": version, "header": "include/pulse/" + filename,
-            "status": "developer-preview", "operations": actual_operations,
+            "status": "release", "operations": actual_operations,
             "headerContract": {"sha256": hashlib.sha256(header).hexdigest(), "text": text}}
 
 
@@ -103,10 +104,10 @@ def outputs():
     visit(constraints)
     constraints["$defs"] = definitions
     constraints["$schema"] = "https://json-schema.org/draft/2020-12/schema"
-    constraints["$comment"] = "Shared UiTree semantic constraints, not a JSON/native execution transport. Native model data_source/context bindings/data operations remain UNAVAILABLE. pulse.ui.data separately binds providers to existing empty model data nodes; see api-catalog."
+    constraints["$comment"] = "Shared UiTree semantic constraints, not a JSON/native execution transport. Owner panels resolve context bindings, directory and owned transfer data and local data operations. pulse.ui.data separately binds providers to existing empty model data nodes; see api-catalog."
     model = {
         "name": "pulse.ui.model", "version": 1, "header": "include/pulse/ui_model.h",
-        "status": "developer-preview", "operations": ["create", "update", "subscribe_command", "set_states", "get_state", "unsubscribe", "close"],
+        "status": "release", "operations": ["create", "update", "subscribe_command", "set_states", "get_state", "unsubscribe", "close"],
         "sharedOperations": "All UI creation, state and lifetime operations use this single table",
         "continuousSlider": "Optional kind=continuous uses options=[min,max] numeric strings and a real floating-point state, not stops/index. Text is the label, helper is the unit, command fires after ordered state delivery on release/capture loss/keyboard completion; Escape restores drag-start state. Existing kind-absent sliders stay stepped. Requires this host build; C structs and numeric enum values are unchanged. Initial tree states max128; set_states and action update batches max64.",
         "nodeTypes": node_types,
@@ -116,7 +117,11 @@ def outputs():
         "limits": {"utf8Bytes": 262144, "nodes": 384, "depth": 12, "states": 128, "stateBatch": 64, "actions": 64, "stringBytes": 4096, "menuItems": 128, "menuDepth": 4, "dataRows": 4096, "dataDepth": 8, "nativeCommandIds": 256},
         "copying": "All strings/arrays copied synchronously into a temporary in-memory DOM for shared validation; no JSON text serialization/parsing; not zero-copy",
         "events": "Declared native command IDs, including menu/close/filter/sort/row, use subscribe_command; callback string is command ID, not node ID. Local actions update state without native callbacks.",
-        "unavailable": ["non-null data_source", "context.* bindings", "non-null action.data_operation"],
+        "bindings": {"context.read": ["context.directory", "context.selectionCount", "context.selectionName", "context.viewMode"],
+                     "operations.own": ["context.transferStatus"]},
+        "sources": {"context.directoryEntries": ["context.read", "files.readCurrentDirectory"], "context.transferTask": ["operations.own"]},
+        "dataOperations": ["refresh", "nextPage", "retry", "cancel"],
+        "unavailable": ["context.workflow", "host-backed bindings on detached or preview models"],
         "presentationExtras": "Optional PulseUiModelTree.extras keyed by node ID: padding (stack/grid/group, DIP 0..48), tooltip (non-container controls, <=256 UTF-8 bytes), pointer_state (canvas: declared state receiving \"move X Y\", \"leave\", \"click X Y\" in viewBox units before the command callback). A tree without extras may use size PULSE_UI_MODEL_TREE_SIZE_V1 so earlier hosts accept it; node record layout is unchanged.",
         "typography": "text role: body, caption, section, bodyStrong, subtitle, title, code; text kind (tone): default, secondary, accent, success, warning, danger.",
         "validationStatus": "39 general-purpose types represented; does not assert every interaction or theme/DPI capture passed"
@@ -130,7 +135,7 @@ def outputs():
         raise ValueError("Unexpected public UI data ABI")
     data = {
         "name": "pulse.ui.data", "version": 1, "header": "include/pulse/ui_data.h",
-        "status": "developer-preview",
+        "status": "release",
         "operations": re.findall(r"\(PULSE_CALL \*(\w+)\)", data_table.group(1)),
         "requestOperations": {name: int(value) for name, value in re.findall(r"(PULSE_UI_DATA_(?:REFRESH|NEXT_PAGE|CANCEL))\s*=\s*(\d+)", data_text)},
         "pageStatuses": {name: int(value) for name, value in re.findall(r"(PULSE_UI_DATA_(?:LOADING|READY|ERROR))\s*=\s*(\d+)", data_text)},
@@ -147,7 +152,7 @@ def outputs():
         "state": "Configured keys expose initial empty/loading/error, refresh, pagination and deltas. Stale revisions and row/inbox overflow become error states; inbox overflow fails the stream until refresh.",
         "cancellation": "Cancel invalidates a request before its callback; later publish returns STATE. Successful model update, close, stop, unregister and unbind cancel requests. Unbind clears rows and selection. Providers remain until unregister or stop; all handles are plugin-instance scoped.",
         "shutdown": "Callbacks return promptly and only signal worker cancellation; plugin owns/joins workers before destroy returns. Host context lives through destroy, not after it. No exceptions cross the ABI.",
-        "unavailable": ["pulse.ui.model non-null data_source", "context.* bindings", "non-null action.data_operation"],
+        "unavailable": ["rebinding an existing host data source as a plugin data source"],
         "documentation": "sdk/native/README.md",
         "validationStatus": "Published author contract; host functional/UI verification requires separate evidence and is not implied by this catalog"
     }
@@ -304,6 +309,11 @@ def outputs():
         "documentation": "sdk/native/README.md"
     })
     abi = (ROOT / "sdk/native/include/pulse/abi.h").read_text(encoding="utf-8")
+    catalog["status"] = "release"
+    catalog["channel"] = "release"
+    catalog["sdkVersion"] = ".".join(re.search(r"#define PULSE_SDK_VERSION_" + key + r" (\d+)u", abi).group(1)
+                                     for key in ("MAJOR", "MINOR", "PATCH"))
+    catalog["acceptedPluginMarkers"] = [0, 3]
     catalog["sdkPreview"] = int(re.search(r"#define PULSE_SDK_PREVIEW (\d+)u?", abi).group(1))
     preview_v1 = header_interface("preview.h", "pulse.preview", "PulsePreviewV1",
                                   "PULSE_PREVIEW_INTERFACE_NAME", "PULSE_PREVIEW_VERSION_1",
@@ -620,6 +630,24 @@ def outputs():
         "lifetime": "Descriptors copied synchronously; callbacks run on the owner UI thread and never fire after remove_item, unregister_section, or session close returns.",
         "documentation": "sdk/native/include/pulse/sidebar.h"
     })
+    palette = header_interface("palette.h", "pulse.palette", "PulsePaletteV1",
+                               "PULSE_PALETTE_INTERFACE", "PULSE_PALETTE_VERSION_1", ["list", "invoke"])
+    palette.update({
+        "thread": "Owner UI thread only. The synchronous list visitor must not reenter the palette.",
+        "presentation": "Built-in command palette, settings, current values, enabled state, shortcuts and choices.",
+        "resources": {"list": ["context.read"], "invoke": ["context.read", "operations.own"]},
+        "additionalActionResources": {
+            **{name: ["files.readCurrentDirectory", "files.renameCurrentDirectory"]
+               for name in ("file.rename", "file.batch_rename")},
+            "file.recycle": ["files.deleteCurrentSelection"],
+            **{name: ["files.transferCurrentSelection"] for name in
+               ("file.copy", "file.cut", "file.copy_to", "file.move_to", "file.group_into_folder",
+                "file.dissolve", "file.organize")},
+            "nav.open": ["files.open"], "toolbar.open_with": ["files.open"],
+        },
+        "lifetime": "Copy visitor strings before returning. Single-use tokens expire on relist, invocation or context change.",
+        "documentation": "sdk/native/include/pulse/palette.h"
+    })
     ai_tools = header_interface("ai_tools.h", "pulse.ai.tools", "PulseAiToolsV1",
                                 "PULSE_AI_TOOLS_INTERFACE", "PULSE_AI_TOOLS_VERSION_1",
                                 ["register_tool", "unregister_tool", "register_context_provider", "unregister_context_provider"])
@@ -709,8 +737,8 @@ def outputs():
         "shutdown": "host stop suppresses pending work; plugin must join producers before destroy returns; context lives through destroy",
         "documentation": "sdk/native/include/pulse/dispatch.h",
     })
-    refreshed_names = ("pulse.files", "pulse.resources", "pulse.ui.events", "pulse.dispatch", "pulse.ui", "pulse.ui.model", "pulse.ui.data", "pulse.directories", "pulse.context", "pulse.fileops", "pulse.ui.mount", "pulse.commands", "pulse.preview", "pulse.tasks", "pulse.staging", "pulse.settings.pages", "pulse.dialogs", "pulse.icons", "pulse.diagnostics", "pulse.pickers", "pulse.workbench", "pulse.tray", "pulse.search", "pulse.shell", "pulse.associations", "pulse.vfs", "pulse.columns", "pulse.statusbar", "pulse.fileevents", "pulse.messaging", "pulse.actions", "pulse.decorators", "pulse.sidebar", "pulse.ai.tools")
-    catalog["interfaces"] = [item for item in catalog["interfaces"] if item["name"] not in refreshed_names] + [files, resources, ui_events, dispatch, model, data, directories, context, fileops, mount, commands, preview, tasks, staging, settings_pages, dialogs, icons, diagnostics, pickers, workbench, tray, search, shell, associations, vfs, columns, statusbar, fileevents, messaging, actions, decorators, sidebar, ai_tools]
+    refreshed_names = ("pulse.files", "pulse.resources", "pulse.ui.events", "pulse.dispatch", "pulse.ui", "pulse.ui.model", "pulse.ui.data", "pulse.directories", "pulse.context", "pulse.fileops", "pulse.ui.mount", "pulse.commands", "pulse.preview", "pulse.tasks", "pulse.staging", "pulse.settings.pages", "pulse.dialogs", "pulse.icons", "pulse.diagnostics", "pulse.pickers", "pulse.workbench", "pulse.tray", "pulse.search", "pulse.shell", "pulse.associations", "pulse.vfs", "pulse.columns", "pulse.statusbar", "pulse.fileevents", "pulse.messaging", "pulse.actions", "pulse.decorators", "pulse.sidebar", "pulse.ai.tools", "pulse.palette")
+    catalog["interfaces"] = [item for item in catalog["interfaces"] if item["name"] not in refreshed_names] + [files, resources, ui_events, dispatch, model, data, directories, context, fileops, mount, commands, preview, tasks, staging, settings_pages, dialogs, icons, diagnostics, pickers, workbench, tray, search, shell, associations, vfs, columns, statusbar, fileevents, messaging, actions, decorators, sidebar, ai_tools, palette]
     from native_author_mcp import TOOLS
     catalog["authoring"] = {
         "mcpServer": "tools/extensions/native_author_mcp.py",
@@ -727,6 +755,7 @@ def outputs():
     catalog["resourceDeclarations"] = copy.deepcopy(schema["properties"]["resources"])
     catalog["resourceDeclarationPolicy"] = ("Installation disclosure only for legacy operations. The pulse.files undo preview, pulse.fileops V5 queue and pulse.actions V2-V4 "
                                             "view, workspace and selection operations check the resources listed for each call. "
+                                            "pulse.palette and native UI host bindings also check declarations. "
                                             "Native DLLs run in process with the user's privileges.")
     for interface in catalog["interfaces"]:
         iface_name = interface.get("name")
@@ -817,7 +846,7 @@ def outputs():
         "updates": "Atomic binary publication precedes registry commit; restart Pulse to activate an update or rollback. Loaded native DLLs are never hot-replaced.",
         "discoveryGrantsExecution": False, "documentation": "docs/native-packages.md"
     }
-    catalog["pending"] = ["native model data_source/context resolver/dataOperation integration", "general-purpose host interfaces beyond published native tables", "complete interaction/theme/DPI verification of native model catalog"]
+    catalog["pending"] = ["legacy declarative workflow execution is unavailable to native panels"]
     return {
         path: json.dumps(catalog, ensure_ascii=False, indent=2) + "\n",
         ROOT / "sdk/native/ui-model.schema.json": json.dumps(constraints, ensure_ascii=False, indent=2) + "\n",

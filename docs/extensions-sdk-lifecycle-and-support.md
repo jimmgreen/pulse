@@ -14,12 +14,12 @@ Related references:
 
 ## 1. Stability Tiers & 1.0 Freeze Matrix
 
-Pulse partitions its public Native SDK surface (`sdk/native/include/pulse/*.h`, 33 queryable host service interfaces + Core Entry ABI) into two machine-enforced stability tiers recorded in `sdk/native/api-catalog.json` (`interfaces[*].stabilityTier` and top-level `stability`) and `schemas/extensions/api_metadata.json`:
+Pulse partitions its public Native SDK surface (`sdk/native/include/pulse/*.h`, 34 queryable host service interfaces + Core Entry ABI) into two machine-enforced stability tiers recorded in `sdk/native/api-catalog.json` (`interfaces[*].stabilityTier` and top-level `stability`) and `schemas/extensions/api_metadata.json`:
 
 - **`frozen` (Core Entry ABI + 12 host service interfaces)**: Binary layout, struct field offsets, calling convention (`PULSE_CALL` / `__cdecl` under `#pragma pack(push, 8)`), function pointer signatures, status codes, and ownership/cancellation semantics are locked for the `1.x` ABI major line (`PULSE_ABI_MAJOR = 1` / `PULSE_ABI_VERSION_1 = 1u`). Evolution is strictly append-only via versioned struct prefixes or new interface names.
-- **`experimental` (21 host service interfaces: declarative/retained UI, vector drawing, diagnostics, pickers, workbench, tray, search, shell, file associations, virtual filesystems, details columns/badges, status bar, file-operation events, plugin messaging, workspace actions, deep decorators, custom sidebar sections & controlled AI tools)**: Available for opt-in use in Preview 3 (`PULSE_SDK_PREVIEW = 3`), but still undergoing layout, control-set, vector drawing, data-binding, and host-integration refinement prior to binary freeze. Extensions querying `experimental` interfaces **must** handle `PULSE_ERROR_UNAVAILABLE` or `PULSE_ERROR_ABI` (`std::nullopt` in C++20 `TryQuery` helpers / `nullptr` in `pulse::sdk::App` optional accessors) gracefully and degrade to `frozen` command/task/dialog flows when unavailable.
+- **`experimental` (22 host service interfaces: declarative/retained UI, vector drawing, diagnostics, pickers, workbench, tray, search, shell, file associations, virtual filesystems, details columns/badges, status bar, file-operation events, plugin messaging, workspace actions, deep decorators, custom sidebar sections, controlled AI tools and the built-in command palette)**: Available for opt-in use in SDK 1.0.0 Release (`PULSE_SDK_PREVIEW = 0`), but still undergoing layout, control-set, vector drawing, data-binding, and host-integration refinement prior to binary freeze. Extensions querying `experimental` interfaces **must** handle `PULSE_ERROR_UNAVAILABLE` or `PULSE_ERROR_ABI` (`std::nullopt` in C++20 `TryQuery` helpers / `nullptr` in `pulse::sdk::App` optional accessors) gracefully and degrade to `frozen` command/task/dialog flows when unavailable.
 
-### 1.1 Core Entry ABI & 32-Interface Stability Matrix
+### 1.1 Core Entry ABI & 34-Interface Stability Matrix
 
 | Surface / Interface Name | Header | Published Version(s) | Primary Table / Symbols | Thread Affinity | Stability Tier |
 |---|---|---|---|---|---|
@@ -57,12 +57,20 @@ Pulse partitions its public Native SDK surface (`sdk/native/include/pulse/*.h`, 
 | `pulse.decorators` | `include/pulse/decorators.h` | `1` | `PulseDecoratorsV1` | Owner UI thread (item/details queries on dedicated host workers) | `experimental` |
 | `pulse.sidebar` | `include/pulse/sidebar.h` | `1` | `PulseSidebarV1` | Owner UI thread (`set_item_badge` is any-thread safe) | `experimental` |
 | `pulse.ai.tools` | `include/pulse/ai_tools.h` | `1` | `PulseAiToolsV1` | Owner UI thread (tool invoke & context providers on background workers) | `experimental` |
+| `pulse.palette` | `include/pulse/palette.h` | `1` | `PulsePaletteV1` | Owner UI thread | `experimental` |
 
-### 1.2 Criteria for Promoting `PULSE_SDK_PREVIEW` (`3` → `0` GA `1.0`)
+### 1.2 SDK 1.0.0 Release compatibility gates
 
-Currently `abi.h` defines `#define PULSE_SDK_PREVIEW 3u` (`sdkPreview: 3`). Every plugin exports `PulsePluginSdkPreview` via `PULSE_PLUGIN_SDK_PREVIEW()`, and the host rejects mismatched preview exports with `PULSE_ERROR_SDK_PREVIEW` before calling `PulsePluginEntryV1`. Promoting `PULSE_SDK_PREVIEW` from `3u` to `0u` (signaling General Availability `1.0` ABI freeze) requires all of the following gates to pass simultaneously:
+The Windows x64 MSVC release exports PulsePluginSdkPreview with marker 0.
+The host also accepts reviewed marker 3. A missing export, markers 1 or 2 and unknown future markers are rejected before entry.
+Each plugin opts in to optional tables by querying their exact versions. The 12 frozen services and core entry ABI carry the 1.x support policy.
+The 22 optional services ship in the same Release host. Their separate query and fallback rules continue to apply.
 
-1. **Zero ABI Layout Drift**: `python tools/extensions/check_native_abi.py check` and `test_native_abi.py` pass with zero layout, alignment, `#pragma pack(1)` caller-isolation, or prefix-invariant violations, and a reviewed `windows-x64-msvc-1.0.json` baseline is committed.
+The new service **pulse.palette** V1 lists the host's own command palette including current settings, shortcuts, reasons and options.
+Its owner-thread list requires context.read. Invoke also requires operations.own. See additionalActionResources for the file action declarations. Missing declarations disable the row. Retain copied labels, never an expired token.
+For customization examples see [My workbench](../sdk/native/samples/workbench-customizer/README.md).
+
+1. **Zero ABI Layout Drift**: `python tools/extensions/check_native_abi.py check` and `test_native_abi.py` pass with zero layout, alignment, `#pragma pack(1)` caller-isolation, or prefix-invariant violations, and a reviewed `windows-x64-msvc-1.0.json` baseline is reviewed and checked into the release source set.
 2. **Cross-Version & Ownership Matrix**: `pulse_extension_abi_compat_test` passes 100% across `PulseHostV1`/`PulsePluginV1` size clamping, `PulseFileOpsV1..V5` canary-protected prefix negotiation, headless degradation, cancellation/terminal-state precedence, synchronous borrowed-buffer copying, and >16 `TaskGroup` burst retention.
 3. **End-to-End Store & Isolation Readiness**: Detached CNG RSA signature enforcement, publisher continuity & `rotate` proofs, catalog emergency revocation (`revokedPackages` / `revokedRevisions`), and Job-governed out-of-process worker brokering (`pulse_7zip_worker` / `extension_host::CapabilityBroker`) pass acceptance checks.
 4. **Experimental Surface Disposition**: Either the `experimental` interfaces (including the four `pulse.ui.*` interfaces and host-integration surfaces) complete full Light/Dark theme, 100%–200% DPI, narrow-layout, and keyboard/accessibility sign-off to join `frozen`, or remain explicitly gated behind `experimental` opt-in negotiation while the 12 `frozen` interfaces ship under the `1.0` binary guarantee.
@@ -85,7 +93,7 @@ uint32_t version; /* offset 4, sizeof == 4 */
    - When an extended host caller passes `host.size > sizeof(PulseHostV1)`, `Module::Load` copies the `PulseHostV1` prefix into internal storage and **clamps `host_.size = sizeof(PulseHostV1)`** so the pointer passed to `PulsePluginEntryV1` never advertises unreadable bytes beyond `Module`'s `24`-byte `PulseHostV1` member.
 2. **Plugin-to-Host (`PulsePluginV1`)**:
    - Plugins must check `host->size >= sizeof(PulseHostV1)` and `host->version == PULSE_ABI_VERSION_1`.
-   - A plugin returning `out->size >= sizeof(PulsePluginV1)` (`48` bytes, including extended `sizeof(PulsePluginV1) + N` tail fields from a newer minor SDK) and `out->version == PULSE_ABI_VERSION_1` loads cleanly on a V1 host; the V1 host reads only the known 48-byte prefix.
+   - A plugin returning `out->size >= sizeof(PulsePluginV1)` (`48` bytes, including extended `sizeof(PulsePluginV1) + N` tail fields from a newer minor SDK) and `out->version == PULSE_ABI_VERSION_1` loads cleanly on a V1 host; the V1 host reads only the known 40-byte prefix.
    - **Fail-Closed Leak Prevention**: If `PulsePluginEntryV1` returns `PULSE_OK` with `out->size < sizeof(PulsePluginV1)` or `out->version != PULSE_ABI_VERSION_1`, `Module::Load` rejects the load with `PULSE_ERROR_ABI`. Whenever `out->size >= sizeof(PulsePluginV1)` and both `out->instance != nullptr` and `out->destroy != nullptr` were populated on a rejected `out->version`, `Module::Load` invokes `out->destroy(out->instance)` **exactly once** before unloading the DLL so plugin allocations never leak.
 
 ### 2.2 Append-Only Struct-Prefix Table Evolution (`PulseFileOpsV1..V5`)
@@ -154,7 +162,7 @@ No `"frozen"` interface, operation, manifest `resources` declaration, or publish
 | **Stage 2 — Template & Authoring Sunset** | `>= 1` minor release after Stage 1 | Templates & samples updated to replacement API | `pulse_ext.py new` scaffolds only replacement APIs; existing installed/packed extensions continue to run unmodified. |
 | **Stage 3 — Major-ABI Retirement** | `>= 2` minor releases **and** `>= 180` days, at `abiMajor + 1` | Retired from new major ABI catalog | Legacy `abiMajor` queries fail closed with `PULSE_ERROR_ABI` / `PULSE_ERROR_UNAVAILABLE` rather than crashing. |
 
-*Note on `experimental` interfaces*: Interfaces in the `"experimental"` tier (`pulse.ui.model`, `pulse.ui.events`, `pulse.ui.data`, `pulse.ui.mount`, `pulse.icons`, `pulse.diagnostics`, `pulse.pickers`, `pulse.workbench`, `pulse.tray`, `pulse.search`, `pulse.shell`, `pulse.associations`, `pulse.vfs`, `pulse.columns`, `pulse.statusbar`, `pulse.fileevents`) may evolve across `PULSE_SDK_PREVIEW` increments prior to promotion into `"frozen"`. Once an interface is promoted to `"frozen"`, it immediately inherits the full 2-minor-release + 180-day protection above.
+*Note on `experimental` interfaces*: Interfaces in the `"experimental"` tier (`pulse.ui.model`, `pulse.ui.events`, `pulse.ui.data`, `pulse.ui.mount`, `pulse.icons`, `pulse.diagnostics`, `pulse.pickers`, `pulse.workbench`, `pulse.tray`, `pulse.search`, `pulse.shell`, `pulse.associations`, `pulse.vfs`, `pulse.columns`, `pulse.statusbar`, `pulse.fileevents`, `pulse.messaging`, `pulse.actions`, `pulse.decorators`, `pulse.sidebar`, `pulse.ai.tools` and `pulse.palette`) may evolve through new interface versions prior to promotion into `"frozen"`. Once an interface is promoted to `"frozen"`, it immediately inherits the full 2-minor-release + 180-day protection above.
 
 ### 3.4 Emergency Revocation Exception (`revokedPackages` / `revokedRevisions`)
 
@@ -171,7 +179,7 @@ Emergency revocations take effect as soon as the signed catalog snapshot refresh
 
 ### 4.1 Playbook A: Legacy Declarative / Preview 2 → Preview 3 → 1.0 GA
 
-Use this playbook when upgrading older declarative packages or Preview 2 C++ plugins to Preview 3 (`PULSE_SDK_PREVIEW == 3u`) and preparing for `1.0` GA (`PULSE_SDK_PREVIEW == 0u`):
+Use this playbook when upgrading older declarative packages or Preview 2 C++ plugins to SDK 1.0 (`PULSE_SDK_PREVIEW == 0u`) with the 1.0 release host:
 
 1. **Migrate Manifest Capabilities/Permissions to `resources` + `contributes.commands`**:
    - Remove retired declarative execution keys (`runtime`, `commands`, `toolbar`, `palette`, `workflows`, `panel`) and legacy `capabilities` / `permissions` / `runtime.invoke` fields; `manifest.schema.json` rejects them closed.
@@ -193,7 +201,7 @@ Use this playbook when upgrading older declarative packages or Preview 2 C++ plu
    - Replace manual detached `std::thread` task bookkeeping with `pulse::sdk::TaskGroup` (`sdk/native/include/pulse/client.hpp`).
    - Always supply a non-null `PulseTaskId*` to `TaskGroup::Start(...)`, poll `ctx.cancelled(ctx.context)` inside `work`, call `group.Collect()` on the owner UI thread (including during `deactivate` and `destroy`) to release retained host records, and call `group.CancelAll()` on session stop before `destroy` returns.
 4. **Preview 3 → 1.0 GA Recompile Checklist**:
-   - When Pulse promotes `PULSE_SDK_PREVIEW` from `3u` to `0u`, recompile against the `1.0` SDK headers with `/W4 /WX /permissive- /utf-8`, regenerate `manifest.json` (`native-manifest`), repack (`.pulse-ext` v2), sign (`package_signing.py sign`), and verify (`pulse_ext.py verify`). No source changes are required for extensions restricted to the 12 `frozen` interfaces.
+   - The release host accepts the reviewed Preview 3 marker as well as the release marker. To ship a new package, recompile against the `1.0` SDK headers with `/W4 /WX /permissive- /utf-8`, regenerate `manifest.json` (`native-manifest`), repack (`.pulse-ext` v2), sign (`package_signing.py sign`), and verify (`pulse_ext.py verify`). No source changes are required for extensions restricted to the 12 `frozen` interfaces.
 
 ### 4.2 Playbook B: High-Risk Native Parser / Codec Migration (In-Process DLL → Job-Governed Out-of-Process Worker)
 

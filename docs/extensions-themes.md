@@ -138,6 +138,7 @@
 - 全部键、取值范围和说明见 `schemas/extensions/layout-profile.schema.json`（TypeScript 里是 `LayoutProfile`，编辑器可以补全）。常用的有：
   - `panes`：`single` 单栏、`two-vertical` 左右双栏、`two-horizontal` 上下双栏；不写就保持当前分栏。
   - `column_view`：窗口里的文件夹按分栏视图显示（`true`）或不按分栏（`false`）；从这些标签页打开的新标签页跟着它们。不写就保持当前视图。Pulse 1.0.63 起支持。
+  - `sidebar_lite_shown` 保存精简侧边栏中显式显示的分区位掩码。请与 `sidebar_hidden` 一起使用 Pulse 导出的数值。缺少 `sidebar_hidden` 时宿主忽略这一项。
   - `default_group`：文件夹打开时的分组，`none` / `name` / `date` / `type` / `size`，与 **分组 › 应用到所有文件夹** 相同；`date` 时文件夹单独成组排在前面，文件按修改时间分组。Pulse 1.0.63 起支持，旧版本保持原来的分组。
   - `ui_address_title`：地址栏并入标题栏（`ui_address_in_title`，且不显示标签页）时，当前文件夹显示为大标题，路径以小字排在下面；路径各段照常可以点击、拖放，点标题进入路径编辑。Pulse 1.0.63 起支持，旧版本忽略这一项。
   - `ui_panel_cards`：壁纸铺底（`material.effect` 为 `none` 且有壁纸）时，侧边栏、地址栏、文件列表和详情各成一张卡片，卡片之间透出壁纸；`ui_sidebar_full` 同时打开时侧边栏卡片从窗口顶端开始。Pulse 1.0.63 起支持，旧版本忽略这一项。
