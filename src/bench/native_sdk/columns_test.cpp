@@ -179,6 +179,21 @@ int main() {
                   cell.tone == PULSE_COLUMN_TONE_ACCENT,
               "Cell returns the plugin's text and tone");
         Check(registry.Cell(handle, s, cell) == Lookup::Ready && cell.text.empty(), "Unset items are cached blank");
+        bool published = true;
+        Item changing = File(L"C:\\d\\changing.txt", 1);
+        for (int i = 1; i <= 128; ++i) {
+            const auto previous = registry.Revision();
+            changing.size = static_cast<uint64_t>(i);
+            changing.mtime = 3000 + i;
+            if (registry.Cell(handle, changing, cell) != Lookup::Pending ||
+                !registry.WaitUntilIdle(handle, 3000) || registry.Revision() <= previous ||
+                registry.Cell(handle, changing, cell) != Lookup::Ready ||
+                cell.text != std::to_wstring(i) + L" B") {
+                published = false;
+                break;
+            }
+        }
+        Check(published, "Idle publishes every completed batch revision together with its cached value");
         const int after_first = calls.load();
         (void)registry.Cell(handle, a, cell);
         Check(calls.load() == after_first, "Cached values are not asked again");

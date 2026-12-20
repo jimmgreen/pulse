@@ -600,10 +600,12 @@ void Registry::Run(Registry* /*self*/, std::shared_ptr<Provider> p) {
                 cached.badge = badges[i];
                 p->cache[batch[i].path] = std::move(cached);
             }
+            // Publish the batch revision while still holding the cache lock.
+            // An idle waiter must never observe new values with the old revision.
+            if (p->revision) p->revision->fetch_add(1, std::memory_order_acq_rel);
             p->running = 0;
             p->idle_cv.notify_all();
         }
-        if (p->revision) p->revision->fetch_add(1, std::memory_order_acq_rel);
         if (p->on_call_finished) {
             try { p->on_call_finished(); } catch (...) {}
         }
