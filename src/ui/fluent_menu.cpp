@@ -3352,8 +3352,27 @@ void FluentMenu::HideRootWindow() {
     ShowWindow(hwnd_, SW_HIDE);
 }
 
+// An embedded extension can own a menu on a desktop without a live
+// compositor. DwmFlush has no timeout and can stall the modal input loop
+// for seconds there. Use the bounded compositor clock where available.
+// On earlier Windows versions a message-aware wait keeps input responsive.
+static void WaitForExtensionMenuFrame() {
+    using WaitClock = DWORD(WINAPI*)(UINT, const HANDLE*, DWORD);
+    static const auto wait_clock = []() -> WaitClock {
+        const auto dcomp = LoadLibraryExW(L"dcomp.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        return dcomp ? reinterpret_cast<WaitClock>(reinterpret_cast<void*>(
+                           GetProcAddress(dcomp, "DCompositionWaitForCompositorClock"))) : nullptr;
+    }();
+    if (HIWORD(GetQueueStatus(QS_INPUT | QS_POSTMESSAGE))) return;
+    if (wait_clock && wait_clock(0, nullptr, 16) == 0) return;
+    MsgWaitForMultipleObjectsEx(0, nullptr, wait_clock ? 1 : 8, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+}
+
 int FluentMenu::RunModalLoop() {
     MSG msg{};
+    wchar_t owner_class[64]{};
+    const bool extension_menu = owner_ && GetClassNameW(owner_, owner_class, ARRAYSIZE(owner_class)) &&
+                                std::wstring_view(owner_class) == L"PulseExtensionTree";
     const HWND initial_foreground = GetForegroundWindow();
     const HWND owner_root = owner_ ? GetAncestor(owner_, GA_ROOT) : nullptr;
     bool owner_was_foreground = false;
@@ -3506,7 +3525,9 @@ int FluentMenu::RunModalLoop() {
         // (smooth only while the pointer moved).
         // MWMO_INPUTAVAILABLE also wakes for messages a bounded drain below
         // left queued, not only for ones that arrived since the last peek.
-        if (!animating || FAILED(DwmFlush()))
+        if (animating && extension_menu)
+            WaitForExtensionMenuFrame();
+        else if (!animating || FAILED(DwmFlush()))
             MsgWaitForMultipleObjectsEx(0, nullptr, animating ? 1 : 16, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         if (topmost_ && open_ && !animating_out_ &&
             ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000)) {

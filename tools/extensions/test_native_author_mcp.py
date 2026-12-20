@@ -427,6 +427,18 @@ print(json.dumps({"ok": True, "verification": {"integrityVerified": True}}))
         self.assertEqual(fail_res['diagnostics']['code'], 'plugin_test_failed')
         self.assertFalse(fail_res['diagnostics']['harness']['ok'])
 
+    def test_log_redaction_recognizes_only_complete_workspace_roots(self):
+        configured = self.root / 'RUNNER~1' / 'author'
+        canonical = self.root / 'Runner Profile' / 'author'
+        with mock.patch.object(Path, 'resolve', return_value=canonical):
+            for root in (configured, canonical):
+                value = str(root / '.pulse-author' / 'extensions')
+                self.assertEqual(mcp._redact_text(value, configured), '<workspace>/.pulse-author/extensions')
+                self.assertEqual(mcp._redact_text('TEMP=' + value, configured), '<redacted-env>')
+            if sys.platform == 'win32':
+                sibling = str(configured.parent / 'author-backup' / 'private.dll')
+                self.assertEqual(mcp._redact_text(sibling, configured), '<redacted-path>')
+
     def test_native_host_logs_filters_by_package_and_redacts_external_paths_and_env(self):
         store_dir = self.workspace / '.pulse-author/extensions'
         store_dir.mkdir(parents=True)
