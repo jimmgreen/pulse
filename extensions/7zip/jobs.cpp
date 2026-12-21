@@ -55,8 +55,10 @@ std::wstring Wide(const std::string& value) {
 void LogEvent(Jobs::Shared& shared, uint32_t level, const char* category, std::string message) noexcept {
     if (!shared.diagnostics.SupportsLog()) return;
     try {
-        for (char& c : message)
-            if (static_cast<unsigned char>(c) < 0x20 && c != '\t') c = ' ';
+        for (char& c : message) {
+            const auto byte = static_cast<unsigned char>(c);
+            if ((byte < 0x20 && c != '\t') || byte == 0x7F) c = ' ';
+        }
         if (message.size() > 1000) {
             message.resize(1000);
             while (!message.empty() && (static_cast<unsigned char>(message.back()) & 0xC0) == 0x80) message.pop_back();
