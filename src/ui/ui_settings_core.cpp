@@ -1545,6 +1545,12 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 segmented(lay.uil_addr_title_card,lay.uil_addr_title,kAddrTitleLabels,kValues,vm.settings_uil_addr_title,H::SettingsUiAddrTitle,I::UilAddressTitle,I::UilAddressTitleDesc,2,UilG(UilIcon::Addr));
                 dim_end(addr_title_dim);
             }
+            {
+                static constexpr I kAddrSepLabels[]={I::UilSepChevron,I::UilSepSlash,I::UilSepBackslash};
+                segmented(lay.uil_addr_sep_card,lay.uil_addr_sep,kAddrSepLabels,kValues,vm.settings_uil_addr_sep,H::SettingsUiAddrSep,I::UilAddressSeparator,I::UilAddressSeparatorDesc,3,UilG(UilIcon::Addr));
+                static constexpr I kCopySepLabels[]={I::UilCopyBackslash,I::UilCopySlash,I::UilCopyEscaped};
+                segmented(lay.uil_copy_sep_card,lay.uil_copy_sep,kCopySepLabels,kValues,vm.settings_uil_copy_sep,H::SettingsUiCopySep,I::UilCopySeparator,I::UilCopySeparatorDesc,3,UilG(UilIcon::Addr));
+            }
             segmented(lay.uil_seg_card[1],lay.uil_seg[1],kCommandLabels,kValues,seg[1],H::SettingsUiCommands,I::LayoutRowCommands,I::UilCommandsDesc,3,UilG(UilIcon::Cmdbar));
             {
                 static constexpr I kCmdDockLabels[]={I::LayoutSegTop,I::UilSegBottom};

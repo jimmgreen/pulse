@@ -184,6 +184,8 @@ void AppPrefs::ResetToDefaults() {
     ui_sidebar_lite = false;
     ui_show_tabs = true;
     ui_address_in_title = false;
+    address_separator = 0;
+    copy_path_separator = 0;
     ui_command_mode = 0;
     ui_command_dock = 0;
     ui_toolbar_labels = true;
@@ -530,6 +532,8 @@ std::wstring AppPrefs::ToJson() const {
     out += L",\n  \"ui_sidebar_lite\":" + std::wstring(ui_sidebar_lite ? L"true" : L"false");
     out += L",\n  \"ui_tabs\":" + std::wstring(ui_show_tabs ? L"true" : L"false");
     out += L",\n  \"ui_address_in_title\":" + std::wstring(ui_address_in_title ? L"true" : L"false");
+    out += L",\n  \"address_separator\":" + std::to_wstring(address_separator);
+    out += L",\n  \"copy_path_separator\":" + std::to_wstring(copy_path_separator);
     out += L",\n  \"ui_commands\":" + std::to_wstring(ui_command_mode);
     out += L",\n  \"ui_command_dock\":" + std::to_wstring(ui_command_dock);
     out += L",\n  \"ui_toolbar_labels\":" + std::wstring(ui_toolbar_labels ? L"true" : L"false");
@@ -996,6 +1000,8 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     ui_sidebar_lite = pulse::json::ExtractBool(json, L"ui_sidebar_lite", false);
     ui_show_tabs = pulse::json::ExtractBool(json, L"ui_tabs", true);
     ui_address_in_title = pulse::json::ExtractBool(json, L"ui_address_in_title", false);
+    address_separator = std::clamp(pulse::json::ExtractInt(json, L"address_separator", 0), 0, 2);
+    copy_path_separator = std::clamp(pulse::json::ExtractInt(json, L"copy_path_separator", 0), 0, 2);
     ui_command_mode = std::clamp(pulse::json::ExtractInt(json, L"ui_commands", 0), 0, 2);
     ui_command_dock = std::clamp(pulse::json::ExtractInt(json, L"ui_command_dock", 0), 0, 1);
     ui_toolbar_labels = pulse::json::ExtractBool(json, L"ui_toolbar_labels", true);

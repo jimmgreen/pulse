@@ -7412,5 +7412,15 @@
 #define IDS_EJECT_SHOW_OWNERS                                                            8893
 #define IDS_SHORTCUT_PREVIOUS_TAB                                                        8894
 #define IDS_SHORTCUT_NEXT_TAB                                                            8895
+#define IDS_UIL_ADDRESS_SEPARATOR                                                        8896
+#define IDS_UIL_ADDRESS_SEPARATOR_DESC                                                   8897
+#define IDS_UIL_SEP_CHEVRON                                                              8898
+#define IDS_UIL_SEP_SLASH                                                                8899
+#define IDS_UIL_SEP_BACKSLASH                                                            8900
+#define IDS_UIL_COPY_SEPARATOR                                                           8901
+#define IDS_UIL_COPY_SEPARATOR_DESC                                                      8902
+#define IDS_UIL_COPY_BACKSLASH                                                           8903
+#define IDS_UIL_COPY_SLASH                                                               8904
+#define IDS_UIL_COPY_ESCAPED                                                             8905
 
 #endif  // PULSE_STRING_IDS_H

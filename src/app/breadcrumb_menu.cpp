@@ -25,7 +25,7 @@ void RunPathCommand(AppState& s, const std::wstring& path, bool filesystem, int 
         break;
     case app::CmdCopyPath:
         // A phone folder: the path Explorer's address bar shows, not Pulse's.
-        ops::WriteClipboardText(fs::IsDevicePath(path) ? DeviceFriendlyPath(path) : shell_path);
+        ops::WriteClipboardText(fs::IsDevicePath(path) ? DeviceFriendlyPath(path) : CopiedPathText(s.appPrefs, shell_path));
         break;
     case app::CmdCopy:
         if (filesystem) ops::WriteClipboard({shell_path}, false);

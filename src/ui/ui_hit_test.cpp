@@ -385,6 +385,10 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                     if(vm.settings_uil_seg[1]==0 && ContainsPt(lay.uil_cmd[v],x,y)) {r.region=HitTestResult::SettingsUiCmdDock;r.index=v;return r;}
                     if(vm.settings_uil_seg[1]==0 && ContainsPt(lay.uil_labels[v],x,y)) {r.region=HitTestResult::SettingsUiLabels;r.index=v;return r;}
                 }
+                for(int v=0;v<3;++v) {
+                    if(ContainsPt(lay.uil_addr_sep[v],x,y)) {r.region=HitTestResult::SettingsUiAddrSep;r.index=v;return r;}
+                    if(ContainsPt(lay.uil_copy_sep[v],x,y)) {r.region=HitTestResult::SettingsUiCopySep;r.index=v;return r;}
+                }
                 const bool tabs_on=vm.settings_uil_toggle[0] && !vm.settings_vertical_tabs;
                 for(int v=0;v<4;++v)
                     if(tabs_on && ContainsPt(lay.uil_tablayout[v],x,y)) {r.region=HitTestResult::SettingsUiTabLayout;r.index=v;return r;}

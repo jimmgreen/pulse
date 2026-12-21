@@ -191,6 +191,7 @@ public:
         bool sidebar_full = false;      // 侧边栏通顶: a docked sidebar runs up to the title bar
         bool panel_cards = false;       // 面板做成卡片 (over a wallpaper)
         bool address_title = false;     // 标题式地址栏 (with the address in the title bar)
+        int address_separator = 0;      // 地址栏分隔符: 0 chevron, 1 slash, 2 backslash
         int details_dock = 0;           // 详情窗格位置: 0 right, 1 bottom
         int extension_dock = 0;         // 扩展面板位置: 0 right, 1 bottom
         bool selection_float = false;   // no command row: the selection chip floats over the list

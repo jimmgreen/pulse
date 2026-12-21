@@ -7419,3 +7419,13 @@ EjectEndUnavailable	IDS_EJECT_END_UNAVAILABLE	8892	无法安全结束此进程�
 EjectShowOwners	IDS_EJECT_SHOW_OWNERS	8893	查看全部进程	View all processes	檢視全部處理程序
 ShortcutPreviousTab	IDS_SHORTCUT_PREVIOUS_TAB	8894	上一个标签页	Previous Tab	上一個分頁
 ShortcutNextTab	IDS_SHORTCUT_NEXT_TAB	8895	下一个标签页	Next Tab	下一個分頁
+UilAddressSeparator	IDS_UIL_ADDRESS_SEPARATOR	8896	地址栏分隔符	Address separator	網址列分隔符
+UilAddressSeparatorDesc	IDS_UIL_ADDRESS_SEPARATOR_DESC	8897	地址栏各层级之间显示的分隔符	Separator between the address bar levels	網址列各層級之間顯示的分隔符
+UilSepChevron	IDS_UIL_SEP_CHEVRON	8898	箭头	Chevron	箭頭
+UilSepSlash	IDS_UIL_SEP_SLASH	8899	/	/	/
+UilSepBackslash	IDS_UIL_SEP_BACKSLASH	8900	\\	\\	\\
+UilCopySeparator	IDS_UIL_COPY_SEPARATOR	8901	复制路径分隔符	Copied path separator	複製路徑分隔符
+UilCopySeparatorDesc	IDS_UIL_COPY_SEPARATOR_DESC	8902	复制路径时写入剪贴板的分隔符	Separator written to the clipboard when copying a path	複製路徑時寫入剪貼簿的分隔符
+UilCopyBackslash	IDS_UIL_COPY_BACKSLASH	8903	\\	\\	\\
+UilCopySlash	IDS_UIL_COPY_SLASH	8904	/	/	/
+UilCopyEscaped	IDS_UIL_COPY_ESCAPED	8905	\\\\	\\\\	\\\\

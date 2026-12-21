@@ -514,7 +514,7 @@ bool PressDetailsPanel(AppState* s, HWND hwnd, const ui::HitTestResult& hit, con
     }
     if (hit.region == ui::HitTestResult::DetailsCopyPath) {
         if (!vm.details.path.empty()) {
-            ops::WriteClipboardText(ClipboardPath(vm.details.path));
+            ops::WriteClipboardText(CopiedPathText(s->appPrefs, vm.details.path));
             s->renderer.NotifyCopied(static_cast<int>(ui::HitTestResult::DetailsCopyPath), 0);
             InvalidateRect(hwnd, nullptr, FALSE);
         }

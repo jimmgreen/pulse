@@ -385,6 +385,8 @@ bool HandleSettingsControl(AppState& s,const H& hit) {
     case H::SettingsUiFull: HandleUiLayoutSetting(s,48+hit.index);break;
     case H::SettingsUiCards: HandleUiLayoutSetting(s,50+hit.index);break;
     case H::SettingsUiAddrTitle: HandleUiLayoutSetting(s,52+hit.index);break;
+    case H::SettingsUiAddrSep: HandleUiLayoutSetting(s,320+hit.index);break;
+    case H::SettingsUiCopySep: HandleUiLayoutSetting(s,323+hit.index);break;
     case H::SettingsUiTabLayout: HandleUiLayoutSetting(s,36+hit.index);break;
     case H::SettingsUiTray: HandleUiLayoutSetting(s,32+hit.index);break;
     case H::SettingsUiLabels: HandleUiLayoutSetting(s,34+hit.index);break;

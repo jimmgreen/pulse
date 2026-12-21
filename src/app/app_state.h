@@ -1,6 +1,7 @@
 #include "pane_close.h"
 // app_state.h — Window process state, shot request, and WM_APP message ids.
 #pragma once
+#include <algorithm>
 #include "tray_compare_metadata.h"
 #include "../common/path_utils.h"
 
@@ -1251,6 +1252,13 @@ inline void RequestInteractiveDragFrame(AppState& s, bool marquee_only = false) 
 
 inline std::wstring ClipboardPath(const std::wstring& p) {
     return path::StripExtendedPathPrefix(p);
+}
+
+// The text "复制路径" writes: the visible path with the separator the user
+// picked (设置 › 界面布局 › 复制路径分隔符).
+inline std::wstring CopiedPathText(const app::AppPrefs& prefs, const std::wstring& p) {
+    return path::FormatTextPath(
+        p, static_cast<path::TextPathSeparator>(std::clamp(prefs.copy_path_separator, 0, 2)));
 }
 
 } // namespace pulse

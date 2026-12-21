@@ -185,6 +185,8 @@ inline constexpr Choice kDoubleClick[] = {
 inline constexpr Choice kSidebar[] = {{0, I::LayoutSegDocked}, {1, I::LayoutSegFloating}, {2, I::LayoutSegHidden}};
 inline constexpr Choice kCommands[] = {{0, I::LayoutSegFullCommands}, {1, I::LayoutSegInlineCommands}, {2, I::LayoutSegCollapsed}};
 inline constexpr Choice kAddress[] = {{0, I::LayoutSegOwnRow}, {1, I::LayoutSegInTitle}};
+inline constexpr Choice kAddressSeparator[] = {{0, I::UilSepChevron}, {1, I::UilSepSlash}, {2, I::UilSepBackslash}};
+inline constexpr Choice kCopySeparator[] = {{0, I::UilCopyBackslash}, {1, I::UilCopySlash}, {2, I::UilCopyEscaped}};
 inline constexpr Choice kLabels[] = {{1, I::UilSegShowText}, {0, I::UilSegIconOnly}};
 
 inline constexpr LocalSetting kLocalSettings[] = {
@@ -214,6 +216,8 @@ inline constexpr LocalSetting kLocalSettings[] = {
     {I::LayoutRowSidebar, Pref<&AppPrefs::ui_sidebar_mode>, Layout<10>, kSidebar},
     {I::LayoutRowCommands, Pref<&AppPrefs::ui_command_mode>, Layout<13>, kCommands},
     {I::LayoutRowAddress, Pref<&AppPrefs::ui_address_in_title>, Layout<16>, kAddress},
+    {I::UilAddressSeparator, Pref<&AppPrefs::address_separator>, Layout<320>, kAddressSeparator},
+    {I::UilCopySeparator, Pref<&AppPrefs::copy_path_separator>, Layout<323>, kCopySeparator},
     {I::UilToolbarLabels, Pref<&AppPrefs::ui_toolbar_labels>, Layout<34>, kLabels},
     {I::LayoutTglTabs, Pref<&AppPrefs::ui_show_tabs>, [](AppState& s, int) { HandleUiLayoutSetting(s, 300); }},
     {I::LayoutTglStatus, Pref<&AppPrefs::ui_status_bar>, [](AppState& s, int) { HandleUiLayoutSetting(s, 303); }},
