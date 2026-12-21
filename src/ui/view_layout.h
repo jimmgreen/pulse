@@ -41,7 +41,7 @@ bool IsZoomIconMode(ViewMode mode) noexcept;
 ViewMode ZoomViewMode(ViewMode current, ViewMode last_icon, int step) noexcept;
 
 // Continuous icon size: icon grids take a thumbnail width in DIP, 0 meaning
-// the mode's preset (medium 48, large 96 DIP, extra large 240 device pixels).
+// the mode's preset (medium 48, large 96 DIP, extra large 160 DIP or 240 px minimum).
 // A size belongs to the icon mode whose preset is nearest on a log scale.
 inline constexpr float kMinIconDip = 32.0f;
 inline constexpr float kMaxIconDip = 256.0f;
