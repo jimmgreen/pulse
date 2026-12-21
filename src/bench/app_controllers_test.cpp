@@ -3456,6 +3456,88 @@ int wmain(int argc, wchar_t** argv) {
         passed &= Report("menu acrylic is on by default, saved when off, on for older files",
             on.menu_acrylic && kept_off && old_file_on);
     }
+    {
+        struct ActiveThemePaletteGuard {
+            ~ActiveThemePaletteGuard() { pulse::ui::SetActiveThemePalette(nullptr); }
+        } palette_guard;
+
+        auto pack = std::make_unique<pulse::ui::ThemePalette>();
+        pack->key = L"test.pack/flat";
+        pack->material.effect = pulse::ui::WindowEffect::None;
+        pulse::ui::SetActiveThemePalette(std::move(pack));
+
+        pulse::app::AppPrefs pack_prefs;
+        pack_prefs.persist = false;
+        pack_prefs.window_effect = L"mica-alt";
+        pack_prefs.ui_theme_effect_override = false;
+
+        pulse::app::ContextMenuPrefs pack_context;
+        pulse::index::IndexClient pack_index;
+        pulse::index::NetworkAgentClient pack_network;
+        pulse::app::SettingsController pack_controller;
+        int material_applies = 0;
+        pulse::app::SettingsController::UiCallbacks pack_callbacks;
+        pack_callbacks.apply_effects = [&](pulse::app::SettingsEffect eff) {
+            if (pulse::app::HasEffect(eff, pulse::app::SettingsEffect::WindowMaterial)) {
+                ++material_applies;
+            }
+        };
+        pack_controller.BindUi(pack_prefs, pack_context, pack_index, pack_network, std::move(pack_callbacks));
+
+        const auto eff_now = [&]() {
+            return pulse::ui::ResolveEffectiveWindowEffect(
+                pulse::ui::WindowEffectFromId(pack_prefs.window_effect),
+                pack_prefs.ui_theme_effect_override,
+                pulse::ui::ActiveThemePalette());
+        };
+        const bool starts_pack_none = eff_now() == pulse::ui::WindowEffect::None;
+
+        // Clicking mica-alt while pack_prefs.window_effect is already "mica-alt" but overridden by pack
+        // must still set ui_theme_effect_override and trigger WindowMaterial.
+        pack_controller.WindowEffect(L"mica-alt");
+        const bool pack_mica_alt_supported = pulse::ui::WindowEffectSupported(pulse::ui::WindowEffect::MicaAlt);
+        const bool mica_override_ok = !pack_mica_alt_supported ||
+            (pack_prefs.window_effect == L"mica-alt" && pack_prefs.ui_theme_effect_override &&
+             material_applies == 1 && eff_now() == pulse::ui::WindowEffect::MicaAlt);
+        const int applies_after_mica = material_applies;
+        pack_controller.WindowEffect(L"mica-alt");
+        const bool mica_repeat_noop = (material_applies == applies_after_mica);
+
+        // Switching to acrylic-material must update prefs, keep override set, and fire once.
+        pack_controller.WindowEffect(L"acrylic-material");
+        const bool pack_acrylic_supported = pulse::ui::WindowEffectSupported(pulse::ui::WindowEffect::Acrylic);
+        const bool acrylic_override_ok = !pack_acrylic_supported ||
+            (pack_prefs.window_effect == L"acrylic-material" && pack_prefs.ui_theme_effect_override &&
+             material_applies == applies_after_mica + 1 && eff_now() == pulse::ui::WindowEffect::Acrylic);
+        const int applies_after_acrylic = material_applies;
+        pack_controller.WindowEffect(L"acrylic-material");
+        const bool acrylic_repeat_noop = (material_applies == applies_after_acrylic);
+
+        // Round-trip serialization of ui_theme_effect_override + legacy default + ResetToDefaults.
+        pulse::app::AppPrefs loaded_true;
+        loaded_true.persist = false;
+        const bool rt_true = loaded_true.FromJson(pack_prefs.ToJson()) && loaded_true.ui_theme_effect_override;
+        pack_prefs.ui_theme_effect_override = false;
+        pulse::app::AppPrefs loaded_false;
+        loaded_false.persist = false;
+        loaded_false.ui_theme_effect_override = true;
+        const bool rt_false = loaded_false.FromJson(pack_prefs.ToJson()) && !loaded_false.ui_theme_effect_override;
+        pulse::app::AppPrefs legacy;
+        legacy.persist = false;
+        legacy.ui_theme_effect_override = true;
+        const bool legacy_false = legacy.FromJson(L"{}") && !legacy.ui_theme_effect_override;
+        pulse::app::AppPrefs reset_check;
+        reset_check.persist = false;
+        reset_check.ui_theme_effect_override = true;
+        reset_check.ResetToDefaults();
+        const bool reset_false = !reset_check.ui_theme_effect_override;
+
+        passed &= Report("window effect: manual selection overrides theme pack material.effect without redundant applies",
+            starts_pack_none && mica_override_ok && mica_repeat_noop &&
+            acrylic_override_ok && acrylic_repeat_noop);
+        passed &= Report("window effect: ui_theme_effect_override survives JSON round-trip and defaults to false",
+            rt_true && rt_false && legacy_false && reset_false);
+    }
 
     std::printf("\n== app controller tests: %s ==\n", passed ? "PASS" : "FAIL");
     return passed ? 0 : 1;

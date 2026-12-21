@@ -650,8 +650,9 @@ bool HandleSettingsControl(AppState& s,const H& hit) {
             }
         } else if(hit.index==0) {
             const I labels[]={I::EffectNone,I::EffectAcrylic,I::EffectMica,I::EffectMicaAlt, I::EffectLiquidGlass};
+            const ui::WindowEffect active_effect=EffectiveWindowEffect(s.appPrefs);
             for(int i=0;i<ui::kWindowEffectCount;++i) {
-                auto item=Item(i+1,labels[i],s.appPrefs.window_effect==ui::WindowEffectId(static_cast<ui::WindowEffect>(i)));
+                auto item=Item(i+1,labels[i],active_effect==static_cast<ui::WindowEffect>(i));
                 item.enabled=ui::WindowEffectSupported(static_cast<ui::WindowEffect>(i));items.push_back(std::move(item));
             }
             int command=Dropdown(s,hit.index,std::move(items));if(command>=1 && command<=ui::kWindowEffectCount) s.settings.WindowEffect(ui::WindowEffectId(static_cast<ui::WindowEffect>(command-1)));

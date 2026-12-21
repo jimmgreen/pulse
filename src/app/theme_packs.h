@@ -93,6 +93,7 @@ struct ThemeSelection {
     int icon_two_tone = -1;
     int icon_stroke = -1;
     int theme_mode = -1;
+    bool effect_override = false;
 };
 ThemeSelection CurrentThemeSelection(const AppState& s);
 void RestoreThemeSelection(AppState& s, const ThemeSelection& selection);

@@ -292,6 +292,7 @@ struct EffectiveMaterialConfig {
     WindowGlassSettings glass;    // AppPrefs::window_glass, or the theme's recipe on top
     uint64_t theme_generation = 0;
     bool from_theme_pack = false;
+    bool user_effect_override = false;
 };
 
 struct ThemePalette {
@@ -307,6 +308,18 @@ struct ThemePalette {
     ThemeAppearance appearance{};  // 微调's starting look (theme_look.h)
 };
 
+// Single source of truth for effective window effect: a theme pack's
+// material.effect applies unless the user explicitly overrode it.
+inline WindowEffect ResolveEffectiveWindowEffect(
+    WindowEffect user_effect,
+    bool user_effect_override,
+    const ThemePalette* palette) noexcept {
+    if (!user_effect_override && palette && palette->material.effect.has_value()) {
+        return *palette->material.effect;
+    }
+    return user_effect;
+}
+
 // Overlays an active theme pack's ThemeMaterialOverride on top of user prefs
 // without mutating AppPrefs. When palette is null or has no material override,
 // user_config is returned untouched (lossless restoration on switch-back).
@@ -320,8 +333,10 @@ inline EffectiveMaterialConfig ResolveEffectiveMaterial(
     if (!palette || !palette->material.Any()) return out;
     const ThemeMaterialOverride& ov = palette->material;
     out.theme_generation = ov.generation;
-    if (ov.effect.has_value()) {
-        out.effect = *ov.effect;
+    const WindowEffect resolved_effect =
+        ResolveEffectiveWindowEffect(user_config.effect, user_config.user_effect_override, palette);
+    if (!user_config.user_effect_override && ov.effect.has_value()) {
+        out.effect = resolved_effect;
         out.from_theme_pack = true;
     }
     if (ov.HasWallpaper(dark)) {

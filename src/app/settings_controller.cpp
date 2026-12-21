@@ -1,3 +1,4 @@
+#include "../ui/FluentTokens.h"
 #include "../ui/window_glass_controls.h"
 #include "../ui/window_material.h"
 #include "../common/windows_compat.h"
@@ -857,13 +858,22 @@ void SettingsController::GlassChoice(int hit) {
 }
 
 void SettingsController::WindowEffect(std::wstring_view effect_id) {
-    if (!ui::WindowEffectSupported(ui::WindowEffectFromId(effect_id))) return;
+    const ui::WindowEffect next_effect = ui::WindowEffectFromId(effect_id);
+    if (!ui::WindowEffectSupported(next_effect)) return;
     static constexpr std::wstring_view ids[] = {
         L"none", L"acrylic-material", L"mica", L"mica-alt", L"liquid-glass"
     };
-    if (!prefs_ || prefs_->window_effect == effect_id ||
-        std::find(std::begin(ids), std::end(ids), effect_id) == std::end(ids)) return;
+    if (!prefs_ || std::find(std::begin(ids), std::end(ids), effect_id) == std::end(ids)) return;
+    const ui::ThemePalette* palette = ui::ActiveThemePalette();
+    const ui::WindowEffect current_effect = ui::ResolveEffectiveWindowEffect(
+        ui::WindowEffectFromId(prefs_->window_effect),
+        prefs_->ui_theme_effect_override,
+        palette);
+    if (prefs_->window_effect == effect_id && current_effect == next_effect) return;
     prefs_->window_effect.assign(effect_id);
+    if (palette && palette->material.effect.has_value()) {
+        prefs_->ui_theme_effect_override = true;
+    }
     SaveAndApply(SettingsEffect::WindowMaterial);
 }
 

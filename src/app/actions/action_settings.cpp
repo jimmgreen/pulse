@@ -4,6 +4,7 @@
 #include "../app_internal.h"
 #include "../app_network_page.h"
 #include "../folder_alias.h"
+#include "../theme_packs.h"
 #include "../../ui/window_material.h"
 
 namespace pulse::app::actions {
@@ -34,7 +35,7 @@ const SetDef kSettingDefs[] = {
      SET_GET(s.themeOverride == ui::ThemeMode::Light ? 1 : s.themeOverride == ui::ThemeMode::Dark ? 2 : 0),
      +[](AppState& s, int i) { static constexpr int modes[] = {1, 2, 0}; SetThemeMode(s, modes[i]); },
      {{{"light", I::SettingsThemeLight, 1}, {"dark", I::SettingsThemeDark, 2}, {"system", I::SettingsThemeSystem, 0}}}},
-    {"window_effect", I::SettingsWindowEffect, 0, 0, -1, SET_GET(ui::WindowEffectFromId(s.appPrefs.window_effect)),
+    {"window_effect", I::SettingsWindowEffect, 0, 0, -1, SET_GET(pulse::EffectiveWindowEffect(s.appPrefs)),
      +[](AppState& s, int i) { s.settings.WindowEffect(ui::WindowEffectId(static_cast<ui::WindowEffect>(i))); },
      {{{"none", I::EffectNone, 0}, {"acrylic", I::EffectAcrylic, 1}, {"mica", I::EffectMica, 2}, {"mica_alt", I::EffectMicaAlt, 3}, {"liquid-glass", I::EffectLiquidGlass, 4}}}},
     {"text_rendering", I::SettingsTextRender, 0, 0, -1, SET_GET(s.appPrefs.text_render),

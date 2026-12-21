@@ -237,6 +237,7 @@ std::unique_ptr<ui::ThemePalette> ThemePaletteFrom(
 ui::EffectiveMaterialConfig EffectiveThemeMaterial(const app::AppPrefs& prefs, bool dark) noexcept {
     ui::EffectiveMaterialConfig user_cfg;
     user_cfg.effect = ui::WindowEffectFromId(prefs.window_effect);
+    user_cfg.user_effect_override = prefs.ui_theme_effect_override;
     user_cfg.background_image = prefs.background_image;
     user_cfg.panel_transparency = std::clamp(prefs.wallpaper_look, 0, 90);
     user_cfg.wallpaper_blur = std::clamp(prefs.wallpaper_blur, 0, 40);
@@ -255,9 +256,10 @@ ui::WindowGlassSettings EffectiveWindowGlass(const app::AppPrefs& prefs) {
 }
 
 ui::WindowEffect EffectiveWindowEffect(const app::AppPrefs& prefs) noexcept {
-    const ui::ThemePalette* palette = ui::ActiveThemePalette();
-    if (palette && palette->material.effect.has_value()) return *palette->material.effect;
-    return ui::WindowEffectFromId(prefs.window_effect);
+    return ui::ResolveEffectiveWindowEffect(
+        ui::WindowEffectFromId(prefs.window_effect),
+        prefs.ui_theme_effect_override,
+        ui::ActiveThemePalette());
 }
 
 bool SyncThemePack(AppState& s) {
@@ -322,6 +324,7 @@ void ChooseThemePack(AppState& s, const std::wstring& key) {
     const InstalledTheme* theme = key.empty() ? nullptr : FindTheme(themes, key);
     if (!key.empty() && !theme) return;
     const bool accent_tuned = !s.appPrefs.ui_theme_accent.empty();
+    const bool effect_overridden = s.appPrefs.ui_theme_effect_override;
     // The file icons a theme brings (its iconTheme) leave with it, unless the
     // user has since picked other icons in 主题弹窗 › 组合.
     const auto pack_icons = [](const InstalledTheme* t) {
@@ -333,13 +336,21 @@ void ChooseThemePack(AppState& s, const std::wstring& key) {
     const std::wstring new_icons = pack_icons(theme);
     s.appPrefs.ui_theme = key;
     s.appPrefs.ui_theme_accent.clear();  // a theme brings its own accent (主题弹窗 › 微调 starts over)
+    s.appPrefs.ui_theme_effect_override = false;  // follow the chosen pack's material.effect again
     // ...and its own look: 对比度 / 选中样式 / 标签页 / 图标 follow the pack again.
     s.appPrefs.ui_contrast = s.appPrefs.ui_selection_style = s.appPrefs.ui_tab_style = -1;
     s.appPrefs.ui_icon_two_tone = s.appPrefs.ui_icon_stroke = -1;
     s.appPrefs.ui_command_icons.clear();  // the command icons follow the new colours
     if (!s.isolatedTest) s.appPrefs.Save();
-    if (!SyncThemePack(s) && accent_tuned)  // same palette: still drop the tuned accent
-        app::ForEachWindowSharingCore(s, [](AppState& window) { ApplyAccentFromPrefs(window, true); });
+    if (!SyncThemePack(s) && (accent_tuned || effect_overridden)) {  // same palette: still drop tuned accent / effect override
+        app::ForEachWindowSharingCore(s, [accent_tuned, effect_overridden](AppState& window) {
+            if (accent_tuned) ApplyAccentFromPrefs(window, true);
+            if (effect_overridden) {
+                ApplyAppWindowChrome(window);
+                if (window.hwnd) InvalidateRect(window.hwnd, nullptr, FALSE);
+            }
+        });
+    }
     SyncThemeLook(s);
     if (!new_icons.empty()) ChooseIconThemePack(s, new_icons);
     else if (!old_icons.empty() && s.appPrefs.ui_icon_theme == old_icons) ChooseIconThemePack(s, L"");
@@ -399,13 +410,16 @@ ThemeSelection CurrentThemeSelection(const AppState& s) {
     sel.icon_two_tone = p.ui_icon_two_tone;
     sel.icon_stroke = p.ui_icon_stroke;
     sel.theme_mode = p.theme_mode;
+    sel.effect_override = p.ui_theme_effect_override;
     return sel;
 }
 
 void RestoreThemeSelection(AppState& s, const ThemeSelection& sel) {
     app::AppPrefs& p = s.appPrefs;
+    const bool effect_override_changed = p.ui_theme_effect_override != sel.effect_override;
     p.ui_theme = sel.theme;
     p.ui_theme_accent = sel.accent;
+    p.ui_theme_effect_override = sel.effect_override;
     p.ui_command_icons = sel.command_icons;
     p.ui_contrast = sel.contrast;
     p.ui_selection_style = sel.selection;
@@ -413,8 +427,15 @@ void RestoreThemeSelection(AppState& s, const ThemeSelection& sel) {
     p.ui_icon_two_tone = sel.icon_two_tone;
     p.ui_icon_stroke = sel.icon_stroke;
     if (!s.isolatedTest) p.Save();
-    if (!SyncThemePack(s))  // same palette: the accent may still differ
-        app::ForEachWindowSharingCore(s, [](AppState& window) { ApplyAccentFromPrefs(window, true); });
+    if (!SyncThemePack(s)) {  // same palette: the accent or effect override may still differ
+        app::ForEachWindowSharingCore(s, [effect_override_changed](AppState& window) {
+            ApplyAccentFromPrefs(window, true);
+            if (effect_override_changed) {
+                ApplyAppWindowChrome(window);
+                if (window.hwnd) InvalidateRect(window.hwnd, nullptr, FALSE);
+            }
+        });
+    }
     SyncThemeLook(s);
     if (p.ui_icon_theme != sel.icon_theme) ChooseIconThemePack(s, sel.icon_theme);
     if (sel.theme_mode > 0 && p.theme_mode != sel.theme_mode) SetThemeMode(s, sel.theme_mode);

@@ -194,7 +194,8 @@ ui::ThemePanelState ThemePanelStateFor(const AppState& s) {
     }
     // 深浅 / 材质 / 字号.
     st.tune[0] = p.theme_mode == 1 ? 0 : p.theme_mode == 2 ? 1 : 2;
-    st.tune[1] = p.window_effect == L"none" ? 0 : p.window_effect == L"acrylic-material" ? 2 : 1;
+    const ui::WindowEffect eff = EffectiveWindowEffect(p);
+    st.tune[1] = eff == ui::WindowEffect::None ? 0 : eff == ui::WindowEffect::Acrylic ? 2 : 1;
     st.tune_disabled[1] = static_cast<uint8_t>((ui::WindowEffectSupported(ui::WindowEffect::Mica) ? 0u : 2u) |
                                                (ui::WindowEffectSupported(ui::WindowEffect::Acrylic) ? 0u : 4u));
     // 对比度 / 选中样式 / 标签页 / 图标: as drawn (the pack's look where not tuned).

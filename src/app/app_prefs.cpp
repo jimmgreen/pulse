@@ -206,6 +206,7 @@ void AppPrefs::ResetToDefaults() {
     language = L"system";
     window_glass = {};
     window_effect = L"mica-alt";
+    ui_theme_effect_override = false;
     menu_acrylic = true;
     background_image.clear();
     wallpaper_look = 50;
@@ -572,7 +573,9 @@ std::wstring AppPrefs::ToJson() const {
     out += L"\"";
     out += L",\n  \"window_effect\":\"";
     out += escaped_effect;
-    out += L"\",\n  \"menu_acrylic\":";
+    out += L"\",\n  \"ui_theme_effect_override\":";
+    out += ui_theme_effect_override ? L"true" : L"false";
+    out += L",\n  \"menu_acrylic\":";
     out += menu_acrylic ? L"true" : L"false";
     out += L",\n  \"background_image\":\"";
     out += escaped_image;
@@ -1045,6 +1048,7 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     window_effect = pulse::json::ExtractString(json, L"window_effect", L"mica-alt");
     if (window_effect == L"dwm-blur") window_effect = L"acrylic-material";
     else if (window_effect.empty()) window_effect = L"mica-alt";
+    ui_theme_effect_override = pulse::json::ExtractBool(json, L"ui_theme_effect_override", false);
     menu_acrylic = pulse::json::ExtractBool(json, L"menu_acrylic", true);
     background_image = pulse::json::ExtractString(json, L"background_image");
     row_height = pulse::json::ExtractInt(json, L"row_height", 34);

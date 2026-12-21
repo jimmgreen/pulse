@@ -568,6 +568,56 @@ void TestThemeWallpaperAndMaterialLosslessRestore() {
               partial_dark.effect == ui::WindowEffect::MicaAlt,
           "Dark-only theme wallpaper overrides wallpaper in dark mode while keeping user's effect");
 
+    // User manual effect override takes precedence over theme pack's material.effect
+    // without losing the pack's wallpaper or transparency recipe.
+    {
+        auto none_pack = std::make_unique<ui::ThemePalette>();
+        none_pack->key = L"com.example.visual/flat-none";
+        none_pack->material.generation = 9;
+        none_pack->material.effect = ui::WindowEffect::None;
+        none_pack->material.wallpaper_light = (pkg / "wp" / "light.png").lexically_normal().wstring();
+        none_pack->material.wallpaper_dark = (pkg / "wp" / "dark.webp").lexically_normal().wstring();
+        none_pack->material.panel_transparency = 68;
+        none_pack->material.wallpaper_blur = 20;
+        none_pack->material.frame_transparency = 35;
+        ui::SetActiveThemePalette(std::move(none_pack));
+
+        const ui::ThemePalette* active = ui::ActiveThemePalette();
+        Check(ui::ResolveEffectiveWindowEffect(ui::WindowEffect::MicaAlt, false, active) == ui::WindowEffect::None,
+              "ResolveEffectiveWindowEffect follows theme pack material.effect when not overridden");
+        const auto pack_default = ui::ResolveEffectiveMaterial(user_prefs, active, false);
+        Check(pack_default.from_theme_pack && pack_default.effect == ui::WindowEffect::None,
+              "ResolveEffectiveMaterial applies theme pack material.effect=None when user_effect_override is false");
+
+        ui::EffectiveMaterialConfig overridden = user_prefs;
+        overridden.effect = ui::WindowEffect::Acrylic;
+        overridden.user_effect_override = true;
+        Check(ui::ResolveEffectiveWindowEffect(overridden.effect, true, active) == ui::WindowEffect::Acrylic,
+              "ResolveEffectiveWindowEffect honors user effect when user_effect_override is true");
+        const auto eff_override = ui::ResolveEffectiveMaterial(overridden, active, false);
+        Check(eff_override.from_theme_pack &&
+                  eff_override.effect == ui::WindowEffect::Acrylic &&
+                  eff_override.background_image == (pkg / "wp" / "light.png").lexically_normal().wstring() &&
+                  eff_override.panel_transparency == 68 &&
+                  eff_override.wallpaper_blur == 20 &&
+                  eff_override.frame_transparency == 35,
+              "user_effect_override keeps user Acrylic effect without dropping pack wallpaper/transparency");
+
+        // Effect-only theme pack with user_effect_override=true should not mark from_theme_pack.
+        auto effect_only = std::make_unique<ui::ThemePalette>();
+        effect_only->key = L"com.example.visual/effect-only-none";
+        effect_only->material.generation = 10;
+        effect_only->material.effect = ui::WindowEffect::None;
+        ui::SetActiveThemePalette(std::move(effect_only));
+
+        overridden.effect = ui::WindowEffect::MicaAlt;
+        const auto eff_only_override = ui::ResolveEffectiveMaterial(overridden, ui::ActiveThemePalette(), true);
+        Check(!eff_only_override.from_theme_pack &&
+                  eff_only_override.effect == ui::WindowEffect::MicaAlt &&
+                  eff_only_override.background_image == user_prefs.background_image,
+              "effect-only pack with user_effect_override keeps user MicaAlt and leaves from_theme_pack false");
+    }
+
     // Switch back to default theme -> 100% lossless restoration of user prefs!
     ui::SetActiveThemePalette(nullptr);
     const auto restored = ui::ResolveEffectiveMaterial(user_prefs, ui::ActiveThemePalette(), true);

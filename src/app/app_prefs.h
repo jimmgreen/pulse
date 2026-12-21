@@ -298,6 +298,9 @@ struct AppPrefs {
     // none / acrylic-material / mica / mica-alt  (legacy dwm-blur → acrylic)
     ui::WindowGlassSettings window_glass;
     std::wstring window_effect = L"mica-alt";
+    // User explicitly chose a window effect to override the active theme pack's
+    // material.effect; reset to false when switching theme packs.
+    bool ui_theme_effect_override = false;
     // Menus blur the window under them (WinUI in-app acrylic); see FluentMenu.
     bool menu_acrylic = true;
     std::wstring background_image;
