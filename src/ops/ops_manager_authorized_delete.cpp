@@ -1,6 +1,7 @@
 #include "ops_manager.h"
 #include "native_delete_stream.h"
 #include "operation_receipt.h"
+#include "hard_link_rebase.h"
 #include "failed_retry_template.h"
 #include "transfer_engine.h"
 #include "elevated_delete.h"
@@ -234,6 +235,7 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
     // ordinary per-item progress is throttled.
     bool authorization_shown = false;
     RecycleCache recycle_cache;
+    receipt::LinkRebase link_rebase(req.source_versions, req.sources);
     for (size_t index = 0; index < req.sources.size(); ++index) {
         const std::wstring& source = req.sources[index];
         if (transfer_cancel_.load()) break;
@@ -402,7 +404,7 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
         bool native_mutated = false;
         bool native_terminal = false;
         size_t in_use_retries = 0;
-        const auto* expected = receipt::Find(req.source_versions, source);
+        const auto* expected = link_rebase.Find(source);
         RecyclePair pair;
         if (!permanent && (req.duplicate_cleanup || (req.delete_report && expected && !expected->Directory()))) {
             delete_hooks.bound_source = expected;
@@ -562,6 +564,7 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
             {"hr", static_cast<uint32_t>(result.hr)}, {"skip", item_skipped}, {"cancel", transfer_cancel_.load()},
             {"mutated", result.mutated || native_mutated}});
         if (native_mutated) result.mutated = true;
+        if (result.mutated && link_rebase.Active()) link_rebase.AfterOwnMutation(source);
         if (index < diagnostics::deletion::kItemLimit && diagnostics::runtime::Enabled()) {
             diagnostics::deletion::Item(task_id, index, source, result.hr,
                 std::any_of(result.sources.begin(), result.sources.end(), [&](const auto& actual) {
@@ -709,13 +712,28 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
     }
     // One failed item and it is in use: the file-in-use dialog, as when the
     // task stopped there; its retry covers just that item.
+    const auto snapshot_versions = [&](const std::vector<std::wstring>& paths) -> receipt::Snapshot {
+        auto versions = std::make_shared<receipt::Sources>();
+        versions->reserve(paths.size());
+        for (const auto& path : paths) {
+            if (const auto* version = link_rebase.Find(path)) versions->try_emplace(path, *version);
+        }
+        return versions;
+    };
     LockReport lock_report;
     if (FAILED(failure) && !cancelled && !request_replay_unsafe) {
-        lock_report = ProbeLock(req, task_id, failure, error);
+        if (link_rebase.Active()) {
+            OpRequest rebased = req;
+            rebased.source_versions = snapshot_versions(req.sources);
+            lock_report = ProbeLock(rebased, task_id, failure, error);
+        } else {
+            lock_report = ProbeLock(req, task_id, failure, error);
+        }
     } else if (!cancelled && !request_replay_unsafe && failed_items == 1 && item_failures.size() == 1 &&
                IsLockLikeError(item_failures.front().hr)) {
         OpRequest narrowed = req;
         narrowed.sources = {item_failures.front().source};
+        if (link_rebase.Active()) narrowed.source_versions = snapshot_versions(narrowed.sources);
         lock_report = ProbeLock(narrowed, task_id, item_failures.front().hr,
                                 item_failures.front().reason + L" | " + item_failures.front().source);
     }
@@ -723,12 +741,10 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
         for (auto& item : item_failures) item.retryable = false;
     if (failed_items > 0 && !cancelled && !request_replay_unsafe) {
         auto retry = MakeFailedRetryTemplate(req);
-        auto failed_versions = std::make_shared<receipt::Sources>();
-        for (const auto& item : item_failures) {
-            if (const auto* version = receipt::Find(req.source_versions, item.source))
-                failed_versions->try_emplace(item.source, *version);
-        }
-        retry.source_versions = std::move(failed_versions);
+        std::vector<std::wstring> failed_sources;
+        failed_sources.reserve(item_failures.size());
+        for (const auto& item : item_failures) failed_sources.push_back(item.source);
+        retry.source_versions = snapshot_versions(failed_sources);
         std::lock_guard<std::mutex> lock(mutex_);
         failed_retries_.push_back(FailedItemsRetry{task_id, std::move(retry), item_failures});
         while (failed_retries_.size() > 8) failed_retries_.pop_front();
