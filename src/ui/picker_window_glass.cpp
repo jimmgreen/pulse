@@ -80,10 +80,12 @@ public:
 
     void UpdateTarget(HWND hwnd, const RECT& client_screen, int rate, bool dark_fallback,
                       const WindowGlassSettings& settings) noexcept {
+        const bool is_visible = hwnd && IsWindow(hwnd) && IsWindowVisible(hwnd) && !IsIconic(hwnd);
         {
             std::lock_guard lk(req_mtx_);
             if (thread_.joinable() && target_hwnd_ == hwnd && EqualRect(&client_screen_, &client_screen) &&
-                rate_ == rate && dark_fallback_ == dark_fallback && settings_ == settings) {
+                rate_ == rate && dark_fallback_ == dark_fallback && settings_ == settings &&
+                !(parked_invisible_ && is_visible)) {
                 return;
             }
             target_hwnd_ = hwnd;
@@ -97,15 +99,32 @@ public:
         if (wake_) SetEvent(wake_);
     }
 
+    void NotifyVisibilityChanged(HWND hwnd) noexcept {
+        if (!hwnd || !IsWindow(hwnd)) return;
+        RECT rc{};
+        const bool has_rc = GetClientRect(hwnd, &rc) && rc.right > rc.left && rc.bottom > rc.top;
+        if (has_rc) {
+            MapWindowPoints(hwnd, nullptr, reinterpret_cast<POINT*>(&rc), 2);
+        }
+        {
+            std::lock_guard lk(req_mtx_);
+            if (target_hwnd_ != hwnd) return;
+            if (has_rc) client_screen_ = rc;
+            dirty_ = true;
+        }
+        if (wake_) SetEvent(wake_);
+    }
+
     void NotifyWindowMoved(HWND hwnd) noexcept {
         if (!hwnd || !IsWindow(hwnd)) return;
         RECT rc{};
         if (!GetClientRect(hwnd, &rc) || rc.right <= rc.left || rc.bottom <= rc.top) return;
         MapWindowPoints(hwnd, nullptr, reinterpret_cast<POINT*>(&rc), 2);
+        const bool is_visible = IsWindowVisible(hwnd) && !IsIconic(hwnd);
         {
             std::lock_guard lk(req_mtx_);
             if (target_hwnd_ != hwnd) return;
-            if (EqualRect(&client_screen_, &rc)) return;
+            if (EqualRect(&client_screen_, &rc) && !(parked_invisible_ && is_visible)) return;
             client_screen_ = rc;
             dirty_ = true;
         }
@@ -253,8 +272,17 @@ private:
                 has_prev_light = false;
                 has_last_coarse = false;
                 last_underlay_gen = 0;
+                {
+                    std::lock_guard lk(req_mtx_);
+                    if (dirty_ || stop_.load(std::memory_order_acquire)) continue;
+                    parked_invisible_ = true;
+                }
                 if (wake_) WaitForSingleObject(wake_, INFINITE);
                 continue;
+            }
+            {
+                std::lock_guard lk(req_mtx_);
+                parked_invisible_ = false;
             }
             const bool drag_now = dragging_.load(std::memory_order_acquire);
             if (ensure_gpu()) {
@@ -331,7 +359,7 @@ private:
                 }
             }
             const DWORD timeout_ms = (drag_now || underlay.HasPendingFirstFrame() || !has_prev_light) ? 90u : 320u;
-            if (wake_) WaitForSingleObject(wake_, timeout_ms);
+            if (!stop_.load(std::memory_order_acquire) && wake_) WaitForSingleObject(wake_, timeout_ms);
         }
 
         underlay.Reset();
@@ -355,6 +383,7 @@ private:
     WindowGlassSettings settings_{};
     UINT luma_msg_ = 0;
     bool dirty_ = false;
+    bool parked_invisible_ = false;
     std::atomic<bool> dragging_{false};
     std::atomic<bool> luma_notification_pending_{false};
     std::atomic<bool> stop_{false};
@@ -413,6 +442,9 @@ void PickerWindowGlass::LumaNotificationConsumed() noexcept {
 }
 void PickerWindowGlass::NotifyWindowMoved(HWND hwnd) noexcept {
     if (impl_ && impl_->mode == Mode::Live) impl_->worker.NotifyWindowMoved(hwnd);
+}
+void PickerWindowGlass::NotifyVisibilityChanged(HWND hwnd) noexcept {
+    if (impl_ && impl_->mode == Mode::Live) impl_->worker.NotifyVisibilityChanged(hwnd);
 }
 void PickerWindowGlass::SetInteractiveDrag(bool dragging) noexcept {
     if (impl_) impl_->worker.SetInteractiveDrag(dragging);

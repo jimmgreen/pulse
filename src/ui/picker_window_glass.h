@@ -33,6 +33,7 @@ public:
     void SetLumaReadyMessage(UINT msg) noexcept;
     void LumaNotificationConsumed() noexcept;
     void NotifyWindowMoved(HWND hwnd) noexcept;
+    void NotifyVisibilityChanged(HWND hwnd) noexcept;
     void SetInteractiveDrag(bool dragging) noexcept;
     bool CopySampledLuma(SampledLuma& out) const noexcept;
     void Reset(Compositor&);

@@ -6268,6 +6268,77 @@ void Adaptive2DContrastAndPausePopupProperties() {
                "S18.8: FrostedPopupGlassSettings floor, ExportGrid32Pbgra parity & CaptureOtherSelfWindows policy",
                cx);
     }
+
+    // S18.9: Unsampled AdaptiveGlassInkField (!Valid()) resolves translucent glass veil and readable text
+    //        for both light and dark parent hints (prevents opaque white first-frame flash in picker chrome).
+    {
+        GlassTintGuard tint_guard;
+        ui::SetGlassTint({}, {});
+        std::string cx;
+        ui::AdaptiveGlassInkField unsampled;
+        const D2D1_RECT_F box{24.0f, 360.0f, 420.0f, 396.0f};
+        const D2D1_SIZE_F win{900.0f, 600.0f};
+        const D2D1_COLOR_F accent = D2D1::ColorF(0.16f, 0.52f, 0.96f, 1.0f);
+        if (unsampled.Valid()) {
+            cx = "fresh AdaptiveGlassInkField unexpectedly reported Valid()";
+        }
+        for (bool hint_light : {false, true}) {
+            if (!cx.empty()) break;
+            const auto surf = unsampled.ResolveSurface(box, win, hint_light, 0.22f, 0.54f, 5.2f);
+            if (surf.valid || surf.light_ink != hint_light ||
+                !(surf.recommended_veil_alpha >= 0.22f && surf.recommended_veil_alpha <= 0.54f) ||
+                !(surf.veil_color.a > 0.0f && surf.veil_color.a < 1.0f) ||
+                !(surf.stroke_color.a > 0.0f && surf.stroke_color.a < 1.0f)) {
+                std::ostringstream os;
+                os << "hint=" << hint_light << " valid=" << surf.valid
+                   << " veil_a=" << surf.veil_color.a << " stroke_a=" << surf.stroke_color.a;
+                cx = os.str();
+                break;
+            }
+            const bool tint_ok = hint_light
+                ? (surf.veil_color.r < 0.25f && surf.veil_color.g < 0.25f && surf.veil_color.b < 0.25f)
+                : (surf.veil_color.r > 0.85f && surf.veil_color.a < 0.70f);
+            if (!tint_ok) {
+                std::ostringstream os;
+                os << "hint=" << hint_light << " unexpected fallback veil rgb=("
+                   << surf.veil_color.r << "," << surf.veil_color.g << "," << surf.veil_color.b
+                   << ") a=" << surf.veil_color.a;
+                cx = os.str();
+                break;
+            }
+            const tc::Srgb raw_bg = hint_light ? tc::Srgb{0.10f, 0.12f, 0.16f} : tc::Srgb{0.92f, 0.94f, 0.96f};
+            const tc::Srgb comp_bg = tc::SourceOver(
+                raw_bg, {surf.veil_color.r, surf.veil_color.g, surf.veil_color.b}, surf.veil_color.a);
+            const float bg_y = tc::RelativeLuminance(comp_bg);
+            for (const auto role : {ui::AdaptiveInkRole::Primary, ui::AdaptiveInkRole::Secondary,
+                                    ui::AdaptiveInkRole::Faint, ui::AdaptiveInkRole::Accent}) {
+                const auto ink = unsampled.ResolveText(box, win, role, accent, hint_light, surf.veil_color);
+                if (ink.light_ink != hint_light || !std::isfinite(ink.color.r) || !std::isfinite(ink.color.a) ||
+                    ink.color.a < 0.75f) {
+                    std::ostringstream os;
+                    os << "hint=" << hint_light << " role=" << static_cast<int>(role)
+                       << " invalid ink light=" << ink.light_ink << " a=" << ink.color.a;
+                    cx = os.str();
+                    break;
+                }
+                if (role != ui::AdaptiveInkRole::Accent) {
+                    const tc::Srgb comp_fg = tc::SourceOver(
+                        comp_bg, {ink.color.r, ink.color.g, ink.color.b}, ink.color.a);
+                    const float cr = tc::ContrastRatio(tc::RelativeLuminance(comp_fg), bg_y);
+                    if (cr < 4.5f) {
+                        std::ostringstream os;
+                        os << "hint=" << hint_light << " role=" << static_cast<int>(role)
+                           << " low fallback WCAG contrast=" << cr;
+                        cx = os.str();
+                        break;
+                    }
+                }
+            }
+        }
+        Report(cx.empty(),
+               "S18.9: Unsampled AdaptiveGlassInkField (!Valid()) provides translucent glass veil & readable contrast",
+               cx);
+    }
 }
 
 } // namespace

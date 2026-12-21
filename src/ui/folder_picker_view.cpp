@@ -864,7 +864,7 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
                       bool high_contrast) {
     const float scale = l.scale;
     const float radius = Dip(scale, theme.radius_control);
-    const bool adaptive = c.adaptive_ink && c.adaptive_ink->Valid() && !high_contrast;
+    const bool adaptive = c.adaptive_ink && (c.adaptive_ink->Valid() || c.optical_glass) && !high_contrast;
     const float inv_scale = 1.0f / std::max(0.1f, scale);
     const D2D1_SIZE_F win_dip{std::max(1.0f, l.width * inv_scale), std::max(1.0f, l.height * inv_scale)};
     const auto to_dip = [&](const D2D1_RECT_F& px) noexcept -> D2D1_RECT_F {

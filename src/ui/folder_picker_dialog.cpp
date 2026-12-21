@@ -612,6 +612,7 @@ public:
         previous_foreground_ = pulse::CapturePickerFallbackForeground(hwnd_);
         PickerProofPhase("show-window-before");
         ShowWindow(hwnd_, layout_settings_.maximized ? SW_SHOWMAXIMIZED : SW_SHOW);
+        picker_glass_.NotifyVisibilityChanged(hwnd_);
         layout_shown_ = true;
         if (NotifyEmbedded(PickerDialogEvent::Shown) != S_OK) FailPaintedEdit(ERROR_FUNCTION_FAILED, "notify-shown");
         PickerProofPhase("show-window-after");
@@ -4628,7 +4629,7 @@ private:
     D2D1_COLOR_F EditForeground() const { return ColorFromRef(EditTextColor(dark_)); }
     D2D1_COLOR_F EditBackground() const { return ColorFromRef(EditBackColor(dark_)); }
     D2D1_COLOR_F EditForegroundFor(HWND edit) const {
-        if (picker_material_ != PickerWindowGlass::Mode::Solid && adaptive_glass_active_ && !IsHighContrast()) {
+        if (picker_material_ != PickerWindowGlass::Mode::Solid && !IsHighContrast()) {
             const float inv_s = 1.0f / std::max(0.1f, scale_);
             const D2D1_SIZE_F win_dip{std::max(1.0f, Width() * inv_s), std::max(1.0f, Height() * inv_s)};
             if (edit == filename_edit_ && chrome_layout_.filename.right > chrome_layout_.filename.left) {
@@ -7027,7 +7028,7 @@ private:
         RefreshChromeLayout();
         if (filename_edit_ && (IsWindowVisible(filename_edit_) != FALSE) != (chrome_.selected_names.empty())) PlaceEdits();
         DrawIncomingDropzone(theme, hc);
-        chrome_.adaptive_ink = adaptive_glass_active_ ? &adaptive_ink_ : nullptr;
+        chrome_.adaptive_ink = (optical && !hc) ? &adaptive_ink_ : nullptr;
         chrome_.adaptive_hint_light = adaptive_hint_light_;
         chrome_.optical_glass = optical;
         chrome_.out_filename_scrim = &filename_scrim_;
@@ -10587,9 +10588,15 @@ private:
             Relayout();
             return 0;
         }
+        case WM_SHOWWINDOW:
+            if (wparam != FALSE) picker_glass_.NotifyVisibilityChanged(hwnd_);
+            break;
         case WM_ACTIVATE:
             if (LOWORD(wparam) == WA_INACTIVE) DismissHover();
             else {
+                if (picker_material_ == PickerWindowGlass::Mode::Live && !adaptive_glass_active_) {
+                    picker_glass_.NotifyVisibilityChanged(hwnd_);
+                }
                 if (std::exchange(tag_editor_opened_, false)) ScheduleTagReload();
                 if (bandizip_reload_pending_) ConsumeBandizipReload(false);
             }
