@@ -14,7 +14,8 @@
 class Jobs {
 public:
     enum class ExtractMode { Smart, Folder, Into };
-    Jobs(const PulseTasksV1& tasks, const PulseStagingV1& staging, pulse::sdk::DispatchQueue& dispatch, Dialogs& dialogs);
+    Jobs(const PulseTasksV1& tasks, const PulseStagingV1& staging, pulse::sdk::DispatchQueue& dispatch, Dialogs& dialogs,
+         pulse::sdk::DiagnosticsClient diagnostics = {});
     ~Jobs();
     // destination: UTF-8 folder. Smart/Folder wrap per ExtractMode; Into writes as is.
     PulseStatus Extract(const std::wstring& archive, const std::string& destination, ExtractMode mode, uint32_t code_page = 0);

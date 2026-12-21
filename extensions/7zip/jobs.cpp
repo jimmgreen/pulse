@@ -19,11 +19,13 @@ struct Jobs::Shared {
     PulseStagingV1 staging;
     pulse::sdk::DispatchQueue& dispatch;
     Dialogs& dialogs;
+    pulse::sdk::DiagnosticsClient diagnostics;
     // Passwords that opened an archive this session, newest first (memory only).
     std::mutex lock;
     std::vector<std::wstring> remembered;
     std::atomic<bool> remember{true};
-    Shared(const PulseStagingV1& api, pulse::sdk::DispatchQueue& queue, Dialogs& dialog) : staging(api), dispatch(queue), dialogs(dialog) {}
+    Shared(const PulseStagingV1& api, pulse::sdk::DispatchQueue& queue, Dialogs& dialog, pulse::sdk::DiagnosticsClient client)
+        : staging(api), dispatch(queue), dialogs(dialog), diagnostics(std::move(client)) {}
     std::vector<std::wstring> Remembered() { std::lock_guard guard(lock); return remember ? remembered : std::vector<std::wstring>{}; }
     void Keep(const std::wstring& password) {
         if (!remember || password.empty()) return;
@@ -49,6 +51,85 @@ std::wstring Wide(const std::string& value) {
     MultiByteToWideChar(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), out.data(), n);
     return out;
 }
+// Runtime log records are limited to 1024 UTF-8 bytes and must not carry control characters.
+void LogEvent(Jobs::Shared& shared, uint32_t level, const char* category, std::string message) noexcept {
+    if (!shared.diagnostics.SupportsLog()) return;
+    try {
+        for (char& c : message)
+            if (static_cast<unsigned char>(c) < 0x20 && c != '\t') c = ' ';
+        if (message.size() > 1000) {
+            message.resize(1000);
+            while (!message.empty() && (static_cast<unsigned char>(message.back()) & 0xC0) == 0x80) message.pop_back();
+        }
+        if (message.empty()) message = "(empty)";
+        (void)shared.diagnostics.Log(level, category, message);
+    } catch (...) {}
+}
+
+const char* StatusName(engine::Status status) noexcept {
+    switch (status) {
+    case engine::Status::Ok: return "ok";
+    case engine::Status::Cancelled: return "cancelled";
+    case engine::Status::NeedPassword: return "need_password";
+    case engine::Status::WrongPassword: return "wrong_password";
+    case engine::Status::Unsupported: return "unsupported";
+    case engine::Status::InvalidArchive: return "invalid_archive";
+    case engine::Status::IoError: return "io_error";
+    case engine::Status::LimitReached: return "limit_reached";
+    case engine::Status::InvalidInput: return "invalid_input";
+    case engine::Status::WorkerCrashed: return "worker_crashed";
+    case engine::Status::WorkerTimedOut: return "worker_timed_out";
+    case engine::Status::WorkerMemoryLimit: return "worker_memory_limit";
+    }
+    return "unknown";
+}
+
+const char* FormatName(engine::Format format) noexcept {
+    switch (format) {
+    case engine::Format::SevenZip: return "7z";
+    case engine::Format::Zip: return "zip";
+    case engine::Format::Tar: return "tar";
+    case engine::Format::TarGz: return "tar.gz";
+    case engine::Format::TarXz: return "tar.xz";
+    case engine::Format::TarBz2: return "tar.bz2";
+    }
+    return "unknown";
+}
+
+const char* ModeName(Jobs::ExtractMode mode) noexcept {
+    switch (mode) {
+    case Jobs::ExtractMode::Smart: return "smart";
+    case Jobs::ExtractMode::Folder: return "folder";
+    case Jobs::ExtractMode::Into: return "into";
+    }
+    return "unknown";
+}
+
+std::string EntryExtension(const std::wstring& name) {
+    std::wstring ext = fs::path(name).extension().wstring();
+    if (!ext.empty() && ext.front() == L'.') ext.erase(ext.begin());
+    std::string text = Utf8(ext);
+    for (char& c : text)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return text.empty() ? "unknown" : text;
+}
+
+std::string CompressContext(const CompressChoice& choice, const std::vector<std::wstring>& sources) {
+    std::string text = "format=";
+    text += FormatName(choice.options.format);
+    text += " level=" + std::to_string(choice.options.level);
+    text += " solid=" + std::string(choice.options.solid ? "1" : "0");
+    text += " items=" + std::to_string(sources.size());
+    if (choice.verify) text += " verify=1";
+    if (choice.separate) text += " separate=1";
+    if (choice.options.volume_size) text += " volume_bytes=" + std::to_string(choice.options.volume_size);
+    return text;
+}
+
+std::string WorkerFields(uint32_t pid, uint64_t peak_bytes) {
+    return " worker_pid=" + std::to_string(pid) + " worker_peak_mb=" + std::to_string(peak_bytes / (1024 * 1024));
+}
+
 // "a.tar.gz" -> "a", "a.7z.001" -> "a", "a.part1.rar" -> "a".
 std::wstring ArchiveStem(const std::wstring& file_name) {
     std::wstring stem = file_name;
@@ -420,8 +501,9 @@ engine::AskPassword PasswordPrompt(Jobs::Shared& shared, const std::wstring& arc
 }
 } // namespace
 
-Jobs::Jobs(const PulseTasksV1& tasks, const PulseStagingV1& staging, pulse::sdk::DispatchQueue& dispatch, Dialogs& dialogs)
-    : tasks_(tasks), shared_(std::make_shared<Shared>(staging, dispatch, dialogs)) {}
+Jobs::Jobs(const PulseTasksV1& tasks, const PulseStagingV1& staging, pulse::sdk::DispatchQueue& dispatch, Dialogs& dialogs,
+           pulse::sdk::DiagnosticsClient diagnostics)
+    : tasks_(tasks), shared_(std::make_shared<Shared>(staging, dispatch, dialogs, std::move(diagnostics))) {}
 Jobs::~Jobs() = default;  // the host drains task workers before plugin destroy
 void Jobs::CancelAll() { tasks_.CancelAll(); }
 void Jobs::RememberPasswords(bool on) {
@@ -449,10 +531,29 @@ PulseStatus Jobs::Extract(const std::wstring& archive, const std::string& destin
             report.Step(1, text::Get(T::NoteUnpack));
             const std::function<bool()> cancelled = [&] { return cancel->load() || task.cancelled(task.context) != 0; };
             const std::vector<std::pair<std::string, std::string>> retry{{"retry", text::Get(T::ActionRetry)}};
+            engine::ExtractResult result;
+            const std::string log_context = "mode=" + std::string(ModeName(mode)) + " ext=" + EntryExtension(name);
+            LogEvent(*shared, PULSE_LOG_INFO, "7zip.extract", "start " + log_context);
+            const auto log_end = [&](uint32_t level, const char* outcome, const engine::ExtractResult* value, std::string detail = {}) {
+                std::string line = "end outcome=";
+                line += outcome;
+                line += " " + log_context;
+                if (value) {
+                    line += " status=" + std::string(StatusName(value->status));
+                    line += " files=" + std::to_string(value->files) + " bytes=" + std::to_string(value->bytes);
+                    if (value->skipped_links) line += " skipped_links=" + std::to_string(value->skipped_links);
+                    line += WorkerFields(value->worker_pid, value->worker_peak_bytes);
+                    if (detail.empty()) detail = value->error;
+                }
+                line += " elapsed_ms=" + std::to_string(GetTickCount64() - started);
+                if (!detail.empty()) line += " error=" + detail;
+                LogEvent(*shared, level, "7zip.extract", std::move(line));
+            };
             Stage stage(shared->staging);
             if (!stage.Create(destination)) {
                 report.Explain({}, {}, retry);
                 stage.ReportCreateFailure(report);
+                log_end(PULSE_LOG_ERROR, "failed", nullptr, "stage.create failed");
                 return PULSE_TASK_FAILED;
             }
             const fs::path root(stage.Path());
@@ -462,7 +563,6 @@ PulseStatus Jobs::Extract(const std::wstring& archive, const std::string& destin
             const auto ask = PasswordPrompt(*shared, archive, cancelled, passwords, true);
             auto budget = engine::DefaultExtractBudget();
             budget.zip_code_page = code_page;
-            engine::ExtractResult result;
             for (size_t attempt = 0; attempt < passwords.Attempts(); ++attempt) {
                 ClearFolder(root);
                 std::error_code ec;
@@ -473,8 +573,10 @@ PulseStatus Jobs::Extract(const std::wstring& archive, const std::string& destin
                 passwords.Failed();
             }
             // Closing the password box is the user's cancel, not a failure to report.
-            if (result.status == engine::Status::Cancelled || result.status == engine::Status::NeedPassword || cancelled())
+            if (result.status == engine::Status::Cancelled || result.status == engine::Status::NeedPassword || cancelled()) {
+                log_end(PULSE_LOG_WARN, "cancelled", &result);
                 return PULSE_TASK_CANCELLED;
+            }
             if (result.status != engine::Status::Ok) {
                 ClearFolder(root);
                 const bool password = result.status == engine::Status::WrongPassword;
@@ -490,6 +592,7 @@ PulseStatus Jobs::Extract(const std::wstring& archive, const std::string& destin
                                : retry);
                 report.Log(Diagnostics(result.error));
                 report.Fail(Headline(result.status, result.error));
+                log_end(PULSE_LOG_ERROR, "failed", &result);
                 return PULSE_TASK_FAILED;
             }
             if (passwords.from_user && passwords.keep) shared->Keep(passwords.last);
@@ -505,11 +608,16 @@ PulseStatus Jobs::Extract(const std::wstring& archive, const std::string& destin
                     for (const auto& item : items)
                         if (!MoveFileExW(item.c_str(), (root / folder / item.filename()).c_str(), 0)) {
                             report.Fail(text::Get(T::ErrIo) + Utf8(item.filename().wstring()));
+                            log_end(PULSE_LOG_ERROR, "failed", &result, "MoveFileExW(smart folder) failed");
                             return PULSE_TASK_FAILED;
                         }
                 }
             }
-            if (fs::is_empty(root)) { report.Note(text::Get(T::TestOk), 100); return PULSE_TASK_COMPLETED; }
+            if (fs::is_empty(root)) {
+                report.Note(text::Get(T::TestOk), 100);
+                log_end(PULSE_LOG_INFO, "ok", &result);
+                return PULSE_TASK_COMPLETED;
+            }
             {
                 // What lands in the destination: one top-level folder is named, anything else is
                 // the destination folder itself (a conflict rename may still change the name).
@@ -535,7 +643,16 @@ PulseStatus Jobs::Extract(const std::wstring& archive, const std::string& destin
                     shared->dialogs.SaveAfterExtraction(pending);
                 });
             }
-            if (outcome == PULSE_TASK_COMPLETED) report.Note({}, 100);
+            if (outcome == PULSE_TASK_COMPLETED) {
+                report.Note({}, 100);
+                log_end(PULSE_LOG_INFO, "ok", &result);
+            } else if (outcome == PULSE_TASK_PARTIAL) {
+                log_end(PULSE_LOG_WARN, "partial", &result);
+            } else if (outcome == PULSE_TASK_CANCELLED) {
+                log_end(PULSE_LOG_WARN, "cancelled", &result);
+            } else {
+                log_end(PULSE_LOG_ERROR, "failed", &result, "stage.commit failed");
+            }
             return outcome;
         },
         [cancel](PulseTaskId) { cancel->store(true); }, &id);
@@ -636,10 +753,28 @@ PulseStatus Jobs::Compress(const std::vector<std::wstring>& sources, const std::
             report.Step(0, text::Get(T::NoteCompress));
             const std::function<bool()> cancelled = [&] { return cancel->load() || task.cancelled(task.context) != 0; };
             const std::vector<std::pair<std::string, std::string>> retry{{"retry", text::Get(T::ActionRetry)}};
+            const std::string log_context = CompressContext(choice, sources);
+            LogEvent(*shared, PULSE_LOG_INFO, "7zip.compress", "start " + log_context);
+            const auto log_end = [&](uint32_t level, const char* outcome, const engine::CreateResult* value, std::string detail = {}) {
+                std::string line = "end outcome=";
+                line += outcome;
+                line += " " + log_context;
+                if (value) {
+                    line += " status=" + std::string(StatusName(value->status));
+                    line += " files=" + std::to_string(value->files) + " bytes=" + std::to_string(value->bytes);
+                    if (value->skipped) line += " skipped=" + std::to_string(value->skipped);
+                    line += WorkerFields(value->worker_pid, value->worker_peak_bytes);
+                    if (detail.empty()) detail = value->error;
+                }
+                line += " elapsed_ms=" + std::to_string(GetTickCount64() - started);
+                if (!detail.empty()) line += " error=" + detail;
+                LogEvent(*shared, level, "7zip.compress", std::move(line));
+            };
             Stage stage(shared->staging);
             if (!stage.Create(destination)) {
                 report.Explain({}, {}, retry);
                 stage.ReportCreateFailure(report);
+                log_end(PULSE_LOG_ERROR, "failed", nullptr, "stage.create failed");
                 return PULSE_TASK_FAILED;
             }
             const auto batch = pulse::seven_zip::CreateBatch(sources, stage.Path(), choice, cancelled,
@@ -654,12 +789,16 @@ PulseStatus Jobs::Compress(const std::vector<std::wstring>& sources, const std::
                     report.Note(prefix + label, static_cast<uint32_t>(ticks * 88 / (count * step * 100)));
                 });
             const auto& result = batch.created;
-            if (result.status == engine::Status::Cancelled || cancelled()) return PULSE_TASK_CANCELLED;
+            if (result.status == engine::Status::Cancelled || cancelled()) {
+                log_end(PULSE_LOG_WARN, "cancelled", &result);
+                return PULSE_TASK_CANCELLED;
+            }
             if (result.status != engine::Status::Ok) {
                 report.Explain(batch.checking ? text::Get(T::ArchiveBatchCheckFailed) :
                                IsWorkerFault(result.status) ? text::Get(T::DetailWorkerIsolated) : std::string{}, {}, retry);
                 report.Log(Diagnostics(result.error));
                 report.Fail((choice.separate ? Utf8(batch.current) + " · " : "") + Headline(result.status, result.error));
+                log_end(PULSE_LOG_ERROR, "failed", &result);
                 return PULSE_TASK_FAILED;
             }
             report.Result(choice.separate ? text::Format(T::ArchiveBatchDone, std::to_string(sources.size()))
@@ -672,7 +811,16 @@ PulseStatus Jobs::Compress(const std::vector<std::wstring>& sources, const std::
                 report.Fail(text::Format(T::ErrSkipped, std::to_string(result.skipped)));
                 outcome = PULSE_TASK_PARTIAL;
             }
-            if (outcome == PULSE_TASK_COMPLETED) report.Note({}, 100);
+            if (outcome == PULSE_TASK_COMPLETED) {
+                report.Note({}, 100);
+                log_end(PULSE_LOG_INFO, "ok", &result);
+            } else if (outcome == PULSE_TASK_PARTIAL) {
+                log_end(PULSE_LOG_WARN, "partial", &result);
+            } else if (outcome == PULSE_TASK_CANCELLED) {
+                log_end(PULSE_LOG_WARN, "cancelled", &result);
+            } else {
+                log_end(PULSE_LOG_ERROR, "failed", &result, "stage.commit failed");
+            }
             return outcome;
         },
         [cancel](PulseTaskId) { cancel->store(true); }, &id);
