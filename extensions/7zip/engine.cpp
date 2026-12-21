@@ -298,9 +298,12 @@ class FileOut final : public IOutStream, public RefCounted<FileOut> {
     BudgetTracker* tracker_ = nullptr;
     std::wstring volume_dir_;
     uint64_t position_ = 0, max_extent_ = 0, written_calls_ = 0, charged_ = 0;
+    DWORD write_error_ = 0, flush_error_ = 0;
 public:
     FileOut(HANDLE file, const Cancelled& cancelled, BudgetTracker* tracker = nullptr, std::wstring volume_dir = {})
         : file_(file), cancelled_(cancelled), tracker_(tracker), volume_dir_(std::move(volume_dir)) {}
+    DWORD WriteError() const noexcept { return write_error_; }
+    DWORD FlushError() const noexcept { return flush_error_; }
     ~FileOut() override { AbortClose(); }
     void AbortClose() noexcept {
         if (file_ != INVALID_HANDLE_VALUE) {
@@ -311,6 +314,7 @@ public:
     bool Close() {
         if (file_ == INVALID_HANDLE_VALUE) return false;
         const bool ok = FlushFileBuffers(file_) != FALSE;
+        if (!ok) flush_error_ = GetLastError();
         CloseHandle(file_);
         file_ = INVALID_HANDLE_VALUE;
         return ok;
@@ -345,12 +349,19 @@ public:
             charged_ = desired;
         }
         DWORD done = 0;
-        if (!WriteFile(file_, data, size, &done, nullptr)) return HRESULT_FROM_WIN32(GetLastError());
+        if (!WriteFile(file_, data, size, &done, nullptr)) {
+            write_error_ = GetLastError();
+            return HRESULT_FROM_WIN32(write_error_);
+        }
         position_ += done;
         written_calls_ = SaturatingAdd(written_calls_, done);
         max_extent_ = std::max(max_extent_, position_);
         if (written) *written = done;
-        return done == size ? S_OK : STG_E_WRITEFAULT;
+        if (done != size) {
+            if (!write_error_) write_error_ = ERROR_WRITE_FAULT;
+            return STG_E_WRITEFAULT;
+        }
+        return S_OK;
     }
     HRESULT STDMETHODCALLTYPE Seek(Int64 offset, UInt32 origin, UInt64* position) noexcept override {
         if (file_ == INVALID_HANDLE_VALUE) return E_ABORT;
@@ -393,19 +404,25 @@ class VolumesOut final : public IOutStream, public RefCounted<VolumesOut> {
     uint64_t volume_, position_ = 0, length_ = 0;
     std::vector<HANDLE> files_;
     const Cancelled& cancelled_;
+    DWORD write_error_ = 0, flush_error_ = 0;
     HANDLE Volume(size_t index) {
         while (files_.size() <= index) {
             wchar_t suffix[16];
             swprintf_s(suffix, L".%03zu", files_.size() + 1);
             HANDLE file = CreateFileW(LongPath(base_ + suffix).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
                                       CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-            if (file == INVALID_HANDLE_VALUE) return INVALID_HANDLE_VALUE;
+            if (file == INVALID_HANDLE_VALUE) {
+                write_error_ = GetLastError();
+                return INVALID_HANDLE_VALUE;
+            }
             files_.push_back(file);
         }
         return files_[index];
     }
 public:
     std::vector<std::wstring> names;
+    DWORD WriteError() const noexcept { return write_error_; }
+    DWORD FlushError() const noexcept { return flush_error_; }
     VolumesOut(std::wstring base, uint64_t volume, const Cancelled& cancelled)
         : base_(std::move(base)), volume_(volume), cancelled_(cancelled) {}
     ~VolumesOut() override { for (HANDLE file : files_) CloseHandle(file); }
@@ -413,7 +430,8 @@ public:
         bool ok = true;
         names.clear();
         for (size_t i = 0; i < files_.size(); ++i) {
-            ok = FlushFileBuffers(files_[i]) && ok;
+            if (!FlushFileBuffers(files_[i]) && !flush_error_) flush_error_ = GetLastError();
+            ok = flush_error_ == 0 && ok;
             CloseHandle(files_[i]);
             wchar_t suffix[16];
             swprintf_s(suffix, L".%03zu", i + 1);
@@ -440,12 +458,15 @@ public:
             const uint64_t offset = position_ % volume_;
             const UInt32 chunk = static_cast<UInt32>(std::min<uint64_t>(size - total, volume_ - offset));
             HANDLE file = Volume(index);
-            if (file == INVALID_HANDLE_VALUE) return HRESULT_FROM_WIN32(GetLastError());
+            if (file == INVALID_HANDLE_VALUE) return HRESULT_FROM_WIN32(write_error_ ? write_error_ : GetLastError());
             LARGE_INTEGER move{};
             move.QuadPart = static_cast<LONGLONG>(offset);
             DWORD done = 0;
-            if (!SetFilePointerEx(file, move, nullptr, FILE_BEGIN) || !WriteFile(file, bytes + total, chunk, &done, nullptr) || done != chunk)
-                return HRESULT_FROM_WIN32(GetLastError());
+            if (!SetFilePointerEx(file, move, nullptr, FILE_BEGIN) || !WriteFile(file, bytes + total, chunk, &done, nullptr) || done != chunk) {
+                write_error_ = GetLastError();
+                if (!write_error_) write_error_ = ERROR_WRITE_FAULT;
+                return HRESULT_FROM_WIN32(write_error_);
+            }
             total += chunk;
             position_ += chunk;
             length_ = std::max(length_, position_);
@@ -468,7 +489,10 @@ public:
             FILE_END_OF_FILE_INFO info{};
             info.EndOfFile.QuadPart = i + 1 < keep ? static_cast<LONGLONG>(volume_)
                 : i + 1 == keep ? static_cast<LONGLONG>(size - volume_ * i) : 0;
-            if (!SetFileInformationByHandle(files_[i], FileEndOfFileInfo, &info, sizeof(info))) return HRESULT_FROM_WIN32(GetLastError());
+            if (!SetFileInformationByHandle(files_[i], FileEndOfFileInfo, &info, sizeof(info))) {
+                write_error_ = GetLastError();
+                return HRESULT_FROM_WIN32(write_error_);
+            }
         }
         return S_OK;
     }
@@ -1246,6 +1270,18 @@ class Update final : public IArchiveUpdateCallback, public ICryptoGetTextPasswor
     const Cancelled& cancelled_;
     const Report& report_;
     Progress progress_;
+    mutable std::mutex failure_lock_;
+    const std::wstring* failed_source_ = nullptr;
+    DWORD failed_source_code_ = 0;
+    void RecordSourceFailure(const std::wstring& path, DWORD code) noexcept {
+        try {
+            std::lock_guard<std::mutex> lock(failure_lock_);
+            if (!failed_source_) {
+                failed_source_ = &path;
+                failed_source_code_ = code;
+            }
+        } catch (...) {}
+    }
 public:
     Update(const std::vector<Item>& items, const std::wstring& password, uint64_t total, const Cancelled& cancelled, const Report& report)
         : items_(items), password_(password), cancelled_(cancelled), report_(report) {
@@ -1294,6 +1330,14 @@ public:
         }
         return S_OK;
     }
+    bool SourceFailure(const std::wstring*& path, DWORD& code) const noexcept {
+        try {
+            std::lock_guard<std::mutex> lock(failure_lock_);
+            path = failed_source_;
+            code = failed_source_code_;
+            return failed_source_ != nullptr;
+        } catch (...) { return false; }
+    }
     HRESULT STDMETHODCALLTYPE GetStream(UInt32 index, ISequentialInStream** stream) noexcept override {
         if (!stream || index >= items_.size()) return E_INVALIDARG;
         *stream = nullptr;
@@ -1302,7 +1346,11 @@ public:
         if (item.dir) return S_OK;
         HANDLE file = CreateFileW(LongPath(item.path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
                                   FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-        if (file == INVALID_HANDLE_VALUE) return HRESULT_FROM_WIN32(GetLastError());
+        if (file == INVALID_HANDLE_VALUE) {
+            const DWORD code = GetLastError();
+            RecordSourceFailure(item.path, code);
+            return HRESULT_FROM_WIN32(code);
+        }
         try { *stream = new ItemIn(file, cancelled_); } catch (...) { CloseHandle(file); return E_OUTOFMEMORY; }
         return S_OK;
     }
@@ -1353,6 +1401,10 @@ std::string ArchiveIoError(const char* operation, DWORD code) {
     return std::string(operation) + " (Win32 error " + std::to_string(code) + ")";
 }
 
+std::string Win32Suffix(DWORD code) {
+    return " (Win32 error " + std::to_string(code) + ")";
+}
+
 // Read the limit actually enforced on this worker. This keeps the existing
 // request format and does not let archive metadata choose the job limit.
 uint64_t EncoderBudget() noexcept {
@@ -1398,10 +1450,13 @@ Status Write(const std::wstring& handler_name, const std::vector<Item>& items, u
     std::unique_ptr<Update, ComRelease<Update>> callback(new Update(items, password, total, cancelled, report));
     HRESULT updated = E_FAIL;
     bool closed = false;
+    DWORD output_error = 0, flush_error = 0;
     if (volume) {
         std::unique_ptr<VolumesOut, ComRelease<VolumesOut>> out(new VolumesOut(target, volume, cancelled));
         updated = archive->UpdateItems(out.get(), static_cast<UInt32>(items.size()), callback.get());
         closed = out->Close();
+        if (updated != S_OK) output_error = out->WriteError();
+        if (!closed) flush_error = out->FlushError();
         outputs.insert(outputs.end(), out->names.begin(), out->names.end());
     } else {
         HANDLE file = CreateFileW(LongPath(target).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -1412,18 +1467,29 @@ Status Write(const std::wstring& handler_name, const std::vector<Item>& items, u
         std::unique_ptr<FileOut, ComRelease<FileOut>> out(new FileOut(file, cancelled));
         updated = archive->UpdateItems(out.get(), static_cast<UInt32>(items.size()), callback.get());
         closed = out->Close();
+        if (updated != S_OK) output_error = out->WriteError();
+        if (!closed) flush_error = out->FlushError();
         outputs.push_back(target);
     }
     if (IsCancelled(cancelled)) return Status::Cancelled;
     if (updated != S_OK) {
-        char detail[80]{};
+        char detail[96]{};
         std::snprintf(detail, sizeof(detail), "7-Zip UpdateItems (HRESULT 0x%08lX)", static_cast<unsigned long>(updated));
         error = detail;
+        const std::wstring* failed_source = nullptr;
+        DWORD source_code = 0;
+        if (callback->SourceFailure(failed_source, source_code) && failed_source)
+            error += " cannot read " + Narrow(*failed_source) + Win32Suffix(source_code);
+        else if (output_error)
+            error += " cannot write " + Narrow(target) + Win32Suffix(output_error);
         if (updated == E_OUTOFMEMORY || updated == HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY) ||
             updated == HRESULT_FROM_WIN32(ERROR_COMMITMENT_LIMIT)) return Status::WorkerMemoryLimit;
         return Status::IoError;
     }
-    if (!closed) { error = "FlushFileBuffers(archive) failed"; return Status::IoError; }
+    if (!closed) {
+        error = flush_error ? ArchiveIoError("FlushFileBuffers(archive)", flush_error) : "FlushFileBuffers(archive) failed";
+        return Status::IoError;
+    }
     return Status::Ok;
 }
 
