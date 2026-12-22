@@ -1,125 +1,95 @@
 #pragma once
 #include "operation_receipt.h"
+#include "interactive_links.h"
 #include "../common/path_utils.h"
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
-#include <string_view>
 #include <unordered_map>
 #include <vector>
 
 namespace pulse::ops::receipt {
 
-// Reconciles ChangeTime across sibling NTFS hard links deleted in the same
-// batch. Removing or renaming one link updates the shared MFT ChangeTime;
-// after each confirmed own mutation, probe one surviving sibling (amortized
-// O(1) across the batch) and rebase the remaining siblings only when its
-// identity and content still match the pre-batch snapshot.
+// Keep a read handle across disposition/rename and the final ChangeTime read.
+// Attribute-only opens do not exclude writers. FILE_SHARE_DELETE lets the
+// backend remove this name while the guard continues to identify the file.
 class LinkRebase {
 public:
     LinkRebase(const Snapshot& base, const std::vector<std::wstring>& sources) : base_(base) {
         if (!base_ || sources.size() < 2) return;
-
-        struct Bucket {
-            size_t first = 0;
-            std::vector<size_t> rest;
-        };
-        std::unordered_map<FileId, Bucket, FileIdHash> buckets;
-        buckets.reserve(sources.size());
-
+        std::unordered_map<FileId, size_t, FileIdHash> first;
+        first.reserve(sources.size());
         for (size_t i = 0; i < sources.size(); ++i) {
-            const Version* version = receipt::Find(base_, sources[i]);
+            const auto& path = sources[i];
+            const Version* version = receipt::Find(base_, path);
             if (!version || !version->Valid() || version->Directory() ||
-                (version->attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-                continue;
-            }
+                (version->attributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
             const FileId id{version->volume, version->high, version->low};
-            auto [it, inserted] = buckets.try_emplace(id, Bucket{i, {}});
-            if (!inserted) it->second.rest.push_back(i);
-        }
-
-        for (const auto& [id, bucket] : buckets) {
-            (void)id;
-            if (bucket.rest.empty()) continue;
-
-            Group group;
-            std::unordered_map<std::wstring, size_t> dedup_to_member;
-            std::vector<std::pair<size_t, size_t>> source_bindings;
-            source_bindings.reserve(1 + bucket.rest.size());
-
-            const auto add_index = [&](size_t source_index) {
-                const std::wstring& path = sources[source_index];
-                const std::wstring key = NormalizeDedupKey(path);
-                auto [it, inserted] = dedup_to_member.try_emplace(key, group.members.size());
-                if (inserted) {
-                    const Version* version = receipt::Find(base_, path);
-                    if (!version) return;
-                    group.members.push_back(Member{path, *version, *version, false, false});
-                }
-                source_bindings.emplace_back(source_index, it->second);
-            };
-
-            add_index(bucket.first);
-            for (const size_t idx : bucket.rest) add_index(idx);
-            if (group.members.size() < 2) continue;
-
-            const size_t group_index = groups_.size();
-            groups_.push_back(std::move(group));
-            for (const auto& [source_index, member_index] : source_bindings) {
-                lookup_.try_emplace(sources[source_index], MemberRef{group_index, member_index});
-            }
+            const auto [it, inserted] = first.try_emplace(id, i);
+            if (inserted) continue;
+            const auto& prior = sources[it->second];
+            // A snapshot taken across a concurrent change can contain two
+            // versions of one file. Never rebase a stale member onto a newer one.
+            if (!version->Same(*receipt::Find(base_, prior)) || SameName(prior, path)) continue;
+            const auto [entry, added] = lookup_.try_emplace(prior, groups_.size());
+            if (added) groups_.push_back(Group{*version, {prior}});
+            const size_t group = entry->second;
+            if (lookup_.try_emplace(path, group).second) groups_[group].members.push_back(path);
         }
     }
-
-    LinkRebase(const LinkRebase&) = delete;
-    LinkRebase& operator=(const LinkRebase&) = delete;
 
     bool Active() const noexcept { return !groups_.empty(); }
 
-    const Version* Find(const std::wstring& path) {
-        if (!Active()) return receipt::Find(base_, path);
+    const Version* Find(const std::wstring& path) const {
         const auto it = lookup_.find(path);
-        if (it == lookup_.end()) return receipt::Find(base_, path);
-
-        Group& group = groups_[it->second.group];
-        Member& member = group.members[it->second.member];
-        if (member.probe_rejected) {
-            member.effective = member.original;
-            return &member.effective;
-        }
-        if (group.has_rebased) {
-            member.effective = member.original;
-            member.effective.changed = group.rebased_changed;
-            if (group.rebased_readonly) member.effective.attributes |= FILE_ATTRIBUTE_READONLY;
-            else member.effective.attributes &= ~FILE_ATTRIBUTE_READONLY;
-        }
-        return &member.effective;
+        return it == lookup_.end() ? receipt::Find(base_, path) : &groups_[it->second].expected;
     }
 
-    void AfterOwnMutation(const std::wstring& path) {
-        if (!Active()) return;
+    const Version* Updated(const std::wstring& path) const {
+        const auto it = lookup_.find(path);
+        if (it == lookup_.end() || !groups_[it->second].updated) return nullptr;
+        return &groups_[it->second].expected;
+    }
+
+    void Begin(const std::wstring& path, bool recycle = false) {
+        guard_.reset();
         const auto it = lookup_.find(path);
         if (it == lookup_.end()) return;
-
-        Group& group = groups_[it->second.group];
-        group.members[it->second.member].mutated = true;
-
-        while (group.probe_cursor < group.members.size()) {
-            Member& candidate = group.members[group.probe_cursor];
-            if (candidate.mutated || candidate.probe_rejected) {
-                ++group.probe_cursor;
-                continue;
-            }
-            const Version actual = receipt::Read(candidate.path);
-            if (candidate.original.SameIdentityAndContent(actual)) {
-                group.rebased_changed = actual.changed;
-                group.rebased_readonly = (actual.attributes & FILE_ATTRIBUTE_READONLY) != 0;
-                group.has_rebased = true;
-                break;
-            }
-            candidate.probe_rejected = true;
-            ++group.probe_cursor;
+        auto& group = groups_[it->second];
+        // Opening the name being deleted delays its final ChangeTime update
+        // until that handle closes. Pin a different name while it still exists.
+        for (size_t i = group.next; i < group.members.size(); ++i) {
+            const auto& sibling = group.members[i];
+            if (sibling == path) continue;
+            guard_.emplace(sibling, FILE_READ_DATA, FILE_SHARE_READ | FILE_SHARE_DELETE);
+            if (*guard_ && group.expected.Same(guard_->Read())) return;
+            guard_.reset();
+            if (i == group.next) ++group.next;
         }
+        // The last rename must still update the versions of earlier payloads.
+        if (recycle) {
+            guard_.emplace(path, FILE_READ_DATA, FILE_SHARE_READ | FILE_SHARE_DELETE);
+            if (!*guard_ || !group.expected.Same(guard_->Read())) guard_.reset();
+        }
+    }
+
+    bool Finish(const std::wstring& path, const std::vector<std::wstring>& completed) {
+        const bool confirmed = completed.size() == 1 && completed.front() == path;
+        if (!guard_) return confirmed;
+        const auto it = lookup_.find(path);
+        if (confirmed && it != lookup_.end()) {
+            auto& group = groups_[it->second];
+            // Keep failed members available as guards for later deletions and retries.
+            if (group.next < group.members.size() && group.members[group.next] == path) ++group.next;
+            const Version after = guard_->Read();
+            if (group.expected.SameIdentityAndContent(after)) {
+                group.expected = after;
+                group.updated = true;
+            }
+        }
+        guard_.reset();
+        return confirmed;
     }
 
 private:
@@ -141,41 +111,33 @@ private:
         }
     };
 
-    struct Member {
-        std::wstring path;
-        Version original;
-        Version effective;
-        bool mutated = false;
-        bool probe_rejected = false;
-    };
+    static bool SameName(const std::wstring& a, const std::wstring& b) {
+        if (a == b) return true;
+        const auto normalize = [](const std::wstring& raw) {
+            auto key = pulse::path::StripExtendedPathPrefix(raw);
+            for (auto& c : key) if (c == L'/') c = L'\\';
+            while (key.size() > 3 && key.back() == L'\\') key.pop_back();
+            return key;
+        };
+        const auto left = normalize(a), right = normalize(b);
+        if (left == right) return true;
+        if (pulse::path::FoldedKey(left) != pulse::path::FoldedKey(right)) return false;
+        // Only probe ambiguous spellings. NTFS directories can be case-sensitive.
+        const auto name = ResolveInteractiveLink(ApiPath(a));
+        return !name.empty() && name == ResolveInteractiveLink(ApiPath(b));
+    }
 
     struct Group {
-        std::vector<Member> members;
-        size_t probe_cursor = 0;
-        LONGLONG rebased_changed = 0;
-        bool rebased_readonly = false;
-        bool has_rebased = false;
+        Version expected;
+        std::vector<std::wstring> members;
+        size_t next = 0;
+        bool updated = false;
     };
-
-    struct MemberRef {
-        size_t group = 0;
-        size_t member = 0;
-    };
-
-    static std::wstring NormalizeDedupKey(std::wstring_view raw) {
-        std::wstring normalized = pulse::path::StripExtendedPathPrefix(raw);
-        for (wchar_t& ch : normalized) {
-            if (ch == L'/') ch = L'\\';
-        }
-        while (normalized.size() > 3 && normalized.back() == L'\\') {
-            normalized.pop_back();
-        }
-        return pulse::path::FoldedKey(normalized);
-    }
 
     Snapshot base_;
     std::vector<Group> groups_;
-    std::unordered_map<std::wstring, MemberRef> lookup_;
+    std::unordered_map<std::wstring, size_t> lookup_;
+    std::optional<File> guard_;
 };
 
 } // namespace pulse::ops::receipt

@@ -299,13 +299,16 @@ int wmain() {
             bool all_ok = true;
             for (const auto& source : sources) {
                 const auto* expected = rebase.Find(source);
+                rebase.Begin(source, true);
                 RecyclePair pair;
                 const auto moved = native_recycle::RecycleItemNative(source, 1024 * 1024, cancel, {}, false,
                                                                      bin.wstring(), {}, expected, &pair);
                 const bool ok = expected && moved.handled && SUCCEEDED(moved.hr) && moved.mutated &&
                     pair.Valid() && fs::exists(pair.payload) && fs::exists(pair.index) && !fs::exists(source);
                 all_ok = all_ok && ok;
-                if (moved.mutated) rebase.AfterOwnMutation(source);
+                ShellTransferResult transfer;
+                RecordNativeRecycle(moved, false, source, transfer);
+                rebase.Finish(source, transfer.sources);
                 if (pair.Valid()) pairs.push_back(std::move(pair));
             }
             check(all_ok && pairs.size() == 3,
@@ -313,6 +316,24 @@ int wmain() {
             for (const auto& pair : pairs) SetFileAttributesW(pair.payload.c_str(), FILE_ATTRIBUTE_NORMAL);
         }
     }
+    // On a failed purge or undo only touch exact payloads returned by this
+    // worker. Check both the original path in $I and the fixture's file ID.
+    const auto cleanup_payload = [&](const std::wstring& original_path, const std::wstring& payload,
+                                     const receipt::Snapshot& snapshot) {
+        const auto* before = receipt::Find(snapshot, original_path);
+        if (!before || payload.empty()) return false;
+        const auto pos = payload.find_last_of(L"\\/");
+        if (pos == std::wstring::npos || payload.compare(pos + 1, 2, L"$R")) return false;
+        auto index = payload;
+        index[pos + 2] = L'I';
+        if (!fs::exists(payload) && !fs::exists(index)) return true;
+        const RecyclePair pair{original_path, payload, index, receipt::Read(payload), receipt::Read(index)};
+        pulse::recycle::IndexRecord record;
+        if (!pair.Valid() || !before->SameIdentityAndContent(pair.data) ||
+            !pulse::recycle::ReadIndex(index, record) || record.original_path != original_path) return false;
+        bool removed = false;
+        return PurgeRecyclePair(pair, removed) == ERROR_SUCCESS && removed;
+    };
     if (RecycleBinAvailable(root.wstring()) && !ReadRecycleBinLimits(root.wstring()).disabled) {
         // 2b. Real Recycle Bin delete of 3 read-only hard links through OpsManager (handle-bound via delete_report).
         const auto links = make_hard_links(L"hl_bin", 3, true);
@@ -320,33 +341,52 @@ int wmain() {
         if (links.size() == 3) {
             OpsManager worker;
             worker.Start([] {}, false);
+            native_recycle::EnableBackgroundQuotaCompaction(false);
             auto report = std::make_shared<DeleteReport>();
             OpRequest req;
             req.type = OpType::RecycleDelete;
             req.sources = to_strings(links);
-            req.source_versions = receipt::Capture(req.sources);
+            const auto standalone = root / L"unrelated-in-batch.txt";
+            put(standalone);
+            req.sources.insert(req.sources.begin() + 1, standalone.wstring());
+            const auto captured = receipt::Capture(req.sources);
+            req.source_versions = captured;
             req.delete_report = report;
             Sleep(25);
             const auto task = worker.Submit(std::move(req));
             const auto final = wait_task(worker, task);
             const auto wait_report = GetTickCount64();
             while (!report->ready.load() && GetTickCount64() - wait_report < 5000) Sleep(5);
-            worker.Stop();
+            if (!report->ready.load()) worker.Stop();
             const bool recycled_all = task && final && final->phase == OpPhase::Completed &&
-                final->completed_items == 3 && final->failed_items == 0 &&
-                report->completed.size() == 3 && report->pairs.size() == 3 &&
+                final->completed_items == 4 && final->failed_items == 0 && !fs::exists(standalone) &&
+                report->completed.size() == 4 && report->pairs.size() == 4 &&
                 !fs::exists(links[0]) && !fs::exists(links[1]) && !fs::exists(links[2]);
             check(recycled_all, "real recycle bin batch delete (handle-bound) recycles all 3 read-only hard links");
-            bool cleaned = true;
-            for (auto pair : report->pairs) {
-                const auto actual = receipt::Read(pair.payload);
-                if (pair.data.SameIdentityAndContent(actual)) pair.data.changed = actual.changed;
-                bool pair_mutated = false;
-                const DWORD err = PurgeRecyclePair(pair, pair_mutated);
-                cleaned = cleaned && err == ERROR_SUCCESS && pair_mutated &&
-                    !fs::exists(pair.payload) && !fs::exists(pair.index);
+            OpRequest purge;
+            purge.type = OpType::RealDelete;
+            purge.purge_batch = report;
+            auto versions = std::make_shared<receipt::Sources>();
+            bool fresh = report->CanPurge();
+            for (const auto& pair : report->pairs) {
+                fresh = fresh && pair.data.Same(receipt::Read(pair.payload));
+                purge.sources.push_back(pair.payload);
+                versions->emplace(pair.payload, pair.data);
             }
-            check(cleaned, "real recycle bin pairs created by hard-link test are cleanly purged");
+            check(fresh, "all published payload versions match before purge");
+            purge.source_versions = std::move(versions);
+            Sleep(25);
+            const auto purge_task = fresh ? worker.Submit(std::move(purge)) : 0;
+            const auto purged = purge_task ? wait_task(worker, purge_task) : std::optional<OpStatus>{};
+            worker.Stop();
+            check(purged && purged->phase == OpPhase::Completed && purged->completed_items == 4 &&
+                  purged->failed_items == 0 && std::all_of(report->pairs.begin(), report->pairs.end(),
+                      [](const RecyclePair& pair) { return !fs::exists(pair.payload) && !fs::exists(pair.index); }),
+                  "production purge removes three hard links and an independent pair using unmodified receipts");
+            for (const auto& pair : report->pairs) {
+                if (fs::exists(pair.payload) || fs::exists(pair.index))
+                    check(cleanup_payload(pair.original, pair.payload, captured), "clean up exact residual test pair");
+            }
         }
         // 2c. Ordinary user Recycle Bin delete (no delete_report, MoveFileExW path) of 3 read-only hard links + Undo.
         const auto user_links = make_hard_links(L"hl_user_bin", 3, true);
@@ -354,10 +394,12 @@ int wmain() {
         if (user_links.size() == 3) {
             OpsManager worker;
             worker.Start([] {}, false);
+            native_recycle::EnableBackgroundQuotaCompaction(false);
             OpRequest req;
             req.type = OpType::RecycleDelete;
             req.sources = to_strings(user_links);
-            req.source_versions = receipt::Capture(req.sources);
+            const auto captured = receipt::Capture(req.sources);
+            req.source_versions = captured;
             Sleep(25);
             const auto task = worker.Submit(std::move(req));
             const auto final = wait_task(worker, task);
@@ -365,20 +407,35 @@ int wmain() {
                 final->completed_items == 3 && final->failed_items == 0 &&
                 !fs::exists(user_links[0]) && !fs::exists(user_links[1]) && !fs::exists(user_links[2]);
             check(recycled_all, "ordinary user recycle bin batch delete recycles all 3 read-only hard links");
+            const auto history = worker.UndoHistory();
             (void)worker.DrainFinishedTasks();
             bool undone_all = false;
             if (worker.CanUndo()) {
                 worker.Undo();
                 const auto undone = wait_undo(worker);
                 undone_all = undone && undone->success &&
-                    fs::exists(user_links[0]) && fs::exists(user_links[1]) && fs::exists(user_links[2]);
+                    std::all_of(user_links.begin(), user_links.end(), [&](const auto& path) {
+                        const auto restored = receipt::Read(path.wstring());
+                        const auto* before = receipt::Find(captured, path.wstring());
+                        return before && before->SameIdentityAndContent(restored) &&
+                            (restored.attributes & FILE_ATTRIBUTE_READONLY);
+                    });
             }
             worker.Stop();
             check(undone_all, "undo restores all 3 read-only hard links from real recycle bin");
+            if (!undone_all) {
+                for (const auto& item : history.entries) {
+                    if (item.entry.task_id != task) continue;
+                    for (const auto& [name, payload] : item.entry.recycle_payloads)
+                        check(cleanup_payload(name, payload, captured), "clean up exact residual undo pair");
+                }
+            }
             for (const auto& link : user_links) {
                 if (fs::exists(link)) SetFileAttributesW(link.c_str(), FILE_ATTRIBUTE_NORMAL);
             }
         }
+    } else {
+        printf("[SKIP] Real bin disabled or unavailable for test volume\n");
     }
     {
         // 3. External content modification blocks batch delete of hard links.
@@ -433,7 +490,7 @@ int wmain() {
     }
     {
         // 4b. Mid-batch same-size replacement after first link succeeds: link 0 deleted,
-        // replaced link 1 rejected by probe and fails with ERROR_FILE_INVALID, surviving link 2 still deleted.
+        // replaced link 1 rejected by identity and fails with ERROR_FILE_INVALID, surviving link 2 still deleted.
         const auto links = make_hard_links(L"hl_rep_mid", 3);
         check(links.size() == 3, "created 3 hard links for mid-batch replacement check");
         if (links.size() == 3) {
@@ -441,19 +498,80 @@ int wmain() {
             const auto snapshot = receipt::Capture(sources);
             Sleep(25);
             receipt::LinkRebase rebase(snapshot, sources);
+            rebase.Begin(sources[0]);
             const auto* v0 = rebase.Find(sources[0]);
             const DWORD err0 = v0 ? receipt::RemoveFile(sources[0], *v0, true) : ERROR_FILE_INVALID;
             fs::rename(links[1], root / L"hl_rep_mid_moved.txt");
             put(links[1]);
-            rebase.AfterOwnMutation(sources[0]);
+            rebase.Finish(sources[0], err0 == ERROR_SUCCESS ? std::vector{sources[0]} : std::vector<std::wstring>{});
             const auto* v1 = rebase.Find(sources[1]);
-            const DWORD err1 = v1 ? receipt::RemoveFile(sources[1], *v1, true) : ERROR_FILE_INVALID;
+            check(v1 != nullptr, "replacement must retain its original expected identity");
+            const DWORD err1 = v1 ? receipt::RemoveFile(sources[1], *v1, true) : ERROR_INVALID_DATA;
             const auto* v2 = rebase.Find(sources[2]);
             const DWORD err2 = v2 ? receipt::RemoveFile(sources[2], *v2, true) : ERROR_FILE_INVALID;
             check(err0 == ERROR_SUCCESS && !fs::exists(links[0]) &&
                   err1 == ERROR_FILE_INVALID && fs::exists(links[1]) &&
                   err2 == ERROR_SUCCESS && !fs::exists(links[2]),
                   "mid-batch same-size replacement fails with ERROR_FILE_INVALID while unaffected siblings succeed");
+        }
+    }
+    {
+        const auto links = make_hard_links(L"hl_writer", 3);
+        check(links.size() == 3, "created three links for concurrent writer test");
+        if (links.size() == 3) {
+            const auto sources = to_strings(links);
+            const auto snapshot = receipt::Capture(sources);
+            receipt::LinkRebase rebase(snapshot, sources);
+            Sleep(25);
+            rebase.Begin(sources[0]);
+            const auto* v0 = rebase.Find(sources[0]);
+            const DWORD err = v0 ? receipt::RemoveFile(sources[0], *v0, true) : ERROR_INVALID_DATA;
+            for (size_t i = 1; i < sources.size(); ++i) {
+                receipt::File writer(sources[i], FILE_WRITE_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+                check(err == ERROR_SUCCESS && !writer && GetLastError() == ERROR_SHARING_VIOLATION,
+                      i == 1 ? "sibling writer denied until post-delete version is captured"
+                             : "a writer through a third name is also denied");
+            }
+            rebase.Finish(sources[0], err == ERROR_SUCCESS ? std::vector{sources[0]} : std::vector<std::wstring>{});
+            const auto* v1 = rebase.Find(sources[1]);
+            check(v1 && v1->Same(receipt::Read(sources[1])), "protected read captures final shared version");
+            Sleep(25);
+            {
+                receipt::File file(sources[1], GENERIC_WRITE, FILE_SHARE_READ);
+                constexpr char changed[] = "diff content";
+                DWORD written = 0;
+                FILETIME last{};
+                if (v1) {
+                    last.dwLowDateTime = static_cast<DWORD>(v1->written);
+                    last.dwHighDateTime = static_cast<DWORD>(v1->written >> 32);
+                }
+                check(file && v1 && WriteFile(file.Get(), changed, sizeof(changed) - 1, &written, nullptr) &&
+                      written == v1->bytes && SetFileTime(file.Get(), nullptr, nullptr, &last),
+                      "equal-length rewrite restores LastWriteTime after guard closes");
+            }
+            check(v1 && v1->SameIdentityAndContent(receipt::Read(sources[1])) &&
+                  receipt::RemoveFile(sources[1], *v1, true) == ERROR_FILE_INVALID && fs::exists(links[1]),
+                  "equal-length external rewrite still fails strict ChangeTime validation");
+        }
+    }
+    {
+        const auto links = make_hard_links(L"hl_unconfirmed", 2);
+        check(links.size() == 2, "created two links for unconfirmed mutation");
+        if (links.size() == 2) {
+            const auto sources = to_strings(links);
+            const auto snapshot = receipt::Capture(sources);
+            receipt::LinkRebase rebase(snapshot, sources);
+            Sleep(25);
+            rebase.Begin(sources[0]);
+            fs::rename(links[0], root / L"hl_unconfirmed_moved.txt");
+            ShellTransferResult unknown;
+            unknown.mutated = true;
+            unknown.hr = HRESULT_FROM_WIN32(ERROR_BROKEN_PIPE);
+            rebase.Finish(sources[0], unknown.sources);
+            const auto* v1 = rebase.Find(sources[1]);
+            check(v1 && v1->Same(*receipt::Find(snapshot, sources[1])) &&
+                  receipt::RemoveFile(sources[1], *v1, true) == ERROR_FILE_INVALID && fs::exists(links[1]),
+                  "an unconfirmed mutation never authorizes a new version");
         }
     }
     {
@@ -479,6 +597,11 @@ int wmain() {
                     final->completed_items == 2 && final->failed_items == 1 && final->failures.size() == 1 &&
                     final->failures.front().source == links[1].wstring() &&
                     !fs::exists(links[0]) && fs::exists(links[1]) && !fs::exists(links[2]);
+                if (!first_pass_ok && final) {
+                    printf("[INFO] lock completed=%llu failed=%llu hr=%08lx\n", final->completed_items,
+                           final->failed_items, static_cast<unsigned long>(final->last_error_hr));
+                    for (const auto& f : final->failures) printf("[INFO] %ls %08lx\n", f.source.c_str(), static_cast<unsigned long>(f.hr));
+                }
                 check(first_pass_ok, "locked middle hard link fails while siblings A and C are deleted");
                 const auto spawns = worker.RetryFailedItems(task);
                 std::optional<OpStatus> retry_final;
@@ -488,6 +611,75 @@ int wmain() {
                       retry_final->completed_items == 1 && retry_final->failed_items == 0 && !fs::exists(links[1]),
                       "retrying failed middle hard link after unlock succeeds with rebased ChangeTime");
             }
+        }
+    }
+    {
+        // One success, 64 consecutive sharing failures (the stop threshold)
+        // and a final name the worker has not visited yet.
+        const auto links = make_hard_links(L"hl_stop", 66);
+        check(links.size() == 66, "created hard links for stopped batch retry");
+        if (links.size() == 66) {
+            std::vector<std::unique_ptr<receipt::File>> locks;
+            for (size_t i = 1; i <= 64; ++i)
+                locks.push_back(std::make_unique<receipt::File>(links[i].wstring(), GENERIC_READ,
+                                                                FILE_SHARE_READ | FILE_SHARE_WRITE));
+            check(std::all_of(locks.begin(), locks.end(), [](const auto& lock) { return !!*lock; }),
+                  "locked 64 names before submitting the batch");
+            OpsManager worker;
+            worker.Start([] {}, false);
+            OpRequest req;
+            req.type = OpType::RealDelete;
+            req.sources = to_strings(links);
+            req.source_versions = receipt::Capture(req.sources);
+            Sleep(25);
+            const auto task = worker.Submit(std::move(req));
+            const auto final = wait_task(worker, task, 30000);
+            locks.clear();
+            check(task && final && final->phase == OpPhase::Failed && final->completed_items == 1 &&
+                  !fs::exists(links.front()) && fs::exists(links.back()), "batch stops with one success and a pending tail");
+            const bool replay = worker.RetryLockedOperation(task, false);
+            std::optional<OpStatus> retried;
+            const auto start = GetTickCount64();
+            while (replay && !retried && GetTickCount64() - start < 15000) {
+                for (const auto& done : worker.DrainFinishedTasks()) {
+                    if (done.task_id != task) retried = worker.FinalStatus(done.task_id);
+                }
+                if (!retried) Sleep(5);
+            }
+            worker.Stop();
+            check(replay && retried && retried->phase == OpPhase::Completed && retried->completed_items == 65 &&
+                  std::none_of(links.begin(), links.end(), [](const auto& p) { return fs::exists(p); }),
+                  "lock replay skips completed name and removes all 64 failed names plus pending tail");
+        }
+    }
+    {
+        const auto dir = root / L"case-sensitive";
+        fs::create_directory(dir);
+        constexpr DWORD access = FILE_WRITE_ATTRIBUTES | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_DELETE_CHILD;
+        receipt::File directory(dir.wstring(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+        struct { DWORD flags; } sensitive{1}; // FILE_CS_FLAG_CASE_SENSITIVE_DIR
+        if (directory && SetFileInformationByHandle(directory.Get(), static_cast<FILE_INFO_BY_HANDLE_CLASS>(23),
+                                                   &sensitive, sizeof(sensitive))) {
+            const auto a = dir / L"a.txt", b = dir / L"A.txt";
+            put(a);
+            const bool linked = CreateHardLinkW(b.c_str(), a.c_str(), nullptr) != FALSE;
+            check(linked, "create two distinct hard links differing only in case");
+            if (linked) {
+                OpsManager worker;
+                worker.Start([] {}, false);
+                OpRequest req;
+                req.type = OpType::RealDelete;
+                req.sources = {a.wstring(), b.wstring()};
+                req.source_versions = receipt::Capture(req.sources);
+                Sleep(25);
+                const auto task = worker.Submit(std::move(req));
+                const auto final = wait_task(worker, task);
+                worker.Stop();
+                check(task && final && final->phase == OpPhase::Completed && final->completed_items == 2 &&
+                      !fs::exists(a) && !fs::exists(b), "distinct case-sensitive hard links are both deleted");
+            }
+        } else {
+            printf("[SKIP] Cannot enable per-directory case sensitivity (%lu)\n", GetLastError());
         }
     }
     {

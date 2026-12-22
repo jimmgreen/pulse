@@ -236,6 +236,8 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
     bool authorization_shown = false;
     RecycleCache recycle_cache;
     receipt::LinkRebase link_rebase(req.source_versions, req.sources);
+    std::vector<size_t> retry_indices;
+    size_t stopped_at = req.sources.size();
     for (size_t index = 0; index < req.sources.size(); ++index) {
         const std::wstring& source = req.sources[index];
         if (transfer_cancel_.load()) break;
@@ -405,6 +407,7 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
         bool native_terminal = false;
         size_t in_use_retries = 0;
         const auto* expected = link_rebase.Find(source);
+        link_rebase.Begin(source, !permanent);
         RecyclePair pair;
         if (!permanent && (req.duplicate_cleanup || (req.delete_report && expected && !expected->Directory()))) {
             delete_hooks.bound_source = expected;
@@ -444,7 +447,21 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
                     const auto& pairs = req.purge_batch->pairs;
                     if (!req.purge_batch->CanPurge() || index >= pairs.size() || pairs[index].payload != source)
                         guarded.error = ERROR_FILE_INVALID;
-                    else guarded.error = PurgeRecyclePair(pairs[index], guarded.mutated);
+                    else {
+                        const auto& pair = pairs[index];
+                        if (const auto* updated = link_rebase.Updated(source)) {
+                            const auto* original = receipt::Find(req.source_versions, source);
+                            if (!original || !pair.data.Same(*original)) {
+                                guarded.error = ERROR_FILE_INVALID;
+                            } else {
+                                auto rebased = pair;
+                                rebased.data = *updated;
+                                guarded.error = PurgeRecyclePair(rebased, guarded.mutated);
+                            }
+                        } else {
+                            guarded.error = PurgeRecyclePair(pair, guarded.mutated);
+                        }
+                    }
                     guarded.done = guarded.error == ERROR_SUCCESS;
                     return guarded;
                 }
@@ -564,7 +581,7 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
             {"hr", static_cast<uint32_t>(result.hr)}, {"skip", item_skipped}, {"cancel", transfer_cancel_.load()},
             {"mutated", result.mutated || native_mutated}});
         if (native_mutated) result.mutated = true;
-        if (result.mutated && link_rebase.Active()) link_rebase.AfterOwnMutation(source);
+        const bool confirmed = link_rebase.Finish(source, result.sources);
         if (index < diagnostics::deletion::kItemLimit && diagnostics::runtime::Enabled()) {
             diagnostics::deletion::Item(task_id, index, source, result.hr,
                 std::any_of(result.sources.begin(), result.sources.end(), [&](const auto& actual) {
@@ -580,7 +597,7 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
                 recycle_payloads.resize(recycle_payloads.size() + result.sources.size());
         }
         completed.insert(completed.end(), result.sources.begin(), result.sources.end());
-        if (req.delete_report && result.sources.size() == 1 && result.sources.front() == source) {
+        if (req.delete_report && confirmed) {
             auto& report = *req.delete_report;
             if (report.completed.emplace(source).second && pair.Valid()) report.pairs.push_back(std::move(pair));
             report.count.store(report.completed.size(), std::memory_order_relaxed);
@@ -660,13 +677,23 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
             }
         }
         if (IsStopTransferError(result.hr) || ++failures_in_a_row >= kStopAfterFailuresInARow) {
+            stopped_at = confirmed ? index + 1 : index;
             failure = result.hr;
             error = DeleteError(result);
             break;
         }
+        if (!request_replay_unsafe && !confirmed) retry_indices.push_back(index);
         if (item_failures.size() < kMaxReportedFailures)
             item_failures.push_back({source, {}, DeleteError(result), result.hr});
         ++failed_items;
+    }
+    if (req.delete_report && link_rebase.Active() && !permanent) {
+        // A later rename changes the shared version of earlier $R payloads.
+        // Use the last guarded version before publishing the report.
+        for (auto& pair : req.delete_report->pairs) {
+            const auto* latest = link_rebase.Updated(pair.original);
+            if (latest && pair.data.SameIdentityAndContent(*latest)) pair.data = *latest;
+        }
     }
     if (!completed.empty()) {
         OpRequest finished = req;
@@ -722,12 +749,13 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
     };
     LockReport lock_report;
     if (FAILED(failure) && !cancelled && !request_replay_unsafe) {
-        if (link_rebase.Active()) {
-            OpRequest rebased = req;
-            rebased.source_versions = snapshot_versions(req.sources);
-            lock_report = ProbeLock(rebased, task_id, failure, error);
-        } else {
-            lock_report = ProbeLock(req, task_id, failure, error);
+        if (IsLockLikeError(failure)) {
+            OpRequest remaining = req;
+            remaining.sources.clear();
+            for (const auto index : retry_indices) remaining.sources.push_back(req.sources[index]);
+            remaining.sources.insert(remaining.sources.end(), req.sources.begin() + stopped_at, req.sources.end());
+            if (link_rebase.Active()) remaining.source_versions = snapshot_versions(remaining.sources);
+            lock_report = ProbeLock(remaining, task_id, failure, error);
         }
     } else if (!cancelled && !request_replay_unsafe && failed_items == 1 && item_failures.size() == 1 &&
                IsLockLikeError(item_failures.front().hr)) {
