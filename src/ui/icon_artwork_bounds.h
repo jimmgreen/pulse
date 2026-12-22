@@ -16,6 +16,15 @@ struct IconArtworkBounds {
     // Nonzero: the icon has no image this large, only one of this many
     // pixels a side (UndersizedIconSide); it is drawn at most twice that.
     uint32_t native_side = 0;
+    float body_top = -1.0f;
+
+    float GridOffset(float cell, float side, bool drive) const noexcept {
+        if (!drive || body_top < 0) return cell - side * bottom;
+        // Reserve a quarter above the disk for the Windows flag and a
+        // quarter below for sharing/network artwork. Never clip custom art.
+        const float offset = (cell - side) * 0.5f + side * (0.25f - body_top);
+        return std::clamp(offset, -side * top, cell - side * bottom);
+    }
 };
 
 // Pixel edges, not pixel centers: a fully opaque image occupies [0, 1].
@@ -40,6 +49,17 @@ inline IconArtworkBounds MeasureIconArtwork(std::span<const uint8_t> bgra,
              static_cast<float>(top) / static_cast<float>(height),
              static_cast<float>(right) / static_cast<float>(width),
              static_cast<float>(bottom) / static_cast<float>(height) };
+}
+
+// Sample the middle-right of the disk lid, away from left-hand overlays.
+// Called on the shell worker after any native-size crop, never per frame.
+inline float MeasureShellBodyTop(std::span<const uint8_t> bgra, size_t width, size_t height) noexcept {
+    if (!width || !height || width > bgra.size() / 4 / height) return -1.0f;
+    const size_t x = width * 3 / 5;
+    for (size_t y = 0; y < height; ++y)
+        if (bgra[(y * width + x) * 4 + 3] >= 128)
+            return static_cast<float>(y) / static_cast<float>(height);
+    return -1.0f;
 }
 
 // The shell's 256-pixel image list has nothing larger for an icon without a

@@ -20,6 +20,26 @@ static bool TestArtworkBounds() {
     };
     std::vector<uint8_t> pixels(8 * 4 * 4, 0);
     using pulse::ui::MeasureIconArtwork;
+    // Same disk with a top-left flag, lower-left share arrow or NAS base.
+    for (int kind = 0; kind < 3; ++kind) {
+        std::vector<uint8_t> disk(64 * 64 * 4);
+        const int lid = kind == 0 ? 24 : kind == 1 ? 8 : 16;
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x)
+                if ((y >= lid && y < lid + 32) ||
+                    (kind == 0 && x < 24 && y >= lid - 16 && y < lid) ||
+                    (kind != 0 && (kind == 2 || x < 28) && y >= lid + 32 && y < lid + 48))
+                    disk[(y * 64 + x) * 4 + 3] = 255;
+        auto ink = MeasureIconArtwork(disk, 64, 64);
+        ink.body_top = pulse::ui::MeasureShellBodyTop(disk, 64, 64);
+        for (float side : {64.f, 96.f, 128.f}) {
+            const float dy = ink.GridOffset(side, side, true);
+            const bool pass = dy + side * lid / 64 == side / 4 && dy + side * ink.top >= 0 &&
+                dy + side * ink.bottom <= side && ink.GridOffset(side, side, false) == side * (1 - ink.bottom);
+            std::printf("[%s] drive body alignment kind=%d side=%.0f\n", pass ? "PASS" : "FAIL", kind, side);
+            ok &= pass;
+        }
+    }
     check(MeasureIconArtwork(pixels, 8, 4), 0, 0, 1, 1, "transparent artwork uses full-frame fallback");
     for (size_t y = 1; y < 3; ++y)
         for (size_t x = 2; x < 6; ++x) pixels[(y * 8 + x) * 4 + 3] = 255;

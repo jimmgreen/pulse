@@ -3755,9 +3755,9 @@ void MainRenderer::DrawMorphIcon(const ListEntryView& entry, const PaneViewModel
     // An icon with only a small image: at most twice its size, centered
     // across, resting on the baseline in grids and centered in other views.
     const float icon_side = bitmap ? IconDrawSide(size,
-        icon_cache_.CachedNativeSide(entry.path, entry.name, entry.is_dir, entry.attrs, locked)) : size;
+        ink.native_side) : size;
     const float icon_inset = std::round((size - icon_side) * 0.5f);
-    const float aligned_y = icon.top + (size - icon_side * ink.bottom) * alignment +
+    const float aligned_y = icon.top + ink.GridOffset(size, icon_side, entry.drive_row) * alignment +
                             (size - icon_side) * 0.5f * (1.0f - alignment);
     if (bitmap) {
         const D2D1_RECT_F dest = D2D1::RectF(icon.left + icon_inset, aligned_y,
@@ -7676,12 +7676,13 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     if (iconGrid && !own_icon) {
                         const auto ink = icon_cache_.CachedArtworkBounds(e.path, e.name, e.is_dir, e.attrs, renderedIconSize);
                         icon_side = IconDrawSide(renderedIconSize,
-                            icon_cache_.CachedNativeSide(e.path, e.name, e.is_dir, e.attrs, renderedIconSize));
+                            ink.native_side);
                         icon_inset = std::round((renderedIconSize - icon_side) * 0.5f);
-                        align_bottom = renderedIconSize - icon_side * ink.bottom;
+                        align_bottom = ink.GridOffset(renderedIconSize, icon_side, e.drive_row);
                         artwork = {iconRect.left + icon_inset + ink.left * icon_side,
                             iconRect.top + ink.top * icon_side + align_bottom,
-                            iconRect.left + icon_inset + ink.right * icon_side, iconRect.bottom};
+                            iconRect.left + icon_inset + ink.right * icon_side,
+                            iconRect.top + align_bottom + ink.bottom * icon_side};
                     }
                     // Align the actual artwork, not the transparent bitmap square,
                     // to the name baseline. The name/edit/hit rectangles stay fixed.
