@@ -69,6 +69,51 @@ uint32_t MeanGridLuma255(const uint32_t pbgra[256]) noexcept {
     return static_cast<uint32_t>(sum >> 8);
 }
 
+// Fast one-shot desktop snapshot beneath a still-hidden picker window.
+// Returns false if the window becomes visible or the GDI blit fails.
+bool CaptureScreenSeed32(HWND hwnd, const RECT& client_screen, uint32_t dst32[1024]) noexcept {
+    const int src_w = client_screen.right - client_screen.left;
+    const int src_h = client_screen.bottom - client_screen.top;
+    if (!hwnd || !IsWindow(hwnd) || IsWindowVisible(hwnd) || src_w <= 0 || src_h <= 0) return false;
+
+    HDC screen_dc = GetDC(nullptr);
+    if (!screen_dc) return false;
+    HDC mem_dc = CreateCompatibleDC(screen_dc);
+    if (!mem_dc) {
+        ReleaseDC(nullptr, screen_dc);
+        return false;
+    }
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = 32;
+    bi.bmiHeader.biHeight = -32; // top-down to match D3D11/D2D1 row order
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP dib = CreateDIBSection(mem_dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    bool ok = false;
+    if (dib && bits) {
+        HGDIOBJ prev_bmp = SelectObject(mem_dc, dib);
+        SetStretchBltMode(mem_dc, HALFTONE);
+        SetBrushOrgEx(mem_dc, 0, 0, nullptr);
+        if (StretchBlt(mem_dc, 0, 0, 32, 32, screen_dc,
+                       client_screen.left, client_screen.top, src_w, src_h, SRCCOPY)) {
+            GdiFlush();
+            if (!IsWindowVisible(hwnd)) {
+                const uint32_t* src = static_cast<const uint32_t*>(bits);
+                for (size_t i = 0; i < 1024; ++i) dst32[i] = src[i] | 0xFF000000u;
+                ok = true;
+            }
+        }
+        SelectObject(mem_dc, prev_bmp);
+    }
+    if (dib) DeleteObject(dib);
+    DeleteDC(mem_dc);
+    ReleaseDC(nullptr, screen_dc);
+    return ok;
+}
+
 class PickerLumaWorker {
 public:
     ~PickerLumaWorker() { Stop(); }
@@ -76,6 +121,47 @@ public:
     void SetLumaReadyMessage(UINT msg) noexcept {
         std::lock_guard lk(req_mtx_);
         luma_msg_ = msg;
+    }
+
+    void PrimeInitialSample(HWND hwnd, const RECT& client_screen, int rate, bool dark_fallback,
+                            const WindowGlassSettings& settings) noexcept {
+        if (!hwnd || !IsWindow(hwnd) || IsWindowVisible(hwnd)) return;
+        if (client_screen.right <= client_screen.left || client_screen.bottom <= client_screen.top) return;
+        {
+            std::lock_guard lk(req_mtx_);
+            if (target_hwnd_ == hwnd && EqualRect(&client_screen_, &client_screen) &&
+                (seed_pending_ || seed_completed_for_rect_)) {
+                return;
+            }
+            EnsureEvents();
+            if (seed_done_) ResetEvent(seed_done_);
+            target_hwnd_ = hwnd;
+            client_screen_ = client_screen;
+            rate_ = rate;
+            dark_fallback_ = dark_fallback;
+            settings_ = settings;
+            dirty_ = true;
+            seed_pending_ = true;
+            seed_completed_for_rect_ = false;
+        }
+        EnsureStarted();
+        if (wake_) SetEvent(wake_);
+    }
+
+    bool WaitForInitialSample(DWORD timeout_ms) noexcept {
+        HANDLE ev = nullptr;
+        {
+            std::lock_guard lk(req_mtx_);
+            if (!seed_pending_) {
+                std::lock_guard plk(pub_mtx_);
+                return published_.valid;
+            }
+            ev = seed_done_;
+        }
+        if (!ev) return false;
+        WaitForSingleObject(ev, timeout_ms);
+        std::lock_guard plk(pub_mtx_);
+        return published_.valid;
     }
 
     void UpdateTarget(HWND hwnd, const RECT& client_screen, int rate, bool dark_fallback,
@@ -153,29 +239,41 @@ public:
             target_hwnd_ = nullptr;
             client_screen_ = {};
             dirty_ = true;
+            seed_pending_ = false;
+            seed_completed_for_rect_ = false;
         }
         {
             std::lock_guard lk(pub_mtx_);
             published_ = {};
         }
+        if (seed_done_) SetEvent(seed_done_);
         if (wake_) SetEvent(wake_);
     }
 
     void Stop() noexcept {
         stop_.store(true, std::memory_order_release);
+        if (seed_done_) SetEvent(seed_done_);
         if (wake_) SetEvent(wake_);
         if (thread_.joinable()) thread_.join();
         if (wake_) { CloseHandle(wake_); wake_ = nullptr; }
+        if (seed_done_) { CloseHandle(seed_done_); seed_done_ = nullptr; }
     }
 
 private:
+    void EnsureEvents() noexcept {
+        if (!wake_) wake_ = CreateEventW(nullptr, TRUE, TRUE, nullptr);
+        if (!seed_done_) seed_done_ = CreateEventW(nullptr, TRUE, TRUE, nullptr);
+    }
+
     void EnsureStarted() noexcept {
         if (thread_.joinable()) return;
         stop_.store(false, std::memory_order_release);
-        if (!wake_) wake_ = CreateEventW(nullptr, TRUE, TRUE, nullptr);
+        EnsureEvents();
         try {
             thread_ = std::thread([this] { ThreadMain(); });
-        } catch (...) {}
+        } catch (...) {
+            if (seed_done_) SetEvent(seed_done_);
+        }
     }
 
     void ThreadMain() noexcept {
@@ -237,12 +335,54 @@ private:
         bool has_prev_bands = false;
         bool prev_light = false;
         bool has_prev_light = false;
+        bool seed_only_published = false;
         uint64_t last_coarse_mask = 0;
         bool has_last_coarse = false;
         uint32_t last_mean_luma = 0;
         RECT last_sampled_rc{};
         uint64_t pub_gen = 0;
         uint64_t last_underlay_gen = 0;
+
+        auto publish_sample = [&](HWND hwnd, const RECT& client_screen, bool dark_fallback,
+                                  const WindowGlassSettings& settings, UINT luma_msg,
+                                  const uint32_t grid32[1024], bool from_seed) noexcept {
+            PickerWindowGlass::SampledLuma next{};
+            std::memcpy(next.grid32, grid32, sizeof(next.grid32));
+            Downsample32To16Box(next.grid32, next.grid16);
+            const bool light_ink = ResolveMajorityPolarityFrom16x16(
+                next.grid16, prev_light, has_prev_light, dark_fallback, settings,
+                prev_band_mask, has_prev_bands);
+            const uint64_t coarse_mask = ComputeCoarsePolarityMask(next.grid16, 16);
+            const uint32_t mean_luma = MeanGridLuma255(next.grid16);
+            const bool first_frame = !has_prev_light;
+            const bool rect_changed = !EqualRect(&last_sampled_rc, &client_screen);
+            const bool visual_changed = first_frame || rect_changed ||
+                (light_ink != prev_light) ||
+                (!has_last_coarse || coarse_mask != last_coarse_mask) ||
+                (std::abs(static_cast<int>(mean_luma) - static_cast<int>(last_mean_luma)) >= 4);
+
+            prev_light = light_ink;
+            has_prev_light = true;
+            seed_only_published = from_seed;
+            last_coarse_mask = coarse_mask;
+            has_last_coarse = true;
+            last_mean_luma = mean_luma;
+            last_sampled_rc = client_screen;
+
+            next.sampled_rect = client_screen;
+            next.window_rect = client_screen;
+            next.generation = ++pub_gen;
+            next.resolved_light_ink = light_ink;
+            next.valid = true;
+            {
+                std::lock_guard lk(pub_mtx_);
+                published_ = next;
+            }
+            if (visual_changed && luma_msg && IsWindow(hwnd) &&
+                !luma_notification_pending_.exchange(true, std::memory_order_acq_rel)) {
+                if (!PostMessageW(hwnd, luma_msg, 0, 0)) LumaNotificationConsumed();
+            }
+        };
 
         while (!stop_.load(std::memory_order_acquire)) {
             if (wake_) ResetEvent(wake_);
@@ -253,6 +393,7 @@ private:
             WindowGlassSettings settings{};
             UINT luma_msg = 0;
             bool dirty = false;
+            bool seed_pending = false;
             {
                 std::lock_guard lk(req_mtx_);
                 hwnd = target_hwnd_;
@@ -263,18 +404,45 @@ private:
                 luma_msg = luma_msg_;
                 dirty = dirty_;
                 dirty_ = false;
+                seed_pending = seed_pending_;
+                seed_pending_ = false;
             }
             const bool valid_rect = client_screen.right > client_screen.left && client_screen.bottom > client_screen.top;
+            if (seed_pending) {
+                bool seeded = false;
+                if (hwnd && IsWindow(hwnd) && !IsWindowVisible(hwnd) && valid_rect) {
+                    uint32_t seed32[1024]{};
+                    if (CaptureScreenSeed32(hwnd, client_screen, seed32)) {
+                        publish_sample(hwnd, client_screen, dark_fallback, settings, luma_msg, seed32, true);
+                        seeded = true;
+                    }
+                }
+                {
+                    std::lock_guard lk(req_mtx_);
+                    if (target_hwnd_ == hwnd && EqualRect(&client_screen_, &client_screen)) {
+                        seed_completed_for_rect_ = seeded;
+                    }
+                    if (!seed_pending_ && seed_done_) SetEvent(seed_done_);
+                }
+                // Pre-warm GPU resources while still hidden so first visible frame starts WGC immediately.
+                if (hwnd && IsWindow(hwnd) && !IsWindowVisible(hwnd) && valid_rect &&
+                    !stop_.load(std::memory_order_acquire)) {
+                    (void)ensure_gpu();
+                }
+            }
             const bool visible = hwnd && IsWindow(hwnd) && IsWindowVisible(hwnd) && !IsIconic(hwnd) && valid_rect;
             if (!visible) {
                 underlay.Reset();
-                has_prev_bands = false;
-                has_prev_light = false;
-                has_last_coarse = false;
                 last_underlay_gen = 0;
+                if (!seed_only_published || !EqualRect(&last_sampled_rc, &client_screen)) {
+                    has_prev_bands = false;
+                    has_prev_light = false;
+                    seed_only_published = false;
+                    has_last_coarse = false;
+                }
                 {
                     std::lock_guard lk(req_mtx_);
-                    if (dirty_ || stop_.load(std::memory_order_acquire)) continue;
+                    if (dirty_ || seed_pending_ || stop_.load(std::memory_order_acquire)) continue;
                     parked_invisible_ = true;
                 }
                 if (wake_) WaitForSingleObject(wake_, INFINITE);
@@ -294,7 +462,7 @@ private:
                 const uint64_t ugen = underlay.FrameGeneration();
                 RECT ov{};
                 if (bmp && IntersectRect(&ov, &source_rect, &client_screen) &&
-                    (dirty || !has_prev_light || ugen != last_underlay_gen || !EqualRect(&client_screen, &last_sampled_rc))) {
+                    (dirty || seed_only_published || !has_prev_light || ugen != last_underlay_gen || !EqualRect(&client_screen, &last_sampled_rc))) {
                     last_underlay_gen = ugen;
                     const float sw = static_cast<float>((std::max)(1L, source_rect.right - source_rect.left));
                     const float sh = static_cast<float>((std::max)(1L, source_rect.bottom - source_rect.top));
@@ -314,51 +482,19 @@ private:
                             d3d_ctx->CopyResource(staging_tex.Get(), rt_tex.Get());
                             D3D11_MAPPED_SUBRESOURCE mapped{};
                             if (SUCCEEDED(d3d_ctx->Map(staging_tex.Get(), 0, D3D11_MAP_READ, 0, &mapped)) && mapped.pData) {
-                                PickerWindowGlass::SampledLuma next{};
+                                uint32_t live32[1024]{};
                                 const uint8_t* rows = static_cast<const uint8_t*>(mapped.pData);
                                 for (size_t y = 0; y < 32; ++y) {
-                                    std::memcpy(&next.grid32[y * 32], rows + y * mapped.RowPitch, 32u * sizeof(uint32_t));
+                                    std::memcpy(&live32[y * 32], rows + y * mapped.RowPitch, 32u * sizeof(uint32_t));
                                 }
                                 d3d_ctx->Unmap(staging_tex.Get(), 0);
-                                Downsample32To16Box(next.grid32, next.grid16);
-                                const bool light_ink = ResolveMajorityPolarityFrom16x16(
-                                    next.grid16, prev_light, has_prev_light, dark_fallback, settings,
-                                    prev_band_mask, has_prev_bands);
-                                const uint64_t coarse_mask = ComputeCoarsePolarityMask(next.grid16, 16);
-                                const uint32_t mean_luma = MeanGridLuma255(next.grid16);
-                                const bool first_frame = !has_prev_light;
-                                const bool rect_changed = !EqualRect(&last_sampled_rc, &client_screen);
-                                const bool visual_changed = first_frame || rect_changed ||
-                                    (light_ink != prev_light) ||
-                                    (!has_last_coarse || coarse_mask != last_coarse_mask) ||
-                                    (std::abs(static_cast<int>(mean_luma) - static_cast<int>(last_mean_luma)) >= 4);
-
-                                prev_light = light_ink;
-                                has_prev_light = true;
-                                last_coarse_mask = coarse_mask;
-                                has_last_coarse = true;
-                                last_mean_luma = mean_luma;
-                                last_sampled_rc = client_screen;
-
-                                next.sampled_rect = client_screen;
-                                next.window_rect = client_screen;
-                                next.generation = ++pub_gen;
-                                next.resolved_light_ink = light_ink;
-                                next.valid = true;
-                                {
-                                    std::lock_guard lk(pub_mtx_);
-                                    published_ = next;
-                                }
-                                if (visual_changed && luma_msg && IsWindow(hwnd) &&
-                                    !luma_notification_pending_.exchange(true, std::memory_order_acq_rel)) {
-                                    if (!PostMessageW(hwnd, luma_msg, 0, 0)) LumaNotificationConsumed();
-                                }
+                                publish_sample(hwnd, client_screen, dark_fallback, settings, luma_msg, live32, false);
                             }
                         }
                     }
                 }
             }
-            const DWORD timeout_ms = (drag_now || underlay.HasPendingFirstFrame() || !has_prev_light) ? 90u : 320u;
+            const DWORD timeout_ms = (drag_now || underlay.HasPendingFirstFrame() || !has_prev_light || seed_only_published) ? 60u : 320u;
             if (!stop_.load(std::memory_order_acquire) && wake_) WaitForSingleObject(wake_, timeout_ms);
         }
 
@@ -383,11 +519,14 @@ private:
     WindowGlassSettings settings_{};
     UINT luma_msg_ = 0;
     bool dirty_ = false;
+    bool seed_pending_ = false;
+    bool seed_completed_for_rect_ = false;
     bool parked_invisible_ = false;
     std::atomic<bool> dragging_{false};
     std::atomic<bool> luma_notification_pending_{false};
     std::atomic<bool> stop_{false};
     HANDLE wake_ = nullptr;
+    HANDLE seed_done_ = nullptr;
     std::thread thread_;
     PickerWindowGlass::SampledLuma published_{};
 };
@@ -439,6 +578,24 @@ void PickerWindowGlass::SetLumaReadyMessage(UINT msg) noexcept {
 }
 void PickerWindowGlass::LumaNotificationConsumed() noexcept {
     if (impl_) impl_->worker.LumaNotificationConsumed();
+}
+void PickerWindowGlass::PrimeInitialSample(HWND hwnd, const WindowGlassSettings& s, bool dark, bool high_contrast) noexcept {
+    if (!hwnd || !IsWindow(hwnd) || IsWindowVisible(hwnd) || !s.menus || high_contrast) return;
+    if (os::TrueWindowsBuild() < 22000u || !LiveGlassEnabled(s)) return;
+    if (!impl_) impl_ = std::make_unique<Impl>();
+    auto& p = *impl_;
+    const auto now = GetTickCount64();
+    if (!p.policy_at || now - p.policy_at >= 1000) { p.system_allowed = DialogTransparencyEnabled(); p.policy_at = now; }
+    if (!p.system_allowed) return;
+    RECT client_screen{};
+    if (!GetClientRect(hwnd, &client_screen) || client_screen.right <= client_screen.left || client_screen.bottom <= client_screen.top) return;
+    MapWindowPoints(hwnd, nullptr, reinterpret_cast<POINT*>(&client_screen), 2);
+    const WindowGlassSettings popup_s = FrostedPopupGlassSettings(s);
+    p.worker.SetLumaReadyMessage(p.luma_msg);
+    p.worker.PrimeInitialSample(hwnd, client_screen, popup_s.rate, dark, popup_s);
+}
+bool PickerWindowGlass::WaitForInitialSample(DWORD timeout_ms) noexcept {
+    return impl_ ? impl_->worker.WaitForInitialSample(timeout_ms) : false;
 }
 void PickerWindowGlass::NotifyWindowMoved(HWND hwnd) noexcept {
     if (impl_ && impl_->mode == Mode::Live) impl_->worker.NotifyWindowMoved(hwnd);

@@ -32,6 +32,8 @@ public:
     void ConfigureMenu(FluentMenu&, Compositor&, const WindowGlassSettings&, bool dark) const;
     void SetLumaReadyMessage(UINT msg) noexcept;
     void LumaNotificationConsumed() noexcept;
+    void PrimeInitialSample(HWND hwnd, const WindowGlassSettings& s, bool dark, bool high_contrast) noexcept;
+    bool WaitForInitialSample(DWORD timeout_ms) noexcept;
     void NotifyWindowMoved(HWND hwnd) noexcept;
     void NotifyVisibilityChanged(HWND hwnd) noexcept;
     void SetInteractiveDrag(bool dragging) noexcept;

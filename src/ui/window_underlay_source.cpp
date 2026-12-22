@@ -745,6 +745,7 @@ struct CaptureSlot {
     std::shared_ptr<WallpaperHostProbe> probe;
     std::shared_ptr<detail::WallpaperCapture> wallpaper;
     uint64_t consumed_gen = 0; int64_t copy_us = 0; ULONGLONG last_retrigger_ms = 0, retry_wgc_at = 0;
+    unsigned first_frame_retriggers = 0;
     ComPtr<ID3D11Texture2D> gpu_tex; ComPtr<ID2D1Bitmap1> bitmap;
     UINT tex_w = 0, tex_h = 0, bmp_w = 0, bmp_h = 0; RECT crop_screen{};
 
@@ -873,7 +874,10 @@ struct CaptureSlot {
             sess->closed = sess->item.Closed([s = sess->signal](auto const&, auto const&) {
                 if (s) { s->closed.store(true, std::memory_order_release); s->Notify(true); }
             });
-            wgc = std::move(sess); SetRate(fps); wgc->session.StartCapture(); wgc_failed = false;
+            wgc = std::move(sess); SetRate(fps);
+            last_retrigger_ms = GetTickCount64();
+            first_frame_retriggers = 0;
+            wgc->session.StartCapture(); wgc_failed = false;
             return true;
         } catch (...) { if (sess) sess->Close(); FailWgc(); return false; }
     }
@@ -881,9 +885,12 @@ struct CaptureSlot {
     void RetriggerStatic(const dx::Direct3D11::IDirect3DDevice& dev, const RECT& owner_screen) noexcept {
         if (!wgc || !dev || wgc->pool_w <= 0 || wgc->pool_h <= 0) return;
         if ((has_frame && RectContains(crop_screen, owner_screen)) || wgc->signal->HasPendingFrame()) return;
+        if (!has_frame && first_frame_retriggers >= 3u) return;
         const ULONGLONG now = GetTickCount64();
-        if (now - last_retrigger_ms < 120u) return;
+        const ULONGLONG min_interval = has_frame ? 120u : 150u;
+        if (now - last_retrigger_ms < min_interval) return;
         last_retrigger_ms = now;
+        if (!has_frame) ++first_frame_retriggers;
         try {
             wgc->signal->UpdateWatchGeometry(target.frame, owner_screen, true);
             wgc->pool.Recreate(dev, dx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, {wgc->pool_w, wgc->pool_h});
@@ -1710,7 +1717,7 @@ ID2D1Bitmap1* WindowUnderlaySource::Update(HWND owner, ID3D11Device* gpu, ID2D1D
         for (auto& s : p.ActiveSlots()) {
             if (s && s->Active()) {
                 if (s->PumpWgcFrame(gpu, p.d3d_ctx.Get(), p.winrt_d3d, p.comp_dc.Get(), fps, owner_screen, single_fast)) updated = true;
-                else if (s->wgc && moved && s->has_frame && !RectContains(s->crop_screen, owner_screen) && p.EnsureWinRtDevice()) s->RetriggerStatic(p.winrt_d3d, owner_screen);
+                else if (s->wgc && (!s->has_frame || (moved && !RectContains(s->crop_screen, owner_screen))) && p.EnsureWinRtDevice()) s->RetriggerStatic(p.winrt_d3d, owner_screen);
             }
             if (s && s->Drawable()) ready_mask |= 1u << slot_index;
             ++slot_index;

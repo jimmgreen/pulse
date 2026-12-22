@@ -570,6 +570,9 @@ public:
         CenterOwnedWindow(hwnd_, owner_, static_cast<int>(kDefaultWidth * scale_),
                           static_cast<int>(kDefaultHeight * scale_));
         if (persist_layout_ || spec_.layout_store) picker_layout::RestorePlacement(hwnd_,owner_,layout_settings_);
+        if (!basic_picker_rendering_ && spec_.window_effect == WindowEffect::LiquidGlass) {
+            picker_glass_.PrimeInitialSample(hwnd_, spec_.window_glass, dark_, IsHighContrast());
+        }
         loader_ = std::make_unique<PickerLoader>(hwnd_, kListingMessage, kValidationMessage,
             spec_.on_dialog_event ? kFolderCommitMessage : 0, kSaveDirectoriesMessage, spec_.enable_save_followup);
         if (!spec_.navigation_root.empty()) navigation_root_.Set(hwnd_, kNavigationRootListingMessage, spec_.navigation_root, options_);
@@ -599,6 +602,10 @@ public:
         if (spec_.owner_guard && !spec_.owner_guard->Alive()) { Close(); return false; }
         // Host callbacks can retrieve and reposition the HWND during setup.
         // Keep it hidden until its final layout has a composed frame.
+        if (!basic_picker_rendering_ && spec_.window_effect == WindowEffect::LiquidGlass) {
+            picker_glass_.PrimeInitialSample(hwnd_, spec_.window_glass, dark_, IsHighContrast());
+            picker_glass_.WaitForInitialSample(35u);
+        }
         PickerProofPhase("hidden-first-frame-before");
         preparing_first_frame_ = true;
         Render();
