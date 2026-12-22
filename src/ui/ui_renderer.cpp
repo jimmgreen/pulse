@@ -2830,6 +2830,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
             eff.dispersion = 0;
             eff.frost = (std::max)(eff.frost, 58);
         }
+        if (EmbeddedPickerLayout() && realtime && vm.dark) glass_luma_grid_.UseThemeSurfacesForFrame();
         detail::SyncLumaPanels(&glass_luma_grid_, eff, glass_panels);
         (void)detail::ComputeGlassLayerPlan(
             rect, scale_, shell_radius_dip, vm.dark, glass_panels, eff, &glass_luma_grid_);

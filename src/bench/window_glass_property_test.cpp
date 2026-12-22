@@ -5953,6 +5953,40 @@ void Adaptive2DContrastAndPausePopupProperties() {
                                -32000, -32000, w, h, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     };
 
+    {
+        ui::WindowGlassLumaGrid grid;
+        const auto settings = ui::FrostedPopupGlassSettings({});
+        constexpr D2D1_RECT_F rect{0, 0, 900, 600};
+        constexpr auto pane = ui::GlassZoneId::FilePane;
+        grid.BeginFrame(100, settings);
+        grid.MarkPanelZone(int(pane));
+        const auto initial = grid.SampleZonePx(rect, rect, true, pane);
+        grid.UpdateGridUniform({1, 1, 1, 1});
+        grid.BeginFrame(120, settings);
+        grid.UseThemeSurfacesForFrame();
+        grid.MarkPanelZone(int(pane));
+        const auto shell = grid.SampleZonePx(rect, rect, true, ui::GlassZoneId::Shell);
+        grid.SetShellVeil(shell.VeilTintColor());
+        const auto toolbar = grid.SampleZonePx(rect, rect, true, ui::GlassZoneId::Toolbar);
+        const auto crumb = grid.SampleZonePx(rect, rect, true, -1);
+        const auto sampled = grid.SampleZonePx(rect, rect, true, pane);
+        grid.SetPanelVeil(int(pane), sampled.VeilTintColor(), 1.0f);
+        const auto bright = grid.SampleZoneOverPanelPx(rect, rect, true, -1, pane);
+        grid.UpdateGridUniform({0, 0, 0, 1});
+        const auto dim = grid.SampleZoneOverPanelPx(rect, rect, true, -1, pane);
+        grid.BeginFrame(140, settings);
+        grid.UpdateGridUniform({1, 1, 1, 1});
+        grid.MarkPanelZone(int(pane));
+        const auto adaptive = grid.SampleZonePx(rect, rect, true, pane);
+        Report(initial.light_ink && shell.light_ink && sampled.light_ink &&
+               crumb.valid && toolbar.valid && crumb.mean_luma == toolbar.mean_luma &&
+               sampled.recommended_veil_alpha == initial.recommended_veil_alpha &&
+               bright.valid && dim.valid && bright.mean_luma > dim.mean_luma &&
+               adaptive.valid && !adaptive.light_ink,
+               "Dark picker keeps shell and pane tint while local ink tracks the underlay",
+               "Unexpected material change, stale text samples or leaked frame policy");
+    }
+
     // S18.1: Exact screenshot split-backdrop regression (dark emerald left 60%, bright seafoam right 40%).
     {
         std::string cx;

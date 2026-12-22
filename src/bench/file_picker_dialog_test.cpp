@@ -250,6 +250,20 @@ int RunFilePickerDialogTest(int argc, wchar_t** argv) {
                             observed.native_glass_wash_clear==(tc.expected!=0);
                     };
                     bool rendered=Until(ready,done);
+                    if (rendered && tc.expected == 1) {
+                        // Wait for the picker to repaint on its own before the optional snapshot invalidates it.
+                        const bool dark = GetEnvironmentVariableW(L"PULSE_PICKER_TEST_DARK", nullptr, 0) != 0;
+                        rendered = Until([&] { return ready() && observed.glass_luma_repaints != 0; }, done) &&
+                            observed.initial_glass_light_ink == dark;
+                        if (rendered && !tc.painted && tc.rate == -1) {
+                            const auto before = observed.glass_luma_repaints;
+                            rendered = Send(hwnd, WM_THEMECHANGED) &&
+                                Until([&] { return ready() && observed.glass_luma_repaints > before; }, done);
+                        }
+                        rendered = rendered && !(dark && observed.saw_light_glass);
+                        std::printf("initial_light_ink=%d saw_light_glass=%d luma_repaints=%u\n",
+                                    observed.initial_glass_light_ink, observed.saw_light_glass, observed.glass_luma_repaints);
+                    }
                     wchar_t capture_dir[MAX_PATH]{};
                     if (rendered && GetEnvironmentVariableW(L"PULSE_PICKER_GLASS_SNAPSHOT_DIR", capture_dir, MAX_PATH)) {
                         const auto png = std::filesystem::path(capture_dir) / (std::string(tc.name) + ".png");

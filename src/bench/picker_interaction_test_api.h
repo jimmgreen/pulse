@@ -7,6 +7,9 @@ inline constexpr UINT kPickerInteractionTestMessage = WM_APP + 93;
 struct PickerInteractionTest {
     int rendered_glass_mode = -1, rendered_glass_rate = 0;
     bool native_glass_wash_clear = false;
+    bool initial_glass_light_ink = false;
+    bool saw_light_glass = false;
+    unsigned glass_luma_repaints = 0;
     UINT key = 0;
     int command = 0;
     size_t filter_index = 0;

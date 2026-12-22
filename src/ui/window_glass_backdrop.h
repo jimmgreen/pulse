@@ -358,7 +358,8 @@ public:
         if (z >= 0 && size_t(z) < kMaxPanelVeils) { panel_veils_[size_t(z)] = {{t.r, t.g, t.b, t.a}, SafeVib(vib), t.a > 0.001f}; sig_cache_valid_ = false; }
     }
     void SetShellVeil(D2D1_COLOR_F t, float vib = 1.82f) noexcept { shell_veil_ = {{t.r, t.g, t.b, t.a}, SafeVib(vib), t.a > 0.001f}; sig_cache_valid_ = false; }
-    void ClearShellVeil() noexcept { shell_veil_ = {}; ClearPanelZones(); }
+    void ClearShellVeil() noexcept { shell_veil_ = {}; theme_surfaces_ = false; ClearPanelZones(); }
+    void UseThemeSurfacesForFrame() noexcept { theme_surfaces_ = true; }
     void SetOpacityPercent(int op) noexcept { opacity_percent_ = std::clamp(op, 0, 100); settings_.opacity = opacity_percent_; sig_cache_valid_ = false; }
     void SetDragging(bool d) noexcept { if (dragging_ != d) { dragging_ = d; sig_cache_valid_ = false; } }
     bool Dragging() const noexcept { return dragging_; }
@@ -730,6 +731,9 @@ private:
     static float SafeVib(float v) noexcept { return std::isfinite(v) ? std::clamp(v, 0.5f, 2.5f) : 1.0f; }
     bool HasActivePanel(int z) const noexcept { return z >= 0 && z < 32 && ((panel_zone_mask_ & (1u << z)) != 0u); }
     bool IsShellChrome(int z) const noexcept {
+        // Untracked text (for example individual breadcrumbs) shares the
+        // same themed shell as the rest of the toolbar.
+        if (z < 0) return theme_surfaces_;
         if (z == 0 || HasActivePanel(z)) return false;
         constexpr uint32_t kMask = (1u << 1) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 8) | (1u << 10) | (1u << 11);
         return z >= int(GlassZoneId::CustomBase) || (z > 0 && z < 16 && ((kMask & (1u << z)) != 0u));
@@ -861,14 +865,18 @@ private:
         const float eff_max = clear ? std::clamp(max_v * (op < 0.60f ? lm : (1.f + 0.25f * hop)), 0.08f, 0.56f)
                                     : std::clamp(max_v * lm + hop * 0.38f, 0.08f, 0.88f);
         const float eff_min = std::clamp(min_v * os + (clear ? 0.f : hop * 0.30f), 0.03f, eff_max);
-        auto fallback = [&]() -> GlassBackdropZoneMetrics {
+        auto theme_metrics = [&]() -> GlassBackdropZoneMetrics {
             const float l = theme_dark ? 0.14f : 0.88f;
             return {l, l, l, 0.f, theme_dark ? 1.f : 0.f, std::clamp(eff_min + (eff_max - eff_min) * (theme_dark ? 0.35f : 0.42f), eff_min, eff_max), theme_dark, false, false};
         };
-        if (!valid_ || win.width <= 1e-3f || win.height <= 1e-3f || rect.right <= rect.left || rect.bottom <= rect.top) return fallback();
+        // Keep the shell and panel veils identical to the first frame. Child zones
+        // still measure the sampled background through their parent's veil.
+        if (theme_surfaces_ && parent < 0 && (zone_id == int(GlassZoneId::Shell) || HasActivePanel(zone_id)))
+            return theme_metrics();
+        if (!valid_ || win.width <= 1e-3f || win.height <= 1e-3f || rect.right <= rect.left || rect.bottom <= rect.top) return theme_metrics();
         const float nx0 = std::clamp(rect.left / win.width, 0.f, 1.f), ny0 = std::clamp(rect.top / win.height, 0.f, 1.f);
         const float nx1 = std::clamp(rect.right / win.width, 0.f, 1.f), ny1 = std::clamp(rect.bottom / win.height, 0.f, 1.f);
-        if (nx1 <= nx0 || ny1 <= ny0) return fallback();
+        if (nx1 <= nx0 || ny1 <= ny0) return theme_metrics();
 
         const Overlay ov = ResolveZoneOverlay(zone_id, parent);
         const RawKey rk{generation_, nx0, ny0, nx1, ny1, ov};
@@ -879,7 +887,7 @@ private:
         if (raw_hit) {
             raw = zones_[size_t(zone_id)].raw;
         } else {
-            if (!ComputeZoneStats(nx0, ny0, nx1, ny1, ov, &samples, raw)) return fallback();
+            if (!ComputeZoneStats(nx0, ny0, nx1, ny1, ov, &samples, raw)) return theme_metrics();
             have_samples = true;
             if (tracked) { auto& st = zones_[size_t(zone_id)]; st.rk = rk; st.raw = raw; st.raw_valid = true; st.solved_valid = false; }
         }
@@ -944,6 +952,7 @@ private:
     std::array<Overlay, kMaxPanelVeils> panel_veils_{};
     WindowGlassSettings settings_{};
     Overlay shell_veil_{};
+    bool theme_surfaces_ = false;
     uint32_t panel_zone_mask_ = 0u;
     uint64_t frame_tick_ms_ = 0, generation_ = 0, frame_seq_ = 0;
     uint64_t last_external_coarse_mask_ = 0u;

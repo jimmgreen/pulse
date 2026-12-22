@@ -1717,7 +1717,8 @@ ID2D1Bitmap1* WindowUnderlaySource::Update(HWND owner, ID3D11Device* gpu, ID2D1D
         for (auto& s : p.ActiveSlots()) {
             if (s && s->Active()) {
                 if (s->PumpWgcFrame(gpu, p.d3d_ctx.Get(), p.winrt_d3d, p.comp_dc.Get(), fps, owner_screen, single_fast)) updated = true;
-                else if (s->wgc && (!s->has_frame || (moved && !RectContains(s->crop_screen, owner_screen))) && p.EnsureWinRtDevice()) s->RetriggerStatic(p.winrt_d3d, owner_screen);
+                else if (s->wgc && (!s->has_frame || moved) && p.EnsureWinRtDevice())
+                    s->RetriggerStatic(p.winrt_d3d, owner_screen);
             }
             if (s && s->Drawable()) ready_mask |= 1u << slot_index;
             ++slot_index;

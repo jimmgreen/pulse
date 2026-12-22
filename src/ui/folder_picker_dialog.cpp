@@ -570,9 +570,6 @@ public:
         CenterOwnedWindow(hwnd_, owner_, static_cast<int>(kDefaultWidth * scale_),
                           static_cast<int>(kDefaultHeight * scale_));
         if (persist_layout_ || spec_.layout_store) picker_layout::RestorePlacement(hwnd_,owner_,layout_settings_);
-        if (!basic_picker_rendering_ && spec_.window_effect == WindowEffect::LiquidGlass) {
-            picker_glass_.PrimeInitialSample(hwnd_, spec_.window_glass, dark_, IsHighContrast());
-        }
         loader_ = std::make_unique<PickerLoader>(hwnd_, kListingMessage, kValidationMessage,
             spec_.on_dialog_event ? kFolderCommitMessage : 0, kSaveDirectoriesMessage, spec_.enable_save_followup);
         if (!spec_.navigation_root.empty()) navigation_root_.Set(hwnd_, kNavigationRootListingMessage, spec_.navigation_root, options_);
@@ -602,10 +599,6 @@ public:
         if (spec_.owner_guard && !spec_.owner_guard->Alive()) { Close(); return false; }
         // Host callbacks can retrieve and reposition the HWND during setup.
         // Keep it hidden until its final layout has a composed frame.
-        if (!basic_picker_rendering_ && spec_.window_effect == WindowEffect::LiquidGlass) {
-            picker_glass_.PrimeInitialSample(hwnd_, spec_.window_glass, dark_, IsHighContrast());
-            picker_glass_.WaitForInitialSample(35u);
-        }
         PickerProofPhase("hidden-first-frame-before");
         preparing_first_frame_ = true;
         Render();
@@ -619,7 +612,6 @@ public:
         previous_foreground_ = pulse::CapturePickerFallbackForeground(hwnd_);
         PickerProofPhase("show-window-before");
         ShowWindow(hwnd_, layout_settings_.maximized ? SW_SHOWMAXIMIZED : SW_SHOW);
-        picker_glass_.NotifyVisibilityChanged(hwnd_);
         layout_shown_ = true;
         if (NotifyEmbedded(PickerDialogEvent::Shown) != S_OK) FailPaintedEdit(ERROR_FUNCTION_FAILED, "notify-shown");
         PickerProofPhase("show-window-after");
@@ -4636,7 +4628,7 @@ private:
     D2D1_COLOR_F EditForeground() const { return ColorFromRef(EditTextColor(dark_)); }
     D2D1_COLOR_F EditBackground() const { return ColorFromRef(EditBackColor(dark_)); }
     D2D1_COLOR_F EditForegroundFor(HWND edit) const {
-        if (picker_material_ != PickerWindowGlass::Mode::Solid && !IsHighContrast()) {
+        if (OpticalEditSurface()) {
             const float inv_s = 1.0f / std::max(0.1f, scale_);
             const D2D1_SIZE_F win_dip{std::max(1.0f, Width() * inv_s), std::max(1.0f, Height() * inv_s)};
             if (edit == filename_edit_ && chrome_layout_.filename.right > chrome_layout_.filename.left) {
@@ -7150,9 +7142,9 @@ private:
         const bool optical = picker_material_ != PickerWindowGlass::Mode::Solid;
         renderer_.SetExternalGlassBackdrop(optical);
         if (optical) {
-            PickerWindowGlass::SampledLuma luma{};
-            const WindowGlassSettings frosted_s = FrostedPopupGlassSettings(spec_.window_glass);
-            if (picker_glass_.CopySampledLuma(luma) && luma.valid) {
+            if (const auto* sample = picker_glass_.FrameLuma()) {
+                const auto& luma = *sample;
+                const WindowGlassSettings frosted_s = FrostedPopupGlassSettings(spec_.window_glass);
                 const float total_w = std::max(1.0f, Width());
                 const float ren_w = std::clamp(RendererWidth(), 1.0f, total_w);
                 if (ren_w < total_w - 0.5f) {
@@ -7180,18 +7172,17 @@ private:
                     ? std::min(0.46f, live_opt.tint_opacity * 1.45f) : live_opt.tint_opacity;
                 opt_model.blur_passes = frosted ? 2 : 1;
                 opt_model.active = true;
-                adaptive_glass_active_ = adaptive_ink_.Update(
+                adaptive_ink_.Update(
                     luma.grid16, PickerWindowGlass::SampledLuma::kGrid16Side,
                     luma.sampled_rect, luma.window_rect, opt_model,
                     motion::NowMs(), picker_dragging_, luma.resolved_light_ink);
                 adaptive_hint_light_ = luma.resolved_light_ink;
             } else {
-                adaptive_glass_active_ = false;
+                adaptive_ink_.Reset();
                 adaptive_hint_light_ = dark_;
             }
         } else {
             adaptive_ink_.Reset();
-            adaptive_glass_active_ = false;
             adaptive_hint_light_ = dark_;
             filename_scrim_ = {};
         }
@@ -7260,6 +7251,13 @@ private:
 #ifdef PULSE_WITH_TEST_HOOKS
         if (SUCCEEDED(present_hr) && SUCCEEDED(end_hr)) {
             presented_picker_material_ = static_cast<int>(picker_material_);
+            if (preparing_first_frame_) initial_glass_light_ink_ = adaptive_hint_light_;
+            if (picker_material_ == PickerWindowGlass::Mode::Live && IsWindowVisible(hwnd_) && !adaptive_hint_light_)
+                saw_light_glass_ = true;
+            if (glass_luma_received_ && adaptive_ink_.Valid() && IsWindowVisible(hwnd_)) {
+                ++glass_luma_repaints_;
+                glass_luma_received_ = false;
+            }
             presented_glass_rate_ = vm_.window_glass.rate;
             presented_clear_glass_wash_ = vm_.backdrop_enabled && vm_.window_effect == WindowEffect::LiquidGlass &&
                 chrome_.frame_title_alpha == 0 && chrome_.frame_sheet_alpha == 0;
@@ -10430,7 +10428,6 @@ private:
             picker_test_geometry_ = GetEnvironmentVariableW(L"PULSE_PICKER_TEST_GEOMETRY", nullptr, 0) != 0 &&
                 GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", nullptr, 0) != 0;
 #endif
-            picker_glass_.SetLumaReadyMessage(kPickerGlassLumaMessage);
             ApplyPickerMaterialPolicy();
             compositor_.SetCompositionAboveChildren(spec_.pulse_painted_plain_child);
             PickerProofPhase("compositor-init-before");
@@ -10495,6 +10492,10 @@ private:
             if (!initial_show_allowed_ && lparam)
                 reinterpret_cast<WINDOWPOS*>(lparam)->flags &= ~SWP_SHOWWINDOW;
             break;
+        case WM_WINDOWPOSCHANGED:
+            if (lparam && (reinterpret_cast<const WINDOWPOS*>(lparam)->flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW)))
+                picker_glass_.NotifyWindowChanged(hwnd_);
+            break;
         case WM_NCCALCSIZE:
             return 0;
         case WM_NCHITTEST:
@@ -10520,7 +10521,7 @@ private:
                 // The HWND already tracks the grip. Coalesce buffer resize/layout to
                 // the next display-clock frame, using the latest actual client rect.
                 picker_size_pending_ = true;
-                picker_glass_.NotifyWindowMoved(hwnd_);
+                picker_glass_.NotifyWindowChanged(hwnd_);
                 RequestPickerFrame();
                 return 0;
             }
@@ -10531,7 +10532,7 @@ private:
                 compositor_.Resize(LOWORD(lparam), HIWORD(lparam));
             }
             Relayout();
-            picker_glass_.NotifyWindowMoved(hwnd_);
+            picker_glass_.NotifyWindowChanged(hwnd_);
             if (wparam != SIZE_MINIMIZED && IsWindowVisible(hwnd_) && !IsIconic(hwnd_) && !rendering_frame_) {
                 RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
             } else {
@@ -10540,7 +10541,7 @@ private:
             return 0;
         case WM_MOVE:
             compositor_.UpdateTextRenderingParams(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST));
-            picker_glass_.NotifyWindowMoved(hwnd_);
+            picker_glass_.NotifyWindowChanged(hwnd_);
             PlaceEdits();
             SyncDetailsPreview();
             return 0;
@@ -10551,11 +10552,14 @@ private:
         case WM_EXITSIZEMOVE:
             picker_dragging_ = false;
             picker_glass_.SetInteractiveDrag(false);
-            picker_glass_.NotifyWindowMoved(hwnd_);
+            picker_glass_.NotifyWindowChanged(hwnd_);
             if (picker_size_pending_ || picker_present_pending_) RequestPickerFrame();
             Invalidate();
             return 0;
         case kPickerGlassLumaMessage:
+#ifdef PULSE_WITH_TEST_HOOKS
+            glass_luma_received_ = true;
+#endif
             picker_glass_.LumaNotificationConsumed();
             if (picker_dragging_) {
                 picker_luma_pending_ = true;
@@ -10595,15 +10599,9 @@ private:
             Relayout();
             return 0;
         }
-        case WM_SHOWWINDOW:
-            if (wparam != FALSE) picker_glass_.NotifyVisibilityChanged(hwnd_);
-            break;
         case WM_ACTIVATE:
             if (LOWORD(wparam) == WA_INACTIVE) DismissHover();
             else {
-                if (picker_material_ == PickerWindowGlass::Mode::Live && !adaptive_glass_active_) {
-                    picker_glass_.NotifyVisibilityChanged(hwnd_);
-                }
                 if (std::exchange(tag_editor_opened_, false)) ScheduleTagReload();
                 if (bandizip_reload_pending_) ConsumeBandizipReload(false);
             }
@@ -10667,6 +10665,9 @@ private:
             auto* request = reinterpret_cast<PickerInteractionTest*>(lparam);
             if (!request) return FALSE;
             request->rendered_glass_mode = presented_picker_material_;
+            request->initial_glass_light_ink = initial_glass_light_ink_;
+            request->saw_light_glass = saw_light_glass_;
+            request->glass_luma_repaints = glass_luma_repaints_;
             request->rendered_glass_rate = presented_glass_rate_;
             request->native_glass_wash_clear = presented_clear_glass_wash_;
             if (request->command == 24) NewItem(false);
@@ -11436,9 +11437,8 @@ private:
     HFONT rename_font_ = nullptr;
     HBRUSH edit_brush_ = nullptr;
     Compositor compositor_;
-    PickerWindowGlass picker_glass_;
+    PickerWindowGlass picker_glass_{kPickerGlassLumaMessage};
     AdaptiveGlassInkField adaptive_ink_;
-    bool adaptive_glass_active_ = false;
     bool adaptive_hint_light_ = false;
     bool picker_dragging_ = false;
     bool picker_size_pending_ = false;
@@ -11456,6 +11456,10 @@ private:
     WindowEffect applied_picker_effect_ = WindowEffect::None;
 #ifdef PULSE_WITH_TEST_HOOKS
     int presented_picker_material_ = -1;
+    bool initial_glass_light_ink_ = false;
+    bool saw_light_glass_ = false;
+    bool glass_luma_received_ = false;
+    unsigned glass_luma_repaints_ = 0;
     int presented_glass_rate_ = 0;
     bool presented_clear_glass_wash_ = false;
 #endif

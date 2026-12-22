@@ -16,6 +16,7 @@
 #include <cstring>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 namespace pulse::ui {
 namespace {
@@ -69,156 +70,60 @@ uint32_t MeanGridLuma255(const uint32_t pbgra[256]) noexcept {
     return static_cast<uint32_t>(sum >> 8);
 }
 
-// Fast one-shot desktop snapshot beneath a still-hidden picker window.
-// Returns false if the window becomes visible or the GDI blit fails.
-bool CaptureScreenSeed32(HWND hwnd, const RECT& client_screen, uint32_t dst32[1024]) noexcept {
-    const int src_w = client_screen.right - client_screen.left;
-    const int src_h = client_screen.bottom - client_screen.top;
-    if (!hwnd || !IsWindow(hwnd) || IsWindowVisible(hwnd) || src_w <= 0 || src_h <= 0) return false;
-
-    HDC screen_dc = GetDC(nullptr);
-    if (!screen_dc) return false;
-    HDC mem_dc = CreateCompatibleDC(screen_dc);
-    if (!mem_dc) {
-        ReleaseDC(nullptr, screen_dc);
-        return false;
-    }
-    BITMAPINFO bi{};
-    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth = 32;
-    bi.bmiHeader.biHeight = -32; // top-down to match D3D11/D2D1 row order
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
-    void* bits = nullptr;
-    HBITMAP dib = CreateDIBSection(mem_dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    bool ok = false;
-    if (dib && bits) {
-        HGDIOBJ prev_bmp = SelectObject(mem_dc, dib);
-        SetStretchBltMode(mem_dc, HALFTONE);
-        SetBrushOrgEx(mem_dc, 0, 0, nullptr);
-        if (StretchBlt(mem_dc, 0, 0, 32, 32, screen_dc,
-                       client_screen.left, client_screen.top, src_w, src_h, SRCCOPY)) {
-            GdiFlush();
-            if (!IsWindowVisible(hwnd)) {
-                const uint32_t* src = static_cast<const uint32_t*>(bits);
-                for (size_t i = 0; i < 1024; ++i) dst32[i] = src[i] | 0xFF000000u;
-                ok = true;
-            }
-        }
-        SelectObject(mem_dc, prev_bmp);
-    }
-    if (dib) DeleteObject(dib);
-    DeleteDC(mem_dc);
-    ReleaseDC(nullptr, screen_dc);
-    return ok;
+RECT ClientScreenRect(HWND hwnd) noexcept {
+    RECT rc{};
+    if (!hwnd || !GetClientRect(hwnd, &rc) || IsRectEmpty(&rc)) return {};
+    MapWindowPoints(hwnd, nullptr, reinterpret_cast<POINT*>(&rc), 2);
+    return rc;
 }
 
 class PickerLumaWorker {
+    struct Target {
+        HWND hwnd = nullptr;
+        RECT client_screen{};
+        bool theme_dark = false;
+        WindowGlassSettings settings{};
+
+        bool operator==(const Target& other) const noexcept {
+            return hwnd == other.hwnd && EqualRect(&client_screen, &other.client_screen) &&
+                theme_dark == other.theme_dark && settings == other.settings;
+        }
+    };
+
 public:
+    explicit PickerLumaWorker(UINT msg) : luma_msg_(msg) {}
     ~PickerLumaWorker() { Stop(); }
 
-    void SetLumaReadyMessage(UINT msg) noexcept {
-        std::lock_guard lk(req_mtx_);
-        luma_msg_ = msg;
+    void UpdateTarget(HWND hwnd, bool dark, const WindowGlassSettings& settings) noexcept {
+        dark_ = dark;
+        settings_ = settings;
+        NotifyWindowChanged(hwnd);
     }
 
-    void PrimeInitialSample(HWND hwnd, const RECT& client_screen, int rate, bool dark_fallback,
-                            const WindowGlassSettings& settings) noexcept {
-        if (!hwnd || !IsWindow(hwnd) || IsWindowVisible(hwnd)) return;
-        if (client_screen.right <= client_screen.left || client_screen.bottom <= client_screen.top) return;
+    void NotifyWindowChanged(HWND hwnd) noexcept {
+        // A hidden HWND has no reliable underlay. Use the theme until its client area is visible.
+        Target next{};
+        if (hwnd && IsWindowVisible(hwnd) && !IsIconic(hwnd)) {
+            const RECT rc = ClientScreenRect(hwnd);
+            if (!IsRectEmpty(&rc)) next = {hwnd, rc, dark_, settings_};
+        }
         {
-            std::lock_guard lk(req_mtx_);
-            if (target_hwnd_ == hwnd && EqualRect(&client_screen_, &client_screen) &&
-                (seed_pending_ || seed_completed_for_rect_)) {
-                return;
-            }
-            EnsureEvents();
-            if (seed_done_) ResetEvent(seed_done_);
-            target_hwnd_ = hwnd;
-            client_screen_ = client_screen;
-            rate_ = rate;
-            dark_fallback_ = dark_fallback;
-            settings_ = settings;
+            std::lock_guard lk(mutex_);
+            if (target_ == next && (!next.hwnd || thread_.joinable())) return;
+            target_ = next;
             dirty_ = true;
-            seed_pending_ = true;
-            seed_completed_for_rect_ = false;
+            if (!next.hwnd || !dragging_.load(std::memory_order_relaxed)) published_ = {};
         }
-        EnsureStarted();
-        if (wake_) SetEvent(wake_);
-    }
-
-    bool WaitForInitialSample(DWORD timeout_ms) noexcept {
-        HANDLE ev = nullptr;
-        {
-            std::lock_guard lk(req_mtx_);
-            if (!seed_pending_) {
-                std::lock_guard plk(pub_mtx_);
-                return published_.valid;
-            }
-            ev = seed_done_;
-        }
-        if (!ev) return false;
-        WaitForSingleObject(ev, timeout_ms);
-        std::lock_guard plk(pub_mtx_);
-        return published_.valid;
-    }
-
-    void UpdateTarget(HWND hwnd, const RECT& client_screen, int rate, bool dark_fallback,
-                      const WindowGlassSettings& settings) noexcept {
-        const bool is_visible = hwnd && IsWindow(hwnd) && IsWindowVisible(hwnd) && !IsIconic(hwnd);
-        {
-            std::lock_guard lk(req_mtx_);
-            if (thread_.joinable() && target_hwnd_ == hwnd && EqualRect(&client_screen_, &client_screen) &&
-                rate_ == rate && dark_fallback_ == dark_fallback && settings_ == settings &&
-                !(parked_invisible_ && is_visible)) {
-                return;
-            }
-            target_hwnd_ = hwnd;
-            client_screen_ = client_screen;
-            rate_ = rate;
-            dark_fallback_ = dark_fallback;
-            settings_ = settings;
-            dirty_ = true;
-        }
-        EnsureStarted();
-        if (wake_) SetEvent(wake_);
-    }
-
-    void NotifyVisibilityChanged(HWND hwnd) noexcept {
-        if (!hwnd || !IsWindow(hwnd)) return;
-        RECT rc{};
-        const bool has_rc = GetClientRect(hwnd, &rc) && rc.right > rc.left && rc.bottom > rc.top;
-        if (has_rc) {
-            MapWindowPoints(hwnd, nullptr, reinterpret_cast<POINT*>(&rc), 2);
-        }
-        {
-            std::lock_guard lk(req_mtx_);
-            if (target_hwnd_ != hwnd) return;
-            if (has_rc) client_screen_ = rc;
-            dirty_ = true;
-        }
-        if (wake_) SetEvent(wake_);
-    }
-
-    void NotifyWindowMoved(HWND hwnd) noexcept {
-        if (!hwnd || !IsWindow(hwnd)) return;
-        RECT rc{};
-        if (!GetClientRect(hwnd, &rc) || rc.right <= rc.left || rc.bottom <= rc.top) return;
-        MapWindowPoints(hwnd, nullptr, reinterpret_cast<POINT*>(&rc), 2);
-        const bool is_visible = IsWindowVisible(hwnd) && !IsIconic(hwnd);
-        {
-            std::lock_guard lk(req_mtx_);
-            if (target_hwnd_ != hwnd) return;
-            if (EqualRect(&client_screen_, &rc) && !(parked_invisible_ && is_visible)) return;
-            client_screen_ = rc;
-            dirty_ = true;
-        }
+        if (next.hwnd) EnsureStarted();
         if (wake_) SetEvent(wake_);
     }
 
     void SetInteractiveDrag(bool dragging) noexcept {
         dragging_.store(dragging, std::memory_order_release);
+        if (!dragging) {
+            std::lock_guard lk(mutex_);
+            if (!EqualRect(&published_.sampled_rect, &target_.client_screen)) published_ = {};
+        }
         if (wake_) SetEvent(wake_);
     }
 
@@ -227,52 +132,30 @@ public:
     }
 
     bool CopySampled(PickerWindowGlass::SampledLuma& out) const noexcept {
-        std::lock_guard lk(pub_mtx_);
+        std::lock_guard lk(mutex_);
         if (!published_.valid) return false;
         out = published_;
+        out.window_rect = target_.client_screen;
         return true;
-    }
-
-    void ClearTarget() noexcept {
-        {
-            std::lock_guard lk(req_mtx_);
-            target_hwnd_ = nullptr;
-            client_screen_ = {};
-            dirty_ = true;
-            seed_pending_ = false;
-            seed_completed_for_rect_ = false;
-        }
-        {
-            std::lock_guard lk(pub_mtx_);
-            published_ = {};
-        }
-        if (seed_done_) SetEvent(seed_done_);
-        if (wake_) SetEvent(wake_);
     }
 
     void Stop() noexcept {
         stop_.store(true, std::memory_order_release);
-        if (seed_done_) SetEvent(seed_done_);
         if (wake_) SetEvent(wake_);
         if (thread_.joinable()) thread_.join();
         if (wake_) { CloseHandle(wake_); wake_ = nullptr; }
-        if (seed_done_) { CloseHandle(seed_done_); seed_done_ = nullptr; }
     }
 
 private:
-    void EnsureEvents() noexcept {
-        if (!wake_) wake_ = CreateEventW(nullptr, TRUE, TRUE, nullptr);
-        if (!seed_done_) seed_done_ = CreateEventW(nullptr, TRUE, TRUE, nullptr);
-    }
-
     void EnsureStarted() noexcept {
         if (thread_.joinable()) return;
-        stop_.store(false, std::memory_order_release);
-        EnsureEvents();
+        if (!wake_) wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!wake_) return;
         try {
             thread_ = std::thread([this] { ThreadMain(); });
         } catch (...) {
-            if (seed_done_) SetEvent(seed_done_);
+            CloseHandle(wake_);
+            wake_ = nullptr;
         }
     }
 
@@ -335,39 +218,33 @@ private:
         bool has_prev_bands = false;
         bool prev_light = false;
         bool has_prev_light = false;
-        bool seed_only_published = false;
+        unsigned first_frame_polls = 0;
         uint64_t last_coarse_mask = 0;
-        bool has_last_coarse = false;
         uint32_t last_mean_luma = 0;
         RECT last_sampled_rc{};
         uint64_t pub_gen = 0;
         uint64_t last_underlay_gen = 0;
 
-        auto publish_sample = [&](HWND hwnd, const RECT& client_screen, bool dark_fallback,
-                                  const WindowGlassSettings& settings, UINT luma_msg,
-                                  const uint32_t grid32[1024], bool from_seed) noexcept {
+        auto publish_sample = [&](const Target& target, const uint32_t grid32[1024]) noexcept {
+            const auto& [hwnd, client_screen, theme_dark, settings] = target;
             PickerWindowGlass::SampledLuma next{};
             std::memcpy(next.grid32, grid32, sizeof(next.grid32));
             Downsample32To16Box(next.grid32, next.grid16);
-            const bool light_ink = ResolveMajorityPolarityFrom16x16(
-                next.grid16, prev_light, has_prev_light, dark_fallback, settings,
-                prev_band_mask, has_prev_bands);
+            uint16_t band_mask = prev_band_mask;
+            bool has_bands = has_prev_bands;
+            // The dark picker owns its material tint. A bright capture may
+            // change local contrast, but must not turn the entire lens white.
+            const bool light_ink = theme_dark || ResolveMajorityPolarityFrom16x16(
+                next.grid16, prev_light, has_prev_light, theme_dark, settings,
+                band_mask, has_bands);
             const uint64_t coarse_mask = ComputeCoarsePolarityMask(next.grid16, 16);
             const uint32_t mean_luma = MeanGridLuma255(next.grid16);
             const bool first_frame = !has_prev_light;
             const bool rect_changed = !EqualRect(&last_sampled_rc, &client_screen);
-            const bool visual_changed = first_frame || rect_changed ||
+            bool visual_changed = first_frame || rect_changed ||
                 (light_ink != prev_light) ||
-                (!has_last_coarse || coarse_mask != last_coarse_mask) ||
+                coarse_mask != last_coarse_mask ||
                 (std::abs(static_cast<int>(mean_luma) - static_cast<int>(last_mean_luma)) >= 4);
-
-            prev_light = light_ink;
-            has_prev_light = true;
-            seed_only_published = from_seed;
-            last_coarse_mask = coarse_mask;
-            has_last_coarse = true;
-            last_mean_luma = mean_luma;
-            last_sampled_rc = client_screen;
 
             next.sampled_rect = client_screen;
             next.window_rect = client_screen;
@@ -375,86 +252,46 @@ private:
             next.resolved_light_ink = light_ink;
             next.valid = true;
             {
-                std::lock_guard lk(pub_mtx_);
+                std::lock_guard lk(mutex_);
+                if (target_ != target) return;
+                visual_changed |= !published_.valid;
                 published_ = next;
             }
-            if (visual_changed && luma_msg && IsWindow(hwnd) &&
+            prev_band_mask = band_mask;
+            has_prev_bands = has_bands;
+            prev_light = light_ink;
+            has_prev_light = true;
+            last_coarse_mask = coarse_mask;
+            last_mean_luma = mean_luma;
+            last_sampled_rc = client_screen;
+            if (visual_changed && IsWindow(hwnd) &&
                 !luma_notification_pending_.exchange(true, std::memory_order_acq_rel)) {
-                if (!PostMessageW(hwnd, luma_msg, 0, 0)) LumaNotificationConsumed();
+                if (!PostMessageW(hwnd, luma_msg_, 0, 0)) LumaNotificationConsumed();
             }
         };
 
         while (!stop_.load(std::memory_order_acquire)) {
-            if (wake_) ResetEvent(wake_);
-            HWND hwnd = nullptr;
-            RECT client_screen{};
-            int rate = -1;
-            bool dark_fallback = false;
-            WindowGlassSettings settings{};
-            UINT luma_msg = 0;
-            bool dirty = false;
-            bool seed_pending = false;
+            Target target;
+            bool dirty;
             {
-                std::lock_guard lk(req_mtx_);
-                hwnd = target_hwnd_;
-                client_screen = client_screen_;
-                rate = rate_;
-                dark_fallback = dark_fallback_;
-                settings = settings_;
-                luma_msg = luma_msg_;
-                dirty = dirty_;
-                dirty_ = false;
-                seed_pending = seed_pending_;
-                seed_pending_ = false;
+                std::lock_guard lk(mutex_);
+                target = target_;
+                dirty = std::exchange(dirty_, false);
             }
-            const bool valid_rect = client_screen.right > client_screen.left && client_screen.bottom > client_screen.top;
-            if (seed_pending) {
-                bool seeded = false;
-                if (hwnd && IsWindow(hwnd) && !IsWindowVisible(hwnd) && valid_rect) {
-                    uint32_t seed32[1024]{};
-                    if (CaptureScreenSeed32(hwnd, client_screen, seed32)) {
-                        publish_sample(hwnd, client_screen, dark_fallback, settings, luma_msg, seed32, true);
-                        seeded = true;
-                    }
-                }
-                {
-                    std::lock_guard lk(req_mtx_);
-                    if (target_hwnd_ == hwnd && EqualRect(&client_screen_, &client_screen)) {
-                        seed_completed_for_rect_ = seeded;
-                    }
-                    if (!seed_pending_ && seed_done_) SetEvent(seed_done_);
-                }
-                // Pre-warm GPU resources while still hidden so first visible frame starts WGC immediately.
-                if (hwnd && IsWindow(hwnd) && !IsWindowVisible(hwnd) && valid_rect &&
-                    !stop_.load(std::memory_order_acquire)) {
-                    (void)ensure_gpu();
-                }
-            }
-            const bool visible = hwnd && IsWindow(hwnd) && IsWindowVisible(hwnd) && !IsIconic(hwnd) && valid_rect;
-            if (!visible) {
+            const HWND hwnd = target.hwnd;
+            const auto& client_screen = target.client_screen;
+            if (dirty) first_frame_polls = 0;
+            if (!hwnd) {
                 underlay.Reset();
                 last_underlay_gen = 0;
-                if (!seed_only_published || !EqualRect(&last_sampled_rc, &client_screen)) {
-                    has_prev_bands = false;
-                    has_prev_light = false;
-                    seed_only_published = false;
-                    has_last_coarse = false;
-                }
-                {
-                    std::lock_guard lk(req_mtx_);
-                    if (dirty_ || seed_pending_ || stop_.load(std::memory_order_acquire)) continue;
-                    parked_invisible_ = true;
-                }
-                if (wake_) WaitForSingleObject(wake_, INFINITE);
+                has_prev_bands = has_prev_light = false;
+                WaitForSingleObject(wake_, INFINITE);
                 continue;
-            }
-            {
-                std::lock_guard lk(req_mtx_);
-                parked_invisible_ = false;
             }
             const bool drag_now = dragging_.load(std::memory_order_acquire);
             if (ensure_gpu()) {
                 RECT source_rect{};
+                const int rate = target.settings.rate;
                 const unsigned fps = rate == 0 ? 30u : static_cast<unsigned>(std::clamp(rate > 0 ? rate : 60, 15, 120));
                 ID2D1Bitmap1* bmp = underlay.Update(
                     hwnd, d3d_dev.Get(), d2d_dc.Get(), 0u, fps, true,
@@ -462,7 +299,7 @@ private:
                 const uint64_t ugen = underlay.FrameGeneration();
                 RECT ov{};
                 if (bmp && IntersectRect(&ov, &source_rect, &client_screen) &&
-                    (dirty || seed_only_published || !has_prev_light || ugen != last_underlay_gen || !EqualRect(&client_screen, &last_sampled_rc))) {
+                    (dirty || !has_prev_light || ugen != last_underlay_gen || !EqualRect(&client_screen, &last_sampled_rc))) {
                     last_underlay_gen = ugen;
                     const float sw = static_cast<float>((std::max)(1L, source_rect.right - source_rect.left));
                     const float sh = static_cast<float>((std::max)(1L, source_rect.bottom - source_rect.top));
@@ -488,14 +325,18 @@ private:
                                     std::memcpy(&live32[y * 32], rows + y * mapped.RowPitch, 32u * sizeof(uint32_t));
                                 }
                                 d3d_ctx->Unmap(staging_tex.Get(), 0);
-                                publish_sample(hwnd, client_screen, dark_fallback, settings, luma_msg, live32, false);
+                                publish_sample(target, live32);
                             }
                         }
                     }
                 }
             }
-            const DWORD timeout_ms = (drag_now || underlay.HasPendingFirstFrame() || !has_prev_light || seed_only_published) ? 60u : 320u;
-            if (!stop_.load(std::memory_order_acquire) && wake_) WaitForSingleObject(wake_, timeout_ms);
+            // Frame callbacks wake us immediately. Bound fast polling when capture stalls.
+            constexpr unsigned kFirstFramePolls = 10;
+            const bool starting = (!has_prev_light || underlay.HasPendingFirstFrame()) &&
+                first_frame_polls < kFirstFramePolls;
+            if (starting) ++first_frame_polls;
+            WaitForSingleObject(wake_, (drag_now || starting) ? 60u : 320u);
         }
 
         underlay.Reset();
@@ -510,39 +351,33 @@ private:
         if (ro_owned) RoUninitialize();
     }
 
-    mutable std::mutex req_mtx_;
-    mutable std::mutex pub_mtx_;
-    HWND target_hwnd_ = nullptr;
-    RECT client_screen_{};
-    int rate_ = -1;
-    bool dark_fallback_ = false;
+    const UINT luma_msg_;
+    // Only the UI thread reads these defaults when showing or moving the window.
+    bool dark_ = false;
     WindowGlassSettings settings_{};
-    UINT luma_msg_ = 0;
+    mutable std::mutex mutex_;
+    Target target_{};
     bool dirty_ = false;
-    bool seed_pending_ = false;
-    bool seed_completed_for_rect_ = false;
-    bool parked_invisible_ = false;
     std::atomic<bool> dragging_{false};
     std::atomic<bool> luma_notification_pending_{false};
     std::atomic<bool> stop_{false};
     HANDLE wake_ = nullptr;
-    HANDLE seed_done_ = nullptr;
     std::thread thread_;
     PickerWindowGlass::SampledLuma published_{};
 };
 } // namespace
 
 struct PickerWindowGlass::Impl {
+    explicit Impl(UINT msg) : worker(msg) {}
     PopupWindowLens live;
     Compositor* image_compositor = nullptr;
     WindowMaterial image;
     WindowGlassPlate plate;
     WindowGlassLumaGrid static_grid;
     PickerLumaWorker worker;
-    PickerWindowGlass::SampledLuma static_luma{};
+    PickerWindowGlass::SampledLuma frame_luma{};
     std::wstring wallpaper;
     Mode mode = Mode::Solid;
-    UINT luma_msg = 0;
     uint16_t static_band_mask = 0;
     bool static_has_bands = false;
     bool static_prev_light = false;
@@ -552,17 +387,16 @@ struct PickerWindowGlass::Impl {
     void ReleaseOther(Compositor& c, Mode target) {
         if (mode == Mode::Live && target != Mode::Live) {
             live.Reset(c);
-            worker.ClearTarget();
+            worker.NotifyWindowChanged(nullptr);
         }
         if (mode == Mode::Static && target != Mode::Static) {
             image.ReleaseIfLoaded();
             plate.Reset();
             static_grid.Reset();
-            static_luma = {};
         }
     }
 };
-PickerWindowGlass::PickerWindowGlass() = default;
+PickerWindowGlass::PickerWindowGlass(UINT luma_msg) : luma_msg_(luma_msg) {}
 PickerWindowGlass::~PickerWindowGlass() = default;
 void PickerWindowGlass::Reset(Compositor& c) {
     if (impl_) {
@@ -571,55 +405,24 @@ void PickerWindowGlass::Reset(Compositor& c) {
     }
     impl_.reset();
 }
-void PickerWindowGlass::SetLumaReadyMessage(UINT msg) noexcept {
-    if (!impl_) impl_ = std::make_unique<Impl>();
-    impl_->luma_msg = msg;
-    impl_->worker.SetLumaReadyMessage(msg);
-}
 void PickerWindowGlass::LumaNotificationConsumed() noexcept {
     if (impl_) impl_->worker.LumaNotificationConsumed();
 }
-void PickerWindowGlass::PrimeInitialSample(HWND hwnd, const WindowGlassSettings& s, bool dark, bool high_contrast) noexcept {
-    if (!hwnd || !IsWindow(hwnd) || IsWindowVisible(hwnd) || !s.menus || high_contrast) return;
-    if (os::TrueWindowsBuild() < 22000u || !LiveGlassEnabled(s)) return;
-    if (!impl_) impl_ = std::make_unique<Impl>();
-    auto& p = *impl_;
-    const auto now = GetTickCount64();
-    if (!p.policy_at || now - p.policy_at >= 1000) { p.system_allowed = DialogTransparencyEnabled(); p.policy_at = now; }
-    if (!p.system_allowed) return;
-    RECT client_screen{};
-    if (!GetClientRect(hwnd, &client_screen) || client_screen.right <= client_screen.left || client_screen.bottom <= client_screen.top) return;
-    MapWindowPoints(hwnd, nullptr, reinterpret_cast<POINT*>(&client_screen), 2);
-    const WindowGlassSettings popup_s = FrostedPopupGlassSettings(s);
-    p.worker.SetLumaReadyMessage(p.luma_msg);
-    p.worker.PrimeInitialSample(hwnd, client_screen, popup_s.rate, dark, popup_s);
-}
-bool PickerWindowGlass::WaitForInitialSample(DWORD timeout_ms) noexcept {
-    return impl_ ? impl_->worker.WaitForInitialSample(timeout_ms) : false;
-}
-void PickerWindowGlass::NotifyWindowMoved(HWND hwnd) noexcept {
-    if (impl_ && impl_->mode == Mode::Live) impl_->worker.NotifyWindowMoved(hwnd);
-}
-void PickerWindowGlass::NotifyVisibilityChanged(HWND hwnd) noexcept {
-    if (impl_ && impl_->mode == Mode::Live) impl_->worker.NotifyVisibilityChanged(hwnd);
+void PickerWindowGlass::NotifyWindowChanged(HWND hwnd) noexcept {
+    if (impl_ && impl_->mode == Mode::Live) impl_->worker.NotifyWindowChanged(hwnd);
 }
 void PickerWindowGlass::SetInteractiveDrag(bool dragging) noexcept {
     if (impl_) impl_->worker.SetInteractiveDrag(dragging);
 }
-bool PickerWindowGlass::CopySampledLuma(SampledLuma& out) const noexcept {
-    if (!impl_) return false;
-    if (impl_->mode == Mode::Live) return impl_->worker.CopySampled(out);
-    if (impl_->mode == Mode::Static && impl_->static_luma.valid) {
-        out = impl_->static_luma;
-        return true;
-    }
-    return false;
+const PickerWindowGlass::SampledLuma* PickerWindowGlass::FrameLuma() const noexcept {
+    return impl_ && impl_->frame_luma.valid ? &impl_->frame_luma : nullptr;
 }
 PickerWindowGlass::Mode PickerWindowGlass::Draw(Compositor& c, const WindowGlassSettings& s,
         const std::wstring& image, float scale, bool dark, bool high_contrast, bool above_children) {
     if (!s.menus || high_contrast) { Reset(c); return Mode::Solid; }
-    if (!impl_) impl_ = std::make_unique<Impl>();
+    if (!impl_) impl_ = std::make_unique<Impl>(luma_msg_);
     auto& p = *impl_;
+    p.frame_luma.valid = false;
     // SetCompositor invalidates the image's GPU copy, even when called with
     // the same object. Rebinding here each frame makes a loaded image vanish
     // on the next paint until the decoder finishes another request.
@@ -632,25 +435,18 @@ PickerWindowGlass::Mode PickerWindowGlass::Draw(Compositor& c, const WindowGlass
     if (!p.system_allowed) { p.ReleaseOther(c, Mode::Solid); return p.mode = Mode::Solid; }
     const float shell_radius_dip = WindowShellCornerRadiusDip(c.Hwnd());
     const WindowGlassSettings popup_s = FrostedPopupGlassSettings(s);
-    RECT client_screen{};
-    if (c.Hwnd() && GetClientRect(c.Hwnd(), &client_screen)) {
-        MapWindowPoints(c.Hwnd(), nullptr, reinterpret_cast<POINT*>(&client_screen), 2);
-    }
     if (os::TrueWindowsBuild() >= 22000u && LiveGlassEnabled(s)) {
         p.ReleaseOther(c, Mode::Live);
         if (now < p.retry_live_at) return p.mode = Mode::Solid;
-        if (c.Hwnd() && client_screen.right > client_screen.left && client_screen.bottom > client_screen.top) {
-            p.worker.SetLumaReadyMessage(p.luma_msg);
-            p.worker.UpdateTarget(c.Hwnd(), client_screen, popup_s.rate, dark, popup_s);
-        }
-        SampledLuma live_luma{};
-        const bool resolved_dark = (p.worker.CopySampled(live_luma) && live_luma.valid)
-            ? live_luma.resolved_light_ink : dark;
+        p.worker.UpdateTarget(c.Hwnd(), dark, popup_s);
+        // Freeze a single sample for the lens, list and chrome until the next draw.
+        const bool resolved_dark = p.worker.CopySampled(p.frame_luma) ? p.frame_luma.resolved_light_ink : dark;
         p.mode = p.live.Update(c, popup_s, scale, resolved_dark, shell_radius_dip * scale, above_children)
             ? Mode::Live : Mode::Solid;
         if (p.mode == Mode::Solid) {
+            p.frame_luma.valid = false;
             p.live.Reset(c);
-            p.worker.ClearTarget();
+            p.worker.NotifyWindowChanged(nullptr);
             p.retry_live_at = now + 3000;
         } else {
             p.retry_live_at = 0;
@@ -671,11 +467,10 @@ PickerWindowGlass::Mode PickerWindowGlass::Draw(Compositor& c, const WindowGlass
         p.plate.DrawLayers(c.Hwnd(), c.Dc(), bmp.Get(), rect, {}, scale, dark, popup_s, &p.static_grid, shell_radius_dip)
         ? Mode::Static : Mode::Solid;
     if (p.mode == Mode::Static && p.static_grid.Valid()) {
-        SampledLuma st{};
+        auto& st = p.frame_luma;
         p.static_grid.ExportGrid32Pbgra(st.grid32);
         p.static_grid.ExportGrid16Pbgra(st.grid16);
-        st.sampled_rect = client_screen;
-        st.window_rect = client_screen;
+        st.sampled_rect = st.window_rect = ClientScreenRect(c.Hwnd());
         st.generation = p.static_grid.Generation();
         st.resolved_light_ink = ResolveMajorityPolarityFrom16x16(
             st.grid16, p.static_prev_light, p.static_has_prev, dark, popup_s,
@@ -683,16 +478,13 @@ PickerWindowGlass::Mode PickerWindowGlass::Draw(Compositor& c, const WindowGlass
         p.static_prev_light = st.resolved_light_ink;
         p.static_has_prev = true;
         st.valid = true;
-        p.static_luma = st;
-    } else {
-        p.static_luma = {};
     }
     return p.mode;
 }
 void PickerWindowGlass::ConfigureMenu(FluentMenu& menu, Compositor& c, const WindowGlassSettings& settings, bool dark) const {
     const auto mode = impl_ ? impl_->mode : Mode::Solid;
-    SampledLuma luma{};
-    const bool eff_dark = (CopySampledLuma(luma) && luma.valid) ? luma.resolved_light_ink : dark;
+    const auto* luma = FrameLuma();
+    const bool eff_dark = luma ? luma->resolved_light_ink : dark;
     menu.SetMaterialTracking({});
     menu.SetNativeAcrylic(false);
     menu.SetSolidBackdrop(mode == Mode::Solid);

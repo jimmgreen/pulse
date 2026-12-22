@@ -9,6 +9,7 @@ class Compositor;
 class FluentMenu;
 class PickerWindowGlass {
     struct Impl;
+    const UINT luma_msg_;
     std::unique_ptr<Impl> impl_;
 public:
     enum class Mode { Solid, Live, Static };
@@ -25,19 +26,15 @@ public:
         bool resolved_light_ink = false;
         bool valid = false;
     };
-    PickerWindowGlass();
+    explicit PickerWindowGlass(UINT luma_msg);
     ~PickerWindowGlass();
     Mode Draw(Compositor&, const WindowGlassSettings&, const std::wstring& image,
               float scale, bool dark, bool high_contrast, bool above_children);
     void ConfigureMenu(FluentMenu&, Compositor&, const WindowGlassSettings&, bool dark) const;
-    void SetLumaReadyMessage(UINT msg) noexcept;
     void LumaNotificationConsumed() noexcept;
-    void PrimeInitialSample(HWND hwnd, const WindowGlassSettings& s, bool dark, bool high_contrast) noexcept;
-    bool WaitForInitialSample(DWORD timeout_ms) noexcept;
-    void NotifyWindowMoved(HWND hwnd) noexcept;
-    void NotifyVisibilityChanged(HWND hwnd) noexcept;
+    void NotifyWindowChanged(HWND hwnd) noexcept;
     void SetInteractiveDrag(bool dragging) noexcept;
-    bool CopySampledLuma(SampledLuma& out) const noexcept;
+    const SampledLuma* FrameLuma() const noexcept;
     void Reset(Compositor&);
 };
 }
