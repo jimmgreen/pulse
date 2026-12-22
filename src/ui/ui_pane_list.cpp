@@ -7289,7 +7289,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                 }
 
             }
-            if (change && iconGrid) {
+            if (change && iconGrid && !EmbeddedPickerLayout()) {
                 const float icon_inset = std::min(18 * scale_, (iconRect.bottom - iconRect.top) * 0.3f);
                 iconRect.top += icon_inset;
                 iconRect.left += icon_inset * 0.5f; iconRect.right -= icon_inset * 0.5f;
@@ -7518,11 +7518,6 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
             if (draw_shapes && treeRow) {
                 if (treeRow->expandable)
                     drawTreeChevron(*treeRow, cell, treeBaseX, hover || selected, i == tree_hi_row);
-            }
-            if (draw_text && change && iconGrid) {
-                const float bw = std::min(ChangeBadgeWidth(*change, scale_, compositor_), cell.right - cell.left - 12 * scale_);
-                const float bx = (cell.left + cell.right - bw) * 0.5f;
-                DrawChangeBadge(compositor_, painter_, *change, D2D1::RectF(bx, cell.top + 2 * scale_, bx + bw, cell.top + 20 * scale_), theme, scale_);
             }
             row_perf.Next(frame_perf_.row_icons_us, frame_perf_.row_icons_fallbacks);
             bool drewCloudThumbnail = false;  // the cloud badge goes inside a picture
@@ -7816,6 +7811,14 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                                      (selected || inherited_check) ? 1 : 0, !inherited_check, check_tick,
                                      inherited_check && !selected ? 0.62f : 1.0f);
                 }
+            }
+            if (draw_text && change && iconGrid) {
+                const float bw = std::min(ChangeBadgeWidth(*change, scale_, compositor_), cell.right - cell.left - 12 * scale_);
+                const float bx = (cell.left + cell.right - bw) * 0.5f;
+                const auto badge = D2D1::RectF(bx, cell.top + 2 * scale_, bx + bw, cell.top + 20 * scale_);
+                if (EmbeddedPickerLayout() && bw > 0)
+                    painter_.FillRoundedRect(badge, 5 * scale_, WithAlpha(theme.bg, 0.95f));
+                DrawChangeBadge(compositor_, painter_, *change, badge, theme, scale_);
             }
             // Text shares the same opaque pass as the short geometry transition.
             row_perf.Next(frame_perf_.row_text_us, frame_perf_.row_text_fallbacks);
