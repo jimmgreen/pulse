@@ -782,8 +782,12 @@ uint32_t Start(AppState& s, const std::vector<std::wstring>& roots, uint64_t min
 }
 
 void FindInFolder(AppState& s) {
+    FindInFolders(s, {});
+}
+
+void FindInFolders(AppState& s, const std::vector<std::wstring>& roots) {
     std::wstring why;
-    if (Start(s, {}, kDefaultMinBytes, true, nullptr, &why) || why.empty() || !s.hwnd) return;
+    if (Start(s, roots, kDefaultMinBytes, true, nullptr, &why) || why.empty() || !s.hwnd) return;
     s.notification_toast.ShowSnack(s.hwnd, ui::SnackIcon::Suggest, std::move(why), {}, {});
 }
 
