@@ -393,6 +393,7 @@ void ShellIconCache::WorkerLoop() {
                 pixels.bounds = MeasureIconArtwork(pixels.data, pixels.width, pixels.height);
                 if (static_cast<int>(static_cast<uint32_t>(convert_key >> 32)) == SHIL_JUMBO)
                     CropUndersizedIcon(pixels.data, pixels.width, pixels.height, pixels.bounds);
+                pixels.bounds.body_top = MeasureShellBodyTop(pixels.data, pixels.width, pixels.height);
             }
             {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -666,16 +667,15 @@ ID2D1Bitmap* ShellIconCache::ExactBitmapFor(const std::wstring& path, float desi
     return BitmapForIndex(index, ImageListId(desired_dips));
 }
 
-D2D1_RECT_F ShellIconCache::CachedArtworkBounds(const std::wstring& path,
+IconArtworkBounds ShellIconCache::CachedArtworkBounds(const std::wstring& path,
     const std::wstring& name, bool is_dir, DWORD attrs, float desired_dips) {
     const auto key = CachedBitmapKey(path, name, is_dir, attrs, desired_dips, false);
     if (key) {
         if (const auto it = artwork_bounds_.find(*key); it != artwork_bounds_.end()) {
-            const auto& b = it->second;
-            return D2D1::RectF(b.left, b.top, b.right, b.bottom);
+            return it->second;
         }
     }
-    return D2D1::RectF(0.0f, 0.0f, 1.0f, 1.0f);
+    return {};
 }
 
 uint32_t ShellIconCache::CachedNativeSide(const std::wstring& path, const std::wstring& name,

@@ -74,7 +74,7 @@ public:
 
     // Matches CachedBitmapFor's selected bitmap. Unknown/empty artwork uses
     // the full normalized rectangle; this only inspects cached metadata.
-    D2D1_RECT_F CachedArtworkBounds(const std::wstring& path, const std::wstring& name,
+    IconArtworkBounds CachedArtworkBounds(const std::wstring& path, const std::wstring& name,
                                    bool is_dir, DWORD attrs, float desired_dips);
 
     // For the same bitmap: nonzero when the icon has no image of the size
