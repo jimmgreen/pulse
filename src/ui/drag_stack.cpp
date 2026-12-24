@@ -18,6 +18,7 @@
 // to the pointer and vanish on release.
 #include "drag_drop.h"
 #include "drag_layout.h"
+#include "typography.h"
 #include "drag_feedback.h"
 #include "../common/localization.h"
 #include "ui_motion.h"
@@ -453,7 +454,8 @@ bool DragStack::InitSurface() {
     const RECT rc{0, 0, win_w_, win_h_};
     if (FAILED(rt_->BindDC(mem_dc_, &rc))) return false;
 
-    const wchar_t* ui_font = L"Segoe UI";
+    const std::wstring ui_font_storage = typography::EffectiveTextFamily();
+    const wchar_t* ui_font = ui_font_storage.c_str();
     if (FAILED(dw_->CreateTextFormat(ui_font, nullptr, DWRITE_FONT_WEIGHT_NORMAL,
                                      DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
                                      12.5f * s_, L"", name_fmt_.Put())))

@@ -145,6 +145,7 @@ private:
     float fade_value_ = 0.0f;               // 0..1 open amount (frame-stable)
 
     float format_scale_ = 0.0f;
+    std::wstring format_family_;  // interface font the formats were built for
     IDWriteTextFormat* f_name_ = nullptr;
     IDWriteTextFormat* f_small_ = nullptr;
     IDWriteTextFormat* f_head_ = nullptr;
