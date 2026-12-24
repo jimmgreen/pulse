@@ -1670,6 +1670,8 @@ struct WindowViewModel {
     int settings_uil_full = 0;                       // 侧边栏通顶: 0 off, 1 on
     int settings_uil_cards = 0;                      // 面板做成卡片: 0 off, 1 on
     int settings_uil_addr_title = 0;                 // 标题式地址栏: 0 off, 1 on
+    int settings_uil_addr_sep = 0;                   // 地址栏分隔符: 0 chevron, 1 slash, 2 backslash
+    int settings_uil_copy_sep = 0;                   // 复制路径分隔符: 0 backslash, 1 slash, 2 escaped
     bool settings_uil_addr_title_on = false;         // ... and it applies (address in the title bar, no tabs)
     int settings_uil_details = 0;                    // 详情窗格位置: 0 right, 1 bottom
     int settings_uil_ext_dock = 0;                   // 扩展面板位置: 0 right, 1 bottom
@@ -2048,6 +2050,8 @@ struct HitTestResult {
         SettingsUiFull,  // 侧边栏通顶: 0 关, 1 开
         SettingsUiCards,  // 面板做成卡片: 0 关, 1 开
         SettingsUiAddrTitle,  // 标题式地址栏: 0 关, 1 开
+        SettingsUiAddrSep,    // 地址栏分隔符: 0 箭头, 1 正斜杠, 2 反斜杠
+        SettingsUiCopySep,    // 复制路径分隔符: 0 反斜杠, 1 正斜杠, 2 双反斜杠
         SettingsUiSidebarWidth,  // 尺寸 sliders; index = value under the pointer
         SettingsUiRowHeight,
         SettingsUiSearchWidth,

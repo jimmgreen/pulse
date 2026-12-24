@@ -257,6 +257,8 @@ struct AppPrefs {
     bool ui_sidebar_lite = false;     // only quick access, starred, cloud and drives
     bool ui_show_tabs = true;         // off: the title shows the current tab and a tab list
     bool ui_address_in_title = false; // the address row moves into the title bar
+    int address_separator = 0;        // 地址栏分隔符: 0 chevron, 1 forward slash, 2 backslash
+    int copy_path_separator = 0;      // 复制路径分隔符: 0 backslash, 1 forward slash, 2 doubled backslash
     int ui_command_mode = 0;          // 0 full command row, 1 a few commands in the address row, 2 none
     int ui_command_dock = 0;          // 命令栏位置 (full row only): 0 under the address row, 1 above the status bar
     bool ui_toolbar_labels = true;

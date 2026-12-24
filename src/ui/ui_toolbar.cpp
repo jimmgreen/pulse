@@ -950,10 +950,22 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                             14.0f * scale_, seg.rc.bottom - seg.rc.top, seg_theme.radius_control * scale_);
                     }
                     const bool crumb_line = AddressTitleStyle();
-                    DrawIconText(chX, crumb_line ? seg.rc.top : addrRc.top, 14.0f * scale_,
-                        crumb_line ? seg.rc.bottom - seg.rc.top : addrRc.bottom - addrRc.top,
-                        kIconChevronRight, L">", seg.ghost && !clear_address ? WithAlpha(seg_theme.text_secondary, 0.55f)
-                                                           : seg_theme.text_secondary, kIconSmall);
+                    const D2D1_COLOR_F sep_ink = seg.ghost && !clear_address
+                        ? WithAlpha(seg_theme.text_secondary, 0.55f) : seg_theme.text_secondary;
+                    const float sep_h = crumb_line ? seg.rc.bottom - seg.rc.top : addrRc.bottom - addrRc.top;
+                    const float sep_y = crumb_line ? seg.rc.top : addrRc.top;
+                    const int sep_kind = ui_chrome_.address_separator;
+                    if (sep_kind == 0) {
+                        DrawIconText(chX, sep_y, 14.0f * scale_, sep_h, kIconChevronRight, L">", sep_ink, kIconSmall);
+                    } else {
+                        const wchar_t* sep_text = sep_kind == 1 ? L"/" : L"\\";
+                        IDWriteTextFormat* sep_fmt = crumb_line ? compositor_->SmallFormat() : compositor_->AddressFormat();
+                        const float sep_w = sep_fmt
+                            ? MeasureTextWidth(compositor_->DwriteFactory(), sep_fmt, sep_text) : 0.0f;
+                        MakeBrush(dc, sep_ink, brText_);
+                        DrawGlassTextEndEllipsis(sep_fmt, brText_.get(), sep_text,
+                            chX + (14.0f * scale_ - sep_w) * 0.5f, sep_y, sep_w + 2.0f * scale_, sep_h);
+                    }
                 }
                 const bool search_crumb = vm.pane.is_query_search && vm.pane.has_search_origin &&
                     i + 1 == placed.size();

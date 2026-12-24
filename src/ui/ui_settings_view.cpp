@@ -1808,6 +1808,8 @@ float MainRenderer::SettingsDestinationOffset(const WindowViewModel& vm, int set
     case I::LayoutRowSidebar: target=l.uil_seg_card[0];break;
     case I::LayoutTglTabs: target=l.uil_toggle_row[0];break;
     case I::LayoutRowAddress: target=l.uil_seg_card[2];break;
+    case I::UilAddressSeparator: target=l.uil_addr_sep_card;break;
+    case I::UilCopySeparator: target=l.uil_copy_sep_card;break;
     case I::LayoutRowCommands: target=l.uil_seg_card[1];break;
     case I::UilToolbarLabels: target=l.uil_labels_card;break;
     case I::LayoutTglStatus: target=l.uil_toggle_row[3];break;

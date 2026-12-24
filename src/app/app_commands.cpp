@@ -285,7 +285,7 @@ void CopySelectedPath(AppState& s) {
     std::wstring text;
     for (size_t i = 0; i < paths.size(); ++i) {
         if (i) text += L"\r\n";
-        text += fs::IsDevicePath(paths[i]) ? DeviceFriendlyPath(paths[i]) : ClipboardPath(paths[i]);
+        text += fs::IsDevicePath(paths[i]) ? DeviceFriendlyPath(paths[i]) : CopiedPathText(s.appPrefs, paths[i]);
     }
     ops::WriteClipboardText(text);
 }
@@ -1017,7 +1017,7 @@ void ShowTrayBatchMenu(AppState& s, POINT screen_pt) {
         std::wstring text;
         for (const auto& p : paths) {
             if (!text.empty()) text += L"\r\n";
-            text += ClipboardPath(p);
+            text += CopiedPathText(s.appPrefs, p);
         }
         ops::WriteClipboardText(text);
         break;
@@ -2407,7 +2407,7 @@ void DispatchMenuCommand(AppState& s, int cmd) {
         }
         std::wstring full = tab ? tab->current_path : L"";
         if (!full.empty())
-            ops::WriteClipboardText(fs::IsDevicePath(full) ? DeviceFriendlyPath(full) : ClipboardPath(full));
+            ops::WriteClipboardText(fs::IsDevicePath(full) ? DeviceFriendlyPath(full) : CopiedPathText(s.appPrefs, full));
         break;
     }
     case app::CmdUndo:
@@ -8159,6 +8159,8 @@ static std::wstring FormatUiProfile(const app::AppPrefs& p, bool columns, const 
     o += L",\n  \"tab_max_rows\": " + std::to_wstring(p.tab_max_rows);
     o += L",\n  \"tab_overflow_list\": " + b(p.tab_overflow_list);
     o += L",\n  \"ui_address_in_title\": " + b(p.ui_address_in_title);
+    o += L",\n  \"address_separator\": " + std::to_wstring(p.address_separator);
+    o += L",\n  \"copy_path_separator\": " + std::to_wstring(p.copy_path_separator);
     o += L",\n  \"ui_commands\": " + std::to_wstring(p.ui_command_mode);
     o += L",\n  \"ui_command_dock\": " + std::to_wstring(p.ui_command_dock);
     o += L",\n  \"ui_toolbar_labels\": " + b(p.ui_toolbar_labels);
@@ -8324,6 +8326,8 @@ bool ReadUiProfileInto(app::AppPrefs& p, uint32_t& sidebar_hidden, const std::ws
     p.tab_max_rows = std::clamp(J::ExtractInt(text, L"tab_max_rows", p.tab_max_rows), 2, 4);
     p.tab_overflow_list = J::ExtractBool(text, L"tab_overflow_list", p.tab_overflow_list);
     p.ui_address_in_title = J::ExtractBool(text, L"ui_address_in_title", p.ui_address_in_title);
+    p.address_separator = std::clamp(J::ExtractInt(text, L"address_separator", p.address_separator), 0, 2);
+    p.copy_path_separator = std::clamp(J::ExtractInt(text, L"copy_path_separator", p.copy_path_separator), 0, 2);
     p.ui_command_mode = std::clamp(J::ExtractInt(text, L"ui_commands", p.ui_command_mode), 0, 2);
     p.ui_command_dock = std::clamp(J::ExtractInt(text, L"ui_command_dock", p.ui_command_dock), 0, 1);
     p.ui_toolbar_labels = J::ExtractBool(text, L"ui_toolbar_labels", p.ui_toolbar_labels);
@@ -8627,6 +8631,13 @@ void HandleUiLayoutSetting(AppState& s, int index) {
         CommitUiLayout(s, app::SettingsEffect::None);
         return;
     }
+    if (index >= 320 && index < 326) {                            // 地址栏 / 复制路径分隔符
+        app::AppPrefs& p = s.appPrefs;
+        if (index < 323) p.address_separator = index - 320;
+        else p.copy_path_separator = index - 323;
+        CommitUiLayout(s, app::SettingsEffect::None);
+        return;
+    }
     if (index == 60) { ExportUiProfile(s); return; }
     if (index == 61) { ImportUiProfile(s); return; }
     if (index == 62) { g_uil_show_profile = !g_uil_show_profile; InvalidateRect(s.hwnd, nullptr, FALSE); return; }
@@ -8672,6 +8683,8 @@ void FillUiLayoutSettingsVm(const AppState& s, ui::WindowViewModel& vm) {
     vm.settings_uil_full = p.ui_sidebar_full ? 1 : 0;
     vm.settings_uil_cards = p.ui_panel_cards ? 1 : 0;
     vm.settings_uil_addr_title = p.ui_address_title ? 1 : 0;
+    vm.settings_uil_addr_sep = std::clamp(p.address_separator, 0, 2);
+    vm.settings_uil_copy_sep = std::clamp(p.copy_path_separator, 0, 2);
     vm.settings_uil_addr_title_on = p.ui_address_in_title && !p.ui_show_tabs && !p.vertical_tabs;
     vm.settings_uil_sidebar_w = p.sidebar_width;
     vm.settings_uil_search_w = p.ui_search_width;

@@ -7402,6 +7402,16 @@ enum class StringId : UINT {
     EjectShowOwners = IDS_EJECT_SHOW_OWNERS,
     ShortcutPreviousTab = IDS_SHORTCUT_PREVIOUS_TAB,
     ShortcutNextTab = IDS_SHORTCUT_NEXT_TAB,
+    UilAddressSeparator = IDS_UIL_ADDRESS_SEPARATOR,
+    UilAddressSeparatorDesc = IDS_UIL_ADDRESS_SEPARATOR_DESC,
+    UilSepChevron = IDS_UIL_SEP_CHEVRON,
+    UilSepSlash = IDS_UIL_SEP_SLASH,
+    UilSepBackslash = IDS_UIL_SEP_BACKSLASH,
+    UilCopySeparator = IDS_UIL_COPY_SEPARATOR,
+    UilCopySeparatorDesc = IDS_UIL_COPY_SEPARATOR_DESC,
+    UilCopyBackslash = IDS_UIL_COPY_BACKSLASH,
+    UilCopySlash = IDS_UIL_COPY_SLASH,
+    UilCopyEscaped = IDS_UIL_COPY_ESCAPED,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

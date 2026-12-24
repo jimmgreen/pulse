@@ -7392,6 +7392,16 @@ BEGIN
     IDS_EJECT_SHOW_OWNERS "查看全部进程"
     IDS_SHORTCUT_PREVIOUS_TAB "上一个标签页"
     IDS_SHORTCUT_NEXT_TAB "下一个标签页"
+    IDS_UIL_ADDRESS_SEPARATOR "地址栏分隔符"
+    IDS_UIL_ADDRESS_SEPARATOR_DESC "地址栏各层级之间显示的分隔符"
+    IDS_UIL_SEP_CHEVRON "箭头"
+    IDS_UIL_SEP_SLASH "/"
+    IDS_UIL_SEP_BACKSLASH "\\"
+    IDS_UIL_COPY_SEPARATOR "复制路径分隔符"
+    IDS_UIL_COPY_SEPARATOR_DESC "复制路径时写入剪贴板的分隔符"
+    IDS_UIL_COPY_BACKSLASH "\\"
+    IDS_UIL_COPY_SLASH "/"
+    IDS_UIL_COPY_ESCAPED "\\\\"
 END
 
 LANGUAGE 0x09, 0x01
@@ -14783,6 +14793,16 @@ BEGIN
     IDS_EJECT_SHOW_OWNERS "View all processes"
     IDS_SHORTCUT_PREVIOUS_TAB "Previous Tab"
     IDS_SHORTCUT_NEXT_TAB "Next Tab"
+    IDS_UIL_ADDRESS_SEPARATOR "Address separator"
+    IDS_UIL_ADDRESS_SEPARATOR_DESC "Separator between the address bar levels"
+    IDS_UIL_SEP_CHEVRON "Chevron"
+    IDS_UIL_SEP_SLASH "/"
+    IDS_UIL_SEP_BACKSLASH "\\"
+    IDS_UIL_COPY_SEPARATOR "Copied path separator"
+    IDS_UIL_COPY_SEPARATOR_DESC "Separator written to the clipboard when copying a path"
+    IDS_UIL_COPY_BACKSLASH "\\"
+    IDS_UIL_COPY_SLASH "/"
+    IDS_UIL_COPY_ESCAPED "\\\\"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

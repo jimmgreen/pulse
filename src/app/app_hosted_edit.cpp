@@ -1,4 +1,4 @@
-#include "../ui/edit_host.h"
+﻿#include "../ui/edit_host.h"
 #include "../ui/FluentTokens.h"
 #include "../ui/ui_renderer.h"
 // app_hosted_edit.cpp — extracted from app_main.cpp.
@@ -400,6 +400,14 @@ static HFONT NameEditFont(float scale) {
     return font;
 }
 
+// The address editor spells a path in the 复制路径分隔符 style, but navigation,
+// completion and the clipboard work on one separator. Virtual paths and
+// network spellings (smb://) keep their own form.
+static std::wstring AddressEditPlainText(const std::wstring& text) {
+    if (text.rfind(L"pulse:", 0) == 0 || text.find(L"://") != std::wstring::npos) return text;
+    return path::CollapseTextPathSeparators(text);
+}
+
 void ShowAddressEditor(AppState& s) {
     app::Tab* tab = ActiveTab(s);
     if (!tab) return;
@@ -425,7 +433,8 @@ void ShowAddressEditor(AppState& s) {
             return;
         }
     }
-    const std::wstring shown = ClipboardPath(tab->current_path);
+    // The editor text is what "复制" writes, so it follows 复制路径分隔符.
+    std::wstring shown = CopiedPathText(s.appPrefs, ClipboardPath(tab->current_path));
     SendMessageW(s.hwndAddressEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L""));
     SetWindowTextW(s.hwndAddressEdit, shown.empty() ? l10n::Get(l10n::StringId::ThisPc).c_str() : shown.c_str());
     LayoutAddressEditor(s);
@@ -461,11 +470,14 @@ void HideAddressEditor(AppState& s, bool navigate) {
     if (navigate) {
         std::wstring buf(static_cast<size_t>(GetWindowTextLengthW(s.hwndAddressEdit)) + 1, L'\0');
         buf.resize(GetWindowTextW(s.hwndAddressEdit, buf.data(), static_cast<int>(buf.size())));
+        // The editor may show the escaped or forward-slash style; commands read
+        // the text as typed, paths navigate on the plain spelling.
+        std::wstring plain = AddressEditPlainText(buf);
         // cmd / powershell / pwsh / wt open a console here instead of navigating.
         const app::AddressBarCommand command = app::ParseAddressBarCommand(buf);
         if (command.program != app::AddressBarProgram::None) RunAddressBarCommand(s, command);
         // smb://, a bare IP, or anything typed after 连接服务器 (app_network_page.h).
-        else if (!OpenServerAddressText(s, buf)) OpenAddressPath(s, AddressNavigationTarget(buf));
+        else if (!OpenServerAddressText(s, plain)) OpenAddressPath(s, AddressNavigationTarget(plain));
     }
     s.addressConnectMode = false;
     s.addressSuggest.clear();
@@ -554,6 +566,8 @@ void UpdateAddressSuggestions(AppState& s) {
     if (len <= 0 || len > 32767) return done();
     std::wstring text(static_cast<size_t>(len) + 1, L'\0');
     text.resize(static_cast<size_t>(GetWindowTextW(s.hwndAddressEdit, text.data(), len + 1)));
+    // Completion matches real paths; the editor may spell them escaped.
+    text = AddressEditPlainText(text);
     while (!text.empty() && iswspace(text.back())) text.pop_back();
     if (text == L">") {
         // ">" opens the command palette; posted, as this runs inside EN_CHANGE.
@@ -1304,7 +1318,7 @@ std::wstring ActiveAddressCopyText(const AppState& s) {
     if (!tab || tab->current_path.empty()) return {};
     return fs::IsDevicePath(tab->current_path)
         ? DeviceFriendlyPath(tab->current_path)
-        : ClipboardPath(tab->current_path);
+        : CopiedPathText(s.appPrefs, tab->current_path);
 }
 } // namespace
 
@@ -1485,6 +1499,23 @@ LRESULT CALLBACK AddressEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         return DefPresentedHostedEditProc(s, hwnd, msg, wParam, lParam);
     if (s && msg == WM_LBUTTONUP && s->addressSearching && !s->searchHistoryOpen)
         PostMessageW(s->hwnd, WM_SEARCH_HISTORY, 0, 0);
+    if (s && msg == WM_COPY && !s->addressSearching) {
+        DWORD sel_start = 0, sel_end = 0;
+        SendMessageW(hwnd, EM_GETSEL, reinterpret_cast<WPARAM>(&sel_start), reinterpret_cast<LPARAM>(&sel_end));
+        const int len = GetWindowTextLengthW(hwnd);
+        if (sel_start == 0 && sel_end == static_cast<DWORD>(len) && len > 0) {
+            std::wstring text(static_cast<size_t>(len) + 1, L'\0');
+            GetWindowTextW(hwnd, text.data(), len + 1);
+            text.resize(static_cast<size_t>(len));
+            const bool path_like = (text.size() >= 2 && text[1] == L':') ||
+                                   text.rfind(L"\\\\", 0) == 0 || text.rfind(L"//", 0) == 0;
+            if (path_like) {
+                // The editor already shows the chosen style; format its plain path.
+                ops::WriteClipboardText(CopiedPathText(s->appPrefs, AddressEditPlainText(text)));
+                return 0;
+            }
+        }
+    }
     LRESULT handled = 0;
     if (s && HandleHostedEditMessage(*s, hwnd, msg, wParam, lParam, handled)) return handled;
     switch (msg) {
@@ -1518,7 +1549,7 @@ LRESULT CALLBACK AddressEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         }
         if (wParam == VK_TAB && !s->addressSearching && !s->addressSuggest.empty()) {
             const size_t selected = s->addressSuggestSel < 0 ? 0 : static_cast<size_t>(s->addressSuggestSel);
-            const std::wstring path = s->addressSuggest[selected].path;
+            const std::wstring path = CopiedPathText(s->appPrefs, s->addressSuggest[selected].path);
             SetWindowTextW(hwnd, path.c_str());
             SendMessageW(hwnd, EM_SETSEL, path.size(), path.size());
             return 0;

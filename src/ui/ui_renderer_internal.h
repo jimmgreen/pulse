@@ -3177,6 +3177,8 @@ struct SettingsLayout {
     D2D1_RECT_F uil_full_card{}, uil_full[2]{};  // 侧边栏通顶
     D2D1_RECT_F uil_cards_card{}, uil_cards[2]{};  // 面板做成卡片
     D2D1_RECT_F uil_addr_title_card{}, uil_addr_title[2]{};  // 标题式地址栏
+    D2D1_RECT_F uil_addr_sep_card{}, uil_addr_sep[3]{};      // 地址栏分隔符
+    D2D1_RECT_F uil_copy_sep_card{}, uil_copy_sep[3]{};      // 复制路径分隔符
     D2D1_RECT_F uil_details_card{}, uil_details[2]{};  // 详情窗格位置
     D2D1_RECT_F uil_ext_card{}, uil_ext[2]{};          // 扩展面板位置
     D2D1_RECT_F uil_cmd_card{}, uil_cmd[2]{};          // 命令栏位置
