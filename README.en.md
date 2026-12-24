@@ -6,6 +6,8 @@
 
 A file manager for Windows with multiple panes and saved workspaces, indexed and pinyin search, rich previews, a photo wall, tags and aliases, batch renaming with previews, and a Pulse assistant that proposes a plan for you to approve.
 
+**[Visit the website and try the interactive demo](https://jimmgreen.github.io/pulse/)** (in Chinese)
+
 [Download the latest release](https://github.com/jimmgreen/pulse/releases/latest) · [1.0.59 release notes](docs/releases/1.0.59.en.md) · [Release history](https://github.com/jimmgreen/pulse/releases) · [Report an issue](https://github.com/jimmgreen/pulse/issues) · [简体中文](README.md)
 
 > The current source version is **1.0.59**; see Releases for available downloads. Supports Windows 10/11 x64, with a separate Windows 8.1 x64-compatible edition. The interface supports Simplified Chinese, Traditional Chinese and English.
