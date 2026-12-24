@@ -1794,6 +1794,18 @@ struct GlobalSearchWindow::Impl {
     bool OfferClearFilters() const {
         return !command_mode && error.empty() && !(content_mode && content_skipped_oversize) && Filtered();
     }
+    void SetBarMode(bool show_bar_only) {
+        bar_only = show_bar_only;
+        // The collapsed bar owns its 20 DIP outline. A second, smaller DWM
+        // corner can leave a crescent of backdrop outside the painted surface.
+        const int corner = show_bar_only ? DWMWCP_DONOTROUND : DWMWCP_ROUND;
+        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+    }
+    void ClipBar() const {
+        RECT client{};
+        if (GetClientRect(hwnd, &client) && client.right > 0 && client.bottom > 0)
+            ClipPanel(client.right, client.bottom, kBarRadius);
+    }
     bool ClipPanel(int w, int h, float radius) const {
         const int diameter = Px(2 * radius);
         HRGN region = CreateRoundRectRgn(0, 0, w + 1, h + 1, diameter, diameter);
@@ -1840,7 +1852,7 @@ struct GlobalSearchWindow::Impl {
         }
         RECT window{};
         if (!GetWindowRect(hwnd, &window)) return;
-        bar_only = collapse;
+        SetBarMode(collapse);
         reveal_started = 0;
         hot.clear();
         if (bar_only) {
@@ -3466,7 +3478,7 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("target-ready");
             auto tint = theme.bg;
             if (live && policy != ui::dialog_glass::Policy::Solid && !ui::IsHighContrast() && backdrop && compositor.UsesTransparentComposition()) tint.a = dark ? 0.52f : 0.62f;
             if (!optical) {
-                FillC({0, 0, width, height}, tint, bar_only ? kBarRadius : 0);
+                FillC({0, 0, width, height}, tint); // Window region clips the entire backdrop.
             } else if (!bar_only && adaptive_glass_active && !ui::IsHighContrast()) {
                 const float side = SideWidth();
                 if (side > 0.0f) {
@@ -4159,14 +4171,13 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
         setting_query = false;
         phase(2); // context, application catalogue and appearance
         BOOL is_dark = dark; DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &is_dark, sizeof(is_dark));
-        const int corner = DWMWCP_ROUND;
-        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
         SendMessageW(edit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(Text(content_mode ? StringId::SearchContentHint : StringId::SearchNameHint).c_str()));
         const RECT place = PlacementForMonitor(active_monitor, work_area);
         reveal_started = 0;
-        bar_only = true;
+        SetBarMode(true);
         SetWindowPos(hwnd, HWND_NOTOPMOST, place.left, place.top, place.right - place.left, Px(Header()),
                      SWP_FRAMECHANGED | SWP_NOACTIVATE);
+        ClipBar(); // Same-size reopens need not send WM_SIZE.
         Layout();
         phase(3); // monitor placement and control layout
         Changed(true);
@@ -4314,16 +4325,15 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
         if (!Create()) return;
         Prepare();
         BOOL is_dark = dark; DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &is_dark, sizeof(is_dark));
-        const int corner = DWMWCP_ROUND;
-        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
         const RECT place = PlacementForMonitor(monitor_handle, work_area);
         // Cloaked: DWM composes the window once but never shows it, and it
         // is not activated, so focus stays where it is.
         BOOL cloak = TRUE;
         const bool cloaked = SUCCEEDED(DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &cloak, sizeof(cloak)));
-        bar_only = true;
+        SetBarMode(true);
         SetWindowPos(hwnd, HWND_NOTOPMOST, place.left, place.top, place.right - place.left, Px(Header()),
                      SWP_NOACTIVATE | SWP_FRAMECHANGED | (cloaked ? SWP_SHOWWINDOW : 0));
+        ClipBar();
         Layout();
         Changed();
         Render();
