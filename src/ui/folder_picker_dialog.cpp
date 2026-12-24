@@ -7032,6 +7032,22 @@ private:
         chrome_.optical_glass = optical;
         chrome_.out_filename_scrim = &filename_scrim_;
         DrawPickerChrome(compositor_, painter_, theme, chrome_, chrome_layout_, hc);
+        // The painted-edit picker uses a DComp target above child HWNDs.
+        // Clear the actual preview child rectangle so our material and panel
+        // background cannot tint its independently rendered content or controls.
+        // Do this before drawing transient overlays, which still belong on top.
+        if (spec_.pulse_painted_plain_child && !basic_picker_rendering_ && details_preview_.visible()) {
+            RECT preview{};
+            if (GetWindowRect(details_preview_.hwnd(), &preview)) {
+                MapWindowPoints(nullptr, hwnd_, reinterpret_cast<POINT*>(&preview), 2);
+                auto* dc = compositor_.Dc();
+                dc->PushAxisAlignedClip(D2D1::RectF(static_cast<float>(preview.left),
+                    static_cast<float>(preview.top), static_cast<float>(preview.right),
+                    static_cast<float>(preview.bottom)), D2D1_ANTIALIAS_MODE_ALIASED);
+                dc->Clear(D2D1::ColorF(0, 0, 0, 0));
+                dc->PopAxisAlignedClip();
+            }
+        }
         DrawCustom(theme);
         PULSE_PICKER_TRACE_POINT("chrome-after");
         PULSE_PICKER_TRACE_POINT("painted-edits-before");
