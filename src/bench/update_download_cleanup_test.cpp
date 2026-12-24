@@ -177,6 +177,32 @@ int wmain(int argc, wchar_t** argv) {
     CopyFileW((root + L"\\owner.dat").c_str(), (fake_root + L"\\owner.dat").c_str(), TRUE);
     UpdateDownloadPackage rejected;
     Check(!CreateUpdateDownloadPackage(fake_root, rejected), "copied root credential cannot adopt an unrelated directory");
+    const auto primary = (fixture / L"PulseUpdateDownloads").wstring();
+    const auto backup = (fixture / L"PulseUpdateDownloads.recovery").wstring();
+    UpdateDownloadPackage local;
+    Check(CreateLocalUpdateDownloadPackage(fixture.wstring(), local) && local.root == primary &&
+          RemoveUpdateDownloadPackage(local) && !Exists(backup), "healthy local downloads use only the primary root");
+    // A restored cache can contain a valid owner.dat bound to the previous directory ID.
+    const auto original = (fixture / L"original-root").wstring();
+    Check(MoveFileW(primary.c_str(), original.c_str()) && CreateDirectoryW(primary.c_str(), nullptr) &&
+          CopyFileW((original + L"\\owner.dat").c_str(), (primary + L"\\owner.dat").c_str(), TRUE),
+          "restore the marker into a different directory");
+    const auto unrelated = primary + L"\\unrelated.txt";
+    Touch(unrelated);
+    Check(CreateLocalUpdateDownloadPackage(fixture.wstring(), local) && local.root == backup,
+          "stale root identity does not block a new download");
+    HANDLE writer = OpenUpdateDownloadPackage(local, GENERIC_WRITE, 0);
+    Check(writer != INVALID_HANDLE_VALUE, "recovery package passes the usual writer checks");
+    if (writer != INVALID_HANDLE_VALUE) CloseHandle(writer);
+    Check(!local.directory.empty() && RemoveUpdateDownloadPackage(local) && !Exists(local.directory),
+          "cancel removes the verified recovery package");
+    Check(Abandoned(backup, manifest, local), "leave an abandoned recovery download");
+    CollectLocalUpdateDownloads(fixture.wstring(), {1, 0, 0});
+    Check(!Exists(local.directory) && Exists(unrelated) && Exists(primary + L"\\owner.dat") &&
+          !CreateUpdateDownloadPackage(primary, rejected), "startup collects recovery packages without adopting stale roots");
+    Check(CopyFileW((primary + L"\\owner.dat").c_str(), (backup + L"\\owner.dat").c_str(), FALSE) &&
+          !CreateLocalUpdateDownloadPackage(fixture.wstring(), rejected) && rejected.directory.empty(),
+          "two unverified roots fail closed");
     const auto link = (fixture / L"root-link").wstring();
     bool linked = CreateSymbolicLinkW(link.c_str(), root.c_str(), SYMBOLIC_LINK_FLAG_DIRECTORY | 0x2) != FALSE;
     const DWORD symlink_error = linked ? ERROR_SUCCESS : GetLastError();
