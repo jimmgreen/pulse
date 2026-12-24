@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pulse：不只是打开文件夹的 Windows 文件管理器</title>
+<meta name="description" content="Pulse 是一款开源的 Windows 文件管理器：多窗格工作台、拼音搜索、照片墙、批量重命名、接管打开和保存对话框。打开网页就能试用。">
+<meta property="og:title" content="Pulse：不只是打开文件夹">
+<meta property="og:description" content="开源的 Windows 文件管理器，打开网页就能试用。">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://jimmgreen.github.io/pulse/">
+<meta property="og:image" content="https://jimmgreen.github.io/pulse/share.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://jimmgreen.github.io/pulse/">
+<link rel="icon" href="{{LOGO}}">
+<script>document.documentElement.classList.add('js')</script>
+<style>{{CSS}}</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>{{SYMBOLS}}</defs></svg>
+<a class="skip" href="#try">跳到在线体验</a>
+
+<header class="nav" id="nav">
+  <a class="brand" href="#top"><img src="{{LOGO}}" alt="" width="28" height="28">Pulse</a>
+  <nav aria-label="主导航"><a href="#try">在线体验</a><a href="#fast">有多快</a><a href="#dialog">对话框接管</a><a href="#cards">文件夹</a><a href="#real">逐个看界面</a><a href="#more">更多功能</a><a href="#know">使用须知</a><a href="#get">安装</a></nav>
+  <a class="gh" href="https://github.com/jimmgreen/pulse">GitHub</a><a class="dl0" href="https://github.com/jimmgreen/pulse/releases/latest">下载</a>
+</header>
+
+<main class="hero" id="top">
+  <div class="back" aria-hidden="true"></div>
+  <div class="pile" id="pile" role="group" aria-label="从文件夹里抽一份打开"></div>
+  <div class="front" id="front">
+    <h1 aria-label="不只是打开文件夹"><span class="l1" aria-hidden="true"></span><span class="l2" aria-hidden="true"></span></h1>
+    <div class="lead">
+      <p>Pulse 是一款开源的 Windows 文件管理器，把文件、素材和日常工作整理到一起。</p>
+      <div class="cta">
+        <a class="btn solid" href="https://github.com/jimmgreen/pulse/releases/latest"><svg class="i"><use href="#i-arrow_download"/></svg>下载 Windows 版</a>
+        <a class="btn" href="#try">先在网页里试试</a>
+      </div>
+    </div>
+  </div>
+</main>
+
+<a class="tab c-ink" href="#try" style="--k:0" aria-hidden="true" tabindex="-1"><span>在线体验</span></a>
+<section class="stage c-ink" id="try" aria-label="Pulse 在线体验"><div class="wrap">
+    <div class="tours" id="tours" role="group" aria-label="体验任务"></div>
+    <p class="coach" id="coach" aria-live="polite"></p>
+    <div class="desk" id="desk"><div class="sky" id="sky" aria-hidden="true"><canvas></canvas></div><div class="tilt" id="tilt"><div class="app" id="app" tabindex="0" aria-label="Pulse 网页体验版窗口">
+      <noscript><p style="padding:40px">在线体验需要启用 JavaScript。</p></noscript>
+    </div></div></div>
+    <div class="themes">
+      <div><h2>换个主题，桌面一起换</h2><p>都是 Pulse 仓库里的主题包，壁纸和配色取自原文件。上面的窗口是网页复刻版，文件都是虚拟的，刷新就复原。</p></div>
+      <div class="dock" id="dock" role="group" aria-label="更换主题"></div>
+    </div>
+</div></section>
+
+<a class="tab c-sky" href="#fast" style="--k:1" aria-hidden="true" tabindex="-1"><span>有多快</span></a>
+<section class="fast c-sky" id="fast">
+  <div class="wrap">
+    <div class="chead"><h2 class="rv">点下去，就到了</h2>
+    <p class="rv">Pulse 用 C++ 编写，界面由 Direct2D 直接绘制，没有套浏览器外壳。下面五件事，耗时都不到 50 毫秒。100 毫秒以内的反应，人基本感觉不到等待。</p></div>
+    <div class="race" id="race">
+      <div class="rhead"><button type="button" class="play" id="rgo"><svg class="i"><use href="#i-play"/></svg>放慢 40 倍再看一遍</button><div class="ax" aria-hidden="true"><span>0</span><span style="left:25%">25</span><span style="left:50%">50</span><span style="left:75%">75</span><span style="left:100%">100 毫秒</span></div></div>
+      <ol><li><p><b>搜文件正文</b>约 1 GB、10,240 个文件，先出前 64 条</p><span class="lane"><i style="--v:0.1028" data-v="10.28"></i></span><strong><u data-n="10">10</u> 毫秒</strong></li><li><p><b>切换成列表视图</b>文件夹里有 50,000 个文件</p><span class="lane"><i style="--v:0.1790" data-v="17.9"></i></span><strong><u data-n="18">18</u> 毫秒</strong></li><li><p><b>返回上一个文件夹</b>文件夹里有 20,000 个文件</p><span class="lane"><i style="--v:0.2200" data-v="22.0"></i></span><strong><u data-n="22">22</u> 毫秒</strong></li><li><p><b>用拼音找文件</b>索引里有 100 万个文件</p><span class="lane"><i style="--v:0.4083" data-v="40.83"></i></span><strong><u data-n="41">41</u> 毫秒</strong></li><li><p><b>按名字找文件</b>索引里有 100 万个文件</p><span class="lane"><i style="--v:0.4703" data-v="47.03"></i></span><strong><u data-n="47">47</u> 毫秒</strong></li></ol>
+    </div>
+    <dl class="nums">
+      <div class="rv"><dt>4,096 个小文件，复制进已有目录</dt><dd><s>3.2</s> 1.6 秒</dd><dd class="sm">固态硬盘，优化前后对比</dd></div>
+      <div class="rv"><dt>全选 200,000 个文件，多占的内存</dt><dd><s>11.2</s> 0.8 MB</dd><dd class="sm">峰值，优化前后对比</dd></div>
+      <div class="rv"><dt>安装包</dt><dd>15.5 MB</dd><dd class="sm">1.0.64，Windows 10 / 11 x64</dd></div>
+    </dl>
+    <details class="how"><summary>这些数字怎么测的</summary>
+      <p>都来自 Pulse 仓库公开的开发测试记录，在开发者的电脑上完成，分属不同版本，换一台电脑结果会不同。测试时索引已建好，系统缓存已热，不含首次建索引，也不是冷启动。搜索三项是第 95 百分位，也就是 100 次里有 95 次不超过这个数，计的是查询耗时；搜正文用默认排序，只算先出的 64 条，不是找完全部。返回文件夹是三轮的中位数，先显示缓存，再在后台重新核对。切换视图是首次切换的单次实测。小文件复制是三次的中位数，目标目录里没有重名文件。</p>
+      <p>原始记录：<a href="https://github.com/jimmgreen/pulse/blob/main/docs/releases/1.0.15.md">搜索</a>、<a href="https://github.com/jimmgreen/pulse/blob/main/docs/view-switch-performance-2026-11-02.md">切换视图</a>、<a href="https://github.com/jimmgreen/pulse/blob/main/docs/startup-idle-baseline-2026-10-30.md">返回文件夹</a>、<a href="https://github.com/jimmgreen/pulse/blob/main/docs/small-file-copy-merge-20261209.md">小文件复制</a>、<a href="https://github.com/jimmgreen/pulse/blob/main/docs/release-prep-1.0.64.md">全选内存</a></p>
+    </details>
+  </div>
+</section>
+
+<a class="tab c-red" href="#dialog" style="--k:2" aria-hidden="true" tabindex="-1"><span>对话框接管</span></a>
+<section class="dialog c-red" id="dialog">
+  <div class="wrap">
+    <div class="dhead">
+      <h2 class="rv">别的软件叫你选文件，<br>弹出来的也是 Pulse</h2>
+      <p class="rv">打开和另存为的时候，不用再从头翻一遍文件夹。你在 Pulse 里选中的文件、开着的目录，对话框里直接就有。</p>
+    </div>
+    <div class="dctl rv">
+      <div class="seg" id="dmode" role="group" aria-label="操作"><i></i><button type="button" data-v="open">打开图片</button><button type="button" data-v="save">另存为</button></div>
+      <div class="seg" id="dkind" role="group" aria-label="对话框类型"><i></i><button type="button" data-v="native">系统原生</button><button type="button" data-v="pulse">Pulse 接管</button></div>
+      <button type="button" class="play" id="dplay"><svg class="i"><use href="#i-play"/></svg>自动演示一遍</button>
+      <p id="dtip" aria-live="polite"></p>
+    </div>
+    <div class="host rv" id="host"></div>
+    <p class="dnote"><b>实验性功能，可以单独开关。</b>它不保证兼容所有程序：带自定义控件的插件对话框、任务管理器等会继续使用系统原生界面。布局、尺寸和文案按仓库里的绘制代码与设计稿复刻，「画册编辑器」是为演示虚构的软件。</p>
+  </div>
+</section>
+
+<a class="tab c-green" href="#cards" style="--k:3" aria-hidden="true" tabindex="-1"><span>文件夹</span></a>
+<section class="cards c-green" id="cards">
+  <div class="wrap">
+    <div class="chead"><h2 class="rv">文件夹，也可以有手感</h2>
+    <p class="rv">图标视图里的文件夹是一张玻璃卡片。鼠标停上去，里面的纸会扇形展开。</p></div>
+  </div>
+  <div class="fan" id="fan"></div>
+  <div class="wrap cctl rv">
+    <label for="glass">玻璃 <output id="glassv">55</output></label><input id="glass" type="range" min="0" max="100" value="55">
+    <button type="button" id="photos" aria-pressed="false">用图片作封面</button>
+    <p>质感贴图、卡片轮廓和回弹参数都来自 Pulse 源码。在软件里也能逐个文件夹单独设置外观。</p>
+  </div>
+</section>
+
+<a class="tab c-lilac" href="#real" style="--k:0" aria-hidden="true" tabindex="-1"><span>逐个看界面</span></a>
+<section class="real c-lilac" id="real">
+  <div class="pin">
+    <div class="wrap">
+      <div class="shots">
+        <div>
+          <h2>装到电脑上，<br>大概是这样</h2>
+          <div class="shotlist" id="shotlist" role="tablist" aria-label="界面" aria-orientation="vertical"></div>
+        </div>
+        <figure id="shotpanel" role="tabpanel" tabindex="0"><div class="stack" id="stack"></div><figcaption>网页复刻，和上面的体验窗口是同一套，配色跟着你选的主题走。</figcaption></figure>
+      </div>
+    </div>
+  </div>
+</section>
+
+<a class="tab lite" href="#more" style="--k:1" aria-hidden="true" tabindex="-1"><span>更多功能</span></a>
+<section class="more lite" id="more">
+  <div class="wrap">
+    <h2 class="rv">剩下的日常，它也想过了</h2>
+    <div class="tiles">
+      <article class="tile t-py rv"><div><h3>打几个字母就能找到</h3><p>全拼、首字母、多音字都认。整盘文件名搜索由 PulseIndex 索引提供。</p></div>
+        <div class="vig py" id="py" aria-hidden="true"></div></article>
+      <article class="tile t-ws rv"><div class="vig layouts" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+        <div><h3>一套窗格，存成一个工作区</h3><p>素材、项目、交付各占一格。下次点一下，整套回到原位。</p></div></article>
+      <article class="tile t-al rv"><div><h3>给长路径起个小名</h3><p>显示名好记，真实路径不变，工程引用不会断。</p></div>
+        <div class="vig alias" id="alias" aria-hidden="true"></div></article>
+      <article class="tile t-ln rv"><div><h3>NAS、手机、云盘和 Git，都在同一个窗口</h3><p>连接 Windows 文件共享，浏览 USB 手机，按需下载云盘文件，直接拉取与推送。</p></div>
+        <div class="vig links" aria-hidden="true"><span><b>\\NAS\素材</b>已连接</span><span><b>手机</b>内部存储</span><span><b>OneDrive</b>仅在线，点按下载</span><span><b>main</b>领先 2，落后 1</span></div></article>
+    </div>
+    <dl class="rest rv">
+      <div><dt>标签与智能视图</dt><dd>按「必须有、任一、不含」组合条件，散落各处的资料自己聚到一起。</dd></div>
+      <div><dt>全文搜索</dt><dd>装上增强包，可搜代码、PDF、Word、Excel、PowerPoint 的内容。</dd></div>
+      <div><dt>文本差异</dt><dd>并排或统一视图，行内高亮，可忽略空白和大小写。</dd></div>
+    </dl>
+    <div class="keys rv" id="keys">
+      <div><h3>手不用离开键盘</h3><p>现在就按一下试试，按下的键会亮。</p></div>
+      <ul>
+        <li><span><kbd data-k=" ">空格</kbd></span>快速预览</li>
+        <li><span><kbd data-k="Alt">Alt</kbd><kbd data-k=" ">空格</kbd></span>全局搜索（需先启用）</li>
+        <li><span><kbd data-k="Shift">Shift</kbd><kbd data-k="F2">F2</kbd></span>起别名</li>
+        <li><span><kbd data-k="Control">Ctrl</kbd><kbd data-k="j">J</kbd></span>打开助手</li>
+        <li><span><kbd data-k="Control">Ctrl</kbd><kbd data-k="Shift">Shift</kbd><kbd data-k="k">K</kbd></span>命令面板</li>
+        <li><span><kbd data-k="Control">Ctrl</kbd><kbd data-k="Shift">Shift</kbd><kbd data-k="f">F</kbd></span>高级搜索</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<a class="tab c-yel" href="#know" style="--k:2" aria-hidden="true" tabindex="-1"><span>使用须知</span></a>
+<section class="know c-yel" id="know">
+  <div class="wrap">
+    <h2 class="rv">先说清楚的几件事</h2>
+    <ul class="rv">
+      <li><b>助手要自己配模型。</b>可接 DeepSeek 等兼容服务或本地模型。按内容命名时，会把提取的文本片段发给你配置的模型。</li>
+      <li><b>7z 和 RAR 不是内置的。</b>预览和解压需要另装原生压缩包插件，ZIP 预览是内置的。</li>
+      <li><b>目录对比看的是元数据。</b>它比较名称、时间和大小，不逐字节校验，也不会自动同步。</li>
+      <li><b>接管打开和保存对话框仍是实验功能。</b>不适合接管的程序会保留系统原生界面，遇到问题可以在「软件接管记录」里导出诊断。</li>
+      <li><b>原生插件没有沙箱。</b>插件与 Pulse 同进程、同权限运行，只装你信任的。</li>
+    </ul>
+  </div>
+</section>
+
+<a class="tab c-blue" href="#get" style="--k:3" aria-hidden="true" tabindex="-1"><span>安装</span></a>
+<section class="get c-blue" id="get">
+  <div class="wrap">
+    <div class="getmain">
+      <h2 class="rv">把它装进<br>你的电脑</h2>
+      <a class="btn solid big" href="https://github.com/jimmgreen/pulse/releases/latest"><svg class="i"><use href="#i-arrow_download"/></svg>前往下载最新版</a>
+      <ul class="pk">
+        <li><b>Windows 10 / 11 x64</b><code>PulseSetup-版本.exe</code></li>
+        <li><b>Windows 8.1 x64 兼容版</b><code>PulseSetup-版本-win81.exe</code></li>
+      </ul>
+    </div>
+    <div class="build rv">
+      <h3>或者从源码构建</h3>
+      <p>需要 Visual Studio C++ 工具、CMake 3.25+ 和 Ninja，在 x64 开发终端执行：</p>
+      <div class="code"><pre id="cmd">git clone https://github.com/jimmgreen/pulse
+cd pulse
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target pulse
+.\build\pulse.exe</pre><button id="copycmd" type="button">复制</button></div>
+      <p>C++20、Win32、Direct2D 与 DirectComposition 编写。想扩展它，可以看<a href="https://github.com/jimmgreen/pulse/blob/main/docs/extensions-index.md">插件 SDK 文档</a>。</p>
+    </div>
+  </div>
+  <footer class="wrap">
+    <span>源代码以 <a href="https://github.com/jimmgreen/pulse/blob/main/LICENSE">Apache License 2.0</a> 授权</span>
+    <span><a href="https://github.com/jimmgreen/pulse">源码</a><a href="https://github.com/jimmgreen/pulse/releases">历史版本</a><a href="https://github.com/jimmgreen/pulse/issues">反馈问题</a></span>
+  </footer>
+</section>
+<script>{{JS}}</script>
+</body>
+</html>
