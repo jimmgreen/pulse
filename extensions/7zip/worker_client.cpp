@@ -121,7 +121,17 @@ class WorkerSession {
     bool allow_faults_ = false;
     bool tainted_ = false;
     bool scoped_executable_ = false;
+    uint32_t last_pid_ = 0;
+    uint64_t last_peak_bytes_ = 0;
     PipeChannel channel_;
+
+    void CaptureStats() noexcept {
+        if (pid_) last_pid_ = pid_;
+        if (!job_) return;
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION info{};
+        if (QueryInformationJobObject(job_, JobObjectExtendedLimitInformation, &info, sizeof(info), nullptr))
+            last_peak_bytes_ = info.PeakProcessMemoryUsed;
+    }
 
 public:
     WorkerSession() = default;
@@ -140,6 +150,7 @@ public:
     }
 
     void KillAndReap() noexcept {
+        CaptureStats();
         tainted_ = true;
         channel_.Close();
         if (job_) {
@@ -180,8 +191,16 @@ public:
         KillAndReap();
     }
 
+    void RecordStats(uint32_t& pid, uint64_t& peak_bytes) noexcept {
+        CaptureStats();
+        pid = last_pid_;
+        peak_bytes = last_peak_bytes_;
+    }
+
     bool Spawn(size_t memory_limit_bytes, bool allow_faults, std::string& error) {
         KillAndReap();
+        last_pid_ = 0;
+        last_peak_bytes_ = 0;
         tainted_ = false;
         memory_limit_bytes_ = memory_limit_bytes;
         allow_faults_ = allow_faults;
@@ -960,9 +979,11 @@ ExtractResult Extract(const std::wstring& path, const std::wstring& destination,
         budget.max_duration_ms, limits.preview_hard_timeout_slack_ms, limits.task_hard_timeout_ms);
 
     std::vector<uint8_t> resp;
-    if (!session.Execute(FrameType::ReqExtract, FrameType::RespExtract, req_id, gen, req.Bytes(),
+    const bool executed = session.Execute(FrameType::ReqExtract, FrameType::RespExtract, req_id, gen, req.Bytes(),
                          cancelled, report, password, hard_timeout_ms, limits.cancel_grace_ms,
-                         resp, result.status, result.error)) {
+                         resp, result.status, result.error);
+    session.RecordStats(result.worker_pid, result.worker_peak_bytes);
+    if (!executed) {
         session.KillAndReap();
         return result;
     }
@@ -974,10 +995,14 @@ ExtractResult Extract(const std::wstring& path, const std::wstring& destination,
         !reader.U64(result.bytes) ||
         !reader.U64(result.skipped_links) ||
         !reader.Empty()) {
+        const uint32_t worker_pid = result.worker_pid;
+        const uint64_t worker_peak_bytes = result.worker_peak_bytes;
         session.KillAndReap();
         result = ExtractResult{};
         result.status = Status::WorkerCrashed;
         result.error = "malformed extract response from worker";
+        result.worker_pid = worker_pid;
+        result.worker_peak_bytes = worker_peak_bytes;
         return result;
     }
     session.ShutdownCleanly();
@@ -1024,9 +1049,11 @@ CreateResult Create(const std::vector<std::wstring>& sources, const std::wstring
     const uint64_t req_id = ++g_next_request_id;
     const uint64_t gen = ++g_next_task_generation;
     std::vector<uint8_t> resp;
-    if (!session.Execute(FrameType::ReqCreate, FrameType::RespCreate, req_id, gen, req.Bytes(),
+    const bool executed = session.Execute(FrameType::ReqCreate, FrameType::RespCreate, req_id, gen, req.Bytes(),
                          cancelled, report, {}, limits.task_hard_timeout_ms, limits.cancel_grace_ms,
-                         resp, result.status, result.error)) {
+                         resp, result.status, result.error);
+    session.RecordStats(result.worker_pid, result.worker_peak_bytes);
+    if (!executed) {
         session.KillAndReap();
         return result;
     }
@@ -1039,10 +1066,14 @@ CreateResult Create(const std::vector<std::wstring>& sources, const std::wstring
         !reader.U64(result.bytes) ||
         !reader.U64(result.skipped) ||
         !reader.Empty()) {
+        const uint32_t worker_pid = result.worker_pid;
+        const uint64_t worker_peak_bytes = result.worker_peak_bytes;
         session.KillAndReap();
         result = CreateResult{};
         result.status = Status::WorkerCrashed;
         result.error = "malformed create response from worker";
+        result.worker_pid = worker_pid;
+        result.worker_peak_bytes = worker_peak_bytes;
         return result;
     }
     session.ShutdownCleanly();

@@ -93,6 +93,8 @@ inline BatchResult CreateBatch(const std::vector<std::wstring>& sources, const s
             if (checked.status != engine::Status::Ok) {
                 result.status = checked.status;
                 result.error = checked.error;
+                result.worker_pid = checked.worker_pid;
+                result.worker_peak_bytes = checked.worker_peak_bytes;
                 return batch;
             }
         }

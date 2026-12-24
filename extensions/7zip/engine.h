@@ -92,6 +92,8 @@ struct ExtractResult {
     Status status = Status::IoError;
     std::string error;
     uint64_t files = 0, bytes = 0, skipped_links = 0;
+    uint32_t worker_pid = 0;       // filled by the out-of-process client
+    uint64_t worker_peak_bytes = 0;
 };
 // Into an existing empty directory. Never overwrites, never follows or creates
 // links. test_only: decode and check every item, write nothing.
@@ -157,6 +159,8 @@ struct CreateResult {
     std::string error;
     std::vector<std::wstring> outputs;  // files written into the destination
     uint64_t files = 0, bytes = 0, skipped = 0;
+    uint32_t worker_pid = 0;       // filled by the out-of-process client
+    uint64_t worker_peak_bytes = 0;
 };
 // `name` is the archive file name with its extension; written into the existing
 // empty directory `destination`.

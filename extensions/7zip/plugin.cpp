@@ -611,7 +611,9 @@ extern "C" __declspec(dllexport) PulseStatus PULSE_CALL PulsePluginEntryV1(const
         plugin->dialogs = std::make_unique<Dialogs>(plugin->dialogs_api, [plugin](std::function<void()> fn) {
             return plugin->dispatch->Post(std::move(fn)) == PULSE_OK;
         });
-        plugin->jobs = std::make_unique<Jobs>(tasks, plugin->staging, *plugin->dispatch, *plugin->dialogs);
+        const auto diagnostics = pulse::sdk::DiagnosticsClient::TryQuery(plugin->host);
+        plugin->jobs = std::make_unique<Jobs>(tasks, plugin->staging, *plugin->dispatch, *plugin->dialogs,
+            diagnostics ? *diagnostics : pulse::sdk::DiagnosticsClient{});
         plugin->settings = std::make_unique<Settings>();
         plugin->workbench = pulse::sdk::WorkbenchClient::TryQuery(plugin->host);
         if (plugin->workbench && plugin->workbench->SupportsV3()) {
