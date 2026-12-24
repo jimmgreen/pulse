@@ -43,3 +43,7 @@ setTimeout(()=>pile.classList.add('set'),1700);
 const go8=()=>{if(RM)return;const id=++rid,t0=performance.now(),nums=$$('u',race);bars.forEach(b=>{b.getAnimations().forEach(a=>a.cancel());b.animate([{transform:'scaleX(0)'},{transform:`scaleX(${b.dataset.v/100})`}],{duration:b.dataset.v*SLOW,easing:'linear'})});
   const f=()=>{if(id!==rid)return;const ms=(performance.now()-t0)/SLOW;let live=false;nums.forEach((u,i)=>{const v=+bars[i].dataset.v,on=ms<v;live||=on;const t=on?String(ms|0):u.dataset.n;if(u.textContent!==t)u.textContent=t});if(live)requestAnimationFrame(f)};f()};
 $('#rgo').onclick=go8;new IntersectionObserver(x=>{if(x[0].isIntersecting&&!seen){seen=true;go8()}},{threshold:.45}).observe(race)}
+/* 下载：按钮直接指向最新正式版的安装包；读不到时保留 releases/latest 页面 */
+idle(async()=>{try{const r=await(await fetch('https://api.github.com/repos/jimmgreen/pulse/releases/latest')).json(),w81=/NT 6\.3/.test(navigator.userAgent),pick=o=>r.assets.find(a=>(o?/^PulseSetup-[\d.]+-win81\.exe$/:/^PulseSetup-[\d.]+\.exe$/).test(a.name)),m=pick(false),d=w81?pick(true):m;
+  if(d&&d.browser_download_url.startsWith('https://github.com/jimmgreen/pulse/releases/download/'))$$('[data-dl]').forEach(b=>{b.href=d.browser_download_url;b.title=d.name});
+  if(m){$('#dlsize').textContent=(m.size/1e6).toFixed(1)+' MB';$('#dlver').textContent=m.name.match(/[\d.]+\d/)[0]}}catch{}});

@@ -25,7 +25,7 @@
 <header class="nav" id="nav">
   <a class="brand" href="#top"><img src="{{LOGO}}" alt="" width="28" height="28">Pulse</a>
   <nav aria-label="主导航"><a href="#try">在线体验</a><a href="#fast">有多快</a><a href="#dialog">对话框接管</a><a href="#cards">文件夹</a><a href="#real">逐个看界面</a><a href="#more">更多功能</a><a href="#know">使用须知</a><a href="#get">安装</a></nav>
-  <a class="gh" href="https://github.com/jimmgreen/pulse">GitHub</a><a class="dl0" href="https://github.com/jimmgreen/pulse/releases/latest">下载</a>
+  <a class="gh" href="https://github.com/jimmgreen/pulse">GitHub</a><a class="dl0" href="https://github.com/jimmgreen/pulse/releases/latest" data-dl>下载</a>
 </header>
 
 <main class="hero" id="top">
@@ -36,7 +36,7 @@
     <div class="lead">
       <p>Pulse 是一款开源的 Windows 文件管理器，把文件、素材和日常工作整理到一起。</p>
       <div class="cta">
-        <a class="btn solid" href="https://github.com/jimmgreen/pulse/releases/latest"><svg class="i"><use href="#i-arrow_download"/></svg>下载 Windows 版</a>
+        <a class="btn solid" href="https://github.com/jimmgreen/pulse/releases/latest" data-dl><svg class="i"><use href="#i-arrow_download"/></svg>下载 Windows 版</a>
         <a class="btn" href="#try">先在网页里试试</a>
       </div>
     </div>
@@ -68,7 +68,7 @@
     <dl class="nums">
       <div class="rv"><dt>4,096 个小文件，复制进已有目录</dt><dd><s>3.2</s> 1.6 秒</dd><dd class="sm">固态硬盘，优化前后对比</dd></div>
       <div class="rv"><dt>全选 200,000 个文件，多占的内存</dt><dd><s>11.2</s> 0.8 MB</dd><dd class="sm">峰值，优化前后对比</dd></div>
-      <div class="rv"><dt>安装包</dt><dd>15.5 MB</dd><dd class="sm">1.0.64，Windows 10 / 11 x64</dd></div>
+      <div class="rv"><dt>安装包</dt><dd id="dlsize">15.5 MB</dd><dd class="sm"><span id="dlver">1.0.64</span>，Windows 10 / 11 x64</dd></div>
     </dl>
     <details class="how"><summary>这些数字怎么测的</summary>
       <p>都来自 Pulse 仓库公开的开发测试记录，在开发者的电脑上完成，分属不同版本，换一台电脑结果会不同。测试时索引已建好，系统缓存已热，不含首次建索引，也不是冷启动。搜索三项是第 95 百分位，也就是 100 次里有 95 次不超过这个数，计的是查询耗时；搜正文用默认排序，只算先出的 64 条，不是找完全部。返回文件夹是三轮的中位数，先显示缓存，再在后台重新核对。切换视图是首次切换的单次实测。小文件复制是三次的中位数，目标目录里没有重名文件。</p>
@@ -176,7 +176,7 @@
   <div class="wrap">
     <div class="getmain">
       <h2 class="rv">把它装进<br>你的电脑</h2>
-      <a class="btn solid big" href="https://github.com/jimmgreen/pulse/releases/latest"><svg class="i"><use href="#i-arrow_download"/></svg>前往下载最新版</a>
+      <a class="btn solid big" href="https://github.com/jimmgreen/pulse/releases/latest" data-dl><svg class="i"><use href="#i-arrow_download"/></svg>前往下载最新版</a>
       <ul class="pk">
         <li><b>Windows 10 / 11 x64</b><code>PulseSetup-版本.exe</code></li>
         <li><b>Windows 8.1 x64 兼容版</b><code>PulseSetup-版本-win81.exe</code></li>
