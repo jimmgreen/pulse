@@ -70,6 +70,7 @@ struct AppPrefs {
     bool list_selection_outline = false; // accent outline around selected items (#78)
     // Grid thumbnails: default-program badge, plus playing time on videos.
     bool list_thumbnail_badges = true;
+    bool folder_cover_full = false;   // folder icon: fill with the cover instead of the folder artwork
     bool folder_card_style = false;   // icon grids: folders as cards (cover picture or tint)
     int folder_card_preset = 0;       // 卡片封面: 0 mix, 1..7 silver champagne violet crimson jade mist plum
     bool folder_card_photos = true;   // a folder's first picture is its cover
