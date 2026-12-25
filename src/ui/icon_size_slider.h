@@ -17,7 +17,7 @@ inline float IconSizeSliderPosition(float dip) noexcept {
 }
 inline std::array<float, 3> IconSizeSliderStops(float scale) noexcept {
     return {IconPresetDip(ViewMode::MediumIcons, scale), IconPresetDip(ViewMode::LargeIcons, scale),
-        std::max(IconPresetDip(ViewMode::ExtraLargeIcons, scale), 120.0f)};
+        IconPresetDip(ViewMode::ExtraLargeIcons, scale)};
 }
 inline float IconSizeSliderValueAt(const D2D1_RECT_F& bounds, float x, float scale, float preset_scale) noexcept {
     if (bounds.right <= bounds.left) return 0;

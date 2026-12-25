@@ -1,4 +1,5 @@
 #include "../ui/view_layout.h"
+#include "../ui/icon_size_slider.h"
 #include <iostream>
 #include <algorithm>
 #include <cmath>
@@ -11,6 +12,34 @@ int main() {
         std::cout << (ok ? "[PASS] " : "[FAIL] ") << label << '\n';
         failures += !ok;
     };
+    {
+        bool sizes = true, stops = true, increasing = true;
+        for (float scale : {1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f, 3.0f}) {
+            const D2D1_RECT_F viewport{0, 0, 900 * scale, 700 * scale};
+            const ViewLayout xl(ViewMode::ExtraLargeIcons, viewport, 20, 0, 0, scale);
+            const ViewLayout large(ViewMode::LargeIcons, viewport, 20, 0, 0, scale);
+            const auto slot = xl.ThumbnailRect(0), icon = xl.IconRect(0), base = large.IconRect(0);
+            const float width = std::max(240.0f, 160.0f * scale);
+            sizes &= std::abs(slot.right - slot.left - width) < 0.01f &&
+                std::abs(icon.bottom - icon.top - width * 0.75f) < 0.01f &&
+                icon.bottom - icon.top > base.bottom - base.top && xl.NameRect(0).top >= slot.bottom;
+            const float stop = IconSizeSliderStops(scale).back();
+            stops &= std::abs(stop * scale - width) < 0.01f &&
+                NormalizeIconDip(ViewMode::ExtraLargeIcons, stop, scale) == 0 &&
+                ZoomIconDip(stop - 10, 1, scale) == std::round(stop);
+            float previous = 0;
+            for (float dip = 96; dip <= kMaxIconDip; ++dip) {
+                const ViewLayout zoom(IconModeForDip(dip, scale), viewport, 20, 0, 0, scale,
+                                      ViewLayoutParams(0, dip));
+                const auto rect = zoom.IconRect(0);
+                increasing &= rect.bottom - rect.top > previous;
+                previous = rect.bottom - rect.top;
+            }
+        }
+        check(sizes, "extra-large fits a larger square icon inside its 4:3 slot across DPI scales");
+        check(stops, "slider and wheel agree with the extra-large preset");
+        check(increasing, "zooming in never shrinks square icons");
+    }
     {
         // Rows are centred: both margins around an extra-large row are blank.
         const ViewLayout xl(ViewMode::ExtraLargeIcons, {0, 0, 900, 900}, 20, 0, 0, 1);

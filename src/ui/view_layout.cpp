@@ -23,35 +23,21 @@ constexpr float kGridGroupGapDip = 8.0f;      // grouped grids: below a group's 
 // inset + name gap + 2 below the name; the slot and name block come on top.
 constexpr float kIconGridChromeDip = kIconGridInsetDip + kIconGridNameGapDip + 2.0f;
 
-// Extra large as a zoom stop (DIP): its 240 device pixels, but kept above
-// large icons where 240 px would be smaller (200 % scaling and up).
+// Keep the 240 px thumbnail through 150% scaling. Above that, the 4:3
+// slot needs 160 DIP of width to fit a 120 DIP square shell icon.
 float IconZoomXlDip(float scale) noexcept {
-    return std::max(240.0f / std::max(0.5f, scale), 120.0f);
+    return std::max(240.0f / std::max(0.5f, scale), 160.0f);
 }
 
-// Thumbnail slot width; extra large stays 240 device pixels at every scale.
-// A custom size (icon_dip > 0) replaces the preset.
 float IconGridSlotWidth(ViewMode mode, float scale, float icon_dip = 0.0f) noexcept {
-    if (icon_dip > 0.0f) return icon_dip * scale;
-    switch (mode) {
-    case ViewMode::ExtraLargeIcons: return 240.0f;
-    case ViewMode::LargeIcons: return 96.0f * scale;
-    default: return 48.0f * scale;
-    }
+    return IconDip(mode, icon_dip, scale) * scale;
 }
 
-// Presets are square, extra large 4:3. A custom size is square up to large
-// icons and eases to 4:3 at the extra large stop.
+// Square through large, easing to 4:3 at the extra-large preset.
 float IconGridSlotHeight(ViewMode mode, float scale, float icon_dip) noexcept {
-    if (icon_dip > 0.0f) {
-        const float t = std::clamp((icon_dip - 96.0f) / (IconZoomXlDip(scale) - 96.0f), 0.0f, 1.0f);
-        return icon_dip * scale * (1.0f - 0.25f * t);
-    }
-    switch (mode) {
-    case ViewMode::ExtraLargeIcons: return 180.0f;
-    case ViewMode::LargeIcons: return 96.0f * scale;
-    default: return 48.0f * scale;
-    }
+    const float dip = IconDip(mode, icon_dip, scale);
+    const float t = std::clamp((dip - 96.0f) / (IconZoomXlDip(scale) - 96.0f), 0.0f, 1.0f);
+    return dip * scale * (1.0f - 0.25f * t);
 }
 } // namespace
 
@@ -134,7 +120,7 @@ ViewMode ZoomViewMode(ViewMode current, ViewMode last_icon, int step) noexcept {
 
 float IconPresetDip(ViewMode mode, float scale) noexcept {
     switch (mode) {
-    case ViewMode::ExtraLargeIcons: return 240.0f / std::max(0.5f, scale);
+    case ViewMode::ExtraLargeIcons: return IconZoomXlDip(scale);
     case ViewMode::LargeIcons: return 96.0f;
     default: return 48.0f;
     }
@@ -343,7 +329,6 @@ ViewLayout::ViewLayout(ViewMode mode, D2D1_RECT_F viewport, size_t item_count,
               kIconGridBottomDip * scale_;
     };
     switch (mode_) {
-    // Extra large thumbnails stay 240 device pixels wide; their slot is 4:3.
     case ViewMode::ExtraLargeIcons:
     case ViewMode::LargeIcons:
     case ViewMode::MediumIcons:
