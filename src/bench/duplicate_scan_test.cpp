@@ -170,8 +170,182 @@ void TestCleanupGuard() {
         ops::DuplicateCleanupGuard guard;
         Check(!guard.Validate({group}, sources, running), L"missing keeper blocks deletion of surviving candidate");
     }
-    Check(DeleteFileW(extra.c_str()) && DeleteFileW(moved.c_str()) && RemoveDirectoryW(root.c_str()),
+    Check(DeleteFileW(extra.c_str()) && DeleteFileW(moved.c_str()),
           L"guard fixture handles released and isolated files cleaned up");
+
+    // 1. Unsampled-region, cross-4 MiB boundary, bidirectional tampering, and cross-chunk cancellation.
+    {
+        const size_t large_size = 4 * 1024 * 1024 + 128 * 1024;
+        const size_t chunk1_unsampled = 100 * 1024;
+        const size_t chunk2_unsampled = 4 * 1024 * 1024 + 4 * 1024;
+        const auto u_kept = (root / L"unsampled_keeper.bin").wstring();
+        const auto u_extra = (root / L"unsampled_extra.bin").wstring();
+        const std::string large_bytes(large_size, 'a');
+        Check(write(u_kept, large_bytes) && write(u_extra, large_bytes),
+              L"unsampled-region guard fixture files created");
+        ops::DuplicateCleanupGroup u_group{snapshot(u_kept), {snapshot(u_extra)}};
+        const FILETIME k_ts{static_cast<DWORD>(u_group.keeper.modified),
+                            static_cast<DWORD>(u_group.keeper.modified >> 32)};
+        const FILETIME e_ts{static_cast<DWORD>(u_group.extras[0].modified),
+                            static_cast<DWORD>(u_group.extras[0].modified >> 32)};
+
+        // 1a. Chunk 1 unsampled region on extra (outside head/middle/tail 64 KiB windows).
+        std::string u_tampered = large_bytes;
+        u_tampered[chunk1_unsampled] = 'z';
+        Check(write(u_extra, u_tampered, &e_ts),
+              L"chunk 1 unsampled region on extra tampered with original size and timestamp");
+        {
+            ops::DuplicateCleanupGuard guard;
+            Check(!guard.Validate({u_group}, {u_extra}, running),
+                  L"chunk 1 unsampled-region tampering on extra is rejected by Validate");
+        }
+        {
+            ops::DuplicateCleanupGuard guard;
+            const auto selected = guard.ValidateSelection({u_group}, {u_extra}, running);
+            Check(selected.plan_valid && !selected.cancelled &&
+                  selected.rejected_groups == 1 && selected.accepted.empty() &&
+                  selected.bytes_read == 8ull * 1024 * 1024,
+                  L"chunk 1 unsampled-region tampering preserves the group via ValidateSelection");
+        }
+
+        // 1b. Chunk 2 past 4 MiB boundary (outside tail 64 KiB) on extra.
+        u_tampered = large_bytes;
+        u_tampered[chunk2_unsampled] = 'y';
+        Check(write(u_extra, u_tampered, &e_ts),
+              L"chunk 2 unsampled region on extra tampered with original size and timestamp");
+        {
+            ops::DuplicateCleanupGuard guard;
+            const auto selected = guard.ValidateSelection({u_group}, {u_extra}, running);
+            Check(selected.plan_valid && !selected.cancelled &&
+                  selected.rejected_groups == 1 && selected.accepted.empty() &&
+                  selected.bytes_read == 2ull * large_size,
+                  L"chunk 2 tampering past 4 MiB boundary on extra is rejected");
+        }
+
+        // 1c. Chunk 2 unsampled region on keeper (restore extra first).
+        Check(write(u_extra, large_bytes, &e_ts), L"extra restored before keeper tampering test");
+        u_tampered = large_bytes;
+        u_tampered[chunk2_unsampled] = 'k';
+        Check(write(u_kept, u_tampered, &k_ts),
+              L"chunk 2 unsampled region on keeper tampered with original size and timestamp");
+        {
+            ops::DuplicateCleanupGuard guard;
+            const auto selected = guard.ValidateSelection({u_group}, {u_extra}, running);
+            Check(selected.plan_valid && !selected.cancelled &&
+                  selected.rejected_groups == 1 && selected.accepted.empty() &&
+                  selected.bytes_read == 2ull * large_size,
+                  L"chunk 2 tampering past 4 MiB boundary on keeper is rejected");
+        }
+
+        // 1d. Cross-chunk cancellation between chunk 1 (4 MiB) and chunk 2.
+        Check(write(u_kept, large_bytes, &k_ts), L"keeper restored before cross-chunk cancel test");
+        {
+            ops::DuplicateCleanupGuard guard;
+            int polls = 0;
+            const auto selected = guard.ValidateSelection(
+                {u_group}, {u_extra}, [&] { return ++polls >= 6; });
+            Check(selected.plan_valid && selected.cancelled &&
+                  selected.accepted.empty() && selected.bytes_read == 8ull * 1024 * 1024,
+                  L"cross-chunk cancellation stops cleanly after chunk 1 (8 MiB read)");
+        }
+
+        Check(DeleteFileW(u_extra.c_str()) && DeleteFileW(u_kept.c_str()),
+              L"unsampled-region guard fixtures cleaned up");
+    }
+
+    // 2. Cross-4 MiB single-pass keeper read for multi-extra groups: bytes_read == (1 + M) * size.
+    {
+        const size_t file_size = 4 * 1024 * 1024 + 64 * 1024;
+        const size_t chunk2_offset = 4 * 1024 * 1024 + 4 * 1024;
+        const std::string multi_bytes(file_size, 'm');
+        const auto m_kept = (root / L"multi_keeper.bin").wstring();
+        const auto m_e1 = (root / L"multi_extra1.bin").wstring();
+        const auto m_e2 = (root / L"multi_extra2.bin").wstring();
+        const auto m_e3 = (root / L"multi_extra3.bin").wstring();
+        Check(write(m_kept, multi_bytes) && write(m_e1, multi_bytes) &&
+              write(m_e2, multi_bytes) && write(m_e3, multi_bytes),
+              L"multi-extra guard fixture files created");
+        ops::DuplicateCleanupGroup m_group{
+            snapshot(m_kept), {snapshot(m_e1), snapshot(m_e2), snapshot(m_e3)}};
+        const std::vector<std::wstring> m_sources{m_e1, m_e2, m_e3};
+        {
+            ops::DuplicateCleanupGuard guard;
+            const auto selected = guard.ValidateSelection({m_group}, m_sources, running);
+            Check(selected.plan_valid && !selected.cancelled && selected.rejected_groups == 0 &&
+                  selected.accepted == m_sources &&
+                  selected.bytes_read == 4ull * file_size,
+                  L"cross-4 MiB multi-extra group reads keeper only once during full verification");
+        }
+
+        // 3. Chunk-2 partial tampering in a multi-extra group rejects the whole group without blocking others.
+        const auto v_kept = (root / L"valid_keeper.bin").wstring();
+        const auto v_extra = (root / L"valid_extra.bin").wstring();
+        Check(write(v_kept, multi_bytes) && write(v_extra, multi_bytes),
+              L"independent valid group fixture created");
+        ops::DuplicateCleanupGroup bad_multi{
+            snapshot(m_kept), {snapshot(m_e1), snapshot(m_e2)}};
+        ops::DuplicateCleanupGroup good_group{snapshot(v_kept), {snapshot(v_extra)}};
+        const FILETIME e2_ts{static_cast<DWORD>(bad_multi.extras[1].modified),
+                             static_cast<DWORD>(bad_multi.extras[1].modified >> 32)};
+        std::string m_tampered = multi_bytes;
+        m_tampered[chunk2_offset] = 'q';
+        Check(write(m_e2, m_tampered, &e2_ts),
+              L"second extra chunk 2 tampered with original size and timestamp");
+        {
+            ops::DuplicateCleanupGuard guard;
+            const auto selected = guard.ValidateSelection(
+                {bad_multi, good_group}, {m_e1, m_e2, v_extra}, running);
+            Check(selected.plan_valid && !selected.cancelled && selected.rejected_groups == 1 &&
+                  selected.accepted == std::vector<std::wstring>{v_extra},
+                  L"tampered second extra in chunk 2 rejects its whole group without blocking an independent group");
+            Check(DeleteFileW(m_e1.c_str()) && DeleteFileW(m_e2.c_str()),
+                  L"rejected multi-extra group handles are released immediately");
+        }
+        Check(DeleteFileW(m_e3.c_str()) && DeleteFileW(m_kept.c_str()) &&
+              DeleteFileW(v_extra.c_str()) && DeleteFileW(v_kept.c_str()),
+              L"multi-extra guard fixtures cleaned up");
+    }
+
+    // 4. Hardlink policy: reject extra hardlinked to keeper, allow extras hardlinked to each other.
+    {
+        const auto hl_kept = (root / L"hl_keeper.bin").wstring();
+        const auto hl_extra_same = (root / L"hl_extra_same.bin").wstring();
+        const auto hl_extra_a = (root / L"hl_extra_a.bin").wstring();
+        const auto hl_extra_b = (root / L"hl_extra_b.bin").wstring();
+        const std::string hl_bytes(8192, 'h');
+        Check(write(hl_kept, hl_bytes) && write(hl_extra_a, hl_bytes),
+              L"hardlink guard fixture files created");
+        const bool hl_same_ok = CreateHardLinkW(hl_extra_same.c_str(), hl_kept.c_str(), nullptr) != FALSE;
+        const bool hl_pair_ok = CreateHardLinkW(hl_extra_b.c_str(), hl_extra_a.c_str(), nullptr) != FALSE;
+        if (hl_same_ok) {
+            ops::DuplicateCleanupGroup same_as_keeper{snapshot(hl_kept), {snapshot(hl_extra_same)}};
+            {
+                ops::DuplicateCleanupGuard guard;
+                const auto selected = guard.ValidateSelection({same_as_keeper}, {hl_extra_same}, running);
+                Check(selected.plan_valid && !selected.cancelled &&
+                      selected.rejected_groups == 1 && selected.accepted.empty(),
+                      L"extra hardlinked to keeper is rejected to protect keeper identity");
+            }
+            Check(DeleteFileW(hl_extra_same.c_str()) != FALSE, L"hardlink alias to keeper cleaned up");
+        }
+        if (hl_pair_ok) {
+            ops::DuplicateCleanupGroup linked_extras{
+                snapshot(hl_kept), {snapshot(hl_extra_a), snapshot(hl_extra_b)}};
+            {
+                ops::DuplicateCleanupGuard guard;
+                const auto selected = guard.ValidateSelection(
+                    {linked_extras}, {hl_extra_a, hl_extra_b}, running);
+                Check(selected.plan_valid && !selected.cancelled &&
+                      selected.rejected_groups == 0 && selected.accepted.size() == 2,
+                      L"extras hardlinked to each other are accepted when distinct from keeper");
+            }
+            Check(DeleteFileW(hl_extra_b.c_str()) != FALSE, L"hardlink alias between extras cleaned up");
+        }
+        Check(DeleteFileW(hl_extra_a.c_str()) && DeleteFileW(hl_kept.c_str()),
+              L"hardlink base fixtures cleaned up");
+    }
+
+    Check(RemoveDirectoryW(root.c_str()) != FALSE, L"guard fixture root directory removed");
 }
 
 void TestRecyclePreflight() {

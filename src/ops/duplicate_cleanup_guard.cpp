@@ -1,16 +1,39 @@
 #include "duplicate_cleanup_guard.h"
 #include "operation_receipt.h"
 #include <algorithm>
-#include <array>
 #include <set>
 
 namespace pulse::ops {
 namespace {
+constexpr DWORD kCompareChunkBytes = 4 * 1024 * 1024;
+
 std::wstring Win32Path(const std::wstring& value) {
     if (value.starts_with(L"\\\\?\\")) return value;
     if (value.starts_with(L"\\\\")) return L"\\\\?\\UNC\\" + value.substr(2);
     if (value.size() >= 3 && value[1] == L':' && value[2] == L'\\') return L"\\\\?\\" + value;
     return value;
+}
+
+bool SameFileIdentity(const receipt::Version& a, const receipt::Version& b) {
+    return a.Valid() && b.Valid() && a.volume == b.volume && a.high == b.high && a.low == b.low;
+}
+
+bool ReadExact(HANDLE handle, unsigned char* dest, DWORD length, DWORD& out_read) {
+    out_read = 0;
+    while (out_read < length) {
+        DWORD got = 0;
+        if (!ReadFile(handle, dest + out_read, length - out_read, &got, nullptr) || got == 0) return false;
+        out_read += got;
+    }
+    return true;
+}
+
+bool AtEof(HANDLE handle, uint64_t& bytes_read) {
+    unsigned char probe = 0;
+    DWORD got = 0;
+    if (!ReadFile(handle, &probe, 1, &got, nullptr)) return false;
+    bytes_read += got;
+    return got == 0;
 }
 }
 
@@ -61,37 +84,67 @@ DuplicateCleanupGuard::Selection DuplicateCleanupGuard::ValidateSelection(
     result.plan_valid = true;
     auto versions = std::make_shared<receipt::Sources>();
     result.versions = versions;
-    const auto verified_handle = [&](HANDLE handle, const std::wstring& path) {
+    const auto verified_handle = [&](HANDLE handle, const std::wstring& path, receipt::Version* out_version = nullptr) {
         const auto actual = receipt::File::FromHandle(handle);
         const auto* before = receipt::Find(expected, path);
         if (!actual.Valid() || (expected && (!before || !before->Same(actual)))) return false;
         versions->emplace(path, actual);
+        if (out_version) *out_version = actual;
         return true;
     };
-    std::array<unsigned char, 64 * 1024> kept_bytes{}, extra_bytes{};
-    auto same = [&](HANDLE keeper, HANDLE candidate) {
-        LARGE_INTEGER beginning{};
-        if (!SetFilePointerEx(keeper, beginning, nullptr, FILE_BEGIN)) return false;
-        for (;;) {
-            if (cancelled()) return false;
-            DWORD kept_read = 0, extra_read = 0;
-            const bool ok = ReadFile(keeper, kept_bytes.data(), static_cast<DWORD>(kept_bytes.size()), &kept_read, nullptr) &&
-                            ReadFile(candidate, extra_bytes.data(), static_cast<DWORD>(extra_bytes.size()), &extra_read, nullptr);
-            result.bytes_read += static_cast<uint64_t>(kept_read) + extra_read;
-            if (!ok || kept_read != extra_read ||
-                !std::equal(kept_bytes.begin(), kept_bytes.begin() + kept_read, extra_bytes.begin())) return false;
-            if (!kept_read) return true;
-        }
-    };
+    uint64_t max_file_size = 0;
+    for (const auto& group : groups) max_file_size = (std::max)(max_file_size, group.keeper.size);
+    const size_t buf_bytes = static_cast<size_t>((std::min)(static_cast<uint64_t>(kCompareChunkBytes), max_file_size));
+    std::vector<unsigned char> kept_bytes(buf_bytes);
+    std::vector<unsigned char> extra_bytes(buf_bytes);
+    std::vector<HANDLE> candidate_handles;
     for (const auto& group : groups) {
         if (cancelled()) break;
         const size_t start = handles_.size();
+        receipt::Version keeper_version{};
         const HANDLE keeper = Open(group.keeper, true);
-        bool valid = keeper != INVALID_HANDLE_VALUE && verified_handle(keeper, group.keeper.path);
+        bool valid = keeper != INVALID_HANDLE_VALUE && verified_handle(keeper, group.keeper.path, &keeper_version);
+        candidate_handles.clear();
+        candidate_handles.reserve(group.extras.size());
         for (const auto& extra : group.extras) {
             if (!valid || cancelled()) { valid = false; break; }
             const HANDLE candidate = Open(extra, false);
-            valid = candidate != INVALID_HANDLE_VALUE && verified_handle(candidate, extra.path) && same(keeper, candidate);
+            receipt::Version candidate_version{};
+            valid = candidate != INVALID_HANDLE_VALUE &&
+                verified_handle(candidate, extra.path, &candidate_version) &&
+                !SameFileIdentity(keeper_version, candidate_version);
+            if (valid) candidate_handles.push_back(candidate);
+        }
+        if (valid) {
+            // Read the keeper once per group and stream-compare against every candidate in full.
+            uint64_t remaining = group.keeper.size;
+            while (remaining > 0 && valid) {
+                if (cancelled()) { valid = false; break; }
+                const DWORD want = static_cast<DWORD>((std::min)(remaining, static_cast<uint64_t>(buf_bytes)));
+                DWORD kept_read = 0;
+                const bool keeper_ok = ReadExact(keeper, kept_bytes.data(), want, kept_read);
+                result.bytes_read += kept_read;
+                if (!keeper_ok) { valid = false; break; }
+                for (HANDLE candidate : candidate_handles) {
+                    if (cancelled()) { valid = false; break; }
+                    DWORD extra_read = 0;
+                    const bool extra_ok = ReadExact(candidate, extra_bytes.data(), want, extra_read);
+                    result.bytes_read += extra_read;
+                    if (!extra_ok ||
+                        !std::equal(kept_bytes.begin(), kept_bytes.begin() + want, extra_bytes.begin())) {
+                        valid = false;
+                        break;
+                    }
+                }
+                remaining -= want;
+            }
+            if (valid && (cancelled() || !AtEof(keeper, result.bytes_read))) valid = false;
+            for (HANDLE candidate : candidate_handles) {
+                if (!valid || cancelled() || !AtEof(candidate, result.bytes_read)) {
+                    valid = false;
+                    break;
+                }
+            }
         }
         if (valid) {
             for (const auto& extra : group.extras) result.accepted.push_back(extra.path);
