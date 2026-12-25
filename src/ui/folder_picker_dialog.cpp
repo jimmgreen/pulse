@@ -8005,6 +8005,62 @@ private:
             options_.descending = next.descending;
             default_group_by_ = next.group_by;
         }
+        // Re-sort the rows already on screen. A full reload clears the
+        // snapshot for a frame ("folder is empty") and breaks the shared
+        // renderer's reflow motion. Media-key sorts and an expanded details
+        // tree still need the loader's per-folder pass.
+        const auto column = static_cast<SortColumn>(next.column);
+        const bool flat_tree = !tree_rows_ || tree_.Flat();
+        if (snapshot_ && snapshot_->size() == entries_.size() && flat_tree &&
+            !waiting_ && !validating_ && !operating_ && !new_folder_draft_ && rename_path_.empty() &&
+            !IsMediaSortColumn(column)) {
+            order_ = next;
+            order_.group_by = app::PickerSupportedGroup(order_.group_by);
+            if (AllowTagBrowser()) {
+                tag_browser_.Load(order_.tags);
+                if (tag_browser_.Pending()) SetTimer(hwnd_, kPickerTagsTimer, 35, nullptr);
+            }
+            options_.order_entries = PickerRowOrder(order_, current_, columns_.media_columns);
+            std::vector<PickerEntry> sorted = entries_;
+            for (size_t i = 0; i < sorted.size(); ++i) sorted[i].source = i;
+            auto rows = std::make_shared<std::vector<fs::DirEntry>>(*snapshot_);
+            if (!sorted.empty()) {
+                if (options_.order_entries) options_.order_entries(sorted, *rows);
+                else SortPickerEntries(sorted, options_);
+            }
+            auto ordered = std::make_shared<std::vector<fs::DirEntry>>();
+            ordered->reserve(sorted.size());
+            std::unordered_set<int> selection;
+            int caret = -1, anchor = -1;
+            for (int i = 0; i < static_cast<int>(sorted.size()); ++i) {
+                const int source = static_cast<int>(sorted[static_cast<size_t>(i)].source);
+                if (source >= 0 && static_cast<size_t>(source) < rows->size())
+                    ordered->push_back((*rows)[static_cast<size_t>(source)]);
+                if (selected_set_.contains(source)) selection.insert(i);
+                if (source == selected_) caret = i;
+                if (source == anchor_) anchor = i;
+                sorted[static_cast<size_t>(i)].source = static_cast<size_t>(i);
+            }
+            entries_ = std::move(sorted);
+            snapshot_ = std::move(ordered);
+            selected_set_ = std::move(selection);
+            selected_ = caret;
+            anchor_ = anchor;
+            if (tree_rows_) {
+                PickerListing root;
+                root.path = current_;
+                root.entries = entries_;
+                root.snapshot = snapshot_;
+                tree_.ReplaceRoot(root);
+                tree_rows_ = tree_.Build().rows;
+            }
+            snapshot_order_ = order_;
+            ++list_groups_rev_;
+            checkable_count_cache_ = -1;
+            DismissHover();
+            Invalidate();
+            return;
+        }
         Reload();
     }
 

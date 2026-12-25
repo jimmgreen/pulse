@@ -398,9 +398,49 @@ int main(int argc, char** argv) {
             options.search = L"visible";
             filtered = ReadPickerListing(base.wstring(), PickerMode::File, options);
             Check(!filtered.error && filtered.entries.size() == 1 && filtered.entries.front().name == L"visible.txt", "Shell listing preserves search filter");
+            options.filters.clear(); options.search.clear(); options.show_hidden = false;
+            FILETIME now{}; GetSystemTimeAsFileTime(&now);
+            const uint64_t now_ticks = (static_cast<uint64_t>(now.dwHighDateTime) << 32) | now.dwLowDateTime;
+            const uint64_t newer_ticks = now_ticks - 864000000000ull;
+            const uint64_t older_ticks = now_ticks - 30ull * 864000000000ull;
+            const auto stamp_file = [&](const wchar_t* name, const char* content, uint64_t ticks) {
+                HANDLE file = CreateFileW((base / name).c_str(), GENERIC_WRITE | FILE_WRITE_ATTRIBUTES, 0, nullptr,
+                                          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (file == INVALID_HANDLE_VALUE) return false;
+                DWORD written = 0;
+                const DWORD length = static_cast<DWORD>(std::strlen(content));
+                FILETIME stamp{static_cast<DWORD>(ticks), static_cast<DWORD>(ticks >> 32)};
+                const bool ok = WriteFile(file, content, length, &written, nullptr) && written == length &&
+                    SetFileTime(file, nullptr, nullptr, &stamp) != FALSE;
+                CloseHandle(file);
+                return ok;
+            };
+            Check(stamp_file(L"visible.txt", "newer", newer_ticks) &&
+                  stamp_file(L"excluded.jpg", "old", older_ticks), "stamp owned Shell fixture files with distinct sizes and times");
+            options.sort = PickerSort::Modified;
+            options.descending = true;
+            auto dated = ReadPickerListing(base.wstring(), PickerMode::File, options);
+            const auto ticks_of = [](const FILETIME& time) {
+                return (static_cast<uint64_t>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
+            };
+            Check(!dated.error && dated.entries.size() == 2 &&
+                  dated.entries[0].name == L"visible.txt" && ticks_of(dated.entries[0].modified) == newer_ticks &&
+                  dated.entries[0].size == 5 &&
+                  dated.entries[1].name == L"excluded.jpg" && ticks_of(dated.entries[1].modified) == older_ticks &&
+                  dated.entries[1].size == 3,
+                  "Shell listing populates modified time and size and orders by modified descending");
+            Check(dated.snapshot && dated.snapshot->size() == 2 &&
+                  ticks_of(dated.snapshot->at(0).mtime) == newer_ticks && dated.snapshot->at(0).size == 5 &&
+                  ticks_of(dated.snapshot->at(1).mtime) == older_ticks && dated.snapshot->at(1).size == 3,
+                  "Shell snapshot rows carry modified time and size for shared pane rendering");
+            options.descending = false;
+            auto ascending = ReadPickerListing(base.wstring(), PickerMode::File, options);
+            Check(!ascending.error && ascending.entries.size() == 2 &&
+                  ascending.entries[0].name == L"excluded.jpg" && ascending.entries[1].name == L"visible.txt",
+                  "Shell listing orders by modified ascending after time values are populated");
+            options.sort = PickerSort::Name;
             for (const auto* name : {L"visible.txt", L"hidden.txt", L"excluded.jpg"}) Check(DeleteFileW((base / name).c_str()) != FALSE, "delete owned Shell filter file");
             Check(RemoveDirectoryW(base.c_str()) != FALSE, "remove empty owned Shell fixture");
-            options.filters.clear(); options.search.clear(); options.show_hidden = false;
         }
         HWND window = CreateWindowExW(0, L"STATIC", L"Shell validation", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
         Check(window != nullptr, "private Shell validation result window");
