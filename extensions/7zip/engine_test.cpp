@@ -636,6 +636,24 @@ static int Run() {
         Check(tgz.status == engine::Status::Unsupported && engine::WritableFormat(L"7z") && engine::WritableFormat(L"ZIP") &&
               !engine::WritableFormat(L"Rar5"), "wrapped archives and other formats stay read-only");
     }
+    {
+        // A locked source must name the file and the Windows error, not just the HRESULT.
+        const auto locked_root = Fresh(root, L"locked-source");
+        const auto locked_file = locked_root / L"locked.bin";
+        Write(locked_file, std::string(64 * 1024, 'x'));
+        const auto locked_out = Fresh(root, L"locked-out");
+        HANDLE exclusive = CreateFileW(locked_file.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        engine::CreateOptions locked_options;
+        locked_options.format = engine::Format::SevenZip;
+        const auto blocked = engine::Create({locked_file.wstring()}, locked_out.wstring(), L"blocked.7z", locked_options, {}, {});
+        if (exclusive != INVALID_HANDLE_VALUE) CloseHandle(exclusive);
+        std::printf("  locked status=%d detail=%s\n", static_cast<int>(blocked.status), blocked.error.c_str());
+        Check(exclusive != INVALID_HANDLE_VALUE && blocked.status == engine::Status::IoError &&
+              blocked.error.find("UpdateItems (HRESULT 0x") != std::string::npos &&
+              blocked.error.find("cannot read ") != std::string::npos && blocked.error.find("locked.bin") != std::string::npos &&
+              blocked.error.find("Win32 error 32") != std::string::npos,
+              "a locked source names the file and Windows error");
+    }
     fs::remove_all(root);
     std::printf("%d failure(s)\n", failures);
     return failures ? 1 : 0;
