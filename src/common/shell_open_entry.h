@@ -37,9 +37,20 @@ inline std::wstring Parse(int argc, const wchar_t* const* argv) {
     return drive || target.starts_with(L"\\\\") ? target : std::wstring();
 }
 
+// Explorer parses its own command line without the CommandLineToArgvW
+// backslash rule: doubling a trailing separator before the closing quote
+// makes a drive root such as "D:\" invalid (Explorer falls back to the
+// default folder), so path operands are quoted verbatim instead.
+inline std::wstring ExplorerArgument(std::wstring_view value) {
+    if (value.empty() || value.find(L'\"') != std::wstring_view::npos) return {};
+    return L"\"" + std::wstring(value) + L"\"";
+}
+
 inline std::wstring NativeCommand(const std::wstring& explorer, const std::wstring& target) {
     if (target.empty()) return {};
-    return Quote(explorer) + L" /n,/e," + Quote(target == L"pulse:win-e" ? std::wstring(kThisPc) : target);
+    const auto argument = ExplorerArgument(target == L"pulse:win-e" ? std::wstring(kThisPc) : target);
+    if (argument.empty()) return {};
+    return Quote(explorer) + L" /n,/e," + argument;
 }
 
 inline DWORD OpenNative(const std::wstring& target, decltype(&CreateProcessW) create = &CreateProcessW) {
