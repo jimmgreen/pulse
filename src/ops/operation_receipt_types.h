@@ -14,11 +14,14 @@ struct Version {
 
     bool Valid() const { return high || low; }
     bool Directory() const { return (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0; }
-    bool Same(const Version& other) const {
+    bool SameIdentityAndContent(const Version& other) const {
         return Valid() && volume == other.volume && high == other.high && low == other.low &&
             created == other.created &&
             ((attributes ^ other.attributes) & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0 &&
-            (Directory() || (bytes == other.bytes && written == other.written && changed == other.changed));
+            (Directory() || (bytes == other.bytes && written == other.written));
+    }
+    bool Same(const Version& other) const {
+        return SameIdentityAndContent(other) && (Directory() || changed == other.changed);
     }
 };
 
