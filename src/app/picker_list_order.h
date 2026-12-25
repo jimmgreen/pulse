@@ -26,6 +26,7 @@ struct PickerListOrderPrefs {
     FolderSortPrefs sorts;
     FolderGroupPrefs groups;
     int folder_sort_mode = 0;  // Settings > Folders first (app::FolderSortMode)
+    int folder_placement_scope = 0;  // Settings > Folder placement scope (app::FolderPlacementScope)
     std::shared_ptr<const TagCatalogSnapshot> tags;
     // What the main window would use when it opened `folder` now. A group-by
     // whose metadata is unavailable lists flat instead of inventing groups.

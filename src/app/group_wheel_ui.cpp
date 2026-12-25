@@ -117,6 +117,7 @@ ui::GroupWheelOption BuildOption(const app::Tab& tab, const ModeStyle& mode,
     const app::GroupBy by = app::GroupByFromInt(mode.value);
     app::GroupClock clock = by == app::GroupBy::Date ? app::MakeGroupClock(tab.sort_column) : app::GroupClock{};
     clock.folders = tab.EffectiveFolderSort();
+    clock.placement_scope = app::DefaultFolderPlacementScope();
     if (by == app::GroupBy::Tag) clock.tags = app::TagGroupsForFolder(tab.current_path);
     if (app::IsMediaGroup(by)) clock.media = app::MediaGroupsForFolder(tab.current_path, by);
     const auto catalog = by == app::GroupBy::Tag ? app::CurrentTagCatalog() : nullptr;

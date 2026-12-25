@@ -1760,6 +1760,34 @@ int RunSettingsFlowTest(AppState& s,const wchar_t* output) {
         const auto guarded=row_hit(visible.protected_files_row);
         check(hidden.region==H::SettingsToggle && hidden.index==5,"hidden files row keeps its toggle target");
         check(guarded.region==H::SettingsToggle && guarded.index==16,"protected system files row exposes its own toggle");
+        // The new folder-placement scope sits directly below folders-first and
+        // applies through the same settings controller without a restart.
+        s.settings.SetScroll(0,0);
+        auto scope_vm=BuildVm(s,false);scope_vm.settings_scroll=0;
+        const auto scope_top=ui::MakeSettingsLayout(scope_vm,window,s.scale,s.renderer.TitleBarHeight(),28*s.scale,&painter);
+        s.settings.SetScroll(scope_top.folder_placement_scope_card.top-scope_top.content.top,10000);
+        scope_vm=BuildVm(s,false);
+        auto scope_layout=layout();
+        auto scope_hit=[&](D2D1_RECT_F r) {
+            return s.renderer.HitTest(scope_vm,window,(r.left+r.right)/2,(r.top+r.bottom)/2); };
+        const auto scope_all=scope_hit(scope_layout.folder_placement_scope_row[0]);
+        const auto scope_groups=scope_hit(scope_layout.folder_placement_scope_row[1]);
+        check(scope_all.region==H::SettingsFolderPlacementScope && scope_all.index==0 &&
+              scope_groups.region==H::SettingsFolderPlacementScope && scope_groups.index==1,
+              "folder-placement scope exposes both radio targets");
+        const int original_scope=s.appPrefs.folder_placement_scope;
+        const bool target_inside=original_scope==0;
+        click(target_inside ? scope_layout.folder_placement_scope_row[1] : scope_layout.folder_placement_scope_row[0]);
+        const int changed_scope=s.appPrefs.folder_placement_scope;
+        const auto changed_global=app::DefaultFolderPlacementScope();
+        check(changed_scope==(target_inside ? 1 : 0) &&
+              changed_global==(target_inside ? app::FolderPlacementScope::InsideGroups : app::FolderPlacementScope::EntireList) &&
+              BuildVm(s,false).settings_folder_placement_scope==changed_scope,
+              "mouse click applies and exposes the folder-placement scope immediately");
+        click(layout().folder_placement_scope_row[target_inside ? 0 : 1]);
+        check(s.appPrefs.folder_placement_scope==original_scope &&
+              app::DefaultFolderPlacementScope()==(original_scope==0 ? app::FolderPlacementScope::EntireList : app::FolderPlacementScope::InsideGroups),
+              "folder-placement scope can be switched back without a restart");
         Render(s);
         check(s.compositor.SaveSnapshot((std::filesystem::path(output).parent_path()/L"settings-advanced.png").c_str()),
             "advanced settings screenshot captured");

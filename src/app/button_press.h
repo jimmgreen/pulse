@@ -147,6 +147,7 @@ inline bool IsReleaseButton(const ui::HitTestResult& hit) {
     case H::SettingsMtimeRange:
     case H::SettingsMtimePalette:
     case H::SettingsFolderSort:
+    case H::SettingsFolderPlacementScope:
     case H::SettingsStartupOpen:
     case H::SettingsNotifyIcon:
     case H::SettingsTabActiveStyle:

@@ -59,6 +59,7 @@ inline std::optional<int> ActionDefault(I title) {
     case I::SettingsShowHidden: return p.show_hidden_files;
     case I::SettingsShowProtected: return p.show_protected_os_files;
     case I::SettingsFolderSort: return p.folder_sort_mode;
+    case I::SettingsFolderPlacementScope: return p.folder_placement_scope;
     case I::ListSmartDate: return p.list_smart_date;
     case I::ListZebraRows: return p.list_zebra_rows;
     case I::ListSizeBar: return p.list_size_bar;

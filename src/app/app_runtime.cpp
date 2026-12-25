@@ -3266,6 +3266,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     vm.settings_show_hints = s.appPrefs.show_hints;
     vm.settings_tips_seen = s.appPrefs.tips_seen != 0;
     vm.settings_folder_sort = s.appPrefs.folder_sort_mode;
+    vm.settings_folder_placement_scope = s.appPrefs.folder_placement_scope;
     vm.settings_startup_open = s.appPrefs.startup_open;
     vm.settings_notify_icon = s.appPrefs.notify_icon_mode;
     vm.settings_new_tab_open = s.appPrefs.new_tab_open;
@@ -4217,6 +4218,7 @@ std::wstring TooltipForHover(AppState& s) {
             ? I::TooltipClearBackground : I::TooltipChooseBackground);
     case R::SettingsDensity: return text(I::SettingsRowHeight);
     case R::SettingsFolderSort: return text(I::SettingsFolderSort);
+    case R::SettingsFolderPlacementScope: return text(I::SettingsFolderPlacementScope);
     case R::SettingsFolderLook: return text(I::FolderCardLook);
     case R::SettingsFolderGlass: return text(I::FolderCardGlass);
     case R::SettingsStartupOpen: return text(I::SettingsStartupOpen);

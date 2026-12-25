@@ -108,6 +108,9 @@ struct GroupClock {
     // GroupCompare takes the column from its own argument.
     ui::SortColumn date_column = ui::SortColumn::Mtime;
     FolderSortMode folders = FolderSortMode::Mixed;
+    // Whole-list keeps the original synthetic directory group; inside-groups
+    // keeps folders in date/name/location/tag groups. Mixed ignores this.
+    FolderPlacementScope placement_scope = FolderPlacementScope::EntireList;
     std::shared_ptr<const TagGroupMap> tags;            // GroupBy::Tag only
     std::shared_ptr<const MediaGroupMap> media;         // Media* only
     std::shared_ptr<const ExtensionGroupMap> extension; // Extension0..3 only
@@ -117,8 +120,12 @@ GroupClock MakeGroupClock(ui::SortColumn sort_column = ui::SortColumn::Mtime);
 // The time GroupBy::Date uses for a list sorted by `sort_column`.
 const FILETIME& GroupDateOf(const fs::DirEntry& e, ui::SortColumn sort_column) noexcept;
 
-// A separate directory group is shared by sorting, headers and collapse keys.
-// Fixed virtual groups retain their own hierarchy; Mixed uses the chosen field.
+// A separate directory group for fields a folder has no value for (size, type,
+// media, extension), shared by sorting, headers and collapse keys. In the
+// whole-list scope it also serves date/name/location groups; inside-groups
+// those groups use the folder's own field value and folder placement orders
+// inside them. Fixed virtual groups retain their hierarchy; Mixed uses the
+// chosen field.
 inline constexpr int kFolderGroupRank = -2;
 
 // Date ranks: 0 future, 1 today, 2 yesterday, 3 earlier this week, 4 last week,
@@ -152,10 +159,14 @@ std::wstring MediaGroupLabel(const GroupClock& clock, int rank);
 std::wstring ExtensionGroupLabel(const GroupClock& clock, int rank);
 
 // Stable in-place reorder of `entries` (and `parallel`, if the same size) into
-// group order; order inside a group is kept. For views whose order comes from
-// elsewhere (indexed search pages) rather than the sorting worker.
+// group order. In the inside-groups scope, date/name/location/tag groups
+// partition their folder and file runs with folder placement; the order inside
+// each run is kept. Whole-list keeps the original synthetic directory group.
+// For views whose order comes from elsewhere (indexed search pages) rather
+// than the sorting worker.
 void StableGroupOrder(std::vector<fs::DirEntry>& entries, std::vector<std::wstring>* parallel,
-                      GroupBy g, ui::SortColumn col, ui::SortDirection dir, FolderSortMode folders);
+                      GroupBy g, ui::SortColumn col, ui::SortDirection dir, FolderSortMode folders,
+                      FolderPlacementScope placement = FolderPlacementScope::EntireList);
 
 // Active grouping for EntryLess on the current thread. The worker and the
 // notify patcher wrap their sorts in a scope instead of threading the group

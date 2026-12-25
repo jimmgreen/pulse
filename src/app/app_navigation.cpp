@@ -640,10 +640,13 @@ void ApplySearchHits(app::Tab& tab, const std::wstring& rest,
     if (tab.search_snippets && tab.search_snippets->size() < entries.size())
         tab.search_snippets->resize(entries.size());
     // Index pages arrive in relevance/sort order; grouping regroups them
-    // stably so that order survives inside each group.
+    // stably. Inside-groups still puts folders first or last within each
+    // date/name/location/tag group; whole-list keeps the original directory
+    // group ahead of the field groups.
     if (const int group = tab.EffectiveGroup(); group != 0)
         app::StableGroupOrder(entries, tab.search_snippets ? tab.search_snippets.get() : nullptr,
-                              app::GroupByFromInt(group), tab.sort_column, tab.sort_direction, tab.EffectiveFolderSort());
+                              app::GroupByFromInt(group), tab.sort_column, tab.sort_direction,
+                              tab.EffectiveFolderSort(), app::DefaultFolderPlacementScope());
     if (tab.search_total > entries.size())
         SetQuerySearchTitle(tab, rest, tab.search_total, entries.size());
     else

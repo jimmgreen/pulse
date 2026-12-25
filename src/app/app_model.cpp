@@ -3202,6 +3202,7 @@ void FillPaneViewModelBody(ui::PaneViewModel& out, const Pane& pane, const Place
         const GroupBy by = GroupByFromInt(out.group_by);
         GroupClock clock = by == GroupBy::Date ? MakeGroupClock(tab->sort_column) : GroupClock{};
         clock.folders = tab->EffectiveFolderSort();
+        clock.placement_scope = DefaultFolderPlacementScope();
         // Tag groups re-split when the catalog changes; dates at midnight;
         // media groups as values come in (each paced re-sort pass).
         const auto tag_catalog = by == GroupBy::Tag ? CurrentTagCatalog() : nullptr;
@@ -3212,7 +3213,8 @@ void FillPaneViewModelBody(ui::PaneViewModel& out, const Pane& pane, const Place
                                : extension_groups ? (g_extension_revision ? g_extension_revision() : 0)
                                : clock.today;
         const int sort_key = static_cast<int>(tab->sort_column) * 2 +
-                             static_cast<int>(tab->sort_direction) + 128 * static_cast<int>(clock.folders);
+                             static_cast<int>(tab->sort_direction) + 128 * static_cast<int>(clock.folders) +
+                             256 * static_cast<int>(clock.placement_scope);
         if (!tab->view_groups || tab->view_groups_snapshot != tab->snapshot ||
             tab->view_groups_filter != out.filter_map || tab->view_groups_by != out.group_by ||
             tab->view_groups_sort != sort_key || tab->view_groups_day != day_key ||

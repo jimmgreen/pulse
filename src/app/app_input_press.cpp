@@ -165,6 +165,7 @@ bool PressSettingsPage(AppState* s, HWND hwnd, const ui::HitTestResult& hit) {
         return true;
     }
     if (hit.region == ui::HitTestResult::SettingsFolderSort ||
+        hit.region == ui::HitTestResult::SettingsFolderPlacementScope ||
         hit.region == ui::HitTestResult::SettingsFolderLook ||
         hit.region == ui::HitTestResult::SettingsMtimeStyle ||
         hit.region == ui::HitTestResult::SettingsMtimeRange ||
@@ -190,6 +191,7 @@ bool PressSettingsPage(AppState* s, HWND hwnd, const ui::HitTestResult& hit) {
         case ui::HitTestResult::SettingsClickMode: s->settings.ClickMode(hit.index); break;
         case ui::HitTestResult::SettingsNameBand: s->settings.ClickMode(2 + hit.index); break;
         case ui::HitTestResult::SettingsFolderLook: s->settings.FolderCardPreset(hit.index); break;
+        case ui::HitTestResult::SettingsFolderPlacementScope: s->settings.FolderPlacementScope(hit.index); break;
         default: s->settings.FolderSort(hit.index); break;
         }
         InvalidateRect(hwnd, nullptr, FALSE);

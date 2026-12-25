@@ -534,6 +534,33 @@ int main(int argc, char** argv) {
         Check(older.FromJson(LR"({"folder_sort_mode":2,"sort_by_folder_name_desc":["C:\\A"]})") &&
               older.folder_sort_mode == 2 && !older.folder_sorts.FindFolderMode(L"C:\\A"),
               "FOLDERS-06 an older settings file: every folder follows the settings default");
+        // The placement scope is global, but must not disturb per-folder modes.
+        AppPrefs scope; scope.persist = false;
+        Check(scope.FromJson(LR"({"folder_sort_mode":2})") && scope.folder_placement_scope == 0,
+              "FOLDERS-07 an older settings file defaults to the official whole-list scope");
+        scope.folder_placement_scope = 1;
+        scope.folder_sorts.SetFolderMode(L"C:\\Scope", 2);
+        scope.folder_sorts.Set(L"C:\\Scope", {pulse::ui::SortColumn::Created, pulse::ui::SortDirection::Desc});
+        const auto scope_json = scope.ToJson();
+        AppPrefs scope_read; scope_read.persist = false;
+        Check(scope_json.find(L"\"folder_placement_scope\":1") != std::wstring::npos &&
+              scope_read.FromJson(scope_json) && scope_read.folder_placement_scope == 1 &&
+              scope_read.folder_sorts.FindFolderMode(L"C:\\Scope") == 2 &&
+              scope_read.folder_sorts.Find(L"C:\\Scope") ==
+                  pulse::app::FolderSort{ pulse::ui::SortColumn::Created, pulse::ui::SortDirection::Desc },
+              "FOLDERS-08 the placement scope persists without changing per-folder modes");
+        scope_read.folder_placement_scope = 1;
+        scope_read.folder_sorts.ApplyToAll({});
+        Check(scope_read.folder_placement_scope == 1 && !scope_read.folder_sorts.FindFolderMode(L"C:\\Scope"),
+              "FOLDERS-09 apply to all folders keeps the global placement scope");
+        Check(scope_read.FromJson(LR"({"folder_placement_scope":99})") &&
+              scope_read.folder_placement_scope == 0 &&
+              scope_read.FromJson(LR"({"folder_placement_scope":-1})") &&
+              scope_read.folder_placement_scope == 0,
+              "FOLDERS-10 invalid placement scopes fall back to whole list");
+        scope_read.folder_placement_scope = 99;
+        Check(scope_read.ToJson().find(L"\"folder_placement_scope\":0") != std::wstring::npos,
+              "FOLDERS-11 invalid scope values are normalized when saved");
     }
     {
         {   // Interface layout: installer defaults on first run, legacy profiles stay pro.

@@ -78,6 +78,8 @@ constexpr SettingDestination destinations[] = {
         L"系统隐藏文件|操作系统文件|显示系统文件|protected files|system files"},
     {I::SettingsFolderSort, 9, 0, I::SettingsFolderSortDesc, I::SettingsSecVisibleItems,
         L"目录置顶|文件夹排前面|文件夹优先|混合排序|folders first"},
+    {I::SettingsFolderPlacementScope, 9, 0, I::SettingsFolderPlacementScopeDesc, I::SettingsSecVisibleItems,
+        L"文件夹排列范围|整个列表|分组内|目录分组|folder placement scope|entire list|within groups"},
     {I::SettingsRowHeight, 9, 0, I::SettingsRowHeightDesc, I::SettingsSecListLook,
         L"行间距|密度|间距|紧凑模式|文件列表行高|density|row spacing"},
     {I::ListZebraRows, 9, 0, I::ListZebraRowsDesc, I::SettingsSecListLook,
