@@ -6,6 +6,7 @@
 #include "pane_layout_controls.h"
 #include "pane_layout.h"
 #include "theme_panel_host.h"
+#include "theme_packs.h"
 #include "../ui/view_zoom.h"
 #include "../ui/details_tree_drop.h"
 #include "file_click_controller.h"
@@ -286,6 +287,12 @@ void PressTitleButton(AppState& state, ui::HitTestResult::Region region) {
         InvalidateRect(state.hwnd, nullptr, FALSE);
     }
     else if (region == ui::HitTestResult::TitleLayoutButton || region == ui::HitTestResult::ThemeToggle) {
+        // Without installed theme packs the 主题 button keeps its one-click
+        // cycle (follow system / light / dark); with packs it opens the flyout.
+        if (region == ui::HitTestResult::ThemeToggle && InstalledThemes().empty()) {
+            ToggleTheme(state);
+            return;
+        }
         POINT cursor{};
         GetCursorPos(&cursor);
         POINT top{0, static_cast<LONG>(state.renderer.TitleBarHeight() + 4.0f * state.scale)};
