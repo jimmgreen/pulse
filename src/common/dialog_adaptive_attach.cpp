@@ -348,6 +348,15 @@ bool IsExcludedExecutable(const std::wstring& image_path,
             L"gamebar.exe", L"gamebarftserver.exe", L"xboxpcapp.exe",
             L"phoneexperiencehost.exe", L"appinstaller.exe", L"winget.exe",
             L"backgroundtaskhost.exe", L"runtimebroker.exe",
+            // Unreal Engine editor binaries. The dialog stub is injected into every process
+            // Pulse adaptively attaches to, and UE's IOSDeviceHelper worker thread runs on the
+            // default 128 KB stack, so the hook layer caused an immediate
+            // EXCEPTION_STACK_OVERFLOW in UnrealEditor.exe / UnrealEditor-Cmd.exe before any of
+            // our code ran. UE never needs Pulse's dialog takeover (its asset dialogs are Slate
+            // windows), so keep it out of the attach set entirely.
+            L"unrealeditor.exe", L"unrealeditor-cmd.exe",
+            L"unrealeditor-win64-development.exe", L"unrealeditor-win64-debuggame.exe",
+            L"unrealeditor-win64-shipping.exe", L"unrealeditor-win64-test.exe",
             // Pulse's own binaries (defense in depth)
             L"pulse.exe", L"pulse.ai.exe", L"pulse.content.exe", L"pulse.document.exe",
             L"pulse.index.exe", L"pulse.preview.exe", L"pulse_shell.exe", L"pulse_desktop_host.exe",
