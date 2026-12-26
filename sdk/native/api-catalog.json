@@ -1082,6 +1082,33 @@
       "stabilityTier": "frozen"
     },
     {
+      "name": "pulse.preview.viewport",
+      "version": 1,
+      "header": "include/pulse/preview_viewport.h",
+      "status": "release",
+      "operations": [
+        "register_provider",
+        "unregister_provider"
+      ],
+      "headerContract": {
+        "sha256": "593a8f2281dd2feab71eae205f718f9cf6a36750ca1c2aac0a841396185ed6dd",
+        "text": "#ifndef PULSE_NATIVE_PREVIEW_VIEWPORT_H\n#define PULSE_NATIVE_PREVIEW_VIEWPORT_H\n#include \"abi.h\"\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n#define PULSE_PREVIEW_VIEWPORT_INTERFACE_NAME \"pulse.preview.viewport\"\n#define PULSE_PREVIEW_VIEWPORT_VERSION_1 1u\n#pragma pack(push, 8)\ntypedef uint64_t PulseViewportProviderId;\nenum {\n    PULSE_VIEWPORT_LOADING = 1u,\n    PULSE_VIEWPORT_READY = 2u,\n    PULSE_VIEWPORT_FAILED = 3u\n};\nenum {\n    PULSE_VIEWPORT_CURSOR_ARROW = 0u,\n    PULSE_VIEWPORT_CURSOR_HAND = 1u,\n    PULSE_VIEWPORT_CURSOR_SIZEALL = 2u,\n    PULSE_VIEWPORT_CURSOR_CROSS = 3u,\n    PULSE_VIEWPORT_CURSOR_WAIT = 4u\n};\nenum {\n    PULSE_VIEWPORT_POINTER_MOVE = 1u,\n    PULSE_VIEWPORT_POINTER_DOWN = 2u,\n    PULSE_VIEWPORT_POINTER_UP = 3u,\n    PULSE_VIEWPORT_POINTER_DBLCLK = 4u,\n    PULSE_VIEWPORT_POINTER_WHEEL = 5u,\n    PULSE_VIEWPORT_POINTER_HWHEEL = 6u,\n    PULSE_VIEWPORT_POINTER_LEAVE = 7u,\n    PULSE_VIEWPORT_POINTER_CANCEL = 8u\n};\nenum {\n    PULSE_VIEWPORT_BUTTON_NONE = 0u,\n    PULSE_VIEWPORT_BUTTON_LEFT = 1u,\n    PULSE_VIEWPORT_BUTTON_RIGHT = 2u,\n    PULSE_VIEWPORT_BUTTON_MIDDLE = 3u,\n    PULSE_VIEWPORT_BUTTON_X1 = 4u,\n    PULSE_VIEWPORT_BUTTON_X2 = 5u\n};\nenum {\n    PULSE_VIEWPORT_MOD_SHIFT = 1u << 0,\n    PULSE_VIEWPORT_MOD_CTRL = 1u << 1,\n    PULSE_VIEWPORT_MOD_ALT = 1u << 2,\n    PULSE_VIEWPORT_MOD_LBUTTON = 1u << 3,\n    PULSE_VIEWPORT_MOD_RBUTTON = 1u << 4,\n    PULSE_VIEWPORT_MOD_MBUTTON = 1u << 5\n};\nenum {\n    PULSE_VIEWPORT_EVENT_HANDLED = 1u << 0,\n    PULSE_VIEWPORT_EVENT_CAPTURE = 1u << 1,\n    PULSE_VIEWPORT_EVENT_RELEASE_CAPTURE = 1u << 2\n};\nenum {\n    PULSE_VIEWPORT_KEY_DOWN = 1u,\n    PULSE_VIEWPORT_KEY_UP = 2u,\n    PULSE_VIEWPORT_KEY_CHAR = 3u\n};\ntypedef struct PulseViewportHostV1 {\n    uint32_t size;\n    uint32_t version;\n    void* context;\n    PulseStatus(PULSE_CALL *attach_surface)(void* context, uint64_t surface_handle, uint32_t width, uint32_t height);\n    PulseStatus(PULSE_CALL *detach_surface)(void* context);\n    PulseStatus(PULSE_CALL *set_status)(void* context, uint32_t state, PulseStringView message);\n    PulseStatus(PULSE_CALL *set_cursor)(void* context, uint32_t cursor);\n    PulseStatus(PULSE_CALL *set_footer_hint)(void* context, PulseStringView status_text, PulseStringView hint_text);\n} PulseViewportHostV1;\ntypedef struct PulseViewportSessionInit {\n    uint32_t size;\n    uint32_t reserved;\n    PulseViewportHostV1 host;\n    uint64_t host_process_id;\n    uint32_t width;\n    uint32_t height;\n    float dpi_scale;\n    uint32_t dark_theme;\n    uint32_t embedded;\n    uint32_t flags;\n} PulseViewportSessionInit;\ntypedef struct PulseViewportFile {\n    uint32_t size;\n    uint32_t reserved;\n    PulseStringView path;\n    uint64_t modified;\n    uint64_t size_bytes;\n    uint64_t generation;\n} PulseViewportFile;\ntypedef struct PulseViewportPointerEvent {\n    uint32_t size;\n    uint32_t kind;\n    uint32_t button;\n    uint32_t modifiers;\n    float x;\n    float y;\n    int32_t wheel_delta;\n    uint32_t reserved;\n} PulseViewportPointerEvent;\ntypedef struct PulseViewportKeyEvent {\n    uint32_t size;\n    uint32_t kind;\n    uint32_t vk;\n    uint32_t modifiers;\n    uint32_t repeat;\n    uint32_t reserved;\n} PulseViewportKeyEvent;\ntypedef struct PulsePreviewViewportProvider {\n    uint32_t size;\n    PulseStringView extension; /* Lowercase dotted ASCII extension, 2..32 bytes. */\n    void* user;\n    PulseStatus(PULSE_CALL *create_session)(void* user, const PulseViewportSessionInit* init, void** out_session);\n    PulseStatus(PULSE_CALL *load_file)(void* session, const PulseViewportFile* file);\n    void(PULSE_CALL *cancel_load)(void* session, uint64_t generation);\n    void(PULSE_CALL *resize)(void* session, uint32_t width, uint32_t height, float dpi_scale);\n    void(PULSE_CALL *set_theme)(void* session, uint32_t dark_theme);\n    void(PULSE_CALL *set_visible)(void* session, uint32_t visible);\n    uint32_t(PULSE_CALL *on_pointer)(void* session, const PulseViewportPointerEvent* event);\n    uint32_t(PULSE_CALL *on_key)(void* session, const PulseViewportKeyEvent* event);\n    void(PULSE_CALL *destroy_session)(void* session);\n} PulsePreviewViewportProvider;\ntypedef struct PulsePreviewViewportV1 {\n    uint32_t size;\n    uint32_t version;\n    void* context;\n    PulseStatus(PULSE_CALL *register_provider)(void* context, const PulsePreviewViewportProvider* provider, PulseViewportProviderId* out_id);\n    PulseStatus(PULSE_CALL *unregister_provider)(void* context, PulseViewportProviderId id);\n} PulsePreviewViewportV1;\n/* Register/unregister and all session/host callbacks run on the owner UI thread;\n   use pulse.dispatch to marshal updates from background or worker threads.\n   <=16 providers per instance; extensions may overlap pulse.preview static providers\n   (Quick Preview prefers pulse.preview.viewport when DirectComposition is active and\n   falls back to pulse.preview when unavailable or session creation fails).\n   attach_surface borrows surface_handle (a DirectComposition surface handle valid in\n   host_process_id, created via DCompositionCreateSurfaceHandle) and duplicates it for\n   host ownership; the plugin remains responsible for closing its own handle.\n   Pointer coordinates (x, y) are physical pixels relative to the viewport top-left.\n   No exceptions cross ABI. All strings are UTF-8; never free memory from the other side. */\n#pragma pack(pop)\n#ifdef __cplusplus\n}\n#endif\n#endif\n"
+      },
+      "thread": "Owner UI thread for registration, session callbacks and host surface/status calls; marshal background worker updates via pulse.dispatch",
+      "limits": {
+        "providersPerInstance": 16,
+        "extensionMinBytes": 2,
+        "extensionMaxBytes": 32,
+        "statusMessageUtf8Bytes": 512,
+        "footerUtf8Bytes": 512
+      },
+      "composition": "DirectComposition shared surface handle (DCompositionCreateSurfaceHandle) bound to an out-of-process or in-process flip-model swap chain via IDXGIFactoryMedia::CreateSwapChainForCompositionSurfaceHandle; host duplicates handle and composes beneath its premultiplied UI layer",
+      "fallback": "May overlap extensions registered in pulse.preview; Quick Preview prefers pulse.preview.viewport when DirectComposition is available and falls back to pulse.preview otherwise",
+      "input": "Host forwards physical-pixel pointer and keyboard events within ContentRect; Space stays reserved for closing Quick Preview, Esc and other keys negotiate via handled return bitmask",
+      "documentation": "sdk/native/include/pulse/preview_viewport.h",
+      "stabilityTier": "experimental"
+    },
+    {
       "name": "pulse.tasks",
       "version": 1,
       "header": "include/pulse/tasks.h",
@@ -2672,7 +2699,7 @@
         "binaryFreezeCandidate": true
       },
       "experimental": {
-        "count": 22,
+        "count": 23,
         "interfaces": [
           "pulse.ui.model",
           "pulse.ui.events",
@@ -2695,7 +2722,8 @@
           "pulse.decorators",
           "pulse.sidebar",
           "pulse.ai.tools",
-          "pulse.palette"
+          "pulse.palette",
+          "pulse.preview.viewport"
         ],
         "binaryFreezeCandidate": false
       }

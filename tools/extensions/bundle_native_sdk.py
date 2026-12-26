@@ -129,6 +129,7 @@ FILES = [
     'sdk/native/include/pulse/context.h',
     'sdk/native/include/pulse/commands.h',
     'sdk/native/include/pulse/preview.h',
+    'sdk/native/include/pulse/preview_viewport.h',
     'sdk/native/include/pulse/tasks.h',
     'sdk/native/include/pulse/staging.h',
     'sdk/native/include/pulse/settings_pages.h',

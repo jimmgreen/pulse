@@ -488,6 +488,40 @@
     "PULSE_VFS_ENTRY_READONLY": "1u < < 1",
     "PULSE_VFS_OPEN_CURRENT_TAB": "0u",
     "PULSE_VFS_OPEN_NEW_TAB": "1u",
+    "PULSE_VIEWPORT_BUTTON_LEFT": "1u",
+    "PULSE_VIEWPORT_BUTTON_MIDDLE": "3u",
+    "PULSE_VIEWPORT_BUTTON_NONE": "0u",
+    "PULSE_VIEWPORT_BUTTON_RIGHT": "2u",
+    "PULSE_VIEWPORT_BUTTON_X1": "4u",
+    "PULSE_VIEWPORT_BUTTON_X2": "5u",
+    "PULSE_VIEWPORT_CURSOR_ARROW": "0u",
+    "PULSE_VIEWPORT_CURSOR_CROSS": "3u",
+    "PULSE_VIEWPORT_CURSOR_HAND": "1u",
+    "PULSE_VIEWPORT_CURSOR_SIZEALL": "2u",
+    "PULSE_VIEWPORT_CURSOR_WAIT": "4u",
+    "PULSE_VIEWPORT_EVENT_CAPTURE": "1u < < 1",
+    "PULSE_VIEWPORT_EVENT_HANDLED": "1u < < 0",
+    "PULSE_VIEWPORT_EVENT_RELEASE_CAPTURE": "1u < < 2",
+    "PULSE_VIEWPORT_FAILED": "3u",
+    "PULSE_VIEWPORT_KEY_CHAR": "3u",
+    "PULSE_VIEWPORT_KEY_DOWN": "1u",
+    "PULSE_VIEWPORT_KEY_UP": "2u",
+    "PULSE_VIEWPORT_LOADING": "1u",
+    "PULSE_VIEWPORT_MOD_ALT": "1u < < 2",
+    "PULSE_VIEWPORT_MOD_CTRL": "1u < < 1",
+    "PULSE_VIEWPORT_MOD_LBUTTON": "1u < < 3",
+    "PULSE_VIEWPORT_MOD_MBUTTON": "1u < < 5",
+    "PULSE_VIEWPORT_MOD_RBUTTON": "1u < < 4",
+    "PULSE_VIEWPORT_MOD_SHIFT": "1u < < 0",
+    "PULSE_VIEWPORT_POINTER_CANCEL": "8u",
+    "PULSE_VIEWPORT_POINTER_DBLCLK": "4u",
+    "PULSE_VIEWPORT_POINTER_DOWN": "2u",
+    "PULSE_VIEWPORT_POINTER_HWHEEL": "6u",
+    "PULSE_VIEWPORT_POINTER_LEAVE": "7u",
+    "PULSE_VIEWPORT_POINTER_MOVE": "1u",
+    "PULSE_VIEWPORT_POINTER_UP": "3u",
+    "PULSE_VIEWPORT_POINTER_WHEEL": "5u",
+    "PULSE_VIEWPORT_READY": "2u",
     "PULSE_WORKSPACE_ALL": "63u",
     "PULSE_WORKSPACE_DIRECTORY": "8u",
     "PULSE_WORKSPACE_FOCUS": "4u",
@@ -520,6 +554,7 @@
     "palette.h",
     "pickers.h",
     "preview.h",
+    "preview_viewport.h",
     "resources.h",
     "search.h",
     "settings_pages.h",
@@ -844,6 +879,12 @@
     ],
     "PULSE_PREVIEW_VERSION_2": [
       "2u"
+    ],
+    "PULSE_PREVIEW_VIEWPORT_INTERFACE_NAME": [
+      "\" pulse . preview . viewport \""
+    ],
+    "PULSE_PREVIEW_VIEWPORT_VERSION_1": [
+      "1u"
     ],
     "PULSE_RESOURCES_INTERFACE_NAME": [
       "\" pulse . resources \""
@@ -2451,6 +2492,108 @@
     ],
     "constant:PULSE_VFS_OPEN_NEW_TAB": [
       "1"
+    ],
+    "constant:PULSE_VIEWPORT_BUTTON_LEFT": [
+      "1"
+    ],
+    "constant:PULSE_VIEWPORT_BUTTON_MIDDLE": [
+      "3"
+    ],
+    "constant:PULSE_VIEWPORT_BUTTON_NONE": [
+      "0"
+    ],
+    "constant:PULSE_VIEWPORT_BUTTON_RIGHT": [
+      "2"
+    ],
+    "constant:PULSE_VIEWPORT_BUTTON_X1": [
+      "4"
+    ],
+    "constant:PULSE_VIEWPORT_BUTTON_X2": [
+      "5"
+    ],
+    "constant:PULSE_VIEWPORT_CURSOR_ARROW": [
+      "0"
+    ],
+    "constant:PULSE_VIEWPORT_CURSOR_CROSS": [
+      "3"
+    ],
+    "constant:PULSE_VIEWPORT_CURSOR_HAND": [
+      "1"
+    ],
+    "constant:PULSE_VIEWPORT_CURSOR_SIZEALL": [
+      "2"
+    ],
+    "constant:PULSE_VIEWPORT_CURSOR_WAIT": [
+      "4"
+    ],
+    "constant:PULSE_VIEWPORT_EVENT_CAPTURE": [
+      "2"
+    ],
+    "constant:PULSE_VIEWPORT_EVENT_HANDLED": [
+      "1"
+    ],
+    "constant:PULSE_VIEWPORT_EVENT_RELEASE_CAPTURE": [
+      "4"
+    ],
+    "constant:PULSE_VIEWPORT_FAILED": [
+      "3"
+    ],
+    "constant:PULSE_VIEWPORT_KEY_CHAR": [
+      "3"
+    ],
+    "constant:PULSE_VIEWPORT_KEY_DOWN": [
+      "1"
+    ],
+    "constant:PULSE_VIEWPORT_KEY_UP": [
+      "2"
+    ],
+    "constant:PULSE_VIEWPORT_LOADING": [
+      "1"
+    ],
+    "constant:PULSE_VIEWPORT_MOD_ALT": [
+      "4"
+    ],
+    "constant:PULSE_VIEWPORT_MOD_CTRL": [
+      "2"
+    ],
+    "constant:PULSE_VIEWPORT_MOD_LBUTTON": [
+      "8"
+    ],
+    "constant:PULSE_VIEWPORT_MOD_MBUTTON": [
+      "32"
+    ],
+    "constant:PULSE_VIEWPORT_MOD_RBUTTON": [
+      "16"
+    ],
+    "constant:PULSE_VIEWPORT_MOD_SHIFT": [
+      "1"
+    ],
+    "constant:PULSE_VIEWPORT_POINTER_CANCEL": [
+      "8"
+    ],
+    "constant:PULSE_VIEWPORT_POINTER_DBLCLK": [
+      "4"
+    ],
+    "constant:PULSE_VIEWPORT_POINTER_DOWN": [
+      "2"
+    ],
+    "constant:PULSE_VIEWPORT_POINTER_HWHEEL": [
+      "6"
+    ],
+    "constant:PULSE_VIEWPORT_POINTER_LEAVE": [
+      "7"
+    ],
+    "constant:PULSE_VIEWPORT_POINTER_MOVE": [
+      "1"
+    ],
+    "constant:PULSE_VIEWPORT_POINTER_UP": [
+      "3"
+    ],
+    "constant:PULSE_VIEWPORT_POINTER_WHEEL": [
+      "5"
+    ],
+    "constant:PULSE_VIEWPORT_READY": [
+      "2"
     ],
     "constant:PULSE_WORKSPACE_ALL": [
       "63"
@@ -7777,6 +7920,108 @@
       "4",
       "const char *__cdecl TypeName<unsigned int>(void)"
     ],
+    "field:PulsePreviewViewportProvider.cancel_load": [
+      "48",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<void(__cdecl *)(void *,unsigned __int64)>(void)"
+    ],
+    "field:PulsePreviewViewportProvider.create_session": [
+      "32",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,const struct PulseViewportSessionInit *,void **)>(void)"
+    ],
+    "field:PulsePreviewViewportProvider.destroy_session": [
+      "96",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<void(__cdecl *)(void *)>(void)"
+    ],
+    "field:PulsePreviewViewportProvider.extension": [
+      "8",
+      "16",
+      "8",
+      "const char *__cdecl TypeName<struct PulseStringView>(void)"
+    ],
+    "field:PulsePreviewViewportProvider.load_file": [
+      "40",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,const struct PulseViewportFile *)>(void)"
+    ],
+    "field:PulsePreviewViewportProvider.on_key": [
+      "88",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<unsigned int(__cdecl *)(void *,const struct PulseViewportKeyEvent *)>(void)"
+    ],
+    "field:PulsePreviewViewportProvider.on_pointer": [
+      "80",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<unsigned int(__cdecl *)(void *,const struct PulseViewportPointerEvent *)>(void)"
+    ],
+    "field:PulsePreviewViewportProvider.resize": [
+      "56",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<void(__cdecl *)(void *,unsigned int,unsigned int,float)>(void)"
+    ],
+    "field:PulsePreviewViewportProvider.set_theme": [
+      "64",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<void(__cdecl *)(void *,unsigned int)>(void)"
+    ],
+    "field:PulsePreviewViewportProvider.set_visible": [
+      "72",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<void(__cdecl *)(void *,unsigned int)>(void)"
+    ],
+    "field:PulsePreviewViewportProvider.size": [
+      "0",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulsePreviewViewportProvider.user": [
+      "24",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<void*>(void)"
+    ],
+    "field:PulsePreviewViewportV1.context": [
+      "8",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<void*>(void)"
+    ],
+    "field:PulsePreviewViewportV1.register_provider": [
+      "16",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,const struct PulsePreviewViewportProvider *,unsigned __int64 *)>(void)"
+    ],
+    "field:PulsePreviewViewportV1.size": [
+      "0",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulsePreviewViewportV1.unregister_provider": [
+      "24",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned __int64)>(void)"
+    ],
+    "field:PulsePreviewViewportV1.version": [
+      "4",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
     "field:PulseQuickPickItem.detail": [
       "40",
       "16",
@@ -11557,6 +11802,234 @@
       "4",
       "const char *__cdecl TypeName<unsigned int>(void)"
     ],
+    "field:PulseViewportFile.generation": [
+      "40",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<unsigned __int64>(void)"
+    ],
+    "field:PulseViewportFile.modified": [
+      "24",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<unsigned __int64>(void)"
+    ],
+    "field:PulseViewportFile.path": [
+      "8",
+      "16",
+      "8",
+      "const char *__cdecl TypeName<struct PulseStringView>(void)"
+    ],
+    "field:PulseViewportFile.reserved": [
+      "4",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseViewportFile.size": [
+      "0",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseViewportFile.size_bytes": [
+      "32",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<unsigned __int64>(void)"
+    ],
+    "field:PulseViewportHostV1.attach_surface": [
+      "16",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned __int64,unsigned int,unsigned int)>(void)"
+    ],
+    "field:PulseViewportHostV1.context": [
+      "8",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<void*>(void)"
+    ],
+    "field:PulseViewportHostV1.detach_surface": [
+      "24",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *)>(void)"
+    ],
+    "field:PulseViewportHostV1.set_cursor": [
+      "40",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned int)>(void)"
+    ],
+    "field:PulseViewportHostV1.set_footer_hint": [
+      "48",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,struct PulseStringView,struct PulseStringView)>(void)"
+    ],
+    "field:PulseViewportHostV1.set_status": [
+      "32",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<int(__cdecl *)(void *,unsigned int,struct PulseStringView)>(void)"
+    ],
+    "field:PulseViewportHostV1.size": [
+      "0",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseViewportHostV1.version": [
+      "4",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseViewportKeyEvent.kind": [
+      "4",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseViewportKeyEvent.modifiers": [
+      "12",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseViewportKeyEvent.repeat": [
+      "16",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseViewportKeyEvent.reserved": [
+      "20",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseViewportKeyEvent.size": [
+      "0",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseViewportKeyEvent.vk": [
+      "8",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseViewportPointerEvent.button": [
+      "8",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseViewportPointerEvent.kind": [
+      "4",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseViewportPointerEvent.modifiers": [
+      "12",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseViewportPointerEvent.reserved": [
+      "28",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseViewportPointerEvent.size": [
+      "0",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseViewportPointerEvent.wheel_delta": [
+      "24",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<int>(void)"
+    ],
+    "field:PulseViewportPointerEvent.x": [
+      "16",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<float>(void)"
+    ],
+    "field:PulseViewportPointerEvent.y": [
+      "20",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<float>(void)"
+    ],
+    "field:PulseViewportSessionInit.dark_theme": [
+      "84",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseViewportSessionInit.dpi_scale": [
+      "80",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<float>(void)"
+    ],
+    "field:PulseViewportSessionInit.embedded": [
+      "88",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseViewportSessionInit.flags": [
+      "92",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseViewportSessionInit.height": [
+      "76",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseViewportSessionInit.host": [
+      "8",
+      "56",
+      "8",
+      "const char *__cdecl TypeName<struct PulseViewportHostV1>(void)"
+    ],
+    "field:PulseViewportSessionInit.host_process_id": [
+      "64",
+      "8",
+      "8",
+      "const char *__cdecl TypeName<unsigned __int64>(void)"
+    ],
+    "field:PulseViewportSessionInit.reserved": [
+      "4",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseViewportSessionInit.size": [
+      "0",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
+    "field:PulseViewportSessionInit.width": [
+      "72",
+      "4",
+      "4",
+      "const char *__cdecl TypeName<unsigned int>(void)"
+    ],
     "field:PulseWorkbenchAction.id": [
       "8",
       "16",
@@ -12648,6 +13121,16 @@
       "8",
       "const char *__cdecl TypeName<struct PulsePreviewV2>(void)"
     ],
+    "type:PulsePreviewViewportProvider": [
+      "104",
+      "8",
+      "const char *__cdecl TypeName<struct PulsePreviewViewportProvider>(void)"
+    ],
+    "type:PulsePreviewViewportV1": [
+      "32",
+      "8",
+      "const char *__cdecl TypeName<struct PulsePreviewViewportV1>(void)"
+    ],
     "type:PulseQueryInterfaceFn": [
       "8",
       "8",
@@ -13272,6 +13755,36 @@
       "48",
       "8",
       "const char *__cdecl TypeName<struct PulseVfsV1>(void)"
+    ],
+    "type:PulseViewportFile": [
+      "48",
+      "8",
+      "const char *__cdecl TypeName<struct PulseViewportFile>(void)"
+    ],
+    "type:PulseViewportHostV1": [
+      "56",
+      "8",
+      "const char *__cdecl TypeName<struct PulseViewportHostV1>(void)"
+    ],
+    "type:PulseViewportKeyEvent": [
+      "24",
+      "4",
+      "const char *__cdecl TypeName<struct PulseViewportKeyEvent>(void)"
+    ],
+    "type:PulseViewportPointerEvent": [
+      "32",
+      "4",
+      "const char *__cdecl TypeName<struct PulseViewportPointerEvent>(void)"
+    ],
+    "type:PulseViewportProviderId": [
+      "8",
+      "8",
+      "const char *__cdecl TypeName<unsigned __int64>(void)"
+    ],
+    "type:PulseViewportSessionInit": [
+      "96",
+      "8",
+      "const char *__cdecl TypeName<struct PulseViewportSessionInit>(void)"
     ],
     "type:PulseWorkbenchAction": [
       "40",
@@ -15906,6 +16419,52 @@
         "update_model"
       ]
     },
+    "PulsePreviewViewportProvider": {
+      "declarations": [
+        "uint32_t size",
+        "PulseStringView extension",
+        "void * user",
+        "PulseStatus ( PULSE_CALL * create_session ) ( void * user , const PulseViewportSessionInit * init , void * * out_session )",
+        "PulseStatus ( PULSE_CALL * load_file ) ( void * session , const PulseViewportFile * file )",
+        "void ( PULSE_CALL * cancel_load ) ( void * session , uint64_t generation )",
+        "void ( PULSE_CALL * resize ) ( void * session , uint32_t width , uint32_t height , float dpi_scale )",
+        "void ( PULSE_CALL * set_theme ) ( void * session , uint32_t dark_theme )",
+        "void ( PULSE_CALL * set_visible ) ( void * session , uint32_t visible )",
+        "uint32_t ( PULSE_CALL * on_pointer ) ( void * session , const PulseViewportPointerEvent * event )",
+        "uint32_t ( PULSE_CALL * on_key ) ( void * session , const PulseViewportKeyEvent * event )",
+        "void ( PULSE_CALL * destroy_session ) ( void * session )"
+      ],
+      "fields": [
+        "size",
+        "extension",
+        "user",
+        "create_session",
+        "load_file",
+        "cancel_load",
+        "resize",
+        "set_theme",
+        "set_visible",
+        "on_pointer",
+        "on_key",
+        "destroy_session"
+      ]
+    },
+    "PulsePreviewViewportV1": {
+      "declarations": [
+        "uint32_t size",
+        "uint32_t version",
+        "void * context",
+        "PulseStatus ( PULSE_CALL * register_provider ) ( void * context , const PulsePreviewViewportProvider * provider , PulseViewportProviderId * out_id )",
+        "PulseStatus ( PULSE_CALL * unregister_provider ) ( void * context , PulseViewportProviderId id )"
+      ],
+      "fields": [
+        "size",
+        "version",
+        "context",
+        "register_provider",
+        "unregister_provider"
+      ]
+    },
     "PulseQueryInterfaceFn": {
       "declaration": "PulseStatus ( PULSE_CALL * PulseQueryInterfaceFn ) ( void * context , PulseStringView name , uint32_t version , void * out_table , uint32_t out_size )"
     },
@@ -17729,6 +18288,115 @@
         "unregister_mount",
         "invalidate_path",
         "open_path"
+      ]
+    },
+    "PulseViewportFile": {
+      "declarations": [
+        "uint32_t size",
+        "uint32_t reserved",
+        "PulseStringView path",
+        "uint64_t modified",
+        "uint64_t size_bytes",
+        "uint64_t generation"
+      ],
+      "fields": [
+        "size",
+        "reserved",
+        "path",
+        "modified",
+        "size_bytes",
+        "generation"
+      ]
+    },
+    "PulseViewportHostV1": {
+      "declarations": [
+        "uint32_t size",
+        "uint32_t version",
+        "void * context",
+        "PulseStatus ( PULSE_CALL * attach_surface ) ( void * context , uint64_t surface_handle , uint32_t width , uint32_t height )",
+        "PulseStatus ( PULSE_CALL * detach_surface ) ( void * context )",
+        "PulseStatus ( PULSE_CALL * set_status ) ( void * context , uint32_t state , PulseStringView message )",
+        "PulseStatus ( PULSE_CALL * set_cursor ) ( void * context , uint32_t cursor )",
+        "PulseStatus ( PULSE_CALL * set_footer_hint ) ( void * context , PulseStringView status_text , PulseStringView hint_text )"
+      ],
+      "fields": [
+        "size",
+        "version",
+        "context",
+        "attach_surface",
+        "detach_surface",
+        "set_status",
+        "set_cursor",
+        "set_footer_hint"
+      ]
+    },
+    "PulseViewportKeyEvent": {
+      "declarations": [
+        "uint32_t size",
+        "uint32_t kind",
+        "uint32_t vk",
+        "uint32_t modifiers",
+        "uint32_t repeat",
+        "uint32_t reserved"
+      ],
+      "fields": [
+        "size",
+        "kind",
+        "vk",
+        "modifiers",
+        "repeat",
+        "reserved"
+      ]
+    },
+    "PulseViewportPointerEvent": {
+      "declarations": [
+        "uint32_t size",
+        "uint32_t kind",
+        "uint32_t button",
+        "uint32_t modifiers",
+        "float x",
+        "float y",
+        "int32_t wheel_delta",
+        "uint32_t reserved"
+      ],
+      "fields": [
+        "size",
+        "kind",
+        "button",
+        "modifiers",
+        "x",
+        "y",
+        "wheel_delta",
+        "reserved"
+      ]
+    },
+    "PulseViewportProviderId": {
+      "declaration": "uint64_t PulseViewportProviderId"
+    },
+    "PulseViewportSessionInit": {
+      "declarations": [
+        "uint32_t size",
+        "uint32_t reserved",
+        "PulseViewportHostV1 host",
+        "uint64_t host_process_id",
+        "uint32_t width",
+        "uint32_t height",
+        "float dpi_scale",
+        "uint32_t dark_theme",
+        "uint32_t embedded",
+        "uint32_t flags"
+      ],
+      "fields": [
+        "size",
+        "reserved",
+        "host",
+        "host_process_id",
+        "width",
+        "height",
+        "dpi_scale",
+        "dark_theme",
+        "embedded",
+        "flags"
       ]
     },
     "PulseWorkbenchAction": {

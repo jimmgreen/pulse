@@ -266,6 +266,14 @@ public:
     bool PlayZoom(float origin_x, float origin_y, bool opening, double duration_s);
     void ClearZoom();
 
+    // External DirectComposition surface composed beneath Pulse's premultiplied
+    // UI layer (for interactive plugin viewports). Duplicates surface_handle so
+    // the caller keeps ownership of its own handle, and rebinds after Recover().
+    bool AttachViewportSurface(HANDLE surface_handle, const D2D1_RECT_F& bounds);
+    void UpdateViewportBounds(const D2D1_RECT_F& bounds, bool visible);
+    void DetachViewportSurface();
+    bool HasAttachedViewport() const noexcept { return viewportHandle_ != nullptr && viewportVisual_.get() != nullptr; }
+
 private:
     bool CheckGraphics(HRESULT hr, const wchar_t* stage);
     std::wstring initialization_error_;
@@ -278,6 +286,7 @@ private:
     void ApplyBackdropClip() noexcept;
     HRESULT CommitCompositionHr() noexcept;
     void CloseLatencyWaitable() noexcept;
+    void SyncViewportVisual();
     static bool IsDeviceLost(HRESULT hr);
 
     HWND hwnd_ = nullptr;
@@ -300,6 +309,12 @@ private:
     ComPtr<IDCompositionVisual> rootVisual_;
     ComPtr<IDCompositionVisual> backdropVisual_;
     ComPtr<IDCompositionVisual> compositionVisual_;
+    ComPtr<IDCompositionVisual> viewportVisual_;
+    ComPtr<IUnknown> viewportSurface_;
+    HANDLE viewportHandle_ = nullptr;
+    D2D1_RECT_F viewportBounds_{};
+    bool viewportVisible_ = false;
+    bool viewportAttached_ = false;
     ComPtr<ID2D1Factory1> d2dFactory_;
     ComPtr<ID2D1Device> d2dDevice_;
     ComPtr<ID2D1DeviceContext> dc_;
