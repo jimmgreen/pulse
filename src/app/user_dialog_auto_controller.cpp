@@ -81,9 +81,10 @@ void RepairRegistration(const std::wstring& install_root) {
         }
     }
     const auto result = auto_reg::RebindStaleRegistration(install_root, installed);
-    if (result.rebound || result.error || x64_error || x86_error)
+    if (result.rebound || result.retired || result.error || x64_error || x86_error)
         pulse::diagnostics::runtime::Event("dialog_auto_rebind",
-            {{"rebound", result.rebound}, {"error", result.error}, {"rollback_error", result.rollback_error},
+            {{"rebound", result.rebound}, {"retired", result.retired}, {"error", result.error},
+             {"rollback_error", result.rollback_error},
              {"x64_bundle_error", x64_error}, {"x86_bundle_error", x86_error}},
             result.error ? pulse::diagnostics::runtime::Level::Warning : pulse::diagnostics::runtime::Level::Info);
     const auto shadows = auto_reg::DetectStalePackageDialogShadows();

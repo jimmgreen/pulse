@@ -1079,8 +1079,8 @@ static DialogCleanupReport CleanupVersionsReport(const std::wstring& app, bool u
                 if (present) protected_digests.push_back(previous);
             }
         }
-        // An enabled per-user COM registration loads its DLL from a fixed
-        // version; deleting that version breaks every non-injected dialog.
+        // A per-user COM registration loads its DLL from a fixed version whether or
+        // not its journal is enabled; deleting that version breaks every non-injected dialog.
         if (!app_runtime)
             for (const auto& registered : dialog_auto::RegisteredBundleDigests(app)) {
                 Log(L"Protected version (registered dialog entry): " + registered);

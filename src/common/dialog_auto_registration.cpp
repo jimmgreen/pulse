@@ -199,7 +199,7 @@ Status Inspect(Architecture architecture) {
         std::wstring sub = std::wstring(root) + L"\\InprocServer32";
         if (Open(architecture, sub.c_str(), v) || Read(v.h, nullptr) != s.dll_path || Read(v.h, L"ThreadingModel") != L"Apartment") { complete = false; s.conflict = true; }
     }
-    s.enabled = complete && c.h && Number(c.h, L"Enabled") == 1; return s;
+    s.registered = complete; s.enabled = s.registered && c.h && Number(c.h, L"Enabled") == 1; return s;
 }
 namespace {
 struct MissingJournal {

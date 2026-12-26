@@ -55,3 +55,23 @@ bool VerifyDesktopDeliveryMigration(const std::wstring& scratch, const std::wstr
     return !skipped.error && skipped.rebound == 0 && skipped.skipped == 2 && writes == fixture::mutation_calls &&
         other.enabled && other.dll_path == foreign.wstring() && !off.enabled && off.dll_path == old32;
 }
+
+bool VerifyRegisteredDisabledRetirement(const std::wstring& install_root, const std::wstring& old64,
+    const std::wstring& next64) {
+    using namespace pulse::dialog_auto;
+    const auto x64 = Architecture::X64;
+    Pe(old64, IMAGE_FILE_MACHINE_AMD64, true); Pe(next64, IMAGE_FILE_MACHINE_AMD64, true);
+    if (Enable(x64, old64)) return false;
+    // Only the journal flag is cleared, which is what an outside edit leaves behind.
+    const auto config = fixture::Key(HKEY_CURRENT_USER, L"Software\\Pulse\\DialogAuto", KEY_WOW64_64KEY);
+    fixture::nodes.at(config)->values[L"enabled"] = {REG_DWORD, std::vector<BYTE>(sizeof(DWORD), 0)};
+    const auto before = Inspect(x64);
+    if (before.enabled || before.conflict || !before.registered) return false;
+    if (RegisteredBundleDigests(install_root).size() != 1) return false;  // cleanup must keep this version
+    const auto moved = RebindStaleRegistration(install_root, {{x64, next64}});
+    const auto after = Inspect(x64);
+    const auto override_gone = !fixture::nodes.contains(fixture::Key(HKEY_CURRENT_USER,
+        L"Software\\Classes\\CLSID\\{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}", KEY_WOW64_64KEY));
+    return !moved.error && moved.retired == 1 && moved.rebound == 0 && override_gone && !after.enabled &&
+        !after.registered && !after.conflict && after.dll_path == old64 && RegisteredBundleDigests(install_root).empty();
+}
