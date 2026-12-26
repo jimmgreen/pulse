@@ -17,7 +17,9 @@ inline constexpr auto StubDllName = L"PulseDialogStub32.dll";
 inline constexpr auto ConfigKey = L"Software\\Pulse\\DialogAuto32";
 inline constexpr REGSAM RegistryView = KEY_WOW64_32KEY;
 #endif
-struct Status { bool enabled = false; bool conflict = false; DWORD error = ERROR_SUCCESS; std::wstring dll_path; };
+// registered: both CLSID overrides exist and match the journal. COM loads them
+// whether or not Enabled is set.
+struct Status { bool enabled = false; bool conflict = false; DWORD error = ERROR_SUCCESS; std::wstring dll_path; bool registered = false; };
 const wchar_t* DllNameFor(Architecture architecture) noexcept;
 const wchar_t* StubDllNameFor(Architecture architecture) noexcept;
 bool IsAllowedDialogDllName(Architecture architecture, const wchar_t* file_name) noexcept;

@@ -727,13 +727,13 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
         }
         if (!stub_targets.empty()) {
             const auto rebound = dialog_auto::RebindStaleRegistration(app, stub_targets);
-            Log(L"Dialog stub registration rebind: rebound=" + std::to_wstring(rebound.rebound) + L" skipped=" +
-                std::to_wstring(rebound.skipped) + L" error=" + std::to_wstring(rebound.error) +
-                L" rollback=" + std::to_wstring(rebound.rollback_error));
+            Log(L"Dialog stub registration rebind: rebound=" + std::to_wstring(rebound.rebound) + L" retired=" +
+                std::to_wstring(rebound.retired) + L" skipped=" + std::to_wstring(rebound.skipped) +
+                L" error=" + std::to_wstring(rebound.error) + L" rollback=" + std::to_wstring(rebound.rollback_error));
             if (!previous_directory.empty()) {
                 const auto moved = dialog_auto::RebindStaleRegistration(previous_directory, stub_targets);
                 Log(L"Previous-dir dialog stub rebind: rebound=" + std::to_wstring(moved.rebound) +
-                    L" error=" + std::to_wstring(moved.error));
+                    L" retired=" + std::to_wstring(moved.retired) + L" error=" + std::to_wstring(moved.error));
             }
         }
     }
@@ -797,9 +797,9 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
             if (companion.machine == IMAGE_FILE_MACHINE_I386) installed.push_back({dialog_auto::Architecture::X86,
                 app + L"\\" + companion.relative_directory + L"\\" + dialog_auto::DllNameFor(dialog_auto::Architecture::X86)});
         const auto rebound = dialog_auto::RebindStaleRegistration(app, installed);
-        Log(L"Dialog registration rebind: rebound=" + std::to_wstring(rebound.rebound) + L" skipped=" +
-            std::to_wstring(rebound.skipped) + L" error=" + std::to_wstring(rebound.error) +
-            L" rollback=" + std::to_wstring(rebound.rollback_error));
+        Log(L"Dialog registration rebind: rebound=" + std::to_wstring(rebound.rebound) + L" retired=" +
+            std::to_wstring(rebound.retired) + L" skipped=" + std::to_wstring(rebound.skipped) +
+            L" error=" + std::to_wstring(rebound.error) + L" rollback=" + std::to_wstring(rebound.rollback_error));
     }
     if (dialog_version.versioned || GetFileAttributesW((app + L"\\DialogBridge").c_str()) != INVALID_FILE_ATTRIBUTES)
         clean_versions(L"Dialog", CleanupDialogVersionsReport);

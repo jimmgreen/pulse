@@ -12,6 +12,7 @@ bool VerifyDeliveryRegistryMigration(const std::wstring&, const std::wstring&, c
     const std::vector<pulse::dialog_auto::InstalledDialogDll>&);
 bool VerifyDesktopDeliveryMigration(const std::wstring&, const std::wstring&, const std::wstring&,
     const std::vector<pulse::dialog_auto::InstalledDialogDll>&);
+bool VerifyRegisteredDisabledRetirement(const std::wstring&, const std::wstring&, const std::wstring&);
 
 namespace {
 namespace fs = std::filesystem;
@@ -163,6 +164,34 @@ int wmain(int argc, wchar_t** argv) try {
         Check(result.rebound == 0 && fake.calls.empty() && !fake.states[0].enabled, "disabled registration is never turned on");
     }
     {
+        Fake fake;  // the journal says disabled, but both CLSID overrides are still registered
+        const auto old64 = Dll(root, old_digest, Architecture::X64);
+        fake.states[0] = {false, false, 0, old64, true};
+        const auto result = RebindStaleRegistration(root.wstring(), {current[0]}, fake.Api());
+        Check(!result.error && result.retired == 1 && result.rebound == 0 && result.skipped == 0 &&
+            fake.calls.size() == 1 && fake.calls[0] == L"disable " + old64 && !fake.states[0].enabled,
+            "registered-but-disabled override on a removed version is retired, never turned on");
+    }
+    {
+        Fake fake;  // registered but disabled, and not this installation's DLL
+        fs::create_directories(foreign);
+        const auto other = (foreign / DllNameFor(Architecture::X64)).wstring();
+        fake.states[0] = {false, false, 0, other, true};
+        const auto result = RebindStaleRegistration(root.wstring(), {current[0]}, fake.Api());
+        Check(!result.error && result.retired == 0 && result.skipped == 1 && fake.calls.empty(),
+            "registered-but-disabled foreign override is untouched");
+    }
+    {
+        Fake fake;  // x64 is enabled on the old version, x86 is registered but disabled on it
+        fake.fail_enable = ERROR_ACCESS_DENIED;
+        fake.states[0] = {true, false, 0, Dll(root, old_digest, Architecture::X64)};
+        fake.states[1] = {false, false, 0, Dll(root, old_digest, Architecture::X86), true};
+        const auto result = RebindStaleRegistration(root.wstring(), current, fake.Api());
+        Check(result.error == ERROR_ACCESS_DENIED && result.rebound == 0 && result.retired == 1 &&
+            !fake.states[0].enabled && fake.states[0].dll_path == Dll(root, old_digest, Architecture::X64) &&
+            !fake.states[1].enabled, "failed rebind leaves every registration off, the retired override included");
+    }
+    {
         Fake fake;  // another installation whose DLL exists
         fs::create_directories(foreign);
         const auto other = (foreign / DllNameFor(Architecture::X64)).wstring();
@@ -191,6 +220,10 @@ int wmain(int argc, wchar_t** argv) try {
         fake.states[1] = {false, false, 0, Dll(root, new86, Architecture::X86)};
         const auto digests = RegisteredBundleDigests(root.wstring(), fake.Api());
         Check(digests.size() == 1 && digests[0] == std::wstring(64, L'a'), "enabled registration digest is reported in lowercase; disabled one is not");
+        fake.states[1].registered = true;  // overrides still present although the journal says disabled
+        const auto live = RegisteredBundleDigests(root.wstring(), fake.Api());
+        Check(live.size() == 2 && live[1] == new86, "digest named by a registered-but-disabled override is protected too");
+        fake.states[1].registered = false;
         fake.states[0].dll_path = (foreign / DllNameFor(Architecture::X64)).wstring();
         Check(RegisteredBundleDigests(root.wstring(), fake.Api()).empty(), "registration outside this install names no digest");
     }
@@ -211,6 +244,11 @@ int wmain(int argc, wchar_t** argv) try {
         const auto again = RebindStaleRegistration(root.wstring(), stubs, fake.Api());
         Check(!again.error && again.rebound == 0 && again.skipped == 2,
             "Stub registrations are recognized as current and skipped on repeat rebind");
+    }
+    {
+        fs::create_directories(root / L"DialogBridge" / old_digest);
+        Check(VerifyRegisteredDisabledRetirement(root.wstring(), Dll(root, old_digest, Architecture::X64), current[0].dll_path),
+            "production journal and CLSID code retires a registered-but-disabled override and keeps its version until then");
     }
     {
         const fs::path pkg_root = base / (L"dialog-shadow-scan-" + std::to_wstring(GetCurrentProcessId()));

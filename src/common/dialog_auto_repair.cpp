@@ -72,11 +72,21 @@ RebindResult RebindStaleRegistration(const std::wstring& install_root,
         const auto root = Root(install_root);
         const auto local = LocalAppData();
         std::vector<RegistrationTarget> stale, targets;
+        unsigned retired = 0;
         for (const auto& installed : current) {
             if (installed.dll_path.empty()) { ++result.skipped; continue; }
             const auto status = InspectWith(api, installed.architecture);
-            if (status.error || status.conflict || !status.enabled || status.dll_path.empty() ||
+            if (status.error || status.conflict || status.dll_path.empty() ||
                 SamePath(status.dll_path, installed.dll_path)) { ++result.skipped; continue; }
+            if (!status.enabled) {
+                // COM loads the overrides whether or not the journal says Enabled, so
+                // cleaning up their version would break every non-injected dialog.
+                if (!status.registered ||
+                    !IsOwnedDialogAutoDll(root, true, installed.architecture, status.dll_path)) { ++result.skipped; continue; }
+                stale.push_back({installed.architecture, status.dll_path});
+                ++retired;
+                continue;
+            }
             if (InLegacyDeliveryTree(local, status.dll_path)) {
                 const auto common = dialog_bridge_paths::CommonDialogBridgeRoot();
                 const auto* stub_name = StubDllNameFor(installed.architecture);
@@ -97,15 +107,18 @@ RebindResult RebindStaleRegistration(const std::wstring& install_root,
             stale.push_back({installed.architecture, status.dll_path});
             targets.push_back({installed.architecture, installed.dll_path, status.dll_path});
         }
-        if (targets.empty()) return result;
+        if (stale.empty()) return result;
         // Same sequence as the settings page: disable the old path, then enable
-        // the new one only if the journal still names that old path.
+        // the new one only if the journal still names that old path. A failed
+        // enable rolls back to disabled, so a retired override stays removed.
         const auto disabled = ExecuteRegistrationChange(stale, false, api);
         if (disabled.error) {
             result.error = disabled.error;
             result.rollback_error = disabled.rollback_error;
             return result;
         }
+        result.retired = retired;
+        if (targets.empty()) return result;
         const auto enabled = ExecuteRegistrationChange(targets, true, api);
         result.error = enabled.error;
         result.rollback_error = enabled.rollback_error;
@@ -163,7 +176,8 @@ std::vector<std::wstring> RegisteredBundleDigests(const std::wstring& install_ro
             const auto status = InspectWith(api, architecture);
             const wchar_t* name = DllNameFor(architecture);
             const auto& path = status.dll_path;
-            if (!status.enabled || !name || path.size() != bridge.size() + 65 + wcslen(name) ||
+            if (!(status.enabled || status.registered) || !name ||
+                path.size() != bridge.size() + 65 + wcslen(name) ||
                 _wcsnicmp(path.c_str(), bridge.c_str(), bridge.size()) != 0 ||
                 path[bridge.size() + 64] != L'\\' || _wcsicmp(path.c_str() + bridge.size() + 65, name) != 0) continue;
             std::wstring digest = path.substr(bridge.size(), 64);

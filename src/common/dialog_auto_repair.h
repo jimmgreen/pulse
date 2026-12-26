@@ -10,7 +10,8 @@ struct InstalledDialogDll {
 };
 struct RebindResult {
     unsigned rebound = 0;   // registrations moved to the current bundle
-    unsigned skipped = 0;   // disabled, already current, foreign or conflicting
+    unsigned retired = 0;   // registered-but-disabled overrides removed; never turned on
+    unsigned skipped = 0;   // disabled without overrides, already current, foreign or conflicting
     DWORD error = ERROR_SUCCESS;
     DWORD rollback_error = ERROR_SUCCESS;
 };
@@ -20,15 +21,18 @@ struct RebindResult {
 // an enabled registration owned by this installed root (or orphaned because
 // its DLL is gone) to the current bundle. The historical per-user delivery is
 // separately authenticated against the recorded release manifest, and moves only
-// to its protected same-architecture Common Files stub. Unknown live deliveries,
-// disabled and conflicting registrations are left untouched.
+// to its protected same-architecture Common Files stub. COM still loads the
+// overrides of a disabled registration, so one owned by this root is removed
+// the way Disable() does; it is never turned on. Unknown live deliveries and
+// conflicting registrations are left untouched.
 RebindResult RebindStaleRegistration(const std::wstring& install_root,
     const std::vector<InstalledDialogDll>& current, const RegistrationApi& api = {}) noexcept;
 // Medium-token maintenance after an over-the-shoulder install. Handles only
 // known per-user deliveries, never other installations or orphaned journals.
 RebindResult RebindLegacyDeliveriesForCurrentUser(const std::wstring& install_root) noexcept;
-// DialogBridge digests that enabled registrations of either architecture name
-// under install_root: COM loads those DLLs, so version cleanup must keep them.
+// DialogBridge digests that registered overrides of either architecture name
+// under install_root, enabled or not: COM loads those DLLs, so version cleanup
+// must keep them.
 std::vector<std::wstring> RegisteredBundleDigests(const std::wstring& install_root,
     const RegistrationApi& api = {}) noexcept;
 
