@@ -4056,6 +4056,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     s.renderer.SetToolbarPrefs(s.appPrefs.toolbar_new_primary, s.appPrefs.toolbar_last_new == 1,
                                static_cast<int>(vm.toolbar_pins.size() + vm.toolbar_apps.size()));
     s.renderer.SetToolbarApps(static_cast<int>(vm.toolbar_pins.size()), drop_mode, vm.toolbar_drop_label);
+    s.renderer.SetTitleBrand(s.appPrefs.ui_show_title_brand);
     uint64_t hidden_pins = 0;
     for (size_t k = 0; k < vm.toolbar_pins.size() && k < 64; ++k)
         if (!vm.toolbar_pins[k].visible) hidden_pins |= uint64_t{1} << k;

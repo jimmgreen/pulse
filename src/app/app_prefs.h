@@ -260,6 +260,9 @@ struct AppPrefs {
     int ui_command_mode = 0;          // 0 full command row, 1 a few commands in the address row, 2 none
     int ui_command_dock = 0;          // 命令栏位置 (full row only): 0 under the address row, 1 above the status bar
     bool ui_toolbar_labels = true;
+    // 设置 › 外观 ›「显示产品图标」: off hides the app icon, the letter mark and
+    // the Pulse name in the title bar, so the tabs start at the far left.
+    bool ui_show_title_brand = true;
     bool ui_status_bar = true;
     bool ui_selection_float = false;  // selection quick actions float at the bottom
     // 圆角: DIP added to the corner radii (0, 4, 8, 12; 专注 4). Saved as ui_radius

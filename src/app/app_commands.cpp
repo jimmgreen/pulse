@@ -9024,10 +9024,11 @@ void ToggleLayoutSheet(AppState& s) {
                              std::move(cb));
 }
 
-// 左上角收起图标的右键菜单：侧栏 固定 / 浮起 / 隐藏、左右位置和竖排标签。
+// 左上角收起图标的右键菜单：侧栏 固定 / 浮起 / 隐藏、左右位置、
+// 显示产品图标和竖排标签。
 void ShowSidebarToggleMenu(AppState& s, POINT screen_pt) {
     if (!EnsureMenu(s)) return;
-    enum : int { kDocked = 35404, kFloating, kHidden, kLeft, kRight, kVerticalTabs };
+    enum : int { kDocked = 35404, kFloating, kHidden, kLeft, kRight, kVerticalTabs, kTitleBrand };
     std::vector<ui::FluentMenuItem> items;
     const auto check = [&items](int command, l10n::StringId text, bool on) {
         ui::FluentMenuItem item;
@@ -9046,6 +9047,7 @@ void ShowSidebarToggleMenu(AppState& s, POINT screen_pt) {
     check(kLeft, l10n::StringId::SidebarMenuLeft, s.appPrefs.ui_sidebar_side == 0);
     check(kRight, l10n::StringId::SidebarMenuRight, s.appPrefs.ui_sidebar_side == 1);
     items.back().separator_after = true;
+    check(kTitleBrand, l10n::StringId::SettingsTitleBrand, s.appPrefs.ui_show_title_brand);
     check(kVerticalTabs, l10n::StringId::SettingsVerticalTabs, s.appPrefs.vertical_tabs);
 
     const int command = s.menu->TrackPopup(screen_pt, std::move(items));
@@ -9058,6 +9060,7 @@ void ShowSidebarToggleMenu(AppState& s, POINT screen_pt) {
         return;
     }
     if (command == kVerticalTabs) s.appPrefs.vertical_tabs = !s.appPrefs.vertical_tabs;
+    else if (command == kTitleBrand) s.appPrefs.ui_show_title_brand = !s.appPrefs.ui_show_title_brand;
     else return;
     CommitUiLayout(s, app::SettingsEffect::None);
 }

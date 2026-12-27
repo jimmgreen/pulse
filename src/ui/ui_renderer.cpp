@@ -1149,6 +1149,12 @@ float MainRenderer::TitleBrandWidth(const WindowViewModel& vm, float w) const {
     const float aligned = TitleSidebarWidth(w);
     title_brand_width_ = aligned;
     title_brand_name_ = true;
+    if (!show_title_brand_) {
+        // 显示产品图标 off: no mark, no monogram and no name; the collapse
+        // toggle keeps its place and the tabs start right after it.
+        title_brand_name_ = false;
+        return title_brand_width_ = 40.0f * scale_;
+    }
     if (BrandAligned() || embedded_ || !compositor_) return aligned;
     if (TitleUsesRailToggle(*this, user_sidebar_collapsed_, w)) {
         title_brand_name_ = false;
@@ -1198,6 +1204,11 @@ float MainRenderer::TitleBrandWidth(const WindowViewModel& vm, float w) const {
 D2D1_RECT_F MainRenderer::SidebarToggleRect(float w) const {
     const float size = (!BrandAligned() && !embedded_ && w < 360.0f*scale_ ? 24.0f : 32.0f) * scale_;
     const float top = (TitleControlsHeight() - size) * 0.5f;
+    if (!show_title_brand_) {
+        // 显示产品图标 off: the toggle alone sits where the mark was.
+        const float right = title_brand_width_ - 4.0f * scale_;
+        return D2D1::RectF(right - size, top, right, top + size);
+    }
     if (TitleUsesRailToggle(*this, user_sidebar_collapsed_, w)) {
         const float left = (kSidebarRailWidthDip * scale_ - size) * 0.5f;
         return D2D1::RectF(left, top, left + size, top + size);
@@ -3950,7 +3961,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                                 brTextSecondary_.get());
         }
     }
-    if (hasToggle && TitleUsesRailToggle(*this, user_sidebar_collapsed_, right)) {
+    if (!show_title_brand_ || (hasToggle && TitleUsesRailToggle(*this, user_sidebar_collapsed_, right))) {
         // Rail: the toggle stands in for the brand mark.
     } else if (ID2D1Bitmap* logo = LogoBitmap()) {
         // 1:1 on whole pixels so the pixel-fitted frame stays sharp.

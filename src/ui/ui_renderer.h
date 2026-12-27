@@ -447,6 +447,9 @@ public:
         pin_view_left_mask_ = left_mask;
         pin_view_right_mask_ = right_mask;
     }
+    // 设置 › 外观 ›「显示产品图标」: off hides the title bar's mark, monogram
+    // and product name, so the tabs start at the far left.
+    void SetTitleBrand(bool shown) { show_title_brand_ = shown; }
     void SetToolbarSeparators(uint64_t mask) { pin_separators_ = mask; }
     void SetToolbarHiddenPins(uint64_t mask) { pin_hidden_ = mask; }
     // The pinned actions' names (empty for toggles), for labelled pins in a bottom command row.
@@ -1775,6 +1778,7 @@ private:
     bool navigation_can_forward_ = false;
     mutable float title_brand_width_ = 0.0f;
     mutable bool title_brand_name_ = true;
+    bool show_title_brand_ = true;
     bool search_hidden_ = false;
     int toolbar_group_ = -1;
     bool toolbar_show_sort_ = true;
