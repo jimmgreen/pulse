@@ -9028,13 +9028,14 @@ void ToggleLayoutSheet(AppState& s) {
 // 显示产品图标和竖排标签。
 void ShowSidebarToggleMenu(AppState& s, POINT screen_pt) {
     if (!EnsureMenu(s)) return;
-    enum : int { kDocked = 35404, kFloating, kHidden, kLeft, kRight, kVerticalTabs, kTitleBrand };
+    enum : int { kDocked = 35404, kFloating, kHidden, kLeft, kRight, kSidebarFull, kVerticalTabs, kTitleBrand };
     std::vector<ui::FluentMenuItem> items;
-    const auto check = [&items](int command, l10n::StringId text, bool on) {
+    const auto check = [&items](int command, l10n::StringId text, bool on, bool enabled = true) {
         ui::FluentMenuItem item;
         item.command = command;
         item.text = l10n::Get(text);
         item.checked = on;
+        item.enabled = enabled;
         // The menu has one check column: current choice or enabled toggle both
         // use the same left glyph (no radio dot, switch or second indicator).
         if (on) item.glyph = L"\xE73E";
@@ -9047,6 +9048,8 @@ void ShowSidebarToggleMenu(AppState& s, POINT screen_pt) {
     check(kLeft, l10n::StringId::SidebarMenuLeft, s.appPrefs.ui_sidebar_side == 0);
     check(kRight, l10n::StringId::SidebarMenuRight, s.appPrefs.ui_sidebar_side == 1);
     items.back().separator_after = true;
+    check(kSidebarFull, l10n::StringId::UilSidebarFull, s.appPrefs.ui_sidebar_full,
+          s.appPrefs.ui_sidebar_mode == 0);
     check(kTitleBrand, l10n::StringId::SettingsTitleBrand, s.appPrefs.ui_show_title_brand);
     check(kVerticalTabs, l10n::StringId::SettingsVerticalTabs, s.appPrefs.vertical_tabs);
 
@@ -9057,6 +9060,10 @@ void ShowSidebarToggleMenu(AppState& s, POINT screen_pt) {
     }
     if (command == kLeft || command == kRight) {
         SetLayoutSegment(s, ui::LayoutPanelSegment::Sidebar, command == kRight ? 1 : 0);
+        return;
+    }
+    if (command == kSidebarFull) {
+        SetLayoutSegment(s, ui::LayoutPanelSegment::SidebarFull, s.appPrefs.ui_sidebar_full ? 0 : 1);
         return;
     }
     if (command == kVerticalTabs) s.appPrefs.vertical_tabs = !s.appPrefs.vertical_tabs;
