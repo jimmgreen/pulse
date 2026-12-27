@@ -975,59 +975,64 @@ thread_local DragVisual* g_active_drag_visual = nullptr;
 void SetDragVisualFactory(DragVisualFactory factory) { g_drag_visual_factory = factory; }
 
 bool SetDragVisualFeedback(const std::wstring& text) {
-    if (!g_active_drag_visual) return false;
+    if (!DragVisualActive()) return false;
     g_active_drag_visual->Feedback(text);
     return true;
 }
 
-bool DragVisualActive() { return g_active_drag_visual != nullptr; }
+bool DragVisualActive() { return g_active_drag_visual && g_active_drag_visual->Active(); }
 
+struct DragLanding {
+    std::vector<RECT> rects;
+};
 
 namespace {
-// UI threads only, but windows may run on their own: keep it locked.
+// Only the latest drop accepts rows. A previous animation can still be
+// finishing on another thread and must not clear or take the new rows.
 std::mutex g_land_mu;
 bool g_land_expect = false;
 ULONGLONG g_land_expect_at = 0;
-HWND g_land_hwnd = nullptr;
-std::vector<RECT> g_land_rects;
+std::weak_ptr<DragLanding> g_landing;
 } // namespace
 
 void ExpectDragLanding() {
     std::lock_guard<std::mutex> lock(g_land_mu);
+    g_landing.reset();
     g_land_expect = true;
     g_land_expect_at = GetTickCount64();
 }
 
-bool TakeDragLandingExpectation() {
+std::shared_ptr<DragLanding> TakeDragLandingExpectation(bool can_land) {
     std::lock_guard<std::mutex> lock(g_land_mu);
     const bool fresh = g_land_expect && GetTickCount64() - g_land_expect_at < 2000;
     g_land_expect = false;
-    return fresh;
-}
-
-void SetDragLandingWindow(HWND hwnd) {
-    std::lock_guard<std::mutex> lock(g_land_mu);
-    g_land_hwnd = hwnd;
-    if (!hwnd) g_land_rects.clear();
+    if (!fresh || !can_land) return {};
+    auto landing = std::make_shared<DragLanding>();
+    g_landing = landing;
+    return landing;
 }
 
 bool DragLandingAwaiting() {
     std::lock_guard<std::mutex> lock(g_land_mu);
-    return g_land_hwnd != nullptr;
+    return !g_landing.expired();
 }
 
 bool LandDragStack(const std::vector<RECT>& screen_rects) {
     std::lock_guard<std::mutex> lock(g_land_mu);
-    if (!g_land_hwnd || screen_rects.empty()) return false;
-    g_land_rects = screen_rects;
-    const HWND hwnd = g_land_hwnd;
-    g_land_hwnd = nullptr;  // one answer per drop
-    return PostMessageW(hwnd, kDragLandMessage, 0, 0) != FALSE;
+    auto landing = g_landing.lock();
+    if (!landing || screen_rects.empty()) return false;
+    landing->rects = screen_rects;
+    g_landing.reset();
+    return true;
 }
 
-std::vector<RECT> TakeDragLandingRects() {
+std::vector<RECT> TakeDragLandingRects(std::shared_ptr<DragLanding>& landing, bool timeout) {
     std::lock_guard<std::mutex> lock(g_land_mu);
-    return std::move(g_land_rects);
+    // Expire the recipient under the same lock as delivery. A successful
+    // LandDragStack must never race the last check and lose its rows.
+    auto rects = std::move(landing->rects);
+    if (timeout || !rects.empty()) landing.reset();
+    return rects;
 }
 
 HRESULT ListDropSource::QueryContinueDrag(BOOL escape_pressed, DWORD key_state) {

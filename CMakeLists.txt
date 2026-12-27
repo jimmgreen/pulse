@@ -305,6 +305,10 @@ target_link_libraries(pulse_duplicate_scan_test PRIVATE ole32 shell32)
 
 add_executable(pulse_drag_drop_test src/bench/drag_drop_test_main.cpp src/ui/bandizip_fast_drop.cpp src/ui/seven_zip_target_drop.cpp)
 target_link_libraries(pulse_drag_drop_test PRIVATE ole32 shell32 uuid user32)
+add_executable(pulse_drag_stack_test EXCLUDE_FROM_ALL
+    src/bench/drag_stack_test.cpp src/bench/localization_test.rc
+    src/ui/drag_drop.cpp src/ui/bandizip_fast_drop.cpp src/ui/seven_zip_target_drop.cpp)
+target_link_libraries(pulse_drag_stack_test PRIVATE pulse_localization ole32 shell32 uuid user32 gdi32)
 add_executable(pulse_virtual_file_drop_test
     src/bench/virtual_file_drop_test.cpp
     src/ops/virtual_file_drop.cpp
