@@ -1223,10 +1223,9 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
         return kIcons[preset];
     };
     if (layout.overflow.right > layout.overflow.left) {
-        // The customize button (prototype #custBtn, T5): sliders, accent
-        // while the popover is open.
         const bool ov_right = tb_glass && layout.overflow.left >= cmd_split_x;
         if (ov_right) set_tb_zone(cmd_right_theme, cmd_right_m.recommended_veil_alpha);
+        // The single customize entry: sliders, accent while its panel is open.
         const bool open=ToolbarPickerOpen();
         icon_tones_=!open;
         DrawButton(layout.overflow,theme,!plates && IsHovered(vm,HitTestResult::ToolbarMore) ? theme.fill_hover
@@ -1243,7 +1242,9 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
         if (slot.right <= slot.left) continue;
         const SelectionChipAction& pin=vm.toolbar_pins[i];
         const bool split_pin=pin.glyph==kToolbarSplitGlyph;
-        if (first_pin) {
+        // The divider belongs to the first zone's first pin; a pin beside the
+        // view group or in the last zone has no divider of its own.
+        if (first_pin && slot.left < layout.left_pins_end) {
             MakeBrush(dc,theme.stroke_divider,brStrokeDivider_);
             FillRect(dc,brStrokeDivider_.get(),slot.left-7*scale_,slot.top+7*scale_,scale_,18*scale_);
             first_pin=false;
@@ -1392,8 +1393,12 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             const std::wstring count=folded>9 ? L"9+" : std::to_wstring(folded);
             const float h=16*scale_;
             const float w=(count.size()>1 ? 22.0f : 16.0f)*scale_;
-            const D2D1_RECT_F badge=D2D1::RectF(layout.overflow.right-w+3*scale_,layout.overflow.top-2*scale_,
-                                                layout.overflow.right+3*scale_,layout.overflow.top-2*scale_+h);
+            // Keep the count on the customize icon itself: zone 2 pins start
+            // 4 DIP to its right, so a badge overhanging the right edge would
+            // cover the first draggable pin.
+            const float badge_right=layout.overflow.right-1*scale_;
+            const D2D1_RECT_F badge=D2D1::RectF(badge_right-w,layout.overflow.top-1*scale_,
+                                                badge_right,layout.overflow.top-1*scale_+h);
             const AroundCentre pop(dc,D2D1::Point2F((badge.left+badge.right)*0.5f,(badge.top+badge.bottom)*0.5f),s);
             painter_.FillRoundedRect(badge,h*0.5f,theme.accent);
             // The caption box is taller than the pill; let it overhang so the

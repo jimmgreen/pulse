@@ -335,6 +335,13 @@ struct AppPrefs {
     // Saved as json toolbar_tools (+ toolbar_tools_v); older prefs had the
     // toolbar_pins mask. A fresh install gets the prototype's default.
     std::vector<std::wstring> toolbar_tools = DefaultToolbarTools();
+    // The command row's other two drop zones (toolbar_tools.h): ids of the pins
+    // that sit left of 排序/筛选/分组 or right of them. A pin in neither is in
+    // the default zone, right of 新建. Saved as json toolbar_view_left_tools /
+    // toolbar_view_right_tools; the legacy ::right marker moves into the left
+    // list when a preferences file is read.
+    std::vector<std::wstring> toolbar_view_left_tools;
+    std::vector<std::wstring> toolbar_view_right_tools;
     // Plugin commands already pinned once for PULSE_COMMAND_TOOLBAR ("native:<pkg>:<cmd>"):
     // a command the user unpinned is not pinned again.
     std::vector<std::wstring> toolbar_suggested;

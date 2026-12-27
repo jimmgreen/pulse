@@ -235,6 +235,8 @@ void AppPrefs::ResetToDefaults() {
     toolbar_new_primary = 0;
     toolbar_last_new = 0;
     toolbar_tools = app::DefaultToolbarTools();
+    toolbar_view_left_tools.clear();
+    toolbar_view_right_tools.clear();
     toolbar_suggested.clear();
     toolbar_view_order = app::NormalizeToolbarViewOrder({});
     toolbar_selection = app::DefaultToolbarSelection();
@@ -605,6 +607,26 @@ std::wstring AppPrefs::ToJson() const {
     }
     out += L"]";
     out += L",\n  \"toolbar_tools_v\":" + std::to_wstring(app::kToolbarToolsVersion);
+    {
+        // The row's other two zones: ids only, and only those still pinned.
+        std::vector<std::wstring> zone_left = toolbar_view_left_tools;
+        std::vector<std::wstring> zone_right = toolbar_view_right_tools;
+        app::NormalizeToolbarZones(toolbar_tools, zone_left, zone_right);
+        const auto write_zone = [&out](const wchar_t* key, const std::vector<std::wstring>& ids) {
+            out += L",\n  \"";
+            out += key;
+            out += L"\":[";
+            for (size_t i = 0; i < ids.size(); ++i) {
+                std::wstring escaped_id;
+                pulse::json::Escape(ids[i], escaped_id);
+                if (i > 0) out += L",";
+                out += L"\"" + escaped_id + L"\"";
+            }
+            out += L"]";
+        };
+        write_zone(L"toolbar_view_left_tools", zone_left);
+        write_zone(L"toolbar_view_right_tools", zone_right);
+    }
     out += L",\n  \"toolbar_suggested\":[";
     for (size_t i = 0; i < toolbar_suggested.size(); ++i) {
         std::wstring escaped_id;
@@ -1082,6 +1104,18 @@ bool AppPrefs::FromJson(const std::wstring& json) {
         toolbar_tools = app::UpgradeToolbarTools(
             app::ToolbarToolsFromLegacyPins(pins > 0 ? static_cast<uint32_t>(pins) : 0u));
     }
+    toolbar_view_left_tools.clear();
+    toolbar_view_right_tools.clear();
+    if (json.find(L"\"toolbar_view_left_tools\"") != std::wstring::npos ||
+        json.find(L"\"toolbar_view_right_tools\"") != std::wstring::npos) {
+        toolbar_view_left_tools = pulse::json::ExtractStringArray(json, L"toolbar_view_left_tools");
+        toolbar_view_right_tools = pulse::json::ExtractStringArray(json, L"toolbar_view_right_tools");
+    } else {
+        // A prefs file from before the three zones: the ::right marker splits
+        // into the left-of-the-views zone, where those pins used to sit.
+        toolbar_tools = app::NormalizeToolbarTools(app::TakeToolbarLegacyRight(toolbar_tools, toolbar_view_left_tools));
+    }
+    app::NormalizeToolbarZones(toolbar_tools, toolbar_view_left_tools, toolbar_view_right_tools);
     toolbar_show_sort = pulse::json::ExtractBool(json, L"toolbar_show_sort", true);
     toolbar_show_filter = pulse::json::ExtractBool(json, L"toolbar_show_filter", true);
     toolbar_show_group = pulse::json::ExtractBool(json, L"toolbar_show_group", true);

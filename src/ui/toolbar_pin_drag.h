@@ -2,6 +2,7 @@
 // (toolbar picker T3c). Set by the app, read by the toolbar drawing, per
 // renderer.
 #pragma once
+#include <d2d1.h>
 
 namespace pulse::ui {
 
@@ -13,6 +14,13 @@ struct ToolbarPinDragState {
     bool out = false;          // let go here, it leaves the toolbar
     int preview_command = 0;   // a tool hovered in the picker: drawn as a dashed preview pin
     int linked = -1;           // pin of the picker's hovered (or dragged) pinned tile: a pulsing ring
+    // The dashed target: the cell the pin itself holds (read back from the row
+    // after the landing was written), so it never points outside a zone.
+    D2D1_RECT_F slot{};
+    // The zone the drag aims at (app::kToolbarZoneLeft / ViewLeft / ViewRight)
+    // and the gap in it; -1 = not picked yet.
+    int zone = -1;
+    int gap = -1;
 };
 
 void SetToolbarPinDrag(const void* renderer, const ToolbarPinDragState& state);

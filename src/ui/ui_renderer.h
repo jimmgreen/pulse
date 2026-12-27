@@ -441,6 +441,12 @@ public:
     // The user's separators between pinned tools (bit i: before pin i).
     void SetToolbarViewSlots(std::array<int,3> slots) { pin_view_slots_ = slots; }
     void SetToolbarRightFrom(int slot) { pin_right_from_ = slot; }
+    // The command row's two extra zones (bit i: pin i sits left of / right of
+    // the view controls). Zone 0, right of 新建, is the pins in neither.
+    void SetToolbarZones(uint64_t left_mask, uint64_t right_mask) {
+        pin_view_left_mask_ = left_mask;
+        pin_view_right_mask_ = right_mask;
+    }
     void SetToolbarSeparators(uint64_t mask) { pin_separators_ = mask; }
     void SetToolbarHiddenPins(uint64_t mask) { pin_hidden_ = mask; }
     // The pinned actions' names (empty for toggles), for labelled pins in a bottom command row.
@@ -1781,6 +1787,8 @@ private:
     int pin_app_from_ = -1;
     std::array<int,3> pin_view_slots_{-1,-1,-1};
     int pin_right_from_ = -1;
+    uint64_t pin_view_left_mask_ = 0;
+    uint64_t pin_view_right_mask_ = 0;
     uint64_t pin_separators_ = 0;
     uint64_t pin_hidden_ = 0;
     std::vector<std::wstring> pin_names_;

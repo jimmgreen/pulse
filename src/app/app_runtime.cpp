@@ -4073,6 +4073,9 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
             separators |= uint64_t{1} << (app_from + k + 1);
     s.renderer.SetToolbarSeparators(drop_mode ? 0 : separators);
     s.renderer.SetToolbarRightFrom(drop_mode ? -1 : app::ToolbarRightFrom(s.appPrefs.toolbar_tools));
+    s.renderer.SetToolbarZones(
+        drop_mode ? 0 : app::ToolbarZoneMask(s.appPrefs.toolbar_tools, s.appPrefs.toolbar_view_left_tools),
+        drop_mode ? 0 : app::ToolbarZoneMask(s.appPrefs.toolbar_tools, s.appPrefs.toolbar_view_right_tools));
     s.renderer.SetToolbarViewSlots(drop_mode ? std::array<int, 3>{-1, -1, -1} : app::ToolbarViewSlots(s.appPrefs.toolbar_tools));
     FillSettingsSearchVm(s, vm);
     if (s.undoHistoryOpen && s.hoverRegion == ui::HitTestResult::UndoHistoryRow && s.hoverControlIndex >= 0 &&
@@ -4295,7 +4298,7 @@ std::wstring TooltipForHover(AppState& s) {
     case R::ToolbarSort: return text(I::SortBy);
     case R::ToolbarGroup: return text(I::GroupBy);
     case R::ToolbarGroupClear: return text(I::GroupClear);
-    case R::ToolbarMore:   // the customize button (T5); silent while its picker is open
+    case R::ToolbarMore:
         return ui::ToolbarPickerOpen() ? std::wstring() : text(I::CustomizeToolbar);
     case R::ToolbarPin: {
         const auto pins = ToolbarPinActions(s);
