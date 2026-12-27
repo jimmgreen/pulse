@@ -18,6 +18,7 @@
 #include <objidl.h>
 #include <shlobj.h>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -135,8 +136,13 @@ private:
 class DragVisual {
 public:
     virtual ~DragVisual() = default;
+    // A visual that starts asynchronously can fail after the factory returns.
+    virtual bool Active() const { return true; }
     // Called from the modal loop on every input change, pointer moves included.
     virtual void Track() = 0;
+    // QueryContinueDrag ended tracking. The target can still be busy in
+    // Drop or DragLeave before we know the final effect in Finish.
+    virtual void StopTracking() {}
     // The effect the current target answered (DROPEFFECT_*).
     virtual void Effect(DWORD effect) = 0;
     virtual void Feedback(const std::wstring& text) { (void)text; }
@@ -155,13 +161,13 @@ bool DragVisualActive();
 // drop point instead of gulping; once the new rows are on screen their
 // rects (screen px: icon left, row top/right/bottom) land the cards there.
 // Without an answer the stack gulps on its own after a short wait.
-void ExpectDragLanding();                 // the drop target, before Drop returns
-bool TakeDragLandingExpectation();        // the visual, in Finish
-void SetDragLandingWindow(HWND hwnd);     // the visual waiting (nullptr: none)
+struct DragLanding;
+void ExpectDragLanding(); // the drop target, before Drop returns
+// Publish the recipient on the source thread before Finish returns.
+std::shared_ptr<DragLanding> TakeDragLandingExpectation(bool can_land);
 bool DragLandingAwaiting();
-bool LandDragStack(const std::vector<RECT>& screen_rects);  // posts to the visual
-std::vector<RECT> TakeDragLandingRects(); // the visual, on that message
-inline constexpr UINT kDragLandMessage = WM_APP + 0x4C;
+bool LandDragStack(const std::vector<RECT>& screen_rects);
+std::vector<RECT> TakeDragLandingRects(std::shared_ptr<DragLanding>& landing, bool timeout);
 
 class ListDropSource final : public IDropSource {
 public:
