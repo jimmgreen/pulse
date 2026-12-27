@@ -4257,7 +4257,8 @@ LRESULT HandleRButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARA
         ui::HitTestResult hit = s->renderer.HitTest(vm, rect, (float)mx, (float)my);
         app::Pane* pane = hit.pane_index >= 0 ? PaneAtSlot(*s, hit.pane_index) : s->pane;
         app::Tab* tab = pane ? pane->ActiveTab() : nullptr;
-        if (hit.region == ui::HitTestResult::Row && hit.index >= 0 && tab) {
+        if ((hit.region == ui::HitTestResult::Row || hit.region == ui::HitTestResult::RowFolderSize) &&
+            hit.index >= 0 && tab) {
             // Selection changes on WM_RBUTTONUP; predict what it will be.
             std::vector<std::wstring> paths;
             std::wstring ext;
@@ -4424,7 +4425,8 @@ LRESULT HandleRButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                    hit.region == ui::HitTestResult::TrayNext) {
             ShowTrayBatchMenu(*s, sp);
             shown = true;
-        } else if (hit.region == ui::HitTestResult::Row && hit.index >= 0) {
+        } else if ((hit.region == ui::HitTestResult::Row || hit.region == ui::HitTestResult::RowFolderSize) &&
+                   hit.index >= 0) {
             app::Tab* tab = ActiveTab(*s);
             if (tab) {
                 if (!tab->IsSelected(hit.index)) tab->SelectOnly(hit.index);
