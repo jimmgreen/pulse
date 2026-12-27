@@ -7392,6 +7392,9 @@ BEGIN
     IDS_EJECT_SHOW_OWNERS "查看全部进程"
     IDS_SHORTCUT_PREVIOUS_TAB "上一个标签页"
     IDS_SHORTCUT_NEXT_TAB "下一个标签页"
+    IDS_SETTINGS_TITLE_BRAND "显示产品图标"
+    IDS_SIDEBAR_MENU_LEFT "左侧栏"
+    IDS_SIDEBAR_MENU_RIGHT "右侧栏"
 END
 
 LANGUAGE 0x09, 0x01
@@ -14783,6 +14786,9 @@ BEGIN
     IDS_EJECT_SHOW_OWNERS "View all processes"
     IDS_SHORTCUT_PREVIOUS_TAB "Previous Tab"
     IDS_SHORTCUT_NEXT_TAB "Next Tab"
+    IDS_SETTINGS_TITLE_BRAND "Show product icon"
+    IDS_SIDEBAR_MENU_LEFT "Left sidebar"
+    IDS_SIDEBAR_MENU_RIGHT "Right sidebar"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

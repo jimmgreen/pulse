@@ -254,6 +254,110 @@ inline std::vector<std::wstring> KeepToolbarSeparators(const std::vector<std::ws
     return KeepToolbarViewSlots(old_tools,SetToolbarRightFrom(NormalizeToolbarTools(out), ToolbarRightFrom(old_tools)));
 }
 
+// The command row has three drop zones for the command pins, left to right —
+// 0 the space right of 新建 (a row that flows rightwards), 1 the space left of
+// the view controls (packed rightwards against them), 2 the space right of the
+// view controls (packed against the row's right margin). A pin lives in exactly
+// one zone; zone 0 is the default, so only the other two are saved:
+// AppPrefs::toolbar_view_left_tools and AppPrefs::toolbar_view_right_tools hold
+// ids (sets; the row order is the one in toolbar_tools).
+inline constexpr int kToolbarZoneLeft = 0;       // right of 新建
+inline constexpr int kToolbarZoneViewLeft = 1;   // left of 排序/筛选/分组
+inline constexpr int kToolbarZoneViewRight = 2;  // right of 排序/筛选/分组
+
+inline bool ToolbarPinIn(const std::vector<std::wstring>& list, std::wstring_view id) {
+    for (const auto& r : list) if (r == id) return true;
+    return false;
+}
+
+inline int ToolbarPinZone(const std::vector<std::wstring>& view_left, const std::vector<std::wstring>& view_right,
+                          std::wstring_view id) {
+    if (ToolbarPinIn(view_left, id)) return kToolbarZoneViewLeft;
+    if (ToolbarPinIn(view_right, id)) return kToolbarZoneViewRight;
+    return kToolbarZoneLeft;
+}
+
+inline void SetToolbarPinZone(std::vector<std::wstring>& view_left, std::vector<std::wstring>& view_right,
+                              const std::wstring& id, int zone) {
+    if (!IsToolbarTool(id)) return;
+    std::erase_if(view_left, [&](const std::wstring& r) { return r == id; });
+    std::erase_if(view_right, [&](const std::wstring& r) { return r == id; });
+    if (zone == kToolbarZoneViewLeft) view_left.push_back(id);
+    else if (zone == kToolbarZoneViewRight) view_right.push_back(id);
+}
+
+// Bit i: the tool in slot i sits in that zone's list.
+inline uint64_t ToolbarZoneMask(const std::vector<std::wstring>& tools, const std::vector<std::wstring>& list) {
+    uint64_t mask = 0;
+    size_t slot = 0;
+    for (const auto& id : tools) {
+        if (!IsToolbarTool(id)) continue;
+        if (slot < 64 && ToolbarPinIn(list, id)) mask |= uint64_t{1} << slot;
+        ++slot;
+    }
+    return mask;
+}
+
+// Only ids the toolbar holds, each once.
+inline std::vector<std::wstring> NormalizeToolbarZone(const std::vector<std::wstring>& tools,
+                                                      const std::vector<std::wstring>& list) {
+    std::vector<std::wstring> out;
+    for (const auto& id : list) {
+        if (!IsToolbarTool(id) || ToolbarPinIn(out, id)) continue;
+        if (ToolbarPinIn(tools, id)) out.push_back(id);
+    }
+    return out;
+}
+
+// Both saved zones at once: held ids only, no pin in two zones.
+inline void NormalizeToolbarZones(const std::vector<std::wstring>& tools, std::vector<std::wstring>& view_left,
+                                  std::vector<std::wstring>& view_right) {
+    view_left = NormalizeToolbarZone(tools, view_left);
+    view_right = NormalizeToolbarZone(tools, view_right);
+    std::erase_if(view_right, [&](const std::wstring& id) { return ToolbarPinIn(view_left, id); });
+}
+
+// How many of the pins in `mask` sit before slot `slot` (at or past 64: all of
+// them).
+inline int ToolbarPinsBefore(uint64_t mask, int slot) {
+    int n = 0;
+    for (int i = 0; i < 64 && i < slot; ++i) n += static_cast<int>(mask >> i & 1);
+    return n;
+}
+
+// A legacy list: splits the ::right marker out into `right` (every tool that
+// followed it) so the marker can go; those tools are the row's left-of-the-
+// views zone now.
+inline std::vector<std::wstring> TakeToolbarLegacyRight(const std::vector<std::wstring>& tools,
+                                                        std::vector<std::wstring>& right) {
+    std::vector<std::wstring> out;
+    bool after = false;
+    for (const auto& id : tools) {
+        if (id == kToolbarRightGroupId) { after = true; continue; }
+        out.push_back(id);
+        if (after && IsToolbarTool(id) && !ToolbarPinIn(right, id)) right.push_back(id);
+    }
+    return out;
+}
+
+// Drops the tool in slot `from` into the gap in front of slot `gap`; `gap` equal
+// to the number of tools means "after the last one". A drop aims at a gap, not
+// at a tool: taking the pin out first shifts everything right of it one place
+// left, so a move to a later gap asks for one place less. With the plain slot
+// semantics "drop it on that pin" put it *past* the pin instead of in its
+// place, and the pin it was aimed at hopped a slot away from the pointer.
+inline std::vector<std::wstring> MoveToolbarToolToGap(const std::vector<std::wstring>& tools, size_t from, size_t gap) {
+    std::vector<std::wstring> only = ToolbarToolsOnly(tools);
+    if (from >= only.size()) return tools;
+    if (gap > only.size()) gap = only.size();
+    std::wstring id = std::move(only[from]);
+    only.erase(only.begin() + static_cast<std::ptrdiff_t>(from));
+    const size_t at = from < gap ? gap - 1 : gap;
+    only.insert(only.begin() + static_cast<std::ptrdiff_t>(std::min(at, only.size())), std::move(id));
+    return KeepToolbarViewSlots(tools, SetToolbarRightFrom(WithToolbarSeparators(only, ToolbarSeparatorMask(tools)),
+                                                          ToolbarRightFrom(tools)));
+}
+
 // The prototype's default toolbar (a fresh install).
 inline std::vector<std::wstring> DefaultToolbarTools() {
     return {L"cut", L"copy", L"paste", L"rename", L"delete", std::wstring(kToolbarSeparatorId),

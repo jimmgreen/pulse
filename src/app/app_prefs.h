@@ -260,6 +260,9 @@ struct AppPrefs {
     int ui_command_mode = 0;          // 0 full command row, 1 a few commands in the address row, 2 none
     int ui_command_dock = 0;          // 命令栏位置 (full row only): 0 under the address row, 1 above the status bar
     bool ui_toolbar_labels = true;
+    // 设置 › 外观 ›「显示产品图标」: off hides the app icon, the letter mark and
+    // the Pulse name in the title bar, so the tabs start at the far left.
+    bool ui_show_title_brand = true;
     bool ui_status_bar = true;
     bool ui_selection_float = false;  // selection quick actions float at the bottom
     // 圆角: DIP added to the corner radii (0, 4, 8, 12; 专注 4). Saved as ui_radius
@@ -335,6 +338,13 @@ struct AppPrefs {
     // Saved as json toolbar_tools (+ toolbar_tools_v); older prefs had the
     // toolbar_pins mask. A fresh install gets the prototype's default.
     std::vector<std::wstring> toolbar_tools = DefaultToolbarTools();
+    // The command row's other two drop zones (toolbar_tools.h): ids of the pins
+    // that sit left of 排序/筛选/分组 or right of them. A pin in neither is in
+    // the default zone, right of 新建. Saved as json toolbar_view_left_tools /
+    // toolbar_view_right_tools; the legacy ::right marker moves into the left
+    // list when a preferences file is read.
+    std::vector<std::wstring> toolbar_view_left_tools;
+    std::vector<std::wstring> toolbar_view_right_tools;
     // Plugin commands already pinned once for PULSE_COMMAND_TOOLBAR ("native:<pkg>:<cmd>"):
     // a command the user unpinned is not pinned again.
     std::vector<std::wstring> toolbar_suggested;

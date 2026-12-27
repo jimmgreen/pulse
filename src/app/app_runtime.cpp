@@ -4056,6 +4056,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     s.renderer.SetToolbarPrefs(s.appPrefs.toolbar_new_primary, s.appPrefs.toolbar_last_new == 1,
                                static_cast<int>(vm.toolbar_pins.size() + vm.toolbar_apps.size()));
     s.renderer.SetToolbarApps(static_cast<int>(vm.toolbar_pins.size()), drop_mode, vm.toolbar_drop_label);
+    s.renderer.SetTitleBrand(s.appPrefs.ui_show_title_brand);
     uint64_t hidden_pins = 0;
     for (size_t k = 0; k < vm.toolbar_pins.size() && k < 64; ++k)
         if (!vm.toolbar_pins[k].visible) hidden_pins |= uint64_t{1} << k;
@@ -4073,6 +4074,13 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
             separators |= uint64_t{1} << (app_from + k + 1);
     s.renderer.SetToolbarSeparators(drop_mode ? 0 : separators);
     s.renderer.SetToolbarRightFrom(drop_mode ? -1 : app::ToolbarRightFrom(s.appPrefs.toolbar_tools));
+    std::vector<std::wstring> zoned_tools = s.appPrefs.toolbar_tools;
+    const int preview_tool = ToolbarPreviewToolIndex();
+    if (!drop_mode && preview_tool >= 0 && static_cast<size_t>(preview_tool) < app::kToolbarToolCount)
+        zoned_tools.emplace_back(app::kToolbarToolIds[preview_tool]);
+    s.renderer.SetToolbarZones(
+        drop_mode ? 0 : app::ToolbarZoneMask(zoned_tools, s.appPrefs.toolbar_view_left_tools),
+        drop_mode ? 0 : app::ToolbarZoneMask(zoned_tools, s.appPrefs.toolbar_view_right_tools));
     s.renderer.SetToolbarViewSlots(drop_mode ? std::array<int, 3>{-1, -1, -1} : app::ToolbarViewSlots(s.appPrefs.toolbar_tools));
     FillSettingsSearchVm(s, vm);
     if (s.undoHistoryOpen && s.hoverRegion == ui::HitTestResult::UndoHistoryRow && s.hoverControlIndex >= 0 &&
@@ -4295,7 +4303,7 @@ std::wstring TooltipForHover(AppState& s) {
     case R::ToolbarSort: return text(I::SortBy);
     case R::ToolbarGroup: return text(I::GroupBy);
     case R::ToolbarGroupClear: return text(I::GroupClear);
-    case R::ToolbarMore:   // the customize button (T5); silent while its picker is open
+    case R::ToolbarMore:
         return ui::ToolbarPickerOpen() ? std::wstring() : text(I::CustomizeToolbar);
     case R::ToolbarPin: {
         const auto pins = ToolbarPinActions(s);

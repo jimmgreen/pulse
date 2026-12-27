@@ -7412,5 +7412,8 @@
 #define IDS_EJECT_SHOW_OWNERS                                                            8893
 #define IDS_SHORTCUT_PREVIOUS_TAB                                                        8894
 #define IDS_SHORTCUT_NEXT_TAB                                                            8895
+#define IDS_SETTINGS_TITLE_BRAND                                                         8896
+#define IDS_SIDEBAR_MENU_LEFT                                                            8897
+#define IDS_SIDEBAR_MENU_RIGHT                                                           8898
 
 #endif  // PULSE_STRING_IDS_H

@@ -174,6 +174,9 @@ void RunToolbarSelectionAction(AppState& s, int action);
 void RunToolbarAction(AppState& s, bool pin, int index);
 // Pinned toolbar commands (自定义工具栏) in toolbar order, enabled per state.
 std::vector<ui::SelectionChipAction> ToolbarPinActions(AppState& s);
+// Tool currently hovered as an unpinned picker preview, or -1. The renderer
+// appends it to the pin list for the preview and must apply its saved zone too.
+int ToolbarPreviewToolIndex();
 // The New button's main part makes a folder, unless "remember the last
 // type" last saw a text document.
 bool ToolbarNewCreatesFolder(const AppState& s);

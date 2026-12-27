@@ -160,6 +160,37 @@ struct PinMotions {
         degrees = kToggleTurnDeg * (1.0f - e);
         scale = 0.5f + 0.5f * e;
     }
+    // Offset for a control the pin order does not describe — the view group
+    // (排序/筛选/分组). It sits on the row's right anchor, so a pin joining or
+    // leaving the last zone pushes the whole block one step sideways; that used
+    // to happen in a single frame next to app icons that slid. Same 240 ms slide,
+    // but with no index to compare: any movement slides, except while the row is
+    // being resized — the edge moves them then, and sliding would leave them
+    // chasing it a frame behind for as long as the pointer keeps going.
+    float Glide(PinMotion& m, float x, uint64_t now, bool animate, bool allow) {
+        if (!m.placed) {
+            m.placed = true;
+            m.visual = x;
+            return 0.0f;
+        }
+        if (!allow) {
+            m.slide_at = 0;
+            m.visual = x;
+            return 0.0f;
+        }
+        if (primed && animate && !m.slide_at && std::fabs(m.visual - x) > 0.5f) {
+            m.slide_from = m.visual - x;
+            m.slide_at = now ? now : 1;
+        }
+        float off = 0.0f;
+        if (m.slide_at) {
+            const float t = static_cast<float>(now - m.slide_at) / kPinSlideMs;
+            if (t >= 1.0f) m.slide_at = 0;
+            else { off = m.slide_from * (1.0f - motion::EaseOutCubic(t)); moving = true; }
+        }
+        m.visual = x + off;
+        return off;
+    }
 };
 
 // Scales (and turns) what is drawn inside around a centre; no-op at rest.
@@ -188,6 +219,9 @@ struct ToolbarMotion {
     uint64_t folded_born = 0;
     bool animations = true;
     uint64_t animations_checked = 0;
+    // The row's width last frame: the view group only slides at a steady width
+    // (a resize moves it a frame at a time otherwise).
+    float row_width = -1.0f;
 };
 
 ToolbarMotion& ToolbarMotionFor(const void* renderer) {
@@ -1223,10 +1257,9 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
         return kIcons[preset];
     };
     if (layout.overflow.right > layout.overflow.left) {
-        // The customize button (prototype #custBtn, T5): sliders, accent
-        // while the popover is open.
         const bool ov_right = tb_glass && layout.overflow.left >= cmd_split_x;
         if (ov_right) set_tb_zone(cmd_right_theme, cmd_right_m.recommended_veil_alpha);
+        // The single customize entry: sliders, accent while its panel is open.
         const bool open=ToolbarPickerOpen();
         icon_tones_=!open;
         DrawButton(layout.overflow,theme,!plates && IsHovered(vm,HitTestResult::ToolbarMore) ? theme.fill_hover
@@ -1243,7 +1276,9 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
         if (slot.right <= slot.left) continue;
         const SelectionChipAction& pin=vm.toolbar_pins[i];
         const bool split_pin=pin.glyph==kToolbarSplitGlyph;
-        if (first_pin) {
+        // The divider belongs to the first zone's first pin; a pin beside the
+        // view group or in the last zone has no divider of its own.
+        if (first_pin && slot.left < layout.left_pins_end) {
             MakeBrush(dc,theme.stroke_divider,brStrokeDivider_);
             FillRect(dc,brStrokeDivider_.get(),slot.left-7*scale_,slot.top+7*scale_,scale_,18*scale_);
             first_pin=false;
@@ -1392,8 +1427,12 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             const std::wstring count=folded>9 ? L"9+" : std::to_wstring(folded);
             const float h=16*scale_;
             const float w=(count.size()>1 ? 22.0f : 16.0f)*scale_;
-            const D2D1_RECT_F badge=D2D1::RectF(layout.overflow.right-w+3*scale_,layout.overflow.top-2*scale_,
-                                                layout.overflow.right+3*scale_,layout.overflow.top-2*scale_+h);
+            // Keep the count on the customize icon itself: zone 2 pins start
+            // 4 DIP to its right, so a badge overhanging the right edge would
+            // cover the first draggable pin.
+            const float badge_right=layout.overflow.right-1*scale_;
+            const D2D1_RECT_F badge=D2D1::RectF(badge_right-w,layout.overflow.top-1*scale_,
+                                                badge_right,layout.overflow.top-1*scale_+h);
             const AroundCentre pop(dc,D2D1::Point2F((badge.left+badge.right)*0.5f,(badge.top+badge.bottom)*0.5f),s);
             painter_.FillRoundedRect(badge,h*0.5f,theme.accent);
             // The caption box is taller than the pill; let it overhang so the
@@ -1403,6 +1442,21 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
         }
     } else {
         tm.folded=0;
+    }
+    // The view group's slide has to be taken before Sweep: a control touched
+    // after it would be forgotten again every frame and never keep its place.
+    float view_shift = 0.0f;
+    {
+        const float row_width = rect.right - rect.left;
+        const D2D1_RECT_F* anchor = layout.sort.right > layout.sort.left ? &layout.sort
+            : layout.filter.right > layout.filter.left ? &layout.filter
+            : layout.group.right > layout.group.left ? &layout.group : nullptr;
+        if (anchor) {
+            PinMotion& m = tm.pins.Touch(L"v", false, motion_frame_, motion_now_, tm.animations);
+            view_shift = tm.pins.Glide(m, anchor->left, motion_now_, tm.animations,
+                                       tm.row_width > 0.0f && std::fabs(tm.row_width - row_width) < 0.5f);
+        }
+        tm.row_width = row_width;
     }
     tm.pins.Sweep(motion_frame_);
     if (tm.pins.moving) toolbar_moving=true;
@@ -1445,6 +1499,17 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     // in step with its open/close fade.
     const float picker_open=group_wheel_.OpenAmount();
     const bool sort_picker=group_wheel_.IsSortPicker();
+    if (view_shift != 0.0f) {
+        // Drawn where the slide has got to; the hit rectangles stay on the slot,
+        // so a click during the 240 ms still lands on the control (same trade the
+        // pins make while they slide).
+        const auto shifted = [&](const D2D1_RECT_F& r) {
+            return D2D1::RectF(r.left + view_shift, r.top, r.right + view_shift, r.bottom);
+        };
+        layout.sort = shifted(layout.sort);
+        layout.filter = shifted(layout.filter);
+        layout.group = shifted(layout.group);
+    }
     if (tb_glass) set_tb_zone(cmd_right_theme, cmd_right_m.recommended_veil_alpha);
     if (layout.sort.right > layout.sort.left && !InlineCommands())
         command(layout.sort,L"\xE8CB",l10n::StringId::ToolbarSort,HitTestResult::ToolbarSort,true,

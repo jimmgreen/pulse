@@ -7419,3 +7419,6 @@ EjectEndUnavailable	IDS_EJECT_END_UNAVAILABLE	8892	无法安全结束此进程�
 EjectShowOwners	IDS_EJECT_SHOW_OWNERS	8893	查看全部进程	View all processes	檢視全部處理程序
 ShortcutPreviousTab	IDS_SHORTCUT_PREVIOUS_TAB	8894	上一个标签页	Previous Tab	上一個分頁
 ShortcutNextTab	IDS_SHORTCUT_NEXT_TAB	8895	下一个标签页	Next Tab	下一個分頁
+SettingsTitleBrand	IDS_SETTINGS_TITLE_BRAND	8896	显示产品图标	Show product icon
+SidebarMenuLeft	IDS_SIDEBAR_MENU_LEFT	8897	左侧栏	Left sidebar	左側欄
+SidebarMenuRight	IDS_SIDEBAR_MENU_RIGHT	8898	右侧栏	Right sidebar	右側欄

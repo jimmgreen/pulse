@@ -441,6 +441,15 @@ public:
     // The user's separators between pinned tools (bit i: before pin i).
     void SetToolbarViewSlots(std::array<int,3> slots) { pin_view_slots_ = slots; }
     void SetToolbarRightFrom(int slot) { pin_right_from_ = slot; }
+    // The command row's two extra zones (bit i: pin i sits left of / right of
+    // the view controls). Zone 0, right of 新建, is the pins in neither.
+    void SetToolbarZones(uint64_t left_mask, uint64_t right_mask) {
+        pin_view_left_mask_ = left_mask;
+        pin_view_right_mask_ = right_mask;
+    }
+    // 设置 › 外观 ›「显示产品图标」: off hides the title bar's mark, monogram
+    // and product name, so the tabs start at the far left.
+    void SetTitleBrand(bool shown) { show_title_brand_ = shown; }
     void SetToolbarSeparators(uint64_t mask) { pin_separators_ = mask; }
     void SetToolbarHiddenPins(uint64_t mask) { pin_hidden_ = mask; }
     // The pinned actions' names (empty for toggles), for labelled pins in a bottom command row.
@@ -1769,6 +1778,7 @@ private:
     bool navigation_can_forward_ = false;
     mutable float title_brand_width_ = 0.0f;
     mutable bool title_brand_name_ = true;
+    bool show_title_brand_ = true;
     bool search_hidden_ = false;
     int toolbar_group_ = -1;
     bool toolbar_show_sort_ = true;
@@ -1781,6 +1791,8 @@ private:
     int pin_app_from_ = -1;
     std::array<int,3> pin_view_slots_{-1,-1,-1};
     int pin_right_from_ = -1;
+    uint64_t pin_view_left_mask_ = 0;
+    uint64_t pin_view_right_mask_ = 0;
     uint64_t pin_separators_ = 0;
     uint64_t pin_hidden_ = 0;
     std::vector<std::wstring> pin_names_;
