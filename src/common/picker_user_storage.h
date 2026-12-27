@@ -75,8 +75,27 @@ DWORD CheckAncestors(const Path& path, bool file, Drive drive, Attributes attrib
 inline bool SamePath(std::wstring_view requested, std::wstring_view resolved) noexcept {
     try {
         Path left, right;
-        return Parse(requested, left) && Parse(resolved, right) &&
-            CompareStringOrdinal(left.value.c_str(), -1, right.value.c_str(), -1, TRUE) == CSTR_EQUAL;
+        if (!Parse(requested, left) || !Parse(resolved, right)) return false;
+        if (CompareStringOrdinal(left.value.c_str(), -1, right.value.c_str(), -1, TRUE) == CSTR_EQUAL) return true;
+        if (left.unc || !right.unc || GetDriveTypeW(left.root.c_str()) != DRIVE_REMOTE) return false;
+
+        // Some redirectors return UNC names for drive-letter handles but do not
+        // implement WNetGetConnection. Resolve only the drive root, never the
+        // requested suffix: a redirected child must still fail the comparison.
+        std::wstring name(32768, L'\0');
+        HANDLE root = CreateFileW(left.root.c_str(), FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (root == INVALID_HANDLE_VALUE) return false;
+        const DWORD length = GetFinalPathNameByHandleW(root, name.data(), static_cast<DWORD>(name.size()),
+            FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        CloseHandle(root);
+        if (!length || length >= name.size()) return false;
+        Path mapped;
+        if (!Parse(std::wstring_view(name.data(), length), mapped) || !mapped.unc) return false;
+        if (left.value.size() > left.root_length)
+            mapped.value.append(left.value, left.root_length - 1, std::wstring::npos);
+        return CompareStringOrdinal(mapped.value.c_str(), -1, right.value.c_str(), -1, TRUE) == CSTR_EQUAL;
     } catch (...) {
         return false; // Identity cannot be established; callers still close their probe handle.
     }
