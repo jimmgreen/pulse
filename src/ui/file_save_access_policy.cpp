@@ -1,7 +1,7 @@
 #include "file_save_access_policy.h"
+#include "../common/picker_user_storage.h"
 #include <algorithm>
 #include <array>
-#include <cwchar>
 #include <new>
 #include <vector>
 
@@ -73,13 +73,7 @@ DWORD SamePath(HANDLE handle, const std::wstring& path) {
     const DWORD n = GetFinalPathNameByHandleW(handle, name.data(), static_cast<DWORD>(name.size()), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
     if (!n) return GetLastError();
     if (n >= name.size()) return ERROR_FILENAME_EXCED_RANGE;
-    // The handle reports "\\?\C:\..." or "\\?\UNC\server\share\...".
-    std::wstring actual(name.data(), n), expected = path;
-    if (actual.size() >= 8 && _wcsnicmp(actual.c_str(), L"\\\\?\\UNC\\", 8) == 0) actual = L"\\\\" + actual.substr(8);
-    else if (actual.starts_with(L"\\\\?\\")) actual.erase(0, 4);
-    for (auto* text : {&actual, &expected})
-        if (text->size() > 3 && text->back() == L'\\') text->pop_back();
-    return CompareStringOrdinal(actual.c_str(), -1, expected.c_str(), -1, TRUE) == CSTR_EQUAL ? ERROR_SUCCESS : ERROR_NOT_SUPPORTED;
+    return picker_user_storage::SamePath(path, std::wstring_view(name.data(), n)) ? ERROR_SUCCESS : ERROR_NOT_SUPPORTED;
 }
 // Ordinary storage: local, removable and mapped drives, and "\\server\share\..."
 // network shares. Device, extended and stream forms stay unsupported.
