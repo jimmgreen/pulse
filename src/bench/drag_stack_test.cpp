@@ -11,9 +11,11 @@ std::atomic<LONG> pointer_x{};
 std::atomic<HWND> window{};
 std::atomic<LONG> layer_x{};
 std::atomic<int> frames{};
+std::atomic<int> shows{};
 std::atomic<BYTE> layer_alpha{};
 std::atomic<bool> animate{true};
 std::atomic<bool> fail_layer{false};
+std::atomic<bool> hold_layer{false};
 
 BOOL WINAPI TestCursor(POINT* pt) {
     *pt = {pointer_x.load(), 300};
@@ -34,6 +36,11 @@ BOOL WINAPI TestSettings(UINT action, UINT param, PVOID value, UINT flags) {
 BOOL WINAPI TestLayer(HWND hwnd, HDC dst, POINT* pos, SIZE* size, HDC src, POINT* origin,
                       COLORREF key, BLENDFUNCTION* blend, DWORD flags) {
     if (fail_layer) return FALSE;
+    if (hold_layer) {
+        window = hwnd;
+        const auto end = GetTickCount64() + 5000;
+        while (hold_layer && GetTickCount64() < end) Sleep(1);
+    }
     if (!UpdateLayeredWindow(hwnd, dst, pos, size, src, origin, key, blend, flags)) return FALSE;
     layer_x = pos->x;
     layer_alpha = blend->SourceConstantAlpha;
@@ -42,9 +49,13 @@ BOOL WINAPI TestLayer(HWND hwnd, HDC dst, POINT* pos, SIZE* size, HDC src, POINT
     return TRUE;
 }
 
-BOOL WINAPI StayHidden(HWND, int) { return FALSE; }
+BOOL WINAPI StayHidden(HWND, int) {
+    ++shows;
+    return FALSE;
+}
 } // namespace
 
+// As in drag_drop_test_main.cpp, substitute Win32 calls in this test only.
 #define GetCursorPos TestCursor
 #define GetMonitorInfoW TestMonitor
 #define SystemParametersInfoW TestSettings
@@ -82,9 +93,10 @@ pulse::ui::DragVisual* Start(bool animations) {
     animate = animations;
     pointer_x = 500;
     frames = 0;
+    shows = 0;
     window = nullptr;
     auto* visual = pulse::ui::CreateDragStack({L"drag-stack-test.txt"}, false);
-    if (visual && WaitFor([] { return frames.load() > 0; })) return visual;
+    if (visual && WaitFor([] { return frames > 0 && shows > 0; })) return visual;
     if (visual) visual->Finish(DROPEFFECT_NONE, true);
     Check(false, "create a hidden stack and submit the first frame");
     return nullptr;
@@ -137,8 +149,10 @@ void Landing(bool deliver) {
     Check(DragLandingAwaiting(), "the drop can accept rows as soon as Finish returns");
     const RECT row{pointer_x + 160, 100, pointer_x + 300, 130};
     if (!deliver) {
+        pointer_x += 480;
         Check(WaitFor([&] { return !IsWindow(hwnd); }) && !LandDragStack({row}),
               "timeout closes the stack and rejects late rows");
+        Check(layer_x <= start, "timeout gulps at the drop point after the pointer moves away");
         return;
     }
     Check(LandDragStack({row}) && !LandDragStack({row}), "accept rows exactly once");
@@ -158,6 +172,49 @@ void FailedSurface() {
     }
     fail_layer = false;
 }
+
+void FinishDuringFirstFrame() {
+    using namespace pulse::ui;
+    animate = true;
+    window = nullptr;
+    shows = 0;
+    hold_layer = true;
+    auto* visual = CreateDragStack({L"drag-stack-test.txt"}, true);
+    Check(visual && WaitFor([] { return window.load() != nullptr; }), "reach the first layer update");
+    const HWND hwnd = window;
+    if (visual) {
+        ExpectDragLanding();
+        visual->Finish(DROPEFFECT_COPY, false);
+        Check(!DragLandingAwaiting(), "unfinished first frame does not reserve rows");
+    }
+    hold_layer = false;
+    Check(WaitFor([&] { return !IsWindow(hwnd); }) && shows == 0,
+          "release during the first frame never shows a late popup");
+}
+
+void DelayedDrop() {
+    using namespace pulse::ui;
+    auto* visual = Start(false);
+    if (!visual) return;
+    const HWND hwnd = window;
+    ListDropSource source;
+    source.SetVisual(visual);
+    source.SetEscHook([] { return true; });
+    const LONG start = layer_x;
+    Check(source.QueryContinueDrag(TRUE, MK_LBUTTON) == S_OK, "spring-back consumes Esc");
+    pointer_x += 80;
+    Check(WaitFor([&] { return layer_x == start + 80; }), "consumed Esc keeps tracking");
+    Check(source.QueryContinueDrag(FALSE, 0) == DRAGDROP_S_DROP, "release requests a drop");
+    // OLE can spend time in the target's Drop before returning to the source.
+    pointer_x += 160;
+    // Force a frame so the check cannot pass on the stale pre-release image.
+    visual->Effect(DROPEFFECT_NONE);
+    Check(WaitFor([] { return layer_alpha < 180; }) && layer_x == start + 80,
+          "the card stays at the release point while Drop is pending");
+    source.SetVisual(nullptr);
+    visual->Finish(DROPEFFECT_COPY, false);
+    Check(WaitFor([&] { return !IsWindow(hwnd); }), "a delayed drop closes the window");
+}
 } // namespace
 
 int wmain() {
@@ -169,6 +226,8 @@ int wmain() {
     Landing(true);
     Landing(false);
     FailedSurface();
+    FinishDuringFirstFrame();
+    DelayedDrop();
     CoUninitialize();
     return failures ? 1 : 0;
 }

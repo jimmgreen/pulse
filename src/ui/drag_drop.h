@@ -140,6 +140,9 @@ public:
     virtual bool Active() const { return true; }
     // Called from the modal loop on every input change, pointer moves included.
     virtual void Track() = 0;
+    // QueryContinueDrag ended tracking. The target can still be busy in
+    // Drop or DragLeave before we know the final effect in Finish.
+    virtual void StopTracking() {}
     // The effect the current target answered (DROPEFFECT_*).
     virtual void Effect(DWORD effect) = 0;
     virtual void Feedback(const std::wstring& text) { (void)text; }
@@ -160,7 +163,7 @@ bool DragVisualActive();
 // Without an answer the stack gulps on its own after a short wait.
 struct DragLanding;
 void ExpectDragLanding(); // the drop target, before Drop returns
-// Finish publishes the recipient before the target can paint its first rows.
+// Publish the recipient on the source thread before Finish returns.
 std::shared_ptr<DragLanding> TakeDragLandingExpectation(bool can_land);
 bool DragLandingAwaiting();
 bool LandDragStack(const std::vector<RECT>& screen_rects);

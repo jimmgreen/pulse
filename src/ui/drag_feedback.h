@@ -19,14 +19,23 @@ struct DragFeedbackLayout {
     float width = 0;
 };
 
+// Reuse formats across frames on the same factory and scale.
+struct DragFeedbackFormats {
+    IDWriteFactory* factory = nullptr;
+    float scale = 0;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> label, hint;
+};
+
+inline DragFeedbackFormats& CachedDragFeedbackFormats() {
+    thread_local DragFeedbackFormats cached;
+    return cached;
+}
+
 inline DragFeedbackLayout LayoutDragFeedback(IDWriteFactory* factory, std::wstring_view text, float scale, bool blocked = false) {
     DragFeedbackLayout result;
     const auto split = text.find(L'\t');
-    // Laid out on every frame of a drag: the two formats are kept per factory
-    // and scale instead of being created each time.
-    struct Formats { IDWriteFactory* factory = nullptr; float scale = 0; Microsoft::WRL::ComPtr<IDWriteTextFormat> label, hint; };
-    thread_local Formats cached;
-    if (cached.factory != factory || cached.scale != scale) cached = Formats{factory, scale, nullptr, nullptr};
+    auto& cached = CachedDragFeedbackFormats();
+    if (cached.factory != factory || cached.scale != scale) cached = {factory, scale, nullptr, nullptr};
     auto make = [&](std::wstring_view value, float size, auto& layout, float& width) {
         auto& format = size >= 12 ? cached.label : cached.hint;
         if (!format) {

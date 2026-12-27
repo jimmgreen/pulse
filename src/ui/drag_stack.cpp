@@ -33,7 +33,9 @@
 #include <cmath>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #pragma comment(lib, "d2d1.lib")
@@ -175,7 +177,7 @@ struct DragInput {
     bool can_land = false;
     bool finished = false;
     bool cancelled = false;
-    POINT drop{};
+    std::optional<POINT> drop;
     std::shared_ptr<DragLanding> landing;
 
     ~DragInput() { if (changed) CloseHandle(changed); }
@@ -189,6 +191,16 @@ public:
 
     void Track() override {
         if (auto input = input_.lock()) SetEvent(input->changed);
+    }
+
+    void StopTracking() override {
+        POINT drop{};
+        if (!GetCursorPos(&drop)) return;
+        if (auto input = input_.lock()) {
+            std::lock_guard lock(input->mutex);
+            input->drop = drop;
+            SetEvent(input->changed);
+        }
     }
 
     void Feedback(const std::wstring& text) override {
@@ -217,7 +229,7 @@ public:
             input->landing = TakeDragLandingExpectation(
                 input->can_land && !cancelled && effect != DROPEFFECT_NONE);
             input->effect = effect;
-            input->drop = drop;
+            if (!input->drop) input->drop = drop;
             input->cancelled = cancelled;
             input->finished = true;
             SetEvent(input->changed);
@@ -251,7 +263,7 @@ private:
     bool InitSurface();
     void ReleaseSurface();
     void LoadCard(Card& card, const std::wstring& path, float forced_w);
-    void Step(bool force);
+    void Step(POINT pt, bool force);
     void Integrate(float dt, float tx, float ty);
     void Render(float scale, float alpha);
     float FeedbackWidth();
@@ -341,7 +353,7 @@ DragVisual* DragStack::Create(const std::vector<std::wstring>& paths, bool dark)
             std::unique_ptr<Job> job(static_cast<Job*>(data));
             {
                 std::lock_guard lock(job->input->mutex);
-                if (job->input->finished) return;
+                if (job->input->drop) return;
             }
             CallbackMayRunLong(instance);
             if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return;
@@ -368,24 +380,39 @@ DragVisual* DragStack::Create(const std::vector<std::wstring>& paths, bool dark)
 void DragStack::Run(DragInput& input) {
     while (hwnd_) {
         bool force = !shown_;
+        POINT pt = last_pt_;
         if (phase_ == Phase::Live) {
+            GetCursorPos(&pt);
             std::lock_guard lock(input.mutex);
+            if (input.drop) {
+                if (!shown_) return;
+                pt = *input.drop;
+            }
             if (input.finished) {
-                // A quick release during icon loading must not flash a late popup.
-                if (!shown_ || !animate_) return;
+                if (!animate_) return;
                 landing_ = std::move(input.landing);
                 phase_ = input.cancelled ? Phase::FlyBack : landing_ ? Phase::Await : Phase::Gulp;
-                drop_pt_ = input.drop;
+                drop_pt_ = pt;
                 finish_ms_ = NowMs();
                 force = true;
             }
-            input.can_land = animate_;
             force = force || effect_ != input.effect || feedback_ != input.feedback;
             effect_ = input.effect;
             if (force) feedback_ = input.feedback;
         }
-        Step(force);
+        Step(pt, force);
         if (!hwnd_) return;
+        if (!shown_) {
+            // The first layer update may have blocked. Commit to showing
+            // the stack only if the drag is still live after it succeeded.
+            {
+                std::lock_guard lock(input.mutex);
+                if (input.drop) return;
+                input.can_land = animate_;
+            }
+            ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+            shown_ = true;
+        }
 
         // Coalesce normal input via the auto-reset event. The timeout keeps
         // sampling even at rest when OLE stops delivering Track altogether.
@@ -537,6 +564,12 @@ bool DragStack::InitSurface() {
 }
 
 void DragStack::ReleaseSurface() {
+    // Pool threads outlive a drag. Release the badge's thread-local COM
+    // references before CoUninitialize, leaving the UI thread cache alone.
+    if (!snapshot_ && rt_.Get()) {
+        CachedDragFeedbackFormats() = {};
+        if (auto* cache = command_icons::CacheFor(rt_.Get())) cache->Reset();
+    }
     for (auto& c : cards_) {
         c.icon.Reset();
         c.layout.Reset();
@@ -652,11 +685,9 @@ void DragStack::Integrate(float dt, float tx, float ty) {
     }
 }
 
-void DragStack::Step(bool force) {
+void DragStack::Step(POINT pt, bool force) {
     if (!hwnd_ || cards_.empty()) return;
     const double now = NowMs();
-    POINT pt = last_pt_;
-    GetCursorPos(&pt);
     const bool moved = pt.x != last_pt_.x || pt.y != last_pt_.y;
     if (!force && !moved && phase_ == Phase::Live && (settled_ || !animate_)) return;
     if (!force && !moved && now - last_ms_ < 4.0) return;
@@ -670,7 +701,6 @@ void DragStack::Step(bool force) {
             // No rows showed up in time (a slow copy, a conflict prompt).
             phase_ = Phase::Gulp;
             finish_ms_ = now;
-            drop_pt_ = pt;
         }
     }
     float dt = static_cast<float>(std::min(now - last_ms_, 34.0)) / 1000.0f;
@@ -918,14 +948,8 @@ void DragStack::Render(float scale, float alpha) {
     BLENDFUNCTION blend{AC_SRC_OVER, 0, static_cast<BYTE>(std::lround(Clamp01(alpha) * 255.0f)),
                         AC_SRC_ALPHA};
     POINT pos = win_pos;
-    if (!UpdateLayeredWindow(hwnd_, nullptr, &pos, &size, mem_dc_, &src, 0, &blend, ULW_ALPHA)) {
-        if (!shown_) DestroyWindow(hwnd_);
-        return;
-    }
-    if (!shown_) {
-        ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
-        shown_ = true;
-    }
+    if (!UpdateLayeredWindow(hwnd_, nullptr, &pos, &size, mem_dc_, &src, 0, &blend, ULW_ALPHA) && !shown_)
+        DestroyWindow(hwnd_);
 }
 
 #ifdef PULSE_WITH_TEST_HOOKS
@@ -937,7 +961,7 @@ bool DragStack::SaveReference(const std::vector<std::wstring>& paths,bool dark,D
     stack.snapshot_scale_=std::clamp(dpi_scale,1.0f,2.5f);
     POINT origin{};
     GetCursorPos(&origin);
-    if(!stack.Init(paths,dark,paths.size(),origin) || !stack.wic_.Get())return false;
+    if (!stack.Init(paths, dark, paths.size(), origin) || !stack.wic_.Get()) return false;
     stack.effect_=effect;stack.feedback_=text;
     for(size_t i=0;i<stack.cards_.size();++i) {
         stack.cards_[i].x=stack.cards_[0].x+static_cast<float>(i)*5*stack.s_;

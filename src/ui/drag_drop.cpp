@@ -1040,9 +1040,13 @@ HRESULT ListDropSource::QueryContinueDrag(BOOL escape_pressed, DWORD key_state) 
     if (escape_pressed) {
         if (esc_hook_ && esc_hook_()) return S_OK; // target consumed Esc (spring-back)
         cancelled_ = true;
+        if (visual_) visual_->StopTracking();
         return DRAGDROP_S_CANCEL;
     }
-    if (!(key_state & (MK_LBUTTON | MK_RBUTTON))) return DRAGDROP_S_DROP;
+    if (!(key_state & (MK_LBUTTON | MK_RBUTTON))) {
+        if (visual_) visual_->StopTracking();
+        return DRAGDROP_S_DROP;
+    }
     return S_OK;
 }
 
