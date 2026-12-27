@@ -3323,7 +3323,7 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
             return 0;
         }
         if (hit.region == ui::HitTestResult::ToolbarMore) {
-            ShowToolbarCustomize(*s, 0);
+            ShowToolbarMore(*s);
             return 0;
         }
         if (hit.region == ui::HitTestResult::PaneViewButton) {
