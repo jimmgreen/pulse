@@ -9024,4 +9024,42 @@ void ToggleLayoutSheet(AppState& s) {
                              std::move(cb));
 }
 
+// 左上角收起图标的右键菜单：侧栏 固定 / 浮起 / 隐藏、左右位置和竖排标签。
+void ShowSidebarToggleMenu(AppState& s, POINT screen_pt) {
+    if (!EnsureMenu(s)) return;
+    enum : int { kDocked = 35404, kFloating, kHidden, kLeft, kRight, kVerticalTabs };
+    std::vector<ui::FluentMenuItem> items;
+    const auto check = [&items](int command, l10n::StringId text, bool on) {
+        ui::FluentMenuItem item;
+        item.command = command;
+        item.text = l10n::Get(text);
+        item.checked = on;
+        // The menu has one check column: current choice or enabled toggle both
+        // use the same left glyph (no radio dot, switch or second indicator).
+        if (on) item.glyph = L"\xE73E";
+        items.push_back(std::move(item));
+    };
+    check(kDocked, l10n::StringId::LayoutSegDocked, s.appPrefs.ui_sidebar_mode == 0);
+    check(kFloating, l10n::StringId::LayoutSegFloating, s.appPrefs.ui_sidebar_mode == 1);
+    check(kHidden, l10n::StringId::LayoutSegHidden, s.appPrefs.ui_sidebar_mode == 2);
+    items.back().separator_after = true;
+    check(kLeft, l10n::StringId::SidebarMenuLeft, s.appPrefs.ui_sidebar_side == 0);
+    check(kRight, l10n::StringId::SidebarMenuRight, s.appPrefs.ui_sidebar_side == 1);
+    items.back().separator_after = true;
+    check(kVerticalTabs, l10n::StringId::SettingsVerticalTabs, s.appPrefs.vertical_tabs);
+
+    const int command = s.menu->TrackPopup(screen_pt, std::move(items));
+    if (command >= kDocked && command <= kHidden) {
+        SetSidebarMode(s, command - kDocked);
+        return;
+    }
+    if (command == kLeft || command == kRight) {
+        SetLayoutSegment(s, ui::LayoutPanelSegment::Sidebar, command == kRight ? 1 : 0);
+        return;
+    }
+    if (command == kVerticalTabs) s.appPrefs.vertical_tabs = !s.appPrefs.vertical_tabs;
+    else return;
+    CommitUiLayout(s, app::SettingsEffect::None);
+}
+
 } // namespace pulse

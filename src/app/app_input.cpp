@@ -18,6 +18,7 @@
 #include "extension_store_actions.h"
 #include "folder_alias.h"
 #include "app_wall_hint.h"
+#include "sidebar_toggle_menu.h"
 #include "app_vfs_ops.h"
 #include "arrival_select.h"
 #include "pane_column_input.h"
@@ -4305,6 +4306,11 @@ LRESULT HandleRButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         }
         POINT sp{ mx, my };
         ClientToScreen(hwnd, &sp);
+        // The top-left fold button: 显示产品图标.
+        if (hit.region == ui::HitTestResult::SidebarToggle) {
+            ShowSidebarToggleMenu(*s, sp);
+            return 0;
+        }
         // Toolbar selection chip: the same Pulse item menu as a right-clicked row.
         if (hit.region == ui::HitTestResult::ToolbarSelAction) {
             // 1.0.63: the chip's own menu (move, remove, 显示数量, 自定义选中区…);
