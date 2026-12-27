@@ -4074,9 +4074,13 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
             separators |= uint64_t{1} << (app_from + k + 1);
     s.renderer.SetToolbarSeparators(drop_mode ? 0 : separators);
     s.renderer.SetToolbarRightFrom(drop_mode ? -1 : app::ToolbarRightFrom(s.appPrefs.toolbar_tools));
+    std::vector<std::wstring> zoned_tools = s.appPrefs.toolbar_tools;
+    const int preview_tool = ToolbarPreviewToolIndex();
+    if (!drop_mode && preview_tool >= 0 && static_cast<size_t>(preview_tool) < app::kToolbarToolCount)
+        zoned_tools.emplace_back(app::kToolbarToolIds[preview_tool]);
     s.renderer.SetToolbarZones(
-        drop_mode ? 0 : app::ToolbarZoneMask(s.appPrefs.toolbar_tools, s.appPrefs.toolbar_view_left_tools),
-        drop_mode ? 0 : app::ToolbarZoneMask(s.appPrefs.toolbar_tools, s.appPrefs.toolbar_view_right_tools));
+        drop_mode ? 0 : app::ToolbarZoneMask(zoned_tools, s.appPrefs.toolbar_view_left_tools),
+        drop_mode ? 0 : app::ToolbarZoneMask(zoned_tools, s.appPrefs.toolbar_view_right_tools));
     s.renderer.SetToolbarViewSlots(drop_mode ? std::array<int, 3>{-1, -1, -1} : app::ToolbarViewSlots(s.appPrefs.toolbar_tools));
     FillSettingsSearchVm(s, vm);
     if (s.undoHistoryOpen && s.hoverRegion == ui::HitTestResult::UndoHistoryRow && s.hoverControlIndex >= 0 &&

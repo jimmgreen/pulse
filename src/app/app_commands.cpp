@@ -5961,6 +5961,8 @@ void PushToolbarPinDrag(AppState& s) {
 }
 }
 
+int ToolbarPreviewToolIndex() { return g_toolbar_preview; }
+
 std::vector<ui::SelectionChipAction> ToolbarPinActions(AppState& s) {
     std::vector<ui::SelectionChipAction> out;
     const app::Tab* tab = ActiveTab(s);

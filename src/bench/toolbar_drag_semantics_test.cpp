@@ -128,6 +128,13 @@ int main() {
             "the zone mask puts bit i on the pin in slot i");
         check(app::ToolbarZoneMask(tools, std::vector<std::wstring>{L"cut", L"rename"}) == 0x9u,
             "the zone mask handles more than one pin");
+
+        // A picker preview appends an unpinned tool to the visible pin list.
+        // Its retained zone entry must mark that appended slot, so the dashed
+        // preview lands where re-pinning the tool will put it.
+        const std::vector<std::wstring> preview{L"cut", L"copy", L"paste", L"rename"};
+        check(app::ToolbarZoneMask(preview, std::vector<std::wstring>{L"rename"}) == 0x8u,
+            "an appended preview keeps the zone it will return to when pinned");
     }
 
     std::printf("[%s] toolbar drag semantics: %d cases, failures=%d\n", failures ? "FAIL" : "PASS", cases, failures);
