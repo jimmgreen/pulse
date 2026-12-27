@@ -230,14 +230,41 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
         far_span = far_span_of(far_first);
     }
     if (zones_shown) view_end = row_right-far_span-8*scale;
-    // sort_width: measured "icon + label + chevron" width (0 = legacy 88 DIP).
-    float sort_w = !sort_shown ? 0.0f
-        : available >= 700*scale ? (sort_width > 0.0f ? sort_width : 88*scale) : 32*scale;
-    // filter_width: measured "icon + label" width (0 = legacy 88 DIP); kept above the
-    // 60 DIP icon-only threshold. Expanding grows the field to the left.
-    float filter_base = !filter_shown ? 0.0f : available >= 700*scale
+    const int apps_from = (pin_options.app_from > 0 && pin_options.app_from < pin_total)
+        ? pin_options.app_from : pin_total;
+    const float chip_w = chip_span > 0.0f && !overflow ? std::max(0.0f, chip_span - 23.0f*scale) : 0.0f;
+    const float sort_label_w = sort_shown ? (sort_width > 0.0f ? sort_width : 88*scale) : 0.0f;
+    const float filter_label_w = filter_shown
         ? (filter_width > 0.0f ? (filter_width <= 32*scale ? filter_width : std::max(filter_width, 64*scale))
-                               : 88*scale) : 32*scale;
+                              : 88*scale) : 0.0f;
+    // Labels are the lowest-priority use of width. Decide them before folding
+    // pins: if every pin/app fits with labels, labels stay; otherwise labels
+    // collapse first and the pins get the freed room. Using the width threshold
+    // alone here made pin counts non-monotonic at 700 DIP: pins had already
+    // folded while labels were wide, then reappeared when labels became icons.
+    float pinned_width = 0.0f;
+    int pinned_n = 0;
+    for (int i = 0; i < pin_total; ++i) {
+        if (pin_options.hidden >> i & 1) continue;
+        const float w = pin_options.widths[static_cast<size_t>(i)] > 0.0f
+            ? pin_options.widths[static_cast<size_t>(i)] : pin_w;
+        pinned_width += w + (pinned_n > 0 ? 4.0f*scale : 0.0f);
+        if (pinned_n > 0 && (pin_options.separators >> i & 1)) pinned_width += pin_divider;
+        ++pinned_n;
+    }
+    const int view_n = (sort_label_w > 0.0f ? 1 : 0) + (filter_label_w > 0.0f ? 1 : 0) +
+                       (group_width > 0.0f ? 1 : 0);
+    const float labels_block = sort_label_w + filter_label_w + (group_width > 0.0f ? group_width : 0.0f) +
+                               (view_n > 1 ? static_cast<float>(view_n - 1)*6.0f*scale : 0.0f);
+    const float content_with_labels = 13.0f*scale + pinned_width +
+        (pinned_n > 0 ? 8.0f*scale : 0.0f) + (chip_w > 0.0f ? chip_w + 8.0f*scale : 0.0f) +
+        10.0f*scale + labels_block + 8.0f*scale + pin_w + 8.0f*scale;
+    const bool show_view_labels = !filter_open && available >= 700.0f*scale &&
+        out.create.right + content_with_labels <= row_right;
+    // Measured labelled widths, or icon-only when the row must give up labels
+    // before it starts folding pinned commands.
+    float sort_w = show_view_labels ? sort_label_w : (sort_shown ? 32.0f*scale : 0.0f);
+    float filter_base = show_view_labels ? filter_label_w : (filter_shown ? 32.0f*scale : 0.0f);
     float group_w = group_width;
     // Priority collapse when the labels do not fit: icon-only sort / filter
     // first, then a narrower group chip (never below its icon).
@@ -288,11 +315,8 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
         cluster_right = std::max(cluster_right, rects[i]->right);
     }
     out.view_zone_right = cluster_right;
-    const int apps_from = (pin_options.app_from > 0 && pin_options.app_from < pin_total)
-        ? pin_options.app_from : pin_total;
     // The selection chip sits between the pinned apps and the view controls.
     // A wider chip pushes only the apps left; 排序/筛选/分组 never move.
-    const float chip_w = chip_span > 0.0f && !overflow ? std::max(0.0f, chip_span - 23.0f*scale) : 0.0f;
     float dock_right = cluster_left - 10.0f*scale;
     if (chip_w > 0.0f) {
         out.chip_edge = dock_right;
@@ -300,7 +324,7 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
         dock_right -= chip_w + 8.0f*scale;
     }
     float app_span = 0.0f;
-    if (!drop_mode && apps_from > 0 && apps_from < pin_total) {
+    if (!drop_mode && zones_shown && apps_from > 0 && apps_from < pin_total) {
         int n = 0;
         for (int i = apps_from; i < pin_total; ++i) {
             if (pin_options.hidden >> i & 1) continue;
@@ -370,7 +394,7 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
         float px = out.create.right + 13.0f*scale;   // 13 DIP after 新建 (a divider at 6)
         if (drop_mode && pin_options.label_width > 0.0f) {
             const float all = pin_options.label_width + 4*scale + static_cast<float>(count)*pin_step;
-            if (px+all+8*scale+view_min <= left_bound) {
+            if (px+all+8*scale <= left_bound) {
                 out.pin_label = {px,command_top,px+pin_options.label_width,command_bottom};
                 px = out.pin_label.right + 4*scale;
                 left_end = px + 4*scale;
@@ -380,7 +404,7 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
             for(int view:pin_options.view_order) {
                 if(view<0 || view>=3 || !left_view[view] || std::min(pin_options.view_slots[view],count)!=slot)continue;
                 const float w=left_width[view];
-                if(px+w+8*scale+view_min>left_bound)continue;
+                if(px+w+8*scale>left_bound)continue;
                 left_rects[view]={px,command_top,px+w,command_bottom};
                 px+=w+6*scale;left_end=px+8*scale;
             }
@@ -395,7 +419,7 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
                 const float w = pin_options.widths[static_cast<size_t>(i)];
                 need += (w > 0.0f ? w : 30*scale) + 4*scale + ((pin_options.separators >> i & 1) ? 9*scale : 0.0f);
             }
-            labels = px + need + 8*scale + view_min <= left_bound;
+            labels = px + need + 8*scale <= left_bound;
         }
         bool pending_divider = false;
         bool placed_pin = false;
@@ -411,7 +435,7 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
             const float lead = (placed_pin && gap && i == pin_options.app_from) || divider ? pin_divider : 0.0f;
             const float pw = labels && pin_options.widths[static_cast<size_t>(i)] > 0.0f
                 ? pin_options.widths[static_cast<size_t>(i)] : pin_w;
-            if (px+lead+pw+8*scale+view_min > left_bound) break;
+            if (px+lead+pw+8*scale > left_bound) break;
             px += lead;
             if (divider) out.pin_dividers |= uint64_t{1} << i;
             out.pins[i] = {px,command_top,px+pw,command_bottom};
