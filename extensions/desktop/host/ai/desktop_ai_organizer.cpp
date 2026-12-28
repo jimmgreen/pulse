@@ -463,6 +463,7 @@ constexpr ProviderDef kProviders[] = {
     {"openrouter", L"OpenRouter", L"https://openrouter.ai/api/v1",                            true},
     {"gemini",     L"Gemini",     L"https://generativelanguage.googleapis.com/v1beta/openai", true},
     {"claude",     L"Claude",     L"https://api.anthropic.com/v1",                            true},
+    {"trustedrouter", L"TrustedRouter", L"https://api.trustedrouter.com/v1",                  true},
 };
 
 constexpr wchar_t kMimoTokenPlanUrl[] = L"https://token-plan-cn.xiaomimimo.com/v1";
@@ -682,10 +683,10 @@ std::string ThinkingSuppressionFieldJson(std::string_view service_id, std::strin
         return {};
     }
 
-    if (service_id == "openrouter") {
+    if (service_id == "openrouter" || service_id == "trustedrouter") {
         if (m.starts_with("deepseek") || m.starts_with("qwen3") || m.starts_with("glm-4.") ||
             m.starts_with("glm-5") || m.starts_with("kimi-k2.") || m.starts_with("gemini-2.5-flash")) {
-            return ",\"reasoning\":{\"enabled\":false}";
+            return service_id == "openrouter" ? ",\"reasoning\":{\"enabled\":false}" : ",\"reasoning_effort\":\"none\"";
         }
         return {};
     }
@@ -2076,6 +2077,7 @@ void RunAiSessionWorker(std::shared_ptr<AiOrganizeSession::Impl> impl,
             headers += L"x-api-key: " + api_key + L"\r\nanthropic-version: 2023-06-01\r\n";
         }
     }
+    if (EqualsIgnoreCaseW(url.host, L"api.trustedrouter.com")) headers += L"X-Title: Pulse\r\n";
     WipeWideString(api_key);
     ScopedWideSecretWipe headers_wipe{headers};
 

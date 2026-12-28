@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace pulse::app::ai {
@@ -88,6 +89,14 @@ struct ModelProbe {
     std::string error_message;
 };
 ModelProbe ProbeModelService(ModelEndpoint endpoint);
+
+// What GET {base}/models asks of a host. TrustedRouter's list is public, so
+// it goes out without the key, and it also holds image, video and embedding
+// models, so Pulse asks for the ones that answer in text.
+std::wstring ModelListPath(std::wstring_view host, const std::wstring& base_path);
+std::wstring ModelListHeaders(std::wstring_view host, const std::wstring& key);
+// X-Title: Pulse for TrustedRouter; empty for every other host.
+std::wstring AppTitleHeader(std::wstring_view host);
 
 // Parses citations/annotations from a single SSE JSON payload (OpenRouter/OpenAI
 // annotations, Perplexity citations, Qwen search_info, Zhipu web_search) into

@@ -20,7 +20,7 @@ namespace {
 constexpr UINT_PTR kRefreshTimer = 0x4155;            // 'AU'
 constexpr uint64_t kDay = 24ull * 3600 * 10000000;    // FILETIME units
 constexpr uint64_t kRetryMs = 10 * 60 * 1000;
-constexpr size_t kMaxModels = 500;
+constexpr size_t kMaxModels = 2000;                   // a router lists many hundreds
 constexpr size_t kMaxId = 200;
 constexpr char kOfficialUrl[] = "https://api.deepseek.com";
 const std::vector<std::string> kOfficial = {"deepseek-flash", "deepseek-v4-pro"};
@@ -98,7 +98,7 @@ void Load() {
     if (file == INVALID_HANDLE_VALUE) return;
     std::string data;
     LARGE_INTEGER size{};
-    if (GetFileSizeEx(file, &size) && size.QuadPart > 0 && size.QuadPart < 256 * 1024) {
+    if (GetFileSizeEx(file, &size) && size.QuadPart > 0 && size.QuadPart < 1024 * 1024) {
         data.resize(static_cast<size_t>(size.QuadPart));
         DWORD read = 0;
         if (!ReadFile(file, data.data(), static_cast<DWORD>(data.size()), &read, nullptr) || read != data.size())

@@ -32,6 +32,8 @@ const std::vector<Provider> kProviders = {
     {"gemini", L"https://generativelanguage.googleapis.com/v1beta/openai", L"https://aistudio.google.com/apikey",
      true, false, true},
     {"claude", L"https://api.anthropic.com/v1", L"https://console.anthropic.com/settings/keys", true, true, true},
+    {"trustedrouter", L"https://api.trustedrouter.com/v1",
+     L"https://trustedrouter.com/console/api-keys?utm_source=pulse", true, false, true},
 };
 
 // 小米 MiMo's Token Plan (tp- keys) has its own host.
@@ -199,7 +201,8 @@ ThinkSpec OllamaModel(std::string_view m) {
     return NoThinking();
 }
 
-// A custom address (a relay) or OpenRouter: by the maker the name shows.
+// A custom address (a relay), OpenRouter or TrustedRouter: by the maker the
+// name shows.
 ThinkSpec ByName(std::string_view m) {
     if (Starts(m, "deepseek")) return DeepSeekModel(m);
     if (Starts(m, "gpt-") || (m.size() >= 2 && m[0] == 'o' && m[1] >= '0' && m[1] <= '9')) return OpenAiModel(m);
@@ -240,6 +243,7 @@ std::wstring ProviderName(const Provider& p) {
     if (id == "silicon") return l10n::Get(I::ProvSilicon);
     if (id == "openai") return L"OpenAI";
     if (id == "openrouter") return L"OpenRouter";
+    if (id == "trustedrouter") return L"TrustedRouter";
     if (id == "ollama") return L"Ollama";
     if (id == "gemini") return L"Gemini";
     if (id == "claude") return L"Claude";
@@ -256,7 +260,7 @@ std::wstring ProviderSub(const Provider& p) {
     if (id == "mimo") return l10n::Get(I::ProvSubMimo);
     if (id == "silicon") return L"SiliconCloud";
     if (id == "openai" || id == "gemini" || id == "claude") return l10n::Get(I::ProvSubProxy);
-    if (id == "openrouter") return l10n::Get(I::ProvSubOpenRouter);
+    if (id == "openrouter" || id == "trustedrouter") return l10n::Get(I::ProvSubOpenRouter);
     if (id == "ollama") return l10n::Get(I::ProvSubOllama);
     return l10n::Get(I::ProvSubCustom);
 }
@@ -296,6 +300,14 @@ ThinkSpec ModelThinking(const Provider& p, std::string_view model) {
         if (t.Adjustable()) {
             t.wire = ThinkWire::Reasoning;
             t.off_value = nullptr;
+        }
+        return t;
+    }
+    if (id == "trustedrouter") {   // reasoning_effort for every maker's models; none is off
+        ThinkSpec t = ByName(m);
+        if (t.Adjustable()) {
+            t.wire = ThinkWire::Effort;
+            t.off_value = "none";
         }
         return t;
     }
