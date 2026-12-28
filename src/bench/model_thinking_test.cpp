@@ -50,7 +50,7 @@ int main() {
     {
         int first = 0;
         for (const Provider& p : Providers()) first += p.more ? 0 : 1;
-        Check(first == 10 && Providers().size() == 13, "10 tiles + 3 under 更多");
+        Check(first == 10 && Providers().size() == 14, "10 tiles + 4 under 更多");
         Check(std::string_view(Providers()[5].id) == "mimo", "mimo after 豆包");
     }
 
@@ -98,6 +98,13 @@ int main() {
               Spec("openrouter", "openai/gpt-5.5").wire == ThinkWire::Reasoning,
           "openrouter: the model's levels, reasoning field");
     Check(Spec("openrouter", "anthropic/claude-sonnet-4.5").kind == ThinkKind::None, "openrouter unknown: none");
+    Check(KnownProvider("trustedrouter") && ProviderName(ProviderById("trustedrouter")) == L"TrustedRouter" &&
+              ProviderById("trustedrouter").more,
+          "trustedrouter: a known service, under more");
+    Check(LevelsAre(Spec("trustedrouter", "openai/gpt-5.5"), {L::Off, L::Low, L::Medium, L::High, L::XHigh}) &&
+              Spec("trustedrouter", "z-ai/glm-4.7").wire == ThinkWire::Effort,
+          "trustedrouter: the model's levels, reasoning_effort field");
+    Check(Spec("trustedrouter", "trustedrouter/auto").kind == ThinkKind::None, "trustedrouter unknown: none");
     Check(Spec("custom", "deepseek-v4-pro").count == 4, "custom: by name");
     Check(Spec("custom", "my-model").kind == ThinkKind::None, "custom unknown: none");
     Check(Spec("deepseek", "").kind == ThinkKind::None, "no model: none");
@@ -151,6 +158,11 @@ int main() {
               "openrouter: reasoning.effort");
         Check(Has(Body("openrouter", "deepseek/deepseek-v4-pro", L::Off), R"("reasoning":{"enabled":false})"),
               "openrouter off: reasoning.enabled false");
+        const std::string tr = Body("trustedrouter", "deepseek/deepseek-v4-pro", L::High);
+        Check(Has(tr, R"("reasoning_effort":"high")") && !Has(tr, "thinking"), "trustedrouter: reasoning_effort only");
+        const std::string tr_off = Body("trustedrouter", "z-ai/glm-4.7", L::Off);
+        Check(Has(tr_off, R"("reasoning_effort":"none")") && !Has(tr_off, "thinking"),
+              "trustedrouter off: reasoning_effort none");
         Check(Body("claude", "claude-sonnet-4-5", L::High) == R"({"model":"claude-sonnet-4-5"})", "claude: nothing");
     }
 

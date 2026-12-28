@@ -18,6 +18,7 @@ int ProviderLogoResource(std::string_view id) {
         {"openai", IDR_PROVIDER_OPENAI_SVG},     {"openrouter", IDR_PROVIDER_OPENROUTER_SVG},
         {"ollama", IDR_PROVIDER_OLLAMA_SVG},     {"gemini", IDR_PROVIDER_GEMINI_SVG},
         {"claude", IDR_PROVIDER_CLAUDE_SVG},     {"mimo", IDR_PROVIDER_MIMO_SVG},
+        {"trustedrouter", IDR_PROVIDER_TRUSTEDROUTER_SVG},
     };
     for (const Entry& e : kLogos)
         if (id == e.id) return e.resource;

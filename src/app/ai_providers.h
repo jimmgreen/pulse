@@ -76,8 +76,8 @@ void ProvidersChanged();
 // left without one): sent as the bearer token, which such services ignore.
 inline constexpr wchar_t kNoKeyPlaceholder[] = L"none";
 
-// The thinking `model` has on service p. A custom service, OpenRouter and the
-// hubs (百炼, 硅基流动, Ollama) go by the model's name; an id nothing matches
+// The thinking `model` has on service p. A custom service, OpenRouter,
+// TrustedRouter and the hubs (百炼, 硅基流动, Ollama) go by the model's name; an id nothing matches
 // gets None, so no field is sent that the service could refuse.
 ThinkSpec ModelThinking(const Provider& p, std::string_view model);
 // The level of `spec` nearest the preference: the same one, else the closer

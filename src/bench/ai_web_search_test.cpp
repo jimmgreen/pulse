@@ -136,6 +136,13 @@ void TestProviderNativeSearchAndCitations() {
     Check(SupportsNativeWebSearch(ProviderById("openrouter"), "deepseek/deepseek-chat"), "openrouter supports native search");
     Check(SupportsNativeWebSearch(ProviderById("zhipu"), "glm-4.7"), "zhipu glm-4.7 supports native search");
     Check(!SupportsNativeWebSearch(ProviderById("deepseek"), "deepseek-flash"), "deepseek has no native search field");
+    {
+        json::Value body = json::Value::Object();
+        Check(KnownProvider("trustedrouter") &&
+                  !AddNativeWebSearch(ProviderById("trustedrouter"), "deepseek/deepseek-chat", body) &&
+                  json::Serialize(body) == "{}",
+              "trustedrouter: Pulse's own search, no plugins field");
+    }
 
     {
         json::Value body = json::Value::Object();
@@ -197,6 +204,25 @@ void TestProviderNativeSearchAndCitations() {
           "ai_settings web_search boolean compat");
 }
 
+// GET /models and X-Title for each host.
+void TestServiceRequests() {
+    const std::wstring key = L"test-key";
+    const std::wstring_view tr = L"api.trustedrouter.com";
+    Check(ModelListPath(tr, L"/v1") == L"/v1/models?output_modalities=text", "trustedrouter lists its text models");
+    Check(ModelListHeaders(tr, key) == L"Accept: application/json\r\nX-Title: Pulse\r\n",
+          "trustedrouter's public list gets no key");
+    Check(AppTitleHeader(L"API.TrustedRouter.com") == L"X-Title: Pulse\r\n", "trustedrouter gets X-Title: Pulse");
+    Check(ModelListPath(L"openrouter.ai", L"/api/v1") == L"/api/v1/models", "openrouter list path unchanged");
+    Check(ModelListHeaders(L"openrouter.ai", key) == L"Accept: application/json\r\nAuthorization: Bearer test-key\r\n",
+          "openrouter list headers unchanged");
+    Check(ModelListHeaders(L"api.anthropic.com", key) ==
+              L"Accept: application/json\r\nAuthorization: Bearer test-key\r\n"
+              L"x-api-key: test-key\r\nanthropic-version: 2023-06-01\r\n",
+          "anthropic list headers unchanged");
+    Check(AppTitleHeader(L"openrouter.ai").empty() && AppTitleHeader(L"api.trustedrouter.com.example").empty(),
+          "no X-Title for any other host");
+}
+
 void TestLiveNetwork() {
     std::atomic<bool> cancelled{false};
 
@@ -246,6 +272,7 @@ int main(int argc, char** argv) {
     TestUrlValidation();
     TestHtmlParsing();
     TestProviderNativeSearchAndCitations();
+    TestServiceRequests();
     if (run_live) TestLiveNetwork();
 
     std::printf("Summary: %d passed, %d failed\n", g_pass, g_fail);

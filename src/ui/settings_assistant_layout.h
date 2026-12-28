@@ -241,8 +241,13 @@ inline float LayoutSettingsAssistant(SettingsLayout& l, const WindowViewModel& v
             const float lw = button_w(asst_text::T(I::AsstMore)) - 16.0f * s;
             o.more_label = D2D1::RectF(left + pad, y, left + pad + lw, y + 30.0f * s);
             float cx = o.more_label.right + 8.0f * s;
+            const float chips_left = cx;
             for (size_t i = static_cast<size_t>(first); i < v.tiles.size(); ++i) {
                 const float w = button_w(v.tiles[i].name) + 20.0f * s;
+                if (cx > chips_left && cx + w > right - pad) {   // a narrow page: the next line
+                    cx = chips_left;
+                    y += 38.0f * s;
+                }
                 o.more.push_back(D2D1::RectF(cx, y, cx + w, y + 30.0f * s));
                 cx += w + 8.0f * s;
             }

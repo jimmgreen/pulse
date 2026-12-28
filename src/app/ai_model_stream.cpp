@@ -77,6 +77,10 @@ bool Crack(const std::wstring& base, Url& url) {
     return !url.host.empty();
 }
 
+bool IsTrustedRouter(std::wstring_view host) {
+    return _wcsicmp(std::wstring(host).c_str(), L"api.trustedrouter.com") == 0;
+}
+
 // One tool call while its pieces stream in.
 struct ToolAcc {
     std::string id, name, arguments;
@@ -294,7 +298,7 @@ void Run(std::shared_ptr<ModelStream::Shared> sh, ModelEndpoint endpoint, std::s
     if (endpoint.anthropic) {
         headers += L"x-api-key: " + endpoint.key + L"\r\nanthropic-version: 2023-06-01\r\n";
     } else {
-        headers += L"Authorization: Bearer " + endpoint.key + L"\r\n";
+        headers += L"Authorization: Bearer " + endpoint.key + L"\r\n" + AppTitleHeader(url.host);
     }
     SecureZeroMemory(endpoint.key.data(), endpoint.key.size() * sizeof(wchar_t));
     const BOOL sent = WinHttpSendRequest(request, headers.c_str(), static_cast<DWORD>(headers.size()), body.data(),
@@ -411,6 +415,25 @@ bool ModelStream::Ended() const {
     return shared_->events.empty();
 }
 
+std::wstring AppTitleHeader(std::wstring_view host) {
+    return IsTrustedRouter(host) ? L"X-Title: Pulse\r\n" : L"";
+}
+
+std::wstring ModelListPath(std::wstring_view host, const std::wstring& base_path) {
+    return base_path + (IsTrustedRouter(host) ? L"/models?output_modalities=text" : L"/models");
+}
+
+std::wstring ModelListHeaders(std::wstring_view host, const std::wstring& key) {
+    std::wstring headers = L"Accept: application/json\r\n";
+    if (IsTrustedRouter(host)) return headers + AppTitleHeader(host);
+    headers += L"Authorization: Bearer " + key + L"\r\n";
+    // Anthropic lists its models only to its own key header (chat takes the bearer).
+    const std::wstring_view anthropic = L"api.anthropic.com";
+    if (host.size() >= anthropic.size() && host.substr(host.size() - anthropic.size()) == anthropic)
+        headers += L"x-api-key: " + key + L"\r\nanthropic-version: 2023-06-01\r\n";
+    return headers;
+}
+
 ModelProbe ProbeModelService(ModelEndpoint endpoint) {
     ModelProbe probe;
     const ULONGLONG started = GetTickCount64();
@@ -435,7 +458,7 @@ ModelProbe ProbeModelService(ModelEndpoint endpoint) {
     }
     WinHttpSetTimeouts(session.value, 8000, 10000, 10000, 15000);
     Handle connection(WinHttpConnect(session.value, url.host.c_str(), url.port, 0));
-    const std::wstring path = url.path + L"/models";
+    const std::wstring path = ModelListPath(url.host, url.path);
     Handle request(connection.value ? WinHttpOpenRequest(connection.value, L"GET", path.c_str(), nullptr,
                                                          WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                                          url.secure ? WINHTTP_FLAG_SECURE : 0)
@@ -444,12 +467,7 @@ ModelProbe ProbeModelService(ModelEndpoint endpoint) {
         probe.win32_error = GetLastError();
         return probe;
     }
-    std::wstring headers = L"Accept: application/json\r\nAuthorization: Bearer " + endpoint.key + L"\r\n";
-    // Anthropic lists its models only to its own key header (chat takes the bearer).
-    const std::wstring anthropic = L"api.anthropic.com";
-    if (url.host.size() >= anthropic.size() &&
-        url.host.compare(url.host.size() - anthropic.size(), anthropic.size(), anthropic) == 0)
-        headers += L"x-api-key: " + endpoint.key + L"\r\nanthropic-version: 2023-06-01\r\n";
+    std::wstring headers = ModelListHeaders(url.host, endpoint.key);
     const BOOL sent = WinHttpSendRequest(request.value, headers.c_str(), static_cast<DWORD>(headers.size()),
                                          WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
     SecureZeroMemory(headers.data(), headers.size() * sizeof(wchar_t));
@@ -465,7 +483,7 @@ ModelProbe ProbeModelService(ModelEndpoint endpoint) {
     for (;;) {
         DWORD read = 0;
         if (!WinHttpReadData(request.value, buffer.data(), static_cast<DWORD>(buffer.size()), &read) || read == 0) break;
-        // OpenRouter's list (descriptions, prices …) runs to megabytes.
+        // A router's list (descriptions, prices …) runs to megabytes.
         if (body.size() < 16 * 1024 * 1024) body.append(buffer.data(), read);
     }
     probe.http_status = static_cast<int>(status);
