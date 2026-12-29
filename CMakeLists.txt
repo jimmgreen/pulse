@@ -512,6 +512,7 @@ target_link_libraries(pulse_dialogs_test PRIVATE uuid pulse_fs_watch pulse_runti
 # Conflict dialog: hovering a cut-off path shows it whole (#55).
 add_executable(pulse_conflict_dialog_test
     src/ui/fluent_menu.cpp src/ui/native_menu_surface.cpp src/ui/edit_host.cpp src/ui/window_material.cpp
+    src/app/frame_pump.cpp
     src/bench/conflict_dialog_test.cpp
     src/bench/localization_test.rc
     src/ui/file_operation_dialog.cpp

@@ -16,6 +16,8 @@
 #include <string>
 #include <vector>
 
+namespace pulse::app { class FramePump; }
+
 namespace pulse::ui {
 
 struct FileOperationCallbacks {
@@ -106,11 +108,10 @@ private:
     // Shrinks into the status pill, then hides; the task keeps running.
     void HideToStatus(bool after_success = false);
     POINT StatusZoomOrigin() const;
-    void DropBackdropForZoom(bool suppress_shadow);
     void EndZoom();
     void FinishHideToStatus();
     void FinishShowFromStatus();
-    void SyncSuccessDismiss(ULONGLONG now);
+    void SyncSuccessDismiss();
     bool TickSuccessDismiss(ULONGLONG now);
     bool Shown() const;
     void CreateCardFormats();
@@ -119,6 +120,9 @@ private:
     void ShowMoreMenu();
     bool SampleGraph(ULONGLONG now);
     bool NeedsContinuousAnimation() const;
+    void AdvanceDisplayPercent();
+    bool DisplayPercentMoving() const;
+    bool ProgressAnimationPending() const;
     void SyncRenderTimer();
     void InvalidateProgress();
     bool progress_paint_pending_ = false;
@@ -149,6 +153,17 @@ private:
     ULONGLONG status_update_tick_ = 0;
     bool presentation_minimized_ = false;
     UINT render_timer_ms_ = 0;
+    // Progress easing follows the compositor clock while it moves. The old
+    // 16 ms WM_TIMER quantised to ~32 Hz on a 15.6 ms system tick.
+    std::unique_ptr<pulse::app::FramePump> frame_pump_;
+    // The engine reports progress at its own cadence (80 ms notifications).
+    // The card animates this display value toward the reported target, so the
+    // bar moves continuously at the compositor's frame rate instead of stepping
+    // once per notification. The engine status itself is never delayed.
+    float display_stage_ = 0.0f;
+    float display_percent_ = 0.0f;
+    float display_target_percent_ = 0.0f;
+    uint64_t display_percent_tick_ = 0;  // motion::NowMs
     uint64_t last_rendered_elapsed_sec_ = UINT64_MAX;
     uint64_t paint_task_id_ = 0;
     uint64_t paint_count_ = 0;
@@ -158,6 +173,7 @@ private:
     // Speed graph: x is progress when the task
     // reports a percentage, otherwise sample order.
     ops::OpSpeedGraph graph_;
+    ULONGLONG graph_tip_started_ = 0;
     void SyncGraph();
     ULONGLONG task_start_tick_ = 0;
     ULONGLONG task_end_tick_ = 0;
@@ -184,6 +200,7 @@ private:
     // empty, and the main window's frame pump keeps it busy while a task
     // runs, so Update (every UI tick) also ends a zoom that is due.
     ULONGLONG zoom_until_ = 0;
+    void ScheduleZoom(UINT duration);
     void TickZoom();
     ComPtr<IDWriteTextFormat> pct_format_;
     ComPtr<IDWriteTextFormat> unit_format_;

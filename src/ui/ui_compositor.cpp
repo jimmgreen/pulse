@@ -17,6 +17,7 @@
 #include <shlobj.h>
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <mutex>
@@ -745,6 +746,7 @@ bool Compositor::ResizeSwapChainTo(int width, int height) {
     full_next_ = true;
     frameCopy_.reset();
     held_.reset();
+    framePresented_ = false;
     targetBitmap_.reset();
     dc_->SetTarget(nullptr);
     // D3D11 destroys released views lazily: the ones D2D made on the back
@@ -833,6 +835,7 @@ void Compositor::HibernateHiddenSurface() noexcept {
     TrimIdleTextCaches();
     frameCopy_.reset();
     held_.reset();
+    framePresented_ = false;
     if (!hwnd_ || IsWindowVisible(hwnd_) || !swapChain_.get() || !dc_.get()) return;
     if (!hibernated_ && (backing_width_ > 1 || backing_height_ > 1 || width_ > 1 || height_ > 1)) {
         if (ResizeSwapChainTo(1, 1)) {
@@ -949,6 +952,88 @@ bool Compositor::PlayZoom(float origin_x, float origin_y, bool opening, double d
     return SUCCEEDED(CommitCompositionHr());
 }
 
+namespace {
+// Sample an arbitrary monotone easing callback into cubic Hermite segments.
+// IDCompositionAnimation only accepts polynomial segments, so approximating
+// the application's cubic-bezier curve keeps the same visual timing without a
+// per-frame timer on the UI thread.
+bool BuildEasedCurve(IDCompositionDevice* device, float from, float to, double duration,
+                     Compositor::ZoomEase ease, ComPtr<IDCompositionAnimation>& out) {
+    if (!device || !ease || duration <= 0.0) return false;
+    if (FAILED(device->CreateAnimation(&out)) || !out.get()) return false;
+    constexpr int kSegments = 24;
+    const double segment = duration / kSegments;
+    const auto value_at = [&](double time) {
+        const float progress = static_cast<float>(std::clamp(time / duration, 0.0, 1.0));
+        return static_cast<double>(from) + (static_cast<double>(to) - from) * ease(progress);
+    };
+    const auto slope_at = [&](double time) {
+        const double h = segment * 0.25;
+        const double a = (std::max)(0.0, time - h);
+        const double b = (std::min)(duration, time + h);
+        return (value_at(b) - value_at(a)) / (b - a);
+    };
+    for (int i = 0; i < kSegments; ++i) {
+        const double t0 = i * segment;
+        const double t1 = (i + 1) * segment;
+        const double v0 = value_at(t0);
+        const double v1 = value_at(t1);
+        const double delta = v1 - v0;
+        // A segment straddling the opacity hold can overshoot 1.0. Keep
+        // both Hermite tangents within the monotone cubic bounds.
+        const double limit = 3.0 * delta / segment;
+        const auto bounded_slope = [&](double time) {
+            return std::clamp(slope_at(time), (std::min)(0.0, limit), (std::max)(0.0, limit));
+        };
+        const double m0 = bounded_slope(t0);
+        const double m1 = bounded_slope(t1);
+        const double c1 = m0;
+        const double c2 = (3.0 * delta - 2.0 * m0 * segment - m1 * segment) / (segment * segment);
+        const double c3 = (-2.0 * delta + m0 * segment + m1 * segment) /
+            (segment * segment * segment);
+        if (FAILED(out->AddCubic(t0, static_cast<float>(v0), static_cast<float>(c1),
+                                 static_cast<float>(c2), static_cast<float>(c3)))) {
+            return false;
+        }
+    }
+    return SUCCEEDED(out->End(duration, to));
+}
+} // namespace
+
+bool Compositor::PlayZoomEased(float origin_x, float origin_y, float from_scale, float to_scale,
+                               float from_opacity, float to_opacity, double duration_s,
+                               ZoomEase scale_ease, ZoomEase opacity_ease) {
+    IDCompositionVisual* target = rootVisual_.get() ? rootVisual_.get() : compositionVisual_.get();
+    if (!compositionDevice_.get() || !target || duration_s <= 0.0 ||
+        !scale_ease || !opacity_ease || !std::isfinite(origin_x) || !std::isfinite(origin_y))
+        return false;
+    ComPtr<IDCompositionScaleTransform> scale;
+    ComPtr<IDCompositionEffectGroup> effect;
+    ComPtr<IDCompositionAnimation> scale_curve;
+    ComPtr<IDCompositionAnimation> opacity_curve;
+    if (FAILED(compositionDevice_->CreateScaleTransform(&scale)) || !scale.get() ||
+        FAILED(compositionDevice_->CreateEffectGroup(&effect)) || !effect.get() ||
+        !BuildEasedCurve(compositionDevice_.get(), from_scale, to_scale, duration_s, scale_ease,
+                         scale_curve) ||
+        !BuildEasedCurve(compositionDevice_.get(), from_opacity, to_opacity, duration_s, opacity_ease,
+                         opacity_curve)) {
+        ClearZoom();
+        return false;
+    }
+    // The pivot lies beyond the pill because the card retains a nonzero
+    // final scale. Clamping it to the surface makes the flight fall short.
+    if (FAILED(scale->SetCenterX(origin_x)) || FAILED(scale->SetCenterY(origin_y)))
+        return false;
+    if (FAILED(scale->SetScaleX(scale_curve.get())) || FAILED(scale->SetScaleY(scale_curve.get())) ||
+        FAILED(effect->SetOpacity(opacity_curve.get())) || FAILED(target->SetTransform(scale.get())) ||
+        FAILED(target->SetEffect(effect.get()))) {
+        ClearZoom();
+        return false;
+    }
+    dcomp_dirty_ = true;
+    return SUCCEEDED(CommitCompositionHr());
+}
+
 void Compositor::ClearZoom() {
     IDCompositionVisual* target = rootVisual_.get() ? rootVisual_.get() : compositionVisual_.get();
     if (!compositionDevice_.get() || !target) return;
@@ -956,6 +1041,11 @@ void Compositor::ClearZoom() {
     target->SetEffect(nullptr);
     dcomp_dirty_ = true;
     CommitCompositionHr();
+}
+
+bool Compositor::FrameStatistics(DCOMPOSITION_FRAME_STATISTICS* stats) const {
+    if (!compositionDevice_.get() || !stats) return false;
+    return SUCCEEDED(compositionDevice_->GetFrameStatistics(stats));
 }
 
 namespace {
@@ -1107,6 +1197,24 @@ bool Compositor::RestoreForeground() {
            SUCCEEDED(CommitCompositionHr());
 }
 
+bool Compositor::HoldTargetFrame() {
+    held_.reset();
+    if (!dc_.get() || !targetBitmap_.get()) return false;
+    const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+        targetBitmap_->GetPixelFormat(), 96.0f, 96.0f);
+    if (FAILED(dc_->CreateBitmap(targetBitmap_->GetPixelSize(), nullptr, 0, &props, &held_)) ||
+        FAILED(held_->CopyFromBitmap(nullptr, targetBitmap_.get(), nullptr))) {
+        held_.reset();
+        return false;
+    }
+    return true;
+}
+
+bool Compositor::HoldCurrentFrame() {
+    if (!framePresented_) return false;
+    return HoldTargetFrame();
+}
+
 HRESULT Compositor::Present(const RECT* dirty, bool skip_frame_copy) {
     return PresentDirtyRects(dirty, dirty ? 1u : 0u, skip_frame_copy);
 }
@@ -1154,14 +1262,7 @@ HRESULT Compositor::PresentDirtyRects(const RECT* dirty_rects, UINT count, bool 
     PULSE_PICKER_TRACE_POINT("copy-frame-after");
     if (captureNext_) {
         captureNext_ = false;
-        held_.reset();
-        if (dc_.get() && targetBitmap_.get()) {
-            const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
-                targetBitmap_->GetPixelFormat(), 96.0f, 96.0f);
-            if (SUCCEEDED(dc_->CreateBitmap(targetBitmap_->GetPixelSize(), nullptr, 0, &props, &held_)) &&
-                FAILED(held_->CopyFromBitmap(nullptr, targetBitmap_.get(), nullptr)))
-                held_.reset();
-        }
+        HoldTargetFrame();
     }
     if (!FrameDumpDir().empty() && hwnd_) {
         std::wstring tag;
@@ -1229,6 +1330,7 @@ HRESULT Compositor::PresentDirtyRects(const RECT* dirty_rects, UINT count, bool 
             return hr;
         }
     }
+    framePresented_ = true;
     return present_status;
 }
 

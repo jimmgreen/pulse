@@ -622,8 +622,31 @@ public:
     // The operation pill as last drawn (client px; empty when not shown), and
     // its pop when the operation card lands in it.
     D2D1_RECT_F TaskPillRect() const { return task_pill_rect_; }
+    POINT TaskPillCenter() const {
+        const auto& r = task_pill_rect_;
+        return POINT{std::lround((r.left + r.right) * 0.5f),
+                     std::lround((r.top + r.bottom) * 0.5f)};
+    }
+    // Eased display value for the pill's 0..100 progress. The engine keeps its
+    // 80 ms notification cadence; this only smooths what is painted.
+    bool TaskPillProgressMoving() const { return task_pill_progress_moving_; }
+    bool TaskPillProgressOnly() const { return task_pill_progress_moving_ && !task_pill_pop_at_; }
+    // The pill owns a local repaint while either its eased progress or its
+    // completion pop is changing. Both are confined to the pill card.
+    bool TaskPillAnimating() const {
+        return task_pill_rect_.right > task_pill_rect_.left &&
+               (task_pill_progress_moving_ || task_pill_pop_at_ != 0);
+    }
+    LONG TaskPillDamagePad() const {
+        return static_cast<LONG>(std::ceil((task_pill_pop_at_ ? 32.0f : 4.0f) * scale_));
+    }
+    bool TaskPillDamageOnly(const RECT& damage_px) const;
+    void RenderTaskPillOnly(const WindowViewModel& vm, const D2D1_RECT_F& full, const Theme& theme);
     void PopTaskPill() {
-        if (motion::SystemAnimationsEnabled()) task_pill_pop_at_ = GetTickCount64();
+        if (motion::SystemAnimationsEnabled()) {
+            task_pill_landing_ = true;
+            task_pill_pop_at_ = motion::NowMs();
+        }
     }
     // Highlight glides and copy confirmations (ui_motion.h). True while another
     // frame is needed; false once everything has settled, so idle stays idle.
@@ -668,7 +691,8 @@ public:
         for (const auto& m : link_pill_motion_) active = active || m.Active(motion_now);
         // The completed summary stays readable for 12 seconds, but that is
         // a deadline, not 12 seconds of animation. Only the pop needs frames.
-        active = active || (task_pill_pop_at_ != 0 && now - task_pill_pop_at_ < kTaskPillPopMs + 40);
+        if (TaskPillAnimating() && (task_pill_progress_moving_ ||
+            motion_now - task_pill_pop_at_ < TaskPillPopMs() + 40)) active = true;
         bool ticked = false;
         if (copy_feedback_.Tick(now)) ticked = true;
         if (group_wheel_.Tick(motion_now)) ticked = true;
@@ -2089,13 +2113,27 @@ private:
     bool task_pill_spinning_ = false;
     bool task_pill_animate_ = true;
     ULONGLONG task_pill_done_at_ = 0;
-    ULONGLONG task_pill_pop_at_ = 0;     // finish pop
-    static constexpr ULONGLONG kTaskPillPopMs = 400;
+    uint64_t task_pill_pop_at_ = 0;     // finish pop, motion::NowMs
+    bool task_pill_landing_ = false;
+    ULONGLONG TaskPillPopMs() const { return task_pill_landing_ ? 200 : 400; }
     // Completed operations collapse to a persistent icon after 12 seconds.
     static constexpr ULONGLONG kTaskPillActionsMs = 12000;
     ULONGLONG task_pill_hold_ms_ = kTaskPillDoneMs;
     D2D1_RECT_F task_pill_rect_{};
+    D2D1_RECT_F task_pill_area_{};      // layout area last used, centered on resolved cy
+    D2D1_RECT_F task_pill_full_{};      // frame rect last used for layout
+    Theme task_pill_theme_{};           // resolved zone/glass theme last used
+    bool task_pill_floating_ = false;
+    bool task_pill_glass_active_ = false;
+    float task_pill_veil_ = 0.0f;
+    bool task_pill_cache_valid_ = false;
     D2D1_RECT_F task_action_rects_[3]{};   // as last drawn; empty = not offered
+    uint64_t task_pill_progress_task_ = 0;
+    float pill_stage_ = 0.0f;
+    float task_pill_display_progress_ = -1.0f;
+    float task_pill_target_progress_ = -1.0f;
+    uint64_t task_pill_progress_tick_ = 0;  // motion::NowMs, not GetTickCount64
+    bool task_pill_progress_moving_ = false;
     mutable ColumnAutoWidths auto_widths_{};
     mutable float auto_widths_scale_ = -1.0f;
     mutable std::wstring auto_widths_language_;

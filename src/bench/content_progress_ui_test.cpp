@@ -11,7 +11,9 @@
 #include "operation_flight_probe.inc"
 #include "pane_layout_probe.inc"
 #include "title_layout_probe.inc"
+#ifdef PULSE_WITH_TEST_HOOKS
 #include "drag_reference_probe.inc"
+#endif
 
 int RunContentProgressUiTest(int argc, char** argv) {
     using namespace pulse;
@@ -46,9 +48,11 @@ int RunContentProgressUiTest(int argc, char** argv) {
     if (GetEnvironmentVariableW(L"PULSE_TEST_PANE_LAYOUT", nullptr, 0)) return RunPaneLayoutProbe(s);
     if (GetEnvironmentVariableW(L"PULSE_TEST_OPERATION_FLIGHT", nullptr, 0)) return RunOperationFlightProbe(s);
     if (argc > 1 && std::string_view(argv[1]) == "--history-reference-only") return RunHistoryReferenceProbe(s);
+#ifdef PULSE_WITH_TEST_HOOKS
     if (argc > 1 && std::string_view(argv[1]) == "--drag-reference-only") {
         return RunDragReferenceProbe(s);
     }
+#endif
     tab->current_path=app::MakeSearchPath(L"content:季度预算");
     tab->view_mode=ui::ViewMode::Details;
     auto store=std::make_shared<index::ContentResultStore>(nullptr,0);

@@ -1,5 +1,6 @@
 // frame_pump.cpp - see frame_pump.h.
 #include "frame_pump.h"
+#include "display_cadence.h"
 #include "../ui/glass_display_rate.h"
 #include <algorithm>
 #include <dwmapi.h>
@@ -79,12 +80,14 @@ void FramePump::Run() {
     // Frame timing matters more than throughput here; the work per wake-up
     // is one PostMessage.
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    DisplayCadence cadence;
     while (!stop_.load()) {
         if (!armed_.load(std::memory_order_relaxed)) {
+            cadence = {};
             WaitForSingleObject(wake_, INFINITE);
             continue;
         }
-        WaitForFrame();
+        WaitForFrame(cadence);
         if (stop_.load() || !armed_.load(std::memory_order_relaxed)) continue;
         if (!posted_.exchange(true, std::memory_order_acq_rel) &&
             !PostMessageW(hwnd_, message_, 0, 0)) {
@@ -93,7 +96,7 @@ void FramePump::Run() {
     }
 }
 
-void FramePump::WaitForFrame() {
+void FramePump::WaitForFrame(DisplayCadence& cadence) {
     LARGE_INTEGER now{};
     for (;;) {
         bool paced = false;
@@ -109,7 +112,8 @@ void FramePump::WaitForFrame() {
                          static_cast<double>(qpc_frequency_);
         // A failed or early-returning compositor clock must not busy-loop.
         // Keep the low-rate guard, without clipping 360/480 Hz ticks to 4 ms.
-        const double period_ms = 1000.0 / ui::WindowDisplayRate(hwnd_);
+        const unsigned hz = ui::WindowDisplayRate(hwnd_);
+        const double period_ms = 1000.0 / hz;
         const double floor_ms = paced ? (std::min)(4.0, period_ms * 0.84) : period_ms;
         if (last_frame_ != 0 && elapsed < floor_ms) {
             SleepMs(floor_ms - elapsed);
@@ -121,9 +125,17 @@ void FramePump::WaitForFrame() {
         // time so an Arm in between takes effect on the next tick. Half a
         // millisecond of slack keeps a 30 fps request on every other 60 Hz tick.
         const double min_ms = min_frame_us_.load(std::memory_order_relaxed) / 1000.0;
-        if (last_frame_ == 0 || min_ms <= 0.0 || elapsed + 0.5 >= min_ms ||
-            stop_.load() || !armed_.load(std::memory_order_relaxed)) {
-            break;
+        if (stop_.load() || !armed_.load(std::memory_order_relaxed)) return;
+        if (last_frame_ == 0 || elapsed + 0.5 >= min_ms) {
+            if (!paced || min_ms > period_ms) {
+                cadence = {};
+                break;
+            }
+            if (cadence.Accept(now.QuadPart * 1000.0 / qpc_frequency_, hz)) break;
+            // A rejected tick must still advance the guard against a broken
+            // clock returning immediately.
+            last_frame_ = now.QuadPart;
+            continue;
         }
         if (!paced) SleepMs(min_ms - elapsed);
     }

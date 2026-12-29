@@ -1,7 +1,10 @@
+#include "operation_smoothing.h"
 #include "local_menu_glass_link.h"
 #include "file_operation_progress_state.h"
 #include "../common/windows_compat.h"
 #include "file_operation_dialog.h"
+#include "../app/frame_pump.h"
+#include "glass_display_rate.h"
 #include "../ops/operation_presentation.h"
 #include "../common/localization.h"
 #include "../common/text_format.h"
@@ -46,6 +49,15 @@ void SettleWindowDpi(HWND hwnd, HWND owner, float scale, UINT dpi) {
     GetWindowRect(hwnd, &placed);
     pulse::ui::CenterOwnedWindow(hwnd, owner, placed.right - placed.left, placed.bottom - placed.top);
 }
+
+// The flight captures the card's client surface, not the DWM frame/shadow.
+RECT ClientScreenRect(HWND hwnd) {
+    RECT client{};
+    if (!hwnd || !GetClientRect(hwnd, &client)) return RECT{};
+    POINT origin{0, 0};
+    ClientToScreen(hwnd, &origin);
+    return RECT{origin.x, origin.y, origin.x + client.right, origin.y + client.bottom};
+}
 } // namespace
 
 namespace pulse::ui {
@@ -80,6 +92,7 @@ constexpr wchar_t kLockedClass[] = L"PulseLockedItemWindow";
 constexpr UINT_PTR kRenderTimer = 1;
 constexpr UINT_PTR kZoomTimer = 7;
 constexpr UINT kProgressPaint = WM_APP + 0x264;
+constexpr UINT kProgressFrameMessage = WM_APP + 0x4F;
 // Progress window (DIPs). The footer
 // stays anchored to the bottom edge; everything above it is laid out from the
 // top: title 8, route 34, percent 58, graph 110–174, rows 182–218.
@@ -2985,11 +2998,20 @@ bool FileOperationWindow::Create(HWND owner, FileOperationCallbacks callbacks) {
         WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX,
         origin.x, origin.y, width, height, owner_, nullptr,
         wc.hInstance, this);
+    if (hwnd_) {
+        flight_.Prepare(owner_, width, height);
+        frame_pump_ = std::make_unique<pulse::app::FramePump>();
+        frame_pump_->Start(hwnd_, kProgressFrameMessage);
+    }
     return hwnd_ != nullptr;
 }
 
 void FileOperationWindow::Destroy() {
-    flight_.Stop();
+    if (frame_pump_) {
+        frame_pump_->Stop();
+        frame_pump_.reset();
+    }
+    flight_.Shutdown();
     closing_ = opening_ = false;
     success_dismiss_at_ = 0;
     success_hiding_task_.reset();
@@ -3238,7 +3260,9 @@ void FileOperationWindow::Update(const ops::OpStatus& incoming) {
         pending_locate_task_ = 0;
         EndZoom();
     }
-    TickZoom();
+    // Status notifications are independent of frame ticks. In particular,
+    // never resample a layered window twice in one display interval.
+    if (!flight_.Active() || flight_.GpuActive()) TickZoom();
     const bool new_task = status.task_id != status_.task_id;
     const ULONGLONG now = GetTickCount64();
     if (!new_task && status.active && status_.active) {
@@ -3300,6 +3324,18 @@ void FileOperationWindow::Update(const ops::OpStatus& incoming) {
         presented.external_outcome != status_.external_outcome ||
         presented.external_note != status_.external_note;
     status_ = presented;
+    if (new_task || !status_.active) graph_tip_started_ = 0;
+    const float target_percent = OperationDisplayPercent(status_);
+    if (new_task || display_percent_tick_ == 0) {
+        display_stage_ = display_percent_ = target_percent;
+        display_target_percent_ = target_percent;
+        display_percent_tick_ = motion::NowMs();
+    } else {
+        // A retry can restart a task's progress; follow it immediately instead
+        // of animating the bar backwards.
+        if (target_percent + 0.5f < display_percent_) display_stage_ = display_percent_ = target_percent;
+        display_target_percent_ = target_percent;
+    }
     if (new_task) {
         graph_.Reset();
         SyncGraph();   // a card built late starts with the run so far
@@ -3327,8 +3363,8 @@ void FileOperationWindow::Update(const ops::OpStatus& incoming) {
         SyncGraph();
         graph_.Complete();
     }
-    SyncSuccessDismiss(now);
-    if (hwnd_ && TickSuccessDismiss(now)) return;
+    SyncSuccessDismiss();
+    if (hwnd_ && TickSuccessDismiss(motion::NowMs())) return;
     if (succeeded && !was_succeeded && auto_close_ && locate_after_ &&
         hwnd_ && !Shown() && callbacks_.locate_results) {
         if (closing_) pending_locate_task_ = status_.task_id;
@@ -3373,18 +3409,25 @@ void FileOperationWindow::Show(bool activate, bool from_status) {
     if (!was_visible) SyncGraph();
     flight_activate_ = activate;
     if (zoom) {
-        DropBackdropForZoom(true);
-        Render();
-        RECT full{};
-        GetWindowRect(hwnd_, &full);
+        // The card already presented its content. Reuse that target instead
+        // of a synchronous Render()/Lumatext pass on the restore path; only
+        // fall back to a fresh frame when the surface was recreated/resized.
+        const bool held = flight_.GpuPrepared() && compositor_.HoldCurrentFrame();
+        if (!held) {
+            compositor_.CaptureNextFrame();
+            Render();
+        }
+        const RECT full = ClientScreenRect(hwnd_);
         POINT anchor = StatusZoomOrigin();
         ClientToScreen(hwnd_, &anchor);
-        if (flight_.Start(compositor_, owner_, full, anchor, true, kShowZoomMs,
+        const bool started = flight_.Start(compositor_, owner_, full, anchor, true, kShowZoomMs,
                           (IsHighContrast() ? MakeHighContrastTheme() : MakeTheme(dark_, accent_)).bg,
-                          had_flight ? &initial : nullptr, initial_alpha)) {
+                          had_flight ? &initial : nullptr, initial_alpha);
+        compositor_.ReleaseHeldFrame();
+        compositor_.CancelCaptureNextFrame();
+        if (started) {
             opening_ = true;
-            zoom_until_ = GetTickCount64() + kShowZoomMs;
-            SetTimer(hwnd_, kZoomTimer, 16, nullptr);
+            ScheduleZoom(kShowZoomMs);
             return;
         }
     }
@@ -3405,36 +3448,8 @@ POINT FileOperationWindow::StatusZoomOrigin() const {
     return point;
 }
 
-// The DWM backdrop does not follow the DComp zoom: drop it and paint the card
-// opaque so it moves as one piece; the frame extended over the client area
-// would otherwise stay behind as a blank sheet.
-void FileOperationWindow::DropBackdropForZoom(bool suppress_shadow) {
-    const BOOL no_transitions = TRUE;
-    DwmSetWindowAttribute(hwnd_, DWMWA_TRANSITIONS_FORCEDISABLED, &no_transitions, sizeof(no_transitions));
-    // Windows 11 draws the sizing frame of a WS_THICKFRAME window as a full-size
-    // sheet with a shadow that stays behind the shrinking card: no sizing
-    // frame while the zoom runs (EndZoom puts it back).
-    const LONG_PTR style = GetWindowLongPtrW(hwnd_, GWL_STYLE);
-    if (style & WS_THICKFRAME) {
-        SetWindowLongPtrW(hwnd_, GWL_STYLE, style & ~static_cast<LONG_PTR>(WS_THICKFRAME));
-        SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE |
-                     SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
-    }
-    const DWMNCRENDERINGPOLICY no_frame = DWMNCRP_DISABLED;
-    DwmSetWindowAttribute(hwnd_, DWMWA_NCRENDERING_POLICY, &no_frame, sizeof(no_frame));
-    // DWMWCP_ROUND (ApplyBackdrop) also gives the popup Windows 11's shadow.
-    const DWORD square = DWMWCP_DONOTROUND;
-    DwmSetWindowAttribute(hwnd_, DWMWA_WINDOW_CORNER_PREFERENCE, &square, sizeof(square));
-    const DWORD none = DWMSBT_NONE;
-    DwmSetWindowAttribute(hwnd_, DWMWA_SYSTEMBACKDROP_TYPE, &none, sizeof(none));
-    const MARGINS flat{ 0, 0, 0, 0 };
-    DwmExtendFrameIntoClientArea(hwnd_, &flat);
-    backdrop_enabled_ = false;
-    // Windows 10's shadow window would stay full size; it comes back on hide.
-    if (suppress_shadow) pulse::ui::SuppressWindowShadow(hwnd_);
-}
-
 void FileOperationWindow::EndZoom() {
+    if (frame_pump_) frame_pump_->Disarm();
     flight_.Stop();
     closing_ = false;
     opening_ = false;
@@ -3442,19 +3457,10 @@ void FileOperationWindow::EndZoom() {
     if (!hwnd_) return;
     KillTimer(hwnd_, kZoomTimer);
     compositor_.ClearZoom();
-    const BOOL transitions = FALSE;
-    DwmSetWindowAttribute(hwnd_, DWMWA_TRANSITIONS_FORCEDISABLED, &transitions, sizeof(transitions));
-    const LONG_PTR style = GetWindowLongPtrW(hwnd_, GWL_STYLE);
-    if (!(style & WS_THICKFRAME)) {
-        SetWindowLongPtrW(hwnd_, GWL_STYLE, style | WS_THICKFRAME);
-        SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE |
-                     SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
-    }
-    // ApplyBackdrop turns it off again where Pulse draws its own corners.
-    const DWMNCRENDERINGPOLICY frame = DWMNCRP_USEWINDOWSTYLE;
-    DwmSetWindowAttribute(hwnd_, DWMWA_NCRENDERING_POLICY, &frame, sizeof(frame));
-    ApplyWindowTheme();
-    InvalidateRect(hwnd_, nullptr, FALSE);
+    // The card keeps its normal frame/backdrop throughout the flight now: the
+    // overlay carries the client surface, so landing no longer needs a
+    // synchronous DWM style/frame switch or a full-window repaint.
+    if (IsWindowVisible(hwnd_)) InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 void FileOperationWindow::HideToStatus(bool after_success) {
@@ -3472,27 +3478,53 @@ void FileOperationWindow::HideToStatus(bool after_success) {
         return;
     }
     KillTimer(hwnd_, kRenderTimer);
-    DropBackdropForZoom(true);
-    Render();
-    RECT full{};
-    GetWindowRect(hwnd_, &full);
+    // Capture the already presented GPU frame as a D2D bitmap (no readback);
+    // the overlay draws it once and DirectComposition animates scale/opacity.
+    // Do not synchronously re-render the card on the click path.
+    const bool held = flight_.GpuPrepared() && compositor_.HoldCurrentFrame();
+    if (!held) {
+        compositor_.CaptureNextFrame();
+        Render();
+    }
+    const RECT full = ClientScreenRect(hwnd_);
     POINT anchor = StatusZoomOrigin();
     ClientToScreen(hwnd_, &anchor);
     closing_ = true;
-    if (!flight_.Start(compositor_, owner_, full, anchor, false, kHideZoomMs,
+    const bool started = flight_.Start(compositor_, owner_, full, anchor, false, kHideZoomMs,
                        (IsHighContrast() ? MakeHighContrastTheme() : MakeTheme(dark_, accent_)).bg,
-                       had_flight ? &initial : nullptr, initial_alpha)) {
+                       had_flight ? &initial : nullptr, initial_alpha);
+    compositor_.ReleaseHeldFrame();
+    compositor_.CancelCaptureNextFrame();
+    if (!started) {
         FinishHideToStatus();
         return;
     }
     ShowWindow(hwnd_, SW_HIDE);
-    zoom_until_ = GetTickCount64() + kHideZoomMs;
-    SetTimer(hwnd_, kZoomTimer, 16, nullptr);
+    ScheduleZoom(kHideZoomMs);
+}
+
+static UINT DisplayTimerMs(HWND hwnd) {
+    return (std::max)(USER_TIMER_MINIMUM, static_cast<int>(std::lround(1000.0 / WindowDisplayRate(hwnd))));
+}
+
+void FileOperationWindow::ScheduleZoom(UINT duration) {
+    // GPU motion runs independently. Only the layered fallback needs frames.
+    if (flight_.GpuActive()) {
+        if (frame_pump_) frame_pump_->Disarm();
+        zoom_until_ = motion::NowMs() + duration;
+        SetTimer(hwnd_, kZoomTimer, duration, nullptr);
+    } else if (frame_pump_ && frame_pump_->Running()) {
+        frame_pump_->Arm();
+    } else {
+        SetTimer(hwnd_, kZoomTimer, DisplayTimerMs(hwnd_), nullptr);
+    }
 }
 
 void FileOperationWindow::TickZoom() {
     if (!(closing_ || opening_)) return;
-    if (flight_.Active() && !flight_.Tick()) return;
+    if (flight_.Active() && !flight_.Tick()) {
+        return;
+    }
     if (closing_) FinishHideToStatus();
     else FinishShowFromStatus();
 }
@@ -3530,12 +3562,12 @@ void FileOperationWindow::FinishShowFromStatus() {
     SetWindowPos(hwnd_, HWND_TOP, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER |
                  (flight_activate_ ? 0 : SWP_NOACTIVATE) | SWP_SHOWWINDOW);
-    SyncSuccessDismiss(GetTickCount64());
+    SyncSuccessDismiss();
     SyncRenderTimer();
     if (flight_activate_) SetForegroundWindow(hwnd_);
 }
 
-void FileOperationWindow::SyncSuccessDismiss(ULONGLONG now) {
+void FileOperationWindow::SyncSuccessDismiss() {
     if (!auto_close_ || !TransferCanAutoClose(status_) || !other_tasks_.empty() || !Shown()) {
         success_dismiss_at_ = 0;
         return;
@@ -3543,7 +3575,7 @@ void FileOperationWindow::SyncSuccessDismiss(ULONGLONG now) {
     // A success hold belongs to one task, and only starts once all other work has ended.
     if (success_dismiss_at_ == 0 || success_dismiss_task_id_ != status_.task_id) {
         success_dismiss_task_id_ = status_.task_id;
-        success_dismiss_at_ = now + kSuccessDismissMs;
+        success_dismiss_at_ = motion::NowMs() + kSuccessDismissMs;
     }
 }
 
@@ -3633,7 +3665,7 @@ void FileOperationWindow::ShowMoreMenu() {
 
 void FileOperationWindow::SetAutoClose(bool on) {
     auto_close_ = on && !keep_open_requested_;
-    SyncSuccessDismiss(GetTickCount64());
+    SyncSuccessDismiss();
     SyncRenderTimer();
     if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -3681,7 +3713,7 @@ void FileOperationWindow::SetOtherTasks(std::vector<ops::OpStatus> tasks, size_t
         flight_activate_ = false;
         FinishShowFromStatus();
     }
-    SyncSuccessDismiss(GetTickCount64());
+    SyncSuccessDismiss();
     SyncRenderTimer();
     if (hwnd_ && (before > 0 || !other_tasks_.empty())) InvalidateProgress();
 }
@@ -3824,12 +3856,17 @@ bool FileOperationWindow::SampleGraph(ULONGLONG now) {
     // empty-recycle feed the byte rate, delete and restore the item rate.
     graph_.Sample(now, status_.percent, status_.speed_basis == ops::OpSpeedBasis::Items
         ? status_.items_per_second : status_.bytes_per_second);
+    if (!CompactTaskProgress(status_) && graph_.by_progress && graph_.points.size() >= 2 && last_x >= 0.0f &&
+        graph_.points.back().x > last_x) {
+        graph_tip_started_ = motion::NowMs();
+    } else {
+        graph_tip_started_ = 0;
+    }
     return graph_.points.size() != before ||
         (before > 0 && (graph_.points.back().v != last_v || graph_.points.back().x != last_x));
 }
 
 bool FileOperationWindow::NeedsContinuousAnimation() const {
-    if (success_dismiss_at_ != 0 && auto_close_) return true;
     // A running task in the strip below without a percentage animates its bar.
     for (const auto& task : other_tasks_)
         if (task.active && task.phase != ops::OpPhase::Queued && !ShowsPaused(task) &&
@@ -3856,18 +3893,53 @@ void FileOperationWindow::InvalidateProgress() {
     progress_paint_pending_ = PostMessageW(hwnd_, kProgressPaint, 0, 0) != FALSE;
 }
 
+void FileOperationWindow::AdvanceDisplayPercent() {
+    const uint64_t now = motion::NowMs();
+    if (display_percent_tick_ == 0) {
+        display_percent_tick_ = now;
+        return;
+    }
+    const float dt = std::min(0.25f, static_cast<float>(now - display_percent_tick_) / 1000.0f);
+    display_percent_tick_ = now;
+    if (dt <= 0.0f) return;
+    pulse_progress::advance(display_percent_, display_stage_, display_target_percent_, dt, status_.active);
+}
+
+bool FileOperationWindow::DisplayPercentMoving() const {
+    return pulse_progress::moving(display_percent_, display_target_percent_);
+}
+
+bool FileOperationWindow::ProgressAnimationPending() const {
+    return DisplayPercentMoving() || graph_tip_started_ != 0 || (success_dismiss_at_ != 0 && auto_close_);
+}
+
 void FileOperationWindow::SyncRenderTimer() {
     if (!hwnd_) return;
+    // A flight owns its wake-up even though the source HWND is hidden.
+    if ((opening_ || closing_) && flight_.Active()) return;
     const bool visible = !closing_ && IsWindowVisible(hwnd_) && !IsIconic(hwnd_);
     const bool need_timer = visible && (status_.active || (success_dismiss_at_ != 0 && auto_close_) || has_held_status_);
     if (!need_timer) {
+        if (frame_pump_) frame_pump_->Disarm();
         if (render_timer_ms_ != 0) {
             KillTimer(hwnd_, kRenderTimer);
             render_timer_ms_ = 0;
         }
         return;
     }
-    const UINT desired = (NeedsContinuousAnimation() || has_held_status_) ? 33u : 125u;
+    // Progress and the close countdown follow the compositor clock.
+    // Keep a timer for the fallback path and idle sampling.
+    if (frame_pump_ && frame_pump_->Running() && ProgressAnimationPending()) {
+        if (!frame_pump_->Armed()) frame_pump_->Arm();
+        if (render_timer_ms_ != 0) {
+            KillTimer(hwnd_, kRenderTimer);
+            render_timer_ms_ = 0;
+        }
+        return;
+    }
+    if (frame_pump_) frame_pump_->Disarm();
+    const UINT desired = (NeedsContinuousAnimation() || has_held_status_) ? 33u
+        : (ProgressAnimationPending() ? DisplayTimerMs(hwnd_) : 125u);
     if (render_timer_ms_ != desired) {
         render_timer_ms_ = SetTimer(hwnd_, kRenderTimer, desired, nullptr) ? desired : 0;
     }
@@ -3905,6 +3977,7 @@ void FileOperationWindow::SyncGraph() {
         history.points.size() <= graph_.points.size()) return;
     const ULONGLONG tick = graph_.last_tick;
     graph_ = std::move(history);
+    graph_tip_started_ = 0;
     if (tick > graph_.last_tick) graph_.last_tick = tick;
 }
 
@@ -3960,6 +4033,8 @@ void FileOperationWindow::Render() {
     if (preparation_only_) labels.show_details = false;
     const auto chrome = MakeTransferChrome(s, width, height, painter_, labels);
     const ULONGLONG now = GetTickCount64();
+    const auto graph_tip_age = graph_tip_started_ ? motion::NowMs() - graph_tip_started_ : 0;
+    if (graph_tip_age >= ops::OpSpeedGraph::kIntervalMs) graph_tip_started_ = 0;
 
     const bool authorization = status_.authorization != ops::AuthorizationState::None;
     const bool requesting = status_.authorization == ops::AuthorizationState::Requesting;
@@ -4012,7 +4087,8 @@ void FileOperationWindow::Render() {
         : dark_ ? HexColor(0xFFFFFF, 0.06f) : HexColor(0x000000, 0.045f);
     const D2D1_COLOR_F stroke = high_contrast ? theme.text
         : dark_ ? HexColor(0xFFFFFF, 0.0698f) : HexColor(0x000000, 0.0578f);
-    const float displayed_percent = OperationDisplayPercent(status_);
+    AdvanceDisplayPercent();
+    const float displayed_percent = display_percent_;
     const float fraction = displayed_percent < 0.0f ? 0.0f
         : std::clamp(displayed_percent / 100.0f, 0.0f, 1.0f);
     const bool list_mode = board_.has_value() && !authorization;
@@ -4486,8 +4562,17 @@ void FileOperationWindow::Render() {
             bar.muted = failed || cancelling;
             painter_.DrawProgressBar(bar);
         } else {
-            double max_value = 0.0;
-            for (const auto& point : graph_.points) max_value = (std::max)(max_value, point.v);
+            auto tip = graph_.points.empty() ? ops::OpGraphPoint{} : graph_.points.back();
+            if (graph_tip_started_ && graph_.points.size() >= 2) {
+                // Reveal the measured segment over one sample interval.
+                const auto& previous = graph_.points[graph_.points.size() - 2];
+                const double t = static_cast<double>(graph_tip_age) / ops::OpSpeedGraph::kIntervalMs;
+                tip.x = std::lerp(previous.x, tip.x, static_cast<float>(t));
+                tip.v = std::lerp(previous.v, tip.v, t);
+            }
+            double max_value = tip.v;
+            for (size_t i = 0; i + 1 < graph_.points.size(); ++i)
+                max_value = (std::max)(max_value, graph_.points[i].v);
             if (graph_.points.size() >= 2 && max_value > 0.0) {
                 const float plot_w = plot.right - plot.left;
                 const float top = plot.top + ScaleDip(s, 8.0f);
@@ -4497,9 +4582,10 @@ void FileOperationWindow::Render() {
                 points.reserve(graph_.points.size());
                 const size_t span = (std::max)(graph_.points.size(), kTimeGraphPoints) - 1;
                 for (size_t i = 0; i < graph_.points.size(); ++i) {
-                    const float x = graph_.by_progress ? plot.left + plot_w * graph_.points[i].x
+                    const auto& point = i + 1 == graph_.points.size() ? tip : graph_.points[i];
+                    const float x = graph_.by_progress ? plot.left + plot_w * point.x
                         : plot.left + plot_w * static_cast<float>(i) / static_cast<float>(span);
-                    const float y = bottom - (bottom - top) * static_cast<float>(graph_.points[i].v / ceiling);
+                    const float y = bottom - (bottom - top) * static_cast<float>(point.v / ceiling);
                     points.push_back(D2D1::Point2F(x, y));
                 }
                 const bool grey = paused || waiting || failed || cancelling;
@@ -4812,8 +4898,9 @@ void FileOperationWindow::Render() {
         OpFooter(hwnd_, backdrop_enabled_, dark_));
     painter_.FillRoundedRect(D2D1::RectF(0, footer_top, width, footer_top + 1.0f), 0, theme.stroke_divider);
     if (success_dismiss_at_ != 0 && auto_close_) {
+        const auto animation_now = motion::NowMs();
         const float remaining = std::clamp(
-            static_cast<float>(success_dismiss_at_ > now ? success_dismiss_at_ - now : 0) /
+            static_cast<float>(success_dismiss_at_ > animation_now ? success_dismiss_at_ - animation_now : 0) /
                 static_cast<float>(kSuccessDismissMs), 0.0f, 1.0f);
         painter_.FillRoundedRect(D2D1::RectF(0, footer_top, width * remaining,
             footer_top + ScaleDip(s, 2.0f)), 0, ok_color);
@@ -4953,6 +5040,7 @@ LRESULT FileOperationWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM l
     case WM_SHOWWINDOW:
         std::fill(std::begin(presentation_tick_), std::end(presentation_tick_), 0);
         if (!wparam) {
+            if (frame_pump_) frame_pump_->Disarm();
             if (render_timer_ms_ != 0) {
                 KillTimer(hwnd_, kRenderTimer);
                 render_timer_ms_ = 0;
@@ -5024,18 +5112,52 @@ LRESULT FileOperationWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM l
         ResizeForDetails(false);
         return 0;
     }
-    case kProgressPaint:
+case kProgressPaint:
         progress_paint_pending_ = false;
         if (!closing_ && !rendering_ && IsWindowVisible(hwnd_) && !IsIconic(hwnd_) &&
             GetUpdateRect(hwnd_, nullptr, FALSE)) {
             if (status_.active) SampleGraph(GetTickCount64());
             UpdateWindow(hwnd_);
+            if (graph_tip_started_) SyncRenderTimer();
         }
+        return 0;
+    case kProgressFrameMessage:
+        if ((opening_ || closing_) && flight_.Active()) {
+            // Keep this post outstanding while scaling. Never queue another
+            // CPU frame before its measured cost has updated the budget.
+            if (!flight_.GpuActive()) {
+                const auto start = motion::NowMs();
+                TickZoom();
+                // Expensive CPU resampling must leave time for input. Small
+                // frames regain full display cadence as the card shrinks.
+                if (flight_.Active() && !flight_.GpuActive() && frame_pump_)
+                    frame_pump_->ArmPaced((std::min)(32.0, (motion::NowMs() - start) * 3.5));
+            }
+            if (frame_pump_) frame_pump_->FrameConsumed();
+            return 0;
+        }
+        if (frame_pump_) frame_pump_->FrameConsumed();
+        if (closing_ || !IsWindowVisible(hwnd_) || IsIconic(hwnd_) || !ProgressAnimationPending()) {
+            if (frame_pump_) frame_pump_->Disarm();
+            SyncRenderTimer();
+            return 0;
+        }
+        if (TickSuccessDismiss(motion::NowMs())) return 0;
+        if (status_.active) SampleGraph(GetTickCount64());
+        Render();
+        SyncRenderTimer();
         return 0;
     case WM_TIMER:
         if (wparam == kZoomTimer) {
+            if (flight_.Active() && !flight_.GpuActive() && frame_pump_ && frame_pump_->Running())
+                return 0; // stale timer from a reversed GPU flight
             ObservePresentation(4, GetTickCount64());
             TickZoom();
+            if (flight_.GpuActive()) {
+                const auto now = motion::NowMs();
+                SetTimer(hwnd_, kZoomTimer, now < zoom_until_ ?
+                    static_cast<UINT>(zoom_until_ - now) : DisplayTimerMs(hwnd_), nullptr);
+            }
             return 0;
         }
         if (wparam == kRenderTimer && (closing_ || !IsWindowVisible(hwnd_))) {
@@ -5051,10 +5173,12 @@ LRESULT FileOperationWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM l
             const ULONGLONG now = GetTickCount64();
             ObservePresentation(1, now);
             if (success_dismiss_at_ != 0 && auto_close_) {
-                if (!TickSuccessDismiss(now)) InvalidateRect(hwnd_, nullptr, FALSE);
+                if (!TickSuccessDismiss(motion::NowMs())) InvalidateRect(hwnd_, nullptr, FALSE);
                 return 0;
             }
+            AdvanceDisplayPercent();
             if (!status_.active) {
+                if (DisplayPercentMoving()) InvalidateRect(hwnd_, nullptr, FALSE);
                 SyncRenderTimer();
                 return 0;
             }
@@ -5062,7 +5186,7 @@ LRESULT FileOperationWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM l
             const uint64_t elapsed_sec = task_start_tick_ != 0 && now > task_start_tick_
                 ? (now - task_start_tick_) / 1000 : 0;
             const bool sec_changed = detailed_ && elapsed_sec != last_rendered_elapsed_sec_;
-            if (NeedsContinuousAnimation() || sampled || sec_changed)
+            if (NeedsContinuousAnimation() || ProgressAnimationPending() || sampled || sec_changed)
                 InvalidateRect(hwnd_, nullptr, FALSE);
             SyncRenderTimer();
             return 0;

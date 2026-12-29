@@ -3085,6 +3085,43 @@ ui::TrayDeckView BuildFloatingShelfView(AppState& s, bool expanded) {
     return deck;
 }
 
+void PopulateTaskPill(ui::WindowViewModel& vm, const AppState& s) {
+    const auto& ops_snap = s.opsUiCache.snapshot;
+    const ops::OpStatus& st = ops_snap.status;
+    vm.status.task_id = st.task_id;
+    if (st.active || !st.last_error.empty() || !st.summary.empty()) {
+        vm.status.task_text = st.last_error.empty() ? st.summary
+            : st.summary + L" — " + st.last_error;
+        vm.status.task_progress = st.active ? st.percent : -1.0f;
+        vm.status.task_active = st.active;
+        vm.status.task_failed = !st.last_error.empty();
+        vm.status.task_paused = st.active && (st.phase == ops::OpPhase::Paused || st.pause_requested);
+        if (st.active) vm.status.task_queued = static_cast<uint32_t>(ops_snap.queued_transfers);
+        if (vm.status.task_paused) {
+            vm.status.task_text = l10n::Get(st.type == ops::OpType::Copy ? l10n::StringId::OpCopyPaused
+                : st.type == ops::OpType::Move ? l10n::StringId::OpMovePaused
+                : st.type == ops::OpType::RealDelete || st.type == ops::OpType::RecycleDelete
+                    ? l10n::StringId::OpDeletePaused
+                : st.type == ops::OpType::RestoreRecycle ? l10n::StringId::OpRestorePaused : l10n::StringId::OpPaused);
+        }
+        if (!st.active && st.phase == ops::OpPhase::Completed && st.last_error.empty()) {
+            // The finished pill offers 撤销 / 打开.
+            vm.status.task_can_undo = ops_snap.can_undo_status_task;
+            vm.status.task_can_open = (st.type == ops::OpType::Copy || st.type == ops::OpType::Move) &&
+                                      !st.destination_dir.empty();
+        }
+        if (!st.active && st.phase == ops::OpPhase::Failed && st.failed_items > 0 && !st.failures.empty()) {
+            // Partial failure: what did not go through, and where to look.
+            vm.status.task_failed_items = st.failed_items;
+            const std::wstring count = pulse::format::GroupedInt(st.failed_items);
+            wchar_t pill[160]{};
+            swprintf_s(pill, l10n::Get(l10n::StringId::OpPillFailed).c_str(), count.c_str());
+            vm.status.task_text = pill;
+        }
+        if(s.contentSelectionAction) vm.status.selection_text=l10n::Get(l10n::StringId::OpPreparingList);
+    }
+}
+
 ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     // 主题包: a chosen theme that was installed, enabled, disabled or (developer
     // mode) edited since the last frame; nothing to do otherwise.
@@ -3397,39 +3434,8 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     }
     std::stable_partition(vm.status.history.begin(), vm.status.history.end(), [](const auto& row) { return row.undone; });
     vm.status.history_offset = std::clamp(vm.status.history_offset, 0, std::max(0, static_cast<int>(vm.status.history.size()) - 1));
+    PopulateTaskPill(vm, s);
     const ops::OpStatus& st = ops_snap.status;
-    vm.status.task_id = st.task_id;
-    if (st.active || !st.last_error.empty() || !st.summary.empty()) {
-        vm.status.task_text = st.last_error.empty() ? st.summary
-            : st.summary + L" — " + st.last_error;
-        vm.status.task_progress = st.active ? st.percent : -1.0f;
-        vm.status.task_active = st.active;
-        vm.status.task_failed = !st.last_error.empty();
-        vm.status.task_paused = st.active && (st.phase == ops::OpPhase::Paused || st.pause_requested);
-        if (st.active) vm.status.task_queued = static_cast<uint32_t>(ops_snap.queued_transfers);
-        if (vm.status.task_paused) {
-            vm.status.task_text = l10n::Get(st.type == ops::OpType::Copy ? l10n::StringId::OpCopyPaused
-                : st.type == ops::OpType::Move ? l10n::StringId::OpMovePaused
-                : st.type == ops::OpType::RealDelete || st.type == ops::OpType::RecycleDelete
-                    ? l10n::StringId::OpDeletePaused
-                : st.type == ops::OpType::RestoreRecycle ? l10n::StringId::OpRestorePaused : l10n::StringId::OpPaused);
-        }
-        if (!st.active && st.phase == ops::OpPhase::Completed && st.last_error.empty()) {
-            // The finished pill offers 撤销 / 打开.
-            vm.status.task_can_undo = ops_snap.can_undo_status_task;
-            vm.status.task_can_open = (st.type == ops::OpType::Copy || st.type == ops::OpType::Move) &&
-                                      !st.destination_dir.empty();
-        }
-        if (!st.active && st.phase == ops::OpPhase::Failed && st.failed_items > 0 && !st.failures.empty()) {
-            // Partial failure: what did not go through, and where to look.
-            vm.status.task_failed_items = st.failed_items;
-            const std::wstring count = pulse::format::GroupedInt(st.failed_items);
-            wchar_t pill[160]{};
-            swprintf_s(pill, l10n::Get(l10n::StringId::OpPillFailed).c_str(), count.c_str());
-            vm.status.task_text = pill;
-        }
-        if(s.contentSelectionAction) vm.status.selection_text=l10n::Get(l10n::StringId::OpPreparingList);
-    }
     app::ApplyUpdateStatus(vm.status, UpdateProgressForView(s), st.active);
     {
         std::wstring idx = l10n::ServiceText(s.index.Status());
