@@ -28,9 +28,9 @@ std::wstring ChildPath(const std::wstring& parent, const std::wstring& name) {
     return !parent.empty() && parent.back() == L'\\' ? parent + name : parent + L"\\" + name;
 }
 
-// Drive rows keep their drive icon; virtual, network, and spinning HDD places are never probed.
+// Drive rows keep their drive icon; virtual and spinning HDD places are never probed.
 bool ProbesEmptiness(const std::wstring& path) {
-    return !path.empty() && !fs::IsVirtualPath(path) && !fs::IsUncPath(path) &&
+    return !path.empty() && !fs::IsVirtualPath(path) &&
         !fs::IsKnownSpinningDrive(path) &&
         !(path.size() <= 3 && path.size() >= 2 && path[1] == L':');
 }
@@ -48,6 +48,7 @@ void FillFolderSizes(AppState& s, ui::WindowViewModel& vm) {
     std::vector<ColumnRow> column_rows;
     std::vector<app::FolderSizeRequest> requests;
     std::vector<std::wstring> roots;
+    app::FolderSizePaths paths;
     // 文件夹大小 off: shown rows wait for a click (cached and indexed sizes still show).
     const bool auto_sizes = s.appPrefs.folder_size_auto;
     // Column view: every column is a listing of its own; probe the rows near
@@ -121,8 +122,25 @@ void FillFolderSizes(AppState& s, ui::WindowViewModel& vm) {
             if (ProbesEmptiness(path)) probe_rows.push_back({&pane, source, path});
             if (!labels) continue;
             rows.push_back({&pane, source, path});
-            requests.push_back({path, auto_sizes && !fs::IsUncPath(path)});
+            requests.push_back({path, auto_sizes && paths.CanAutoSize(path, true)});
             shown.insert(source);
+        }
+        // One adjacent screen in each direction. Only the visible rows above
+        // receive probes/labels. A reverse scroll can reuse the previous walk.
+        if (auto_sizes && labels && pane.snapshot && !pane.is_search && paths.Network(pane.path) && last >= first) {
+            const int span = std::clamp(last - first + 1, 0, 128);
+            const auto adjacent = [&](int row) {
+                if (row < 0 || static_cast<size_t>(row) >= pane.EntryCount()) return;
+                const int source = pane.SourceIndex(row);
+                if (source < 0 || static_cast<size_t>(source) >= pane.snapshot->size()) return;
+                const auto& entry = (*pane.snapshot)[source];
+                if (!entry.is_dir || entry.drive_type || !entry.recycle_path.empty()) return;
+                auto path = entry.full_path.empty() ? ChildPath(pane.path, entry.name) : entry.full_path;
+                if (paths.ShareChild(path))
+                    requests.push_back({std::move(path), true, false, true});
+            };
+            for (int offset = 1; offset <= span; ++offset) adjacent(last + offset);
+            for (int offset = 1; offset <= span; ++offset) adjacent(first - offset);
         }
         if (sorted) {
             size_t count = shown.size();
@@ -133,7 +151,7 @@ void FillFolderSizes(AppState& s, ui::WindowViewModel& vm) {
                     shown.contains(static_cast<int>(i))) continue;
                 const std::wstring path = entry.full_path.empty() ? ChildPath(pane.path, entry.name) : entry.full_path;
                 if (fs::IsVirtualPath(path)) continue;
-                requests.push_back({path, auto_sizes && !fs::IsUncPath(path), false});
+                requests.push_back({path, auto_sizes && paths.CanAutoSize(path, false), false});
                 ++count;
             }
         }
@@ -184,7 +202,7 @@ void FillFolderSizes(AppState& s, ui::WindowViewModel& vm) {
             (value.source != app::FolderSizeSource::Scan || value.state == app::FolderSizeState::Cached))
             value = {};
         const auto work = s.folderSizes.GetWork(row.path);
-        auto cell = app::PresentFolderSize(value, work, auto_sizes && !fs::IsUncPath(row.path));
+        auto cell = app::PresentFolderSize(value, work, auto_sizes && paths.CanAutoSize(row.path, true));
         if (cell.muted) row.pane->folder_size_muted.insert(row.index);
         if (cell.pending) row.pane->folder_size_pending.insert(row.index);
         if (cell.idle) row.pane->folder_size_idle.insert(row.index);

@@ -144,12 +144,24 @@ void PartialAndPersistence(const fs::path& fixture) {
     const bool attributed = SetFileAttributesW(offline.c_str(), FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_OFFLINE) != FALSE;
     Check(attributed, "create isolated offline-subtree fixture");
     if (!attributed) return;
+    // Observe the terminal scan state before introducing watch callbacks.
+    // Watch arming or a delayed child notification can immediately mark a
+    // published lower bound Cached, while keeping its partial flag and bytes.
+    {
+        FolderSizes direct; direct.SetIndexEnabled(false);
+        direct.Sync({{parent.wstring()}}, {});
+        Check(Wait([&] { return direct.Get(parent.wstring()).state == State::Partial; }),
+              "skipped offline subtree remains partial");
+        direct.Stop();
+    }
     {
         FolderSizes sizes; sizes.SetIndexEnabled(false); sizes.SetCachePath([cache] { return cache; });
         sizes.Sync({{parent.wstring()}}, {parent.wstring()});
-        Check(Wait([&] { return sizes.Get(parent.wstring()).state == State::Partial; }), "skipped offline subtree remains partial");
+        Check(Wait([&] { return sizes.ReadStats().watch_gaps && sizes.Get(parent.wstring()).partial; }),
+              "watch reconciliation retains the partial result");
         const auto value = sizes.Get(parent.wstring());
-        Check(value.has_value && value.bytes == 40 && value.partial && value.source == Source::Scan && !value.verified,
+        Check(value.has_value && value.bytes == 40 && value.partial && value.source == Source::Scan && !value.verified &&
+              value.skipped == 1 && (value.issues & pulse::app::SizeOffline),
               "partial child still contributes its readable bytes to parent lower bound");
         sizes.Stop();
     }

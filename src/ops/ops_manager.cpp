@@ -430,6 +430,7 @@ const wchar_t* OpVerb(OpType t) {
     switch (t) {
     case OpType::Copy: return l10n::Get(l10n::StringId::TrayIntentCopy).c_str();
     case OpType::Move: return l10n::Get(l10n::StringId::TrayIntentMove).c_str();
+    case OpType::RemoveEmptyFolder:
     case OpType::RecycleDelete: return l10n::Get(l10n::StringId::Delete).c_str();
     case OpType::RealDelete: return l10n::Get(l10n::StringId::PermanentlyDelete).c_str();
     case OpType::Rename: return l10n::Get(l10n::StringId::Rename).c_str();
@@ -447,6 +448,7 @@ const wchar_t* OpGerund(OpType t) {
     switch (t) {
     case OpType::Copy: return L"Copying";
     case OpType::Move: return L"Moving";
+    case OpType::RemoveEmptyFolder:
     case OpType::RecycleDelete: return L"Deleting";
     case OpType::RealDelete: return L"Permanently deleting";
     case OpType::Rename: return L"Renaming";
@@ -2759,6 +2761,7 @@ void OpsManager::ApplyUndoSummaryLocked() {
     case OpType::Move: id = l10n::StringId::OpUndoneMove; break;
     case OpType::Rename:
     case OpType::BatchRename: id = l10n::StringId::OpUndoneRename; break;
+    case OpType::RemoveEmptyFolder:
     case OpType::RecycleDelete: id = l10n::StringId::OpUndoneDelete; break;
     case OpType::CreateFolder:
     case OpType::CreateTextFile: id = l10n::StringId::OpUndoneCreate; break;
@@ -3307,6 +3310,12 @@ void OpsManager::QueueHistoryRequestLocked() {
             case OpType::CreateTextFile:
                 request.type = replay.redo ? OpType::RestoreRecycle : OpType::RecycleDelete;
                 request.sources = {destination};
+                break;
+            case OpType::RemoveEmptyFolder:
+                // Network shares have no local recycle payload. Recreate the
+                // wrapper before replaying the grouped moves into it.
+                request.type = replay.redo ? OpType::RemoveEmptyFolder : OpType::CreateFolder;
+                request.sources = {source};
                 break;
             case OpType::RecycleDelete:
                 request.type = replay.redo ? OpType::RecycleDelete : OpType::RestoreRecycle;
@@ -3872,6 +3881,15 @@ void OpsManager::WorkerThread() {
                 generated_directory_failed = !missing || item.req.type != OpType::RestoreRecycle;
             }
         }
+        // Resolve this on the worker after the move, never on the UI thread.
+        // Ordinary deletes and generated-output replay retain their bin policy.
+        if (item.req.type == OpType::RecycleDelete && item.req.only_if_empty &&
+            !item.req.generated_output && !item.req.is_undo && item.req.sources.size() == 1) {
+            const auto plain = path::StripExtendedPathPrefix(item.req.sources.front());
+            if ((plain.starts_with(L"\\\\") && !plain.starts_with(L"\\\\?\\") && !plain.starts_with(L"\\\\.\\")) ||
+                (plain.size() >= 3 && plain[1] == L':' && GetDriveTypeW(plain.substr(0, 3).c_str()) == DRIVE_REMOTE))
+                item.req.type = OpType::RemoveEmptyFolder;
+        }
         if (!generated_directory_failed && item.req.type == OpType::RecycleDelete && item.req.only_if_empty) {
             auto& sources = item.req.sources;
             sources.erase(std::remove_if(sources.begin(), sources.end(), [](const std::wstring& path) {
@@ -3880,7 +3898,7 @@ void OpsManager::WorkerThread() {
             }), sources.end());
         }
         const bool skip = generated_directory_skip || (item.req.only_if_empty && item.req.sources.empty());
-        if ((item.req.generated_output && skip) || generated_directory_failed) {
+        if (skip || generated_directory_failed) {
             SetStatus([&](OpStatus& status) {
                 status.task_id = item.seq;
                 status.active = false;
@@ -8106,6 +8124,31 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
         st.eta_seconds = 0;
         if (req.type == OpType::EmptyRecycle) st.percent = -1.0f;
     });
+
+    if (req.type == OpType::RemoveEmptyFolder) {
+        // RemoveDirectoryW itself enforces emptiness, including hidden files
+        // and children arriving after the original listing. Never recurse.
+        DWORD error = ERROR_INVALID_PARAMETER;
+        if (req.sources.size() == 1) {
+            const auto api = LongPathForApi(req.sources.front());
+            const DWORD attrs = GetFileAttributesW(api.c_str());
+            if (attrs == INVALID_FILE_ATTRIBUTES) error = GetLastError();
+            else if (!(attrs & FILE_ATTRIBUTE_DIRECTORY) || (attrs & FILE_ATTRIBUTE_REPARSE_POINT))
+                error = ERROR_DIRECTORY;
+            else if (stopping_.load() || shell_cancel_requested_.load()) error = ERROR_CANCELLED;
+            else error = RemoveDirectoryW(api.c_str()) ? ERROR_SUCCESS : GetLastError();
+        }
+        if (error == ERROR_SUCCESS) PushUndo(req, task_id);
+        SetStatus([&](OpStatus& st) {
+            st.active = false;
+            ++st.completed_ops;
+            st.phase = error ? OpPhase::Failed : OpPhase::Completed;
+            st.completed_items = error ? 0 : st.total_items;
+            st.last_error_hr = HRESULT_FROM_WIN32(error);
+            st.last_error = error ? Win32Message(error) : std::wstring{};
+        });
+        return;
+    }
 
     DuplicateCleanupGuard duplicate_guard;
     std::optional<OpRequest> verified_cleanup;

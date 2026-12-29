@@ -514,6 +514,7 @@ std::vector<uint64_t> DissolveFolders(AppState& s, app::Tab& tab_ref, const std:
             ops::OpRequest recycle;
             recycle.type = ops::OpType::RecycleDelete;
             recycle.sources.push_back(folder);
+            recycle.only_if_empty = true;
             recycle.undo_group = group;
             recycle.undo_label = label;
             const auto recycle_id = s.ops.Submit(std::move(recycle));

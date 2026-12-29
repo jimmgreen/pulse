@@ -35,10 +35,21 @@ struct FolderSizeValue {
     uint64_t skipped = 0;
     uint32_t issues = 0;
 };
+// One per submission or worker pass. Resolve each letter once, without
+// contacting a provider or retaining a mapping across navigations.
+class FolderSizePaths {
+public:
+    bool Network(const std::wstring& path);
+    bool ShareChild(const std::wstring& path);
+    bool CanAutoSize(const std::wstring& path, bool visible);
+private:
+    uint32_t checked_ = 0, mapped_smb_ = 0;
+};
 struct FolderSizeRequest {
     std::wstring path;
     bool automatic = true;
     bool visible = true;
+    bool nearby = false; // adjacent network screen, distinct from a sort-only request
 };
 // What a cheap first-entries probe saw inside a folder, for the empty-folder look.
 // It never scans subtrees and is kept apart from size results.
@@ -56,6 +67,7 @@ struct FolderSizeStats {
     uint64_t entries_scanned = 0, subtree_hits = 0, index_queries = 0;
     uint64_t watch_gaps = 0, cache_items = 0;
     uint64_t deferred_jobs = 0, active_watches = 0;
+    uint64_t network_rotations = 0;
 };
 
 // Window-thread methods only exchange in-memory state. Enumeration, watches and
@@ -84,7 +96,7 @@ public:
     std::unordered_map<std::wstring, uint64_t> KnownChildren(const std::wstring& parent) const;
     void Invalidate(const std::wstring& path);
     // Replaces the folders whose emptiness the UI wants (visible rows only).
-    // Network, removable, offline, cloud and reparse folders stay unknown.
+    // Share and drive roots, removable, offline, cloud and reparse folders stay unknown.
     void Probe(std::vector<std::wstring> paths);
     uint8_t Content(const std::wstring& path) const; // FolderContentBits, 0 = unknown
     bool TakeChanged();

@@ -4045,6 +4045,9 @@ target_link_libraries(pulse_tree_transfer_destination_test PRIVATE
 pulse_enable_lumatext(pulse_tree_transfer_destination_test)
 
 include(cmake/ops_interactive_test.cmake)
+# Add the strings after the other ops tests have copied this target's C++
+# sources. Those tests provide their own resources.
+target_sources(pulse_ops_test PRIVATE src/bench/localization_test.rc)
 include(cmake/SmallFilesLiveProbe.cmake)
 include(cmake/CopyDiagnosticsProbe.cmake)
 
