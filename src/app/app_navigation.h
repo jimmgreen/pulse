@@ -133,6 +133,10 @@ void RefreshDeviceViews(AppState& s);
 // A press on a pane banner button (retry, go up, reconnect, unlock, refresh,
 // dismiss); false when the hit is not one. The pane is already focused.
 bool HandlePaneBannerPress(AppState& s, const ui::HitTestResult& hit);
+namespace ui { struct FluentMenuItem; }
+enum class HistoryDirection { Back, Forward };
+std::vector<ui::FluentMenuItem> BuildNavigationHistoryItems(const app::Tab& tab, HistoryDirection direction);
+void NavigateHistory(AppState& s, HistoryDirection direction, size_t steps);
 void GoBack(AppState& s);
 void GoForward(AppState& s);
 bool IsSettingsTab(const app::Tab* tab);

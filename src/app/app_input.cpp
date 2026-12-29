@@ -315,6 +315,33 @@ static std::wstring TitleButtonName(int kind) {
     static constexpr I kNames[] = {I::WindowManage, I::TitleBtnLayout, I::Settings, I::TooltipToggleTheme, I::AiAsstTitle};
     return l10n::Get(kNames[static_cast<size_t>(std::clamp(kind, 0, 4))]);
 }
+std::vector<ui::FluentMenuItem> BuildNavigationHistoryItems(const app::Tab& tab, HistoryDirection direction) {
+    auto history = direction == HistoryDirection::Back ? tab.back_stack : tab.forward_stack;
+    std::vector<ui::FluentMenuItem> items;
+    items.reserve(history.size());
+    while (!history.empty()) {
+        auto& item = items.emplace_back();
+        item.command = static_cast<int>(items.size());
+        item.text = app::TabTitle(history.top());
+        item.tooltip = history.top().empty() ? item.text : path::StripExtendedPathPrefix(history.top());
+        item.glyph = L"\xE8B7";
+        history.pop();
+    }
+    return items;
+}
+
+void ShowNavigationHistoryMenu(AppState& state, HistoryDirection direction, POINT anchor) {
+    const auto* tab = ActiveTab(state);
+    if (!tab) return;
+    auto items = BuildNavigationHistoryItems(*tab, direction);
+    if (items.empty() || !EnsureMenu(state)) return;
+    const auto generation = tab->view_generation;
+    const int command = state.menu->TrackPopup(anchor, std::move(items));
+    // The popup pumps messages. Never apply an old offset to a different view.
+    if (command <= 0 || ActiveTab(state) != tab || tab->view_generation != generation) return;
+    NavigateHistory(state, direction, static_cast<size_t>(command));
+}
+
 // Right-click on a title button: move it, remove it, bring back hidden ones,
 // this mode's default set, or the settings page.
 void ShowTitleButtonMenu(AppState& state, int kind, POINT anchor) {
@@ -4305,6 +4332,11 @@ LRESULT HandleRButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         }
         POINT sp{ mx, my };
         ClientToScreen(hwnd, &sp);
+        if (hit.region == ui::HitTestResult::NavBack || hit.region == ui::HitTestResult::NavForward) {
+            ShowNavigationHistoryMenu(*s, hit.region == ui::HitTestResult::NavBack
+                ? HistoryDirection::Back : HistoryDirection::Forward, sp);
+            return 0;
+        }
         // Toolbar selection chip: the same Pulse item menu as a right-clicked row.
         if (hit.region == ui::HitTestResult::ToolbarSelAction) {
             // 1.0.63: the chip's own menu (move, remove, 显示数量, 自定义选中区…);

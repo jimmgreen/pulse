@@ -3911,35 +3911,36 @@ void GoUp(AppState& s) {
     else if (!current.empty()) NavigateTo(s, L""); // drive root -> This PC
 }
 
-void GoBack(AppState& s) {
+void NavigateHistory(AppState& s, HistoryDirection direction, size_t steps) {
     app::Tab* tab = ActiveTab(s);
-    if (!tab || !tab->CanGoBack()) return;
+    if (!tab || !steps) return;
+    const bool back = direction == HistoryDirection::Back;
+    if (steps > (back ? tab->back_stack : tab->forward_stack).size()) return;
     s.addressLiveDue = s.addressHistoryDue = 0;
     if (s.addressSearching) HideAddressEditor(s, false);
     if (tab->search_content_active) CancelActiveContentSearch(s, *tab);
     app::RememberContentNavigation(*tab);
-    const std::wstring from = tab->current_path;
-    std::wstring path = tab->GoBack();
+    // Move search origins with each entry, but load only the destination.
+    for (size_t i = 1; i < steps; ++i) {
+        if (back) tab->GoBack();
+        else tab->GoForward();
+    }
+    const std::wstring child = tab->current_path;
+    const std::wstring path = back ? tab->GoBack() : tab->GoForward();
     StartLoadingPath(s, *tab, path, PathLoadReason::History);
     RecordRecentOpen(s, path, app::PlaceItemKind::Folder);
-    RestoreNavigationReturnSelection(
-        s, *tab, app::NavigationReturnChildName(from, path));
+    if (back) RestoreNavigationReturnSelection(
+        s, *tab, app::NavigationReturnChildName(child, path));
     s.timing.first_frame_recorded = false;
     InvalidateRect(s.hwnd, nullptr, FALSE);
 }
 
+void GoBack(AppState& s) {
+    NavigateHistory(s, HistoryDirection::Back, 1);
+}
+
 void GoForward(AppState& s) {
-    app::Tab* tab = ActiveTab(s);
-    if (!tab || !tab->CanGoForward()) return;
-    s.addressLiveDue = s.addressHistoryDue = 0;
-    if (s.addressSearching) HideAddressEditor(s, false);
-    if (tab->search_content_active) CancelActiveContentSearch(s, *tab);
-    app::RememberContentNavigation(*tab);
-    std::wstring path = tab->GoForward();
-    StartLoadingPath(s, *tab, path, PathLoadReason::History);
-    RecordRecentOpen(s, path, app::PlaceItemKind::Folder);
-    s.timing.first_frame_recorded = false;
-    InvalidateRect(s.hwnd, nullptr, FALSE);
+    NavigateHistory(s, HistoryDirection::Forward, 1);
 }
 
 bool IsSettingsTab(const app::Tab* tab) {
