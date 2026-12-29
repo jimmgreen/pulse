@@ -2047,7 +2047,53 @@ int RunBulkTransfer(int argc, wchar_t** argv) {
 
 #include "ops_integrity_test.inl"
 
+int RunDissolveTest(bool unc) {
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    auto base = SandboxRoot();
+    if (base.empty()) return 2;
+    if (unc) base = L"\\\\localhost\\" + base.substr(0, 1) + L"$" + base.substr(2);
+    const auto parent = base + L"\\dissolve_" + std::to_wstring(GetTickCount64());
+    const auto folder = parent + L"\\wrapper";
+    const auto child = folder + L"\\item.txt";
+    if (!std::filesystem::create_directories(folder)) return 2;
+    MakeFile(child, "test", 4);
+    g_ops.Start([] {});
+    auto move = SimpleOp(ops::OpType::Move, {child.c_str()}, parent.c_str());
+    move.collision_policy = ops::CollisionPolicy::KeepBoth;
+    move.undo_group = 101;
+    auto cleanup = SimpleOp(ops::OpType::RecycleDelete, {folder.c_str()});
+    cleanup.only_if_empty = true;
+    cleanup.undo_group = 101;
+    g_ops.Submit(move);
+    g_ops.Submit(cleanup);
+    const auto idle = [] {
+        for (int i = 0; i < 1500; ++i) {
+            if (!g_ops.UndoHistory().busy && !g_ops.Status().active) return true;
+            Sleep(10);
+        }
+        return false;
+    };
+    Check(idle() && FileSize(parent + L"\\item.txt") == 4, L"dissolve moves child");
+    Check(!Exists(folder), L"dissolve removes wrapper");
+    g_ops.Undo();
+    Check(idle() && FileSize(child) == 4, L"group undo restores wrapper and child");
+    Check(g_ops.Redo() && idle() && !Exists(folder) && FileSize(parent + L"\\item.txt") == 4,
+          L"group redo removes wrapper again");
+    const auto retained = parent + L"\\retained";
+    if (!std::filesystem::create_directory(retained)) return 2;
+    MakeFile(retained + L"\\late.txt", "late", 4);
+    cleanup.sources = {retained};
+    cleanup.undo_group = 102;
+    g_ops.Submit(cleanup);
+    Check(idle() && FileSize(retained + L"\\late.txt") == 4, L"late child keeps its folder");
+    g_ops.Stop();
+    CoUninitialize();
+    return g_fail ? 1 : 0;
+}
+
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--dissolve-only") return RunDissolveTest(false);
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--dissolve-unc") return RunDissolveTest(true);
     // Optional second-volume fixture directory for the copy-and-remove move path.
     if ((argc == 2 || argc == 3) && std::wstring_view(argv[1]) == L"--integrity-only")
         return integrity::Run(argc == 3 ? argv[2] : nullptr);

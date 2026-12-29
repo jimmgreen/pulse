@@ -45,7 +45,7 @@
 
 namespace pulse::ops {
 
-enum class OpType { Copy, Move, RecycleDelete, RealDelete, Rename, CreateFolder, CreateTextFile, RestoreRecycle, EmptyRecycle, BatchRename, External };
+enum class OpType { Copy, Move, RecycleDelete, RealDelete, Rename, CreateFolder, CreateTextFile, RestoreRecycle, EmptyRecycle, BatchRename, External, RemoveEmptyFolder };
 enum class CollisionPolicy { System, Replace, KeepBoth };
 enum class OpPhase { Queued, Scanning, WaitingForConflict, Running, Paused,
                      Verifying, Cancelling, Completed, Failed };
@@ -125,7 +125,7 @@ struct OpRequest {
     uint64_t undo_group = 0;
     std::wstring undo_label;
     // RecycleDelete only: skip any source that is not an empty folder when
-    // its turn comes (解散文件夹 queues it behind the move-out).
+    // its turn comes. Network dissolve uses nonrecursive RemoveEmptyFolder.
     bool only_if_empty = false;
     // Lock retry only: end these processes first (never journaled, so a
     // recovered operation cannot terminate anything).
