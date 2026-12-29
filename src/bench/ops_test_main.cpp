@@ -2092,6 +2092,7 @@ int RunDissolveTest(bool unc) {
 }
 
 int wmain(int argc, wchar_t** argv) {
+    l10n::Initialize(GetModuleHandleW(nullptr), L"zh-CN");
     if (argc == 2 && std::wstring_view(argv[1]) == L"--dissolve-only") return RunDissolveTest(false);
     if (argc == 2 && std::wstring_view(argv[1]) == L"--dissolve-unc") return RunDissolveTest(true);
     // Optional second-volume fixture directory for the copy-and-remove move path.
@@ -3812,6 +3813,9 @@ int wmain(int argc, wchar_t** argv) {
             const bool cut_match = cut.paths.size() == 1 &&
                 cut.paths[0] == srcDir + L"\\d.txt" && cut.cut;
             cut_round_trips = cut_round_trips && cut_write && cut_read && cut_match;
+            if (!copy_write || !copy_read || !copy_match || !cut_write || !cut_read || !cut_match)
+                wprintf(L"[INFO] clipboard round %d (write/read/match): copy=%d/%d/%d cut=%d/%d/%d\n",
+                        i + 1, copy_write, copy_read, copy_match, cut_write, cut_read, cut_match);
         }
         Check(copy_round_trips, L"clipboard CF_HDROP + drop-effect round-trip (20x)");
         Check(cut_round_trips, L"clipboard cut effect round-trip (20x)");
