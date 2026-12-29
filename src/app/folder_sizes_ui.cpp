@@ -48,6 +48,7 @@ void FillFolderSizes(AppState& s, ui::WindowViewModel& vm) {
     std::vector<ColumnRow> column_rows;
     std::vector<app::FolderSizeRequest> requests;
     std::vector<std::wstring> roots;
+    app::FolderSizePaths paths;
     // 文件夹大小 off: shown rows wait for a click (cached and indexed sizes still show).
     const bool auto_sizes = s.appPrefs.folder_size_auto;
     // Column view: every column is a listing of its own; probe the rows near
@@ -121,12 +122,12 @@ void FillFolderSizes(AppState& s, ui::WindowViewModel& vm) {
             if (ProbesEmptiness(path)) probe_rows.push_back({&pane, source, path});
             if (!labels) continue;
             rows.push_back({&pane, source, path});
-            requests.push_back({path, auto_sizes && app::CanAutoSizeFolder(path, true)});
+            requests.push_back({path, auto_sizes && paths.CanAutoSize(path, true)});
             shown.insert(source);
         }
         // One adjacent screen in each direction. Only the visible rows above
         // receive probes/labels. A reverse scroll can reuse the previous walk.
-        if (auto_sizes && labels && pane.snapshot && !pane.is_search && fs::IsUncPath(pane.path) && last >= first) {
+        if (auto_sizes && labels && pane.snapshot && !pane.is_search && paths.Network(pane.path) && last >= first) {
             const int span = std::clamp(last - first + 1, 0, 128);
             const auto adjacent = [&](int row) {
                 if (row < 0 || static_cast<size_t>(row) >= pane.EntryCount()) return;
@@ -135,7 +136,7 @@ void FillFolderSizes(AppState& s, ui::WindowViewModel& vm) {
                 const auto& entry = (*pane.snapshot)[source];
                 if (!entry.is_dir || entry.drive_type || !entry.recycle_path.empty()) return;
                 auto path = entry.full_path.empty() ? ChildPath(pane.path, entry.name) : entry.full_path;
-                if (fs::IsUncPath(path) && app::CanAutoSizeFolder(path, true))
+                if (paths.ShareChild(path))
                     requests.push_back({std::move(path), true, false, true});
             };
             for (int offset = 1; offset <= span; ++offset) adjacent(last + offset);
@@ -150,7 +151,7 @@ void FillFolderSizes(AppState& s, ui::WindowViewModel& vm) {
                     shown.contains(static_cast<int>(i))) continue;
                 const std::wstring path = entry.full_path.empty() ? ChildPath(pane.path, entry.name) : entry.full_path;
                 if (fs::IsVirtualPath(path)) continue;
-                requests.push_back({path, auto_sizes && app::CanAutoSizeFolder(path, false), false});
+                requests.push_back({path, auto_sizes && paths.CanAutoSize(path, false), false});
                 ++count;
             }
         }
@@ -201,7 +202,7 @@ void FillFolderSizes(AppState& s, ui::WindowViewModel& vm) {
             (value.source != app::FolderSizeSource::Scan || value.state == app::FolderSizeState::Cached))
             value = {};
         const auto work = s.folderSizes.GetWork(row.path);
-        auto cell = app::PresentFolderSize(value, work, auto_sizes && app::CanAutoSizeFolder(row.path, true));
+        auto cell = app::PresentFolderSize(value, work, auto_sizes && paths.CanAutoSize(row.path, true));
         if (cell.muted) row.pane->folder_size_muted.insert(row.index);
         if (cell.pending) row.pane->folder_size_pending.insert(row.index);
         if (cell.idle) row.pane->folder_size_idle.insert(row.index);

@@ -35,13 +35,21 @@ struct FolderSizeValue {
     uint64_t skipped = 0;
     uint32_t issues = 0;
 };
-// Path-only gate shared by the label and worker. Drive policy runs on the worker.
-bool CanAutoSizeFolder(const std::wstring& path, bool visible);
+// One per submission or worker pass. Resolve each letter once, without
+// contacting a provider or retaining a mapping across navigations.
+class FolderSizePaths {
+public:
+    bool Network(const std::wstring& path);
+    bool ShareChild(const std::wstring& path);
+    bool CanAutoSize(const std::wstring& path, bool visible);
+private:
+    uint32_t checked_ = 0, mapped_smb_ = 0;
+};
 struct FolderSizeRequest {
     std::wstring path;
     bool automatic = true;
     bool visible = true;
-    bool nearby = false; // adjacent UNC screen, distinct from a sort-only request
+    bool nearby = false; // adjacent network screen, distinct from a sort-only request
 };
 // What a cheap first-entries probe saw inside a folder, for the empty-folder look.
 // It never scans subtrees and is kept apart from size results.
@@ -88,7 +96,7 @@ public:
     std::unordered_map<std::wstring, uint64_t> KnownChildren(const std::wstring& parent) const;
     void Invalidate(const std::wstring& path);
     // Replaces the folders whose emptiness the UI wants (visible rows only).
-    // Share roots, mapped drives, removable, offline, cloud and reparse folders stay unknown.
+    // Share and drive roots, removable, offline, cloud and reparse folders stay unknown.
     void Probe(std::vector<std::wstring> paths);
     uint8_t Content(const std::wstring& path) const; // FolderContentBits, 0 = unknown
     bool TakeChanged();

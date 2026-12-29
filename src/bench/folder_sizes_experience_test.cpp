@@ -2,6 +2,7 @@
 #include "../app/folder_size_label.h"
 #include "../app/folder_size_store.h"
 #include "../index/index_feed.h"
+#include "../index/network_share_path.h"
 #include <windows.h>
 #include <algorithm>
 #include <chrono>
@@ -35,16 +36,59 @@ bool Exact(FolderSizes& sizes, const fs::path& path, uint64_t bytes) {
     const auto value = sizes.Get(path.wstring());
     return value.has_value && value.bytes == bytes && !value.partial && value.state == FolderSizeState::Ready;
 }
-// Opt-in loopback SMB benchmark; fixtures stay under the test working directory.
-void UncScroll(const fs::path& root) {
+// Run from a disposable mapped working directory. Compare both spellings of
+// the same fixture without creating or disconnecting any mappings in the test.
+void MappedRows(const fs::path& root) {
+    const fs::path parent = root / L"[日本語] 测试目录";
+    const auto drive = parent.root_path().wstring();
+    const auto empty = (parent / L"empty").wstring(), full = (parent / L"full").wstring();
+    const auto nearby = (parent / L"next").wstring(), sorted = (parent / L"sort-only").wstring();
+    const auto extended = L"\\\\?\\" + full;
+    for (const auto& dir : {empty, full, nearby, sorted}) fs::create_directories(dir);
+    File(fs::path(full) / L"item", 321);
+    File(fs::path(nearby) / L"item", 456);
+    const auto direct = pulse::index::network_share::ResolveSharePath(full);
+    if (direct.empty()) throw std::runtime_error("expected a Windows SMB mapping");
+    FolderSizes control;
+    control.SetIndexEnabled(false);
+    control.Sync({{direct}}, {});
+    Check(Wait([&] { return Exact(control, direct, 321); }), "UNC control reads the same folder");
+    control.Stop();
+    FolderSizePaths paths;
+    Check(!paths.CanAutoSize(drive, true) && !paths.CanAutoSize(L"\\\\?\\" + drive, true) &&
+          !paths.CanAutoSize(L"\\\\.\\" + full, true) && !paths.CanAutoSize(extended, false) &&
+          paths.CanAutoSize(full, true) && paths.CanAutoSize(extended, true),
+          "mapped roots, device paths and sort-only rows stay manual, visible children are eligible");
+    FolderSizes sizes;
+    sizes.Sync({{empty, false}, {extended, true, false}}, {parent.wstring()});
+    sizes.Probe({empty, extended, drive});
+    Check(Wait([&] { return FolderLooksEmpty(sizes.Content(empty), true, true) &&
+        (sizes.Content(full) & FolderContentVisible); }), "mapped emptiness works even with automatic sizes off");
+    Check(!sizes.ReadStats().jobs_started && !sizes.Content(drive), "no walk for manual or sort-only rows or root probe");
+    sizes.Sync({{empty}, {extended}, {nearby, true, false, true}, {sorted, true, false}}, {parent.wstring()});
+    Check(Wait([&] { return Exact(sizes, empty, 0) && Exact(sizes, full, 321) && Exact(sizes, nearby, 456); }),
+          "mapped visible and adjacent sizes arrive without clicking");
+    const auto stats = sizes.ReadStats();
+    std::printf("[MAPPED] jobs=%llu complete=%llu index=%llu watches=%llu\n",
+        stats.jobs_started, stats.jobs_completed, stats.index_queries, stats.active_watches);
+    Check(stats.jobs_started == 3 && !stats.index_queries && !stats.active_watches && !sizes.Get(sorted).has_value,
+          "mapped folders skip local indexes, watches and offscreen sort walks");
+    Check(PresentFolderSize(sizes.Get(empty), sizes.GetWork(empty), true).text == L"0 B" &&
+          PresentFolderSize(sizes.Get(full), sizes.GetWork(full), true).text == L"321 B",
+          "mapped size cells publish numeric labels, including zero");
+    sizes.Stop();
+}
+// Opt-in SMB benchmark; fixtures stay under the test working directory.
+void NetworkScroll(const fs::path& root, bool mapped) {
     const auto local = root.wstring();
-    const fs::path unc = L"\\\\localhost\\" + local.substr(0, 1) + L"$" + local.substr(2);
+    const char* label = mapped ? "MAPPED" : "UNC";
+    const fs::path network = mapped ? root : fs::path(L"\\\\localhost\\" + local.substr(0, 1) + L"$" + local.substr(2));
     std::vector<std::wstring> paths;
     for (int i = 0; i < 120; ++i) {
         const auto name = std::to_wstring(i);
         fs::create_directories(root / name);
         if (i) File(root / name / L"sample", 123);
-        paths.push_back((unc / name).wstring());
+        paths.push_back((network / name).wstring());
     }
     FolderSizes sizes;
     sizes.SetIndexEnabled(false);
@@ -73,13 +117,13 @@ void UncScroll(const fs::path& root) {
         }
         if (ready > previous) ++pages;
     }
-    std::printf("[UNC] ready=%u/120 probes=%u/120 prefetched=%u/114 pages=%u/20\n",
+    std::printf("[%s] ready=%u/120 probes=%u/120 prefetched=%u/114 pages=%u/20\n", label,
         ready, probed, prefetched, pages);
     sizes.Sync({}, {});
     sizes.Probe({});
     std::sort(samples.begin(), samples.end());
     const auto before = sizes.ReadStats();
-    std::printf("[UNC] jobs=%llu entries=%llu submit_p95_us=%.1f max_us=%.1f\n",
+    std::printf("[%s] jobs=%llu entries=%llu submit_p95_us=%.1f max_us=%.1f\n", label,
         before.jobs_started, before.entries_scanned, samples[18], samples.back());
     Check(pages >= 10 && ready >= 60, "sizes arrive during continuous scrolling");
     Check(probed >= 60, "visible rows get shallow probes during scrolling");
@@ -96,7 +140,7 @@ void UncScroll(const fs::path& root) {
     sizes.Probe({paths[0], paths[1], paths[3]});
     Check(Wait([&] { return Exact(sizes, paths[1], 123) && Exact(sizes, paths[0], 0); }),
           "stable rows complete automatically");
-    std::printf("[UNC] empty_ms=%llu stable_ms=%llu\n", empty_ms, GetTickCount64() - start);
+    std::printf("[%s] empty_ms=%llu stable_ms=%llu\n", label, empty_ms, GetTickCount64() - start);
     sizes.Sync({}, {});
     sizes.Sync({{paths[1]}}, {});
     Check(Exact(sizes, paths[1], 123), "returning row immediately shows cached total");
@@ -118,7 +162,7 @@ void UncScroll(const fs::path& root) {
     busy.Sync({{paths[4]}, {paths[5]}, {paths[6]}, {paths[7], false}}, {});
     // The first slice may finish after opening the handle, before reading
     // any entries. Two other rows reaching budget says nothing about row 4.
-    Check(Wait([&] { return busy.ReadStats().deferred_jobs == 3; }), "all three UNC scans enter paced continuation");
+    Check(Wait([&] { return busy.ReadStats().deferred_jobs == 3; }), "all three network scans enter paced continuation");
     Check(busy.GetWork(paths[4]).entries && busy.GetWork(paths[5]).entries && busy.GetWork(paths[6]).entries,
           "each paced scan publishes partial progress");
     const auto cancels = busy.ReadStats().jobs_cancelled;
@@ -132,12 +176,12 @@ void UncScroll(const fs::path& root) {
     busy.Calculate(paths[7]);
     Check(Wait([&] { return Exact(busy, paths[7], 123); }, 1000), "click finishes beside paced walks");
     Check(Wait([&] { return Exact(busy, paths[4], 123) && Exact(busy, paths[5], 123) &&
-                            Exact(busy, paths[6], 123); }, 30000), "all queued UNC rows eventually finish");
+                            Exact(busy, paths[6], 123); }, 30000), "all queued network rows eventually finish");
     const auto totals = busy.ReadStats();
-    std::printf("[UNC] large_ms=%llu rotations=%llu jobs=%llu completed=%llu cancelled=%llu entries=%llu\n",
+    std::printf("[%s] large_ms=%llu rotations=%llu jobs=%llu completed=%llu cancelled=%llu entries=%llu\n", label,
         GetTickCount64() - large_start, totals.network_rotations, totals.jobs_started,
         totals.jobs_completed, totals.jobs_cancelled, totals.entries_scanned);
-    Check(totals.network_rotations > 0, "parked UNC walks share occupied automatic slots");
+    Check(totals.network_rotations > 0, "parked network walks share occupied automatic slots");
     Check(totals.jobs_started == 6 && totals.jobs_completed == 6 && !totals.jobs_cancelled &&
           totals.entries_scanned == 906, "scrolling and manual work retain all three walks without rescanning");
     busy.Stop();
@@ -154,7 +198,7 @@ void UncScroll(const fs::path& root) {
     for (int i : {4, 5, 6, 10, 11, 12}) requests.push_back({paths[i]});
     saturated.Sync(requests, {});
     Check(Wait([&] { return saturated.ReadStats().deferred_jobs >= 6; }),
-          "all six UNC walks occupy the two running and four parked slots");
+          "all six network walks occupy the two running and four parked slots");
     for (auto& row : requests) { row.visible = false; row.nearby = true; }
     requests.insert(requests.begin(), FolderSizeRequest{paths[9]});
     saturated.Sync(std::move(requests), {});
@@ -582,9 +626,10 @@ void EmptinessProbe(const fs::path& root) {
           "hidden system-only folder also needs protected OS files");
     Check(!FolderLooksEmpty(K | H | S, true, false), "hidden child shows even when system children stay hidden");
 
-    Check(!CanAutoSizeFolder(L"\\\\server\\share", true) &&
-          !CanAutoSizeFolder(L"\\\\server\\share\\folder", false) &&
-          CanAutoSizeFolder(L"\\\\?\\UNC\\server\\share\\folder", true),
+    FolderSizePaths locations;
+    Check(!locations.CanAutoSize(L"\\\\server\\share", true) &&
+          !locations.CanAutoSize(L"\\\\server\\share\\folder", false) &&
+          locations.CanAutoSize(L"\\\\?\\UNC\\server\\share\\folder", true),
           "UNC auto size requires a visible child inside a share");
     const auto base = root / L"probe";
     const auto empty = base / L"empty", hidden = base / L"hidden_only", system = base / L"system_only";
@@ -806,8 +851,15 @@ int wmain(int argc,wchar_t** argv) {
         }
         else {
             const auto root=fs::current_path()/L"bench_data"/(L"folder_experience_"+std::to_wstring(GetCurrentProcessId())+L"_"+std::to_wstring(GetTickCount64()));
+            const bool mapped = argc == 2 && std::wstring_view(argv[1]) == L"--mapped-only";
+            const bool mapped_scroll = argc == 2 && std::wstring_view(argv[1]) == L"--mapped-scroll";
+            if ((mapped || mapped_scroll) && (GetDriveTypeW(root.root_path().c_str()) != DRIVE_REMOTE ||
+                pulse::index::network_share::ResolveSharePath(root.root_path().wstring()).empty()))
+                throw std::runtime_error("run from a disposable Windows SMB mapped drive");
             fs::create_directories(root);
-            if (argc == 2 && std::wstring(argv[1]) == L"--unc-scroll") UncScroll(root);
+            if (mapped) MappedRows(root);
+            else if (mapped_scroll || (argc == 2 && std::wstring_view(argv[1]) == L"--unc-scroll"))
+                NetworkScroll(root, mapped_scroll);
             else if (argc == 2 && std::wstring(argv[1]) == L"--unc-only") {
                 // Opt in on a host exposing its own drive via an administrative share.
                 const auto local = root.wstring();

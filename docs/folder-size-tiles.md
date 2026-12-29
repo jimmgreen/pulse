@@ -42,24 +42,28 @@ Program Files and ProgramData (including their children) use a shorter 150,000
 entry / 2.5 s budget; visible rows then continue at the reduced pace; a click prioritizes the full calculation.
 
 Local fixed disks without a known seek penalty scan automatically. Known spinning
-disks use the index or a manual walk. UNC child rows can start shallow probes and automatic size walks immediately.
-With automatic sizing enabled, the regular UNC listing also requests one screen
+disks use the index or a manual walk. Child rows in a UNC share or a Windows
+SMB mapped drive can start shallow probes and automatic size walks immediately.
+Pulse checks the local DOS device mapping once per drive letter in each batch.
+Only explicit Windows SMB mappings qualify. The original drive path is retained
+for reads and cache keys. These rows bypass local indexing and recursive watches.
+With automatic sizing enabled, a network listing also requests one screen
 on each side (up to 128 rows per side). Only visible rows request emptiness probes.
 Nearby folders keep their scan progress when they leave the viewport. Rows
 outside this window lose their automatic cursors but keep cached totals.
-Up to two automatic UNC walks take turns on the worker. Parked walks rotate
+Up to two automatic network walks take turns on the worker. Parked walks rotate
 back into these slots without restarting. Probes and scan slices use normal
 thread priority for network I/O to keep making progress under CPU load.
-During rapid viewport changes the worker yields after six automatic UNC slices.
-After 3 seconds of active scanning, automatic UNC walks share a separate
+During rapid viewport changes the worker yields after six automatic network slices.
+After 3 seconds of active scanning, automatic network walks share a separate
 24 ms interval measured from the start of a slice. A slice that reads fewer
 than eight entries and directory opens combined adds no extra delay.
 Ongoing progress updates are coalesced at 200 ms intervals. Completion
 and the first progress update are published immediately.
 A manual click bypasses automatic pacing and the automatic budget.
 Returning rows can show previous totals immediately while awaiting refresh.
-Share roots, mapped network drives and removable
-media require clicking the size label. Network/driver latency can still delay a
+Share roots, drive roots, non-SMB remote drives and removable media require
+clicking the size label. Network/driver latency can still delay a
 worker operation; first-time enumeration of very large trees is not instantaneous.
 
 The cache retains up to 4,096 directory totals in `folder_sizes.json` in Pulse's
@@ -115,6 +119,13 @@ journal gaps fall back to background enumeration. Index recovery restores the fa
 path. Late replies cannot overwrite a replacement scope or a manual exact scan.
 Pipe failures have a 10-second retry backoff; an unresponsive request times out in
 approximately 750 ms and cancellation does not wait for that timeout.
+
+For an SMB regression check, run `pulse_folder_sizes_experience_test.exe --mapped-only`
+from a disposable writable directory on a Windows SMB mapped drive. The test creates
+its own `bench_data` subtree and compares the mapped and direct UNC paths to the
+same data. Use `--mapped-scroll` there for continuous scrolling and large walks.
+The tests leave the drive mapping unchanged. For direct UNC loopback tests use
+`--unc-only` and `--unc-scroll` from a local working directory with a loopback share.
 
 Targeted scanner regression: build `pulse_folder_sizes_refactor_test`, then run
 `pulse_folder_sizes_refactor_test.exe --manual-only` (offline manual retry, progressive

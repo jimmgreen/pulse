@@ -7,6 +7,7 @@
 #include "../fs/fs_watch.h"
 #include "../common/path_utils.h"
 #include "../index/index_feed.h"
+#include "../index/network_share_path.h"
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -102,9 +103,6 @@ constexpr uint64_t kProbeFreshMs = 10000;  // unwatched folders are re-read this
 #ifndef FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
 #define FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS 0x00400000
 #endif
-bool NetworkPath(const std::wstring& path) {
-    return fs::IsUncPath(path) || path.starts_with(L"\\\\?\\unc\\");
-}
 std::wstring ChildPath(const std::wstring& parent, const std::wstring& name) {
     return parent + (parent.back() == L'\\' ? L"" : L"\\") + name;
 }
@@ -121,21 +119,37 @@ std::vector<std::wstring> MergeRoots(std::vector<std::wstring> roots) {
     }
     return merged;
 }
+} // namespace
+
+bool FolderSizePaths::Network(const std::wstring& path) {
+    if (fs::IsUncPath(path) || path.starts_with(L"\\\\?\\unc\\")) return true;
+    const wchar_t letter = fs::DriveLetterOf(path);
+    if (!letter) return false;
+    const uint32_t bit = 1u << (letter - L'A');
+    if (!(checked_ & bit)) {
+        // Local DOS device lookup only. DRIVE_REMOTE would also admit WebDAV
+        // and other providers. Keep the original path for I/O and cache keys.
+        const wchar_t root[]{letter, L':', L'\\', 0};
+        if (!index::network_share::ResolveSharePath(root).empty()) mapped_smb_ |= bit;
+        checked_ |= bit;
+    }
+    return (mapped_smb_ & bit) != 0;
+}
+
 // Only children inside a share. Never enumerate a server, share root or device namespace.
-bool ShareChild(const std::wstring& key) {
-    if (!NetworkPath(key)) return false;
+bool FolderSizePaths::ShareChild(const std::wstring& key) {
+    if (!Network(key)) return false;
     const auto p = pulse::path::StripExtendedPathPrefix(key);
     if (p.starts_with(L"\\\\.\\") || p.starts_with(L"\\\\?\\")) return false;
+    if (fs::DriveLetterOf(p)) return p.size() > 3 && index::network_share::AbsoluteDrive(p);
     const auto server = p.find(L'\\', 2);
     if (server == std::wstring::npos || server == 2) return false;
     const auto share = p.find(L'\\', server + 1);
     return share != std::wstring::npos && share > server + 1 && share + 1 < p.size();
 }
 
-} // namespace
-
-bool CanAutoSizeFolder(const std::wstring& path, bool visible) {
-    return !NetworkPath(path) || (visible && ShareChild(path));
+bool FolderSizePaths::CanAutoSize(const std::wstring& path, bool visible) {
+    return !Network(path) || (visible && ShareChild(path));
 }
 
 struct FolderSizes::Impl {
@@ -238,9 +252,6 @@ struct FolderSizes::Impl {
             if (Within(it->path, subtree) || (it->whole && Within(subtree, it->path))) return true;
         return false;
     }
-    bool IndexMayAnswer(const std::wstring& key) const {
-        return index_enabled && index_reachable.load() && !NetworkPath(key);
-    }
     HANDLE index_cancel = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     ~Impl() { if (index_cancel) CloseHandle(index_cancel); }
 
@@ -276,9 +287,9 @@ struct FolderSizes::Impl {
         ++probe_events;
     }
     // Reads at most kProbeEntryCap entries; anything uncertain stays unknown (0).
-    uint8_t ProbeFolder(const std::wstring& key) {
+    uint8_t ProbeFolder(const std::wstring& key, FolderSizePaths& paths) {
         const auto type = DriveType(key);
-        if (type != DRIVE_FIXED && type != DRIVE_RAMDISK && !ShareChild(key)) return 0;
+        if (type != DRIVE_FIXED && type != DRIVE_RAMDISK && !paths.ShareChild(key)) return 0;
         if (type == DRIVE_FIXED && IsSpinning(key)) return 0;
         constexpr DWORD kSkip = FILE_ATTRIBUTE_REPARSE_POINT | ::pulse::fs::kCloudPlaceholderAttrs;
         const DWORD attrs = GetFileAttributesW(key.c_str());
@@ -314,7 +325,7 @@ struct FolderSizes::Impl {
             background_io = enable;
     }
     // Returns true when it did work, so the loop checks again without sleeping.
-    bool RunProbes() {
+    bool RunProbes(FolderSizePaths& paths) {
         std::vector<std::wstring> batch;
         uint64_t events = 0;
         {
@@ -325,7 +336,7 @@ struct FolderSizes::Impl {
                 const auto found = probes.find(key);
                 if (found != probes.end() && ProbeFresh(key, found->second, now)) continue;
                 batch.push_back(key);
-                if (batch.size() == kProbeBatch || (NetworkPath(key) && batch.size() >= kNetworkProbeBatch)) break;
+                if (batch.size() == kProbeBatch || (paths.Network(key) && batch.size() >= kNetworkProbeBatch)) break;
             }
             events = probe_events;
         }
@@ -334,14 +345,15 @@ struct FolderSizes::Impl {
         bits.reserve(batch.size());
         for (const auto& key : batch) {
             if (stopping) return false;
-            if (NetworkPath(key)) {
+            const bool network = paths.Network(key);
+            if (network) {
                 std::lock_guard lock(mutex);
                 if (Suspended(key) || std::find(probe_wanted.begin(), probe_wanted.end(), key) == probe_wanted.end()) break;
                 // Yield between remote reads when the user requested a size.
                 if (!bits.empty() && !manual.empty()) break;
             }
-            SetBackgroundIo(!NetworkPath(key));
-            bits.push_back(ProbeFolder(key));
+            SetBackgroundIo(!network);
+            bits.push_back(ProbeFolder(key, paths));
         }
         std::lock_guard lock(mutex);
         const auto now = GetTickCount64();
@@ -374,7 +386,7 @@ struct FolderSizes::Impl {
         const auto root = plain.substr(0, 3);
         const auto found = drive_types.find(root);
         if (found != drive_types.end()) return found->second;
-        // Cloud mounts count as network drives: never walked for sizes.
+        // Cloud mounts stay manual. Only confirmed SMB mappings also pass ShareChild.
         return drive_types.emplace(root, ::pulse::fs::IsRemoteLikeDrive(root) ? static_cast<UINT>(DRIVE_REMOTE)
                                                                        : GetDriveTypeW(root.c_str())).first->second;
     }
@@ -497,13 +509,14 @@ struct FolderSizes::Impl {
                     wake.wait_for(lock, std::chrono::milliseconds(std::min<uint64_t>(next_poll - now, 250)));
                     continue;
                 }
+                FolderSizePaths locations;
                 Order eligible;
                 for (const auto& demand : order) {
                     if (!demand->second) continue;
                     const auto& path = demand->first;
                     const auto entry = store.entries.find(path);
                     if (entry == store.entries.end() ||
-                        manual.contains(path) || NetworkPath(path) || now < entry->second.next_index_at ||
+                        manual.contains(path) || locations.Network(path) || now < entry->second.next_index_at ||
                         (entry->second.value.source == FolderSizeSource::Scan && entry->second.value.has_value &&
                          entry->second.value.state != FolderSizeState::Calculating)) continue;
                     eligible.push_back(demand);
@@ -697,13 +710,14 @@ struct FolderSizes::Impl {
         std::deque<std::unique_ptr<folder_size::Scan>> jobs, parked;
         uint64_t last_save = GetTickCount64(), schedule_scope = 0, busy_ms = 0;
         uint64_t next_continuation = 0, next_network = 0;
-        const auto due_at = [&](const auto& job) -> uint64_t {
-            if (!job->budget_limited) return 0;
-            return NetworkPath(job->path) ? next_network : next_continuation;
-        };
         bool manual_turn = true;
         unsigned burst = 0, turn = 0;
         while (!stopping) {
+            FolderSizePaths paths;
+            const auto due_at = [&](const auto& job) -> uint64_t {
+                if (!job->budget_limited) return 0;
+                return paths.Network(job->path) ? next_network : next_continuation;
+            };
             std::vector<std::pair<std::shared_ptr<Suspension>, std::shared_ptr<fs::DirWatch>>> retiring;
             {
                 std::lock_guard lock(mutex);
@@ -733,7 +747,7 @@ struct FolderSizes::Impl {
             }
             { std::lock_guard lock(mutex); kick = false; }
             UpdateWatches(cache_key);
-            const bool probing = RunProbes();
+            const bool probing = RunProbes(paths);
             bool runnable = false, network_waiting = false;
             std::vector<std::wstring> classify;
             {
@@ -745,7 +759,7 @@ struct FolderSizes::Impl {
             }
             for (const auto& path : classify) {
                 const auto type = DriveType(path);
-                if (type != DRIVE_FIXED && type != DRIVE_RAMDISK && !ShareChild(path)) {
+                if (type != DRIVE_FIXED && type != DRIVE_RAMDISK && !paths.ShareChild(path)) {
                     std::lock_guard lock(mutex);
                     if (wanted.contains(path) && !manual.contains(path)) {
                         blocked_auto.insert(path); wanted[path] = false; changed = true;
@@ -801,8 +815,8 @@ struct FolderSizes::Impl {
                 // Limit active automatic SMB cursors independently of local
                 // work. Explicit clicks can still claim a normal worker slot.
                 const auto network_full = [&] {
-                    return std::count_if(jobs.begin(), jobs.end(), [](const auto& job) {
-                        return !job->manual() && NetworkPath(job->path);
+                    return std::count_if(jobs.begin(), jobs.end(), [&](const auto& job) {
+                        return !job->manual() && paths.Network(job->path);
                     }) >= static_cast<ptrdiff_t>(kNetworkAutoSlots);
                 };
                 waiting_starts = false;
@@ -834,7 +848,7 @@ struct FolderSizes::Impl {
                     if (std::any_of(parked.begin(), parked.end(), [&](const auto& job) {
                         return Within(path, job->path) || Within(job->path, path);
                     })) continue;
-                    if (!explicit_request && NetworkPath(path) && network_full()) {
+                    if (!explicit_request && paths.Network(path) && network_full()) {
                         // Make room immediately when both cursors just left the screen.
                         const auto background = std::find_if(jobs.begin(), jobs.end(), [&](const auto& job) {
                             return !job->manual() && nearby.contains(job->path);
@@ -876,7 +890,7 @@ struct FolderSizes::Impl {
                     auto best = parked.end();
                     const bool full = network_full();
                     for (auto it = parked.begin(); it != parked.end(); ++it) {
-                        if (full && !(*it)->manual() && NetworkPath((*it)->path)) continue;
+                        if (full && !(*it)->manual() && paths.Network((*it)->path)) continue;
                         if (best == parked.end() || rank((*it)->path) < rank((*best)->path)) best = it;
                     }
                     if (best == parked.end()) break;
@@ -917,7 +931,7 @@ struct FolderSizes::Impl {
                 }
                 manual_turn = !manual_turn;
                 auto job = std::move(*pick); jobs.erase(pick);
-                const bool network = NetworkPath(job->path);
+                const bool network = paths.Network(job->path);
                 SetBackgroundIo(!network);
                 const bool auto_network = !job->manual() && network;
                 const auto before_entries = job->entries_scanned, before_hits = job->subtree_hits;
@@ -1005,7 +1019,7 @@ struct FolderSizes::Impl {
                             // Rotate one cursor in FIFO order without growing the queue.
                             if (auto_network && !park) {
                                 const auto next = std::find_if(parked.begin(), parked.end(), [&](const auto& other) {
-                                    return !other->manual() && NetworkPath(other->path) &&
+                                    return !other->manual() && paths.Network(other->path) &&
                                         (nearby.contains(job->path) || !nearby.contains(other->path) || turn % 4 == 0);
                                 });
                                 if (next != parked.end()) {
@@ -1164,8 +1178,9 @@ void FolderSizes::Sync(std::vector<FolderSizeRequest> visible, std::vector<std::
     // Bounded recent watches survive transient loading/Up/Back subscriptions.
     // Never recursively watch a whole volume just because its overview is visible.
     const auto now = GetTickCount64();
+    FolderSizePaths paths;
     for (const auto& root : state.last_roots) {
-        if (state.Suspended(root) || VolumeRoot(root) || NetworkPath(root)) continue;
+        if (state.Suspended(root) || VolumeRoot(root) || paths.Network(root)) continue;
         const auto covering = std::find_if(state.roots.begin(), state.roots.end(), [&](const auto& r) { return Within(root, r); });
         if (covering != state.roots.end()) { state.watch_used[*covering] = now; continue; }
         if (state.roots.size() >= kWatchLimit) {
@@ -1182,7 +1197,7 @@ void FolderSizes::Sync(std::vector<FolderSizeRequest> visible, std::vector<std::
     bool network_view = false;
     for (const auto& request : state.last_visible) {
         protected_paths.insert(request.path);
-        if (!request.automatic || !NetworkPath(request.path)) continue;
+        if (!request.automatic || !paths.Network(request.path)) continue;
         if (request.nearby) state.nearby.insert(request.path);
         if (request.visible) network_view = true;
     }
@@ -1215,7 +1230,8 @@ void FolderSizes::Sync(std::vector<FolderSizeRequest> visible, std::vector<std::
         const bool was_visible = entry->visible_since != 0;
         const bool auto_visible = request.visible && request.automatic;
         entry->visible_since = auto_visible ? (was_visible ? entry->visible_since : now) : 0;
-        const bool overview = OverviewPath(request.path) && !VolumeRoot(request.path);
+        const bool network = paths.Network(request.path);
+        const bool overview = !network && OverviewPath(request.path) && !VolumeRoot(request.path);
         if (overview && !request.visible) overview_index_only.insert(request.path);
         if (!state.manual.contains(request.path)) {
             // Revoke active AND between-slices work. A quick re-enable must
@@ -1230,7 +1246,7 @@ void FolderSizes::Sync(std::vector<FolderSizeRequest> visible, std::vector<std::
             if (overview && auto_visible && !was_visible)
                 entry->not_before = (std::max)(entry->not_before, now + kOverviewWaitMs);
             if (newly_requested && request.automatic && !entry->value.has_value &&
-                !entry->completed && state.IndexMayAnswer(request.path))
+                !entry->completed && !network && state.index_enabled && state.index_reachable.load())
                 entry->index_wait_until = now + kIndexWaitMs;
         }
         if (!state.manual.contains(request.path) && ::pulse::fs::IsKnownSpinningDrive(request.path)) {
@@ -1238,7 +1254,7 @@ void FolderSizes::Sync(std::vector<FolderSizeRequest> visible, std::vector<std::
             if (!entry->work.Running()) entry->work.activity = FolderSizeActivity::Deferred;
         }
         const bool automatic = !state.Suspended(request.path) && ((request.automatic &&
-            CanAutoSizeFolder(request.path, request.visible || request.nearby) &&
+            paths.CanAutoSize(request.path, request.visible || request.nearby) &&
             !state.blocked_auto.contains(request.path)) || state.manual.contains(request.path));
         order.push_back(wanted.emplace(request.path, automatic).first);
     }
@@ -1339,13 +1355,14 @@ std::unordered_map<std::wstring, uint64_t> FolderSizes::KnownChildren(const std:
 }
 void FolderSizes::Invalidate(const std::wstring& path) { impl_->Invalidate(path); }
 void FolderSizes::Probe(std::vector<std::wstring> paths) {
+    FolderSizePaths locations;
     std::vector<std::wstring> keys;
     std::set<std::wstring> seen;
     for (const auto& path : paths) {
         if (keys.size() == kProbeLimit) break;
         if (path.empty()) continue;
         auto key = Key(path);
-        if (NetworkPath(key) && !ShareChild(key)) continue;
+        if (!locations.CanAutoSize(key, true)) continue;
         if (seen.insert(key).second) keys.push_back(std::move(key));
     }
     auto& state = *impl_;
