@@ -114,9 +114,13 @@ void UncScroll(const fs::path& root) {
     FolderSizes busy;
     busy.SetIndexEnabled(false);
     busy.SetAutomaticBudget(1, 0);
+    const auto large_start = GetTickCount64();
     busy.Sync({{paths[4]}, {paths[5]}, {paths[6]}, {paths[7], false}}, {});
-    Check(Wait([&] { return busy.ReadStats().deferred_jobs >= 2; }), "large UNC scans enter paced continuation");
-    Check(busy.GetWork(paths[4]).entries > 0, "paced scan publishes partial progress");
+    // The first slice may finish after opening the handle, before reading
+    // any entries. Two other rows reaching budget says nothing about row 4.
+    Check(Wait([&] { return busy.ReadStats().deferred_jobs == 3; }), "all three UNC scans enter paced continuation");
+    Check(busy.GetWork(paths[4]).entries && busy.GetWork(paths[5]).entries && busy.GetWork(paths[6]).entries,
+          "each paced scan publishes partial progress");
     const auto cancels = busy.ReadStats().jobs_cancelled;
     busy.Sync({{paths[8]}, {paths[9]}, {paths[4], true, false, true}, {paths[5], true, false, true},
                {paths[6], true, false, true}, {paths[7], false}}, {});
@@ -129,7 +133,35 @@ void UncScroll(const fs::path& root) {
     Check(Wait([&] { return Exact(busy, paths[7], 123); }, 1000), "click finishes beside paced walks");
     Check(Wait([&] { return Exact(busy, paths[4], 123) && Exact(busy, paths[5], 123) &&
                             Exact(busy, paths[6], 123); }, 30000), "all queued UNC rows eventually finish");
+    const auto totals = busy.ReadStats();
+    std::printf("[UNC] large_ms=%llu rotations=%llu jobs=%llu completed=%llu cancelled=%llu entries=%llu\n",
+        GetTickCount64() - large_start, totals.network_rotations, totals.jobs_started,
+        totals.jobs_completed, totals.jobs_cancelled, totals.entries_scanned);
+    Check(totals.network_rotations > 0, "parked UNC walks share occupied automatic slots");
+    Check(totals.jobs_started == 6 && totals.jobs_completed == 6 && !totals.jobs_cancelled &&
+          totals.entries_scanned == 906, "scrolling and manual work retain all three walks without rescanning");
     busy.Stop();
+
+    // Fill the ordinary parking slots too. The newly visible row should
+    // not have to wait for any of the six adjacent large walks to finish.
+    for (int i = 10; i < 13; ++i)
+        for (int j = 0; j < 300; ++j)
+            fs::create_directory(root / std::to_wstring(i) / std::to_wstring(j));
+    FolderSizes saturated;
+    saturated.SetIndexEnabled(false);
+    saturated.SetAutomaticBudget(1, 0);
+    std::vector<FolderSizeRequest> requests;
+    for (int i : {4, 5, 6, 10, 11, 12}) requests.push_back({paths[i]});
+    saturated.Sync(requests, {});
+    Check(Wait([&] { return saturated.ReadStats().deferred_jobs >= 6; }),
+          "all six UNC walks occupy the two running and four parked slots");
+    for (auto& row : requests) { row.visible = false; row.nearby = true; }
+    requests.insert(requests.begin(), FolderSizeRequest{paths[9]});
+    saturated.Sync(std::move(requests), {});
+    Check(Wait([&] { return Exact(saturated, paths[9], 123); }, 1000) &&
+          saturated.ReadStats().jobs_completed == 1 && !saturated.ReadStats().jobs_cancelled,
+          "a new visible row can finish first even when all parking slots are full");
+    saturated.Stop();
 }
 
 // Separate the UI-thread cost of submitting an unchanged viewport from disk

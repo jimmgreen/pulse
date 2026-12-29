@@ -4,10 +4,10 @@ Tiles, medium/large/extra-large icons and Content show the sum of logical file l
 This is not allocated disk space: sparse/compressed files and hard links follow
 per-entry logical-size semantics. Small icons, List and Details retain their existing labels.
 
-`FolderSizes` owns one low-priority worker. The UI supplies visible source rows;
-the worker runs up to 4 resumable scans in 12 ms / 1,024-entry slices, with a 4 ms
-pause after about 48 ms of work (it runs in background CPU/I/O mode), always giving the next slice to the scan that has done the least work, so
-small folders finish within milliseconds while a large one continues. A long
+`FolderSizes` runs up to four resumable scans on one worker in 12 ms /
+1,024-entry slices. Local walks use background CPU and I/O priority and
+pause for 4 ms after about 48 ms of work. Among eligible rows, the scheduler
+favors scans with less work done so small folders can finish early. A long
 automatic scan (over 250 ms of work) is parked, with its progress kept, whenever
 other visible rows are waiting to start, and resumes once a slot is free.
 Explicit calculations receive every other slice (fair across manual requests),
@@ -19,7 +19,7 @@ opened is checked to be the directory itself, never a link target.
 
 The normal automatic budget is 3,000,000 entries or 60 s of active work.
 Crossing it slows a visible walk instead of throwing away its cursor.
-At most one over-budget slice runs per 120 ms across the worker. Short new
+Local walks share a 120 ms pause between over-budget slices. Short new
 rows take precedence. Offscreen sort requests do not keep an over-budget walk
 alive. Manual requests may also read offline metadata, so promoting a walk to
 manual can require a fresh traversal.
@@ -47,9 +47,15 @@ With automatic sizing enabled, the regular UNC listing also requests one screen
 on each side (up to 128 rows per side). Only visible rows request emptiness probes.
 Nearby folders keep their scan progress when they leave the viewport. Rows
 outside this window lose their automatic cursors but keep cached totals.
-Up to two automatic UNC walks take turns on the worker. During rapid viewport
-changes the worker yields after six automatic UNC slices. After 3 seconds of
-active scanning a walk publishes progress and continues at reduced frequency.
+Up to two automatic UNC walks take turns on the worker. Parked walks rotate
+back into these slots without restarting. Probes and scan slices use normal
+thread priority for network I/O to keep making progress under CPU load.
+During rapid viewport changes the worker yields after six automatic UNC slices.
+After 3 seconds of active scanning, automatic UNC walks share a separate
+24 ms interval measured from the start of a slice. A slice that reads fewer
+than eight entries and directory opens combined adds no extra delay.
+Ongoing progress updates are coalesced at 200 ms intervals. Completion
+and the first progress update are published immediately.
 A manual click bypasses automatic pacing and the automatic budget.
 Returning rows can show previous totals immediately while awaiting refresh.
 Share roots, mapped network drives and removable

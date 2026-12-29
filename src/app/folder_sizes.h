@@ -59,6 +59,7 @@ struct FolderSizeStats {
     uint64_t entries_scanned = 0, subtree_hits = 0, index_queries = 0;
     uint64_t watch_gaps = 0, cache_items = 0;
     uint64_t deferred_jobs = 0, active_watches = 0;
+    uint64_t network_rotations = 0;
 };
 
 // Window-thread methods only exchange in-memory state. Enumeration, watches and
