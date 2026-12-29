@@ -82,6 +82,12 @@ bool VolumeRoot(const std::wstring& key) {
 constexpr size_t kWatchLimit = 16;
 // Emptiness probes: a bounded read of the first entries of visible folders.
 constexpr size_t kProbeLimit = 768;        // paths the UI may ask for at once
+// Scroll pacing limits bursts of work, never the start of a row.
+constexpr uint64_t kScrollWindowMs = 150;
+constexpr unsigned kScrollBurst = 6;
+constexpr uint64_t kNetworkBudgetMs = 3000;
+constexpr size_t kNetworkAutoSlots = 2;
+constexpr size_t kNetworkProbeBatch = 2;
 constexpr size_t kProbeBatch = 48;         // probes per worker pass, I/O outside the lock
 constexpr size_t kProbeCacheLimit = 4096;  // results kept for folders no longer shown
 constexpr unsigned kProbeEntryCap = 64;    // hidden entries read before giving up
@@ -111,7 +117,23 @@ std::vector<std::wstring> MergeRoots(std::vector<std::wstring> roots) {
     }
     return merged;
 }
+// Only children inside a share. Never enumerate a server, share root or device namespace.
+bool ShareChild(const std::wstring& key) {
+    if (!NetworkPath(key)) return false;
+    const auto p = pulse::path::StripExtendedPathPrefix(key);
+    if (p.starts_with(L"\\\\.\\") || p.starts_with(L"\\\\?\\")) return false;
+    const auto server = p.find(L'\\', 2);
+    if (server == std::wstring::npos || server == 2) return false;
+    const auto share = p.find(L'\\', server + 1);
+    return share != std::wstring::npos && share > server + 1 && share + 1 < p.size();
 }
+
+} // namespace
+
+bool CanAutoSizeFolder(const std::wstring& path, bool visible) {
+    return !NetworkPath(path) || (visible && ShareChild(path));
+}
+
 struct FolderSizes::Impl {
     struct ProbeResult {
         uint8_t bits = 0;
@@ -158,6 +180,8 @@ struct FolderSizes::Impl {
     std::map<std::wstring, UINT> drive_types;
     std::map<std::wstring, ProbeResult> probes;
     std::vector<std::wstring> probe_wanted;
+    std::set<std::wstring> nearby;
+    uint64_t last_network_view = 0, scrolling_until = 0;
     uint64_t probe_events = 0;
     std::function<std::wstring()> cache_path;
     std::thread worker, index_worker;
@@ -250,7 +274,7 @@ struct FolderSizes::Impl {
     // Reads at most kProbeEntryCap entries; anything uncertain stays unknown (0).
     uint8_t ProbeFolder(const std::wstring& key) {
         const auto type = DriveType(key);
-        if (type != DRIVE_FIXED && type != DRIVE_RAMDISK) return 0;
+        if (type != DRIVE_FIXED && type != DRIVE_RAMDISK && !ShareChild(key)) return 0;
         if (type == DRIVE_FIXED && IsSpinning(key)) return 0;
         constexpr DWORD kSkip = FILE_ATTRIBUTE_REPARSE_POINT | ::pulse::fs::kCloudPlaceholderAttrs;
         const DWORD attrs = GetFileAttributesW(key.c_str());
@@ -288,7 +312,7 @@ struct FolderSizes::Impl {
                 const auto found = probes.find(key);
                 if (found != probes.end() && ProbeFresh(key, found->second, now)) continue;
                 batch.push_back(key);
-                if (batch.size() == kProbeBatch) break;
+                if (batch.size() == kProbeBatch || (NetworkPath(key) && batch.size() >= kNetworkProbeBatch)) break;
             }
             events = probe_events;
         }
@@ -297,11 +321,17 @@ struct FolderSizes::Impl {
         bits.reserve(batch.size());
         for (const auto& key : batch) {
             if (stopping) return false;
+            if (NetworkPath(key)) {
+                std::lock_guard lock(mutex);
+                if (Suspended(key) || std::find(probe_wanted.begin(), probe_wanted.end(), key) == probe_wanted.end()) break;
+                // Yield between remote reads when the user requested a size.
+                if (!bits.empty() && !manual.empty()) break;
+            }
             bits.push_back(ProbeFolder(key));
         }
         std::lock_guard lock(mutex);
         const auto now = GetTickCount64();
-        for (size_t i = 0; i < batch.size(); ++i) {
+        for (size_t i = 0; i < bits.size(); ++i) {
             auto& probe = probes[batch[i]];
             if (probe.at == 0 || probe.bits != bits[i]) changed = true;
             probe.bits = bits[i]; probe.at = now; probe.generation = Coverage(batch[i]);
@@ -653,6 +683,7 @@ struct FolderSizes::Impl {
         std::deque<std::unique_ptr<folder_size::Scan>> jobs, parked;
         uint64_t last_save = GetTickCount64(), schedule_scope = 0, busy_ms = 0, next_continuation = 0;
         bool manual_turn = true;
+        unsigned burst = 0, turn = 0;
         while (!stopping) {
             std::vector<std::pair<std::shared_ptr<Suspension>, std::shared_ptr<fs::DirWatch>>> retiring;
             {
@@ -684,7 +715,7 @@ struct FolderSizes::Impl {
             { std::lock_guard lock(mutex); kick = false; }
             UpdateWatches(cache_key);
             const bool probing = RunProbes();
-            bool runnable = false;
+            bool runnable = false, network_waiting = false;
             std::vector<std::wstring> classify;
             {
                 std::lock_guard lock(mutex);
@@ -695,7 +726,7 @@ struct FolderSizes::Impl {
             }
             for (const auto& path : classify) {
                 const auto type = DriveType(path);
-                if (type != DRIVE_FIXED && type != DRIVE_RAMDISK) {
+                if (type != DRIVE_FIXED && type != DRIVE_RAMDISK && !ShareChild(path)) {
                     std::lock_guard lock(mutex);
                     if (wanted.contains(path) && !manual.contains(path)) {
                         blocked_auto.insert(path); wanted[path] = false; changed = true;
@@ -748,6 +779,13 @@ struct FolderSizes::Impl {
                     const auto found = priority.find(path);
                     return found == priority.end() ? (std::numeric_limits<size_t>::max)() : found->second;
                 };
+                // Limit active automatic SMB cursors independently of local
+                // work. Explicit clicks can still claim a normal worker slot.
+                const auto network_full = [&] {
+                    return std::count_if(jobs.begin(), jobs.end(), [](const auto& job) {
+                        return !job->manual() && NetworkPath(job->path);
+                    }) >= static_cast<ptrdiff_t>(kNetworkAutoSlots);
+                };
                 waiting_starts = false;
                 for (const auto& demand : order) {
                     if (jobs.size() == kScanConcurrency && !reprioritize && waiting_starts) break;
@@ -777,6 +815,18 @@ struct FolderSizes::Impl {
                     if (std::any_of(parked.begin(), parked.end(), [&](const auto& job) {
                         return Within(path, job->path) || Within(job->path, path);
                     })) continue;
+                    if (!explicit_request && NetworkPath(path) && network_full()) {
+                        // Make room immediately when both cursors just left the screen.
+                        const auto background = std::find_if(jobs.begin(), jobs.end(), [&](const auto& job) {
+                            return !job->manual() && nearby.contains(job->path);
+                        });
+                        if (!entry.visible_since || background == jobs.end() || parked.size() >= kMaxParked) {
+                            network_waiting = true;
+                            continue;
+                        }
+                        parked.push_back(std::move(*background));
+                        jobs.erase(background);
+                    }
                     if (jobs.size() == kScanConcurrency) {
                         // A changed viewport and an explicit click each have
                         // a reserved displacement when ordinary parking is full.
@@ -801,9 +851,13 @@ struct FolderSizes::Impl {
                 if (reprioritize) schedule_scope = scope;
                 // Free slots resume parked walks, most visible row first.
                 while (jobs.size() < kScanConcurrency && !parked.empty()) {
-                    const auto best = std::min_element(parked.begin(), parked.end(), [&](const auto& a, const auto& b) {
-                        return rank(a->path) < rank(b->path);
-                    });
+                    auto best = parked.end();
+                    const bool full = network_full();
+                    for (auto it = parked.begin(); it != parked.end(); ++it) {
+                        if (full && !(*it)->manual() && NetworkPath((*it)->path)) continue;
+                        if (best == parked.end() || rank((*it)->path) < rank((*best)->path)) best = it;
+                    }
+                    if (best == parked.end()) break;
                     jobs.push_back(std::move(*best)); parked.erase(best);
                 }
                 runnable = !jobs.empty() && (now >= next_continuation ||
@@ -824,8 +878,11 @@ struct FolderSizes::Impl {
                 auto pick = jobs.end();
                 {
                     std::lock_guard lock(mutex);
-                    const auto less_work = [](const auto& a, const auto& b) {
+                    const bool prefer_visible = (++turn % 4) != 0;
+                    const auto less_work = [&](const auto& a, const auto& b) {
                         if (a->budget_limited != b->budget_limited) return !a->budget_limited;
+                        if (prefer_visible && nearby.contains(a->path) != nearby.contains(b->path))
+                            return !nearby.contains(a->path);
                         return a->active_ms < b->active_ms;
                     };
                     if (manual_turn) {
@@ -836,6 +893,7 @@ struct FolderSizes::Impl {
                 }
                 manual_turn = !manual_turn;
                 auto job = std::move(*pick); jobs.erase(pick);
+                const bool auto_network = !job->manual() && NetworkPath(job->path);
                 const auto before_entries = job->entries_scanned, before_hits = job->subtree_hits;
                 { std::lock_guard lock(mutex); active_scan_path = job->path; }
                 const auto step_start = GetTickCount64();
@@ -861,8 +919,9 @@ struct FolderSizes::Impl {
                     stats.entries_scanned += job->entries_scanned - before_entries;
                     stats.subtree_hits += job->subtree_hits - before_hits;
                     const bool system_walk = SystemTree(job->path);
-                    const uint64_t budget_ms = system_walk ? (std::min)(auto_budget_ms.load(), kSystemBudgetMs)
-                                                           : auto_budget_ms.load();
+                    auto budget_ms = auto_budget_ms.load();
+                    if (system_walk) budget_ms = (std::min)(budget_ms, kSystemBudgetMs);
+                    if (NetworkPath(job->path)) budget_ms = (std::min)(budget_ms, kNetworkBudgetMs);
                     const uint64_t budget_entries = system_walk ? (std::min)(auto_budget_entries.load(), kSystemBudgetEntries)
                                                                 : auto_budget_entries.load();
                     if (!completed && !job->manual() &&
@@ -870,8 +929,8 @@ struct FolderSizes::Impl {
                         const auto found = store.entries.find(job->path);
                         if (found != store.entries.end() && found->second.request_epoch == job->request_epoch) {
                             // Sort-only rows may be numerous. Release those cursors;
-                            // only a still-visible row retains its exact DFS position.
-                            deferred = !found->second.visible_since;
+                            // adjacent UNC rows keep their cursor when scrolling back.
+                            deferred = !found->second.visible_since && !nearby.contains(job->path);
                             found->second.work.activity = deferred ? FolderSizeActivity::Deferred : FolderSizeActivity::Scanning;
                             found->second.work.bytes = job->Progress().bytes;
                             found->second.work.entries = job->entries_scanned;
@@ -900,7 +959,8 @@ struct FolderSizes::Impl {
                     bool park = false;
                     {
                         std::lock_guard lock(mutex);
-                        park = waiting_starts && parked.size() < kMaxParked && !manual.contains(job->path) &&
+                        park = (waiting_starts || (network_waiting && NetworkPath(job->path))) &&
+                            parked.size() < kMaxParked && !manual.contains(job->path) &&
                             (job->budget_limited || job->active_ms >= kParkAfterMs);
                     }
                     (park ? parked : jobs).push_back(std::move(job));
@@ -910,6 +970,12 @@ struct FolderSizes::Impl {
                 // (really ~15 ms at the default timer resolution) left walks idle
                 // more than half the time; pause after ~48 ms of work instead.
                 busy_ms += GetTickCount64() - step_start;
+                if (auto_network && ++burst >= kScrollBurst) {
+                    burst = 0;
+                    std::unique_lock lock(mutex);
+                    if (GetTickCount64() < scrolling_until && manual.empty())
+                        wake.wait_for(lock, std::chrono::milliseconds(2), [&] { return kick || stopping.load(); });
+                }
                 if (!completed && busy_ms >= pause_after_ms.load()) {
                     busy_ms = 0;
                     std::unique_lock lock(mutex);
@@ -986,7 +1052,7 @@ void FolderSizes::SetIndexEnabled(bool enabled) {
 void FolderSizes::Sync(std::vector<FolderSizeRequest> visible, std::vector<std::wstring> requested_roots) {
     auto& state = *impl_;
     const auto same = [](const auto& a, const auto& b) {
-        return a.path == b.path && a.automatic == b.automatic && a.visible == b.visible;
+        return a.path == b.path && a.automatic == b.automatic && a.visible == b.visible && a.nearby == b.nearby;
     };
     // Paints commonly submit the same rows. Exact equality avoids thousands
     // of path normalizations/tree inserts on the window thread for Size sort.
@@ -1020,9 +1086,14 @@ void FolderSizes::Sync(std::vector<FolderSizeRequest> visible, std::vector<std::
         if (request.visible != priority || request.path.empty() || fs::IsVirtualPath(request.path)) continue;
         auto key = Key(request.path);
         const auto found = positions.find(key);
-        if (found != positions.end()) { normalized[found->second].automatic |= request.automatic; continue; }
+        if (found != positions.end()) {
+            auto& row = normalized[found->second];
+            row.automatic |= request.automatic;
+            if (!row.visible) row.nearby |= request.nearby;
+            continue;
+        }
         if (normalized.size() == folder_size::kCacheLimit) continue;
-        normalized.push_back({std::move(key), request.automatic, priority});
+        normalized.push_back({std::move(key), request.automatic, priority, !priority && request.nearby});
         positions.emplace(normalized.back().path, normalized.size() - 1);
     }
     std::optional<Impl::Submission> submission;
@@ -1055,7 +1126,19 @@ void FolderSizes::Sync(std::vector<FolderSizeRequest> visible, std::vector<std::
         state.roots.push_back(root); state.watch_used[root] = now;
     }
     std::set<std::wstring> protected_paths;
-    for (const auto& request : state.last_visible) protected_paths.insert(request.path);
+    state.nearby.clear();
+    bool network_view = false;
+    for (const auto& request : state.last_visible) {
+        protected_paths.insert(request.path);
+        if (!request.automatic || !NetworkPath(request.path)) continue;
+        if (request.nearby) state.nearby.insert(request.path);
+        if (request.visible) network_view = true;
+    }
+    if (network_view) {
+        if (state.last_network_view && now - state.last_network_view < kScrollWindowMs)
+            state.scrolling_until = now + kScrollWindowMs;
+        state.last_network_view = now;
+    }
     // Explicit tasks finish in the background even if their row scrolls away.
     for (const auto& path : state.manual) protected_paths.insert(path);
     bool cancelled = false;
@@ -1086,7 +1169,7 @@ void FolderSizes::Sync(std::vector<FolderSizeRequest> visible, std::vector<std::
             // Revoke active AND between-slices work. A quick re-enable must
             // not let an older read publish into the replacement request.
             if ((!request.automatic && !newly_requested) ||
-                (was_visible && !auto_visible && (overview || entry->value.source == FolderSizeSource::Index ||
+                (was_visible && !auto_visible && !request.nearby && (overview || entry->value.source == FolderSizeSource::Index ||
                                              entry->work.Running()))) {
                 ++entry->request_epoch;
                 entry->work = {};
@@ -1102,7 +1185,8 @@ void FolderSizes::Sync(std::vector<FolderSizeRequest> visible, std::vector<std::
             entry->auto_deferred = true;
             if (!entry->work.Running()) entry->work.activity = FolderSizeActivity::Deferred;
         }
-        const bool automatic = !state.Suspended(request.path) && ((request.automatic && !NetworkPath(request.path) &&
+        const bool automatic = !state.Suspended(request.path) && ((request.automatic &&
+            CanAutoSizeFolder(request.path, request.visible || request.nearby) &&
             !state.blocked_auto.contains(request.path)) || state.manual.contains(request.path));
         order.push_back(wanted.emplace(request.path, automatic).first);
     }
@@ -1207,8 +1291,9 @@ void FolderSizes::Probe(std::vector<std::wstring> paths) {
     std::set<std::wstring> seen;
     for (const auto& path : paths) {
         if (keys.size() == kProbeLimit) break;
-        if (path.empty() || NetworkPath(path)) continue;
+        if (path.empty()) continue;
         auto key = Key(path);
+        if (NetworkPath(key) && !ShareChild(key)) continue;
         if (seen.insert(key).second) keys.push_back(std::move(key));
     }
     auto& state = *impl_;

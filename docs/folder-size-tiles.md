@@ -42,7 +42,17 @@ Program Files and ProgramData (including their children) use a shorter 150,000
 entry / 2.5 s budget; visible rows then continue at the reduced pace; a click prioritizes the full calculation.
 
 Local fixed disks without a known seek penalty scan automatically. Known spinning
-disks use the index or a manual walk. UNC paths, mapped network drives and removable
+disks use the index or a manual walk. UNC child rows can start shallow probes and automatic size walks immediately.
+With automatic sizing enabled, the regular UNC listing also requests one screen
+on each side (up to 128 rows per side). Only visible rows request emptiness probes.
+Nearby folders keep their scan progress when they leave the viewport. Rows
+outside this window lose their automatic cursors but keep cached totals.
+Up to two automatic UNC walks take turns on the worker. During rapid viewport
+changes the worker yields after six automatic UNC slices. After 3 seconds of
+active scanning a walk publishes progress and continues at reduced frequency.
+A manual click bypasses automatic pacing and the automatic budget.
+Returning rows can show previous totals immediately while awaiting refresh.
+Share roots, mapped network drives and removable
 media require clicking the size label. Network/driver latency can still delay a
 worker operation; first-time enumeration of very large trees is not instantaneous.
 
