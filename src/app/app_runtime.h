@@ -145,6 +145,7 @@ bool TickTrayDeck(AppState& s);
 bool TrayEffectiveMove(const AppState& s);
 // Hashes of every staged path ("已暂存" row pills), cached per tray state.
 std::shared_ptr<const std::unordered_set<uint64_t>> StagedHashes(AppState& s);
+void PopulateTaskPill(ui::WindowViewModel& vm, const AppState& s);
 ui::WindowViewModel BuildVm(AppState& s, bool probe_details = true);
 std::wstring TooltipForHover(AppState& s);
 // How long the pointer rests before TooltipForHover shows: a wide sidebar row

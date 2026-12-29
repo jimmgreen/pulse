@@ -1,7 +1,9 @@
 // frame_pump_test.cpp - app::FramePump paces to the display, coalesces, idles.
 #include "../app/frame_pump.h"
+#include "../app/display_cadence.h"
 #include "../app/background_idle.h"
 #include "../ui/glass_display_rate.h"
+#include "../ui/operation_resample.h"
 #include "../app/ui_timer_pacer.h"
 #include "../ui/ui_motion.h"
 #include "../ui/ui_view_morph.h"
@@ -396,6 +398,32 @@ int wmain(int argc, wchar_t** argv) {
                      gaps.empty() ? 0.0 : gaps[gaps.size() / 2]);
     }
 
+    {
+        pulse::ui::OperationResampler scaler;
+        const uint8_t source[]{0,0,0,0, 80,40,20,100, 20,80,40,100, 100,100,100,200};
+        uint8_t pixels[36]{};
+        scaler.Scale(source, 2, 2, pixels, 3, 3);
+        Check(!std::memcmp(pixels, source, 4) && !std::memcmp(pixels + 32, source + 12, 4),
+              L"layered card preserves transparent and opaque edges");
+        const uint8_t average[]{50,55,40,100};
+        Check(!std::memcmp(pixels + 16, average, 4), L"bilinear BGRA sampling preserves alpha");
+        scaler.Scale(source, 2, 2, pixels, 1, 1);
+        Check(!std::memcmp(pixels, average, 4), L"one-pixel destination uses the same filter");
+        scaler.Scale(source, 2, 2, pixels, 2, 2);
+        Check(!std::memcmp(pixels, source, 16), L"full-size CPU frame is an exact copy");
+    }
+    for (unsigned hz : {60u, 90u, 120u, 144u, 160u, 165u, 240u, 360u, 480u}) {
+        pulse::app::DisplayCadence cadence;
+        int accepted = 0;
+        for (int i = 0; i < 480; ++i)
+            accepted += cadence.Accept(i * 1000.0 / 480, hz);
+        Check(std::abs(accepted - static_cast<int>(hz)) <= 1, L"fractional desktop cadence matches target monitor");
+    }
+    pulse::app::DisplayCadence cadence;
+    Check(cadence.Accept(0, 60) && !cadence.Accept(6, 60) &&
+          cadence.Accept(7, 165) && cadence.Accept(13, 165) && cadence.Accept(14, 60) &&
+          !cadence.Accept(20, 60), L"refresh changes reset cadence immediately");
+    Check(cadence.Accept(1000, 60) && !cadence.Accept(1001, 60), L"no burst after missed ticks");
     pulse::app::FramePump pump;
     Check(pump.Start(hwnd, kFrame), L"pump starts");
     std::wprintf(L"[INFO] clock: %ls\n", pump.ClockName());

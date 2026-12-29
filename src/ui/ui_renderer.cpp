@@ -1,3 +1,4 @@
+#include "operation_smoothing.h"
 #ifdef PULSE_WINDOW_GLASS
 #include "window_glass_surface.h"
 #include "window_glass_thread.h"
@@ -2366,7 +2367,6 @@ bool MainRenderer::OverlayUp(const WindowViewModel& vm) const {
 bool MainRenderer::NonHoverMotionActive() const {
     // TickMotion without the list hover plates.
     const uint64_t m = motion::NowMs();
-    const ULONGLONG now = GetTickCount64();
     // The size label can expire between frames. Until a full frame has
     // erased the last visible label, row-only damage would leave it behind.
     for (const auto& header : header_size_motion_)
@@ -2377,7 +2377,9 @@ bool MainRenderer::NonHoverMotionActive() const {
     for (const auto& motion : list_shift_) if (motion.Active(m)) return true;
     for (const auto& motion : view_morph_) if (motion.Active(m)) return true;
     for (const auto& motion : link_pill_motion_) if (motion.Active(m)) return true;
-    if (task_pill_pop_at_ != 0 && now - task_pill_pop_at_ < kTaskPillPopMs + 40)
+    // The 400 ms completion pop scales beyond the settled pill, so it keeps
+    // the whole-frame path (the progress easing uses pill-only damage).
+    if (task_pill_pop_at_ != 0 && m - task_pill_pop_at_ < TaskPillPopMs() + 40)
         return true;
     if (ticks_active_ || motion_frame_wanted_) return true;
     if (m < tab_motion_until_ || m < row_leave_until_ || m < mtime_flash_until_ ||
@@ -4942,6 +4944,8 @@ void MainRenderer::DrawTeachBubble(const WindowViewModel& vm, const D2D1_RECT_F&
 
 void MainRenderer::DrawStatusBar(const WindowViewModel& vm, const D2D1_RECT_F& full, const Theme& in_theme) {
     task_pill_rect_ = {};
+    task_pill_cache_valid_ = false;
+    task_pill_full_ = full;
     for (auto& action : task_action_rects_) action = {};
     ID2D1DeviceContext* dc = compositor_->Dc();
     IDWriteFactory2* factory = compositor_->DwriteFactory();
@@ -5311,6 +5315,8 @@ void DrawRingArc(ID2D1DeviceContext* dc, ID2D1Brush* brush, D2D1_POINT_2F c, flo
 void MainRenderer::DrawFloatingTaskPill(const WindowViewModel& vm, const D2D1_RECT_F& full,
                                         const Theme& theme) {
     for (auto& action : task_action_rects_) action = {};
+    task_pill_cache_valid_ = false;
+    task_pill_full_ = full;
     if (vm.status.task_text.empty() && vm.status.task_progress < 0.0f && !vm.status.task_active) {
         task_pill_rect_ = {};
         task_pill_was_active_ = false;
@@ -5326,19 +5332,92 @@ void MainRenderer::DrawFloatingTaskPill(const WindowViewModel& vm, const D2D1_RE
     DrawTaskPill(vm, area, theme, true);
 }
 
+bool MainRenderer::TaskPillDamageOnly(const RECT& damage_px) const {
+    if (!TaskPillAnimating()) return false;
+    // A smaller progress rectangle must not starve another moving surface
+    // or paint the pill over an open popup.
+    if (TaskPillProgressOnly() && (last_frame_overlay_ || last_marquee_active_ || NonHoverMotionActive()))
+        return false;
+    // The completion pop scales the card up to 1.06x and carries a shadow;
+    // keep enough padding for both so the local present never clips it.
+    const LONG pad = TaskPillDamagePad();
+    const RECT pill{
+        static_cast<LONG>(std::floor(task_pill_rect_.left)) - pad,
+        static_cast<LONG>(std::floor(task_pill_rect_.top)) - pad,
+        static_cast<LONG>(std::ceil(task_pill_rect_.right)) + pad,
+        static_cast<LONG>(std::ceil(task_pill_rect_.bottom)) + pad};
+    return damage_px.left >= pill.left && damage_px.top >= pill.top &&
+        damage_px.right <= pill.right && damage_px.bottom <= pill.bottom;
+}
+
+void MainRenderer::RenderTaskPillOnly(const WindowViewModel& vm, const D2D1_RECT_F& full,
+                                      const Theme& theme) {
+    // The caller clipped the target to the pill damage. Skip the file list,
+    // hover plates and every other layer; only the pill's own card/bar/ring
+    // need repainting for an eased progress frame. Reuse the exact status-bar
+    // or floating-pill layout, resolved glass zone theme and surface mode from
+    // the last full frame so the local repaint lands on the same pixels.
+    if (task_pill_cache_valid_ && task_pill_full_.right == full.right &&
+        task_pill_full_.bottom == full.bottom) {
+        ApplyZoneSurface(task_pill_theme_, task_pill_glass_active_, task_pill_veil_);
+        DrawTaskPill(vm, task_pill_area_, task_pill_theme_, task_pill_floating_);
+        return;
+    }
+    ApplyZoneSurface(theme, false, 0.0f);
+    DrawFloatingTaskPill(vm, full, theme);
+}
+
 void MainRenderer::DrawTaskPill(const WindowViewModel& vm, const D2D1_RECT_F& area,
                                 const Theme& theme, bool floating) {
     ID2D1DeviceContext* dc = compositor_->Dc();
     IDWriteFactory2* factory = compositor_->DwriteFactory();
     IDWriteTextFormat* fmt = compositor_->SmallFormat();
     const ULONGLONG now = GetTickCount64();
+    // The pill's easing is sampled per compositor frame. GetTickCount64 only
+    // advances on the 15.6 ms system tick, so a 160 Hz pump would otherwise
+    // repeat the same progress value for two or three frames.
+    const uint64_t progress_now = motion::NowMs();
+    const uint64_t pop_now = progress_now;
     if (task_pill_id_ != vm.status.task_id) {
         task_pill_id_ = vm.status.task_id;
         task_pill_done_at_ = 0;
         task_pill_pop_at_ = 0;
         task_pill_was_active_ = false;
+        task_pill_progress_task_ = vm.status.task_id;
+        task_pill_display_progress_ = -1.0f;
+        task_pill_target_progress_ = -1.0f;
+        task_pill_progress_tick_ = 0;
+        task_pill_progress_moving_ = false;
     }
     const bool active = vm.status.task_active;
+    // The engine still notifies at ~80 ms. Paint the pill's bar from an eased
+    // value so 12.5 Hz data becomes a continuous 60/120 Hz stroke without
+    // changing the engine or lying about the task's real percentage.
+    const bool has_progress = active && !vm.status.task_paused && vm.status.task_progress >= 0.0f;
+    if (has_progress) {
+        const float target = std::clamp(vm.status.task_progress, 0.0f, 100.0f);
+        if (task_pill_display_progress_ < 0.0f || task_pill_progress_tick_ == 0) {
+            pill_stage_ = task_pill_display_progress_ = target;
+            task_pill_target_progress_ = target;
+            task_pill_progress_tick_ = progress_now;
+        } else {
+            const float dt = std::min(0.25f, static_cast<float>(progress_now - task_pill_progress_tick_) / 1000.0f);
+            task_pill_progress_tick_ = progress_now;
+            task_pill_target_progress_ = target;
+            if (target + 0.5f < task_pill_display_progress_)
+                pill_stage_ = task_pill_display_progress_ = target;  // retries/rewinds follow instantly
+            else if (dt > 0.0f) {
+                pulse_progress::advance(task_pill_display_progress_, pill_stage_, target, dt, true);
+            }
+        }
+        task_pill_progress_moving_ =
+            pulse_progress::moving(task_pill_display_progress_, task_pill_target_progress_);
+    } else {
+        task_pill_display_progress_ = -1.0f;
+        task_pill_target_progress_ = -1.0f;
+        task_pill_progress_tick_ = progress_now;
+        task_pill_progress_moving_ = false;
+    }
     // Edge-detect completion: running -> finished without error shows the check.
     if (active) {
         task_pill_was_active_ = true;
@@ -5347,13 +5426,15 @@ void MainRenderer::DrawTaskPill(const WindowViewModel& vm, const D2D1_RECT_F& ar
         task_pill_was_active_ = false;
         task_pill_done_at_ = vm.status.task_failed ? 0 : now;
         task_pill_animate_ = motion::SystemAnimationsEnabled();
-        if (task_pill_animate_ && (!vm.status.task_failed || vm.status.task_failed_items > 0))
-            task_pill_pop_at_ = now;
+        if (task_pill_animate_ && (!vm.status.task_failed || vm.status.task_failed_items > 0)) {
+            task_pill_landing_ = false;
+            task_pill_pop_at_ = pop_now;
+        }
     }
     // Partial failure: red until the next
     // operation, the click opens the list.
     const bool bad = !active && (vm.status.task_failed || vm.status.task_failed_items > 0);
-    if (task_pill_pop_at_ != 0 && now - task_pill_pop_at_ >= kTaskPillPopMs) task_pill_pop_at_ = 0;
+    if (task_pill_pop_at_ != 0 && pop_now - task_pill_pop_at_ >= TaskPillPopMs()) task_pill_pop_at_ = 0;
     float strength = 1.0f;
     const bool done = !active && !bad && !vm.status.task_failed;
     const bool offers = done && (vm.status.task_can_undo || vm.status.task_can_open);
@@ -5420,6 +5501,16 @@ void MainRenderer::DrawTaskPill(const WindowViewModel& vm, const D2D1_RECT_F& ar
             }
         }
     }
+    // Cache the fully resolved pill layout/theme for the local repaint path.
+    // The status bar pill and the floating pill share DrawTaskPill but use
+    // different areas, glass zones and surface modes.
+    const float area_half_h = (area.bottom - area.top) * 0.5f;
+    task_pill_area_ = D2D1::RectF(area.left, cy - area_half_h, area.right, cy + area_half_h);
+    task_pill_floating_ = floating;
+    task_pill_theme_ = theme;
+    task_pill_glass_active_ = painter_.GlassMode();
+    task_pill_veil_ = painter_.GlassVeilAlpha();
+    task_pill_cache_valid_ = true;
     // Right after the counts and the history capsule, like the mockup's
     // #pillSlot; the hint keeps the far right.
     const D2D1_RECT_F pill = D2D1::RectF(area.left, cy - pill_h * 0.5f,
@@ -5438,8 +5529,11 @@ void MainRenderer::DrawTaskPill(const WindowViewModel& vm, const D2D1_RECT_F& ar
     // Also while running: the card shrank into the pill (PopTaskPill).
     const bool popping = task_pill_pop_at_ != 0;
     if (popping) {
-        const float t = std::clamp(static_cast<float>(now - task_pill_pop_at_) / kTaskPillPopMs, 0.0f, 1.0f);
-        const float k = t < 0.6f ? 0.85f + 0.21f * OperationFlightEase(t / 0.6f, true)
+        const float t = std::clamp(static_cast<float>(pop_now - task_pill_pop_at_) / TaskPillPopMs(), 0.0f, 1.0f);
+        // A landing starts at rest at 100%, avoiding a second 15% snap inward.
+        const float pulse = 4.0f * t * (1.0f - t);
+        const float k = task_pill_landing_ ? 1.0f + 0.035f * pulse * pulse
+                      : t < 0.6f ? 0.85f + 0.21f * OperationFlightEase(t / 0.6f, true)
                                  : 1.06f - 0.06f * OperationFlightEase((t - 0.6f) / 0.4f, true);
         dc->GetTransform(&saved_transform);
         dc->SetTransform(D2D1::Matrix3x2F::Scale(k, k, D2D1::Point2F((pill.left + pill.right) * 0.5f, cy)) *
@@ -5468,7 +5562,7 @@ void MainRenderer::DrawTaskPill(const WindowViewModel& vm, const D2D1_RECT_F& ar
             // inside the rounded ends.
             const float inset = pill_h * 0.5f;
             const float span = std::max(0.0f, pill_w - inset * 2.0f);
-            const float value = std::clamp(vm.status.task_progress / 100.0f, 0.0f, 1.0f);
+            const float value = std::clamp(task_pill_display_progress_ / 100.0f, 0.0f, 1.0f);
             if (span * value > 0.5f)
                 painter_.FillRoundedRect(D2D1::RectF(pill.left + inset, pill.bottom - 2.0f * scale_,
                                                      pill.left + inset + span * value, pill.bottom), scale_, mk.accent_fg);
@@ -5500,7 +5594,7 @@ void MainRenderer::DrawTaskPill(const WindowViewModel& vm, const D2D1_RECT_F& ar
                     const float spin = static_cast<float>(now % 1000) * 0.36f;
                     DrawRingArc(dc, tone_brush, c, r, spin, 90.0f, stroke);
                 } else {
-                    const float value = std::clamp(vm.status.task_progress / 100.0f, 0.0f, 1.0f);
+                    const float value = std::clamp(task_pill_display_progress_ / 100.0f, 0.0f, 1.0f);
                     DrawRingArc(dc, tone_brush, c, r, 0.0f, std::max(value * 360.0f, 12.0f), stroke);
                 }
             }

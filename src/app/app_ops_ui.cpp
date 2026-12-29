@@ -1335,8 +1335,7 @@ bool EnsureOperationWindow(AppState& s) {
         GetClientRect(hwnd, &client);
         // No pill drawn yet: the right end of the status bar, where it appears.
         POINT point = pill.right > pill.left
-            ? POINT{ static_cast<LONG>(pill.left + 60.0f * state->scale),
-                     static_cast<LONG>(pill.top + 11.0f * state->scale) }
+            ? state->renderer.TaskPillCenter()
             : POINT{ client.right - static_cast<LONG>(80.0f * state->scale),
                      client.bottom - static_cast<LONG>(14.0f * state->scale) };
         ClientToScreen(hwnd, &point);

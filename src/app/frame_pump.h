@@ -15,6 +15,8 @@
 
 namespace pulse::app {
 
+struct DisplayCadence;
+
 class FramePump {
 public:
     FramePump() = default;
@@ -48,7 +50,7 @@ private:
     using WaitCompositorClockFn = DWORD(WINAPI*)(UINT, const HANDLE*, DWORD);
 
     void Run();
-    void WaitForFrame();
+    void WaitForFrame(DisplayCadence& cadence);
     void SleepMs(double ms);
 
     HWND hwnd_ = nullptr;

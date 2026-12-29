@@ -983,6 +983,54 @@ void Render(AppState& s) {
 
     ui::Theme theme = hc ? ui::MakeHighContrastTheme() : ui::MakeTheme(s.darkMode, s.accentColor);
 
+    // For isolated progress frames, reuse the cached operation snapshot
+    // without rebuilding the file list, tabs and panes.
+    RECT pill_damage{};
+    const RECT client_rect{0, 0, s.compositor.Width(), s.compositor.Height()};
+    const bool pill_only_frame = t_pump_paint && t_paint_damage && !s.shot.active &&
+        s.compositor.CanPresentPartial() && s.opsUiCache.valid &&
+        s.ops.UiRevision() == s.opsUiCache.revision &&
+        s.renderer.TaskPillAnimating() && s.renderer.TaskPillRect().right > s.renderer.TaskPillRect().left &&
+        s.renderer.TaskPillDamageOnly(*t_paint_damage) && !AppMotion(s) &&
+        IntersectRect(&pill_damage, t_paint_damage, &client_rect) &&
+        EqualRect(&pill_damage, t_paint_damage);
+    if (pill_only_frame) {
+        const D2D1_RECT_F full = D2D1::RectF(0, 0, static_cast<float>(s.compositor.Width()),
+                                             static_cast<float>(s.compositor.Height()));
+        const D2D1_RECT_F damage = D2D1::RectF(static_cast<float>(pill_damage.left),
+                                               static_cast<float>(pill_damage.top),
+                                               static_cast<float>(pill_damage.right),
+                                               static_cast<float>(pill_damage.bottom));
+        ui::WindowViewModel vm;
+        vm.dark = s.darkMode;
+        PopulateTaskPill(vm, s);
+        s.renderer.SetFrameDamage(&damage);
+        dc->PushAxisAlignedClip(damage, D2D1_ANTIALIAS_MODE_ALIASED);
+        s.renderer.RenderTaskPillOnly(vm, full, theme);
+        dc->PopAxisAlignedClip();
+        s.renderer.SetFrameDamage(nullptr);
+        const auto end_draw = std::chrono::steady_clock::now();
+        const HRESULT end_hr = dc->EndDraw();
+        s.timing.draw_ms = std::chrono::duration<double, std::milli>(end_draw - draw_start).count();
+        if (end_hr == D2DERR_RECREATE_TARGET || end_hr == DXGI_ERROR_DEVICE_REMOVED ||
+            end_hr == DXGI_ERROR_DEVICE_RESET || end_hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR) {
+            s.compositor.NotifyDeviceLost(end_hr);
+            return;
+        }
+        const auto present_start = std::chrono::steady_clock::now();
+        const HRESULT presented_hr = s.compositor.Present(&pill_damage);
+        const auto present_end = std::chrono::steady_clock::now();
+        s.timing.present_ms = std::chrono::duration<double, std::milli>(present_end - present_start).count();
+#if defined(PULSE_WITH_SELFTEST) || defined(PULSE_WITH_TEST_HOOKS)
+        app::startup_perf_probe::Presented(s.hwnd);
+#endif
+        const auto t1 = std::chrono::steady_clock::now();
+        s.lastFrameMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        RecordFrameFps(s, t1);
+        (void)presented_hr;
+        return;
+    }
+
     // The staging tray steps once per frame painted, so motion a click or a
     // drag-over starts begins with this frame instead of the next UI tick;
     // the pump keeps the frames coming while it moves.
@@ -1117,13 +1165,18 @@ void Render(AppState& s) {
     }
     const D2D1_RECT_F damage = D2D1::RectF(static_cast<float>(damage_px.left), static_cast<float>(damage_px.top),
                                            static_cast<float>(damage_px.right), static_cast<float>(damage_px.bottom));
+    const bool pill_only = partial && s.renderer.TaskPillDamageOnly(damage_px);
     s.renderer.SetFrameDamage(partial ? &damage : nullptr);
     if (partial) dc->PushAxisAlignedClip(damage, D2D1_ANTIALIAS_MODE_ALIASED);
-    dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+    // The pill-only path preserves the list/pane pixels already in the target
+    // and draws the floating card over them; clearing would punch a transparent
+    // hole around the rounded pill.
+    if (!pill_only) dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
     const auto scene_start = std::chrono::steady_clock::now();
-    s.renderer.Render(vm, rect, theme);
+    if (pill_only) s.renderer.RenderTaskPillOnly(vm, rect, theme);
+    else s.renderer.Render(vm, rect, theme);
 #ifdef PULSE_WINDOW_GLASS
-    if (ext_glass_ready) {
+    if (ext_glass_ready && !pill_only) {
         // Re-check after Render() ticks sidebar/details animations or non-structural settings.
         publish_glass_scene(/*sync_wait=*/false);
     }
@@ -3699,6 +3752,28 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         D2D1_RECT_F plates{};
         const bool plates_only = !drag_dirty && !AppMotion(*s) && s->renderer.HoverMotionDamage(&plates);
         if (plates_only) app::InvalidatePartial(hwnd, app::DamagePixels(plates));
+        // A determinate task's pill progress moves on its own eased clock at
+        // frame-pump rate. Invalidate just that pill instead of forcing the
+        // file list and panes through a whole-window repaint.
+        RECT pill_damage{};
+        bool pill_only = false;
+        if (!plates_only && !AppMotion(*s) && s->renderer.TaskPillAnimating() &&
+            s->renderer.TaskPillRect().right > s->renderer.TaskPillRect().left) {
+            pill_damage = app::DamagePixels(s->renderer.TaskPillRect());
+            const LONG pad = s->renderer.TaskPillDamagePad();
+            InflateRect(&pill_damage, pad, pad);
+            RECT client{0, 0, s->compositor.Width(), s->compositor.Height()};
+            RECT clipped{};
+            // A scaling pill needs the surrounding background restored.
+            // Only clip the fixed-size progress damage at the client edge.
+            pill_only = IntersectRect(&clipped, &pill_damage, &client) &&
+                (s->renderer.TaskPillProgressOnly() || EqualRect(&clipped, &pill_damage)) &&
+                s->renderer.TaskPillDamageOnly(clipped);
+            if (pill_only) {
+                pill_damage = clipped;
+                app::InvalidatePartial(hwnd, pill_damage);
+            }
+        }
         const double since_frame_ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - s->lastFrameTime).count();
         if (IsWindowDraggingRecently(*s, GetTickCount64())) {
@@ -3710,7 +3785,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             return 0;
         }
         if (!drag_dirty && app::YieldAnimationToInput(HIWORD(GetQueueStatus(QS_INPUT)) != 0, since_frame_ms)) {
-            if (!plates_only) InvalidateRect(hwnd, nullptr, FALSE);
+            if (!plates_only && !pill_only) InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
         // Motion can move state the session keeps (a scroll gliding to rest).
@@ -3724,7 +3799,9 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             Render(*s);
             t_marquee_partial_candidate = false;
         } else {
-            RedrawWindow(hwnd, nullptr, nullptr, plates_only ? RDW_UPDATENOW : RDW_INVALIDATE | RDW_UPDATENOW);
+            const RECT* pump_rect = pill_only ? &pill_damage : nullptr;
+            RedrawWindow(hwnd, pump_rect, nullptr,
+                         (plates_only || pill_only) ? RDW_UPDATENOW : RDW_INVALIDATE | RDW_UPDATENOW);
         }
         t_pump_paint = false;
         return 0;

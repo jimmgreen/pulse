@@ -256,6 +256,10 @@ public:
     void CancelCaptureNextFrame() { captureNext_ = false; }
     ID2D1Bitmap1* HeldFrame() const { return held_.get(); }
     void ReleaseHeldFrame() { held_.reset(); }
+    // Keep the already presented target without a new Render()/Present(). The
+    // operation card is painted before the click; the hide path only needs a
+    // GPU bitmap of that frame, not another full Lumatext/D2D pass.
+    bool HoldCurrentFrame();
 
     // Whole-window zoom on the DirectComposition root visual (runs on the
     // compositor thread, so no frames are pumped). origin is in client pixels.
@@ -264,7 +268,19 @@ public:
     // composition is unavailable; callers then show/hide without motion.
     bool HideContent();
     bool PlayZoom(float origin_x, float origin_y, bool opening, double duration_s);
+    // Same compositor-thread zoom, with explicit scale/opacity endpoints and
+    // an easing callback (linear time -> progress). Used by the operation card
+    // flight so the card can shrink toward the status pill without per-frame
+    // UI-thread resampling.
+    using ZoomEase = float (*)(float);
+    bool PlayZoomEased(float origin_x, float origin_y, float from_scale, float to_scale,
+                       float from_opacity, float to_opacity, double duration_s,
+                       ZoomEase scale_ease, ZoomEase opacity_ease);
     void ClearZoom();
+    // DirectComposition's own presented-frame counter for this target. The
+    // animation is composed by DWM, so app-side Present() counts are not
+    // animation frames.
+    bool FrameStatistics(DCOMPOSITION_FRAME_STATISTICS* stats) const;
 
 private:
     bool CheckGraphics(HRESULT hr, const wchar_t* stage);
@@ -272,6 +288,7 @@ private:
     bool InitD3D();
     bool CreateSwapChain();
     void CopyFrame(const RECT* dirty);
+    bool HoldTargetFrame();
     void ResizeSwapChain();
     bool ResizeSwapChainTo(int width, int height);
     void ApplyVisualClip() noexcept;
@@ -309,6 +326,7 @@ private:
     unsigned long long frameCopySerial_ = 0;
     ComPtr<ID2D1Bitmap1> held_;
     bool captureNext_ = false;
+    bool framePresented_ = false;
     ComPtr<IDWriteFactory2> dwriteFactory_;
     ComPtr<IDWriteRenderingParams2> textRenderingParams_;
     ComPtr<IDWriteTextFormat> textFormat_;
