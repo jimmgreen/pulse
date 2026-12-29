@@ -1,6 +1,7 @@
 #ifdef PULSE_CONTENT_NAVIGATION_STANDALONE
 #include "app_internal.h"
 #include "content_navigation.h"
+#include "../ui/fluent_menu.h"
 #include "../common/localization.h"
 #include <cstdio>
 
@@ -23,6 +24,7 @@ int wmain() {
     hit.path = L"C:\\PulseNavigationFixture\\hit.txt"; hit.name = L"hit.txt";
     bool ok = results->Append({hit});
     tab->content_results = results;
+    tab->content_order_revision = results->OrderRevision();
     tab->content_count_final = true;
     tab->search_total = 1;
     tab->search_input_path = query;
@@ -46,6 +48,28 @@ int wmain() {
     GoForward(*state);
     GoBack(*state);
     check(tab->content_results == results && tab->selected_index == 0, "repeated forward/back preserves results");
+    NavigateTo(*state, L"C:\\one\\same");
+    NavigateTo(*state, L"C:\\two\\same");
+    NavigateTo(*state, L"C:\\last");
+    const auto back = BuildNavigationHistoryItems(*tab, HistoryDirection::Back);
+    check(back.size() == 3 && back[0].glyph == L"\xE8B7" && back[0].tooltip == L"C:\\two\\same" &&
+        back[1].tooltip == L"C:\\one\\same" && back[0].text == L"same" &&
+        back[1].text == back[0].text && back[2].command == 3 && back[2].tooltip == query,
+        "back menu lists only previous entries nearest first with full paths");
+    NavigateHistory(*state, HistoryDirection::Back, 3);
+    check(tab->current_path == query && tab->content_results == results &&
+        BuildNavigationHistoryItems(*tab, HistoryDirection::Back).empty(),
+        "jump back restores search and exhausts only back history");
+    const auto forward = BuildNavigationHistoryItems(*tab, HistoryDirection::Forward);
+    check(forward.size() == 3 && forward[0].glyph == L"\xE8B7" && forward[0].tooltip == L"C:\\one\\same" &&
+        forward[1].tooltip == L"C:\\two\\same" && forward[2].tooltip == L"C:\\last",
+        "forward menu preserves skipped entries in reverse traversal order");
+    NavigateHistory(*state, HistoryDirection::Forward, 2);
+    check(tab->current_path == fs::NormalizePath(L"C:\\two\\same") && tab->forward_stack.size() == 1 &&
+        tab->back_stack.size() == 2, "partial forward jump retains both directions");
+    NavigateHistory(*state, HistoryDirection::Forward, 2);
+    check(tab->current_path == fs::NormalizePath(L"C:\\two\\same"), "out-of-range jump has no effect");
+    NavigateHistory(*state, HistoryDirection::Back, 2);
     tab->search_content_active = true;
     tab->content_count_final = false;
     NavigateTo(*state, L"C:\\PulseNavigationFixture");
