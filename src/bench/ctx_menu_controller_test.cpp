@@ -856,6 +856,73 @@ int wmain(int argc, wchar_t** argv) {
     }
 
     {
+        app::ContextMenuController controller;
+        app::ContextMenuController::ShellOperations ops;
+        ops.query = [](std::vector<std::wstring>, HWND, bool, bool,
+                       std::vector<std::wstring>) { return 42u; };
+        controller.SetShellOperations(std::move(ops));
+        app::ContextMenuPrefs options;
+        options.persist = false;
+        controller.StartQuery(options, nullptr, { L"C:\\f\\a.jpg" }, false, L".jpg", false, {}, {});
+        controller.RequestStaticPrefetch(L".jpg");
+        const app::StaticVerb picker{ L"openas", L"Open with...", L"", L"", {}, 0 };
+        controller.CompleteStaticVerbs(L".jpg", { picker }, controller.cache_generation());
+        controller.OpenMenu({ MenuRow(1, L"Open") });
+        bool changed = false;
+        const auto cold = controller.BuildOpenDisplay(options, controller.base_items(), changed);
+        controller.BeginTiming(3, cold.size(), false, 1000);
+        Check(cold.size() == 3 && cold[1].command != 0, "Open with starts as a picker");
+        const auto clsid = L"{09799AFB-AD67-11d1-ABCD-00C04FC30936}";
+        controller.CompleteComQuery(42, {
+            Row(70, clsid, L"OpenAs", L"Open with", true),
+            Row(71, clsid, L"", L"Paint", false, true),
+            Row(72, clsid, L"", L"打开方式", true),
+            Row(73, clsid, L"", L"Other", false, true),
+            Row(74, L"", L"", L"打開方式(&H)", true),
+            Row(75, L"", L"", L"Duplicate", false, true) }, 1100);
+        for (bool grow : { false, true }) {
+            const auto live = controller.ReconcileDisplay(options, changed, 1100, grow);
+            Check(live.size() == cold.size() && live.size() > 1 && live[1].enabled &&
+                  live[1].children.size() == 1 && live[1].children[0].text == L"Paint" &&
+                  live[1].children[0].command == app::CmdShellComBase + 71,
+                  "late Open with replaces the picker in place, even with growth locked");
+            const auto back = app::ReconcileCtxDisplay(live, cold);
+            Check(back.size() == cold.size() && back.size() > 1 && back[1].enabled &&
+                  back[1].children.empty() && back[1].command == cold[1].command,
+                  "a cached Open with flyout can revert to the live picker");
+        }
+        controller.CloseMenu();
+    }
+    {
+        app::ContextMenuController controller;
+        app::ContextMenuPrefs options;
+        options.persist = false;
+        options.menu_layout = app::MenuLayout::Full;
+        app::ContextMenuController::ShellOperations ops;
+        ops.query = [](std::vector<std::wstring>, HWND, bool, bool,
+                       std::vector<std::wstring>) { return 43u; };
+        controller.SetShellOperations(std::move(ops));
+        controller.StartQuery(options, nullptr, { L"C:\\f\\a.jpg" }, false, L".jpg", false, {}, {});
+        controller.RequestStaticPrefetch(L".jpg");
+        const app::StaticVerb picker{ L"openas", L"Open with...", L"", L"", {}, 0 };
+        const app::StaticVerb shortcut{ L"__openwith", L"Open with Paint", L"", L"", {}, 0 };
+        controller.CompleteStaticVerbs(L".jpg", { picker, shortcut }, controller.cache_generation());
+        controller.CompleteComQuery(43, {
+            Row(70, L"{A}", L"openas", L"Open with", true),
+            Row(0, L"{A}", L"", L"Invalid", false, true),
+            Row(71, L"{A}", L"", L"", false, true) }, 1100);
+        controller.OpenMenu({ MenuRow(1, L"Open") });
+        bool changed = false;
+        const auto rows = controller.BuildOpenDisplay(options, controller.base_items(), changed);
+        int actions = 0;
+        for (const auto& row : rows) {
+            if (row.enabled && row.children.empty() &&
+                (row.command == app::CmdShellStaticBase || row.text == L"Open with Paint")) ++actions;
+        }
+        Check(actions == 2, "an invalid flyout leaves both the picker and the separate MRU shortcut");
+        controller.CloseMenu();
+    }
+    {
         // A cold type fills its ordinary shell section above the management footer.
         uint32_t token = 40;
         uint32_t invoked = 0;

@@ -138,6 +138,20 @@ bool SameLayoutRows(const std::vector<ops::ShellMenuItem>& a,
     return true;
 }
 
+// Only check roots: the provider's children share its CLSID and the
+// "Choose another app" child can itself have the openas verb.
+bool IsOpenWithRow(const ShellMenuEntry& entry) {
+    if (ipc::IsOpenWithSubmenuVerb(entry.verb) ||
+        _wcsicmp(entry.clsid.c_str(), L"{09799AFB-AD67-11d1-ABCD-00C04FC30936}") == 0) return true;
+    // Some snapshots lack the verb. Match only a picker caption, never
+    // an application shortcut such as "Open with Paint".
+    if (!entry.verb.empty()) return false;
+    auto label = ipc::NormalizeCatalogText(entry.text);
+    if (label.ends_with(L"...")) label.resize(label.size() - 3);
+    else if (label.ends_with(L"…")) label.pop_back();
+    return label == L"openwith" || label == L"打开方式" || label == L"打開方式" || label == L"開啟檔案";
+}
+
 ShellMenuEntry ComEntry(const ops::ShellMenuItem& item, int command = 0) {
     ShellMenuEntry entry;
     entry.command = command;
@@ -190,6 +204,9 @@ void AppendShellSection(std::vector<ui::FluentMenuItem>& items,
         if (!seen.insert(key).second) { diagnostic.Row(L"drop-duplicate-label", e.text); continue; }
         if (added == 0 && !items.empty()) items.back().separator_after = true;
         ui::FluentMenuItem row = ShellDisplayEntry(e);
+        // One live slot across picker/flyout transitions. Keep the real
+        // node identities for filtering and the individual app commands.
+        if (IsOpenWithRow(e)) row.placement_key = L"n:synthetic:open-with";
         if (header && row.children.empty()) continue;
         items.push_back(std::move(row));
         ++added;
@@ -611,12 +628,7 @@ std::vector<ui::FluentMenuItem> ContextMenuController::BuildDisplay(
         info.text = entry.text;
         info.node_key = entry.node_key;
         info.group = ShellRowGroup(entry.verb, entry.clsid, entry.source_identity);
-        const std::wstring verb = ipc::ToLowerVerb(entry.verb);
-        info.open_with = verb == L"openas" ||
-            _wcsicmp(entry.clsid.c_str(), L"{09799AFB-AD67-11d1-ABCD-00C04FC30936}") == 0 ||
-            entry.text.rfind(L"\x6253\x5F00\x65B9\x5F0F", 0) == 0 ||   // 打开方式
-            entry.text.rfind(L"\x6253\x958B\x65B9\x5F0F", 0) == 0 ||   // 打開方式
-            _wcsnicmp(entry.text.c_str(), L"Open with", 9) == 0;
+        info.open_with = IsOpenWithRow(entry);
         shell.push_back(std::move(info));
     }
     // Folded menu: the shape follows the placements frozen at the open; the
@@ -1326,20 +1338,26 @@ std::vector<ShellMenuEntry> ContextMenuController::ComposeEntries(
     for (const auto& row : com_items_) { diagnostic.Row(row.child ? L"com-child" : L"com", row.text); diagnostic.Row(L"clsid", row.clsid); }
     std::vector<ShellMenuEntry> entries;
     entries.reserve(static_verbs_.size() + com_items_.size());
-    // Explorer's own 打开方式 flyout (recommended apps + 选择其他应用) replaces
-    // the static 打开方式… row once the host delivered it with its apps; until
-    // then the static row is the instant fallback.
-    bool com_open_with = false;
-    for (size_t i = 0; i + 1 < com_items_.size() && !com_open_with; ++i) {
-        com_open_with = !com_items_[i].child && com_items_[i].has_children &&
-                        com_items_[i + 1].child &&
-                        ipc::IsOpenWithSubmenuVerb(com_items_[i].verb);
-    }
+    // Compare only fully composed roots. A partial or invalid submenu
+    // must not displace the working picker. Prefer an enabled flyout.
+    size_t picker = SIZE_MAX;
+    auto append_root = [&](ShellMenuEntry&& row) {
+        if (IsOpenWithRow(row) && !row.text.empty()) {
+            if (picker != SIZE_MAX) {
+                auto& current = entries[picker];
+                if ((!current.enabled && row.enabled) ||
+                    (row.enabled == current.enabled && current.children.empty() && !row.children.empty()))
+                    current = std::move(row);
+                return;
+            }
+            picker = entries.size();
+        }
+        entries.push_back(std::move(row));
+    };
     const bool multi = paths_.size() > 1;
     for (size_t i = 0; i < static_verbs_.size() && i < static_cast<size_t>(ipc::kMaxStaticVerbParents);
          ++i) {
         const auto& verb = static_verbs_[i];
-        if (com_open_with && ipc::ToLowerVerb(verb.verb) == L"openas") { diagnostic.Row(L"drop-static-openas-replaced-by-com", verb.display); continue; }
         ShellMenuEntry entry;
         entry.text = verb.display;
         entry.mnemonic = verb.mnemonic;
@@ -1379,7 +1397,7 @@ std::vector<ShellMenuEntry> ContextMenuController::ComposeEntries(
         if (verb.children.empty()) entry.command = CmdShellStaticBase +
             static_cast<int>(i) * ipc::kStaticVerbStride;
         else if (entry.children.empty()) continue;
-        entries.push_back(std::move(entry));
+        append_root(std::move(entry));
     }
     auto row_depth = [](const ops::ShellMenuItem& row) -> size_t {
         return row.depth ? row.depth : row.child ? 1 : 0;
@@ -1393,16 +1411,16 @@ std::vector<ShellMenuEntry> ContextMenuController::ComposeEntries(
                 CmdShellComBase + static_cast<int>(item.id));
             if (item.has_children) {
                 entry.children = self(self, index, depth + 1);
-                if (depth == 0 && ipc::IsOpenWithSubmenuVerb(item.verb)) entry.from_com = false;
+                if (depth == 0 && IsOpenWithRow(entry)) entry.from_com = false;
                 if (entry.children.empty()) continue;
             } else if (item.id == 0 || item.id > 0x7FFF) continue;
-            rows.push_back(std::move(entry));
+            if (!entry.text.empty()) rows.push_back(std::move(entry));
         }
         return rows;
     };
     size_t com_index = 0;
     auto com_entries = compose(compose, com_index, 0);
-    for (auto& entry : com_entries) entries.push_back(std::move(entry));
+    for (auto& entry : com_entries) append_root(std::move(entry));
 
     prefs_changed = false;
     std::unordered_set<std::wstring> recorded_handlers;
