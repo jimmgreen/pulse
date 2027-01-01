@@ -666,7 +666,8 @@ int main(int argc, char** argv) {
         Check(window != nullptr, "validation result window");
         bool acl_recovered = true;
         if (window) {
-            PickerLoader loader(window, kListing, kValidation);
+            constexpr UINT kFolderCommit = WM_APP + 75;
+            PickerLoader loader(window, kListing, kValidation, kFolderCommit);
             PickerOptions options; options.validate_local_open_access_v1 = true;
             uint64_t generation = 1;
             auto validate = [&](const std::vector<std::wstring>& names) {
@@ -675,6 +676,65 @@ int main(int argc, char** argv) {
             };
             auto result = validate({L"ordinary.txt"});
             Check(result && !result->error && result->paths == std::vector<std::wstring>{file.wstring()}, "local ordinary access accepted");
+            // A provider can expose OFFLINE without a visible reparse tag. Exercise
+            // the real worker and both access probes without a cloud account.
+            Check(SetFileAttributesW(file.c_str(), FILE_ATTRIBUTE_OFFLINE) != FALSE, "mark owned file offline");
+            result = validate({L"ordinary.txt"});
+            Check(result && !result->error && result->paths == std::vector<std::wstring>{file.wstring()},
+                "offline leaf returns the original path");
+            options.typed_names = options.use_default_extension = true;
+            options.default_extension = L"txt";
+            result = validate({L"ordinary"});
+            Check(result && !result->error && result->paths == std::vector<std::wstring>{file.wstring()},
+                "typed default extension resolves an offline file");
+            options.typed_names = options.use_default_extension = false;
+            options.default_extension.clear();
+            options.native_options = static_cast<uint32_t>(FOS_SUPPORTSTREAMABLEITEMS) | FOS_FORCEFILESYSTEM;
+            result = validate({L"ordinary.txt"});
+            Check(result && !result->error && result->paths == std::vector<std::wstring>{file.wstring()},
+                "stream-capable Open keeps an offline disk path");
+            options.native_options = 0;
+            HANDLE held = CreateFileW(file.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+            Check(held != INVALID_HANDLE_VALUE, "hold exclusive offline file");
+            result = validate({L"second.txt", L"ordinary.txt"});
+            Check(result && result->error == ERROR_SHARING_VIOLATION && result->paths.empty(),
+                "offline batch still enforces sharing and discards the prefix");
+            options.native_options = static_cast<uint32_t>(FOS_SUPPORTSTREAMABLEITEMS) | FOS_FORCEFILESYSTEM;
+            result = validate({L"ordinary.txt"});
+            Check(result && result->error == ERROR_SHARING_VIOLATION && result->paths.empty(),
+                "stream-capable Open preserves the offline file sharing error");
+            options.native_options = 0;
+            if (held != INVALID_HANDLE_VALUE) CloseHandle(held);
+            Check(SetFileAttributesW(base.c_str(), FILE_ATTRIBUTE_OFFLINE) != FALSE, "mark owned directory offline");
+            for (PickerMode mode : {PickerMode::File, PickerMode::Folder, PickerMode::Save}) {
+                const auto current = generation++;
+                loader.Load(current, base.wstring(), mode, mode == PickerMode::File ? options : PickerOptions{});
+                MSG message{};
+                const auto deadline = GetTickCount64() + 5000;
+                std::unique_ptr<PickerListing> listing;
+                while (!listing && GetTickCount64() < deadline) {
+                    if (PeekMessageW(&message, window, kListing, kListing, PM_REMOVE)) listing = PickerLoader::Take(message.lParam);
+                    else Sleep(1);
+                }
+                auto commit = PeekMessageW(&message, window, kFolderCommit, kFolderCommit, PM_REMOVE)
+                    ? PickerLoader::TakeFolderCommit(message.lParam) : nullptr;
+                if (mode == PickerMode::File) {
+                    Check(listing && !listing->error && listing->generation == current && listing->entries.size() == 2,
+                        "Open can browse an offline directory");
+                    Check(commit && commit->generation == current && commit->path == base.wstring(),
+                        "offline Open directory commits the requested path");
+                } else {
+                    Check(listing && listing->error == ERROR_NOT_SUPPORTED && !commit,
+                        "Save and PickFolders retain strict directory checks");
+                }
+            }
+            result = validate({L"second.txt", L"ordinary.txt"});
+            Check(result && !result->error && result->paths == std::vector<std::wstring>{second_file.wstring(), file.wstring()},
+                "offline parent permits mixed selections in order");
+            const DWORD after_open = GetFileAttributesW(file.c_str());
+            Check(after_open != INVALID_FILE_ATTRIBUTES && (after_open & FILE_ATTRIBUTE_OFFLINE),
+                "Open does not rewrite offline attributes");
+            Check(SetFileAttributesW(base.c_str(), FILE_ATTRIBUTE_NORMAL) != FALSE, "restore owned directory attributes");
             Check(SetFileAttributesW(file.c_str(), FILE_ATTRIBUTE_READONLY) != FALSE, "set owned readonly fixture");
             result = validate({L"ordinary.txt"});
             Check(result && !result->error && result->paths.size() == 1, "readonly Open remains readable");

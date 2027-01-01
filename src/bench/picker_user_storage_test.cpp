@@ -1,4 +1,5 @@
 #include "../common/picker_user_storage.h"
+#include "../common/picker_cloud_open.h"
 #include "../picker_inprocess/picker_ui_api_v2.h"
 #include <cstdio>
 #include <filesystem>
@@ -30,7 +31,7 @@ int wmain(int argc, wchar_t** argv) {
     for (DWORD error : {DWORD{ERROR_ACCESS_DENIED}, DWORD{ERROR_NOT_READY}, DWORD{ERROR_BAD_NETPATH}, DWORD{ERROR_NETWORK_UNREACHABLE}})
         check(CheckAncestors(path, true, drive, [=](const std::wstring&, DWORD&) { return error; }, [] { return false; }) == error, "permission and disconnected-media errors preserved");
     for (DWORD flags : {DWORD{FILE_ATTRIBUTE_REPARSE_POINT}, DWORD{FILE_ATTRIBUTE_OFFLINE}, DWORD{0x00040000u}, DWORD{0x00400000u}})
-        check(CheckAncestors(path, true, drive, [=](const std::wstring&, DWORD& result) { result = FILE_ATTRIBUTE_DIRECTORY | flags; return DWORD{ERROR_SUCCESS}; }, [] { return false; }) == ERROR_NOT_SUPPORTED, "links and cloud hydration states remain unsupported");
+        check(CheckAncestors(path, true, drive, [=](const std::wstring&, DWORD& result) { result = FILE_ATTRIBUTE_DIRECTORY | flags; return DWORD{ERROR_SUCCESS}; }, [] { return false; }) == ERROR_NOT_SUPPORTED, "strict policy still rejects links and recall attributes");
     observed.clear();
     check(CheckAncestors(path, true, drive, attributes, [] { return true; }) == ERROR_CANCELLED && observed.empty(), "cancel before callbacks");
     bool cancelled = false;
@@ -44,6 +45,32 @@ int wmain(int argc, wchar_t** argv) {
     check(CheckAncestors(path, true, drive, reconnect, [] { return false; }) == ERROR_BAD_NETPATH, "disconnected share fails without cached success");
     connected = true;
     check(CheckAncestors(path, true, drive, reconnect, [] { return false; }) == ERROR_SUCCESS, "reconnected share is probed again");
+    Path cloud;
+    check(Parse(L"D:\\Sync\\Desktop\\sample.zip", cloud), "cloud ZIP path");
+    check(LocalOpenDrive(DRIVE_FIXED) && LocalOpenDrive(DRIVE_REMOVABLE) && !LocalOpenDrive(DRIVE_REMOTE),
+          "mapped drives keep the network storage policy");
+    const DWORD placeholder = FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE | pulse::fs::kAttrRecallOnDataAccess;
+    const auto open = [&](DWORD directory_tag, DWORD leaf_tag, bool probe) {
+        return CheckAncestors(cloud, probe, drive, [&](const std::wstring& part, DWORD& flags) {
+            flags = part == cloud.value ? OpenAttributes(placeholder, leaf_tag)
+                : OpenAttributes(FILE_ATTRIBUTE_DIRECTORY | placeholder, directory_tag);
+            return DWORD{ERROR_SUCCESS};
+        }, [] { return false; });
+    };
+    for (bool probe : {false, true}) {
+        check(open(0x9000101A, 0x9000001A, probe) == ERROR_SUCCESS, "cloud parents and online-only ZIP");
+        check(open(IO_REPARSE_TAG_MOUNT_POINT, 0x9000001A, probe) == ERROR_NOT_SUPPORTED, "reject parent junction");
+        check(open(0x9000001A, IO_REPARSE_TAG_SYMLINK, probe) == ERROR_NOT_SUPPORTED, "reject leaf symlink");
+        check(open(0x9000001A, 0, probe) == ERROR_NOT_SUPPORTED, "reject unknown tag");
+    }
+    for (DWORD recall : {DWORD{FILE_ATTRIBUTE_OFFLINE}, pulse::fs::kAttrRecallOnOpen, pulse::fs::kAttrRecallOnDataAccess}) {
+        check(OpenAttributes(recall | FILE_ATTRIBUTE_READONLY, 0) == FILE_ATTRIBUTE_READONLY,
+              "untagged recall does not remove unrelated file attributes");
+        check(OpenAttributes(recall | FILE_ATTRIBUTE_DIRECTORY, 0) == FILE_ATTRIBUTE_DIRECTORY,
+              "untagged recall preserves directory type");
+    }
+    check(OpenAttributes(placeholder | FILE_ATTRIBUTE_DIRECTORY | pulse::fs::kAttrRecallOnOpen, 0x9000F01A) == FILE_ATTRIBUTE_DIRECTORY,
+          "cloud directory type survives recall flag removal");
     if (argc == 2) {
         check(std::filesystem::path(argv[1]).is_absolute(), "explicit absolute test provider");
         const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
