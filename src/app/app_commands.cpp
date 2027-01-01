@@ -3258,6 +3258,8 @@ void MaybePrefetchHoverCtxMenu(AppState& s) {
     }
     s.ctxHoverPrefetched = path;
     const bool selected = tab->IsSelected(s.hoverRow);
+    // Deleting files shifts rows under the cursor and can repeatedly query the entire selection.
+    if (s.delete_preflight || (selected && tab->SelectedCount() > 16) || s.ops.HasPendingOperations()) return;
     const auto indices = selected ? tab->SelectedIndices() : std::vector<int>{s.hoverRow};
     // A selected drive can share a menu with a phone. Check the entire request
     // without looking up a Shell ID or asking the device registry.
