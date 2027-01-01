@@ -121,11 +121,15 @@ HRESULT Item(Operation operation, const std::wstring& input, IShellItem** output
         SFGAOF attributes = 0;
         if (SUCCEEDED(hr)) hr = item->GetAttributes(SFGAO_FILESYSTEM | SFGAO_FOLDER | SFGAO_STREAM, &attributes);
         if (SUCCEEDED(hr)) {
-            if (!picker_shell::IsSelectable(attributes, operation == Operation::PickFolder, native_options))
+            if (picker_shell::IsSelectable(attributes, operation == Operation::PickFolder, native_options))
+                return item.CopyTo(output);
+            // A disk archive can be both a Shell folder and a stream. For Open,
+            // let the filesystem checks below confirm it is an actual file.
+            constexpr SFGAOF disk_stream_folder = SFGAO_FILESYSTEM | SFGAO_STREAM | SFGAO_FOLDER;
+            if (operation != Operation::OpenFiles || (attributes & disk_stream_folder) != disk_stream_folder ||
+                picker_shell::IsParsingName(input))
                 return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
-            return item.CopyTo(output);
-        }
-        if (picker_shell::IsParsingName(input)) return hr;
+        } else if (picker_shell::IsParsingName(input)) return hr;
     }
     auto path = pulse::path::StripExtendedPathPrefix(input);
     if (!AbsolutePath(path)) return E_INVALIDARG;

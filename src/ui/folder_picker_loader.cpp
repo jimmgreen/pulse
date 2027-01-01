@@ -5,6 +5,7 @@
 #include "../common/picker_navigation.h"
 #include "../common/picker_open_filter.h"
 #include "../common/picker_user_storage.h"
+#include "../common/picker_cloud_open.h"
 #include "../common/picker_shell_namespace.h"
 
 #include "../common/display_path.h"
@@ -63,9 +64,31 @@ bool IsServerRoot(std::wstring_view path) {
     return !path.empty() && path.front() != L'.' && path.find_first_of(L"\\/:*?\"<>|") == path.npos;
 }
 
+enum class PathCheck { StrictDirectory, OpenDirectory, OpenCandidate, OpenFile };
+
+// Both directory navigation and final Open check every component. UNC paths
+// skip the drive callback; keep those and mapped network drives strict.
+DWORD CheckPickerPath(const picker_user_storage::Path& path, PathCheck check,
+                      const std::function<bool()>& cancelled, bool& allow_cloud) {
+    allow_cloud = false;
+    return picker_user_storage::CheckAncestors(path, check == PathCheck::OpenFile,
+        [&](const std::wstring& root) {
+            const UINT drive = GetDriveTypeW(root.c_str());
+            allow_cloud = check != PathCheck::StrictDirectory && picker_user_storage::LocalOpenDrive(drive);
+            return drive;
+        },
+        [&](const std::wstring& part, DWORD& attributes) {
+            const auto native = NativePath(part);
+            if (allow_cloud) return picker_user_storage::ReadOpenAttributes(native, attributes);
+            attributes = GetFileAttributesW(native.c_str());
+            return attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : DWORD{ERROR_SUCCESS};
+        }, cancelled);
+}
+
 // Probe only directory admission, on the existing worker. Enumeration and
 // access validation retain their original paths and cancellation generation.
-DWORD ProbeFolder(const std::wstring& path, const std::function<bool()>& cancelled, const PickerOptions& options) {
+DWORD ProbeFolder(const std::wstring& path, const std::function<bool()>& cancelled,
+                  PickerMode mode, const PickerOptions& options) {
     if (options.archive && options.archive->Contains(path)) {
         std::vector<fs::DirEntry> rows;
         return options.archive->List(path, rows, cancelled);
@@ -86,12 +109,9 @@ DWORD ProbeFolder(const std::wstring& path, const std::function<bool()>& cancell
     if (IsServerRoot(path)) return ERROR_SUCCESS;
     picker_user_storage::Path storage;
     if (!picker_user_storage::Parse(path, storage)) return ERROR_NOT_SUPPORTED;
-    const DWORD admission = picker_user_storage::CheckAncestors(storage, false,
-        [](const std::wstring& root) { return GetDriveTypeW(root.c_str()); },
-        [](const std::wstring& part, DWORD& attributes) {
-            attributes = GetFileAttributesW(NativePath(part).c_str());
-            return attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : DWORD{ERROR_SUCCESS};
-        }, cancelled);
+    bool allow_cloud = false;
+    const auto check = mode == PickerMode::File ? PathCheck::OpenDirectory : PathCheck::StrictDirectory;
+    const DWORD admission = CheckPickerPath(storage, check, cancelled, allow_cloud);
     if (admission) return admission;
     const HANDLE directory = CreateFileW(NativePath(path).c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
@@ -100,7 +120,8 @@ DWORD ProbeFolder(const std::wstring& path, const std::function<bool()>& cancell
     BY_HANDLE_FILE_INFORMATION information{};
     const bool queried = GetFileInformationByHandle(directory, &information) != FALSE;
     DWORD error = queried ? ((information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? ERROR_SUCCESS : ERROR_DIRECTORY) : GetLastError();
-    if (queried && (information.dwFileAttributes & picker_user_storage::kUnsupportedAttributes)) error = ERROR_NOT_SUPPORTED;
+    if (!error && allow_cloud) error = picker_user_storage::CheckOpenHandle(directory, information.dwFileAttributes);
+    if (!error && (information.dwFileAttributes & picker_user_storage::kUnsupportedAttributes)) error = ERROR_NOT_SUPPORTED;
     if (!error) {
         std::array<wchar_t, 32768> final_path{};
         const DWORD length = GetFinalPathNameByHandleW(directory, final_path.data(), static_cast<DWORD>(final_path.size()), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
@@ -334,19 +355,16 @@ DWORD ResolveShortcuts(std::wstring& path, DWORD& attributes, const std::functio
 }
 
 // Worker-only policy. No content read, creation, truncation or write access.
-// Checks a point-in-time ordinary filesystem object, not Windows dialog equivalence.
+// Checks a point-in-time filesystem object, not Windows dialog equivalence.
 // Retain the existing V1 GENERIC_READ obligation; storage admission is separate.
 DWORD CheckLocalOpenAccessV1(const std::wstring& input, const std::function<bool()>& cancelled, bool probe = true) {
     picker_user_storage::Path storage;
     if (!picker_user_storage::Parse(input, storage)) return ERROR_NOT_SUPPORTED;
     const std::wstring& path = storage.value;
     constexpr DWORD unsupported = picker_user_storage::kUnsupportedAttributes;
-    const DWORD admission = picker_user_storage::CheckAncestors(storage, probe,
-        [](const std::wstring& root) { return GetDriveTypeW(root.c_str()); },
-        [](const std::wstring& part, DWORD& attributes) {
-            attributes = GetFileAttributesW(NativePath(part).c_str());
-            return attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : DWORD{ERROR_SUCCESS};
-        }, cancelled);
+    bool allow_cloud = false;
+    const auto check = probe ? PathCheck::OpenFile : PathCheck::OpenCandidate;
+    const DWORD admission = CheckPickerPath(storage, check, cancelled, allow_cloud);
     if (admission) return admission;
     if (!probe) return ERROR_SUCCESS;
     HANDLE handle = CreateFileW(NativePath(path).c_str(), GENERIC_READ,
@@ -357,8 +375,9 @@ DWORD CheckLocalOpenAccessV1(const std::wstring& input, const std::function<bool
     FILE_BASIC_INFO info{};
     if (GetFileType(handle) != FILE_TYPE_DISK) error = ERROR_NOT_SUPPORTED;
     else if (!GetFileInformationByHandleEx(handle, FileBasicInfo, &info, sizeof(info))) error = GetLastError();
-    else if (info.FileAttributes & unsupported) error = ERROR_NOT_SUPPORTED;
-    else if (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) error = ERROR_DIRECTORY;
+    else if (allow_cloud) error = picker_user_storage::CheckOpenHandle(handle, info.FileAttributes);
+    if (!error && (info.FileAttributes & unsupported)) error = ERROR_NOT_SUPPORTED;
+    if (!error && (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY)) error = ERROR_DIRECTORY;
     std::array<wchar_t, 32768> final_path{};
     if (!error) {
         const DWORD length = GetFinalPathNameByHandleW(handle, final_path.data(), static_cast<DWORD>(final_path.size()), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
@@ -399,6 +418,16 @@ DWORD OpenExtension(const PickerOptions& options, std::wstring& extension) {
     // If it supplies no suffix, retain the caller's original default.
     if (!selected.empty()) extension.assign(selected);
     return ERROR_SUCCESS;
+}
+
+// A ZIP or another disk placeholder can advertise SFGAO_STREAM. Keep local
+// Open on the filesystem path so it cannot skip the link and sharing checks.
+bool UseProviderStream(const std::wstring& path, const PickerOptions& options) {
+    const DWORD flags = GetFileAttributesW(NativePath(path).c_str());
+    if (flags == INVALID_FILE_ATTRIBUTES || !(flags & picker_user_storage::kUnsupportedAttributes)) return false;
+    picker_user_storage::Path storage;
+    if (!options.validate_local_open_access_v1 || !picker_user_storage::Parse(path, storage) || storage.unc) return true;
+    return !picker_user_storage::LocalOpenDrive(GetDriveTypeW(storage.root.c_str()));
 }
 
 PickerValidation ValidatePaths(const std::wstring& current, const std::vector<std::wstring>& names,
@@ -483,20 +512,15 @@ PickerValidation ValidatePaths(const std::wstring& current, const std::vector<st
             if (SUCCEEDED(hr)) hr = SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&item));
             SFGAOF attributes = 0;
             if (SUCCEEDED(hr)) hr = item->GetAttributes(SFGAO_FOLDER | SFGAO_FILESYSTEM | SFGAO_STREAM, &attributes);
-            DWORD filesystem_attributes = INVALID_FILE_ATTRIBUTES;
+            bool provider_stream = SUCCEEDED(hr) && picker_shell::IsStream(attributes, options.native_options);
+            std::wstring filesystem_path;
             if (SUCCEEDED(hr) && (attributes & SFGAO_FILESYSTEM)) {
-                std::wstring filesystem_path;
-                if (SUCCEEDED(picker_shell::Name(item.Get(), SIGDN_FILESYSPATH, filesystem_path)))
-                    filesystem_attributes = GetFileAttributesW(NativePath(filesystem_path).c_str());
-            }
-            const bool provider_stream = SUCCEEDED(hr) && picker_shell::IsStream(attributes, options.native_options) &&
-                (!(attributes & SFGAO_FILESYSTEM) || (filesystem_attributes != INVALID_FILE_ATTRIBUTES &&
-                    (filesystem_attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS))));
-            if (SUCCEEDED(hr) && (attributes & SFGAO_FILESYSTEM) && !provider_stream) {
-                hr = picker_shell::Name(item.Get(), SIGDN_FILESYSPATH, path);
+                hr = picker_shell::Name(item.Get(), SIGDN_FILESYSPATH, filesystem_path);
                 if (FAILED(hr)) { result.error = picker_shell::Error(hr); break; }
-                // Real disk items retain the existing shortcut, extension,
-                // access and sharing checks even in a Shell namespace listing.
+                provider_stream = provider_stream && UseProviderStream(filesystem_path, options);
+            }
+            if (SUCCEEDED(hr) && (attributes & SFGAO_FILESYSTEM) && !provider_stream) {
+                path = std::move(filesystem_path);
             } else if (SUCCEEDED(hr)) {
                 const bool folder_item = (attributes & SFGAO_FOLDER) != 0;
                 if (folder_item && mode != PickerMode::Folder && !picker_shell::IsStream(attributes, options.native_options)) {
@@ -694,7 +718,7 @@ void PickerLoader::Load(uint64_t generation, std::wstring path, PickerMode mode,
         auto cancelled = [&] { return target->serial.load() != serial; };
         DWORD admission_error = ERROR_SUCCESS;
         if (target->folder_commit_message) {
-            admission_error = ProbeFolder(path, cancelled, options);
+            admission_error = ProbeFolder(path, cancelled, mode, options);
             if (cancelled()) return;
             if (admission_error == ERROR_SUCCESS) {
                 auto commit = std::make_unique<PickerFolderCommit>();

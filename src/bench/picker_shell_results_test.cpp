@@ -159,7 +159,16 @@ int main(int argc, char** argv) {
         Check(created && SUCCEEDED(CreatePickerShellItem(Operation::OpenFiles, zip.wstring(), &item, false, stream_options)) && SamePath(item.Get(), zip), "actual streamable Shell folder returns its real file identity");
         attributes = 0;
         Check(item && SUCCEEDED(item->GetAttributes(SFGAO_STREAM | SFGAO_FOLDER, &attributes)) && (attributes & SFGAO_STREAM) && (attributes & SFGAO_FOLDER), "ZIP source advertises both stream and folder attributes");
-        Check(DeleteFileW(zip.c_str()) != FALSE, "owned ZIP stream fixture removed");
+        Check(created && SetFileAttributesW(zip.c_str(), FILE_ATTRIBUTE_OFFLINE), "mark owned ZIP offline");
+        Check(SUCCEEDED(CreatePickerShellItem(Operation::OpenFiles, zip.wstring(), &item, false, FOS_ALLNONSTORAGEITEMS)) &&
+            SamePath(item.Get(), zip), "Open returns a disk ZIP even when Shell also advertises a folder");
+        Check(SUCCEEDED(CreatePickerShellItemArray(Operation::OpenFiles, {zip.wstring()}, &array, false, FOS_ALLNONSTORAGEITEMS)),
+            "offline ZIP survives Shell array construction");
+        Check(FAILED(CreatePickerShellItem(Operation::OpenFiles, zip.parent_path().wstring(), &item, false, FOS_ALLNONSTORAGEITEMS)) &&
+            !item, "Open still rejects a real directory");
+        Check(FAILED(CreatePickerShellItem(Operation::OpenFiles, recycle, &item, false, FOS_ALLNONSTORAGEITEMS)) &&
+            !item, "Open still rejects a virtual folder");
+        Check(created && DeleteFileW(zip.c_str()) != FALSE, "owned ZIP stream fixture removed");
         CoUninitialize(); return failures ? 1 : 0;
     }
     const auto bench = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / L"bench_data";
