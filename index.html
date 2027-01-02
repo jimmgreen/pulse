@@ -367,6 +367,145 @@ footer{display:flex;justify-content:space-between;gap:12px 32px;flex-wrap:wrap;p
 @media(min-width:1001px) and (max-width:1240px){.nav{gap:14px;padding:0 16px}.nav nav a,.tab{font-size:.84rem}.nav>.gh{display:none}}
 @media(max-width:360px){.keys kbd{min-width:0;padding:6px 8px;font-size:.86rem}.keys ul{grid-template-columns:minmax(0,1fr)}.nav>.gh{display:none}}
 @media(prefers-reduced-motion:reduce){*,::before,::after,:root{transition:none!important;animation:none!important;scroll-behavior:auto!important}.js .rv,.js .lead,h1 i{opacity:1!important;transform:none!important}}
+/* 使用手册与原有分区共用吸顶标签、标题、按钮和图标 */
+.c-guide{--bg:#abe9cd;--t2:#1c483b;--ac:#15171e}
+#guide{padding:clamp(54px,5vw,80px) 0 124px}
+.nav .g-mobile{display:none}
+.g-head,.g-short,.g-actions,.g-foot,.g-top,#g-index label,#g-follow,.g-steps{display:flex;align-items:center;gap:12px}
+.g-head,.g-foot,.g-top{justify-content:space-between}
+.g-head .btn{background:transparent}.g-head .btn:hover{background:var(--ink)}
+.g-short{margin:26px 0 20px;flex-wrap:wrap;gap:8px}
+.g-short button,#g-follow,#g-close,.g-results button,#g-prev,#g-next,.g-steps button{padding:0;border:0;background:transparent;display:flex;align-items:center;justify-content:center}
+.g-short button{padding:7px 18px;border-radius:8px;font-size:1rem;font-weight:650}
+.g-short button:hover,.g-actions button:not(.btn):hover,.g-results button:hover{background:var(--hv)}
+.g-short button[aria-pressed=true]{color:#fff;background:var(--ink)}
+.g-book{display:grid;grid-template-columns:1.46fr 1fr;border-radius:12px;overflow:hidden;background:white}
+.g-scene{display:grid;place-items:center;min-width:0;background:#2b4bf2;position:relative;isolation:isolate;overflow:hidden;min-height:390px}
+.g-scene:before,.g-scene:after{content:'';position:absolute;inset:16% 8% 10%;transform:rotate(-6deg);border-radius:14px;background:#ffc62e;z-index:-1}
+.g-scene:after{background:#c9bef7;transform:rotate(5deg)}
+.g-copy{display:flex;flex-direction:column;min-width:0;padding:clamp(24px,3vw,44px);gap:20px}
+.g-count{color:#3d4455;font-size:.9rem;font-weight:650}
+.g-say h3{font:900 clamp(1.48rem,2.25vw,2rem)/1.32 PulseHead,var(--ui);text-wrap:pretty;letter-spacing:-.015em}
+.g-say p{margin-top:12px;line-height:1.8}
+.g-steps{margin-top:auto;gap:6px}
+.g-steps button{flex:1;height:24px;position:relative}
+.g-steps button:before,.g-steps button:after{content:"";position:absolute;width:100%;height:5px;border-radius:8px;background:#dce0e9}
+.g-steps button:after{background:#2b4bf2;transform-origin:left;transform:scaleX(0)}
+.g-steps button:is([aria-current=step],.g-past):after{transform:scaleX(1)}
+.g-steps button:hover:before{background:#94a5ec}
+.g-actions{margin-top:-10px}
+.g-actions .btn{margin-right:auto;min-width:132px;justify-content:center;padding-inline:14px;min-height:48px}
+#g-prev,#g-next{border:2px solid var(--ink);height:46px;width:46px;border-radius:9px}
+#g-prev:disabled{opacity:.28;cursor:default}
+.g-foot{align-items:baseline;margin-top:20px}
+.g-foot summary,#g-follow{font-weight:700;cursor:pointer}
+#g-follow{white-space:nowrap;gap:8px;align-items:center}
+.g-foot summary:hover,#g-follow:hover{text-decoration:underline;text-underline-offset:5px}
+.g-foot details{max-width:800px}
+.g-foot details p{margin-top:10px}
+.g-foot details p:last-child{color:var(--t2);font-size:.9rem}
+#g-index{border:none;border-radius:14px;background:var(--bg);color:var(--tx);padding:24px;width:min(780px,94vw);max-height:86svh;overflow:auto}
+#g-index::backdrop{background:#15171e99}
+body:has(#g-index[open]){overflow:hidden}
+#g-close{font-size:1.7rem;width:38px;height:38px}
+#g-index label{background:#fff;border-radius:8px;padding:10px 16px;margin:14px 0}
+#g-index input{width:100%;min-width:0;border:0;background:transparent;outline:none}
+#g-index label:focus-within{box-shadow:0 0 0 2px var(--ac)}
+.g-results{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+.g-results h4{margin:0 0 6px 10px;font-size:.85rem;color:var(--t2)}
+.g-results button{width:100%;padding:6px 10px;justify-content:start;gap:12px;font-weight:600;border-radius:7px;text-align:left}
+.g-results button span{color:var(--t2);font:.82rem var(--mono)}
+.g-results button[aria-current=true]{background:var(--ac);color:#fff}
+.g-results button[aria-current=true] span{color:inherit}
+.g-scene .g-window{font-size:clamp(.81rem,1.1vw,1.02rem);width:90%;background:#f1f3f6;border:1px solid #15171e38;box-shadow:0 18px 30px #0a145844;overflow:hidden;border-radius:12px;height:77%;max-height:354px;display:flex;flex-direction:column}
+.g-scene .g-bar,.g-scene .g-rail>div,.g-scene .g-path,.g-scene .g-line,.g-scene .g-toast,.g-transfer{display:flex;align-items:center;gap:.58em}
+.g-scene .i{width:1.28em;height:1.28em}
+.g-bar{padding:.6em 1em;min-height:3em;font-weight:650}
+.g-bar img{width:1.65em}
+.g-bar span{margin-left:auto;font-weight:400}
+.g-ui,.g-panels,.g-photos{display:flex;flex:1;gap:.48em;min-height:0;min-width:0}
+.g-ui{padding:0 .63em .63em}
+.g-rail{width:25%;font-size:.92em}
+.g-rail>div{white-space:nowrap;padding:.54em .58em;border-radius:6px}
+.g-rail .g-sub{padding-left:2em}
+.g-rail .i{color:#3e55cc}
+.g-panels{position:relative}
+.g-pane,.g-preview,.g-wall,.g-float{min-width:0;min-height:0;flex:1;border-radius:8px;overflow:hidden}
+.g-pane{padding:.6em;background:white;display:flex;flex-direction:column;gap:.25em;border:1px solid #15171e15}
+.g-path{font-weight:650;margin:0 .3em .45em;border-bottom:1px solid #15171e23;padding:.25em 0 .65em}
+.g-path .i{color:#425fe1}
+.g-line{border-radius:5px;gap:.36em;padding:.46em .48em;line-height:1.55;overflow-wrap:anywhere;font-size:.94em}
+.g-line small{margin-left:auto;font-size:.94em;white-space:nowrap;color:#2a439f}
+.g-line em{color:var(--ink);background:var(--yel);font-style:normal}
+.g-focus{background:#d9e5ff;box-shadow:inset 0 0 0 1px #9ab3f0}
+.g-photo{display:grid;grid-template-rows:minmax(0,1fr) auto;flex:1;gap:.3em;text-align:center;min-height:0;padding:.5em;border-radius:8px}
+.g-photo img,.g-preview img,.g-wall img,.g-poster img{width:100%;height:100%;min-height:0;object-fit:cover;border-radius:6px}
+.g-rail .g-poster{height:100%;padding:0;overflow:hidden}
+.g-wall{display:grid;grid-template-columns:1.4fr 1fr 1fr;grid-template-rows:1fr 1fr;gap:5px}
+.g-wall img:first-child{grid-row:span 2}
+.g-float{align-self:center;box-shadow:0 6px 12px #14152625}
+.g-toast,.g-transfer{position:absolute;background:var(--ink);color:#fff;padding:.46em 1em;border-radius:8px;white-space:nowrap;font-size:.88rem}
+.g-toast{bottom:5%;left:50%;transform:translateX(-50%)}
+.g-toast .i{color:var(--yel)}
+.g-transfer{background:var(--yel);color:var(--ink);font-weight:700;left:25%;top:50%;opacity:0;box-shadow:0 6px 14px #14152622}
+@keyframes g-in{from{opacity:0;transform:translateY(16px)}}
+@keyframes g-out{from{opacity:0;transform:translateX(-12%)}}
+@keyframes g-send{0%{opacity:0;transform:translateX(-50%) scale(.8)}15%{opacity:1;transform:translateX(-50%)}55%{top:15%}84%{opacity:1;left:76%;transform:translateX(-50%)}100%{opacity:0;left:76%;transform:translateX(-50%) scale(.8)}}
+@keyframes g-time{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+@media(prefers-reduced-motion:no-preference){
+.g-pane,.g-photo,.g-line,.g-sub,.g-preview,.g-say h3{animation:g-in .42s var(--fl) both}
+.g-pane+.g-pane,.g-float{animation:g-out .55s var(--fl) both}
+.g-line:nth-child(3){animation-delay:.14s}.g-line:nth-child(4){animation-delay:.24s}
+.g-transfer{animation:g-send 1.55s .4s var(--fl) both}
+.g-panels:has(.g-transfer) .g-pane:nth-child(2) .g-line:last-child{animation-delay:1.7s}
+.g-steps.g-playing [aria-current=step]:after{animation:g-time 9s linear both}
+}
+@media(max-width:1000px){
+.nav .g-mobile{display:inline-block;font-size:.93rem;font-weight:650;text-decoration:none}
+.g-book{grid-template-columns:1fr}
+.g-scene{height:clamp(280px,50vw,420px);min-height:0}
+.g-copy{gap:14px}
+.g-scene .g-window{font-size:clamp(.76rem,1.7vw,1rem)}
+}
+@media(max-width:760px){
+.g-head .btn{padding:0 12px;min-height:42px;font-size:.9rem;gap:6px}
+.g-head h2{font-size:clamp(1.7rem,6vw,2.1rem)}
+.g-short{margin:16px 0 13px;gap:3px}
+.g-short button{padding:6px 9px;font-size:.88rem}
+.g-short button:last-child{display:none}
+.g-scene .g-window{height:77%;width:93%}
+.g-copy{padding:18px;gap:10px}
+.g-say p{font-size:.96rem;margin-top:6px}
+.g-say h3{font-size:1.25rem}
+.g-actions{margin-top:0}
+.g-actions .btn{min-width:112px;padding-inline:10px}
+.g-foot{flex-wrap:wrap;gap:14px}
+.g-results{grid-template-columns:1fr;gap:12px}
+#g-index{padding:16px}
+.g-toast{font-size:.77rem}
+}
+@media(max-width:580px){
+.g-ui{flex-direction:column}
+.g-rail{display:flex;width:100%;align-items:center}
+.g-scene .g-rail>div{display:none;padding:.15em .42em}
+.g-scene .g-rail .g-focus,.g-scene .g-rail .g-sub,.g-scene .g-rail div:has(+.g-sub){display:flex}
+.g-rail:not(:has(.g-focus,.g-sub)){display:none}
+.g-rail .g-sub{padding-left:.4em}
+.g-pane{padding:.42em}
+.g-line{font-size:.97em;padding:.37em;gap:.15em;flex-wrap:wrap}
+.g-line .i{display:none}
+.g-scene .g-window{font-size:clamp(.68rem,3vw,.8rem)}
+.g-path{margin-bottom:.2em}
+.g-photos{gap:.25em}
+.g-transfer{font-size:.75rem}
+}
+@media(max-width:490px){.nav>.gh{display:none}}
+@media(max-width:400px){
+.nav{gap:12px;padding-inline:12px}
+.nav .dl0{padding:6px 12px}
+.g-short button{padding-inline:6px}
+.g-head .btn .i{display:none}
+}
 </style>
 </head>
 <body>
@@ -375,7 +514,8 @@ footer{display:flex;justify-content:space-between;gap:12px 32px;flex-wrap:wrap;p
 
 <header class="nav" id="nav">
   <a class="brand" href="#top"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjEwIDE0IDIzNiAyMzYiIHNoYXBlLXJlbmRlcmluZz0iZ2VvbWV0cmljUHJlY2lzaW9uIj4KICA8ZGVmcz4KICAgIDxwYXRoIGlkPSJvdXRsaW5lIiBkPSJNMTYgNjBBMjQgMjQgMCAwIDEgNDAgMzZIOTJDMTA4IDM2IDEyMCA0NCAxMjQgNjBIMjE2QTI0IDI0IDAgMCAxIDI0MCA4NFYyMDBBMjggMjggMCAwIDEgMjEyIDIyOEg0NEEyOCAyOCAwIDAgMSAxNiAyMDBaIi8+CiAgICA8Y2xpcFBhdGggaWQ9InNpbGhvdWV0dGUiPjx1c2UgaHJlZj0iI291dGxpbmUiLz48L2NsaXBQYXRoPgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJiYWNrIiB4MT0iMCIgeTE9IjM2IiB4Mj0iMCIgeTI9IjIyOCIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPjxzdG9wIHN0b3AtY29sb3I9IiMyYjJmODYiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMxMjBmNTIiLz48L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJmcm9udCIgeDE9IjE2IiB5MT0iNzAiIHgyPSIyMTAiIHkyPSIyNDAiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj48c3RvcCBzdG9wLWNvbG9yPSIjYzNjMGZmIi8+PHN0b3Agb2Zmc2V0PSIuNDgiIHN0b3AtY29sb3I9IiM4MDc5ZjQiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiM0YjNmYzYiLz48L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJzaGVlbiIgeDE9IjAiIHkxPSI3MiIgeDI9IjAiIHkyPSIxNzAiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj48c3RvcCBzdG9wLWNvbG9yPSIjZmZmIiBzdG9wLW9wYWNpdHk9Ii4zMCIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZiIgc3RvcC1vcGFjaXR5PSIwIi8+PC9saW5lYXJHcmFkaWVudD4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZm9sZCIgeDE9IjEyMCIgeTE9IjgwIiB4Mj0iMjM2IiB5Mj0iMjI2IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+PHN0b3Agc3RvcC1jb2xvcj0iIzhjODRmOCIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzRhM2ZjNCIvPjwvbGluZWFyR3JhZGllbnQ+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9InJpbSIgeDE9IjAiIHkxPSI3MiIgeDI9IjAiIHkyPSIyMjUiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj48c3RvcCBzdG9wLWNvbG9yPSIjZmZmIiBzdG9wLW9wYWNpdHk9Ii41NSIvPjxzdG9wIG9mZnNldD0iLjcyIiBzdG9wLWNvbG9yPSIjZmZmIiBzdG9wLW9wYWNpdHk9Ii41NSIvPjxzdG9wIG9mZnNldD0iLjg3IiBzdG9wLWNvbG9yPSIjZmZmIiBzdG9wLW9wYWNpdHk9Ii4zNiIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZiIgc3RvcC1vcGFjaXR5PSIwIi8+PC9saW5lYXJHcmFkaWVudD4KICAgIDxmaWx0ZXIgaWQ9InNoYWRvdyIgeD0iLTMwJSIgeT0iLTMwJSIgd2lkdGg9IjE2MCUiIGhlaWdodD0iMTYwJSIgY29sb3ItaW50ZXJwb2xhdGlvbi1maWx0ZXJzPSJzUkdCIj48ZmVHYXVzc2lhbkJsdXIgc3RkRGV2aWF0aW9uPSI3Ii8+PC9maWx0ZXI+CiAgICA8cGF0aCBpZD0ibGVmdFBhZ2UiIGQ9Ik0wIDBIOTJWMzBDMTEwIDMwIDEyMCA0NCAxMjQgNjBDMTI2IDY4IDEyNyA3MCAxMjkgODBMMTQ3IDE2OUMxNTAgMTg3IDE1NCAyMDcgMTYwIDIyOEwxNzAgMjU2SDBaIi8+CiAgPC9kZWZzPgogIDwhLS0gQ2xpcCB0aGUgY29tcG9zaXRlIG9uY2Ugc28gc3RhY2tlZCBhbnRpYWxpYXNlZCBlZGdlcyBjYW5ub3QgcmV2ZWFsIHRoZSBkYXJrIGJhY2twbGF0ZS4gLS0+CiAgPGcgY2xpcC1wYXRoPSJ1cmwoI3NpbGhvdWV0dGUpIj4KICAgIDxwYXRoIGQ9Ik0wIDBIMjU2VjI1NkgwWiIgZmlsbD0idXJsKCNiYWNrKSIvPgogICAgPHBhdGggZD0iTTk2IDgyTDEyOCA3MkMxNTAgNjggMTcwIDgwIDE5MCAxMDZMMjI4IDE1OEMyMzYgMTY5IDI0MCAxNzggMjQwIDE4OEgyNjBWMjU2SDEyMFoiIHRyYW5zZm9ybT0idHJhbnNsYXRlKC0zIC02KSIgZmlsbD0iIzEyMGY1MiIgb3BhY2l0eT0iLjUiIGZpbHRlcj0idXJsKCNzaGFkb3cpIi8+CiAgICA8cGF0aCBkPSJNOTYgODJMMTI4IDcyQzE1MCA2OCAxNzAgODAgMTkwIDEwNkwyMjggMTU4QzIzNiAxNjkgMjQwIDE3OCAyNDAgMTg4SDI2MFYyNTZIMTIwWiIgZmlsbD0idXJsKCNmb2xkKSIvPgogICAgPHBhdGggZD0iTTEyOCA3MkMxNTAgNjggMTcwIDgwIDE5MCAxMDZMMjI4IDE1OEMyMzYgMTY5IDI0MCAxNzggMjQwIDE4OFYyMDBBMjggMjggMCAwIDEgMjEyIDIyOCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSJ1cmwoI3JpbSkiIHN0cm9rZS13aWR0aD0iMSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgICA8dXNlIGhyZWY9IiNsZWZ0UGFnZSIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoNiAwKSIgZmlsbD0iIzEyMGY1MiIgb3BhY2l0eT0iLjQ1IiBmaWx0ZXI9InVybCgjc2hhZG93KSIvPgogICAgPHVzZSBocmVmPSIjbGVmdFBhZ2UiIGZpbGw9InVybCgjZnJvbnQpIi8+CiAgICA8dXNlIGhyZWY9IiNsZWZ0UGFnZSIgZmlsbD0idXJsKCNzaGVlbikiLz4KICA8L2c+Cjwvc3ZnPg==" alt="" width="28" height="28">Pulse</a>
-  <nav aria-label="主导航"><a href="#try">在线体验</a><a href="#fast">有多快</a><a href="#dialog">对话框接管</a><a href="#cards">文件夹</a><a href="#real">逐个看界面</a><a href="#more">更多功能</a><a href="#know">使用须知</a><a href="#get">安装</a></nav>
+  <nav aria-label="主导航"><a href="#try">在线体验</a><a href="#fast">有多快</a><a href="#dialog">对话框接管</a><a href="#cards">文件夹</a><a href="#real">逐个看界面</a><a href="#more">更多功能</a><a href="#guide">使用手册</a><a href="#know">使用须知</a><a href="#get">安装</a></nav>
+  <a class="g-mobile" href="#guide">使用手册</a>
   <a class="gh" href="https://github.com/jimmgreen/pulse">GitHub</a><a class="dl0" href="https://github.com/jimmgreen/pulse/releases/latest" data-dl>下载</a>
 </header>
 
@@ -508,7 +648,41 @@ footer{display:flex;justify-content:space-between;gap:12px 32px;flex-wrap:wrap;p
   </div>
 </section>
 
-<a class="tab c-yel" href="#know" style="--k:2" aria-hidden="true" tabindex="-1"><span>使用须知</span></a>
+<a class="tab c-guide" href="#guide" style="--k:2" aria-hidden="true" tabindex="-1"><span>使用手册</span></a>
+<section id="guide" class="c-guide" aria-labelledby="guide-title">
+  <div class="wrap">
+    <div class="g-head"><h2 id="guide-title">跟着做一遍</h2>
+      <button class="btn" id="g-open" aria-haspopup="dialog"><svg class="i" aria-hidden="true"><use href="#i-text_bullet_list"/></svg>全部课程</button>
+    </div>
+    <div class="g-short" role="group" aria-label="入门常用课">
+      <button data-topic="start">怎么选？</button><button data-topic="favorites">收藏夹</button><button data-topic="workspace">工作区</button><button data-topic="shelf">暂存架</button><button data-topic="shelves">命名架与浮动架</button>
+    </div>
+    <noscript>收藏夹记住单个文件和目录。工作区恢复各栏的目录和视图。暂存架先收集散落各处的文件，再一起复制或移动。请启用 JavaScript 逐步查看操作。</noscript>
+    <div class="g-book">
+      <div class="g-scene" aria-hidden="true"></div>
+      <div class="g-copy">
+        <div class="g-count"></div>
+        <div class="g-say" aria-live="polite" aria-atomic="true"></div>
+        <div class="g-steps" role="group" aria-label="跳到步骤"></div>
+        <div class="g-actions">
+          <button id="g-play" class="btn solid"></button>
+          <button id="g-prev" aria-label="上一步"></button><button id="g-next" aria-label="下一步"></button>
+        </div>
+      </div>
+    </div>
+    <div class="g-foot">
+      <details><summary>使用提示和练习</summary><div></div></details>
+      <button id="g-follow"></button>
+    </div>
+    <dialog id="g-index" class="lite" aria-label="使用手册目录">
+      <div class="g-top"><h3>全部课程</h3><button aria-label="关闭目录" id="g-close">×</button></div>
+      <label><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input type="search" placeholder="搜功能或快捷键，比如 Ctrl+F" aria-label="搜索课程" autofocus></label>
+      <div class="g-results"></div>
+    </dialog>
+  </div>
+</section>
+
+<a class="tab c-yel" href="#know" style="--k:3" aria-hidden="true" tabindex="-1"><span>使用须知</span></a>
 <section class="know c-yel" id="know">
   <div class="wrap">
     <h2 class="rv">先说清楚的几件事</h2>
@@ -522,7 +696,7 @@ footer{display:flex;justify-content:space-between;gap:12px 32px;flex-wrap:wrap;p
   </div>
 </section>
 
-<a class="tab c-blue" href="#get" style="--k:3" aria-hidden="true" tabindex="-1"><span>安装</span></a>
+<a class="tab c-blue" href="#get" style="--k:0" aria-hidden="true" tabindex="-1"><span>安装</span></a>
 <section class="get c-blue" id="get">
   <div class="wrap">
     <div class="getmain">
@@ -1120,6 +1294,471 @@ function toShot(i){if(!wide())return shot(i);scrollTo({top:G.real+(G.realH-G.vh)
 $('#shotlist').onclick=e=>{const b=e.target.closest('button');if(b)toShot(+b.dataset.i)};
 $('#shotlist').onkeydown=e=>{const d={ArrowDown:1,ArrowRight:1,ArrowUp:-1,ArrowLeft:-1}[e.key];if(d){e.preventDefault();const i=clamp(+e.target.dataset.i+d,0,SH.length-1);toShot(i);$('#st'+i).focus({preventScroll:true})}};
 shot(0);
+
+/* 使用手册。复用在线体验的画册、图标和练习入口，分步播放不写入体验窗口的选区。 */
+{
+const courses = [];
+function lesson(group, id, icon, name, title, intro, steps, note, exercise) {
+  courses.push({ group, id, icon, name, title, intro, steps, note, exercise });
+}
+const start = '项目入门';
+lesson(start, 'start', 'book', '入门', '收藏夹、工作区和暂存架怎么选？',
+  '跟着「秋季画册」项目，从找一张常用照片，到交付一组文件。',
+  [
+    ['star', '收藏夹', '收藏夹，记住常用的文件', '每天都要对照「极夜.jpg」？把它加星。以后点收藏夹里的名字，就能打开这张原图。文件夹也可以收藏。'],
+    ['desk', '工作区', '工作区，记住几栏怎么摆', '修图时左边看素材，右边看交付目录。把两栏存成工作区，下次点一次就能恢复这套布局。'],
+    ['bundle', '暂存架', '暂存架，收齐后一起送出', '从「素材」收一张照片，再从「文档」收一份说明文档。暂存架先记住这两项，等你选好目的地再一起复制。']
+  ],
+  '记住一个入口用收藏夹，记住几栏怎么摆用工作区，记住这次选了哪些文件用暂存架。',
+  '你每天都要打开左右两栏，但每次交付的照片都不同。先用工作区恢复两栏，再用暂存架收集今天的照片。');
+lesson(start, 'favorites', 'star', '收藏夹', '把常用的原图放在手边',
+  '照片可以留在项目深处，给它加一颗星就能从侧栏直达。',
+  [
+    ['hover', '找到原图', '把鼠标移到文件行上', '进入「素材」，找到极夜.jpg。将鼠标移到这一行的末尾，找到空心星标。也可以右键单击文件。'],
+    ['star', '加星', '点一下星标，或右键选「收藏」', '星标变实，侧栏「收藏夹」下多出极夜.jpg。再为常用的文件夹加星，就能同时收藏文件和目录。'],
+    ['openStar', '再打开', '从别处直接打开原图', '切换到另一个目录，点侧栏中的极夜.jpg 打开原文件。若收藏显示在横栏，按 Ctrl+Shift+B 切换显示位置。'],
+    ['unstar', '取消收藏', '回到素材目录，再点一次星标', '也可以右键选择「取消收藏」。收藏入口消失，原图仍在素材目录。']
+  ],
+  '快速访问适合固定常去的目录。收藏夹还可以直接放文件。横向收藏栏和侧栏收藏夹共用同一份列表。',
+  '给一张照片和它所在的目录分别加星。先打开目录，再取消照片的收藏，确认原图还在。');
+lesson(start, 'quick-access', 'folder', '快速访问与收藏', '把常用目录固定在侧栏',
+  '每天都从同一个项目目录出发，可以把它固定到快速访问。',
+  [
+    ['pinDir', '选目录', '右键单击「秋季画册」文件夹', '选择「固定到快速访问」。想固定的是一份具体合同或照片时，改用「收藏」。'],
+    ['pinned', '从侧栏打开', '切到其他目录，再点固定的文件夹', '确认地址栏回到项目根目录。它适合从同一入口进入不同的子目录。'],
+    ['pinBoth', '配合收藏', '再把常看的极夜.jpg 加星', '从快速访问打开整个项目，从收藏夹直达照片。需要同时打开多个目录时，试试下一课的工作区。']
+  ],
+  '工具栏用来固定常用命令和程序。窗口太窄时，固定项会收到「更多」中。',
+  '把一个练习目录固定到快速访问，收藏里面的一份文档。从侧栏分别打开，看看各自到了哪里。');
+lesson(start, 'workspace', 'panes', '工作区', '一键恢复项目的分栏布局',
+  '把「素材」和「交付」放到一起，明天回来接着挑图。',
+  [
+    ['split', '左右分屏', '在同一个标签页里摆好两栏', '从「分屏布局」选「左右分屏」。左栏打开「素材」，右栏打开「交付」。每栏都可以选自己的视图。'],
+    ['saveDesk', '保存布局', '点侧栏「工作区」旁的 ＋', '选「保存当前分栏」，首次保存时输入「秋季画册」。用真实文件夹做首栏。首栏目录相同时，再次保存会更新已有工作区。'],
+    ['away', '换个目录', '试着离开这个项目', '切到另一个标签页，打开「下载」。侧栏里的「秋季画册」还在。想保留当前页，可以右键工作区名称，选择在新标签页打开。'],
+    ['desk', '恢复', '点工作区名称，检查左右两栏', '左栏回到「素材」，右栏回到「交付」，各栏视图随之恢复。目录里显示的是现在的文件。'],
+    ['update', '更新', '把右栏改成「文档」', '以后也想这样摆，选「用当前布局更新」。只临时看一次文档，选「恢复」就能回到保存时的两栏。']
+  ],
+  '工作区保存分栏、目录和视图。它不会备份文件或还原所有历史标签页。「取消工作区」只移除入口。',
+  '用两个练习文件夹做一次分屏。保存工作区，切到下载目录，再从新标签页恢复，检查两个路径。');
+lesson(start, 'shelf', 'tray', '暂存架', '跨目录收集，一次送出',
+  '把极夜照片和画册说明复制到「交付」，让两份原件留在原处。',
+  [
+    ['collect', '收第一份', '把极夜.jpg 拖进暂存架', '也可以右键选「加入暂存区」。普通文件默认记为复制。此时只记下来源，原件还在「素材」里。'],
+    ['bundle', '跨目录追加', '打开「文档」，再加入画册说明.md', '前一项会留在架上。换标签页也能继续收集。看架上的名称和数量，现在应该有两项。'],
+    ['check', '核对范围', '展开架子，检查要送出哪些项', '只想送一项就勾选它。没有勾选时会处理全部。本例两项都要，请确认没有「已失效」的来源。'],
+    ['copy', '选目的地', '打开「交付」，选「全部复制」', '仔细核对目标目录。要换位置可选「送到其他文件夹…」。本次统一用复制，避免误用某一项记录的移动方式。'],
+    ['done', '查收', '等复制完成，打开交付目录核对', '应看到极夜.jpg 和画册说明.md。两份原件和架上的记录都还在。核对无误后，点「移出暂存」清理记录。']
+  ],
+  '按住 Shift 拖入会记为移动。「按各项暂存方式」会沿用各自的记录。移动成功会改变原位置，移动项也会离架。清空架子只移除记录。',
+  '用两份练习文件，先勾一项复制到空目录，确认只收到一份。移出已交付项，再把剩下的一份复制过去。');
+lesson(start, 'shelves', 'layers', '命名架与浮动架', '明天还要用这批文件怎么办？',
+  '「临时」架在退出时清空。跨天的资料请保存到命名架。',
+  [
+    ['bundle', '临时架', '先收好本次选中的两份资料', '点架名打开切换菜单。若需要保留已有内容，选择把「临时」存为命名架。'],
+    ['named', '命名', '输入「周五交付」', '双击架名可以改名。下次从架名菜单切回「周五交付」。要重新收一批，用「＋ 新建暂存架」。'],
+    ['float', '浮动', '把架子拖离侧栏，放在两个窗口之间', '继续拖入文件。用完把它拖回侧栏停靠。启用浮动架时，可按 Ctrl+Shift+S 切换显示。'],
+    ['invalid', '失效项', '送出前检查文件是否还在', '如果原图在别处被移走，记录可能显示「已失效」。移出这条记录，再从新位置加入文件。']
+  ],
+  '「钉住」让架子送空后保持展开。要在退出后保留清单，请使用命名架。命名架保存的引用无法替代文件备份。',
+  '把两份资料存成命名架。新建一个空架，再切回原来的架子，观察清单是否随架名切换。');
+
+const find = '浏览与查找';
+lesson(find, 'tabs', 'panes', '标签页与多窗格', '两个目录要轮流看，还是同时看？',
+  '标签页方便切换任务，分屏方便对照。一个标签页里可以有多个窗格。',
+  [
+    ['tabs', '新标签页', '用中键点「文档」文件夹', '它会在后台打开。按住 Ctrl 再点中键可以直接切过去。按 Ctrl+T 也能新建标签页。'],
+    ['split', '并排看', '回到素材页，选择「左右分屏」', '在右栏打开「交付」。拖动中间的分隔线给照片留出更大空间。也可以改选上下、三栏或四宫格。'],
+    ['closed', '找回标签页', '误关页面后按 Ctrl+Shift+T', '恢复刚关闭的标签页。需要独立窗口时按 Ctrl+N，想集中整理窗口可打开窗口总览。']
+  ],
+  '操作前先点目标窗格，确认地址栏对应的目录。两边要长期一起打开，可以保存为工作区。',
+  '先在后台打开文档文件夹，再把素材和交付并排放在同一页，看看上方标签和分隔线各自控制什么。');
+lesson(find, 'filter', 'search', '定位与筛选', '只记得文件名中间几个字',
+  '在文件列表里直接输入关键词。以下按 1.0.65 的临时查找方式演示。',
+  [
+    ['type', '输入', '在文件列表里输入「预算」', '不用先点搜索框。也可以试试拼音首字母 ys，观察「年度预算汇总.xlsx」中间的命中部分。'],
+    ['locate', '定位', '用 ↑ ↓ 选中目标，然后按 Enter', '临时查找结束，回到完整列表，目标保持选中。要直接打开用 Ctrl+Enter，想回到原来的选区和滚动位置用 Esc。'],
+    ['filter', '保留筛选', '再查一次，这次按 Ctrl+F', '匹配项会留下来供你逐条对照。也可以先按 Ctrl+F 再输入。在保留筛选的状态下，Enter 会打开选中项。']
+  ],
+  '文件夹内查找不要求开启索引。如果本层找不到，可检查「含子目录」和索引范围。输入 ext:pdf 只查 PDF。',
+  '分别试一次直接输入与 Ctrl+F，注意按 Enter 后，一种会回到原列表，另一种会打开文件。');
+lesson(find, 'search', 'search', '索引与正文搜索', '从一批合同里找到需要签字的那份',
+  '先缩小文件范围。只记得正文中的一句话时，再查文档内容。',
+  [
+    ['query', '按名称', '按 Ctrl+K，输入「合同 ext:pdf」', '核对搜索范围。要精细设置条件可按 Ctrl+Shift+F。首次建索引时，留意磁盘的收录进度。'],
+    ['labelQuery', '按标签', '改为「合同 #待签」', '结果只保留有「待签」标签的合同。要排除已经归档的资料，可用「合同 -#已归档」。'],
+    ['content', '按正文', '启用内容搜索插件后输入「正文:预算」', '查看命中摘录和「为什么匹配」，选中文件按空格预览。若出现「继续查全」，可继续检查未收录的部分。']
+  ],
+  '正文搜索需要对应插件。扫描件通常还需要文字识别组件。第一次收录未结束时，暂时没有结果不代表文件不存在。',
+  '选一份有文字层的 PDF，先按文件名查找，再找一个只出现在正文里的词。对照命中摘录。');
+lesson(find, 'quick', 'bolt', '全局快搜与命令', '在其他应用里也能查项目资料',
+  '全局快搜找文件和应用，命令面板找 Pulse 的操作。',
+  [
+    ['quick', '呼出快搜', '在设置中启用全局搜索', '切到其他应用，连按两次 Ctrl 或使用配置的快捷键，例如 Alt+Space。输入项目名，检查搜索范围。'],
+    ['handoff', '带回窗口', '按 Shift+Enter 转入主窗口', '关键词和筛选条件一起带回来。仍需对照资料时，就在这里预览、选择或暂存。'],
+    ['command', '查命令', '在主窗口按 Ctrl+Shift+K', '输入「批量重命名」查看对应命令。记不住工具栏位置时可以先来这里找。']
+  ],
+  '默认快捷键可自定义。如果全局热键被其他应用占用，请检查设置。按 Ctrl+, 可打开设置。',
+  '用全局快搜找到一份文档，带回主窗口，再用命令面板查找需要的操作。');
+lesson(find, 'views', 'list', '视图、排序与分组', '从一整页资料里挑出最近的文档',
+  '通过详细信息查日期和大小，挑图时再换成照片墙。',
+  [
+    ['detail', '选择视图', '将文档目录切到「详细信息」', '查看名称、修改时间和大小。处理照片时可查看图片尺寸、拍摄时间，处理音乐和视频可查看相应的媒体列。'],
+    ['sort', '按日期排', '点「修改时间」列标题', '查看时间顺序，如果最早的排在上面，再点一次。注意修改时间与拍摄时间含义不同。'],
+    ['groupType', '按类型分组', '在分组选项中选类型', '同类资料聚在一起。回到素材目录切换视图，观察两处各自保留的显示方式。']
+  ],
+  '分组改变列表的显示顺序，文件位置保持不变。只想改一个目录时，留意设置是否会应用到所有文件夹。',
+  '在同一目录中试一次按大小排序，再按类型分组。看看最大的文档在哪一组。');
+lesson(find, 'preview', 'image', '照片墙与快速预览', '挑图时先看构图，再看细节',
+  '保留横竖比例浏览一组照片，用空格放大查看选中的一张。',
+  [
+    ['wall', '照片墙', '打开素材目录，切换到「照片墙」', '调整显示大小，横图和竖图按各自比例排列。结合拍摄时间和图片尺寸挑出候选。'],
+    ['photo', '快速预览', '点选极夜.jpg，按空格', '确认极夜的色彩和画面边缘。PDF 可以翻页，视频可以拖动进度或点击画面暂停。'],
+    ['photo2', '接着挑', '用方向键切到下一张照片', '对照两张的取景。按 Esc 退出预览，回到目录继续选片。']
+  ],
+  '具体格式见「设置 → 快速预览」。ZIP 可内置预览，7z 和 RAR 需要安装并启用相应插件。',
+  '在有横图和竖图的文件夹试用照片墙，连续预览两张，再回到文件列表。');
+
+const manage = '整理与交付';
+lesson(manage, 'tags', 'tag', '标签与智能视图', '按进度整理分散在各处的合同',
+  '一份文件可以有多个标签。目录按项目分，标签按进度分，两种方式可以一起用。',
+  [
+    ['tag', '加标签', '选中合同，从标签菜单添加「待签」', '给另一目录中的合同也加上同一标签。文件留在原来的项目目录里。'],
+    ['group', '集中看', '打开「待签」标签', '检查两份合同是否都在。选中后先按空格核对内容，已签的文件可以移除「待签」标签。'],
+    ['smart', '保存条件', '设「必须有」待签，「不含」已归档', '把组合条件保存为智能视图「本周待签」。下次打开视图，按条件查看当前匹配的文件。']
+  ],
+  '「任一」只需符合一项，「必须有」要求全部符合。文件换位置后可重定位失效的标签引用，无法恢复已删除的内容。',
+  '给两份练习合同加「待签」，只给其中一份加「已归档」。打开智能视图，确认它只显示另一份。');
+lesson(manage, 'alias', 'tag', '别名与路径', '给难记的目录起一个短名字',
+  '工程文件里已有路径引用，改真名可能影响协作。给目录设一个自己的称呼。',
+  [
+    ['alias', '选目录', '选中项目文件夹，按 Shift+F2', '这是设置别名的快捷键。单独按 F2 会进入重命名。'],
+    ['short', '设别名', '输入「画册」，确认保存', '检查显示的别名和原名。复制路径或拖到其他应用时仍然使用原来的路径。'],
+    ['path', '跳转', '在地址栏输入「画册\\文档」', '按 Enter 到达文档子目录。也可输入绝对路径或相对路径，常用别名能集中管理、导入和导出。']
+  ],
+  '别名适合自己识别。若希望收件人也能看到新的文件名，请在交付副本上使用重命名。',
+  '给练习目录添加别名，再复制它的实际路径，看看两者有什么不同。');
+lesson(manage, 'rename', 'edit', '批量重命名', '让交付照片按统一规则编号',
+  '先用两张副本，对照原名和新名，再决定是否执行。',
+  [
+    ['select', '选择副本', '选中两张照片，按 Ctrl+Shift+R', '进入批量重命名。先核对文件数量和顺序，确认选中的是交付副本。'],
+    ['rename', '预览规则', '用模板和编号生成连续的名字', '让名称以「画册_」开头，编号从 01 起。对照两列，检查顺序、前导零和扩展名。'],
+    ['renamed', '执行', '处理重名提示后再执行', '冲突时可以跳过、编号或阻止执行。核对目录中的新名字，错误时可撤销，失败项可单独重试。']
+  ],
+  '执行会更改真实文件名。常用规则可以存成预设。按内容命名可能会把文本片段发给配置的模型服务，请先检查敏感信息。',
+  '在练习副本上试着把两张照片编号，执行后再撤销，检查两个原名是否恢复。');
+lesson(manage, 'compare', 'panes', '目录对比与文本差异', '交付前找出漏掉的文件',
+  '两栏对比先看缺了哪份文件，再用文本差异读具体修改。',
+  [
+    ['compare', '两栏对比', '左右分别打开「定稿」和「交付」', '启用目录对比。读清楚「仅左侧」和「仅右侧」，对同名文件留意时间和大小。'],
+    ['diff', '只看差异', '选择「只看差异」', '右侧缺了画册说明.md。先确认它需要交付，再从左侧复制到右侧并重新对比。'],
+    ['textDiff', '逐行核对', '把两份说明文本放进暂存架', '只放这两个文件，打开比较，查看内容差异。可切换并排或统一视图，按需忽略空白或大小写。']
+  ],
+  '目录对比依据当前两栏的名称、大小和时间等信息。它不会递归核对文件内容，也不自动同步或删除文件。',
+  '拿两个练习目录做对比，一边多放一份文档，另一边只改说明中的一个数字。分别用两种方法检查。');
+lesson(manage, 'transfer', 'tray', '复制与移动', '先确定原件是否要留下',
+  '给客户交付一份副本用复制。确定要改变存放位置时再用移动。',
+  [
+    ['source', '选原件', '选中需要交付的文件，按 Ctrl+C', '看清来源是「素材」。如果确实要搬走练习文件，可改用 Ctrl+X 剪切。'],
+    ['paste', '粘贴', '打开目标目录「交付」，按 Ctrl+V', '核对路径。遇到重名先比较两份文件，不确定时保留原件，取消冲突操作后再核对。'],
+    ['verify', '验证', '等任务完成，打开目标文件检查', '复制后两边都有文件。成功移动后，文件改在目标位置。若有失败项，先查看提示，再处理未完成的文件。']
+  ],
+  '多处来源可以用暂存架集中送出。重要资料尽量先复制并核对。仅看到进度开始，不能认定已经交付。',
+  '在两个空练习目录之间复制一张样图，核对两边的文件名和大小，再预览副本。');
+
+lesson(manage, 'archive', 'folder', '压缩包与插件', '交付前检查压缩包里装了什么',
+  '把定稿副本打包，再预览一次目录和文件名。',
+  [
+    ['zipping', '压缩', '选中交付副本，选择「压缩为 ZIP」', '核对名称和保存位置，等待生成压缩包。如果菜单里找不到该命令，可先检查压缩插件状态。'],
+    ['zip', '验证', '选中生成的 ZIP，按空格查看', '核对清单，检查照片和文档是否都在。需要解压时，先选一个空的练习文件夹作为目标。'],
+    ['plugin', '更多格式', '需要 7z 或 RAR 时打开「设置 → 插件中心」', '在「发现」里查看 7-Zip 插件的来源和兼容版本。安装并启用后，按提示重启，再试预览或解压。']
+  ],
+  '内置 ZIP 预览可以直接使用。其他格式的支持取决于相应插件。收到陌生压缩包时，先核实来源。',
+  '只压缩两份练习文件，预览目录，再解压到新建的空目录核对。');
+lesson(manage, 'duplicates', 'layers', '查重与回收站', '删掉副本前，先找出要留的那份',
+  '用一个本地练习目录做检查，先看路径，再看内容。',
+  [
+    ['dups', '检查范围', '打开「查找重复文件」并核对扫描位置', '只选练习文件夹。若功能不可用，先在插件中心检查搜索插件。等比对结束，查看每组结果。'],
+    ['keep', '保留原件', '逐项检查完整路径，明确要保留哪份', '副本即使内容一样，也可能被不同项目引用。有疑问就退出。练习时可以只核对结果，不执行清理。'],
+    ['recycle', '误删后还原', '若练习副本已进入回收站，选中它并选择还原', '先看原位置，确认是要找回的那一份。还原后回到原目录检查。不要在回收站按 Delete。']
+  ],
+  '永久删除或清空回收站后不能靠还原取回文件。网络位置、移动设备等可能无法使用回收站。看到永久删除提示，请先停下核对。',
+  '在一个本地练习目录内复制同一张图，查看查重分组和两条路径，到此结束即可。');
+const extras = '连接与设置';
+lesson(extras, 'network', 'cloud', '网络共享与手机', '把其他设备上的素材带回本机',
+  '网络共享使用 Windows 文件共享协议。USB 手机则从设备入口浏览。',
+  [
+    ['nas', '访问共享', '在地址栏输入共享路径', '例如 \\\\NAS\\画册。换成你有访问权限的服务器名和共享名，按 Enter。若系统要求认证，使用获授权的账户。'],
+    ['device', '接入手机', '用 USB 连接手机并解锁', '在手机端允许文件传输，从设备入口打开可见的存储和照片目录。是否可读写取决于设备和授权。'],
+    ['import', '复制到本机', '选中一份样片复制到本机「素材」', '打开本机目录核对副本，复制结束后再断开连接。反复访问同一共享，可固定该位置或映射盘符。']
+  ],
+  '网络共享支持 UNC 和 smb:// 等入口。无法访问时先检查网络、共享名称和权限。部分手机目录可能只读。',
+  '从一处有权限的共享或设备复制一张样片。核对本地副本，再断开设备。');
+lesson(extras, 'cloud', 'cloud', '云盘与离线使用', '出发前把在线文件准备好',
+  '以兼容的 OneDrive 同步目录为例。先看文件状态，再决定是否下载。',
+  [
+    ['online', '看状态', '进入同步文件夹，查看云盘状态', '仅在线的文件可能没有本地内容。浏览列表时无需把整个目录下载到本机。'],
+    ['offline', '保留副本', '对要带走的文件选择保留在设备上', '等待同步客户端完成下载，确认状态已改变。只需看一次时，也可按提示下载后预览。'],
+    ['free', '释放空间', '回到联网环境后先核对同步结果', '确定文件已同步且以后不需离线使用，才选择「释放空间」。下次打开可能需要重新下载。']
+  ],
+  '实际状态和操作由同步服务提供。删除同步目录中的文件可能影响云端和其他设备，请勿用删除来代替释放空间。',
+  '挑一份非敏感的在线文件，确认下载完成后再打开预览。');
+lesson(extras, 'assistant', 'bolt', 'Pulse 助手', '让助手先拟一份改名方案',
+  '模型服务配置好后，用明确的要求得到可检查的预览。',
+  [
+    ['provider', '准备', '在设置里核对模型服务和隐私要求', '先了解服务商的计费与数据处理方式。只选择可以交给该服务处理的练习材料。'],
+    ['ask', '提出要求', '选好副本，按 Ctrl+J 打开助手', '输入「给这两张图加画册前缀，按顺序编号，保留扩展名。先给我看方案。」'],
+    ['rename', '审阅', '逐项检查生成的文件名', '可以转入批量重命名继续调整。数量、顺序或名称不对就取消。核对无误再决定是否确认。']
+  ],
+  '模型建议可能有误。不同服务商的能力和费用不同。使用按内容命名时，提取的文本片段会发送给所配置的模型。',
+  '只生成一次预览，不确认执行。关闭后核对原文件名。');
+lesson(extras, 'git', 'layers', 'Git 仓库状态', '在项目目录查看哪些文件改过',
+  '需要安装 Git for Windows，并且系统能从 PATH 找到 git。',
+  [
+    ['branch', '核对分支', '打开本机已有的 Git 仓库目录', '先确认项目和当前分支。若没有状态信息，确认这个目录属于仓库，且系统能找到 Git。'],
+    ['changes', '看文件变化', '查看修改、新增和冲突状态', '找到改动的文件，结合差异信息确认内容。Git 的工作区表示本地工作目录，和侧栏保存分栏的「工作区」各有用途。'],
+    ['remote', '看远端差距', '核对本地与远端的差距', '拉取可能改变本地文件，推送会影响远端。先确认目标分支、权限和团队流程。只读练习无需执行这两步。']
+  ],
+  '暂存架用于收集文件。Git 暂存区用于准备一次提交。把文件放入暂存架不会把它加入 Git 提交。',
+  '只读查看一个已有仓库，找出分支名和一处文件状态。');
+lesson(extras, 'integration', 'settings', '默认打开与对话框', '让 Windows 在合适的时候打开 Pulse',
+  '双击文件夹、Win+E、其他软件的打开与保存窗口可以分开配置。',
+  [
+    ['default', '双击文件夹', '按 Ctrl+, 进入「默认文件管理器」', '如需双击进入 Pulse，打开「用 Pulse 打开文件夹」，在「双击文件夹和磁盘」一行选择 Pulse。先记下原设置。'],
+    ['external', '其他入口', '单独检查 Win+E 和「其他软件打开的文件夹」', '部分启动器直接调用资源管理器。根据具体入口选择是否开启。只想改变双击行为时可以保留其他选项。'],
+    ['picker', '打开和保存', '需要时再试用打开和保存对话框接管', '用支持的程序打开一个练习文件，检查目录和预览，点取消退出。出现兼容问题时关闭对应设置，恢复原生窗口。']
+  ],
+  '对话框接管为实验性功能，部分程序会继续使用系统界面。系统集成选项可以分别关闭。',
+  '先查看当前的设置，无需更改。想一想，按 Win+E 和在编辑器里按 Ctrl+O，分别由哪一项控制？');
+lesson(extras, 'settings', 'settings', '外观、快捷键与备份', '保留自己的使用习惯',
+  '从一次小调整开始，换电脑之前再按类别备份。',
+  [
+    ['theme', '外观', '按 Ctrl+, 打开设置，找到外观', '从浅色、深色、跟随系统中选一个，检查行高和文字对比度。也可按 Alt+L 打开界面面板。'],
+    ['keys', '快捷键', '查看常用命令的快捷键', '例如 Ctrl+B 可以展开或收起侧栏。自定义后以实际绑定为准，留意和其他命令的冲突。'],
+    ['backup', '导出备份', '打开「备份与迁移」，选择需要的类别', '例如快捷键、收藏和工作区。导出后妥善保存。导入前先备份目标电脑的现有配置，核对替换范围，重启生效。']
+  ],
+  '导入会替换所选类别的本机内容。配置备份不包含项目文件、索引、缓存和系统集成等机器相关内容。',
+  '查看可导出的类别，确认哪些偏好需要迁移。只做导出练习即可。');
+const picture=n=>'<img alt="" src="'+art(({7:'w-aurora-night',4:'coast',2:'mist',9:'canyon',6:'forest'})[n])+'">';
+const glyphs={folder:'folder',star:'',panes:'layout_column_two',tray:'tray_item_add',image:'image',file:'text_bullet_list',check:'checkmark'};
+const icon=name=>name==='star'?'<b style="color:#986100">★</b>':I(glyphs[name]);
+const pane = (name,body) => '<div class="g-pane"><div class="g-path">'+icon('folder')+name+'</div>'+body+'</div>';
+const line = (name,badge='',focus=false,type='file') =>
+  '<div class="g-line'+(focus?' g-focus':'')+'">'+icon(type)+'<span>'+name+'</span><small>'+badge+'</small></div>';
+const photo = (title,n,active=false) => '<div class="g-photo'+(active?' g-focus':'')+'">'+picture(n)+title+'</div>';
+const mid = '极夜.jpg', briefFile = '画册说明.md';
+const imageLine = (badge='',active=false) => line(mid,badge,active,'image');
+const pictures = (star='',active=true) => '<div class="g-photos">'+photo(mid+star,7,active)+photo('海岸日落.jpg',4)+'</div>';
+const tray = (body,name='临时') => pane(icon('tray')+name,body);
+const collected = imageLine('复制')+line(briefFile,'复制');
+const sideItem = (type,title,active=false) => '<div class="'+(active?'g-focus':'')+'">'+icon(type)+title+'</div>';
+
+// 复用同一组目录与样图，用不同状态展示每一步的结果。
+function project(scene) {
+  const saved = ['desk','away','update'].includes(scene);
+  const starred = ['star','openStar'].includes(scene);
+  let side = sideItem('folder','快速访问')+sideItem('star','收藏夹',starred)+
+    (starred?'<div class="g-sub">'+mid+'</div>':'')+
+    sideItem('panes','工作区　＋',scene==='saveDesk')+
+    (saved?'<div class="g-sub g-focus">秋季画册</div>':'')+
+    sideItem('tray','暂存架',course.icon==='tray'||scene==='bundle');
+  let body, tab='秋季画册', tip='';
+  switch(scene) {
+    case 'hover': case 'unstar':
+      body=pane('素材',imageLine('☆',true)+line('海岸日落.jpg','','','image')+line('晨雾.jpg','','','image'));
+      tip=scene==='hover'?'点击空心星标':'已取消收藏';
+      break;
+    case 'star':
+      body=pane('素材',pictures('　★')); tip='已加入收藏夹'; break;
+    case 'openStar': case 'photo': case 'photo2':
+      body='<div class="g-preview">'+picture(scene==='photo2'?4:7)+'</div>';
+      tab=scene==='photo2'?'海岸日落.jpg':mid; break;
+    case 'split': case 'desk': case 'saveDesk': case 'update':
+      body=pane('素材',photo(mid,7))+pane(scene==='update'?'文档':'交付',
+        scene==='update'?line(briefFile):line('清单.xlsx')+line('说明.md'));
+      if(scene==='saveDesk')tip='保存当前分栏　＋';
+      if(scene==='update')tip='用当前布局更新';
+      if(scene==='desk')tip='已恢复两栏';
+      break;
+    case 'tabs': case 'closed': case 'away':
+      tab=scene==='away'?'下载':'素材　　 │　　 文档';
+      body=scene==='away'?pane('下载',line('项目资料.zip')):pane('素材',pictures('',false));
+      if(scene==='closed')tip='Ctrl + Shift + T';
+      break;
+    case 'collect': case 'bundle': case 'named': case 'check': case 'float': case 'invalid': {
+      const first=scene==='collect';
+      const named=['named','float','invalid'].includes(scene);
+      const left=first?pane('素材',photo(mid,7,true)):pane('文档',line(briefFile,'',true)+line('立面.pdf'));
+      const right=tray(first?imageLine('复制',true):scene==='invalid'?imageLine('已失效',true)+line(briefFile,'复制'):
+        scene==='check'?line('□ 极夜.jpg','复制',true)+line('□ '+briefFile,'复制',true):collected,named?'周五交付':'临时');
+      body=left+(scene==='float'?'<div class="g-float">'+right+'</div>':right);
+      tip=first?'已收 1 项':scene==='check'?'未勾选 · 送出全部 2 项':scene==='invalid'?'请核对来源':named?'命名架 · 2 项':'已收 2 项';
+      break;
+    }
+    case 'copy':
+      body=tray(collected)+pane('送到「交付」',line('按各项暂存方式')+line('全部复制','✓',true)+line('全部移动'));
+      break;
+    case 'done':
+      body=tray(collected)+pane('交付',imageLine('✓',true)+line(briefFile,'✓',true));tip='复制完成 · 2 项';break;
+    case 'wall':body='<div class="g-wall">'+[7,4,9,6,2].map(picture).join('')+'</div>';break;
+    default:return '';
+  }
+  return {body,tab,side,tip};
+}
+
+// 标题下的每一行是演示列表中的一条记录，第 3 列指明当前操作目标。
+const samples = {
+  pinDir:['秋季画册',['文件夹','固定到快速访问',true]],
+  pinned:['快速访问',['秋季画册','已固定',true],['下载']],
+  pinBoth:['侧栏',['快速访问','秋季画册'],['收藏夹','★ 极夜.jpg',true]],
+  detail:['详细信息',['设计规范.md','01 月 08 日'],[briefFile,'01 月 16 日']],
+  sort:['修改时间 ↓',[briefFile,'01 月 16 日',true],['设计规范.md','01 月 08 日']],
+  groupType:['按类型分组',['Markdown 文档','2 项',true],[briefFile],['设计规范.md']],
+  zipping:['压缩为 ZIP',[mid,'✓'],[briefFile,'✓'],['画册交付.zip','生成',true]],
+  zip:['画册交付.zip',[mid,'JPG'],[briefFile,'MD']],
+  plugin:['插件中心',['发现','7-Zip',true],['已安装','查看状态']],
+  dups:['查找重复文件',['本地练习目录','比对完成',true],['极夜.jpg','2 份']],
+  keep:['核对完整路径',['原片　/　极夜.jpg','保留',true],['副本　/　极夜.jpg','待核对']],
+  recycle:['回收站',['副本　/　极夜.jpg','还原',true]],
+  branch:['项目仓库',['当前分支','main',true]],
+  changes:['文件状态',['说明.md','已修改',true],['清单.csv','新增']],
+  remote:['main',['领先','0'],['落后','1',true]],
+  default:['默认文件管理器',['双击文件夹和磁盘','Pulse',true]],
+  external:['其他入口',['Win + E','资源管理器'],['其他软件打开的文件夹','关闭',true]],
+  picker:['打开和保存',['练习文件.md','预览',true],['文件名','取消']],
+  type:['查找　ys',['年度<em>预算</em>汇总.xlsx','1 / 2',true],['工程<em>预算</em>.pdf']],
+  locate:['工程报价',['材料清单.csv'],['年度预算汇总.xlsx','已定位',true],['工程预算.pdf']],
+  filter:['保留筛选　预算',['年度预算汇总.xlsx','XLSX',true],['工程预算.pdf','PDF']],
+  query:['合同 ext:pdf',['印刷合同.pdf','待签'],['装订合同.pdf','已归档']],
+  labelQuery:['合同 #待签',['印刷合同.pdf','#待签',true]],
+  content:['正文:预算',['印刷合同.pdf','正文命中',true],['…本次印刷<em>预算</em>包含运输费…']],
+  quick:['全局快搜　画册',['秋季画册','文件夹',true],['画册设计说明.md','文档']],
+  handoff:['搜索　画册',['秋季画册','Shift + Enter',true],['画册设计说明.md']],
+  command:['命令面板',['批量重命名','Ctrl + Shift + R',true]],
+  tag:['添加标签',['印刷合同.pdf','待签',true],['摄影合同.pdf','待签']],
+  group:['待签',['印刷合同.pdf','印刷'],['摄影合同.pdf','灯光 · 已归档']],
+  smart:['本周待签',['必须有　待签','不含　已归档',true],['印刷合同.pdf','印刷']],
+  alias:['项目',['KH_0417_2026','Shift + F2',true]],
+  short:['设置别名',['KH_0417_2026','原名'],['画册','别名',true]],
+  path:['画册\\文档',['KH_0417_2026　›　文档','✓',true],[briefFile]],
+  select:['交付',[mid,'已选择',true],['海岸日落.jpg','已选择',true]],
+  rename:['原名　→　新名',[mid,'画册_01.jpg',true],['海岸日落.jpg','画册_02.jpg',true]],
+  renamed:['交付',['画册_01.jpg','✓'],['画册_02.jpg','✓']],
+  compare:['定稿　｜　交付',[mid,'两边都有'],[briefFile,'仅左侧',true],['说明.md','左侧较新']],
+  diff:['只看差异',[briefFile,'仅左侧',true],['说明.md','左侧较新']],
+  textDiff:['文本差异',['−　印刷日期 10 月 12 日','旧版'],['＋　印刷日期 10 月 15 日','新版',true]],
+  source:['素材',[mid,'Ctrl + C',true],['海岸日落.jpg']],
+  paste:['交付',[mid,'Ctrl + V',true]],
+  verify:['复制完成',['素材　/　极夜.jpg','原件'],['交付　/　极夜.jpg','副本',true]],
+  nas:['网络共享',['\\\\NAS\\画册','Enter',true],['印刷照片','共享目录']],
+  device:['USB 设备',['内部存储','已连接'],['DCIM','照片目录',true]],
+  import:['素材',[mid,'本地副本',true]],
+  online:['OneDrive',[mid,'仅在线',true],['海岸日落.jpg','本地可用']],
+  offline:['保留在设备上',[mid,'✓ 已下载',true]],
+  free:['释放空间',[mid,'仅在线',true]],
+  provider:['助手设置',['模型服务','已配置',true],['模型','已选择']],
+  ask:['Pulse 助手',['加画册前缀，按顺序编号，保留扩展名。'],['先给我看方案。','Ctrl + J',true]],
+  theme:['外观',['浅色'],['深色','✓',true],['跟随系统']],
+  keys:['快捷键',['切换侧栏','Ctrl + B',true],['界面面板','Alt + L']],
+  backup:['备份与迁移',['快捷键与菜单偏好','✓'],['收藏与工作区','✓'],['导出所选类别','→',true]]
+};
+function renderScene(scene) {
+  let view=project(scene);
+  if(!view) {
+    const [label,...rows]=samples[scene];
+    view={tab:course.name, side:'<div class="g-poster">'+picture(4)+'</div>',
+      body:pane(label,rows.map(row=>line(...row)).join('')),tip:''};
+  }
+  const {body,tab,side,tip}=view;
+  const move=['collect','bundle','done'].includes(scene)?'<span class="g-transfer">'+icon('file')+(scene==='bundle'?briefFile:scene==='done'?'复制 2 项':mid)+'</span>':'';
+  sceneBox.innerHTML='<div class="g-window"><div class="g-bar"><img src="'+$('.brand img').src+'" alt="">'+
+    tab+'<span>─　□　×</span></div><div class="g-ui"><div class="g-rail">'+side+
+    '</div><div class="g-panels">'+body+move+'</div></div></div>'+(tip?'<div class="g-toast">'+icon('check')+tip+'</div>':'');
+}
+const index=$('#g-index'), field=$('input',index), sceneBox=$('.g-scene'), say=$('.g-say'), guide=$('#guide');
+const play=$('#g-play'),prev=$('#g-prev'),next=$('#g-next'),follow=$('#g-follow'),steps=$('.g-steps');
+const groups=[...new Set(courses.map(c=>c.group))];
+const norm=s=>s.toLowerCase().replace(/\s+/g,'');
+let course=courses[0],step=0,timer=0,playing=false;
+const adjacent=()=>courses[(courses.indexOf(course)+1)%courses.length];
+function directory(){
+  const term=norm(field.value);
+  const found=groups.map(group=>{
+    const list=courses.filter(c=>c.group===group && norm([c.name,c.title,c.intro,c.group,...c.steps.flatMap(s=>s.slice(1)),c.note,c.exercise].join(' ')).includes(term));
+    if(!list.length)return '';
+    return '<div><h4>'+group+'</h4>'+list.map(c=>'<button data-topic="'+c.id+'" aria-current="'+(c===course)+'"><span>'+String(courses.indexOf(c)+1).padStart(2,'0')+'</span>'+c.name+'</button>').join('')+'</div>';
+  }).join('');
+  $('.g-results').innerHTML=found||'<div role="status">没找到这门课，试试「暂存」或「预览」。</div>';
+}
+$('#g-open').onclick=()=>{pause();field.value='';directory();index.showModal();index.scrollTop=0;field.focus()};
+$('#g-close').onclick=()=>index.close();
+field.oninput=directory;
+field.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();$('.g-results button')?.click()}};
+index.onclick=e=>{if(e.target===index){const r=index.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)index.close()}};
+function controls(){
+  const last=step===course.steps.length-1;
+  play.innerHTML=playing?'暂停演示':last?I('arrow_reset')+'重播':I('play')+(step?'继续播放':'播放演示');
+  steps.classList.toggle('g-playing',playing);
+  prev.disabled=step===0;
+  next.setAttribute('aria-label',last?'下一课':'下一步');
+  next.title=last?'下一课 · '+adjacent().name:'下一步';
+}
+function pause(){clearTimeout(timer);playing=false;controls()}
+function show(i,auto=false){
+  clearTimeout(timer);
+  step=i;
+  const [scene,label,action,detail]=course.steps[i];
+  playing=auto&&step<course.steps.length-1;
+  renderScene(scene);
+  $('.g-count').textContent=course.name+'　/　'+(step+1)+' ⁄ '+course.steps.length+'　'+label;
+  say.innerHTML='<h3>'+h(action)+'</h3><p>'+h(detail)+'</p>';
+  $$('button',steps).forEach((btn,k)=>{
+    btn.setAttribute('aria-current',k===step?'step':'false');
+    btn.classList.toggle('g-past',k<step);
+  });
+  controls();
+  if(playing)timer=setTimeout(()=>show(step+1,true),9000);
+}
+function choose(c){
+  course=c;
+  if(index.open)index.close();
+  $$('.g-short button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.topic===c.id));
+  steps.innerHTML=c.steps.map(([,l],i)=>'<button title="'+l+'" aria-label="第 '+(i+1)+' 步，'+l+'"></button>').join('');
+  $$('button',steps).forEach((b,i)=>b.onclick=()=>show(i));
+  follow.innerHTML='下一课 · '+adjacent().name+I('arrow_right');
+  const practice={preview:1,filter:0,rename:2,compare:3,assistant:4,settings:5}[course.id];
+  $('details',guide).open=false;
+  $('details div',guide).innerHTML='<p><b>'+h(c.title)+'</b>　'+h(c.intro)+'</p><p>'+h(c.note)+'</p><p><b>动手试试　</b>'+h(c.exercise)+'</p>'+
+    (practice!=null?'<p><a href="#try">去在线体验里试试 →</a></p>':'')+
+    '<p>网页分步演示使用示例文件。操作按 Pulse 1.0.65 的默认设置编写，实际入口随版本和配置有所不同。</p>';
+  if(practice!=null)$('details a',guide).onclick=()=>$$('#tours button')[practice].click();
+  show(0);
+}
+function switchLesson(c){
+  if(!c)return;
+  choose(c);
+  const offset=guide.getBoundingClientRect().top;
+  if(offset < -25 || offset>innerHeight/3)guide.scrollIntoView({block:'start'});
+}
+guide.addEventListener('click',e=>{
+  const b=e.target.closest('[data-topic]');
+  if(b)switchLesson(courses.find(c=>c.id===b.dataset.topic));
+});
+play.onclick=()=>playing?pause():show(step===course.steps.length-1?0:step,true);
+prev.innerHTML=I('arrow_left');next.innerHTML=I('arrow_right');
+prev.onclick=()=>show(step-1);
+next.onclick=()=>step===course.steps.length-1?switchLesson(adjacent()):show(step+1);
+follow.onclick=()=>switchLesson(adjacent());
+guide.onkeydown=e=>{
+  if(index.open||e.altKey||e.ctrlKey||e.metaKey||e.isComposing)return;
+  if(e.key==='ArrowLeft'&&step>0)show(step-1);
+  if(e.key==='ArrowRight'&&step<course.steps.length-1)show(step+1);
+  if(e.key==='Escape')pause();
+};
+document.addEventListener('visibilitychange',()=>{if(document.hidden)pause()});
+new IntersectionObserver(entries=>{if(!entries[0].isIntersecting&&playing)pause()}).observe(guide);
+choose(courses[0]);
+}
 /* 滚动驱动：位置只在尺寸变化时量一次，滚动中不读布局，只改 transform */
 const tilt=$('#tilt'),front=$('#front'),pile=$('#pile'),slots=$$('#nav nav a'),tabs=$$('.tab'),G={};let tick=0,lastP=-1,cur=-1;
 function measure(){const y=scrollY,r=real.getBoundingClientRect();Object.assign(G,{vh:innerHeight,tilt:tilt.getBoundingClientRect().top+y,real:r.top+y,realH:r.height,wide:wide(),tops:tabs.map(t=>t.nextElementSibling.getBoundingClientRect().top+y)});if(innerWidth>1000)slots.forEach((a,i)=>{const b=a.getBoundingClientRect();tabs[i].style.setProperty('--x',b.left+'px');tabs[i].style.setProperty('--w',b.width+'px')});lastP=cur=-1;onScroll()}
