@@ -647,6 +647,140 @@ body:has(#g-index[open]){overflow:hidden}
 .g-chapters small,.g-notes p{animation:guide-open .36s var(--fl) both}
 @keyframes guide-open{from{opacity:0;transform:translateY(5px)}}
 }
+/* 帮助中按详细信息视图定位操作，保留客户端的列头、窗口工具栏和底部布局切换区。 */
+.g-window:has(.r-app){background:#f4f6f8;color:#273248;overflow:hidden;border-color:#ffffffab;font-size:1.69cqw}
+.r-app{height:100%;display:flex;flex-direction:column;line-height:1.4}
+.r-app img,.r-float img{width:1.25em;height:1.25em;object-fit:contain}
+.r-flex,.r-line,.r-title,.r-row>span,.r-button,.r-carry,.r-path div,.r-bar span{display:flex;align-items:center;gap:.6em}
+.r-bar,.r-foot,.r-path,.r-cmd{padding-inline:.85em;flex:none}
+.r-bar{height:9.6%;background:#eceff2}
+.r-bar img{height:1.6em;width:1.6em}
+.r-bar span{background:#f5f7f9;box-shadow:0 0 5px #19223830;padding:.36em .85em;height:86%;border-radius:.64em .64em 0 0}
+.r-path{height:10%;border-block:1px solid #14204010}
+.r-path div{border-radius:.5em;background:white;min-height:1.98em;border:1px solid #12254e1c;padding:0 .65em;font-size:.95em}
+.r-path div:first-of-type{flex:1}
+.r-path div:last-child{width:27%;color:#64718a}
+.r-cmd{height:9%;font-size:.94em;gap:1em}
+.r-foot{height:7%;font-size:.88em;color:#52617a;border-top:1px solid #14204014}
+.r-foot span,.r-line span[data-mark=add]{display:inline-flex}
+.r-main,.r-both{display:flex;min-width:0;min-height:0;flex:1;gap:.55em}
+.r-main{padding:0 .5em .35em}
+.r-side{display:flex;flex-direction:column;gap:.14em;width:22%;flex:none}
+.r-line{min-height:1.94em;padding:.16em .52em;border-radius:.44em;white-space:nowrap;font-size:.93em}
+.r-line:not(.r-header){margin-left:.5em}
+.r-line small{display:block;font-size:.79em}
+.r-header{font-weight:660;color:#596881;min-height:2.09em}
+.r-header .i:last-child{width:.83em}
+.r-content,.r-pane{min-width:0;flex:1;display:flex;position:relative}
+.r-pane{flex-direction:column}
+.r-title{height:17%;font-weight:600;padding-left:.75em;gap:1.2em}
+.r-title .i:first-of-type{color:#417365}
+.r-table{flex:1;min-height:0;border-radius:.65em;background:white;border:1px solid #cad9d4;padding:.2em .5em}
+.r-row{display:grid;grid-template-columns:46fr 24fr 16fr 14fr;align-items:center;padding:0 .56em;min-height:2.37em;border-radius:.49em;gap:.48em;font-size:.95em}
+.r-row>span{position:relative;white-space:nowrap;min-width:0;gap:.42em}
+.r-row>span:last-child{justify-content:flex-end}
+.r-row>span:not(:first-child){color:#536178;font-size:.94em}
+.r-row b{font-weight:500}
+.r-row.r-cols{font-weight:650;margin-bottom:.32em;border-radius:0;border-bottom:1px solid #13202315;color:#396c5f}
+.r-row.r-cols>span+span{padding-left:.48em;border-left:1px solid #152c421f}
+.r-on{background:#e4edea;color:#1f4038;box-shadow:inset 2px 0 #4c8776}
+.r-star{position:relative;display:grid;place-items:center;width:1.58em;height:1.58em;border-radius:.32em;color:#396b5d}
+.r-star svg{grid-area:1/1;stroke:#435569;fill:none;stroke-width:1.75;width:1.16em;stroke-linejoin:round}
+.r-star svg+svg{fill:#417a69;stroke:#417a69}
+.r-both .r-row{grid-template-columns:minmax(0,1fr) auto}
+.r-both .r-row>span:nth-child(2),.r-both .r-row>span:nth-child(3){display:none}
+.r-both .r-pane:first-child .r-table{border-color:#629482;box-shadow:0 0 0 .16em #51837024}
+.r-layer{position:absolute;inset:0;display:flex;background:#f4f6f8}
+.r-editor{padding:.14em .42em;background:white;box-shadow:0 1px #2a7762;flex:1;outline:1px solid #91aaa2;border-radius:.29em}
+.r-change{background:#ebeee9;border-radius:.5em;padding:.34em .7em;font-size:.91em}
+.r-change div{display:flex;gap:.6em;color:#346c5e;margin-top:.26em}
+.r-change span{padding:.12em .48em;background:white;border-radius:.3em}
+.r-empty{display:grid;justify-items:center;gap:.8em;margin-top:1.7em;color:#677388}
+.r-empty img{width:3em;height:3em}
+.r-reserve{position:relative;flex:1;min-height:0}
+.r-card,.r-away,.r-zones{position:absolute;inset:auto .15em 0;border-radius:.84em;box-sizing:border-box}
+.r-card,.r-away{display:flex;flex-wrap:wrap;align-items:center;gap:.28em .65em;background:#eef1f4;box-shadow:0 .15em .45em #162e4719,inset 0 0 0 1px #1d2f4815;padding:.55em .61em;white-space:nowrap}
+.r-stack{position:relative;width:2.74em;height:2.1em;display:block}
+.r-stack img{position:absolute;width:1.78em;height:1.94em;top:.15em;left:.23em;object-fit:cover;transform:rotate(-10deg);border-radius:.23em;box-shadow:0 1px 3px #18253542}
+.r-stack img+img{left:.85em;transform:rotate(6deg)}
+.r-stack span{position:absolute;right:-.24em;top:-.25em;border-radius:100%;background:#1d283d;color:white;font-size:.81em;width:1.54em;height:1.54em;text-align:center;line-height:1.54}
+.r-button{width:100%;font-size:.88em;font-weight:650;color:#386d60;border-radius:.49em;min-height:2.1em;padding-inline:.46em;background:linear-gradient(112deg,#d8e4e1,#e5eff1);gap:.15em}
+.r-zones{border:1.4px dashed #6c998c;background:#e5eeeb;display:grid;grid-template-columns:1fr 1fr;padding:.23em}
+.r-zones span{display:grid;justify-items:center;font-size:.88em;font-weight:650;color:#4f776f;padding:.36em 0;border-radius:.55em}
+.r-zones span:first-child{background:#cfdfdb}
+.r-zones small{font-weight:450;font-size:.9em}
+.r-zones>small{padding-left:.42em}
+.r-away{font-size:.81em;justify-content:center}
+.r-float{position:absolute;left:21%;top:14%;width:37%;height:81%;border:1px solid #cbd5df;border-top:.23em solid #2875c7;box-shadow:0 1.3em 3em #1c263544,0 .3em .7em #1c26352b;background:#f1f3f5;border-radius:.95em;display:flex;flex-direction:column;gap:.82em;padding:.78em;z-index:3}
+.r-float>.r-flex:first-child:before{content:"";width:.63em;height:.63em;background:#2679c9;border-radius:50%}
+.r-float small{font-size:.92em;color:#556883}
+.r-float>.r-flex:first-child small{background:#e3e8ee;border-radius:1em;font-size:.8em;padding:.18em .48em}
+.r-filters{color:#52617b;font-size:.92em}
+.r-filters b{background:#d7e7e2;color:#376b5d;border-radius:2em;padding:.25em .45em}
+.r-files{flex:1;display:flex;align-items:start;gap:.76em;border-bottom:1px solid #17233918}
+.r-files span{position:relative;display:grid;justify-items:center;gap:.43em;font-size:.92em;width:44%;padding-top:.35em}
+.r-files img{width:3.3em;height:3.3em;border-radius:.3em}
+.r-files span:before{content:"";position:absolute;top:.3em;right:.5em;width:.8em;height:.8em;border-radius:.22em;background:#c7cdd6}
+.r-send{background:linear-gradient(125deg,#3b7163,#6e9996);color:white;min-height:2.62em;font-weight:650;border-radius:.64em;box-shadow:0 3px 6px #2358492e}
+.r-send span{display:flex;align-items:center;justify-content:center;flex:1;align-self:stretch;border-radius:.54em}
+.r-send span+span{flex:none;width:2.65em;border-left:1px solid #ffffff45}
+.r-menu{position:absolute;z-index:4;inset:auto -26% 4em 23%;box-shadow:0 .8em 2em #121d3338,0 0 0 1px #17263a1f;border-radius:.75em;padding:.48em;background:#fcfcfffa;display:grid;gap:.2em;font-size:.94em}
+.r-menu>*{padding:.42em .7em;border-radius:.45em}
+.r-menu div{color:#52627b}
+.r-menu span[data-mark]{background:#d8e7e3;color:#285447}
+.r-carry{position:absolute;top:0;left:0;background:#f9fbff;box-shadow:0 5px 14px #16203940;border-radius:.48em;padding:.41em .64em;white-space:nowrap}
+.r-carry img{width:1.5em;height:1.5em;object-fit:cover}
+.r-delivered{display:block}
+.r-foot [data-mark=split]{margin:0 .35em}
+#guide .g-notes p{overflow-wrap:anywhere}
+#guide .g-copy:has(.g-chapters button:nth-child(6)) .g-chapters button{padding-block:5px}
+.g-window:has(.r-app) .g-hover i{box-shadow:0 0 0 1.6px #2372d0,0 0 8px #2372d04d}
+@container(max-width:570px){
+.g-window:has(.r-app){font-size:2.65cqw;inset:4.2% 2.3%}
+.r-side{width:29%}
+.r-row{grid-template-columns:minmax(0,1fr) auto}
+.r-row>span:nth-child(2),.r-row>span:nth-child(3),.r-both .r-row>span:last-child,.r-both .r-title .i,.r-cmd .i:nth-of-type(5),.r-line:not(.r-header) .i+small,.r-app .r-header .i:last-child{display:none}
+.r-both .r-row{display:flex;padding-inline:.22em}
+.r-both .r-table{padding-inline:.3em}
+.r-both .r-row b{font-size:.92em}
+.r-both .r-row>span{gap:.12em}
+.r-cmd{gap:.46em}
+.r-line{min-height:1.84em;font-size:.89em}
+.r-float{width:61%;height:81%;top:11%;left:29%;font-size:1.1em}
+.r-menu{right:-5%;left:7%}
+.r-header{margin-top:.12em}
+.r-zones span{font-size:.85em}
+.r-button{font-size:.85em}
+.r-card{font-size:.87em}
+.r-away{font-size:.73em}
+.r-float .r-flex:first-child{gap:.4em}
+.r-files img{height:2.6em;width:2.6em}
+.r-empty{margin-top:1em}
+.r-foot{font-size:.95em}
+}
+@container(max-width:350px){.r-both .r-row img{display:none}.r-float{gap:.6em}.r-change{padding:.23em}}
+@media(prefers-reduced-motion:reduce){.r-carry{display:none}}
+
+.r-bar .g-fill{box-shadow:none;background:none;padding:0}
+.r-side:has(.r-change) .r-line:not(.r-header):not(.r-on){display:none}
+.r-side .r-line:has(small){flex:none}
+.r-side .r-header:first-child svg{width:1.16em;height:1.16em;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round}
+.r-side .r-header:first-child svg:last-child{stroke:none;fill:currentColor}
+.r-menu{inset:auto 4% 4em 4%;font-size:.9em}
+.r-files{flex:1;min-height:0}
+.r-rename{outline:1px solid #397563;background:white;padding:.14em .35em}
+.r-line>.r-editor{color:#294e44}
+.r-hint{color:#42547b;line-height:1.6;font-size:.85rem;display:flex;align-items:center;gap:.55em}
+#guide .g-foot details>div{line-height:1.7}
+#guide .r-read{display:grid;gap:14px;margin:15px 0 20px;padding:0;list-style:none}
+#guide .r-read li{border-left:2px solid #b8c4ea;padding-left:14px}
+#guide .r-read button{color:#264097;font-size:.96rem;justify-content:flex-start;text-align:left;font-weight:650}
+#guide .r-read button:hover{text-decoration:underline}
+#guide .r-read p{margin-top:4px}
+#guide .g-foot summary{color:#263eab}
+#guide .g-copy h3{font-size:clamp(1.4rem,2.1vw,2rem)}
+.r-prompt{position:absolute;inset:auto 4% 8%;font-size:.92em;text-align:center;color:#184b3e;background:#e7f3ef;box-shadow:0 2px 10px #1e2e4924;padding:.5em;border-radius:.6em;z-index:2}
+@container(max-width:570px){.r-menu{font-size:.88em;right:2%;left:2%}.r-side:has(.r-change) .r-header{margin-block:.15em}.r-side .r-header:first-child svg:last-child{display:none}.r-path div:last-child{font-size:.86em}.r-bar{gap:.45em}.r-rename{padding:0}.r-float{gap:.5em}.r-line .r-editor{max-width:88%}.r-title{font-size:.95em}.r-stack{margin-right:.2em}}
 </style>
 </head>
 <body>
@@ -817,11 +951,11 @@ body:has(#g-index[open]){overflow:hidden}
         <div class="g-meta"></div>
         <h3></h3>
         <div class="g-chapters" role="group" aria-label="选择步骤"></div>
-        <div class="g-notes"></div>
+        <div class="g-notes" aria-live="polite"></div>
       </div>
     </div>
     <div class="g-foot">
-      <details><summary>提示与练习</summary><div></div></details>
+      <details><summary>查看完整步骤与练习</summary><div></div></details>
       <button id="g-follow"></button>
     </div>
     <dialog id="g-index" class="lite" aria-label="使用手册目录">
@@ -1451,67 +1585,65 @@ function lesson(group, id, icon, name, title, intro, steps, note, exercise) {
   courses.push({ group, id, icon, name, title, intro, steps, note, exercise });
 }
 const start = '项目入门';
-lesson(start, 'start', 'book', '入门', '收藏夹、工作区和暂存架怎么选？',
-  '跟着「秋季画册」项目，从找一张常用照片，到交付一组文件。',
+lesson(start,'start','book','入门','一张封面图，三种用法',
+  '假设你在编排一本秋季画册。先决定下次回来时，你要找回什么。',
   [
-    ['star', '收藏夹', '收藏夹，记住常用的文件', '每天都要对照「极夜.jpg」？把它加星。以后点收藏夹里的名字，就能打开这张原图。文件夹也可以收藏。'],
-    ['desk', '工作区', '工作区，记住几栏怎么摆', '修图时左边看素材，右边看交付目录。把两栏存成工作区，下次点一次就能恢复这套布局。'],
-    ['bundle', '暂存架', '暂存架，收齐后一起送出', '从「素材」收一张照片，再从「文档」收一份说明文档。暂存架先记住这两项，等你选好目的地再一起复制。']
+    ['star','收藏夹','下次还要打开这张图','把「极夜.jpg」加星。下次从收藏夹打开原图，省去逐层找目录的时间。'],
+    ['desk','工作区','下次还要并排看两个目录','左边看素材，右边看交付。工作区能记住这套分栏和视图，每次打开都显示目录的最新内容。'],
+    ['bundle','暂存架','这次要把两份文件一起发走','先收一张照片，再收另一目录里的说明。暂存时原件留在原处，等你核对目的地后再一起复制。']
   ],
-  '记住一个入口用收藏夹，记住几栏怎么摆用工作区，记住这次选了哪些文件用暂存架。',
-  '你每天都要打开左右两栏，但每次交付的照片都不同。先用工作区恢复两栏，再用暂存架收集今天的照片。');
-lesson(start, 'favorites', 'star', '收藏夹', '把常用的原图放在手边',
-  '照片可以留在项目深处，给它加一颗星就能从侧栏直达。',
+  '需要每天用的单份文件可以收藏。每次都要用的两栏存成工作区。今天要交付的文件交给暂存架。',
+  '先打开左边的「素材」和右边的「交付」，设成工作区。再挑一张照片和一份说明，加入暂存架。');
+lesson(start,'favorites','star','收藏夹','把常用的原图放在手边',
+  '练习用一张图片，先切到详细信息视图。按 Ctrl+B 可以显示或隐藏侧栏。',
   [
-    ['hover', '找到原图', '把鼠标移到文件行上', '进入「素材」，找到极夜.jpg。将鼠标移到这一行的末尾，找到空心星标。也可以右键单击文件。'],
-    ['star', '加星', '点一下星标，或右键选「收藏」', '星标变实，侧栏「收藏夹」下多出极夜.jpg。再为常用的文件夹加星，就能同时收藏文件和目录。'],
-    ['openStar', '再打开', '从别处直接打开原图', '切换到另一个目录，点侧栏中的极夜.jpg 打开原文件。若收藏显示在横栏，按 Ctrl+Shift+B 切换显示位置。'],
-    ['unstar', '取消收藏', '回到素材目录，再点一次星标', '也可以右键选择「取消收藏」。收藏入口消失，原图仍在素材目录。']
+    ['hover','找到星标','在详细信息视图里，把鼠标移到文件行上','看「名称」列靠右、修改日期前面的小星星。看不到时，试着拉宽名称列，或右键单击文件找「收藏」。'],
+    ['star','添加收藏','点击空心星标','星标变实。展开左侧「收藏夹」，确认出现「极夜.jpg」。如果你使用横向收藏栏，可以按 Ctrl+Shift+B 切换显示位置。'],
+    ['openStar','从侧栏打开','换到「文档」，再点收藏夹里的图片','文件按你的打开方式打开。收藏夹里记的是原文件的入口，在这里编辑并保存仍会修改原件。'],
+    ['unstar','取消收藏','回到「素材」，再点一次实心星标','侧栏中的入口消失。检查名称列，原文件仍在。也可以右键选择「取消收藏」。']
   ],
-  '快速访问适合固定常去的目录。收藏夹还可以直接放文件。横向收藏栏和侧栏收藏夹共用同一份列表。',
-  '给一张照片和它所在的目录分别加星。先打开目录，再取消照片的收藏，确认原图还在。');
-lesson(start, 'quick-access', 'folder', '快速访问与收藏', '把常用目录固定在侧栏',
+  '快速访问适合常去的目录。收藏夹也能记住单份文件。侧栏收藏夹和横向收藏栏共用同一份收藏。',
+  '给练习图片加星，切到另一目录后从收藏夹打开。再取消收藏，回原位置核对文件。');
+lesson(start,'quick-access','folder','快速访问与收藏','把常用目录固定在侧栏',
   '每天都从同一个项目目录出发，可以把它固定到快速访问。',
   [
-    ['pinDir', '选目录', '右键单击「秋季画册」文件夹', '选择「固定到快速访问」。想固定的是一份具体合同或照片时，改用「收藏」。'],
-    ['pinned', '从侧栏打开', '切到其他目录，再点固定的文件夹', '确认地址栏回到项目根目录。它适合从同一入口进入不同的子目录。'],
-    ['pinBoth', '配合收藏', '再把常看的极夜.jpg 加星', '从快速访问打开整个项目，从收藏夹直达照片。需要同时打开多个目录时，试试下一课的工作区。']
+    ['pinDir','选目录','右键单击「秋季画册」文件夹','选择「固定到快速访问」。想直接打开一份文档时，给那份文档加星。'],
+    ['pinned','从侧栏打开','切到别处，再点固定的文件夹','检查顶端地址栏是否回到项目目录。'],
+    ['pinBoth','配合收藏','再把常看的极夜.jpg 加星','你现在有两个入口。点快速访问中的目录可以浏览整个项目，点收藏中的图片可以打开它。']
   ],
-  '工具栏用来固定常用命令和程序。窗口太窄时，固定项会收到「更多」中。',
-  '把一个练习目录固定到快速访问，收藏里面的一份文档。从侧栏分别打开，看看各自到了哪里。');
-lesson(start, 'workspace', 'panes', '工作区', '一键恢复项目的分栏布局',
-  '把「素材」和「交付」放到一起，明天回来接着挑图。',
+  '窗口很窄时可按 Ctrl+B 切换侧栏显示。','把一个练习目录固定到快速访问，再收藏里面的一份文档。');
+lesson(start,'workspace','panes','工作区','下次打开，还是这两栏',
+  '先准备「素材」和「交付」两个普通文件夹。第一栏要用真实目录。',
   [
-    ['split', '左右分屏', '在同一个标签页里摆好两栏', '从「分屏布局」选「左右分屏」。左栏打开「素材」，右栏打开「交付」。每栏都可以选自己的视图。'],
-    ['saveDesk', '保存布局', '点侧栏「工作区」旁的 ＋', '选「保存当前分栏」，首次保存时输入「秋季画册」。用真实文件夹做首栏。首栏目录相同时，再次保存会更新已有工作区。'],
-    ['away', '换个目录', '试着离开这个项目', '切到另一个标签页，打开「下载」。侧栏里的「秋季画册」还在。想保留当前页，可以右键工作区名称，选择在新标签页打开。'],
-    ['desk', '恢复', '点工作区名称，检查左右两栏', '左栏回到「素材」，右栏回到「交付」，各栏视图随之恢复。目录里显示的是现在的文件。'],
-    ['update', '更新', '把右栏改成「文档」', '以后也想这样摆，选「用当前布局更新」。只临时看一次文档，选「恢复」就能回到保存时的两栏。']
+    ['split','摆好两栏','点窗口右下角的左右分屏图标','点击左栏，打开「素材」。再点击右栏，打开「交付」。看两栏上方的路径，确认指向不同目录。'],
+    ['saveDesk','保存分栏','点左侧「工作区」标题旁的 ＋','工作区为空时也可以点「保存当前分栏」。首次保存会在侧栏出现可编辑的名称。'],
+    ['nameDesk','给工作区命名','输入「秋季画册」，按 Enter 确认','按 Esc 可以取消改名。如果没有出现命名框，检查第一栏的目录是否已经关联工作区。相同首栏路径再次保存会更新原工作区。'],
+    ['desk','恢复布局','切到其他目录，再点「秋季画册」','核对左边是「素材」、右边是「交付」。想保留当前标签页，可以右键工作区名称，选择在新标签页打开。'],
+    ['update','临时改动','右栏改成「文档」后，看左侧的「分栏已变化」','只想临时查资料，点「恢复」回到原来的两栏。下次也要用「文档」，点「更新」，或右键选「用当前布局更新」。']
   ],
-  '工作区保存分栏、目录和视图。它不会备份文件或还原所有历史标签页。「取消工作区」只移除入口。',
-  '用两个练习文件夹做一次分屏。保存工作区，切到下载目录，再从新标签页恢复，检查两个路径。');
-lesson(start, 'shelf', 'tray', '暂存架', '跨目录收集，一次送出',
-  '把极夜照片和画册说明复制到「交付」，让两份原件留在原处。',
+  '工作区保存目录、布局和各栏视图。删除工作区入口不会删除文件，恢复布局也不会回滚文件内容。',
+  '把右栏换到第三个目录，试一次「恢复」。再换一次，这次选「更新」，离开后重新打开核对。');
+lesson(start,'shelf','tray','暂存架','跨目录挑文件，统一复制到交付',
+  '准备两个不同目录中的练习文件，再建一个空的「交付」文件夹。先试复制，保留两份原件。',
   [
-    ['collect', '收第一份', '把极夜.jpg 拖进暂存架', '也可以右键选「加入暂存区」。普通文件默认记为复制。此时只记下来源，原件还在「素材」里。'],
-    ['bundle', '跨目录追加', '打开「文档」，再加入画册说明.md', '前一项会留在架上。换标签页也能继续收集。看架上的名称和数量，现在应该有两项。'],
-    ['check', '核对范围', '展开架子，检查要送出哪些项', '只想送一项就勾选它。没有勾选时会处理全部。本例两项都要，请确认没有「已失效」的来源。'],
-    ['copy', '选目的地', '打开「交付」，选「全部复制」', '仔细核对目标目录。要换位置可选「送到其他文件夹…」。本次统一用复制，避免误用某一项记录的移动方式。'],
-    ['done', '查收', '等复制完成，打开交付目录核对', '应看到极夜.jpg 和画册说明.md。两份原件和架上的记录都还在。核对无误后，点「移出暂存」清理记录。']
+    ['collect','拖第一份','从「素材」拖出极夜.jpg，移到侧栏下方','空暂存区可能隐藏。按住文件拖进窗口，看到两个区域再松手。放左边「复制暂存」，避开右边「移动暂存」。也可右键选「加入暂存区」。'],
+    ['bundle','追加文件','进「文档」，把画册说明.md 拖到「复制暂存」','看左下角卡片，数量从 1 变成 2。两份文件还在原处。没有把文件拖出列表时，空架可能不会显示。'],
+    ['check','展开核对','先打开「交付」，再点左下角卡片上叠在一起的文件','展开的是独立浮动架。看底部的「未勾选」，这时对全部项目操作。只想处理部分文件时勾选它们，再核对数量。'],
+    ['copy','选择方式','点浮动架底部按钮右侧的下箭头，选「全部复制」','这一步只切换方式。菜单收起后，看左边主按钮的数量和目标。若目标不对，回主窗口切到正确目录，再核对。'],
+    ['send','执行复制','确认主按钮写着「复制 2 项到『交付』」，再点击','点主按钮的文字区域执行。等任务完成，遇到同名先核对文件，拿不准就取消。菜单里的「送到其他文件夹…」可另选目标。'],
+    ['done','查收','回到「交付」，打开副本核对','确认图片和说明都能打开。复制后原件和架上记录保留。确认不再需要记录，再点「移出暂存」。']
   ],
-  '按住 Shift 拖入会记为移动。「按各项暂存方式」会沿用各自的记录。移动成功会改变原位置，移动项也会离架。清空架子只移除记录。',
-  '用两份练习文件，先勾一项复制到空目录，确认只收到一份。移出已交付项，再把剩下的一份复制过去。');
-lesson(start, 'shelves', 'layers', '命名架与浮动架', '明天还要用这批文件怎么办？',
-  '「临时」架在退出时清空。跨天的资料请保存到命名架。',
+  '右半区或按住 Shift 拖入会记录移动意图。默认按各项暂存方式送出，可能同时复制和移动。没有勾选时会处理全部。清空暂存记录不会删除原件。',
+  '用两份练习文件，只勾选其中一份。主按钮应显示 1 项。先检查目标名，再执行。');
+lesson(start,'shelves','layers','命名架与浮动架','明天还要用这份清单',
+  '「临时」退出时清空。要跨天继续收集，先把现有内容存为命名架。',
   [
-    ['bundle', '临时架', '先收好本次选中的两份资料', '点架名打开切换菜单。若需要保留已有内容，选择把「临时」存为命名架。'],
-    ['named', '命名', '输入「周五交付」', '双击架名可以改名。下次从架名菜单切回「周五交付」。要重新收一批，用「＋ 新建暂存架」。'],
-    ['float', '浮动', '把架子拖离侧栏，放在两个窗口之间', '继续拖入文件。用完把它拖回侧栏停靠。启用浮动架时，可按 Ctrl+Shift+S 切换显示。'],
-    ['invalid', '失效项', '送出前检查文件是否还在', '如果原图在别处被移走，记录可能显示「已失效」。移出这条记录，再从新位置加入文件。']
+    ['check','展开架子','点左下角的堆叠文件，找到顶部「临时」','展开后可以看见文件列表。架名旁提示「退出时清空」，请在退出前完成保存。'],
+    ['named','保存清单','点顶部架名，选「把『临时』存为命名架」','需要保留已收集的项目时选这一项。「＋ 新建暂存架」会切到另一份清单。'],
+    ['renameShelf','修改架名','双击架名，改为「周五交付」','按回车确认。以后点击架名可以切换不同的清单。'],
+    ['float','收回侧栏','点浮动架右上角的收回按钮','也可拖住浮动架的标题，把它放回 Pulse 侧栏。需要再次展开时点侧栏卡片上的文件堆。']
   ],
-  '「钉住」让架子送空后保持展开。要在退出后保留清单，请使用命名架。命名架保存的引用无法替代文件备份。',
-  '把两份资料存成命名架。新建一个空架，再切回原来的架子，观察清单是否随架名切换。');
-
+  '「钉住」让送空的浮动架保持展开。命名架保留记录。如果源文件被移走，移出失效记录，再从新位置添加。','保存一份命名架，新建另一份，再切回原架核对两份文件。');
 const find = '浏览与查找';
 lesson(find, 'tabs', 'panes', '标签页与多窗格', '两个目录要轮流看，还是同时看？',
   '标签页方便切换任务，分屏方便对照。一个标签页里可以有多个窗格。',
@@ -1695,7 +1827,7 @@ const mid=names[0],briefFile='画册说明.md';
 const target=(role,body)=>'<span data-mark="'+role+'">'+body+'</span>';
 const symbol='<svg viewBox="0 0 24 24"><path d="m12 2.4 3 6.2 6.9 1-5 4.9 1.2 6.8-6.1-3.2-6.1 3.2 1.2-6.8-5-4.9 6.9-1Z"/></svg>';
 const star='<span class="g-star" data-mark="star">'+symbol+symbol+'</span>';
-const gallery=()=>'<div class="g-grid">'+images.map((id,i)=>'<div class="g-thumb">'+pic(id)+names[i]+(i?'':star)+'</div>').join('')+'</div>';
+const gallery=()=>'<div class="g-grid">'+images.map((id,i)=>'<div class="g-thumb">'+pic(id)+names[i]+'</div>').join('')+'</div>';
 const fill='<span class="g-fill"></span>';
 const detail=n=>'<div class="g-detail">'+pic(images[n])+'<span>'+names[n]+'</span></div>';
 const file=(name,badge='',on=false,mark='')=>'<div class="g-file'+(on?' g-selected':'')+'" data-mark="'+mark+'">'+pic(images[names.indexOf(name)]||(name.includes('文件夹')?'folder':'document_text'))+'<span>'+name+'</span><small>'+badge+'</small></div>';
@@ -1704,71 +1836,145 @@ const row=(name,key,mark='',flag='')=>'<div class="g-place '+flag+'" data-mark="
 const menu=(label,rows)=>'<div class="g-menu" data-mark="menu"><div class="g-path">'+label+'</div>'+rows+'</div>';
 const pathText=(a,b)=>a+I('chevron_right')+b;
 const cue=(text)=>'<div class="g-bubble">'+I('checkmark_circle')+text+'</div>';
-function frame(id){
-  const isStar=['star','unstar','openStar','hover'].includes(id),isDesk=['desk','split','saveDesk','away','update'].includes(id);
-  const staging=['collect','bundle','named','float','check','invalid','copy','done'].includes(id);
-  const first=id==='collect',pair=id==='bundle',front=first||pair,deliver=['copy','done'].includes(id);
-  const moving=id==='done'||front;
-  let title='素材',focus='pick',result='',drag='',status='6 个项目',body='',initial='';
-  const documents=file(briefFile,'',true,'source')+file('发布清单.md')+file('设计规范.pdf');
-  const delivery=file('清单.xlsx')+file('说明.md')+file('样稿.pdf');
-  if(isStar){
-    body=sheet('素材',gallery());
-    focus=id==='openStar'?'favorite':'star';
-    if(id==='openStar')body+='<div class="g-poster" data-mark="reveal">'+detail(0)+'</div>';
-    if(id==='star')result='已加入收藏夹';
-    if(id==='unstar')result='已取消收藏，原图保留';
-  }else if(isDesk){
-    title=id==='away'?'下载':'素材';
-    const changed=id==='update';
-    const rhs=changed?'文档':'交付';
-    body=sheet('素材',detail(0),'','left')+sheet(rhs,changed?documents:delivery,'','right');
-    focus=id==='saveDesk'?'add':id==='split'?'split':id==='away'?'download':'workspace';
-    if(id==='away')body='<div class="g-poster" data-mark="reveal">'+file('项目资料.zip','下载完成',true)+file('素材清单.xlsx')+'</div>'+body;
-    if(id==='update'||id==='saveDesk'){
-      body+=menu('秋季画册',file(id==='update'?'用当前布局更新':'保存当前分栏','',true,'confirm')+file(id==='update'?'恢复':'取消'));
-      result=id==='saveDesk'?'已保存「秋季画册」':'已更新工作区';
+// 入门教程按客户端 RowStar、SaveCurrentWorkspace 和 TrayShelfHit 的命中位置演示。
+function clientDemo(id){
+  const fav=course.id==='favorites'||id==='star';
+  const ws=course.id==='workspace'||id==='desk';
+  const shelf=!fav&&!ws;
+  const dropping=id==='collect'||id==='bundle', one=id==='collect';
+  const floating=['check','copy','send','named','renameShelf','float'].includes(id);
+  const which=one||fav&&id!=='openStar'?'素材':id==='desk'?'下载':ws?'素材':dropping||id==='openStar'?'文档':'交付';
+  const mark=(name,content,cls='')=>'<span data-mark="'+name+'" class="'+cls+'">'+content+'</span>';
+  const sideRow=(name,glyph,tag='',cls='')=>'<div class="r-line '+cls+'" data-mark="'+tag+'">'+I(glyph)+name+'</div>';
+  const header=(label,icon,extra='')=>sideRow(label+fill+extra+I('chevron_down'),icon,'','r-header');
+  const layout=(name,rows)=>'<section class="r-pane"><div class="r-title">'+name+fill+I('text_bullet_list')+I('grid')+' ⋯</div><div class="r-table"><div class="r-row r-cols"><span>名称  ﹀</span><span>修改日期</span><span>类型</span><span>大小</span></div>'+rows+'</div></section>';
+  const line=(n,m='',selected=false,extra='')=>{
+    const image=names.indexOf(n)>=0,folder=['素材','交付','文档'].includes(n);
+    return '<div class="r-row'+(selected?' r-on':'')+'" data-mark="'+m+'"><span>'+pic(folder?'folder':image?images[names.indexOf(n)]:'document_text')+'<b>'+n+'</b>'+fill+extra+'</span><span>今天 10:26</span><span>'+(folder?'文件夹':image?'图片':'文档')+'</span><span>'+(folder?'':image?'2 MB':'4 KB')+'</span></div>';
+  };
+  const starIcon='<span class="r-star" data-mark="rowStar">'+symbol+symbol+'</span>⋯';
+  const source=layout('素材',line(mid,'file',true,fav?starIcon:'')+line('晨雾.jpg')+line('北境山湖.jpg')+line('海岸日落.jpg'));
+  const docs=layout('文档',line(briefFile,'file',true)+line('发布清单.md')+line('版权信息.txt'));
+  const dest=layout('交付',id==='done'||id==='send'?mark('delivered',line(mid)+line(briefFile),'r-delivered'):'<p class="r-empty">'+pic('folder')+'此文件夹为空</p>');
+  const dual='<div class="r-both" data-mark="both">'+source+(id==='update'?docs:layout('交付',line('交付清单.md')))+'</div>';
+  let area=fav?source:ws?dual:dropping?(one?source:docs):dest;
+  let left='<div class="r-line r-header">'+symbol+'收藏夹'+fill+I('chevron_down')+'</div>';
+  if(fav&&id!=='hover')left+=sideRow('极夜.jpg','image','favorite',id==='openStar'?'r-on':'');
+  left+=header('快速访问','home',I('add'))+sideRow('最近使用','history')+sideRow('桌面','window')+sideRow('下载','arrow_download');
+  if(!shelf&&!ws)left+=sideRow('图片','image');
+  left+=header('工作区 '+(ws&&!['split','saveDesk'].includes(id)?1:0),'layout_column_two',mark('add',I('add')));
+  if(ws){
+    if(id==='split')left+=sideRow('保存当前分栏','add','saveEmpty','r-on');
+    else if(id==='saveDesk'||id==='nameDesk')left+=sideRow(mark('editor',id==='saveDesk'?'素材':'秋季画册','r-editor'),'layout_column_two','entry');
+    else left+=sideRow('<div>秋季画册<small>素材 · 交付</small></div>'+fill+I('chevron_right'),'layout_column_two','entry','r-on');
+    if(id==='update')area+=mark('restored','<div class="r-both">'+source+layout('交付',line('交付清单.md'))+'</div>','r-layer');
+    if(id==='update')left+='<div class="r-change">分栏已变化<div>'+mark('update','更新')+mark('restore','恢复')+'</div></div>';
+    if(id==='desk')area+=mark('before',layout('下载',line('新建文档.txt')),'r-layer');
+    if(id==='split')area+=mark('before',source,'r-layer');
+  }
+  if(id==='openStar')area=docs+mark('opened','从收藏夹打开「极夜.jpg」','r-prompt');
+  let overlay='';
+  if(shelf){
+    const card=(n,tag)=>mark(tag,'<span class="r-stack">'+pic('document_text')+pic(images[0])+mark('fan',n)+'</span><strong>'+n+' 项</strong> '+fill+' ⋯ ×<div class="r-button">复制到「'+which+'」'+fill+I('chevron_down')+'</div>','r-card');
+    left+=fill+'<div class="r-reserve">';
+    if(dropping){
+      if(!one)left+=card(1,'oldCard');
+      left+=mark('zones',mark('drop',I('copy')+'复制暂存<small>默认</small>')+mark('move',I('arrow_right')+'移动暂存<small>按住 Shift</small>')+'<small>＋ 新架</small>','r-zones')+card(one?1:2,'card');
+      overlay+='<div class="r-carry">'+pic(one?images[0]:'document_text')+(one?mid:briefFile)+'</div>';
+    }else left+=card(2,'card');
+    if(floating){
+      left+=mark('away','2 项 · 正在桌面上浮动','r-away');
+      const temp=!['renameShelf','float'].includes(id);
+      const menu=id==='copy'?'<div>送到「交付」时</div><span>按各项暂存方式（默认）</span>'+mark('mode','全部复制')+'<span>全部移动</span><span>送到其他文件夹…</span>':'<div>暂存架</div><span>＋ 新建暂存架</span><span>重命名「临时」…</span>'+mark('mode','把「临时」存为命名架');
+      const head=mark('caption',temp?'临时':'周五交付')+I('chevron_down')+(temp?'<small>退出时清空</small>':'')+fill+'⋯ '+mark('dock',I('panel_left'));
+      overlay+='<div class="r-float" data-mark="float"><div class="r-flex">'+head+'</div><div class="r-flex r-filters"><b>全部 2</b> 图片 1　文档 1'+fill+I('text_bullet_list')+'</div><div class="r-files"><span>'+pic(images[0])+mid+'</span><span>'+pic('document_text')+briefFile+'</span></div><small>未勾选 · 对全部 2 项操作</small><div class="r-flex r-send">'+mark('go','复制 2 项到「交付」')+mark('dd',I('chevron_down'))+'</div>'+(['copy','named'].includes(id)?mark('dropdown',menu,'r-menu'):'')+'</div>';
     }
-    if(id==='desk'||id==='split'){initial=sheet('素材',gallery(),'g-initial','initial');result=id==='desk'?'已恢复 2 个窗格':'左右分屏'}
-    status='2 个窗格';
-  }else if(staging){
-    title=deliver?'交付':first?'素材':'文档';
-    let contents=first?'<div data-mark="source" class="g-detail">'+pic(images[0])+'<span>'+mid+'</span></div>':deliver?(id==='done'?file(mid,'',false,'sent1')+file(briefFile,'',false,'sent2'):'<div class="g-draft">空文件夹</div>'):documents;
-    let collected=file(mid,id==='invalid'?'已失效':'复制',false,'item1')+(first?'':file(briefFile,'复制',false,'item2'));
-    const named=['named','float','invalid'].includes(id);
-    const tray=sheet(named?'周五交付':'临时',collected+'<div class="g-pill" data-mark="send">'+I('tray_item_add')+'送出 '+(first?1:2)+' 项</div>','g-pocket'+(id==='float'?' g-saved':''),'shelf');
-    body=sheet(title,contents,'','left')+tray;
-    status='暂存架';
-    focus=front?'source':id==='invalid'?'item1':id==='check'||deliver?'send':'shelf';
-    if(id==='copy')body+=menu('送到「交付」',file('按各项暂存方式')+file('全部复制','',true,'confirm')+file('全部移动'));
-    if(id==='named')body+=menu('暂存架',file('把「临时」存为命名架','',true,'confirm')+file('新建暂存架'));
-    if(moving)drag='<div class="g-drag">'+pic(first?images[0]:'document_text')+(first?mid:pair?briefFile:'复制 2 项')+'</div>';
-    if(front||id==='done')result=first?'已暂存 1 项':pair?'已收齐 2 项':'复制完成，原件仍在';
-    if(id==='check')result='未勾选时送出全部';
-    if(id==='named')result='已存为命名架';
-    if(id==='float')result='已弹出浮动架';
-    if(id==='invalid')result='请核对原文件位置';
-  }else if(['tabs','closed','wall','photo','photo2'].includes(id)){
+    left+='</div>';
+  }
+  const head='<div class="r-flex r-bar">'+pic('logo')+'<b>Pulse</b>'+I('panel_left')+'<span>▱ '+which+'　×</span>'+I('add')+fill+I('subtract')+I('square')+I('dismiss')+'</div>';
+  const address='<div class="r-flex r-path">'+I('arrow_left')+I('arrow_right')+I('arrow_up')+'<div>秋季画册　›　'+which+'</div><div>'+I('search')+' 搜索全盘</div></div>';
+  const tools='<div class="r-flex r-cmd">'+I('folder_add')+'新建文件夹 '+I('chevron_down')+I('cut')+I('copy')+I('clipboard_paste')+I('delete')+fill+I('filter')+'筛选 '+I('arrow_sort')+'排序 '+I('options')+'</div>';
+  const foot='<div class="r-flex r-foot">操作记录'+fill+I('square')+mark('split',I('layout_column_two'))+I('layout_cell_four')+I('maximize')+'</div>';
+  const focus=({star:'rowStar',hover:'rowStar',unstar:'rowStar',openStar:'favorite',desk:'entry',split:'split',saveDesk:'add',nameDesk:'editor',update:'restore',collect:'file',bundle:'file',check:'fan',copy:'dd',send:'go',done:'delivered',named:'caption',renameShelf:'caption',float:'dock'})[id];
+  const mouse='<div class="g-hover"><i></i><svg viewBox="0 0 28 32"><path fill="#fff" stroke="#101729" stroke-width="1.4" stroke-linejoin="round" d="M1 1 24 16 14 17 20 27 14 30 8 19 2 26Z"/></svg></div>';
+  return {id,focus,client:true,html:'<div class="r-app">'+head+address+tools+'<div class="r-main"><div class="r-side">'+left+'</div><div class="r-content">'+area+'</div></div>'+foot+'</div>'+overlay+mouse};
+}
+function clientMotion(){
+  const {focus,id}=current;
+  const ptr=$('.g-hover',panel),win=panel.getBoundingClientRect();
+  const pos=key=>{const cell=get(key).getBoundingClientRect();return [cell.left-win.left+cell.width*(key==='file'?.3:.5),cell.top-win.top+cell.height*.5]};
+  const [x,y]=pos(focus);
+  const dest=$('.r-carry',panel)?'drop':get('mode')?'mode':'';
+  const at=(x,y)=>'translate('+x+'px,'+y+'px)';
+  const show=(el,t,d=.42)=>motion(el,[{opacity:0},{opacity:1}],t,d);
+  const hide=(el,t,d=.35)=>motion(el,[{opacity:1},{opacity:0}],t,d);
+  const appear=(el,t,d=.62)=>motion(el,[{opacity:0,transform:'translateY(.65em) scale(.97)'},{opacity:1,transform:'none'}],t,d);
+  const pulse=(key,t)=>motion(get(key),[{boxShadow:'0 0 0 0 #418bdf00'},{boxShadow:'0 0 0 3px #418bdfb0'},{boxShadow:'0 0 0 0 #418bdf00'}],t,1.55);
+  if(!RM){
+    const path=[{transform:at(win.width*.63,win.height*.59)},{transform:at(x,y)}];
+    motion(ptr,path,.24,1.42);
+    if(dest){
+      const [a,b]=pos(dest);
+      const points=[{transform:at(x,y)},{transform:at((x+a)*.5,(y+b)*.5-win.height*.06),offset:.48},{transform:at(a,b)}];
+      for(const el of [ptr,$('.r-carry',panel)].filter(Boolean)){
+        const anim=el.animate(points.map(f=>({...f,transform:f.transform+(el===ptr?'':' translate(-12%,-105%)')})),{duration:1870,delay:2050,easing:'cubic-bezier(.4,0,.18,1)',fill:el===ptr?'forwards':'both'});
+        anim.pause();sequence.push(anim);
+      }
+    }
+    motion(ptr,[{opacity:0},{opacity:1,offset:.08},{opacity:1,offset:.88},{opacity:0}],0,dest?5:3.5);
+    if(!['hover','done'].includes(id))motion($('i',ptr),[{opacity:0,transform:'scale(.25)'},{opacity:1,offset:.25},{opacity:0,transform:'scale(1.5)'}],1.62,.62);
+  }else ptr.style.opacity=0;
+  const solid=$('.r-star svg+svg',panel);
+  if(solid){
+    if(id==='star')show(solid,1.75,.32);
+    if(id==='hover')solid.style.opacity=0;
+    if(id==='unstar')hide(solid,1.75);
+  }
+  if(id==='star')appear(get('favorite'),2.02);
+  if(id==='unstar')hide(get('favorite'),2.02);
+  if(id==='saveDesk')appear(get('entry'),1.8);
+  if(id==='openStar')appear(get('opened'),1.95);
+  if(id==='update'){appear(get('restored'),2.1);hide($('.r-change',panel),2)}
+  if(id==='hover')appear(get('rowStar'),1,.36);
+  if(id==='named'){const hint=$('.r-float small',panel);hide(hint,4.74);pulse('caption',5.24)}
+  
+  if(id==='nameDesk')motion(get('editor'),[{clipPath:'inset(0 98% 0 0)'},{clipPath:'inset(0)'}],.4,1.7);
+  if(get('before')){hide(get('before'),1.72);appear(get('both'),1.74)}
+  if(get('zones')){
+    hide(get('oldCard'),1.7);
+    motion(get('zones'),[{opacity:0},{opacity:1,offset:.12},{opacity:1,offset:.89},{opacity:0}],1.74,2.78);
+    motion($('.r-carry',panel),[{opacity:0},{opacity:1,offset:.12},{opacity:1,offset:.86},{opacity:0}],1.75,2.66);
+    appear(get('card'),4.4);pulse('drop',2.68);
+  }else if(get('float')){
+    if(id==='check'){hide(get('card'),1.78);appear(get('float'),1.74);show(get('away'),1.96)}
+    else if(id==='float'){hide(get('away'),1.85);hide(get('float'),1.72);appear(get('card'),2.06)}
+    else get('card').style.visibility='hidden';
+    if(get('dropdown')){
+      motion(get('dropdown'),[{opacity:0},{opacity:1,offset:.1},{opacity:1,offset:.88},{opacity:0}],1.7,3.48);
+      pulse('mode',3.21);if(id==='copy')pulse('go',5.5);
+    }
+    if(id==='renameShelf'){pulse('caption',1);get('caption').classList.add('r-rename');motion(get('caption'),[{clipPath:'inset(0 100% 0 0)'},{clipPath:'inset(0)'}],2.05,1.04);}
+    if(id==='send'){appear(get('delivered'),2.27);pulse('go',1)}
+  }
+  if(['hover','openStar','update','done'].includes(id))pulse(focus,1.25);
+}
+function frame(id){
+  if(['start','favorites','workspace','shelf','shelves'].includes(course.id)||id==='split')return clientDemo(id);
+  let body,tab=course.name,tip='';
+  const cards=['tabs','closed','wall','photo','photo2'].includes(id);
+  if(cards){
     body=sheet('素材',gallery());
-    focus='pick';
     if(id.startsWith('photo'))body+='<div class="g-poster" data-mark="reveal">'+detail(id==='photo'?0:1)+'</div>';
-    if(id==='tabs'||id==='closed')result=id==='tabs'?'已在后台打开文档':'已恢复文档标签页';
+    if(id==='tabs'||id==='closed')tip=id==='tabs'?'已在后台打开文档':'已恢复文档标签页';
   }else{
     const [name,...rows]=samples[id];
-    title=course.name;
     const chosen=Math.max(0,rows.findIndex(r=>r[2]));
-    body=sheet(name,rows.map(([name,badge],i)=>file(name,badge,i===chosen,i===chosen?'pick':'')).join('')+'<div class="g-helper">'+pic(images[1])+'秋季画册　/　'+course.name+'</div>');
-    status=course.steps[step][1];
+    body=sheet(name,rows.map(([name,badge],i)=>file(name,badge,i===chosen,i===chosen?'pick':'')).join(''));
   }
-  const fav=isStar&&id!=='hover';
-  const place= isDesk?row('工作区'+fill+target('add',I('add')),'workspace','places','g-heading')+row('秋季画册','folder','workspace',id==='desk'?'g-selected':''):
-    row('收藏夹','star','stars','g-heading')+(fav?row(mid,images[0],'favorite','g-selected'):row('参考资料','folder'))+row('工作区','workspace','workspace','g-heading');
-  const count=staging?(first?1:2):0;
-  const side='<div class="g-side">'+row('快速访问','history','','g-heading')+row('素材','image','images',title==='素材'?'g-selected':'')+row('文档','document_text','docs',title==='文档'?'g-selected':'')+row(isDesk?'下载':'交付','folder','download',deliver?'g-selected':'')+place+fill+'<div class="g-dock">'+I('tray_item_add')+'暂存架<b data-mark="count">'+count+'</b></div></div>';
-  const mark=target('split',I('layout_column_two'));
-  const head='<div class="g-headbar"><b>'+pic('logo')+'Pulse</b>'+I('panel_left')+'<strong>秋季画册'+I('dismiss')+'</strong>'+(['tabs','closed'].includes(id)?target('reveal','文档'):'')+I('add')+fill+I('subtract')+I('square')+I('dismiss')+'</div>';
-  const bar='<div class="g-browser">'+I('arrow_left')+I('arrow_right')+I('arrow_up')+'<div class="g-path">'+pic('folder')+pathText('秋季画册',title)+'</div>'+mark+I('search')+'</div>';
-  return {focus,drag,moving,first,pair,id,html:head+'<div class="g-ui">'+side+'<div class="g-board">'+bar+'<div class="g-body">'+body+initial+'</div><div class="g-status">'+status+fill+I('grid')+'<span>Pulse Studio</span></div></div></div>'+drag+(result?cue(result):'')+'<div class="g-hover"><i></i><svg viewBox="0 0 28 32"><path fill="#fff" stroke="#101729" stroke-width="1.4" stroke-linejoin="round" d="M1 1 24 16 14 17 20 27 14 30 8 19 2 26Z"/></svg></div>'};
+  const nav=row('快速访问','history','','g-heading')+row('素材','image','images',cards?'g-selected':'')+row('文档','document_text','docs')+row('交付','folder')+row('工作区','workspace','','g-heading');
+  const title='<div class="g-headbar"><b>'+pic('logo')+'Pulse</b>'+I('panel_left')+'<strong>'+tab+'</strong>'+fill+I('subtract')+I('square')+I('dismiss')+'</div>';
+  const mouse='<div class="g-hover"><i></i><svg viewBox="0 0 28 32"><path fill="white" stroke="#101729" stroke-width="1.4" d="M1 1 24 16 14 17 20 27 14 30 8 19 2 26Z"/></svg></div>';
+  return {id,focus:'pick',html:title+'<div class="g-ui"><div class="g-side">'+nav+'</div><div class="g-board"><div class="g-body">'+body+'</div></div></div>'+(tip?cue(tip):'')+mouse};
 }
 const samples = {
   pinDir:['秋季画册',['文件夹','固定到快速访问',true]],
@@ -1860,18 +2066,19 @@ function motion(el,frames,at,len){
 function prepare(){
   for(const a of sequence)a.cancel();
   sequence=[];
-  const {focus,first,pair,moving,id}=current;
+  if(current.client)return clientMotion();
+  const {focus,id}=current;
   const win=panel.getBoundingClientRect();
   const point=(el,rx=.5,ry=.5)=>{
     if(!el)return [win.width*.61,win.height*.4];
     const r=el.getBoundingClientRect();
     return [r.left-win.left+r.width*rx,r.top-win.top+r.height*ry];
   };
-  const cursor=$('.g-hover',panel),confirm=get('confirm'),reveal=get('reveal');
+  const cursor=$('.g-hover',panel),reveal=get('reveal');
   const fade=(el,time,len=.55,origin='translateY(.65em)')=>motion(el,[{opacity:0,transform:origin},{opacity:1,transform:'none'}],time,len);
   const pointer=(a,b)=>'translate('+a+'px,'+b+'px)';
   const [x,y]=point(get(focus)||$('.g-thumb',panel),focus==='source'?.44:.5);
-  const [endX,endY]=point(moving?get(first?'item1':pair?'item2':'sent1'):confirm);
+
   const x0=win.width*.65,y0=win.height*.73;
   if(!RM){
     const c=[{transform:pointer(x0,y0),offset:0},{transform:pointer(x0+(x-x0)*.4,y0+(y-y0)*.72),offset:.27},{transform:pointer(x,y),offset:.69},{transform:pointer(x,y)+' scale(.78)',offset:.85},{transform:pointer(x,y),offset:1}];
@@ -1879,54 +2086,12 @@ function prepare(){
     c[1].easing='cubic-bezier(.15,.54,.17,1)';
     motion(cursor,c,.28,1.75);
     motion($('i',cursor),[{opacity:0,transform:'scale(.1)'},{opacity:1,offset:.21},{opacity:0,transform:'scale(1.75)'}],1.65,.72);
-    if(moving||confirm){
-      const path=[{transform:pointer(x,y)},{transform:pointer((x+endX)*.5,(y+endY)*.5-win.height*.095),offset:.45},{transform:pointer(endX,endY)}];
-      const a=cursor.animate(path,{duration:1450,delay:2180,fill:'forwards',easing:'cubic-bezier(.42,0,.19,1)'});a.pause();sequence.push(a);
-      if(moving){
-        const d=$('.g-drag',panel);
-        const dragPath=path.map((f,i)=>({...f,transform:f.transform+' translate(-54%,-97%) rotate('+(i===1?'-5':'0')+'deg)'}));
-        const dragAnim=d.animate(dragPath,{duration:1450,delay:2180,fill:'both',easing:'cubic-bezier(.42,0,.19,1)'});
-        dragAnim.pause();sequence.push(dragAnim);
-        motion(d,[{opacity:0},{opacity:1,offset:.1},{opacity:1,offset:.88},{opacity:0}],1.99,1.9);
-      }
-    }
-    const halt=moving||confirm?4.1:2.8;
+    const halt=2.8;
     motion(cursor,[{opacity:0},{opacity:1,offset:.08},{opacity:1,offset:.84},{opacity:0}],0,halt+.8);
   }else cursor.style.opacity=0;
-  const gold=$('.g-star svg+svg',panel);
-  if(gold){
-    const f=[{opacity:0,transform:'scale(.65)'},{opacity:1,transform:'scale(1.24)',offset:.68},{opacity:1,transform:'none'}];
-    if(id==='star')motion(gold,f,1.68,.55);
-    else if(id!=='openStar')gold.style.opacity=0;
-    if(id==='unstar')motion(gold,[{opacity:1},{opacity:0}],1.7,.34);
-  }
-  if(id==='star')fade(get('favorite'),2.03,.68,'translateX(22px)');
-  if(id==='unstar')motion(get('favorite'),[{opacity:1},{opacity:0,transform:'translateX(-8px)'}],1.94,.45);
+
   if(reveal)fade(reveal,1.72,.62,'scale(.86)');
-  if(get('initial')){
-    motion(get('initial'),[{opacity:1},{opacity:0,transform:'scale(.96)'}],1.78,.44);
-    fade(get('right'),1.82,.86,'translateX(60%)');
-    fade(get('left'),1.76,.72,'translateX(18%)');
-  }
-  if(id==='float')motion(get('shelf'),[{transform:'translate(0)'},{transform:'translate(-15%,-3%) rotate(-2deg) scale(.91)'}],1.8,1.05);
-  if(get('menu'))motion(get('menu'),[{opacity:0,transform:'scale(.88)'},{opacity:1,transform:'none',offset:.18},{opacity:1,offset:.9},{opacity:0}],1.73,3.15);
-  if(confirm)motion(confirm,[{background:'transparent'},{background:'#9faaff55'}],3.24,.46);
-  if(moving){
-    const item=get(first?'item1':pair?'item2':'sent1');
-    fade(item,3.55,.65,'translateY(-10px) scale(.92)');
-    fade(get('sent2'),3.77);
-    if(first||pair){
-      motion(get('count'),[{opacity:0,transform:'scale(.25)'},{opacity:1,transform:'scale(1.3)',offset:.68},{opacity:1,transform:'none'}],3.64,.55);
-      fade(get('send'),3.65);
-    }
-  }
-  if(moving){
-    const landing=get(first||pair?'shelf':'left');
-    motion(landing,[{boxShadow:'inset 0 0 0 0px #b1b8ff00'},{boxShadow:'inset 0 0 0 2px #b1b8ff',offset:.42},{boxShadow:'inset 0 0 0 0px #b1b8ff00'}],2.88,1.65);
-  }
-  if(id==='star'||id==='unstar'||id==='hover'){
-    motion(get('star'),[{boxShadow:'0 0 0 0 #ffdc6855'},{boxShadow:'0 0 0 .42em #ffdc6844',offset:.4},{boxShadow:'0 0 0 0 #ffdc6800'}],1.16,1.22);
-  }
+
   if(['query','labelQuery','content','type','filter','command','quick','path'].includes(id)){
     const top=$('.g-sheet .g-strip b',panel);
     motion(top,[{clipPath:'inset(0 100% 0 0)'},{clipPath:'inset(0 0 0 0)'}],.25,1.18);
@@ -1937,7 +2102,7 @@ function prepare(){
   }
   const choice=get('pick');
   if(choice)motion(choice,[{background:'transparent',transform:'translateX(0)'},{background:'#a8bbff48',transform:'translateX(3px)'},{background:'#a8bbff20',transform:'none'}],1.6,1.15);
-  motion($('.g-bubble',panel),[{transform:'translate(-50%,14px)',opacity:0},{transform:'translate(-50%,0)',opacity:1}],confirm?4.68:moving?4.06:2.68,.58);
+  motion($('.g-bubble',panel),[{transform:'translate(-50%,14px)',opacity:0},{transform:'translate(-50%,0)',opacity:1}],2.68,.58);
 }
 const timecode=t=>Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0');
 function buttons(){
@@ -1955,7 +2120,7 @@ function drawChapter(i){
   current=frame(scene);
   panel.innerHTML=current.html;
   prepare();
-  if(!RM)motion($('.g-body',panel),[{opacity:.5,transform:'translateY(4px)'},{opacity:1,transform:'none'}],0,.33);
+  if(!RM&&!current.client)motion($('.g-body',panel),[{opacity:.5,transform:'translateY(4px)'},{opacity:1,transform:'none'}],0,.33);
   $$('button',chapters).forEach((item,k)=>{
     item.setAttribute('aria-current',i===k?'step':'false');
     $('small',item)?.remove();
@@ -2003,7 +2168,7 @@ function choose(c){
   rail.style.opacity=j<0?0:1;rail.style.transform='translateX('+Math.max(j,0)*100+'%)';
   ts.forEach((b,k)=>b.setAttribute('aria-pressed',k===j));
   $('.g-meta').innerHTML='<span>'+String(courses.indexOf(c)+1).padStart(2,'0')+' / '+courses.length+'</span>'+h(c.group);
-  $('.g-copy h3').textContent=c.id==='start'?'收藏夹、工作区和暂存架，怎么选？':c.title;
+  $('.g-copy h3').textContent=c.id==='start'?'收藏夹、工作区和暂存架怎么选？':c.title;
   chapters.innerHTML=c.steps.map(([,l,a],i)=>'<button aria-label="'+h(l+'，'+a)+'"><em>'+String(i+1).padStart(2,'0')+'</em><b>'+h(c.id==='start'?['收藏夹 · 常用文件','工作区 · 分栏布局','暂存架 · 跨目录收集'][i]:l)+'</b></button>').join('');
   $$('button',chapters).forEach((b,k)=>b.onclick=()=>jump(k));
   range.max=c.steps.length*duration*100;
@@ -2013,7 +2178,10 @@ function choose(c){
   $('details',guide).open=false;
   $('details div',guide).innerHTML='<p>'+h(c.intro)+'</p><p>'+h(c.note)+'</p><p><b>动手试试　</b>'+h(c.exercise)+'</p>'+
     (practice!=null?'<p><a href="#try">去在线体验里试试 →</a></p>':'')+
-    '<p>网页演示使用示例文件，步骤按 Pulse 1.0.65 默认设置编写。</p>';
+    '<p>图解按 Pulse 1.0.65 编写，用示例文件演示，控件可随视图和设置变化。</p>';
+  const full=$('details div',guide);
+  full.insertAdjacentHTML('afterbegin','<ol class="r-read">'+c.steps.map(([,label,action,description],i)=>'<li><button data-step="'+i+'">'+String(i+1).padStart(2,'0')+'　'+h(action)+I('play')+'</button><p>'+h(description)+'</p></li>').join('')+'</ol>');
+  full.querySelectorAll('button[data-step]').forEach(b=>b.onclick=()=>{pause();seek(Number(b.dataset.step)*duration+1.65);buttons();theater.scrollIntoView({block:'center',behavior:'instant'})});
   if(practice!=null)$('details a',guide).onclick=()=>$$('#tours button')[practice].click();
   seek(0);buttons();
 }
@@ -2027,6 +2195,7 @@ guide.addEventListener('click',e=>{
   const button=e.target.closest('[data-topic]');
   if(button)switchLesson(courses.find(c=>c.id===button.dataset.topic));
 });
+$('details',guide).addEventListener('toggle',()=>{if($('details',guide).open)pause()});
 play.onclick=()=>playing?pause():resume();
 prev.onclick=()=>jump(Math.max(0,step-1));
 next.onclick=()=>step===course.steps.length-1?switchLesson(adjacent()):jump(step+1);
